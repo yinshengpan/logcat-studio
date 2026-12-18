@@ -1,27 +1,35 @@
-//! R8 / ProGuard `mapping.txt` parsing and stack trace retracing.
+//! R8 / ProGuard `mapping.txt` 映射文件解析与混淆堆栈还原（Retrace）模块。
 
 use regex::Regex;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+/// 匹配 Java/Kotlin 标准堆栈帧行（如 `\tat a.a.b(SourceFile:2)`）的正则，捕获缩进前缀、类名、方法名、括号内位置及行尾后缀。
 static FRAME_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\s*at\s+)([\w.$]+)\.([\w$<>]+)\(([^)]*)\)(.*)$").expect("valid frame regex")
 });
 
+/// 匹配全限定类名（至少包含一个点号分隔符）的正则，用于在非堆栈行中替换残留的混淆类名。
 static TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+").expect("valid token regex")
 });
 
+/// 单条方法映射条目，描述混淆后的行号区间到原始类、方法名及原始行号区间的对应关系。
 #[derive(Debug, Clone)]
 struct MethodMapping {
+    /// 混淆后字节码行号范围起止（无行号信息时为 `None`）
     start: Option<u32>,
     end: Option<u32>,
+    /// 内联方法来源的原始类名（若方法归属于当前外层类则为 `None`）
     orig_class: Option<String>,
+    /// 原始方法名
     orig_name: String,
+    /// 原始源码行号范围起止
     orig_start: Option<u32>,
     orig_end: Option<u32>,
 }
 
+/// 单个混淆类的映射信息，包括原始类名、R8 注释中的源文件名以及按混淆方法名分组的映射列表。
 #[derive(Debug, Default, Clone)]
 struct ClassMapping {
     original: String,
@@ -29,25 +37,30 @@ struct ClassMapping {
     methods: HashMap<String, Vec<MethodMapping>>,
 }
 
+/// 已解析的完整 R8 / ProGuard 符号映射表。
 #[derive(Debug, Default)]
 pub struct Mapping {
+    /// 混淆类名 -> 类映射详情
     classes: HashMap<String, ClassMapping>,
+    /// 原始类名 -> 混淆类名反向索引（用于回查内联帧所在类的 `sourceFile` 元数据）
     by_original: HashMap<String, String>,
+    /// 解析到的方法映射总条数
     method_count: usize,
 }
 
 impl Mapping {
+    /// 返回映射表中包含的类数量。
     pub fn class_count(&self) -> usize {
         self.classes.len()
     }
 
+    /// 返回映射表中解析到的方法映射条目总数。
     pub fn method_count(&self) -> usize {
         self.method_count
     }
 
-    /// Retraces every line of `text`: stack frames are expanded to their original
-    /// class/method/line (including inlined frames), other lines get obfuscated class
-    /// names replaced.
+    /// 逐行还原 `text` 中的混淆堆栈与类名：标准堆栈帧会还原为原始类名、方法名与源码行号（支持内联帧展开），
+    /// 其余普通文本行则替换其中出现的已映射混淆类名。
     pub fn retrace(&self, text: &str) -> String {
         let mut out = String::with_capacity(text.len() + 256);
         for (i, line) in text.split('\n').enumerate() {
@@ -59,6 +72,7 @@ impl Mapping {
         out
     }
 
+    /// 还原单行文本：若匹配堆栈帧格式且所属类存在映射，则展开还原所有对应堆栈帧；否则仅替换行内混淆类名。
     fn retrace_line(&self, line: &str) -> String {
         let trimmed_end = line.trim_end_matches('\r');
         if let Some(caps) = FRAME_RE.captures(trimmed_end) {
@@ -89,6 +103,8 @@ impl Mapping {
         self.replace_class_tokens(trimmed_end)
     }
 
+    /// 根据混淆类映射、混淆方法名及可选行号解析还原后的 `(原始类名, 原始方法名, 原始行号)` 帧列表。
+    /// 注意点：若存在多个内联帧共享同一混淆行号区间，会按 mapping 中的顺序展开返回多个帧。
     fn resolve_frames(
         &self,
         cm: &ClassMapping,
@@ -100,18 +116,20 @@ impl Mapping {
         };
 
         let mut picked: Vec<&MethodMapping> = Vec::new();
+        // 1. 优先按混淆行号精准落入 `[start, end]` 区间匹配（R8 内联栈依赖行号区分多条候选）
         if let Some(l) = line_no {
             picked = methods
                 .iter()
                 .filter(|m| matches!((m.start, m.end), (Some(s), Some(e)) if l >= s && l <= e))
                 .collect();
         }
+        // 2. 若未命中行号区间（或堆栈本身无行号），回退到无行号限定的通用方法映射
         if picked.is_empty() {
             picked = methods.iter().filter(|m| m.start.is_none()).collect();
         }
         if picked.is_empty() {
             if let Some(first) = methods.first() {
-                // Unknown line: fall back to the first candidate without mapping the line.
+                // 行号未知或超出范围：回退采用首条候选的方法名但不强行改写行号，避免误导定位
                 return vec![(
                     first.orig_class.clone().unwrap_or_else(|| cm.original.clone()),
                     first.orig_name.clone(),
@@ -125,6 +143,7 @@ impl Mapping {
             .into_iter()
             .map(|m| {
                 let cls = m.orig_class.clone().unwrap_or_else(|| cm.original.clone());
+                // 根据混淆行号相对起点的偏移量推算原始源码行号；若映射仅提供单点行号 orig_start（无 orig_end）则直接固定到 orig_start
                 let mapped_line = match (line_no, m.start, m.orig_start, m.orig_end) {
                     (Some(l), Some(s), Some(os), Some(_)) => Some(os + l.saturating_sub(s)),
                     (_, _, Some(os), None) => Some(os),
@@ -135,12 +154,15 @@ impl Mapping {
             .collect()
     }
 
+    /// 查找原始类对应的源文件名：优先读取 R8 mapping 注释中的 `sourceFile`（兼容 `.kt` 等文件），
+    /// 缺失时按外部类名推导 `{OuterClass}.java`。
     fn source_file_for(&self, original_class: &str) -> String {
         if let Some(obf) = self.by_original.get(original_class) {
             if let Some(file) = self.classes.get(obf).and_then(|c| c.source_file.clone()) {
                 return file;
             }
         }
+        // 内部类（Foo$Bar）与外部类位于同一源文件，剥离 `$` 后缀取外部类简单名
         let outer = original_class
             .rsplit('.')
             .next()
@@ -151,6 +173,7 @@ impl Mapping {
         format!("{outer}.java")
     }
 
+    /// 扫描普通文本行中的全限定标识符，将已知的混淆类名替换为原始类名。
     fn replace_class_tokens(&self, line: &str) -> String {
         TOKEN_RE
             .replace_all(line, |caps: &regex::Captures| {
@@ -164,10 +187,13 @@ impl Mapping {
     }
 }
 
+/// 解析 R8 / ProGuard `mapping.txt` 完整文本内容，构建可查询的 `Mapping` 索引结构。
+/// 参数 `text` 为 mapping 文件全文本；返回构建完成的 `Mapping` 实例。
 pub fn parse_mapping(text: &str) -> Mapping {
     let mut mapping = Mapping::default();
     let mut current: Option<(String, ClassMapping)> = None;
 
+    // 遇到新类定义或文件结束时，将正在累积的当前类提交到总映射表及反向索引中
     let flush = |mapping: &mut Mapping, cur: Option<(String, ClassMapping)>| {
         if let Some((obf, cm)) = cur {
             mapping.by_original.insert(cm.original.clone(), obf.clone());
@@ -181,6 +207,7 @@ pub fn parse_mapping(text: &str) -> Mapping {
             continue;
         }
         if line.starts_with('#') {
+            // R8 会在类声明下方用 `# {"id":"sourceFile","fileName":"..."}` 附带真实源文件名
             if let Some((_, cm)) = current.as_mut() {
                 if let Some(f) = extract_source_file(line) {
                     cm.source_file = Some(f);
@@ -188,6 +215,7 @@ pub fn parse_mapping(text: &str) -> Mapping {
             }
             continue;
         }
+        // 非空白缩进行表示顶层类映射声明：`original.Class -> obf.a:`
         if !line.starts_with(char::is_whitespace) {
             flush(&mut mapping, current.take());
             if let Some(body) = line.strip_suffix(':') {
@@ -203,6 +231,7 @@ pub fn parse_mapping(text: &str) -> Mapping {
             }
             continue;
         }
+        // 缩进行属于当前类的成员（字段或方法）映射
         if let Some((_, cm)) = current.as_mut() {
             if let Some((obf_name, mm)) = parse_method_line(line.trim()) {
                 mapping.method_count += 1;
@@ -214,6 +243,8 @@ pub fn parse_mapping(text: &str) -> Mapping {
     mapping
 }
 
+/// 从 R8 元数据注释行 `# {"id":"sourceFile","fileName":"Foo.kt"}` 中轻量提取 `fileName` 值。
+/// 使用字符串扫描而非反序列化整行 JSON，以减少超大 mapping 文件的解析开销。
 fn extract_source_file(line: &str) -> Option<String> {
     if !line.contains("\"sourceFile\"") {
         return None;
@@ -226,15 +257,17 @@ fn extract_source_file(line: &str) -> Option<String> {
     Some(rest2[..q2].to_string())
 }
 
-/// Parses `[start:end:]ret [cls.]name(args)[:origStart[:origEnd]] -> obfName`.
+/// 解析单行方法映射 `[start:end:]ret [cls.]name(args)[:origStart[:origEnd]] -> obfName`。
+/// 返回 `(混淆后方法名, MethodMapping)`；若为字段映射行（不含 `(`）则直接忽略返回 `None`。
 fn parse_method_line(line: &str) -> Option<(String, MethodMapping)> {
     let (left, obf) = line.split_once(" -> ")?;
     if !left.contains('(') {
-        return None; // field mapping
+        return None; // 字段映射，堆栈还原不需要
     }
 
     let mut rest = left;
     let (mut start, mut end) = (None, None);
+    // 提取可选的混淆后行号区间前缀 `start:end:`
     if rest.starts_with(|c: char| c.is_ascii_digit()) {
         let a = rest.find(':')?;
         let s: u32 = rest[..a].parse().ok()?;
@@ -254,6 +287,7 @@ fn parse_method_line(line: &str) -> Option<(String, MethodMapping)> {
     let name_part = &sig[sp + 1..];
     let paren = name_part.find('(')?;
     let full_name = &name_part[..paren];
+    // 方法名前带有类限定符时，说明该方法是 R8 从其他类内联过来的
     let (orig_class, orig_name) = match full_name.rsplit_once('.') {
         Some((c, n)) => (Some(c.to_string()), n.to_string()),
         None => (None, full_name.to_string()),
@@ -297,6 +331,7 @@ com.example.Util -> a.b:
     5:5:void helper():7 -> c
 ";
 
+    /// 测试 `parse_mapping` 能准确统计类与方法映射数量并忽略字段映射。
     #[test]
     fn test_parse_counts() {
         let m = parse_mapping(SAMPLE);
@@ -304,6 +339,7 @@ com.example.Util -> a.b:
         assert_eq!(m.method_count(), 4);
     }
 
+    /// 测试按混淆行号区间映射并计算相对偏移后的原始行号还原。
     #[test]
     fn test_retrace_line_ranges() {
         let m = parse_mapping(SAMPLE);
@@ -313,6 +349,7 @@ com.example.Util -> a.b:
         assert_eq!(out, "\tat com.example.Foo.baz(Foo.kt:20)");
     }
 
+    /// 测试跨类内联方法帧的原始类名、方法名与源文件名还原。
     #[test]
     fn test_retrace_inlined_frames() {
         let m = parse_mapping(SAMPLE);
@@ -322,6 +359,7 @@ com.example.Util -> a.b:
         assert_eq!(lines[0], "    at com.example.Util.helper(Util.kt:7)");
     }
 
+    /// 测试普通非堆栈行（如 `Caused by:`）中混淆类名的替换与未混淆文本的原样保留。
     #[test]
     fn test_retrace_class_names_in_plain_lines() {
         let m = parse_mapping(SAMPLE);

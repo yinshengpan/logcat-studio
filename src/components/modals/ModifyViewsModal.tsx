@@ -1,23 +1,42 @@
+/**
+ * @file 日志视图列格式自定义弹窗组件。
+ * 允许用户切换 Standard/Compact 预设，或自定义时间戳、PID/TID、Tag、包名列的显示状态、列宽与重复折叠行为，并提供实时单行预览。
+ */
 import React, { useState } from "react";
 import { X } from "lucide-react";
 import { FormattingOptions, STANDARD_FORMATTING, COMPACT_FORMATTING } from "../../types";
 import { I18nMessages } from "../../i18n";
 
+/** ModifyViewsModal 组件的入参定义。 */
 interface ModifyViewsModalProps {
+  /** 国际化文案字典对象。 */
   t: I18nMessages;
+  /** 当前窗格生效的格式化配置选项。 */
   formatting: FormattingOptions;
+  /** 点击确认后回传更新后的格式化配置。 */
   onApply: (fmt: FormattingOptions) => void;
+  /** 关闭弹窗的回调函数。 */
   onClose: () => void;
 }
 
+/**
+ * 自定义日志列显示与格式化视图弹窗组件。
+ * @param props 组件属性
+ * @param props.t 国际化文案对象
+ * @param props.formatting 当前格式化配置
+ * @param props.onApply 应用配置的回调
+ * @param props.onClose 关闭弹窗的回调
+ */
 export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = ({
   t,
   formatting,
   onApply,
   onClose,
 }) => {
+  // 在本地维护一份草稿副本，避免未点确定前直接污染主视图状态
   const [draft, setDraft] = useState<FormattingOptions>({ ...formatting });
 
+  // 手动调整任意细项时自动将 preset 标记为 custom，使顶部预设按钮取消高亮
   const update = (patch: Partial<FormattingOptions>) => {
     setDraft((prev) => ({ ...prev, ...patch, preset: "custom" }));
   };
@@ -33,6 +52,7 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = ({
         </div>
 
         <div className="modal-body">
+          {/* 预设模式快速切换（切换时保留用户当前的 softWrap 自动换行设置） */}
           <div style={{ display: "flex", gap: 8 }}>
             <button
               className={`ij-btn ${draft.preset === "standard" ? "primary" : ""}`}
@@ -58,7 +78,7 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = ({
               borderRadius: 6,
             }}
           >
-            {/* Timestamp */}
+            {/* 时间戳列配置 */}
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
                 <input
@@ -81,7 +101,7 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = ({
               </select>
             </div>
 
-            {/* Process IDs */}
+            {/* 进程与线程 ID 列配置 */}
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
                 <input
@@ -102,7 +122,7 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = ({
               </label>
             </div>
 
-            {/* Tags */}
+            {/* Tag 列配置（含字符列宽限制与连续重复 Tag 隐藏） */}
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
                 <input
@@ -138,7 +158,7 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = ({
               </label>
             </div>
 
-            {/* Package Name */}
+            {/* 包名列配置（含字符列宽限制与连续重复包名隐藏） */}
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <label style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
                 <input
@@ -177,7 +197,7 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = ({
             </div>
           </div>
 
-          {/* Live Preview */}
+          {/* 实时格式预览区 */}
           <div>
             <div style={{ fontSize: 11.5, color: "var(--text-secondary)", marginBottom: 4 }}>
               {t.previewLabel}

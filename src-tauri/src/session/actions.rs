@@ -1,6 +1,11 @@
+//! 设备调试进程控制模块。
+//!
+//! 提供应用强停、重启、清除数据及运行时权限批量授予/撤销等 ADB 调试操作，
+//! 并在命令拼接前对设备序列号、包名与权限名执行严格的格式白名单校验，防止 shell 注入与参数注入。
+
 use super::*;
 
-/// Android package / permission identifiers: dot-separated segments of `[A-Za-z0-9_]`.
+/// 校验 Android 包名或权限标识符：必须是由点号分隔的 `[A-Za-z0-9_]` 片段，且不以数字或点号开头/结尾。
 pub(super) fn is_valid_package_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 256
@@ -10,7 +15,7 @@ pub(super) fn is_valid_package_name(s: &str) -> bool {
         && !s.chars().next().is_some_and(|c| c.is_ascii_digit())
 }
 
-/// adb serials (`emulator-5554`, `192.168.1.5:5555`, `R58M...`, `[fe80::1]:5555`) must not look like options.
+/// 校验 ADB 设备序列号（如 `emulator-5554`、`192.168.1.5:5555`、`[fe80::1]:5555`），禁止以 `-` 开头以免被识别为选项参数。
 pub(super) fn is_valid_serial(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
@@ -19,6 +24,10 @@ pub(super) fn is_valid_serial(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-' | '[' | ']' | '%'))
 }
 
+/// 通过 `monkey` 触发应用默认的 `LAUNCHER` 入口 Activity 来启动指定包名的应用。
+///
+/// 使用 `monkey -c android.intent.category.LAUNCHER 1` 可避免先解析具体入口 Activity 名称的额外查询。
+/// 若输出包含 `"No activities found"`，说明应用无桌面入口，返回错误。
 pub(super) async fn launch_app(adb: &std::path::Path, serial: &str, pkg: &str) -> Result<(), String> {
     let out = run_adb_capture(
         adb,
@@ -31,8 +40,10 @@ pub(super) async fn launch_app(adb: &std::path::Path, serial: &str, pkg: &str) -
     Ok(())
 }
 
-/// Parses `dumpsys package` runtime permission entries (`perm: granted=true|false`).
-/// Returns permissions currently granted (`granted == true`) or currently denied.
+/// 解析 `dumpsys package` 输出中的运行时权限条目（`perm: granted=true|false`）。
+///
+/// - `dump`: `dumpsys package <pkg>` 的完整文本输出。
+/// - `granted`: `true` 返回当前已授予的权限列表；`false` 返回当前未授予的权限列表。
 pub(super) fn parse_runtime_permissions(dump: &str, granted: bool) -> Vec<String> {
     let mut in_runtime = false;
     let mut out: Vec<String> = Vec::new();
@@ -54,6 +65,7 @@ pub(super) fn parse_runtime_permissions(dump: &str, granted: bool) -> Vec<String
                 continue;
             }
         }
+        // 离开缩进的 runtime permissions 区块后立即终止收集，避免误匹配其他段落中的字段
         if !line.starts_with(' ') || (!trimmed.is_empty() && !trimmed.contains("granted=") && !trimmed.contains("runtime permissions")) {
             in_runtime = false;
         }
@@ -61,6 +73,14 @@ pub(super) fn parse_runtime_permissions(dump: &str, granted: bool) -> Vec<String
     out
 }
 
+/// 对设备上的目标应用执行调试操作（强停、重启、清数据、批量授权/撤销权限）。
+///
+/// - `serial`: 目标 ADB 设备序列号。
+/// - `action`: 支持 `"force_stop"`、`"restart"`、`"clear_data"`、`"clear_data_restart"`、
+///   `"grant_permissions"`、`"revoke_permissions"`、`"revoke_permissions_restart"`。
+/// - `package_name`: 可选包名或 `package:process` 进程名（会自动截取冒号前的包名部分）。
+///
+/// 权限类操作返回变更的权限数量字符串，其余操作返回清理后的包名。
 #[tauri::command]
 pub async fn process_debug_action(
     state: tauri::State<'_, AppState>,
@@ -77,13 +97,13 @@ pub async fn process_debug_action(
         return Err(format!("Invalid device serial: {serial}"));
     }
 
+    // 日志中的进程名可能带有 `:service` 等后缀，先截断冒号后的进程后缀还原纯包名
     let clean_pkg = package_name
         .as_deref()
         .map(str::trim)
         .map(|p| p.split(':').next().unwrap_or(p))
         .filter(|p| !p.is_empty());
-    // `adb shell` re-parses its arguments on the device, so reject anything that
-    // is not a plain Android package name before it reaches the shell.
+    // `adb shell` 会在设备端再次解析参数，因此在命令进入 shell 前必须拦截非标准包名字符串，防止命令注入
     if let Some(p) = clean_pkg {
         if !is_valid_package_name(p) {
             return Err(format!("Invalid package name: {p}"));
@@ -117,6 +137,7 @@ pub async fn process_debug_action(
             let pkg = clean_pkg.ok_or_else(|| "Package name is required".to_string())?;
             let dump = run_adb_capture(&adb, &["-s", &serial, "shell", "dumpsys", "package", pkg]).await?;
             let grant = action == "grant_permissions";
+            // 仅筛选状态与目标相反的权限（授权时取未授予项，撤销时取已授予项），避免无意义的 pm 调用
             let perms: Vec<String> = parse_runtime_permissions(&dump, !grant)
                 .into_iter()
                 .filter(|p| is_valid_package_name(p))

@@ -1,102 +1,187 @@
+/**
+ * @file 核心领域类型与默认配置常量模块
+ * 定义日志条目、设备信息、查询统计、分屏树、格式化视图及应用设置等前后端共享结构。
+ */
+
+/** Android Logcat 标准日志级别 */
 export type LogLevel = "VERBOSE" | "DEBUG" | "INFO" | "WARN" | "ERROR" | "ASSERT";
 
+/** 日志流中的条目类型（普通日志、进程启停分隔行或系统提示） */
 export type EntryType = "log" | "process_started" | "process_ended" | "system_notice";
 
+/** 单条解析后的 Logcat 日志条目 */
 export interface LogEntry {
+  /** 后端分配的全局递增唯一条目 ID */
   id: number;
+  /** 条目类型 */
   entryType: EntryType;
+  /** 日志时间戳（秒级 Unix 时间） */
   timestampSec: number;
+  /** 日志时间戳的纳秒偏移部分 */
   timestampNanos: number;
+  /** 进程 ID */
   pid: number;
+  /** 线程 ID */
   tid: number;
+  /** 可选的用户 UID */
   uid?: number | null;
+  /** 日志级别 */
   level: LogLevel;
+  /** 日志标签（Tag） */
   tag: string;
+  /** 解析出的应用包名 */
   packageName: string;
+  /** 进程名称 */
   processName: string;
+  /** 日志正文（多行堆栈会合并在此字段） */
   message: string;
+  /** 是否属于应用崩溃或 Tombstone 日志 */
   isCrash: boolean;
+  /** 是否包含 Java/Kotlin 异常堆栈 */
   isStacktrace: boolean;
+  /** 该条目包含的物理行数 */
   lineCount: number;
 }
 
+/** 已连接设备或导入的离线日志源信息 */
 export interface DeviceInfo {
+  /** 设备序列号或离线文件虚拟标识 */
   serial: string;
+  /** 设备状态（如 device / offline / unauthorized） */
   state: string;
+  /** 设备型号名称 */
   model: string;
+  /** 设备产品代号 */
   product: string;
+  /** Android 系统版本号 */
   androidVersion: string;
+  /** 可选的 Android API Level */
   apiLevel?: number | null;
+  /** 连接方式（如 USB / Wi-Fi / File） */
   connectionType: string;
+  /** 是否为导入的离线 .logcat 文件 */
   isOfflineFile: boolean;
 }
 
+/** 包名别名映射表（如 mine -> ["com.example.app"]） */
 export type PackageAliases = Record<string, string[]>;
 
+/** 经过折叠规则处理后的单行渲染数据 */
 export interface DisplayRow {
+  /** 原始日志条目（折叠组时为代表行） */
   entry: LogEntry;
+  /** 当前行折叠合并的额外日志数量，未折叠时为 0 */
   foldedCount: number;
+  /** 命中折叠规则的提示标签 */
   foldedLabel?: string | null;
 }
 
+/** 滚动条右侧时间轴上的错误/警告标记刻度 */
 export interface MarkerTick {
+  /** 在当前过滤结果列表中的行索引 */
   filteredIndex: number;
+  /** 对应的日志级别数值（用于决定标记颜色） */
   level: number;
 }
 
+/** 后端执行查询过滤后的汇总结果与尾部预览数据 */
 export interface QueryEvalResult {
+  /** 当前缓冲区中保留的日志总条数 */
   totalBuffered: number;
+  /** 满足当前筛选条件的日志总条数 */
   filteredCount: number;
+  /** 缓冲区第一条日志的 ID（用于检测环形队列是否发生淘汰） */
   firstEntryId?: number;
+  /** 相对于上次查询在队列头部被淘汰的条目数 */
   frontEvicted?: number;
+  /** 随结果返回的尾部切片起始索引 */
   tailStartIndex?: number;
+  /** 随结果附带的尾部日志行切片，减少额外往返请求 */
   tailEntries?: DisplayRow[];
+  /** 过滤结果中 ERROR/ASSERT 级别总数 */
   errorCount: number;
+  /** 过滤结果中 WARN 级别总数 */
   warnCount: number;
+  /** 过滤结果中崩溃条目总数 */
   crashCount: number;
+  /** 当前缓冲区占用的内存字节数 */
   bufferBytes: number;
+  /** 错误与警告在时间轴上的位置刻度列表 */
   markers: MarkerTick[];
+  /** 包含堆栈的日志在过滤结果中的索引列表（用于上下堆栈跳转） */
   stacktraceIndices: number[];
+  /** 查询语法错误提示信息 */
   queryError?: string | null;
+  /** 通过 name:xxx 指定的自定义查询显示名称 */
   queryName?: string | null;
 }
 
+/** 崩溃或 ANR 事件分类 */
 export type CrashKind = "java_crash" | "native_crash" | "anr";
 
+/** 崩溃/ANR 汇总抽屉中的单条摘要项 */
 export interface CrashSummaryItem {
+  /** 在当前过滤列表中的行索引（用于点击直达） */
   filteredIndex: number;
+  /** 对应的日志条目 ID */
   entryId: number;
+  /** 崩溃事件分类 */
   kind: CrashKind;
+  /** 发生时间（秒） */
   timestampSec: number;
+  /** 发生时间（纳秒部分） */
   timestampNanos: number;
+  /** 发生崩溃的进程 PID */
   pid: number;
+  /** 关联日志 Tag */
   tag: string;
+  /** 关联包名 */
   packageName: string;
+  /** 提取后的首行崩溃摘要 */
   summary: string;
+  /** 完整崩溃日志正文 */
   message: string;
 }
 
+/** 来自设备活跃日志的自动补全候选集合 */
 export interface AutocompleteSuggestions {
+  /** 候选 Tag 列表 */
   tags: string[];
+  /** 候选包名列表 */
   packages: string[];
+  /** 候选进程名列表 */
   processes: string[];
 }
 
+/** 单个分屏窗格的日志列显示格式配置 */
 export interface FormattingOptions {
+  /** 格式预设模式 */
   preset: "standard" | "compact" | "custom";
+  /** 是否显示时间戳列 */
   showTimestamp: boolean;
+  /** 时间戳格式：完整日期时间或仅时分秒毫秒 */
   timestampFormat: "datetime" | "time";
+  /** 是否显示进程 PID 列 */
   showPid: boolean;
+  /** 是否在 PID 后同时显示线程 TID */
   showTid: boolean;
+  /** 是否显示 Tag 列 */
   showTag: boolean;
+  /** Tag 列固定显示宽度（字符数） */
   tagWidth: number;
+  /** 相邻行 Tag 相同时是否重复显示 */
   showRepeatedTags: boolean;
+  /** 是否显示包名列 */
   showPackage: boolean;
+  /** 包名列固定显示宽度（字符数） */
   packageWidth: number;
+  /** 相邻行包名相同时是否重复显示 */
   showRepeatedPackages: boolean;
+  /** 日志正文是否开启自动换行 */
   softWrap: boolean;
 }
 
+/** 标准视图默认格式化配置 */
 export const STANDARD_FORMATTING: FormattingOptions = {
   preset: "standard",
   showTimestamp: true,
@@ -112,6 +197,7 @@ export const STANDARD_FORMATTING: FormattingOptions = {
   softWrap: false,
 };
 
+/** 精简视图默认格式化配置 */
 export const COMPACT_FORMATTING: FormattingOptions = {
   preset: "compact",
   showTimestamp: true,
@@ -127,84 +213,150 @@ export const COMPACT_FORMATTING: FormattingOptions = {
   softWrap: false,
 };
 
+/** 应用主题模式 */
 export type ThemeMode = "system" | "dark" | "light";
+/** 界面语言模式 */
 export type LanguageMode = "auto" | "zh" | "en";
 
+/** 单个日志级别的前景色与徽章配色定义 */
 export interface LogLevelColor {
+  /** 日志正文前景色 */
   fg: string;
+  /** 级别徽章背景色 */
   badgeBg: string;
+  /** 级别徽章文字色 */
   badgeFg: string;
 }
 
+/** 完整六级日志配色方案映射 */
 export type LogColorScheme = Record<LogLevel, LogLevelColor>;
 
+/** 筛选历史与收藏记录项 */
 export interface FilterHistoryItem {
+  /** 记录唯一 ID */
   id: string;
+  /** 查询表达式文本 */
   query: string;
+  /** 从查询中提取或用户指定的名称 */
   name?: string;
+  /** 是否已标星收藏 */
   starred: boolean;
+  /** 最近一次使用的时间戳（毫秒） */
   lastUsedAt: number;
 }
 
+/** 日志自动折叠规则定义 */
 export interface FoldRule {
+  /** 规则唯一 ID */
   id: string;
+  /** 匹配类型：精确 Tag、正文包含或正则表达式 */
   kind: "tag" | "message_contains" | "regex";
+  /** 匹配模式字符串 */
   pattern: string;
+  /** 是否启用该规则 */
   enabled: boolean;
 }
 
+/** 单个 Logcat 分屏窗格的运行时与持久化状态 */
 export interface PaneState {
+  /** 窗格唯一 ID */
   id: string;
+  /** 当前绑定的设备序列号或离线文件标识 */
   deviceSerial: string;
+  /** 当前输入的筛选查询语句 */
   query: string;
+  /** 查询是否区分大小写 */
   caseSensitive: boolean;
+  /** 逻辑清屏水位线 ID，仅展示大于该 ID 的日志 */
   minEntryId: number;
+  /** 是否暂停日志接收更新 */
   isPaused: boolean;
+  /** 暂停时刻冻结的最大条目 ID */
   pausedMaxId?: number | null;
+  /** 是否自动滚动到底部最新日志 */
   autoScroll: boolean;
+  /** 当前窗格的列显示格式配置 */
   formatting: FormattingOptions;
+  /** 视图内查找栏是否展开 */
   findOpen: boolean;
+  /** 视图内查找关键词 */
   findQuery: string;
+  /** 视图内查找是否启用正则 */
   findRegex: boolean;
+  /** 视图内查找是否区分大小写 */
   findCaseSensitive: boolean;
 }
 
+/** 二叉分屏布局树节点（叶子节点代表窗格，分支节点代表水平/垂直拆分） */
 export type SplitNode =
-  | { type: "leaf"; paneId: string }
   | {
+      /** 叶子节点标识 */
+      type: "leaf";
+      /** 关联的窗格 ID */
+      paneId: string;
+    }
+  | {
+      /** 拆分容器节点标识 */
       type: "split";
+      /** 拆分节点唯一 ID */
       id: string;
+      /** 拆分方向：horizontal 为左右拆分，vertical 为上下拆分 */
       direction: "horizontal" | "vertical";
+      /** 第一子节点的占比（0 ~ 1） */
       ratio: number;
+      /** 左侧或上侧子节点 */
       first: SplitNode;
+      /** 右侧或下侧子节点 */
       second: SplitNode;
     };
 
+/** 顶部标签页状态对象 */
 export interface LogcatTab {
+  /** 标签页唯一 ID */
   id: string;
+  /** 标签页标题 */
   title: string;
+  /** 是否为用户双击重命名的自定义标题 */
   customTitle?: boolean;
+  /** 该标签页内部的分屏树根节点 */
   root: SplitNode;
+  /** 当前聚焦的活动窗格 ID */
   activePaneId: string;
 }
 
+/** 全局应用设置 */
 export interface AppSettings {
+  /** 设置结构版本号，用于工作区升级迁移 */
   settingsVersion?: number;
+  /** 主题外观模式 */
   themeMode: ThemeMode;
+  /** 界面语言设置 */
   language: LanguageMode;
+  /** 日志区字体大小（px） */
   fontSize: number;
+  /** 单设备环形日志缓冲区上限（MB） */
   maxBufferMb: number;
+  /** 启用的 ADB 日志缓冲区列表（如 main/system/crash） */
   buffers: string[];
+  /** 新建标签页时默认填入的筛选语句 */
   defaultNewTabQuery: string;
+  /** 清屏时是否同时执行 adb logcat -c 清空设备缓冲 */
   clearDeviceOnClear: boolean;
+  /** 手动指定的 ADB 可执行文件路径，为空时自动探测 */
   adbPath: string;
+  /** 点击堆栈跳转时调用的外部编辑器命令模板 */
   externalEditorCmd: string;
+  /** Android 项目源码根目录（用于源码定位与包名自动探测） */
   projectRoot: string;
+  /** R8/ProGuard mapping.txt 文件路径（用于混淆堆栈还原） */
   mappingPath: string;
+  /** 深色主题下的日志级别配色 */
   darkColors: LogColorScheme;
+  /** 浅色主题下的日志级别配色 */
   lightColors: LogColorScheme;
 }
 
+/** 默认深色主题日志级别配色（对齐 IntelliJ New UI Dark） */
 export const DEFAULT_DARK_COLORS: LogColorScheme = {
   VERBOSE: { fg: "#9DA0A8", badgeBg: "#43454A", badgeFg: "#D0D2D8" },
   DEBUG: { fg: "#6897BB", badgeBg: "#253B56", badgeFg: "#6AA8F5" },
@@ -214,6 +366,7 @@ export const DEFAULT_DARK_COLORS: LogColorScheme = {
   ASSERT: { fg: "#FF6B68", badgeBg: "#611F24", badgeFg: "#FF8785" },
 };
 
+/** 默认浅色主题日志级别配色（对齐 IntelliJ New UI Light） */
 export const DEFAULT_LIGHT_COLORS: LogColorScheme = {
   VERBOSE: { fg: "#5A5D65", badgeBg: "#E6E8EC", badgeFg: "#4E5157" },
   DEBUG: { fg: "#1D5CC2", badgeBg: "#D9E8FC", badgeFg: "#174EA6" },
@@ -223,6 +376,7 @@ export const DEFAULT_LIGHT_COLORS: LogColorScheme = {
   ASSERT: { fg: "#A40E26", badgeBg: "#F7C5CA", badgeFg: "#8E0B1F" },
 };
 
+/** 应用初始默认设置 */
 export const DEFAULT_SETTINGS: AppSettings = {
   settingsVersion: 3,
   themeMode: "system",

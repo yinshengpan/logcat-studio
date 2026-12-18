@@ -1,21 +1,45 @@
+/**
+ * @file 全局设置弹窗组件。
+ * 管理界面语言、主题模式、字体大小、单设备缓冲上限、默认查询语句、ADB/编辑器/源码/R8 映射路径、
+ * ADB 日志缓冲区、各级别颜色方案以及日志自动折叠规则，支持草稿隔离编辑与一键恢复默认配色。
+ */
 import React, { useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { FolderOpen, Trash2, X } from "lucide-react";
 import { AppSettings, DEFAULT_DARK_COLORS, DEFAULT_LIGHT_COLORS, FoldRule, LogLevel } from "../../types";
 import { I18nMessages } from "../../i18n";
 
+/** SettingsModal 组件的入参定义。 */
 interface SettingsModalProps {
+  /** 国际化文案字典对象。 */
   t: I18nMessages;
+  /** 当前全局生效的应用设置对象。 */
   settings: AppSettings;
+  /** 当前全局生效的日志折叠规则列表。 */
   foldRules: FoldRule[];
+  /** 点击保存后回传更新后的应用设置。 */
   onSaveSettings: (next: AppSettings) => void;
+  /** 点击保存后回传更新后的折叠规则列表。 */
   onSaveFoldRules: (rules: FoldRule[]) => void;
+  /** 关闭弹窗的回调函数。 */
   onClose: () => void;
 }
 
+/** 支持订阅的 Android logcat 环形缓冲区列表。 */
 const ALL_BUFFERS = ["main", "system", "crash", "events", "radio"];
+/** 支持自定义前景色配色的标准 Logcat 日志级别列表。 */
 const LOG_LEVELS: LogLevel[] = ["VERBOSE", "DEBUG", "INFO", "WARN", "ERROR", "ASSERT"];
 
+/**
+ * 全局应用设置与折叠规则管理弹窗组件。
+ * @param props 组件属性
+ * @param props.t 国际化文案对象
+ * @param props.settings 当前应用设置
+ * @param props.foldRules 当前日志折叠规则列表
+ * @param props.onSaveSettings 保存应用设置回调
+ * @param props.onSaveFoldRules 保存折叠规则回调
+ * @param props.onClose 关闭弹窗回调
+ */
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   t,
   settings,
@@ -24,11 +48,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSaveFoldRules,
   onClose,
 }) => {
+  // 对嵌套对象（如 darkColors/lightColors/buffers）做深拷贝作为草稿，确保点击取消时不污染外部状态
   const [draft, setDraft] = useState<AppSettings>(() => JSON.parse(JSON.stringify(settings)));
+  // 复制折叠规则数组作为草稿，支持在保存前自由增删与开关规则
   const [rules, setRules] = useState<FoldRule[]>(() => foldRules.map((r) => ({ ...r })));
+  // 新增折叠规则输入框内容
   const [newRulePattern, setNewRulePattern] = useState("");
+  // 新增折叠规则匹配类型（Tag 匹配 / 消息包含 / 正则表达式）
   const [newRuleKind, setNewRuleKind] = useState<FoldRule["kind"]>("tag");
 
+  // 切换 ADB 缓冲区勾选状态；若全部取消则兜底保留 main，避免 logcat 启动参数为空
   const toggleBuffer = (buf: string) => {
     setDraft((prev) => {
       const has = prev.buffers.includes(buf);
@@ -37,6 +66,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
   };
 
+  // 打开系统文件选择器指定自定义 adb 可执行文件路径
   const browseAdb = async () => {
     const picked = await openDialog({ multiple: false, title: "Select adb executable" });
     if (typeof picked === "string") {
@@ -44,6 +74,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  // 打开系统文件选择器指定 R8/ProGuard mapping.txt 混淆映射文件（用于崩溃堆栈反混淆还原）
   const browseMapping = async () => {
     const picked = await openDialog({ multiple: false, title: "Select R8/ProGuard mapping.txt" });
     if (typeof picked === "string") {
@@ -51,6 +82,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  // 打开系统目录选择器指定本地项目源码根目录（用于点击堆栈文件名跳转源码）
   const browseProjectRoot = async () => {
     const picked = await openDialog({
       directory: true,
@@ -73,6 +105,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="modal-body" style={{ gap: 14 }}>
+          {/* 基础外观与性能：语言、主题、字号及单设备缓冲上限 */}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
             <div>
               <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
@@ -147,7 +180,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Default Query & ADB Path */}
+          {/* 默认新建标签页筛选条件与 ADB 路径配置 */}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
             <div>
               <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
@@ -181,7 +214,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* External Editor & Project Source Root */}
+          {/* 外部编辑器命令、项目源码根目录与 R8 混淆映射文件配置 */}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
             <div>
               <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
@@ -233,7 +266,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Buffers & Behavior */}
+          {/* ADB 日志缓冲区与清空设备日志行为配置 */}
           <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center" }}>
             <span style={{ fontSize: 12, fontWeight: 600 }}>{t.adbBuffersLabel}</span>
             {ALL_BUFFERS.map((buf) => (
@@ -258,7 +291,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </label>
           </div>
 
-          {/* Level Colors */}
+          {/* 各日志级别在暗色/亮色主题下的文字前景色配置 */}
           <div>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
               <span style={{ fontSize: 12, fontWeight: 600 }}>{t.levelColorsLabel}</span>
@@ -326,7 +359,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Fold Lines Rules */}
+          {/* 重复/冗余日志自动折叠规则配置 */}
           <div>
             <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
               {t.foldRulesLabel}

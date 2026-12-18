@@ -1,19 +1,43 @@
+/**
+ * @file 包名别名映射管理弹窗组件。
+ * 用于创建、删除自定义包名别名（如 `mine`、`eu`、`us`），并绑定具体的包名或通配符表达式；
+ * 支持从在线设备实时拉取已安装应用包名，并与当前日志中出现过的包名合并去重后供快捷勾选。
+ */
 import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { DeviceInfo, PackageAliases } from "../../types";
 import { I18nMessages } from "../../i18n";
 
+/** PackageAliasesModal 组件的入参定义。 */
 interface PackageAliasesModalProps {
+  /** 国际化文案字典对象。 */
   t: I18nMessages;
+  /** 当前全局保存的包名别名映射表。 */
   aliases: PackageAliases;
+  /** 当前活动窗格关联的设备信息（用于判断是否可查询已安装包名）。 */
   activeDevice?: DeviceInfo;
+  /** 当前日志缓冲区中已观测到出现过的所有包名列表。 */
   seenPackages: string[];
+  /** 保存别名映射表的回调函数。 */
   onSave: (next: PackageAliases) => void;
+  /** 保存并立即将指定别名填入当前窗格筛选框的回调函数。 */
   onApplyAliasFilter: (aliasKey: string) => void;
+  /** 关闭弹窗的回调函数。 */
   onClose: () => void;
 }
 
+/**
+ * 包名别名配置与管理弹窗组件。
+ * @param props 组件属性
+ * @param props.t 国际化文案对象
+ * @param props.aliases 当前别名映射配置
+ * @param props.activeDevice 当前选中设备
+ * @param props.seenPackages 日志中出现过的包名列表
+ * @param props.onSave 保存配置回调
+ * @param props.onApplyAliasFilter 保存并应用别名筛选回调
+ * @param props.onClose 关闭弹窗回调
+ */
 export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
   t,
   aliases,
@@ -23,19 +47,27 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
   onApplyAliasFilter,
   onClose,
 }) => {
+  // 深拷贝别名配置作为本地草稿，并确保内置保留别名 `mine` 始终存在
   const [draft, setDraft] = useState<PackageAliases>(() => {
     const copy: PackageAliases = { mine: [], ...aliases };
     return Object.fromEntries(Object.entries(copy).map(([k, v]) => [k, [...v]]));
   });
+  // 当前正在编辑的别名键名
   const [selectedAlias, setSelectedAlias] = useState<string>(
     Object.keys(aliases)[0] || "mine"
   );
+  // 新增别名输入框文本
   const [newAliasName, setNewAliasName] = useState("");
+  // 手动添加包名/通配符输入框文本
   const [manualPkgInput, setManualPkgInput] = useState("");
+  // 通过 ADB 从在线设备获取的已安装包名列表
   const [devicePackages, setDevicePackages] = useState<string[]>([]);
+  // 候选包名列表搜索关键字
   const [pkgSearch, setPkgSearch] = useState("");
+  // 是否正在请求设备已安装包名列表
   const [loadingPkgs, setLoadingPkgs] = useState(false);
 
+  // 仅当设备在线且非离线导入文件时，调用 Rust 后端 `pm list packages` 获取完整包名列表
   const loadDevicePackages = async () => {
     if (!activeDevice || activeDevice.isOfflineFile || activeDevice.state !== "device") return;
     setLoadingPkgs(true);
@@ -45,7 +77,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
       });
       setDevicePackages(pkgs);
     } catch {
-      // fallback to seenPackages
+      // 获取失败时静默回退，仅展示日志中已出现过的包名列表 (seenPackages)
     } finally {
       setLoadingPkgs(false);
     }
@@ -55,6 +87,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
     loadDevicePackages();
   }, [activeDevice?.serial]);
 
+  // 合并日志观测包名与设备已安装包名并按字典序去重排序
   const allKnownPackages = Array.from(
     new Set([...seenPackages, ...devicePackages])
   ).sort();
@@ -64,6 +97,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
 
   const currentTargets = draft[selectedAlias] || [];
 
+  // 在当前选中别名的目标列表中添加或移除指定包名
   const togglePackageInSelected = (pkg: string) => {
     setDraft((prev) => {
       const list = prev[selectedAlias] || [];
@@ -75,6 +109,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
     });
   };
 
+  // 清洗别名标识（仅允许字母、数字、下划线和连字符）以避免破坏查询语法解析
   const addNewAlias = () => {
     const clean = newAliasName.trim().replace(/[^a-zA-Z0-9_-]/g, "");
     if (!clean) return;
@@ -101,7 +136,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "210px 1fr", gap: 12, minHeight: 330 }}>
-            {/* Left Alias List */}
+            {/* 左侧别名列表面板 */}
             <div
               style={{
                 border: "1px solid var(--border-subtle)",
@@ -169,7 +204,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
               </div>
             </div>
 
-            {/* Right Package Mapping */}
+            {/* 右侧包名映射配置面板 */}
             <div
               style={{
                 border: "1px solid var(--border-subtle)",
@@ -198,7 +233,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
                 </button>
               </div>
 
-              {/* Manual Entry */}
+              {/* 手动输入包名或通配符 */}
               <div style={{ display: "flex", gap: 6 }}>
                 <input
                   className="ij-input mono"
@@ -228,7 +263,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
                 </button>
               </div>
 
-              {/* Bound Chips */}
+              {/* 当前别名已绑定的包名标签（点击 X 可解绑） */}
               <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
                 {currentTargets.length === 0 ? (
                   <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
@@ -263,7 +298,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
 
               <div className="popup-divider" />
 
-              {/* Search Device Packages */}
+              {/* 搜索并勾选设备已安装或日志中出现过的包名 */}
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <input
                   className="ij-input"

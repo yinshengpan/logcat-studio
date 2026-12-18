@@ -1,15 +1,28 @@
+/**
+ * @file 国际化（i18n）文案与语言解析模块
+ * 提供中/英双语界面文案字典，以及结合系统语言自动推导实际显示语言的工具函数。
+ */
+
 import { LanguageMode } from "./types";
 
+/** 实际解析后的界面语言标识 */
 export type ResolvedLang = "zh" | "en";
 
+/**
+ * 将用户语言设置解析为具体的展示语言（中文或英文）。
+ * 当设置为 `"auto"` 时根据浏览器/系统语言前缀自动回退。
+ * @param mode 用户配置的语言模式
+ * @returns 解析后的语言标识 `"zh"` 或 `"en"`
+ */
 export function resolveLanguage(mode: LanguageMode | undefined): ResolvedLang {
   if (mode === "zh" || mode === "en") return mode;
   return navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
 }
 
+/** 界面英文与简体中文双语词典 */
 export const I18N = {
   en: {
-    // Top bar
+    // 顶部标签栏
     newTabTitle: "New Logcat Tab (Cmd+T)",
     closeTabTitle: "Close Tab (Cmd+W)",
     aliasesBtn: "Aliases",
@@ -20,7 +33,7 @@ export const I18N = {
     themeToggleTitle: (mode: string) => `Theme: ${mode} (click to cycle)`,
     settingsTitle: "Logcat Settings (Cmd+,)",
 
-    // Pane header
+    // 分屏窗格头部
     noDevices: "No connected devices",
     wifiAdbTitle: "Connect Wi-Fi ADB Device",
     aliasGroupTitle: "Quick switch package alias filters (package:mine, package:eu, package:us)",
@@ -29,7 +42,7 @@ export const I18N = {
     configureAliasesTip: "Configure Package Aliases (mine, eu, us...)",
     closeSplitTitle: "Close Split Pane",
 
-    // QueryBar
+    // 查询筛选栏
     filterHistoryTitle: "Filter History & Favorites",
     queryPlaceholder: "Filter logs (e.g. package:mine package:eu tag:OkHttp level:warn -tag:Chatty)",
     filteredLinesTip: "Filtered lines",
@@ -44,7 +57,7 @@ export const I18N = {
     toggleFavTip: "Toggle Favorite",
     removeTip: "Remove",
 
-    // Autocomplete details
+    // 自动补全说明
     acKeyDesc: {
       package: "Filter by package or alias (mine, eu, us...)",
       tag: "Filter by log tag",
@@ -64,7 +77,7 @@ export const I18N = {
     acLogTag: "Log tag",
     acProcessName: "Process name",
 
-    // Left toolbar
+    // 左侧工具栏
     clearLogcat: "Clear Logcat (Cmd+K)",
     pauseLogcat: "Pause Logcat",
     resumeLogcat: "Resume Logcat",
@@ -97,7 +110,7 @@ export const I18N = {
     exportTxt: "Export as .txt...",
     importLogcat: "Import .logcat File...",
 
-    // Find bar
+    // 视图内查找栏
     findPlaceholder: "Find in view...",
     findZeroResults: "0 results",
     prevMatch: "Previous Match (Shift+Enter)",
@@ -106,7 +119,7 @@ export const I18N = {
     closeFindTip: "Close Find (Esc)",
     querySyntaxError: "Query syntax error:",
 
-    // Viewport & context menu
+    // 日志视口与右键菜单
     noMatchingLogs: "No matching logcat entries.",
     deviceUnauthorizedBanner:
       "USB debugging unauthorized: Please check your phone screen and tap 'Allow USB debugging'.",
@@ -163,7 +176,7 @@ export const I18N = {
     toastBoundAlias: (pkg: string, alias: string) => `Bound ${pkg} → package:${alias}`,
     toastFoldingTag: (tag: string) => `Folding Tag "${tag}"`,
 
-    // Status bar
+    // 底部状态栏
     adbReady: "ADB Ready",
     adbNotFound: "ADB Not Found (check Settings)",
     devicesOnline: (n: number) => `Devices: ${n} online`,
@@ -172,7 +185,7 @@ export const I18N = {
     bufferStats: (used: string, max: number) => `Buffer: ${used} / ${max} MB`,
     themeStatus: (m: string) => `Theme: ${m}`,
 
-    // Modals
+    // 通用弹窗按钮与提示
     cancel: "Cancel",
     close: "Close",
     ok: "OK",
@@ -181,7 +194,7 @@ export const I18N = {
     refresh: "Refresh",
     loading: "Loading...",
 
-    // Modify Views Modal
+    // 自定义视图格式弹窗
     modifyViewsTitle: "Configure Logcat Formatting Options",
     timestamp: "Timestamp",
     tsDateTime: "Date and Time (YYYY-MM-DD HH:mm:ss.SSS)",
@@ -195,7 +208,7 @@ export const I18N = {
     showRepeatedPkgs: "Show repeated package names",
     previewLabel: "Preview",
 
-    // Package Aliases Modal
+    // 包名别名管理弹窗
     aliasesModalTitle: "Package Aliases (package:mine / package:eu / package:us)",
     aliasesModalDesc:
       "Configure aliases so you can type package:mine, package:eu, or package:us in any Logcat query (wildcards like com.app.eu* supported).",
@@ -211,7 +224,7 @@ export const I18N = {
     noMatchingPkgs: "No matching packages found.",
     saveAliases: "Save Aliases",
 
-    // Settings Modal
+    // 设置弹窗
     settingsModalTitle: "Logcat Settings",
     languageLabel: "Language / 语言",
     langAuto: "Auto (Follow System)",
@@ -242,7 +255,7 @@ export const I18N = {
     noFoldRules: 'No folding rules. Right-click any log line → "Fold Lines Like This".',
     saveSettings: "Save Settings",
 
-    // Wi-Fi Modal
+    // Wi-Fi ADB 连接弹窗
     wifiModalTitle: "Connect Device over Wi-Fi (ADB)",
     adbConnectLabel: "ADB Connect (IP:Port)",
     connectBtn: "Connect",
@@ -250,7 +263,7 @@ export const I18N = {
     pairBtn: "Pair",
     pairCodePlaceholder: "6-digit code",
 
-    // Screenshot / JSON Modals
+    // 截屏与 JSON/堆栈还原弹窗
     screenshotTitle: (m: string) => `Screenshot — ${m}`,
     copyClipboard: "Copy to Clipboard",
     savePng: "Save PNG...",
@@ -267,7 +280,7 @@ export const I18N = {
     copiedBtn: "Copied!",
   },
   zh: {
-    // Top bar
+    // 顶部标签栏
     newTabTitle: "新建 Logcat 标签页 (Cmd+T)",
     closeTabTitle: "关闭标签页 (Cmd+W)",
     aliasesBtn: "包名别名",
@@ -278,7 +291,7 @@ export const I18N = {
     themeToggleTitle: (mode: string) => `主题: ${mode}（点击切换）`,
     settingsTitle: "Logcat 设置 (Cmd+,)",
 
-    // Pane header
+    // 分屏窗格头部
     noDevices: "未连接设备",
     wifiAdbTitle: "通过 Wi-Fi 连接 ADB 设备",
     aliasGroupTitle: "快速切换包名别名筛选 (package:mine, package:eu, package:us)",
@@ -287,7 +300,7 @@ export const I18N = {
     configureAliasesTip: "配置包名别名 (mine, eu, us...)",
     closeSplitTitle: "关闭分屏",
 
-    // QueryBar
+    // 查询筛选栏
     filterHistoryTitle: "筛选历史与收藏",
     queryPlaceholder: "筛选日志（例如 package:mine package:eu tag:OkHttp level:warn -tag:Chatty）",
     filteredLinesTip: "已筛选行数",
@@ -302,7 +315,7 @@ export const I18N = {
     toggleFavTip: "收藏 / 取消收藏",
     removeTip: "删除",
 
-    // Autocomplete details
+    // 自动补全说明
     acKeyDesc: {
       package: "按包名或别名筛选 (mine, eu, us...)",
       tag: "按日志 Tag 筛选",
@@ -322,7 +335,7 @@ export const I18N = {
     acLogTag: "日志 Tag",
     acProcessName: "进程名",
 
-    // Left toolbar
+    // 左侧工具栏
     clearLogcat: "清空日志 (Cmd+K)",
     pauseLogcat: "暂停接收日志",
     resumeLogcat: "恢复接收日志",
@@ -355,7 +368,7 @@ export const I18N = {
     exportTxt: "导出为纯文本 .txt...",
     importLogcat: "导入 .logcat 文件...",
 
-    // Find bar
+    // 视图内查找栏
     findPlaceholder: "在当前日志中查找...",
     findZeroResults: "0 条匹配",
     prevMatch: "上一个匹配 (Shift+Enter)",
@@ -364,7 +377,7 @@ export const I18N = {
     closeFindTip: "关闭查找 (Esc)",
     querySyntaxError: "查询语法错误:",
 
-    // Viewport & context menu
+    // 日志视口与右键菜单
     noMatchingLogs: "暂无匹配的日志记录。",
     deviceUnauthorizedBanner:
       "设备未授权 USB 调试：请在手机屏幕上勾选并点击「允许 USB 调试」。",
@@ -421,7 +434,7 @@ export const I18N = {
     toastBoundAlias: (pkg: string, alias: string) => `已绑定 ${pkg} → package:${alias}`,
     toastFoldingTag: (tag: string) => `已添加折叠规则 Tag "${tag}"`,
 
-    // Status bar
+    // 底部状态栏
     adbReady: "ADB 就绪",
     adbNotFound: "未找到 ADB（请在设置中配置）",
     devicesOnline: (n: number) => `在线设备: ${n} 台`,
@@ -430,7 +443,7 @@ export const I18N = {
     bufferStats: (used: string, max: number) => `缓存: ${used} / ${max} MB`,
     themeStatus: (m: string) => `主题: ${m}`,
 
-    // Modals
+    // 通用弹窗按钮与提示
     cancel: "取消",
     close: "关闭",
     ok: "确定",
@@ -439,7 +452,7 @@ export const I18N = {
     refresh: "刷新",
     loading: "加载中...",
 
-    // Modify Views Modal
+    // 自定义视图格式弹窗
     modifyViewsTitle: "配置 Logcat 显示格式",
     timestamp: "时间戳 (Timestamp)",
     tsDateTime: "日期与时间 (YYYY-MM-DD HH:mm:ss.SSS)",
@@ -453,7 +466,7 @@ export const I18N = {
     showRepeatedPkgs: "显示连续重复的包名",
     previewLabel: "实时预览",
 
-    // Package Aliases Modal
+    // 包名别名管理弹窗
     aliasesModalTitle: "包名别名管理 (package:mine / package:eu / package:us)",
     aliasesModalDesc:
       "配置别名后，可在任意筛选框直接使用 package:mine、package:eu、package:us（支持如 com.app.eu* 通配符与多包名绑定）。",
@@ -469,7 +482,7 @@ export const I18N = {
     noMatchingPkgs: "未找到匹配的包名。",
     saveAliases: "保存别名",
 
-    // Settings Modal
+    // 设置弹窗
     settingsModalTitle: "Logcat 设置",
     languageLabel: "界面语言 / Language",
     langAuto: "自动跟随系统",
@@ -500,7 +513,7 @@ export const I18N = {
     noFoldRules: "暂无折叠规则，可在任意日志行右键选择「折叠此类日志」。",
     saveSettings: "保存设置",
 
-    // Wi-Fi Modal
+    // Wi-Fi ADB 连接弹窗
     wifiModalTitle: "通过 Wi-Fi 连接设备 (ADB)",
     adbConnectLabel: "ADB 无线连接 (IP:端口)",
     connectBtn: "连接",
@@ -508,7 +521,7 @@ export const I18N = {
     pairBtn: "配对",
     pairCodePlaceholder: "6 位配对码",
 
-    // Screenshot / JSON Modals
+    // 截屏与 JSON/堆栈还原弹窗
     screenshotTitle: (m: string) => `设备截屏 — ${m}`,
     copyClipboard: "复制到剪贴板",
     savePng: "保存 PNG...",
@@ -526,4 +539,5 @@ export const I18N = {
   },
 };
 
+/** 单语国际化文案字典结构类型 */
 export type I18nMessages = typeof I18N.en;

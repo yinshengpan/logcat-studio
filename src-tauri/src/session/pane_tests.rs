@@ -1,5 +1,8 @@
+//! 窗格查询求值、增量缓存与崩溃汇总逻辑的单元测试模块。
+
 use super::*;
 
+/// 构造一条按索引轮换日志级别和 Tag 的测试用 `LogEntry`。
 fn entry(i: usize) -> LogEntry {
     let level = match i % 5 {
         0 => LogLevel::Error,
@@ -29,8 +32,10 @@ fn entry(i: usize) -> LogEntry {
     }
 }
 
+/// 展示槽位的关键字段快照类型：`(entry_id, folded_count, folded_label)`。
 type Snapshot = Vec<(u64, usize, Option<String>)>;
 
+/// 提取 `PaneCache::display_slots` 的简化快照，用于与全量重建结果做精确对比。
 fn snapshot(cache: &PaneCache) -> Snapshot {
     cache
         .display_slots
@@ -39,6 +44,7 @@ fn snapshot(cache: &PaneCache) -> Snapshot {
         .collect()
 }
 
+/// 使用固定时间戳和空别名字典触发一次 `evaluate_pane` 求值，简化测试调用。
 fn eval(
     cache: &mut PaneCache,
     store: &StreamStore,
@@ -61,8 +67,8 @@ fn eval(
     )
 }
 
-/// The incremental update path (append + front eviction) must always produce exactly what a
-/// from-scratch rebuild over the same store produces.
+/// 测试意图：验证增量更新路径（尾部追加 + 头部淘汰）在多种查询、批量步长及折叠规则下，
+/// 产出的展示槽位与统计结果必须与全新缓存全量重建的结果完全一致。
 #[test]
 fn incremental_display_slots_match_full_rebuild() {
     let fold_net = Some(vec![FoldRuleInput {
@@ -82,7 +88,7 @@ fn incremental_display_slots_match_full_rebuild() {
 
     for (query, folds) in &cases {
         for batch in [1usize, 7, 33] {
-            // Capacity of ~40 entries => the ring evicts from the front during the run.
+            // 缓冲区容量设为约 40 条日志，确保在写入 250 条的过程中持续触发环形缓冲区头部淘汰
             let mut store = StreamStore::new("t".into(), false, entry_bytes * 40);
             let mut incremental = PaneCache::default();
             for i in 0..250 {
@@ -109,6 +115,8 @@ fn incremental_display_slots_match_full_rebuild() {
     }
 }
 
+/// 测试意图：验证环形缓冲区发生头部淘汰后，`evaluate_pane` 能正确上报 `front_evicted` 数量，
+/// 并清除缓存中已过期失效的旧槽位。
 #[test]
 fn eviction_reports_front_evicted_and_drops_stale_slots() {
     let entry_bytes = entry(0).approx_bytes();
@@ -130,6 +138,8 @@ fn eviction_reports_front_evicted_and_drops_stale_slots() {
     assert_eq!(second.filtered_count, store.entries.len());
 }
 
+/// 测试意图：验证 `is_process_death_hint` 能准确识别 `ActivityManager` 的进程死亡/强杀日志，
+/// 且不会误判进程启动日志或其他 Tag 的日志。
 #[test]
 fn process_death_hint_detects_activity_manager_lines() {
     let mut e = entry(0);
@@ -145,6 +155,7 @@ fn process_death_hint_detects_activity_manager_lines() {
     assert!(!is_process_death_hint(&e));
 }
 
+/// 测试意图：验证 `StreamStatusEvent` 序列化为 JSON 时字段名符合 camelCase 约定且 `None` 消息序列化为 `null`。
 #[test]
 fn stream_status_event_serializes_camel_case() {
     let ev = stream_status_event("dev-1", "reconnecting", Some("boom".into()), 3);
@@ -158,6 +169,7 @@ fn stream_status_event_serializes_camel_case() {
     assert!(none["message"].is_null());
 }
 
+/// 测试意图：验证设备断线重连退避延迟按指数增长并在 10 秒处封顶。
 #[test]
 fn reconnect_delay_backs_off_and_caps() {
     let ms = |a| reconnect_delay(a).as_millis() as u64;
@@ -170,6 +182,7 @@ fn reconnect_delay_backs_off_and_caps() {
     assert!(ms(0) <= ms(1));
 }
 
+/// 测试意图：验证崩溃分类、单行摘要提取及 `collect_pane_crashes` 对 Java 崩溃、ANR 和 Native 崩溃的处理结果。
 #[test]
 fn crash_summary_classifies_summarizes_and_collects() {
     let mut store = StreamStore::new("t".into(), false, 1024 * 1024);

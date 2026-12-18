@@ -1,5 +1,16 @@
+//! 实时日志流采集与设备监听模块。
+//!
+//! 负责后台轮询已连接设备列表（[`start_device_watcher`]）、按需启动实时 logcat 读取与进程跟踪任务
+//! （[`ensure_stream_started`]），以及处理断线重连退避、重复日志去重、批量提交和进程启停事件合成。
+
 use super::*;
 
+/// 启动后台设备监听任务，每 1.5 秒轮询一次在线 ADB 设备并合并离线设备列表。
+///
+/// 仅当序列化后的设备列表快照发生变化时才向前端发送 `devices-changed` 事件，避免无效重绘。
+///
+/// # 并发注意点
+/// 先释放 `prop_cache` 锁后再获取 `offline_devices` 锁，避免同时持有两把互斥锁。
 pub fn start_device_watcher(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut last_snapshot = String::new();
@@ -8,6 +19,7 @@ pub fn start_device_watcher(app: AppHandle) {
             if let Some(adb) = state.get_adb_path().await {
                 let mut cache = state.prop_cache.lock().await;
                 if let Ok(mut devs) = list_devices(&adb, &mut cache).await {
+                    // 在获取 offline_devices 锁前显式释放 prop_cache，避免锁嵌套。
                     drop(cache);
                     let offline = state.offline_devices.lock().await.clone();
                     devs.extend(offline);
@@ -24,6 +36,20 @@ pub fn start_device_watcher(app: AppHandle) {
     });
 }
 
+/// 确保指定设备与缓冲区的日志流已启动；若已存在则直接复用，否则创建存储并拉起读取及进程跟踪任务。
+///
+/// # 参数
+/// - `app`: Tauri 应用句柄，用于向前端广播流状态与更新事件
+/// - `state`: 全局应用状态
+/// - `serial`: 设备序列号或 `offline://` 开头的离线流标识
+/// - `buffers`: 订阅的 logcat 缓冲区列表（为空时默认 `main`、`system`、`crash`）
+///
+/// # 返回值
+/// 成功返回规范化后的 `stream_key`；若离线流不存在或未找到 ADB 可执行文件则返回错误信息。
+///
+/// # 并发注意点
+/// 采用双重检查锁定：先短持有 `state.streams` 检查是否已存在，完成参数校验与 `StreamStore` 初始化后再重新加锁插入，
+/// 防止在解析 ADB 路径期间长时间占用 `streams` 锁。
 pub async fn ensure_stream_started(
     app: &AppHandle,
     state: &AppState,
@@ -39,6 +65,7 @@ pub async fn ensure_stream_started(
     } else {
         buffers
     };
+    // 对缓冲区名称排序并去重，保证同一组缓冲区无论传入顺序如何都映射到相同的 stream_key。
     norm_buffers.sort();
     norm_buffers.dedup();
     let stream_key = if serial.starts_with("offline://") {
@@ -76,6 +103,7 @@ pub async fn ensure_stream_started(
 
     {
         let mut streams = state.streams.lock().await;
+        // 二次检查：防止并发调用在释放首次锁期间重复创建同一路流。
         if streams.contains_key(&stream_key) {
             return Ok(stream_key);
         }
@@ -105,6 +133,16 @@ pub async fn ensure_stream_started(
     Ok(stream_key)
 }
 
+/// 启动后台 `adb logcat` 读取任务，持续解析日志流并支持断线重连与增量去重。
+///
+/// # 参数
+/// - `app`: Tauri 应用句柄
+/// - `adb_path`: ADB 可执行文件路径
+/// - `serial`: 目标设备序列号
+/// - `buffers`: 需要采集的 logcat 缓冲区列表
+/// - `stream_key`: 对应的流唯一标识
+/// - `store`: 共享日志存储 [`StreamStore`]
+/// - `cancel_rx`: 取消信号接收端，收到 `true` 时立即终止子进程并退出任务
 pub(super) fn spawn_logcat_reader(
     app: AppHandle,
     adb_path: PathBuf,
@@ -130,7 +168,7 @@ pub(super) fn spawn_logcat_reader(
             }
 
             if !epoch_probed {
-                // Probe once: older Android builds reject `-v epoch`; only then fall back to `-v long`.
+                // 仅探测一次：较老的 Android 版本不支持 `-v epoch`，确认语法错误后再回退到 `-v long`。
                 match run_adb_capture(
                     &adb_path,
                     &["-s", &serial, "logcat", "-d", "-t", "1", "-v", "long", "-v", "epoch"],
@@ -147,7 +185,7 @@ pub(super) fn spawn_logcat_reader(
                             use_epoch = false;
                             epoch_probed = true;
                         }
-                        // Otherwise (device offline etc.) retry the probe on next reconnect.
+                        // 其他错误（如设备离线等）保留未探测状态，待下次重连时重新探测。
                     }
                 }
             }
@@ -196,7 +234,7 @@ pub(super) fn spawn_logcat_reader(
                 continue;
             };
 
-            // Drain stderr so adb errors (device offline, unauthorized, ...) can be surfaced.
+            // 持续排空 stderr 以防止子进程管道写满阻塞，同时记录最后一行错误文本（如设备离线、未授权）供断线提示使用。
             let stderr_last: Arc<std::sync::Mutex<String>> =
                 Arc::new(std::sync::Mutex::new(String::new()));
             if let Some(stderr) = child.stderr.take() {
@@ -217,7 +255,7 @@ pub(super) fn spawn_logcat_reader(
             let mut skipping_dups = !first_connect && last_seen_epoch.is_some();
             if first_connect {
                 first_connect = false;
-                // Seed initial pid map before emitting initial burst
+                // 在推送首批日志前先拉取一次初始进程表，避免初期日志缺失包名和进程名。
                 let initial_map = fetch_process_map(&adb_path, &serial).await;
                 let mut guard = store.lock().await;
                 guard.pid_map = initial_map;
@@ -228,6 +266,7 @@ pub(super) fn spawn_logcat_reader(
             let mut assembler = LogcatStreamAssembler::default();
             let mut pending_batch: Vec<LogEntry> = Vec::with_capacity(64);
             let mut announced = false;
+            // 每 25ms 周期性刷出累积批次与空闲多行日志，兼顾低延迟展示与减少锁/IPC 频率。
             let mut flush_tick = tokio::time::interval(Duration::from_millis(25));
             flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -246,7 +285,7 @@ pub(super) fn spawn_logcat_reader(
                             let ts = (idle_entry.timestamp_sec, idle_entry.timestamp_nanos);
                             if skipping_dups {
                                 if last_seen_epoch.is_some_and(|last| ts <= last) {
-                                    // skip duplicate from device buffer on reconnect
+                                    // 重连后 adb logcat 会重放设备环形缓冲中的历史日志，跳过不晚于上次时间戳的重复条目。
                                 } else {
                                     skipping_dups = false;
                                     last_seen_epoch = Some(ts);
@@ -312,12 +351,14 @@ pub(super) fn spawn_logcat_reader(
             if *cancel_rx.borrow() {
                 break;
             }
+            // 短暂等待 stderr 读取协程收尾，确保在读取错误信息前已捕获子进程退出前的最后一行输出。
             tokio::time::sleep(Duration::from_millis(60)).await;
             let err_msg = stderr_last
                 .lock()
                 .ok()
                 .map(|g| g.clone())
                 .filter(|s| !s.is_empty());
+            // 若本次连接曾成功输出过日志（announced），重连计数重置为 1，从最短退避重新开始。
             attempt = if announced { 1 } else { attempt.saturating_add(1) };
             let state = if err_msg.is_some() { "error" } else { "reconnecting" };
             emit_stream_status(&app, &stream_key, state, err_msg, attempt);
@@ -326,12 +367,13 @@ pub(super) fn spawn_logcat_reader(
     });
 }
 
-/// Exponential backoff: 1.2s, 2.4s, 4.8s, 9.6s, then capped at 10s.
+/// 计算断线重连的指数退避时长：依次为 1.2s、2.4s、4.8s、9.6s，最高上限 10s。
 pub(super) fn reconnect_delay(attempt: u32) -> Duration {
     let exp = attempt.saturating_sub(1).min(4);
     Duration::from_millis(1200u64.saturating_mul(1u64 << exp).min(10_000))
 }
 
+/// 构造流状态变更事件载荷 [`StreamStatusEvent`]。
 pub(super) fn stream_status_event(
     stream_key: &str,
     state: &str,
@@ -346,6 +388,7 @@ pub(super) fn stream_status_event(
     }
 }
 
+/// 向前端广播 `stream-status` 事件，通知连接中、流传输中、重连中或错误状态。
 pub(super) fn emit_stream_status(
     app: &AppHandle,
     stream_key: &str,
@@ -359,6 +402,10 @@ pub(super) fn emit_stream_status(
     );
 }
 
+/// 将累积的一批日志原子写入 [`StreamStore`] 并通知前端刷新。
+///
+/// 若批次中出现未知 PID 或 `ActivityManager` 进程死亡线索，会触发 [`StreamStore::refresh_pids`]
+/// 唤醒进程跟踪器尽快刷新进程表。
 pub(super) async fn commit_batch(
     app: &AppHandle,
     stream_key: &str,
@@ -395,6 +442,11 @@ pub(super) async fn commit_batch(
     );
 }
 
+/// 启动后台进程跟踪任务，周期性或按需拉取设备进程映射表以维护进程生命周期与包名回填。
+///
+/// # 并发注意点
+/// `fetch_process_map` 在持有 `store` 锁之外执行，避免外部 `adb` 命令耗时阻塞日志主采集循环；
+/// 仅在回填最近条目、更新 `pid_map` 与插入生命周期分隔行时短时间加锁。
 pub(super) fn spawn_process_tracker(
     app: AppHandle,
     adb_path: PathBuf,
@@ -415,6 +467,7 @@ pub(super) fn spawn_process_tracker(
                     }
                 }
                 _ = refresh_pids.notified() => {
+                    // 收到未知 PID 或死亡线索通知后防抖 200ms，合并高频触发并等待设备端进程表更新落盘。
                     tokio::time::sleep(Duration::from_millis(200)).await;
                 }
                 _ = tokio::time::sleep(Duration::from_millis(2000)) => {}
@@ -430,6 +483,7 @@ pub(super) fn spawn_process_tracker(
             }
 
             let mut lifecycle_events = Vec::new();
+            // 仅在首次基线建立之后对比前后快照差值，避免把连接前早已存在的进程误报为“新启动”。
             if initialized {
                 for (&pid, name) in &new_map {
                     if !prev_map.contains_key(&pid) && is_app_process(name) {
@@ -483,7 +537,7 @@ pub(super) fn spawn_process_tracker(
 
             {
                 let mut guard = store.lock().await;
-                // Backfill recent entries that were missing package_name
+                // 回填近期因进程表尚未就绪而缺失 package_name 的日志条目；限制扫描最近 2000 条以控制锁持有时间。
                 let mut did_backfill = false;
                 for entry in guard.entries.iter_mut().rev().take(2000) {
                     if entry.package_name.is_empty() {
@@ -495,6 +549,7 @@ pub(super) fn spawn_process_tracker(
                     }
                 }
                 if did_backfill {
+                    // 递增回填版本号，使依赖包名过滤条件的前端面板缓存触发重算。
                     guard.backfill_version += 1;
                 }
                 for (pid, name) in &new_map {
@@ -521,15 +576,16 @@ pub(super) fn spawn_process_tracker(
     });
 }
 
-/// `ActivityManager` announces process deaths (`Process x (pid N) has died`, `Killing N:x/...`);
-/// use them to refresh the pid table right away instead of waiting for the 2s poll.
+/// `ActivityManager` 会输出进程终止日志（如 `Process x (pid N) has died`、`Killing N:x/...`）；
+/// 借此立即触发 PID 映射表刷新，无需被动等待 2 秒轮询周期。
 pub(super) fn is_process_death_hint(entry: &LogEntry) -> bool {
     entry.tag == "ActivityManager"
         && (entry.message.contains("has died") || entry.message.starts_with("Killing "))
 }
 
+/// 判断进程名是否为普通 Android 应用进程（排除内核线程 `[...]` 及无点号的底层原生守护进程）。
 pub(super) fn is_app_process(name: &str) -> bool {
     !name.starts_with('[') && name.contains('.')
 }
 
-// ---------------- Tauri Commands ----------------
+// ---------------- Tauri 命令 ----------------

@@ -1,25 +1,41 @@
+/**
+ * @file 应用前端入口模块
+ * 负责注册全局未捕获异常上报、提供根级 React 错误边界兜底渲染，并挂载主应用组件。
+ */
+
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import "./styles/intellij-new-ui.css";
 import App from "./App";
 
+/**
+ * 将前端运行时错误信息上报给 Tauri Rust 后端记录日志。
+ * @param msg 需要记录的错误描述信息
+ * @returns 无返回值
+ */
 function reportError(msg: string) {
   try {
     invoke("report_frontend_error", { message: msg }).catch(() => {});
   } catch {
-    // ignore outside Tauri
+    // 在非 Tauri 运行环境（如纯浏览器预览）下忽略调用异常
   }
 }
 
+// 捕获 React 渲染树之外的同步脚本错误与资源加载异常
 window.addEventListener("error", (ev) => {
   reportError(`window.error: ${ev.message} at ${ev.filename}:${ev.lineno}:${ev.colno}`);
 });
 
+// 捕获未处理的 Promise 拒绝异常，防止异步错误静默丢失
 window.addEventListener("unhandledrejection", (ev) => {
   reportError(`unhandledrejection: ${String(ev.reason)}`);
 });
 
+/**
+ * 根级 React 错误边界组件。
+ * 当子组件树发生未捕获的渲染异常时展示可读的错误堆栈页面，避免整个窗口白屏。
+ */
 class RootErrorBoundary extends React.Component<
   { children: React.ReactNode },
   { error: Error | null }
@@ -29,10 +45,12 @@ class RootErrorBoundary extends React.Component<
     this.state = { error: null };
   }
 
+  /** 将子组件抛出的异常转换为错误状态以触发降级界面渲染 */
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
 
+  /** 捕获渲染异常详情并同步上报至后端日志文件 */
   componentDidCatch(error: Error, info: React.ErrorInfo) {
     reportError(`ReactError: ${error.message}\n${error.stack || ""}\n${info.componentStack || ""}`);
   }
@@ -64,6 +82,7 @@ class RootErrorBoundary extends React.Component<
   }
 }
 
+// 初始化 React 18 根节点并启用严格模式挂载应用
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <RootErrorBoundary>

@@ -1,16 +1,29 @@
+//! 窗格查询求值、增量缓存维护、日志折叠分组、滚动条标记降采样及崩溃汇总模块。
+//!
+//! 负责将前端的查询条件与折叠规则编译并应用到 `StreamStore` 的环形缓冲区，
+//! 在保证与全量重建结果一致的前提下尽量走增量更新路径，并为虚拟列表提供按切片和按时间戳检索能力。
+
 use super::*;
 
+/// 已编译的日志折叠匹配规则类型。
 pub(super) enum CompiledFoldKind {
+    /// 按精确 Tag 匹配（内部存储为小写形式以实现大小写不敏感比对）。
     Tag(String),
+    /// 按消息体子串包含匹配（内部存储为小写形式）。
     Contains(String),
+    /// 按大小写不敏感的正则表达式同时匹配 Tag 或消息体。
     Regex(regex::Regex),
 }
 
+/// 单条已编译的折叠规则及其在界面上展示的折叠标签文本。
 pub(super) struct CompiledFoldRule {
     label: String,
     kind: CompiledFoldKind,
 }
 
+/// 将前端传入的折叠规则列表编译为可快速匹配的内部规则结构。
+///
+/// 会跳过未启用或模式为空的规则；无效的正则表达式也会被静默忽略，避免影响其他有效规则。
 pub(super) fn compile_fold_rules(rules: &[FoldRuleInput]) -> Vec<CompiledFoldRule> {
     let mut out = Vec::new();
     for r in rules {
@@ -41,6 +54,9 @@ pub(super) fn compile_fold_rules(rules: &[FoldRuleInput]) -> Vec<CompiledFoldRul
     out
 }
 
+/// 判断单条日志是否命中已编译的折叠规则，命中时返回首条匹配规则的展示标签。
+///
+/// 仅对普通日志条目（`EntryType::Log`）生效，系统分隔行等非日志条目不参与折叠。
 pub(super) fn match_fold_rule<'a>(entry: &LogEntry, compiled: &'a [CompiledFoldRule]) -> Option<&'a str> {
     if entry.entry_type != EntryType::Log {
         return None;
@@ -58,6 +74,12 @@ pub(super) fn match_fold_rule<'a>(entry: &LogEntry, compiled: &'a [CompiledFoldR
     None
 }
 
+/// 同步并求值指定窗格的查询过滤结果，返回总览统计、降采样滚动条标记及尾部最新条目。
+///
+/// - `pane_id`: 窗格唯一标识，对应 `AppState::pane_caches` 中的独立增量缓存。
+/// - `stream_key`: 绑定的日志流标识；若流尚不存在则返回空结果。
+/// - `min_entry_id` / `max_entry_id`: 可选的日志 ID 起止范围（用于时间冻结或局部窗口过滤）。
+/// - `fold_rules` / `expanded_fold_ids`: 连续同类日志折叠规则及用户手动展开的折叠首行 ID 集合。
 #[tauri::command]
 pub async fn sync_pane_query(
     state: tauri::State<'_, AppState>,
@@ -113,7 +135,10 @@ pub async fn sync_pane_query(
     ))
 }
 
-/// Pure cache maintenance + evaluation for one pane (separated from the Tauri command for testability).
+/// 针对单个窗格执行纯内存的缓存维护与查询求值（与 Tauri 命令解耦以便单元测试）。
+///
+/// 执行流程分为：全量重建判定 -> 环形缓冲区淘汰裁剪 -> `age:` 时间过滤增量维护 ->
+/// 新增日志增量扫描 -> 折叠规则分组生成 `display_slots` -> 滚动条标记与崩溃统计快照更新。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate_pane(
     cache: &mut PaneCache,
@@ -129,6 +154,7 @@ pub(super) fn evaluate_pane(
     fold_rules: Option<Vec<FoldRuleInput>>,
     expanded_fold_ids: Option<Vec<u64>>,
 ) -> QueryEvalResult {
+    // 任一影响过滤语义或底层数据的版本/参数发生变化时，必须清空缓存执行全量重建
     let needs_full_rebuild = cache.stream_key != stream_key
         || cache.query_str != query
         || cache.case_sensitive != case_sensitive
@@ -164,7 +190,7 @@ pub(super) fn evaluate_pane(
         }
     }
 
-    // Prune matched_ids evicted from ring buffer (ids are strictly increasing -> binary search)
+    // 裁剪已被环形缓冲区从头部淘汰的 matched_ids（entry id 严格递增，可用二分查找 O(log N) 定位分界点）
     let mut front_evicted_raw = 0usize;
     let mut slots_dirty = needs_full_rebuild;
     if let Some(front) = store.entries.front() {
@@ -184,13 +210,14 @@ pub(super) fn evaluate_pane(
         cache.matched_ids.clear();
     }
 
-    // Incremental `age:` maintenance once per second without recompiling query
+    // 对含 `age:` 的查询每秒最多执行一次增量重算，避免同一秒内重复全量或重编译查询
     if !needs_full_rebuild && cache.last_age_eval_sec != now_sec {
         if let Some(ref compiled) = cache.compiled {
             if compiled.has_age_filter {
                 cache.last_age_eval_sec = now_sec;
                 slots_dirty = true;
                 if compiled.has_negated_age {
+                    // 否定形式的 `-age:` 会随时间推移让原本不匹配的旧日志重新变成匹配，无法仅靠裁剪处理，必须重置扫描游标
                     cache.matched_ids.clear();
                     cache.display_slots.clear();
                     cache.last_scanned_id = 0;
@@ -207,7 +234,7 @@ pub(super) fn evaluate_pane(
         }
     }
 
-    // O(1) slice offset into VecDeque instead of scanning from front
+    // 利用连续自增的 entry id 直接计算 VecDeque 跳过偏移量，实现 O(1) 定位到未扫描起点
     let new_start = cache.matched_ids.len();
     if let Some(ref compiled) = cache.compiled {
         if let Some(front) = store.entries.front() {
@@ -229,7 +256,7 @@ pub(super) fn evaluate_pane(
         }
     }
 
-    // Build display_slots with consecutive FoldRule grouping
+    // 基于连续折叠规则（FoldRule）构建最终展示槽位 display_slots
     let fold_sig_parts: Vec<(String, String, String, bool)> = fold_rules
         .as_deref()
         .unwrap_or(&[])
@@ -255,6 +282,7 @@ pub(super) fn evaluate_pane(
             pattern.hash(&mut hasher);
             enabled.hash(&mut hasher);
         }
+        // 对已展开 ID 排序后再哈希，确保相同集合不会因传入顺序差异触发无效的折叠重建
         let mut expanded_sorted: Vec<u64> = expanded_set.iter().copied().collect();
         expanded_sorted.sort_unstable();
         expanded_sorted.hash(&mut hasher);
@@ -265,7 +293,7 @@ pub(super) fn evaluate_pane(
     let mut slots_changed = true;
 
     if compiled_folds.is_empty() {
-        // Without folding, display_slots maps 1:1 to matched_ids -> update incrementally.
+        // 未启用折叠规则时，display_slots 与 matched_ids 保持 1:1 映射，可直接走头部裁剪 + 尾部追加的增量路径
         let can_incremental = !slots_dirty
             && !folds_changed
             && cache.display_slots.len() == new_start + front_evicted_raw;
@@ -304,6 +332,7 @@ pub(super) fn evaluate_pane(
                 continue;
             };
             if let Some(label) = match_fold_rule(entry, &compiled_folds) {
+                // 用户显式展开的条目单独成行展示，不并入相邻折叠组
                 if expanded_set.contains(&eid) {
                     cache.display_slots.push_back(DisplaySlot {
                         entry_id: eid,
@@ -313,6 +342,7 @@ pub(super) fn evaluate_pane(
                     i += 1;
                     continue;
                 }
+                // 向后合并连续命中同一折叠标签且未被展开的条目为单个折叠槽位
                 let mut j = i + 1;
                 while j < len {
                     let next_id = cache.matched_ids[j];
@@ -348,14 +378,14 @@ pub(super) fn evaluate_pane(
     let front_evicted = if compiled_folds.is_empty() {
         front_evicted_raw
     } else if prev_first_slot_id != cache.display_slots.front().map(|s| s.entry_id) && front_evicted_raw > 0 {
-        // Signal cache shift conservatively on fold rebuild
+        // 启用折叠时一次淘汰可能引起首个折叠组计数和索引整体偏移，保守返回 usize::MAX 通知前端失效整页行缓存
         usize::MAX
     } else {
         0
     };
 
-    // Build bucket-downsampled scrollbar markers (<= 480 ticks) & stacktrace jump indices.
-    // Reuse the previous snapshot when display_slots did not change.
+    // 构建按桶降采样的滚动条标记（最多 480 个刻度）以及堆栈/崩溃跳转索引；
+    // 若 display_slots 未发生变化则直接复用上一次统计快照，跳过全量遍历。
     let total_display = cache.display_slots.len();
     let cached_stats = if slots_changed { None } else { cache.stats.clone() };
     let (markers, stacktrace_indices, err_cnt, warn_cnt, crash_cnt) = if let Some(s) = cached_stats {
@@ -396,6 +426,7 @@ pub(super) fn evaluate_pane(
                     let b_len = bucket_levels.len();
                     if b_len > 0 {
                         let b_idx = (idx * b_len) / total_display;
+                        // 同一桶内多个告警/错误竞争时保留最高级别（Error/Assert 优先于 Warn），避免高优先级故障标记被低级别覆盖
                         match bucket_levels[b_idx] {
                             Some((_, prev_lv)) if prev_lv >= lv => {}
                             _ => bucket_levels[b_idx] = Some((idx, lv)),
@@ -434,6 +465,7 @@ pub(super) fn evaluate_pane(
     cache.error_count = err_cnt;
     cache.warn_count = warn_cnt;
 
+    // 每次同步直接随返回值附带末尾最多 100 行，减少前端实时滚动到底部时的二次切片 IPC 请求
     let tail_start_index = total_display.saturating_sub(100);
     let tail_entries: Vec<DisplayRow> = cache.display_slots.range(tail_start_index..)
         .filter_map(|slot| {
@@ -463,6 +495,9 @@ pub(super) fn evaluate_pane(
     }
 }
 
+/// 按偏移量和条数分页读取指定窗格当前 `display_slots` 的展示行数据（供虚拟滚动列表按需加载）。
+///
+/// 若 `offset` 越界或窗格/流尚未就绪，返回空列表。
 #[tauri::command]
 pub async fn get_pane_slice(
     state: tauri::State<'_, AppState>,
@@ -499,6 +534,9 @@ pub async fn get_pane_slice(
     Ok(out)
 }
 
+/// 根据目标时间戳（秒 + 纳秒）在当前窗格有序 `display_slots` 中二分查找最接近的行索引。
+///
+/// 用于跨分屏时间同步跳转；若目标时间位于两条相邻日志之间，则选取时间差绝对值更小的一侧。
 #[tauri::command]
 pub async fn find_index_by_timestamp(
     state: tauri::State<'_, AppState>,
@@ -521,6 +559,7 @@ pub async fn find_index_by_timestamp(
         return Ok(None);
     }
 
+    // 统一换算为 i128 纳秒时间戳做单调比较，避免秒与纳秒跨进位时的边界判断复杂度
     let target = (target_sec as i128) * 1_000_000_000 + (target_nanos as i128);
     let slot_ts = |idx: usize| -> i128 {
         store
@@ -543,11 +582,13 @@ pub async fn find_index_by_timestamp(
     if idx >= slots.len() {
         return Ok(Some(slots.len() - 1));
     }
+    // 比较二分插入点前后两个邻近槽位，返回距离目标时间更近的索引
     let diff_prev = (target - slot_ts(idx - 1)).abs();
     let diff_curr = (slot_ts(idx) - target).abs();
     Ok(Some(if diff_prev <= diff_curr { idx - 1 } else { idx }))
 }
 
+/// 获取指定日志流当前已分配的最新条目 ID（即 `next_id - 1`）；流不存在时返回 `0`。
 #[tauri::command]
 pub async fn get_latest_entry_id(
     state: tauri::State<'_, AppState>,
@@ -561,6 +602,9 @@ pub async fn get_latest_entry_id(
     Ok(0)
 }
 
+/// 在当前窗格已过滤的展示槽位中执行窗格内搜索（Cmd/Ctrl+F），返回所有命中行的展示索引。
+///
+/// 会同时匹配 `message`、`tag` 与 `package_name`；支持普通子串或正则表达式及大小写开关。
 #[tauri::command]
 pub async fn find_in_pane(
     state: tauri::State<'_, AppState>,
@@ -577,6 +621,7 @@ pub async fn find_in_pane(
     let Some(store_arc) = store_opt else {
         return Ok(Vec::new());
     };
+    // 拷贝当前展示槽位 ID 后立即释放 pane_caches 锁，避免正则编译或扫描期间长期占用缓存锁
     let ids: Vec<u64> = {
         let caches = state.pane_caches.lock().await;
         caches
@@ -619,6 +664,7 @@ pub async fn find_in_pane(
     Ok(hits)
 }
 
+/// 获取指定日志流中已记录的 Tag、包名与进程名排序列表，用于查询输入框自动补全。
 #[tauri::command]
 pub async fn get_autocomplete_suggestions(
     state: tauri::State<'_, AppState>,
@@ -640,6 +686,7 @@ pub async fn get_autocomplete_suggestions(
     })
 }
 
+/// 根据日志 Tag 与消息体特征将崩溃条目分类为 `"anr"`、`"native_crash"` 或 `"java_crash"`。
 pub(super) fn classify_crash_kind(tag: &str, message: &str) -> &'static str {
     if message.contains("ANR in ") {
         "anr"
@@ -653,12 +700,17 @@ pub(super) fn classify_crash_kind(tag: &str, message: &str) -> &'static str {
     }
 }
 
+/// 从多行崩溃堆栈文本中提取最具代表性的单行摘要（最多 160 个字符，超出部分以 `…` 截断）。
+///
+/// 优先选取 `ANR in `、`Fatal signal `、`Caused by:`、`Reason:` 等根因行，
+/// 其次选取包含 `Exception` / `Error` 且非样板头的行，最后回退到首行非空文本。
 pub(super) fn summarize_crash_message(message: &str) -> String {
     let lines: Vec<&str> = message
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect();
+    // 跳过 `FATAL EXCEPTION:` / `Process:` / `at ` 等样板头部与堆栈帧，优先定位真正的异常描述行
     let best = lines
         .iter()
         .find(|l| {
@@ -680,6 +732,7 @@ pub(super) fn summarize_crash_message(message: &str) -> String {
         .or_else(|| lines.first())
         .copied()
         .unwrap_or("");
+    // 限制摘要长度以适配崩溃抽屉列表的单行紧凑展示（按 Unicode 字符数截断以免切碎多字节字符）
     const MAX_CHARS: usize = 160;
     if best.chars().count() > MAX_CHARS {
         let mut s: String = best.chars().take(MAX_CHARS - 1).collect();
@@ -690,9 +743,11 @@ pub(super) fn summarize_crash_message(message: &str) -> String {
     }
 }
 
+/// 遍历窗格当前的 `display_slots`，汇总所有未折叠的崩溃/ANR 条目及其在窗格中的跳转索引。
 pub(super) fn collect_pane_crashes(cache: &PaneCache, store: &StreamStore) -> Vec<CrashSummaryItem> {
     let mut out = Vec::new();
     for (idx, slot) in cache.display_slots.iter().enumerate() {
+        // 折叠组汇总行不作为独立崩溃条目上报，保持与上方统计计数口径一致
         if slot.folded_label.is_some() {
             continue;
         }
@@ -716,6 +771,7 @@ pub(super) fn collect_pane_crashes(cache: &PaneCache, store: &StreamStore) -> Ve
     out
 }
 
+/// 获取指定窗格当前可见结果中的所有崩溃与 ANR 汇总列表，供崩溃抽屉面板展示和点击跳转。
 #[tauri::command]
 pub async fn get_pane_crashes(
     state: tauri::State<'_, AppState>,

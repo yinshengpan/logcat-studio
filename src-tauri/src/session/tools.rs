@@ -1,13 +1,24 @@
+//! 工具链与辅助能力模块。
+//!
+//! 包含 R8/ProGuard 混淆映射加载与堆栈反混淆、Gradle 项目包名探测、
+//! 窗格与孤立实时流的资源清理，以及堆栈源码跳转外部编辑器的路径检索与启动。
+
 use super::*;
 
+/// 已加载的 R8/ProGuard 映射文件统计信息（序列化为 camelCase 返回前端）。
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MappingStats {
+    /// 映射中包含的类数量。
     pub classes: usize,
+    /// 映射中包含的方法条目数量。
     pub methods: usize,
 }
 
-/// Loads (or clears, when `path` is empty) an R8/ProGuard `mapping.txt` used for retracing.
+/// 加载（或当 `path` 为空时清空）用于反混淆的 R8/ProGuard `mapping.txt` 文件。
+///
+/// 文件读取与解析放在阻塞线程池中执行，避免大体积 mapping 文件阻塞 Tokio 异步调度器；
+/// 若解析后类映射数量为 0，则返回错误以避免静默覆盖已有映射。
 #[tauri::command]
 pub async fn load_mapping_file(
     state: tauri::State<'_, AppState>,
@@ -35,7 +46,9 @@ pub async fn load_mapping_file(
     Ok(stats)
 }
 
-/// Retraces obfuscated stack traces with the currently loaded mapping.
+/// 使用当前已加载的映射表对混淆堆栈文本执行反混淆还原。
+///
+/// 若尚未加载任何映射文件，则返回错误码 `"NO_MAPPING"` 供前端提示用户选择映射文件。
 #[tauri::command]
 pub async fn retrace_text(state: tauri::State<'_, AppState>, text: String) -> Result<String, String> {
     let mapping = state
@@ -49,7 +62,7 @@ pub async fn retrace_text(state: tauri::State<'_, AppState>, text: String) -> Re
         .map_err(|e| e.to_string())
 }
 
-/// Detects `applicationId`s declared in the project's Gradle scripts (for the `mine` alias).
+/// 扫描工程目录中的 Gradle 构建脚本以提取 `applicationId` 列表（用于自动填充 `mine` 过滤别名）。
 #[tauri::command]
 pub async fn detect_project_packages(project_root: String) -> Result<Vec<String>, String> {
     tokio::task::spawn_blocking(move || crate::project::detect_application_ids(&project_root))
@@ -57,11 +70,15 @@ pub async fn detect_project_packages(project_root: String) -> Result<Vec<String>
         .map_err(|e| e.to_string())
 }
 
+/// 释放指定的窗格缓存，并停止不再被任何剩余窗格引用的实时日志流采集任务。
+///
+/// 注意：离线文件流（`offline://`）即使暂时无窗格引用也会保留，以便用户切换回该离线设备查看。
 #[tauri::command]
 pub async fn dispose_panes(
     state: tauri::State<'_, AppState>,
     pane_ids: Vec<String>,
 ) -> Result<(), String> {
+    // 先移除目标窗格缓存并收集仍处于活跃引用的 stream_key，保证集合快照一致性
     let referenced_keys: HashSet<String> = {
         let mut caches = state.pane_caches.lock().await;
         for pid in &pane_ids {
@@ -73,6 +90,7 @@ pub async fn dispose_panes(
     let mut to_stop = Vec::new();
     {
         let mut streams = state.streams.lock().await;
+        // 仅清理非离线且无任何窗格引用的实时流，避免影响仍在其他分屏窗格中使用的流
         let orphan_keys: Vec<String> = streams
             .keys()
             .filter(|k| !k.starts_with("offline://") && !referenced_keys.contains(*k))
@@ -85,6 +103,7 @@ pub async fn dispose_panes(
         }
     }
 
+    // 释放 streams 锁后再触发取消信号，避免在持锁期间阻塞或发生锁顺序反转
     for s in to_stop {
         let mut guard = s.lock().await;
         if let Some(tx) = guard.cancel_tx.take() {
@@ -94,6 +113,13 @@ pub async fn dispose_panes(
     Ok(())
 }
 
+/// 在工程目录下定位堆栈帧对应的源码文件，并按命令模板拉起外部编辑器跳转至指定行号。
+///
+/// - `command_template`: 外部编辑器命令模板，支持 `{file}` 和 `{line}` 占位符。
+/// - `project_root`: 本地工程根目录；为空或未找到目标文件时返回 `Ok(false)`。
+/// - `file_name`: 目标文件名（如 `MainActivity.kt`）。
+/// - `line`: 目标行号（1-based）。
+/// - `package_hint`: 可选包名/路径提示，用于在多模块同名文件场景下优先匹配正确路径。
 #[tauri::command]
 pub async fn open_in_external_editor(
     command_template: String,
@@ -142,6 +168,10 @@ pub async fn open_in_external_editor(
     Ok(true)
 }
 
+/// 在工程根目录 `root` 下深度优先搜索名为 `target_name` 的文件。
+///
+/// 为防止大型仓库扫描过慢，限制最大遍历深度为 12、最大访问条目数为 15000，并跳过常见构建/依赖目录；
+/// 当提供 `package_hint` 时优先返回路径后缀完全匹配的文件，否则回退到得分最高的候选路径。
 pub(super) fn find_file_under_root(
     root: PathBuf,
     target_name: &str,
@@ -177,6 +207,7 @@ pub(super) fn find_file_under_root(
             let name = entry.file_name();
             let name_s = name.to_string_lossy();
             if path.is_dir() {
+                // 跳过版本控制、依赖及构建产物目录，避免无效遍历和匹配到生成文件
                 if matches!(
                     name_s.as_ref(),
                     ".git" | "node_modules" | "build" | "target" | ".gradle" | ".idea" | "dist"
@@ -189,6 +220,7 @@ pub(super) fn find_file_under_root(
                     return Some(path);
                 }
                 let score = score_path_against_hint(&path, &hint_segments);
+                // 满分表示父目录末尾完全贴合包名层级，可直接命中返回
                 if score == hint_segments.len() {
                     return Some(path);
                 }
@@ -201,6 +233,7 @@ pub(super) fn find_file_under_root(
     best_match.map(|(_, p)| p)
 }
 
+/// 计算候选文件路径与包名分段提示 `hint_segments` 的匹配得分，分值越高越优先。
 pub(super) fn score_path_against_hint(path: &std::path::Path, hint_segments: &[String]) -> usize {
     let parent_parts: Vec<String> = path
         .parent()
@@ -216,7 +249,7 @@ pub(super) fn score_path_against_hint(path: &std::path::Path, hint_segments: &[S
             .filter(|seg| parent_parts.contains(seg))
             .count();
     }
-    // Check trailing suffix match first, then fallback to segment overlap
+    // 优先检查父目录尾部是否与包名分段完全后缀匹配，不匹配时再退化为任意分段重合计数
     let tail = &parent_parts[parent_parts.len() - hint_segments.len()..];
     if tail == hint_segments {
         return hint_segments.len();
@@ -227,6 +260,7 @@ pub(super) fn score_path_against_hint(path: &std::path::Path, hint_segments: &[S
         .count()
 }
 
+/// 将命令行模板字符串按空白拆分，支持单引号与双引号包裹的含空格参数。
 pub(super) fn parse_command_args(input: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();

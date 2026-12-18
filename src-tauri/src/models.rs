@@ -1,18 +1,29 @@
+//! 核心数据模型定义模块，包含前后端 IPC 通信所需的日志条目、设备信息、查询结果与事件载荷结构。
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Android Logcat 日志优先级枚举，按严重程度从低到高排序（支持比较运算符）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum LogLevel {
+    /// 详尽调试日志（V）
     Verbose = 0,
+    /// 调试日志（D）
     Debug = 1,
+    /// 常规信息日志（I）
     Info = 2,
+    /// 警告日志（W）
     Warn = 3,
+    /// 错误日志（E）
     Error = 4,
+    /// 断言 / 致命错误日志（A / F）
     Assert = 5,
 }
 
 impl LogLevel {
+    /// 从单字符日志级别缩写（如 `'D'`、`'E'`、`'F'`）解析 `LogLevel`。
+    /// 未知字符默认回退为 `LogLevel::Info`，以保证解析不中断。
     pub fn from_char(c: char) -> Self {
         match c.to_ascii_uppercase() {
             'V' => LogLevel::Verbose,
@@ -25,6 +36,8 @@ impl LogLevel {
         }
     }
 
+    /// 宽松解析日志级别字符串（支持缩写、全称及常见同义词如 `warning`、`fatal`）。
+    /// 解析失败返回 `None`，常用于查询语法中的 `level:` 校验。
     pub fn from_str_loose(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "v" | "verbose" => Some(LogLevel::Verbose),
@@ -37,6 +50,7 @@ impl LogLevel {
         }
     }
 
+    /// 返回单字母简写（`"V"` ~ `"A"`），用于纯文本导出与紧凑展示。
     pub fn short_letter(self) -> &'static str {
         match self {
             LogLevel::Verbose => "V",
@@ -48,6 +62,7 @@ impl LogLevel {
         }
     }
 
+    /// 返回符合 Android Studio `.logcat` JSON 规范的大写级别字符串。
     pub fn as_logcat_json_str(self) -> &'static str {
         match self {
             LogLevel::Verbose => "VERBOSE",
@@ -60,138 +75,222 @@ impl LogLevel {
     }
 }
 
+/// 日志条目类型，用于区分普通日志与进程生命周期分隔横幅或系统提示。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryType {
+    /// 普通 Logcat 日志条目
     Log,
+    /// 进程启动分隔标识（由后台进程监控或 ActivityManager 日志生成）
     ProcessStarted,
+    /// 进程退出分隔标识
     ProcessEnded,
+    /// 系统状态通知（如缓冲区清理、流连接提示等）
     SystemNotice,
 }
 
+/// 单条结构化 Logcat 日志记录。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogEntry {
+    /// 会话内单调递增的条目唯一 ID
     pub id: u64,
+    /// 条目类型（普通日志或进程启停/系统横幅）
     pub entry_type: EntryType,
+    /// Unix 时间戳秒数部分
     pub timestamp_sec: i64,
+    /// 时间戳纳秒偏移部分（0 ~ 999_999_999）
     pub timestamp_nanos: u32,
+    /// 产生日志的进程 ID（PID）
     pub pid: u32,
+    /// 产生日志的线程 ID（TID）
     pub tid: u32,
+    /// 可选的 Android 用户/应用 UID（导入旧 `.logcat` 文件时可能存在）
     pub uid: Option<u32>,
+    /// 日志严重级别
     pub level: LogLevel,
+    /// 日志标签（Tag）
     pub tag: String,
+    /// 关联的应用包名（通过进程映射或进程名反推）
     pub package_name: String,
+    /// 关联的进程名称（可能包含 `:process` 后缀）
     pub process_name: String,
+    /// 日志正文内容（多行日志以 `\n` 拼接）
     pub message: String,
+    /// 是否命中崩溃或 ANR 特征
     pub is_crash: bool,
+    /// 是否包含异常堆栈（或本身属于崩溃条目）
     pub is_stacktrace: bool,
+    /// 正文包含的文本行数（至少为 1）
     pub line_count: usize,
+    /// 所属 Logcat 环形缓冲区名称（如 `main`、`system`、`crash`）
     #[serde(default)]
     pub buffer: String,
 }
 
 impl LogEntry {
+    /// 估算单条 `LogEntry` 在内存环形缓冲区中的近似字节占用（结构体固定开销 + 变长字符串长度）。
+    /// 用于限制全局内存上限，避免长时间抓包导致 OOM。
     pub fn approx_bytes(&self) -> usize {
         96 + self.tag.len() + self.package_name.len() + self.process_name.len() + self.message.len()
     }
 }
 
+/// 已连接设备或离线日志会话的描述信息。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceInfo {
+    /// 设备序列号（USB 序列号、Wi-Fi `ip:port` 或离线文件标识）
     pub serial: String,
+    /// ADB 设备状态（如 `device`、`offline`、`unauthorized`）
     pub state: String,
+    /// 设备型号名称（如 `Pixel 8`）
     pub model: String,
+    /// 设备产品代号（来自 `adb devices -l` 的 `product:` 字段）
     pub product: String,
+    /// Android 系统版本号（如 `14`）
     pub android_version: String,
+    /// Android API Level（如 `34`）
     pub api_level: Option<u32>,
+    /// 连接方式：`usb` | `wifi` | `emulator` | `file`
     pub connection_type: String,
+    /// 是否为导入离线 `.logcat` 文件创建的虚拟设备会话
     pub is_offline_file: bool,
 }
 
+/// 包名别名映射表：键为别名（如 `mine`、`eu`、`us`），值为对应的包名或通配符列表。
 pub type PackageAliasMap = HashMap<String, Vec<String>>;
 
+/// 前端下发的日志折叠规则配置项。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FoldRuleInput {
+    /// 规则唯一标识
     pub id: String,
+    /// 匹配维度（如按 Tag、消息前缀或正则）
     pub kind: String,
+    /// 匹配模式字符串
     pub pattern: String,
+    /// 是否启用该折叠规则
     pub enabled: bool,
 }
 
+/// 经过折叠规则合并后供前端虚拟列表渲染的单行数据。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayRow {
+    /// 代表性日志条目（被折叠组中的首条或主条目）
     pub entry: LogEntry,
+    /// 当前行折叠隐藏的额外条目数量（未折叠时为 0）
     pub folded_count: usize,
+    /// 折叠组展示标签（例如命中的折叠规则名称或摘要）
     pub folded_label: Option<String>,
 }
 
+/// 滚动条小地图（Minimap / Gutter）上的异常标记刻度。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MarkerTick {
+    /// 在当前过滤结果列表中的行索引
     pub filtered_index: usize,
+    /// 标记严重度等级编码
     pub level: u8,
 }
 
+/// 某个窗格同步执行查询过滤后的汇总结果与尾部切片。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryEvalResult {
+    /// 底层流缓冲区当前保留的总条目数
     pub total_buffered: usize,
+    /// 命中当前查询与折叠后的可见总行数
     pub filtered_count: usize,
+    /// 缓冲区首条日志的条目 ID（用于前端感知环形淘汰偏移）
     pub first_entry_id: u64,
+    /// 自上次同步以来从缓冲区头部淘汰的条目数
     pub front_evicted: usize,
+    /// 本次随结果附带的尾部切片在过滤列表中的起始索引
     pub tail_start_index: usize,
+    /// 尾部可见行数据（减少前端额外二次拉取的往返延迟）
     pub tail_entries: Vec<DisplayRow>,
+    /// 过滤结果中 Error/Assert 级别条目计数
     pub error_count: usize,
+    /// 过滤结果中 Warn 级别条目计数
     pub warn_count: usize,
+    /// 过滤结果中崩溃/ANR 条目计数
     pub crash_count: usize,
+    /// 底层流缓冲区当前估算总字节数
     pub buffer_bytes: usize,
+    /// 异常日志标记刻度集合
     pub markers: Vec<MarkerTick>,
+    /// 包含堆栈信息的条目在过滤结果中的索引列表
     pub stacktrace_indices: Vec<usize>,
+    /// 查询语法解析失败时的错误提示
     pub query_error: Option<String>,
+    /// 通过 `name:...` 语法提取出的标签页/查询名称
     pub query_name: Option<String>,
 }
 
+/// 崩溃与 ANR 汇总抽屉面板中的单条摘要项。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CrashSummaryItem {
+    /// 在当前过滤结果中的行索引（用于点击直达）
     pub filtered_index: usize,
+    /// 对应的日志条目 ID
     pub entry_id: u64,
+    /// 异常分类（如 Java Crash、Native Crash、ANR）
     pub kind: String,
+    /// 发生时间 Unix 秒数
     pub timestamp_sec: i64,
+    /// 发生时间纳秒部分
     pub timestamp_nanos: u32,
+    /// 发生异常的进程 PID
     pub pid: u32,
+    /// 日志 Tag
     pub tag: String,
+    /// 关联应用包名
     pub package_name: String,
+    /// 提炼后的单行异常摘要（如异常类名与原因）
     pub summary: String,
+    /// 完整日志正文（包含堆栈，支持 R8 还原）
     pub message: String,
 }
 
+/// 查询输入框自动补全候选项集合。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutocompleteSuggestions {
+    /// 已知日志 Tag 列表
     pub tags: Vec<String>,
+    /// 已知应用包名列表
     pub packages: Vec<String>,
+    /// 已知进程名列表
     pub processes: Vec<String>,
 }
 
+/// 推送给前端的实时日志流缓冲增量更新事件载荷。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamUpdateEvent {
+    /// 日志流唯一键（通常对应设备序列号或离线会话键）
     pub stream_key: String,
+    /// 当前缓冲区总条目数
     pub total_buffered: usize,
+    /// 当前缓冲区估算字节数
     pub buffer_bytes: usize,
 }
 
+/// 推送给前端的日志流连接状态变更事件载荷。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamStatusEvent {
+    /// 日志流唯一键
     pub stream_key: String,
-    /// connecting | streaming | reconnecting | error
+    /// 连接状态：`connecting`（连接中）| `streaming`（采集中）| `reconnecting`（重连中）| `error`（异常）
     pub state: String,
+    /// 可选的状态说明或错误信息
     pub message: Option<String>,
+    /// 当前重连尝试次数
     pub attempt: u32,
 }

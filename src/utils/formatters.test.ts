@@ -1,3 +1,8 @@
+/**
+ * @file 日志格式化工具单元测试
+ * 验证字节换算、级别简写、定宽截断、JSON 载荷提取、整行文本拼接及折叠规则匹配逻辑。
+ */
+
 import { describe, expect, it } from "vitest";
 import {
   extractFirstJsonPayload,
@@ -9,6 +14,7 @@ import {
 } from "./formatters";
 import { FoldRule, LogEntry, STANDARD_FORMATTING } from "../types";
 
+/** 构造测试用标准 LogEntry 对象的工厂辅助函数 */
 function entry(over: Partial<LogEntry> = {}): LogEntry {
   return {
     id: 1,
@@ -29,24 +35,29 @@ function entry(over: Partial<LogEntry> = {}): LogEntry {
   };
 }
 
+// 测试日志展示相关的基础格式化函数
 describe("formatters", () => {
+  // 意图：验证 B / KB / MB 三档字节大小的单位换算与小数精度
   it("formats bytes with units", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(2048)).toBe("2.0 KB");
     expect(formatBytes(5 * 1024 * 1024)).toBe("5.00 MB");
   });
 
+  // 意图：验证日志级别到单字母缩写（W / A）的映射准确性
   it("maps levels to a single letter", () => {
     expect(levelShort("WARN")).toBe("W");
     expect(levelShort("ASSERT")).toBe("A");
   });
 
+  // 意图：验证定宽对齐时的右侧补空格、超长省略号截断及极窄宽度直接裁剪行为
   it("pads and truncates to a fixed width", () => {
     expect(padOrTruncate("ab", 4)).toBe("ab  ");
     expect(padOrTruncate("abcdef", 4)).toBe("abc…");
     expect(padOrTruncate("abcdef", 2)).toBe("ab");
   });
 
+  // 意图：验证从前后带杂质的日志文本中提取首段合法 JSON 对象或数组并拒绝非法片段
   it("extracts and pretty-prints the first JSON payload", () => {
     expect(extractFirstJsonPayload('resp: {"a":1,"b":[2]} tail')).toBe(
       JSON.stringify({ a: 1, b: [2] }, null, 2)
@@ -57,11 +68,13 @@ describe("formatters", () => {
     expect(extractFirstJsonPayload('{"broken": ')).toBeNull();
   });
 
+  // 意图：验证 JSON 字符串值内部包含闭合花括号时不会提前截断括号匹配
   it("handles braces inside JSON strings", () => {
     const out = extractFirstJsonPayload('{"k":"a}b"}');
     expect(out).toBe(JSON.stringify({ k: "a}b" }, null, 2));
   });
 
+  // 意图：验证根据 FormattingOptions 开关裁剪并拼接各列字段为文本行
   it("formats a log line according to formatting options", () => {
     const text = formatLogEntryAsText(entry(), {
       ...STANDARD_FORMATTING,
@@ -74,11 +87,13 @@ describe("formatters", () => {
     expect(text).toBe("10-11  Net  I  hello");
   });
 
+  // 意图：验证非普通日志条目（如分隔行/系统提示）直接原样返回 message
   it("returns non-log entries verbatim", () => {
     expect(formatLogEntryAsText(entry({ entryType: "marker" as LogEntry["entryType"], message: "--- x ---" }), STANDARD_FORMATTING)).toBe("--- x ---");
   });
 });
 
+// 测试日志折叠规则匹配逻辑
 describe("matchesFoldRules", () => {
   const rule = (over: Partial<FoldRule>): FoldRule => ({
     id: "r",
@@ -88,12 +103,14 @@ describe("matchesFoldRules", () => {
     ...over,
   });
 
+  // 意图：验证精确 Tag（大小写不敏感）、正文子串包含与正则表达式三类规则均可正确命中
   it("matches by tag, substring and regex", () => {
     expect(matchesFoldRules(entry(), [rule({ pattern: "net" })])).toBe("Tag: net");
     expect(matchesFoldRules(entry(), [rule({ kind: "message_contains", pattern: "ELL" })])).toBe("Contains: ELL");
     expect(matchesFoldRules(entry(), [rule({ kind: "regex", pattern: "^he.+o$" })])).toBe("Regex: ^he.+o$");
   });
 
+  // 意图：验证未启用规则、空白模式以及非法正则表达式会被安全忽略而不抛出异常
   it("ignores disabled rules, empty patterns and invalid regex", () => {
     expect(matchesFoldRules(entry(), [rule({ pattern: "Net", enabled: false })])).toBeNull();
     expect(matchesFoldRules(entry(), [rule({ pattern: "  " })])).toBeNull();

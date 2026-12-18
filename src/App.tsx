@@ -1,3 +1,9 @@
+/**
+ * @file 应用主容器组件模块
+ * 负责多标签页与二叉分屏树状态管理、工作区持久化与版本迁移、全局快捷键响应、
+ * Rust 后端配置与设备列表同步、分屏时间轴联动以及各类全局弹窗编排。
+ */
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -30,22 +36,41 @@ import { formatBytes } from "./utils/formatters";
 import { MINE_ROOT_STORAGE_KEY, mergeMineAlias, shouldDetectMine } from "./utils/aliases";
 import { I18N, resolveLanguage } from "./i18n";
 
+/** 工作区持久化在 localStorage 中的存储键名 */
 const STORAGE_KEY = "logcat_studio_workspace_v1";
 
+/** 持久化到本地存储的完整工作区快照结构 */
 interface PersistedState {
+  /** 全局应用设置 */
   settings: AppSettings;
+  /** 包名别名映射表 */
   aliases: PackageAliases;
+  /** 筛选历史与收藏列表 */
   history: FilterHistoryItem[];
+  /** 日志自动折叠规则列表 */
   foldRules: FoldRule[];
+  /** 已打开的标签页列表 */
   tabs: LogcatTab[];
+  /** 所有分屏窗格的状态映射表（以 paneId 为键） */
   panes: Record<string, PaneState>;
+  /** 当前处于激活状态的标签页 ID */
   activeTabId: string;
 }
 
+/**
+ * 生成带语义前缀的局部唯一标识符（用于标签页、窗格、分屏节点及历史记录）。
+ * 结合毫秒时间戳与随机后缀，避免同一毫秒内连续创建多个节点发生冲突。
+ * @param prefix ID 前缀（如 `"pane"`、`"tab"`、`"split"`）
+ * @returns 生成的唯一 ID 字符串
+ */
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+/**
+ * 从 localStorage 恢复工作区状态并执行跨版本数据结构迁移；若无缓存或数据损坏则初始化默认单窗格工作区。
+ * @returns 初始化完成的工作区完整状态对象
+ */
 function createInitialWorkspace(): PersistedState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -54,12 +79,14 @@ function createInitialWorkspace(): PersistedState {
       if (parsed.tabs?.length > 0 && parsed.panes && parsed.activeTabId) {
         const migratedPanes: Record<string, PaneState> = {};
         for (const [id, pane] of Object.entries(parsed.panes)) {
+          // 每次重启后重置运行期临时状态（清屏水位线与暂停标记），避免残留上次会话的条目 ID 导致日志不可见
           const basePane: PaneState = {
             ...pane,
             minEntryId: 0,
             isPaused: false,
             pausedMaxId: null,
           };
+          // 若窗格采用 standard 预设，同步合入最新标准列宽配置并保留用户单独切换的 softWrap 状态
           migratedPanes[id] =
             basePane.formatting?.preset === "standard"
               ? {
@@ -71,10 +98,12 @@ function createInitialWorkspace(): PersistedState {
                 }
               : basePane;
         }
+        // 根据 settingsVersion 执行渐进式配置迁移，兼容旧版本工作区缓存
         const prevVer = parsed.settings?.settingsVersion ?? 1;
         const migratedSettings: AppSettings = {
           ...DEFAULT_SETTINGS,
           ...parsed.settings,
+          // v2 起默认开启清屏时同步清空设备缓冲区
           clearDeviceOnClear:
             prevVer < 2
               ? true
@@ -82,6 +111,7 @@ function createInitialWorkspace(): PersistedState {
           settingsVersion: 3,
         };
         const rawAliases: PackageAliases = { mine: [], ...parsed.aliases };
+        // v3 起移除默认预置但为空的 eu/us 占位别名，避免筛选栏出现无效预设按钮
         if (prevVer < 3) {
           if (rawAliases.eu && rawAliases.eu.length === 0) delete rawAliases.eu;
           if (rawAliases.us && rawAliases.us.length === 0) delete rawAliases.us;
@@ -97,7 +127,7 @@ function createInitialWorkspace(): PersistedState {
       }
     }
   } catch {
-    // ignore corrupt localStorage
+    // 忽略损坏的本地缓存数据，回退到默认工作区
   }
 
   const firstPaneId = makeId("pane");
@@ -136,6 +166,14 @@ function createInitialWorkspace(): PersistedState {
   };
 }
 
+/**
+ * 在二叉分屏树中定位目标窗格节点，并将其替换为包含原窗格与新窗格的 50/50 拆分容器。
+ * @param node 当前遍历到的分屏树节点
+ * @param targetPaneId 被拆分的源窗格 ID
+ * @param newPaneId 新建窗格的 ID
+ * @param direction 拆分方向（horizontal 左右分屏 / vertical 上下分屏）
+ * @returns 更新后的不可变分屏树节点
+ */
 function splitTreeInsert(
   node: SplitNode,
   targetPaneId: string,
@@ -160,17 +198,31 @@ function splitTreeInsert(
   };
 }
 
+/**
+ * 从二叉分屏树中移除指定窗格，并将存活的兄弟子树直接上提替换原拆分容器（避免产生单分支冗余节点）。
+ * @param node 当前遍历到的分屏树节点
+ * @param targetPaneId 要关闭移除的窗格 ID
+ * @returns 移除后的子树节点；若整棵树仅剩该目标窗格则返回 null
+ */
 function splitTreeRemove(node: SplitNode, targetPaneId: string): SplitNode | null {
   if (node.type === "leaf") {
     return node.paneId === targetPaneId ? null : node;
   }
   const first = splitTreeRemove(node.first, targetPaneId);
   const second = splitTreeRemove(node.second, targetPaneId);
+  // 任一分支被移除后，直接由另一分支顶替当前拆分容器位置
   if (!first) return second;
   if (!second) return first;
   return { ...node, first, second };
 }
 
+/**
+ * 不可变更新分屏树中指定拆分节点的分割比例（拖拽分割条时调用）。
+ * @param node 当前遍历到的分屏树节点
+ * @param splitId 目标拆分容器 ID
+ * @param ratio 新的第一分支占比（0 ~ 1）
+ * @returns 更新后的分屏树节点
+ */
 function splitTreeUpdateRatio(node: SplitNode, splitId: string, ratio: number): SplitNode {
   if (node.type === "leaf") return node;
   if (node.id === splitId) return { ...node, ratio };
@@ -181,12 +233,23 @@ function splitTreeUpdateRatio(node: SplitNode, splitId: string, ratio: number): 
   };
 }
 
+/**
+ * 按从左到右、从上到下的先序收集分屏树内所有叶子窗格的 ID 列表。
+ * @param node 分屏树根节点或子树节点
+ * @returns 有序的窗格 ID 数组
+ */
 function collectPaneIds(node: SplitNode): string[] {
   if (node.type === "leaf") return [node.paneId];
   return [...collectPaneIds(node.first), ...collectPaneIds(node.second)];
 }
 
+/**
+ * Logcat Studio 根应用组件。
+ * 维护全局配置、设备列表、多标签分屏工作区以及前后端 IPC 同步状态。
+ * @returns 应用主界面 JSX 元素
+ */
 export function App() {
+  // 仅在首次挂载时同步读取并迁移本地工作区状态，避免后续重渲染重复反序列化
   const initial = useMemo(() => createInitialWorkspace(), []);
   const [settings, setSettings] = useState<AppSettings>(initial.settings);
   const [aliases, setAliases] = useState<PackageAliases>(initial.aliases);
@@ -205,6 +268,7 @@ export function App() {
     Record<string, { evalRes: QueryEvalResult; streamKey: string }>
   >({});
   const [seenPackages, setSeenPackages] = useState<string[]>([]);
+  // 多分屏时间轴同步开关及锚点消息；附加 nonce 确保重复点击相同时间戳日志也能再次触发同步
   const [timelineSyncEnabled, setTimelineSyncEnabled] = useState(false);
   const [timelineSyncTarget, setTimelineSyncTarget] = useState<{
     sourcePaneId: string;
@@ -212,9 +276,10 @@ export function App() {
     timestampNanos: number;
     nonce: number;
   } | null>(null);
+  // 后端完成包名别名同步后的递增版本号，用于通知各窗格立即重新评估当前查询
   const [aliasesSyncedTick, setAliasesSyncedTick] = useState(0);
 
-  // Modal states
+  // 各类弹窗显隐与上下文状态
   const [modifyViewsPaneId, setModifyViewsPaneId] = useState<string | null>(null);
   const [showAliasesModal, setShowAliasesModal] = useState(false);
   const [showGuideModal, setShowGuideModal] = useState(false);
@@ -230,9 +295,10 @@ export function App() {
     null
   );
 
-  // Auto-generate `mine` alias from project's applicationId
+  // 根据配置的源码根目录自动识别项目 applicationId，并合入 package:mine 别名
   useEffect(() => {
     const root = settings.projectRoot;
+    // 同一项目根目录仅自动探测一次，防止用户手动删除 mine 条目后被反复自动加回
     if (!shouldDetectMine(root, localStorage.getItem(MINE_ROOT_STORAGE_KEY))) return;
     let cancelled = false;
     invoke<string[]>("detect_project_packages", { projectRoot: root })
@@ -245,11 +311,12 @@ export function App() {
       })
       .catch(() => {});
     return () => {
+      // 防止 projectRoot 快速切换时旧异步结果覆盖新状态
       cancelled = true;
     };
   }, [settings.projectRoot]);
 
-  // Load R8 mapping
+  // 当配置了 R8/ProGuard mapping.txt 路径时通知后端加载映射表，用于混淆堆栈还原
   useEffect(() => {
     const path = settings.mappingPath;
     if (!path) {
@@ -272,7 +339,7 @@ export function App() {
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editingTabTitle, setEditingTabTitle] = useState("");
 
-  // System dark/light listener
+  // 监听操作系统浅色/深色主题变化，以支持 themeMode === "system" 自动切换
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const listener = (e: MediaQueryListEvent) => setSystemDark(e.matches);
@@ -290,11 +357,12 @@ export function App() {
         : "light"
       : settings.themeMode;
 
+  // 将最终解析的主题写入 HTML 根节点的 data-theme 属性以激活对应 CSS 主题变量
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", resolvedTheme);
   }, [resolvedTheme]);
 
-  // Persist workspace to localStorage
+  // 将工作区设置、别名、历史、折叠规则及标签分屏布局自动持久化到 localStorage
   useEffect(() => {
     try {
       const payload: PersistedState = {
@@ -308,11 +376,11 @@ export function App() {
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
-      // ignore storage quota errors
+      // 忽略浏览器本地存储配额超限等写入异常
     }
   }, [settings, aliases, history, foldRules, tabs, panes, activeTabId]);
 
-  // Sync backend config & device list
+  // 同步前端配置至 Rust 后端并订阅 ADB 设备列表实时变更事件
   useEffect(() => {
     invoke<string | null>("set_adb_path", {
       path: settings.adbPath || null,
@@ -321,16 +389,19 @@ export function App() {
       .catch(() => {});
   }, [settings.adbPath]);
 
+  // 同步单设备环形缓冲区容量上限至后端
   useEffect(() => {
     invoke("set_max_buffer_mb", { mb: settings.maxBufferMb }).catch(() => {});
   }, [settings.maxBufferMb]);
 
+  // 同步包名别名至后端，并在成功后递增 aliasesSyncedTick 触发各窗格重新执行过滤
   useEffect(() => {
     invoke("set_package_aliases", { aliases })
       .then(() => setAliasesSyncedTick((v) => v + 1))
       .catch(() => {});
   }, [aliases]);
 
+  // 启动时主动拉取一次已连接设备，并监听后端推送的 devices-changed 事件保持列表实时更新
   useEffect(() => {
     invoke<DeviceInfo[]>("list_connected_devices")
       .then(setDevices)
@@ -350,6 +421,7 @@ export function App() {
 
   const activePane = panes[activeTab?.activePaneId];
 
+  /** 局部更新指定窗格的状态字段 */
   const updatePane = useCallback((paneId: string, patch: Partial<PaneState>) => {
     setPanes((prev) => {
       const cur = prev[paneId];
@@ -358,6 +430,7 @@ export function App() {
     });
   }, []);
 
+  /** 新建标签页并自动继承当前活动窗格设备/格式或回退至首台在线设备 */
   const createNewTab = useCallback(
     (overrideDevice?: string, overrideQuery?: string, overrideTitle?: string) => {
       const paneId = makeId("pane");
@@ -400,6 +473,7 @@ export function App() {
     [activePane, devices, settings.defaultNewTabQuery]
   );
 
+  /** 关闭指定标签页（至少保留一个标签页），并通知后端释放其关联的所有窗格资源 */
   const closeTab = useCallback(
     (tabId: string) => {
       if (tabs.length <= 1) return;
@@ -408,6 +482,7 @@ export function App() {
       setTabs(nextTabs);
       if (target) {
         const idsToRemove = collectPaneIds(target.root);
+        // 清理 Rust 侧为这些窗格缓存的查询状态，防止内存泄露
         invoke("dispose_panes", { paneIds: idsToRemove }).catch(() => {});
         setPanes((prev) => {
           const copy = { ...prev };
@@ -422,6 +497,7 @@ export function App() {
     [tabs, activeTabId]
   );
 
+  /** 沿指定方向拆分目标窗格，复制源窗格配置并将焦点切换至新窗格 */
   const splitPane = useCallback(
     (tabId: string, targetPaneId: string, direction: "horizontal" | "vertical") => {
       const src = panes[targetPaneId];
@@ -449,6 +525,7 @@ export function App() {
     [panes]
   );
 
+  /** 关闭指定分屏窗格，必要时回退焦点至首个剩余窗格，并通知后端释放资源 */
   const closeSplitPane = useCallback(
     (tabId: string, targetPaneId: string) => {
       const tab = tabs.find((t) => t.id === tabId);
@@ -479,7 +556,7 @@ export function App() {
     [tabs]
   );
 
-  // Global macOS keyboard shortcuts
+  // 注册全局快捷键（macOS Cmd / Windows·Linux Ctrl）：新建/关闭、查找、清屏、分屏、字号缩放与设置
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const meta = e.metaKey || e.ctrlKey;
@@ -493,6 +570,7 @@ export function App() {
         e.preventDefault();
         if (activeTab) {
           const paneIds = collectPaneIds(activeTab.root);
+          // 存在分屏时 Cmd+W 优先关闭当前分屏窗格，单窗格时再关闭整个标签页
           if (paneIds.length > 1) {
             closeSplitPane(activeTab.id, activeTab.activePaneId);
           } else {
@@ -507,6 +585,7 @@ export function App() {
       } else if (key === "k") {
         e.preventDefault();
         if (activePane) {
+          // 通过自定义事件通知目标 LogcatPane 执行清屏，确保触发其内部的逻辑水位线与设备清屏逻辑
           window.dispatchEvent(
             new CustomEvent("logcat-clear-pane", { detail: activePane.id })
           );
@@ -545,6 +624,7 @@ export function App() {
     updatePane,
   ]);
 
+  /** 将查询语句写入最近历史（最多保留 50 条），并支持从 `name:` 提取展示名称或切换收藏星标 */
   const handleSaveHistory = (query: string, toggleStar?: boolean) => {
     const trimmed = query.trim();
     if (!trimmed) return;
@@ -578,6 +658,7 @@ export function App() {
     });
   };
 
+  /** 将指定包名去重追加到对应别名组下 */
   const handleBindPackageToAlias = (aliasKey: string, pkg: string) => {
     setAliases((prev) => {
       const cur = prev[aliasKey] || [];
@@ -590,6 +671,7 @@ export function App() {
   const activeColors =
     resolvedTheme === "dark" ? settings.darkColors : settings.lightColors;
 
+  /** 计算标签页展示标题，优先级：用户自定义重命名 > 查询中的 name: 命名 > 已选设备型号 > 默认标题 */
   const getTabDisplayTitle = (tab: LogcatTab) => {
     if (tab.customTitle) return tab.title;
     const firstPaneId = collectPaneIds(tab.root)[0];
@@ -603,7 +685,7 @@ export function App() {
 
   return (
     <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column" }}>
-      {/* Top Tab Bar (Unified Titlebar on macOS, compact on Windows/Linux) */}
+      {/* 顶部标签栏（在 macOS 上融为一体化标题栏，Windows/Linux 上紧凑展示） */}
       <div
         className={`app-tabbar ${
           typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent)
@@ -677,8 +759,9 @@ export function App() {
           </button>
         </div>
 
-        {/* Right Header Controls */}
+        {/* 右侧全局控制按钮组（时间轴联动、使用指南、语言、主题、设置） */}
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          {/* 仅当前标签页存在多个分屏窗格时展示时间轴同步开关 */}
           {activeTab && collectPaneIds(activeTab.root).length > 1 && (
             <button
               className={`ij-btn ${timelineSyncEnabled ? "primary" : ""}`}
@@ -739,7 +822,7 @@ export function App() {
         </div>
       </div>
 
-      {/* Main Split Workspace */}
+      {/* 主分屏工作区 */}
       <div className="workspace-root">
         {activeTab && (
           <SplitView
@@ -831,7 +914,7 @@ export function App() {
         )}
       </div>
 
-      {/* Bottom Status Bar */}
+      {/* 底部状态栏（显示 ADB 状态、在线设备数、R8 Mapping 及当前聚焦窗格日志统计） */}
       <div className="app-statusbar">
         <div className="status-group">
           <span>
@@ -887,7 +970,7 @@ export function App() {
         </div>
       </div>
 
-      {/* Modals */}
+      {/* 全局业务弹窗（视图格式、包名别名、应用设置、Wi-Fi ADB、截屏、JSON/R8 堆栈还原、使用指南） */}
       {modifyViewsPaneId && panes[modifyViewsPaneId] && (
         <ModifyViewsModal
           t={t}

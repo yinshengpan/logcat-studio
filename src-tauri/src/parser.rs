@@ -1,17 +1,23 @@
+//! Logcat 文本流解析器：负责解析 `adb logcat -v long -v epoch`（及旧设备 `-v long` 回退格式）头行、
+//! 维护多行日志组装状态机，并识别 Java/Native 崩溃、ANR 与堆栈特征。
+
 use crate::models::{EntryType, LogEntry, LogLevel};
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 use regex::Regex;
 use std::sync::LazyLock;
 
+/// 匹配标准 Java/Kotlin 异常堆栈行（`at ...`、`Caused by:`、`Suppressed:`、`... N more`）的正则表达式。
 static STACKTRACE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^\s*(at\s+[\w.$<>]+\([^)]*\)|Caused by:\s+|Suppressed:\s+|\.\.\.\s+\d+\s+more)")
         .expect("valid stacktrace regex")
 });
 
-/// Parses a single `adb logcat -v long -v epoch` header line, or falls back to
-/// `adb logcat -v long` (`MM-DD HH:MM:SS.mmm`) for older Android devices.
-/// Example (epoch): `[          1797574643.221  1178: 1333 D/VSC      ]`
-/// Example (long):  `[ 12-18 22:15:01.221  1178: 1333 D/VSC      ]`
+/// 解析单条 `adb logcat -v long -v epoch` 头行；若为不支持 `-v epoch` 的旧设备，
+/// 则自动回退解析 `adb logcat -v long`（`MM-DD HH:MM:SS.mmm`）格式。
+/// 参数 `line` 为单行日志文本。
+/// 返回 `Some((timestamp_sec, timestamp_nanos, pid, tid, level, tag))`，非头行返回 `None`。
+/// 示例（epoch）：`[          1797574643.221  1178: 1333 D/VSC      ]`
+/// 示例（long）： `[ 12-18 22:15:01.221  1178: 1333 D/VSC      ]`
 pub fn parse_epoch_header(line: &str) -> Option<(i64, u32, u32, u32, LogLevel, String)> {
     let trimmed = line.trim();
     if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
@@ -22,12 +28,13 @@ pub fn parse_epoch_header(line: &str) -> Option<(i64, u32, u32, u32, LogLevel, S
     let first_tok = &inner[..first_ws];
     let after_first = inner[first_ws..].trim_start();
 
+    // 优先尝试 epoch 秒数格式（高精度且无跨年歧义）
     if let Some((sec, nanos)) = parse_epoch_seconds(first_tok) {
         let (pid, tid, level, tag) = parse_pid_tid_level_tag(after_first)?;
         return Some((sec, nanos, pid, tid, level, tag));
     }
 
-    // Fallback: `MM-DD HH:MM:SS.mmm`
+    // 回退格式：`MM-DD HH:MM:SS.mmm`
     let second_ws = after_first.find(char::is_whitespace)?;
     let time_tok = &after_first[..second_ws];
     let rest = after_first[second_ws..].trim_start();
@@ -36,6 +43,8 @@ pub fn parse_epoch_header(line: &str) -> Option<(i64, u32, u32, u32, LogLevel, S
     Some((sec, nanos, pid, tid, level, tag))
 }
 
+/// 从头行时间戳之后的片段解析 `PID:TID L/Tag`。
+/// 注意点：Tag 内部可能合法包含空格（如 `Android Runtime`），因此仅对末尾对齐填充空白做 `trim_end()`。
 fn parse_pid_tid_level_tag(rest: &str) -> Option<(u32, u32, LogLevel, String)> {
     let colon_idx = rest.find(':')?;
     let pid_str = rest[..colon_idx].trim();
@@ -58,6 +67,8 @@ fn parse_pid_tid_level_tag(rest: &str) -> Option<(u32, u32, LogLevel, String)> {
     Some((pid, tid, level, tag))
 }
 
+/// 解析 `MM-DD` 与 `HH:MM:SS[.frac]` 格式的本地时间，转换为 `(Unix 秒, 纳秒)`。
+/// 注意点：`-v long` 不含年份信息，默认采用当前本地年份，并妥善处理夏令时切换导致的本地时间歧义。
 fn parse_mm_dd_time(date_str: &str, time_str: &str) -> Option<(i64, u32)> {
     let (mm_s, dd_s) = date_str.split_once('-')?;
     let month: u32 = mm_s.parse().ok()?;
@@ -81,6 +92,7 @@ fn parse_mm_dd_time(date_str: &str, time_str: &str) -> Option<(i64, u32)> {
         parse_frac_nanos(frac_s)?
     };
 
+    // 取当前本地年份；若遇到夏令时回拨重叠时段则取较早时间，极少数不存在的本地时刻回退为 UTC 计算
     let year = Local::now().year();
     let date = NaiveDate::from_ymd_opt(year, month, day)?;
     let time = NaiveTime::from_hms_nano_opt(hour, min, sec, nanos)?;
@@ -93,6 +105,7 @@ fn parse_mm_dd_time(date_str: &str, time_str: &str) -> Option<(i64, u32)> {
     Some((ts, nanos))
 }
 
+/// 将小数秒数字字符串（最多取前 9 位）右侧补零对齐到纳秒精度（9 位整数）。
 fn parse_frac_nanos(frac_s: &str) -> Option<u32> {
     let mut padded = String::with_capacity(9);
     for c in frac_s.chars().take(9) {
@@ -108,6 +121,7 @@ fn parse_frac_nanos(frac_s: &str) -> Option<u32> {
     padded.parse().ok()
 }
 
+/// 解析 Unix Epoch 秒数字符串（支持 `sec` 或 `sec.frac` 两种形式）为 `(秒, 纳秒)`。
 fn parse_epoch_seconds(s: &str) -> Option<(i64, u32)> {
     if let Some((sec_s, frac_s)) = s.split_once('.') {
         let sec: i64 = sec_s.parse().ok()?;
@@ -119,10 +133,15 @@ fn parse_epoch_seconds(s: &str) -> Option<(i64, u32)> {
     }
 }
 
+/// 根据日志 Tag、级别与正文内容启发式判定该条日志是否属于崩溃/ANR 以及是否包含堆栈。
+/// 返回 `(is_crash, is_stacktrace)`；注意一旦判定为崩溃，也会同步置位 `is_stacktrace`，
+/// 以便前端的异常筛选与堆栈跳转导航行为保持一致。
 pub fn detect_crash_and_stack(tag: &str, level: LogLevel, message: &str) -> (bool, bool) {
     let is_stacktrace = STACKTRACE_LINE_RE.is_match(message);
+    // ActivityManager 常以 Warn 级别输出 "ANR in ..."，因此不能只卡 Error 以上级别
     let is_anr = message.contains("ANR in ")
         && (level >= LogLevel::Error || tag.eq_ignore_ascii_case("ActivityManager"));
+    // 覆盖 Java 未捕获异常、Native 信号崩溃、tombstone 分隔线及 debuggerd 指纹头
     let is_crash = (level >= LogLevel::Error
         && (message.contains("FATAL EXCEPTION:")
             || message.contains("Fatal signal ")
@@ -134,6 +153,7 @@ pub fn detect_crash_and_stack(tag: &str, level: LogLevel, message: &str) -> (boo
     (is_crash, is_stacktrace || is_crash)
 }
 
+/// 组装状态机中尚未提交的挂起日志头部及其累积的正文行缓冲。
 #[derive(Debug)]
 struct PendingHeader {
     timestamp_sec: i64,
@@ -143,21 +163,30 @@ struct PendingHeader {
     level: LogLevel,
     tag: String,
     lines: Vec<String>,
+    /// 暂存的连续空行计数：由于 `-v long` 用空行分隔条目但正文内部也可能自带空行，
+    /// 需延迟到后续遇到非空行时再补回 `lines`，或在空闲超时/下个头行到来时作为结束分隔符丢弃。
     trailing_empty_lines: usize,
     buffer: String,
 }
 
-/// Incremental line-by-line assembler for `adb logcat -v long -v epoch`.
+/// 面向 `adb logcat -v long -v epoch` 的增量逐行组装器（状态机）。
+/// 负责将跨越多行的日志正文、空行与环形缓冲区切换标记归并成完整的 `LogEntry`。
 #[derive(Debug, Default)]
 pub struct LogcatStreamAssembler {
+    /// 当前正在接收正文的日志记录
     pending: Option<PendingHeader>,
+    /// 当前激活的 logcat 环形缓冲区名称（如 `main`、`crash`）
     current_buffer: String,
 }
 
 impl LogcatStreamAssembler {
+    /// 向状态机喂入一行原始 logcat 输出。
+    /// 若该行标志着上一条挂起日志结束（例如遇到了新的头行或缓冲区切换行），则返回组装完成的上一条 `LogEntry`；否则返回 `None`。
     pub fn push_line(&mut self, raw_line: &str) -> Option<LogEntry> {
+        // 统一剥离 Windows/ADB 可能带来的 `\r` 回车符
         let line = raw_line.trim_end_matches('\r');
 
+        // 1. 识别到新日志头行：先提交上一条挂起记录，再开启新的 PendingHeader
         if let Some((sec, nanos, pid, tid, level, tag)) = parse_epoch_header(line) {
             let emitted = self.flush();
             self.pending = Some(PendingHeader {
@@ -174,6 +203,7 @@ impl LogcatStreamAssembler {
             return emitted;
         }
 
+        // 2. 识别缓冲区切换标记行：先提交旧缓冲区的挂起记录，再更新当前所属缓冲区名称
         if let Some(name) = line
             .strip_prefix("--------- beginning of ")
             .or_else(|| line.strip_prefix("--------- switch to "))
@@ -183,6 +213,7 @@ impl LogcatStreamAssembler {
             return emitted;
         }
 
+        // 3. 普通正文行处理：空行先计数暂存，遇到后续非空行时再补回，确保消息内部的空行不丢失而末尾分隔空行被自然剔除
         if let Some(ref mut p) = self.pending {
             if line.is_empty() {
                 p.trailing_empty_lines += 1;
@@ -197,8 +228,8 @@ impl LogcatStreamAssembler {
         None
     }
 
-    /// Flushes the current pending entry if it has at least one trailing blank line
-    /// (meaning `adb logcat -v long` has ended the record and is idle).
+    /// 当当前挂起条目末尾至少出现一个空行（说明 `adb logcat -v long` 已结束该条输出并进入流空闲等待）时，
+    /// 立即将其提交产出，避免最后一条日志滞留在状态机中无法实时显示。
     pub fn flush_if_idle(&mut self) -> Option<LogEntry> {
         if self
             .pending
@@ -211,6 +242,7 @@ impl LogcatStreamAssembler {
         }
     }
 
+    /// 强制提交当前挂起的日志条目（即使尚未遇到下一个头行或尾部空行），常用于流结束或重连清理阶段。
     pub fn flush(&mut self) -> Option<LogEntry> {
         let p = self.pending.take()?;
         let message = if p.lines.is_empty() {
@@ -241,6 +273,7 @@ impl LogcatStreamAssembler {
     }
 }
 
+/// 获取当前本地系统时间对应的 `(Unix 秒, 纳秒)` 时间戳，用于生成系统提示或进程生命周期条目。
 pub fn now_epoch() -> (i64, u32) {
     let now = Local::now();
     (now.timestamp(), now.timestamp_subsec_nanos())
@@ -250,6 +283,7 @@ pub fn now_epoch() -> (i64, u32) {
 mod tests {
     use super::*;
 
+    /// 测试标准 `-v long -v epoch` 头行的时间戳、PID/TID、级别与 Tag 解析。
     #[test]
     fn test_parse_epoch_header() {
         let line = "[          1797574643.221  1178: 1333 D/VSC      ]";
@@ -262,6 +296,7 @@ mod tests {
         assert_eq!(parsed.5, "VSC");
     }
 
+    /// 测试包含空格的 Tag（如 `Android Runtime`）在解析时不会在第一个空格处被截断。
     #[test]
     fn test_parse_epoch_header_tag_with_spaces() {
         let line = "[ 1700000000.005  9435:9518 E/Android Runtime ]";
@@ -270,6 +305,7 @@ mod tests {
         assert_eq!(parsed.5, "Android Runtime");
     }
 
+    /// 测试多行堆栈日志的组装、空闲刷新提交及 Java 崩溃/堆栈标记识别。
     #[test]
     fn test_assembler_multiline_and_crash() {
         let mut asm = LogcatStreamAssembler::default();
@@ -284,6 +320,7 @@ mod tests {
         assert!(entry.message.contains("MainActivity.kt:42"));
     }
 
+    /// 测试状态机在遇到 `beginning of` / `switch to` 标记时能正确追踪并切换日志所属缓冲区名称。
     #[test]
     fn test_assembler_tracks_buffer() {
         let mut asm = LogcatStreamAssembler::default();
@@ -299,6 +336,7 @@ mod tests {
         assert_eq!(second.buffer, "main");
     }
 
+    /// 测试旧设备 `adb logcat -v long`（`MM-DD HH:MM:SS.mmm`）回退头行格式的解析。
     #[test]
     fn test_parse_long_header_fallback() {
         let line = "[ 12-18 22:15:01.221  1178: 1333 W/ActivityManager ]";
@@ -311,6 +349,7 @@ mod tests {
         assert_eq!(parsed.5, "ActivityManager");
     }
 
+    /// 测试 ANR（Warn 级别 ActivityManager）、Native Fatal signal 崩溃与普通信息日志的区分识别。
     #[test]
     fn test_detect_crash_and_anr() {
         let (crash, stack) = detect_crash_and_stack(

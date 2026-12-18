@@ -1,31 +1,51 @@
+/**
+ * @file 格式化 JSON 预览弹窗组件。
+ * 用于展示从日志消息中提取并格式化后的 JSON 字符串或还原后的堆栈详情，支持一键复制。
+ */
 import React, { useState } from "react";
 import { Copy, X } from "lucide-react";
 import { I18nMessages } from "../../i18n";
 
+/** JsonViewerModal 组件的入参定义。 */
 interface JsonViewerModalProps {
+  /** 国际化文案字典对象。 */
   t: I18nMessages;
+  /** 待展示的格式化 JSON 文本（或其它等宽详情文本）。 */
   jsonText: string;
+  /** 可选自定义弹窗标题，未传时默认使用国际化默认标题。 */
   title?: string;
+  /** 关闭弹窗的回调函数。 */
   onClose: () => void;
 }
 
+/**
+ * 格式化 JSON 内容预览弹窗。
+ * @param props 组件属性
+ * @param props.t 国际化文案对象
+ * @param props.jsonText 格式化后的文本内容
+ * @param props.title 可选弹窗标题
+ * @param props.onClose 关闭弹窗回调
+ */
 export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
   t,
   jsonText,
   title,
   onClose,
 }) => {
+  // 标记是否刚刚完成复制，用于短暂切换按钮反馈文案
   const [copied, setCopied] = useState(false);
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="modal-card wide" onMouseDown={(e) => e.stopPropagation()}>
+        {/* 弹窗标题栏 */}
         <div className="modal-header">
           <span>{title ?? t.jsonModalTitle}</span>
           <button className="icon-btn" onClick={onClose}>
             <X size={15} />
           </button>
         </div>
+        {/* 等宽文本内容预览区 */}
         <div className="modal-body">
           <pre
             className="mono"
@@ -44,6 +64,7 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
             {jsonText}
           </pre>
         </div>
+        {/* 底部操作按钮：复制与关闭 */}
         <div className="modal-footer">
           <button
             className="ij-btn primary"

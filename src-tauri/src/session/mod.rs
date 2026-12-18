@@ -1,3 +1,9 @@
+//! 会话状态与核心数据结构模块。
+//!
+//! 负责维护全局 [`AppState`]、单路日志流的环形缓冲区 [`StreamStore`]、
+//! 自动补全去重集合 [`LruSet`]、面板增量查询缓存 [`PaneCache`] 及录屏会话状态，
+//! 并对外导出流管理、设备控制、面板查询、导入导出、媒体与调试工具等子模块。
+
 use crate::adb::{
     configure_background_command, fetch_process_map, list_devices, list_installed_packages,
     resolve_adb_path, run_adb_bytes, run_adb_capture,
@@ -23,6 +29,10 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{watch, Mutex, Notify, RwLock};
 
+/// 有界最近最少使用（LRU）字符串集合，用于维护 Tag、包名与进程名的自动补全候选集。
+///
+/// 通过单调递增序号 `seq` 结合惰性淘汰队列 `order` 实现均摊 O(1) 的插入与容量控制，
+/// 避免在更新已有元素热度时线性扫描 `VecDeque`。
 pub struct LruSet {
     max_len: usize,
     seq: u64,
@@ -31,6 +41,7 @@ pub struct LruSet {
 }
 
 impl LruSet {
+    /// 创建一个最大容量为 `max_len` 的 [`LruSet`]。
     pub fn new(max_len: usize) -> Self {
         Self {
             max_len,
@@ -40,11 +51,13 @@ impl LruSet {
         }
     }
 
+    /// 插入或刷新一个元素；若集合超出 `max_len` 则淘汰最久未更新的条目。
     pub fn insert(&mut self, value: String) {
         self.seq += 1;
         let stamp = self.seq;
         self.items.insert(value.clone(), stamp);
         self.order.push_back((value, stamp));
+        // 惰性淘汰：只有队列头部的版本号与哈希表中最新版本号一致时，才说明该键未被后续重新插入刷新，可以安全移除。
         while self.items.len() > self.max_len {
             let Some((old_val, old_stamp)) = self.order.pop_front() else {
                 break;
@@ -55,6 +68,7 @@ impl LruSet {
         }
     }
 
+    /// 返回按字典序排序后的全部候选字符串，供前端自动补全使用。
     pub fn to_sorted_vec(&self) -> Vec<String> {
         let mut out: Vec<String> = self.items.keys().cloned().collect();
         out.sort();
@@ -62,6 +76,10 @@ impl LruSet {
     }
 }
 
+/// 单路设备或离线日志流的内存存储与环形缓冲区。
+///
+/// 按字节上限 `max_bytes` 维护有序日志序列 `entries`（`id` 从 1 连续递增），
+/// 同时保存进程 PID 到名称的映射、PID 回填版本号以及用于停止/唤醒后台任务的信号通道。
 pub struct StreamStore {
     pub serial: String,
     pub is_offline: bool,
@@ -79,6 +97,11 @@ pub struct StreamStore {
 }
 
 impl StreamStore {
+    /// 创建新的 [`StreamStore`] 实例。
+    ///
+    /// - `serial`: 设备序列号或离线流标识
+    /// - `is_offline`: 是否为导入的离线日志流
+    /// - `max_bytes`: 环形缓冲区允许占用的最大近似字节数
     pub fn new(serial: String, is_offline: bool, max_bytes: usize) -> Self {
         Self {
             serial,
@@ -97,10 +120,12 @@ impl StreamStore {
         }
     }
 
+    /// 追加一条日志条目到环形缓冲区，并在超出字节上限时淘汰最旧条目。
     pub fn push_entry(&mut self, mut entry: LogEntry) {
         entry.id = self.next_id;
         self.next_id += 1;
 
+        // 若原始日志未带包名（常见于早期系统日志或仅含 PID 的格式），尝试用已缓存的 pid_map 即时补全。
         if entry.package_name.is_empty() && entry.pid > 0 {
             if let Some(proc_name) = self.pid_map.get(&entry.pid) {
                 entry.process_name = proc_name.clone();
@@ -121,6 +146,7 @@ impl StreamStore {
         self.total_bytes += entry.approx_bytes();
         self.entries.push_back(entry);
 
+        // 环形淘汰时至少保留最新 1 条日志，避免单条超大堆栈日志刚写入就被立即驱逐。
         while self.total_bytes > self.max_bytes && self.entries.len() > 1 {
             if let Some(popped) = self.entries.pop_front() {
                 self.total_bytes = self.total_bytes.saturating_sub(popped.approx_bytes());
@@ -128,20 +154,24 @@ impl StreamStore {
         }
     }
 
+    /// 根据全局递增 `id` 在 O(1) 时间内查找日志条目；若已被环形淘汰则返回 `None`。
     pub fn get_by_id(&self, id: u64) -> Option<&LogEntry> {
         let first_id = self.entries.front()?.id;
         if id < first_id {
             return None;
         }
+        // `entries` 中的条目 ID 从 `first_id` 起严格连续递增，因此可直接通过偏移量索引。
         self.entries.get((id - first_id) as usize)
     }
 
+    /// 清空当前缓冲的所有日志条目并重置字节计数，保留递增 `next_id` 以维持各面板游标单调性。
     pub fn clear(&mut self) {
         self.entries.clear();
         self.total_bytes = 0;
     }
 }
 
+/// 从进程名中提取应用包名；以 `[` 开头的是内核线程（如 `[kworker/...]`），没有对应包名。
 fn extract_package_from_process(proc_name: &str) -> String {
     if proc_name.starts_with('[') {
         return String::new();
@@ -149,6 +179,7 @@ fn extract_package_from_process(proc_name: &str) -> String {
     proc_name.to_string()
 }
 
+/// 面板折叠渲染槽位，表示一条可见日志及其后折叠的连续同类条目数量。
 #[derive(Debug, Clone)]
 pub struct DisplaySlot {
     pub entry_id: u64,
@@ -156,6 +187,7 @@ pub struct DisplaySlot {
     pub folded_label: Option<String>,
 }
 
+/// 当前面板匹配日志的统计快照（时间轴标记、堆栈索引及各级别计数）。
 #[derive(Debug, Clone)]
 pub struct StatsSnapshot {
     pub markers: Vec<MarkerTick>,
@@ -165,6 +197,10 @@ pub struct StatsSnapshot {
     pub crash_count: usize,
 }
 
+/// 单个前端日志面板的增量过滤与折叠缓存。
+///
+/// 通过记录上次扫描游标 `last_scanned_id` 以及 `aliases_version`、`backfill_version`、`fold_sig` 等版本戳，
+/// 在流追加新日志时仅增量评估新增部分；当过滤条件、别名或回填状态变化时自动失效并全量重建。
 pub struct PaneCache {
     pub stream_key: String,
     pub query_str: String,
@@ -209,11 +245,18 @@ impl Default for PaneCache {
     }
 }
 
+/// 正在进行的设备录屏会话，记录设备端临时文件路径与后台 `adb shell screenrecord` 子进程句柄。
 pub struct ScreenRecordSession {
     pub remote_path: String,
     pub child: tokio::process::Child,
 }
 
+/// Tauri 后端全局应用状态，在所有命令和后台任务之间共享。
+///
+/// # 锁顺序与并发注意点
+/// - 同时持有 `streams` 与某个 [`StreamStore`] 锁时，必须严格先获取 `streams` 再获取 `StreamStore`（禁止反向加锁）。
+/// - 获取 `prop_cache` 与 `offline_devices` 时应先释放其中一个再获取另一个，避免跨表嵌套加锁。
+/// - `StreamStore` 锁覆盖日志高频写入路径，调用外部 `adb` 子进程等阻塞 I/O 前应先释放该锁。
 pub struct AppState {
     pub custom_adb_path: RwLock<Option<String>>,
     pub max_buffer_bytes: RwLock<usize>,
@@ -229,12 +272,13 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// 初始化默认全局应用状态（默认缓冲上限 10 MB，预置空的 `mine` 包别名）。
     pub fn new() -> Self {
         let mut default_aliases = HashMap::new();
         default_aliases.insert("mine".to_string(), Vec::new());
         Self {
             custom_adb_path: RwLock::new(None),
-            max_buffer_bytes: RwLock::new(10 * 1024 * 1024), // 10 MB default
+            max_buffer_bytes: RwLock::new(10 * 1024 * 1024), // 默认 10 MB
             aliases: RwLock::new(default_aliases),
             aliases_version: RwLock::new(1),
             prop_cache: Mutex::new(HashMap::new()),
@@ -247,6 +291,7 @@ impl AppState {
         }
     }
 
+    /// 解析当前生效的 ADB 可执行文件路径（优先使用用户自定义路径，否则回退到自动探测）。
     pub async fn get_adb_path(&self) -> Option<PathBuf> {
         let custom = self.custom_adb_path.read().await.clone();
         resolve_adb_path(custom.as_deref())
@@ -303,7 +348,7 @@ mod tests {
         store.push_entry(make_entry(&"a".repeat(120)));
         store.push_entry(make_entry(&"b".repeat(120)));
         store.push_entry(make_entry(&"c".repeat(120)));
-        // ids are assigned sequentially from 1; oldest entry must be evicted
+        // ID 从 1 起顺序分配；缓冲区写满后最旧的条目（id=1）必须被淘汰
         assert!(store.get_by_id(1).is_none());
         assert!(store.get_by_id(2).is_some());
         assert!(store.get_by_id(3).is_some());

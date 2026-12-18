@@ -1,17 +1,33 @@
+/**
+ * @file 递归分屏布局容器组件。
+ * 基于二叉树节点结构渲染水平/垂直分屏，并支持通过拖拽分隔条实时调整两侧窗格比例。
+ */
 import React, { useRef } from "react";
 import { SplitNode } from "../types";
 
+/** SplitView 组件的入参定义。 */
 interface SplitViewProps {
+  /** 当前分屏树节点（可为叶子窗格节点或包含左右/上下子节点的分割节点）。 */
   node: SplitNode;
+  /** 叶子节点渲染回调，根据 paneId 返回对应的日志窗格视图。 */
   renderPane: (paneId: string) => React.ReactNode;
+  /** 分屏比例更新回调，传入目标分割节点 ID 与归一化比例值 (0.15~0.85)。 */
   onUpdateRatio: (splitId: string, ratio: number) => void;
 }
 
+/**
+ * 递归分屏视图组件。
+ * @param props 组件属性
+ * @param props.node 当前分屏树节点
+ * @param props.renderPane 叶子窗格渲染函数
+ * @param props.onUpdateRatio 分屏比例变更回调
+ */
 export const SplitView: React.FC<SplitViewProps> = ({
   node,
   renderPane,
   onUpdateRatio,
 }) => {
+  // 记录当前分割容器的 DOM 引用，用于拖拽时获取容器包围盒尺寸
   const containerRef = useRef<HTMLDivElement>(null);
 
   if (node.type === "leaf") {
@@ -20,6 +36,7 @@ export const SplitView: React.FC<SplitViewProps> = ({
 
   const isHorizontal = node.direction === "horizontal";
 
+  // 按下分隔条时在 window 上绑定全局 mousemove/mouseup，确保鼠标移出分隔条后仍可顺滑拖拽
   const handleMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
     const el = containerRef.current;
@@ -27,9 +44,11 @@ export const SplitView: React.FC<SplitViewProps> = ({
     const rect = el.getBoundingClientRect();
 
     const onMove = (ev: MouseEvent) => {
+      // 将鼠标相对容器左上角的偏移量归一化为 [0, 1] 比例
       const raw = isHorizontal
         ? (ev.clientX - rect.left) / rect.width
         : (ev.clientY - rect.top) / rect.height;
+      // 限制在 [0.15, 0.85] 区间，防止任一侧窗格被拖到过窄/过扁而无法操作
       const clamped = Math.max(0.15, Math.min(0.85, raw));
       onUpdateRatio(node.id, clamped);
     };
@@ -49,6 +68,7 @@ export const SplitView: React.FC<SplitViewProps> = ({
       className="split-container"
       style={{ flexDirection: isHorizontal ? "row" : "column" }}
     >
+      {/* 第一子窗格：扣除 3px 分隔条宽度的一半 (1.5px)，避免容器总尺寸溢出 */}
       <div
         style={{
           flexBasis: `calc(${node.ratio * 100}% - 1.5px)`,
@@ -62,11 +82,13 @@ export const SplitView: React.FC<SplitViewProps> = ({
         <SplitView node={node.first} renderPane={renderPane} onUpdateRatio={onUpdateRatio} />
       </div>
 
+      {/* 可拖拽分隔条 */}
       <div
         className={`split-divider ${node.direction}`}
         onMouseDown={handleMouseDown}
       />
 
+      {/* 第二子窗格：使用 flex: 1 自动占满剩余空间 */}
       <div
         style={{
           flex: 1,

@@ -1,16 +1,32 @@
+/**
+ * @file 应用内置快速使用指南弹窗组件。
+ * 根据当前界面语言展示设备连接、包名别名、筛选语法、工具栏交互与 macOS 快捷键速查说明。
+ */
 import React from "react";
 import { BookOpen, X } from "lucide-react";
 import { I18nMessages } from "../../i18n";
 
+/** GuideModal 组件的入参定义。 */
 interface GuideModalProps {
+  /** 国际化文案字典对象。 */
   t: I18nMessages;
+  /** 当前界面生效语言（决定指南正文采用中文或英文条目）。 */
   lang: "zh" | "en";
+  /** 关闭弹窗的回调函数。 */
   onClose: () => void;
 }
 
+/**
+ * 使用指南与快捷键速查弹窗组件。
+ * @param props 组件属性
+ * @param props.t 国际化文案对象
+ * @param props.lang 当前展示语言（"zh" 或 "en"）
+ * @param props.onClose 关闭弹窗回调
+ */
 export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
   const isZh = lang === "zh";
 
+  // 各指南区块的统一样式
   const sectionStyle: React.CSSProperties = {
     border: "1px solid var(--border-subtle)",
     borderRadius: 7,
@@ -21,6 +37,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
     gap: 6,
   };
 
+  // 各指南区块的小标题样式
   const headingStyle: React.CSSProperties = {
     fontWeight: 600,
     fontSize: 12.5,
@@ -30,6 +47,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
     gap: 6,
   };
 
+  // 按当前语言准备查询语法速查行：[示例表达式, 含义说明]
   const syntaxRows = isZh
     ? [
         ["package:mine / tag:OkHttp", "按包名别名或 Tag 包含匹配"],
@@ -56,6 +74,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
         ['name:"Pay Flow"  (tag:Pay | level:error)', "Display name + &, |, () boolean logic"],
       ];
 
+  // 按当前语言准备常用快捷键速查行：[快捷键组合, 功能描述]
   const shortcutRows = isZh
     ? [
         ["Cmd + T / Cmd + W", "新建标签页 / 关闭当前分屏或标签页"],
@@ -90,7 +109,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
         </div>
 
         <div className="modal-body" style={{ gap: 10, fontSize: 12, lineHeight: 1.55 }}>
-          {/* 1. Device & Aliases */}
+          {/* 1. 设备连接与包名别名 */}
           <div style={sectionStyle}>
             <div style={headingStyle}>
               {isZh ? "1. 设备连接与包名别名 (package:mine)" : "1. Device Connection & Package Aliases"}
@@ -112,7 +131,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
             </div>
           </div>
 
-          {/* 2. Query Syntax */}
+          {/* 2. 筛选查询语法 */}
           <div style={sectionStyle}>
             <div style={headingStyle}>
               {isZh ? "2. 筛选查询语法（1:1 对标 Android Studio）" : "2. Query Syntax (1:1 Android Studio)"}
@@ -129,7 +148,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
             </div>
           </div>
 
-          {/* 3. Toolbar & Log Interactions */}
+          {/* 3. 左侧工具栏与日志交互 */}
           <div style={sectionStyle}>
             <div style={headingStyle}>
               {isZh ? "3. 左侧工具栏与日志交互说明" : "3. Toolbar & Log Interactions"}
@@ -151,7 +170,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
             </div>
           </div>
 
-          {/* 4. Shortcuts */}
+          {/* 4. 常用快捷键 */}
           <div style={sectionStyle}>
             <div style={headingStyle}>
               {isZh ? "4. 常用快捷键 (macOS)" : "4. Keyboard Shortcuts (macOS)"}

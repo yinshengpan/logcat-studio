@@ -1,5 +1,19 @@
+//! 日志会话的文件导入导出与设备列表聚合模块。
+//!
+//! 负责将当前窗格过滤后的日志导出为纯文本或带元数据的 `.logcat` JSON 文件，
+//! 以及导入离线日志文件并注册为虚拟离线设备流。
+
 use super::*;
 
+/// 将指定窗格当前匹配到的日志条目导出到磁盘文件。
+///
+/// - `pane_id`: 目标窗格 ID，用于读取已缓存的 `matched_ids` 与查询表达式。
+/// - `stream_key`: 日志流标识（设备序列号或 `offline://` 虚拟标识）。
+/// - `file_path`: 导出目标文件路径。
+/// - `format`: 导出格式，`"txt"` 导出纯文本，其余值导出 `.logcat` JSON。
+/// - `device`: 可选设备信息，仅在 JSON 导出时写入文件元数据。
+///
+/// 返回成功导出的日志条数；若流未激活或窗格缓存尚未就绪则返回错误。
 #[tauri::command]
 pub async fn export_pane_logs(
     state: tauri::State<'_, AppState>,
@@ -13,6 +27,7 @@ pub async fn export_pane_logs(
     let Some(store_arc) = store_opt else {
         return Err("Stream not active".to_string());
     };
+    // 先从窗格缓存拷贝 ID 列表与查询字符串后立即释放锁，避免与 stream 锁形成嵌套锁定
     let (ids, query_str) = {
         let caches = state.pane_caches.lock().await;
         let Some(c) = caches.get(&pane_id) else {
@@ -21,6 +36,7 @@ pub async fn export_pane_logs(
         (c.matched_ids.iter().copied().collect::<Vec<u64>>(), c.query_str.clone())
     };
     let aliases = state.aliases.read().await;
+    // 读取 `mine` 别名绑定的项目包名列表，写入离线文件的元数据中以便后续还原过滤上下文
     let project_ids = aliases.get("mine").cloned().unwrap_or_default();
 
     let store = store_arc.lock().await;
@@ -34,6 +50,12 @@ pub async fn export_pane_logs(
     }
 }
 
+/// 从本地 `.logcat`（JSON）文件导入离线日志，并创建一个虚拟离线设备流。
+///
+/// 导入后会自增 `offline_counter` 生成唯一的 `offline://{id}` 序列号，
+/// 并将新设备信息通过 `devices-changed` 事件推送给前端。
+///
+/// 返回 `(虚拟设备信息, stream_key, 文件元数据中保存的过滤条件提示)`。
 #[tauri::command]
 pub async fn import_logcat_file(
     app: AppHandle,
@@ -43,6 +65,7 @@ pub async fn import_logcat_file(
     let path = PathBuf::from(&file_path);
     let (meta, entries) = import_logcat_json(&path)?;
 
+    // 为每个离线导入文件分配全局递增 ID，避免多次导入同名文件时发生 stream_key 冲突
     let mut counter = state.offline_counter.lock().await;
     let id = *counter;
     *counter += 1;
@@ -76,6 +99,7 @@ pub async fn import_logcat_file(
         filter_hint = m.filter;
     }
 
+    // 离线文件为一次性静态加载，缓冲区上限至少保证 64 MB，防止默认实时流配额过小导致导入即被淘汰
     let max_bytes = (*state.max_buffer_bytes.read().await).max(64 * 1024 * 1024);
     let mut store = StreamStore::new(serial.clone(), true, max_bytes);
     for e in entries {
@@ -95,6 +119,9 @@ pub async fn import_logcat_file(
     Ok((dev, serial, filter_hint))
 }
 
+/// 合并实时连接的 ADB 设备列表与已导入的离线文件虚拟设备列表。
+///
+/// 若当前未配置或未找到可用的 `adb` 可执行文件，仅返回离线设备列表而不报错。
 pub(super) async fn list_connected_devices_inner(state: &AppState) -> Vec<DeviceInfo> {
     let mut devs = if let Some(adb) = state.get_adb_path().await {
         let mut cache = state.prop_cache.lock().await;

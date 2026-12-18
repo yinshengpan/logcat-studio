@@ -1,9 +1,12 @@
+//! ADB 可执行文件路径探测、命令执行封装及设备/进程/应用包名查询模块。
+
 use crate::models::DeviceInfo;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-/// Hides the console window on Windows when spawning background `adb` processes.
+/// 在 Windows 平台上启动后台 `adb` 子进程时隐藏控制台黑框窗口。
+/// 参数 `cmd` 为待配置的 `tokio::process::Command` 实例。
 pub fn configure_background_command(cmd: &mut Command) {
     #[cfg(target_os = "windows")]
     {
@@ -14,6 +17,7 @@ pub fn configure_background_command(cmd: &mut Command) {
     let _ = cmd;
 }
 
+/// 返回当前目标操作系统对应的 ADB 可执行文件名称。
 fn adb_binary_name() -> &'static str {
     if cfg!(target_os = "windows") {
         "adb.exe"
@@ -22,9 +26,14 @@ fn adb_binary_name() -> &'static str {
     }
 }
 
+/// 按优先级顺序探测本地可用的 `adb` 可执行文件路径。
+/// 参数 `custom_path` 为用户手动配置的路径（可指向 `adb` 文件本身或所在目录）。
+/// 返回找到的首个有效文件路径；若所有候选位置均不存在则返回 `None`。
+/// 探测顺序：用户自定义路径 -> `ANDROID_HOME`/`ANDROID_SDK_ROOT` -> 平台默认 SDK 目录与常见包管理器路径 -> `PATH` 环境变量。
 pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
     let adb_bin = adb_binary_name();
 
+    // 1. 优先尊重用户显式配置的自定义路径（兼容直接填可执行文件或目录两种写法）
     if let Some(custom) = custom_path {
         let trimmed = custom.trim();
         if !trimmed.is_empty() {
@@ -39,6 +48,7 @@ pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
         }
     }
 
+    // 2. 检查 Android SDK 标准环境变量
     for env_key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
         if let Ok(val) = std::env::var(env_key) {
             let candidate = Path::new(&val).join("platform-tools").join(adb_bin);
@@ -48,6 +58,7 @@ pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
         }
     }
 
+    // 3. GUI 桌面应用在各平台往往不继承终端的完整环境变量，因此补充探测默认 SDK 安装目录
     #[cfg(target_os = "windows")]
     {
         if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
@@ -100,6 +111,7 @@ pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
         }
     }
 
+    // 4. 兜底扫描系统 PATH 环境变量中的可执行目录
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let candidate = dir.join(adb_bin);
@@ -112,6 +124,9 @@ pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
     None
 }
 
+/// 异步执行 `adb` 子命令并捕获标准输出文本。
+/// 参数 `adb_path` 为 `adb` 可执行文件路径，`args` 为命令行参数切片。
+/// 命令退出码非零时优先提取 `stderr`（为空时回退 `stdout`）作为错误描述返回。
 pub async fn run_adb_capture(adb_path: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new(adb_path);
     cmd.args(args);
@@ -133,6 +148,8 @@ pub async fn run_adb_capture(adb_path: &Path, args: &[&str]) -> Result<String, S
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
+/// 异步执行 `adb` 子命令并捕获原始字节数组（适用于 `screencap -p` 等二进制数据流）。
+/// 参数 `adb_path` 为 `adb` 可执行文件路径，`args` 为命令行参数切片。
 pub async fn run_adb_bytes(adb_path: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new(adb_path);
     cmd.args(args);
@@ -152,6 +169,9 @@ pub async fn run_adb_bytes(adb_path: &Path, args: &[&str]) -> Result<Vec<u8>, St
     Ok(output.stdout)
 }
 
+/// 查询当前连接的所有 ADB 设备列表，并补全在线设备的型号、Android 版本与 API Level。
+/// 参数 `adb_path` 为 `adb` 可执行文件路径，`prop_cache` 用于缓存已查询过的在线设备属性以减少轮询时的 `getprop` 开销。
+/// 注意点：处于 `unauthorized` 或 `offline` 状态的设备无法执行 `shell getprop`，仅从 `adb devices -l` 中提取基础字段。
 pub async fn list_devices(
     adb_path: &Path,
     prop_cache: &mut HashMap<String, (String, String, Option<u32>)>,
@@ -159,8 +179,10 @@ pub async fn list_devices(
     let stdout = run_adb_capture(adb_path, &["devices", "-l"]).await?;
     let mut devices = Vec::new();
 
+    // 跳过首行标题 "List of devices attached"
     for line in stdout.lines().skip(1) {
         let trimmed = line.trim();
+        // 忽略空行及 adb daemon 启动/重启提示行（如 "* daemon started successfully *"）
         if trimmed.is_empty() || trimmed.starts_with('*') {
             continue;
         }
@@ -182,6 +204,7 @@ pub async fn list_devices(
             }
         }
 
+        // 根据序列号格式推断连接类型：emulator- 前缀为模拟器，含冒号为无线 ADB，其余为 USB
         let connection_type = if serial.starts_with("emulator-") {
             "emulator".to_string()
         } else if serial.contains(':') {
@@ -190,6 +213,7 @@ pub async fn list_devices(
             "usb".to_string()
         };
 
+        // 仅当设备处于就绪状态（"device"）时才可通过 shell 查询系统属性，并复用缓存结果避免频繁轮询拖慢设备响应
         let (resolved_model, android_version, api_level) = if state == "device" {
             if let Some(cached) = prop_cache.get(serial) {
                 cached.clone()
@@ -233,6 +257,7 @@ pub async fn list_devices(
     Ok(devices)
 }
 
+/// 并发执行三条 `getprop` 命令获取指定设备的型号、系统版本号及 SDK API Level。
 async fn fetch_device_props(adb_path: &Path, serial: &str) -> (String, String, Option<u32>) {
     let args_model = ["-s", serial, "shell", "getprop", "ro.product.model"];
     let args_rel = ["-s", serial, "shell", "getprop", "ro.build.version.release"];
@@ -248,12 +273,14 @@ async fn fetch_device_props(adb_path: &Path, serial: &str) -> (String, String, O
     (model, release, sdk)
 }
 
+/// 采集指定设备当前存活进程的 `PID -> 进程名` 映射表，用于在日志解析阶段将 PID 关联到应用包名。
+/// 注意点：优先使用 `ps -A -o PID,NAME` 获取紧凑输出；若旧版 Android（< API 26）不支持该参数则回退到无参 `ps`。
 pub async fn fetch_process_map(adb_path: &Path, serial: &str) -> HashMap<u32, String> {
     let mut map = HashMap::new();
     let out = match run_adb_capture(adb_path, &["-s", serial, "shell", "ps", "-A", "-o", "PID,NAME"]).await {
         Ok(o) => o,
         Err(_) => {
-            // Legacy Android fallback (< API 26)
+            // 兼容旧版 Android（< API 26）的回退方案
             run_adb_capture(adb_path, &["-s", serial, "shell", "ps"])
                 .await
                 .unwrap_or_default()
@@ -270,7 +297,7 @@ pub async fn fetch_process_map(adb_path: &Path, serial: &str) -> HashMap<u32, St
                 }
             }
         } else if cols.len() >= 9 {
-            // Standard `ps` output: USER PID PPID ... NAME
+            // 标准 `ps` 输出列格式：USER PID PPID ... NAME
             if let Ok(pid) = cols[1].parse::<u32>() {
                 let name = normalize_proc_name(cols.last().copied().unwrap_or(""));
                 if !name.is_empty() {
@@ -282,6 +309,7 @@ pub async fn fetch_process_map(adb_path: &Path, serial: &str) -> HashMap<u32, St
     map
 }
 
+/// 规范化进程名称字符串（裁剪空白并保留 `[kernel]` 形式的内核线程名）。
 fn normalize_proc_name(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.starts_with('[') && trimmed.ends_with(']') {
@@ -290,6 +318,7 @@ fn normalize_proc_name(raw: &str) -> String {
     trimmed.to_string()
 }
 
+/// 查询指定设备上已安装的所有应用包名，返回排序并去重后的包名列表。
 pub async fn list_installed_packages(adb_path: &Path, serial: &str) -> Result<Vec<String>, String> {
     let out = run_adb_capture(adb_path, &["-s", serial, "shell", "pm", "list", "packages"]).await?;
     let mut pkgs: Vec<String> = out
@@ -307,6 +336,7 @@ pub async fn list_installed_packages(adb_path: &Path, serial: &str) -> Result<Ve
 mod tests {
     use super::*;
 
+    /// 测试 `resolve_adb_path` 能正确识别显式传入的 `adb` 可执行文件路径及包含 `adb` 的目录路径。
     #[test]
     fn test_resolve_adb_path_custom_file_and_dir() {
         let tmp = std::env::temp_dir().join(format!("logcat_studio_adb_test_{}", std::process::id()));

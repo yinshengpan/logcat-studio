@@ -1,10 +1,23 @@
+/**
+ * @file 自定义 SVG 图标组件集合。
+ * 提供贴合 IntelliJ New UI 风格的工具栏与操作按钮图标，支持通过 size 和 className 控制尺寸与样式。
+ */
 import React from "react";
 
+/** 通用 SVG 图标组件入参定义。 */
 interface IconProps {
+  /** 图标宽高尺寸（单位 px），默认 16（FilterFunnelIcon 默认 15）。 */
   size?: number;
+  /** 可选附加 CSS 类名。 */
   className?: string;
 }
 
+/**
+ * 清空日志图标（垃圾桶造型）。
+ * @param props 图标属性
+ * @param props.size 图标尺寸，默认 16
+ * @param props.className 附加样式类名
+ */
 export const ClearIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
     <path
@@ -17,6 +30,12 @@ export const ClearIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   </svg>
 );
 
+/**
+ * 暂停日志流图标（双竖条）。
+ * @param props 图标属性
+ * @param props.size 图标尺寸，默认 16
+ * @param props.className 附加样式类名
+ */
 export const PauseIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
     <rect x="4" y="3" width="2.5" height="10" rx="0.7" fill="currentColor" />
@@ -24,12 +43,24 @@ export const PauseIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   </svg>
 );
 
+/**
+ * 恢复/继续日志流图标（绿色右向实心三角）。
+ * @param props 图标属性
+ * @param props.size 图标尺寸，默认 16
+ * @param props.className 附加样式类名
+ */
 export const ResumeIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
     <path d="M4.5 3.2L12.5 8L4.5 12.8V3.2Z" fill="#59A869" stroke="#59A869" strokeLinejoin="round" />
   </svg>
 );
 
+/**
+ * 重启日志流图标（顺时针环形刷新箭头）。
+ * @param props 图标属性
+ * @param props.size 图标尺寸，默认 16
+ * @param props.className 附加样式类名
+ */
 export const RestartIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
     <path
@@ -42,6 +73,12 @@ export const RestartIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   </svg>
 );
 
+/**
+ * 滚动到底部图标（向下箭头加底线）。
+ * @param props 图标属性
+ * @param props.size 图标尺寸，默认 16
+ * @param props.className 附加样式类名
+ */
 export const ScrollEndIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
     <path
@@ -54,6 +91,12 @@ export const ScrollEndIcon: React.FC<IconProps> = ({ size = 16, className }) => 
   </svg>
 );
 
+/**
+ * 跳转上一个堆栈图标（向上箭头加顶线）。
+ * @param props 图标属性
+ * @param props.size 图标尺寸，默认 16
+ * @param props.className 附加样式类名
+ */
 export const PrevStackIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
     <path
@@ -67,6 +110,12 @@ export const PrevStackIcon: React.FC<IconProps> = ({ size = 16, className }) => 
   </svg>
 );
 
+/**
+ * 跳转下一个堆栈图标（向下箭头加底线）。
+ * @param props 图标属性
+ * @param props.size 图标尺寸，默认 16
+ * @param props.className 附加样式类名
+ */
 export const NextStackIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
     <path
@@ -80,6 +129,12 @@ export const NextStackIcon: React.FC<IconProps> = ({ size = 16, className }) => 
   </svg>
 );
 
+/**
+ * 自动换行开关图标（折返箭头与多行文本线）。
+ * @param props 图标属性
+ * @param props.size 图标尺寸，默认 16
+ * @param props.className 附加样式类名
+ */
 export const SoftWrapIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
     <path
@@ -92,6 +147,12 @@ export const SoftWrapIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   </svg>
 );
 
+/**
+ * 视图格式化选项图标（列表线条与设置圆环）。
+ * @param props 图标属性
+ * @param props.size 图标尺寸，默认 16
+ * @param props.className 附加样式类名
+ */
 export const FormattingIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
     <path
@@ -104,6 +165,12 @@ export const FormattingIcon: React.FC<IconProps> = ({ size = 16, className }) =>
   </svg>
 );
 
+/**
+ * 向右分屏图标（左右两栏窗口）。
+ * @param props 图标属性
+ * @param props.size 图标尺寸，默认 16
+ * @param props.className 附加样式类名
+ */
 export const SplitRightIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
     <rect x="2.2" y="2.5" width="11.6" height="11" rx="1.5" stroke="currentColor" strokeWidth="1.2" />
@@ -111,6 +178,12 @@ export const SplitRightIcon: React.FC<IconProps> = ({ size = 16, className }) =>
   </svg>
 );
 
+/**
+ * 向下分屏图标（上下两栏窗口）。
+ * @param props 图标属性
+ * @param props.size 图标尺寸，默认 16
+ * @param props.className 附加样式类名
+ */
 export const SplitDownIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
     <rect x="2.2" y="2.5" width="11.6" height="11" rx="1.5" stroke="currentColor" strokeWidth="1.2" />
@@ -118,6 +191,12 @@ export const SplitDownIcon: React.FC<IconProps> = ({ size = 16, className }) => 
   </svg>
 );
 
+/**
+ * 设备截屏图标（相机造型）。
+ * @param props 图标属性
+ * @param props.size 图标尺寸，默认 16
+ * @param props.className 附加样式类名
+ */
 export const ScreenshotIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
     <path
@@ -129,7 +208,14 @@ export const ScreenshotIcon: React.FC<IconProps> = ({ size = 16, className }) =>
   </svg>
 );
 
-export const RecordIcon: React.FC<IconProps & { recording?: boolean }> = ({
+/**
+ * 设备录屏图标（摄像机造型），录制中时切换为红色高亮并显示中心红点。
+ * @param props 图标属性
+ * @param props.size 图标尺寸，默认 16
+ * @param props.recording 是否处于正在录屏状态
+ * @param props.className 附加样式类名
+ */
+export const RecordIcon: React.FC<IconProps & { /** 是否正在录屏中，为 true 时图标高亮为红色。 */ recording?: boolean }> = ({
   size = 16,
   recording,
   className,
@@ -154,6 +240,12 @@ export const RecordIcon: React.FC<IconProps & { recording?: boolean }> = ({
   </svg>
 );
 
+/**
+ * 导出/导入日志图标（向上箭头出框造型）。
+ * @param props 图标属性
+ * @param props.size 图标尺寸，默认 16
+ * @param props.className 附加样式类名
+ */
 export const ExportImportIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
     <path
@@ -166,6 +258,12 @@ export const ExportImportIcon: React.FC<IconProps> = ({ size = 16, className }) 
   </svg>
 );
 
+/**
+ * 筛选漏斗图标，用于查询栏的历史与收藏下拉触发按钮。
+ * @param props 图标属性
+ * @param props.size 图标尺寸，默认 15
+ * @param props.className 附加样式类名
+ */
 export const FilterFunnelIcon: React.FC<IconProps> = ({ size = 15, className }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
     <path
@@ -177,6 +275,12 @@ export const FilterFunnelIcon: React.FC<IconProps> = ({ size = 15, className }) 
   </svg>
 );
 
+/**
+ * 崩溃/ANR 汇总图标（警示三角感叹号造型）。
+ * @param props 图标属性
+ * @param props.size 图标尺寸，默认 16
+ * @param props.className 附加样式类名
+ */
 export const CrashSummaryIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
     <path

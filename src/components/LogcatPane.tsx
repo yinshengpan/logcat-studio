@@ -1,3 +1,12 @@
+/**
+ * 单个 Logcat 日志窗格组件（LogcatPane）
+ *
+ * 每个分屏窗格独立管理一条设备或离线日志流，核心职责包括：
+ * 1. 顶部栏：设备选择器（支持在线 ADB 设备与离线 `.logcat`/`.json` 文件）、Wi-Fi ADB 入口、快捷包名别名芯片（mine 等）、查询过滤栏（`QueryBar`）与关闭分屏按钮；
+ * 2. 左侧工具栏：清空、暂停/恢复、重启日志流、滚动到底部、上/下异常堆栈跳转、崩溃/ANR 汇总抽屉开关、软换行、列格式预设、向右/向下分屏、设备截图/录屏及导入导出；
+ * 3. 状态横幅与查找：Cmd+F 页内查找栏、查询语法错误提示、USB 未授权/离线警告、流重连状态提示（`streamStatus`）；
+ * 4. 查询同步与事件联动：采用单飞合并（single-flight coalescing）防抖/节流机制调用 `sync_pane_query`，并联动 `LogViewport` 与非模态 `CrashSummaryDrawer` 以及多窗格时间轴同步。
+ */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -40,45 +49,80 @@ import { LogViewport } from "./LogViewport";
 import { QueryBar } from "./QueryBar";
 import { CrashSummaryDrawer } from "./CrashSummaryDrawer";
 
+/** LogcatPane 组件属性 */
 interface LogcatPaneProps {
+  /** 当前语言的国际化文案表 */
   t: I18nMessages;
+  /** 当前窗格的持久化状态（设备、查询语句、暂停状态、列格式化、查找栏状态等） */
   pane: PaneState;
+  /** 全局别名配置同步版本号，用于触发重新向后端评估查询 */
   aliasesSyncedTick: number;
+  /** 当前窗格是否处于焦点激活态（决定是否向外广播时间轴锚点以及显示聚焦边框） */
   isFocused: boolean;
+  /** 是否允许关闭当前分屏（仅当存在多个分屏窗格时为 true） */
   canCloseSplit: boolean;
+  /** 当前已连接设备及已导入离线文件的列表 */
   devices: DeviceInfo[];
+  /** 全局应用设置（字号、ADB 缓冲区、外部编辑器、清空策略等） */
   settings: AppSettings;
+  /** 当前主题的日志级别配色方案 */
   colors: LogColorScheme;
+  /** 全局包名别名映射（如 `mine -> com.example.app`） */
   aliases: PackageAliases;
+  /** 查询过滤历史与收藏记录 */
   history: FilterHistoryItem[];
+  /** 全局日志折叠规则列表 */
   foldRules: FoldRule[];
+  /** 点击或交互当前窗格时设为焦点的回调 */
   onFocus: () => void;
+  /** 更新当前窗格部分状态的回调 */
   onUpdatePane: (patch: Partial<PaneState>) => void;
+  /** 向右（horizontal）或向下（vertical）拆分新窗格的回调 */
   onSplit: (direction: "horizontal" | "vertical") => void;
+  /** 关闭当前窗格回调 */
   onClosePane: () => void;
+  /** 打开“自定义视图列显示”弹窗回调 */
   onOpenModifyViews: () => void;
+  /** 打开包名别名配置弹窗回调 */
   onOpenAliasesModal: () => void;
+  /** 打开无线调试（Wi-Fi ADB）配对/连接弹窗回调 */
   onOpenWifiModal: () => void;
+  /** 打开设备截图预览弹窗回调 */
   onOpenScreenshot: (dataUrl: string, model: string) => void;
+  /** 打开 JSON 负载格式化预览弹窗回调 */
   onOpenJsonModal: (jsonText: string) => void;
+  /** 打开 R8/ProGuard Retrace 反混淆弹窗回调 */
   onOpenRetraceModal: (text: string) => void;
+  /** 保存查询到历史或切换收藏状态回调 */
   onSaveHistory: (query: string, toggleStar?: boolean) => void;
+  /** 切换指定历史项收藏状态回调 */
   onToggleStarHistory: (id: string) => void;
+  /** 删除指定查询历史回调 */
   onDeleteHistory: (id: string) => void;
+  /** 右键绑定某包名到指定别名的回调 */
   onBindPackageToAlias: (alias: string, pkg: string) => void;
+  /** 新增折叠规则回调 */
   onAddFoldRule: (rule: FoldRule) => void;
+  /** 导入离线日志或文件后通知父组件注册虚拟设备并可选填充默认过滤条件 */
   onImportedFileDevice: (serial: string, filterHint?: string | null) => void;
+  /** 向主界面状态栏上报当前窗格的缓冲区统计信息与流标识 */
   onReportStats: (paneId: string, evalRes: QueryEvalResult, streamKey: string) => void;
+  /** 更新全局可用包名补全列表回调 */
   onSuggestionsUpdated: (pkgs: string[]) => void;
+  /** 是否开启多窗格时间轴联动同步 */
   timelineSyncEnabled?: boolean;
+  /** 来自其他窗格的时间轴同步跳转目标（通过 `nonce` 识别新请求） */
   timelineSyncTarget?: {
     sourcePaneId: string;
     timestampSec: number;
     timestampNanos: number;
     nonce: number;
   } | null;
+  /** 当前窗格滚动或点击时向外发送时间轴锚点的回调 */
   onEmitTimelineAnchor?: (timestampSec: number, timestampNanos: number) => void;
 }
+
+/** 单个 Logcat 分屏窗格容器组件 */
 
 export const LogcatPane: React.FC<LogcatPaneProps> = ({
   t,
@@ -114,7 +158,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   timelineSyncTarget = null,
   onEmitTimelineAnchor,
 }) => {
+  /** 当前绑定的后端日志流唯一键（在线设备由 start_device_stream 返回，离线文件直接使用 offline:// 标识） */
   const [streamKey, setStreamKey] = useState("");
+  /** 最近一次后端查询评估结果（包含过滤行数、尾部热数据、前部淘汰偏移、标记点与异常堆栈索引） */
   const [evalRes, setEvalRes] = useState<QueryEvalResult>({
     totalBuffered: 0,
     filteredCount: 0,
@@ -129,13 +175,17 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     markers: [],
     stacktraceIndices: [],
   });
+  /** 每次查询评估完成后递增的版本号，驱动视口更新缓存并触发关联面板刷新 */
   const [evalVersion, setEvalVersion] = useState(0);
+  /** 查询栏自动补全候选词（Tag / 包名 / 进程名） */
   const [suggestions, setSuggestions] = useState<AutocompleteSuggestions>({
     tags: [],
     packages: [],
     processes: [],
   });
+  /** 传递给 LogViewport 的目标行跳转请求 */
   const [scrollToReq, setScrollToReq] = useState<{ index: number; nonce: number } | null>(null);
+  /** 页内查找命中的所有过滤行索引及当前高亮游标位置 */
   const [findHits, setFindHits] = useState<number[]>([]);
   const [activeFindPos, setActiveFindPos] = useState(-1);
   const [showFmtMenu, setShowFmtMenu] = useState(false);
@@ -143,6 +193,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   const [isRecording, setIsRecording] = useState(false);
   const [paneToast, setPaneToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  /** 展示窗格级 Toast 提示，4 秒后自动消失，并清理上一次残留定时器 */
   const showPaneToast = (msg: string) => {
     setPaneToast(msg);
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
@@ -154,14 +205,18 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     },
     []
   );
+  /** 上/下异常堆栈跳转的当前游标下标 */
   const [stackCursor, setStackCursor] = useState(-1);
+  /** 是否展开非模态崩溃/ANR 汇总抽屉面板及当前崩溃列表 */
   const [showCrashPanel, setShowCrashPanel] = useState(false);
   const [crashItems, setCrashItems] = useState<CrashSummaryItem[]>([]);
+  /** 后端 ADB 读取器上报的非正常流连接状态（重连中或错误），正常流式传输时置为 null */
   const [streamStatus, setStreamStatus] = useState<{
     state: string;
     message?: string | null;
     attempt: number;
   } | null>(null);
+  /** 用户在视口中手动点开展开的折叠分组首行 ID 集合 */
   const [expandedFoldIds, setExpandedFoldIds] = useState<number[]>([]);
   const findInputRef = useRef<HTMLInputElement>(null);
   const syncTimerRef = useRef<number | null>(null);
@@ -176,7 +231,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   );
   const hasActiveStream = isLiveDeviceOnline || (isOfflineFile && Boolean(streamKey));
 
-  // Auto-select first online device if none selected or saved device is no longer present
+  // 若当前未选中设备或已保存设备已断开/移除，自动回退选中首个在线设备（其次列表首项）
   useEffect(() => {
     if (devices.length === 0) return;
     const stillExists =
@@ -192,13 +247,14 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     }
   }, [devices, pane.deviceSerial]);
 
-  // Start / connect to stream when deviceSerial or buffers change
+  // 当选中设备或 ADB 日志缓冲区配置变化时，启动或复用对应设备的后端日志流
   useEffect(() => {
     if (!pane.deviceSerial) {
       setStreamKey("");
       return;
     }
     if (pane.deviceSerial.startsWith("offline://")) {
+      // 离线导入文件无需启动 ADB 采集线程，直接将虚拟标识作为 streamKey
       setStreamKey(pane.deviceSerial);
       return;
     }
@@ -220,7 +276,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     };
   }, [pane.deviceSerial, settings.buffers.join(","), selectedDevice?.state]);
 
-  // Surface adb connection state (reconnecting / errors) emitted by the backend reader
+  // 监听后端流读取器推送的 ADB 连接状态（如正在重连 / 异常报错），用于在窗格顶部显示提示横幅
   useEffect(() => {
     setStreamStatus(null);
     if (!streamKey || streamKey.startsWith("offline://")) return;
@@ -243,10 +299,13 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     };
   }, [streamKey]);
 
+  /** 单飞合并控制标志：避免高吞吐日志下同时并发多个 sync_pane_query 请求 */
   const syncInflightRef = useRef(false);
+  /** 若在请求进行期间又有新变化或新日志到达，记为脏标记以便结束后补跑一次 */
   const syncDirtyRef = useRef(false);
   const lastSyncAtRef = useRef(0);
 
+  /** 向后端同步当前窗格的查询条件与折叠配置，获取最新评估结果与尾部热数据 */
   const runSync = useCallback(async () => {
     if (!streamKey) return;
     if (syncInflightRef.current) {
@@ -270,11 +329,12 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       setEvalVersion((v) => v + 1);
       onReportStats(pane.id, res, streamKey);
     } catch {
-      // ignore transient errors
+      // 忽略瞬时通信错误，等待下次流更新或防抖重算恢复
     } finally {
       syncInflightRef.current = false;
       if (syncDirtyRef.current) {
         syncDirtyRef.current = false;
+        // 保证两次同步至少间隔 110ms（最小退避 20ms），兼顾实时性与 IPC 负载
         const elapsed = Date.now() - lastSyncAtRef.current;
         const delay = Math.max(20, 110 - elapsed);
         window.setTimeout(() => runSync(), delay);
@@ -292,7 +352,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     expandedFoldIds,
   ]);
 
-  // Debounced sync when query / options / aliases change
+  // 查询语句、过滤选项、折叠规则或别名变更时，进行 50ms 防抖同步
   useEffect(() => {
     if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
     syncTimerRef.current = window.setTimeout(() => {
@@ -303,7 +363,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     };
   }, [runSync, aliases, aliasesSyncedTick]);
 
-  // Listen to backend stream-updated events with throttle coalescing
+  // 监听后端流增量更新事件（stream-updated），通过 110ms 节流合并策略刷新未暂停的窗格
   useEffect(() => {
     if (!streamKey) return;
     let timer: number | null = null;
@@ -326,7 +386,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     };
   }, [streamKey, pane.isPaused, runSync]);
 
-  // Refresh autocomplete suggestions periodically
+  // 定时（每 3.5 秒）拉取当前流的 Tag/包名/进程名自动补全候选词
   useEffect(() => {
     if (!streamKey) return;
     const fetchSug = () => {
@@ -342,7 +402,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     return () => window.clearInterval(timer);
   }, [streamKey]);
 
-  // Cmd+F find execution
+  // 执行页内查找（Cmd+F）：关键词、正则/大小写选项或日志评估结果变化时防抖 100ms 查询后端命中行
   useEffect(() => {
     if (!pane.findOpen || !pane.findQuery || !streamKey) {
       setFindHits([]);
@@ -376,12 +436,14 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     streamKey,
   ]);
 
+  // 打开页内查找栏时自动将焦点移入输入框
   useEffect(() => {
     if (pane.findOpen) {
       setTimeout(() => findInputRef.current?.focus(), 30);
     }
   }, [pane.findOpen]);
 
+  /** 在页内查找命中列表中循环跳转（delta 为 +1 下一个或 -1 上一个） */
   const jumpFindHit = (delta: number) => {
     if (findHits.length === 0) return;
     const nextPos = (activeFindPos + delta + findHits.length) % findHits.length;
@@ -411,6 +473,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     };
   }, [showCrashPanel, streamKey, pane.id, evalVersion]);
 
+  /** 在当前过滤结果中循环跳转到上一条或下一条异常堆栈首行 */
   const jumpStackTrace = (delta: number) => {
     const list = evalRes.stacktraceIndices;
     if (list.length === 0) return;
@@ -421,8 +484,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     setScrollToReq({ index: list[nextPos], nonce: Date.now() });
   };
 
+  /** 清空当前窗格视图（同时根据全局设置决定是否执行 `adb logcat -c` 清除设备端环形日志） */
   const handleClear = useCallback(async () => {
     if (!streamKey || !isLiveDeviceOnline) return;
+    // 立即乐观清零前端视图状态，未清设备端缓存时保留 totalBuffered 与 bufferBytes
     setEvalRes((prev) => ({
       totalBuffered: settings.clearDeviceOnClear ? 0 : prev.totalBuffered,
       filteredCount: 0,
@@ -445,6 +510,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       streamKey,
       clearDevice: settings.clearDeviceOnClear,
     });
+    // 将 minEntryId 推进至后端返回的基准 ID，实现“仅隐藏清空前的旧日志”
     onUpdatePane({
       minEntryId: nextId,
       pausedMaxId: null,
@@ -453,6 +519,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     });
   }, [streamKey, isLiveDeviceOnline, pane.id, settings.clearDeviceOnClear, onUpdatePane]);
 
+  // 响应应用级全局快捷键派发的清屏事件（仅当目标 paneId 匹配当前窗格时执行）
   useEffect(() => {
     const onClearEv = (ev: Event) => {
       const detail = (ev as CustomEvent<string>).detail;
@@ -464,8 +531,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     return () => window.removeEventListener("logcat-clear-pane", onClearEv);
   }, [pane.id, handleClear]);
 
+  // 监听来自其他分屏窗格的时间轴同步广播，查找最接近目标时间戳的日志行并滚动居中
   useEffect(() => {
     if (!timelineSyncTarget || !streamKey) return;
+    // 跳过自己发出的同步事件，防止自身重复滚动
     if (timelineSyncTarget.sourcePaneId === pane.id) return;
     let cancelled = false;
     invoke<number | null>("find_index_by_timestamp", {
@@ -484,6 +553,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     };
   }, [timelineSyncTarget, pane.id, streamKey]);
 
+  /** 切换暂停/恢复显示：暂停时锁定当前最新 entryId 为上限，后台流仍持续采集不丢日志 */
   const handleTogglePause = async () => {
     if (!pane.isPaused) {
       const latest = streamKey
@@ -495,6 +565,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     }
   };
 
+  /** 重启当前设备的后端日志采集流，并重置窗格评估状态与游标 */
   const handleRestart = async () => {
     if (!isLiveDeviceOnline || !pane.deviceSerial) return;
     setEvalRes({
@@ -526,6 +597,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     window.setTimeout(() => runSync(), 80);
   };
 
+  /** 抓取当前在线设备屏幕截图并打开预览弹窗 */
   const handleScreenshot = async () => {
     if (!isLiveDeviceOnline || !pane.deviceSerial) return;
     try {
@@ -538,6 +610,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     }
   };
 
+  /** 开始或停止设备屏幕录制，停止时弹出保存对话框拉取 MP4 文件到本地 */
   const handleToggleRecord = async () => {
     if (!isLiveDeviceOnline || !pane.deviceSerial) return;
     if (!isRecording) {
@@ -566,6 +639,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     }
   };
 
+  /** 将当前窗格过滤后的日志导出为 Android Studio `.logcat` 格式或纯文本 `.txt` 文件 */
   const handleExport = async (format: "logcat" | "txt") => {
     setShowIoMenu(false);
     if (!streamKey) return;
@@ -589,6 +663,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     });
   };
 
+  /** 导入外部 `.logcat` / `.json` 日志文件作为离线设备流并切换当前窗格 */
   const handleImport = async () => {
     setShowIoMenu(false);
     const picked = await openDialog({
@@ -607,7 +682,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     }
   };
 
-  // Detect which alias is currently in query for highlighting the quick alias chip
+  // 检测当前查询语句中激活的包名别名，用于高亮顶部快捷别名芯片
   const activeAliasInQuery = useMemo(() => {
     for (const key of Object.keys(aliases)) {
       if (new RegExp(`(^|\\s)package:${key}(\\s|$)`, "i").test(pane.query)) {
@@ -617,6 +692,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     return null;
   }, [pane.query, aliases]);
 
+  /** 点击快捷别名芯片：若已存在则移除；否则替换掉其他已有别名 token 并在查询开头插入 `package:<alias>` */
   const toggleQuickAlias = (aliasKey: string) => {
     const token = `package:${aliasKey}`;
     const hasExact = new RegExp(`(^|\\s)package:${aliasKey}(\\s|$)`, "i").test(pane.query);
@@ -627,7 +703,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
         .replace(/\s+/g, " ");
       onUpdatePane({ query: cleaned });
     } else {
-      // Replace any existing alias token or prepend new package:<alias>
+      // 互斥替换掉查询中已有的任意别名 token，再将新的 package:<alias> 拼接到最前面
       let base = pane.query;
       for (const k of Object.keys(aliases)) {
         base = base.replace(new RegExp(`(^|\\s)package:${k}(?=\\s|$)`, "ig"), " ");
@@ -668,7 +744,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           {paneToast}
         </div>
       )}
-      {/* Top Pane Header: Device Selector + Quick Aliases + Query Bar */}
+      {/* 窗格顶部栏：设备选择器 + 快捷包名别名芯片 + 查询栏 + 关闭分屏 */}
       <div className="pane-header">
         <div className="device-select-wrap">
           <select
@@ -695,7 +771,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           </button>
         </div>
 
-        {/* Quick Package Alias Chips (mine, eu, us...) */}
+        {/* 快捷包名别名芯片组（mine、eu、us 等） */}
         <div className="alias-pill-group" title={t.aliasGroupTitle}>
           {Object.keys(aliases).map((aliasKey) => {
             const configured = (aliases[aliasKey] || []).length > 0;
@@ -760,7 +836,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
         )}
       </div>
 
-      {/* Pane Body: Left Vertical Toolbar + Find Bar + Log Viewport */}
+      {/* 窗格主体：左侧垂直操作工具栏 + 右侧查找栏/状态横幅/日志视口/崩溃抽屉 */}
       <div className="pane-body">
         <div className="left-toolbar">
           <button
@@ -994,7 +1070,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
         </div>
 
         <div className="log-area-col">
-          {/* Inline Find Bar (Cmd+F) */}
+          {/* 内联页内查找栏（Cmd+F） */}
           {pane.findOpen && (
             <div className="find-bar">
               <input
@@ -1058,7 +1134,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             </div>
           )}
 
-          {/* Error Banner if Query Invalid */}
+          {/* 查询语法错误提示横幅 */}
           {evalRes.queryError && (
             <div
               style={{
@@ -1073,7 +1149,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             </div>
           )}
 
-          {/* USB Unauthorized / Offline Banner */}
+          {/* USB 设备未授权或离线提示横幅 */}
           {selectedDevice &&
             !selectedDevice.isOfflineFile &&
             (selectedDevice.state === "unauthorized" || selectedDevice.state === "offline") && (
@@ -1093,6 +1169,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
               </div>
             )}
 
+          {/* ADB 日志流断线重连或错误横幅 */}
           {streamStatus && (
             <div className="device-warning-banner">
               <span>
@@ -1104,6 +1181,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             </div>
           )}
 
+          {/* 日志视口：cacheResetKey 覆盖影响行集合或映射关系的条件；仅焦点窗格且开启联动时向外广播时间轴锚点 */}
           <LogViewport
             t={t}
             paneId={pane.id}
@@ -1156,6 +1234,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             onSyncAllToTimestamp={onEmitTimelineAnchor}
           />
 
+          {/* 非模态崩溃 / ANR 汇总抽屉面板（支持点击直达对应日志行与 R8 还原） */}
           {showCrashPanel && (
             <CrashSummaryDrawer
               t={t}

@@ -1,3 +1,5 @@
+//! Logcat Studio 后端核心库，负责组织子模块、初始化 Tauri 应用上下文与系统菜单，并注册前端 IPC 命令。
+
 mod adb;
 mod logcat_io;
 mod models;
@@ -20,11 +22,16 @@ use session::{
 #[cfg(target_os = "macos")]
 use tauri::menu::{MenuBuilder, SubmenuBuilder};
 
+/// 接收前端上报的运行时错误信息并输出到标准错误流，便于本地调试定位。
+/// 参数 `message` 为前端传入的错误详情文本。
 #[tauri::command]
 fn report_frontend_error(message: String) {
     eprintln!("[FRONTEND_ERROR] {message}");
 }
 
+/// 初始化并启动 Tauri 应用运行时。
+/// 负责挂载系统插件、注册全局会话状态 `AppState`、配置 macOS 原生菜单、启动设备连接监听，并暴露所有 Tauri IPC 命令。
+/// 注意点：移动端目标平台会通过 `mobile_entry_point` 属性接入。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -32,6 +39,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::new())
         .setup(|app| {
+            // macOS 需要显式注册包含 Edit/Window 的原生菜单，否则复制/粘贴等系统快捷键无法正常工作
             #[cfg(target_os = "macos")]
             {
                 let app_menu = SubmenuBuilder::new(app, "Logcat Studio")
@@ -69,6 +77,7 @@ pub fn run() {
                 app.set_menu(menu)?;
             }
 
+            // 启动后台设备轮询任务，及时向前端推送设备插拔与状态变更
             start_device_watcher(app.handle().clone());
             Ok(())
         })

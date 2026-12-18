@@ -1,3 +1,13 @@
+/**
+ * 日志视口组件（LogViewport）
+ *
+ * 负责虚拟化渲染过滤后的日志列表，核心职责包括：
+ * 1. 基于 `@tanstack/react-virtual` 实现万级/十万级日志的虚拟滚动渲染与动态行高测量；
+ * 2. 维护前端分片行缓存（`cacheRef`），处理前端缓冲区淘汰引起的索引前移（`frontEvicted`）以及尾部热数据直填；
+ * 3. 在可见窗口周边按批次（`SLICE_BATCH`）向后端预取缺失日志切片，并在超出容量上限时裁剪远端缓存；
+ * 4. 在右侧滚动条轨道绘制 Error/Warn 及查找命中（Find）标记 Canvas，支持点击直达；
+ * 5. 支持多行选择（Shift+点击）、Cmd/Ctrl+C 批量复制、JSON 负载快速预览、堆栈源码链接跳转外部编辑器、R8 Retrace 还原、应用调试右键菜单与多窗格时间轴同步。
+ */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -19,46 +29,85 @@ import {
   padOrTruncate,
 } from "../utils/formatters";
 
+/** LogViewport 组件属性 */
 interface LogViewportProps {
+  /** 当前语言的国际化文案表 */
   t: I18nMessages;
+  /** 当前日志窗格唯一 ID */
   paneId: string;
+  /** 当前绑定设备的序列号（或离线文件标识） */
   deviceSerial: string;
+  /** 设备当前是否处于在线（`device`）状态，决定右键应用调试菜单是否可用 */
   isLiveDeviceOnline: boolean;
+  /** 后端日志流唯一键 */
   streamKey: string;
+  /** 经过过滤与折叠后的总可见行数 */
   filteredCount: number;
+  /** 自上次评估以来后端缓冲区头部被淘汰的已过滤行数，用于对齐前端缓存索引 */
   frontEvicted: number;
+  /** 随评估结果下发的尾部热数据在过滤列表中的起始索引 */
   tailStartIndex: number;
+  /** 随评估结果附带的尾部热数据行，避免滚动到底部时再额外触发一次 IPC 切片请求 */
   tailEntries: DisplayRow[];
+  /** 缓存失效键：当流、查询条件、折叠规则或别名变更时变化，触发前端缓存整体清空 */
   cacheResetKey: string;
+  /** 查询评估版本号：每次后端完成一次评估递增，驱动尾部数据同步 */
   evalVersion: number;
+  /** 当前窗格的列显示与排版格式化配置 */
   formatting: FormattingOptions;
+  /** 日志正文基础字号（px） */
   fontSize: number;
+  /** 按日志级别划分的前景色与徽章配色方案 */
   colors: LogColorScheme;
+  /** 是否开启自动滚动到底部（尾随模式） */
   autoScroll: boolean;
+  /** 自动滚动状态变更回调 */
   onAutoScrollChange: (enabled: boolean) => void;
+  /** 右侧标记轨道上的 Warn/Error/Assert 位置列表 */
   markers: MarkerTick[];
+  /** 当前页内查找关键词（查找栏关闭时为空字符串） */
   findQuery: string;
+  /** 页内查找是否启用正则表达式 */
   findRegex: boolean;
+  /** 页内查找是否区分大小写 */
   findCaseSensitive: boolean;
+  /** 页内查找命中的所有已过滤行索引列表 */
   findHitIndices: number[];
+  /** 当前激活的高亮命中项在 `findHitIndices` 中的下标 */
   activeFindHitPos: number;
+  /** 外部发起的跳转至指定行请求（通过 `nonce` 区分重复跳转同一行的请求） */
   scrollToIndexRequest: { index: number; nonce: number } | null;
+  /** 全局包名别名映射（用于右键菜单快速绑定包名到别名） */
   aliases: PackageAliases;
+  /** 外部编辑器启动命令模板（点击堆栈源码位置时使用） */
   externalEditorCmd: string;
+  /** 本地工程根目录（辅助外部编辑器定位源码文件） */
   projectRoot: string;
+  /** 更新局部格式化配置回调（如拖拽调整 Tag/Package 列宽） */
   onUpdateFormatting: (patch: Partial<FormattingOptions>) => void;
+  /** 点击折叠分组行时展开对应折叠分组的回调 */
   onToggleFoldGroup: (firstEntryId: number) => void;
+  /** 修改当前窗格过滤查询语句的回调（用于右键筛选/屏蔽 Tag 或包名） */
   onUpdateQuery: (fn: (prev: string) => string) => void;
+  /** 将指定包名绑定到别名（如 `mine`）的回调 */
   onBindPackageToAlias: (alias: string, pkg: string) => void;
+  /** 新增日志折叠规则回调 */
   onAddFoldRule: (rule: FoldRule) => void;
+  /** 清空当前日志视图回调 */
   onClearView: () => void;
+  /** 打开 JSON 格式化弹窗回调 */
   onOpenJsonModal: (jsonText: string) => void;
+  /** 打开 R8/ProGuard Retrace 反混淆弹窗回调 */
   onOpenRetraceModal: (text: string) => void;
+  /** 当前是否允许通过右键菜单同步所有分屏时间轴（多窗格时启用） */
   canSyncTimeline?: boolean;
+  /** 滚动或点击行时向同组窗格广播当前时间轴锚点 */
   onTimelineAnchor?: (timestampSec: number, timestampNanos: number) => void;
+  /** 右键触发“同步所有面板到此时间点”的回调 */
   onSyncAllToTimestamp?: (timestampSec: number, timestampNanos: number) => void;
 }
 
+/** 右键上下文菜单定位及关联日志行信息 */
 interface ContextMenuState {
   x: number;
   y: number;
@@ -66,9 +115,12 @@ interface ContextMenuState {
   rowIndex: number;
 }
 
+/** 单次向后端请求日志切片的行数批次大小 */
 const SLICE_BATCH = 80;
+/** 前端行缓存最大条数上限，避免长时间滚动大日志时内存无限增长 */
 const MAX_CACHE_ENTRIES = 2400;
 
+/** 日志虚拟滚动视口组件 */
 export const LogViewport: React.FC<LogViewportProps> = ({
   t,
   paneId,
@@ -111,21 +163,30 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   const scrollParentRef = useRef<HTMLDivElement>(null);
   const colHeaderRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  /** 行渲染缓存：filteredIndex -> DisplayRow */
   const cacheRef = useRef<Map<number, DisplayRow>>(new Map());
+  /** 记录正在请求中的切片起始偏移量，避免同一批次重复发起 IPC 请求 */
   const inflightRef = useRef<Set<number>>(new Set());
+  /** 保存最新的 cacheResetKey，供异步回调比对以丢弃过期响应 */
   const cacheResetKeyRef = useRef(cacheResetKey);
   cacheResetKeyRef.current = cacheResetKey;
 
+  /** 用于在切片加载完成或需要重绘时触发视图刷新 */
   const [renderTick, setRenderTick] = useState(0);
+  /** 用于在部分批次未取满或请求完成后驱动下一轮缺失切片检查 */
   const [fetchTick, setFetchTick] = useState(0);
+  /** 多行选区的起始锚点行索引与结束行索引 */
   const [selAnchor, setSelAnchor] = useState<number | null>(null);
   const [selEnd, setSelEnd] = useState<number | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  /** 程序触发跳转滚动后的时间轴广播抑制截止时间戳，防止自身跳转再次反向触发同步循环 */
   const suppressSyncUntilRef = useRef<number>(0);
+  /** 上一次发出时间轴锚点广播的时间戳，用于 80ms 节流 */
   const lastSyncEmitRef = useRef<number>(0);
   const prevResetKeyRef = useRef(cacheResetKey);
 
+  /** 规范化后的当前选中行闭区间 [start, end] */
   const selectedRange = useMemo(() => {
     if (selAnchor === null) return null;
     const end = selEnd ?? selAnchor;
@@ -135,7 +196,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     };
   }, [selAnchor, selEnd]);
 
-  // Synchronously reset/shift cache & seed tail entries BEFORE virtualizer renders
+  // 在虚拟列表渲染之前，同步完成缓存重置/前部淘汰索引偏移以及尾部热数据直填（避免出现一帧空白或错位）
   useMemo(() => {
     if (prevResetKeyRef.current !== cacheResetKey) {
       prevResetKeyRef.current = cacheResetKey;
@@ -144,8 +205,10 @@ export const LogViewport: React.FC<LogViewportProps> = ({
       setSelAnchor(null);
       setSelEnd(null);
     } else if (frontEvicted > 1_000_000_000) {
+      // 超大值哨兵代表全量失效（如缓冲区彻底重建），直接清空缓存
       cacheRef.current.clear();
     } else if (frontEvicted > 0 && cacheRef.current.size > 0) {
+      // 环形缓冲区头部淘汰了 frontEvicted 行，将现有缓存键与选区索引同步前移对齐
       const shifted = new Map<number, DisplayRow>();
       cacheRef.current.forEach((val, idx) => {
         if (idx >= frontEvicted) {
@@ -167,6 +230,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     setTimeout(() => setToast(null), 1700);
   };
 
+  /** 配置虚拟列表实例：预设 24 行过扫描（overscan）以降低快速滚动时的白块闪烁 */
   const virtualizer = useVirtualizer({
     count: filteredCount,
     getScrollElement: () => scrollParentRef.current,
@@ -180,7 +244,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
       ? `${virtualItems[0].index}-${virtualItems[virtualItems.length - 1].index}`
       : "";
 
-  // Prune cacheRef if it grows beyond MAX_CACHE_ENTRIES when scrolling through large history
+  // 当浏览大量历史日志导致 cacheRef 超过 MAX_CACHE_ENTRIES 时，保留当前可见窗口前后 900 行并裁剪其余缓存
   useEffect(() => {
     if (cacheRef.current.size <= MAX_CACHE_ENTRIES || virtualItems.length === 0) return;
     const visStart = virtualItems[0].index;
@@ -195,7 +259,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     }
   }, [visKey]);
 
-  // Fetch missing slices around visible range
+  // 按 SLICE_BATCH 对齐计算可见区及其附近缺失的批次，向后端异步预取切片
   useEffect(() => {
     if (!streamKey || filteredCount === 0 || virtualItems.length === 0) return;
     const first = virtualItems[0].index;
@@ -234,11 +298,13 @@ export const LogViewport: React.FC<LogViewportProps> = ({
         limit: SLICE_BATCH,
       })
         .then((rows) => {
+          // 若期间查询/流已切换（resetKey 改变），丢弃旧响应以防污染当前缓存
           if (capturedResetKey !== cacheResetKeyRef.current) return;
           rows.forEach((row, idx) => {
             cacheRef.current.set(base + idx, row);
           });
           setRenderTick((t) => t + 1);
+          // 若返回行数少于预期（例如恰好遇到尾部增长），触发下一轮检查补全
           if (rows.length < expectedLimit) {
             setFetchTick((t) => t + 1);
           }
@@ -251,7 +317,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visKey, filteredCount, streamKey, paneId, cacheResetKey, evalVersion, fetchTick, renderTick]);
 
-  // Auto-scroll to end when enabled
+  // 开启自动滚动时，随着日志数量变化自动贴底
   useEffect(() => {
     if (autoScroll && filteredCount > 0) {
       virtualizer.scrollToIndex(filteredCount - 1, { align: "end" });
@@ -259,15 +325,17 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoScroll, filteredCount]);
 
-  // External scrollToIndex requests (Next/Prev stacktrace, Find hit, Marker click, Timeline sync)
+  // 响应外部跳转请求（上/下堆栈、页内查找命中、崩溃抽屉点击、时间轴同步等）
   useEffect(() => {
     if (!scrollToIndexRequest || filteredCount === 0) return;
     const clamped = Math.max(0, Math.min(filteredCount - 1, scrollToIndexRequest.index));
+    // 跳转后 300ms 内抑制时间轴锚点广播，避免多窗格之间产生回弹循环
     suppressSyncUntilRef.current = Date.now() + 300;
     onAutoScrollChange(false);
     virtualizer.scrollToIndex(clamped, { align: "center" });
   }, [scrollToIndexRequest]);
 
+  /** 复制当前选中的多行日志（优先命中前端缓存，未缓存区间按需向后端拉取最多 5000 行） */
   const copySelectedRows = useCallback(async () => {
     if (!selectedRange || !streamKey) return;
     const { start, end } = selectedRange;
@@ -305,7 +373,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     showToast(t.toastCopiedLines(rows.length));
   }, [selectedRange, streamKey, paneId, formatting, t]);
 
-  // Keyboard Cmd+C multi-row copy when no native text selection is active
+  // 当用户未在浏览器中拖选原生文本时，拦截 Cmd/Ctrl+C 执行多行日志复制
   const handleContainerKeyDown = (e: React.KeyboardEvent) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c") {
       const nativeSel = window.getSelection()?.toString() || "";
@@ -316,7 +384,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     }
   };
 
-  // Detect manual upward scroll & sync column header horizontal scroll
+  // 处理滚动事件：同步表头横向滚动、检测用户上滑暂停/回底恢复自动滚动，并节流广播时间轴锚点
   const handleScroll = useCallback(() => {
     const el = scrollParentRef.current;
     if (!el) return;
@@ -333,6 +401,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
       const now = Date.now();
       if (now - lastSyncEmitRef.current >= 80) {
         const items = virtualizer.getVirtualItems();
+        // 取视口中部的日志时间戳作为同步锚点，比首行更贴合用户当前阅读焦点
         const midItem = items[Math.floor(items.length / 2)] || items[0];
         const row = midItem ? cacheRef.current.get(midItem.index) : undefined;
         if (row) {
@@ -343,7 +412,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     }
   }, [autoScroll, filteredCount, onAutoScrollChange, onTimelineAnchor, virtualizer]);
 
-  // Close context menu on outside click
+  // 点击页面其他区域时关闭右键菜单
   useEffect(() => {
     if (!contextMenu) return;
     const close = () => setContextMenu(null);
@@ -351,7 +420,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     return () => window.removeEventListener("mousedown", close);
   }, [contextMenu]);
 
-  // Draw right-edge scrollbar error/warn/find markers
+  // 在右侧滚动条轨道 Canvas 上绘制 Error/Warn 标记线和页内查找命中位置
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -378,6 +447,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     }
   }, [markers, findHitIndices, filteredCount]);
 
+  /** 编译用于高亮页内查找命中的正则表达式（外层包裹捕获组以便 split 保留匹配片段） */
   const findRegexCompiled = useMemo(() => {
     if (!findQuery) return null;
     try {
@@ -395,8 +465,9 @@ export const LogViewport: React.FC<LogViewportProps> = ({
       ? findHitIndices[activeFindHitPos]
       : -1;
 
+  /** 点击异常堆栈中的 `(FileName.kt:Line)` 链接：优先尝试在外部编辑器中定位打开，失败则回退复制文本 */
   const handleStackLinkClick = async (rawParen: string, packageHint?: string) => {
-    const clean = rawParen.slice(1, -1); // e.g. MainActivity.kt:42
+    const clean = rawParen.slice(1, -1); // 例如 MainActivity.kt:42
     const colon = clean.lastIndexOf(":");
     if (colon > 0) {
       const fileName = clean.slice(0, colon);
@@ -414,13 +485,14 @@ export const LogViewport: React.FC<LogViewportProps> = ({
           return;
         }
       } catch {
-        // fallback to clipboard
+        // 打开外部编辑器失败时静默回退到复制剪贴板
       }
     }
     await navigator.clipboard.writeText(clean);
     showToast(t.toastCopied(clean));
   };
 
+  /** 渲染日志消息正文：依次处理查找关键词高亮、堆栈源码可点击链接以及末尾 `{JSON}` 快捷按钮 */
   const renderMessageContent = (entry: LogEntry, isActiveHit: boolean) => {
     const text = entry.message;
     const jsonPayload = useMemoMaybeJson(entry);
@@ -429,6 +501,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
       if (!findRegexCompiled) {
         return renderStackLinks(segment, keyPrefix);
       }
+      // 带捕获组的正则 split 后，奇数下标（i % 2 === 1）即为匹配到的高亮片段
       const chunks = segment.split(findRegexCompiled);
       return chunks.map((part, i) => {
         if (!part) return null;
@@ -456,6 +529,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
       if (parts.length === 1) return str;
       return parts.map((p, idx) => {
         if (idx % 2 === 1) {
+          // 从前一段堆栈文本中提取包名提示，帮助外部编辑器在存在同名文件时精确定位
           const prevText = parts[idx - 1] ?? "";
           const pkgMatch = prevText.match(/([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\.[A-Za-z0-9_$]+\.[A-Za-z0-9_$<>]+\s*$/);
           const packageHint = pkgMatch?.[1];
@@ -496,6 +570,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     );
   };
 
+  /** 拖拽列头分隔线调整 Tag / Package 列显示字符宽度（按等宽字符近似像素 `fontSize * 0.6` 换算） */
   const startResizeCol = (
     col: "tag" | "package",
     initialChars: number,
@@ -537,6 +612,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     | "revoke_permissions_restart"
     | "grant_permissions";
 
+  /** 执行右键菜单中的在线设备应用调试命令（强停、重启、清数据、授/撤权限），高危操作前弹二次确认 */
   const runProcessAction = async (
     action: ProcessAction,
     label: string,
@@ -565,7 +641,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
-      {/* Draggable Sticky Column Header */}
+      {/* 可拖拽调节列宽的吸顶列表头 */}
       {(formatting.showTag || formatting.showPackage) && (
         <div ref={colHeaderRef} className="log-col-header mono" style={{ fontSize: Math.max(10, fontSize - 1) }}>
           {formatting.showTimestamp && (
@@ -638,6 +714,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                 const prevRow = cacheRef.current.get(vItem.index - 1);
 
                 if (!displayRow) {
+                  // 切片尚在异步加载中，先渲染等高的不间断空格占位行，维持虚拟滚动布局稳定
                   return (
                     <div
                       key={vItem.key}
@@ -662,6 +739,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                 const prevEntry = prevRow?.entry;
 
                 if (displayRow.foldedLabel) {
+                  // 折叠分组摘要行：点击后通知父组件展开该分组
                   return (
                     <div
                       key={vItem.key}
@@ -687,6 +765,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                 }
 
                 if (entry.entryType !== "log") {
+                  // 进程启停或系统分隔横幅行（process_started / process_ended 等）
                   return (
                     <div
                       key={vItem.key}
@@ -727,6 +806,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                 }
 
                 const lvlStyle = colors[entry.level];
+                // 视口最顶部第一可见行始终完整展示 Tag 与 Package，避免用户滚到半截看不到上下文所属
                 const isFirstVisible = vItem.index === virtualItems[0]?.index;
                 const isRepeatedTag =
                   !isFirstVisible &&
@@ -866,7 +946,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
           )}
         </div>
 
-        {/* Right-Edge Error/Warn/Find Marker Track */}
+        {/* 右侧边缘 Error / Warn / Find 定位标记轨道 */}
         <canvas
           ref={canvasRef}
           className="marker-track"
@@ -881,7 +961,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
           }}
         />
 
-        {/* Toast */}
+        {/* 轻量级操作反馈浮层（Toast） */}
         {toast && (
           <div
             style={{
@@ -901,7 +981,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
           </div>
         )}
 
-        {/* Right-Click Context Menu */}
+        {/* 右键上下文菜单（多行复制、Retrace、Tag/包名筛选与别名绑定、应用进程调试、折叠规则、JSON、时间轴同步） */}
         {contextMenu && (
           <div
             className="popup-menu"
@@ -1171,6 +1251,10 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   );
 };
 
+/**
+ * 快速检测日志消息中是否可能包含 JSON 负载，再执行括号匹配提取，
+ * 避免对大量普通纯文本日志产生额外解析开销。
+ */
 function useMemoMaybeJson(entry: LogEntry): string | null {
   if (!entry.message.includes("{") && !entry.message.includes("[")) return null;
   return extractFirstJsonPayload(entry.message);

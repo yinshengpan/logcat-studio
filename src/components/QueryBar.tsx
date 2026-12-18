@@ -1,3 +1,8 @@
+/**
+ * @file 查询筛选栏组件。
+ * 实现类 Android Studio Logcat 风格的语法高亮查询框（透明真实输入框 + 底层高亮镜像层双层叠加）、
+ * 智能自动补全（键盘上下切换/Tab/Enter 补全/Ctrl+Space 触发）、筛选历史与收藏下拉菜单及匹配条数展示。
+ */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Star, X } from "lucide-react";
 import {
@@ -13,23 +18,56 @@ import {
 } from "../utils/querySyntax";
 import { FilterFunnelIcon } from "./Icons";
 
+/** QueryBar 组件的入参定义。 */
 interface QueryBarProps {
+  /** 国际化文案字典对象。 */
   t: I18nMessages;
+  /** 当前筛选查询表达式文本。 */
   query: string;
+  /** 查询表达式变更回调。 */
   onChangeQuery: (q: string) => void;
+  /** 是否开启区分大小写匹配。 */
   caseSensitive: boolean;
+  /** 切换区分大小写状态的回调。 */
   onToggleCaseSensitive: () => void;
+  /** 可选语法错误提示（如非法正则表达式），非空时输入框外框标红。 */
   queryError?: string | null;
+  /** 当前筛选条件命中的日志总条数。 */
   filteredCount: number;
+  /** 包名别名映射表，用于高亮 `package:alias` 与提供别名补全。 */
   aliases: PackageAliases;
+  /** 从日志流采集到的 Tag/包名等自动补全候选词集合。 */
   suggestions: AutocompleteSuggestions;
+  /** 筛选历史与收藏记录列表。 */
   history: FilterHistoryItem[];
+  /** 保存筛选记录到历史/收藏的回调（toggleStar 为 true 时切换收藏状态）。 */
   onSaveHistory: (query: string, toggleStar?: boolean) => void;
+  /** 按记录 ID 切换收藏状态的回调。 */
   onToggleStarHistory: (id: string) => void;
+  /** 按记录 ID 删除历史记录的回调。 */
   onDeleteHistory: (id: string) => void;
+  /** 打开包名别名配置弹窗的回调。 */
   onOpenAliasesModal: () => void;
 }
 
+/**
+ * 语法高亮日志筛选查询栏组件。
+ * @param props 组件属性
+ * @param props.t 国际化文案对象
+ * @param props.query 当前查询表达式
+ * @param props.onChangeQuery 查询变更回调
+ * @param props.caseSensitive 是否区分大小写
+ * @param props.onToggleCaseSensitive 切换大小写回调
+ * @param props.queryError 查询语法错误提示
+ * @param props.filteredCount 命中条数
+ * @param props.aliases 包名别名表
+ * @param props.suggestions 自动补全数据源
+ * @param props.history 历史与收藏列表
+ * @param props.onSaveHistory 保存历史/收藏回调
+ * @param props.onToggleStarHistory 切换收藏回调
+ * @param props.onDeleteHistory 删除历史回调
+ * @param props.onOpenAliasesModal 打开别名配置弹窗回调
+ */
 export const QueryBar: React.FC<QueryBarProps> = ({
   t,
   query,
@@ -46,28 +84,39 @@ export const QueryBar: React.FC<QueryBarProps> = ({
   onDeleteHistory,
   onOpenAliasesModal,
 }) => {
+  // 真实透明 <input> 引用，用于控制焦点、选区光标位置与横向滚动读取
   const inputRef = useRef<HTMLInputElement>(null);
+  // 底层语法高亮渲染层引用，需与 inputRef 保持横向滚动位置同步
   const highlightRef = useRef<HTMLDivElement>(null);
+  // 记录当前光标字符索引，供自动补全上下文分析使用
   const [cursorPos, setCursorPos] = useState(0);
+  // 是否显示自动补全候选弹窗
   const [showAuto, setShowAuto] = useState(false);
+  // 当前键盘高亮选中的补全项下标
   const [autoIndex, setAutoIndex] = useState(0);
+  // 是否显示筛选历史与收藏下拉列表
   const [showHistory, setShowHistory] = useState(false);
+  // 整个查询栏容器引用，用于检测点击外部区域时关闭弹出菜单
   const containerRef = useRef<HTMLDivElement>(null);
 
+  // 将查询文本拆分为词法 Token 序列，驱动底层高亮层渲染不同颜色
   const tokens = useMemo(
     () => tokenizeQueryForHighlight(query, aliases),
     [query, aliases]
   );
 
+  // 仅在补全弹窗打开时计算当前光标位置对应的候选补全项，避免无谓计算
   const autoItems: AutocompleteItem[] = useMemo(() => {
     if (!showAuto) return [];
     return computeAutocomplete(query, cursorPos, suggestions, aliases, t);
   }, [showAuto, query, cursorPos, suggestions, aliases, t]);
 
+  // 候选列表长度或查询文本变化时重置高亮下标到第一项，防止越界
   useEffect(() => {
     setAutoIndex(0);
   }, [autoItems.length, query]);
 
+  // 监听文档级 mousedown，点击查询栏外部时收起自动补全与历史下拉面板
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
@@ -84,6 +133,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
     [history, query]
   );
 
+  // 应用选中的补全建议：替换当前词法片段、计算新光标位置，并在以冒号结尾的键名后继续保持补全菜单展开以提示键值
   const applyAutocomplete = (item: AutocompleteItem) => {
     const next =
       query.slice(0, item.replaceStart) +
@@ -96,6 +146,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
       (item.insertText.endsWith(":") ? 0 : 1);
     onChangeQuery(next);
     setCursorPos(nextCursor);
+    // 等待 React 完成受控 input 的 value 更新后再恢复焦点与选区光标
     requestAnimationFrame(() => {
       if (inputRef.current) {
         inputRef.current.focus();
@@ -109,12 +160,14 @@ export const QueryBar: React.FC<QueryBarProps> = ({
     });
   };
 
+  // 将底层高亮镜像层的 scrollLeft 与真实输入框对齐，保证超长查询横向滚动时不出现文字错位
   const syncScroll = () => {
     if (inputRef.current && highlightRef.current) {
       highlightRef.current.scrollLeft = inputRef.current.scrollLeft;
     }
   };
 
+  // 历史记录排序规则：已收藏项置顶，同组内按最近使用时间倒序排列
   const sortedHistory = useMemo(() => {
     return [...history].sort((a, b) => {
       if (a.starred !== b.starred) return a.starred ? -1 : 1;
@@ -128,7 +181,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
       className={`query-bar-outer ${queryError ? "has-error" : ""}`}
       title={queryError || undefined}
     >
-      {/* Filter History & Favorites Button */}
+      {/* 筛选历史与收藏按钮 */}
       <button
         className={`icon-btn ${showHistory ? "active" : ""}`}
         title={t.filterHistoryTitle}
@@ -140,7 +193,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         <FilterFunnelIcon size={14} />
       </button>
 
-      {/* Syntax Highlighted Query Input */}
+      {/* 语法高亮查询输入框（双层叠加：底层为仅视觉着色层，上层为透明原生 input 承载光标与输入法） */}
       <div className="query-editor-wrap">
         <div ref={highlightRef} className="query-highlight-layer">
           {tokens.map((t, i) => (
@@ -171,12 +224,14 @@ export const QueryBar: React.FC<QueryBarProps> = ({
             syncScroll();
           }}
           onKeyDown={(e) => {
+            // Ctrl + Space 手动强制唤起自动补全
             if (e.ctrlKey && e.code === "Space") {
               e.preventDefault();
               setCursorPos(e.currentTarget.selectionStart ?? query.length);
               setShowAuto(true);
               return;
             }
+            // 补全弹窗可见时拦截上下方向键、Tab/Enter 与 Escape 用于导航和确认
             if (showAuto && autoItems.length > 0) {
               if (e.key === "ArrowDown") {
                 e.preventDefault();
@@ -198,18 +253,19 @@ export const QueryBar: React.FC<QueryBarProps> = ({
                 return;
               }
             } else if (e.key === "Enter" && query.trim()) {
+              // 未打开补全时按 Enter 将当前有效查询记录到筛选历史
               onSaveHistory(query.trim(), false);
             }
           }}
         />
       </div>
 
-      {/* Match Count */}
+      {/* 匹配日志条数徽标 */}
       <span className="query-count-badge" title={t.filteredLinesTip}>
         {filteredCount.toLocaleString()}
       </span>
 
-      {/* Match Case (Aa) */}
+      {/* 区分大小写开关 (Aa) */}
       <button
         className={`icon-btn ${caseSensitive ? "active" : ""}`}
         title={t.matchCaseTip}
@@ -219,7 +275,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         Aa
       </button>
 
-      {/* Star / Save to Favorites */}
+      {/* 收藏 / 保存到常用筛选 */}
       <button
         className={`icon-btn ${isStarred ? "active" : ""}`}
         title={isStarred ? t.savedFavTip : t.saveFavTip}
@@ -229,7 +285,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         <Star size={13} fill={isStarred ? "currentColor" : "none"} />
       </button>
 
-      {/* Clear Query */}
+      {/* 清空筛选条件按钮 */}
       {query && (
         <button
           className="icon-btn"
@@ -243,7 +299,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         </button>
       )}
 
-      {/* Autocomplete Popup */}
+      {/* 自动补全候选弹出菜单（使用 onMouseDown + preventDefault 防止点击时输入框失焦收起弹窗） */}
       {showAuto && autoItems.length > 0 && (
         <div
           className="popup-menu"
@@ -306,7 +362,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         </div>
       )}
 
-      {/* History & Favorites Dropdown */}
+      {/* 筛选历史与收藏下拉菜单 */}
       {showHistory && (
         <div
           className="popup-menu"

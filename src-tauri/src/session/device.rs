@@ -1,5 +1,11 @@
+//! 设备连接与流控制 Tauri 命令模块。
+//!
+//! 暴露 ADB 路径管理、设备列表查询、无线 ADB 配对/连接、日志流启停与清理、
+//! 包名别名配置、缓冲区容量设置及已安装应用包名查询等前端调用接口。
+
 use super::*;
 
+/// 查询当前解析到的 ADB 可执行文件路径；未找到时返回 `Ok(None)`。
 #[tauri::command]
 pub async fn get_adb_status(state: tauri::State<'_, AppState>) -> Result<Option<String>, String> {
     Ok(state
@@ -8,6 +14,7 @@ pub async fn get_adb_status(state: tauri::State<'_, AppState>) -> Result<Option<
         .map(|p| p.to_string_lossy().to_string()))
 }
 
+/// 设置或清除用户自定义的 ADB 路径（传入空或纯空白字符串时恢复自动探测），并返回最终生效路径。
 #[tauri::command]
 pub async fn set_adb_path(
     state: tauri::State<'_, AppState>,
@@ -23,6 +30,10 @@ pub async fn set_adb_path(
         .map(|p| p.to_string_lossy().to_string()))
 }
 
+/// 获取当前全部可用设备列表（合并在线 ADB 设备与已导入的离线日志会话设备）。
+///
+/// # 并发注意点
+/// `prop_cache` 锁在 `if let` 作用域结束时立即释放，随后再锁定 `offline_devices`，避免锁嵌套。
 #[tauri::command]
 pub async fn list_connected_devices(
     state: tauri::State<'_, AppState>,
@@ -38,6 +49,7 @@ pub async fn list_connected_devices(
     Ok(devs)
 }
 
+/// 通过无线调试连接指定 `ip:port` 的设备，返回 `adb connect` 的原始输出。
 #[tauri::command]
 pub async fn wifi_adb_connect(
     state: tauri::State<'_, AppState>,
@@ -50,6 +62,7 @@ pub async fn wifi_adb_connect(
     run_adb_capture(&adb, &["connect", address.trim()]).await
 }
 
+/// 使用配对码配对 Android 11+ 无线调试设备，返回 `adb pair` 的原始输出。
 #[tauri::command]
 pub async fn wifi_adb_pair(
     state: tauri::State<'_, AppState>,
@@ -63,6 +76,7 @@ pub async fn wifi_adb_pair(
     run_adb_capture(&adb, &["pair", address.trim(), code.trim()]).await
 }
 
+/// 启动（或复用已运行的）设备实时日志流，返回规范化后的 `stream_key`。
 #[tauri::command]
 pub async fn start_device_stream(
     app: AppHandle,
@@ -73,6 +87,9 @@ pub async fn start_device_stream(
     ensure_stream_started(&app, &state, &serial, buffers).await
 }
 
+/// 重启指定设备与缓冲区组合的实时日志流。
+///
+/// 会先终止旧流的后台任务、重置对应面板缓存游标，再重新建立连接。
 #[tauri::command]
 pub async fn restart_device_stream(
     app: AppHandle,
@@ -110,6 +127,19 @@ pub async fn restart_device_stream(
     ensure_stream_started(&app, &state, &serial, buffers).await
 }
 
+/// 清空日志显示或同时清理设备端环形缓冲区。
+///
+/// # 参数
+/// - `pane_id`: 可选面板 ID；传入时将该面板的起始可见游标 `min_entry_id` 推进到当前 `next_id`
+/// - `stream_key`: 目标流标识
+/// - `clear_device`: 为 `true` 时同时清空内存 [`StreamStore`] 并在非离线设备上执行 `adb logcat -c`；
+///   为 `false` 时仅推进面板起始游标，实现不影响其他分屏面板的局部清屏
+///
+/// # 返回值
+/// 返回清屏时的流 `next_id` 水位线（若流不存在则返回 `0`）。
+///
+/// # 锁顺序
+/// 先查询并释放 `streams` 锁，再锁定目标 [`StreamStore`] 并在释放后锁定 `pane_caches`，最后执行外部 `adb` 命令。
 #[tauri::command]
 pub async fn clear_stream_buffer(
     state: tauri::State<'_, AppState>,
@@ -137,6 +167,7 @@ pub async fn clear_stream_buffer(
             cache.display_slots.clear();
             cache.error_count = 0;
             cache.warn_count = 0;
+            // 将增量扫描游标对齐到清屏水位前一条，避免下次增量过滤重复扫描旧日志。
             cache.last_scanned_id = next_id.saturating_sub(1);
         }
     }
@@ -148,6 +179,7 @@ pub async fn clear_stream_buffer(
     Ok(next_id)
 }
 
+/// 更新包名别名映射（如 `mine`），并递增 `aliases_version` 使依赖别名的面板查询缓存失效。
 #[tauri::command]
 pub async fn set_package_aliases(
     state: tauri::State<'_, AppState>,
@@ -162,6 +194,10 @@ pub async fn set_package_aliases(
     Ok(())
 }
 
+/// 动态调整单路流环形缓冲区的最大内存容量（限制在 1–256 MB），并同步更新所有已运行流。
+///
+/// # 锁顺序
+/// 持有 `streams` 锁期间依次锁定各个 [`StreamStore`]，符合 `streams -> StreamStore` 的全局加锁顺序。
 #[tauri::command]
 pub async fn set_max_buffer_mb(
     state: tauri::State<'_, AppState>,
@@ -177,6 +213,7 @@ pub async fn set_max_buffer_mb(
     Ok(())
 }
 
+/// 查询在线设备上已安装的第三方与系统应用包名列表；离线虚拟设备直接返回空列表。
 #[tauri::command]
 pub async fn get_installed_packages(
     state: tauri::State<'_, AppState>,

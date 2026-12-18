@@ -1,6 +1,11 @@
+//! 结构化 Logcat 查询 DSL（兼容 Android Studio 查询语法）的词法分析、语法解析与求值引擎模块。
+//! 支持布尔运算符（`&`、`|`、隐式空格与、`()`、`-` 取反）、字段限定（`tag:`、`package=:`、`message~:` 等）、
+//! 包名别名展开（如 `mine`、`eu`）以及时间窗口过滤（`age:30s`）。
+
 use crate::models::{LogEntry, LogLevel, PackageAliasMap};
 use regex::{Regex, RegexBuilder};
 
+/// 查询语法支持的过滤字段键枚举。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterKey {
     Package,
@@ -18,6 +23,7 @@ pub enum FilterKey {
 }
 
 impl FilterKey {
+    /// 从字段名（大小写不敏感，支持常用简写如 `pkg`、`msg`、`proc`、`lvl`、`buf`）解析 `FilterKey`。
     fn from_str(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
             "package" | "pkg" => Some(FilterKey::Package),
@@ -37,24 +43,32 @@ impl FilterKey {
     }
 }
 
+/// 字符串字段的匹配模式枚举。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchMode {
+    /// 子串包含匹配（默认 `key:val`）
     Contains,
+    /// 全值精确匹配（`key=:val`）
     Exact,
+    /// 正则表达式匹配（`key~:val`）
     Regex,
 }
 
+/// 预编译的文本或正则匹配器。
 #[derive(Debug, Clone)]
 pub enum Matcher {
+    /// 普通文本匹配；预先缓存 `value_lower` 以免在过滤数万条日志时重复小写化模式串
     Text {
         value: String,
         value_lower: String,
         exact: bool,
     },
+    /// 预编译正则表达式匹配
     Regex(Regex),
 }
 
 impl Matcher {
+    /// 根据匹配模式与大小写敏感配置构造 `Matcher`（正则语法非法时返回错误信息）。
     fn new(pattern: &str, mode: MatchMode, case_sensitive: bool) -> Result<Self, String> {
         match mode {
             MatchMode::Regex => {
@@ -77,6 +91,7 @@ impl Matcher {
         }
     }
 
+    /// 判断目标字符串 `target` 是否满足当前匹配器条件。
     fn matches(&self, target: &str, case_sensitive: bool) -> bool {
         match self {
             Matcher::Regex(re) => re.is_match(target),
@@ -101,6 +116,7 @@ impl Matcher {
     }
 }
 
+/// `is:<kind>` 语义快捷过滤谓词的种类。
 #[derive(Debug, Clone)]
 pub enum IsKind {
     Crash,
@@ -108,28 +124,38 @@ pub enum IsKind {
     Firebase,
 }
 
+/// 抽象语法树中的叶子过滤谓词节点。
 #[derive(Debug, Clone)]
 pub enum Predicate {
+    /// 恒真占位谓词（如空值输入中 `tag:` 或纯元信息 `name:`）
     True,
+    /// 针对日志指定字段的文本/正则匹配
     Field {
         key: FilterKey,
         matcher: Matcher,
         raw_value: String,
         mode: MatchMode,
     },
+    /// 日志级别过滤（默认 `>= level`，带 `=` 时为精确等于）
     Level {
         level: LogLevel,
         exact: bool,
     },
+    /// 最近 N 秒时间窗口过滤（`age:30s`）
     Age {
         max_age_secs: i64,
     },
+    /// 语义特征快捷过滤（`is:crash` 等）
     Is(IsKind),
+    /// 精确匹配进程 PID
     Pid(u32),
+    /// 精确匹配线程 TID
     Tid(u32),
+    /// 无字段前缀的全局关键字/正则匹配（同时检索正文、Tag、包名与进程名）
     AnyText(Matcher),
 }
 
+/// 查询布尔表达式抽象语法树（AST）。
 #[derive(Debug, Clone)]
 pub enum Expr {
     True,
@@ -139,15 +165,22 @@ pub enum Expr {
     Atom(Predicate),
 }
 
+/// 编译完成的可复用查询对象，包含 AST 及运行时调度所需的元标志。
 #[derive(Debug, Clone)]
 pub struct CompiledQuery {
+    /// 解析后的布尔表达式树
     pub expr: Expr,
+    /// 是否大小写敏感
     pub case_sensitive: bool,
+    /// 由 `name:...` 指定的自定义查询名称（用于在窗格标签显示）
     pub name: Option<String>,
+    /// 查询中是否包含 `age:` 时间过滤（用于判断是否需要随时间推移定时重算）
     pub has_age_filter: bool,
+    /// 查询中是否包含被取反的 `age:`（如 `-age:5m`），随时间推移会有新日志进入匹配范围
     pub has_negated_age: bool,
 }
 
+/// 词法分析器产出的 Token 类型。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
     LParen,
@@ -162,6 +195,7 @@ enum Token {
     },
 }
 
+/// 将原始查询字符串切分为词法 Token 序列，遇到未闭合引号等词法错误时返回 `Err`。
 fn tokenize(input: &str) -> Result<Vec<Token>, String> {
     let mut tokens = Vec::new();
     let chars: Vec<char> = input.chars().collect();
@@ -200,6 +234,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
     Ok(tokens)
 }
 
+/// 从指定引号位置读取带引号的转义字符串，返回 `(内容, 结束后的下一索引)`。
 fn read_quoted(chars: &[char], start: usize, quote: char) -> Result<(String, usize), String> {
     let mut out = String::new();
     let mut i = start + 1;
@@ -219,6 +254,7 @@ fn read_quoted(chars: &[char], start: usize, quote: char) -> Result<(String, usi
     Err(format!("Unclosed quote {quote}"))
 }
 
+/// 读取无引号词项直到遇到空白或语法分隔符（`(`、`)`、`&`、`|`），支持反斜杠转义。
 fn read_bare_until_delim(chars: &[char], start: usize) -> (String, usize) {
     let mut out = String::new();
     let mut i = start;
@@ -238,9 +274,11 @@ fn read_bare_until_delim(chars: &[char], start: usize) -> (String, usize) {
     (out, i)
 }
 
+/// 解析单个查询词项（支持 `-` 取反前缀、`key[=|~]:value` 键值对以及带引号或裸文本关键字）。
 fn read_term(chars: &[char], start: usize) -> Result<(Token, usize), String> {
     let mut i = start;
     let mut negated = false;
+    // 仅当 `-` 紧接非空白字符时视为取反前缀，避免孤立连字符误触发取反
     if chars[i] == '-' && i + 1 < chars.len() && !chars[i + 1].is_whitespace() {
         negated = true;
         i += 1;
@@ -260,7 +298,7 @@ fn read_term(chars: &[char], start: usize) -> Result<(Token, usize), String> {
         ));
     }
 
-    // Check if there is a `key[=|~]:` prefix before any whitespace/parens/operators
+    // 在遇到空白、括号或逻辑运算符之前，探测是否存在 `key[=|~]:` 字段前缀
     let mut probe = i;
     let mut prefix = String::new();
     let mut found_colon = None;
@@ -286,6 +324,7 @@ fn read_term(chars: &[char], start: usize) -> Result<(Token, usize), String> {
             (prefix.as_str(), MatchMode::Contains)
         };
 
+        // 仅当冒号前为合法已知字段键时才按键值条件解析；未知前缀（如搜索时间 `12:34` 或 URL `https://`）回退为普通全文检索词
         if let Some(fk) = FilterKey::from_str(key_str) {
             let val_start = colon_idx + 1;
             let (val, next_i) = if val_start < chars.len()
@@ -320,6 +359,7 @@ fn read_term(chars: &[char], start: usize) -> Result<(Token, usize), String> {
     ))
 }
 
+/// 递归下降语法分析器：按 `|`（最低优先级）-> `&`/隐式邻接与 -> 括号/取反/原子谓词 的优先级构建 AST。
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
@@ -328,10 +368,12 @@ struct Parser {
 }
 
 impl Parser {
+    /// 窥视当前指针位置的 Token 而不消费。
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.pos)
     }
 
+    /// 消费并返回当前 Token，同时前移指针。
     fn next(&mut self) -> Option<Token> {
         let tok = self.tokens.get(self.pos).cloned();
         if tok.is_some() {
@@ -340,6 +382,7 @@ impl Parser {
         tok
     }
 
+    /// 解析或表达式（`expr | expr`）。
     fn parse_or(&mut self) -> Result<Expr, String> {
         let mut left = self.parse_and()?;
         while matches!(self.peek(), Some(Token::Or)) {
@@ -350,6 +393,7 @@ impl Parser {
         Ok(left)
     }
 
+    /// 解析与表达式（显式 `expr & expr` 以及空格分隔的隐式邻接与）。
     fn parse_and(&mut self) -> Result<Expr, String> {
         let mut left = self.parse_primary()?;
         loop {
@@ -359,7 +403,7 @@ impl Parser {
                     let right = self.parse_primary()?;
                     left = Expr::And(Box::new(left), Box::new(right));
                 }
-                // Implicit AND on adjacent terms or '('
+                // 相邻词项或左括号之间默认按隐式 AND 组合（符合搜索框直觉）
                 Some(Token::Term { .. }) | Some(Token::LParen) => {
                     let right = self.parse_primary()?;
                     left = Expr::And(Box::new(left), Box::new(right));
@@ -370,6 +414,7 @@ impl Parser {
         Ok(left)
     }
 
+    /// 解析原子主表达式（括号子表达式或带可选取反前缀的词项）。
     fn parse_primary(&mut self) -> Result<Expr, String> {
         match self.next() {
             Some(Token::LParen) => {
@@ -399,6 +444,7 @@ impl Parser {
         }
     }
 
+    /// 将词法 `Term` 编译为对应的语义 `Expr`（含字段值校验、正则编译以及 `name:` 元信息提取）。
     fn build_term(
         &mut self,
         key: Option<(FilterKey, MatchMode)>,
@@ -406,12 +452,12 @@ impl Parser {
         has_colon_key: bool,
     ) -> Result<Expr, String> {
         if has_colon_key && value.is_empty() {
-            // Smooth UX while user is typing `tag:` before the value
+            // 当用户刚输入 `tag:` 尚未键入过滤值时视为恒真条件，避免输入过程频繁报错或列表闪烁清空
             return Ok(Expr::True);
         }
 
         let Some((fk, mode)) = key else {
-            // Support `/regex/` literal or plain substring
+            // 无字段前缀时，支持 `/regex/` 正则字面量或普通全字段子串检索
             let (matcher, _) = if value.len() >= 2 && value.starts_with('/') && value.ends_with('/') {
                 let inner = &value[1..value.len() - 1];
                 (
@@ -489,6 +535,7 @@ impl Parser {
     }
 }
 
+/// 解析时间跨度字面量（支持 `s`/`m`/`h`/`d` 后缀，如 `30s`、`5m`、`2h`、`1d`），换算为非负秒数。
 fn parse_age_secs(raw: &str) -> Result<i64, String> {
     let trimmed = raw.trim();
     if trimmed.len() < 2 {
@@ -511,6 +558,9 @@ fn parse_age_secs(raw: &str) -> Result<i64, String> {
     Ok(num * multiplier)
 }
 
+/// 将用户查询字符串编译为可重复求值的 `CompiledQuery`。
+/// 参数 `query` 为原始查询表达式，`case_sensitive` 控制文本与正则默认是否区分大小写。
+/// 注意点：空查询会直接编译为恒真 `Expr::True`；若存在未消费的尾部 Token（如多余的 `)`）将返回语法错误。
 pub fn compile_query(query: &str, case_sensitive: bool) -> Result<CompiledQuery, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -552,6 +602,8 @@ pub fn compile_query(query: &str, case_sensitive: bool) -> Result<CompiledQuery,
     })
 }
 
+/// 递归检查 AST 中是否包含 `age:` 条件及是否处于奇数次取反作用域下（`has_age_filter`, `has_negated_age`）。
+/// 传入 `negated` 追踪取反奇偶性，用于上层会话判断是否需要在时间推进时重新扫描早期日志。
 fn inspect_age_expr(expr: &Expr, negated: bool) -> (bool, bool) {
     match expr {
         Expr::True => (false, false),
@@ -567,6 +619,7 @@ fn inspect_age_expr(expr: &Expr, negated: bool) -> (bool, bool) {
 }
 
 impl CompiledQuery {
+    /// 判断单条 `LogEntry` 在给定包名别名表 `aliases` 和当前参考时间戳 `now_sec` 下是否命中查询。
     pub fn matches(
         &self,
         entry: &LogEntry,
@@ -577,6 +630,7 @@ impl CompiledQuery {
     }
 }
 
+/// 递归对布尔表达式 AST 进行短路求值。
 fn eval_expr(
     expr: &Expr,
     entry: &LogEntry,
@@ -599,6 +653,7 @@ fn eval_expr(
     }
 }
 
+/// 对单个叶子谓词 `Predicate` 求值，匹配日志条目的对应字段或语义特征。
 fn eval_pred(
     pred: &Predicate,
     entry: &LogEntry,
@@ -609,7 +664,7 @@ fn eval_pred(
     match pred {
         Predicate::True => true,
         Predicate::Level { level, exact } => {
-            // Process lifecycle banners carry no real severity; a level filter must not hide them.
+            // 进程启停分隔行和系统提示不具有真实日志级别，级别过滤器不应将其隐藏
             if entry.entry_type != crate::models::EntryType::Log {
                 return true;
             }
@@ -649,7 +704,7 @@ fn eval_pred(
             FilterKey::Message | FilterKey::Line => matcher.matches(&entry.message, case_sensitive),
             FilterKey::Process => matcher.matches(&entry.process_name, case_sensitive),
             FilterKey::Package => {
-                // Check if raw_value matches a configured package alias (e.g. `mine`, `eu`, `us`)
+                // 在非正则模式下，优先检查查询值是否命中已配置的包名别名（如 `mine`、`eu`、`us`）
                 if *mode != MatchMode::Regex {
                     if let Some((_, targets)) = aliases
                         .iter()
@@ -663,6 +718,7 @@ fn eval_pred(
                         );
                     }
                 }
+                // 若未能解析出应用包名（例如原生/系统守护进程），回退使用进程名参与包名过滤
                 let pkg = if entry.package_name.is_empty() {
                     &entry.process_name
                 } else {
@@ -681,6 +737,8 @@ fn eval_pred(
     }
 }
 
+/// 将条目包名/进程名与别名展开后的目标包名列表进行匹配。
+/// 支持 `*` 通配符匹配；非精确模式下，允许 `com.pkg:subproc` 形式的多进程子进程名命中主包名 `com.pkg`。
 fn match_alias_targets(
     targets: &[String],
     package_name: &str,
@@ -717,6 +775,7 @@ fn match_alias_targets(
     })
 }
 
+/// 将包含 `*` / `?` 的通配符模式转换为大小写不敏感的全串正则并对 `text` 进行匹配。
 fn glob_match(pattern: &str, text: &str) -> bool {
     let mut regex_str = String::from("^");
     for ch in pattern.chars() {
@@ -738,6 +797,7 @@ mod tests {
     use super::*;
     use crate::models::EntryType;
 
+    /// 构造测试用的最小 `LogEntry` 样本。
     fn sample_entry(tag: &str, pkg: &str, level: LogLevel, msg: &str) -> LogEntry {
         LogEntry {
             id: 1,
@@ -759,6 +819,7 @@ mod tests {
         }
     }
 
+    /// 测试 `mine`/`eu`/`us` 包名别名展开、多进程 `:push` 匹配以及 `|`/`&` 组合查询。
     #[test]
     fn test_query_aliases_mine_eu_us() {
         let mut aliases = PackageAliasMap::new();
@@ -780,6 +841,7 @@ mod tests {
         assert!(q_combo.matches(&e_us, &aliases, 1700000010));
     }
 
+    /// 测试精确匹配（`=:`）、取反正配（`-key~:`）以及时间窗口（`age:`）过滤逻辑。
     #[test]
     fn test_negation_regex_exact_and_age() {
         let aliases = PackageAliasMap::new();
@@ -789,6 +851,7 @@ mod tests {
         assert!(!q.matches(&e, &aliases, 1700000100));
     }
 
+    /// 测试级别过滤器不会隐藏进程启停横幅，但仍能正常过滤普通日志和跨包名横幅。
     #[test]
     fn test_level_filter_keeps_lifecycle_banners() {
         let aliases = PackageAliasMap::new();
@@ -797,11 +860,12 @@ mod tests {
         assert!(compile_query("level:error", false).unwrap().matches(&e, &aliases, 0));
         assert!(compile_query("package:com.demo level:error", false).unwrap().matches(&e, &aliases, 0));
         assert!(!compile_query("package:other level:error", false).unwrap().matches(&e, &aliases, 0));
-        // A regular info log is still excluded by the same level filter.
+        // 同样的级别过滤条件仍然会排除普通的 Info 级别日志。
         let log = sample_entry("Net", "com.demo", LogLevel::Info, "hello");
         assert!(!compile_query("level:error", false).unwrap().matches(&log, &aliases, 0));
     }
 
+    /// 测试 `pid:`、`tid:`、`buffer:` 过滤及非法数字参数时的报错行为。
     #[test]
     fn test_pid_tid_buffer_filters() {
         let aliases = PackageAliasMap::new();
@@ -816,6 +880,7 @@ mod tests {
         assert!(compile_query("pid:abc", false).is_err());
     }
 
+    /// 测试 `name:` 查询命名提取与 `is:crash` 快捷谓词匹配。
     #[test]
     fn test_name_and_is_crash() {
         let aliases = PackageAliasMap::new();

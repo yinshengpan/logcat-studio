@@ -1,6 +1,12 @@
+/**
+ * @file 查询语句语法解析与自动补全工具模块
+ * 负责将查询栏输入切分为用于语法高亮的 Token 序列，并根据光标所在上下文计算自动补全候选项。
+ */
+
 import { AutocompleteSuggestions, PackageAliases } from "../types";
 import { I18nMessages } from "../i18n";
 
+/** 查询语法高亮 Token 的分类枚举 */
 export type SyntaxTokenKind =
   | "whitespace"
   | "key"
@@ -13,11 +19,15 @@ export type SyntaxTokenKind =
   | "name"
   | "plain";
 
+/** 语法高亮切分后的单个词法单元 */
 export interface SyntaxToken {
+  /** 词法单元在原字符串中的文本片段（拼接所有 Token 可无损还原原文） */
   text: string;
+  /** 词法单元语义类别，用于映射 CSS 高亮颜色 */
   kind: SyntaxTokenKind;
 }
 
+// 与 Rust 后端查询解析器对齐的已知过滤键集合，仅命中该集合时才按 key:value 结构拆分高亮
 const KNOWN_KEYS = new Set([
   "package",
   "pkg",
@@ -38,6 +48,13 @@ const KNOWN_KEYS = new Set([
   "buf",
 ]);
 
+/**
+ * 将查询输入框文本无损切分为语法高亮 Token 列表。
+ * 保证所有 Token 的 `text` 拼接后与原输入完全一致，以便输入框底层镜像层精确对齐光标位置。
+ * @param input 原始查询字符串
+ * @param aliases 当前已配置的包名别名映射，用于高亮 `package:<alias>` 中的别名
+ * @returns 按顺序排列的词法 Token 数组
+ */
 export function tokenizeQueryForHighlight(
   input: string,
   aliases: PackageAliases
@@ -61,7 +78,7 @@ export function tokenizeQueryForHighlight(
       continue;
     }
 
-    // Quoted string standalone
+    // 独立成词的引号字符串字面量
     if (input[i] === '"' || input[i] === "'") {
       const q = input[i];
       let j = i + 1;
@@ -81,7 +98,7 @@ export function tokenizeQueryForHighlight(
       continue;
     }
 
-    // Read term chunk until whitespace or paren/op
+    // 读取完整词项片段，直到遇到空白字符或逻辑运算符/括号（内部带引号的值需跳过引号边界）
     let j = i;
     while (
       j < n &&
@@ -112,6 +129,7 @@ export function tokenizeQueryForHighlight(
 
     const chunk = input.slice(i, j);
     let rest = chunk;
+    // 前置 `-` 仅在后面还有内容时视为否定修饰符
     if (rest.startsWith("-") && rest.length > 1) {
       tokens.push({ text: "-", kind: "modifier" });
       rest = rest.slice(1);
@@ -121,6 +139,7 @@ export function tokenizeQueryForHighlight(
     if (colonIdx > 0) {
       let rawKey = rest.slice(0, colonIdx);
       let modChar = "";
+      // 剥离键名末尾附带的正则(`~`)或精确匹配(`=`)修饰符，再查已知键集合
       if (rawKey.endsWith("~") || rawKey.endsWith("=")) {
         modChar = rawKey.slice(-1);
         rawKey = rawKey.slice(0, -1);
@@ -152,6 +171,7 @@ export function tokenizeQueryForHighlight(
       }
     }
 
+    // 形如 `/pattern/` 的斜杠包裹正则简写语法
     if (chunk.startsWith("/") && chunk.endsWith("/") && chunk.length > 2) {
       tokens.push({ text: chunk, kind: "regex" });
     } else {
@@ -163,15 +183,23 @@ export function tokenizeQueryForHighlight(
   return tokens;
 }
 
+/** 自动补全下拉菜单中的单条候选建议 */
 export interface AutocompleteItem {
+  /** 选中后实际插入查询框的文本（含必要的引号转义或前缀） */
   insertText: string;
+  /** 下拉列表中展示的主标签文本 */
   label: string;
+  /** 下拉列表右侧展示的说明描述 */
   detail: string;
+  /** 候选项类别，用于显示不同图标/徽章样式 */
   kind: "key" | "alias" | "package" | "tag" | "level" | "is" | "process" | "age" | "buffer";
+  /** 采纳补全时应替换原查询字符串的起始字符下标（含） */
   replaceStart: number;
+  /** 采纳补全时应替换原查询字符串的结束字符下标（不含，即当前光标位置） */
   replaceEnd: number;
 }
 
+// 顶层过滤键候选列表及默认英文说明（当未传入 i18n 文案时作为兜底）
 const KEY_DEFS = [
   { key: "package:", detail: "Filter by package or alias (mine, eu, us...)" },
   { key: "tag:", detail: "Filter by log tag" },
@@ -187,6 +215,15 @@ const KEY_DEFS = [
   { key: "buffer:", detail: "Filter by log buffer (main/system/crash/events/radio)" },
 ];
 
+/**
+ * 根据当前查询文本与光标位置计算上下文相关的自动补全建议列表。
+ * @param query 当前查询框完整文本
+ * @param cursor 当前光标字符偏移量
+ * @param suggestions 来自设备活跃日志的 Tag/包名/进程名候选集合
+ * @param aliases 用户配置的包名别名映射
+ * @param t 可选的国际化文案对象，用于本地化补全说明
+ * @returns 匹配的自动补全建议列表
+ */
 export function computeAutocomplete(
   query: string,
   cursor: number,
@@ -194,6 +231,7 @@ export function computeAutocomplete(
   aliases: PackageAliases,
   t?: I18nMessages
 ): AutocompleteItem[] {
+  // 向前回溯至空白或逻辑分隔符，定位光标当前正在编辑的词项边界
   const before = query.slice(0, cursor);
   let tokenStart = before.length;
   while (
@@ -203,11 +241,13 @@ export function computeAutocomplete(
     tokenStart--;
   }
   const currentToken = before.slice(tokenStart);
+  // 剥离前置否定符 `-`，保证否定条件如 `-buffer:r` 也能正常触发补全并保留 `-`
   const cleanToken = currentToken.startsWith("-") ? currentToken.slice(1) : currentToken;
   const negPrefix = currentToken.startsWith("-") ? "-" : "";
 
   const colonIdx = cleanToken.indexOf(":");
   if (colonIdx !== -1) {
+    // 已输入冒号：进入 `key:value` 的值补全模式，仅替换冒号后的值片段
     const rawKeyPart = cleanToken.slice(0, colonIdx);
     const baseKey = rawKeyPart.replace(/[~=]$/, "").toLowerCase();
     const keyWithColon = `${negPrefix}${rawKeyPart}:`;
@@ -217,6 +257,7 @@ export function computeAutocomplete(
 
     if (baseKey === "package" || baseKey === "pkg") {
       const items: AutocompleteItem[] = [];
+      // 包名补全优先展示别名，且前缀匹配的别名排在子串匹配之前
       const sortedAliases = Object.entries(aliases)
         .filter(([aliasName]) => aliasName.toLowerCase().includes(valPrefix))
         .sort(([a], [b]) => {
@@ -342,7 +383,7 @@ export function computeAutocomplete(
     return [];
   }
 
-  // Suggest filter keys when typing a key prefix or empty token
+  // 尚未输入冒号：按当前词项前缀推荐可用的过滤键名
   const low = cleanToken.toLowerCase();
   return KEY_DEFS.filter((k) => k.key.startsWith(low)).map((k) => {
     const keyBase = k.key.slice(0, -1) as keyof I18nMessages["acKeyDesc"];
