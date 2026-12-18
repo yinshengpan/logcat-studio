@@ -52,21 +52,36 @@ function createInitialWorkspace(): PersistedState {
       if (parsed.tabs?.length > 0 && parsed.panes && parsed.activeTabId) {
         const migratedPanes: Record<string, PaneState> = {};
         for (const [id, pane] of Object.entries(parsed.panes)) {
+          const basePane: PaneState = {
+            ...pane,
+            minEntryId: 0,
+            isPaused: false,
+            pausedMaxId: null,
+          };
           migratedPanes[id] =
-            pane.formatting?.preset === "standard"
+            basePane.formatting?.preset === "standard"
               ? {
-                  ...pane,
+                  ...basePane,
                   formatting: {
                     ...STANDARD_FORMATTING,
-                    softWrap: pane.formatting.softWrap,
+                    softWrap: basePane.formatting.softWrap,
                   },
                 }
-              : pane;
+              : basePane;
         }
+        const migratedSettings: AppSettings = {
+          ...DEFAULT_SETTINGS,
+          ...parsed.settings,
+          clearDeviceOnClear:
+            (parsed.settings?.settingsVersion ?? 1) < 2
+              ? true
+              : parsed.settings?.clearDeviceOnClear ?? true,
+          settingsVersion: 2,
+        };
         return {
           ...parsed,
           panes: migratedPanes,
-          settings: { ...DEFAULT_SETTINGS, ...parsed.settings },
+          settings: migratedSettings,
           aliases: { mine: [], eu: [], us: [], ...parsed.aliases },
           history: parsed.history || [],
           foldRules: parsed.foldRules || [],
@@ -429,17 +444,10 @@ export function App() {
         }
       } else if (key === "k") {
         e.preventDefault();
-        if (activePane && paneStats[activePane.id]?.streamKey) {
-          invoke<number>("clear_stream_buffer", {
-            streamKey: paneStats[activePane.id].streamKey,
-            clearDevice: settings.clearDeviceOnClear,
-          }).then((nextId) => {
-            updatePane(activePane.id, {
-              minEntryId: nextId,
-              pausedMaxId: null,
-              isPaused: false,
-            });
-          });
+        if (activePane) {
+          window.dispatchEvent(
+            new CustomEvent("logcat-clear-pane", { detail: activePane.id })
+          );
         }
       } else if (key === "d") {
         e.preventDefault();

@@ -24,6 +24,9 @@ interface LogViewportProps {
   paneId: string;
   streamKey: string;
   filteredCount: number;
+  frontEvicted: number;
+  tailStartIndex: number;
+  tailEntries: LogEntry[];
   cacheResetKey: string;
   evalVersion: number;
   formatting: FormattingOptions;
@@ -60,6 +63,9 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   paneId,
   streamKey,
   filteredCount,
+  frontEvicted,
+  tailStartIndex,
+  tailEntries,
   cacheResetKey,
   evalVersion,
   formatting,
@@ -88,19 +94,34 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   const inflightRef = useRef<Set<number>>(new Set());
   const cacheResetKeyRef = useRef(cacheResetKey);
   cacheResetKeyRef.current = cacheResetKey;
-  const [, setRenderTick] = useState(0);
+  const [renderTick, setRenderTick] = useState(0);
+  const [fetchTick, setFetchTick] = useState(0);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [expandedFoldIds, setExpandedFoldIds] = useState<Set<number>>(new Set());
   const [toast, setToast] = useState<string | null>(null);
+  const prevResetKeyRef = useRef(cacheResetKey);
 
-  // Only reset slice cache when query / stream / firstEntryId actually changes,
-  // NOT on incremental log appends (`evalVersion`)!
-  useEffect(() => {
-    cacheRef.current.clear();
-    inflightRef.current.clear();
-    setRenderTick((t) => t + 1);
-  }, [cacheResetKey]);
+  // Synchronously reset/shift cache & seed tail entries BEFORE virtualizer renders
+  useMemo(() => {
+    if (prevResetKeyRef.current !== cacheResetKey) {
+      prevResetKeyRef.current = cacheResetKey;
+      cacheRef.current.clear();
+      inflightRef.current.clear();
+    } else if (frontEvicted > 0 && cacheRef.current.size > 0) {
+      const shifted = new Map<number, LogEntry>();
+      cacheRef.current.forEach((val, idx) => {
+        if (idx >= frontEvicted) {
+          shifted.set(idx - frontEvicted, val);
+        }
+      });
+      cacheRef.current = shifted;
+    }
+    for (let i = 0; i < tailEntries.length; i++) {
+      cacheRef.current.set(tailStartIndex + i, tailEntries[i]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [evalVersion, cacheResetKey]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -151,6 +172,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     const capturedResetKey = cacheResetKey;
     for (const base of blocksToFetch) {
       inflightRef.current.add(base);
+      const expectedLimit = Math.min(SLICE_BATCH, filteredCount - base);
       invoke<LogEntry[]>("get_pane_slice", {
         paneId,
         streamKey,
@@ -163,13 +185,17 @@ export const LogViewport: React.FC<LogViewportProps> = ({
             cacheRef.current.set(base + idx, row);
           });
           setRenderTick((t) => t + 1);
+          if (rows.length < expectedLimit) {
+            setFetchTick((t) => t + 1);
+          }
         })
         .finally(() => {
           inflightRef.current.delete(base);
+          setFetchTick((t) => t + 1);
         });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visKey, filteredCount, streamKey, paneId, cacheResetKey, evalVersion]);
+  }, [visKey, filteredCount, streamKey, paneId, cacheResetKey, evalVersion, fetchTick, renderTick]);
 
   // Auto-scroll to end when enabled
   useEffect(() => {
@@ -373,7 +399,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                       color: "var(--text-muted)",
                     }}
                   >
-                    ...
+                    {"\u00A0"}
                   </div>
                 );
               }

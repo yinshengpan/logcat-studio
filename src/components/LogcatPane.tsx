@@ -103,6 +103,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     totalBuffered: 0,
     filteredCount: 0,
     firstEntryId: 0,
+    frontEvicted: 0,
+    tailStartIndex: 0,
+    tailEntries: [],
     errorCount: 0,
     warnCount: 0,
     bufferBytes: 0,
@@ -130,11 +133,19 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     [devices, pane.deviceSerial]
   );
 
-  // Auto-select first online device if none selected or current disconnected
+  // Auto-select first online device if none selected or saved device is no longer present
   useEffect(() => {
-    if (!pane.deviceSerial && devices.length > 0) {
+    if (devices.length === 0) return;
+    const stillExists =
+      pane.deviceSerial && devices.some((d) => d.serial === pane.deviceSerial);
+    if (!stillExists) {
       const preferred = devices.find((d) => d.state === "device") || devices[0];
-      onUpdatePane({ deviceSerial: preferred.serial });
+      onUpdatePane({
+        deviceSerial: preferred.serial,
+        minEntryId: 0,
+        isPaused: false,
+        pausedMaxId: null,
+      });
     }
   }, [devices, pane.deviceSerial]);
 
@@ -318,14 +329,47 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     setScrollToReq({ index: list[nextPos], nonce: Date.now() });
   };
 
-  const handleClear = async () => {
+  const handleClear = useCallback(async () => {
     if (!streamKey) return;
+    setEvalRes((prev) => ({
+      totalBuffered: settings.clearDeviceOnClear ? 0 : prev.totalBuffered,
+      filteredCount: 0,
+      firstEntryId: 0,
+      frontEvicted: 0,
+      tailStartIndex: 0,
+      tailEntries: [],
+      errorCount: 0,
+      warnCount: 0,
+      bufferBytes: settings.clearDeviceOnClear ? 0 : prev.bufferBytes,
+      markers: [],
+      stacktraceIndices: [],
+      queryError: prev.queryError,
+      queryName: prev.queryName,
+    }));
+    setEvalVersion((v) => v + 1);
     const nextId = await invoke<number>("clear_stream_buffer", {
+      paneId: pane.id,
       streamKey,
       clearDevice: settings.clearDeviceOnClear,
     });
-    onUpdatePane({ minEntryId: nextId, pausedMaxId: null, isPaused: false });
-  };
+    onUpdatePane({
+      minEntryId: nextId,
+      pausedMaxId: null,
+      isPaused: false,
+      autoScroll: true,
+    });
+  }, [streamKey, pane.id, settings.clearDeviceOnClear, onUpdatePane]);
+
+  useEffect(() => {
+    const onClearEv = (ev: Event) => {
+      const detail = (ev as CustomEvent<string>).detail;
+      if (detail === pane.id) {
+        handleClear();
+      }
+    };
+    window.addEventListener("logcat-clear-pane", onClearEv);
+    return () => window.removeEventListener("logcat-clear-pane", onClearEv);
+  }, [pane.id, handleClear]);
 
   const handleTogglePause = async () => {
     if (!pane.isPaused) {
@@ -340,12 +384,32 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
 
   const handleRestart = async () => {
     if (!pane.deviceSerial || pane.deviceSerial.startsWith("offline://")) return;
+    setEvalRes({
+      totalBuffered: 0,
+      filteredCount: 0,
+      firstEntryId: 0,
+      frontEvicted: 0,
+      tailStartIndex: 0,
+      tailEntries: [],
+      errorCount: 0,
+      warnCount: 0,
+      bufferBytes: 0,
+      markers: [],
+      stacktraceIndices: [],
+    });
+    setEvalVersion((v) => v + 1);
+    onUpdatePane({
+      minEntryId: 0,
+      pausedMaxId: null,
+      isPaused: false,
+      autoScroll: true,
+    });
     const key = await invoke<string>("restart_device_stream", {
       serial: pane.deviceSerial,
       buffers: settings.buffers,
     });
     setStreamKey(key);
-    runSync();
+    window.setTimeout(() => runSync(), 80);
   };
 
   const handleScreenshot = async () => {
@@ -843,7 +907,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             paneId={pane.id}
             streamKey={streamKey}
             filteredCount={evalRes.filteredCount}
-            cacheResetKey={`${streamKey}|${pane.id}|${pane.query}|${pane.caseSensitive}|${pane.minEntryId}|${evalRes.firstEntryId ?? 0}|${aliasesSyncedTick}`}
+            frontEvicted={evalRes.frontEvicted ?? 0}
+            tailStartIndex={evalRes.tailStartIndex ?? 0}
+            tailEntries={evalRes.tailEntries ?? []}
+            cacheResetKey={`${streamKey}|${pane.id}|${pane.query}|${pane.caseSensitive}|${pane.minEntryId}|${aliasesSyncedTick}`}
             evalVersion={evalVersion}
             formatting={pane.formatting}
             fontSize={settings.fontSize}

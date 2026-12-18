@@ -312,7 +312,9 @@ fn spawn_logcat_reader(
                 cmd.arg("-b").arg(b);
             }
             cmd.arg("-v").arg("long").arg("-v").arg("epoch");
-            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+            cmd.stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
 
             let Ok(mut child) = cmd.spawn() else {
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -333,13 +335,15 @@ fn spawn_logcat_reader(
                 guard.pid_map = initial_map;
             }
 
-            let mut reader = BufReader::new(stdout).lines();
+            let mut reader = BufReader::with_capacity(64 * 1024, stdout);
+            let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
             let mut assembler = LogcatStreamAssembler::default();
             let mut pending_batch: Vec<LogEntry> = Vec::with_capacity(64);
             let mut flush_tick = tokio::time::interval(Duration::from_millis(25));
             flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
             loop {
+                raw_buf.clear();
                 tokio::select! {
                     _ = cancel_rx.changed() => {
                         if *cancel_rx.borrow() {
@@ -355,17 +359,9 @@ fn spawn_logcat_reader(
                             commit_batch(&app, &stream_key, &store, &mut pending_batch).await;
                         }
                     }
-                    line_res = reader.next_line() => {
+                    line_res = reader.read_until(b'\n', &mut raw_buf) => {
                         match line_res {
-                            Ok(Some(line)) => {
-                                if let Some(entry) = assembler.push_line(&line) {
-                                    pending_batch.push(entry);
-                                    if pending_batch.len() >= 128 {
-                                        commit_batch(&app, &stream_key, &store, &mut pending_batch).await;
-                                    }
-                                }
-                            }
-                            Ok(None) | Err(_) => {
+                            Ok(0) | Err(_) => {
                                 if let Some(last) = assembler.flush() {
                                     pending_batch.push(last);
                                 }
@@ -373,6 +369,18 @@ fn spawn_logcat_reader(
                                     commit_batch(&app, &stream_key, &store, &mut pending_batch).await;
                                 }
                                 break;
+                            }
+                            Ok(_) => {
+                                if raw_buf.ends_with(b"\n") {
+                                    raw_buf.pop();
+                                }
+                                let line = String::from_utf8_lossy(&raw_buf);
+                                if let Some(entry) = assembler.push_line(&line) {
+                                    pending_batch.push(entry);
+                                    if pending_batch.len() >= 128 {
+                                        commit_batch(&app, &stream_key, &store, &mut pending_batch).await;
+                                    }
+                                }
                             }
                         }
                     }
@@ -646,12 +654,24 @@ pub async fn restart_device_stream(
             let _ = tx.send(true);
         }
     }
+    {
+        let mut caches = state.pane_caches.lock().await;
+        for cache in caches.values_mut() {
+            if cache.stream_key == stream_key {
+                cache.min_entry_id = 0;
+                cache.max_entry_id = None;
+                cache.matched_ids.clear();
+                cache.last_scanned_id = 0;
+            }
+        }
+    }
     ensure_stream_started(&app, &state, &serial, buffers).await
 }
 
 #[tauri::command]
 pub async fn clear_stream_buffer(
     state: tauri::State<'_, AppState>,
+    pane_id: Option<String>,
     stream_key: String,
     clear_device: bool,
 ) -> Result<u64, String> {
@@ -666,6 +686,17 @@ pub async fn clear_stream_buffer(
         }
         (guard.serial.clone(), guard.next_id)
     };
+    if let Some(pid) = pane_id {
+        let mut caches = state.pane_caches.lock().await;
+        if let Some(cache) = caches.get_mut(&pid) {
+            cache.min_entry_id = next_id;
+            cache.max_entry_id = None;
+            cache.matched_ids.clear();
+            cache.error_count = 0;
+            cache.warn_count = 0;
+            cache.last_scanned_id = next_id.saturating_sub(1);
+        }
+    }
     if clear_device && !serial.starts_with("offline://") {
         if let Some(adb) = state.get_adb_path().await {
             let _ = run_adb_capture(&adb, &["-s", &serial, "logcat", "-c"]).await;
@@ -734,6 +765,9 @@ pub async fn sync_pane_query(
             total_buffered: 0,
             filtered_count: 0,
             first_entry_id: 0,
+            front_evicted: 0,
+            tail_start_index: 0,
+            tail_entries: Vec::new(),
             error_count: 0,
             warn_count: 0,
             buffer_bytes: 0,
@@ -787,16 +821,20 @@ pub async fn sync_pane_query(
     }
 
     // Prune matched_ids evicted from ring buffer
+    let mut front_evicted = 0usize;
     if let Some(front) = store.entries.front() {
         let front_id = front.id;
         if let Some(first_keep) = cache.matched_ids.iter().position(|&id| id >= front_id) {
             if first_keep > 0 {
+                front_evicted = first_keep;
                 cache.matched_ids.drain(0..first_keep);
             }
         } else if !cache.matched_ids.is_empty() {
+            front_evicted = cache.matched_ids.len();
             cache.matched_ids.clear();
         }
-    } else {
+    } else if !cache.matched_ids.is_empty() {
+        front_evicted = cache.matched_ids.len();
         cache.matched_ids.clear();
     }
 
@@ -853,10 +891,20 @@ pub async fn sync_pane_query(
     cache.error_count = err_cnt;
     cache.warn_count = warn_cnt;
 
+    let total_matched = cache.matched_ids.len();
+    let tail_start_index = total_matched.saturating_sub(100);
+    let tail_entries: Vec<LogEntry> = cache.matched_ids[tail_start_index..]
+        .iter()
+        .filter_map(|&id| store.get_by_id(id).cloned())
+        .collect();
+
     Ok(QueryEvalResult {
         total_buffered: store.entries.len(),
-        filtered_count: cache.matched_ids.len(),
+        filtered_count: total_matched,
         first_entry_id: cache.matched_ids.first().copied().unwrap_or(0),
+        front_evicted,
+        tail_start_index,
+        tail_entries,
         error_count: err_cnt,
         warn_count: warn_cnt,
         buffer_bytes: store.total_bytes,

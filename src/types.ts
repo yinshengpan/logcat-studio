@@ -42,6 +42,9 @@ export interface QueryEvalResult {
   totalBuffered: number;
   filteredCount: number;
   firstEntryId?: number;
+  frontEvicted?: number;
+  tailStartIndex?: number;
+  tailEntries?: LogEntry[];
   errorCount: number;
   warnCount: number;
   bufferBytes: number;
@@ -164,6 +167,7 @@ export interface LogcatTab {
 }
 
 export interface AppSettings {
+  settingsVersion?: number;
   themeMode: ThemeMode;
   language: LanguageMode;
   fontSize: number;
@@ -196,13 +200,14 @@ export const DEFAULT_LIGHT_COLORS: LogColorScheme = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  settingsVersion: 2,
   themeMode: "system",
   language: "auto",
   fontSize: 12,
   maxBufferMb: 10,
   buffers: ["main", "system", "crash"],
   defaultNewTabQuery: "",
-  clearDeviceOnClear: false,
+  clearDeviceOnClear: true,
   adbPath: "",
   externalEditorCmd: "code -g {file}:{line}",
   darkColors: DEFAULT_DARK_COLORS,
