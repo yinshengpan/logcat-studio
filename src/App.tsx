@@ -551,8 +551,15 @@ export function App() {
 
   return (
     <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column" }}>
-      {/* Top Tab Bar (macOS Unified Titlebar) */}
-      <div className="app-tabbar" data-tauri-drag-region>
+      {/* Top Tab Bar (Unified Titlebar on macOS, compact on Windows/Linux) */}
+      <div
+        className={`app-tabbar ${
+          typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent)
+            ? "is-macos"
+            : ""
+        }`}
+        data-tauri-drag-region
+      >
         <div className="tabs-scroll">
           {tabs.map((tab) => {
             const isActive = tab.id === activeTab?.id;

@@ -1,5 +1,5 @@
 use crate::models::{EntryType, LogEntry, LogLevel};
-use chrono::Local;
+use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -8,22 +8,35 @@ static STACKTRACE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid stacktrace regex")
 });
 
-/// Parses a single `adb logcat -v long -v epoch` header line.
-/// Example: `[          1797574643.221  1178: 1333 D/VSC      ]`
+/// Parses a single `adb logcat -v long -v epoch` header line, or falls back to
+/// `adb logcat -v long` (`MM-DD HH:MM:SS.mmm`) for older Android devices.
+/// Example (epoch): `[          1797574643.221  1178: 1333 D/VSC      ]`
+/// Example (long):  `[ 12-18 22:15:01.221  1178: 1333 D/VSC      ]`
 pub fn parse_epoch_header(line: &str) -> Option<(i64, u32, u32, u32, LogLevel, String)> {
     let trimmed = line.trim();
     if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
         return None;
     }
     let inner = trimmed[1..trimmed.len() - 1].trim();
-    // Split at first whitespace for epoch seconds.millis
     let first_ws = inner.find(char::is_whitespace)?;
-    let epoch_str = &inner[..first_ws];
-    let rest = inner[first_ws..].trim_start();
+    let first_tok = &inner[..first_ws];
+    let after_first = inner[first_ws..].trim_start();
 
-    let (sec, nanos) = parse_epoch_seconds(epoch_str)?;
+    if let Some((sec, nanos)) = parse_epoch_seconds(first_tok) {
+        let (pid, tid, level, tag) = parse_pid_tid_level_tag(after_first)?;
+        return Some((sec, nanos, pid, tid, level, tag));
+    }
 
-    // Next comes `pid: tid` (e.g. `1178: 1333` or `1178:1333`)
+    // Fallback: `MM-DD HH:MM:SS.mmm`
+    let second_ws = after_first.find(char::is_whitespace)?;
+    let time_tok = &after_first[..second_ws];
+    let rest = after_first[second_ws..].trim_start();
+    let (sec, nanos) = parse_mm_dd_time(first_tok, time_tok)?;
+    let (pid, tid, level, tag) = parse_pid_tid_level_tag(rest)?;
+    Some((sec, nanos, pid, tid, level, tag))
+}
+
+fn parse_pid_tid_level_tag(rest: &str) -> Option<(u32, u32, LogLevel, String)> {
     let colon_idx = rest.find(':')?;
     let pid_str = rest[..colon_idx].trim();
     let pid: u32 = pid_str.parse().ok()?;
@@ -42,25 +55,63 @@ pub fn parse_epoch_header(line: &str) -> Option<(i64, u32, u32, u32, LogLevel, S
     }
     let level = LogLevel::from_char(level_char);
     let tag = chars.as_str().trim_end().to_string();
+    Some((pid, tid, level, tag))
+}
 
-    Some((sec, nanos, pid, tid, level, tag))
+fn parse_mm_dd_time(date_str: &str, time_str: &str) -> Option<(i64, u32)> {
+    let (mm_s, dd_s) = date_str.split_once('-')?;
+    let month: u32 = mm_s.parse().ok()?;
+    let day: u32 = dd_s.parse().ok()?;
+
+    let (hms_s, frac_s) = match time_str.split_once('.') {
+        Some((h, f)) => (h, f),
+        None => (time_str, ""),
+    };
+    let mut hms = hms_s.split(':');
+    let hour: u32 = hms.next()?.parse().ok()?;
+    let min: u32 = hms.next()?.parse().ok()?;
+    let sec: u32 = hms.next()?.parse().ok()?;
+    if hms.next().is_some() {
+        return None;
+    }
+
+    let nanos = if frac_s.is_empty() {
+        0
+    } else {
+        parse_frac_nanos(frac_s)?
+    };
+
+    let year = Local::now().year();
+    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    let time = NaiveTime::from_hms_nano_opt(hour, min, sec, nanos)?;
+    let ndt = NaiveDateTime::new(date, time);
+    let ts = Local
+        .from_local_datetime(&ndt)
+        .earliest()
+        .map(|dt| dt.timestamp())
+        .unwrap_or_else(|| ndt.and_utc().timestamp());
+    Some((ts, nanos))
+}
+
+fn parse_frac_nanos(frac_s: &str) -> Option<u32> {
+    let mut padded = String::with_capacity(9);
+    for c in frac_s.chars().take(9) {
+        if c.is_ascii_digit() {
+            padded.push(c);
+        } else {
+            return None;
+        }
+    }
+    while padded.len() < 9 {
+        padded.push('0');
+    }
+    padded.parse().ok()
 }
 
 fn parse_epoch_seconds(s: &str) -> Option<(i64, u32)> {
     if let Some((sec_s, frac_s)) = s.split_once('.') {
         let sec: i64 = sec_s.parse().ok()?;
-        let mut padded = String::with_capacity(9);
-        for c in frac_s.chars().take(9) {
-            if c.is_ascii_digit() {
-                padded.push(c);
-            } else {
-                return None;
-            }
-        }
-        while padded.len() < 9 {
-            padded.push('0');
-        }
-        let nanos: u32 = padded.parse().ok()?;
+        let nanos = parse_frac_nanos(frac_s)?;
         Some((sec, nanos))
     } else {
         let sec: i64 = s.parse().ok()?;
@@ -221,5 +272,17 @@ mod tests {
         assert!(entry.is_stacktrace);
         assert_eq!(entry.line_count, 2);
         assert!(entry.message.contains("MainActivity.kt:42"));
+    }
+
+    #[test]
+    fn test_parse_long_header_fallback() {
+        let line = "[ 12-18 22:15:01.221  1178: 1333 W/ActivityManager ]";
+        let parsed = parse_epoch_header(line).expect("should parse -v long fallback");
+        assert!(parsed.0 > 0);
+        assert_eq!(parsed.1, 221_000_000);
+        assert_eq!(parsed.2, 1178);
+        assert_eq!(parsed.3, 1333);
+        assert_eq!(parsed.4, LogLevel::Warn);
+        assert_eq!(parsed.5, "ActivityManager");
     }
 }

@@ -136,6 +136,8 @@ pub struct CompiledQuery {
     pub expr: Expr,
     pub case_sensitive: bool,
     pub name: Option<String>,
+    pub has_age_filter: bool,
+    pub has_negated_age: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -495,6 +497,8 @@ pub fn compile_query(query: &str, case_sensitive: bool) -> Result<CompiledQuery,
             expr: Expr::True,
             case_sensitive,
             name: None,
+            has_age_filter: false,
+            has_negated_age: false,
         });
     }
     let tokens = tokenize(trimmed)?;
@@ -503,6 +507,8 @@ pub fn compile_query(query: &str, case_sensitive: bool) -> Result<CompiledQuery,
             expr: Expr::True,
             case_sensitive,
             name: None,
+            has_age_filter: false,
+            has_negated_age: false,
         });
     }
     let mut parser = Parser {
@@ -515,11 +521,28 @@ pub fn compile_query(query: &str, case_sensitive: bool) -> Result<CompiledQuery,
     if parser.peek().is_some() {
         return Err("Unexpected trailing token in query".to_string());
     }
+    let (has_age_filter, has_negated_age) = inspect_age_expr(&expr, false);
     Ok(CompiledQuery {
         expr,
         case_sensitive,
         name: parser.query_name,
+        has_age_filter,
+        has_negated_age,
     })
+}
+
+fn inspect_age_expr(expr: &Expr, negated: bool) -> (bool, bool) {
+    match expr {
+        Expr::True => (false, false),
+        Expr::Not(inner) => inspect_age_expr(inner, !negated),
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            let (ha, na) = inspect_age_expr(a, negated);
+            let (hb, nb) = inspect_age_expr(b, negated);
+            (ha || hb, na || nb)
+        }
+        Expr::Atom(Predicate::Age { .. }) => (true, negated),
+        Expr::Atom(_) => (false, false),
+    }
 }
 
 impl CompiledQuery {

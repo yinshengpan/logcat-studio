@@ -3,7 +3,28 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
+/// Hides the console window on Windows when spawning background `adb` processes.
+pub fn configure_background_command(cmd: &mut Command) {
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = cmd;
+}
+
+fn adb_binary_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "adb.exe"
+    } else {
+        "adb"
+    }
+}
+
 pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
+    let adb_bin = adb_binary_name();
+
     if let Some(custom) = custom_path {
         let trimmed = custom.trim();
         if !trimmed.is_empty() {
@@ -11,44 +32,77 @@ pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
             if p.is_file() {
                 return Some(p);
             }
+            let nested = p.join(adb_bin);
+            if nested.is_file() {
+                return Some(nested);
+            }
         }
     }
 
     for env_key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
         if let Ok(val) = std::env::var(env_key) {
-            let candidate = Path::new(&val).join("platform-tools").join("adb");
+            let candidate = Path::new(&val).join("platform-tools").join(adb_bin);
             if candidate.is_file() {
                 return Some(candidate);
             }
         }
     }
 
-    if let Ok(home) = std::env::var("HOME") {
-        let mac_sdk = Path::new(&home)
-            .join("Library")
-            .join("Android")
-            .join("sdk")
-            .join("platform-tools")
-            .join("adb");
-        if mac_sdk.is_file() {
-            return Some(mac_sdk);
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let win_sdk = Path::new(&local_app_data)
+                .join("Android")
+                .join("Sdk")
+                .join("platform-tools")
+                .join(adb_bin);
+            if win_sdk.is_file() {
+                return Some(win_sdk);
+            }
+        }
+        if let Ok(user_profile) = std::env::var("USERPROFILE") {
+            let win_sdk = Path::new(&user_profile)
+                .join("AppData")
+                .join("Local")
+                .join("Android")
+                .join("Sdk")
+                .join("platform-tools")
+                .join(adb_bin);
+            if win_sdk.is_file() {
+                return Some(win_sdk);
+            }
         }
     }
 
-    for known in [
-        "/opt/homebrew/bin/adb",
-        "/usr/local/bin/adb",
-        "/usr/bin/adb",
-    ] {
-        let p = PathBuf::from(known);
-        if p.is_file() {
-            return Some(p);
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let mac_sdk = Path::new(&home)
+                .join("Library")
+                .join("Android")
+                .join("sdk")
+                .join("platform-tools")
+                .join(adb_bin);
+            if mac_sdk.is_file() {
+                return Some(mac_sdk);
+            }
+        }
+
+        for known in [
+            "/opt/homebrew/bin/adb",
+            "/usr/local/bin/adb",
+            "/usr/bin/adb",
+        ] {
+            let p = PathBuf::from(known);
+            if p.is_file() {
+                return Some(p);
+            }
         }
     }
 
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join("adb");
+            let candidate = dir.join(adb_bin);
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -59,8 +113,10 @@ pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
 }
 
 pub async fn run_adb_capture(adb_path: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new(adb_path)
-        .args(args)
+    let mut cmd = Command::new(adb_path);
+    cmd.args(args);
+    configure_background_command(&mut cmd);
+    let output = cmd
         .output()
         .await
         .map_err(|e| format!("Failed to run adb: {e}"))?;
@@ -78,8 +134,10 @@ pub async fn run_adb_capture(adb_path: &Path, args: &[&str]) -> Result<String, S
 }
 
 pub async fn run_adb_bytes(adb_path: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = Command::new(adb_path)
-        .args(args)
+    let mut cmd = Command::new(adb_path);
+    cmd.args(args);
+    configure_background_command(&mut cmd);
+    let output = cmd
         .output()
         .await
         .map_err(|e| format!("Failed to run adb: {e}"))?;
@@ -243,4 +301,26 @@ pub async fn list_installed_packages(adb_path: &Path, serial: &str) -> Result<Ve
     pkgs.sort();
     pkgs.dedup();
     Ok(pkgs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_resolve_adb_path_custom_file_and_dir() {
+        let tmp = std::env::temp_dir().join(format!("logcat_studio_adb_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let bin = tmp.join(adb_binary_name());
+        std::fs::write(&bin, b"stub").unwrap();
+
+        let from_file = resolve_adb_path(Some(&bin.to_string_lossy())).expect("should resolve file");
+        assert_eq!(from_file, bin);
+
+        let from_dir = resolve_adb_path(Some(&tmp.to_string_lossy())).expect("should resolve dir");
+        assert_eq!(from_dir, bin);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

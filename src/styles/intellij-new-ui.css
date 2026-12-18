@@ -107,16 +107,20 @@ body,
   font-family: "JetBrains Mono", "SF Mono", "Menlo", "Monaco", "Consolas", monospace;
 }
 
-/* Top Tab Bar (Overlay Titlebar on macOS) */
+/* Top Tab Bar (Overlay Titlebar on macOS, standard on Windows/Linux) */
 .app-tabbar {
   height: 38px;
   display: flex;
   align-items: center;
   background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border-subtle);
-  padding-left: 78px; /* Space for macOS traffic lights */
+  padding-left: 10px;
   padding-right: 10px;
   gap: 2px;
+}
+
+.app-tabbar.is-macos {
+  padding-left: 78px; /* Space for macOS traffic lights */
 }
 
 .tabs-scroll {

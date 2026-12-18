@@ -368,7 +368,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
       ? findHitIndices[activeFindHitPos]
       : -1;
 
-  const handleStackLinkClick = async (rawParen: string) => {
+  const handleStackLinkClick = async (rawParen: string, packageHint?: string) => {
     const clean = rawParen.slice(1, -1); // e.g. MainActivity.kt:42
     const colon = clean.lastIndexOf(":");
     if (colon > 0) {
@@ -380,6 +380,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
           projectRoot: projectRoot || null,
           fileName,
           line: lineNum,
+          packageHint: packageHint || null,
         });
         if (opened) {
           showToast(t.toastOpenedEditor(clean));
@@ -428,6 +429,9 @@ export const LogViewport: React.FC<LogViewportProps> = ({
       if (parts.length === 1) return str;
       return parts.map((p, idx) => {
         if (idx % 2 === 1) {
+          const prevText = parts[idx - 1] ?? "";
+          const pkgMatch = prevText.match(/([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\.[A-Za-z0-9_$]+\.[A-Za-z0-9_$<>]+\s*$/);
+          const packageHint = pkgMatch?.[1];
           return (
             <span
               key={`${keyPrefix}-s-${idx}`}
@@ -435,7 +439,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
               title={t.clickCopySource}
               onClick={(e) => {
                 e.stopPropagation();
-                handleStackLinkClick(p);
+                handleStackLinkClick(p, packageHint);
               }}
             >
               {p}

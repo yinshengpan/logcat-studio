@@ -1,6 +1,6 @@
 use crate::adb::{
-    fetch_process_map, list_devices, list_installed_packages, resolve_adb_path, run_adb_bytes,
-    run_adb_capture,
+    configure_background_command, fetch_process_map, list_devices, list_installed_packages,
+    resolve_adb_path, run_adb_bytes, run_adb_capture,
 };
 use crate::logcat_io::{export_logcat_json, export_plain_text, import_logcat_json};
 use crate::models::{
@@ -165,6 +165,7 @@ pub struct PaneCache {
     pub last_scanned_id: u64,
     pub compiled: Option<CompiledQuery>,
     pub query_error: Option<String>,
+    pub last_age_eval_sec: i64,
     pub matched_ids: Vec<u64>,
     pub display_slots: Vec<DisplaySlot>,
     pub error_count: usize,
@@ -184,6 +185,7 @@ impl Default for PaneCache {
             last_scanned_id: 0,
             compiled: None,
             query_error: None,
+            last_age_eval_sec: 0,
             matched_ids: Vec::new(),
             display_slots: Vec::new(),
             error_count: 0,
@@ -350,6 +352,7 @@ fn spawn_logcat_reader(
 ) {
     tauri::async_runtime::spawn(async move {
         let mut first_connect = true;
+        let mut use_epoch = true;
         let mut last_seen_epoch: Option<(i64, u32)> = None;
         loop {
             if *cancel_rx.borrow() {
@@ -361,7 +364,11 @@ fn spawn_logcat_reader(
             for b in &buffers {
                 cmd.arg("-b").arg(b);
             }
-            cmd.arg("-v").arg("long").arg("-v").arg("epoch");
+            cmd.arg("-v").arg("long");
+            if use_epoch {
+                cmd.arg("-v").arg("epoch");
+            }
+            configure_background_command(&mut cmd);
             cmd.stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .kill_on_drop(true);
@@ -390,6 +397,7 @@ fn spawn_logcat_reader(
             let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
             let mut assembler = LogcatStreamAssembler::default();
             let mut pending_batch: Vec<LogEntry> = Vec::with_capacity(64);
+            let mut saw_any_entry = false;
             let mut flush_tick = tokio::time::interval(Duration::from_millis(25));
             flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -404,6 +412,7 @@ fn spawn_logcat_reader(
                     }
                     _ = flush_tick.tick() => {
                         if let Some(idle_entry) = assembler.flush_if_idle() {
+                            saw_any_entry = true;
                             let ts = (idle_entry.timestamp_sec, idle_entry.timestamp_nanos);
                             if skipping_dups {
                                 if last_seen_epoch.is_some_and(|last| ts <= last) {
@@ -426,6 +435,7 @@ fn spawn_logcat_reader(
                         match line_res {
                             Ok(0) | Err(_) => {
                                 if let Some(last) = assembler.flush() {
+                                    saw_any_entry = true;
                                     let ts = (last.timestamp_sec, last.timestamp_nanos);
                                     if !skipping_dups || last_seen_epoch.is_none_or(|l| ts > l) {
                                         last_seen_epoch = Some(ts);
@@ -443,6 +453,7 @@ fn spawn_logcat_reader(
                                 }
                                 let line = String::from_utf8_lossy(&raw_buf);
                                 if let Some(entry) = assembler.push_line(&line) {
+                                    saw_any_entry = true;
                                     let ts = (entry.timestamp_sec, entry.timestamp_nanos);
                                     if skipping_dups {
                                         if last_seen_epoch.is_some_and(|last| ts <= last) {
@@ -465,6 +476,11 @@ fn spawn_logcat_reader(
             let _ = child.kill().await;
             if *cancel_rx.borrow() {
                 break;
+            }
+            if !saw_any_entry && use_epoch {
+                // Older Android devices may reject `-v epoch`; fall back immediately to `-v long`.
+                use_epoch = false;
+                continue;
             }
             tokio::time::sleep(Duration::from_millis(1200)).await;
         }
@@ -929,8 +945,7 @@ pub async fn sync_pane_query(
         || cache.min_entry_id != min_entry_id
         || cache.max_entry_id != max_entry_id
         || cache.aliases_version != aliases_ver
-        || cache.backfill_version != store.backfill_version
-        || query.contains("age:");
+        || cache.backfill_version != store.backfill_version;
 
     if needs_full_rebuild {
         cache.stream_key = stream_key;
@@ -940,6 +955,7 @@ pub async fn sync_pane_query(
         cache.max_entry_id = max_entry_id;
         cache.aliases_version = aliases_ver;
         cache.backfill_version = store.backfill_version;
+        cache.last_age_eval_sec = now_sec;
         cache.matched_ids.clear();
         cache.display_slots.clear();
         cache.error_count = 0;
@@ -974,6 +990,28 @@ pub async fn sync_pane_query(
     } else if !cache.matched_ids.is_empty() {
         front_evicted_raw = cache.matched_ids.len();
         cache.matched_ids.clear();
+    }
+
+    // Incremental `age:` maintenance once per second without recompiling query
+    if !needs_full_rebuild && cache.last_age_eval_sec != now_sec {
+        if let Some(ref compiled) = cache.compiled {
+            if compiled.has_age_filter {
+                cache.last_age_eval_sec = now_sec;
+                if compiled.has_negated_age {
+                    cache.matched_ids.clear();
+                    cache.display_slots.clear();
+                    cache.last_scanned_id = 0;
+                } else {
+                    let before_len = cache.matched_ids.len();
+                    cache.matched_ids.retain(|&id| {
+                        store
+                            .get_by_id(id)
+                            .is_some_and(|e| compiled.matches(e, &aliases, now_sec))
+                    });
+                    front_evicted_raw += before_len.saturating_sub(cache.matched_ids.len());
+                }
+            }
+        }
     }
 
     // O(1) slice offset into VecDeque instead of scanning from front
@@ -1454,10 +1492,12 @@ pub async fn start_screen_record(
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
     let remote_path = "/sdcard/logcat_studio_recording.mp4".to_string();
-    let child = Command::new(&adb)
-        .args(["-s", &serial, "shell", "screenrecord", &remote_path])
+    let mut cmd = Command::new(&adb);
+    cmd.args(["-s", &serial, "shell", "screenrecord", &remote_path])
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    configure_background_command(&mut cmd);
+    let child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start screenrecord: {e}"))?;
 
@@ -1541,6 +1581,7 @@ pub async fn open_in_external_editor(
     project_root: Option<String>,
     file_name: String,
     line: u32,
+    package_hint: Option<String>,
 ) -> Result<bool, String> {
     let template = command_template.trim();
     if template.is_empty() {
@@ -1548,7 +1589,7 @@ pub async fn open_in_external_editor(
     }
 
     let resolved_path = if let Some(root) = project_root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        find_file_under_root(PathBuf::from(root), &file_name)
+        find_file_under_root(PathBuf::from(root), &file_name, package_hint.as_deref())
     } else {
         None
     };
@@ -1582,12 +1623,28 @@ pub async fn open_in_external_editor(
     Ok(true)
 }
 
-fn find_file_under_root(root: PathBuf, target_name: &str) -> Option<PathBuf> {
+fn find_file_under_root(
+    root: PathBuf,
+    target_name: &str,
+    package_hint: Option<&str>,
+) -> Option<PathBuf> {
     if !root.is_dir() {
         return None;
     }
+    let hint_segments: Vec<String> = package_hint
+        .map(|h| {
+            h.trim()
+                .split(['.', '/', '\\'])
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+
     let mut stack = vec![(root, 0usize)];
     let mut visited = 0usize;
+    let mut best_match: Option<(usize, PathBuf)> = None;
+
     while let Some((dir, depth)) = stack.pop() {
         if depth > 12 || visited > 15_000 {
             continue;
@@ -1609,11 +1666,46 @@ fn find_file_under_root(root: PathBuf, target_name: &str) -> Option<PathBuf> {
                 }
                 stack.push((path, depth + 1));
             } else if name_s == target_name {
-                return Some(path);
+                if hint_segments.is_empty() {
+                    return Some(path);
+                }
+                let score = score_path_against_hint(&path, &hint_segments);
+                if score == hint_segments.len() {
+                    return Some(path);
+                }
+                if best_match.as_ref().is_none_or(|(best_s, _)| score > *best_s) {
+                    best_match = Some((score, path));
+                }
             }
         }
     }
-    None
+    best_match.map(|(_, p)| p)
+}
+
+fn score_path_against_hint(path: &std::path::Path, hint_segments: &[String]) -> usize {
+    let parent_parts: Vec<String> = path
+        .parent()
+        .map(|p| {
+            p.components()
+                .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    if parent_parts.len() < hint_segments.len() {
+        return hint_segments
+            .iter()
+            .filter(|seg| parent_parts.contains(seg))
+            .count();
+    }
+    // Check trailing suffix match first, then fallback to segment overlap
+    let tail = &parent_parts[parent_parts.len() - hint_segments.len()..];
+    if tail == hint_segments {
+        return hint_segments.len();
+    }
+    hint_segments
+        .iter()
+        .filter(|seg| parent_parts.contains(seg))
+        .count()
 }
 
 fn parse_command_args(input: &str) -> Vec<String> {
@@ -1637,4 +1729,69 @@ fn parse_command_args(input: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_entry(msg: &str) -> LogEntry {
+        LogEntry {
+            id: 0,
+            entry_type: EntryType::Log,
+            timestamp_sec: 1_700_000_000,
+            timestamp_nanos: 0,
+            pid: 100,
+            tid: 100,
+            uid: None,
+            level: LogLevel::Info,
+            tag: "Test".to_string(),
+            package_name: "com.demo".to_string(),
+            process_name: "com.demo".to_string(),
+            message: msg.to_string(),
+            is_crash: false,
+            is_stacktrace: false,
+            line_count: 1,
+        }
+    }
+
+    #[test]
+    fn test_stream_store_ring_eviction_and_lookup() {
+        let mut store = StreamStore::new(350);
+        let id1 = store.push_entry(make_entry(&"a".repeat(120)));
+        let id2 = store.push_entry(make_entry(&"b".repeat(120)));
+        let id3 = store.push_entry(make_entry(&"c".repeat(120)));
+        assert!(store.get_by_id(id1).is_none());
+        assert!(store.get_by_id(id2).is_some());
+        assert!(store.get_by_id(id3).is_some());
+    }
+
+    #[test]
+    fn test_find_file_under_root_prefers_package_hint() {
+        let root = std::env::temp_dir().join(format!("logcat_studio_find_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let p1 = root.join("app/src/main/java/com/other/MainActivity.kt");
+        let p2 = root.join("app/src/main/java/com/demo/ui/MainActivity.kt");
+        std::fs::create_dir_all(p1.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(p2.parent().unwrap()).unwrap();
+        std::fs::write(&p1, b"class MainActivity").unwrap();
+        std::fs::write(&p2, b"class MainActivity").unwrap();
+
+        let found = find_file_under_root(root.clone(), "MainActivity.kt", Some("com.demo.ui"))
+            .expect("should find matching file");
+        assert_eq!(found, p2);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_age_filter_inspection() {
+        let q1 = compile_query("age:5m tag:Net", false).unwrap();
+        assert!(q1.has_age_filter);
+        assert!(!q1.has_negated_age);
+
+        let q2 = compile_query("-age:5m", false).unwrap();
+        assert!(q2.has_age_filter);
+        assert!(q2.has_negated_age);
+    }
 }
