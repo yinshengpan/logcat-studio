@@ -190,7 +190,7 @@ pub async fn sync_pane_query(
                     }
                 }
                 if compiled.matches(entry, &aliases, now_sec) {
-                    cache.matched_ids.push(entry.id);
+                    cache.matched_ids.push_back(entry.id);
                 }
                 cache.last_scanned_id = entry.id;
             }
@@ -213,7 +213,7 @@ pub async fn sync_pane_query(
         .into_iter()
         .collect();
 
-    let prev_first_slot_id = cache.display_slots.first().map(|s| s.entry_id);
+    let prev_first_slot_id = cache.display_slots.front().map(|s| s.entry_id);
     let fold_sig = {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -243,8 +243,8 @@ pub async fn sync_pane_query(
             }
             slots_changed = front_evicted_raw > 0 || cache.matched_ids.len() > new_start;
             cache.display_slots.reserve(cache.matched_ids.len() - new_start);
-            for &eid in &cache.matched_ids[new_start..] {
-                cache.display_slots.push(DisplaySlot {
+            for &eid in cache.matched_ids.range(new_start..) {
+                cache.display_slots.push_back(DisplaySlot {
                     entry_id: eid,
                     folded_count: 1,
                     folded_label: None,
@@ -254,7 +254,7 @@ pub async fn sync_pane_query(
             cache.display_slots.clear();
             cache.display_slots.reserve(cache.matched_ids.len());
             for &eid in &cache.matched_ids {
-                cache.display_slots.push(DisplaySlot {
+                cache.display_slots.push_back(DisplaySlot {
                     entry_id: eid,
                     folded_count: 1,
                     folded_label: None,
@@ -273,7 +273,7 @@ pub async fn sync_pane_query(
             };
             if let Some(label) = match_fold_rule(entry, &compiled_folds) {
                 if expanded_set.contains(&eid) {
-                    cache.display_slots.push(DisplaySlot {
+                    cache.display_slots.push_back(DisplaySlot {
                         entry_id: eid,
                         folded_count: 1,
                         folded_label: None,
@@ -296,14 +296,14 @@ pub async fn sync_pane_query(
                     break;
                 }
                 let run_len = j - i;
-                cache.display_slots.push(DisplaySlot {
+                cache.display_slots.push_back(DisplaySlot {
                     entry_id: eid,
                     folded_count: run_len,
                     folded_label: Some(label.to_string()),
                 });
                 i = j;
             } else {
-                cache.display_slots.push(DisplaySlot {
+                cache.display_slots.push_back(DisplaySlot {
                     entry_id: eid,
                     folded_count: 1,
                     folded_label: None,
@@ -315,7 +315,7 @@ pub async fn sync_pane_query(
 
     let front_evicted = if compiled_folds.is_empty() {
         front_evicted_raw
-    } else if prev_first_slot_id != cache.display_slots.first().map(|s| s.entry_id) && front_evicted_raw > 0 {
+    } else if prev_first_slot_id != cache.display_slots.front().map(|s| s.entry_id) && front_evicted_raw > 0 {
         // Signal cache shift conservatively on fold rebuild
         usize::MAX
     } else {
@@ -392,8 +392,7 @@ pub async fn sync_pane_query(
     cache.warn_count = warn_cnt;
 
     let tail_start_index = total_display.saturating_sub(100);
-    let tail_entries: Vec<DisplayRow> = cache.display_slots[tail_start_index..]
-        .iter()
+    let tail_entries: Vec<DisplayRow> = cache.display_slots.range(tail_start_index..)
         .filter_map(|slot| {
             store.get_by_id(slot.entry_id).cloned().map(|entry| DisplayRow {
                 entry,
@@ -406,7 +405,7 @@ pub async fn sync_pane_query(
     Ok(QueryEvalResult {
         total_buffered: store.entries.len(),
         filtered_count: total_display,
-        first_entry_id: cache.display_slots.first().map(|s| s.entry_id).unwrap_or(0),
+        first_entry_id: cache.display_slots.front().map(|s| s.entry_id).unwrap_or(0),
         front_evicted,
         tail_start_index,
         tail_entries,
@@ -440,7 +439,7 @@ pub async fn get_pane_slice(
         return Ok(Vec::new());
     }
     let end = (offset + limit).min(cache.display_slots.len());
-    let slots = &cache.display_slots[offset..end];
+    let slots = cache.display_slots.range(offset..end);
 
     let store = store_arc.lock().await;
     let mut out = Vec::with_capacity(slots.len());

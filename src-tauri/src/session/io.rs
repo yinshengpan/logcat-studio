@@ -18,7 +18,7 @@ pub async fn export_pane_logs(
         let Some(c) = caches.get(&pane_id) else {
             return Err("Pane cache not ready".to_string());
         };
-        (c.matched_ids.clone(), c.query_str.clone())
+        (c.matched_ids.iter().copied().collect::<Vec<u64>>(), c.query_str.clone())
     };
     let aliases = state.aliases.read().await;
     let project_ids = aliases.get("mine").cloned().unwrap_or_default();
