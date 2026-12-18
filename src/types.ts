@@ -207,7 +207,7 @@ export const DEFAULT_LIGHT_COLORS: LogColorScheme = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  settingsVersion: 2,
+  settingsVersion: 3,
   themeMode: "system",
   language: "auto",
   fontSize: 12,

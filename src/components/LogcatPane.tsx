@@ -133,6 +133,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     () => devices.find((d) => d.serial === pane.deviceSerial),
     [devices, pane.deviceSerial]
   );
+  const isOfflineFile = Boolean(selectedDevice?.isOfflineFile);
+  const isLiveDeviceOnline = Boolean(
+    selectedDevice && !selectedDevice.isOfflineFile && selectedDevice.state === "device"
+  );
+  const hasActiveStream = isLiveDeviceOnline || (isOfflineFile && Boolean(streamKey));
 
   // Auto-select first online device if none selected or saved device is no longer present
   useEffect(() => {
@@ -335,7 +340,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   };
 
   const handleClear = useCallback(async () => {
-    if (!streamKey) return;
+    if (!streamKey || !isLiveDeviceOnline) return;
     setEvalRes((prev) => ({
       totalBuffered: settings.clearDeviceOnClear ? 0 : prev.totalBuffered,
       filteredCount: 0,
@@ -363,7 +368,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       isPaused: false,
       autoScroll: true,
     });
-  }, [streamKey, pane.id, settings.clearDeviceOnClear, onUpdatePane]);
+  }, [streamKey, isLiveDeviceOnline, pane.id, settings.clearDeviceOnClear, onUpdatePane]);
 
   useEffect(() => {
     const onClearEv = (ev: Event) => {
@@ -388,7 +393,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   };
 
   const handleRestart = async () => {
-    if (!pane.deviceSerial || pane.deviceSerial.startsWith("offline://")) return;
+    if (!isLiveDeviceOnline || !pane.deviceSerial) return;
     setEvalRes({
       totalBuffered: 0,
       filteredCount: 0,
@@ -418,7 +423,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   };
 
   const handleScreenshot = async () => {
-    if (!pane.deviceSerial || pane.deviceSerial.startsWith("offline://")) return;
+    if (!isLiveDeviceOnline || !pane.deviceSerial) return;
     try {
       const dataUrl = await invoke<string>("take_device_screenshot", {
         serial: pane.deviceSerial,
@@ -430,7 +435,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   };
 
   const handleToggleRecord = async () => {
-    if (!pane.deviceSerial || pane.deviceSerial.startsWith("offline://")) return;
+    if (!isLiveDeviceOnline || !pane.deviceSerial) return;
     if (!isRecording) {
       try {
         await invoke("start_screen_record", { serial: pane.deviceSerial });
@@ -633,13 +638,19 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       {/* Pane Body: Left Vertical Toolbar + Find Bar + Log Viewport */}
       <div className="pane-body">
         <div className="left-toolbar">
-          <button className="icon-btn" title={t.clearLogcat} onClick={handleClear}>
+          <button
+            className="icon-btn"
+            title={t.clearLogcat}
+            disabled={!isLiveDeviceOnline}
+            onClick={handleClear}
+          >
             <ClearIcon />
           </button>
 
           <button
             className={`icon-btn ${pane.isPaused ? "active" : ""}`}
             title={pane.isPaused ? t.resumeLogcat : t.pauseLogcat}
+            disabled={!isLiveDeviceOnline}
             onClick={handleTogglePause}
           >
             {pane.isPaused ? <ResumeIcon /> : <PauseIcon />}
@@ -648,7 +659,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           <button
             className="icon-btn"
             title={t.restartLogcat}
-            disabled={!pane.deviceSerial || pane.deviceSerial.startsWith("offline://")}
+            disabled={!isLiveDeviceOnline}
             onClick={handleRestart}
           >
             <RestartIcon />
@@ -657,6 +668,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           <button
             className={`icon-btn ${pane.autoScroll ? "active" : ""}`}
             title={t.scrollToEnd}
+            disabled={!hasActiveStream || evalRes.filteredCount === 0}
             onClick={() => {
               onUpdatePane({ autoScroll: true });
               if (evalRes.filteredCount > 0) {
@@ -672,7 +684,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           <button
             className="icon-btn"
             title={t.prevStack}
-            disabled={evalRes.stacktraceIndices.length === 0}
+            disabled={!hasActiveStream || evalRes.stacktraceIndices.length === 0}
             onClick={() => jumpStackTrace(-1)}
           >
             <PrevStackIcon />
@@ -681,7 +693,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           <button
             className="icon-btn"
             title={t.nextStack}
-            disabled={evalRes.stacktraceIndices.length === 0}
+            disabled={!hasActiveStream || evalRes.stacktraceIndices.length === 0}
             onClick={() => jumpStackTrace(1)}
           >
             <NextStackIcon />
@@ -781,7 +793,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           <button
             className="icon-btn"
             title={t.takeScreenshot}
-            disabled={!pane.deviceSerial || pane.deviceSerial.startsWith("offline://")}
+            disabled={!isLiveDeviceOnline}
             onClick={handleScreenshot}
           >
             <ScreenshotIcon />
@@ -790,7 +802,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           <button
             className={`icon-btn ${isRecording ? "active" : ""}`}
             title={isRecording ? t.stopRecordScreen : t.recordScreen}
-            disabled={!pane.deviceSerial || pane.deviceSerial.startsWith("offline://")}
+            disabled={!isLiveDeviceOnline}
             onClick={handleToggleRecord}
           >
             <RecordIcon recording={isRecording} />
@@ -812,10 +824,24 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
                 className="popup-menu"
                 style={{ position: "fixed", left: 38, marginTop: -24, width: 240 }}
               >
-                <div className="popup-item" onClick={() => handleExport("logcat")}>
+                <div
+                  className={`popup-item ${
+                    !hasActiveStream || evalRes.filteredCount === 0 ? "disabled" : ""
+                  }`}
+                  onClick={() =>
+                    hasActiveStream && evalRes.filteredCount > 0 && handleExport("logcat")
+                  }
+                >
                   {t.exportLogcat}
                 </div>
-                <div className="popup-item" onClick={() => handleExport("txt")}>
+                <div
+                  className={`popup-item ${
+                    !hasActiveStream || evalRes.filteredCount === 0 ? "disabled" : ""
+                  }`}
+                  onClick={() =>
+                    hasActiveStream && evalRes.filteredCount > 0 && handleExport("txt")
+                  }
+                >
                   {t.exportTxt}
                 </div>
                 <div className="popup-divider" />

@@ -721,6 +721,12 @@ body,
   color: var(--text-primary);
 }
 
+.popup-item.disabled {
+  opacity: 0.38;
+  pointer-events: none;
+  cursor: default;
+}
+
 .popup-item-sub {
   font-size: 11px;
   color: var(--text-secondary);
@@ -816,6 +822,12 @@ body,
 }
 .ij-btn.primary:hover {
   background: var(--accent-hover);
+}
+
+.ij-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+  pointer-events: none;
 }
 
 .ij-input {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Languages, Moon, Plus, Settings, SlidersHorizontal, Sun, X } from "lucide-react";
+import { BookOpen, Languages, Moon, Plus, Settings, Sun, X } from "lucide-react";
 import {
   AppSettings,
   DEFAULT_SETTINGS,
@@ -18,6 +18,7 @@ import {
 import { LogcatPane } from "./components/LogcatPane";
 import { SplitView } from "./components/SplitView";
 import {
+  GuideModal,
   JsonViewerModal,
   ModifyViewsModal,
   PackageAliasesModal,
@@ -69,20 +70,26 @@ function createInitialWorkspace(): PersistedState {
                 }
               : basePane;
         }
+        const prevVer = parsed.settings?.settingsVersion ?? 1;
         const migratedSettings: AppSettings = {
           ...DEFAULT_SETTINGS,
           ...parsed.settings,
           clearDeviceOnClear:
-            (parsed.settings?.settingsVersion ?? 1) < 2
+            prevVer < 2
               ? true
               : parsed.settings?.clearDeviceOnClear ?? true,
-          settingsVersion: 2,
+          settingsVersion: 3,
         };
+        const rawAliases: PackageAliases = { mine: [], ...parsed.aliases };
+        if (prevVer < 3) {
+          if (rawAliases.eu && rawAliases.eu.length === 0) delete rawAliases.eu;
+          if (rawAliases.us && rawAliases.us.length === 0) delete rawAliases.us;
+        }
         return {
           ...parsed,
           panes: migratedPanes,
           settings: migratedSettings,
-          aliases: { mine: [], eu: [], us: [], ...parsed.aliases },
+          aliases: rawAliases,
           history: parsed.history || [],
           foldRules: parsed.foldRules || [],
         };
@@ -96,7 +103,7 @@ function createInitialWorkspace(): PersistedState {
   const firstTabId = makeId("tab");
   return {
     settings: DEFAULT_SETTINGS,
-    aliases: { mine: [], eu: [], us: [] },
+    aliases: { mine: [] },
     history: [],
     foldRules: [],
     tabs: [
@@ -202,6 +209,7 @@ export function App() {
   // Modal states
   const [modifyViewsPaneId, setModifyViewsPaneId] = useState<string | null>(null);
   const [showAliasesModal, setShowAliasesModal] = useState(false);
+  const [showGuideModal, setShowGuideModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showWifiModal, setShowWifiModal] = useState(false);
   const [screenshotData, setScreenshotData] = useState<{
@@ -613,13 +621,11 @@ export function App() {
         {/* Right Header Controls */}
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
           <button
-            className="ij-btn"
-            style={{ height: 24, padding: "0 8px", fontSize: 11.5 }}
-            title={t.aliasesBtnTitle}
-            onClick={() => setShowAliasesModal(true)}
+            className="icon-btn"
+            title={t.guideBtnTitle}
+            onClick={() => setShowGuideModal(true)}
           >
-            <SlidersHorizontal size={12} />
-            <span>{t.aliasesBtn}</span>
+            <BookOpen size={14} />
           </button>
 
           <button
@@ -848,6 +854,10 @@ export function App() {
 
       {jsonModalText && (
         <JsonViewerModal t={t} jsonText={jsonModalText} onClose={() => setJsonModalText(null)} />
+      )}
+
+      {showGuideModal && (
+        <GuideModal t={t} lang={resolvedLang} onClose={() => setShowGuideModal(false)} />
       )}
     </div>
   );
