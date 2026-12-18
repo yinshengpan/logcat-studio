@@ -27,6 +27,7 @@ import {
   WifiAdbModal,
 } from "./components/Modals";
 import { formatBytes } from "./utils/formatters";
+import { MINE_ROOT_STORAGE_KEY, mergeMineAlias, shouldDetectMine } from "./utils/aliases";
 import { I18N, resolveLanguage } from "./i18n";
 
 const STORAGE_KEY = "logcat_studio_workspace_v1";
@@ -232,19 +233,15 @@ export function App() {
   // Auto-generate `mine` alias from project's applicationId
   useEffect(() => {
     const root = settings.projectRoot;
-    if (!root) return;
-    if (localStorage.getItem("logcat_studio_mine_root") === root) return;
+    if (!shouldDetectMine(root, localStorage.getItem(MINE_ROOT_STORAGE_KEY))) return;
     let cancelled = false;
     invoke<string[]>("detect_project_packages", { projectRoot: root })
       .then((ids) => {
         if (cancelled) return;
         if (ids.length > 0) {
-          setAliases((prev) => ({
-            ...prev,
-            mine: Array.from(new Set([...(prev.mine ?? []), ...ids])),
-          }));
+          setAliases((prev) => mergeMineAlias(prev, ids));
         }
-        localStorage.setItem("logcat_studio_mine_root", root);
+        localStorage.setItem(MINE_ROOT_STORAGE_KEY, root);
       })
       .catch(() => {});
     return () => {
