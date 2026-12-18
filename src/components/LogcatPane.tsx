@@ -125,6 +125,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   const [showIoMenu, setShowIoMenu] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [stackCursor, setStackCursor] = useState(-1);
+  const [expandedFoldIds, setExpandedFoldIds] = useState<number[]>([]);
   const findInputRef = useRef<HTMLInputElement>(null);
   const syncTimerRef = useRef<number | null>(null);
 
@@ -197,6 +198,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
         caseSensitive: pane.caseSensitive,
         minEntryId: pane.minEntryId,
         maxEntryId: pane.isPaused ? pane.pausedMaxId ?? null : null,
+        foldRules,
+        expandedFoldIds,
       });
       setEvalRes(res);
       setEvalVersion((v) => v + 1);
@@ -220,6 +223,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     pane.minEntryId,
     pane.isPaused,
     pane.pausedMaxId,
+    foldRules,
+    expandedFoldIds,
   ]);
 
   // Debounced sync when query / options / aliases change
@@ -902,6 +907,26 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             </div>
           )}
 
+          {/* USB Unauthorized / Offline Banner */}
+          {selectedDevice &&
+            !selectedDevice.isOfflineFile &&
+            (selectedDevice.state === "unauthorized" || selectedDevice.state === "offline") && (
+              <div className="device-warning-banner">
+                <span>
+                  {selectedDevice.state === "unauthorized"
+                    ? t.deviceUnauthorizedBanner
+                    : t.deviceOfflineBanner}
+                </span>
+                <button
+                  className="ij-btn"
+                  style={{ height: 22, fontSize: 11 }}
+                  onClick={() => invoke("list_connected_devices").catch(() => {})}
+                >
+                  {t.retryBtn}
+                </button>
+              </div>
+            )}
+
           <LogViewport
             t={t}
             paneId={pane.id}
@@ -910,7 +935,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             frontEvicted={evalRes.frontEvicted ?? 0}
             tailStartIndex={evalRes.tailStartIndex ?? 0}
             tailEntries={evalRes.tailEntries ?? []}
-            cacheResetKey={`${streamKey}|${pane.id}|${pane.query}|${pane.caseSensitive}|${pane.minEntryId}|${aliasesSyncedTick}`}
+            cacheResetKey={`${streamKey}|${pane.id}|${pane.query}|${pane.caseSensitive}|${pane.minEntryId}|${aliasesSyncedTick}|${JSON.stringify(foldRules)}|${expandedFoldIds.join(",")}`}
             evalVersion={evalVersion}
             formatting={pane.formatting}
             fontSize={settings.fontSize}
@@ -924,8 +949,19 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             findHitIndices={findHits}
             activeFindHitPos={activeFindPos}
             scrollToIndexRequest={scrollToReq}
-            foldRules={foldRules}
             aliases={aliases}
+            externalEditorCmd={settings.externalEditorCmd}
+            projectRoot={settings.projectRoot || ""}
+            onUpdateFormatting={(patch) =>
+              onUpdatePane({
+                formatting: { ...pane.formatting, ...patch, preset: "custom" },
+              })
+            }
+            onToggleFoldGroup={(firstEntryId) =>
+              setExpandedFoldIds((prev) =>
+                prev.includes(firstEntryId) ? prev : [...prev, firstEntryId]
+              )
+            }
             onUpdateQuery={(fn) => onUpdatePane({ query: fn(pane.query) })}
             onBindPackageToAlias={onBindPackageToAlias}
             onAddFoldRule={onAddFoldRule}

@@ -112,6 +112,23 @@ pub type PackageAliasMap = HashMap<String, Vec<String>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FoldRuleInput {
+    pub id: String,
+    pub kind: String,
+    pub pattern: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayRow {
+    pub entry: LogEntry,
+    pub folded_count: usize,
+    pub folded_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MarkerTick {
     pub filtered_index: usize,
     pub level: u8,
@@ -125,7 +142,7 @@ pub struct QueryEvalResult {
     pub first_entry_id: u64,
     pub front_evicted: usize,
     pub tail_start_index: usize,
-    pub tail_entries: Vec<LogEntry>,
+    pub tail_entries: Vec<DisplayRow>,
     pub error_count: usize,
     pub warn_count: usize,
     pub buffer_bytes: usize,

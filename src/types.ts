@@ -33,6 +33,12 @@ export interface DeviceInfo {
 
 export type PackageAliases = Record<string, string[]>;
 
+export interface DisplayRow {
+  entry: LogEntry;
+  foldedCount: number;
+  foldedLabel?: string | null;
+}
+
 export interface MarkerTick {
   filteredIndex: number;
   level: number;
@@ -44,7 +50,7 @@ export interface QueryEvalResult {
   firstEntryId?: number;
   frontEvicted?: number;
   tailStartIndex?: number;
-  tailEntries?: LogEntry[];
+  tailEntries?: DisplayRow[];
   errorCount: number;
   warnCount: number;
   bufferBytes: number;
@@ -177,6 +183,7 @@ export interface AppSettings {
   clearDeviceOnClear: boolean;
   adbPath: string;
   externalEditorCmd: string;
+  projectRoot: string;
   darkColors: LogColorScheme;
   lightColors: LogColorScheme;
 }
@@ -210,6 +217,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   clearDeviceOnClear: true,
   adbPath: "",
   externalEditorCmd: "code -g {file}:{line}",
+  projectRoot: "",
   darkColors: DEFAULT_DARK_COLORS,
   lightColors: DEFAULT_LIGHT_COLORS,
 };

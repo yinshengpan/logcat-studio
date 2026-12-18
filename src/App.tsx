@@ -348,6 +348,7 @@ export function App() {
       setTabs(nextTabs);
       if (target) {
         const idsToRemove = collectPaneIds(target.root);
+        invoke("dispose_panes", { paneIds: idsToRemove }).catch(() => {});
         setPanes((prev) => {
           const copy = { ...prev };
           for (const pid of idsToRemove) delete copy[pid];
@@ -408,6 +409,7 @@ export function App() {
             : t
         )
       );
+      invoke("dispose_panes", { paneIds: [targetPaneId] }).catch(() => {});
       setPanes((prev) => {
         const copy = { ...prev };
         delete copy[targetPaneId];

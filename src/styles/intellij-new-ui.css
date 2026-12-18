@@ -491,6 +491,54 @@ body,
 }
 
 /* Virtual Log Viewport */
+.log-col-header {
+  height: 22px;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  overflow: hidden;
+  white-space: pre;
+}
+
+.log-col-header-cell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-right: 6px;
+}
+
+.col-resizer {
+  position: absolute;
+  right: -4px;
+  top: 2px;
+  bottom: 2px;
+  width: 6px;
+  cursor: col-resize;
+  border-right: 1px solid var(--border-strong);
+}
+
+.col-resizer:hover {
+  border-right-color: var(--accent);
+}
+
+.device-warning-banner {
+  padding: 5px 10px;
+  background: rgba(226, 168, 59, 0.14);
+  border-bottom: 1px solid #e2a83b;
+  color: var(--text-primary);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .log-viewport-wrapper {
   flex: 1;
   min-height: 0;

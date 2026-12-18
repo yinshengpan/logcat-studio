@@ -641,6 +641,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const browseProjectRoot = async () => {
+    const picked = await openDialog({
+      directory: true,
+      multiple: false,
+      title: "Select project source root",
+    });
+    if (typeof picked === "string") {
+      setDraft((prev) => ({ ...prev, projectRoot: picked }));
+    }
+  };
+
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="modal-card wide" onMouseDown={(e) => e.stopPropagation()}>
@@ -754,6 +765,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(e) => setDraft({ ...draft, adbPath: e.target.value })}
                 />
                 <button className="ij-btn" onClick={browseAdb}>
+                  <FolderOpen size={13} />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* External Editor & Project Source Root */}
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                {t.editorCmdLabel}
+              </div>
+              <input
+                className="ij-input mono"
+                style={{ width: "100%" }}
+                placeholder="code -g {file}:{line}"
+                value={draft.externalEditorCmd}
+                onChange={(e) => setDraft({ ...draft, externalEditorCmd: e.target.value })}
+              />
+            </div>
+
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                {t.projectRootLabel}
+              </div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  className="ij-input mono"
+                  style={{ flex: 1 }}
+                  placeholder={t.projectRootPlaceholder}
+                  value={draft.projectRoot || ""}
+                  onChange={(e) => setDraft({ ...draft, projectRoot: e.target.value })}
+                />
+                <button className="ij-btn" onClick={browseProjectRoot}>
                   <FolderOpen size={13} />
                 </button>
               </div>

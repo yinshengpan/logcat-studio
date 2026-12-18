@@ -93,11 +93,23 @@ export const I18N = {
 
     // Viewport & context menu
     noMatchingLogs: "No matching logcat entries.",
-    clickCopySource: "Click to copy source location",
+    deviceUnauthorizedBanner:
+      "USB debugging unauthorized: Please check your phone screen and tap 'Allow USB debugging'.",
+    deviceOfflineBanner:
+      "Device is offline: Please reconnect the USB cable or restart ADB.",
+    retryBtn: "Retry",
+    colTime: "Timestamp",
+    colPid: "PID-TID",
+    colTag: "Tag",
+    colPackage: "Package",
+    colMessage: "Message",
+    clickCopySource: "Click to open in editor or copy location",
     inspectJsonBtn: "Inspect formatted JSON",
     clickMarkerTip: "Click to jump to error / warning / search marker",
     foldedRowText: (label: string, tag: string, msg: string) =>
       `▸ Folded [${label}] — ${tag}: ${msg} (click to expand)`,
+    foldedGroupText: (label: string, count: number, msg: string) =>
+      `▸ Folded ${count} line(s) [${label}] — ${msg} (click to expand)`,
     ctxFilterTag: (tag: string) => `Filter by Tag "${tag}"`,
     ctxIgnoreTag: (tag: string) => `Ignore Tag "${tag}"`,
     ctxFilterPkg: "Filter by Package",
@@ -107,8 +119,11 @@ export const I18N = {
     ctxInspectJson: "Format & Inspect JSON Payload",
     ctxCopyMsg: "Copy Message",
     ctxCopyLine: "Copy Formatted Line",
+    ctxCopySelected: (n: number) => `Copy ${n} Selected Lines`,
     ctxClearLogcat: "Clear Logcat",
     toastCopied: (v: string) => `Copied ${v}`,
+    toastCopiedLines: (n: number) => `Copied ${n} log lines`,
+    toastOpenedEditor: (v: string) => `Opened ${v} in editor`,
     toastCopiedMsg: "Copied message",
     toastCopiedLine: "Copied full line",
     toastBoundAlias: (pkg: string, alias: string) => `Bound ${pkg} → package:${alias}`,
@@ -177,6 +192,9 @@ export const I18N = {
     defaultFilterLabel: "Default Filter for New Tabs",
     adbPathLabel: "ADB Path (leave blank for auto-detect)",
     adbPathPlaceholder: "Auto ($ANDROID_HOME / ~/Library/Android/sdk/...)",
+    editorCmdLabel: "External Editor Command ({file}, {line})",
+    projectRootLabel: "Project Source Root (for Stack Trace Jump)",
+    projectRootPlaceholder: "Optional folder to resolve MainActivity.kt:42",
     adbBuffersLabel: "ADB Buffers:",
     clearDeviceCheck: "Clear device buffer (adb logcat -c) on Clear",
     levelColorsLabel: "Log Level Colors (Dark / Light)",
@@ -293,11 +311,23 @@ export const I18N = {
 
     // Viewport & context menu
     noMatchingLogs: "暂无匹配的日志记录。",
-    clickCopySource: "点击复制源码位置",
+    deviceUnauthorizedBanner:
+      "设备未授权 USB 调试：请在手机屏幕上勾选并点击「允许 USB 调试」。",
+    deviceOfflineBanner:
+      "设备当前处于离线状态 (offline)：请尝试重新插拔 USB 或重连无线调试。",
+    retryBtn: "重试",
+    colTime: "时间戳",
+    colPid: "PID-TID",
+    colTag: "Tag",
+    colPackage: "包名",
+    colMessage: "日志内容",
+    clickCopySource: "点击在外部编辑器打开或复制位置",
     inspectJsonBtn: "格式化查看 JSON",
     clickMarkerTip: "点击跳转到错误 / 警告 / 搜索命中位置",
     foldedRowText: (label: string, tag: string, msg: string) =>
       `▸ 已折叠 [${label}] — ${tag}: ${msg}（点击展开）`,
+    foldedGroupText: (label: string, count: number, msg: string) =>
+      `▸ 已折叠 ${count} 行 [${label}] — ${msg}（点击展开）`,
     ctxFilterTag: (tag: string) => `仅看 Tag "${tag}"`,
     ctxIgnoreTag: (tag: string) => `屏蔽 Tag "${tag}"`,
     ctxFilterPkg: "仅看该包名",
@@ -307,8 +337,11 @@ export const I18N = {
     ctxInspectJson: "格式化并查看 JSON 内容",
     ctxCopyMsg: "复制日志正文",
     ctxCopyLine: "复制格式化整行",
+    ctxCopySelected: (n: number) => `复制选中的 ${n} 行日志`,
     ctxClearLogcat: "清空日志",
     toastCopied: (v: string) => `已复制 ${v}`,
+    toastCopiedLines: (n: number) => `已复制 ${n} 行日志`,
+    toastOpenedEditor: (v: string) => `已在编辑器打开 ${v}`,
     toastCopiedMsg: "已复制日志正文",
     toastCopiedLine: "已复制整行日志",
     toastBoundAlias: (pkg: string, alias: string) => `已绑定 ${pkg} → package:${alias}`,
@@ -377,6 +410,9 @@ export const I18N = {
     defaultFilterLabel: "新建标签页默认筛选语句",
     adbPathLabel: "ADB 路径（留空则自动探测）",
     adbPathPlaceholder: "自动探测 ($ANDROID_HOME / ~/Library/Android/sdk/...)",
+    editorCmdLabel: "外部编辑器命令（支持 {file} {line}）",
+    projectRootLabel: "项目源码根目录（用于点击堆栈直接跳转）",
+    projectRootPlaceholder: "可选：选择 Android 项目根目录以定位源码文件",
     adbBuffersLabel: "ADB 日志缓冲区:",
     clearDeviceCheck: "清屏时同步清空设备缓冲区 (adb logcat -c)",
     levelColorsLabel: "日志级别配色（深色 / 浅色）",

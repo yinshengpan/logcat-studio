@@ -4,13 +4,14 @@ use crate::adb::{
 };
 use crate::logcat_io::{export_logcat_json, export_plain_text, import_logcat_json};
 use crate::models::{
-    AutocompleteSuggestions, DeviceInfo, EntryType, LogEntry, LogLevel, MarkerTick,
-    PackageAliasMap, QueryEvalResult, StreamUpdateEvent,
+    AutocompleteSuggestions, DeviceInfo, DisplayRow, EntryType, FoldRuleInput, LogEntry, LogLevel,
+    MarkerTick, PackageAliasMap, QueryEvalResult, StreamUpdateEvent,
 };
 use crate::parser::{now_epoch, LogcatStreamAssembler};
 use crate::query::{compile_query, CompiledQuery};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use regex::RegexBuilder;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -19,6 +20,45 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{watch, Mutex, Notify, RwLock};
+
+pub struct LruSet {
+    max_len: usize,
+    seq: u64,
+    items: HashMap<String, u64>,
+    order: VecDeque<(String, u64)>,
+}
+
+impl LruSet {
+    pub fn new(max_len: usize) -> Self {
+        Self {
+            max_len,
+            seq: 0,
+            items: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    pub fn insert(&mut self, value: String) {
+        self.seq += 1;
+        let stamp = self.seq;
+        self.items.insert(value.clone(), stamp);
+        self.order.push_back((value, stamp));
+        while self.items.len() > self.max_len {
+            let Some((old_val, old_stamp)) = self.order.pop_front() else {
+                break;
+            };
+            if self.items.get(&old_val).copied() == Some(old_stamp) {
+                self.items.remove(&old_val);
+            }
+        }
+    }
+
+    pub fn to_sorted_vec(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.items.keys().cloned().collect();
+        out.sort();
+        out
+    }
+}
 
 pub struct StreamStore {
     pub serial: String,
@@ -29,9 +69,9 @@ pub struct StreamStore {
     pub next_id: u64,
     pub pid_map: HashMap<u32, String>,
     pub backfill_version: u64,
-    pub known_tags: BTreeSet<String>,
-    pub known_packages: BTreeSet<String>,
-    pub known_processes: BTreeSet<String>,
+    pub known_tags: LruSet,
+    pub known_packages: LruSet,
+    pub known_processes: LruSet,
     pub cancel_tx: Option<watch::Sender<bool>>,
     pub refresh_pids: Arc<Notify>,
 }
@@ -47,9 +87,9 @@ impl StreamStore {
             next_id: 1,
             pid_map: HashMap::new(),
             backfill_version: 0,
-            known_tags: BTreeSet::new(),
-            known_packages: BTreeSet::new(),
-            known_processes: BTreeSet::new(),
+            known_tags: LruSet::new(4000),
+            known_packages: LruSet::new(4000),
+            known_processes: LruSet::new(2000),
             cancel_tx: None,
             refresh_pids: Arc::new(Notify::new()),
         }
@@ -66,13 +106,13 @@ impl StreamStore {
             }
         }
 
-        if !entry.tag.is_empty() && self.known_tags.len() < 4000 {
+        if !entry.tag.is_empty() {
             self.known_tags.insert(entry.tag.clone());
         }
-        if !entry.package_name.is_empty() && self.known_packages.len() < 2000 {
+        if !entry.package_name.is_empty() {
             self.known_packages.insert(entry.package_name.clone());
         }
-        if !entry.process_name.is_empty() && self.known_processes.len() < 2000 {
+        if !entry.process_name.is_empty() {
             self.known_processes.insert(entry.process_name.clone());
         }
 
@@ -107,6 +147,13 @@ fn extract_package_from_process(proc_name: &str) -> String {
     proc_name.to_string()
 }
 
+#[derive(Debug, Clone)]
+pub struct DisplaySlot {
+    pub entry_id: u64,
+    pub folded_count: usize,
+    pub folded_label: Option<String>,
+}
+
 pub struct PaneCache {
     pub stream_key: String,
     pub query_str: String,
@@ -119,6 +166,7 @@ pub struct PaneCache {
     pub compiled: Option<CompiledQuery>,
     pub query_error: Option<String>,
     pub matched_ids: Vec<u64>,
+    pub display_slots: Vec<DisplaySlot>,
     pub error_count: usize,
     pub warn_count: usize,
 }
@@ -137,6 +185,7 @@ impl Default for PaneCache {
             compiled: None,
             query_error: None,
             matched_ids: Vec::new(),
+            display_slots: Vec::new(),
             error_count: 0,
             warn_count: 0,
         }
@@ -301,6 +350,7 @@ fn spawn_logcat_reader(
 ) {
     tauri::async_runtime::spawn(async move {
         let mut first_connect = true;
+        let mut last_seen_epoch: Option<(i64, u32)> = None;
         loop {
             if *cancel_rx.borrow() {
                 break;
@@ -327,6 +377,7 @@ fn spawn_logcat_reader(
                 continue;
             };
 
+            let mut skipping_dups = !first_connect && last_seen_epoch.is_some();
             if first_connect {
                 first_connect = false;
                 // Seed initial pid map before emitting initial burst
@@ -353,7 +404,19 @@ fn spawn_logcat_reader(
                     }
                     _ = flush_tick.tick() => {
                         if let Some(idle_entry) = assembler.flush_if_idle() {
-                            pending_batch.push(idle_entry);
+                            let ts = (idle_entry.timestamp_sec, idle_entry.timestamp_nanos);
+                            if skipping_dups {
+                                if last_seen_epoch.is_some_and(|last| ts <= last) {
+                                    // skip duplicate from device buffer on reconnect
+                                } else {
+                                    skipping_dups = false;
+                                    last_seen_epoch = Some(ts);
+                                    pending_batch.push(idle_entry);
+                                }
+                            } else {
+                                last_seen_epoch = Some(ts);
+                                pending_batch.push(idle_entry);
+                            }
                         }
                         if !pending_batch.is_empty() {
                             commit_batch(&app, &stream_key, &store, &mut pending_batch).await;
@@ -363,7 +426,11 @@ fn spawn_logcat_reader(
                         match line_res {
                             Ok(0) | Err(_) => {
                                 if let Some(last) = assembler.flush() {
-                                    pending_batch.push(last);
+                                    let ts = (last.timestamp_sec, last.timestamp_nanos);
+                                    if !skipping_dups || last_seen_epoch.is_none_or(|l| ts > l) {
+                                        last_seen_epoch = Some(ts);
+                                        pending_batch.push(last);
+                                    }
                                 }
                                 if !pending_batch.is_empty() {
                                     commit_batch(&app, &stream_key, &store, &mut pending_batch).await;
@@ -376,6 +443,14 @@ fn spawn_logcat_reader(
                                 }
                                 let line = String::from_utf8_lossy(&raw_buf);
                                 if let Some(entry) = assembler.push_line(&line) {
+                                    let ts = (entry.timestamp_sec, entry.timestamp_nanos);
+                                    if skipping_dups {
+                                        if last_seen_epoch.is_some_and(|last| ts <= last) {
+                                            continue;
+                                        }
+                                        skipping_dups = false;
+                                    }
+                                    last_seen_epoch = Some(ts);
                                     pending_batch.push(entry);
                                     if pending_batch.len() >= 128 {
                                         commit_batch(&app, &stream_key, &store, &mut pending_batch).await;
@@ -661,6 +736,7 @@ pub async fn restart_device_stream(
                 cache.min_entry_id = 0;
                 cache.max_entry_id = None;
                 cache.matched_ids.clear();
+                cache.display_slots.clear();
                 cache.last_scanned_id = 0;
             }
         }
@@ -692,6 +768,7 @@ pub async fn clear_stream_buffer(
             cache.min_entry_id = next_id;
             cache.max_entry_id = None;
             cache.matched_ids.clear();
+            cache.display_slots.clear();
             cache.error_count = 0;
             cache.warn_count = 0;
             cache.last_scanned_id = next_id.saturating_sub(1);
@@ -749,6 +826,64 @@ pub async fn get_installed_packages(
     list_installed_packages(&adb, &serial).await
 }
 
+enum CompiledFoldKind {
+    Tag(String),
+    Contains(String),
+    Regex(regex::Regex),
+}
+
+struct CompiledFoldRule {
+    label: String,
+    kind: CompiledFoldKind,
+}
+
+fn compile_fold_rules(rules: &[FoldRuleInput]) -> Vec<CompiledFoldRule> {
+    let mut out = Vec::new();
+    for r in rules {
+        if !r.enabled || r.pattern.trim().is_empty() {
+            continue;
+        }
+        let pat = r.pattern.trim();
+        match r.kind.as_str() {
+            "tag" => out.push(CompiledFoldRule {
+                label: format!("Tag: {pat}"),
+                kind: CompiledFoldKind::Tag(pat.to_ascii_lowercase()),
+            }),
+            "message_contains" => out.push(CompiledFoldRule {
+                label: format!("Contains: {pat}"),
+                kind: CompiledFoldKind::Contains(pat.to_ascii_lowercase()),
+            }),
+            "regex" => {
+                if let Ok(re) = RegexBuilder::new(pat).case_insensitive(true).build() {
+                    out.push(CompiledFoldRule {
+                        label: format!("Regex: {pat}"),
+                        kind: CompiledFoldKind::Regex(re),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn match_fold_rule<'a>(entry: &LogEntry, compiled: &'a [CompiledFoldRule]) -> Option<&'a str> {
+    if entry.entry_type != EntryType::Log {
+        return None;
+    }
+    for r in compiled {
+        let hit = match &r.kind {
+            CompiledFoldKind::Tag(t) => entry.tag.to_ascii_lowercase() == *t,
+            CompiledFoldKind::Contains(c) => entry.message.to_ascii_lowercase().contains(c),
+            CompiledFoldKind::Regex(re) => re.is_match(&entry.message) || re.is_match(&entry.tag),
+        };
+        if hit {
+            return Some(r.label.as_str());
+        }
+    }
+    None
+}
+
 #[tauri::command]
 pub async fn sync_pane_query(
     state: tauri::State<'_, AppState>,
@@ -758,6 +893,8 @@ pub async fn sync_pane_query(
     case_sensitive: bool,
     min_entry_id: u64,
     max_entry_id: Option<u64>,
+    fold_rules: Option<Vec<FoldRuleInput>>,
+    expanded_fold_ids: Option<Vec<u64>>,
 ) -> Result<QueryEvalResult, String> {
     let store_opt = state.streams.lock().await.get(&stream_key).cloned();
     let Some(store_arc) = store_opt else {
@@ -804,6 +941,7 @@ pub async fn sync_pane_query(
         cache.aliases_version = aliases_ver;
         cache.backfill_version = store.backfill_version;
         cache.matched_ids.clear();
+        cache.display_slots.clear();
         cache.error_count = 0;
         cache.warn_count = 0;
         cache.last_scanned_id = 0;
@@ -821,66 +959,161 @@ pub async fn sync_pane_query(
     }
 
     // Prune matched_ids evicted from ring buffer
-    let mut front_evicted = 0usize;
+    let mut front_evicted_raw = 0usize;
     if let Some(front) = store.entries.front() {
         let front_id = front.id;
         if let Some(first_keep) = cache.matched_ids.iter().position(|&id| id >= front_id) {
             if first_keep > 0 {
-                front_evicted = first_keep;
+                front_evicted_raw = first_keep;
                 cache.matched_ids.drain(0..first_keep);
             }
         } else if !cache.matched_ids.is_empty() {
-            front_evicted = cache.matched_ids.len();
+            front_evicted_raw = cache.matched_ids.len();
             cache.matched_ids.clear();
         }
     } else if !cache.matched_ids.is_empty() {
-        front_evicted = cache.matched_ids.len();
+        front_evicted_raw = cache.matched_ids.len();
         cache.matched_ids.clear();
     }
 
+    // O(1) slice offset into VecDeque instead of scanning from front
     if let Some(ref compiled) = cache.compiled {
-        let start_scan_id = cache.last_scanned_id.max(min_entry_id.saturating_sub(1));
-        for entry in &store.entries {
-            if entry.id <= start_scan_id {
-                continue;
-            }
-            if let Some(max_id) = max_entry_id {
-                if entry.id > max_id {
-                    break;
+        if let Some(front) = store.entries.front() {
+            let start_scan_id = cache.last_scanned_id.max(min_entry_id.saturating_sub(1));
+            let skip_count = start_scan_id
+                .saturating_add(1)
+                .saturating_sub(front.id) as usize;
+            for entry in store.entries.iter().skip(skip_count) {
+                if let Some(max_id) = max_entry_id {
+                    if entry.id > max_id {
+                        break;
+                    }
                 }
+                if compiled.matches(entry, &aliases, now_sec) {
+                    cache.matched_ids.push(entry.id);
+                }
+                cache.last_scanned_id = entry.id;
             }
-            if compiled.matches(entry, &aliases, now_sec) {
-                cache.matched_ids.push(entry.id);
-            }
-            cache.last_scanned_id = entry.id;
         }
     }
 
-    // Build scrollbar markers & stacktrace jump indices
-    let mut markers = Vec::new();
+    // Build display_slots with consecutive FoldRule grouping
+    let compiled_folds = fold_rules
+        .as_deref()
+        .map(compile_fold_rules)
+        .unwrap_or_default();
+    let expanded_set: HashSet<u64> = expanded_fold_ids
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+
+    let prev_first_slot_id = cache.display_slots.first().map(|s| s.entry_id);
+    cache.display_slots.clear();
+
+    if compiled_folds.is_empty() {
+        cache.display_slots.reserve(cache.matched_ids.len());
+        for &eid in &cache.matched_ids {
+            cache.display_slots.push(DisplaySlot {
+                entry_id: eid,
+                folded_count: 1,
+                folded_label: None,
+            });
+        }
+    } else {
+        let mut i = 0;
+        let len = cache.matched_ids.len();
+        while i < len {
+            let eid = cache.matched_ids[i];
+            let Some(entry) = store.get_by_id(eid) else {
+                i += 1;
+                continue;
+            };
+            if let Some(label) = match_fold_rule(entry, &compiled_folds) {
+                if expanded_set.contains(&eid) {
+                    cache.display_slots.push(DisplaySlot {
+                        entry_id: eid,
+                        folded_count: 1,
+                        folded_label: None,
+                    });
+                    i += 1;
+                    continue;
+                }
+                let mut j = i + 1;
+                while j < len {
+                    let next_id = cache.matched_ids[j];
+                    if expanded_set.contains(&next_id) {
+                        break;
+                    }
+                    if let Some(next_entry) = store.get_by_id(next_id) {
+                        if match_fold_rule(next_entry, &compiled_folds) == Some(label) {
+                            j += 1;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                let run_len = j - i;
+                cache.display_slots.push(DisplaySlot {
+                    entry_id: eid,
+                    folded_count: run_len,
+                    folded_label: Some(label.to_string()),
+                });
+                i = j;
+            } else {
+                cache.display_slots.push(DisplaySlot {
+                    entry_id: eid,
+                    folded_count: 1,
+                    folded_label: None,
+                });
+                i += 1;
+            }
+        }
+    }
+
+    let front_evicted = if compiled_folds.is_empty() {
+        front_evicted_raw
+    } else if prev_first_slot_id != cache.display_slots.first().map(|s| s.entry_id) && front_evicted_raw > 0 {
+        // Signal cache shift conservatively on fold rebuild
+        usize::MAX
+    } else {
+        0
+    };
+
+    // Build bucket-downsampled scrollbar markers (<= 480 ticks) & stacktrace jump indices
+    let total_display = cache.display_slots.len();
+    const MAX_MARKER_BUCKETS: usize = 480;
+    let mut bucket_levels: Vec<Option<(usize, u8)>> = if total_display > 0 {
+        vec![None; total_display.min(MAX_MARKER_BUCKETS)]
+    } else {
+        Vec::new()
+    };
     let mut stacktrace_indices = Vec::new();
     let mut err_cnt = 0usize;
     let mut warn_cnt = 0usize;
 
-    for (idx, &eid) in cache.matched_ids.iter().enumerate() {
-        if let Some(entry) = store.get_by_id(eid) {
-            if entry.entry_type == EntryType::Log {
-                match entry.level {
+    for (idx, slot) in cache.display_slots.iter().enumerate() {
+        if let Some(entry) = store.get_by_id(slot.entry_id) {
+            if entry.entry_type == EntryType::Log && slot.folded_label.is_none() {
+                let lvl_u8 = match entry.level {
                     LogLevel::Error | LogLevel::Assert => {
                         err_cnt += 1;
-                        markers.push(MarkerTick {
-                            filtered_index: idx,
-                            level: entry.level as u8,
-                        });
+                        Some(entry.level as u8)
                     }
                     LogLevel::Warn => {
                         warn_cnt += 1;
-                        markers.push(MarkerTick {
-                            filtered_index: idx,
-                            level: entry.level as u8,
-                        });
+                        Some(entry.level as u8)
                     }
-                    _ => {}
+                    _ => None,
+                };
+                if let Some(lv) = lvl_u8 {
+                    let b_len = bucket_levels.len();
+                    if b_len > 0 {
+                        let b_idx = (idx * b_len) / total_display;
+                        match bucket_levels[b_idx] {
+                            Some((_, prev_lv)) if prev_lv >= lv => {}
+                            _ => bucket_levels[b_idx] = Some((idx, lv)),
+                        }
+                    }
                 }
                 if entry.is_stacktrace || entry.is_crash {
                     stacktrace_indices.push(idx);
@@ -888,20 +1121,35 @@ pub async fn sync_pane_query(
             }
         }
     }
+
+    let markers: Vec<MarkerTick> = bucket_levels
+        .into_iter()
+        .flatten()
+        .map(|(filtered_index, level)| MarkerTick {
+            filtered_index,
+            level,
+        })
+        .collect();
+
     cache.error_count = err_cnt;
     cache.warn_count = warn_cnt;
 
-    let total_matched = cache.matched_ids.len();
-    let tail_start_index = total_matched.saturating_sub(100);
-    let tail_entries: Vec<LogEntry> = cache.matched_ids[tail_start_index..]
+    let tail_start_index = total_display.saturating_sub(100);
+    let tail_entries: Vec<DisplayRow> = cache.display_slots[tail_start_index..]
         .iter()
-        .filter_map(|&id| store.get_by_id(id).cloned())
+        .filter_map(|slot| {
+            store.get_by_id(slot.entry_id).cloned().map(|entry| DisplayRow {
+                entry,
+                folded_count: slot.folded_count,
+                folded_label: slot.folded_label.clone(),
+            })
+        })
         .collect();
 
     Ok(QueryEvalResult {
         total_buffered: store.entries.len(),
-        filtered_count: total_matched,
-        first_entry_id: cache.matched_ids.first().copied().unwrap_or(0),
+        filtered_count: total_display,
+        first_entry_id: cache.display_slots.first().map(|s| s.entry_id).unwrap_or(0),
         front_evicted,
         tail_start_index,
         tail_entries,
@@ -922,7 +1170,7 @@ pub async fn get_pane_slice(
     stream_key: String,
     offset: usize,
     limit: usize,
-) -> Result<Vec<LogEntry>, String> {
+) -> Result<Vec<DisplayRow>, String> {
     let store_opt = state.streams.lock().await.get(&stream_key).cloned();
     let Some(store_arc) = store_opt else {
         return Ok(Vec::new());
@@ -931,17 +1179,21 @@ pub async fn get_pane_slice(
     let Some(cache) = caches.get(&pane_id) else {
         return Ok(Vec::new());
     };
-    if offset >= cache.matched_ids.len() {
+    if offset >= cache.display_slots.len() {
         return Ok(Vec::new());
     }
-    let end = (offset + limit).min(cache.matched_ids.len());
-    let ids = &cache.matched_ids[offset..end];
+    let end = (offset + limit).min(cache.display_slots.len());
+    let slots = &cache.display_slots[offset..end];
 
     let store = store_arc.lock().await;
-    let mut out = Vec::with_capacity(ids.len());
-    for &id in ids {
-        if let Some(e) = store.get_by_id(id) {
-            out.push(e.clone());
+    let mut out = Vec::with_capacity(slots.len());
+    for slot in slots {
+        if let Some(e) = store.get_by_id(slot.entry_id) {
+            out.push(DisplayRow {
+                entry: e.clone(),
+                folded_count: slot.folded_count,
+                folded_label: slot.folded_label.clone(),
+            });
         }
     }
     Ok(out)
@@ -976,11 +1228,11 @@ pub async fn find_in_pane(
     let Some(store_arc) = store_opt else {
         return Ok(Vec::new());
     };
-    let ids = {
+    let ids: Vec<u64> = {
         let caches = state.pane_caches.lock().await;
         caches
             .get(&pane_id)
-            .map(|c| c.matched_ids.clone())
+            .map(|c| c.display_slots.iter().map(|s| s.entry_id).collect())
             .unwrap_or_default()
     };
     let re = if is_regex {
@@ -1033,9 +1285,9 @@ pub async fn get_autocomplete_suggestions(
     };
     let store = store_arc.lock().await;
     Ok(AutocompleteSuggestions {
-        tags: store.known_tags.iter().cloned().collect(),
-        packages: store.known_packages.iter().cloned().collect(),
-        processes: store.known_processes.iter().cloned().collect(),
+        tags: store.known_tags.to_sorted_vec(),
+        packages: store.known_packages.to_sorted_vec(),
+        processes: store.known_processes.to_sorted_vec(),
     })
 }
 
@@ -1244,4 +1496,145 @@ pub async fn stop_screen_record(
     let pull_res = run_adb_capture(&adb, &["-s", &serial, "pull", &session.remote_path, &save_path]).await;
     let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &session.remote_path]).await;
     pull_res.map(|_| ())
+}
+
+#[tauri::command]
+pub async fn dispose_panes(
+    state: tauri::State<'_, AppState>,
+    pane_ids: Vec<String>,
+) -> Result<(), String> {
+    let referenced_keys: HashSet<String> = {
+        let mut caches = state.pane_caches.lock().await;
+        for pid in &pane_ids {
+            caches.remove(pid);
+        }
+        caches.values().map(|c| c.stream_key.clone()).collect()
+    };
+
+    let mut to_stop = Vec::new();
+    {
+        let mut streams = state.streams.lock().await;
+        let orphan_keys: Vec<String> = streams
+            .keys()
+            .filter(|k| !k.starts_with("offline://") && !referenced_keys.contains(*k))
+            .cloned()
+            .collect();
+        for k in orphan_keys {
+            if let Some(s) = streams.remove(&k) {
+                to_stop.push(s);
+            }
+        }
+    }
+
+    for s in to_stop {
+        let mut guard = s.lock().await;
+        if let Some(tx) = guard.cancel_tx.take() {
+            let _ = tx.send(true);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_in_external_editor(
+    command_template: String,
+    project_root: Option<String>,
+    file_name: String,
+    line: u32,
+) -> Result<bool, String> {
+    let template = command_template.trim();
+    if template.is_empty() {
+        return Ok(false);
+    }
+
+    let resolved_path = if let Some(root) = project_root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        find_file_under_root(PathBuf::from(root), &file_name)
+    } else {
+        None
+    };
+
+    let Some(target_file) = resolved_path else {
+        return Ok(false);
+    };
+
+    let file_str = target_file.to_string_lossy().to_string();
+    let tokens = parse_command_args(template);
+    if tokens.is_empty() {
+        return Ok(false);
+    }
+
+    let mut args: Vec<String> = tokens
+        .into_iter()
+        .map(|tok| {
+            tok.replace("{file}", &file_str)
+                .replace("{line}", &line.to_string())
+        })
+        .collect();
+    let program = args.remove(0);
+
+    std::process::Command::new(&program)
+        .args(&args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to launch {program}: {e}"))?;
+
+    Ok(true)
+}
+
+fn find_file_under_root(root: PathBuf, target_name: &str) -> Option<PathBuf> {
+    if !root.is_dir() {
+        return None;
+    }
+    let mut stack = vec![(root, 0usize)];
+    let mut visited = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 12 || visited > 15_000 {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_s = name.to_string_lossy();
+            if path.is_dir() {
+                if matches!(
+                    name_s.as_ref(),
+                    ".git" | "node_modules" | "build" | "target" | ".gradle" | ".idea" | "dist"
+                ) {
+                    continue;
+                }
+                stack.push((path, depth + 1));
+            } else if name_s == target_name {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn parse_command_args(input: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in input.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => cur.push(ch),
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch.is_whitespace() => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            None => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }
