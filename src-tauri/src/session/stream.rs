@@ -332,6 +332,20 @@ pub(super) fn reconnect_delay(attempt: u32) -> Duration {
     Duration::from_millis(1200u64.saturating_mul(1u64 << exp).min(10_000))
 }
 
+pub(super) fn stream_status_event(
+    stream_key: &str,
+    state: &str,
+    message: Option<String>,
+    attempt: u32,
+) -> StreamStatusEvent {
+    StreamStatusEvent {
+        stream_key: stream_key.to_string(),
+        state: state.to_string(),
+        message,
+        attempt,
+    }
+}
+
 pub(super) fn emit_stream_status(
     app: &AppHandle,
     stream_key: &str,
@@ -341,12 +355,7 @@ pub(super) fn emit_stream_status(
 ) {
     let _ = app.emit(
         "stream-status",
-        StreamStatusEvent {
-            stream_key: stream_key.to_string(),
-            state: state.to_string(),
-            message,
-            attempt,
-        },
+        stream_status_event(stream_key, state, message, attempt),
     );
 }
 

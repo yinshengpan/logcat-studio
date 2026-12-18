@@ -267,6 +267,9 @@ mod tools;
 pub use tools::*;
 
 #[cfg(test)]
+mod pane_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

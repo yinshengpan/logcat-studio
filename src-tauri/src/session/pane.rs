@@ -96,7 +96,38 @@ pub async fn sync_pane_query(
     let store = store_arc.lock().await;
     let mut caches = state.pane_caches.lock().await;
     let cache = caches.entry(pane_id).or_default();
+    Ok(evaluate_pane(
+        cache,
+        &store,
+        &aliases,
+        aliases_ver,
+        now_sec,
+        stream_key,
+        query,
+        case_sensitive,
+        min_entry_id,
+        max_entry_id,
+        fold_rules,
+        expanded_fold_ids,
+    ))
+}
 
+/// Pure cache maintenance + evaluation for one pane (separated from the Tauri command for testability).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn evaluate_pane(
+    cache: &mut PaneCache,
+    store: &StreamStore,
+    aliases: &PackageAliasMap,
+    aliases_ver: u64,
+    now_sec: i64,
+    stream_key: String,
+    query: String,
+    case_sensitive: bool,
+    min_entry_id: u64,
+    max_entry_id: Option<u64>,
+    fold_rules: Option<Vec<FoldRuleInput>>,
+    expanded_fold_ids: Option<Vec<u64>>,
+) -> QueryEvalResult {
     let needs_full_rebuild = cache.stream_key != stream_key
         || cache.query_str != query
         || cache.case_sensitive != case_sensitive
@@ -402,7 +433,7 @@ pub async fn sync_pane_query(
         })
         .collect();
 
-    Ok(QueryEvalResult {
+    QueryEvalResult {
         total_buffered: store.entries.len(),
         filtered_count: total_display,
         first_entry_id: cache.display_slots.front().map(|s| s.entry_id).unwrap_or(0),
@@ -416,7 +447,7 @@ pub async fn sync_pane_query(
         stacktrace_indices,
         query_error: cache.query_error.clone(),
         query_name: cache.compiled.as_ref().and_then(|c| c.name.clone()),
-    })
+    }
 }
 
 #[tauri::command]
