@@ -2,12 +2,14 @@ mod adb;
 mod logcat_io;
 mod models;
 mod parser;
+mod project;
 mod query;
+mod retrace;
 mod session;
 
 use session::{
-    clear_stream_buffer, copy_base64_png_to_clipboard, dispose_panes,
-    export_pane_logs,
+    clear_stream_buffer, copy_base64_png_to_clipboard, detect_project_packages, dispose_panes,
+    export_pane_logs, load_mapping_file, retrace_text,
     find_in_pane, find_index_by_timestamp, get_adb_status, get_autocomplete_suggestions, get_installed_packages,
     get_latest_entry_id, get_pane_slice, import_logcat_file, list_connected_devices,
     open_in_external_editor, process_debug_action, restart_device_stream, save_base64_png, set_adb_path,
@@ -89,6 +91,9 @@ pub fn run() {
             get_latest_entry_id,
             find_in_pane,
             find_index_by_timestamp,
+            load_mapping_file,
+            retrace_text,
+            detect_project_packages,
             get_autocomplete_suggestions,
             export_pane_logs,
             import_logcat_file,

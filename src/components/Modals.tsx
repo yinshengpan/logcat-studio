@@ -625,6 +625,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const browseMapping = async () => {
+    const picked = await openDialog({ multiple: false, title: "Select R8/ProGuard mapping.txt" });
+    if (typeof picked === "string") {
+      setDraft((prev) => ({ ...prev, mappingPath: picked }));
+    }
+  };
+
   const browseProjectRoot = async () => {
     const picked = await openDialog({
       directory: true,
@@ -783,6 +790,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(e) => setDraft({ ...draft, projectRoot: e.target.value })}
                 />
                 <button className="ij-btn" onClick={browseProjectRoot}>
+                  <FolderOpen size={13} />
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                {t.mappingPathLabel}
+              </div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  className="ij-input mono"
+                  style={{ flex: 1 }}
+                  placeholder={t.mappingPathPlaceholder}
+                  value={draft.mappingPath || ""}
+                  onChange={(e) => setDraft({ ...draft, mappingPath: e.target.value })}
+                />
+                <button className="ij-btn" onClick={browseMapping}>
                   <FolderOpen size={13} />
                 </button>
               </div>
@@ -1189,17 +1214,23 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
 interface JsonViewerModalProps {
   t: I18nMessages;
   jsonText: string;
+  title?: string;
   onClose: () => void;
 }
 
-export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({ t, jsonText, onClose }) => {
+export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
+  t,
+  jsonText,
+  title,
+  onClose,
+}) => {
   const [copied, setCopied] = useState(false);
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="modal-card wide" onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <span>{t.jsonModalTitle}</span>
+          <span>{title ?? t.jsonModalTitle}</span>
           <button className="icon-btn" onClick={onClose}>
             <X size={15} />
           </button>
@@ -1281,6 +1312,8 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
         ["level:warn  /  level=:error", "默认匹配该级别及以上；=: 仅匹配精确级别"],
         ["age:30s / 5m / 2h / 1d", "仅显示最近指定时间内的日志"],
         ["is:crash / is:stacktrace / is:firebase", "匹配崩溃异常、堆栈或 Firebase 日志"],
+        ["pid:1234  /  tid:5", "按进程 ID / 线程 ID 精确筛选"],
+        ["buffer:crash  /  buf:main", "按日志缓冲区筛选 (main/system/crash/events/radio)"],
         ['name:"支付链路"  (tag:Pay | level:error)', "自定义筛选名 + & / | / () 逻辑组合"],
       ]
     : [
@@ -1291,6 +1324,8 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
         ["level:warn  /  level=:error", "Minimum severity level; =: for exact level"],
         ["age:30s / 5m / 2h / 1d", "Logs within relative time window"],
         ["is:crash / is:stacktrace / is:firebase", "Match crashes, stacktraces, or Firebase logs"],
+        ["pid:1234  /  tid:5", "Exact process ID / thread ID match"],
+        ["buffer:crash  /  buf:main", "Filter by log buffer (main/system/crash/events/radio)"],
         ['name:"Pay Flow"  (tag:Pay | level:error)', "Display name + &, |, () boolean logic"],
       ];
 

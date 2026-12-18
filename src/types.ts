@@ -184,6 +184,7 @@ export interface AppSettings {
   adbPath: string;
   externalEditorCmd: string;
   projectRoot: string;
+  mappingPath: string;
   darkColors: LogColorScheme;
   lightColors: LogColorScheme;
 }
@@ -218,6 +219,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   adbPath: "",
   externalEditorCmd: "code -g {file}:{line}",
   projectRoot: "",
+  mappingPath: "",
   darkColors: DEFAULT_DARK_COLORS,
   lightColors: DEFAULT_LIGHT_COLORS,
 };

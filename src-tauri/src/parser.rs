@@ -142,12 +142,14 @@ struct PendingHeader {
     tag: String,
     lines: Vec<String>,
     trailing_empty_lines: usize,
+    buffer: String,
 }
 
 /// Incremental line-by-line assembler for `adb logcat -v long -v epoch`.
 #[derive(Debug, Default)]
 pub struct LogcatStreamAssembler {
     pending: Option<PendingHeader>,
+    current_buffer: String,
 }
 
 impl LogcatStreamAssembler {
@@ -165,12 +167,17 @@ impl LogcatStreamAssembler {
                 tag,
                 lines: Vec::new(),
                 trailing_empty_lines: 0,
+                buffer: self.current_buffer.clone(),
             });
             return emitted;
         }
 
-        if line.starts_with("--------- beginning of ") {
+        if let Some(name) = line
+            .strip_prefix("--------- beginning of ")
+            .or_else(|| line.strip_prefix("--------- switch to "))
+        {
             let emitted = self.flush();
+            self.current_buffer = name.trim().to_string();
             return emitted;
         }
 
@@ -227,6 +234,7 @@ impl LogcatStreamAssembler {
             is_crash,
             is_stacktrace,
             line_count,
+            buffer: p.buffer,
         })
     }
 }
@@ -272,6 +280,21 @@ mod tests {
         assert!(entry.is_stacktrace);
         assert_eq!(entry.line_count, 2);
         assert!(entry.message.contains("MainActivity.kt:42"));
+    }
+
+    #[test]
+    fn test_assembler_tracks_buffer() {
+        let mut asm = LogcatStreamAssembler::default();
+        assert!(asm.push_line("--------- beginning of crash").is_none());
+        assert!(asm.push_line("[ 1700000000.123 100: 100 E/AndroidRuntime ]").is_none());
+        assert!(asm.push_line("boom").is_none());
+        assert!(asm.push_line("").is_none());
+        let first = asm.push_line("--------- switch to main").expect("flushes pending");
+        assert_eq!(first.buffer, "crash");
+        assert!(asm.push_line("[ 1700000001.000 100: 100 I/Tag ]").is_none());
+        assert!(asm.push_line("hello").is_none());
+        let second = asm.flush().expect("entry");
+        assert_eq!(second.buffer, "main");
     }
 
     #[test]

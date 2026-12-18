@@ -87,6 +87,8 @@ pub struct LogEntry {
     pub is_crash: bool,
     pub is_stacktrace: bool,
     pub line_count: usize,
+    #[serde(default)]
+    pub buffer: String,
 }
 
 impl LogEntry {

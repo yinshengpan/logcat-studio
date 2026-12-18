@@ -12,6 +12,9 @@ pub enum FilterKey {
     Age,
     Is,
     Name,
+    Pid,
+    Tid,
+    Buffer,
 }
 
 impl FilterKey {
@@ -26,6 +29,9 @@ impl FilterKey {
             "age" => Some(FilterKey::Age),
             "is" => Some(FilterKey::Is),
             "name" => Some(FilterKey::Name),
+            "pid" => Some(FilterKey::Pid),
+            "tid" => Some(FilterKey::Tid),
+            "buffer" | "buf" => Some(FilterKey::Buffer),
             _ => None,
         }
     }
@@ -119,6 +125,8 @@ pub enum Predicate {
         max_age_secs: i64,
     },
     Is(IsKind),
+    Pid(u32),
+    Tid(u32),
     AnyText(Matcher),
 }
 
@@ -449,11 +457,24 @@ impl Parser {
                 };
                 Predicate::Is(kind)
             }
+            FilterKey::Pid => Predicate::Pid(
+                value
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("Invalid pid '{value}' (expected a number)"))?,
+            ),
+            FilterKey::Tid => Predicate::Tid(
+                value
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("Invalid tid '{value}' (expected a number)"))?,
+            ),
             FilterKey::Package
             | FilterKey::Tag
             | FilterKey::Message
             | FilterKey::Line
-            | FilterKey::Process => {
+            | FilterKey::Process
+            | FilterKey::Buffer => {
                 let matcher = Matcher::new(&value, mode, self.case_sensitive)?;
                 Predicate::Field {
                     key: fk,
@@ -595,6 +616,8 @@ fn eval_pred(
             }
         }
         Predicate::Age { max_age_secs } => entry.timestamp_sec >= (now_sec - *max_age_secs),
+        Predicate::Pid(p) => entry.pid == *p,
+        Predicate::Tid(t) => entry.tid == *t,
         Predicate::Is(kind) => match kind {
             IsKind::Crash => entry.is_crash,
             IsKind::Stacktrace => entry.is_stacktrace,
@@ -643,7 +666,13 @@ fn eval_pred(
                 };
                 matcher.matches(pkg, case_sensitive)
             }
-            FilterKey::Level | FilterKey::Age | FilterKey::Is | FilterKey::Name => true,
+            FilterKey::Buffer => matcher.matches(&entry.buffer, case_sensitive),
+            FilterKey::Level
+            | FilterKey::Age
+            | FilterKey::Is
+            | FilterKey::Name
+            | FilterKey::Pid
+            | FilterKey::Tid => true,
         },
     }
 }
@@ -722,6 +751,7 @@ mod tests {
             is_crash: msg.contains("FATAL EXCEPTION"),
             is_stacktrace: msg.contains("\tat "),
             line_count: 1,
+            buffer: String::new(),
         }
     }
 
@@ -753,6 +783,20 @@ mod tests {
         let q = compile_query("tag=:OkHttp -message~:/v2/ age:30s", false).unwrap();
         assert!(q.matches(&e, &aliases, 1700000010));
         assert!(!q.matches(&e, &aliases, 1700000100));
+    }
+
+    #[test]
+    fn test_pid_tid_buffer_filters() {
+        let aliases = PackageAliasMap::new();
+        let mut e = sample_entry("Net", "com.demo", LogLevel::Info, "hello");
+        e.pid = 4242;
+        e.tid = 77;
+        e.buffer = "crash".to_string();
+        assert!(compile_query("pid:4242 tid:77 buffer:crash", false).unwrap().matches(&e, &aliases, 0));
+        assert!(!compile_query("pid:1", false).unwrap().matches(&e, &aliases, 0));
+        assert!(!compile_query("buffer:main", false).unwrap().matches(&e, &aliases, 0));
+        assert!(compile_query("-pid:1", false).unwrap().matches(&e, &aliases, 0));
+        assert!(compile_query("pid:abc", false).is_err());
     }
 
     #[test]

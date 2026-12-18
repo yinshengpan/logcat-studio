@@ -58,6 +58,7 @@ interface LogcatPaneProps {
   onOpenWifiModal: () => void;
   onOpenScreenshot: (dataUrl: string, model: string) => void;
   onOpenJsonModal: (jsonText: string) => void;
+  onOpenRetraceModal: (text: string) => void;
   onSaveHistory: (query: string, toggleStar?: boolean) => void;
   onToggleStarHistory: (id: string) => void;
   onDeleteHistory: (id: string) => void;
@@ -97,6 +98,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   onOpenWifiModal,
   onOpenScreenshot,
   onOpenJsonModal,
+  onOpenRetraceModal,
   onSaveHistory,
   onToggleStarHistory,
   onDeleteHistory,
@@ -1065,6 +1067,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             onAddFoldRule={onAddFoldRule}
             onClearView={handleClear}
             onOpenJsonModal={onOpenJsonModal}
+            onOpenRetraceModal={onOpenRetraceModal}
             canSyncTimeline={canCloseSplit}
             onTimelineAnchor={
               timelineSyncEnabled && isFocused && onEmitTimelineAnchor

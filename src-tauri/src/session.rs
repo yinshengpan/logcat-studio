@@ -8,6 +8,7 @@ use crate::models::{
     MarkerTick, PackageAliasMap, QueryEvalResult, StreamStatusEvent, StreamUpdateEvent,
 };
 use crate::parser::{now_epoch, LogcatStreamAssembler};
+use crate::retrace::{parse_mapping, Mapping};
 use crate::query::{compile_query, CompiledQuery};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use regex::RegexBuilder;
@@ -222,6 +223,7 @@ pub struct AppState {
     pub offline_counter: Mutex<u64>,
     pub pane_caches: Mutex<HashMap<String, PaneCache>>,
     pub screen_records: Mutex<HashMap<String, ScreenRecordSession>>,
+    pub mapping: RwLock<Option<Arc<Mapping>>>,
 }
 
 impl AppState {
@@ -239,6 +241,7 @@ impl AppState {
             offline_counter: Mutex::new(1),
             pane_caches: Mutex::new(HashMap::new()),
             screen_records: Mutex::new(HashMap::new()),
+            mapping: RwLock::new(None),
         }
     }
 
@@ -687,6 +690,7 @@ fn spawn_process_tracker(
                             is_crash: false,
                             is_stacktrace: false,
                             line_count: 1,
+                            buffer: String::new(),
                         });
                     }
                 }
@@ -710,6 +714,7 @@ fn spawn_process_tracker(
                             is_crash: false,
                             is_stacktrace: false,
                             line_count: 1,
+                            buffer: String::new(),
                         });
                     }
                 }
@@ -1864,6 +1869,63 @@ pub async fn process_debug_action(
     }
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MappingStats {
+    pub classes: usize,
+    pub methods: usize,
+}
+
+/// Loads (or clears, when `path` is empty) an R8/ProGuard `mapping.txt` used for retracing.
+#[tauri::command]
+pub async fn load_mapping_file(
+    state: tauri::State<'_, AppState>,
+    path: String,
+) -> Result<MappingStats, String> {
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() {
+        *state.mapping.write().await = None;
+        return Ok(MappingStats { classes: 0, methods: 0 });
+    }
+    let mapping = tokio::task::spawn_blocking(move || -> Result<Mapping, String> {
+        let bytes = std::fs::read(&trimmed).map_err(|e| format!("Failed to read mapping file: {e}"))?;
+        Ok(parse_mapping(&String::from_utf8_lossy(&bytes)))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if mapping.class_count() == 0 {
+        return Err("No class mappings found in file".to_string());
+    }
+    let stats = MappingStats {
+        classes: mapping.class_count(),
+        methods: mapping.method_count(),
+    };
+    *state.mapping.write().await = Some(Arc::new(mapping));
+    Ok(stats)
+}
+
+/// Retraces obfuscated stack traces with the currently loaded mapping.
+#[tauri::command]
+pub async fn retrace_text(state: tauri::State<'_, AppState>, text: String) -> Result<String, String> {
+    let mapping = state
+        .mapping
+        .read()
+        .await
+        .clone()
+        .ok_or_else(|| "NO_MAPPING".to_string())?;
+    tokio::task::spawn_blocking(move || mapping.retrace(&text))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Detects `applicationId`s declared in the project's Gradle scripts (for the `mine` alias).
+#[tauri::command]
+pub async fn detect_project_packages(project_root: String) -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(move || crate::project::detect_application_ids(&project_root))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn dispose_panes(
     state: tauri::State<'_, AppState>,
@@ -2078,6 +2140,7 @@ mod tests {
             is_crash: false,
             is_stacktrace: false,
             line_count: 1,
+            buffer: String::new(),
         }
     }
 

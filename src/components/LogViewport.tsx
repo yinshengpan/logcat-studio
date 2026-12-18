@@ -53,6 +53,7 @@ interface LogViewportProps {
   onAddFoldRule: (rule: FoldRule) => void;
   onClearView: () => void;
   onOpenJsonModal: (jsonText: string) => void;
+  onOpenRetraceModal: (text: string) => void;
   canSyncTimeline?: boolean;
   onTimelineAnchor?: (timestampSec: number, timestampNanos: number) => void;
   onSyncAllToTimestamp?: (timestampSec: number, timestampNanos: number) => void;
@@ -102,6 +103,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   onAddFoldRule,
   onClearView,
   onOpenJsonModal,
+  onOpenRetraceModal,
   canSyncTimeline = false,
   onTimelineAnchor,
   onSyncAllToTimestamp,
@@ -910,6 +912,31 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                   }}
                 >
                   {t.ctxCopySelected(selectedRange.end - selectedRange.start + 1)}
+                </div>
+                <div className="popup-divider" />
+              </>
+            )}
+
+            {(contextMenu.entry.isStacktrace || contextMenu.entry.isCrash) && (
+              <>
+                <div
+                  className="popup-item"
+                  onClick={async () => {
+                    const msg = contextMenu.entry.message;
+                    setContextMenu(null);
+                    try {
+                      const res = await invoke<string>("retrace_text", { text: msg });
+                      onOpenRetraceModal(res);
+                    } catch (e) {
+                      showToast(
+                        String(e).includes("NO_MAPPING")
+                          ? t.retraceNoMapping
+                          : t.toastActionFailed(String(e))
+                      );
+                    }
+                  }}
+                >
+                  {t.ctxRetrace}
                 </div>
                 <div className="popup-divider" />
               </>

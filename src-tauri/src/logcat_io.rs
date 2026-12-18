@@ -193,6 +193,7 @@ pub fn import_logcat_json(path: &Path) -> Result<(Option<LogcatFileMetadata>, Ve
             is_crash,
             is_stacktrace,
             line_count,
+            buffer: String::new(),
         });
     }
     Ok((doc.metadata, entries))
@@ -232,6 +233,7 @@ mod tests {
             is_crash: false,
             is_stacktrace: true,
             line_count: 2,
+            buffer: String::new(),
         };
         let written = export_logcat_json(&path, None, "package:eu", vec!["com.acme.eu".into()], &[&entry]).unwrap();
         assert_eq!(written, 1);

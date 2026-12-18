@@ -224,6 +224,54 @@ export function App() {
     model: string;
   } | null>(null);
   const [jsonModalText, setJsonModalText] = useState<string | null>(null);
+  const [retraceModalText, setRetraceModalText] = useState<string | null>(null);
+  const [mappingInfo, setMappingInfo] = useState<{ classes: number; methods: number } | null>(
+    null
+  );
+
+  // Auto-generate `mine` alias from project's applicationId
+  useEffect(() => {
+    const root = settings.projectRoot;
+    if (!root) return;
+    if (localStorage.getItem("logcat_studio_mine_root") === root) return;
+    let cancelled = false;
+    invoke<string[]>("detect_project_packages", { projectRoot: root })
+      .then((ids) => {
+        if (cancelled) return;
+        if (ids.length > 0) {
+          setAliases((prev) => ({
+            ...prev,
+            mine: Array.from(new Set([...(prev.mine ?? []), ...ids])),
+          }));
+        }
+        localStorage.setItem("logcat_studio_mine_root", root);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.projectRoot]);
+
+  // Load R8 mapping
+  useEffect(() => {
+    const path = settings.mappingPath;
+    if (!path) {
+      setMappingInfo(null);
+      return;
+    }
+    let cancelled = false;
+    invoke<{ classes: number; methods: number }>("load_mapping_file", { path })
+      .then((info) => !cancelled && setMappingInfo(info))
+      .catch((e) => {
+        if (!cancelled) {
+          setMappingInfo(null);
+          console.error("load_mapping_file failed", e);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.mappingPath]);
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editingTabTitle, setEditingTabTitle] = useState("");
 
@@ -743,6 +791,7 @@ export function App() {
                     setScreenshotData({ dataUrl, model })
                   }
                   onOpenJsonModal={(jsonText) => setJsonModalText(jsonText)}
+                  onOpenRetraceModal={(text) => setRetraceModalText(text)}
                   onSaveHistory={handleSaveHistory}
                   onToggleStarHistory={(id) =>
                     setHistory((prev) =>
@@ -795,6 +844,7 @@ export function App() {
           <span>
             {t.devicesOnline(devices.filter((d) => !d.isOfflineFile && d.state === "device").length)}
           </span>
+          {mappingInfo && <span>{t.mappingStatus(mappingInfo.classes)}</span>}
           {activePane?.isPaused && (
             <span style={{ color: "var(--syn-name)", fontWeight: 600 }}>{t.pausedBadge}</span>
           )}
@@ -889,6 +939,15 @@ export function App() {
 
       {jsonModalText && (
         <JsonViewerModal t={t} jsonText={jsonModalText} onClose={() => setJsonModalText(null)} />
+      )}
+
+      {retraceModalText !== null && (
+        <JsonViewerModal
+          t={t}
+          jsonText={retraceModalText}
+          title={t.retraceModalTitle}
+          onClose={() => setRetraceModalText(null)}
+        />
       )}
 
       {showGuideModal && (

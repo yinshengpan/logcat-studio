@@ -32,6 +32,10 @@ const KNOWN_KEYS = new Set([
   "age",
   "is",
   "name",
+  "pid",
+  "tid",
+  "buffer",
+  "buf",
 ]);
 
 export function tokenizeQueryForHighlight(
@@ -163,7 +167,7 @@ export interface AutocompleteItem {
   insertText: string;
   label: string;
   detail: string;
-  kind: "key" | "alias" | "package" | "tag" | "level" | "is" | "process" | "age";
+  kind: "key" | "alias" | "package" | "tag" | "level" | "is" | "process" | "age" | "buffer";
   replaceStart: number;
   replaceEnd: number;
 }
@@ -178,6 +182,9 @@ const KEY_DEFS = [
   { key: "is:", detail: "Special matcher (crash, stacktrace, firebase)" },
   { key: "line:", detail: "Match message/line content" },
   { key: "name:", detail: "Assign custom display name to query" },
+  { key: "pid:", detail: "Filter by process ID" },
+  { key: "tid:", detail: "Filter by thread ID" },
+  { key: "buffer:", detail: "Filter by log buffer (main/system/crash/events/radio)" },
 ];
 
 export function computeAutocomplete(
@@ -301,6 +308,19 @@ export function computeAutocomplete(
           label: x.k,
           detail: x.d,
           kind: "is",
+          replaceStart,
+          replaceEnd,
+        }));
+    }
+
+    if (baseKey === "buffer" || baseKey === "buf") {
+      return ["main", "system", "crash", "events", "radio"]
+        .filter((b) => b.startsWith(valPrefix))
+        .map((b) => ({
+          insertText: b,
+          label: b,
+          detail: `Log buffer: ${b}`,
+          kind: "buffer" as const,
           replaceStart,
           replaceEnd,
         }));
