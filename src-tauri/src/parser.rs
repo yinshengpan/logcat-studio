@@ -121,11 +121,13 @@ fn parse_epoch_seconds(s: &str) -> Option<(i64, u32)> {
 
 pub fn detect_crash_and_stack(tag: &str, level: LogLevel, message: &str) -> (bool, bool) {
     let is_stacktrace = STACKTRACE_LINE_RE.is_match(message);
+    let is_anr = message.contains("ANR in ")
+        && (level >= LogLevel::Error || tag.eq_ignore_ascii_case("ActivityManager"));
     let is_crash = (level >= LogLevel::Error
         && (message.contains("FATAL EXCEPTION:")
             || message.contains("Fatal signal ")
-            || message.contains("ANR in ")
             || tag.eq_ignore_ascii_case("AndroidRuntime") && message.contains("FATAL EXCEPTION")))
+        || is_anr
         || message.contains("*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***")
         || (tag.eq_ignore_ascii_case("DEBUG") && message.contains("Build fingerprint:"));
 
@@ -307,5 +309,23 @@ mod tests {
         assert_eq!(parsed.3, 1333);
         assert_eq!(parsed.4, LogLevel::Warn);
         assert_eq!(parsed.5, "ActivityManager");
+    }
+
+    #[test]
+    fn test_detect_crash_and_anr() {
+        let (crash, stack) = detect_crash_and_stack(
+            "ActivityManager",
+            LogLevel::Warn,
+            "ANR in com.demo (com.demo/.MainActivity)",
+        );
+        assert!(crash && stack);
+        let (native_crash, _) = detect_crash_and_stack(
+            "DEBUG",
+            LogLevel::Assert,
+            "Fatal signal 11 (SIGSEGV), code 1",
+        );
+        assert!(native_crash);
+        let (normal, _) = detect_crash_and_stack("Net", LogLevel::Info, "GET /ok");
+        assert!(!normal);
     }
 }

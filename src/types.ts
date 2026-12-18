@@ -53,11 +53,27 @@ export interface QueryEvalResult {
   tailEntries?: DisplayRow[];
   errorCount: number;
   warnCount: number;
+  crashCount: number;
   bufferBytes: number;
   markers: MarkerTick[];
   stacktraceIndices: number[];
   queryError?: string | null;
   queryName?: string | null;
+}
+
+export type CrashKind = "java_crash" | "native_crash" | "anr";
+
+export interface CrashSummaryItem {
+  filteredIndex: number;
+  entryId: number;
+  kind: CrashKind;
+  timestampSec: number;
+  timestampNanos: number;
+  pid: number;
+  tag: string;
+  packageName: string;
+  summary: string;
+  message: string;
 }
 
 export interface AutocompleteSuggestions {

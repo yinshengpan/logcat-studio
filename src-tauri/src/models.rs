@@ -147,11 +147,27 @@ pub struct QueryEvalResult {
     pub tail_entries: Vec<DisplayRow>,
     pub error_count: usize,
     pub warn_count: usize,
+    pub crash_count: usize,
     pub buffer_bytes: usize,
     pub markers: Vec<MarkerTick>,
     pub stacktrace_indices: Vec<usize>,
     pub query_error: Option<String>,
     pub query_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrashSummaryItem {
+    pub filtered_index: usize,
+    pub entry_id: u64,
+    pub kind: String,
+    pub timestamp_sec: i64,
+    pub timestamp_nanos: u32,
+    pub pid: u32,
+    pub tag: String,
+    pub package_name: String,
+    pub summary: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

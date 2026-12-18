@@ -169,3 +169,52 @@ fn reconnect_delay_backs_off_and_caps() {
     assert_eq!(ms(50), 10_000);
     assert!(ms(0) <= ms(1));
 }
+
+#[test]
+fn crash_summary_classifies_summarizes_and_collects() {
+    let mut store = StreamStore::new("t".into(), false, 1024 * 1024);
+
+    let mut java = entry(0);
+    java.level = LogLevel::Error;
+    java.tag = "AndroidRuntime".into();
+    java.message = "FATAL EXCEPTION: main\nProcess: com.demo, PID: 100\njava.lang.NullPointerException: boom\n\tat com.demo.Main.run(Main.kt:12)".into();
+    java.is_crash = true;
+    java.is_stacktrace = true;
+    store.push_entry(java);
+
+    store.push_entry(entry(1));
+
+    let mut anr = entry(2);
+    anr.level = LogLevel::Error;
+    anr.tag = "ActivityManager".into();
+    anr.message = "ANR in com.demo (com.demo/.MainActivity)\nPID: 100\nReason: Input dispatching timed out".into();
+    anr.is_crash = true;
+    anr.is_stacktrace = true;
+    store.push_entry(anr);
+
+    let mut native = entry(3);
+    native.level = LogLevel::Assert;
+    native.tag = "DEBUG".into();
+    native.message = "*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***\nFatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR)".into();
+    native.is_crash = true;
+    native.is_stacktrace = true;
+    store.push_entry(native);
+
+    let mut cache = PaneCache::default();
+    let res = eval(&mut cache, &store, "", &None);
+    assert_eq!(res.crash_count, 3);
+
+    let items = collect_pane_crashes(&cache, &store);
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0].kind, "java_crash");
+    assert_eq!(items[0].filtered_index, 0);
+    assert_eq!(items[0].summary, "java.lang.NullPointerException: boom");
+
+    assert_eq!(items[1].kind, "anr");
+    assert_eq!(items[1].filtered_index, 2);
+    assert!(items[1].summary.starts_with("ANR in com.demo"));
+
+    assert_eq!(items[2].kind, "native_crash");
+    assert_eq!(items[2].filtered_index, 3);
+    assert!(items[2].summary.starts_with("Fatal signal 11"));
+}

@@ -81,6 +81,7 @@ pub async fn sync_pane_query(
             tail_entries: Vec::new(),
             error_count: 0,
             warn_count: 0,
+            crash_count: 0,
             buffer_bytes: 0,
             markers: Vec::new(),
             stacktrace_indices: Vec::new(),
@@ -357,8 +358,14 @@ pub(super) fn evaluate_pane(
     // Reuse the previous snapshot when display_slots did not change.
     let total_display = cache.display_slots.len();
     let cached_stats = if slots_changed { None } else { cache.stats.clone() };
-    let (markers, stacktrace_indices, err_cnt, warn_cnt) = if let Some(s) = cached_stats {
-        (s.markers, s.stacktrace_indices, s.error_count, s.warn_count)
+    let (markers, stacktrace_indices, err_cnt, warn_cnt, crash_cnt) = if let Some(s) = cached_stats {
+        (
+            s.markers,
+            s.stacktrace_indices,
+            s.error_count,
+            s.warn_count,
+            s.crash_count,
+        )
     } else {
     const MAX_MARKER_BUCKETS: usize = 480;
     let mut bucket_levels: Vec<Option<(usize, u8)>> = if total_display > 0 {
@@ -369,6 +376,7 @@ pub(super) fn evaluate_pane(
     let mut stacktrace_indices = Vec::new();
     let mut err_cnt = 0usize;
     let mut warn_cnt = 0usize;
+    let mut crash_cnt = 0usize;
 
     for (idx, slot) in cache.display_slots.iter().enumerate() {
         if let Some(entry) = store.get_by_id(slot.entry_id) {
@@ -397,6 +405,9 @@ pub(super) fn evaluate_pane(
                 if entry.is_stacktrace || entry.is_crash {
                     stacktrace_indices.push(idx);
                 }
+                if entry.is_crash {
+                    crash_cnt += 1;
+                }
             }
         }
     }
@@ -415,8 +426,9 @@ pub(super) fn evaluate_pane(
         stacktrace_indices: stacktrace_indices.clone(),
         error_count: err_cnt,
         warn_count: warn_cnt,
+        crash_count: crash_cnt,
     });
-    (markers, stacktrace_indices, err_cnt, warn_cnt)
+    (markers, stacktrace_indices, err_cnt, warn_cnt, crash_cnt)
     };
 
     cache.error_count = err_cnt;
@@ -442,6 +454,7 @@ pub(super) fn evaluate_pane(
         tail_entries,
         error_count: err_cnt,
         warn_count: warn_cnt,
+        crash_count: crash_cnt,
         buffer_bytes: store.total_bytes,
         markers,
         stacktrace_indices,
@@ -625,4 +638,98 @@ pub async fn get_autocomplete_suggestions(
         packages: store.known_packages.to_sorted_vec(),
         processes: store.known_processes.to_sorted_vec(),
     })
+}
+
+pub(super) fn classify_crash_kind(tag: &str, message: &str) -> &'static str {
+    if message.contains("ANR in ") {
+        "anr"
+    } else if message.contains("Fatal signal ")
+        || message.contains("*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***")
+        || (tag.eq_ignore_ascii_case("DEBUG") && message.contains("Build fingerprint:"))
+    {
+        "native_crash"
+    } else {
+        "java_crash"
+    }
+}
+
+pub(super) fn summarize_crash_message(message: &str) -> String {
+    let lines: Vec<&str> = message
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let best = lines
+        .iter()
+        .find(|l| {
+            l.starts_with("ANR in ")
+                || l.starts_with("Fatal signal ")
+                || l.starts_with("Caused by:")
+                || l.starts_with("Reason:")
+        })
+        .or_else(|| {
+            lines.iter().find(|l| {
+                !l.starts_with("FATAL EXCEPTION:")
+                    && !l.starts_with("Process:")
+                    && !l.starts_with("PID:")
+                    && !l.starts_with("at ")
+                    && !l.starts_with("*** ***")
+                    && (l.contains("Exception") || l.contains("Error"))
+            })
+        })
+        .or_else(|| lines.first())
+        .copied()
+        .unwrap_or("");
+    const MAX_CHARS: usize = 160;
+    if best.chars().count() > MAX_CHARS {
+        let mut s: String = best.chars().take(MAX_CHARS - 1).collect();
+        s.push('…');
+        s
+    } else {
+        best.to_string()
+    }
+}
+
+pub(super) fn collect_pane_crashes(cache: &PaneCache, store: &StreamStore) -> Vec<CrashSummaryItem> {
+    let mut out = Vec::new();
+    for (idx, slot) in cache.display_slots.iter().enumerate() {
+        if slot.folded_label.is_some() {
+            continue;
+        }
+        if let Some(entry) = store.get_by_id(slot.entry_id) {
+            if entry.entry_type == EntryType::Log && entry.is_crash {
+                out.push(CrashSummaryItem {
+                    filtered_index: idx,
+                    entry_id: entry.id,
+                    kind: classify_crash_kind(&entry.tag, &entry.message).to_string(),
+                    timestamp_sec: entry.timestamp_sec,
+                    timestamp_nanos: entry.timestamp_nanos,
+                    pid: entry.pid,
+                    tag: entry.tag.clone(),
+                    package_name: entry.package_name.clone(),
+                    summary: summarize_crash_message(&entry.message),
+                    message: entry.message.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn get_pane_crashes(
+    state: tauri::State<'_, AppState>,
+    pane_id: String,
+    stream_key: String,
+) -> Result<Vec<CrashSummaryItem>, String> {
+    let store_opt = state.streams.lock().await.get(&stream_key).cloned();
+    let Some(store_arc) = store_opt else {
+        return Ok(Vec::new());
+    };
+    let caches = state.pane_caches.lock().await;
+    let Some(cache) = caches.get(&pane_id) else {
+        return Ok(Vec::new());
+    };
+    let store = store_arc.lock().await;
+    Ok(collect_pane_crashes(cache, &store))
 }

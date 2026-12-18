@@ -7,6 +7,7 @@ import {
   AppSettings,
   AutocompleteSuggestions,
   COMPACT_FORMATTING,
+  CrashSummaryItem,
   DeviceInfo,
   FilterHistoryItem,
   FoldRule,
@@ -20,6 +21,7 @@ import {
 import { I18nMessages } from "../i18n";
 import {
   ClearIcon,
+  CrashSummaryIcon,
   ExportImportIcon,
   FormattingIcon,
   NextStackIcon,
@@ -36,6 +38,7 @@ import {
 } from "./Icons";
 import { LogViewport } from "./LogViewport";
 import { QueryBar } from "./QueryBar";
+import { CrashSummaryDrawer } from "./CrashSummaryDrawer";
 
 interface LogcatPaneProps {
   t: I18nMessages;
@@ -121,6 +124,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     tailEntries: [],
     errorCount: 0,
     warnCount: 0,
+    crashCount: 0,
     bufferBytes: 0,
     markers: [],
     stacktraceIndices: [],
@@ -149,7 +153,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     },
     []
-  );  const [stackCursor, setStackCursor] = useState(-1);
+  );
+  const [stackCursor, setStackCursor] = useState(-1);
+  const [showCrashPanel, setShowCrashPanel] = useState(false);
+  const [crashItems, setCrashItems] = useState<CrashSummaryItem[]>([]);
   const [streamStatus, setStreamStatus] = useState<{
     state: string;
     message?: string | null;
@@ -382,6 +389,28 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     setScrollToReq({ index: findHits[nextPos], nonce: Date.now() });
   };
 
+  // 汇总面板打开且评估结果刷新时，同步拉取最新的崩溃/ANR 列表
+  useEffect(() => {
+    if (!showCrashPanel || !streamKey) {
+      if (!streamKey) setCrashItems([]);
+      return;
+    }
+    let cancelled = false;
+    invoke<CrashSummaryItem[]>("get_pane_crashes", {
+      paneId: pane.id,
+      streamKey,
+    })
+      .then((list) => {
+        if (!cancelled) setCrashItems(list);
+      })
+      .catch(() => {
+        if (!cancelled) setCrashItems([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showCrashPanel, streamKey, pane.id, evalVersion]);
+
   const jumpStackTrace = (delta: number) => {
     const list = evalRes.stacktraceIndices;
     if (list.length === 0) return;
@@ -403,6 +432,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       tailEntries: [],
       errorCount: 0,
       warnCount: 0,
+      crashCount: 0,
       bufferBytes: settings.clearDeviceOnClear ? 0 : prev.bufferBytes,
       markers: [],
       stacktraceIndices: [],
@@ -476,6 +506,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       tailEntries: [],
       errorCount: 0,
       warnCount: 0,
+      crashCount: 0,
       bufferBytes: 0,
       markers: [],
       stacktraceIndices: [],
@@ -791,6 +822,21 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             onClick={() => jumpStackTrace(1)}
           >
             <NextStackIcon />
+          </button>
+
+          <button
+            className={`icon-btn ${showCrashPanel ? "active" : ""}`}
+            style={{ position: "relative" }}
+            title={t.crashSummaryBtn}
+            disabled={!hasActiveStream}
+            onClick={() => setShowCrashPanel((v) => !v)}
+          >
+            <CrashSummaryIcon />
+            {evalRes.crashCount > 0 && (
+              <span className="toolbar-badge">
+                {evalRes.crashCount > 99 ? "99+" : evalRes.crashCount}
+              </span>
+            )}
           </button>
 
           <div className="toolbar-sep" />
@@ -1109,6 +1155,21 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             }
             onSyncAllToTimestamp={onEmitTimelineAnchor}
           />
+
+          {showCrashPanel && (
+            <CrashSummaryDrawer
+              t={t}
+              items={crashItems}
+              timestampFormat={pane.formatting.timestampFormat}
+              onJumpToIndex={(idx) => {
+                onUpdatePane({ autoScroll: false });
+                setScrollToReq({ index: idx, nonce: Date.now() });
+              }}
+              onOpenRetraceModal={onOpenRetraceModal}
+              onShowToast={showPaneToast}
+              onClose={() => setShowCrashPanel(false)}
+            />
+          )}
         </div>
       </div>
     </div>

@@ -176,3 +176,16 @@ export const FilterFunnelIcon: React.FC<IconProps> = ({ size = 15, className }) 
     />
   </svg>
 );
+
+export const CrashSummaryIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
+    <path
+      d="M8 2.3L14 13H2L8 2.3Z"
+      stroke="currentColor"
+      strokeWidth="1.25"
+      strokeLinejoin="round"
+    />
+    <path d="M8 6.3v3.3" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    <circle cx="8" cy="11.2" r="0.7" fill="currentColor" />
+  </svg>
+);

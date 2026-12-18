@@ -4,8 +4,9 @@ use crate::adb::{
 };
 use crate::logcat_io::{export_logcat_json, export_plain_text, import_logcat_json};
 use crate::models::{
-    AutocompleteSuggestions, DeviceInfo, DisplayRow, EntryType, FoldRuleInput, LogEntry, LogLevel,
-    MarkerTick, PackageAliasMap, QueryEvalResult, StreamStatusEvent, StreamUpdateEvent,
+    AutocompleteSuggestions, CrashSummaryItem, DeviceInfo, DisplayRow, EntryType, FoldRuleInput,
+    LogEntry, LogLevel, MarkerTick, PackageAliasMap, QueryEvalResult, StreamStatusEvent,
+    StreamUpdateEvent,
 };
 use crate::parser::{now_epoch, LogcatStreamAssembler};
 use crate::retrace::{parse_mapping, Mapping};
@@ -161,6 +162,7 @@ pub struct StatsSnapshot {
     pub stacktrace_indices: Vec<usize>,
     pub error_count: usize,
     pub warn_count: usize,
+    pub crash_count: usize,
 }
 
 pub struct PaneCache {
