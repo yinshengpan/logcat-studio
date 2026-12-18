@@ -1764,6 +1764,25 @@ pub async fn stop_screen_record(
     pull_res.map(|_| ())
 }
 
+/// Android package / permission identifiers: dot-separated segments of `[A-Za-z0-9_]`.
+fn is_valid_package_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 256
+        && !s.starts_with('.')
+        && !s.ends_with('.')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        && !s.chars().next().is_some_and(|c| c.is_ascii_digit())
+}
+
+/// adb serials (`emulator-5554`, `192.168.1.5:5555`, `R58M...`, `[fe80::1]:5555`) must not look like options.
+fn is_valid_serial(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-' | '[' | ']' | '%'))
+}
+
 async fn launch_app(adb: &std::path::Path, serial: &str, pkg: &str) -> Result<(), String> {
     let out = run_adb_capture(
         adb,
@@ -1818,11 +1837,22 @@ pub async fn process_debug_action(
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
 
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+
     let clean_pkg = package_name
         .as_deref()
         .map(str::trim)
         .map(|p| p.split(':').next().unwrap_or(p))
         .filter(|p| !p.is_empty());
+    // `adb shell` re-parses its arguments on the device, so reject anything that
+    // is not a plain Android package name before it reaches the shell.
+    if let Some(p) = clean_pkg {
+        if !is_valid_package_name(p) {
+            return Err(format!("Invalid package name: {p}"));
+        }
+    }
 
     match action.as_str() {
         "force_stop" => {
@@ -1851,7 +1881,10 @@ pub async fn process_debug_action(
             let pkg = clean_pkg.ok_or_else(|| "Package name is required".to_string())?;
             let dump = run_adb_capture(&adb, &["-s", &serial, "shell", "dumpsys", "package", pkg]).await?;
             let grant = action == "grant_permissions";
-            let perms = parse_runtime_permissions(&dump, !grant);
+            let perms: Vec<String> = parse_runtime_permissions(&dump, !grant)
+                .into_iter()
+                .filter(|p| is_valid_package_name(p))
+                .collect();
             let verb = if grant { "grant" } else { "revoke" };
             let mut changed = 0usize;
             for perm in &perms {
@@ -2181,6 +2214,20 @@ mod tests {
         let dump = "    runtime permissions:\n      android.permission.CAMERA: granted=true, flags=[ USER_SET]\n      android.permission.RECORD_AUDIO: granted=false, flags=[ ]\n    User 10: ceDataInode=1\n";
         assert_eq!(parse_runtime_permissions(dump, true), vec!["android.permission.CAMERA"]);
         assert_eq!(parse_runtime_permissions(dump, false), vec!["android.permission.RECORD_AUDIO"]);
+    }
+
+    #[test]
+    fn test_input_validation_rejects_shell_metacharacters() {
+        assert!(is_valid_package_name("com.example.app"));
+        assert!(is_valid_package_name("android.permission.POST_NOTIFICATIONS"));
+        for bad in ["", "a;rm -rf /", "com.x$(id)", "com x", "a|b", "a&b", "`id`", ".a", "a.", "1abc", "a\nb"] {
+            assert!(!is_valid_package_name(bad), "{bad:?} should be rejected");
+        }
+        assert!(is_valid_serial("emulator-5554"));
+        assert!(is_valid_serial("192.168.1.5:5555"));
+        for bad in ["", "-s", "a b", "a;b", "x$(id)"] {
+            assert!(!is_valid_serial(bad), "{bad:?} should be rejected");
+        }
     }
 
     #[test]
