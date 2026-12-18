@@ -609,6 +609,10 @@ fn eval_pred(
     match pred {
         Predicate::True => true,
         Predicate::Level { level, exact } => {
+            // Process lifecycle banners carry no real severity; a level filter must not hide them.
+            if entry.entry_type != crate::models::EntryType::Log {
+                return true;
+            }
             if *exact {
                 entry.level == *level
             } else {
@@ -783,6 +787,19 @@ mod tests {
         let q = compile_query("tag=:OkHttp -message~:/v2/ age:30s", false).unwrap();
         assert!(q.matches(&e, &aliases, 1700000010));
         assert!(!q.matches(&e, &aliases, 1700000100));
+    }
+
+    #[test]
+    fn test_level_filter_keeps_lifecycle_banners() {
+        let aliases = PackageAliasMap::new();
+        let mut e = sample_entry("", "com.demo", LogLevel::Info, "PROCESS ENDED (1) for package com.demo");
+        e.entry_type = EntryType::ProcessEnded;
+        assert!(compile_query("level:error", false).unwrap().matches(&e, &aliases, 0));
+        assert!(compile_query("package:com.demo level:error", false).unwrap().matches(&e, &aliases, 0));
+        assert!(!compile_query("package:other level:error", false).unwrap().matches(&e, &aliases, 0));
+        // A regular info log is still excluded by the same level filter.
+        let log = sample_entry("Net", "com.demo", LogLevel::Info, "hello");
+        assert!(!compile_query("level:error", false).unwrap().matches(&log, &aliases, 0));
     }
 
     #[test]

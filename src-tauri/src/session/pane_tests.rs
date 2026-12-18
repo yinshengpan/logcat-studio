@@ -131,6 +131,21 @@ fn eviction_reports_front_evicted_and_drops_stale_slots() {
 }
 
 #[test]
+fn process_death_hint_detects_activity_manager_lines() {
+    let mut e = entry(0);
+    e.tag = "ActivityManager".into();
+    e.message = "Process com.demo (pid 123) has died: fg  TOP".into();
+    assert!(is_process_death_hint(&e));
+    e.message = "Killing 123:com.demo/u0a1 (adj 0): crash".into();
+    assert!(is_process_death_hint(&e));
+    e.message = "Start proc 123:com.demo/u0a1".into();
+    assert!(!is_process_death_hint(&e));
+    e.tag = "Other".into();
+    e.message = "has died".into();
+    assert!(!is_process_death_hint(&e));
+}
+
+#[test]
 fn stream_status_event_serializes_camel_case() {
     let ev = stream_status_event("dev-1", "reconnecting", Some("boom".into()), 3);
     let v = serde_json::to_value(&ev).unwrap();

@@ -372,6 +372,9 @@ pub(super) async fn commit_batch(
             if entry.pid > 0 && !guard.pid_map.contains_key(&entry.pid) {
                 unseen_pid = true;
             }
+            if is_process_death_hint(&entry) {
+                unseen_pid = true;
+            }
             guard.push_entry(entry);
         }
         (guard.entries.len(), guard.total_bytes, unseen_pid)
@@ -516,6 +519,13 @@ pub(super) fn spawn_process_tracker(
             initialized = true;
         }
     });
+}
+
+/// `ActivityManager` announces process deaths (`Process x (pid N) has died`, `Killing N:x/...`);
+/// use them to refresh the pid table right away instead of waiting for the 2s poll.
+pub(super) fn is_process_death_hint(entry: &LogEntry) -> bool {
+    entry.tag == "ActivityManager"
+        && (entry.message.contains("has died") || entry.message.starts_with("Killing "))
 }
 
 pub(super) fn is_app_process(name: &str) -> bool {

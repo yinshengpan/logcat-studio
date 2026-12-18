@@ -584,6 +584,16 @@ body,
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.log-row.banner-row.banner-started {
+  color: #4caf50;
+  border-left: 3px solid #4caf50;
+}
+
+.log-row.banner-row.banner-ended {
+  color: #f75464;
+  border-left: 3px solid #f75464;
+}
+
 .log-row.folded-row {
   background: var(--bg-folded);
   color: var(--text-secondary);

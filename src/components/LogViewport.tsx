@@ -692,7 +692,13 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                       key={vItem.key}
                       data-index={vItem.index}
                       ref={virtualizer.measureElement}
-                      className="log-row banner-row"
+                      className={`log-row banner-row ${
+                        entry.entryType === "process_started"
+                          ? "banner-started"
+                          : entry.entryType === "process_ended"
+                            ? "banner-ended"
+                            : ""
+                      }`}
                       style={{
                         position: "absolute",
                         top: 0,
@@ -709,6 +715,11 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                         )}
                       </span>
                       <span>
+                        {entry.entryType === "process_started"
+                          ? "▶ "
+                          : entry.entryType === "process_ended"
+                            ? "■ "
+                            : ""}
                         ──────────────────────── {entry.message} ────────────────────────
                       </span>
                     </div>
