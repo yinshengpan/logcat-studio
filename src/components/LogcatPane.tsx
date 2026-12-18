@@ -137,7 +137,19 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   const [showFmtMenu, setShowFmtMenu] = useState(false);
   const [showIoMenu, setShowIoMenu] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
-  const [stackCursor, setStackCursor] = useState(-1);
+  const [paneToast, setPaneToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const showPaneToast = (msg: string) => {
+    setPaneToast(msg);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setPaneToast(null), 4000);
+  };
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    },
+    []
+  );  const [stackCursor, setStackCursor] = useState(-1);
   const [streamStatus, setStreamStatus] = useState<{
     state: string;
     message?: string | null;
@@ -491,7 +503,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       });
       onOpenScreenshot(dataUrl, selectedDevice?.model || pane.deviceSerial);
     } catch (e) {
-      alert(`Screenshot failed: ${e}`);
+      showPaneToast(t.toastActionFailed(`Screenshot: ${e}`));
     }
   };
 
@@ -502,7 +514,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
         await invoke("start_screen_record", { serial: pane.deviceSerial });
         setIsRecording(true);
       } catch (e) {
-        alert(`Screenrecord failed: ${e}`);
+        showPaneToast(t.toastActionFailed(`Screenrecord: ${e}`));
       }
     } else {
       setIsRecording(false);
@@ -517,7 +529,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             savePath,
           });
         } catch (e) {
-          alert(`Failed to save recording: ${e}`);
+          showPaneToast(t.toastActionFailed(`Save recording: ${e}`));
         }
       }
     }
@@ -560,7 +572,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       );
       onImportedFileDevice(serial, filterHint);
     } catch (e) {
-      alert(`Import failed: ${e}`);
+      showPaneToast(t.toastActionFailed(`Import: ${e}`));
     }
   };
 
@@ -604,6 +616,27 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       className={`logcat-pane ${isFocused ? "focused-pane" : ""}`}
       onMouseDown={onFocus}
     >
+      {paneToast && (
+        <div
+          role="status"
+          style={{
+            position: "fixed",
+            bottom: 36,
+            right: 22,
+            maxWidth: 420,
+            padding: "6px 12px",
+            borderRadius: 6,
+            background: "var(--bg-elevated)",
+            border: "1px solid var(--border-strong)",
+            boxShadow: "var(--shadow-popup)",
+            fontSize: 12,
+            wordBreak: "break-word",
+            zIndex: 1000,
+          }}
+        >
+          {paneToast}
+        </div>
+      )}
       {/* Top Pane Header: Device Selector + Quick Aliases + Query Bar */}
       <div className="pane-header">
         <div className="device-select-wrap">
