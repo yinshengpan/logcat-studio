@@ -6,10 +6,11 @@ mod query;
 mod session;
 
 use session::{
-    clear_stream_buffer, copy_base64_png_to_clipboard, dispose_panes, export_pane_logs,
-    find_in_pane, get_adb_status, get_autocomplete_suggestions, get_installed_packages,
+    clear_stream_buffer, copy_base64_png_to_clipboard, dispose_panes,
+    export_pane_logs,
+    find_in_pane, find_index_by_timestamp, get_adb_status, get_autocomplete_suggestions, get_installed_packages,
     get_latest_entry_id, get_pane_slice, import_logcat_file, list_connected_devices,
-    open_in_external_editor, restart_device_stream, save_base64_png, set_adb_path,
+    open_in_external_editor, process_debug_action, restart_device_stream, save_base64_png, set_adb_path,
     set_max_buffer_mb, set_package_aliases, start_device_stream, start_device_watcher,
     start_screen_record, stop_screen_record, sync_pane_query, take_device_screenshot,
     wifi_adb_connect, wifi_adb_pair, AppState,
@@ -87,10 +88,12 @@ pub fn run() {
             get_pane_slice,
             get_latest_entry_id,
             find_in_pane,
+            find_index_by_timestamp,
             get_autocomplete_suggestions,
             export_pane_logs,
             import_logcat_file,
             open_in_external_editor,
+            process_debug_action,
             take_device_screenshot,
             save_base64_png,
             copy_base64_png_to_clipboard,

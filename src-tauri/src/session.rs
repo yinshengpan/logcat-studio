@@ -5,7 +5,7 @@ use crate::adb::{
 use crate::logcat_io::{export_logcat_json, export_plain_text, import_logcat_json};
 use crate::models::{
     AutocompleteSuggestions, DeviceInfo, DisplayRow, EntryType, FoldRuleInput, LogEntry, LogLevel,
-    MarkerTick, PackageAliasMap, QueryEvalResult, StreamUpdateEvent,
+    MarkerTick, PackageAliasMap, QueryEvalResult, StreamStatusEvent, StreamUpdateEvent,
 };
 use crate::parser::{now_epoch, LogcatStreamAssembler};
 use crate::query::{compile_query, CompiledQuery};
@@ -154,6 +154,14 @@ pub struct DisplaySlot {
     pub folded_label: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct StatsSnapshot {
+    pub markers: Vec<MarkerTick>,
+    pub stacktrace_indices: Vec<usize>,
+    pub error_count: usize,
+    pub warn_count: usize,
+}
+
 pub struct PaneCache {
     pub stream_key: String,
     pub query_str: String,
@@ -168,6 +176,8 @@ pub struct PaneCache {
     pub last_age_eval_sec: i64,
     pub matched_ids: Vec<u64>,
     pub display_slots: Vec<DisplaySlot>,
+    pub fold_sig: u64,
+    pub stats: Option<StatsSnapshot>,
     pub error_count: usize,
     pub warn_count: usize,
 }
@@ -188,6 +198,8 @@ impl Default for PaneCache {
             last_age_eval_sec: 0,
             matched_ids: Vec::new(),
             display_slots: Vec::new(),
+            fold_sig: 0,
+            stats: None,
             error_count: 0,
             warn_count: 0,
         }
@@ -354,9 +366,38 @@ fn spawn_logcat_reader(
         let mut first_connect = true;
         let mut use_epoch = true;
         let mut last_seen_epoch: Option<(i64, u32)> = None;
+        let mut epoch_probed = false;
+        let mut attempt: u32 = 0;
         loop {
             if *cancel_rx.borrow() {
                 break;
+            }
+
+            if attempt == 0 {
+                emit_stream_status(&app, &stream_key, "connecting", None, 0);
+            }
+
+            if !epoch_probed {
+                // Probe once: older Android builds reject `-v epoch`; only then fall back to `-v long`.
+                match run_adb_capture(
+                    &adb_path,
+                    &["-s", &serial, "logcat", "-d", "-t", "1", "-v", "long", "-v", "epoch"],
+                )
+                .await
+                {
+                    Ok(_) => epoch_probed = true,
+                    Err(err) => {
+                        let lower = err.to_ascii_lowercase();
+                        if lower.contains("unrecognized")
+                            || lower.contains("unknown")
+                            || lower.contains("invalid")
+                        {
+                            use_epoch = false;
+                            epoch_probed = true;
+                        }
+                        // Otherwise (device offline etc.) retry the probe on next reconnect.
+                    }
+                }
             }
 
             let mut cmd = Command::new(&adb_path);
@@ -370,19 +411,56 @@ fn spawn_logcat_reader(
             }
             configure_background_command(&mut cmd);
             cmd.stdout(Stdio::piped())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .kill_on_drop(true);
 
-            let Ok(mut child) = cmd.spawn() else {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                continue;
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    attempt = attempt.saturating_add(1);
+                    emit_stream_status(
+                        &app,
+                        &stream_key,
+                        "error",
+                        Some(format!("Failed to start adb: {e}")),
+                        attempt,
+                    );
+                    tokio::time::sleep(reconnect_delay(attempt)).await;
+                    continue;
+                }
             };
 
             let Some(stdout) = child.stdout.take() else {
                 let _ = child.kill().await;
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                attempt = attempt.saturating_add(1);
+                emit_stream_status(
+                    &app,
+                    &stream_key,
+                    "error",
+                    Some("Failed to capture adb output".to_string()),
+                    attempt,
+                );
+                tokio::time::sleep(reconnect_delay(attempt)).await;
                 continue;
             };
+
+            // Drain stderr so adb errors (device offline, unauthorized, ...) can be surfaced.
+            let stderr_last: Arc<std::sync::Mutex<String>> =
+                Arc::new(std::sync::Mutex::new(String::new()));
+            if let Some(stderr) = child.stderr.take() {
+                let buf = stderr_last.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut lines = BufReader::new(stderr).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        let t = line.trim();
+                        if !t.is_empty() {
+                            if let Ok(mut g) = buf.lock() {
+                                *g = t.chars().take(300).collect();
+                            }
+                        }
+                    }
+                });
+            }
 
             let mut skipping_dups = !first_connect && last_seen_epoch.is_some();
             if first_connect {
@@ -397,7 +475,7 @@ fn spawn_logcat_reader(
             let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
             let mut assembler = LogcatStreamAssembler::default();
             let mut pending_batch: Vec<LogEntry> = Vec::with_capacity(64);
-            let mut saw_any_entry = false;
+            let mut announced = false;
             let mut flush_tick = tokio::time::interval(Duration::from_millis(25));
             flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -412,7 +490,7 @@ fn spawn_logcat_reader(
                     }
                     _ = flush_tick.tick() => {
                         if let Some(idle_entry) = assembler.flush_if_idle() {
-                            saw_any_entry = true;
+                            
                             let ts = (idle_entry.timestamp_sec, idle_entry.timestamp_nanos);
                             if skipping_dups {
                                 if last_seen_epoch.is_some_and(|last| ts <= last) {
@@ -435,7 +513,7 @@ fn spawn_logcat_reader(
                         match line_res {
                             Ok(0) | Err(_) => {
                                 if let Some(last) = assembler.flush() {
-                                    saw_any_entry = true;
+                                    
                                     let ts = (last.timestamp_sec, last.timestamp_nanos);
                                     if !skipping_dups || last_seen_epoch.is_none_or(|l| ts > l) {
                                         last_seen_epoch = Some(ts);
@@ -448,12 +526,17 @@ fn spawn_logcat_reader(
                                 break;
                             }
                             Ok(_) => {
+                                if !announced {
+                                    announced = true;
+                                    attempt = 0;
+                                    emit_stream_status(&app, &stream_key, "streaming", None, 0);
+                                }
                                 if raw_buf.ends_with(b"\n") {
                                     raw_buf.pop();
                                 }
                                 let line = String::from_utf8_lossy(&raw_buf);
                                 if let Some(entry) = assembler.push_line(&line) {
-                                    saw_any_entry = true;
+                                    
                                     let ts = (entry.timestamp_sec, entry.timestamp_nanos);
                                     if skipping_dups {
                                         if last_seen_epoch.is_some_and(|last| ts <= last) {
@@ -477,14 +560,42 @@ fn spawn_logcat_reader(
             if *cancel_rx.borrow() {
                 break;
             }
-            if !saw_any_entry && use_epoch {
-                // Older Android devices may reject `-v epoch`; fall back immediately to `-v long`.
-                use_epoch = false;
-                continue;
-            }
-            tokio::time::sleep(Duration::from_millis(1200)).await;
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let err_msg = stderr_last
+                .lock()
+                .ok()
+                .map(|g| g.clone())
+                .filter(|s| !s.is_empty());
+            attempt = if announced { 1 } else { attempt.saturating_add(1) };
+            let state = if err_msg.is_some() { "error" } else { "reconnecting" };
+            emit_stream_status(&app, &stream_key, state, err_msg, attempt);
+            tokio::time::sleep(reconnect_delay(attempt)).await;
         }
     });
+}
+
+/// Exponential backoff: 1.2s, 2.4s, 4.8s, 9.6s, then capped at 10s.
+fn reconnect_delay(attempt: u32) -> Duration {
+    let exp = attempt.saturating_sub(1).min(4);
+    Duration::from_millis(1200u64.saturating_mul(1u64 << exp).min(10_000))
+}
+
+fn emit_stream_status(
+    app: &AppHandle,
+    stream_key: &str,
+    state: &str,
+    message: Option<String>,
+    attempt: u32,
+) {
+    let _ = app.emit(
+        "stream-status",
+        StreamStatusEvent {
+            stream_key: stream_key.to_string(),
+            state: state.to_string(),
+            message,
+            attempt,
+        },
+    );
 }
 
 async fn commit_batch(
@@ -974,18 +1085,20 @@ pub async fn sync_pane_query(
         }
     }
 
-    // Prune matched_ids evicted from ring buffer
+    // Prune matched_ids evicted from ring buffer (ids are strictly increasing -> binary search)
     let mut front_evicted_raw = 0usize;
+    let mut slots_dirty = needs_full_rebuild;
     if let Some(front) = store.entries.front() {
         let front_id = front.id;
-        if let Some(first_keep) = cache.matched_ids.iter().position(|&id| id >= front_id) {
-            if first_keep > 0 {
-                front_evicted_raw = first_keep;
-                cache.matched_ids.drain(0..first_keep);
+        let first_keep = cache.matched_ids.partition_point(|&id| id < front_id);
+        if first_keep >= cache.matched_ids.len() {
+            if !cache.matched_ids.is_empty() {
+                front_evicted_raw = cache.matched_ids.len();
+                cache.matched_ids.clear();
             }
-        } else if !cache.matched_ids.is_empty() {
-            front_evicted_raw = cache.matched_ids.len();
-            cache.matched_ids.clear();
+        } else if first_keep > 0 {
+            front_evicted_raw = first_keep;
+            cache.matched_ids.drain(0..first_keep);
         }
     } else if !cache.matched_ids.is_empty() {
         front_evicted_raw = cache.matched_ids.len();
@@ -997,6 +1110,7 @@ pub async fn sync_pane_query(
         if let Some(ref compiled) = cache.compiled {
             if compiled.has_age_filter {
                 cache.last_age_eval_sec = now_sec;
+                slots_dirty = true;
                 if compiled.has_negated_age {
                     cache.matched_ids.clear();
                     cache.display_slots.clear();
@@ -1015,6 +1129,7 @@ pub async fn sync_pane_query(
     }
 
     // O(1) slice offset into VecDeque instead of scanning from front
+    let new_start = cache.matched_ids.len();
     if let Some(ref compiled) = cache.compiled {
         if let Some(front) = store.entries.front() {
             let start_scan_id = cache.last_scanned_id.max(min_entry_id.saturating_sub(1));
@@ -1036,6 +1151,12 @@ pub async fn sync_pane_query(
     }
 
     // Build display_slots with consecutive FoldRule grouping
+    let fold_sig_parts: Vec<(String, String, String, bool)> = fold_rules
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(|r| (r.id.clone(), r.kind.clone(), r.pattern.clone(), r.enabled))
+        .collect();
     let compiled_folds = fold_rules
         .as_deref()
         .map(compile_fold_rules)
@@ -1046,18 +1167,55 @@ pub async fn sync_pane_query(
         .collect();
 
     let prev_first_slot_id = cache.display_slots.first().map(|s| s.entry_id);
-    cache.display_slots.clear();
+    let fold_sig = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for (id, kind, pattern, enabled) in fold_sig_parts {
+            id.hash(&mut hasher);
+            kind.hash(&mut hasher);
+            pattern.hash(&mut hasher);
+            enabled.hash(&mut hasher);
+        }
+        let mut expanded_sorted: Vec<u64> = expanded_set.iter().copied().collect();
+        expanded_sorted.sort_unstable();
+        expanded_sorted.hash(&mut hasher);
+        hasher.finish()
+    };
+    let folds_changed = cache.fold_sig != fold_sig;
+    cache.fold_sig = fold_sig;
+    let mut slots_changed = true;
 
     if compiled_folds.is_empty() {
-        cache.display_slots.reserve(cache.matched_ids.len());
-        for &eid in &cache.matched_ids {
-            cache.display_slots.push(DisplaySlot {
-                entry_id: eid,
-                folded_count: 1,
-                folded_label: None,
-            });
+        // Without folding, display_slots maps 1:1 to matched_ids -> update incrementally.
+        let can_incremental = !slots_dirty
+            && !folds_changed
+            && cache.display_slots.len() == new_start + front_evicted_raw;
+        if can_incremental {
+            if front_evicted_raw > 0 {
+                cache.display_slots.drain(0..front_evicted_raw);
+            }
+            slots_changed = front_evicted_raw > 0 || cache.matched_ids.len() > new_start;
+            cache.display_slots.reserve(cache.matched_ids.len() - new_start);
+            for &eid in &cache.matched_ids[new_start..] {
+                cache.display_slots.push(DisplaySlot {
+                    entry_id: eid,
+                    folded_count: 1,
+                    folded_label: None,
+                });
+            }
+        } else {
+            cache.display_slots.clear();
+            cache.display_slots.reserve(cache.matched_ids.len());
+            for &eid in &cache.matched_ids {
+                cache.display_slots.push(DisplaySlot {
+                    entry_id: eid,
+                    folded_count: 1,
+                    folded_label: None,
+                });
+            }
         }
     } else {
+        cache.display_slots.clear();
         let mut i = 0;
         let len = cache.matched_ids.len();
         while i < len {
@@ -1117,8 +1275,13 @@ pub async fn sync_pane_query(
         0
     };
 
-    // Build bucket-downsampled scrollbar markers (<= 480 ticks) & stacktrace jump indices
+    // Build bucket-downsampled scrollbar markers (<= 480 ticks) & stacktrace jump indices.
+    // Reuse the previous snapshot when display_slots did not change.
     let total_display = cache.display_slots.len();
+    let cached_stats = if slots_changed { None } else { cache.stats.clone() };
+    let (markers, stacktrace_indices, err_cnt, warn_cnt) = if let Some(s) = cached_stats {
+        (s.markers, s.stacktrace_indices, s.error_count, s.warn_count)
+    } else {
     const MAX_MARKER_BUCKETS: usize = 480;
     let mut bucket_levels: Vec<Option<(usize, u8)>> = if total_display > 0 {
         vec![None; total_display.min(MAX_MARKER_BUCKETS)]
@@ -1168,6 +1331,15 @@ pub async fn sync_pane_query(
             level,
         })
         .collect();
+
+    cache.stats = Some(StatsSnapshot {
+        markers: markers.clone(),
+        stacktrace_indices: stacktrace_indices.clone(),
+        error_count: err_cnt,
+        warn_count: warn_cnt,
+    });
+    (markers, stacktrace_indices, err_cnt, warn_cnt)
+    };
 
     cache.error_count = err_cnt;
     cache.warn_count = warn_cnt;
@@ -1235,6 +1407,55 @@ pub async fn get_pane_slice(
         }
     }
     Ok(out)
+}
+
+#[tauri::command]
+pub async fn find_index_by_timestamp(
+    state: tauri::State<'_, AppState>,
+    pane_id: String,
+    stream_key: String,
+    target_sec: i64,
+    target_nanos: u32,
+) -> Result<Option<usize>, String> {
+    let store_opt = state.streams.lock().await.get(&stream_key).cloned();
+    let Some(store_arc) = store_opt else {
+        return Ok(None);
+    };
+    let store = store_arc.lock().await;
+    let caches = state.pane_caches.lock().await;
+    let Some(cache) = caches.get(&pane_id) else {
+        return Ok(None);
+    };
+    let slots = &cache.display_slots;
+    if slots.is_empty() {
+        return Ok(None);
+    }
+
+    let target = (target_sec as i128) * 1_000_000_000 + (target_nanos as i128);
+    let slot_ts = |idx: usize| -> i128 {
+        store
+            .get_by_id(slots[idx].entry_id)
+            .map(|e| (e.timestamp_sec as i128) * 1_000_000_000 + (e.timestamp_nanos as i128))
+            .unwrap_or(0)
+    };
+
+    let idx = slots.partition_point(|slot| {
+        let ts = store
+            .get_by_id(slot.entry_id)
+            .map(|e| (e.timestamp_sec as i128) * 1_000_000_000 + (e.timestamp_nanos as i128))
+            .unwrap_or(0);
+        ts < target
+    });
+
+    if idx == 0 {
+        return Ok(Some(0));
+    }
+    if idx >= slots.len() {
+        return Ok(Some(slots.len() - 1));
+    }
+    let diff_prev = (target - slot_ts(idx - 1)).abs();
+    let diff_curr = (slot_ts(idx) - target).abs();
+    Ok(Some(if diff_prev <= diff_curr { idx - 1 } else { idx }))
 }
 
 #[tauri::command]
@@ -1538,6 +1759,111 @@ pub async fn stop_screen_record(
     pull_res.map(|_| ())
 }
 
+async fn launch_app(adb: &std::path::Path, serial: &str, pkg: &str) -> Result<(), String> {
+    let out = run_adb_capture(
+        adb,
+        &["-s", serial, "shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"],
+    )
+    .await?;
+    if out.contains("No activities found") {
+        return Err(format!("No launcher activity found for {pkg}"));
+    }
+    Ok(())
+}
+
+/// Parses `dumpsys package` runtime permission entries (`perm: granted=true|false`).
+/// Returns permissions currently granted (`granted == true`) or currently denied.
+fn parse_runtime_permissions(dump: &str, granted: bool) -> Vec<String> {
+    let mut in_runtime = false;
+    let mut out: Vec<String> = Vec::new();
+    for line in dump.lines() {
+        let trimmed = line.trim();
+        if trimmed.ends_with("runtime permissions:") {
+            in_runtime = true;
+            continue;
+        }
+        if !in_runtime {
+            continue;
+        }
+        if let Some((name, rest)) = trimmed.split_once(": granted=") {
+            if name.contains('.') && !name.contains(' ') {
+                let is_granted = rest.starts_with("true");
+                if is_granted == granted && !out.iter().any(|p| p == name) {
+                    out.push(name.to_string());
+                }
+                continue;
+            }
+        }
+        if !line.starts_with(' ') || (!trimmed.is_empty() && !trimmed.contains("granted=") && !trimmed.contains("runtime permissions")) {
+            in_runtime = false;
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn process_debug_action(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+    action: String,
+    package_name: Option<String>,
+) -> Result<String, String> {
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+
+    let clean_pkg = package_name
+        .as_deref()
+        .map(str::trim)
+        .map(|p| p.split(':').next().unwrap_or(p))
+        .filter(|p| !p.is_empty());
+
+    match action.as_str() {
+        "force_stop" => {
+            let pkg = clean_pkg.ok_or_else(|| "Package name is required".to_string())?;
+            run_adb_capture(&adb, &["-s", &serial, "shell", "am", "force-stop", pkg]).await?;
+            Ok(pkg.to_string())
+        }
+        "restart" => {
+            let pkg = clean_pkg.ok_or_else(|| "Package name is required".to_string())?;
+            run_adb_capture(&adb, &["-s", &serial, "shell", "am", "force-stop", pkg]).await?;
+            launch_app(&adb, &serial, pkg).await?;
+            Ok(pkg.to_string())
+        }
+        "clear_data" | "clear_data_restart" => {
+            let pkg = clean_pkg.ok_or_else(|| "Package name is required".to_string())?;
+            let out = run_adb_capture(&adb, &["-s", &serial, "shell", "pm", "clear", pkg]).await?;
+            if out.to_ascii_lowercase().contains("failed") {
+                return Err(out.trim().to_string());
+            }
+            if action == "clear_data_restart" {
+                launch_app(&adb, &serial, pkg).await?;
+            }
+            Ok(pkg.to_string())
+        }
+        "grant_permissions" | "revoke_permissions" | "revoke_permissions_restart" => {
+            let pkg = clean_pkg.ok_or_else(|| "Package name is required".to_string())?;
+            let dump = run_adb_capture(&adb, &["-s", &serial, "shell", "dumpsys", "package", pkg]).await?;
+            let grant = action == "grant_permissions";
+            let perms = parse_runtime_permissions(&dump, !grant);
+            let verb = if grant { "grant" } else { "revoke" };
+            let mut changed = 0usize;
+            for perm in &perms {
+                if run_adb_capture(&adb, &["-s", &serial, "shell", "pm", verb, pkg, perm]).await.is_ok() {
+                    changed += 1;
+                }
+            }
+            if action == "revoke_permissions_restart" {
+                run_adb_capture(&adb, &["-s", &serial, "shell", "am", "force-stop", pkg]).await?;
+                launch_app(&adb, &serial, pkg).await?;
+            }
+            Ok(changed.to_string())
+        }
+        _ => Err(format!("Unsupported process action: {action}")),
+    }
+}
+
 #[tauri::command]
 pub async fn dispose_panes(
     state: tauri::State<'_, AppState>,
@@ -1757,13 +2083,16 @@ mod tests {
 
     #[test]
     fn test_stream_store_ring_eviction_and_lookup() {
-        let mut store = StreamStore::new(350);
-        let id1 = store.push_entry(make_entry(&"a".repeat(120)));
-        let id2 = store.push_entry(make_entry(&"b".repeat(120)));
-        let id3 = store.push_entry(make_entry(&"c".repeat(120)));
-        assert!(store.get_by_id(id1).is_none());
-        assert!(store.get_by_id(id2).is_some());
-        assert!(store.get_by_id(id3).is_some());
+        let one = make_entry(&"a".repeat(120)).approx_bytes();
+        let mut store = StreamStore::new("test".to_string(), false, one * 2 + one / 2);
+        store.push_entry(make_entry(&"a".repeat(120)));
+        store.push_entry(make_entry(&"b".repeat(120)));
+        store.push_entry(make_entry(&"c".repeat(120)));
+        // ids are assigned sequentially from 1; oldest entry must be evicted
+        assert!(store.get_by_id(1).is_none());
+        assert!(store.get_by_id(2).is_some());
+        assert!(store.get_by_id(3).is_some());
+        assert_eq!(store.entries.len(), 2);
     }
 
     #[test]
@@ -1782,6 +2111,13 @@ mod tests {
         assert_eq!(found, p2);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_parse_runtime_permissions() {
+        let dump = "    runtime permissions:\n      android.permission.CAMERA: granted=true, flags=[ USER_SET]\n      android.permission.RECORD_AUDIO: granted=false, flags=[ ]\n    User 10: ceDataInode=1\n";
+        assert_eq!(parse_runtime_permissions(dump, true), vec!["android.permission.CAMERA"]);
+        assert_eq!(parse_runtime_permissions(dump, false), vec!["android.permission.RECORD_AUDIO"]);
     }
 
     #[test]

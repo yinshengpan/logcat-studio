@@ -22,6 +22,8 @@ import {
 interface LogViewportProps {
   t: I18nMessages;
   paneId: string;
+  deviceSerial: string;
+  isLiveDeviceOnline: boolean;
   streamKey: string;
   filteredCount: number;
   frontEvicted: number;
@@ -51,6 +53,9 @@ interface LogViewportProps {
   onAddFoldRule: (rule: FoldRule) => void;
   onClearView: () => void;
   onOpenJsonModal: (jsonText: string) => void;
+  canSyncTimeline?: boolean;
+  onTimelineAnchor?: (timestampSec: number, timestampNanos: number) => void;
+  onSyncAllToTimestamp?: (timestampSec: number, timestampNanos: number) => void;
 }
 
 interface ContextMenuState {
@@ -66,6 +71,8 @@ const MAX_CACHE_ENTRIES = 2400;
 export const LogViewport: React.FC<LogViewportProps> = ({
   t,
   paneId,
+  deviceSerial,
+  isLiveDeviceOnline,
   streamKey,
   filteredCount,
   frontEvicted,
@@ -95,6 +102,9 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   onAddFoldRule,
   onClearView,
   onOpenJsonModal,
+  canSyncTimeline = false,
+  onTimelineAnchor,
+  onSyncAllToTimestamp,
 }) => {
   const scrollParentRef = useRef<HTMLDivElement>(null);
   const colHeaderRef = useRef<HTMLDivElement>(null);
@@ -110,6 +120,8 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   const [selEnd, setSelEnd] = useState<number | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const suppressSyncUntilRef = useRef<number>(0);
+  const lastSyncEmitRef = useRef<number>(0);
   const prevResetKeyRef = useRef(cacheResetKey);
 
   const selectedRange = useMemo(() => {
@@ -245,10 +257,11 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoScroll, filteredCount]);
 
-  // External scrollToIndex requests (Next/Prev stacktrace, Find hit, Marker click)
+  // External scrollToIndex requests (Next/Prev stacktrace, Find hit, Marker click, Timeline sync)
   useEffect(() => {
     if (!scrollToIndexRequest || filteredCount === 0) return;
     const clamped = Math.max(0, Math.min(filteredCount - 1, scrollToIndexRequest.index));
+    suppressSyncUntilRef.current = Date.now() + 300;
     onAutoScrollChange(false);
     virtualizer.scrollToIndex(clamped, { align: "center" });
   }, [scrollToIndexRequest]);
@@ -314,7 +327,19 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     } else if (nearBottom && !autoScroll && filteredCount > 0) {
       onAutoScrollChange(true);
     }
-  }, [autoScroll, filteredCount, onAutoScrollChange]);
+    if (onTimelineAnchor && Date.now() > suppressSyncUntilRef.current) {
+      const now = Date.now();
+      if (now - lastSyncEmitRef.current >= 80) {
+        const items = virtualizer.getVirtualItems();
+        const midItem = items[Math.floor(items.length / 2)] || items[0];
+        const row = midItem ? cacheRef.current.get(midItem.index) : undefined;
+        if (row) {
+          lastSyncEmitRef.current = now;
+          onTimelineAnchor(row.entry.timestampSec, row.entry.timestampNanos);
+        }
+      }
+    }
+  }, [autoScroll, filteredCount, onAutoScrollChange, onTimelineAnchor, virtualizer]);
 
   // Close context menu on outside click
   useEffect(() => {
@@ -500,6 +525,41 @@ export const LogViewport: React.FC<LogViewportProps> = ({
 
   const tsWidthChars = formatting.timestampFormat === "datetime" ? 23 : 12;
   const pidWidthChars = formatting.showTid ? 11 : 5;
+
+  type ProcessAction =
+    | "force_stop"
+    | "restart"
+    | "clear_data"
+    | "clear_data_restart"
+    | "revoke_permissions"
+    | "revoke_permissions_restart"
+    | "grant_permissions";
+
+  const runProcessAction = async (
+    action: ProcessAction,
+    label: string,
+    pkg: string
+  ) => {
+    setContextMenu(null);
+    if (!isLiveDeviceOnline || !deviceSerial) return;
+    if (action === "clear_data" || action === "clear_data_restart") {
+      if (!window.confirm(t.confirmClearData(pkg))) return;
+    }
+    try {
+      const res = await invoke<string>("process_debug_action", {
+        serial: deviceSerial,
+        action,
+        packageName: pkg || null,
+      });
+      if (action.endsWith("_permissions") || action.startsWith("revoke_permissions")) {
+        showToast(t.toastPermsDone(label, res));
+      } else {
+        showToast(t.toastProcDone(label, pkg));
+      }
+    } catch (err) {
+      showToast(t.toastActionFailed(String(err)));
+    }
+  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
@@ -710,6 +770,9 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                       } else {
                         setSelAnchor(vItem.index);
                         setSelEnd(vItem.index);
+                      }
+                      if (onTimelineAnchor) {
+                        onTimelineAnchor(entry.timestampSec, entry.timestampNanos);
                       }
                     }}
                     onContextMenu={(e) => {
@@ -933,6 +996,51 @@ export const LogViewport: React.FC<LogViewportProps> = ({
               </>
             )}
 
+            {isLiveDeviceOnline &&
+              (Boolean(contextMenu.entry.packageName || contextMenu.entry.processName) ||
+                contextMenu.entry.pid > 0) && (
+                <>
+                  <div className="popup-divider" />
+                  {(() => {
+                    const rawPkg =
+                      contextMenu.entry.packageName || contextMenu.entry.processName || "";
+                    const basePkg = rawPkg.split(":")[0].trim();
+                    const hasValidPkg = basePkg.includes(".");
+                    const items: { action: ProcessAction; label: string; danger?: boolean }[] = [
+                      { action: "force_stop", label: t.actForceStop },
+                      { action: "restart", label: t.actRestart },
+                      { action: "clear_data", label: t.actClearData, danger: true },
+                      { action: "clear_data_restart", label: t.actClearDataRestart, danger: true },
+                      { action: "grant_permissions", label: t.actGrantPerms },
+                      { action: "revoke_permissions", label: t.actRevokePerms },
+                      { action: "revoke_permissions_restart", label: t.actRevokePermsRestart },
+                    ];
+                    return (
+                      <>
+                        {hasValidPkg && (
+                          <div
+                            style={{ padding: "3px 8px", fontSize: 11, color: "var(--text-secondary)" }}
+                          >
+                            {t.ctxAppActionsTitle(basePkg)}
+                          </div>
+                        )}
+                        {items
+                          .filter(() => hasValidPkg)
+                          .map((it) => (
+                            <div
+                              key={it.action}
+                              className={`popup-item ${it.danger ? "danger" : ""}`}
+                              onClick={() => runProcessAction(it.action, it.label, basePkg)}
+                            >
+                              {it.label}
+                            </div>
+                          ))}
+                      </>
+                    );
+                  })()}
+                </>
+              )}
+
             <div className="popup-divider" />
 
             {contextMenu.entry.tag && (
@@ -1000,6 +1108,24 @@ export const LogViewport: React.FC<LogViewportProps> = ({
             >
               {t.ctxClearLogcat}
             </div>
+            {canSyncTimeline && onSyncAllToTimestamp && (
+              <>
+                <div className="popup-divider" />
+                <div
+                  className="popup-item"
+                  onClick={() => {
+                    onSyncAllToTimestamp(
+                      contextMenu.entry.timestampSec,
+                      contextMenu.entry.timestampNanos
+                    );
+                    showToast(t.toastTimelineSynced);
+                    setContextMenu(null);
+                  }}
+                >
+                  {t.ctxSyncTimeline}
+                </div>
+              </>
+            )}
           </div>
         )}
       </div>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { BookOpen, Languages, Moon, Plus, Settings, Sun, X } from "lucide-react";
+import { BookOpen, Languages, Link2, Moon, Plus, Settings, Sun, X } from "lucide-react";
 import {
   AppSettings,
   DEFAULT_SETTINGS,
@@ -204,6 +204,13 @@ export function App() {
     Record<string, { evalRes: QueryEvalResult; streamKey: string }>
   >({});
   const [seenPackages, setSeenPackages] = useState<string[]>([]);
+  const [timelineSyncEnabled, setTimelineSyncEnabled] = useState(false);
+  const [timelineSyncTarget, setTimelineSyncTarget] = useState<{
+    sourcePaneId: string;
+    timestampSec: number;
+    timestampNanos: number;
+    nonce: number;
+  } | null>(null);
   const [aliasesSyncedTick, setAliasesSyncedTick] = useState(0);
 
   // Modal states
@@ -627,6 +634,17 @@ export function App() {
 
         {/* Right Header Controls */}
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          {activeTab && collectPaneIds(activeTab.root).length > 1 && (
+            <button
+              className={`ij-btn ${timelineSyncEnabled ? "primary" : ""}`}
+              style={{ height: 24, fontSize: 11, padding: "0 8px", display: "inline-flex", alignItems: "center", gap: 4 }}
+              title={t.timelineSyncTitle}
+              onClick={() => setTimelineSyncEnabled((v) => !v)}
+            >
+              <Link2 size={13} />
+              <span>{t.timelineSyncLabel}</span>
+            </button>
+          )}
           <button
             className="icon-btn"
             title={t.guideBtnTitle}
@@ -744,6 +762,16 @@ export function App() {
                       ...prev,
                       [pid]: { evalRes, streamKey: sk },
                     }))
+                  }
+                  timelineSyncEnabled={timelineSyncEnabled}
+                  timelineSyncTarget={timelineSyncTarget}
+                  onEmitTimelineAnchor={(timestampSec, timestampNanos) =>
+                    setTimelineSyncTarget({
+                      sourcePaneId: paneId,
+                      timestampSec,
+                      timestampNanos,
+                      nonce: Date.now(),
+                    })
                   }
                   onSuggestionsUpdated={(pkgs) =>
                     setSeenPackages((prev) =>

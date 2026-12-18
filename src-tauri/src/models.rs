@@ -167,3 +167,13 @@ pub struct StreamUpdateEvent {
     pub total_buffered: usize,
     pub buffer_bytes: usize,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamStatusEvent {
+    pub stream_key: String,
+    /// connecting | streaming | reconnecting | error
+    pub state: String,
+    pub message: Option<String>,
+    pub attempt: u32,
+}

@@ -731,6 +731,10 @@ body,
   cursor: default;
 }
 
+.popup-item.danger {
+  color: #f75464;
+}
+
 .popup-item-sub {
   font-size: 11px;
   color: var(--text-secondary);

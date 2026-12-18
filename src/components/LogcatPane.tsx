@@ -66,6 +66,14 @@ interface LogcatPaneProps {
   onImportedFileDevice: (serial: string, filterHint?: string | null) => void;
   onReportStats: (paneId: string, evalRes: QueryEvalResult, streamKey: string) => void;
   onSuggestionsUpdated: (pkgs: string[]) => void;
+  timelineSyncEnabled?: boolean;
+  timelineSyncTarget?: {
+    sourcePaneId: string;
+    timestampSec: number;
+    timestampNanos: number;
+    nonce: number;
+  } | null;
+  onEmitTimelineAnchor?: (timestampSec: number, timestampNanos: number) => void;
 }
 
 export const LogcatPane: React.FC<LogcatPaneProps> = ({
@@ -97,6 +105,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   onImportedFileDevice,
   onReportStats,
   onSuggestionsUpdated,
+  timelineSyncEnabled = false,
+  timelineSyncTarget = null,
+  onEmitTimelineAnchor,
 }) => {
   const [streamKey, setStreamKey] = useState("");
   const [evalRes, setEvalRes] = useState<QueryEvalResult>({
@@ -125,6 +136,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   const [showIoMenu, setShowIoMenu] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [stackCursor, setStackCursor] = useState(-1);
+  const [streamStatus, setStreamStatus] = useState<{
+    state: string;
+    message?: string | null;
+    attempt: number;
+  } | null>(null);
   const [expandedFoldIds, setExpandedFoldIds] = useState<number[]>([]);
   const findInputRef = useRef<HTMLInputElement>(null);
   const syncTimerRef = useRef<number | null>(null);
@@ -182,6 +198,29 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       cancelled = true;
     };
   }, [pane.deviceSerial, settings.buffers.join(","), selectedDevice?.state]);
+
+  // Surface adb connection state (reconnecting / errors) emitted by the backend reader
+  useEffect(() => {
+    setStreamStatus(null);
+    if (!streamKey || streamKey.startsWith("offline://")) return;
+    const unlistenPromise = listen<{
+      streamKey: string;
+      state: string;
+      message?: string | null;
+      attempt: number;
+    }>("stream-status", (ev) => {
+      if (ev.payload.streamKey !== streamKey) return;
+      const { state, message, attempt } = ev.payload;
+      if (state === "streaming" || state === "connecting") {
+        setStreamStatus(null);
+      } else {
+        setStreamStatus({ state, message, attempt });
+      }
+    });
+    return () => {
+      unlistenPromise.then((fn) => fn());
+    };
+  }, [streamKey]);
 
   const syncInflightRef = useRef(false);
   const syncDirtyRef = useRef(false);
@@ -380,6 +419,26 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     window.addEventListener("logcat-clear-pane", onClearEv);
     return () => window.removeEventListener("logcat-clear-pane", onClearEv);
   }, [pane.id, handleClear]);
+
+  useEffect(() => {
+    if (!timelineSyncTarget || !streamKey) return;
+    if (timelineSyncTarget.sourcePaneId === pane.id) return;
+    let cancelled = false;
+    invoke<number | null>("find_index_by_timestamp", {
+      paneId: pane.id,
+      streamKey,
+      targetSec: timelineSyncTarget.timestampSec,
+      targetNanos: timelineSyncTarget.timestampNanos,
+    })
+      .then((idx) => {
+        if (cancelled || idx === null || idx === undefined) return;
+        setScrollToReq({ index: idx, nonce: timelineSyncTarget.nonce });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [timelineSyncTarget, pane.id, streamKey]);
 
   const handleTogglePause = async () => {
     if (!pane.isPaused) {
@@ -953,9 +1012,22 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
               </div>
             )}
 
+          {streamStatus && (
+            <div className="device-warning-banner">
+              <span>
+                {streamStatus.state === "error"
+                  ? t.streamErrorBanner(streamStatus.attempt)
+                  : t.streamReconnectingBanner(streamStatus.attempt)}
+                {streamStatus.message ? ` — ${streamStatus.message}` : ""}
+              </span>
+            </div>
+          )}
+
           <LogViewport
             t={t}
             paneId={pane.id}
+            deviceSerial={pane.deviceSerial}
+            isLiveDeviceOnline={isLiveDeviceOnline}
             streamKey={streamKey}
             filteredCount={evalRes.filteredCount}
             frontEvicted={evalRes.frontEvicted ?? 0}
@@ -993,6 +1065,13 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             onAddFoldRule={onAddFoldRule}
             onClearView={handleClear}
             onOpenJsonModal={onOpenJsonModal}
+            canSyncTimeline={canCloseSplit}
+            onTimelineAnchor={
+              timelineSyncEnabled && isFocused && onEmitTimelineAnchor
+                ? onEmitTimelineAnchor
+                : undefined
+            }
+            onSyncAllToTimestamp={onEmitTimelineAnchor}
           />
         </div>
       </div>
