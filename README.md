@@ -228,13 +228,19 @@ npm run tauri build
   ```
 - **Windows**：若 SmartScreen 弹出“Windows 已保护你的电脑”，点击 **「更多信息」→「仍要运行」** 即可。
 
-### GitHub Actions 自动构建（macOS / Windows）
+### GitHub Actions 手动打包与发布（macOS / Windows）
 
-仓库已内置 [`.github/workflows/build.yml`](.github/workflows/build.yml)：
+仓库内置的 [`.github/workflows/build.yml`](.github/workflows/build.yml) **仅支持手动触发（`workflow_dispatch`）**，不会在 `push` 或打 Tag 时自动打包：
 
-- **日常检查（`push` / `pull_request` 至 `main`）**：自动运行前端构建、`vitest`、`cargo test --lib` 与 `cargo clippy --all-targets -- -D warnings`。
-- **手动构建安装包（`workflow_dispatch`）**：在 GitHub 仓库的 **Actions → Build & Release → Run workflow** 中触发，可并行产出 `macos-arm64`、`macos-x64` 与 `windows-x64`（`.exe` / `.msi`）产物包，方便在无本地 Windows 环境时获取并实测 Windows 安装包。
-- **打 Tag 发布（`v*`）**：推送形如 `v0.1.0` 的标签后自动构建三端安装包，并创建带 Release Notes 的 **GitHub Release 草稿**。
+1. 打开 GitHub 仓库 → **Actions → Manual Build & Release → Run workflow**。
+2. 按需勾选打包类型（可单选或多选，至少选一项）：
+   - **`build_dmg`**：macOS 安装包（`arm64` & `x64` `.dmg`）
+   - **`build_exe`**：Windows 安装版（NSIS `.exe`）
+   - **`build_portable`**：Windows 绿色便携版（含 `logcat-studio.exe`、`platform-tools/`、`portable.flag` 的 `.zip`）
+   - **`build_msi`**：Windows 安装版（`.msi`）
+   - **`draft_release`**：新建 Release 时是否先存为草稿
+3. 工作流会读取 `src-tauri/tauri.conf.json` 中的 `version`，自动定位或创建对应 **`v<version>`** 的 GitHub Release。
+4. **同类型产物唯一替换**：在同一版本 Release 中，每种类型（`arm64 DMG` / `x64 DMG` / `.exe` / `.msi` / `.zip`）仅保留最新一份——上传新产物前会自动删除该版本下同类型的旧文件，其他未勾选的类型保持不变。
 
 ### 发版前检查
 
