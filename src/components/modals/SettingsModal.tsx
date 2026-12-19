@@ -677,7 +677,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                         onChange={(e) =>
                           setDraft((prev) => ({
                             ...prev,
-                            maxBufferMb: Math.max(1, Math.min(256, Number(e.target.value) || 10)),
+                            maxBufferMb: Math.max(1, Math.min(256, Number(e.target.value) || 20)),
                           }))
                         }
                       />

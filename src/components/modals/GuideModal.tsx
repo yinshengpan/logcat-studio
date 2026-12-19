@@ -135,12 +135,12 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
               {isZh ? (
                 <>
                   • <strong>零配置内置 ADB 兜底</strong>：优先复用本机 Android SDK / <code>PATH</code> 中的 <code>adb</code>，未配置时自动回退随包内置官方 <code>adb</code>；默认共享 <code>5037</code> 端口，与 Android Studio 和平共存。点击设备下拉框旁的 <strong>Wi-Fi 图标</strong> 可无线配对或连接（<code>adb pair</code> / <code>adb connect</code>）。<br />
-                  • <strong>包名别名管理</strong>：工具栏自带 <code>mine</code> 快捷筛选，点击右侧 <strong>配置图标</strong> 可为 <code>mine</code> 绑定包名，或新增 <code>eu</code>、<code>us</code>、<code>dev</code> 等自定义别名（支持通配符如 <code>com.app.eu*</code> 及多包名绑定）；也可在任意日志行上 <strong>右键 → 绑定到别名</strong> 一键添加。
+                  • <strong>包名别名与互斥筛选</strong>：工具栏自带 <code>mine</code> 快捷筛选，点击右侧 <strong>配置图标</strong> 可为 <code>mine</code> 绑定包名，或新增 <code>eu</code>、<code>us</code>、<code>dev</code> 等自定义别名（支持通配符如 <code>com.app.eu*</code> 及多包名绑定）；点击别名芯片或<strong>抓取前台应用</strong>按钮会自动替换掉上一次的正向 <code>package:</code> 条件，同时保留 <code>level:</code> / <code>tag:</code> / <code>-package:</code> 等其他筛选。也可在任意日志行上 <strong>右键 → 绑定到别名</strong> 一键添加。
                 </>
               ) : (
                 <>
                   • <strong>Zero-Config Built-in ADB Fallback</strong>: Prefers system Android SDK / <code>PATH</code> <code>adb</code> and automatically falls back to the bundled official <code>adb</code>, sharing port <code>5037</code> cleanly with Android Studio. Click the <strong>Wi-Fi icon</strong> next to the device picker for <code>adb pair</code> / <code>adb connect</code>.<br />
-                  • <strong>Package Aliases</strong>: Click the <strong>alias config icon</strong> next to the <code>mine</code> chip to bind packages or add custom aliases (e.g. <code>eu</code>, <code>us</code>, wildcards like <code>com.app.eu*</code>), or right-click any log row → <strong>Bind to alias</strong> for 1-click assignment.
+                  • <strong>Package Aliases &amp; Exclusive Switching</strong>: Click the <strong>alias config icon</strong> next to the <code>mine</code> chip to bind packages or add custom aliases (e.g. <code>eu</code>, <code>us</code>, wildcards like <code>com.app.eu*</code>). Clicking an alias chip or the <strong>foreground app</strong> button cleanly replaces any previous positive <code>package:</code> filter while preserving other conditions (<code>level:</code>, <code>tag:</code>, <code>-package:</code>). Right-click any log row → <strong>Bind to alias</strong> for 1-click assignment.
                 </>
               )}
             </div>
@@ -175,7 +175,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
                   • <strong>智能行尾 <code>{"{JSON}"}</code> 预览与浮层定位</strong>：自动识别行尾有效 JSON 对象/数组（忽略 <code>[pid]</code>、空容器与纯标量噪声）一键美化查看；向上滚读或暂停时，右下角出现悬浮 <strong>回到底部 / N 条新日志</strong> 药丸提示，点击即刻跳回最新日志。<br />
                   • <strong>崩溃 / ANR 汇总与详情面板</strong>：底部工具窗口按 Java Crash、Native Crash（支持 Scudo / ART Abort 识别及 tombstone 自动去重）与 ANR（自动归并 <code>ActivityManager</code> / <code>AnrHelper</code> / <code>InputDispatcher</code> 重复上报）分类汇总，并支持查看单行详情与 <code>Mapping</code> 还原混淆堆栈。<br />
                   • <strong>纯 Rust Mars Xlog 解密</strong>：点击顶栏钥匙图标可解密单文件或整目录 <code>.xlog</code>，支持按 App 管理本地私钥档案（不随配置导出），也可直接拖拽 <code>.xlog</code> 文件或目录到窗口打开。<br />
-                  • <strong>标签栏、分屏与工具栏</strong>：标签页支持<strong>中键关闭</strong>、<strong>双击空白处新建</strong>、<strong>拖拽排序</strong>与双击重命名；多分屏可开启顶栏<strong>时间轴同步</strong>联动对齐时间戳；左侧工具栏集成清空、暂停、重启流、自动换行、视图定制、截屏/录屏（MP4）与 <code>.logcat</code>/<code>.txt</code> 导入导出；配置源码根目录与编辑器命令后，点击堆栈蓝色 <code>(File.kt:42)</code> 可直达源码。
+                  • <strong>标签栏、分屏与工具栏</strong>：标签页支持<strong>中键关闭</strong>、<strong>双击空白处新建</strong>（Windows/Linux）、<strong>拖拽排序</strong>与双击重命名；多分屏可开启顶栏<strong>时间轴同步</strong>联动对齐时间戳；单设备默认环形缓存为 <strong>20 MB</strong>（可在设置中调整为 1–256 MB）；左侧工具栏集成清空、暂停、重启流、自动换行、视图定制、截屏/录屏（MP4）与 <code>.logcat</code>/<code>.txt</code> 导入导出；配置源码根目录与编辑器命令后，点击堆栈蓝色 <code>(File.kt:42)</code> 可直达源码。
                 </>
               ) : (
                 <>
@@ -183,7 +183,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
                   • <strong>Smart Tail <code>{"{JSON}"}</code> Preview &amp; Latest Pill</strong>: Detects meaningful trailing JSON objects/arrays (ignoring <code>[pid]</code>, empty containers, and scalar noise) for 1-click formatted inspection; when scrolled up or paused, a floating <strong>Latest / N new</strong> pill jumps right back to the bottom.<br />
                   • <strong>Crash / ANR Summary &amp; Inspector</strong>: Bottom tool window groups Java Crashes, Native Crashes (including Scudo / ART Abort detection &amp; automatic tombstone deduplication), and ANRs (deduplicating <code>ActivityManager</code> / <code>AnrHelper</code> / <code>InputDispatcher</code> reports), alongside row inspection and R8 <code>Mapping</code> retrace.<br />
                   • <strong>Pure-Rust Mars Xlog Decryption</strong>: Click the top-bar key icon to decrypt a single <code>.xlog</code> file or an entire folder with local per-app private key profiles (excluded from config exports), or drag and drop <code>.xlog</code> files/folders directly onto the window.<br />
-                  • <strong>Tabs, Split Panes &amp; Toolbar</strong>: <strong>Middle-click</strong> a tab to close, <strong>double-click blank area</strong> for a new tab, <strong>drag</strong> to reorder, or double-click a title to rename; toggle <strong>Sync Time</strong> to align timestamps across split panes. Left toolbar provides Clear, Pause, Restart, Soft-Wrap, View Formatting, Screenshot/Record (MP4), <code>.logcat</code>/<code>.txt</code> Import/Export, and clickable <code>(File.kt:42)</code> source jump.
+                  • <strong>Tabs, Split Panes &amp; Toolbar</strong>: <strong>Middle-click</strong> a tab to close, <strong>double-click blank area</strong> for a new tab (Windows/Linux), <strong>drag</strong> to reorder, or double-click a title to rename; toggle <strong>Sync Time</strong> to align timestamps across split panes. Default per-device ring buffer is <strong>20 MB</strong> (configurable 1–256 MB in Settings). Left toolbar provides Clear, Pause, Restart, Soft-Wrap, View Formatting, Screenshot/Record (MP4), <code>.logcat</code>/<code>.txt</code> Import/Export, and clickable <code>(File.kt:42)</code> source jump.
                 </>
               )}
             </div>

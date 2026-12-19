@@ -461,7 +461,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   themeMode: "system",
   language: "auto",
   fontSize: 12,
-  maxBufferMb: 10,
+  maxBufferMb: 20,
   buffers: ["main", "system", "crash"],
   defaultNewTabQuery: "",
   clearDeviceOnClear: true,

@@ -288,14 +288,14 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// 初始化默认全局应用状态（默认缓冲上限 10 MB，预置空的 `mine` 包别名）。
+    /// 初始化默认全局应用状态（默认缓冲上限 20 MB，预置空的 `mine` 包别名）。
     pub fn new() -> Self {
         let mut default_aliases = HashMap::new();
         default_aliases.insert("mine".to_string(), Vec::new());
         Self {
             custom_adb_path: RwLock::new(None),
             resource_dir: RwLock::new(None),
-            max_buffer_bytes: RwLock::new(10 * 1024 * 1024), // 默认 10 MB
+            max_buffer_bytes: RwLock::new(20 * 1024 * 1024), // 默认 20 MB
             aliases: RwLock::new(default_aliases),
             aliases_version: RwLock::new(1),
             prop_cache: Mutex::new(HashMap::new()),
