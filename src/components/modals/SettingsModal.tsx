@@ -6,7 +6,7 @@
 import React, { useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { FolderOpen, Trash2, X } from "lucide-react";
-import { AppSettings, DEFAULT_DARK_COLORS, DEFAULT_LIGHT_COLORS, FoldRule, LogLevel } from "../../types";
+import { AppSettings, DEFAULT_DARK_COLORS, DEFAULT_LIGHT_COLORS, FoldRule, HighlightRule, LogLevel } from "../../types";
 import { I18nMessages } from "../../i18n";
 
 /** SettingsModal 组件的入参定义。 */
@@ -17,10 +17,18 @@ interface SettingsModalProps {
   settings: AppSettings;
   /** 当前全局生效的日志折叠规则列表。 */
   foldRules: FoldRule[];
+  /** 当前全局生效的关键词高亮规则列表。 */
+  highlightRules: HighlightRule[];
   /** 点击保存后回传更新后的应用设置。 */
   onSaveSettings: (next: AppSettings) => void;
   /** 点击保存后回传更新后的折叠规则列表。 */
   onSaveFoldRules: (rules: FoldRule[]) => void;
+  /** 点击保存后回传更新后的高亮规则列表。 */
+  onSaveHighlightRules: (rules: HighlightRule[]) => void;
+  /** 导出完整配置 JSON 备份回调。 */
+  onExportConfig?: () => Promise<void> | void;
+  /** 导入完整配置 JSON 备份回调。 */
+  onImportConfig?: () => Promise<void> | void;
   /** 关闭弹窗的回调函数。 */
   onClose: () => void;
 }
@@ -44,8 +52,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   t,
   settings,
   foldRules,
+  highlightRules,
   onSaveSettings,
   onSaveFoldRules,
+  onSaveHighlightRules,
+  onExportConfig,
+  onImportConfig,
   onClose,
 }) => {
   // 对嵌套对象（如 darkColors/lightColors/buffers）做深拷贝作为草稿，确保点击取消时不污染外部状态
@@ -56,6 +68,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newRulePattern, setNewRulePattern] = useState("");
   // 新增折叠规则匹配类型（Tag 匹配 / 消息包含 / 正则表达式）
   const [newRuleKind, setNewRuleKind] = useState<FoldRule["kind"]>("tag");
+  // 高亮规则草稿
+  const [hlRules, setHlRules] = useState<HighlightRule[]>(() => highlightRules.map((r) => ({ ...r })));
+  const [newHlPattern, setNewHlPattern] = useState("");
+  const [newHlKind, setNewHlKind] = useState<HighlightRule["kind"]>("message_contains");
+  const [newHlColor, setNewHlColor] = useState("#3b82f6");
 
   // 切换 ADB 缓冲区勾选状态；若全部取消则兜底保留 main，避免 logcat 启动参数为空
   const toggleBuffer = (buf: string) => {
@@ -227,6 +244,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 value={draft.externalEditorCmd}
                 onChange={(e) => setDraft({ ...draft, externalEditorCmd: e.target.value })}
               />
+              <div style={{ display: "flex", gap: 6, marginTop: 4, flexWrap: "wrap" }}>
+                {[
+                  { label: "VS Code", cmd: "code -g {file}:{line}" },
+                  { label: "Cursor", cmd: "cursor -g {file}:{line}" },
+                  { label: "Android Studio", cmd: "studio --line {line} {file}" },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    className="alias-chip"
+                    style={{ border: "1px solid var(--border-subtle)" }}
+                    onClick={() => setDraft({ ...draft, externalEditorCmd: preset.cmd })}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div>
@@ -444,22 +478,184 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
             </div>
           </div>
+
+          {/* 关键词高亮规则配置 */}
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
+              {t.highlightRulesLabel}
+            </div>
+            <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+              <select
+                className="ij-select"
+                value={newHlKind}
+                onChange={(e) => setNewHlKind(e.target.value as HighlightRule["kind"])}
+              >
+                <option value="message_contains">{t.foldKindContains}</option>
+                <option value="tag">{t.foldKindTag}</option>
+                <option value="regex">{t.foldKindRegex}</option>
+              </select>
+              <input
+                className="ij-input mono"
+                style={{ flex: 1 }}
+                placeholder={t.foldPatternPlaceholder}
+                value={newHlPattern}
+                onChange={(e) => setNewHlPattern(e.target.value)}
+              />
+              <input
+                type="color"
+                value={newHlColor}
+                onChange={(e) => setNewHlColor(e.target.value)}
+                style={{ width: 32, height: 28, padding: 1, border: "1px solid var(--border-strong)", borderRadius: 4, background: "transparent" }}
+              />
+              <button
+                className="ij-btn"
+                onClick={() => {
+                  if (!newHlPattern.trim()) return;
+                  setHlRules((prev) => [
+                    ...prev,
+                    {
+                      id: `hl-${Date.now()}`,
+                      kind: newHlKind,
+                      pattern: newHlPattern.trim(),
+                      bgColor: newHlColor,
+                      enabled: true,
+                    },
+                  ]);
+                  setNewHlPattern("");
+                }}
+              >
+                {t.addRule}
+              </button>
+            </div>
+            <div
+              style={{
+                maxHeight: 110,
+                overflowY: "auto",
+                border: "1px solid var(--border-subtle)",
+                borderRadius: 5,
+                padding: 4,
+              }}
+            >
+              {hlRules.length === 0 ? (
+                <div style={{ padding: 6, fontSize: 11.5, color: "var(--text-muted)" }}>
+                  {t.noHighlightRules}
+                </div>
+              ) : (
+                hlRules.map((r) => (
+                  <div key={r.id} className="popup-item">
+                    <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <input
+                        type="checkbox"
+                        checked={r.enabled}
+                        onChange={(e) =>
+                          setHlRules((prev) =>
+                            prev.map((x) =>
+                              x.id === r.id ? { ...x, enabled: e.target.checked } : x
+                            )
+                          )
+                        }
+                      />
+                      <span
+                        style={{
+                          width: 12,
+                          height: 12,
+                          borderRadius: 3,
+                          background: r.bgColor,
+                          display: "inline-block",
+                          border: "1px solid var(--border-strong)",
+                        }}
+                      />
+                      <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                        [{r.kind}]
+                      </span>
+                      <span className="mono">{r.pattern}</span>
+                    </label>
+                    <button
+                      className="icon-btn"
+                      onClick={() => setHlRules((prev) => prev.filter((x) => x.id !== r.id))}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* 录屏参数设置 */}
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
+              {t.recordOptionsLabel}
+            </div>
+            <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                <span>{t.recordSizeLabel}</span>
+                <input
+                  className="ij-input mono"
+                  style={{ width: 110, height: 24 }}
+                  placeholder="720x1280"
+                  value={draft.recordSize || ""}
+                  onChange={(e) => setDraft({ ...draft, recordSize: e.target.value })}
+                />
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                <span>{t.recordBitRateLabel}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={24}
+                  className="ij-input"
+                  style={{ width: 60, height: 24 }}
+                  value={draft.recordBitRateMb ?? 4}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      recordBitRateMb: Math.max(1, Math.min(24, Number(e.target.value) || 4)),
+                    })
+                  }
+                />
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.recordShowTouches)}
+                  onChange={(e) => setDraft({ ...draft, recordShowTouches: e.target.checked })}
+                />
+                <span>{t.recordShowTouchesLabel}</span>
+              </label>
+            </div>
+          </div>
         </div>
 
-        <div className="modal-footer">
-          <button className="ij-btn" onClick={onClose}>
-            {t.cancel}
-          </button>
-          <button
-            className="ij-btn primary"
-            onClick={() => {
-              onSaveSettings(draft);
-              onSaveFoldRules(rules);
-              onClose();
-            }}
-          >
-            {t.saveSettings}
-          </button>
+        <div className="modal-footer" style={{ justifyContent: "space-between" }}>
+          <div style={{ display: "flex", gap: 6 }}>
+            {onImportConfig && (
+              <button className="ij-btn" onClick={() => onImportConfig()}>
+                {t.importConfigBtn}
+              </button>
+            )}
+            {onExportConfig && (
+              <button className="ij-btn" onClick={() => onExportConfig()}>
+                {t.exportConfigBtn}
+              </button>
+            )}
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="ij-btn" onClick={onClose}>
+              {t.cancel}
+            </button>
+            <button
+              className="ij-btn primary"
+              onClick={() => {
+                onSaveSettings(draft);
+                onSaveFoldRules(rules);
+                onSaveHighlightRules(hlRules);
+                onClose();
+              }}
+            >
+              {t.saveSettings}
+            </button>
+          </div>
         </div>
       </div>
     </div>

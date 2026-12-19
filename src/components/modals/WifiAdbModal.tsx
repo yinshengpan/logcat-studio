@@ -2,26 +2,29 @@
  * @file Wi-Fi ADB 无线连接与配对弹窗组件。
  * 支持通过 `adb connect` 直接连接已开启无线调试端口的设备，以及 Android 11+ 的 `adb pair` 配对码配对流程。
  */
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { X } from "lucide-react";
+import { RefreshCw, X } from "lucide-react";
+import { DeviceInfo } from "../../types";
 import { I18nMessages } from "../../i18n";
+
+interface MdnsService {
+  name: string;
+  serviceType: string;
+  address: string;
+}
 
 /** WifiAdbModal 组件的入参定义。 */
 interface WifiAdbModalProps {
   /** 国际化文案字典对象。 */
   t: I18nMessages;
+  /** 当前已连接设备列表（用于展示一键 USB 转 Wi-Fi） */
+  devices?: DeviceInfo[];
   /** 关闭弹窗的回调函数。 */
   onClose: () => void;
 }
 
-/**
- * Wi-Fi 无线调试连接与配对弹窗组件。
- * @param props 组件属性
- * @param props.t 国际化文案对象
- * @param props.onClose 关闭弹窗回调
- */
-export const WifiAdbModal: React.FC<WifiAdbModalProps> = ({ t, onClose }) => {
+export const WifiAdbModal: React.FC<WifiAdbModalProps> = ({ t, devices = [], onClose }) => {
   // 默认预填常见局域网网段前缀，减少用户手动输入 IP 时的击键次数
   const [connectAddr, setConnectAddr] = useState("192.168.1.");
   // Android 11+ 无线调试配对地址（IP:配对端口，通常与连接端口不同）
@@ -32,6 +35,42 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = ({ t, onClose }) => {
   const [status, setStatus] = useState("");
   // 防止命令执行期间重复触发并发 ADB 调用
   const [busy, setBusy] = useState(false);
+  // mDNS 自动发现的局域网无线调试设备
+  const [mdnsList, setMdnsList] = useState<MdnsService[]>([]);
+  const [scanningMdns, setScanningMdns] = useState(false);
+
+  const usbDevices = devices.filter(
+    (d) => !d.isOfflineFile && d.state === "device" && d.connectionType === "usb"
+  );
+
+  const scanMdns = async () => {
+    setScanningMdns(true);
+    try {
+      const list = await invoke<MdnsService[]>("list_mdns_devices");
+      setMdnsList(list);
+    } catch {
+      setMdnsList([]);
+    } finally {
+      setScanningMdns(false);
+    }
+  };
+
+  useEffect(() => {
+    scanMdns();
+  }, []);
+
+  const handleUsbToWifi = async (serial: string) => {
+    setBusy(true);
+    setStatus("");
+    try {
+      const res = await invoke<string>("switch_usb_to_wifi", { serial });
+      setStatus(res || "Switched to Wi-Fi");
+    } catch (e) {
+      setStatus(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   // 执行 `adb connect <address>` 建立无线调试连接
   const handleConnect = async () => {
@@ -121,6 +160,68 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = ({ t, onClose }) => {
               </button>
             </div>
           </div>
+
+          <div className="popup-divider" />
+
+          {/* mDNS 自动发现局域网无线调试设备 */}
+          <div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>{t.mdnsSectionLabel}</span>
+              <button className="ij-btn" style={{ height: 22, fontSize: 11, padding: "0 8px" }} disabled={scanningMdns} onClick={scanMdns}>
+                <RefreshCw size={11} /> {scanningMdns ? t.loading : t.refresh}
+              </button>
+            </div>
+            {mdnsList.length === 0 ? (
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>{t.mdnsEmpty}</div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 110, overflowY: "auto" }}>
+                {mdnsList.map((svc) => {
+                  const isPair = svc.serviceType.includes("pairing");
+                  return (
+                    <div key={`${svc.serviceType}-${svc.address}`} className="popup-item" style={{ border: "1px solid var(--border-subtle)" }}>
+                      <span className="mono" style={{ fontSize: 11.5 }}>
+                        {svc.address} ({isPair ? "pair" : "connect"})
+                      </span>
+                      <button
+                        className="ij-btn"
+                        style={{ height: 20, fontSize: 11, padding: "0 6px" }}
+                        onClick={() => (isPair ? setPairAddr(svc.address) : setConnectAddr(svc.address))}
+                      >
+                        {t.fillConnectBtn}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* USB 一键转 Wi-Fi (tcpip 5555) */}
+          {usbDevices.length > 0 && (
+            <>
+              <div className="popup-divider" />
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>{t.usbToWifiLabel}</div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  {usbDevices.map((d) => (
+                    <div key={d.serial} className="popup-item" style={{ border: "1px solid var(--border-subtle)" }}>
+                      <span style={{ fontSize: 11.5 }}>
+                        {d.model} <span className="mono" style={{ color: "var(--text-secondary)" }}>({d.serial})</span>
+                      </span>
+                      <button
+                        className="ij-btn"
+                        style={{ height: 22, fontSize: 11, padding: "0 8px" }}
+                        disabled={busy}
+                        onClick={() => handleUsbToWifi(d.serial)}
+                      >
+                        {t.usbToWifiBtn}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
 
           {/* 命令执行回显状态框 */}
           {status && (

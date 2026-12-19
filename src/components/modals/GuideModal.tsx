@@ -5,6 +5,7 @@
 import React from "react";
 import { BookOpen, X } from "lucide-react";
 import { I18nMessages } from "../../i18n";
+import { MOD_KEY_LABEL, OS_NAME_LABEL } from "../../utils/platform";
 
 /** GuideModal 组件的入参定义。 */
 interface GuideModalProps {
@@ -74,25 +75,30 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
         ['name:"Pay Flow"  (tag:Pay | level:error)', "Display name + &, |, () boolean logic"],
       ];
 
-  // 按当前语言准备常用快捷键速查行：[快捷键组合, 功能描述]
+  // 按当前语言与操作系统准备常用快捷键速查行：[快捷键组合, 功能描述]
+  const m = MOD_KEY_LABEL;
   const shortcutRows = isZh
     ? [
-        ["Cmd + T / Cmd + W", "新建标签页 / 关闭当前分屏或标签页"],
-        ["Cmd + D / Cmd + Shift + D", "向右分屏 / 向下分屏"],
-        ["Cmd + F", "在当前日志视图中查找（支持大小写与正则）"],
-        ["Cmd + K", "清空当前日志视图及设备缓冲区"],
-        ["Shift + 点击 / Cmd + C", "连续多选多行日志并格式化复制"],
-        ["Ctrl + Space", "在筛选框中唤起智能自动补全"],
-        ["Cmd + + / Cmd + - / Cmd + ,", "放大字号 / 缩小字号 / 打开设置"],
+        [`${m} + T / ${m} + W`, "新建标签页 / 关闭当前分屏或标签页"],
+        [`${m} + D / ${m} + Shift + D`, "向右分屏 / 向下分屏"],
+        [`${m} + F`, "在当前日志视图中查找（支持大小写与正则）"],
+        [`${m} + K`, "清空当前日志视图及设备缓冲区"],
+        [`Shift + 点击 / ${m} + C`, "连续多选多行日志并格式化复制"],
+        ["Ctrl + Space / Alt + /", "在筛选框中唤起智能自动补全"],
+        [`${m} + + / ${m} + - / ${m} + ,`, "放大字号 / 缩小字号 / 打开设置"],
+        [`${m} + 1~9 / ${m} + 0`, "切换标签页 / 重置默认字号 (12px)"],
+        [`${m} + B / ↑↓`, "添加或取消书签 / 上下移动选中行"],
       ]
     : [
-        ["Cmd + T / Cmd + W", "New tab / Close split pane or tab"],
-        ["Cmd + D / Cmd + Shift + D", "Split Right / Split Down"],
-        ["Cmd + F", "Find in current log view (Case / Regex)"],
-        ["Cmd + K", "Clear log view and device buffer"],
-        ["Shift + Click / Cmd + C", "Select multiple rows and copy formatted lines"],
-        ["Ctrl + Space", "Trigger query autocomplete"],
-        ["Cmd + + / Cmd + - / Cmd + ,", "Zoom font in / out / Open Settings"],
+        [`${m} + T / ${m} + W`, "New tab / Close split pane or tab"],
+        [`${m} + D / ${m} + Shift + D`, "Split Right / Split Down"],
+        [`${m} + F`, "Find in current log view (Case / Regex)"],
+        [`${m} + K`, "Clear log view and device buffer"],
+        [`Shift + Click / ${m} + C`, "Select multiple rows and copy formatted lines"],
+        ["Ctrl + Space / Alt + /", "Trigger query autocomplete"],
+        [`${m} + + / ${m} + - / ${m} + ,`, "Zoom font in / out / Open Settings"],
+        [`${m} + 1~9 / ${m} + 0`, "Switch tab / Reset font size (12px)"],
+        [`${m} + B / ↑↓`, "Toggle bookmark / Move selected row"],
       ];
 
   return (
@@ -173,7 +179,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
           {/* 4. 常用快捷键 */}
           <div style={sectionStyle}>
             <div style={headingStyle}>
-              {isZh ? "4. 常用快捷键 (macOS)" : "4. Keyboard Shortcuts (macOS)"}
+              {isZh ? `4. 常用快捷键 (${OS_NAME_LABEL})` : `4. Keyboard Shortcuts (${OS_NAME_LABEL})`}
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px 12px" }}>
               {shortcutRows.map(([k, d]) => (

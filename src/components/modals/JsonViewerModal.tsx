@@ -5,6 +5,7 @@
 import React, { useState } from "react";
 import { Copy, X } from "lucide-react";
 import { I18nMessages } from "../../i18n";
+import { copyText } from "../../utils/clipboard";
 
 /** JsonViewerModal 组件的入参定义。 */
 interface JsonViewerModalProps {
@@ -69,7 +70,7 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
           <button
             className="ij-btn primary"
             onClick={() => {
-              navigator.clipboard.writeText(jsonText);
+              copyText(jsonText).catch(() => {});
               setCopied(true);
               setTimeout(() => setCopied(false), 1500);
             }}

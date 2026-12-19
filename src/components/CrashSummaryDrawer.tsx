@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ChevronDown, ChevronRight, Copy, LocateFixed, Sparkles, X } from "lucide-react";
 import { CrashKind, CrashSummaryItem } from "../types";
 import { formatTimestamp } from "../utils/formatters";
+import { copyText } from "../utils/clipboard";
 import { I18nMessages } from "../i18n";
 
 /**
@@ -81,7 +82,7 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
   const handleCopy = async (e: React.MouseEvent, msg: string) => {
     e.stopPropagation();
     try {
-      await navigator.clipboard.writeText(msg);
+      await copyText(msg);
       onShowToast(t.toastCopiedMsg);
     } catch (err) {
       onShowToast(t.toastActionFailed(String(err)));

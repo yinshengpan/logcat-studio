@@ -7,6 +7,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { BookOpen, Languages, Link2, Moon, Plus, Settings, Sun, X } from "lucide-react";
 import {
   AppSettings,
@@ -14,10 +16,12 @@ import {
   DeviceInfo,
   FilterHistoryItem,
   FoldRule,
+  HighlightRule,
   LogcatTab,
   PackageAliases,
   PaneState,
   QueryEvalResult,
+  SelectionInfo,
   SplitNode,
   STANDARD_FORMATTING,
 } from "./types";
@@ -34,6 +38,7 @@ import {
 } from "./components/Modals";
 import { formatBytes } from "./utils/formatters";
 import { MINE_ROOT_STORAGE_KEY, mergeMineAlias, shouldDetectMine } from "./utils/aliases";
+import { IS_MAC } from "./utils/platform";
 import { I18N, resolveLanguage } from "./i18n";
 
 /** 工作区持久化在 localStorage 中的存储键名 */
@@ -49,6 +54,8 @@ interface PersistedState {
   history: FilterHistoryItem[];
   /** 日志自动折叠规则列表 */
   foldRules: FoldRule[];
+  /** 关键词高亮规则列表 */
+  highlightRules?: HighlightRule[];
   /** 已打开的标签页列表 */
   tabs: LogcatTab[];
   /** 所有分屏窗格的状态映射表（以 paneId 为键） */
@@ -123,6 +130,7 @@ function createInitialWorkspace(): PersistedState {
           aliases: rawAliases,
           history: parsed.history || [],
           foldRules: parsed.foldRules || [],
+          highlightRules: parsed.highlightRules || [],
         };
       }
     }
@@ -137,6 +145,7 @@ function createInitialWorkspace(): PersistedState {
     aliases: { mine: [] },
     history: [],
     foldRules: [],
+    highlightRules: [],
     tabs: [
       {
         id: firstTabId,
@@ -255,6 +264,10 @@ export function App() {
   const [aliases, setAliases] = useState<PackageAliases>(initial.aliases);
   const [history, setHistory] = useState<FilterHistoryItem[]>(initial.history);
   const [foldRules, setFoldRules] = useState<FoldRule[]>(initial.foldRules);
+  const [highlightRules, setHighlightRules] = useState<HighlightRule[]>(initial.highlightRules || []);
+  const [paneSelections, setPaneSelections] = useState<Record<string, SelectionInfo | null>>({});
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [appToast, setAppToast] = useState<string | null>(null);
   const [tabs, setTabs] = useState<LogcatTab[]>(initial.tabs);
   const [panes, setPanes] = useState<Record<string, PaneState>>(initial.panes);
   const [activeTabId, setActiveTabId] = useState<string>(initial.activeTabId);
@@ -316,11 +329,12 @@ export function App() {
     };
   }, [settings.projectRoot]);
 
-  // 当配置了 R8/ProGuard mapping.txt 路径时通知后端加载映射表，用于混淆堆栈还原
+  // 当配置了 R8/ProGuard mapping.txt 路径时通知后端加载映射表；清空时同步清除后端已加载映射
   useEffect(() => {
     const path = settings.mappingPath;
     if (!path) {
       setMappingInfo(null);
+      invoke("load_mapping_file", { path: "" }).catch(() => {});
       return;
     }
     let cancelled = false;
@@ -357,28 +371,38 @@ export function App() {
         : "light"
       : settings.themeMode;
 
-  // 将最终解析的主题写入 HTML 根节点的 data-theme 属性以激活对应 CSS 主题变量
+  // 将最终解析的主题写入 HTML 根节点的 data-theme 属性，并同步原生窗口主题（使 Windows 标题栏跟随深/浅色）
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", resolvedTheme);
-  }, [resolvedTheme]);
+    invoke("set_window_theme", { theme: settings.themeMode }).catch(() => {});
+  }, [resolvedTheme, settings.themeMode]);
 
-  // 将工作区设置、别名、历史、折叠规则及标签分屏布局自动持久化到 localStorage
+  // 将工作区状态防抖（400ms）持久化到 localStorage，并在窗口关闭前兜底刷盘，避免拖拽分屏/列宽时高频同步序列化
   useEffect(() => {
-    try {
-      const payload: PersistedState = {
-        settings,
-        aliases,
-        history,
-        foldRules,
-        tabs,
-        panes,
-        activeTabId,
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // 忽略浏览器本地存储配额超限等写入异常
-    }
-  }, [settings, aliases, history, foldRules, tabs, panes, activeTabId]);
+    const persist = () => {
+      try {
+        const payload: PersistedState = {
+          settings,
+          aliases,
+          history,
+          foldRules,
+          highlightRules,
+          tabs,
+          panes,
+          activeTabId,
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      } catch {
+        // 忽略浏览器本地存储配额超限等写入异常
+      }
+    };
+    const timer = window.setTimeout(persist, 400);
+    window.addEventListener("beforeunload", persist);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("beforeunload", persist);
+    };
+  }, [settings, aliases, history, foldRules, highlightRules, tabs, panes, activeTabId]);
 
   // 同步前端配置至 Rust 后端并订阅 ADB 设备列表实时变更事件
   useEffect(() => {
@@ -559,10 +583,20 @@ export function App() {
   // 注册全局快捷键（macOS Cmd / Windows·Linux Ctrl）：新建/关闭、查找、清屏、分屏、字号缩放与设置
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // 拦截 WebView2 / 浏览器默认 F5 刷新，避免误触丢失日志流与运行状态
+      if (e.key === "F5") {
+        e.preventDefault();
+        return;
+      }
       const meta = e.metaKey || e.ctrlKey;
       if (!meta) return;
 
       const key = e.key.toLowerCase();
+      if (key === "r" || key === "p") {
+        // 拦截 Ctrl/Cmd+R 页面刷新与 Ctrl/Cmd+P 打印弹窗
+        e.preventDefault();
+        return;
+      }
       if (key === "t") {
         e.preventDefault();
         createNewTab();
@@ -605,6 +639,15 @@ export function App() {
       } else if (key === "-") {
         e.preventDefault();
         setSettings((s) => ({ ...s, fontSize: Math.max(10, s.fontSize - 1) }));
+      } else if (key === "0") {
+        e.preventDefault();
+        setSettings((s) => ({ ...s, fontSize: 12 }));
+      } else if (/^[1-9]$/.test(key)) {
+        const idx = parseInt(key, 10) - 1;
+        if (idx < tabs.length) {
+          e.preventDefault();
+          setActiveTabId(tabs[idx].id);
+        }
       } else if (key === ",") {
         e.preventDefault();
         setShowSettingsModal(true);
@@ -613,6 +656,7 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    tabs,
     activeTab,
     activePane,
     paneStats,
@@ -667,7 +711,116 @@ export function App() {
     });
   };
 
+  // 监听窗口文件拖放事件：拖入 `.logcat`/`.json`/`.txt`/`.log` 文件直接导入并在新标签打开
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    getCurrentWebview()
+      .onDragDropEvent(async (ev) => {
+        if (ev.payload.type === "over") {
+          setIsDraggingFile(true);
+        } else if (ev.payload.type === "leave") {
+          setIsDraggingFile(false);
+        } else if (ev.payload.type === "drop") {
+          setIsDraggingFile(false);
+          const paths = ev.payload.paths.filter((p) =>
+            /\.(logcat|json|txt|log)$/i.test(p)
+          );
+          for (const p of paths) {
+            try {
+              const [, serial, filterHint] = await invoke<[DeviceInfo, string, string | null]>(
+                "import_logcat_file",
+                { filePath: p }
+              );
+              createNewTab(serial, filterHint || "", undefined);
+            } catch (e) {
+              setAppToast(t.toastActionFailed(String(e)));
+              window.setTimeout(() => setAppToast(null), 3500);
+            }
+          }
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [createNewTab, t]);
+
+  // 快捷导出/导入 JSON 配置备份（别名、折叠规则、高亮规则、收藏筛选与设置）
+  const handleExportConfig = async () => {
+    const path = await saveDialog({
+      defaultPath: `logcat-studio-config-${Date.now()}.json`,
+      filters: [{ name: "JSON Config", extensions: ["json"] }],
+    });
+    if (!path) return;
+    try {
+      const content = JSON.stringify(
+        {
+          version: 1,
+          settings,
+          aliases,
+          foldRules,
+          highlightRules,
+          favorites: history.filter((h) => h.starred),
+        },
+        null,
+        2
+      );
+      await invoke("write_text_file", { filePath: path, content });
+      setAppToast(t.configExportedToast);
+      window.setTimeout(() => setAppToast(null), 2500);
+    } catch (e) {
+      setAppToast(t.toastActionFailed(String(e)));
+      window.setTimeout(() => setAppToast(null), 3500);
+    }
+  };
+
+  const handleImportConfig = async () => {
+    const picked = await openDialog({
+      multiple: false,
+      filters: [{ name: "JSON Config", extensions: ["json"] }],
+    });
+    if (typeof picked !== "string") return;
+    try {
+      const raw = await invoke<string>("read_text_file", { filePath: picked });
+      const data = JSON.parse(raw);
+      if (data.settings && typeof data.settings === "object") {
+        setSettings((prev) => ({ ...prev, ...data.settings }));
+      }
+      if (data.aliases && typeof data.aliases === "object") {
+        setAliases((prev) => ({ ...prev, ...data.aliases }));
+      }
+      if (Array.isArray(data.foldRules)) {
+        setFoldRules(data.foldRules);
+      }
+      if (Array.isArray(data.highlightRules)) {
+        setHighlightRules(data.highlightRules);
+      }
+      if (Array.isArray(data.favorites)) {
+        setHistory((prev) => {
+          const map = new Map(prev.map((h) => [h.query, h]));
+          for (const fav of data.favorites) {
+            if (fav?.query && typeof fav.query === "string") {
+              map.set(fav.query, { ...fav, starred: true });
+            }
+          }
+          return Array.from(map.values()).slice(0, 60);
+        });
+      }
+      setAppToast(t.configImportedToast);
+      window.setTimeout(() => setAppToast(null), 2500);
+    } catch (e) {
+      setAppToast(t.toastActionFailed(String(e)));
+      window.setTimeout(() => setAppToast(null), 3500);
+    }
+  };
+
   const activeStats = activePane ? paneStats[activePane.id]?.evalRes : undefined;
+  const activeSelInfo = activePane ? paneSelections[activePane.id] : null;
+  const formatDeltaTime = (ms: number) =>
+    ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`;
   const activeColors =
     resolvedTheme === "dark" ? settings.darkColors : settings.lightColors;
 
@@ -685,14 +838,10 @@ export function App() {
 
   return (
     <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column" }}>
-      {/* 顶部标签栏（在 macOS 上融为一体化标题栏，Windows/Linux 上紧凑展示） */}
+      {/* 顶部标签栏（在 macOS 上融为一体化标题栏并挂载拖拽区，Windows/Linux 上保留原生标题栏避免冲突） */}
       <div
-        className={`app-tabbar ${
-          typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent)
-            ? "is-macos"
-            : ""
-        }`}
-        data-tauri-drag-region
+        className={`app-tabbar ${IS_MAC ? "is-macos" : ""}`}
+        {...(IS_MAC ? { "data-tauri-drag-region": "" } : {})}
       >
         <div className="tabs-scroll">
           {tabs.map((tab) => {
@@ -854,6 +1003,19 @@ export function App() {
                   aliases={aliases}
                   history={history}
                   foldRules={foldRules}
+                  highlightRules={highlightRules}
+                  onSelectionInfoChange={(pid, info) =>
+                    setPaneSelections((prev) => {
+                      const old = prev[pid];
+                      if (
+                        old?.count === info?.count &&
+                        old?.deltaMs === info?.deltaMs
+                      ) {
+                        return prev;
+                      }
+                      return { ...prev, [pid]: info };
+                    })
+                  }
                   onFocus={() =>
                     setTabs((prev) =>
                       prev.map((t) =>
@@ -903,9 +1065,17 @@ export function App() {
                     })
                   }
                   onSuggestionsUpdated={(pkgs) =>
-                    setSeenPackages((prev) =>
-                      Array.from(new Set([...prev, ...pkgs])).sort()
-                    )
+                    setSeenPackages((prev) => {
+                      let hasNew = false;
+                      for (const pkg of pkgs) {
+                        if (!prev.includes(pkg)) {
+                          hasNew = true;
+                          break;
+                        }
+                      }
+                      if (!hasNew) return prev;
+                      return Array.from(new Set([...prev, ...pkgs])).sort();
+                    })
                   }
                 />
               );
@@ -931,6 +1101,11 @@ export function App() {
         </div>
 
         <div className="status-group">
+          {activeSelInfo && activeSelInfo.count >= 2 && (
+            <span style={{ color: "var(--accent)", fontWeight: 600 }}>
+              {t.selectionDeltaStats(activeSelInfo.count, formatDeltaTime(activeSelInfo.deltaMs))}
+            </span>
+          )}
           {activeStats && (
             <>
               <span>
@@ -1000,13 +1175,42 @@ export function App() {
           t={t}
           settings={settings}
           foldRules={foldRules}
+          highlightRules={highlightRules}
           onSaveSettings={setSettings}
           onSaveFoldRules={setFoldRules}
+          onSaveHighlightRules={setHighlightRules}
+          onExportConfig={handleExportConfig}
+          onImportConfig={handleImportConfig}
           onClose={() => setShowSettingsModal(false)}
         />
       )}
 
-      {showWifiModal && <WifiAdbModal t={t} onClose={() => setShowWifiModal(false)} />}
+      {showWifiModal && (
+        <WifiAdbModal t={t} devices={devices} onClose={() => setShowWifiModal(false)} />
+      )}
+
+      {isDraggingFile && <div className="drop-overlay">{t.dropFileHint}</div>}
+
+      {appToast && (
+        <div
+          role="status"
+          style={{
+            position: "fixed",
+            bottom: 34,
+            left: "50%",
+            transform: "translateX(-50%)",
+            padding: "6px 14px",
+            borderRadius: 6,
+            background: "var(--bg-elevated)",
+            border: "1px solid var(--border-strong)",
+            boxShadow: "var(--shadow-popup)",
+            fontSize: 12,
+            zIndex: 1500,
+          }}
+        >
+          {appToast}
+        </div>
+      )}
 
       {screenshotData && (
         <ScreenshotModal

@@ -224,8 +224,11 @@ export const QueryBar: React.FC<QueryBarProps> = ({
             syncScroll();
           }}
           onKeyDown={(e) => {
-            // Ctrl + Space 手动强制唤起自动补全
-            if (e.ctrlKey && e.code === "Space") {
+            // Ctrl + Space / Ctrl + Shift + Space / Alt + / 唤起自动补全（备用快捷键避开 Windows 中文输入法冲突）
+            if (
+              (e.ctrlKey && e.code === "Space") ||
+              (e.altKey && e.key === "/")
+            ) {
               e.preventDefault();
               setCursorPos(e.currentTarget.selectionStart ?? query.length);
               setShowAuto(true);

@@ -15,12 +15,15 @@ import {
   DisplayRow,
   FoldRule,
   FormattingOptions,
+  HighlightRule,
   LogColorScheme,
   LogEntry,
   MarkerTick,
   PackageAliases,
+  SelectionInfo,
 } from "../types";
 import { I18nMessages } from "../i18n";
+import { copyText } from "../utils/clipboard";
 import {
   extractFirstJsonPayload,
   formatLogEntryAsText,
@@ -105,6 +108,16 @@ interface LogViewportProps {
   onTimelineAnchor?: (timestampSec: number, timestampNanos: number) => void;
   /** 右键触发“同步所有面板到此时间点”的回调 */
   onSyncAllToTimestamp?: (timestampSec: number, timestampNanos: number) => void;
+  /** 自定义关键词高亮规则 */
+  highlightRules?: HighlightRule[];
+  /** 已添加书签的日志条目 ID 集合 */
+  bookmarkedIds?: number[];
+  /** 切换某条日志的书签状态 */
+  onToggleBookmark?: (entryId: number) => void;
+  /** 选中行变化回调（用于详情检查器与状态栏 Δ Time 测量） */
+  onSelectionChange?: (entry: LogEntry | null, info: SelectionInfo | null) => void;
+  /** 双击某条日志打开详情检查器 */
+  onOpenDetail?: (entry: LogEntry) => void;
 }
 
 /** 右键上下文菜单定位及关联日志行信息 */
@@ -159,6 +172,11 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   canSyncTimeline = false,
   onTimelineAnchor,
   onSyncAllToTimestamp,
+  highlightRules = [],
+  bookmarkedIds = [],
+  onToggleBookmark,
+  onSelectionChange,
+  onOpenDetail,
 }) => {
   const scrollParentRef = useRef<HTMLDivElement>(null);
   const colHeaderRef = useRef<HTMLDivElement>(null);
@@ -171,10 +189,8 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   const cacheResetKeyRef = useRef(cacheResetKey);
   cacheResetKeyRef.current = cacheResetKey;
 
-  /** 用于在切片加载完成或需要重绘时触发视图刷新 */
+  /** 用于在切片加载完成或需要重绘、驱动下一轮缺失切片检查时触发刷新（合并避免双 tick 冗余 effect） */
   const [renderTick, setRenderTick] = useState(0);
-  /** 用于在部分批次未取满或请求完成后驱动下一轮缺失切片检查 */
-  const [fetchTick, setFetchTick] = useState(0);
   /** 多行选区的起始锚点行索引与结束行索引 */
   const [selAnchor, setSelAnchor] = useState<number | null>(null);
   const [selEnd, setSelEnd] = useState<number | null>(null);
@@ -185,6 +201,8 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   /** 上一次发出时间轴锚点广播的时间戳，用于 80ms 节流 */
   const lastSyncEmitRef = useRef<number>(0);
   const prevResetKeyRef = useRef(cacheResetKey);
+  /** 待在 effect 中同步应用的缓存复位/选区前移指令，避免在 useMemo 渲染阶段调用 setState */
+  const pendingSelShiftRef = useRef<{ reset: boolean; evict: number }>({ reset: false, evict: 0 });
 
   /** 规范化后的当前选中行闭区间 [start, end] */
   const selectedRange = useMemo(() => {
@@ -202,13 +220,13 @@ export const LogViewport: React.FC<LogViewportProps> = ({
       prevResetKeyRef.current = cacheResetKey;
       cacheRef.current.clear();
       inflightRef.current.clear();
-      setSelAnchor(null);
-      setSelEnd(null);
+      pendingSelShiftRef.current = { reset: true, evict: 0 };
     } else if (frontEvicted > 1_000_000_000) {
       // 超大值哨兵代表全量失效（如缓冲区彻底重建），直接清空缓存
       cacheRef.current.clear();
+      pendingSelShiftRef.current = { reset: true, evict: 0 };
     } else if (frontEvicted > 0 && cacheRef.current.size > 0) {
-      // 环形缓冲区头部淘汰了 frontEvicted 行，将现有缓存键与选区索引同步前移对齐
+      // 环形缓冲区头部淘汰了 frontEvicted 行，将现有缓存键同步前移对齐
       const shifted = new Map<number, DisplayRow>();
       cacheRef.current.forEach((val, idx) => {
         if (idx >= frontEvicted) {
@@ -216,13 +234,29 @@ export const LogViewport: React.FC<LogViewportProps> = ({
         }
       });
       cacheRef.current = shifted;
-      setSelAnchor((a) => (a !== null && a >= frontEvicted ? a - frontEvicted : null));
-      setSelEnd((e) => (e !== null && e >= frontEvicted ? e - frontEvicted : null));
+      pendingSelShiftRef.current = { reset: false, evict: frontEvicted };
+    } else {
+      pendingSelShiftRef.current = { reset: false, evict: 0 };
     }
     for (let i = 0; i < tailEntries.length; i++) {
       cacheRef.current.set(tailStartIndex + i, tailEntries[i]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [evalVersion, cacheResetKey]);
+
+  // 将选区复位/前移移入 effect，严格遵循 React 渲染纯度约束
+  useEffect(() => {
+    const pending = pendingSelShiftRef.current;
+    if (pending.reset) {
+      setSelAnchor(null);
+      setSelEnd(null);
+      pendingSelShiftRef.current = { reset: false, evict: 0 };
+    } else if (pending.evict > 0) {
+      const evict = pending.evict;
+      setSelAnchor((a) => (a !== null && a >= evict ? a - evict : null));
+      setSelEnd((e) => (e !== null && e >= evict ? e - evict : null));
+      pendingSelShiftRef.current = { reset: false, evict: 0 };
+    }
   }, [evalVersion, cacheResetKey]);
 
   const showToast = (msg: string) => {
@@ -290,7 +324,6 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     const capturedResetKey = cacheResetKey;
     for (const base of blocksToFetch) {
       inflightRef.current.add(base);
-      const expectedLimit = Math.min(SLICE_BATCH, filteredCount - base);
       invoke<DisplayRow[]>("get_pane_slice", {
         paneId,
         streamKey,
@@ -304,18 +337,16 @@ export const LogViewport: React.FC<LogViewportProps> = ({
             cacheRef.current.set(base + idx, row);
           });
           setRenderTick((t) => t + 1);
-          // 若返回行数少于预期（例如恰好遇到尾部增长），触发下一轮检查补全
-          if (rows.length < expectedLimit) {
-            setFetchTick((t) => t + 1);
-          }
         })
         .finally(() => {
           inflightRef.current.delete(base);
-          setFetchTick((t) => t + 1);
+          if (capturedResetKey === cacheResetKeyRef.current) {
+            setRenderTick((t) => t + 1);
+          }
         });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visKey, filteredCount, streamKey, paneId, cacheResetKey, evalVersion, fetchTick, renderTick]);
+  }, [visKey, filteredCount, streamKey, paneId, cacheResetKey, evalVersion, renderTick]);
 
   // 开启自动滚动时，随着日志数量变化自动贴底
   useEffect(() => {
@@ -369,11 +400,83 @@ export const LogViewport: React.FC<LogViewportProps> = ({
 
     if (rows.length === 0) return;
     const text = rows.map((r) => formatLogEntryAsText(r.entry, formatting)).join("\n");
-    await navigator.clipboard.writeText(text);
+    await copyText(text);
     showToast(t.toastCopiedLines(rows.length));
   }, [selectedRange, streamKey, paneId, formatting, t]);
 
-  // 当用户未在浏览器中拖选原生文本时，拦截 Cmd/Ctrl+C 执行多行日志复制
+  // 预编译已启用的关键词高亮规则，避免逐行渲染重复构造 RegExp
+  const compiledHighlightRules = useMemo(() => {
+    const out: {
+      kind: HighlightRule["kind"];
+      lower: string;
+      regex: RegExp | null;
+      bgColor: string;
+    }[] = [];
+    for (const r of highlightRules) {
+      if (!r.enabled || !r.pattern.trim()) continue;
+      if (r.kind === "regex") {
+        try {
+          out.push({
+            kind: r.kind,
+            lower: "",
+            regex: new RegExp(r.pattern, "i"),
+            bgColor: r.bgColor,
+          });
+        } catch {
+          // 忽略非法高亮正则
+        }
+      } else {
+        out.push({
+          kind: r.kind,
+          lower: r.pattern.trim().toLowerCase(),
+          regex: null,
+          bgColor: r.bgColor,
+        });
+      }
+    }
+    return out;
+  }, [highlightRules]);
+
+  const bookmarkSet = useMemo(() => new Set(bookmarkedIds), [bookmarkedIds]);
+
+  const matchHighlightColor = useCallback(
+    (entry: LogEntry): string | null => {
+      if (entry.entryType !== "log" || compiledHighlightRules.length === 0) return null;
+      for (const r of compiledHighlightRules) {
+        if (r.kind === "tag" && entry.tag.toLowerCase() === r.lower) return r.bgColor;
+        if (r.kind === "message_contains" && entry.message.toLowerCase().includes(r.lower)) {
+          return r.bgColor;
+        }
+        if (r.kind === "regex" && r.regex && (r.regex.test(entry.message) || r.regex.test(entry.tag))) {
+          return r.bgColor;
+        }
+      }
+      return null;
+    },
+    [compiledHighlightRules]
+  );
+
+  // 当选区变化时，向父组件上报当前焦点条目及多选时间差（Δ Time）
+  useEffect(() => {
+    if (!onSelectionChange) return;
+    if (!selectedRange) {
+      onSelectionChange(null, null);
+      return;
+    }
+    const anchorRow = cacheRef.current.get(selEnd ?? selAnchor ?? selectedRange.start);
+    const startRow = cacheRef.current.get(selectedRange.start);
+    const endRow = cacheRef.current.get(selectedRange.end);
+    const count = selectedRange.end - selectedRange.start + 1;
+    let deltaMs = 0;
+    if (count >= 2 && startRow && endRow) {
+      const t1 = startRow.entry.timestampSec * 1000 + startRow.entry.timestampNanos / 1_000_000;
+      const t2 = endRow.entry.timestampSec * 1000 + endRow.entry.timestampNanos / 1_000_000;
+      deltaMs = Math.abs(t2 - t1);
+    }
+    onSelectionChange(anchorRow?.entry ?? startRow?.entry ?? null, { count, deltaMs });
+  }, [selectedRange, selAnchor, selEnd, evalVersion, renderTick, onSelectionChange]);
+
+  // 当用户未在浏览器中拖选原生文本时，拦截 Cmd/Ctrl+C 复制、Cmd/Ctrl+B 书签及上下方向键移动选中行
   const handleContainerKeyDown = (e: React.KeyboardEvent) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c") {
       const nativeSel = window.getSelection()?.toString() || "";
@@ -381,6 +484,31 @@ export const LogViewport: React.FC<LogViewportProps> = ({
         e.preventDefault();
         copySelectedRows();
       }
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+      if (onToggleBookmark && selAnchor !== null) {
+        const row = cacheRef.current.get(selEnd ?? selAnchor);
+        if (row) {
+          e.preventDefault();
+          onToggleBookmark(row.entry.id);
+        }
+      }
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (filteredCount <= 0) return;
+      e.preventDefault();
+      const cur = selEnd ?? selAnchor ?? (e.key === "ArrowDown" ? -1 : filteredCount);
+      const next = Math.max(0, Math.min(filteredCount - 1, cur + (e.key === "ArrowDown" ? 1 : -1)));
+      if (e.shiftKey && selAnchor !== null) {
+        setSelEnd(next);
+      } else {
+        setSelAnchor(next);
+        setSelEnd(next);
+      }
+      onAutoScrollChange(false);
+      virtualizer.scrollToIndex(next, { align: "auto" });
     }
   };
 
@@ -445,7 +573,16 @@ export const LogViewport: React.FC<LogViewportProps> = ({
       ctx.fillStyle = "#56a8f5";
       ctx.fillRect(0, Math.floor(y), 4, 2);
     }
-  }, [markers, findHitIndices, filteredCount]);
+    if (bookmarkSet.size > 0) {
+      ctx.fillStyle = "#38bdf8";
+      cacheRef.current.forEach((row, idx) => {
+        if (bookmarkSet.has(row.entry.id)) {
+          const y = (idx / filteredCount) * h;
+          ctx.fillRect(0, Math.floor(y), rect.width, 3);
+        }
+      });
+    }
+  }, [markers, findHitIndices, filteredCount, bookmarkSet, renderTick]);
 
   /** 编译用于高亮页内查找命中的正则表达式（外层包裹捕获组以便 split 保留匹配片段） */
   const findRegexCompiled = useMemo(() => {
@@ -488,7 +625,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
         // 打开外部编辑器失败时静默回退到复制剪贴板
       }
     }
-    await navigator.clipboard.writeText(clean);
+    await copyText(clean);
     showToast(t.toastCopied(clean));
   };
 
@@ -842,6 +979,8 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                   selectedRange !== null &&
                   vItem.index >= selectedRange.start &&
                   vItem.index <= selectedRange.end;
+                const hlColor = !isRowSelected ? matchHighlightColor(entry) : null;
+                const isBookmarked = bookmarkSet.has(entry.id);
 
                 return (
                   <div
@@ -856,6 +995,15 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                       width: formatting.softWrap ? "100%" : "max-content",
                       minWidth: "100%",
                       transform: `translateY(${vItem.start}px)`,
+                      ...(hlColor
+                        ? {
+                            background: `${hlColor}28`,
+                            boxShadow: `inset 3px 0 0 ${hlColor}`,
+                          }
+                        : undefined),
+                    }}
+                    onDoubleClick={() => {
+                      if (onOpenDetail) onOpenDetail(entry);
                     }}
                     onClick={(e) => {
                       if (e.shiftKey && selAnchor !== null) {
@@ -886,6 +1034,8 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                       });
                     }}
                   >
+                    {isBookmarked && <span className="bookmark-dot" title="Bookmark" />}
+
                     {formatting.showTimestamp && (
                       <span className="log-col log-col-ts">
                         {formatTimestamp(
@@ -1194,10 +1344,59 @@ export const LogViewport: React.FC<LogViewportProps> = ({
 
             <div className="popup-divider" />
 
+            {onToggleBookmark && (
+              <div
+                className="popup-item"
+                onClick={() => {
+                  onToggleBookmark(contextMenu.entry.id);
+                  setContextMenu(null);
+                }}
+              >
+                {bookmarkSet.has(contextMenu.entry.id)
+                  ? t.ctxRemoveBookmark
+                  : t.ctxToggleBookmark}
+              </div>
+            )}
+
             <div
               className="popup-item"
               onClick={() => {
-                navigator.clipboard.writeText(contextMenu.entry.message);
+                const ts = contextMenu.entry.timestampSec;
+                onUpdateQuery((q) => (q ? `${q.trim()} from:${ts}` : `from:${ts}`));
+                setContextMenu(null);
+              }}
+            >
+              {t.ctxTimeFrom}
+            </div>
+            <div
+              className="popup-item"
+              onClick={() => {
+                const ts = contextMenu.entry.timestampSec;
+                onUpdateQuery((q) => (q ? `${q.trim()} to:${ts}` : `to:${ts}`));
+                setContextMenu(null);
+              }}
+            >
+              {t.ctxTimeTo}
+            </div>
+            <div
+              className="popup-item"
+              onClick={() => {
+                const ts = contextMenu.entry.timestampSec;
+                onUpdateQuery((q) =>
+                  q ? `${q.trim()} from:${ts - 5} to:${ts + 5}` : `from:${ts - 5} to:${ts + 5}`
+                );
+                setContextMenu(null);
+              }}
+            >
+              {t.ctxTimeAround}
+            </div>
+
+            <div className="popup-divider" />
+
+            <div
+              className="popup-item"
+              onClick={() => {
+                copyText(contextMenu.entry.message).catch(() => {});
                 showToast(t.toastCopiedMsg);
                 setContextMenu(null);
               }}
@@ -1207,9 +1406,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
             <div
               className="popup-item"
               onClick={() => {
-                navigator.clipboard.writeText(
-                  formatLogEntryAsText(contextMenu.entry, formatting)
-                );
+                copyText(formatLogEntryAsText(contextMenu.entry, formatting)).catch(() => {});
                 showToast(t.toastCopiedLine);
                 setContextMenu(null);
               }}
@@ -1252,10 +1449,24 @@ export const LogViewport: React.FC<LogViewportProps> = ({
 };
 
 /**
- * 快速检测日志消息中是否可能包含 JSON 负载，再执行括号匹配提取，
- * 避免对大量普通纯文本日志产生额外解析开销。
+ * 按 entry.id 对 JSON 提取结果做有界 LRU 缓存（上限 500 条），
+ * 避免虚拟滚动每次重渲染都重复对可见行执行括号扫描 + JSON.parse + JSON.stringify。
  */
+const jsonPayloadCache = new Map<number, string | null>();
+const MAX_JSON_CACHE = 500;
+
 function useMemoMaybeJson(entry: LogEntry): string | null {
   if (!entry.message.includes("{") && !entry.message.includes("[")) return null;
-  return extractFirstJsonPayload(entry.message);
+  if (jsonPayloadCache.has(entry.id)) {
+    return jsonPayloadCache.get(entry.id) ?? null;
+  }
+  const parsed = extractFirstJsonPayload(entry.message);
+  jsonPayloadCache.set(entry.id, parsed);
+  if (jsonPayloadCache.size > MAX_JSON_CACHE) {
+    const oldestKey = jsonPayloadCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      jsonPayloadCache.delete(oldestKey);
+    }
+  }
+  return parsed;
 }

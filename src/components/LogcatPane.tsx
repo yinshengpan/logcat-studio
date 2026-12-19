@@ -11,7 +11,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { ChevronDown, ChevronUp, SlidersHorizontal, Wifi, X } from "lucide-react";
+import { Bookmark, ChevronDown, ChevronUp, Crosshair, FileText, SlidersHorizontal, Wifi, X } from "lucide-react";
 import {
   AppSettings,
   AutocompleteSuggestions,
@@ -21,10 +21,13 @@ import {
   FilterHistoryItem,
   FoldRule,
   FormattingOptions,
+  HighlightRule,
   LogColorScheme,
+  LogEntry,
   PackageAliases,
   PaneState,
   QueryEvalResult,
+  SelectionInfo,
   STANDARD_FORMATTING,
 } from "../types";
 import { I18nMessages } from "../i18n";
@@ -48,6 +51,7 @@ import {
 import { LogViewport } from "./LogViewport";
 import { QueryBar } from "./QueryBar";
 import { CrashSummaryDrawer } from "./CrashSummaryDrawer";
+import { LogDetailDrawer } from "./LogDetailDrawer";
 
 /** LogcatPane 组件属性 */
 interface LogcatPaneProps {
@@ -73,6 +77,10 @@ interface LogcatPaneProps {
   history: FilterHistoryItem[];
   /** 全局日志折叠规则列表 */
   foldRules: FoldRule[];
+  /** 全局关键词高亮规则列表 */
+  highlightRules?: HighlightRule[];
+  /** 向父组件上报当前窗格选区统计与时间差 */
+  onSelectionInfoChange?: (paneId: string, info: SelectionInfo | null) => void;
   /** 点击或交互当前窗格时设为焦点的回调 */
   onFocus: () => void;
   /** 更新当前窗格部分状态的回调 */
@@ -136,6 +144,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   aliases,
   history,
   foldRules,
+  highlightRules = [],
+  onSelectionInfoChange,
   onFocus,
   onUpdatePane,
   onSplit,
@@ -188,9 +198,21 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   /** 页内查找命中的所有过滤行索引及当前高亮游标位置 */
   const [findHits, setFindHits] = useState<number[]>([]);
   const [activeFindPos, setActiveFindPos] = useState(-1);
+  const [findError, setFindError] = useState<string | null>(null);
+  const lastFindSpecRef = useRef("");
   const [showFmtMenu, setShowFmtMenu] = useState(false);
+  const [fmtMenuPos, setFmtMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [showIoMenu, setShowIoMenu] = useState(false);
+  const [ioMenuPos, setIoMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const fmtMenuWrapRef = useRef<HTMLDivElement>(null);
+  const ioMenuWrapRef = useRef<HTMLDivElement>(null);
   const [isRecording, setIsRecording] = useState(false);
+  const [recordElapsedSec, setRecordElapsedSec] = useState(0);
+  const [recordLimitWarned, setRecordLimitWarned] = useState(false);
+  const [bookmarkedIds, setBookmarkedIds] = useState<number[]>([]);
+  const [bookmarkCursor, setBookmarkCursor] = useState(-1);
+  const [showDetailDrawer, setShowDetailDrawer] = useState(false);
+  const [selectedEntry, setSelectedEntry] = useState<LogEntry | null>(null);
   const [paneToast, setPaneToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   /** 展示窗格级 Toast 提示，4 秒后自动消失，并清理上一次残留定时器 */
@@ -247,8 +269,37 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     }
   }, [devices, pane.deviceSerial]);
 
-  // 当选中设备或 ADB 日志缓冲区配置变化时，启动或复用对应设备的后端日志流
+  // 录屏期间每秒更新计时器，并在接近 Android 默认 3 分钟上限（165s）时给出温和提醒
   useEffect(() => {
+    if (!isRecording) {
+      setRecordElapsedSec(0);
+      setRecordLimitWarned(false);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setRecordElapsedSec((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isRecording]);
+
+  useEffect(() => {
+    if (isRecording && recordElapsedSec >= 165 && !recordLimitWarned) {
+      setRecordLimitWarned(true);
+      showPaneToast(t.recordNearLimit);
+    }
+  }, [isRecording, recordElapsedSec, recordLimitWarned, t]);
+
+  const formatRecordTimer = (sec: number) => {
+    const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+    const ss = String(sec % 60).padStart(2, "0");
+    return `${mm}:${ss}`;
+  };
+
+  /** 当选中设备或 ADB 日志缓冲区配置变化时，启动或复用对应设备的后端日志流并重置折叠展开态 */
+  useEffect(() => {
+    setExpandedFoldIds([]);
+    setBookmarkedIds([]);
+    setSelectedEntry(null);
     if (!pane.deviceSerial) {
       setStreamKey("");
       return;
@@ -386,6 +437,35 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     };
   }, [streamKey, pane.isPaused, runSync]);
 
+  // 当查询包含 age: 时间窗过滤且未暂停时，每秒驱动一次重算，确保日志静默时过期条目也会自动移出视图
+  const hasAgeFilter = useMemo(
+    () => /(?:^|[\s(|&-])age:/i.test(pane.query),
+    [pane.query]
+  );
+  useEffect(() => {
+    if (!streamKey || !hasAgeFilter || pane.isPaused) return;
+    const timer = window.setInterval(() => {
+      runSync();
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [streamKey, hasAgeFilter, pane.isPaused, runSync]);
+
+  // 点击外部区域时自动关闭工具栏的格式化 / 导入导出菜单
+  useEffect(() => {
+    if (!showFmtMenu && !showIoMenu) return;
+    const onDocDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (showFmtMenu && fmtMenuWrapRef.current && !fmtMenuWrapRef.current.contains(target)) {
+        setShowFmtMenu(false);
+      }
+      if (showIoMenu && ioMenuWrapRef.current && !ioMenuWrapRef.current.contains(target)) {
+        setShowIoMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [showFmtMenu, showIoMenu]);
+
   // 定时（每 3.5 秒）拉取当前流的 Tag/包名/进程名自动补全候选词
   useEffect(() => {
     if (!streamKey) return;
@@ -402,13 +482,18 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     return () => window.clearInterval(timer);
   }, [streamKey]);
 
-  // 执行页内查找（Cmd+F）：关键词、正则/大小写选项或日志评估结果变化时防抖 100ms 查询后端命中行
+  // 执行页内查找（Cmd/Ctrl+F）：仅在查找参数本身变化时重置光标并跳至首条匹配；
+  // 实时日志（evalVersion）刷新时仅更新命中数与钳制游标，避免不断抢占用户滚动位置。
   useEffect(() => {
     if (!pane.findOpen || !pane.findQuery || !streamKey) {
+      lastFindSpecRef.current = "";
       setFindHits([]);
       setActiveFindPos(-1);
+      setFindError(null);
       return;
     }
+    const spec = `${streamKey}|${pane.findQuery}|${pane.findRegex}|${pane.findCaseSensitive}`;
+    const specChanged = spec !== lastFindSpecRef.current;
     const t = window.setTimeout(() => {
       invoke<number[]>("find_in_pane", {
         paneId: pane.id,
@@ -418,13 +503,27 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
         caseSensitive: pane.findCaseSensitive,
       })
         .then((hits) => {
+          setFindError(null);
           setFindHits(hits);
-          setActiveFindPos(hits.length > 0 ? 0 : -1);
-          if (hits.length > 0) {
-            setScrollToReq({ index: hits[0], nonce: Date.now() });
+          if (specChanged) {
+            lastFindSpecRef.current = spec;
+            setActiveFindPos(hits.length > 0 ? 0 : -1);
+            if (hits.length > 0) {
+              setScrollToReq({ index: hits[0], nonce: Date.now() });
+            }
+          } else {
+            setActiveFindPos((pos) => {
+              if (hits.length === 0) return -1;
+              if (pos < 0) return 0;
+              return Math.min(pos, hits.length - 1);
+            });
           }
         })
-        .catch(() => setFindHits([]));
+        .catch((err) => {
+          setFindHits([]);
+          setActiveFindPos(-1);
+          setFindError(String(err));
+        });
     }, 100);
     return () => window.clearTimeout(t);
   }, [
@@ -473,15 +572,30 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     };
   }, [showCrashPanel, streamKey, pane.id, evalVersion]);
 
-  /** 在当前过滤结果中循环跳转到上一条或下一条异常堆栈首行 */
-  const jumpStackTrace = (delta: number) => {
-    const list = evalRes.stacktraceIndices;
-    if (list.length === 0) return;
-    let nextPos = stackCursor + delta;
-    if (nextPos < 0) nextPos = list.length - 1;
-    if (nextPos >= list.length) nextPos = 0;
-    setStackCursor(nextPos);
-    setScrollToReq({ index: list[nextPos], nonce: Date.now() });
+  /** 在当前过滤结果中通过后端全量缓存循环跳转到上一条或下一条异常堆栈首行 */
+  const jumpStackTrace = async (delta: number) => {
+    if (!streamKey) return;
+    try {
+      const nextIdx = await invoke<number | null>("find_next_stacktrace", {
+        paneId: pane.id,
+        fromIndex: stackCursor,
+        delta,
+      });
+      if (nextIdx !== null && nextIdx !== undefined) {
+        setStackCursor(nextIdx);
+        setScrollToReq({ index: nextIdx, nonce: Date.now() });
+      }
+    } catch {
+      // 回退到局部缓存的 stacktraceIndices
+      const list = evalRes.stacktraceIndices;
+      if (list.length === 0) return;
+      const idx =
+        delta >= 0
+          ? list.find((i) => i > stackCursor) ?? list[0]
+          : [...list].reverse().find((i) => i < stackCursor) ?? list[list.length - 1];
+      setStackCursor(idx);
+      setScrollToReq({ index: idx, nonce: Date.now() });
+    }
   };
 
   /** 清空当前窗格视图（同时根据全局设置决定是否执行 `adb logcat -c` 清除设备端环形日志） */
@@ -615,7 +729,12 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     if (!isLiveDeviceOnline || !pane.deviceSerial) return;
     if (!isRecording) {
       try {
-        await invoke("start_screen_record", { serial: pane.deviceSerial });
+        await invoke("start_screen_record", {
+          serial: pane.deviceSerial,
+          size: settings.recordSize?.trim() || null,
+          bitRate: settings.recordBitRateMb ? settings.recordBitRateMb * 1_000_000 : null,
+          showTouches: Boolean(settings.recordShowTouches),
+        });
         setIsRecording(true);
       } catch (e) {
         showPaneToast(t.toastActionFailed(`Screenrecord: ${e}`));
@@ -626,13 +745,14 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
         defaultPath: `recording-${Date.now()}.mp4`,
         filters: [{ name: "MP4 Video", extensions: ["mp4"] }],
       });
-      if (savePath) {
-        try {
-          await invoke("stop_screen_record", {
-            serial: pane.deviceSerial,
-            savePath,
-          });
-        } catch (e) {
+      // 无论用户点击保存还是取消，都必须通知后端停止设备端 screenrecord 并删除临时文件，防止进程泄漏
+      try {
+        await invoke("stop_screen_record", {
+          serial: pane.deviceSerial,
+          savePath: savePath || null,
+        });
+      } catch (e) {
+        if (savePath) {
           showPaneToast(t.toastActionFailed(`Save recording: ${e}`));
         }
       }
@@ -663,12 +783,12 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     });
   };
 
-  /** 导入外部 `.logcat` / `.json` 日志文件作为离线设备流并切换当前窗格 */
+  /** 导入外部 `.logcat` / `.json` / `.txt` / `.log` 日志文件作为离线设备流并切换当前窗格 */
   const handleImport = async () => {
     setShowIoMenu(false);
     const picked = await openDialog({
       multiple: false,
-      filters: [{ name: "Android Studio Logcat", extensions: ["logcat", "json"] }],
+      filters: [{ name: "Logcat Files", extensions: ["logcat", "json", "txt", "log"] }],
     });
     if (typeof picked !== "string") return;
     try {
@@ -681,6 +801,83 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       showPaneToast(t.toastActionFailed(`Import: ${e}`));
     }
   };
+
+  /** 一键拉取当前设备前台焦点应用包名并应用为 `package:<pkg>` 过滤 */
+  const handleFilterForegroundApp = async () => {
+    if (!isLiveDeviceOnline || !pane.deviceSerial) return;
+    try {
+      const pkg = await invoke<string>("get_foreground_package", {
+        serial: pane.deviceSerial,
+      });
+      onUpdatePane({ query: `package:${pkg}` });
+      showPaneToast(t.foregroundAppSet(pkg));
+    } catch (e) {
+      showPaneToast(t.toastActionFailed(String(e)));
+    }
+  };
+
+  /** 切换当前窗格某条日志的书签状态 */
+  const handleToggleBookmark = useCallback((entryId: number) => {
+    setBookmarkedIds((prev) =>
+      prev.includes(entryId) ? prev.filter((id) => id !== entryId) : [...prev, entryId].sort((a, b) => a - b)
+    );
+  }, []);
+
+  /** 通过后端二分/位置查找跳转到上/下一个书签行 */
+  const jumpBookmark = async (delta: number) => {
+    if (!streamKey || bookmarkedIds.length === 0) return;
+    const sorted = [...bookmarkedIds].sort((a, b) => a - b);
+    let nextPos = bookmarkCursor + delta;
+    if (nextPos < 0) nextPos = sorted.length - 1;
+    if (nextPos >= sorted.length) nextPos = 0;
+    const targetId = sorted[nextPos];
+    setBookmarkCursor(nextPos);
+    // 在当前可见切片缓存中查找目标 ID 对应索引（通过 get_pane_slice 兜底全量定位）
+    try {
+      const total = evalRes.filteredCount;
+      const chunk = 500;
+      for (let off = 0; off < total; off += chunk) {
+        const rows = await invoke<{ entry: LogEntry }[]>("get_pane_slice", {
+          paneId: pane.id,
+          streamKey,
+          offset: off,
+          limit: chunk,
+        });
+        const hit = rows.findIndex((r) => r.entry.id === targetId);
+        if (hit !== -1) {
+          setScrollToReq({ index: off + hit, nonce: Date.now() });
+          return;
+        }
+      }
+    } catch {
+      // 忽略瞬时定位错误
+    }
+  };
+
+  /** 快捷级别筛选芯片互斥切换：All / W+ / E+ / Crash */
+  const applyQuickLevel = (mode: "all" | "warn" | "error" | "crash") => {
+    const cleaned = pane.query
+      .replace(/(^|\s)(?:level|lvl)[=~]?:[^\s()&|]+/gi, " ")
+      .replace(/(^|\s)is:crash(?=\s|$)/gi, " ")
+      .trim()
+      .replace(/\s+/g, " ");
+    const token =
+      mode === "warn"
+        ? "level:warn"
+        : mode === "error"
+          ? "level:error"
+          : mode === "crash"
+            ? "is:crash"
+            : "";
+    onUpdatePane({ query: token ? (cleaned ? `${cleaned} ${token}` : token) : cleaned });
+  };
+
+  const activeQuickLevel = useMemo(() => {
+    if (/(?:^|\s)is:crash(?:\s|$)/i.test(pane.query)) return "crash";
+    if (/(?:^|\s)(?:level|lvl):(?:e|error)(?:\s|$)/i.test(pane.query)) return "error";
+    if (/(?:^|\s)(?:level|lvl):(?:w|warn|warning)(?:\s|$)/i.test(pane.query)) return "warn";
+    return "all";
+  }, [pane.query]);
 
   // 检测当前查询语句中激活的包名别名，用于高亮顶部快捷别名芯片
   const activeAliasInQuery = useMemo(() => {
@@ -750,7 +947,15 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           <select
             className="ij-select"
             value={pane.deviceSerial}
-            onChange={(e) => onUpdatePane({ deviceSerial: e.target.value, minEntryId: 0 })}
+            onChange={(e) => {
+              setExpandedFoldIds([]);
+              onUpdatePane({
+                deviceSerial: e.target.value,
+                minEntryId: 0,
+                isPaused: false,
+                pausedMaxId: null,
+              });
+            }}
           >
             {devices.length === 0 && <option value="">{t.noDevices}</option>}
             {devices.map((d) => (
@@ -761,6 +966,23 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
               </option>
             ))}
           </select>
+
+          {isOfflineFile && selectedDevice && (
+            <button
+              className="icon-btn"
+              title={t.removeOfflineTitle}
+              onClick={async () => {
+                const serialToRemove = selectedDevice.serial;
+                try {
+                  await invoke("remove_offline_device", { serial: serialToRemove });
+                } catch (e) {
+                  showPaneToast(t.toastActionFailed(String(e)));
+                }
+              }}
+            >
+              <X size={13} />
+            </button>
+          )}
 
           <button
             className="icon-btn"
@@ -801,11 +1023,42 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           <button
             className="icon-btn"
             style={{ width: 20, height: 20 }}
+            title={t.foregroundAppTip}
+            disabled={!isLiveDeviceOnline}
+            onClick={handleFilterForegroundApp}
+          >
+            <Crosshair size={12} />
+          </button>
+
+          <button
+            className="icon-btn"
+            style={{ width: 20, height: 20 }}
             title={t.configureAliasesTip}
             onClick={onOpenAliasesModal}
           >
             <SlidersHorizontal size={12} />
           </button>
+        </div>
+
+        {/* 快捷级别芯片条：All / W+ / E+ / Crash */}
+        <div className="quick-level-group">
+          {(
+            [
+              { id: "all", label: t.quickAll },
+              { id: "warn", label: "W+" },
+              { id: "error", label: "E+" },
+              { id: "crash", label: "Crash" },
+            ] as const
+          ).map((lv) => (
+            <button
+              key={lv.id}
+              className={`alias-chip ${activeQuickLevel === lv.id ? "active" : ""}`}
+              style={{ padding: "0 5px", fontSize: 11 }}
+              onClick={() => applyQuickLevel(lv.id)}
+            >
+              {lv.label}
+            </button>
+          ))}
         </div>
 
         <QueryBar
@@ -915,6 +1168,29 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             )}
           </button>
 
+          <button
+            className={`icon-btn ${showDetailDrawer ? "active" : ""}`}
+            title={t.detailInspectorBtn}
+            onClick={() => setShowDetailDrawer((v) => !v)}
+          >
+            <FileText size={14} />
+          </button>
+
+          <button
+            className="icon-btn"
+            style={{ position: "relative" }}
+            title={t.nextBookmarkTip}
+            disabled={bookmarkedIds.length === 0}
+            onClick={() => jumpBookmark(1)}
+          >
+            <Bookmark size={14} />
+            {bookmarkedIds.length > 0 && (
+              <span className="toolbar-badge" style={{ background: "#0284c7" }}>
+                {bookmarkedIds.length > 99 ? "99+" : bookmarkedIds.length}
+              </span>
+            )}
+          </button>
+
           <div className="toolbar-sep" />
 
           <button
@@ -932,21 +1208,26 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             <SoftWrapIcon />
           </button>
 
-          <div style={{ position: "relative" }}>
+          <div ref={fmtMenuWrapRef} style={{ position: "relative" }}>
             <button
               className={`icon-btn ${showFmtMenu ? "active" : ""}`}
               title={t.formattingOptions}
-              onClick={() => {
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                setFmtMenuPos({
+                  left: Math.min(rect.right + 4, window.innerWidth - 220),
+                  top: Math.min(rect.top, window.innerHeight - 130),
+                });
                 setShowFmtMenu((v) => !v);
                 setShowIoMenu(false);
               }}
             >
               <FormattingIcon />
             </button>
-            {showFmtMenu && (
+            {showFmtMenu && fmtMenuPos && (
               <div
                 className="popup-menu"
-                style={{ position: "fixed", left: 38, marginTop: -24, width: 210 }}
+                style={{ position: "fixed", left: fmtMenuPos.left, top: fmtMenuPos.top, width: 210 }}
               >
                 <div
                   className="popup-item"
@@ -1017,28 +1298,36 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
 
           <button
             className={`icon-btn ${isRecording ? "active" : ""}`}
-            title={isRecording ? t.stopRecordScreen : t.recordScreen}
+            title={isRecording ? `${t.stopRecordScreen} (${formatRecordTimer(recordElapsedSec)})` : t.recordScreen}
             disabled={!isLiveDeviceOnline}
             onClick={handleToggleRecord}
           >
             <RecordIcon recording={isRecording} />
           </button>
+          {isRecording && (
+            <div className="rec-timer-pill mono">{formatRecordTimer(recordElapsedSec)}</div>
+          )}
 
-          <div style={{ position: "relative" }}>
+          <div ref={ioMenuWrapRef} style={{ position: "relative" }}>
             <button
               className={`icon-btn ${showIoMenu ? "active" : ""}`}
               title={t.exportImport}
-              onClick={() => {
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                setIoMenuPos({
+                  left: Math.min(rect.right + 4, window.innerWidth - 250),
+                  top: Math.min(rect.top, window.innerHeight - 140),
+                });
                 setShowIoMenu((v) => !v);
                 setShowFmtMenu(false);
               }}
             >
               <ExportImportIcon />
             </button>
-            {showIoMenu && (
+            {showIoMenu && ioMenuPos && (
               <div
                 className="popup-menu"
-                style={{ position: "fixed", left: 38, marginTop: -24, width: 240 }}
+                style={{ position: "fixed", left: ioMenuPos.left, top: ioMenuPos.top, width: 240 }}
               >
                 <div
                   className={`popup-item ${
@@ -1075,7 +1364,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             <div className="find-bar">
               <input
                 ref={findInputRef}
-                className="find-input mono"
+                className={`find-input mono ${findError ? "has-error" : ""}`}
+                title={findError || undefined}
                 placeholder={t.findPlaceholder}
                 value={pane.findQuery}
                 onChange={(e) => onUpdatePane({ findQuery: e.target.value })}
@@ -1232,7 +1522,31 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
                 : undefined
             }
             onSyncAllToTimestamp={onEmitTimelineAnchor}
+            highlightRules={highlightRules}
+            bookmarkedIds={bookmarkedIds}
+            onToggleBookmark={handleToggleBookmark}
+            onSelectionChange={(entry, info) => {
+              setSelectedEntry(entry);
+              if (onSelectionInfoChange) onSelectionInfoChange(pane.id, info);
+            }}
+            onOpenDetail={(entry) => {
+              setSelectedEntry(entry);
+              setShowDetailDrawer(true);
+            }}
           />
+
+          {/* 单行日志详情检查器抽屉 */}
+          {showDetailDrawer && (
+            <LogDetailDrawer
+              t={t}
+              entry={selectedEntry}
+              timestampFormat={pane.formatting.timestampFormat}
+              externalEditorCmd={settings.externalEditorCmd}
+              projectRoot={settings.projectRoot || ""}
+              onShowToast={showPaneToast}
+              onClose={() => setShowDetailDrawer(false)}
+            />
+          )}
 
           {/* 非模态崩溃 / ANR 汇总抽屉面板（支持点击直达对应日志行与 R8 还原） */}
           {showCrashPanel && (
