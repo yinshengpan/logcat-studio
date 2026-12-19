@@ -1,12 +1,11 @@
 /**
  * @file 轻量更新检查工具
- * 通过 GitHub Releases API 查询最新正式版本，仅提示用户前往下载页手动安装（无自动下载/安装、无需签名密钥）。
+ * 通过 GitHub `releases/latest` 重定向查询最新正式版本，仅提示用户前往下载页手动安装（无自动下载/安装、无需签名密钥）。
  */
+import { invoke } from "@tauri-apps/api/core";
 
 /** GitHub 仓库标识 */
 export const GITHUB_REPO = "yinshengpan/logcat-studio";
-/** 最新 Release 查询接口 */
-export const LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 /** Release 列表页（兜底下载页） */
 export const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases`;
 
@@ -58,46 +57,35 @@ export function compareVersions(a: string, b: string): number {
 }
 
 /**
- * 校验并提取 GitHub Release 响应；草稿与预发布版本一律忽略。
- * @param data API 返回的 JSON
- * @returns 合法的最新版本信息，否则 `null`
+ * 由 Release tag 构造最新版本信息；tag 非法（如非版本号）时返回 `null`。
+ * @param tag 例如 `v0.2.0`
  */
-export function parseLatestRelease(data: unknown): LatestRelease | null {
-  if (!data || typeof data !== "object") return null;
-  const d = data as Record<string, unknown>;
-  if (d.draft === true || d.prerelease === true) return null;
-  if (typeof d.tag_name !== "string" || parseVersion(d.tag_name).length === 0) return null;
-  const url =
-    typeof d.html_url === "string" && d.html_url.startsWith(`https://github.com/${GITHUB_REPO}/`)
-      ? d.html_url
-      : RELEASES_PAGE_URL;
-  return { version: d.tag_name.trim().replace(/^v/i, ""), url };
+export function releaseFromTag(tag: string | null | undefined): LatestRelease | null {
+  if (!tag || parseVersion(tag).length === 0) return null;
+  const t = tag.trim();
+  return {
+    version: t.replace(/^v/i, ""),
+    url: `${RELEASES_PAGE_URL}/tag/${encodeURIComponent(t)}`,
+  };
 }
 
 /**
- * 查询 GitHub 最新 Release 并与当前版本比较。
+ * 通过后端查询 GitHub 最新正式版并与当前版本比较（后端走 `releases/latest` 重定向，不受 API 限流影响）。
+ * 仓库尚无 Release 时视为已是最新。
  * @param current 当前应用版本
- * @param timeoutMs 请求超时毫秒数
- * @throws 网络失败、限流或响应非法时抛出错误
+ * @throws 网络失败或响应非法时抛出错误
  */
-export async function checkForUpdate(current: string, timeoutMs = 8000): Promise<UpdateCheckResult> {
-  const ctrl = new AbortController();
-  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const resp = await fetch(LATEST_RELEASE_API, {
-      headers: { Accept: "application/vnd.github+json" },
-      signal: ctrl.signal,
-    });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const latest = parseLatestRelease(await resp.json());
-    if (!latest) throw new Error("Invalid release response");
-    return {
-      hasUpdate: compareVersions(latest.version, current) > 0,
-      current,
-      latest: latest.version,
-      url: latest.url,
-    };
-  } finally {
-    window.clearTimeout(timer);
+export async function checkForUpdate(current: string): Promise<UpdateCheckResult> {
+  const tag = await invoke<string | null>("fetch_latest_release_tag");
+  if (tag === null) {
+    return { hasUpdate: false, current, latest: current, url: RELEASES_PAGE_URL };
   }
+  const latest = releaseFromTag(tag);
+  if (!latest) throw new Error(`Unrecognized release tag: ${tag}`);
+  return {
+    hasUpdate: compareVersions(latest.version, current) > 0,
+    current,
+    latest: latest.version,
+    url: latest.url,
+  };
 }

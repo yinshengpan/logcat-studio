@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compareVersions, parseLatestRelease, RELEASES_PAGE_URL } from "./updateCheck";
+import { compareVersions, releaseFromTag } from "./updateCheck";
 
 describe("compareVersions", () => {
   it("compares numerically per segment", () => {
@@ -13,27 +13,16 @@ describe("compareVersions", () => {
   });
 });
 
-describe("parseLatestRelease", () => {
-  it("parses a normal release", () => {
-    expect(
-      parseLatestRelease({
-        tag_name: "v0.2.0",
-        html_url: "https://github.com/yinshengpan/logcat-studio/releases/tag/v0.2.0",
-      }),
-    ).toEqual({
+describe("releaseFromTag", () => {
+  it("builds version and url from a tag", () => {
+    expect(releaseFromTag("v0.2.0")).toEqual({
       version: "0.2.0",
       url: "https://github.com/yinshengpan/logcat-studio/releases/tag/v0.2.0",
     });
   });
-  it("skips draft / prerelease / invalid data", () => {
-    expect(parseLatestRelease({ tag_name: "v1.0.0", draft: true })).toBeNull();
-    expect(parseLatestRelease({ tag_name: "v1.0.0", prerelease: true })).toBeNull();
-    expect(parseLatestRelease({ tag_name: "nightly" })).toBeNull();
-    expect(parseLatestRelease(null)).toBeNull();
-  });
-  it("falls back to releases page for foreign urls", () => {
-    expect(parseLatestRelease({ tag_name: "v1.0.0", html_url: "https://evil.com/x" })?.url).toBe(
-      RELEASES_PAGE_URL,
-    );
+  it("rejects invalid tags", () => {
+    expect(releaseFromTag("nightly")).toBeNull();
+    expect(releaseFromTag(null)).toBeNull();
+    expect(releaseFromTag("")).toBeNull();
   });
 });

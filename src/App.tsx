@@ -11,7 +11,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { BookOpen, Download, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, X } from "lucide-react";
+import { BookOpen, CircleArrowUp, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, X } from "lucide-react";
 import {
   AppSettings,
   DEFAULT_SETTINGS,
@@ -263,6 +263,8 @@ export function App() {
   const [showAliasesModal, setShowAliasesModal] = useState(false);
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  /** 是否已发现新版本（用于让工具栏更新按钮高亮为强调色） */
+  const [hasNewVersion, setHasNewVersion] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showWifiModal, setShowWifiModal] = useState(false);
   const [showXlogModal, setShowXlogModal] = useState(false);
@@ -370,6 +372,7 @@ export function App() {
     async (silent: boolean) => {
       try {
         const res = await checkForUpdate(await getVersion());
+        setHasNewVersion(res.hasUpdate);
         if (res.hasUpdate) setUpdateInfo(res);
         else if (!silent) showAppToast(t.updateUpToDate(res.current));
       } catch {
@@ -1363,7 +1366,7 @@ export function App() {
             title={t.updateBtnTitle}
             onClick={() => void runUpdateCheck(false)}
           >
-            <Download size={14} />
+            <CircleArrowUp size={14} style={hasNewVersion ? { color: "var(--accent)" } : undefined} />
           </button>
 
           <button

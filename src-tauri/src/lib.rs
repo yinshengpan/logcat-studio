@@ -8,6 +8,7 @@ mod project;
 mod query;
 mod retrace;
 mod session;
+mod update;
 mod xlog;
 
 use session::{
@@ -199,6 +200,7 @@ pub fn run() {
             xlog::decode_xlog_files,
             xlog::cancel_xlog_decode,
             xlog::reveal_in_file_manager,
+            update::fetch_latest_release_tag,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -207,9 +209,10 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 use tauri::Manager;
                 let state = app_handle.state::<AppState>();
-                let _ = tauri::async_runtime::block_on(tokio::time::timeout(
-                    std::time::Duration::from_millis(300),
-                    async {
+                // 注意：`tokio::time::timeout` 在构造时即需要处于 Tokio 运行时上下文，
+                // 必须放进 `block_on` 的 async 块内创建，否则在主线程调用会 panic（panic=abort 导致“意外退出”）
+                let _ = tauri::async_runtime::block_on(async {
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(300), async {
                         let drained: Vec<_> = {
                             let mut streams = state.streams.lock().await;
                             streams.drain().map(|(_, s)| s).collect()
@@ -220,8 +223,9 @@ pub fn run() {
                                 let _ = tx.send(true);
                             }
                         }
-                    },
-                ));
+                    })
+                    .await;
+                });
                 cleanup_screen_records_on_exit(&state);
             }
         });
