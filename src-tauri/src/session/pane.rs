@@ -16,7 +16,7 @@ pub(super) enum CompiledFoldKind {
 }
 
 /// 单条已编译的折叠规则及其在界面上展示的折叠标签文本。
-pub(super) struct CompiledFoldRule {
+pub(crate) struct CompiledFoldRule {
     label: String,
     kind: CompiledFoldKind,
 }
@@ -256,17 +256,12 @@ pub(super) fn evaluate_pane(
         }
     }
 
-    // 基于连续折叠规则（FoldRule）构建最终展示槽位 display_slots
     let fold_sig_parts: Vec<(String, String, String, bool)> = fold_rules
         .as_deref()
         .unwrap_or(&[])
         .iter()
         .map(|r| (r.id.clone(), r.kind.clone(), r.pattern.clone(), r.enabled))
         .collect();
-    let compiled_folds = fold_rules
-        .as_deref()
-        .map(compile_fold_rules)
-        .unwrap_or_default();
     let expanded_set: HashSet<u64> = expanded_fold_ids
         .unwrap_or_default()
         .into_iter()
@@ -276,7 +271,7 @@ pub(super) fn evaluate_pane(
     let fold_sig = {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for (id, kind, pattern, enabled) in fold_sig_parts {
+        for (id, kind, pattern, enabled) in &fold_sig_parts {
             id.hash(&mut hasher);
             kind.hash(&mut hasher);
             pattern.hash(&mut hasher);
@@ -289,7 +284,15 @@ pub(super) fn evaluate_pane(
         hasher.finish()
     };
     let folds_changed = cache.fold_sig != fold_sig;
+    if folds_changed || (cache.compiled_folds.is_empty() && !fold_sig_parts.is_empty()) {
+        // 仅在折叠规则或展开集合变化时重新编译正则，避免高频流刷新反复编译
+        cache.compiled_folds = fold_rules
+            .as_deref()
+            .map(compile_fold_rules)
+            .unwrap_or_default();
+    }
     cache.fold_sig = fold_sig;
+    let compiled_folds = &cache.compiled_folds;
     let mut slots_changed = true;
 
     if compiled_folds.is_empty() {
@@ -321,6 +324,47 @@ pub(super) fn evaluate_pane(
                 });
             }
         }
+    } else if !slots_dirty && !folds_changed && front_evicted_raw == 0 {
+        // 启用折叠且仅尾部追加新日志时，直接对新增的 matched_ids[new_start..] 执行 O(新增量) 增量合并
+        slots_changed = cache.matched_ids.len() > new_start;
+        for &eid in cache.matched_ids.range(new_start..) {
+            let Some(entry) = store.get_by_id(eid) else {
+                continue;
+            };
+            if let Some(label) = match_fold_rule(entry, compiled_folds) {
+                if expanded_set.contains(&eid) {
+                    cache.display_slots.push_back(DisplaySlot {
+                        entry_id: eid,
+                        folded_count: 1,
+                        folded_label: None,
+                    });
+                } else if let Some(last_slot) = cache.display_slots.back_mut() {
+                    if last_slot.folded_label.as_deref() == Some(label)
+                        && !expanded_set.contains(&last_slot.entry_id)
+                    {
+                        last_slot.folded_count += 1;
+                    } else {
+                        cache.display_slots.push_back(DisplaySlot {
+                            entry_id: eid,
+                            folded_count: 1,
+                            folded_label: Some(label.to_string()),
+                        });
+                    }
+                } else {
+                    cache.display_slots.push_back(DisplaySlot {
+                        entry_id: eid,
+                        folded_count: 1,
+                        folded_label: Some(label.to_string()),
+                    });
+                }
+            } else {
+                cache.display_slots.push_back(DisplaySlot {
+                    entry_id: eid,
+                    folded_count: 1,
+                    folded_label: None,
+                });
+            }
+        }
     } else {
         cache.display_slots.clear();
         let mut i = 0;
@@ -331,7 +375,7 @@ pub(super) fn evaluate_pane(
                 i += 1;
                 continue;
             };
-            if let Some(label) = match_fold_rule(entry, &compiled_folds) {
+            if let Some(label) = match_fold_rule(entry, compiled_folds) {
                 // 用户显式展开的条目单独成行展示，不并入相邻折叠组
                 if expanded_set.contains(&eid) {
                     cache.display_slots.push_back(DisplaySlot {
@@ -350,7 +394,7 @@ pub(super) fn evaluate_pane(
                         break;
                     }
                     if let Some(next_entry) = store.get_by_id(next_id) {
-                        if match_fold_rule(next_entry, &compiled_folds) == Some(label) {
+                        if match_fold_rule(next_entry, compiled_folds) == Some(label) {
                             j += 1;
                             continue;
                         }
@@ -477,6 +521,14 @@ pub(super) fn evaluate_pane(
         })
         .collect();
 
+    // 限制通过 IPC 返回的堆栈索引上限为最近 2000 条，防止海量堆栈日志造成高昂的序列化开销；
+    // 前端上下堆栈跳转可按需调用 find_next_stacktrace 精准遍历全量缓存。
+    let ipc_stacktrace_indices = if stacktrace_indices.len() > 2000 {
+        stacktrace_indices[stacktrace_indices.len() - 2000..].to_vec()
+    } else {
+        stacktrace_indices
+    };
+
     QueryEvalResult {
         total_buffered: store.entries.len(),
         filtered_count: total_display,
@@ -489,7 +541,7 @@ pub(super) fn evaluate_pane(
         crash_count: crash_cnt,
         buffer_bytes: store.total_bytes,
         markers,
-        stacktrace_indices,
+        stacktrace_indices: ipc_stacktrace_indices,
         query_error: cache.query_error.clone(),
         query_name: cache.compiled.as_ref().and_then(|c| c.name.clone()),
     }
@@ -510,19 +562,22 @@ pub async fn get_pane_slice(
     let Some(store_arc) = store_opt else {
         return Ok(Vec::new());
     };
-    let caches = state.pane_caches.lock().await;
-    let Some(cache) = caches.get(&pane_id) else {
-        return Ok(Vec::new());
+    // 先拷贝目标槽位并立即释放 pane_caches 锁，再锁定 store_arc，严格避免与 sync_pane_query 发生 AB-BA 死锁。
+    let slots: Vec<DisplaySlot> = {
+        let caches = state.pane_caches.lock().await;
+        let Some(cache) = caches.get(&pane_id) else {
+            return Ok(Vec::new());
+        };
+        if offset >= cache.display_slots.len() {
+            return Ok(Vec::new());
+        }
+        let end = (offset + limit).min(cache.display_slots.len());
+        cache.display_slots.range(offset..end).cloned().collect()
     };
-    if offset >= cache.display_slots.len() {
-        return Ok(Vec::new());
-    }
-    let end = (offset + limit).min(cache.display_slots.len());
-    let slots = cache.display_slots.range(offset..end);
 
     let store = store_arc.lock().await;
     let mut out = Vec::with_capacity(slots.len());
-    for slot in slots {
+    for slot in &slots {
         if let Some(e) = store.get_by_id(slot.entry_id) {
             out.push(DisplayRow {
                 entry: e.clone(),
@@ -771,6 +826,43 @@ pub(super) fn collect_pane_crashes(cache: &PaneCache, store: &StreamStore) -> Ve
     out
 }
 
+/// 在当前窗格全部缓存的堆栈索引中按方向循环查找上一个或下一个堆栈行索引，避免全量通过 IPC 传输。
+#[tauri::command]
+pub async fn find_next_stacktrace(
+    state: tauri::State<'_, AppState>,
+    pane_id: String,
+    from_index: isize,
+    delta: i32,
+) -> Result<Option<usize>, String> {
+    let caches = state.pane_caches.lock().await;
+    let Some(cache) = caches.get(&pane_id) else {
+        return Ok(None);
+    };
+    let Some(stats) = cache.stats.as_ref() else {
+        return Ok(None);
+    };
+    let list = &stats.stacktrace_indices;
+    if list.is_empty() {
+        return Ok(None);
+    }
+    if delta >= 0 {
+        let next = list
+            .iter()
+            .copied()
+            .find(|&idx| (idx as isize) > from_index)
+            .or_else(|| list.first().copied());
+        Ok(next)
+    } else {
+        let prev = list
+            .iter()
+            .rev()
+            .copied()
+            .find(|&idx| (idx as isize) < from_index)
+            .or_else(|| list.last().copied());
+        Ok(prev)
+    }
+}
+
 /// 获取指定窗格当前可见结果中的所有崩溃与 ANR 汇总列表，供崩溃抽屉面板展示和点击跳转。
 #[tauri::command]
 pub async fn get_pane_crashes(
@@ -782,10 +874,11 @@ pub async fn get_pane_crashes(
     let Some(store_arc) = store_opt else {
         return Ok(Vec::new());
     };
+    // 与 sync_pane_query 保持统一锁序（store_arc -> pane_caches），防止并发死锁。
+    let store = store_arc.lock().await;
     let caches = state.pane_caches.lock().await;
     let Some(cache) = caches.get(&pane_id) else {
         return Ok(Vec::new());
     };
-    let store = store_arc.lock().await;
     Ok(collect_pane_crashes(cache, &store))
 }

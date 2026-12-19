@@ -5,10 +5,11 @@
 //! 并对外导出流管理、设备控制、面板查询、导入导出、媒体与调试工具等子模块。
 
 use crate::adb::{
-    configure_background_command, fetch_process_map, list_devices, list_installed_packages,
-    resolve_adb_path, run_adb_bytes, run_adb_capture,
+    configure_background_command, fetch_process_map, get_foreground_package as adb_get_foreground_package,
+    list_devices, list_installed_packages, parse_mdns_services, parse_wlan_ip,
+    resolve_adb_path, run_adb_bytes, run_adb_capture, MdnsService,
 };
-use crate::logcat_io::{export_logcat_json, export_plain_text, import_logcat_json};
+use crate::logcat_io::{export_logcat_json, export_plain_text, import_logcat_auto};
 use crate::models::{
     AutocompleteSuggestions, CrashSummaryItem, DeviceInfo, DisplayRow, EntryType, FoldRuleInput,
     LogEntry, LogLevel, MarkerTick, PackageAliasMap, QueryEvalResult, StreamStatusEvent,
@@ -65,6 +66,12 @@ impl LruSet {
             if self.items.get(&old_val).copied() == Some(old_stamp) {
                 self.items.remove(&old_val);
             }
+        }
+        // 当唯一键数长期低于 max_len 时，重复刷新会导致 order 不断堆积过期版本号；超阈值时原地压缩回收内存。
+        let compact_threshold = self.max_len.saturating_mul(2).max(64);
+        if self.order.len() > compact_threshold {
+            self.order
+                .retain(|(k, s)| self.items.get(k).copied() == Some(*s));
         }
     }
 
@@ -216,6 +223,7 @@ pub struct PaneCache {
     pub matched_ids: VecDeque<u64>,
     pub display_slots: VecDeque<DisplaySlot>,
     pub fold_sig: u64,
+    pub(super) compiled_folds: Vec<CompiledFoldRule>,
     pub stats: Option<StatsSnapshot>,
     pub error_count: usize,
     pub warn_count: usize,
@@ -238,6 +246,7 @@ impl Default for PaneCache {
             matched_ids: VecDeque::new(),
             display_slots: VecDeque::new(),
             fold_sig: 0,
+            compiled_folds: Vec::new(),
             stats: None,
             error_count: 0,
             warn_count: 0,
@@ -245,9 +254,10 @@ impl Default for PaneCache {
     }
 }
 
-/// 正在进行的设备录屏会话，记录设备端临时文件路径与后台 `adb shell screenrecord` 子进程句柄。
+/// 正在进行的设备录屏会话，记录设备端临时文件路径、原 `show_touches` 值与后台 `adb shell screenrecord` 子进程句柄。
 pub struct ScreenRecordSession {
     pub remote_path: String,
+    pub restore_show_touches: Option<String>,
     pub child: tokio::process::Child,
 }
 
@@ -255,6 +265,7 @@ pub struct ScreenRecordSession {
 ///
 /// # 锁顺序与并发注意点
 /// - 同时持有 `streams` 与某个 [`StreamStore`] 锁时，必须严格先获取 `streams` 再获取 `StreamStore`（禁止反向加锁）。
+/// - 同时持有 [`StreamStore`] 与 `pane_caches` 锁时，必须严格先获取 `StreamStore` 再获取 `pane_caches`（或先拷贝所需槽位释放 `pane_caches` 后再锁 `StreamStore`，禁止 `pane_caches -> StreamStore` 反向加锁）。
 /// - 获取 `prop_cache` 与 `offline_devices` 时应先释放其中一个再获取另一个，避免跨表嵌套加锁。
 /// - `StreamStore` 锁覆盖日志高频写入路径，调用外部 `adb` 子进程等阻塞 I/O 前应先释放该锁。
 pub struct AppState {
@@ -312,6 +323,55 @@ mod actions;
 pub use actions::*;
 mod tools;
 pub use tools::*;
+
+/// 校验允许传入 `adb logcat -b` 的缓冲区名称白名单，防止 `-` 参数注入。
+pub(super) fn is_valid_buffer_name(name: &str) -> bool {
+    matches!(
+        name,
+        "main" | "system" | "crash" | "events" | "radio" | "all" | "default" | "kernel"
+    )
+}
+
+/// 校验并规范化缓冲区列表：为空时回退默认 `main`/`system`/`crash`，存在非法名称时返回错误。
+pub(super) fn normalize_and_validate_buffers(buffers: Vec<String>) -> Result<Vec<String>, String> {
+    let mut norm = if buffers.is_empty() {
+        vec![
+            "main".to_string(),
+            "system".to_string(),
+            "crash".to_string(),
+        ]
+    } else {
+        buffers
+    };
+    for b in &mut norm {
+        *b = b.trim().to_ascii_lowercase();
+        if !is_valid_buffer_name(b) {
+            return Err(format!("Invalid logcat buffer name: {b}"));
+        }
+    }
+    norm.sort();
+    norm.dedup();
+    Ok(norm)
+}
+
+/// 校验无线 ADB 连接/配对地址（如 `192.168.1.50:5555`、`[fe80::1]:5555`），禁止空白与 `-` 开头选项注入。
+pub(super) fn is_valid_wifi_addr(addr: &str) -> bool {
+    let t = addr.trim();
+    !t.is_empty()
+        && t.len() <= 128
+        && !t.starts_with('-')
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '[' | ']' | '%' | '-' | '_'))
+}
+
+/// 校验离线流或在线设备序列号。
+pub(super) fn is_valid_stream_serial(serial: &str) -> bool {
+    if let Some(rest) = serial.strip_prefix("offline://") {
+        !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
+    } else {
+        is_valid_serial(serial)
+    }
+}
 
 #[cfg(test)]
 mod pane_tests;
@@ -392,6 +452,24 @@ mod tests {
         for bad in ["", "-s", "a b", "a;b", "x$(id)"] {
             assert!(!is_valid_serial(bad), "{bad:?} should be rejected");
         }
+    }
+
+    #[test]
+    fn test_lru_set_order_bounded_under_duplicate_inserts() {
+        let mut set = LruSet::new(16);
+        for _ in 0..10_000 {
+            set.insert("RepeatedTag".to_string());
+        }
+        assert_eq!(set.items.len(), 1);
+        assert!(set.order.len() <= 16 * 2 + 1, "order grew to {}", set.order.len());
+
+        // 插入超过 max_len 的唯一键，应淘汰最早的键
+        for i in 0..20 {
+            set.insert(format!("Tag{i}"));
+        }
+        assert_eq!(set.items.len(), 16);
+        assert!(!set.items.contains_key("RepeatedTag"));
+        assert!(set.items.contains_key("Tag19"));
     }
 
     #[test]

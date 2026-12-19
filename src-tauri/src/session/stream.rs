@@ -56,18 +56,10 @@ pub async fn ensure_stream_started(
     serial: &str,
     buffers: Vec<String>,
 ) -> Result<String, String> {
-    let mut norm_buffers = if buffers.is_empty() {
-        vec![
-            "main".to_string(),
-            "system".to_string(),
-            "crash".to_string(),
-        ]
-    } else {
-        buffers
-    };
-    // 对缓冲区名称排序并去重，保证同一组缓冲区无论传入顺序如何都映射到相同的 stream_key。
-    norm_buffers.sort();
-    norm_buffers.dedup();
+    if !is_valid_stream_serial(serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let norm_buffers = normalize_and_validate_buffers(buffers)?;
     let stream_key = if serial.starts_with("offline://") {
         serial.to_string()
     } else {
@@ -156,6 +148,7 @@ pub(super) fn spawn_logcat_reader(
         let mut first_connect = true;
         let mut use_epoch = true;
         let mut last_seen_epoch: Option<(i64, u32)> = None;
+        let mut last_seen_fps: HashSet<u64> = HashSet::new();
         let mut epoch_probed = false;
         let mut attempt: u32 = 0;
         loop {
@@ -281,18 +274,12 @@ pub(super) fn spawn_logcat_reader(
                     }
                     _ = flush_tick.tick() => {
                         if let Some(idle_entry) = assembler.flush_if_idle() {
-                            
-                            let ts = (idle_entry.timestamp_sec, idle_entry.timestamp_nanos);
-                            if skipping_dups {
-                                if last_seen_epoch.is_some_and(|last| ts <= last) {
-                                    // 重连后 adb logcat 会重放设备环形缓冲中的历史日志，跳过不晚于上次时间戳的重复条目。
-                                } else {
-                                    skipping_dups = false;
-                                    last_seen_epoch = Some(ts);
-                                    pending_batch.push(idle_entry);
-                                }
-                            } else {
-                                last_seen_epoch = Some(ts);
+                            if should_accept_after_reconnect(
+                                &idle_entry,
+                                &mut skipping_dups,
+                                &mut last_seen_epoch,
+                                &mut last_seen_fps,
+                            ) {
                                 pending_batch.push(idle_entry);
                             }
                         }
@@ -304,10 +291,12 @@ pub(super) fn spawn_logcat_reader(
                         match line_res {
                             Ok(0) | Err(_) => {
                                 if let Some(last) = assembler.flush() {
-                                    
-                                    let ts = (last.timestamp_sec, last.timestamp_nanos);
-                                    if !skipping_dups || last_seen_epoch.is_none_or(|l| ts > l) {
-                                        last_seen_epoch = Some(ts);
+                                    if should_accept_after_reconnect(
+                                        &last,
+                                        &mut skipping_dups,
+                                        &mut last_seen_epoch,
+                                        &mut last_seen_fps,
+                                    ) {
                                         pending_batch.push(last);
                                     }
                                 }
@@ -327,15 +316,14 @@ pub(super) fn spawn_logcat_reader(
                                 }
                                 let line = String::from_utf8_lossy(&raw_buf);
                                 if let Some(entry) = assembler.push_line(&line) {
-                                    
-                                    let ts = (entry.timestamp_sec, entry.timestamp_nanos);
-                                    if skipping_dups {
-                                        if last_seen_epoch.is_some_and(|last| ts <= last) {
-                                            continue;
-                                        }
-                                        skipping_dups = false;
+                                    if !should_accept_after_reconnect(
+                                        &entry,
+                                        &mut skipping_dups,
+                                        &mut last_seen_epoch,
+                                        &mut last_seen_fps,
+                                    ) {
+                                        continue;
                                     }
-                                    last_seen_epoch = Some(ts);
                                     pending_batch.push(entry);
                                     if pending_batch.len() >= 128 {
                                         commit_batch(&app, &stream_key, &store, &mut pending_batch).await;
@@ -365,6 +353,60 @@ pub(super) fn spawn_logcat_reader(
             tokio::time::sleep(reconnect_delay(attempt)).await;
         }
     });
+}
+
+/// 计算日志条目的内容指纹，用于在重连同毫秒去重时区分不同日志而不误吞。
+fn entry_fingerprint(entry: &LogEntry) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    entry.pid.hash(&mut h);
+    entry.tid.hash(&mut h);
+    entry.tag.hash(&mut h);
+    entry.message.hash(&mut h);
+    h.finish()
+}
+
+/// 判断重连阶段收到的日志是否应被接受并更新最新时间戳与同毫秒指纹集合。
+/// - `ts < last`：重连回放的旧日志，直接跳过；
+/// - `ts == last`：仅当指纹已见过时跳过，避免吞掉断线瞬间同毫秒的其他日志；
+/// - `ts > last`：结束去重，更新基准时间戳并重置同毫秒指纹集合。
+pub(super) fn should_accept_after_reconnect(
+    entry: &LogEntry,
+    skipping_dups: &mut bool,
+    last_seen_epoch: &mut Option<(i64, u32)>,
+    last_seen_fps: &mut HashSet<u64>,
+) -> bool {
+    let ts = (entry.timestamp_sec, entry.timestamp_nanos);
+    let fp = entry_fingerprint(entry);
+    if *skipping_dups {
+        if let Some(last) = *last_seen_epoch {
+            if ts < last {
+                return false;
+            }
+            if ts == last {
+                if last_seen_fps.contains(&fp) {
+                    return false;
+                }
+                last_seen_fps.insert(fp);
+                return true;
+            }
+        }
+        *skipping_dups = false;
+    }
+    match *last_seen_epoch {
+        Some(last) if ts == last => {
+            last_seen_fps.insert(fp);
+        }
+        Some(last) if ts < last => {
+            // 非去重模式下若出现时钟微回拨条目，保持基准时间戳不回退，正常放行
+        }
+        _ => {
+            *last_seen_epoch = Some(ts);
+            last_seen_fps.clear();
+            last_seen_fps.insert(fp);
+        }
+    }
+    true
 }
 
 /// 计算断线重连的指数退避时长：依次为 1.2s、2.4s、4.8s、9.6s，最高上限 10s。
@@ -412,7 +454,7 @@ pub(super) async fn commit_batch(
     store: &Arc<Mutex<StreamStore>>,
     batch: &mut Vec<LogEntry>,
 ) {
-    let (total, bytes, need_pid_refresh) = {
+    let (total, bytes, refresh_notify) = {
         let mut guard = store.lock().await;
         let mut unseen_pid = false;
         for entry in batch.drain(..) {
@@ -424,12 +466,16 @@ pub(super) async fn commit_batch(
             }
             guard.push_entry(entry);
         }
-        (guard.entries.len(), guard.total_bytes, unseen_pid)
+        let notify = if unseen_pid {
+            Some(guard.refresh_pids.clone())
+        } else {
+            None
+        };
+        (guard.entries.len(), guard.total_bytes, notify)
     };
 
-    if need_pid_refresh {
-        let guard = store.lock().await;
-        guard.refresh_pids.notify_one();
+    if let Some(notify) = refresh_notify {
+        notify.notify_one();
     }
 
     let _ = app.emit(

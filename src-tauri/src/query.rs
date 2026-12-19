@@ -15,6 +15,8 @@ pub enum FilterKey {
     Process,
     Level,
     Age,
+    From,
+    To,
     Is,
     Name,
     Pid,
@@ -33,6 +35,8 @@ impl FilterKey {
             "process" | "proc" => Some(FilterKey::Process),
             "level" | "lvl" => Some(FilterKey::Level),
             "age" => Some(FilterKey::Age),
+            "from" => Some(FilterKey::From),
+            "to" => Some(FilterKey::To),
             "is" => Some(FilterKey::Is),
             "name" => Some(FilterKey::Name),
             "pid" => Some(FilterKey::Pid),
@@ -80,12 +84,12 @@ impl Matcher {
             }
             MatchMode::Exact => Ok(Matcher::Text {
                 value: pattern.to_string(),
-                value_lower: pattern.to_ascii_lowercase(),
+                value_lower: pattern.to_lowercase(),
                 exact: true,
             }),
             MatchMode::Contains => Ok(Matcher::Text {
                 value: pattern.to_string(),
-                value_lower: pattern.to_ascii_lowercase(),
+                value_lower: pattern.to_lowercase(),
                 exact: false,
             }),
         }
@@ -109,7 +113,7 @@ impl Matcher {
                 } else if case_sensitive {
                     target.contains(value.as_str())
                 } else {
-                    target.to_ascii_lowercase().contains(value_lower.as_str())
+                    contains_ignore_case(target, value_lower.as_str())
                 }
             }
         }
@@ -144,6 +148,14 @@ pub enum Predicate {
     /// 最近 N 秒时间窗口过滤（`age:30s`）
     Age {
         max_age_secs: i64,
+    },
+    /// 绝对时间下界过滤（`from:HH:MM:SS` / `from:YYYY-MM-DD_HH:MM:SS` / Unix 秒）
+    FromTime {
+        min_sec: i64,
+    },
+    /// 绝对时间上界过滤（`to:HH:MM:SS` / `to:YYYY-MM-DD_HH:MM:SS` / Unix 秒）
+    ToTime {
+        max_sec: i64,
     },
     /// 语义特征快捷过滤（`is:crash` 等）
     Is(IsKind),
@@ -490,6 +502,14 @@ impl Parser {
                 let secs = parse_age_secs(&value)?;
                 Predicate::Age { max_age_secs: secs }
             }
+            FilterKey::From => {
+                let sec = parse_time_bound_sec(&value)?;
+                Predicate::FromTime { min_sec: sec }
+            }
+            FilterKey::To => {
+                let sec = parse_time_bound_sec(&value)?;
+                Predicate::ToTime { max_sec: sec }
+            }
             FilterKey::Is => {
                 let kind = match value.to_ascii_lowercase().as_str() {
                     "crash" => IsKind::Crash,
@@ -533,6 +553,37 @@ impl Parser {
 
         Ok(Expr::Atom(pred))
     }
+}
+
+/// 解析 `from:` / `to:` 绝对时间边界，兼容 Unix 秒、`HH:MM:SS`、`YYYY-MM-DD_HH:MM:SS`、`YYYY-MM-DDTHH:MM:SS`。
+fn parse_time_bound_sec(raw: &str) -> Result<i64, String> {
+    use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+    let t = raw.trim();
+    if let Ok(unix) = t.parse::<i64>() {
+        return Ok(unix);
+    }
+    let normalized = t.replace('T', " ").replace('_', " ");
+    if let Ok(ndt) = NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%d %H:%M:%S") {
+        let ts = Local
+            .from_local_datetime(&ndt)
+            .earliest()
+            .map(|dt| dt.timestamp())
+            .unwrap_or_else(|| ndt.and_utc().timestamp());
+        return Ok(ts);
+    }
+    if let Ok(nt) = NaiveTime::parse_from_str(&normalized, "%H:%M:%S") {
+        let today: NaiveDate = Local::now().date_naive();
+        let ndt = NaiveDateTime::new(today, nt);
+        let ts = Local
+            .from_local_datetime(&ndt)
+            .earliest()
+            .map(|dt| dt.timestamp())
+            .unwrap_or_else(|| ndt.and_utc().timestamp());
+        return Ok(ts);
+    }
+    Err(format!(
+        "Invalid time '{raw}' (expected unix seconds, HH:MM:SS, or YYYY-MM-DD_HH:MM:SS)"
+    ))
 }
 
 /// 解析时间跨度字面量（支持 `s`/`m`/`h`/`d` 后缀，如 `30s`、`5m`、`2h`、`1d`），换算为非负秒数。
@@ -675,6 +726,8 @@ fn eval_pred(
             }
         }
         Predicate::Age { max_age_secs } => entry.timestamp_sec >= (now_sec - *max_age_secs),
+        Predicate::FromTime { min_sec } => entry.timestamp_sec >= *min_sec,
+        Predicate::ToTime { max_sec } => entry.timestamp_sec <= *max_sec,
         Predicate::Pid(p) => entry.pid == *p,
         Predicate::Tid(t) => entry.tid == *t,
         Predicate::Is(kind) => match kind {
@@ -729,6 +782,8 @@ fn eval_pred(
             FilterKey::Buffer => matcher.matches(&entry.buffer, case_sensitive),
             FilterKey::Level
             | FilterKey::Age
+            | FilterKey::From
+            | FilterKey::To
             | FilterKey::Is
             | FilterKey::Name
             | FilterKey::Pid
@@ -775,21 +830,69 @@ fn match_alias_targets(
     })
 }
 
-/// 将包含 `*` / `?` 的通配符模式转换为大小写不敏感的全串正则并对 `text` 进行匹配。
+/// 零分配 ASCII 大小写不敏感子串匹配（当模式含非 ASCII 字符时回退为 Unicode 小写比较）。
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        if n.len() > h.len() {
+            return false;
+        }
+        let first = n[0];
+        let limit = h.len() - n.len();
+        let mut i = 0;
+        while i <= limit {
+            if h[i].to_ascii_lowercase() == first {
+                let mut matched = true;
+                for j in 1..n.len() {
+                    if h[i + j].to_ascii_lowercase() != n[j] {
+                        matched = false;
+                        break;
+                    }
+                }
+                if matched {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+        false
+    } else {
+        haystack.to_lowercase().contains(needle_lower)
+    }
+}
+
+/// 零堆分配的大小写不敏感通配符匹配（支持 `*` 匹配任意长度序列、`?` 匹配单字符）。
 fn glob_match(pattern: &str, text: &str) -> bool {
-    let mut regex_str = String::from("^");
-    for ch in pattern.chars() {
-        match ch {
-            '*' => regex_str.push_str(".*"),
-            '?' => regex_str.push('.'),
-            c => regex_str.push_str(&regex::escape(&c.to_string())),
+    let p = pattern.as_bytes();
+    let t = text.as_bytes();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_ti = 0usize;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi].to_ascii_lowercase() == t[ti].to_ascii_lowercase()) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star_idx = Some(pi);
+            match_ti = ti;
+            pi += 1;
+        } else if let Some(si) = star_idx {
+            pi = si + 1;
+            match_ti += 1;
+            ti = match_ti;
+        } else {
+            return false;
         }
     }
-    regex_str.push('$');
-    RegexBuilder::new(&regex_str)
-        .case_insensitive(true)
-        .build()
-        .is_ok_and(|re| re.is_match(text))
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 #[cfg(test)]
@@ -878,6 +981,36 @@ mod tests {
         assert!(!compile_query("buffer:main", false).unwrap().matches(&e, &aliases, 0));
         assert!(compile_query("-pid:1", false).unwrap().matches(&e, &aliases, 0));
         assert!(compile_query("pid:abc", false).is_err());
+    }
+
+    /// 测试零分配通配符 `glob_match` 的 `*`、`?`、大小写不敏感及边界情况。
+    #[test]
+    fn test_glob_match_zero_alloc() {
+        assert!(glob_match("com.app.eu*", "com.app.eu"));
+        assert!(glob_match("com.app.eu*", "COM.APP.EU.beta"));
+        assert!(glob_match("com.*.eu?", "com.demo.eua"));
+        assert!(!glob_match("com.*.eu?", "com.demo.eu"));
+        assert!(glob_match("*", "anything"));
+        assert!(glob_match("", ""));
+        assert!(!glob_match("", "a"));
+    }
+
+    /// 测试 `from:` / `to:` 绝对时间边界过滤。
+    #[test]
+    fn test_from_to_time_filters() {
+        let aliases = PackageAliasMap::new();
+        let e = sample_entry("Net", "com.demo", LogLevel::Info, "ping");
+        assert!(compile_query("from:1699999990 to:1700000010", false)
+            .unwrap()
+            .matches(&e, &aliases, 1700000020));
+        assert!(!compile_query("from:1700000005", false)
+            .unwrap()
+            .matches(&e, &aliases, 1700000020));
+        assert!(!compile_query("to:1699999999", false)
+            .unwrap()
+            .matches(&e, &aliases, 1700000020));
+        assert!(compile_query("from:2026-12-18_10:00:00", false).is_ok());
+        assert!(compile_query("from:not-a-time", false).is_err());
     }
 
     /// 测试 `name:` 查询命名提取与 `is:crash` 快捷谓词匹配。

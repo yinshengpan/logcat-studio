@@ -68,8 +68,18 @@ fn parse_pid_tid_level_tag(rest: &str) -> Option<(u32, u32, LogLevel, String)> {
 }
 
 /// 解析 `MM-DD` 与 `HH:MM:SS[.frac]` 格式的本地时间，转换为 `(Unix 秒, 纳秒)`。
-/// 注意点：`-v long` 不含年份信息，默认采用当前本地年份，并妥善处理夏令时切换导致的本地时间歧义。
+/// 注意点：`-v long` 不含年份信息，默认采用参考时间年份；若解析结果比参考时间未来超过 24 小时
+/// （典型场景：1 月初读取 12 月底的设备环形缓冲日志），自动回退一年。
 fn parse_mm_dd_time(date_str: &str, time_str: &str) -> Option<(i64, u32)> {
+    parse_mm_dd_time_with_now(date_str, time_str, Local::now())
+}
+
+/// 使用显式参考时间 `now` 解析 `MM-DD HH:MM:SS[.frac]`，便于跨年边界单元测试。
+fn parse_mm_dd_time_with_now(
+    date_str: &str,
+    time_str: &str,
+    now: chrono::DateTime<Local>,
+) -> Option<(i64, u32)> {
     let (mm_s, dd_s) = date_str.split_once('-')?;
     let month: u32 = mm_s.parse().ok()?;
     let day: u32 = dd_s.parse().ok()?;
@@ -92,16 +102,27 @@ fn parse_mm_dd_time(date_str: &str, time_str: &str) -> Option<(i64, u32)> {
         parse_frac_nanos(frac_s)?
     };
 
-    // 取当前本地年份；若遇到夏令时回拨重叠时段则取较早时间，极少数不存在的本地时刻回退为 UTC 计算
-    let year = Local::now().year();
-    let date = NaiveDate::from_ymd_opt(year, month, day)?;
-    let time = NaiveTime::from_hms_nano_opt(hour, min, sec, nanos)?;
-    let ndt = NaiveDateTime::new(date, time);
-    let ts = Local
-        .from_local_datetime(&ndt)
-        .earliest()
-        .map(|dt| dt.timestamp())
-        .unwrap_or_else(|| ndt.and_utc().timestamp());
+    let mut year = now.year();
+    let resolve_ts = |y: i32| -> Option<i64> {
+        let date = NaiveDate::from_ymd_opt(y, month, day)?;
+        let time = NaiveTime::from_hms_nano_opt(hour, min, sec, nanos)?;
+        let ndt = NaiveDateTime::new(date, time);
+        Some(
+            Local
+                .from_local_datetime(&ndt)
+                .earliest()
+                .map(|dt| dt.timestamp())
+                .unwrap_or_else(|| ndt.and_utc().timestamp()),
+        )
+    };
+    let mut ts = resolve_ts(year)?;
+    // 若无年份日志被解析成比当前晚 24 小时以上（跨年），则回退至上一年
+    if ts > now.timestamp() + 86_400 {
+        year -= 1;
+        if let Some(prev_ts) = resolve_ts(year) {
+            ts = prev_ts;
+        }
+    }
     Some((ts, nanos))
 }
 
@@ -347,6 +368,24 @@ mod tests {
         assert_eq!(parsed.3, 1333);
         assert_eq!(parsed.4, LogLevel::Warn);
         assert_eq!(parsed.5, "ActivityManager");
+    }
+
+    /// 测试 1 月初解析 12 月底 `-v long` 日志时会正确回退到上一年。
+    #[test]
+    fn test_parse_mm_dd_time_year_rollover() {
+        let now_ndt = NaiveDate::from_ymd_opt(2026, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 5, 0)
+            .unwrap();
+        let now = Local.from_local_datetime(&now_ndt).earliest().unwrap();
+        let (ts, nanos) = parse_mm_dd_time_with_now("12-31", "23:59:50.123", now).unwrap();
+        let expected_ndt = NaiveDate::from_ymd_opt(2025, 12, 31)
+            .unwrap()
+            .and_hms_nano_opt(23, 59, 50, 123_000_000)
+            .unwrap();
+        let expected = Local.from_local_datetime(&expected_ndt).earliest().unwrap();
+        assert_eq!(ts, expected.timestamp());
+        assert_eq!(nanos, 123_000_000);
     }
 
     /// 测试 ANR（Warn 级别 ActivityManager）、Native Fatal signal 崩溃与普通信息日志的区分识别。
