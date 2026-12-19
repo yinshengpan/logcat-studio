@@ -7,7 +7,7 @@
 use crate::adb::{
     configure_background_command, fetch_process_map, get_foreground_package as adb_get_foreground_package,
     list_devices, list_installed_packages, parse_mdns_services, parse_wlan_ip,
-    resolve_adb_path, run_adb_bytes, run_adb_capture, MdnsService,
+    resolve_adb_path_with_resource, run_adb_bytes, run_adb_capture, MdnsService,
 };
 use crate::logcat_io::{export_logcat_json, export_plain_text, import_logcat_auto};
 use crate::models::{
@@ -273,6 +273,7 @@ pub type DevicePropTuple = (String, String, Option<u32>);
 /// - `StreamStore` 锁覆盖日志高频写入路径，调用外部 `adb` 子进程等阻塞 I/O 前应先释放该锁。
 pub struct AppState {
     pub custom_adb_path: RwLock<Option<String>>,
+    pub resource_dir: RwLock<Option<PathBuf>>,
     pub max_buffer_bytes: RwLock<usize>,
     pub aliases: RwLock<PackageAliasMap>,
     pub aliases_version: RwLock<u64>,
@@ -292,6 +293,7 @@ impl AppState {
         default_aliases.insert("mine".to_string(), Vec::new());
         Self {
             custom_adb_path: RwLock::new(None),
+            resource_dir: RwLock::new(None),
             max_buffer_bytes: RwLock::new(10 * 1024 * 1024), // 默认 10 MB
             aliases: RwLock::new(default_aliases),
             aliases_version: RwLock::new(1),
@@ -305,10 +307,11 @@ impl AppState {
         }
     }
 
-    /// 解析当前生效的 ADB 可执行文件路径（优先使用用户自定义路径，否则回退到自动探测）。
+    /// 解析当前生效的 ADB 可执行文件路径（自定义路径 -> 系统 SDK / PATH -> 便携目录 -> 随包内置兜底）。
     pub async fn get_adb_path(&self) -> Option<PathBuf> {
         let custom = self.custom_adb_path.read().await.clone();
-        resolve_adb_path(custom.as_deref())
+        let resource_dir = self.resource_dir.read().await.clone();
+        resolve_adb_path_with_resource(custom.as_deref(), resource_dir.as_deref())
     }
 }
 

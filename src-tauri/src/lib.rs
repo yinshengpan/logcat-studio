@@ -70,6 +70,17 @@ pub fn run() {
         .manage(AppState::new())
         .manage(xlog::XlogJobRegistry::default())
         .setup(|app| {
+            // 在主窗口创建前注入 Tauri resource_dir，避免前端首帧 IPC（如 set_adb_path）早于 resource_dir 就绪
+            {
+                use tauri::Manager;
+                let state = app.state::<AppState>();
+                if let Ok(res_dir) = app.path().resource_dir()
+                    && let Ok(mut guard) = state.resource_dir.try_write()
+                {
+                    *guard = Some(res_dir);
+                }
+            }
+
             // 显式创建主窗口，以便在绿色便携模式下于 WebView 初始化前注入同级 `data/` 数据目录，
             // 且仅在 macOS 上启用 Overlay 一体化标题栏（避免 Windows 出现顶栏行为差异）。
             let mut win_builder = tauri::WebviewWindowBuilder::new(

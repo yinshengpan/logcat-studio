@@ -119,17 +119,107 @@ async fn finalize_device_recording(
     }
 }
 
-/// 同步执行无输出的 ADB 命令（仅用于应用退出清理阶段，避免依赖异步运行时）。
+const ADB_SYNC_TIMEOUT: Duration = Duration::from_millis(800);
+const ADB_SYNC_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// 同步执行无输出的 ADB 命令（仅用于应用退出清理阶段，避免依赖异步运行时），超时后强制终止子进程。
 fn run_adb_sync(adb: &std::path::Path, args: &[&str]) -> bool {
     let mut cmd = std::process::Command::new(adb);
-    cmd.args(args).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    cmd.status().map(|s| s.success()).unwrap_or(false)
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + ADB_SYNC_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                std::thread::sleep(remaining.min(ADB_SYNC_POLL_INTERVAL));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+fn is_ascii_path(path: &std::path::Path) -> bool {
+    path.to_str().is_some_and(str::is_ascii)
+}
+
+fn is_writable_dir(dir: &std::path::Path) -> bool {
+    static PROBE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if !dir.is_dir() {
+        return false;
+    }
+    let seq = PROBE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let probe = dir.join(format!(
+        ".logcat_studio_probe_{}_{}",
+        std::process::id(),
+        seq
+    ));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(file) => {
+            drop(file);
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn select_ascii_pull_temp_dir_from(default_temp: PathBuf, candidates: &[PathBuf]) -> PathBuf {
+    if is_ascii_path(&default_temp) {
+        return default_temp;
+    }
+    for candidate in candidates {
+        if is_ascii_path(candidate) && is_writable_dir(candidate) {
+            return candidate.clone();
+        }
+    }
+    default_temp
+}
+
+/// 选择用于 `adb pull` 兜底的纯 ASCII 临时目录。
+///
+/// 优先使用系统默认临时目录；当默认目录包含非 ASCII 字符（例如 Windows 中文用户名路径）时，
+/// 依次探测纯 ASCII 且可写的候选目录，避免部分 Windows `adb` 版本因路径编码导致 `pull` 失败。
+fn select_ascii_pull_temp_dir() -> PathBuf {
+    let default_temp = std::env::temp_dir();
+    #[cfg(target_os = "windows")]
+    let candidates = {
+        let mut list = vec![PathBuf::from(r"C:\Windows\Temp")];
+        if let Some(public) = std::env::var_os("PUBLIC") {
+            list.push(PathBuf::from(public));
+        }
+        list.push(PathBuf::from(r"C:\Temp"));
+        list
+    };
+    #[cfg(not(target_os = "windows"))]
+    let candidates = [PathBuf::from("/tmp")];
+    select_ascii_pull_temp_dir_from(default_temp, &candidates)
 }
 
 /// 在应用退出时同步清理所有活跃录屏会话：发送 SIGINT、杀子进程、还原 `show_touches` 并删除临时 MP4。
@@ -146,7 +236,12 @@ pub fn cleanup_screen_records_on_exit(state: &AppState) {
         .try_read()
         .ok()
         .and_then(|g| g.clone());
-    let adb = resolve_adb_path(custom.as_deref());
+    let resource_dir = state
+        .resource_dir
+        .try_read()
+        .ok()
+        .and_then(|g| g.clone());
+    let adb = resolve_adb_path_with_resource(custom.as_deref(), resource_dir.as_deref());
 
     let mut had_active_child = false;
     let mut remote_cleanups: Vec<(String, String)> = Vec::new();
@@ -319,8 +414,8 @@ pub async fn stop_screen_record(
         match run_adb_capture(&adb, &["-s", &serial, "pull", &session.remote_path, target]).await {
             Ok(_) => Ok(()),
             Err(first_err) => {
-                // Windows 部分 adb 版本对包含非 ASCII 字符的目标路径 pull 失败时，先拉到系统临时目录再复制兜底
-                let tmp_file = std::env::temp_dir().join(format!(
+                // Windows 部分 adb 版本对包含非 ASCII 字符的目标路径 pull 失败时，先拉到纯 ASCII 临时目录再复制兜底
+                let tmp_file = select_ascii_pull_temp_dir().join(format!(
                     "logcat_studio_rec_{}_{}.mp4",
                     std::process::id(),
                     chrono::Utc::now().timestamp_millis()
@@ -344,4 +439,82 @@ pub async fn stop_screen_record(
     // 无论拉取是否成功或用户是否取消保存，均尝试删除设备端临时录屏文件，避免占用存储空间
     let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &session.remote_path]).await;
     pull_res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn test_select_ascii_pull_temp_dir_prefers_ascii_default() {
+        let default_dir = PathBuf::from("/tmp/logcat_studio_ascii_default");
+        let chosen = select_ascii_pull_temp_dir_from(default_dir.clone(), &[]);
+        assert_eq!(chosen, default_dir);
+        assert!(select_ascii_pull_temp_dir().is_dir());
+    }
+
+    #[test]
+    fn test_select_ascii_pull_temp_dir_falls_back_to_writable_ascii_candidate() {
+        let writable = std::env::temp_dir().join(format!(
+            "logcat_studio_ascii_pull_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&writable);
+        std::fs::create_dir_all(&writable).unwrap();
+
+        let non_ascii_default = PathBuf::from(r"C:\Users\张三\AppData\Local\Temp");
+        let non_ascii_candidate = writable.join("中文目录");
+        std::fs::create_dir_all(&non_ascii_candidate).unwrap();
+        let nonexistent_ascii = writable.join("does_not_exist");
+
+        let chosen = select_ascii_pull_temp_dir_from(
+            non_ascii_default.clone(),
+            &[non_ascii_candidate, nonexistent_ascii.clone(), writable.clone()],
+        );
+        assert_eq!(chosen, writable);
+
+        let fallback = select_ascii_pull_temp_dir_from(
+            non_ascii_default.clone(),
+            &[nonexistent_ascii],
+        );
+        assert_eq!(fallback, non_ascii_default);
+
+        let _ = std::fs::remove_dir_all(&writable);
+    }
+
+    #[test]
+    fn test_run_adb_sync_status_and_timeout() {
+        assert!(!run_adb_sync(Path::new("/nonexistent_logcat_studio_adb_bin"), &[]));
+
+        #[cfg(unix)]
+        {
+            assert!(run_adb_sync(Path::new("/bin/sh"), &["-c", "exit 0"]));
+            assert!(!run_adb_sync(Path::new("/bin/sh"), &["-c", "exit 1"]));
+
+            let start = std::time::Instant::now();
+            let ok = run_adb_sync(Path::new("/bin/sh"), &["-c", "exec sleep 5"]);
+            let elapsed = start.elapsed();
+            assert!(!ok);
+            assert!(
+                elapsed >= Duration::from_millis(750) && elapsed < Duration::from_secs(3),
+                "expected ~800ms timeout, got {elapsed:?}"
+            );
+        }
+
+        #[cfg(windows)]
+        {
+            assert!(run_adb_sync(Path::new("cmd"), &["/C", "exit", "0"]));
+            assert!(!run_adb_sync(Path::new("cmd"), &["/C", "exit", "1"]));
+
+            let start = std::time::Instant::now();
+            let ok = run_adb_sync(Path::new("ping"), &["-n", "6", "127.0.0.1"]);
+            let elapsed = start.elapsed();
+            assert!(!ok);
+            assert!(
+                elapsed >= Duration::from_millis(750) && elapsed < Duration::from_secs(3),
+                "expected ~800ms timeout, got {elapsed:?}"
+            );
+        }
+    }
 }

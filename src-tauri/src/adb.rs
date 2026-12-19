@@ -42,11 +42,133 @@ pub fn resolve_adb_near_dir(base_dir: &Path, adb_bin: &str) -> Option<PathBuf> {
     None
 }
 
-/// 按优先级顺序探测本地可用的 `adb` 可执行文件路径。
-/// 参数 `custom_path` 为用户手动配置的路径（可指向 `adb` 文件本身或所在目录）。
-/// 返回找到的首个有效文件路径；若所有候选位置均不存在则返回 `None`。
-/// 探测顺序：用户自定义路径 -> 应用同级便携目录 -> `ANDROID_HOME`/`ANDROID_SDK_ROOT` -> 平台默认 SDK 目录与常见包管理器路径 -> `PATH` 环境变量。
-pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
+/// 去除 Windows 扩展长度路径前缀 `\\?\`（保留 `\\?\UNC\`），避免部分子进程 DLL 搜索或界面展示异常。
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\")
+        && !rest.starts_with(r"UNC\")
+    {
+        return PathBuf::from(rest);
+    }
+    path
+}
+
+/// Unix 只读目录（如 DMG / 只读 `/Applications`）下无法原地 `chmod` 时，
+/// 将 `adb` 复制到临时回退目录并赋权：
+/// - 若目标副本已存在、字节长度一致且具备执行权限，则直接复用，避免周期轮询反复拷贝或覆盖运行中二进制引发 `ETXTBSY`。
+/// - 需要复制时先写入同目录唯一临时文件并设置 `0o755`，再通过原子 `rename` 替换目标文件，失败时清理临时文件。
+#[cfg(unix)]
+fn copy_executable_fallback(src: &Path, fallback_dir: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let src_meta = std::fs::metadata(src).ok()?;
+    std::fs::create_dir_all(fallback_dir).ok()?;
+    let fallback = fallback_dir.join("adb");
+
+    if let Ok(fb_meta) = std::fs::metadata(&fallback)
+        && fb_meta.is_file()
+        && fb_meta.len() == src_meta.len()
+        && fb_meta.permissions().mode() & 0o111 != 0
+    {
+        return Some(fallback);
+    }
+
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_file = fallback_dir.join(format!("adb.tmp.{}.{seq}", std::process::id()));
+    let copy_ok = std::fs::copy(src, &tmp_file).is_ok()
+        && std::fs::set_permissions(&tmp_file, std::fs::Permissions::from_mode(0o755)).is_ok()
+        && std::fs::rename(&tmp_file, &fallback).is_ok();
+
+    if copy_ok {
+        Some(fallback)
+    } else {
+        let _ = std::fs::remove_file(&tmp_file);
+        None
+    }
+}
+
+/// 校验内置/便携 `adb` 的可用性并自动修复 Unix 执行权限（只读目录时回退复制到临时目录赋权）。
+fn ensure_usable_bundled_adb(path: PathBuf) -> Option<PathBuf> {
+    let clean = strip_windows_verbatim_prefix(path);
+    if !clean.is_file() {
+        return None;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let parent = clean.parent()?;
+        // Windows adb.exe 必须与 AdbWinApi.dll / AdbWinUsbApi.dll 同目录放置，缺任一 DLL 会启动失败
+        if !parent.join("AdbWinApi.dll").is_file() || !parent.join("AdbWinUsbApi.dll").is_file() {
+            return None;
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(&clean)
+            && meta.permissions().mode() & 0o111 == 0
+        {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o755);
+            if std::fs::set_permissions(&clean, perms).is_err() {
+                // 只读挂载（如 DMG / 只读 /Applications）下无法原地 chmod，回退复制到临时目录
+                let fallback_dir = std::env::temp_dir().join("logcat-studio-adb");
+                return copy_executable_fallback(&clean, &fallback_dir);
+            }
+        }
+    }
+
+    Some(clean)
+}
+
+/// 解析应用随包内置的 `adb` 可执行文件路径（优先查 Tauri `resource_dir`，开发模式下回退源码 `resources/`）。
+pub fn resolve_bundled_adb(resource_dir: Option<&Path>) -> Option<PathBuf> {
+    let adb_bin = adb_binary_name();
+    if let Some(res_dir) = resource_dir {
+        let clean_res = strip_windows_verbatim_prefix(res_dir.to_path_buf());
+        if let Some(cand) = resolve_adb_near_dir(&clean_res, adb_bin)
+            && let Some(usable) = ensure_usable_bundled_adb(cand)
+        {
+            return Some(usable);
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    {
+        let platform_subdir = if cfg!(target_os = "windows") {
+            "windows"
+        } else {
+            "macos"
+        };
+        let dev_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("platform-tools")
+            .join(platform_subdir);
+        if let Some(cand) = resolve_adb_near_dir(&dev_dir, adb_bin)
+            && let Some(usable) = ensure_usable_bundled_adb(cand)
+        {
+            return Some(usable);
+        }
+    }
+
+    None
+}
+
+/// 按方案 3 优先级顺序探测本地可用的 `adb` 可执行文件路径：
+/// 1. 用户设置页显式指定的自定义路径（兼容直接填可执行文件或目录）
+/// 2. `ANDROID_HOME` / `ANDROID_SDK_ROOT`
+/// 3. 平台默认 SDK 目录与常见包管理器路径（Homebrew / Scoop / Chocolatey）
+/// 4. 系统 `PATH` 环境变量
+/// 5. 可执行文件同级便携目录（`adb(.exe)`、`platform-tools/`、`adb/`）
+/// 6. 应用随包内置 `adb`（Tauri `resource_dir`，作为零配置最终兜底）
+pub fn resolve_adb_path_with_resource(
+    custom_path: Option<&str>,
+    resource_dir: Option<&Path>,
+) -> Option<PathBuf> {
     let adb_bin = adb_binary_name();
 
     // 1. 优先尊重用户显式配置的自定义路径（兼容直接填可执行文件或目录两种写法）
@@ -64,15 +186,7 @@ pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
         }
     }
 
-    // 1.5 绿色便携版支持：自动探测可执行文件同级目录或其 `platform-tools/`、`adb/` 子目录中的内置 adb
-    if let Some(exe_dir) = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        && let Some(bundled) = resolve_adb_near_dir(&exe_dir, adb_bin) {
-            return Some(bundled);
-        }
-
-    // 2. 检查 Android SDK 标准环境变量
+    // 2. 检查 Android SDK 标准环境变量（优先复用本机 Android Studio 同源 adb）
     for env_key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
         if let Ok(val) = std::env::var(env_key) {
             let candidate = Path::new(&val).join("platform-tools").join(adb_bin);
@@ -148,7 +262,7 @@ pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
         }
     }
 
-    // 4. 兜底扫描系统 PATH 环境变量中的可执行目录
+    // 4. 扫描系统 PATH 环境变量中的可执行目录
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let candidate = dir.join(adb_bin);
@@ -158,7 +272,24 @@ pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
         }
     }
 
-    None
+    // 5. 绿色便携版兜底：探测可执行文件同级目录或其 `platform-tools/`、`adb/` 子目录
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        && let Some(portable) = resolve_adb_near_dir(&exe_dir, adb_bin)
+        && let Some(usable) = ensure_usable_bundled_adb(portable)
+    {
+        return Some(usable);
+    }
+
+    // 6. 最终零配置兜底：使用随包内置的官方精简 adb（共享 5037 端口）
+    resolve_bundled_adb(resource_dir)
+}
+
+/// 兼容旧签名的 ADB 路径探测入口（无 Tauri `resource_dir` 上下文）。
+#[cfg(test)]
+pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
+    resolve_adb_path_with_resource(custom_path, None)
 }
 
 /// 异步执行 `adb` 子命令并捕获标准输出文本。
@@ -566,6 +697,97 @@ mod tests {
         let direct_bin = tmp.join(bin);
         std::fs::write(&direct_bin, b"stub").unwrap();
         assert_eq!(resolve_adb_near_dir(&tmp, bin), Some(direct_bin));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_strip_windows_verbatim_prefix() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\C:\App\platform-tools\adb.exe")),
+            PathBuf::from(r"C:\App\platform-tools\adb.exe")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\adb.exe")),
+            PathBuf::from(r"\\?\UNC\server\share\adb.exe")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from("/Applications/Logcat Studio.app")),
+            PathBuf::from("/Applications/Logcat Studio.app")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_resolve_bundled_adb_restores_exec_permission() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = std::env::temp_dir().join(format!("logcat_studio_bundled_adb_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let pt_dir = tmp.join("platform-tools");
+        std::fs::create_dir_all(&pt_dir).unwrap();
+        let fake_adb = pt_dir.join("adb");
+        std::fs::write(&fake_adb, b"#!/bin/sh\necho ok\n").unwrap();
+        std::fs::set_permissions(&fake_adb, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let resolved = resolve_bundled_adb(Some(&tmp)).expect("bundled adb should resolve");
+        let mode = std::fs::metadata(&resolved).unwrap().permissions().mode();
+        assert_ne!(mode & 0o111, 0, "resolved bundled adb must be executable");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_copy_executable_fallback_reuses_and_atomically_replaces() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let tmp = std::env::temp_dir().join(format!(
+            "logcat_studio_adb_fallback_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let src = tmp.join("src_adb");
+        let fallback_dir = tmp.join("fallback");
+        let initial = b"#!/bin/sh\necho v1\n";
+        std::fs::write(&src, initial).unwrap();
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        // 首次调用：原子复制并赋予可执行权限，且无临时文件残留
+        let first = copy_executable_fallback(&src, &fallback_dir)
+            .expect("first fallback copy should succeed");
+        assert_eq!(first, fallback_dir.join("adb"));
+        let first_meta = std::fs::metadata(&first).unwrap();
+        assert_ne!(first_meta.permissions().mode() & 0o111, 0);
+        assert_eq!(std::fs::read(&first).unwrap(), initial);
+        let entries: Vec<_> = std::fs::read_dir(&fallback_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 1);
+
+        // 二次调用：源文件字节长度一致，直接复用已有可执行副本（不触发重拷贝）
+        let same_len = b"#!/bin/sh\necho v2\n";
+        assert_eq!(same_len.len(), initial.len());
+        std::fs::write(&src, same_len).unwrap();
+        let second = copy_executable_fallback(&src, &fallback_dir)
+            .expect("second fallback call should reuse existing binary");
+        assert_eq!(second, first);
+        let second_meta = std::fs::metadata(&second).unwrap();
+        assert_eq!(second_meta.ino(), first_meta.ino());
+        assert_ne!(second_meta.permissions().mode() & 0o111, 0);
+        assert_eq!(std::fs::read(&second).unwrap(), initial);
+
+        // 源文件长度变化：原子替换并保持可执行权限
+        let updated = b"#!/bin/sh\necho version_three\n";
+        std::fs::write(&src, updated).unwrap();
+        let third = copy_executable_fallback(&src, &fallback_dir)
+            .expect("updated fallback copy should succeed");
+        assert_eq!(third, first);
+        let third_meta = std::fs::metadata(&third).unwrap();
+        assert_ne!(third_meta.permissions().mode() & 0o111, 0);
+        assert_eq!(std::fs::read(&third).unwrap(), updated);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

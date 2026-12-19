@@ -915,11 +915,40 @@ pub async fn decode_xlog_files(
     res
 }
 
+/// 规范化待在系统文件管理器中定位的路径：
+/// 去除首尾空白、剥离非 UNC 形态的 Windows 扩展长度前缀 `\\?\`，
+/// 并在 Windows 上将 `/` 统一为 `\` 以适配 `SHOpenFolderAndSelectItems`。
+fn normalize_reveal_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        if rest
+            .as_bytes()
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(br"UNC\"))
+        {
+            trimmed
+        } else {
+            rest
+        }
+    } else {
+        trimmed
+    };
+    #[cfg(target_os = "windows")]
+    {
+        stripped.replace('/', r"\")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        stripped.to_string()
+    }
+}
+
 /// 在系统文件管理器（Finder / Explorer）中定位并高亮显示解密后的文件或目录。
 #[tauri::command]
 pub fn reveal_in_file_manager(app: AppHandle, path: String) -> Result<(), String> {
+    let normalized = normalize_reveal_path(&path);
     app.opener()
-        .reveal_item_in_dir(&path)
+        .reveal_item_in_dir(&normalized)
         .map_err(|e| format!("Failed to reveal path: {e}"))
 }
 
@@ -1177,5 +1206,43 @@ mod tests {
             decode_xlog_bytes_cancellable(&valid, None, Some(&cancelled)).unwrap_err(),
             "CANCELLED"
         );
+    }
+
+    #[test]
+    fn test_normalize_reveal_path() {
+        assert_eq!(
+            normalize_reveal_path(r"  \\?\C:\Users\demo\out.log  "),
+            r"C:\Users\demo\out.log"
+        );
+        assert_eq!(
+            normalize_reveal_path(r"  \\?\UNC\server\share\out.log  "),
+            r"\\?\UNC\server\share\out.log"
+        );
+        assert_eq!(
+            normalize_reveal_path(r"\\?\unc\server\share\out.log"),
+            r"\\?\unc\server\share\out.log"
+        );
+        assert_eq!(
+            normalize_reveal_path(r"\\?\中文\out.log"),
+            r"中文\out.log"
+        );
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(
+                normalize_reveal_path("  C:/Users/demo/out.log  "),
+                r"C:\Users\demo\out.log"
+            );
+            assert_eq!(
+                normalize_reveal_path(r"\\?\C:/Users/demo/out.log"),
+                r"C:\Users\demo\out.log"
+            );
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert_eq!(
+                normalize_reveal_path("  /Users/demo/out.log  "),
+                "/Users/demo/out.log"
+            );
+        }
     }
 }
