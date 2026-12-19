@@ -3,7 +3,15 @@
  * 提供自绘 App 密钥下拉选择、双行宽松私钥管理面板（强校验非空与重名拦截）、
  * 防抖路径扫描、加密检测提醒、进度取消与分层 Esc / Cmd+Enter 快捷键流。
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
@@ -76,12 +84,22 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
     const [scanning, setScanning] = useState(false);
     const immediateScanRef = useRef(Boolean(initialTarget?.path.trim()));
 
-    // 自绘 App 下拉菜单状态
+    // 自绘 App 下拉菜单状态（通过 Portal 脱离滚动容器防裁剪）
     const [appMenuOpen, setAppMenuOpen] = useState(false);
     const [appMenuIdx, setAppMenuIdx] = useState(0);
+    const [appMenuRect, setAppMenuRect] = useState<{
+      left: number;
+      top: number;
+      width: number;
+      openUpward: boolean;
+    } | null>(null);
     const appMenuIdxRef = useRef(0);
     appMenuIdxRef.current = appMenuIdx;
+    const modalBodyRef = useRef<HTMLDivElement>(null);
     const appSelectWrapRef = useRef<HTMLDivElement>(null);
+    const appTriggerRef = useRef<HTMLButtonElement>(null);
+    const appDropdownRef = useRef<HTMLDivElement>(null);
+    const nameInputRef = useRef<HTMLInputElement>(null);
 
     // 内嵌 App 私钥管理面板状态
     const [showManage, setShowManage] = useState(false);
@@ -179,13 +197,50 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
       };
     }, []);
 
-    // 点击外部关闭自绘 App 下拉框
+    // 计算 Portal 下拉菜单的视口定位（下方空间不足时自动向上翻转）
+    const updateAppMenuRect = useCallback(() => {
+      const trigger = appTriggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const estHeight = Math.min(240, appOptions.length * 32 + 48);
+      const spaceBelow = window.innerHeight - rect.bottom - 10;
+      const openUpward = spaceBelow < estHeight && rect.top > spaceBelow;
+      const top = openUpward
+        ? Math.max(8, rect.top - estHeight - 4)
+        : rect.bottom + 4;
+      setAppMenuRect({
+        left: rect.left,
+        top,
+        width: rect.width,
+        openUpward,
+      });
+    }, [appOptions.length]);
+
+    useLayoutEffect(() => {
+      if (!appMenuOpen) {
+        setAppMenuRect(null);
+        return;
+      }
+      updateAppMenuRect();
+      const modalBody = modalBodyRef.current;
+      window.addEventListener("resize", updateAppMenuRect);
+      modalBody?.addEventListener("scroll", updateAppMenuRect, { passive: true });
+      return () => {
+        window.removeEventListener("resize", updateAppMenuRect);
+        modalBody?.removeEventListener("scroll", updateAppMenuRect);
+      };
+    }, [appMenuOpen, updateAppMenuRect]);
+
+    // 点击外部关闭自绘 App 下拉框（兼容触发器与 Portal 菜单两个 DOM 子树）
     useEffect(() => {
       if (!appMenuOpen) return;
       const idx = appOptions.findIndex((o) => o.id === selectedAppId);
       setAppMenuIdx(idx >= 0 ? idx : 0);
       const onDown = (e: MouseEvent) => {
-        if (appSelectWrapRef.current && !appSelectWrapRef.current.contains(e.target as Node)) {
+        const target = e.target as Node;
+        const insideTrigger = appSelectWrapRef.current?.contains(target) ?? false;
+        const insideDropdown = appDropdownRef.current?.contains(target) ?? false;
+        if (!insideTrigger && !insideDropdown) {
           setAppMenuOpen(false);
         }
       };
@@ -441,7 +496,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
             </button>
           </div>
 
-          <div className="modal-body" style={{ gap: 14 }}>
+          <div ref={modalBodyRef} className="modal-body xlog-modal-body">
             {/* 源文件 / 目录选择 */}
             <div className="xlog-section">
               <div className="xlog-section-title">
@@ -548,9 +603,13 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                   style={{ height: 22, fontSize: 11, padding: "0 8px" }}
                   disabled={decoding}
                   onClick={() => {
-                    setShowManage((v) => !v);
+                    const opening = !showManage;
+                    setShowManage(opening);
                     setAppMenuOpen(false);
                     setFormError(null);
+                    if (opening) {
+                      requestAnimationFrame(() => nameInputRef.current?.focus());
+                    }
                   }}
                 >
                   {showManage ? t.xlogDoneManageBtn : t.xlogManageAppsBtn}
@@ -559,6 +618,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
 
               <div ref={appSelectWrapRef} className="xlog-app-select-wrap">
                 <button
+                  ref={appTriggerRef}
                   type="button"
                   className={`ij-select-trigger ${appMenuOpen ? "open" : ""}`}
                   style={{ width: "100%", maxWidth: "none", justifyContent: "space-between" }}
@@ -587,74 +647,88 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                   <ChevronDown size={13} strokeWidth={1.5} style={{ opacity: 0.7, flexShrink: 0 }} />
                 </button>
 
-                {appMenuOpen && (
-                  <div className="popup-menu xlog-app-dropdown">
-                    {appOptions.map((opt, idx) => {
-                      const isSelected = opt.id === selectedAppId;
-                      return (
-                        <div
-                          key={opt.id}
-                          className={`popup-item ${idx === appMenuIdx ? "highlighted" : ""}`}
-                          onMouseEnter={() => setAppMenuIdx(idx)}
-                          onClick={() => {
-                            setSelectedAppId(opt.id);
-                            setDecodeError(null);
-                            setAppMenuOpen(false);
-                          }}
-                        >
+                {appMenuOpen &&
+                  appMenuRect &&
+                  createPortal(
+                    <div
+                      ref={appDropdownRef}
+                      className="popup-menu xlog-portal-dropdown"
+                      data-placement={appMenuRect.openUpward ? "top" : "bottom"}
+                      style={{
+                        left: appMenuRect.left,
+                        top: appMenuRect.top,
+                        width: appMenuRect.width,
+                      }}
+                      onMouseDown={(e) => e.stopPropagation()}
+                    >
+                      {appOptions.map((opt, idx) => {
+                        const isSelected = opt.id === selectedAppId;
+                        return (
                           <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 6,
-                              minWidth: 0,
-                              flex: 1,
+                            key={opt.id}
+                            className={`popup-item ${idx === appMenuIdx ? "highlighted" : ""}`}
+                            onMouseEnter={() => setAppMenuIdx(idx)}
+                            onClick={() => {
+                              setSelectedAppId(opt.id);
+                              setDecodeError(null);
+                              setAppMenuOpen(false);
                             }}
                           >
-                            <span style={{ width: 14, display: "inline-flex", flexShrink: 0 }}>
-                              {isSelected && <Check size={13} strokeWidth={1.5} />}
-                            </span>
-                            <span
+                            <div
                               style={{
-                                fontWeight: isSelected ? 600 : 400,
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 6,
+                                minWidth: 0,
+                                flex: 1,
                               }}
                             >
-                              {opt.label}
-                            </span>
+                              <span style={{ width: 14, display: "inline-flex", flexShrink: 0 }}>
+                                {isSelected && <Check size={13} strokeWidth={1.5} />}
+                              </span>
+                              <span
+                                style={{
+                                  fontWeight: isSelected ? 600 : 400,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {opt.label}
+                              </span>
+                            </div>
+                            {opt.sub && (
+                              <span className="popup-item-sub mono">{opt.sub}</span>
+                            )}
                           </div>
-                          {opt.sub && (
-                            <span className="popup-item-sub mono">{opt.sub}</span>
-                          )}
-                        </div>
-                      );
-                    })}
-                    <div className="popup-divider" />
-                    <div
-                      className="popup-item"
-                      onClick={() => {
-                        setAppMenuOpen(false);
-                        setShowManage(true);
-                        setFormError(null);
-                      }}
-                    >
-                      <span
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 6,
-                          color: "var(--accent)",
-                          fontWeight: 500,
+                        );
+                      })}
+                      <div className="popup-divider" />
+                      <div
+                        className="popup-item"
+                        onClick={() => {
+                          setAppMenuOpen(false);
+                          setShowManage(true);
+                          setFormError(null);
+                          requestAnimationFrame(() => nameInputRef.current?.focus());
                         }}
                       >
-                        <Plus size={13} strokeWidth={1.5} />
-                        {t.xlogManageAppsBtn}
-                      </span>
-                    </div>
-                  </div>
-                )}
+                        <span
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 6,
+                            color: "var(--accent)",
+                            fontWeight: 500,
+                          }}
+                        >
+                          <Plus size={13} strokeWidth={1.5} />
+                          {t.xlogManageAppsBtn}
+                        </span>
+                      </div>
+                    </div>,
+                    document.body
+                  )}
               </div>
 
               {showRequiresKeyWarn && (
@@ -665,8 +739,42 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
               )}
 
               {profiles.length === 0 && !showManage && (
-                <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                  {t.xlogNoAppsHint}
+                <div className="xlog-empty-card">
+                  <div
+                    style={{
+                      fontSize: 12,
+                      fontWeight: 600,
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    {t.xlogEmptyCardTitle}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      lineHeight: 1.45,
+                      color: "var(--text-secondary)",
+                    }}
+                  >
+                    {t.xlogEmptyCardDesc}
+                  </div>
+                  <div>
+                    <button
+                      type="button"
+                      className="ij-btn primary"
+                      style={{ height: 26, fontSize: 11.5, padding: "0 10px" }}
+                      disabled={decoding}
+                      onClick={() => {
+                        setShowManage(true);
+                        setAppMenuOpen(false);
+                        setFormError(null);
+                        requestAnimationFrame(() => nameInputRef.current?.focus());
+                      }}
+                    >
+                      <Plus size={13} strokeWidth={1.5} />
+                      {t.xlogAddFirstKeyBtn}
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -675,6 +783,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                   {/* 第 1 行：App 名称 + 保存/取消 */}
                   <div className="xlog-form-row">
                     <input
+                      ref={nameInputRef}
                       className="ij-input"
                       style={{ flex: 1, minWidth: 0 }}
                       placeholder={t.xlogAppNamePlaceholder}
@@ -802,6 +911,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                                 setDraftName(p.name);
                                 setDraftKey(p.privateKey);
                                 setFormError(null);
+                                requestAnimationFrame(() => nameInputRef.current?.focus());
                               }}
                             >
                               <Pencil size={12} strokeWidth={1.5} />
