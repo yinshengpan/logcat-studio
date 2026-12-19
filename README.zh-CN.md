@@ -43,6 +43,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 - **纯 Rust Mars Xlog 解密引擎**：原生实现 `secp256k1` ECDH + 16 轮 TEA 解密及 `zlib`（raw deflate）/ `zstd` 双解压，支持单文件或目录批量解密、按 App 管理本地私钥档案（仅存本机，不随配置导出）、损坏块滑窗恢复、实时进度取消及直接拖拽 `.xlog` 文件/目录打开。
 - **崩溃 / ANR 汇总抽屉与自动去重**：底部工具窗口实时汇总当前过滤流中的 **Java Crash**、**Native Crash**（覆盖 tombstone、`Fatal signal`、Scudo ERROR、ART `Abort message` 等并自动合并同一次崩溃碎片）与 **ANR**（自动归并 `ActivityManager` / `AnrHelper` / `InputDispatcher` 重复上报），支持按类型筛选、正/倒序切换、堆栈展开、复制与一键定位。
 - **R8 / ProGuard Retrace 堆栈还原**：配置 `mapping.txt` 后可还原混淆类、方法、行号区间与内联帧，支持在日志右键菜单或崩溃汇总面板中直接查看还原结果。
+- **轻量更新检查**：启动时（或点击顶部工具栏按钮）查询 GitHub 最新 Release，发现新版本时提示前往下载页，不会自动下载或安装。
 - **高效日志阅读与调试交互**：
   - 高性能虚拟滚动、环形字节缓存（**默认 20 MB/设备**，可在设置中调整为 `1–256 MB`）、后端 `VecDeque` 增量过滤、降采样错误/警告标尺与 `Cmd/Ctrl+F` 视图内查找（大小写/正则）。
   - **智能行尾 `{JSON}` 预览**：仅识别行尾具备实际结构的 JSON 对象/数组，自动忽略 `[pid]`、空容器及纯标量噪声。

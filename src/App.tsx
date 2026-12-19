@@ -8,8 +8,10 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getVersion } from "@tauri-apps/api/app";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { BookOpen, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, X } from "lucide-react";
+import { BookOpen, Download, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, X } from "lucide-react";
 import {
   AppSettings,
   DEFAULT_SETTINGS,
@@ -28,6 +30,8 @@ import {
 import { LogcatPane } from "./components/LogcatPane";
 import { SplitView } from "./components/SplitView";
 import { GlobalTooltip } from "./components/GlobalTooltip";
+import { ConfirmModal } from "./components/modals/ConfirmModal";
+import { checkForUpdate, type UpdateCheckResult } from "./utils/updateCheck";
 import { formatBytes } from "./utils/formatters";
 import { MINE_ROOT_STORAGE_KEY, mergeMineAlias, shouldDetectMine } from "./utils/aliases";
 import { IS_MAC } from "./utils/platform";
@@ -258,6 +262,7 @@ export function App() {
   const [modifyViewsPaneId, setModifyViewsPaneId] = useState<string | null>(null);
   const [showAliasesModal, setShowAliasesModal] = useState(false);
   const [showGuideModal, setShowGuideModal] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showWifiModal, setShowWifiModal] = useState(false);
   const [showXlogModal, setShowXlogModal] = useState(false);
@@ -359,6 +364,26 @@ export function App() {
 
   const resolvedLang = resolveLanguage(settings.language);
   const t = I18N[resolvedLang];
+
+  /** 查询 GitHub 最新 Release；`silent` 为启动时的静默检查（仅在有新版本时弹窗，失败不打扰） */
+  const runUpdateCheck = useCallback(
+    async (silent: boolean) => {
+      try {
+        const res = await checkForUpdate(await getVersion());
+        if (res.hasUpdate) setUpdateInfo(res);
+        else if (!silent) showAppToast(t.updateUpToDate(res.current));
+      } catch {
+        if (!silent) showAppToast(t.updateCheckFailed, 4000);
+      }
+    },
+    [showAppToast, t]
+  );
+  const runUpdateCheckRef = useRef(runUpdateCheck);
+  runUpdateCheckRef.current = runUpdateCheck;
+  useEffect(() => {
+    const timer = window.setTimeout(() => void runUpdateCheckRef.current(true), 3000);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const resolvedTheme: "dark" | "light" =
     settings.themeMode === "system"
@@ -1335,6 +1360,14 @@ export function App() {
 
           <button
             className="icon-btn"
+            title={t.updateBtnTitle}
+            onClick={() => void runUpdateCheck(false)}
+          >
+            <Download size={14} />
+          </button>
+
+          <button
+            className="icon-btn"
             title={t.guideBtnTitle}
             onClick={() => setShowGuideModal(true)}
           >
@@ -1684,6 +1717,20 @@ export function App() {
           <GuideModal t={t} lang={resolvedLang} onClose={() => setShowGuideModal(false)} />
         )}
       </Suspense>
+
+      {updateInfo && (
+        <ConfirmModal
+          title={t.updateAvailableTitle}
+          message={t.updateAvailableMessage(updateInfo.latest, updateInfo.current)}
+          confirmLabel={t.updateOpenPage}
+          cancelLabel={t.updateLater}
+          onConfirm={() => {
+            void openUrl(updateInfo.url).catch((e) => showAppToast(t.toastActionFailed(String(e)), 4000));
+            setUpdateInfo(null);
+          }}
+          onCancel={() => setUpdateInfo(null)}
+        />
+      )}
 
       {isDraggingFile && <div className="drop-overlay">{t.dropFileHint}</div>}
 
