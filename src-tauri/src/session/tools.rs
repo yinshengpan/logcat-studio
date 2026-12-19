@@ -113,6 +113,71 @@ pub async fn dispose_panes(
     Ok(())
 }
 
+/// 在不同操作系统上解析外部编辑器可执行文件路径（macOS GUI 进程不继承终端 PATH，Windows 需识别 .cmd/.bat）。
+fn resolve_editor_command(program: &str, args: &[String]) -> (String, Vec<String>) {
+    #[cfg(target_os = "windows")]
+    {
+        let lower = program.to_ascii_lowercase();
+        let has_path = program.contains('\\') || program.contains('/');
+        let mut resolved = program.to_string();
+        if !has_path && !lower.ends_with(".exe") && !lower.ends_with(".cmd") && !lower.ends_with(".bat") {
+            if let Ok(path_var) = std::env::var("PATH") {
+                'search: for dir in std::env::split_paths(&path_var) {
+                    for ext in [".exe", ".cmd", ".bat"] {
+                        let cand = dir.join(format!("{program}{ext}"));
+                        if cand.is_file() {
+                            resolved = cand.to_string_lossy().to_string();
+                            break 'search;
+                        }
+                    }
+                }
+            }
+        }
+        let r_low = resolved.to_ascii_lowercase();
+        if r_low.ends_with(".cmd") || r_low.ends_with(".bat") {
+            let mut cmd_args = Vec::with_capacity(args.len() + 2);
+            cmd_args.push("/C".to_string());
+            cmd_args.push(resolved);
+            cmd_args.extend(args.iter().cloned());
+            return ("cmd".to_string(), cmd_args);
+        }
+        return (resolved, args.to_vec());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if !program.contains('/') {
+            let mut candidates = vec![
+                format!("/opt/homebrew/bin/{program}"),
+                format!("/usr/local/bin/{program}"),
+            ];
+            match program {
+                "code" => candidates.push(
+                    "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code".to_string(),
+                ),
+                "cursor" => candidates.push(
+                    "/Applications/Cursor.app/Contents/Resources/app/bin/cursor".to_string(),
+                ),
+                "studio" => candidates.push(
+                    "/Applications/Android Studio.app/Contents/MacOS/studio".to_string(),
+                ),
+                _ => {}
+            }
+            for cand in candidates {
+                if std::path::Path::new(&cand).is_file() {
+                    return (cand, args.to_vec());
+                }
+            }
+        }
+        return (program.to_string(), args.to_vec());
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        (program.to_string(), args.to_vec())
+    }
+}
+
 /// 在工程目录下定位堆栈帧对应的源码文件，并按命令模板拉起外部编辑器跳转至指定行号。
 ///
 /// - `command_template`: 外部编辑器命令模板，支持 `{file}` 和 `{line}` 占位符。
@@ -133,8 +198,17 @@ pub async fn open_in_external_editor(
         return Ok(false);
     }
 
-    let resolved_path = if let Some(root) = project_root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        find_file_under_root(PathBuf::from(root), &file_name, package_hint.as_deref())
+    let resolved_path = if let Some(root) = project_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+    {
+        let fname = file_name.clone();
+        let pkg_hint = package_hint.clone();
+        tokio::task::spawn_blocking(move || find_file_under_root(root, &fname, pkg_hint.as_deref()))
+            .await
+            .map_err(|e| e.to_string())?
     } else {
         None
     };
@@ -157,12 +231,19 @@ pub async fn open_in_external_editor(
         })
         .collect();
     let program = args.remove(0);
+    let (launch_prog, launch_args) = resolve_editor_command(&program, &args);
 
-    std::process::Command::new(&program)
-        .args(&args)
+    let mut cmd = std::process::Command::new(&launch_prog);
+    cmd.args(&launch_args)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
         .map_err(|e| format!("Failed to launch {program}: {e}"))?;
 
     Ok(true)

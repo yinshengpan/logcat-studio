@@ -1,10 +1,12 @@
 //! 日志文件导入与导出模块，支持 Android Studio 兼容的 `.logcat` JSON 格式以及纯文本日志格式。
 
 use crate::models::{DeviceInfo, EntryType, LogEntry, LogLevel};
-use crate::parser::detect_crash_and_stack;
-use chrono::{DateTime, Local};
+use crate::parser::{detect_crash_and_stack, parse_epoch_header, LogcatStreamAssembler};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::LazyLock;
 
 /// `.logcat` JSON 文件的顶层文档结构，兼容 Android Studio 导出格式。
 #[derive(Debug, Serialize, Deserialize)]
@@ -193,13 +195,255 @@ pub fn export_plain_text(path: &Path, entries: &[&LogEntry]) -> Result<usize, St
     Ok(entries.len())
 }
 
-/// 从磁盘读取并解析 `.logcat` JSON 文件，还原可选的元数据与 `LogEntry` 列表。
-/// 参数 `path` 为 `.logcat` 文件路径；返回 `(metadata, entries)` 元组。
-/// 注意点：导入时会重新执行崩溃与堆栈识别，并优先读取 `application_id` 再回退到 `package_name`。
-pub fn import_logcat_json(path: &Path) -> Result<(Option<LogcatFileMetadata>, Vec<LogEntry>), String> {
+/// 从磁盘读取并自动识别 `.logcat` JSON 或常见纯文本日志格式（`.txt`/`.log`）。
+pub fn import_logcat_auto(path: &Path) -> Result<(Option<LogcatFileMetadata>, Vec<LogEntry>), String> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "logcat" || ext == "json" {
+        return import_logcat_json(path);
+    }
     let raw = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {e}"))?;
+    let trimmed = raw.trim_start_matches('\u{feff}').trim_start();
+    if trimmed.starts_with('{') {
+        if let Ok(parsed) = parse_logcat_json_str(trimmed) {
+            return Ok(parsed);
+        }
+    }
+    Ok((None, parse_plain_text_logcat(&raw)))
+}
+
+/// 解析 Logcat Studio 导出格式：`YYYY-MM-DD HH:MM:SS.mmm  PID-TID  Tag  Pkg  L  Message`
+static STUDIO_TXT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+(\d+)-(\d+)\s+(\S+)\s+(\S+)\s+([VDIWEAF])\s+(.*)$")
+        .expect("valid studio txt regex")
+});
+
+/// 解析 `adb logcat -v threadtime`（可选带年份）：`[YYYY-]MM-DD HH:MM:SS.mmm PID TID L Tag: Message`
+static THREADTIME_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:(\d{4})-)?(\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+(\d+)\s+(\d+)\s+([VDIWEAF])\s+([^:]+):\s?(.*)$")
+        .expect("valid threadtime regex")
+});
+
+/// 解析 `adb logcat -v time`：`[YYYY-]MM-DD HH:MM:SS.mmm L/Tag(PID): Message`
+static TIME_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:(\d{4})-)?(\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+([VDIWEAF])/([^(]+)\(\s*(\d+)\):\s?(.*)$")
+        .expect("valid time regex")
+});
+
+/// 解析 `adb logcat -v brief`：`L/Tag(PID): Message`
+static BRIEF_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^([VDIWEAF])/([^(]+)\(\s*(\d+)\):\s?(.*)$").expect("valid brief regex")
+});
+
+/// 将可选年份的日期和时间字符串解析为 `(Unix 秒, 纳秒)`。
+fn parse_local_datetime(year_opt: Option<&str>, mm_dd: &str, hms_frac: &str) -> Option<(i64, u32)> {
+    let (mm_s, dd_s) = mm_dd.split_once('-')?;
+    let month: u32 = mm_s.parse().ok()?;
+    let day: u32 = dd_s.parse().ok()?;
+    let year: i32 = match year_opt {
+        Some(y) => y.parse().ok()?,
+        None => Local::now().year(),
+    };
+    let (hms_s, frac_s) = match hms_frac.split_once('.') {
+        Some((h, f)) => (h, f),
+        None => (hms_frac, ""),
+    };
+    let mut it = hms_s.split(':');
+    let hour: u32 = it.next()?.parse().ok()?;
+    let min: u32 = it.next()?.parse().ok()?;
+    let sec: u32 = it.next()?.parse().ok()?;
+    let mut padded = String::with_capacity(9);
+    for c in frac_s.chars().take(9) {
+        if c.is_ascii_digit() {
+            padded.push(c);
+        }
+    }
+    while padded.len() < 9 {
+        padded.push('0');
+    }
+    let nanos: u32 = padded.parse().unwrap_or(0);
+    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    let time = NaiveTime::from_hms_nano_opt(hour, min, sec, nanos)?;
+    let ndt = NaiveDateTime::new(date, time);
+    let ts = Local
+        .from_local_datetime(&ndt)
+        .earliest()
+        .map(|dt| dt.timestamp())
+        .unwrap_or_else(|| ndt.and_utc().timestamp());
+    Some((ts, nanos))
+}
+
+/// 解析多种常见纯文本 Android Logcat 日志（兼容 `long`、`threadtime`、`time`、`brief` 及本工具导出 `.txt`）。
+/// 无法识别头行的连续文本会自动拼接为上一条日志的多行正文，保持异常堆栈完整性。
+pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
+    // 若文本包含 `-v long` 特征头行，直接复用 `LogcatStreamAssembler` 状态机解析
+    if raw.lines().take(40).any(|l| parse_epoch_header(l).is_some()) {
+        let mut asm = LogcatStreamAssembler::default();
+        let mut entries = Vec::new();
+        for line in raw.lines() {
+            if let Some(mut e) = asm.push_line(line) {
+                e.id = (entries.len() + 1) as u64;
+                entries.push(e);
+            }
+        }
+        if let Some(mut last) = asm.flush() {
+            last.id = (entries.len() + 1) as u64;
+            entries.push(last);
+        }
+        return entries;
+    }
+
+    let mut entries: Vec<LogEntry> = Vec::new();
+    let finalize = |e: &mut LogEntry| {
+        let (is_crash, is_stack) = detect_crash_and_stack(&e.tag, e.level, &e.message);
+        e.is_crash = is_crash;
+        e.is_stacktrace = is_stack;
+        e.line_count = e.message.lines().count().max(1);
+    };
+
+    let push_parsed = |entries: &mut Vec<LogEntry>, mut entry: LogEntry| {
+        if let Some(prev) = entries.last_mut() {
+            finalize(prev);
+        }
+        entry.id = (entries.len() + 1) as u64;
+        entries.push(entry);
+    };
+
+    for raw_line in raw.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.starts_with("--------- beginning of ") || line.starts_with("--------- switch to ") {
+            continue;
+        }
+
+        if let Some(c) = STUDIO_TXT_RE.captures(line) {
+            let date = &c[1];
+            let (year, mm_dd) = date.split_at(4);
+            let mm_dd = mm_dd.trim_start_matches('-');
+            let (ts, nanos) = parse_local_datetime(Some(year), mm_dd, &c[2]).unwrap_or((0, 0));
+            let pkg = if &c[6] == "?" { "" } else { &c[6] };
+            push_parsed(
+                &mut entries,
+                LogEntry {
+                    id: 0,
+                    entry_type: EntryType::Log,
+                    timestamp_sec: ts,
+                    timestamp_nanos: nanos,
+                    pid: c[3].parse().unwrap_or(0),
+                    tid: c[4].parse().unwrap_or(0),
+                    uid: None,
+                    level: LogLevel::from_char(c[7].chars().next().unwrap_or('I')),
+                    tag: c[5].trim().to_string(),
+                    package_name: pkg.to_string(),
+                    process_name: pkg.to_string(),
+                    message: c[8].to_string(),
+                    is_crash: false,
+                    is_stacktrace: false,
+                    line_count: 1,
+                    buffer: String::new(),
+                },
+            );
+            continue;
+        }
+
+        if let Some(c) = THREADTIME_RE.captures(line) {
+            let (ts, nanos) = parse_local_datetime(c.get(1).map(|m| m.as_str()), &c[2], &c[3]).unwrap_or((0, 0));
+            push_parsed(
+                &mut entries,
+                LogEntry {
+                    id: 0,
+                    entry_type: EntryType::Log,
+                    timestamp_sec: ts,
+                    timestamp_nanos: nanos,
+                    pid: c[4].parse().unwrap_or(0),
+                    tid: c[5].parse().unwrap_or(0),
+                    uid: None,
+                    level: LogLevel::from_char(c[6].chars().next().unwrap_or('I')),
+                    tag: c[7].trim().to_string(),
+                    package_name: String::new(),
+                    process_name: String::new(),
+                    message: c[8].to_string(),
+                    is_crash: false,
+                    is_stacktrace: false,
+                    line_count: 1,
+                    buffer: String::new(),
+                },
+            );
+            continue;
+        }
+
+        if let Some(c) = TIME_RE.captures(line) {
+            let (ts, nanos) = parse_local_datetime(c.get(1).map(|m| m.as_str()), &c[2], &c[3]).unwrap_or((0, 0));
+            let pid: u32 = c[6].parse().unwrap_or(0);
+            push_parsed(
+                &mut entries,
+                LogEntry {
+                    id: 0,
+                    entry_type: EntryType::Log,
+                    timestamp_sec: ts,
+                    timestamp_nanos: nanos,
+                    pid,
+                    tid: pid,
+                    uid: None,
+                    level: LogLevel::from_char(c[4].chars().next().unwrap_or('I')),
+                    tag: c[5].trim().to_string(),
+                    package_name: String::new(),
+                    process_name: String::new(),
+                    message: c[7].to_string(),
+                    is_crash: false,
+                    is_stacktrace: false,
+                    line_count: 1,
+                    buffer: String::new(),
+                },
+            );
+            continue;
+        }
+
+        if let Some(c) = BRIEF_RE.captures(line) {
+            let pid: u32 = c[3].parse().unwrap_or(0);
+            push_parsed(
+                &mut entries,
+                LogEntry {
+                    id: 0,
+                    entry_type: EntryType::Log,
+                    timestamp_sec: 0,
+                    timestamp_nanos: 0,
+                    pid,
+                    tid: pid,
+                    uid: None,
+                    level: LogLevel::from_char(c[1].chars().next().unwrap_or('I')),
+                    tag: c[2].trim().to_string(),
+                    package_name: String::new(),
+                    process_name: String::new(),
+                    message: c[4].to_string(),
+                    is_crash: false,
+                    is_stacktrace: false,
+                    line_count: 1,
+                    buffer: String::new(),
+                },
+            );
+            continue;
+        }
+
+        // 未命中任何头行规则时作为上一条日志的续行（保留异常堆栈等多行结构）
+        if let Some(prev) = entries.last_mut() {
+            prev.message.push('\n');
+            prev.message.push_str(line);
+        }
+    }
+
+    if let Some(last) = entries.last_mut() {
+        finalize(last);
+    }
+    entries
+}
+
+/// 将 JSON 字符串解析为 `.logcat` 元数据与 `LogEntry` 列表。
+fn parse_logcat_json_str(raw: &str) -> Result<(Option<LogcatFileMetadata>, Vec<LogEntry>), String> {
     let doc: LogcatFileDocument =
-        serde_json::from_str(&raw).map_err(|e| format!("Invalid .logcat JSON file: {e}"))?;
+        serde_json::from_str(raw).map_err(|e| format!("Invalid .logcat JSON file: {e}"))?;
 
     let mut entries = Vec::with_capacity(doc.logcat_messages.len());
     for (idx, item) in doc.logcat_messages.into_iter().enumerate() {
@@ -238,6 +482,14 @@ pub fn import_logcat_json(path: &Path) -> Result<(Option<LogcatFileMetadata>, Ve
         });
     }
     Ok((doc.metadata, entries))
+}
+
+/// 从磁盘读取并解析 `.logcat` JSON 文件，还原可选的元数据与 `LogEntry` 列表。
+/// 参数 `path` 为 `.logcat` 文件路径；返回 `(metadata, entries)` 元组。
+/// 注意点：导入时会重新执行崩溃与堆栈识别，并优先读取 `application_id` 再回退到 `package_name`。
+pub fn import_logcat_json(path: &Path) -> Result<(Option<LogcatFileMetadata>, Vec<LogEntry>), String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {e}"))?;
+    parse_logcat_json_str(&raw)
 }
 
 /// 将 Unix 秒与纳秒时间戳格式化为本地时区日期时间字符串（精确到毫秒）。
@@ -287,5 +539,43 @@ mod tests {
         assert_eq!(entries[0].level, LogLevel::Error);
         assert_eq!(meta.unwrap().filter.as_deref(), Some("package:eu"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// 测试纯文本导入器能兼容 `threadtime`、`time`、`brief`、`long` 与本工具导出 `.txt` 五种格式。
+    #[test]
+    fn test_parse_plain_text_formats() {
+        let tt = "12-18 14:20:05.128  1000  1001 E AndroidRuntime: FATAL EXCEPTION: main\n\tat com.demo.Main.onCreate(Main.kt:12)\n";
+        let e1 = parse_plain_text_logcat(tt);
+        assert_eq!(e1.len(), 1);
+        assert_eq!(e1[0].pid, 1000);
+        assert_eq!(e1[0].tid, 1001);
+        assert_eq!(e1[0].level, LogLevel::Error);
+        assert!(e1[0].is_crash && e1[0].is_stacktrace);
+        assert_eq!(e1[0].line_count, 2);
+
+        let tm = "12-18 14:20:05.500 I/MainActivity( 2345): hello world\n";
+        let e2 = parse_plain_text_logcat(tm);
+        assert_eq!(e2.len(), 1);
+        assert_eq!(e2[0].pid, 2345);
+        assert_eq!(e2[0].tag, "MainActivity");
+
+        let br = "W/OkHttp(789): slow request\n";
+        let e3 = parse_plain_text_logcat(br);
+        assert_eq!(e3.len(), 1);
+        assert_eq!(e3[0].level, LogLevel::Warn);
+        assert_eq!(e3[0].pid, 789);
+
+        let lg = "[ 1700000000.123  42: 43 D/DemoTag ]\nline one\n\n";
+        let e4 = parse_plain_text_logcat(lg);
+        assert_eq!(e4.len(), 1);
+        assert_eq!(e4[0].timestamp_sec, 1700000000);
+        assert_eq!(e4[0].tag, "DemoTag");
+
+        let st = "2026-12-18 14:20:05.128  55-66  TagA  com.demo.app  I  ready\n";
+        let e5 = parse_plain_text_logcat(st);
+        assert_eq!(e5.len(), 1);
+        assert_eq!(e5[0].package_name, "com.demo.app");
+        assert_eq!(e5[0].pid, 55);
+        assert_eq!(e5[0].tid, 66);
     }
 }

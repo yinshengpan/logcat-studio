@@ -38,16 +38,25 @@ pub async fn export_pane_logs(
     let aliases = state.aliases.read().await;
     // 读取 `mine` 别名绑定的项目包名列表，写入离线文件的元数据中以便后续还原过滤上下文
     let project_ids = aliases.get("mine").cloned().unwrap_or_default();
+    drop(aliases);
 
-    let store = store_arc.lock().await;
-    let entries: Vec<&LogEntry> = ids.iter().filter_map(|id| store.get_by_id(*id)).collect();
+    // 仅在持有 store_arc 锁期间快速克隆目标条目快照，随后立即释放锁并将序列化与写盘放到阻塞线程池执行
+    let entries: Vec<LogEntry> = {
+        let store = store_arc.lock().await;
+        ids.iter().filter_map(|id| store.get_by_id(*id).cloned()).collect()
+    };
     let path = PathBuf::from(&file_path);
 
-    if format == "txt" {
-        export_plain_text(&path, &entries)
-    } else {
-        export_logcat_json(&path, device.as_ref(), &query_str, project_ids, &entries)
-    }
+    tokio::task::spawn_blocking(move || {
+        let refs: Vec<&LogEntry> = entries.iter().collect();
+        if format == "txt" {
+            export_plain_text(&path, &refs)
+        } else {
+            export_logcat_json(&path, device.as_ref(), &query_str, project_ids, &refs)
+        }
+    })
+    .await
+    .map_err(|e| format!("Export task failed: {e}"))?
 }
 
 /// 从本地 `.logcat`（JSON）文件导入离线日志，并创建一个虚拟离线设备流。
@@ -63,7 +72,10 @@ pub async fn import_logcat_file(
     file_path: String,
 ) -> Result<(DeviceInfo, String, Option<String>), String> {
     let path = PathBuf::from(&file_path);
-    let (meta, entries) = import_logcat_json(&path)?;
+    let path_for_read = path.clone();
+    let (meta, entries) = tokio::task::spawn_blocking(move || import_logcat_auto(&path_for_read))
+        .await
+        .map_err(|e| format!("Import task failed: {e}"))??;
 
     // 为每个离线导入文件分配全局递增 ID，避免多次导入同名文件时发生 stream_key 冲突
     let mut counter = state.offline_counter.lock().await;
@@ -132,4 +144,49 @@ pub(super) async fn list_connected_devices_inner(state: &AppState) -> Vec<Device
     let offline = state.offline_devices.lock().await.clone();
     devs.extend(offline);
     devs
+}
+
+/// 将文本内容写入指定本地文件（用于导出 JSON 配置备份）。
+#[tauri::command]
+pub async fn write_text_file(file_path: String, content: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        std::fs::write(&file_path, content).map_err(|e| format!("Failed to write file: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Write file task failed: {e}"))?
+}
+
+/// 读取指定本地文本文件（用于导入 JSON 配置备份，上限 10 MB 防止误选超大文件）。
+#[tauri::command]
+pub async fn read_text_file(file_path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let meta = std::fs::metadata(&file_path).map_err(|e| format!("Failed to stat file: {e}"))?;
+        if meta.len() > 10 * 1024 * 1024 {
+            return Err("Config file is too large (> 10 MB)".to_string());
+        }
+        std::fs::read_to_string(&file_path).map_err(|e| format!("Failed to read file: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Read file task failed: {e}"))?
+}
+
+/// 移除指定的离线导入文件虚拟设备及其内存日志流与窗格缓存，释放大文件占用的内存。
+#[tauri::command]
+pub async fn remove_offline_device(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    serial: String,
+) -> Result<(), String> {
+    if !serial.starts_with("offline://") {
+        return Err("Only offline file devices can be removed".to_string());
+    }
+    state.streams.lock().await.remove(&serial);
+    state.offline_devices.lock().await.retain(|d| d.serial != serial);
+    {
+        let mut caches = state.pane_caches.lock().await;
+        caches.retain(|_, c| c.stream_key != serial);
+    }
+    let devs = list_connected_devices_inner(&state).await;
+    let _ = app.emit("devices-changed", &devs);
+    Ok(())
 }

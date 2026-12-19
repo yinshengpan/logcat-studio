@@ -82,6 +82,19 @@ pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
             if win_sdk.is_file() {
                 return Some(win_sdk);
             }
+            // 补充探测 Scoop 安装路径
+            let scoop_adb = Path::new(&user_profile)
+                .join("scoop")
+                .join("shims")
+                .join(adb_bin);
+            if scoop_adb.is_file() {
+                return Some(scoop_adb);
+            }
+        }
+        // 补充探测 Chocolatey 默认路径
+        let choco_adb = PathBuf::from(r"C:\ProgramData\chocolatey\bin").join(adb_bin);
+        if choco_adb.is_file() {
+            return Some(choco_adb);
         }
     }
 
@@ -332,6 +345,115 @@ pub async fn list_installed_packages(adb_path: &Path, serial: &str) -> Result<Ve
     Ok(pkgs)
 }
 
+/// 从 `dumpsys window` 或 `dumpsys activity` 输出中提取当前前台焦点应用包名。
+pub fn parse_foreground_package(dump: &str) -> Option<String> {
+    let extract_pkg = |line: &str| -> Option<String> {
+        let marker = if line.contains("mCurrentFocus=") {
+            "mCurrentFocus="
+        } else if line.contains("mFocusedApp=") {
+            "mFocusedApp="
+        } else if line.contains("topResumedActivity=") {
+            "topResumedActivity="
+        } else if line.contains("mResumedActivity:") {
+            "mResumedActivity:"
+        } else {
+            return None;
+        };
+        let rest = line.split_once(marker)?.1;
+        // 寻找类似 `com.example.app/.MainActivity` 或 `com.example.app/com.example.Main` 的组件名
+        for tok in rest.split([' ', '{', '}']) {
+            if let Some((pkg, act)) = tok.split_once('/') {
+                let p = pkg.trim();
+                if p.contains('.') && !act.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
+                    return Some(p.to_string());
+                }
+            }
+        }
+        None
+    };
+
+    for line in dump.lines() {
+        if let Some(pkg) = extract_pkg(line) {
+            return Some(pkg);
+        }
+    }
+    None
+}
+
+/// 查询设备当前处于前台焦点状态的 Android 应用包名。
+pub async fn get_foreground_package(adb_path: &Path, serial: &str) -> Result<String, String> {
+    for args in [
+        vec!["-s", serial, "shell", "dumpsys", "window", "displays"],
+        vec!["-s", serial, "shell", "dumpsys", "window", "windows"],
+        vec!["-s", serial, "shell", "dumpsys", "activity", "activities"],
+    ] {
+        if let Ok(out) = run_adb_capture(adb_path, &args).await {
+            if let Some(pkg) = parse_foreground_package(&out) {
+                return Ok(pkg);
+            }
+        }
+    }
+    Err("Could not detect foreground package".to_string())
+}
+
+/// `adb mdns services` 发现的局域网无线调试设备条目。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MdnsService {
+    pub name: String,
+    pub service_type: String,
+    pub address: String,
+}
+
+/// 解析 `adb mdns services` 输出文本为结构化服务列表。
+pub fn parse_mdns_services(out: &str) -> Vec<MdnsService> {
+    let mut services = Vec::new();
+    for line in out.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("List of discovered") || trimmed.starts_with('*') {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split_whitespace().collect();
+        if cols.len() >= 3 {
+            let service_type = cols[1].to_string();
+            if service_type.contains("_adb") {
+                services.push(MdnsService {
+                    name: cols[0].to_string(),
+                    service_type,
+                    address: cols[2].to_string(),
+                });
+            }
+        }
+    }
+    services
+}
+
+/// 从 `ip route` 或 `ip -f inet addr show wlan0` 输出中提取局域网 IPv4 地址。
+pub fn parse_wlan_ip(out: &str) -> Option<String> {
+    for line in out.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        // `ip route`: "... src 192.168.1.42 ..."
+        if let Some(pos) = cols.iter().position(|&c| c == "src") {
+            if let Some(ip) = cols.get(pos + 1) {
+                let clean = ip.trim();
+                if clean.split('.').count() == 4 && clean.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                    return Some(clean.to_string());
+                }
+            }
+        }
+        // `ip -f inet addr show wlan0`: "inet 192.168.1.42/24 ..."
+        if let Some(pos) = cols.iter().position(|&c| c == "inet") {
+            if let Some(cidr) = cols.get(pos + 1) {
+                let ip = cidr.split('/').next().unwrap_or("").trim();
+                if ip.split('.').count() == 4 && !ip.starts_with("127.") && ip.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                    return Some(ip.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,5 +474,22 @@ mod tests {
         assert_eq!(from_dir, bin);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_parse_foreground_package_and_mdns_and_ip() {
+        let win = "  mCurrentFocus=Window{a1b2 u0 com.example.app/com.example.MainActivity}\n";
+        assert_eq!(parse_foreground_package(win).as_deref(), Some("com.example.app"));
+
+        let act = "    topResumedActivity=ActivityRecord{123 u0 com.demo.shop/.HomeActivity t9}\n";
+        assert_eq!(parse_foreground_package(act).as_deref(), Some("com.demo.shop"));
+
+        let mdns = "List of discovered mdns services\nadb-123\t_adb-tls-connect._tcp.\t192.168.1.25:38451\n";
+        let list = parse_mdns_services(mdns);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].address, "192.168.1.25:38451");
+
+        let ip_out = "    inet 192.168.1.88/24 brd 192.168.1.255 scope global wlan0\n";
+        assert_eq!(parse_wlan_ip(ip_out).as_deref(), Some("192.168.1.88"));
     }
 }

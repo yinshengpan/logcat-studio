@@ -55,11 +55,15 @@ pub async fn wifi_adb_connect(
     state: tauri::State<'_, AppState>,
     address: String,
 ) -> Result<String, String> {
+    let addr = address.trim();
+    if !is_valid_wifi_addr(addr) {
+        return Err(format!("Invalid Wi-Fi ADB address: {addr}"));
+    }
     let adb = state
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
-    run_adb_capture(&adb, &["connect", address.trim()]).await
+    run_adb_capture(&adb, &["connect", addr]).await
 }
 
 /// 使用配对码配对 Android 11+ 无线调试设备，返回 `adb pair` 的原始输出。
@@ -69,11 +73,19 @@ pub async fn wifi_adb_pair(
     address: String,
     code: String,
 ) -> Result<String, String> {
+    let addr = address.trim();
+    let trimmed_code = code.trim();
+    if !is_valid_wifi_addr(addr) {
+        return Err(format!("Invalid Wi-Fi ADB pairing address: {addr}"));
+    }
+    if trimmed_code.is_empty() || trimmed_code.len() > 16 || !trimmed_code.chars().all(|c| c.is_ascii_digit()) {
+        return Err("Invalid pairing code (digits expected)".to_string());
+    }
     let adb = state
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
-    run_adb_capture(&adb, &["pair", address.trim(), code.trim()]).await
+    run_adb_capture(&adb, &["pair", addr, trimmed_code]).await
 }
 
 /// 启动（或复用已运行的）设备实时日志流，返回规范化后的 `stream_key`。
@@ -97,13 +109,10 @@ pub async fn restart_device_stream(
     serial: String,
     buffers: Vec<String>,
 ) -> Result<String, String> {
-    let mut norm = if buffers.is_empty() {
-        vec!["main".into(), "system".into(), "crash".into()]
-    } else {
-        buffers.clone()
-    };
-    norm.sort();
-    norm.dedup();
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let norm = normalize_and_validate_buffers(buffers)?;
     let stream_key = format!("live:{}:{}", serial, norm.join(","));
 
     if let Some(old) = state.streams.lock().await.remove(&stream_key) {
@@ -121,10 +130,13 @@ pub async fn restart_device_stream(
                 cache.matched_ids.clear();
                 cache.display_slots.clear();
                 cache.last_scanned_id = 0;
+                cache.stats = None;
+                cache.error_count = 0;
+                cache.warn_count = 0;
             }
         }
     }
-    ensure_stream_started(&app, &state, &serial, buffers).await
+    ensure_stream_started(&app, &state, &serial, norm).await
 }
 
 /// 清空日志显示或同时清理设备端环形缓冲区。
@@ -222,9 +234,72 @@ pub async fn get_installed_packages(
     if serial.starts_with("offline://") {
         return Ok(Vec::new());
     }
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
     let adb = state
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
     list_installed_packages(&adb, &serial).await
+}
+
+/// 查询指定在线设备当前处于前台焦点的应用包名。
+#[tauri::command]
+pub async fn get_foreground_package(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+) -> Result<String, String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    adb_get_foreground_package(&adb, &serial).await
+}
+
+/// 通过 `adb mdns services` 自动发现局域网内开启无线调试的 Android 11+ 设备。
+#[tauri::command]
+pub async fn list_mdns_devices(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<MdnsService>, String> {
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    let out = run_adb_capture(&adb, &["mdns", "services"]).await?;
+    Ok(parse_mdns_services(&out))
+}
+
+/// 将已连接的 USB 设备一键切换到 Wi-Fi ADB（端口 5555）：探测局域网 IP -> `adb tcpip 5555` -> `adb connect <ip>:5555`。
+#[tauri::command]
+pub async fn switch_usb_to_wifi(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+) -> Result<String, String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    let route_out = run_adb_capture(&adb, &["-s", &serial, "shell", "ip", "route"]).await.unwrap_or_default();
+    let ip = parse_wlan_ip(&route_out).or_else(|| None);
+    let ip = match ip {
+        Some(v) => v,
+        None => {
+            let wlan_out = run_adb_capture(&adb, &["-s", &serial, "shell", "ip", "-f", "inet", "addr", "show", "wlan0"])
+                .await
+                .map_err(|e| format!("Failed to read device IP: {e}"))?;
+            parse_wlan_ip(&wlan_out).ok_or_else(|| "Device Wi-Fi IPv4 address not found (check Wi-Fi connection)".to_string())?
+        }
+    };
+    run_adb_capture(&adb, &["-s", &serial, "tcpip", "5555"]).await?;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let addr = format!("{ip}:5555");
+    let res = run_adb_capture(&adb, &["connect", &addr]).await?;
+    Ok(res.trim().to_string())
 }
