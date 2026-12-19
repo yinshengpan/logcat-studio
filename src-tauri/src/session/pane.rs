@@ -450,7 +450,7 @@ pub(super) fn evaluate_pane(
     let mut stacktrace_indices = Vec::new();
     let mut err_cnt = 0usize;
     let mut warn_cnt = 0usize;
-    let mut crash_cnt = 0usize;
+    let mut raw_crash_cnt = 0usize;
 
     for (idx, slot) in cache.display_slots.iter().enumerate() {
         if let Some(entry) = store.get_by_id(slot.entry_id)
@@ -481,10 +481,17 @@ pub(super) fn evaluate_pane(
                     stacktrace_indices.push(idx);
                 }
                 if entry.is_crash {
-                    crash_cnt += 1;
+                    raw_crash_cnt += 1;
                 }
             }
     }
+
+    // 与崩溃抽屉保持 100% 计数一致：无崩溃时零额外开销，存在崩溃时复用去重合并口径
+    let crash_cnt = if raw_crash_cnt == 0 {
+        0
+    } else {
+        collect_pane_crashes(cache, store).len()
+    };
 
     let markers: Vec<MarkerTick> = bucket_levels
         .into_iter()
@@ -750,47 +757,67 @@ pub async fn get_autocomplete_suggestions(
     })
 }
 
-/// 根据日志 Tag 与消息体特征将崩溃条目分类为 `"anr"`、`"native_crash"` 或 `"java_crash"`。
-pub(super) fn classify_crash_kind(tag: &str, message: &str) -> &'static str {
-    if message.contains("ANR in ") {
-        "anr"
-    } else if message.contains("Fatal signal ")
-        || message.contains("*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***")
-        || (tag.eq_ignore_ascii_case("DEBUG") && message.contains("Build fingerprint:"))
-    {
-        "native_crash"
-    } else {
-        "java_crash"
-    }
+/// 判断单行文本是否为崩溃/tombstone 样板头行（摘要提取时应跳过）。
+fn is_crash_boilerplate(line: &str) -> bool {
+    line.starts_with("*** ***")
+        || line.starts_with("Build fingerprint:")
+        || line.starts_with("Revision:")
+        || line.starts_with("ABI:")
+        || line.starts_with("Timestamp:")
+        || line.starts_with("Process uptime:")
+        || line.starts_with("Cmdline:")
+        || line.starts_with("pid:")
+        || line.starts_with("Process:")
+        || line.starts_with("PID:")
 }
 
 /// 从多行崩溃堆栈文本中提取最具代表性的单行摘要（最多 160 个字符，超出部分以 `…` 截断）。
 ///
-/// 优先选取 `ANR in `、`Fatal signal `、`Caused by:`、`Reason:` 等根因行，
-/// 其次选取包含 `Exception` / `Error` 且非样板头的行，最后回退到首行非空文本。
+/// 跳过 tombstone 与进程样板头行，按根因优先级依次选取：
+/// 1. `Caused by:`
+/// 2. `Fatal signal ` / `Abort message:` / `Scudo ERROR:` / `JNI DETECTED ERROR IN APPLICATION` / `FORTIFY:`
+/// 3. `ANR in ` / `Application is not responding:` / `Reason:`
+/// 4. 包含 `Exception` 或 `Error` 的非样板行（排除 `FATAL EXCEPTION:` 与 `at ` 堆栈帧）
+/// 5. 首条非样板非空行，最后回退到首条非空行。
 pub(super) fn summarize_crash_message(message: &str) -> String {
     let lines: Vec<&str> = message
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect();
-    // 跳过 `FATAL EXCEPTION:` / `Process:` / `at ` 等样板头部与堆栈帧，优先定位真正的异常描述行
+
     let best = lines
         .iter()
-        .find(|l| {
-            l.starts_with("ANR in ")
-                || l.starts_with("Fatal signal ")
-                || l.starts_with("Caused by:")
-                || l.starts_with("Reason:")
+        .find(|l| l.starts_with("Caused by:"))
+        .or_else(|| {
+            lines.iter().find(|l| {
+                l.contains("Fatal signal ")
+                    || l.contains("Abort message:")
+                    || l.contains("Scudo ERROR:")
+                    || l.contains("JNI DETECTED ERROR IN APPLICATION")
+                    || l.contains("FORTIFY:")
+            })
+        })
+        .or_else(|| lines.iter().find(|l| l.starts_with("ANR in ")))
+        .or_else(|| {
+            lines
+                .iter()
+                .find(|l| l.starts_with("Application is not responding:"))
+        })
+        .or_else(|| lines.iter().find(|l| l.starts_with("Reason:")))
+        .or_else(|| {
+            lines.iter().find(|l| {
+                !is_crash_boilerplate(l)
+                    && !l.starts_with("FATAL EXCEPTION:")
+                    && !l.starts_with("at ")
+                    && (l.contains("Exception") || l.contains("Error"))
+            })
         })
         .or_else(|| {
             lines.iter().find(|l| {
-                !l.starts_with("FATAL EXCEPTION:")
-                    && !l.starts_with("Process:")
-                    && !l.starts_with("PID:")
+                !is_crash_boilerplate(l)
+                    && !l.starts_with("FATAL EXCEPTION:")
                     && !l.starts_with("at ")
-                    && !l.starts_with("*** ***")
-                    && (l.contains("Exception") || l.contains("Error"))
             })
         })
         .or_else(|| lines.first())
@@ -807,29 +834,105 @@ pub(super) fn summarize_crash_message(message: &str) -> String {
     }
 }
 
-/// 遍历窗格当前的 `display_slots`，汇总所有未折叠的崩溃/ANR 条目及其在窗格中的跳转索引。
+/// 判断 Tag 是否属于 Native Crash 关联输出组件（`DEBUG`/`crash_dump*`/`libc`/`tombstoned`）。
+fn is_native_crash_merge_tag(tag: &str) -> bool {
+    tag.eq_ignore_ascii_case("DEBUG")
+        || tag.eq_ignore_ascii_case("crash_dump64")
+        || tag.eq_ignore_ascii_case("crash_dump32")
+        || tag.eq_ignore_ascii_case("libc")
+        || tag.eq_ignore_ascii_case("tombstoned")
+}
+
+/// 判断 Tag 是否属于系统 ANR 管理组件（用于与 `InputDispatcher` 归并）。
+fn is_anr_manager_tag(tag: &str) -> bool {
+    tag.eq_ignore_ascii_case("ActivityManager")
+        || tag.eq_ignore_ascii_case("AnrHelper")
+        || tag.eq_ignore_ascii_case("ActivityManagerService")
+        || tag.eq_ignore_ascii_case("ProcessErrorStateRecord")
+}
+
+/// 判断两个 Tag 是否构成 `InputDispatcher` 与系统 ANR 管理器的成对上报关系。
+fn is_anr_tag_pair(a: &str, b: &str) -> bool {
+    (a.eq_ignore_ascii_case("InputDispatcher") && is_anr_manager_tag(b))
+        || (b.eq_ignore_ascii_case("InputDispatcher") && is_anr_manager_tag(a))
+}
+
+/// 判断当前崩溃日志是否应与前一条已汇总的崩溃项合并去重。
+fn should_merge_crash_item(
+    prev: &CrashSummaryItem,
+    entry: &LogEntry,
+    kind: crate::parser::CrashKind,
+) -> bool {
+    if prev.kind != kind.as_str() {
+        return false;
+    }
+    let dt = (entry.timestamp_sec - prev.timestamp_sec).abs();
+    match kind {
+        crate::parser::CrashKind::NativeCrash => {
+            dt <= 2
+                && (entry.pid == prev.pid
+                    || is_native_crash_merge_tag(&entry.tag)
+                    || is_native_crash_merge_tag(&prev.tag))
+        }
+        crate::parser::CrashKind::Anr => {
+            dt <= 3
+                && (entry.pid == prev.pid
+                    || (!entry.package_name.is_empty() && entry.package_name == prev.package_name)
+                    || is_anr_tag_pair(&prev.tag, &entry.tag))
+        }
+        crate::parser::CrashKind::JavaCrash => false,
+    }
+}
+
+/// 将关联日志正文并入已有崩溃摘要项：避免重复追加相同文本，补全缺失包名并重新提炼摘要。
+fn merge_crash_entry(prev: &mut CrashSummaryItem, entry: &LogEntry) {
+    let trimmed = entry.message.trim();
+    if !trimmed.is_empty() && !prev.message.contains(trimmed) {
+        if !prev.message.is_empty() {
+            prev.message.push('\n');
+        }
+        prev.message.push_str(&entry.message);
+    }
+    if prev.package_name.is_empty() && !entry.package_name.is_empty() {
+        prev.package_name = entry.package_name.clone();
+    }
+    prev.summary = summarize_crash_message(&prev.message);
+}
+
+/// 遍历窗格当前的 `display_slots`，汇总所有未折叠的崩溃/ANR 条目及其在窗格中的跳转索引，
+/// 并对短时间窗口内拆分为多条日志的 Native Crash 与 ANR 事件执行去重合并。
 pub(super) fn collect_pane_crashes(cache: &PaneCache, store: &StreamStore) -> Vec<CrashSummaryItem> {
-    let mut out = Vec::new();
+    let mut out: Vec<CrashSummaryItem> = Vec::new();
     for (idx, slot) in cache.display_slots.iter().enumerate() {
         // 折叠组汇总行不作为独立崩溃条目上报，保持与上方统计计数口径一致
         if slot.folded_label.is_some() {
             continue;
         }
         if let Some(entry) = store.get_by_id(slot.entry_id)
-            && entry.entry_type == EntryType::Log && entry.is_crash {
-                out.push(CrashSummaryItem {
-                    filtered_index: idx,
-                    entry_id: entry.id,
-                    kind: classify_crash_kind(&entry.tag, &entry.message).to_string(),
-                    timestamp_sec: entry.timestamp_sec,
-                    timestamp_nanos: entry.timestamp_nanos,
-                    pid: entry.pid,
-                    tag: entry.tag.clone(),
-                    package_name: entry.package_name.clone(),
-                    summary: summarize_crash_message(&entry.message),
-                    message: entry.message.clone(),
-                });
+            && entry.entry_type == EntryType::Log
+            && entry.is_crash
+        {
+            let kind = crate::parser::detect_crash_kind(&entry.tag, entry.level, &entry.message)
+                .unwrap_or(crate::parser::CrashKind::JavaCrash);
+            if let Some(prev) = out.last_mut()
+                && should_merge_crash_item(prev, entry, kind)
+            {
+                merge_crash_entry(prev, entry);
+                continue;
             }
+            out.push(CrashSummaryItem {
+                filtered_index: idx,
+                entry_id: entry.id,
+                kind: kind.as_str().to_string(),
+                timestamp_sec: entry.timestamp_sec,
+                timestamp_nanos: entry.timestamp_nanos,
+                pid: entry.pid,
+                tag: entry.tag.clone(),
+                package_name: entry.package_name.clone(),
+                summary: summarize_crash_message(&entry.message),
+                message: entry.message.clone(),
+            });
+        }
     }
     out
 }
@@ -919,4 +1022,205 @@ pub async fn get_pane_crashes(
         return Ok(Vec::new());
     };
     Ok(collect_pane_crashes(cache, &store))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_log(ts: i64, pid: u32, level: LogLevel, tag: &str, pkg: &str, msg: &str) -> LogEntry {
+        let (is_crash, is_stacktrace) = crate::parser::detect_crash_and_stack(tag, level, msg);
+        LogEntry {
+            id: 0,
+            entry_type: EntryType::Log,
+            timestamp_sec: ts,
+            timestamp_nanos: 0,
+            pid,
+            tid: pid,
+            uid: None,
+            level,
+            tag: tag.to_string(),
+            package_name: pkg.to_string(),
+            process_name: pkg.to_string(),
+            message: msg.to_string(),
+            is_crash,
+            is_stacktrace,
+            line_count: msg.lines().count().max(1),
+            buffer: String::new(),
+        }
+    }
+
+    fn run_eval(cache: &mut PaneCache, store: &StreamStore) -> QueryEvalResult {
+        evaluate_pane(
+            cache,
+            store,
+            &PackageAliasMap::new(),
+            0,
+            1_700_001_000,
+            "stream".to_string(),
+            String::new(),
+            false,
+            0,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// 验证 `libc: Fatal signal 11` + `DEBUG: *** ***` + `DEBUG: Build fingerprint:` 在 1 秒内合并为 1 条 `native_crash`，
+    /// 摘要保留 `Fatal signal 11`，且 `evaluate_pane` 返回的 `crash_count` 与抽屉数量严格一致。
+    #[test]
+    fn collect_pane_crashes_merges_native_crash_sequence() {
+        let mut store = StreamStore::new("t".into(), false, 1024 * 1024);
+        store.push_entry(make_log(
+            1_700_000_100,
+            2001,
+            LogLevel::Assert,
+            "libc",
+            "com.demo.native",
+            "Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0",
+        ));
+        store.push_entry(make_log(
+            1_700_000_101,
+            2050,
+            LogLevel::Assert,
+            "DEBUG",
+            "",
+            "*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***",
+        ));
+        store.push_entry(make_log(
+            1_700_000_101,
+            2050,
+            LogLevel::Assert,
+            "DEBUG",
+            "",
+            "Build fingerprint: 'google/panther/panther:14/AP2A/123:user/release-keys'",
+        ));
+
+        let mut cache = PaneCache::default();
+        let res = run_eval(&mut cache, &store);
+        let crashes = collect_pane_crashes(&cache, &store);
+
+        assert_eq!(crashes.len(), 1);
+        assert_eq!(res.crash_count, crashes.len());
+        assert_eq!(crashes[0].kind, "native_crash");
+        assert!(crashes[0].summary.contains("Fatal signal 11"));
+        assert_eq!(crashes[0].package_name, "com.demo.native");
+        assert!(crashes[0].message.contains("Build fingerprint:"));
+    }
+
+    /// 验证 `DEBUG: *** ***` 先到达、随后到达 `Abort message:` 且后者携带包名时，合并后能更新摘要与包名。
+    #[test]
+    fn collect_pane_crashes_merges_tombstone_first_and_upgrades_summary_and_package() {
+        let mut store = StreamStore::new("t".into(), false, 1024 * 1024);
+        store.push_entry(make_log(
+            1_700_000_200,
+            3001,
+            LogLevel::Assert,
+            "DEBUG",
+            "",
+            "*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***",
+        ));
+        store.push_entry(make_log(
+            1_700_000_201,
+            3001,
+            LogLevel::Assert,
+            "DEBUG",
+            "",
+            "Build fingerprint: 'google/panther/panther:14/AP2A/123:user/release-keys'",
+        ));
+        store.push_entry(make_log(
+            1_700_000_201,
+            3002,
+            LogLevel::Error,
+            "libc",
+            "com.demo.app",
+            "Abort message: 'Check failed: fd >= 0'",
+        ));
+
+        let mut cache = PaneCache::default();
+        let res = run_eval(&mut cache, &store);
+        let crashes = collect_pane_crashes(&cache, &store);
+
+        assert_eq!(crashes.len(), 1);
+        assert_eq!(res.crash_count, 1);
+        assert_eq!(crashes[0].summary, "Abort message: 'Check failed: fd >= 0'");
+        assert_eq!(crashes[0].package_name, "com.demo.app");
+    }
+
+    /// 验证 `InputDispatcher` 与 `ActivityManager: ANR in ...` 在 2 秒内合并为 1 条 `anr`，且工具栏计数与抽屉一致。
+    #[test]
+    fn collect_pane_crashes_merges_input_dispatcher_and_activity_manager_anr() {
+        let mut store = StreamStore::new("t".into(), false, 1024 * 1024);
+        store.push_entry(make_log(
+            1_700_000_300,
+            1000,
+            LogLevel::Error,
+            "InputDispatcher",
+            "",
+            "Application is not responding: Window{abc u0 com.demo/.MainActivity}. It has been 5005ms since event",
+        ));
+        store.push_entry(make_log(
+            1_700_000_302,
+            1001,
+            LogLevel::Warn,
+            "ActivityManager",
+            "com.demo",
+            "ANR in com.demo (com.demo/.MainActivity)\nPID: 4321\nReason: Input dispatching timed out",
+        ));
+
+        let mut cache = PaneCache::default();
+        let res = run_eval(&mut cache, &store);
+        let crashes = collect_pane_crashes(&cache, &store);
+
+        assert_eq!(crashes.len(), 1);
+        assert_eq!(res.crash_count, crashes.len());
+        assert_eq!(crashes[0].kind, "anr");
+        assert_eq!(crashes[0].package_name, "com.demo");
+        assert!(crashes[0].summary.starts_with("ANR in com.demo"));
+        assert!(crashes[0].message.contains("Application is not responding:"));
+        assert!(crashes[0].message.contains("ANR in com.demo"));
+    }
+
+    /// 验证超出时间窗口的同类 Native Crash / ANR 不会被错误合并，且 `summarize_crash_message` 遵循根因优先级。
+    #[test]
+    fn separate_crashes_outside_window_and_summary_priority() {
+        let mut store = StreamStore::new("t".into(), false, 1024 * 1024);
+        store.push_entry(make_log(
+            1_700_000_400,
+            5000,
+            LogLevel::Assert,
+            "libc",
+            "com.demo",
+            "Fatal signal 11 (SIGSEGV), code 1",
+        ));
+        store.push_entry(make_log(
+            1_700_000_405,
+            5000,
+            LogLevel::Assert,
+            "libc",
+            "com.demo",
+            "Fatal signal 6 (SIGABRT), code -1",
+        ));
+
+        let mut cache = PaneCache::default();
+        let res = run_eval(&mut cache, &store);
+        let crashes = collect_pane_crashes(&cache, &store);
+        assert_eq!(crashes.len(), 2);
+        assert_eq!(res.crash_count, 2);
+
+        // `Caused by:` 优先级高于外层 Exception
+        let java_msg = "FATAL EXCEPTION: main\nProcess: com.demo, PID: 100\njava.lang.RuntimeException: outer\n\tat com.demo.A.b(A.kt:1)\nCaused by: java.io.IOException: disk full";
+        assert_eq!(
+            summarize_crash_message(java_msg),
+            "Caused by: java.io.IOException: disk full"
+        );
+
+        // 跳过 tombstone 样板头，提取非样板根因行
+        let tombstone = "*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***\nBuild fingerprint: 'google/panther'\nRevision: 'MP1.0'\nABI: 'arm64'\nTimestamp: 2026-01-01\nProcess uptime: 10s\nCmdline: com.demo\npid: 100, tid: 101, name: main\nsignal 11 (SIGSEGV), code 1 (SEGV_MAPERR)";
+        assert_eq!(
+            summarize_crash_message(tombstone),
+            "signal 11 (SIGSEGV), code 1 (SEGV_MAPERR)"
+        );
+    }
 }

@@ -131,58 +131,102 @@ export function matchesFoldRules(entry: LogEntry, rules: FoldRule[]): string | n
 }
 
 /**
- * 从混杂文本的日志消息中提取并美化格式化第一段合法的 JSON 对象或数组载荷。
+ * 判断解析后的 JSON 值是否具有实际结构意义，过滤空容器以及 `[24207]`、`[0, 1]` 等非结构化数组误报。
+ */
+function isMeaningfulJsonValue(parsed: unknown): boolean {
+  if (typeof parsed !== "object" || parsed === null) return false;
+  if (Array.isArray(parsed)) {
+    if (parsed.length === 0) return false;
+    if (parsed.some((el) => typeof el === "object" && el !== null)) return true;
+    return parsed.length >= 2 && parsed.some((el) => typeof el === "string" && el.length > 0);
+  }
+  return Object.keys(parsed).length > 0;
+}
+
+/**
+ * 从日志消息尾部提取并美化格式化有意义的合法 JSON 对象或数组载荷。
+ * 仅匹配位于行尾（允许单个末尾分号）且与前置标识符存在边界隔离的平衡 JSON，避免将 `libminijail[24207]` 等前缀误识别为 JSON。
  * @param text 原始日志正文字符串
- * @returns 缩进美化后的 JSON 字符串；若不存在完整合法的 JSON 则返回 null
+ * @returns 缩进美化后的 JSON 字符串；若行尾不存在有意义的完整合法 JSON 则返回 null
  */
 export function extractFirstJsonPayload(text: string): string | null {
-  const firstBrace = text.indexOf("{");
-  const firstBracket = text.indexOf("[");
-  let start = -1;
-  // 取最先出现的 `{` 或 `[` 作为 JSON 起始候选位置
-  if (firstBrace !== -1 && firstBracket !== -1) {
-    start = Math.min(firstBrace, firstBracket);
-  } else {
-    start = Math.max(firstBrace, firstBracket);
+  let trimmed = text.trimEnd();
+  if (trimmed.endsWith(";")) {
+    trimmed = trimmed.slice(0, -1).trimEnd();
   }
-  if (start === -1) return null;
+  if (trimmed.length < 2) return null;
 
-  const sub = text.slice(start).trim();
-  const open = sub[0];
-  const close = open === "{" ? "}" : "]";
-  let depth = 0;
-  let inStr = false;
-  let esc = false;
-  // 通过括号深度与字符串转义状态机定位配对的闭合括号，避免日志尾部附带文本导致 JSON.parse 失败
-  for (let i = 0; i < sub.length; i++) {
-    const ch = sub[i];
-    if (esc) {
-      esc = false;
-      continue;
+  const lastIdx = trimmed.length - 1;
+  const close = trimmed[lastIdx];
+  // O(1) 快速路径：绝大多数普通日志不以 `}` 或 `]` 结尾，直接返回
+  if (close !== "}" && close !== "]") return null;
+
+  const open = close === "}" ? "{" : "[";
+
+  // 收集满足标识符边界检查的起始候选位置；超长异常行限制候选数量，防止最坏 O(N^2) 退化
+  const allStarts: number[] = [];
+  for (
+    let pos = trimmed.indexOf(open);
+    pos !== -1 && pos < lastIdx;
+    pos = trimmed.indexOf(open, pos + 1)
+  ) {
+    if (pos === 0 || !/[A-Za-z0-9_$]/.test(trimmed[pos - 1])) {
+      allStarts.push(pos);
     }
-    if (ch === "\\") {
-      esc = true;
-      continue;
-    }
-    if (ch === '"') {
-      inStr = !inStr;
-      continue;
-    }
-    if (inStr) continue;
-    if (ch === open) depth++;
-    else if (ch === close) {
-      depth--;
-      if (depth === 0) {
-        const candidate = sub.slice(0, i + 1);
-        try {
-          const parsed = JSON.parse(candidate);
-          return JSON.stringify(parsed, null, 2);
-        } catch {
-          return null;
+  }
+  if (allStarts.length === 0) return null;
+
+  const candidates =
+    allStarts.length <= 64
+      ? allStarts
+      : [...allStarts.slice(0, 32), ...allStarts.slice(-32)];
+
+  for (const start of candidates) {
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    let matchedEnd = -1;
+
+    for (let i = start; i <= lastIdx; i++) {
+      const ch = trimmed[i];
+      if (inStr) {
+        if (esc) {
+          esc = false;
+        } else if (ch === "\\") {
+          esc = true;
+        } else if (ch === '"') {
+          inStr = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+        continue;
+      }
+      if (ch === open) {
+        depth++;
+      } else if (ch === close) {
+        depth--;
+        if (depth === 0) {
+          matchedEnd = i;
+          break;
         }
       }
     }
+
+    if (matchedEnd !== lastIdx) continue;
+
+    const candidate = trimmed.slice(start);
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      if (isMeaningfulJsonValue(parsed)) {
+        return JSON.stringify(parsed, null, 2);
+      }
+    } catch {
+      // 当前候选不是合法 JSON，继续尝试更靠后的起始位置
+    }
   }
+
   return null;
 }
 

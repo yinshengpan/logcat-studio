@@ -12,6 +12,29 @@ static STACKTRACE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid stacktrace regex")
 });
 
+/// 匹配 Native 信号崩溃行（如 `Fatal signal 11 (SIGSEGV)`）的正则表达式。
+static FATAL_SIGNAL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"Fatal signal \d+").expect("valid fatal signal regex"));
+
+/// 崩溃与 ANR 事件分类枚举（全项目崩溃判定的单一数据源）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrashKind {
+    JavaCrash,
+    NativeCrash,
+    Anr,
+}
+
+impl CrashKind {
+    /// 返回与前端抽屉及统计协议约定一致的分类字符串。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CrashKind::JavaCrash => "java_crash",
+            CrashKind::NativeCrash => "native_crash",
+            CrashKind::Anr => "anr",
+        }
+    }
+}
+
 /// 解析单条 `adb logcat -v long -v epoch` 头行；若为不支持 `-v epoch` 的旧设备，
 /// 则自动回退解析 `adb logcat -v long`（`MM-DD HH:MM:SS.mmm`）格式。
 /// 参数 `line` 为单行日志文本。
@@ -154,23 +177,79 @@ fn parse_epoch_seconds(s: &str) -> Option<(i64, u32)> {
     }
 }
 
+/// 判断消息体中是否包含 `ANR in <非空白目标>`（避免匹配空目标如 `"ANR in "`）。
+fn contains_anr_in_target(message: &str) -> bool {
+    const PREFIX: &str = "ANR in ";
+    message.match_indices(PREFIX).any(|(idx, _)| {
+        message[idx + PREFIX.len()..]
+            .chars()
+            .next()
+            .is_some_and(|c| !c.is_whitespace())
+    })
+}
+
+/// 判断 Tag 是否为常见的系统 ANR 上报来源。
+fn is_anr_tag(tag: &str) -> bool {
+    tag.eq_ignore_ascii_case("ActivityManager")
+        || tag.eq_ignore_ascii_case("AnrHelper")
+        || tag.eq_ignore_ascii_case("ActivityManagerService")
+        || tag.eq_ignore_ascii_case("ProcessErrorStateRecord")
+}
+
+/// 判断 Tag 是否为常见的 Native / Runtime 崩溃输出源（用于收敛 `Abort message:` 判定，降低误报）。
+fn is_native_runtime_tag(tag: &str) -> bool {
+    tag.eq_ignore_ascii_case("libc")
+        || tag.eq_ignore_ascii_case("DEBUG")
+        || tag.eq_ignore_ascii_case("art")
+        || tag.eq_ignore_ascii_case("crash_dump64")
+        || tag.eq_ignore_ascii_case("crash_dump32")
+        || tag.eq_ignore_ascii_case("scudo")
+}
+
+/// 统一的崩溃/ANR 分类入口：按 ANR -> NativeCrash -> JavaCrash 顺序判定日志所属异常类型。
+pub fn detect_crash_kind(tag: &str, level: LogLevel, message: &str) -> Option<CrashKind> {
+    // 1. ANR（优先判定，避免 ANR 日志正文偶然含异常关键词被误归类）
+    if (contains_anr_in_target(message) && (level >= LogLevel::Error || is_anr_tag(tag)))
+        || (tag.eq_ignore_ascii_case("InputDispatcher")
+            && level >= LogLevel::Warn
+            && message.contains("Application is not responding:"))
+    {
+        return Some(CrashKind::Anr);
+    }
+
+    // 2. Native Crash（tombstone 分隔线、debuggerd 指纹头、信号崩溃、Scudo/JNI/FORTIFY/Abort）
+    let is_debugger_tag = tag.eq_ignore_ascii_case("DEBUG")
+        || tag.eq_ignore_ascii_case("crash_dump64")
+        || tag.eq_ignore_ascii_case("crash_dump32");
+    if message.contains("*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***")
+        || (is_debugger_tag && message.contains("Build fingerprint:"))
+        || (level >= LogLevel::Error
+            && (FATAL_SIGNAL_RE.is_match(message)
+                || message.contains("Scudo ERROR:")
+                || message.contains("JNI DETECTED ERROR IN APPLICATION")
+                || message.contains("FORTIFY:")
+                || (is_native_runtime_tag(tag) && message.contains("Abort message:"))))
+    {
+        return Some(CrashKind::NativeCrash);
+    }
+
+    // 3. Java Crash（未捕获异常）
+    if level >= LogLevel::Error
+        && (message.contains("FATAL EXCEPTION:")
+            || (tag.eq_ignore_ascii_case("AndroidRuntime") && message.contains("FATAL EXCEPTION")))
+    {
+        return Some(CrashKind::JavaCrash);
+    }
+
+    None
+}
+
 /// 根据日志 Tag、级别与正文内容启发式判定该条日志是否属于崩溃/ANR 以及是否包含堆栈。
 /// 返回 `(is_crash, is_stacktrace)`；注意一旦判定为崩溃，也会同步置位 `is_stacktrace`，
 /// 以便前端的异常筛选与堆栈跳转导航行为保持一致。
 pub fn detect_crash_and_stack(tag: &str, level: LogLevel, message: &str) -> (bool, bool) {
     let is_stacktrace = STACKTRACE_LINE_RE.is_match(message);
-    // ActivityManager 常以 Warn 级别输出 "ANR in ..."，因此不能只卡 Error 以上级别
-    let is_anr = message.contains("ANR in ")
-        && (level >= LogLevel::Error || tag.eq_ignore_ascii_case("ActivityManager"));
-    // 覆盖 Java 未捕获异常、Native 信号崩溃、tombstone 分隔线及 debuggerd 指纹头
-    let is_crash = (level >= LogLevel::Error
-        && (message.contains("FATAL EXCEPTION:")
-            || message.contains("Fatal signal ")
-            || tag.eq_ignore_ascii_case("AndroidRuntime") && message.contains("FATAL EXCEPTION")))
-        || is_anr
-        || message.contains("*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***")
-        || (tag.eq_ignore_ascii_case("DEBUG") && message.contains("Build fingerprint:"));
-
+    let is_crash = detect_crash_kind(tag, level, message).is_some();
     (is_crash, is_stacktrace || is_crash)
 }
 
@@ -405,5 +484,140 @@ mod tests {
         assert!(native_crash);
         let (normal, _) = detect_crash_and_stack("Net", LogLevel::Info, "GET /ok");
         assert!(!normal);
+    }
+
+    /// 测试 `detect_crash_kind` 对 Java Crash、各类 Native Crash、ANR 及误报过滤的精确判定。
+    #[test]
+    fn test_detect_crash_kind_variants_and_false_positives() {
+        // CrashKind 字符串协议检查
+        assert_eq!(CrashKind::JavaCrash.as_str(), "java_crash");
+        assert_eq!(CrashKind::NativeCrash.as_str(), "native_crash");
+        assert_eq!(CrashKind::Anr.as_str(), "anr");
+
+        // Java Crash
+        assert_eq!(
+            detect_crash_kind(
+                "AndroidRuntime",
+                LogLevel::Error,
+                "FATAL EXCEPTION: main\njava.lang.IllegalStateException: bad"
+            ),
+            Some(CrashKind::JavaCrash)
+        );
+        assert_eq!(
+            detect_crash_kind(
+                "AndroidRuntime",
+                LogLevel::Error,
+                "FATAL EXCEPTION in worker thread"
+            ),
+            Some(CrashKind::JavaCrash)
+        );
+
+        // Native Crash
+        assert_eq!(
+            detect_crash_kind(
+                "libc",
+                LogLevel::Assert,
+                "Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR)"
+            ),
+            Some(CrashKind::NativeCrash)
+        );
+        assert_eq!(
+            detect_crash_kind(
+                "scudo",
+                LogLevel::Error,
+                "Scudo ERROR: corrupted chunk header at address 0x1234"
+            ),
+            Some(CrashKind::NativeCrash)
+        );
+        assert_eq!(
+            detect_crash_kind(
+                "art",
+                LogLevel::Assert,
+                "JNI DETECTED ERROR IN APPLICATION: jclass is invalid"
+            ),
+            Some(CrashKind::NativeCrash)
+        );
+        assert_eq!(
+            detect_crash_kind(
+                "libc",
+                LogLevel::Assert,
+                "FORTIFY: pthread_mutex_lock called on a destroyed mutex"
+            ),
+            Some(CrashKind::NativeCrash)
+        );
+        assert_eq!(
+            detect_crash_kind(
+                "DEBUG",
+                LogLevel::Info,
+                "Build fingerprint: 'google/panther/panther:14/AP2A/123:user/release-keys'"
+            ),
+            Some(CrashKind::NativeCrash)
+        );
+        assert_eq!(
+            detect_crash_kind(
+                "crash_dump64",
+                LogLevel::Info,
+                "Build fingerprint: 'google/panther/panther:14/AP2A/123:user/release-keys'"
+            ),
+            Some(CrashKind::NativeCrash)
+        );
+        assert_eq!(
+            detect_crash_kind(
+                "libc",
+                LogLevel::Error,
+                "Abort message: 'Check failed: ptr != nullptr'"
+            ),
+            Some(CrashKind::NativeCrash)
+        );
+
+        // ANR
+        assert_eq!(
+            detect_crash_kind(
+                "AnrHelper",
+                LogLevel::Warn,
+                "ANR in com.foo (com.foo/.MainActivity)"
+            ),
+            Some(CrashKind::Anr)
+        );
+        assert_eq!(
+            detect_crash_kind(
+                "InputDispatcher",
+                LogLevel::Error,
+                "Application is not responding: Window{abc u0 com.foo/.MainActivity}"
+            ),
+            Some(CrashKind::Anr)
+        );
+        assert_eq!(
+            detect_crash_kind(
+                "InputDispatcher",
+                LogLevel::Warn,
+                "Application is not responding: AppWindowToken{def}"
+            ),
+            Some(CrashKind::Anr)
+        );
+
+        // 非崩溃误报过滤
+        assert_eq!(
+            detect_crash_kind("MyTag", LogLevel::Error, "Fatal signal test"),
+            None
+        );
+        assert_eq!(detect_crash_kind("MyTag", LogLevel::Info, "ANR in "), None);
+        assert_eq!(detect_crash_kind("MyTag", LogLevel::Error, "ANR in "), None);
+        assert_eq!(
+            detect_crash_kind(
+                "InputDispatcher",
+                LogLevel::Info,
+                "Application is not responding: ignored info"
+            ),
+            None
+        );
+        assert_eq!(
+            detect_crash_kind("MyApp", LogLevel::Error, "Abort message: non-native tag"),
+            None
+        );
+        assert_eq!(
+            detect_crash_kind("libc", LogLevel::Info, "Abort message: info level"),
+            None
+        );
     }
 }
