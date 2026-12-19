@@ -8,6 +8,7 @@ mod project;
 mod query;
 mod retrace;
 mod session;
+mod xlog;
 
 use session::{
     cleanup_screen_records_on_exit, clear_stream_buffer, copy_base64_png_to_clipboard,
@@ -67,6 +68,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::new())
+        .manage(xlog::XlogJobRegistry::default())
         .setup(|app| {
             // 显式创建主窗口，以便在绿色便携模式下于 WebView 初始化前注入同级 `data/` 数据目录，
             // 且仅在 macOS 上启用 Overlay 一体化标题栏（避免 Windows 出现顶栏行为差异）。
@@ -182,6 +184,10 @@ pub fn run() {
             start_screen_record,
             finish_screen_record,
             stop_screen_record,
+            xlog::scan_xlog_target,
+            xlog::decode_xlog_files,
+            xlog::cancel_xlog_decode,
+            xlog::reveal_in_file_manager,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

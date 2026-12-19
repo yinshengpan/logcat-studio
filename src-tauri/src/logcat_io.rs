@@ -205,7 +205,8 @@ pub fn import_logcat_auto(path: &Path) -> Result<(Option<LogcatFileMetadata>, Ve
     if ext == "logcat" || ext == "json" {
         return import_logcat_json(path);
     }
-    let raw = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {e}"))?;
+    let bytes = std::fs::read(path).map_err(|e| format!("Failed to read file: {e}"))?;
+    let raw = String::from_utf8_lossy(&bytes);
     let trimmed = raw.trim_start_matches('\u{feff}').trim_start();
     if trimmed.starts_with('{')
         && let Ok(parsed) = parse_logcat_json_str(trimmed) {
@@ -235,6 +236,14 @@ static TIME_RE: LazyLock<Regex> = LazyLock::new(|| {
 /// 解析 `adb logcat -v brief`：`L/Tag(PID): Message`
 static BRIEF_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^([VDIWEAF])/([^(]+)\(\s*(\d+)\):\s?(.*)$").expect("valid brief regex")
+});
+
+/// 解析 Tencent Mars Xlog 文本行：`[I][2026-12-19 +8.0 12:00:00.123][1234, 5678*][Tag][file, func, line][msg]`
+static MARS_XLOG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^\[([VDIWEAF])\]\[(\d{4}-\d{2}-\d{2})\s+(?:[+-]\d+(?:\.\d+)?\s+)?(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\]\[(\d+),\s*(\d+)\*?\]\[([^\]]*)\](?:\[[^\]]*\])?(.*)$",
+    )
+    .expect("valid mars xlog regex")
 });
 
 /// 将可选年份的日期和时间字符串解析为 `(Unix 秒, 纳秒)`。
@@ -426,6 +435,41 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
             continue;
         }
 
+        if let Some(c) = MARS_XLOG_RE.captures(line) {
+            let date = &c[2];
+            let (year, mm_dd) = date.split_at(4);
+            let mm_dd = mm_dd.trim_start_matches('-');
+            let (ts, nanos) = parse_local_datetime(Some(year), mm_dd, &c[3]).unwrap_or((0, 0));
+            let msg_raw = c[7].trim_start();
+            let message = if let Some(inner) = msg_raw.strip_prefix('[') {
+                inner.strip_suffix(']').unwrap_or(inner)
+            } else {
+                msg_raw
+            };
+            push_parsed(
+                &mut entries,
+                LogEntry {
+                    id: 0,
+                    entry_type: EntryType::Log,
+                    timestamp_sec: ts,
+                    timestamp_nanos: nanos,
+                    pid: c[4].parse().unwrap_or(0),
+                    tid: c[5].parse().unwrap_or(0),
+                    uid: None,
+                    level: LogLevel::from_char(c[1].chars().next().unwrap_or('I')),
+                    tag: c[6].trim().to_string(),
+                    package_name: String::new(),
+                    process_name: String::new(),
+                    message: message.to_string(),
+                    is_crash: false,
+                    is_stacktrace: false,
+                    line_count: 1,
+                    buffer: String::new(),
+                },
+            );
+            continue;
+        }
+
         // 未命中任何头行规则时作为上一条日志的续行（保留异常堆栈等多行结构）
         if let Some(prev) = entries.last_mut() {
             prev.message.push('\n');
@@ -435,6 +479,34 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
 
     if let Some(last) = entries.last_mut() {
         finalize(last);
+    }
+
+    // 若文本未命中任何已知头行格式（如自定义纯文本 xlog），回退为逐行 INFO 条目避免打开后空白
+    if entries.is_empty() {
+        for raw_line in raw.lines() {
+            let line = raw_line.trim_end_matches('\r');
+            if line.is_empty() {
+                continue;
+            }
+            entries.push(LogEntry {
+                id: (entries.len() + 1) as u64,
+                entry_type: EntryType::Log,
+                timestamp_sec: 0,
+                timestamp_nanos: 0,
+                pid: 0,
+                tid: 0,
+                uid: None,
+                level: LogLevel::Info,
+                tag: String::new(),
+                package_name: String::new(),
+                process_name: String::new(),
+                message: line.to_string(),
+                is_crash: false,
+                is_stacktrace: false,
+                line_count: 1,
+                buffer: String::new(),
+            });
+        }
     }
     entries
 }
@@ -576,5 +648,21 @@ mod tests {
         assert_eq!(e5[0].package_name, "com.demo.app");
         assert_eq!(e5[0].pid, 55);
         assert_eq!(e5[0].tid, 66);
+
+        let mx = "[I][2026-12-19 +8.0 12:00:00.123][1234, 5678*][NetTag][Net.cc, send, 42][request ok\n";
+        let e6 = parse_plain_text_logcat(mx);
+        assert_eq!(e6.len(), 1);
+        assert_eq!(e6[0].level, LogLevel::Info);
+        assert_eq!(e6[0].pid, 1234);
+        assert_eq!(e6[0].tid, 5678);
+        assert_eq!(e6[0].tag, "NetTag");
+        assert_eq!(e6[0].message, "request ok");
+        assert!(e6[0].timestamp_sec > 0);
+
+        let mx_fallback = "custom plaintext line\n";
+        let e7 = parse_plain_text_logcat(mx_fallback);
+        assert_eq!(e7.len(), 1);
+        assert_eq!(e7[0].level, LogLevel::Info);
+        assert_eq!(e7[0].message, "custom plaintext line");
     }
 }

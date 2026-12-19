@@ -406,6 +406,55 @@ export const DEFAULT_LIGHT_COLORS: LogColorScheme = {
   ASSERT: { fg: "#A40E26", badgeBg: "#F7C5CA", badgeFg: "#8E0B1F" },
 };
 
+/** Xlog 解密用的 App 与私钥配置（独立本地存储，不随配置 JSON 导出） */
+export interface XlogAppProfile {
+  id: string;
+  name: string;
+  /** 64 位 Hex 格式 secp256k1 私钥（保存时必填，不能为空） */
+  privateKey: string;
+}
+
+/** 扫描 Xlog 文件或目录后的元数据与默认保存位置建议 */
+export interface XlogScanResult {
+  isDir: boolean;
+  inputPath: string;
+  fileCount: number;
+  totalBytes: number;
+  previewFiles: string[];
+  defaultSavePath: string;
+  defaultSaveDir: string;
+  suggestedSubdirName?: string | null;
+  requiresKey: boolean;
+  isLikelyXlog: boolean;
+}
+
+/** Xlog 解密实时进度事件载荷 */
+export interface XlogDecodeProgress {
+  jobId: string;
+  current: number;
+  total: number;
+  fileName: string;
+}
+
+/** 单个 Xlog 文件解密失败信息 */
+export interface XlogFileError {
+  file: string;
+  error: string;
+}
+
+/** Xlog 解密完成汇总结果 */
+export interface XlogDecodeResult {
+  total: number;
+  succeeded: number;
+  failed: number;
+  warningBlocks: number;
+  cancelled: boolean;
+  outputPath: string;
+  outputFiles: string[];
+  errors: XlogFileError[];
+  elapsedMs: number;
+}
+
 /** 应用初始默认设置 */
 export const DEFAULT_SETTINGS: AppSettings = {
   settingsVersion: 3,

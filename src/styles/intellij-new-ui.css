@@ -1725,3 +1725,172 @@ body,
   overflow-y: auto;
   user-select: text;
 }
+
+/* ==========================================================================
+   16. Xlog 解密弹窗样式
+   ========================================================================== */
+.xlog-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.xlog-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.xlog-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.xlog-manage-panel {
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-toolbar);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xlog-error-inline {
+  font-size: 11.5px;
+  color: var(--border-error);
+}
+
+.xlog-profile-list {
+  max-height: 140px;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-editor);
+  padding: 3px;
+}
+
+.xlog-progress-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-pill);
+  overflow: hidden;
+}
+
+.xlog-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.12s ease;
+}
+
+.xlog-result-card {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid #59a869;
+  background: var(--bg-toolbar);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.xlog-result-card.has-error {
+  border-left-color: var(--border-error);
+}
+
+.xlog-error-list {
+  max-height: 110px;
+  overflow-y: auto;
+  font-size: 11px;
+  color: var(--border-error);
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--bg-editor);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.xlog-app-select-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.xlog-app-dropdown {
+  position: absolute;
+  top: 32px;
+  left: 0;
+  right: 0;
+  max-height: 240px;
+  z-index: 1200;
+}
+
+.xlog-hint-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 5px;
+  background: rgba(226, 168, 59, 0.14);
+  border: 1px solid rgba(226, 168, 59, 0.45);
+  color: var(--text-primary);
+  font-size: 11.5px;
+}
+
+.xlog-preview-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.xlog-preview-chip {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-pill);
+  color: var(--text-secondary);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xlog-default-out {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xlog-form-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.xlog-key-counter {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.xlog-key-counter.valid {
+  color: #59a869;
+  font-weight: 600;
+}
+
+.xlog-key-counter.invalid {
+  color: var(--border-error);
+  font-weight: 600;
+}

@@ -9,3 +9,4 @@ export * from "./modals/WifiAdbModal";
 export * from "./modals/ScreenshotModal";
 export * from "./modals/JsonViewerModal";
 export * from "./modals/GuideModal";
+export * from "./modals/XlogDecodeModal";

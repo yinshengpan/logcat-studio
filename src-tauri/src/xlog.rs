@@ -1,0 +1,1181 @@
+//! Tencent Mars Xlog 文件扫描与纯 Rust 解密/解压引擎。
+//!
+//! 完整对齐官方 `decode_mars_crypt_log_file.py` 协议规范，支持：
+//! - 全系列 Magic Header（`0x03`–`0x0D` 及尾标记 `0x00`）
+//! - `secp256k1` ECDH 密钥协商 + 16 轮 TEA 对称解密（`delta = 0x9e3779b9`）
+//! - `zlib`（raw deflate，`Z_SYNC_FLUSH` 流式容错）与 `zstd` 双解压器
+//! - 单文件与目录批量解密、损坏块滑窗恢复及实时进度事件推送
+
+use flate2::{Decompress, FlushDecompress, Status};
+use k256::ecdh::diffie_hellman;
+use k256::{PublicKey, SecretKey};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use tauri::{AppHandle, Emitter};
+use tauri_plugin_opener::OpenerExt;
+
+const MAX_BLOCK_COMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_DECODED_BYTES_PER_FILE: usize = 256 * 1024 * 1024;
+
+/// 维护进行中的 Xlog 解密任务取消令牌，支持前端并发隔离与中途取消。
+#[derive(Default)]
+pub struct XlogJobRegistry(Mutex<HashMap<String, Arc<AtomicBool>>>);
+
+impl XlogJobRegistry {
+    fn register(&self, job_id: &str) -> Arc<AtomicBool> {
+        let flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut map) = self.0.lock() {
+            map.insert(job_id.to_string(), flag.clone());
+        }
+        flag
+    }
+
+    fn cancel(&self, job_id: &str) {
+        if let Ok(map) = self.0.lock()
+            && let Some(flag) = map.get(job_id)
+        {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn remove(&self, job_id: &str) {
+        if let Ok(mut map) = self.0.lock() {
+            map.remove(job_id);
+        }
+    }
+}
+
+/// 单个文件的解码输出与块级失败计数。
+#[derive(Debug, Clone)]
+pub struct DecodedXlog {
+    pub bytes: Vec<u8>,
+    pub failed_blocks: usize,
+}
+
+const MAGIC_END: u8 = 0x00;
+const MAGIC_NO_COMPRESS_START: u8 = 0x03;
+const MAGIC_COMPRESS_START: u8 = 0x04;
+const MAGIC_COMPRESS_START1: u8 = 0x05;
+const MAGIC_NO_COMPRESS_START1: u8 = 0x06;
+const MAGIC_COMPRESS_START2: u8 = 0x07;
+const MAGIC_NO_COMPRESS_NO_CRYPT_START: u8 = 0x08;
+const MAGIC_COMPRESS_NO_CRYPT_START: u8 = 0x09;
+const MAGIC_SYNC_ZSTD_START: u8 = 0x0A;
+const MAGIC_SYNC_NO_CRYPT_ZSTD_START: u8 = 0x0B;
+const MAGIC_ASYNC_ZSTD_START: u8 = 0x0C;
+const MAGIC_ASYNC_NO_CRYPT_ZSTD_START: u8 = 0x0D;
+
+const TEA_DELTA: u32 = 0x9e37_79b9;
+const TEA_ROUNDS: u32 = 16;
+
+/// 返回指定 Magic 字节对应的头部总长度（含 1B magic + 2B seq + 2B hours + 4B len + 4B/64B pubkey）。
+fn header_len_for_magic(magic: u8) -> Option<usize> {
+    match magic {
+        MAGIC_NO_COMPRESS_START | MAGIC_COMPRESS_START | MAGIC_COMPRESS_START1 => Some(13),
+        MAGIC_NO_COMPRESS_START1
+        | MAGIC_COMPRESS_START2
+        | MAGIC_NO_COMPRESS_NO_CRYPT_START
+        | MAGIC_COMPRESS_NO_CRYPT_START
+        | MAGIC_SYNC_ZSTD_START
+        | MAGIC_SYNC_NO_CRYPT_ZSTD_START
+        | MAGIC_ASYNC_ZSTD_START
+        | MAGIC_ASYNC_NO_CRYPT_ZSTD_START => Some(73),
+        _ => None,
+    }
+}
+
+/// 将十六进制字符串解码为字节向量，严格校验偶长度与合法 ASCII hex 字符。
+fn hex_decode(input: &str) -> Result<Vec<u8>, String> {
+    let s = input.trim();
+    if s.is_empty() || !s.len().is_multiple_of(2) {
+        return Err("Private key must be a 64-character hex string".to_string());
+    }
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.as_chunks::<2>().0 {
+        let hi = hex_nibble(pair[0])
+            .ok_or_else(|| "Private key contains non-hexadecimal characters".to_string())?;
+        let lo = hex_nibble(pair[1])
+            .ok_or_else(|| "Private key contains non-hexadecimal characters".to_string())?;
+        out.push((hi << 4) | lo);
+    }
+    Ok(out)
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// 解析 64 位 Hex 格式的 `secp256k1` 私钥；报错信息绝不包含私钥明文。
+fn parse_private_key(hex_key: &str) -> Result<SecretKey, String> {
+    let trimmed = hex_key.trim();
+    if trimmed.len() != 64 {
+        return Err("Private key must be exactly 64 hex characters (32 bytes)".to_string());
+    }
+    let raw = hex_decode(trimmed)?;
+    SecretKey::from_slice(&raw).map_err(|_| "Invalid secp256k1 private key".to_string())
+}
+
+/// 通过 `secp256k1` ECDH 与块头 64 字节未压缩公钥协商生成 16 字节 TEA 会话密钥（小端 4 × u32）。
+fn ecdh_tea_key(secret: &SecretKey, client_pubkey_64: &[u8]) -> Result<[u32; 4], String> {
+    if client_pubkey_64.len() != 64 {
+        return Err("Invalid client public key length in xlog header".to_string());
+    }
+    let mut sec1 = [0u8; 65];
+    sec1[0] = 0x04;
+    sec1[1..].copy_from_slice(client_pubkey_64);
+    let peer_pub = PublicKey::from_sec1_bytes(&sec1)
+        .map_err(|_| "Invalid client public key point in xlog header".to_string())?;
+    let shared = diffie_hellman(secret.to_nonzero_scalar(), peer_pub.as_affine());
+    let raw = shared.raw_secret_bytes();
+    let mut key = [0u32; 4];
+    for (i, slot) in key.iter_mut().enumerate() {
+        let base = i * 4;
+        *slot = u32::from_le_bytes([raw[base], raw[base + 1], raw[base + 2], raw[base + 3]]);
+    }
+    Ok(key)
+}
+
+/// 16 轮标准 TEA 单块解密（8 字节小端 `(v0, v1)`）。
+fn tea_decipher(v: [u32; 2], k: &[u32; 4]) -> [u32; 2] {
+    let mut v0 = v[0];
+    let mut v1 = v[1];
+    let mut sum = TEA_DELTA.wrapping_mul(TEA_ROUNDS);
+    for _ in 0..TEA_ROUNDS {
+        v1 = v1.wrapping_sub(
+            (v0 << 4).wrapping_add(k[2])
+                ^ v0.wrapping_add(sum)
+                ^ (v0 >> 5).wrapping_add(k[3]),
+        );
+        v0 = v0.wrapping_sub(
+            (v1 << 4).wrapping_add(k[0])
+                ^ v1.wrapping_add(sum)
+                ^ (v1 >> 5).wrapping_add(k[1]),
+        );
+        sum = sum.wrapping_sub(TEA_DELTA);
+    }
+    [v0, v1]
+}
+
+/// 按 8 字节分块执行 TEA 解密，末尾不足 8 字节的数据按 Mars 规范原样保留。
+fn tea_decrypt(data: &[u8], key: &[u32; 4]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let (blocks, rem) = data.as_chunks::<8>();
+    for block in blocks {
+        let v0 = u32::from_le_bytes([block[0], block[1], block[2], block[3]]);
+        let v1 = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+        let [d0, d1] = tea_decipher([v0, v1], key);
+        out.extend_from_slice(&d0.to_le_bytes());
+        out.extend_from_slice(&d1.to_le_bytes());
+    }
+    out.extend_from_slice(rem);
+    out
+}
+
+/// 使用 `FlushDecompress::Sync` 流式解压 Mars raw deflate 数据，兼容不含 `BFINAL=1` 终止块的 `Z_SYNC_FLUSH` 流。
+fn decompress_raw_deflate(input: &[u8]) -> Result<Vec<u8>, String> {
+    if input.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut decomp = Decompress::new(false);
+    let mut out = Vec::with_capacity(input.len().saturating_mul(4).max(1024));
+    let mut scratch = vec![0u8; 32 * 1024];
+    let mut in_pos = 0usize;
+
+    loop {
+        let prev_in = decomp.total_in();
+        let prev_out = decomp.total_out();
+        let status = decomp
+            .decompress(&input[in_pos..], &mut scratch, FlushDecompress::Sync)
+            .map_err(|e| format!("zlib inflate error: {e}"))?;
+        let consumed = (decomp.total_in() - prev_in) as usize;
+        let produced = (decomp.total_out() - prev_out) as usize;
+        in_pos += consumed;
+        if produced > 0 {
+            if out.len().saturating_add(produced) > MAX_DECODED_BYTES_PER_FILE {
+                return Err("Decoded block exceeded maximum allowed size (256 MB)".to_string());
+            }
+            out.extend_from_slice(&scratch[..produced]);
+        }
+        match status {
+            Status::StreamEnd => break,
+            Status::Ok => {
+                if consumed == 0 && produced == 0 {
+                    break;
+                }
+            }
+            Status::BufError => {
+                if in_pos >= input.len() && produced == 0 {
+                    break;
+                }
+                if produced == 0 && consumed == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 解压 Zstandard 帧；若已成功输出部分明文但尾帧未封闭（常见于异步截断块），允许宽容返回已解出数据。
+fn decompress_zstd(input: &[u8]) -> Result<Vec<u8>, String> {
+    if input.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut decoder =
+        zstd::stream::read::Decoder::new(input).map_err(|e| format!("zstd init error: {e}"))?;
+    let mut out = Vec::with_capacity(input.len().saturating_mul(4).max(1024));
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match decoder.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if out.len().saturating_add(n) > MAX_DECODED_BYTES_PER_FILE {
+                    return Err("Decoded zstd block exceeded maximum allowed size (256 MB)".to_string());
+                }
+                out.extend_from_slice(&buf[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !out.is_empty() => break,
+            Err(e) => return Err(format!("zstd decompress error: {e}")),
+        }
+    }
+    Ok(out)
+}
+
+/// 解码 `MAGIC_COMPRESS_START1`（0x05）分块长度前缀的 raw deflate 负载。
+fn decompress_chunked_raw_deflate(payload: &[u8]) -> Result<Vec<u8>, String> {
+    let mut combined = Vec::with_capacity(payload.len());
+    let mut pos = 0usize;
+    while pos + 2 <= payload.len() {
+        let chunk_len = u16::from_le_bytes([payload[pos], payload[pos + 1]]) as usize;
+        pos += 2;
+        if pos + chunk_len > payload.len() {
+            return Err("Truncated chunk in MAGIC_COMPRESS_START1 block".to_string());
+        }
+        combined.extend_from_slice(&payload[pos..pos + chunk_len]);
+        pos += chunk_len;
+    }
+    decompress_raw_deflate(&combined)
+}
+
+/// 递归校验 `buf[offset..]` 是否满足连续 `count` 个合法 Mars Xlog 日志块结构。
+fn is_good_log_buffer(buf: &[u8], offset: usize, count: usize) -> bool {
+    if offset >= buf.len() {
+        return false;
+    }
+    let magic = buf[offset];
+    let Some(header_len) = header_len_for_magic(magic) else {
+        return false;
+    };
+    if offset + header_len + 1 > buf.len() {
+        return false;
+    }
+    // 校验头部时间小时字段合法性（0..=23），降低损坏区假 Magic 命中率
+    let begin_hour = buf[offset + 3];
+    let end_hour = buf[offset + 4];
+    if begin_hour > 23 || end_hour > 23 {
+        return false;
+    }
+    let length = u32::from_le_bytes([
+        buf[offset + 5],
+        buf[offset + 6],
+        buf[offset + 7],
+        buf[offset + 8],
+    ]) as usize;
+    if length == 0 || length > MAX_BLOCK_COMPRESSED_BYTES {
+        return false;
+    }
+    let Some(end_pos) = offset.checked_add(header_len).and_then(|p| p.checked_add(length)) else {
+        return false;
+    };
+    if end_pos >= buf.len() || buf[end_pos] != MAGIC_END {
+        return false;
+    }
+    if count <= 1 {
+        return true;
+    }
+    let next = end_pos + 1;
+    if next >= buf.len() {
+        return true;
+    }
+    is_good_log_buffer(buf, next, count - 1)
+}
+
+/// 从 `start` 起单遍扫描下一个合法 Xlog 日志块起始偏移（优先连续 2 块确认，回退单块）。
+fn find_log_start(buf: &[u8], start: usize) -> Option<usize> {
+    let mut first_single: Option<usize> = None;
+    for i in start..buf.len() {
+        if header_len_for_magic(buf[i]).is_some() && is_good_log_buffer(buf, i, 1) {
+            if is_good_log_buffer(buf, i, 2) {
+                return Some(i);
+            }
+            if first_single.is_none() {
+                first_single = Some(i);
+            }
+        }
+    }
+    first_single
+}
+
+/// 解密并解压整份 Mars Xlog 二进制内容（支持取消令牌与块级成功/失败计数）。
+pub fn decode_xlog_bytes_cancellable(
+    buf: &[u8],
+    secret_key: Option<&SecretKey>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<DecodedXlog, String> {
+    if buf.is_empty() {
+        return Ok(DecodedXlog {
+            bytes: Vec::new(),
+            failed_blocks: 0,
+        });
+    }
+    let mut offset = find_log_start(buf, 0)
+        .ok_or_else(|| "No valid Mars xlog header found in file".to_string())?;
+    let mut out = Vec::with_capacity(buf.len().saturating_mul(2).min(16 * 1024 * 1024));
+    let mut last_seq: u16 = 0;
+    let mut decoded_blocks = 0usize;
+    let mut failed_blocks = 0usize;
+
+    while offset < buf.len() {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            return Err("CANCELLED".to_string());
+        }
+        if !is_good_log_buffer(buf, offset, 1) {
+            if let Some(next_start) = find_log_start(buf, offset + 1) {
+                writeln!(
+                    out,
+                    "[F]decode error: skipped {} corrupted byte(s) between offset {} and {}",
+                    next_start - offset,
+                    offset,
+                    next_start
+                )
+                .ok();
+                offset = next_start;
+                continue;
+            }
+            break;
+        }
+
+        let magic = buf[offset];
+        let header_len = header_len_for_magic(magic).unwrap_or(13);
+        let seq = u16::from_le_bytes([buf[offset + 1], buf[offset + 2]]);
+        let length = u32::from_le_bytes([
+            buf[offset + 5],
+            buf[offset + 6],
+            buf[offset + 7],
+            buf[offset + 8],
+        ]) as usize;
+        let payload_start = offset + header_len;
+        let payload_end = payload_start + length;
+        let payload = &buf[payload_start..payload_end];
+
+        if seq != 0 && seq != 1 && last_seq != 0 && seq != last_seq.wrapping_add(1) {
+            writeln!(
+                out,
+                "[F]log seq:{}-{} is missing!",
+                last_seq.wrapping_add(1),
+                seq.wrapping_sub(1)
+            )
+            .ok();
+        }
+        if seq != 0 {
+            last_seq = seq;
+        }
+
+        let decoded_res: Result<Vec<u8>, String> = match magic {
+            MAGIC_NO_COMPRESS_START
+            | MAGIC_NO_COMPRESS_START1
+            | MAGIC_NO_COMPRESS_NO_CRYPT_START
+            | MAGIC_SYNC_ZSTD_START
+            | MAGIC_SYNC_NO_CRYPT_ZSTD_START => Ok(payload.to_vec()),
+            MAGIC_COMPRESS_START | MAGIC_COMPRESS_NO_CRYPT_START => decompress_raw_deflate(payload),
+            MAGIC_COMPRESS_START1 => decompress_chunked_raw_deflate(payload),
+            MAGIC_ASYNC_NO_CRYPT_ZSTD_START => decompress_zstd(payload),
+            MAGIC_COMPRESS_START2 => {
+                let sk = secret_key.ok_or_else(|| {
+                    "Encrypted xlog block detected (0x07). Please select an App profile with a valid private key."
+                        .to_string()
+                })?;
+                let tea_key = ecdh_tea_key(sk, &buf[offset + 9..offset + 73])?;
+                let decrypted = tea_decrypt(payload, &tea_key);
+                decompress_raw_deflate(&decrypted)
+            }
+            MAGIC_ASYNC_ZSTD_START => {
+                let sk = secret_key.ok_or_else(|| {
+                    "Encrypted xlog block detected (0x0C). Please select an App profile with a valid private key."
+                        .to_string()
+                })?;
+                let tea_key = ecdh_tea_key(sk, &buf[offset + 9..offset + 73])?;
+                let decrypted = tea_decrypt(payload, &tea_key);
+                decompress_zstd(&decrypted)
+            }
+            _ => Ok(Vec::new()),
+        };
+
+        match decoded_res {
+            Ok(bytes) => {
+                if out.len().saturating_add(bytes.len()) > MAX_DECODED_BYTES_PER_FILE {
+                    return Err("Decoded file exceeded maximum allowed size (256 MB)".to_string());
+                }
+                out.extend_from_slice(&bytes);
+                decoded_blocks += 1;
+            }
+            Err(err) => {
+                // 若缺少私钥则直接失败并反馈明确提示；其余单块解码失败计入 failed_blocks 并写入占位
+                if secret_key.is_none()
+                    && (magic == MAGIC_COMPRESS_START2 || magic == MAGIC_ASYNC_ZSTD_START)
+                {
+                    return Err(err);
+                }
+                failed_blocks += 1;
+                writeln!(out, "[F]decode error at seq {seq}: {err}").ok();
+            }
+        }
+
+        offset = payload_end + 1;
+    }
+
+    // 全部块都失败（常见于选错 App 私钥）时拒绝写出垃圾文件并明确报错
+    if decoded_blocks == 0 && failed_blocks > 0 {
+        return Err(
+            "All log blocks failed to decode — please verify that the selected App private key matches this xlog file."
+                .to_string(),
+        );
+    }
+
+    Ok(DecodedXlog {
+        bytes: out,
+        failed_blocks,
+    })
+}
+
+/// 解密并解压整份 Mars Xlog 二进制内容。
+#[cfg(test)]
+pub fn decode_xlog_bytes(buf: &[u8], secret_key: Option<&SecretKey>) -> Result<Vec<u8>, String> {
+    decode_xlog_bytes_cancellable(buf, secret_key, None).map(|d| d.bytes)
+}
+
+/// 快速嗅探文件首个合法 Xlog 块是否需要私钥解密（读取上限 128 KB）。
+fn detect_requires_key(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut sample = vec![0u8; 128 * 1024];
+    let Ok(n) = file.read(&mut sample) else {
+        return false;
+    };
+    sample.truncate(n);
+    if n < 14 {
+        return false;
+    }
+    for i in 0..n {
+        let magic = sample[i];
+        let Some(header_len) = header_len_for_magic(magic) else {
+            continue;
+        };
+        if i + header_len + 1 > n {
+            continue;
+        }
+        if sample[i + 3] <= 23 && sample[i + 4] <= 23 {
+            let len = u32::from_le_bytes([
+                sample[i + 5],
+                sample[i + 6],
+                sample[i + 7],
+                sample[i + 8],
+            ]) as usize;
+            if len > 0 && len <= MAX_BLOCK_COMPRESSED_BYTES {
+                return matches!(magic, MAGIC_COMPRESS_START2 | MAGIC_ASYNC_ZSTD_START);
+            }
+        }
+    }
+    false
+}
+
+/// 判断路径是否可能为 Mars Xlog 文件：`.xlog` 直接放行，常见非 xlog 扩展名跳过，其余嗅探头部与尾标记。
+fn is_likely_xlog_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+        let lower = ext.to_ascii_lowercase();
+        if lower == "xlog" {
+            return true;
+        }
+        if matches!(
+            lower.as_str(),
+            "log" | "txt" | "json" | "logcat" | "zip" | "gz" | "png" | "jpg" | "jpeg" | "mp4" | "pdf" | "ds_store" | "md"
+        ) {
+            return false;
+        }
+    }
+    if path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(".DS_Store"))
+    {
+        return false;
+    }
+
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 80];
+    let Ok(n) = file.read(&mut header) else {
+        return false;
+    };
+    if n < 14 {
+        return false;
+    }
+    let Some(header_len) = header_len_for_magic(header[0]) else {
+        return false;
+    };
+    if n <= header_len {
+        return false;
+    }
+    let length = u32::from_le_bytes([header[5], header[6], header[7], header[8]]) as u64;
+    let Ok(file_len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    let Some(end_pos) = (header_len as u64).checked_add(length) else {
+        return false;
+    };
+    if end_pos >= file_len {
+        return false;
+    }
+    if file.seek(SeekFrom::Start(end_pos)).is_err() {
+        return false;
+    }
+    let mut tail = [0u8; 1];
+    file.read_exact(&mut tail).is_ok() && tail[0] == MAGIC_END
+}
+
+/// 收集目录下所有待解密的 Xlog 文件并按路径排序。
+fn collect_xlog_files(dir: &Path, recursive: bool) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if recursive {
+                    stack.push(p);
+                }
+            } else if is_likely_xlog_file(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 规范化路径分隔用于同级目录比对。
+fn paths_equal_normalized(a: &Path, b: &Path) -> bool {
+    let ca = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    ca == cb
+}
+
+/// Xlog 目标扫描结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XlogScanResult {
+    pub is_dir: bool,
+    pub input_path: String,
+    pub file_count: usize,
+    pub total_bytes: u64,
+    pub preview_files: Vec<String>,
+    pub default_save_path: String,
+    pub default_save_dir: String,
+    pub suggested_subdir_name: Option<String>,
+    pub requires_key: bool,
+    pub is_likely_xlog: bool,
+}
+
+/// Xlog 解密进度事件载荷。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XlogDecodeProgress {
+    pub job_id: String,
+    pub current: usize,
+    pub total: usize,
+    pub file_name: String,
+}
+
+/// 单个文件解密失败记录。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XlogFileError {
+    pub file: String,
+    pub error: String,
+}
+
+/// Xlog 解密完成汇总结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XlogDecodeResult {
+    pub total: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub warning_blocks: usize,
+    pub cancelled: bool,
+    pub output_path: String,
+    pub output_files: Vec<String>,
+    pub errors: Vec<XlogFileError>,
+    pub elapsed_ms: u64,
+}
+
+/// 请求取消正在进行的指定 Xlog 解密任务。
+#[tauri::command]
+pub fn cancel_xlog_decode(state: tauri::State<'_, XlogJobRegistry>, job_id: String) {
+    state.cancel(job_id.trim());
+}
+
+/// 扫描用户选择的 Xlog 文件或目录，返回文件数、总大小、是否需私钥及默认保存位置建议。
+#[tauri::command]
+pub async fn scan_xlog_target(path: String, recursive: bool) -> Result<XlogScanResult, String> {
+    tokio::task::spawn_blocking(move || {
+        let p = PathBuf::from(path.trim());
+        if !p.exists() {
+            return Err("Selected path does not exist".to_string());
+        }
+        if p.is_file() {
+            let meta = fs::metadata(&p).map_err(|e| format!("Failed to read file metadata: {e}"))?;
+            let parent = p.parent().unwrap_or_else(|| Path::new("."));
+            let file_name = p
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "decoded.xlog".to_string());
+            let default_save = parent.join(format!("{file_name}.log"));
+            let likely = is_likely_xlog_file(&p);
+            let requires_key = likely && detect_requires_key(&p);
+            Ok(XlogScanResult {
+                is_dir: false,
+                input_path: p.to_string_lossy().to_string(),
+                file_count: 1,
+                total_bytes: meta.len(),
+                preview_files: vec![file_name],
+                default_save_path: default_save.to_string_lossy().to_string(),
+                default_save_dir: parent.to_string_lossy().to_string(),
+                suggested_subdir_name: None,
+                requires_key,
+                is_likely_xlog: likely,
+            })
+        } else {
+            let files = collect_xlog_files(&p, recursive);
+            let total_bytes: u64 = files
+                .iter()
+                .filter_map(|f| fs::metadata(f).ok().map(|m| m.len()))
+                .sum();
+            let preview_files: Vec<String> = files
+                .iter()
+                .take(8)
+                .map(|f| {
+                    f.strip_prefix(&p)
+                        .unwrap_or(f)
+                        .to_string_lossy()
+                        .to_string()
+                })
+                .collect();
+            let requires_key = files.iter().take(5).any(|f| detect_requires_key(f));
+            let parent = p.parent().unwrap_or(&p);
+            let dir_name = p
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "xlog".to_string());
+            let subdir = format!("{dir_name}_decoded");
+            let default_save_path = parent.join(&subdir);
+            Ok(XlogScanResult {
+                is_dir: true,
+                input_path: p.to_string_lossy().to_string(),
+                file_count: files.len(),
+                total_bytes,
+                preview_files,
+                default_save_path: default_save_path.to_string_lossy().to_string(),
+                default_save_dir: parent.to_string_lossy().to_string(),
+                suggested_subdir_name: Some(subdir),
+                requires_key,
+                is_likely_xlog: !files.is_empty(),
+            })
+        }
+    })
+    .await
+    .map_err(|e| format!("Scan task failed: {e}"))?
+}
+
+/// 解密单个 Xlog 文件或批量解密目录下的全部 Xlog 文件（支持中途取消与块级告警统计）。
+#[tauri::command]
+pub async fn decode_xlog_files(
+    app: AppHandle,
+    state: tauri::State<'_, XlogJobRegistry>,
+    job_id: String,
+    input_path: String,
+    output_path: String,
+    private_key_hex: Option<String>,
+    recursive: bool,
+) -> Result<XlogDecodeResult, String> {
+    let secret_key = match private_key_hex.as_deref().map(str::trim) {
+        Some("") => return Err("Private key cannot be empty when selected".to_string()),
+        Some(hex) => Some(parse_private_key(hex)?),
+        None => None,
+    };
+
+    let clean_job_id = job_id.trim().to_string();
+    let cancel_flag = state.register(&clean_job_id);
+    let progress_job_id = clean_job_id.clone();
+
+    let res = tokio::task::spawn_blocking(move || {
+        let start = Instant::now();
+        let src = PathBuf::from(input_path.trim());
+        let dst = PathBuf::from(output_path.trim());
+        if !src.exists() {
+            return Err("Source path does not exist".to_string());
+        }
+
+        if src.is_file() {
+            let file_name = src
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let _ = app.emit(
+                "xlog-decode-progress",
+                XlogDecodeProgress {
+                    job_id: progress_job_id,
+                    current: 1,
+                    total: 1,
+                    file_name,
+                },
+            );
+            let raw = fs::read(&src).map_err(|e| format!("Failed to read source file: {e}"))?;
+            let decoded = match decode_xlog_bytes_cancellable(
+                &raw,
+                secret_key.as_ref(),
+                Some(&cancel_flag),
+            ) {
+                Ok(d) => d,
+                Err(e) if e == "CANCELLED" => {
+                    return Ok(XlogDecodeResult {
+                        total: 1,
+                        succeeded: 0,
+                        failed: 0,
+                        warning_blocks: 0,
+                        cancelled: true,
+                        output_path: dst.to_string_lossy().to_string(),
+                        output_files: Vec::new(),
+                        errors: Vec::new(),
+                        elapsed_ms: start.elapsed().as_millis() as u64,
+                    });
+                }
+                Err(e) => return Err(e),
+            };
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create output directory: {e}"))?;
+            }
+            fs::write(&dst, &decoded.bytes)
+                .map_err(|e| format!("Failed to write decoded file: {e}"))?;
+            let dst_str = dst.to_string_lossy().to_string();
+            return Ok(XlogDecodeResult {
+                total: 1,
+                succeeded: 1,
+                failed: 0,
+                warning_blocks: decoded.failed_blocks,
+                cancelled: false,
+                output_path: dst_str.clone(),
+                output_files: vec![dst_str],
+                errors: Vec::new(),
+                elapsed_ms: start.elapsed().as_millis() as u64,
+            });
+        }
+
+        let files = collect_xlog_files(&src, recursive);
+        if files.is_empty() {
+            return Err("No xlog files found in selected directory".to_string());
+        }
+
+        // 若用户选择的是源目录的父目录（同级位置），自动创建 `<源目录名>_decoded` 子目录以免散落污染
+        let base_out = if let Some(parent) = src.parent()
+            && paths_equal_normalized(&dst, parent)
+        {
+            let dir_name = src
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "xlog".to_string());
+            dst.join(format!("{dir_name}_decoded"))
+        } else {
+            dst
+        };
+        fs::create_dir_all(&base_out)
+            .map_err(|e| format!("Failed to create output directory: {e}"))?;
+
+        let total = files.len();
+        let mut succeeded = 0usize;
+        let mut failed = 0usize;
+        let mut warning_blocks = 0usize;
+        let mut cancelled = false;
+        let mut output_files = Vec::new();
+        let mut errors = Vec::new();
+
+        for (idx, file_path) in files.iter().enumerate() {
+            if cancel_flag.load(Ordering::Relaxed) {
+                cancelled = true;
+                break;
+            }
+            let rel = file_path.strip_prefix(&src).unwrap_or(file_path);
+            let rel_str = rel.to_string_lossy().to_string();
+            let _ = app.emit(
+                "xlog-decode-progress",
+                XlogDecodeProgress {
+                    job_id: progress_job_id.clone(),
+                    current: idx + 1,
+                    total,
+                    file_name: rel_str.clone(),
+                },
+            );
+
+            let out_name = format!(
+                "{}.log",
+                file_path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "decoded.xlog".to_string())
+            );
+            let out_file = if let Some(rel_parent) = rel.parent() {
+                base_out.join(rel_parent).join(out_name)
+            } else {
+                base_out.join(out_name)
+            };
+
+            let res = (|| -> Result<(String, usize), String> {
+                let raw = fs::read(file_path).map_err(|e| format!("Read failed: {e}"))?;
+                let decoded = decode_xlog_bytes_cancellable(
+                    &raw,
+                    secret_key.as_ref(),
+                    Some(&cancel_flag),
+                )?;
+                if let Some(p) = out_file.parent() {
+                    fs::create_dir_all(p)
+                        .map_err(|e| format!("Create dir failed: {e}"))?;
+                }
+                fs::write(&out_file, &decoded.bytes)
+                    .map_err(|e| format!("Write failed: {e}"))?;
+                Ok((out_file.to_string_lossy().to_string(), decoded.failed_blocks))
+            })();
+
+            match res {
+                Ok((path_str, warns)) => {
+                    succeeded += 1;
+                    warning_blocks += warns;
+                    output_files.push(path_str);
+                }
+                Err(err) if err == "CANCELLED" => {
+                    cancelled = true;
+                    break;
+                }
+                Err(err) => {
+                    failed += 1;
+                    errors.push(XlogFileError {
+                        file: rel_str,
+                        error: err,
+                    });
+                }
+            }
+        }
+
+        Ok(XlogDecodeResult {
+            total,
+            succeeded,
+            failed,
+            warning_blocks,
+            cancelled,
+            output_path: base_out.to_string_lossy().to_string(),
+            output_files,
+            errors,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+        })
+    })
+    .await
+    .map_err(|e| format!("Decode task failed: {e}"))?;
+
+    state.remove(&clean_job_id);
+    res
+}
+
+/// 在系统文件管理器（Finder / Explorer）中定位并高亮显示解密后的文件或目录。
+#[tauri::command]
+pub fn reveal_in_file_manager(app: AppHandle, path: String) -> Result<(), String> {
+    app.opener()
+        .reveal_item_in_dir(&path)
+        .map_err(|e| format!("Failed to reveal path: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{Compress, Compression, FlushCompress};
+    use k256::elliptic_curve::sec1::ToEncodedPoint;
+
+    fn tea_encipher(v: [u32; 2], k: &[u32; 4]) -> [u32; 2] {
+        let mut v0 = v[0];
+        let mut v1 = v[1];
+        let mut sum: u32 = 0;
+        for _ in 0..TEA_ROUNDS {
+            sum = sum.wrapping_add(TEA_DELTA);
+            v0 = v0.wrapping_add(
+                (v1 << 4).wrapping_add(k[0])
+                    ^ v1.wrapping_add(sum)
+                    ^ (v1 >> 5).wrapping_add(k[1]),
+            );
+            v1 = v1.wrapping_add(
+                (v0 << 4).wrapping_add(k[2])
+                    ^ v0.wrapping_add(sum)
+                    ^ (v0 >> 5).wrapping_add(k[3]),
+            );
+        }
+        [v0, v1]
+    }
+
+    fn tea_encrypt(data: &[u8], key: &[u32; 4]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(data.len());
+        let (blocks, rem) = data.as_chunks::<8>();
+        for block in blocks {
+            let v0 = u32::from_le_bytes([block[0], block[1], block[2], block[3]]);
+            let v1 = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+            let [e0, e1] = tea_encipher([v0, v1], key);
+            out.extend_from_slice(&e0.to_le_bytes());
+            out.extend_from_slice(&e1.to_le_bytes());
+        }
+        out.extend_from_slice(rem);
+        out
+    }
+
+    fn raw_deflate_sync(data: &[u8]) -> Vec<u8> {
+        let mut comp = Compress::new(Compression::default(), false);
+        let mut out = vec![0u8; data.len() + 128];
+        let _ = comp
+            .compress(data, &mut out, FlushCompress::Sync)
+            .unwrap();
+        out.truncate(comp.total_out() as usize);
+        out
+    }
+
+    fn wrap_block(magic: u8, seq: u16, pubkey_64: &[u8; 64], payload: &[u8]) -> Vec<u8> {
+        let mut block = Vec::with_capacity(73 + payload.len() + 1);
+        block.push(magic);
+        block.extend_from_slice(&seq.to_le_bytes());
+        block.push(12);
+        block.push(12);
+        block.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        block.extend_from_slice(pubkey_64);
+        block.extend_from_slice(payload);
+        block.push(MAGIC_END);
+        block
+    }
+
+    fn key_from_scalar_bytes(bytes: [u8; 32]) -> (SecretKey, [u8; 64]) {
+        let sk = SecretKey::from_slice(&bytes).unwrap();
+        let encoded = sk.public_key().to_encoded_point(false);
+        let mut pub64 = [0u8; 64];
+        pub64.copy_from_slice(&encoded.as_bytes()[1..65]);
+        (sk, pub64)
+    }
+
+    #[test]
+    fn test_tea_roundtrip_with_remainder() {
+        let key = [0x1122_3344, 0x5566_7788, 0x99aa_bbcc, 0xddee_ff00];
+        let plain = b"Hello Mars Xlog TEA cipher!";
+        let enc = tea_encrypt(plain, &key);
+        assert_ne!(enc, plain);
+        assert_eq!(tea_decrypt(&enc, &key), plain);
+    }
+
+    #[test]
+    fn test_ecdh_tea_zlib_0x07_roundtrip() {
+        let (server_sk, _server_pub) = key_from_scalar_bytes([1u8; 32]);
+        let (client_sk, client_pub64) = key_from_scalar_bytes([2u8; 32]);
+
+        let server_pub_point = server_sk.public_key();
+        let shared = diffie_hellman(client_sk.to_nonzero_scalar(), server_pub_point.as_affine());
+        let raw = shared.raw_secret_bytes();
+        let tea_key = [
+            u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]),
+            u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]),
+            u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]),
+            u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]),
+        ];
+
+        let plain = b"[I][2026-12-19 12:00:00.000][Main] Encrypted zlib log line\n";
+        let compressed = raw_deflate_sync(plain);
+        let encrypted = tea_encrypt(&compressed, &tea_key);
+        let file_bytes = wrap_block(MAGIC_COMPRESS_START2, 1, &client_pub64, &encrypted);
+
+        let decoded = decode_xlog_bytes(&file_bytes, Some(&server_sk)).unwrap();
+        assert_eq!(decoded, plain);
+
+        // 缺少私钥时必须返回清晰错误
+        assert!(decode_xlog_bytes(&file_bytes, None).is_err());
+    }
+
+    #[test]
+    fn test_ecdh_tea_zstd_0x0c_roundtrip() {
+        let (server_sk, _server_pub) = key_from_scalar_bytes([3u8; 32]);
+        let (client_sk, client_pub64) = key_from_scalar_bytes([4u8; 32]);
+
+        let shared = diffie_hellman(
+            client_sk.to_nonzero_scalar(),
+            server_sk.public_key().as_affine(),
+        );
+        let raw = shared.raw_secret_bytes();
+        let tea_key = [
+            u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]),
+            u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]),
+            u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]),
+            u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]),
+        ];
+
+        let plain = b"[E][2026-12-19 12:01:00.000][Net] Encrypted zstd log line!\n";
+        let compressed = zstd::stream::encode_all(&plain[..], 3).unwrap();
+        let encrypted = tea_encrypt(&compressed, &tea_key);
+        let file_bytes = wrap_block(MAGIC_ASYNC_ZSTD_START, 1, &client_pub64, &encrypted);
+
+        let decoded = decode_xlog_bytes(&file_bytes, Some(&server_sk)).unwrap();
+        assert_eq!(decoded, plain);
+    }
+
+    #[test]
+    fn test_unencrypted_variants_and_garbage_recovery() {
+        let zero_pub = [0u8; 64];
+        let p1 = b"sync plain\n";
+        let p2 = b"nocrypt zlib line\n";
+        let p3 = b"nocrypt zstd line\n";
+
+        let mut buf = b"GARBAGE_PREFIX".to_vec();
+        buf.extend_from_slice(&wrap_block(MAGIC_NO_COMPRESS_START1, 1, &zero_pub, p1));
+        buf.extend_from_slice(&wrap_block(
+            MAGIC_COMPRESS_NO_CRYPT_START,
+            2,
+            &zero_pub,
+            &raw_deflate_sync(p2),
+        ));
+        buf.extend_from_slice(&wrap_block(
+            MAGIC_ASYNC_NO_CRYPT_ZSTD_START,
+            3,
+            &zero_pub,
+            &zstd::stream::encode_all(&p3[..], 1).unwrap(),
+        ));
+
+        let decoded = decode_xlog_bytes(&buf, None).unwrap();
+        let text = String::from_utf8_lossy(&decoded);
+        assert!(text.contains("sync plain\n"));
+        assert!(text.contains("nocrypt zlib line\n"));
+        assert!(text.contains("nocrypt zstd line\n"));
+    }
+
+    #[test]
+    fn test_collect_xlog_files_filters_properly() {
+        let root = std::env::temp_dir().join(format!("logcat_studio_xlog_scan_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+
+        let valid_block = wrap_block(MAGIC_NO_COMPRESS_START1, 1, &[0u8; 64], b"ok\n");
+        let f_xlog = root.join("app.xlog");
+        let f_custom = sub.join("app.bin");
+        let f_plain = root.join("plain.log");
+        fs::write(&f_xlog, &valid_block).unwrap();
+        fs::write(&f_custom, &valid_block).unwrap();
+        fs::write(&f_plain, b"already plain").unwrap();
+
+        assert_eq!(collect_xlog_files(&root, false), vec![f_xlog.clone()]);
+        assert_eq!(collect_xlog_files(&root, true), vec![f_xlog, f_custom]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_parse_private_key_validation() {
+        assert!(parse_private_key("").is_err());
+        assert!(parse_private_key("abcd").is_err());
+        assert!(parse_private_key(&"g".repeat(64)).is_err());
+        assert!(parse_private_key(&"0".repeat(64)).is_err()); // zero scalar invalid on secp256k1
+        assert!(parse_private_key(&"1".repeat(64)).is_ok());
+    }
+
+    #[test]
+    fn test_wrong_private_key_fails_instead_of_false_success() {
+        let (server_sk, _) = key_from_scalar_bytes([5u8; 32]);
+        let (wrong_sk, _) = key_from_scalar_bytes([6u8; 32]);
+        let (client_sk, client_pub64) = key_from_scalar_bytes([7u8; 32]);
+
+        let shared = diffie_hellman(
+            client_sk.to_nonzero_scalar(),
+            server_sk.public_key().as_affine(),
+        );
+        let raw = shared.raw_secret_bytes();
+        let tea_key = [
+            u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]),
+            u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]),
+            u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]),
+            u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]),
+        ];
+        let plain = b"[I][2026-12-19 +8.0 12:00:00.000][1, 2][Tag] secret\n";
+
+        let enc_zlib = wrap_block(
+            MAGIC_COMPRESS_START2,
+            1,
+            &client_pub64,
+            &tea_encrypt(&raw_deflate_sync(plain), &tea_key),
+        );
+        assert!(decode_xlog_bytes(&enc_zlib, Some(&wrong_sk)).is_err());
+
+        let enc_zstd = wrap_block(
+            MAGIC_ASYNC_ZSTD_START,
+            1,
+            &client_pub64,
+            &tea_encrypt(&zstd::stream::encode_all(&plain[..], 3).unwrap(), &tea_key),
+        );
+        assert!(decode_xlog_bytes(&enc_zstd, Some(&wrong_sk)).is_err());
+    }
+
+    #[test]
+    fn test_invalid_hour_rejected_and_detect_requires_key_and_cancel() {
+        let mut bad_hour = wrap_block(MAGIC_NO_COMPRESS_START1, 1, &[0u8; 64], b"ok\n");
+        bad_hour[3] = 24;
+        assert!(!is_good_log_buffer(&bad_hour, 0, 1));
+
+        let root = std::env::temp_dir().join(format!("logcat_studio_xlog_reqkey_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let f_enc = root.join("enc.xlog");
+        let f_plain = root.join("plain.xlog");
+        let f_zstd_enc = root.join("enc_zstd.xlog");
+        fs::write(&f_enc, wrap_block(MAGIC_COMPRESS_START2, 1, &[0u8; 64], b"12345678")).unwrap();
+        fs::write(&f_zstd_enc, wrap_block(MAGIC_ASYNC_ZSTD_START, 1, &[0u8; 64], b"12345678")).unwrap();
+        fs::write(&f_plain, wrap_block(MAGIC_NO_COMPRESS_START1, 1, &[0u8; 64], b"ok\n")).unwrap();
+        assert!(detect_requires_key(&f_enc));
+        assert!(detect_requires_key(&f_zstd_enc));
+        assert!(!detect_requires_key(&f_plain));
+        let _ = fs::remove_dir_all(&root);
+
+        let valid = wrap_block(MAGIC_NO_COMPRESS_START1, 1, &[0u8; 64], b"ok\n");
+        let cancelled = AtomicBool::new(true);
+        assert_eq!(
+            decode_xlog_bytes_cancellable(&valid, None, Some(&cancelled)).unwrap_err(),
+            "CANCELLED"
+        );
+    }
+}

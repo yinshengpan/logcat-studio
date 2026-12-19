@@ -9,7 +9,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { BookOpen, Languages, Link2, Moon, Plus, Settings, Sun, X } from "lucide-react";
+import { BookOpen, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, X } from "lucide-react";
 import {
   AppSettings,
   DEFAULT_SETTINGS,
@@ -23,6 +23,7 @@ import {
   QueryEvalResult,
   SelectionInfo,
   STANDARD_FORMATTING,
+  XlogScanResult,
 } from "./types";
 import { LogcatPane } from "./components/LogcatPane";
 import { SplitView } from "./components/SplitView";
@@ -35,6 +36,7 @@ import {
   ScreenshotModal,
   SettingsModal,
   WifiAdbModal,
+  XlogDecodeModal,
 } from "./components/Modals";
 import { formatBytes } from "./utils/formatters";
 import { MINE_ROOT_STORAGE_KEY, mergeMineAlias, shouldDetectMine } from "./utils/aliases";
@@ -239,6 +241,8 @@ export function App() {
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showWifiModal, setShowWifiModal] = useState(false);
+  const [showXlogModal, setShowXlogModal] = useState(false);
+  const [xlogInitialTarget, setXlogInitialTarget] = useState<{ path: string; nonce: number } | null>(null);
   const [screenshotData, setScreenshotData] = useState<{
     dataUrl: string;
     model: string;
@@ -300,6 +304,7 @@ export function App() {
     showGuideModal ||
     showSettingsModal ||
     showWifiModal ||
+    showXlogModal ||
     Boolean(screenshotData) ||
     Boolean(jsonModalText) ||
     retraceModalText !== null;
@@ -666,6 +671,8 @@ export function App() {
           setShowGuideModal(false);
           setShowSettingsModal(false);
           setShowWifiModal(false);
+          setShowXlogModal(false);
+          setXlogInitialTarget(null);
           setScreenshotData(null);
           setJsonModalText(null);
           setRetraceModalText(null);
@@ -822,13 +829,49 @@ export function App() {
         } else if (ev.payload.type === "drop") {
           setIsDraggingFile(false);
           const droppedPaths = ev.payload.paths;
-          const paths = droppedPaths.filter((p) =>
-            /\.(logcat|json|txt|log)$/i.test(p)
-          );
-          if (droppedPaths.length > 0 && paths.length < droppedPaths.length) {
+          const xlogPaths: string[] = [];
+          const logcatPaths: string[] = [];
+          const unknownPaths: string[] = [];
+          for (const p of droppedPaths) {
+            if (/\.xlog$/i.test(p)) {
+              xlogPaths.push(p);
+            } else if (/\.(logcat|json|txt|log)$/i.test(p)) {
+              logcatPaths.push(p);
+            } else {
+              unknownPaths.push(p);
+            }
+          }
+          let openedXlog = false;
+          if (xlogPaths.length > 0) {
+            setXlogInitialTarget({ path: xlogPaths[0], nonce: Date.now() });
+            setShowXlogModal(true);
+            openedXlog = true;
+          }
+          // 探测未知拖入项（支持直接拖入含 .xlog 的目录或无后缀/自定义后缀 xlog 文件）
+          let hasUnsupported = false;
+          for (const p of unknownPaths) {
+            try {
+              const probe = await invoke<XlogScanResult>("scan_xlog_target", {
+                path: p,
+                recursive: true,
+              });
+              if ((probe.isDir && probe.fileCount > 0) || (!probe.isDir && probe.isLikelyXlog)) {
+                if (!openedXlog) {
+                  setXlogInitialTarget({ path: p, nonce: Date.now() });
+                  setShowXlogModal(true);
+                  openedXlog = true;
+                }
+              } else {
+                hasUnsupported = true;
+              }
+            } catch {
+              hasUnsupported = true;
+            }
+          }
+          if (hasUnsupported) {
             showAppToast(t.toastUnsupportedDropFile, 3500);
           }
-          for (const p of paths) {
+          for (const p of logcatPaths) {
             try {
               const [, serial, filterHint] = await invoke<[DeviceInfo, string, string | null]>(
                 "import_logcat_file",
@@ -941,6 +984,26 @@ export function App() {
   const handleCloseSettings = useCallback(() => setShowSettingsModal(false), []);
   const handleCloseAliases = useCallback(() => setShowAliasesModal(false), []);
   const handleCloseWifi = useCallback(() => setShowWifiModal(false), []);
+  const handleCloseXlog = useCallback(() => {
+    setShowXlogModal(false);
+    setXlogInitialTarget(null);
+  }, []);
+  const handleOpenDecodedXlog = useCallback(
+    async (filePath: string) => {
+      try {
+        const [, serial, filterHint] = await invoke<[DeviceInfo, string, string | null]>(
+          "import_logcat_file",
+          { filePath }
+        );
+        createNewTab(serial, filterHint || "", undefined);
+        setShowXlogModal(false);
+        setXlogInitialTarget(null);
+      } catch (e) {
+        showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+      }
+    },
+    [createNewTab, showAppToast]
+  );
   const handleCloseModifyViews = useCallback(() => setModifyViewsPaneId(null), []);
   const handleApplyModifyViews = useCallback(
     (fmt: PaneState["formatting"]) => {
@@ -1179,6 +1242,17 @@ export function App() {
               <span>{t.timelineSyncLabel}</span>
             </button>
           )}
+          <button
+            className="icon-btn"
+            title={t.xlogBtnTitle}
+            onClick={() => {
+              setXlogInitialTarget(null);
+              setShowXlogModal(true);
+            }}
+          >
+            <KeyRound size={14} strokeWidth={1.5} />
+          </button>
+
           <button
             className="icon-btn"
             title={t.guideBtnTitle}
@@ -1490,6 +1564,15 @@ export function App() {
           onRefreshDevices={handleRefreshDevices}
           onSelectDevice={handleSelectWifiDevice}
           onClose={handleCloseWifi}
+        />
+      )}
+
+      {showXlogModal && (
+        <XlogDecodeModal
+          t={t}
+          initialTarget={xlogInitialTarget}
+          onOpenDecodedFile={handleOpenDecodedXlog}
+          onClose={handleCloseXlog}
         />
       )}
 
