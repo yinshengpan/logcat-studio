@@ -26,10 +26,26 @@ fn adb_binary_name() -> &'static str {
     }
 }
 
+/// 在指定目录（通常为当前可执行文件所在目录）附近探测便携式内置 `adb`。
+/// 探测顺序：`<base_dir>/<adb_bin>` -> `<base_dir>/platform-tools/<adb_bin>` -> `<base_dir>/adb/<adb_bin>`。
+pub fn resolve_adb_near_dir(base_dir: &Path, adb_bin: &str) -> Option<PathBuf> {
+    for rel in [
+        PathBuf::from(adb_bin),
+        PathBuf::from("platform-tools").join(adb_bin),
+        PathBuf::from("adb").join(adb_bin),
+    ] {
+        let candidate = base_dir.join(rel);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 /// 按优先级顺序探测本地可用的 `adb` 可执行文件路径。
 /// 参数 `custom_path` 为用户手动配置的路径（可指向 `adb` 文件本身或所在目录）。
 /// 返回找到的首个有效文件路径；若所有候选位置均不存在则返回 `None`。
-/// 探测顺序：用户自定义路径 -> `ANDROID_HOME`/`ANDROID_SDK_ROOT` -> 平台默认 SDK 目录与常见包管理器路径 -> `PATH` 环境变量。
+/// 探测顺序：用户自定义路径 -> 应用同级便携目录 -> `ANDROID_HOME`/`ANDROID_SDK_ROOT` -> 平台默认 SDK 目录与常见包管理器路径 -> `PATH` 环境变量。
 pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
     let adb_bin = adb_binary_name();
 
@@ -45,6 +61,16 @@ pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
             if nested.is_file() {
                 return Some(nested);
             }
+        }
+    }
+
+    // 1.5 绿色便携版支持：自动探测可执行文件同级目录或其 `platform-tools/`、`adb/` 子目录中的内置 adb
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
+        if let Some(bundled) = resolve_adb_near_dir(&exe_dir, adb_bin) {
+            return Some(bundled);
         }
     }
 
@@ -491,5 +517,32 @@ mod tests {
 
         let ip_out = "    inet 192.168.1.88/24 brd 192.168.1.255 scope global wlan0\n";
         assert_eq!(parse_wlan_ip(ip_out).as_deref(), Some("192.168.1.88"));
+    }
+
+    /// 测试 `resolve_adb_near_dir` 能按优先级探测同级、`platform-tools/` 与 `adb/` 目录中的便携 `adb`。
+    #[test]
+    fn test_resolve_adb_near_dir() {
+        let tmp = std::env::temp_dir().join(format!("logcat_studio_portable_adb_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        // 传入 "adb.exe" 避免在 Unix 下与 `adb/` 子目录名冲突，同时覆盖 Windows 便携包路径优先级
+        let bin = "adb.exe";
+
+        let adb_sub = tmp.join("adb");
+        std::fs::create_dir_all(&adb_sub).unwrap();
+        let adb_sub_bin = adb_sub.join(bin);
+        std::fs::write(&adb_sub_bin, b"stub").unwrap();
+        assert_eq!(resolve_adb_near_dir(&tmp, bin), Some(adb_sub_bin));
+
+        let pt_sub = tmp.join("platform-tools");
+        std::fs::create_dir_all(&pt_sub).unwrap();
+        let pt_bin = pt_sub.join(bin);
+        std::fs::write(&pt_bin, b"stub").unwrap();
+        assert_eq!(resolve_adb_near_dir(&tmp, bin), Some(pt_bin));
+
+        let direct_bin = tmp.join(bin);
+        std::fs::write(&direct_bin, b"stub").unwrap();
+        assert_eq!(resolve_adb_near_dir(&tmp, bin), Some(direct_bin));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

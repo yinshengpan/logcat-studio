@@ -24,6 +24,21 @@ use session::{
 #[cfg(target_os = "macos")]
 use tauri::menu::{MenuBuilder, SubmenuBuilder};
 
+/// 判断可执行文件所在目录是否启用了绿色便携模式（Portable Mode）。
+/// 当同级目录存在 `portable` / `portable.flag` / `portable.txt` 文件或已存在 `data/` 目录时，
+/// 返回 `Some(<exe_dir>/data)` 作为 WebView 数据目录，使配置与工作区随绿色目录迁移。
+fn resolve_portable_data_dir(exe_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let has_marker = ["portable", "portable.flag", "portable.txt"]
+        .iter()
+        .any(|name| exe_dir.join(name).is_file());
+    let data_dir = exe_dir.join("data");
+    if has_marker || data_dir.is_dir() {
+        Some(data_dir)
+    } else {
+        None
+    }
+}
+
 /// 同步原生窗口主题（Windows 原生标题栏与边框可随应用深/浅色自动切换）。
 #[tauri::command]
 fn set_window_theme(window: tauri::Window, theme: String) -> Result<(), String> {
@@ -52,6 +67,36 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::new())
         .setup(|app| {
+            // 显式创建主窗口，以便在绿色便携模式下于 WebView 初始化前注入同级 `data/` 数据目录，
+            // 且仅在 macOS 上启用 Overlay 一体化标题栏（避免 Windows 出现顶栏行为差异）。
+            let mut win_builder = tauri::WebviewWindowBuilder::new(
+                app,
+                "main",
+                tauri::WebviewUrl::App("index.html".into()),
+            )
+            .title("Logcat Studio")
+            .inner_size(1360.0, 860.0)
+            .min_inner_size(900.0, 560.0);
+
+            #[cfg(target_os = "macos")]
+            {
+                win_builder = win_builder
+                    .title_bar_style(tauri::TitleBarStyle::Overlay)
+                    .hidden_title(true);
+            }
+
+            if let Some(data_dir) = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+                .and_then(|dir| resolve_portable_data_dir(&dir))
+            {
+                if std::fs::create_dir_all(&data_dir).is_ok() {
+                    win_builder = win_builder.data_directory(data_dir);
+                }
+            }
+
+            win_builder.build()?;
+
             // macOS 需要显式注册包含 Edit/Window 的原生菜单，否则复制/粘贴等系统快捷键无法正常工作
             #[cfg(target_os = "macos")]
             {
@@ -160,4 +205,30 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 测试 `resolve_portable_data_dir` 在无标记、有标记文件及存在 `data/` 目录三种情况下的行为。
+    #[test]
+    fn test_resolve_portable_data_dir() {
+        let tmp = std::env::temp_dir().join(format!("logcat_studio_portable_dir_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        assert_eq!(resolve_portable_data_dir(&tmp), None);
+
+        let flag = tmp.join("portable.flag");
+        std::fs::write(&flag, b"").unwrap();
+        assert_eq!(resolve_portable_data_dir(&tmp), Some(tmp.join("data")));
+
+        std::fs::remove_file(&flag).unwrap();
+        let data_dir = tmp.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        assert_eq!(resolve_portable_data_dir(&tmp), Some(data_dir));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

@@ -192,6 +192,24 @@ pnpm tauri build
   - `nsis/Logcat Studio_<version>_x64-setup.exe`（NSIS 安装程序）
   - `msi/Logcat Studio_<version>_x64_en-US.msi`（Windows Installer 安装包）
 
+#### 企业无管理员权限与绿色便携版分发
+
+- **用户目录免管理员安装版（推荐）**：`pnpm tauri build --bundles nsis`
+  - `src-tauri/tauri.conf.json` 已显式配置 `bundle.windows.nsis.installMode = "currentUser"`，安装包默认安装至 `%LOCALAPPDATA%\Logcat Studio\`，仅写入当前用户快捷方式与 `HKCU`，**不会触发 UAC 管理员提权**。
+  - 注意：`msi` 安装包默认面向机器级 `Program Files`，通常需要管理员权限（仅适合 IT 统一静默下发）。
+- **绿色便携版（Portable `.zip`）**：
+  - 将 `src-tauri/target/release/logcat-studio.exe`（单文件自包含，无额外业务 DLL）直接打包成 `.zip`，解压到任意用户可写目录即可运行。
+  - **可选内置 ADB**：将 Android Platform Tools（`adb.exe`、`AdbWinApi.dll`、`AdbWinUsbApi.dll`）放在 `.exe` 同级目录或 `platform-tools/`、`adb/` 子目录下，应用会优先自动识别。
+  - **可选配置随身携带**：在 `.exe` 同级目录放置空文件 `portable.flag`（或 `portable`、`portable.txt`，或预先创建 `data/` 目录），应用会自动将 WebView 数据与工作区配置存放在 `<exe_dir>/data/` 中，拷走整个文件夹即可带走全部配置。
+- **内网离线无 WebView2 机器方案**：
+  - 若目标老旧 Win10 LTSC / 离线内网机未预装 Edge WebView2 Runtime，可从微软官网下载对应架构的 **WebView2 Fixed Version Runtime**，并将 `src-tauri/tauri.conf.json` 的 `bundle.windows.webviewInstallMode` 改为：
+    ```json
+    { "type": "fixedRuntime", "path": "path/to/Microsoft.WebView2.FixedVersionRuntime..." }
+    ```
+    即可打出免联网、免提权的全内置包（体积会增加约 100–140 MB）。
+- **无权安装手机 USB 驱动的替代方案**：
+  - 企业电脑若禁止普通用户安装 OEM USB 驱动，可直接使用内置的 **Wi-Fi ADB 无线配对（Android 11+）与 mDNS 自动发现**功能，无需 USB 驱动即可实时抓包调试。
+
 ---
 
 ## 发版前检查
