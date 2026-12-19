@@ -221,6 +221,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   const [recordElapsedSec, setRecordElapsedSec] = useState(0);
   const [recordLimitWarned, setRecordLimitWarned] = useState(false);
   const [bookmarkedIds, setBookmarkedIds] = useState<number[]>([]);
+  const [bookmarkIndices, setBookmarkIndices] = useState<number[]>([]);
   const [bookmarkCursor, setBookmarkCursor] = useState(-1);
   const [selectedEntry, setSelectedEntry] = useState<LogEntry | null>(null);
   const [paneToast, setPaneToast] = useState<string | null>(null);
@@ -652,19 +653,23 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       queryName: prev.queryName,
     }));
     setEvalVersion((v) => v + 1);
-    const nextId = await invoke<number>("clear_stream_buffer", {
-      paneId: pane.id,
-      streamKey,
-      clearDevice: settings.clearDeviceOnClear,
-    });
-    // 将 minEntryId 推进至后端返回的基准 ID，实现“仅隐藏清空前的旧日志”
-    onUpdatePane({
-      minEntryId: nextId,
-      pausedMaxId: null,
-      isPaused: false,
-      autoScroll: true,
-    });
-  }, [streamKey, isLiveDeviceOnline, pane.id, settings.clearDeviceOnClear, onUpdatePane]);
+    try {
+      const nextId = await invoke<number>("clear_stream_buffer", {
+        paneId: pane.id,
+        streamKey,
+        clearDevice: settings.clearDeviceOnClear,
+      });
+      // 将 minEntryId 推进至后端返回的基准 ID，实现“仅隐藏清空前的旧日志”
+      onUpdatePane({
+        minEntryId: nextId,
+        pausedMaxId: null,
+        isPaused: false,
+        autoScroll: true,
+      });
+    } catch (e) {
+      showPaneToast(t.toastActionFailed(`Clear: ${e}`));
+    }
+  }, [streamKey, isLiveDeviceOnline, pane.id, settings.clearDeviceOnClear, onUpdatePane, t]);
 
   // 响应应用级全局快捷键派发的清屏事件（仅当目标 paneId 匹配当前窗格时执行）
   useEffect(() => {
@@ -703,10 +708,14 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   /** 切换暂停/恢复显示：暂停时锁定当前最新 entryId 为上限，后台流仍持续采集不丢日志 */
   const handleTogglePause = async () => {
     if (!pane.isPaused) {
-      const latest = streamKey
-        ? await invoke<number>("get_latest_entry_id", { streamKey })
-        : 0;
-      onUpdatePane({ isPaused: true, pausedMaxId: latest, autoScroll: false });
+      try {
+        const latest = streamKey
+          ? await invoke<number>("get_latest_entry_id", { streamKey })
+          : 0;
+        onUpdatePane({ isPaused: true, pausedMaxId: latest, autoScroll: false });
+      } catch (e) {
+        showPaneToast(t.toastActionFailed(`Pause: ${e}`));
+      }
     } else {
       onUpdatePane({ isPaused: false, pausedMaxId: null });
     }
@@ -736,12 +745,16 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       isPaused: false,
       autoScroll: true,
     });
-    const key = await invoke<string>("restart_device_stream", {
-      serial: pane.deviceSerial,
-      buffers: settings.buffers,
-    });
-    setStreamKey(key);
-    window.setTimeout(() => runSync(), 80);
+    try {
+      const key = await invoke<string>("restart_device_stream", {
+        serial: pane.deviceSerial,
+        buffers: settings.buffers,
+      });
+      setStreamKey(key);
+      window.setTimeout(() => runSync(), 80);
+    } catch (e) {
+      showPaneToast(t.toastActionFailed(`Restart: ${e}`));
+    }
   };
 
   /** 抓取当前在线设备屏幕截图并打开预览弹窗 */
@@ -807,13 +820,17 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       ],
     });
     if (!filePath) return;
-    await invoke("export_pane_logs", {
-      paneId: pane.id,
-      streamKey,
-      filePath,
-      format,
-      device: selectedDevice || null,
-    });
+    try {
+      await invoke("export_pane_logs", {
+        paneId: pane.id,
+        streamKey,
+        filePath,
+        format,
+        device: selectedDevice || null,
+      });
+    } catch (e) {
+      showPaneToast(t.toastActionFailed(`Export: ${e}`));
+    }
   };
 
   /** 导入外部 `.logcat` / `.json` / `.txt` / `.log` 日志文件作为离线设备流并切换当前窗格 */
@@ -856,35 +873,38 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     );
   }, []);
 
-  /** 通过后端二分/位置查找跳转到上/下一个书签行 */
-  const jumpBookmark = async (delta: number) => {
-    if (!streamKey || bookmarkedIds.length === 0) return;
-    const sorted = [...bookmarkedIds].sort((a, b) => a - b);
-    let nextPos = bookmarkCursor + delta;
-    if (nextPos < 0) nextPos = sorted.length - 1;
-    if (nextPos >= sorted.length) nextPos = 0;
-    const targetId = sorted[nextPos];
-    setBookmarkCursor(nextPos);
-    // 在当前可见切片缓存中查找目标 ID 对应索引（通过 get_pane_slice 兜底全量定位）
-    try {
-      const total = evalRes.filteredCount;
-      const chunk = 500;
-      for (let off = 0; off < total; off += chunk) {
-        const rows = await invoke<{ entry: LogEntry }[]>("get_pane_slice", {
-          paneId: pane.id,
-          streamKey,
-          offset: off,
-          limit: chunk,
-        });
-        const hit = rows.findIndex((r) => r.entry.id === targetId);
-        if (hit !== -1) {
-          setScrollToReq({ index: off + hit, nonce: Date.now() });
-          return;
-        }
-      }
-    } catch {
-      // 忽略瞬时定位错误
+  // 通过后端单次扫描解析全部书签在当前过滤槽位中的下标，避免串行拉取切片并在标尺上持久化绘制
+  useEffect(() => {
+    if (!streamKey || bookmarkedIds.length === 0) {
+      setBookmarkIndices([]);
+      return;
     }
+    let cancelled = false;
+    invoke<[number, number][]>("resolve_entry_indices", {
+      paneId: pane.id,
+      entryIds: bookmarkedIds,
+    })
+      .then((pairs) => {
+        if (!cancelled) {
+          setBookmarkIndices(pairs.map(([, idx]) => idx));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setBookmarkIndices([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pane.id, streamKey, bookmarkedIds, evalVersion]);
+
+  /** 在已解析的 `bookmarkIndices` 中 O(1) 循环跳转到上/下一个书签行 */
+  const jumpBookmark = (delta: number) => {
+    if (bookmarkIndices.length === 0) return;
+    let nextPos = bookmarkCursor + delta;
+    if (nextPos < 0) nextPos = bookmarkIndices.length - 1;
+    if (nextPos >= bookmarkIndices.length) nextPos = 0;
+    setBookmarkCursor(nextPos);
+    setScrollToReq({ index: bookmarkIndices[nextPos], nonce: Date.now() });
   };
 
   /** 快捷级别筛选芯片互斥切换：All / W+ / E+ / Crash */
@@ -1537,6 +1557,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             onSyncAllToTimestamp={onEmitTimelineAnchor}
             highlightRules={highlightRules}
             bookmarkedIds={bookmarkedIds}
+            bookmarkIndices={bookmarkIndices}
             onToggleBookmark={handleToggleBookmark}
             onSelectionChange={(entry, info) => {
               setSelectedEntry(entry);

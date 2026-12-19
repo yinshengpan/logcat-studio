@@ -157,8 +157,15 @@ export const I18N = {
     clickCopySource: "Click to open in editor or copy location",
     inspectJsonBtn: "Inspect formatted JSON",
     clickMarkerTip: "Click to jump to error / warning / search marker",
-    foldedRowText: (label: string, tag: string, msg: string) =>
-      `▸ Folded [${label}] — ${tag}: ${msg} (click to expand)`,
+    dragResizeTip: "Drag to resize panel",
+    bookmarkLabel: "Bookmark",
+    selectAdbDialogTitle: "Select adb executable",
+    selectMappingDialogTitle: "Select R8/ProGuard mapping.txt",
+    selectProjectRootDialogTitle: "Select project source root",
+    darkTextColorTip: "Dark text color",
+    lightTextColorTip: "Light text color",
+    configSkippedSensitiveNotice: (keys: string) =>
+      `Config imported (skipped local-only fields: ${keys})`,
     foldedGroupText: (label: string, count: number, msg: string) =>
       `▸ Folded ${count} line(s) [${label}] — ${msg} (click to expand)`,
     ctxFilterTag: (tag: string) => `Filter by Tag "${tag}"`,
@@ -251,7 +258,6 @@ export const I18N = {
     newAliasPlaceholder: "New alias (e.g. eu)",
     unbound: "Unbound",
     pkgCount: (n: number) => `${n} package(s)`,
-    addEuUsPreset: "+ Add eu & us aliases",
     mappedPkgsFor: "Mapped packages for",
     saveAndApply: "Save & Apply Filter",
     addPkgPlaceholder: "Add package ID or wildcard (e.g. com.company.app.eu)",
@@ -465,8 +471,15 @@ export const I18N = {
     clickCopySource: "点击在外部编辑器打开或复制位置",
     inspectJsonBtn: "格式化查看 JSON",
     clickMarkerTip: "点击跳转到错误 / 警告 / 搜索命中位置",
-    foldedRowText: (label: string, tag: string, msg: string) =>
-      `▸ 已折叠 [${label}] — ${tag}: ${msg}（点击展开）`,
+    dragResizeTip: "拖拽调整面板高度",
+    bookmarkLabel: "书签",
+    selectAdbDialogTitle: "选择 adb 可执行文件",
+    selectMappingDialogTitle: "选择 R8/ProGuard mapping.txt",
+    selectProjectRootDialogTitle: "选择项目源码根目录",
+    darkTextColorTip: "深色模式文字色",
+    lightTextColorTip: "浅色模式文字色",
+    configSkippedSensitiveNotice: (keys: string) =>
+      `配置已导入（已跳过本机敏感路径/命令字段: ${keys}）`,
     foldedGroupText: (label: string, count: number, msg: string) =>
       `▸ 已折叠 ${count} 行 [${label}] — ${msg}（点击展开）`,
     ctxFilterTag: (tag: string) => `仅看 Tag "${tag}"`,
@@ -559,7 +572,6 @@ export const I18N = {
     newAliasPlaceholder: "新建别名（如 eu）",
     unbound: "未绑定",
     pkgCount: (n: number) => `已绑定 ${n} 个包名`,
-    addEuUsPreset: "+ 添加 eu 与 us 别名",
     mappedPkgsFor: "已映射包名：",
     saveAndApply: "保存并立即筛选",
     addPkgPlaceholder: "输入包名或通配符（如 com.company.app.eu）",

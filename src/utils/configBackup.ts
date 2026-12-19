@@ -1,0 +1,173 @@
+/**
+ * @file 配置备份 JSON 导入白名单校验与净化模块
+ * 防止导入畸形配置破坏工作区状态，同时默认剥离本机路径与可执行命令字段（避免跨机路径覆写与命令注入风险）。
+ */
+import {
+  AppSettings,
+  FilterHistoryItem,
+  FoldRule,
+  HighlightRule,
+  LogColorScheme,
+  LogLevel,
+  PackageAliases,
+} from "../types";
+
+const LOG_LEVELS: LogLevel[] = ["VERBOSE", "DEBUG", "INFO", "WARN", "ERROR", "ASSERT"];
+const VALID_BUFFERS = new Set(["main", "system", "crash", "events", "radio"]);
+const VALID_RULE_KINDS = new Set(["tag", "message_contains", "regex"]);
+
+export interface SanitizedConfigImport {
+  settings?: Partial<AppSettings>;
+  aliases?: PackageAliases;
+  foldRules?: FoldRule[];
+  highlightRules?: HighlightRule[];
+  favorites?: FilterHistoryItem[];
+  skippedSensitiveKeys: string[];
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function isValidColorScheme(v: unknown): v is LogColorScheme {
+  if (!isRecord(v)) return false;
+  return LOG_LEVELS.every((lvl) => {
+    const item = v[lvl];
+    return (
+      isRecord(item) &&
+      typeof item.fg === "string" &&
+      typeof item.badgeBg === "string" &&
+      typeof item.badgeFg === "string"
+    );
+  });
+}
+
+function sanitizeRuleBase(
+  item: unknown,
+  prefix: string,
+  idx: number
+): { id: string; kind: "tag" | "message_contains" | "regex"; pattern: string; enabled: boolean } | null {
+  if (!isRecord(item)) return null;
+  if (typeof item.kind !== "string" || !VALID_RULE_KINDS.has(item.kind)) return null;
+  if (typeof item.pattern !== "string" || !item.pattern.trim()) return null;
+  return {
+    id: typeof item.id === "string" && item.id.trim() ? item.id : `${prefix}-${Date.now()}-${idx}`,
+    kind: item.kind as "tag" | "message_contains" | "regex",
+    pattern: item.pattern.trim(),
+    enabled: typeof item.enabled === "boolean" ? item.enabled : true,
+  };
+}
+
+/**
+ * 对外部导入的配置 JSON 执行严格白名单净化，并剔除敏感本机路径与外部命令模板。
+ */
+export function sanitizeImportedConfig(raw: unknown): SanitizedConfigImport {
+  if (!isRecord(raw)) {
+    throw new Error("Config file root must be a JSON object");
+  }
+
+  const result: SanitizedConfigImport = { skippedSensitiveKeys: [] };
+
+  if (isRecord(raw.settings)) {
+    const s = raw.settings;
+    const clean: Partial<AppSettings> = {};
+    // 显式剥离本机路径与可执行命令模板，防止导入不可信 JSON 触发任意命令执行或覆写本机环境
+    for (const sensitiveKey of ["adbPath", "projectRoot", "mappingPath", "externalEditorCmd"]) {
+      if (sensitiveKey in s && typeof s[sensitiveKey] === "string" && s[sensitiveKey].trim()) {
+        result.skippedSensitiveKeys.push(sensitiveKey);
+      }
+    }
+    if (s.themeMode === "system" || s.themeMode === "dark" || s.themeMode === "light") {
+      clean.themeMode = s.themeMode;
+    }
+    if (s.language === "auto" || s.language === "zh" || s.language === "en") {
+      clean.language = s.language;
+    }
+    if (typeof s.fontSize === "number" && Number.isFinite(s.fontSize)) {
+      clean.fontSize = Math.max(10, Math.min(22, Math.round(s.fontSize)));
+    }
+    if (typeof s.maxBufferMb === "number" && Number.isFinite(s.maxBufferMb)) {
+      clean.maxBufferMb = Math.max(1, Math.min(256, Math.round(s.maxBufferMb)));
+    }
+    if (Array.isArray(s.buffers)) {
+      const bufs = s.buffers.filter(
+        (b): b is string => typeof b === "string" && VALID_BUFFERS.has(b)
+      );
+      if (bufs.length > 0) clean.buffers = Array.from(new Set(bufs));
+    }
+    if (typeof s.defaultNewTabQuery === "string") {
+      clean.defaultNewTabQuery = s.defaultNewTabQuery;
+    }
+    if (typeof s.clearDeviceOnClear === "boolean") {
+      clean.clearDeviceOnClear = s.clearDeviceOnClear;
+    }
+    if (typeof s.recordSize === "string") {
+      clean.recordSize = s.recordSize.trim();
+    }
+    if (typeof s.recordBitRateMb === "number" && Number.isFinite(s.recordBitRateMb)) {
+      clean.recordBitRateMb = Math.max(1, Math.min(24, Math.round(s.recordBitRateMb)));
+    }
+    if (typeof s.recordShowTouches === "boolean") {
+      clean.recordShowTouches = s.recordShowTouches;
+    }
+    if (isValidColorScheme(s.darkColors)) clean.darkColors = s.darkColors;
+    if (isValidColorScheme(s.lightColors)) clean.lightColors = s.lightColors;
+
+    if (Object.keys(clean).length > 0) {
+      result.settings = clean;
+    }
+  }
+
+  if (isRecord(raw.aliases)) {
+    const cleanAliases: PackageAliases = {};
+    for (const [k, v] of Object.entries(raw.aliases)) {
+      if (!/^[a-zA-Z0-9_-]+$/.test(k) || !Array.isArray(v)) continue;
+      cleanAliases[k] = v.filter((p): p is string => typeof p === "string" && p.trim().length > 0);
+    }
+    if (Object.keys(cleanAliases).length > 0) {
+      result.aliases = cleanAliases;
+    }
+  }
+
+  if (Array.isArray(raw.foldRules)) {
+    result.foldRules = raw.foldRules
+      .map((item, idx) => sanitizeRuleBase(item, "fold", idx))
+      .filter((r): r is FoldRule => r !== null);
+  }
+
+  if (Array.isArray(raw.highlightRules)) {
+    result.highlightRules = raw.highlightRules
+      .map((item, idx) => {
+        const base = sanitizeRuleBase(item, "hl", idx);
+        if (!base || !isRecord(item)) return null;
+        const bg =
+          typeof item.bgColor === "string" && /^#[0-9a-fA-F]{3,8}$/.test(item.bgColor)
+            ? item.bgColor
+            : "#3b82f6";
+        return { ...base, bgColor: bg };
+      })
+      .filter((r): r is HighlightRule => r !== null);
+  }
+
+  if (Array.isArray(raw.favorites)) {
+    result.favorites = raw.favorites
+      .map((item, idx): FilterHistoryItem | null => {
+        if (!isRecord(item) || typeof item.query !== "string" || !item.query.trim()) {
+          return null;
+        }
+        return {
+          id: typeof item.id === "string" && item.id ? item.id : `fav-${Date.now()}-${idx}`,
+          query: item.query.trim(),
+          name: typeof item.name === "string" ? item.name : undefined,
+          starred: true,
+          lastUsedAt:
+            typeof item.lastUsedAt === "number" && Number.isFinite(item.lastUsedAt)
+              ? item.lastUsedAt
+              : Date.now(),
+        };
+      })
+      .filter((x): x is FilterHistoryItem => x !== null);
+  }
+
+  return result;
+}

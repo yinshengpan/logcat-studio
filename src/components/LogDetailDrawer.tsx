@@ -8,6 +8,7 @@ import { Copy, Sparkles, X } from "lucide-react";
 import { LogEntry } from "../types";
 import { extractFirstJsonPayload, formatTimestamp } from "../utils/formatters";
 import { copyText } from "../utils/clipboard";
+import { extractPackageHint, openStackLocation, STACK_LINK_RE } from "../utils/stackLink";
 import { I18nMessages } from "../i18n";
 
 interface LogDetailDrawerProps {
@@ -87,45 +88,22 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
           : entry.message;
 
   const handleStackLink = async (rawParen: string, pkgHint?: string) => {
-    const clean = rawParen.slice(1, -1);
-    const colon = clean.lastIndexOf(":");
-    if (colon > 0) {
-      const fileName = clean.slice(0, colon);
-      const line = parseInt(clean.slice(colon + 1), 10) || 1;
-      try {
-        const ok = await invoke<boolean>("open_in_external_editor", {
-          commandTemplate: externalEditorCmd,
-          projectRoot: projectRoot || null,
-          fileName,
-          line,
-          packageHint: pkgHint || null,
-        });
-        if (ok) {
-          onShowToast(t.toastOpenedEditor(clean));
-          return;
-        }
-      } catch {
-        // 打开失败回退复制
-      }
-    }
-    await copyText(clean).catch(() => {});
-    onShowToast(t.toastCopied(clean));
+    const res = await openStackLocation(rawParen, externalEditorCmd, projectRoot, pkgHint);
+    onShowToast(res.status === "opened" ? t.toastOpenedEditor(res.label) : t.toastCopied(res.label));
   };
 
   const renderWithStackLinks = (text: string) => {
-    const stackRe = /(\([A-Za-z0-9_.$]+\.(?:kt|java|cpp|c|h):\d+\))/g;
-    const parts = text.split(stackRe);
+    const parts = text.split(STACK_LINK_RE);
     if (parts.length === 1) return text;
     return parts.map((p, idx) => {
       if (idx % 2 === 1) {
-        const prevText = parts[idx - 1] ?? "";
-        const pkgMatch = prevText.match(/([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\.[A-Za-z0-9_$]+\.[A-Za-z0-9_$<>]+\s*$/);
+        const packageHint = extractPackageHint(parts[idx - 1] ?? "");
         return (
           <span
             key={idx}
             className="stack-link"
             title={t.clickCopySource}
-            onClick={() => handleStackLink(p, pkgMatch?.[1])}
+            onClick={() => handleStackLink(p, packageHint)}
           >
             {p}
           </span>

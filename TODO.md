@@ -67,3 +67,16 @@
 - [x] **5.8 窗格头部窄屏防挤压 + 标签页中键关闭/右键菜单 + 双击分屏线恢复 50/50** — 完善桌面端经典手势
 - [x] **5.9 升级 Toast 为 JetBrains Balloon 风格通知条 + 状态栏录屏计时器** — 统一通知质感并缓解窄工具栏拥挤
 - [x] **5.10 更新使用指南并完成全套构建测试验证** — 同步文档并通过 `tsc`/`build`/`vitest`/`cargo test`
+
+---
+
+## 阶段六：深度代码审查缺陷修复、Clippy 零告警与质量治理
+
+- [x] **6.1 修复 `DeviceSelector` 键盘导航与悬停高亮弹回 Bug** — 拆分初始化 effect，使用 `activeIdxRef` 稳定键盘回调
+- [x] **6.2 修复 `jsonPayloadCache` 跨流键碰撞 + `LogViewport` 定时器清理** — 缓存键加 `streamKey:` 前缀并清理 toast 定时器
+- [x] **6.3 后端新增 `resolve_entry_indices` 重构书签跳转与标尺展示** — 替代 200 次串行切片扫描，书签标尺滚离缓存也不消失
+- [x] **6.4 安全加固配置 JSON 导入导出** — 新增 `configBackup.ts` 白名单校验并剔除本机路径/命令字段；后端收紧为仅允许 `.json`
+- [x] **6.5 修复 `ConfirmModal` 快捷键隔离、异步错误捕获与关闭状态泄漏** — 增加 `[aria-modal="true"]` 拦截、补全 `try/catch`、`mapping` 失败提示及清理残留窗格状态
+- [x] **6.6 抽离重复逻辑（`stackLink.ts`、`splitTree.ts`）并补充单元测试** — 消除重复堆栈跳转代码并覆盖分屏树与配置校验测试
+- [x] **6.7 消除硬编码英文文案与清理无用死代码** — 补齐 i18n 键并移除 `foldedRowText`、`addEuUsPreset`、`App.css`、`react.svg`
+- [x] **6.8 Rust 全面通过 `cargo clippy --all-targets -- -D warnings`** — 清理全部 38 处告警

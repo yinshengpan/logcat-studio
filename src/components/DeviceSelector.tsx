@@ -44,14 +44,22 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
+  const activeIdxRef = useRef(0);
+  activeIdxRef.current = activeIdx;
   const wrapRef = useRef<HTMLDivElement>(null);
 
   const selected = devices.find((d) => d.serial === value);
 
+  // 仅在下拉刚展开时初始化高亮索引到当前选中设备，避免键盘/悬停更新 activeIdx 后被重置弹回
   useEffect(() => {
     if (!open) return;
     const idx = devices.findIndex((d) => d.serial === value);
     setActiveIdx(idx >= 0 ? idx : 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
 
     const onDocDown = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
@@ -69,9 +77,9 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
       } else if (e.key === "ArrowUp" && devices.length > 0) {
         e.preventDefault();
         setActiveIdx((i) => (i - 1 + devices.length) % devices.length);
-      } else if (e.key === "Enter" && devices[activeIdx]) {
+      } else if (e.key === "Enter" && devices[activeIdxRef.current]) {
         e.preventDefault();
-        onChange(devices[activeIdx].serial);
+        onChange(devices[activeIdxRef.current].serial);
         setOpen(false);
       }
     };
@@ -81,7 +89,7 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
       document.removeEventListener("mousedown", onDocDown);
       window.removeEventListener("keydown", onKey, true);
     };
-  }, [open, devices, value, activeIdx, onChange]);
+  }, [open, devices, onChange]);
 
   const triggerLabel = selected
     ? selected.isOfflineFile

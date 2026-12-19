@@ -85,7 +85,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // 打开系统文件选择器指定自定义 adb 可执行文件路径
   const browseAdb = async () => {
-    const picked = await openDialog({ multiple: false, title: "Select adb executable" });
+    const picked = await openDialog({ multiple: false, title: t.selectAdbDialogTitle });
     if (typeof picked === "string") {
       setDraft((prev) => ({ ...prev, adbPath: picked }));
     }
@@ -93,7 +93,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // 打开系统文件选择器指定 R8/ProGuard mapping.txt 混淆映射文件（用于崩溃堆栈反混淆还原）
   const browseMapping = async () => {
-    const picked = await openDialog({ multiple: false, title: "Select R8/ProGuard mapping.txt" });
+    const picked = await openDialog({ multiple: false, title: t.selectMappingDialogTitle });
     if (typeof picked === "string") {
       setDraft((prev) => ({ ...prev, mappingPath: picked }));
     }
@@ -104,7 +104,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const picked = await openDialog({
       directory: true,
       multiple: false,
-      title: "Select project source root",
+      title: t.selectProjectRootDialogTitle,
     });
     if (typeof picked === "string") {
       setDraft((prev) => ({ ...prev, projectRoot: picked }));
@@ -361,7 +361,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div style={{ display: "flex", gap: 4 }}>
                     <input
                       type="color"
-                      title="Dark text color"
+                      title={t.darkTextColorTip}
                       value={draft.darkColors[lvl].fg}
                       onChange={(e) =>
                         setDraft({
@@ -375,7 +375,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     />
                     <input
                       type="color"
-                      title="Light text color"
+                      title={t.lightTextColorTip}
                       value={draft.lightColors[lvl].fg}
                       onChange={(e) =>
                         setDraft({

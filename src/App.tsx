@@ -22,7 +22,6 @@ import {
   PaneState,
   QueryEvalResult,
   SelectionInfo,
-  SplitNode,
   STANDARD_FORMATTING,
 } from "./types";
 import { LogcatPane } from "./components/LogcatPane";
@@ -39,6 +38,14 @@ import {
 import { formatBytes } from "./utils/formatters";
 import { MINE_ROOT_STORAGE_KEY, mergeMineAlias, shouldDetectMine } from "./utils/aliases";
 import { IS_MAC } from "./utils/platform";
+import { sanitizeImportedConfig } from "./utils/configBackup";
+import {
+  collectPaneIds,
+  makeLocalId as makeId,
+  splitTreeInsert,
+  splitTreeRemove,
+  splitTreeUpdateRatio,
+} from "./utils/splitTree";
 import { I18N, resolveLanguage } from "./i18n";
 
 /** 工作区持久化在 localStorage 中的存储键名 */
@@ -62,16 +69,6 @@ interface PersistedState {
   panes: Record<string, PaneState>;
   /** 当前处于激活状态的标签页 ID */
   activeTabId: string;
-}
-
-/**
- * 生成带语义前缀的局部唯一标识符（用于标签页、窗格、分屏节点及历史记录）。
- * 结合毫秒时间戳与随机后缀，避免同一毫秒内连续创建多个节点发生冲突。
- * @param prefix ID 前缀（如 `"pane"`、`"tab"`、`"split"`）
- * @returns 生成的唯一 ID 字符串
- */
-function makeId(prefix: string): string {
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
 /**
@@ -176,83 +173,6 @@ function createInitialWorkspace(): PersistedState {
 }
 
 /**
- * 在二叉分屏树中定位目标窗格节点，并将其替换为包含原窗格与新窗格的 50/50 拆分容器。
- * @param node 当前遍历到的分屏树节点
- * @param targetPaneId 被拆分的源窗格 ID
- * @param newPaneId 新建窗格的 ID
- * @param direction 拆分方向（horizontal 左右分屏 / vertical 上下分屏）
- * @returns 更新后的不可变分屏树节点
- */
-function splitTreeInsert(
-  node: SplitNode,
-  targetPaneId: string,
-  newPaneId: string,
-  direction: "horizontal" | "vertical"
-): SplitNode {
-  if (node.type === "leaf") {
-    if (node.paneId !== targetPaneId) return node;
-    return {
-      type: "split",
-      id: makeId("split"),
-      direction,
-      ratio: 0.5,
-      first: node,
-      second: { type: "leaf", paneId: newPaneId },
-    };
-  }
-  return {
-    ...node,
-    first: splitTreeInsert(node.first, targetPaneId, newPaneId, direction),
-    second: splitTreeInsert(node.second, targetPaneId, newPaneId, direction),
-  };
-}
-
-/**
- * 从二叉分屏树中移除指定窗格，并将存活的兄弟子树直接上提替换原拆分容器（避免产生单分支冗余节点）。
- * @param node 当前遍历到的分屏树节点
- * @param targetPaneId 要关闭移除的窗格 ID
- * @returns 移除后的子树节点；若整棵树仅剩该目标窗格则返回 null
- */
-function splitTreeRemove(node: SplitNode, targetPaneId: string): SplitNode | null {
-  if (node.type === "leaf") {
-    return node.paneId === targetPaneId ? null : node;
-  }
-  const first = splitTreeRemove(node.first, targetPaneId);
-  const second = splitTreeRemove(node.second, targetPaneId);
-  // 任一分支被移除后，直接由另一分支顶替当前拆分容器位置
-  if (!first) return second;
-  if (!second) return first;
-  return { ...node, first, second };
-}
-
-/**
- * 不可变更新分屏树中指定拆分节点的分割比例（拖拽分割条时调用）。
- * @param node 当前遍历到的分屏树节点
- * @param splitId 目标拆分容器 ID
- * @param ratio 新的第一分支占比（0 ~ 1）
- * @returns 更新后的分屏树节点
- */
-function splitTreeUpdateRatio(node: SplitNode, splitId: string, ratio: number): SplitNode {
-  if (node.type === "leaf") return node;
-  if (node.id === splitId) return { ...node, ratio };
-  return {
-    ...node,
-    first: splitTreeUpdateRatio(node.first, splitId, ratio),
-    second: splitTreeUpdateRatio(node.second, splitId, ratio),
-  };
-}
-
-/**
- * 按从左到右、从上到下的先序收集分屏树内所有叶子窗格的 ID 列表。
- * @param node 分屏树根节点或子树节点
- * @returns 有序的窗格 ID 数组
- */
-function collectPaneIds(node: SplitNode): string[] {
-  if (node.type === "leaf") return [node.paneId];
-  return [...collectPaneIds(node.first), ...collectPaneIds(node.second)];
-}
-
-/**
  * Logcat Studio 根应用组件。
  * 维护全局配置、设备列表、多标签分屏工作区以及前后端 IPC 同步状态。
  * @returns 应用主界面 JSX 元素
@@ -345,7 +265,8 @@ export function App() {
       .catch((e) => {
         if (!cancelled) {
           setMappingInfo(null);
-          console.error("load_mapping_file failed", e);
+          setAppToast(t.toastActionFailed(`mapping.txt: ${String(e)}`));
+          window.setTimeout(() => setAppToast(null), 4000);
         }
       });
     return () => {
@@ -527,6 +448,32 @@ export function App() {
     [activePane, devices, settings.defaultNewTabQuery]
   );
 
+  /** 统一释放被关闭窗格的后端缓存与前端映射状态，防止内存泄漏 */
+  const cleanupRemovedPanes = useCallback((idsToRemove: string[]) => {
+    if (idsToRemove.length === 0) return;
+    invoke("dispose_panes", { paneIds: idsToRemove }).catch(() => {});
+    setPanes((prev) => {
+      const copy = { ...prev };
+      for (const pid of idsToRemove) delete copy[pid];
+      return copy;
+    });
+    setPaneStats((prev) => {
+      const copy = { ...prev };
+      for (const pid of idsToRemove) delete copy[pid];
+      return copy;
+    });
+    setPaneSelections((prev) => {
+      const copy = { ...prev };
+      for (const pid of idsToRemove) delete copy[pid];
+      return copy;
+    });
+    setPaneRecordings((prev) => {
+      const copy = { ...prev };
+      for (const pid of idsToRemove) delete copy[pid];
+      return copy;
+    });
+  }, []);
+
   /** 关闭指定标签页（至少保留一个标签页），并通知后端释放其关联的所有窗格资源 */
   const closeTab = useCallback(
     (tabId: string) => {
@@ -535,20 +482,13 @@ export function App() {
       const nextTabs = tabs.filter((t) => t.id !== tabId);
       setTabs(nextTabs);
       if (target) {
-        const idsToRemove = collectPaneIds(target.root);
-        // 清理 Rust 侧为这些窗格缓存的查询状态，防止内存泄露
-        invoke("dispose_panes", { paneIds: idsToRemove }).catch(() => {});
-        setPanes((prev) => {
-          const copy = { ...prev };
-          for (const pid of idsToRemove) delete copy[pid];
-          return copy;
-        });
+        cleanupRemovedPanes(collectPaneIds(target.root));
       }
       if (activeTabId === tabId) {
         setActiveTabId(nextTabs[nextTabs.length - 1].id);
       }
     },
-    [tabs, activeTabId]
+    [tabs, activeTabId, cleanupRemovedPanes]
   );
 
   /** 沿指定方向拆分目标窗格，复制源窗格配置并将焦点切换至新窗格 */
@@ -600,14 +540,9 @@ export function App() {
             : t
         )
       );
-      invoke("dispose_panes", { paneIds: [targetPaneId] }).catch(() => {});
-      setPanes((prev) => {
-        const copy = { ...prev };
-        delete copy[targetPaneId];
-        return copy;
-      });
+      cleanupRemovedPanes([targetPaneId]);
     },
-    [tabs]
+    [tabs, cleanupRemovedPanes]
   );
 
   /** 关闭除指定标签页外的所有其他标签页，并释放其关联窗格资源 */
@@ -615,17 +550,11 @@ export function App() {
     (keepTabId: string) => {
       const removed = tabs.filter((t) => t.id !== keepTabId);
       if (removed.length === 0) return;
-      const idsToRemove = removed.flatMap((t) => collectPaneIds(t.root));
-      invoke("dispose_panes", { paneIds: idsToRemove }).catch(() => {});
-      setPanes((prev) => {
-        const copy = { ...prev };
-        for (const pid of idsToRemove) delete copy[pid];
-        return copy;
-      });
+      cleanupRemovedPanes(removed.flatMap((t) => collectPaneIds(t.root)));
       setTabs(tabs.filter((t) => t.id === keepTabId));
       setActiveTabId(keepTabId);
     },
-    [tabs]
+    [tabs, cleanupRemovedPanes]
   );
 
   /** 关闭指定标签页右侧的所有标签页 */
@@ -634,20 +563,14 @@ export function App() {
       const idx = tabs.findIndex((t) => t.id === tabId);
       if (idx === -1 || idx === tabs.length - 1) return;
       const removed = tabs.slice(idx + 1);
-      const idsToRemove = removed.flatMap((t) => collectPaneIds(t.root));
-      invoke("dispose_panes", { paneIds: idsToRemove }).catch(() => {});
-      setPanes((prev) => {
-        const copy = { ...prev };
-        for (const pid of idsToRemove) delete copy[pid];
-        return copy;
-      });
+      cleanupRemovedPanes(removed.flatMap((t) => collectPaneIds(t.root)));
       const kept = tabs.slice(0, idx + 1);
       setTabs(kept);
       if (!kept.some((t) => t.id === activeTabId)) {
         setActiveTabId(kept[kept.length - 1].id);
       }
     },
-    [tabs, activeTabId]
+    [tabs, activeTabId, cleanupRemovedPanes]
   );
 
   /** 复制指定标签页（继承首窗格设备与查询条件） */
@@ -671,7 +594,11 @@ export function App() {
         return;
       }
 
-      // 若当前存在打开的模态弹窗：Escape 直接关闭弹窗，其余工作区全局快捷键不再穿透触发
+      // 若当前存在打开的模态弹窗（含子组件渲染的 ConfirmModal 等 aria-modal 对话框）：
+      // Escape 关闭顶层弹窗，其余工作区全局快捷键一律禁止穿透触发
+      if (document.querySelector('[aria-modal="true"]')) {
+        return;
+      }
       if (hasOpenModal) {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -900,32 +827,34 @@ export function App() {
     if (typeof picked !== "string") return;
     try {
       const raw = await invoke<string>("read_text_file", { filePath: picked });
-      const data = JSON.parse(raw);
-      if (data.settings && typeof data.settings === "object") {
-        setSettings((prev) => ({ ...prev, ...data.settings }));
+      const parsed = sanitizeImportedConfig(JSON.parse(raw));
+      if (parsed.settings) {
+        setSettings((prev) => ({ ...prev, ...parsed.settings }));
       }
-      if (data.aliases && typeof data.aliases === "object") {
-        setAliases((prev) => ({ ...prev, ...data.aliases }));
+      if (parsed.aliases) {
+        setAliases((prev) => ({ ...prev, ...parsed.aliases }));
       }
-      if (Array.isArray(data.foldRules)) {
-        setFoldRules(data.foldRules);
+      if (parsed.foldRules) {
+        setFoldRules(parsed.foldRules);
       }
-      if (Array.isArray(data.highlightRules)) {
-        setHighlightRules(data.highlightRules);
+      if (parsed.highlightRules) {
+        setHighlightRules(parsed.highlightRules);
       }
-      if (Array.isArray(data.favorites)) {
+      if (parsed.favorites && parsed.favorites.length > 0) {
         setHistory((prev) => {
           const map = new Map(prev.map((h) => [h.query, h]));
-          for (const fav of data.favorites) {
-            if (fav?.query && typeof fav.query === "string") {
-              map.set(fav.query, { ...fav, starred: true });
-            }
+          for (const fav of parsed.favorites ?? []) {
+            map.set(fav.query, fav);
           }
           return Array.from(map.values()).slice(0, 60);
         });
       }
-      setAppToast(t.configImportedToast);
-      window.setTimeout(() => setAppToast(null), 2500);
+      const notice =
+        parsed.skippedSensitiveKeys.length > 0
+          ? t.configSkippedSensitiveNotice(parsed.skippedSensitiveKeys.join(", "))
+          : t.configImportedToast;
+      setAppToast(notice);
+      window.setTimeout(() => setAppToast(null), 3500);
     } catch (e) {
       setAppToast(t.toastActionFailed(String(e)));
       window.setTimeout(() => setAppToast(null), 3500);

@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import { sanitizeImportedConfig } from "./configBackup";
+
+describe("sanitizeImportedConfig", () => {
+  it("strips local paths and externalEditorCmd while keeping safe settings", () => {
+    const out = sanitizeImportedConfig({
+      settings: {
+        themeMode: "dark",
+        fontSize: 99,
+        maxBufferMb: 0,
+        buffers: ["main", "invalid_buf", "crash"],
+        adbPath: "/evil/adb",
+        projectRoot: "/someone/else/repo",
+        mappingPath: "/tmp/mapping.txt",
+        externalEditorCmd: "sh -c 'whoami'",
+        darkColors: null,
+      },
+    });
+    expect(out.settings?.themeMode).toBe("dark");
+    expect(out.settings?.fontSize).toBe(22);
+    expect(out.settings?.maxBufferMb).toBe(1);
+    expect(out.settings?.buffers).toEqual(["main", "crash"]);
+    expect(out.settings?.darkColors).toBeUndefined();
+    expect("adbPath" in (out.settings ?? {})).toBe(false);
+    expect("externalEditorCmd" in (out.settings ?? {})).toBe(false);
+    expect(out.skippedSensitiveKeys).toEqual([
+      "adbPath",
+      "projectRoot",
+      "mappingPath",
+      "externalEditorCmd",
+    ]);
+  });
+
+  it("filters invalid rules, aliases, and favorites", () => {
+    const out = sanitizeImportedConfig({
+      aliases: {
+        mine: ["com.demo.app", 123],
+        "bad alias!": ["com.x"],
+      },
+      foldRules: [
+        { id: "1", kind: "tag", pattern: "Chatty", enabled: true },
+        { id: "2", kind: "unknown", pattern: "X", enabled: true },
+      ],
+      highlightRules: [
+        { id: "h1", kind: "message_contains", pattern: "PAY", bgColor: "#ff0000", enabled: true },
+        { id: "h2", kind: "tag", pattern: "Net", bgColor: "javascript:alert(1)", enabled: true },
+      ],
+      favorites: [{ query: "level:error" }, { bad: true }],
+    });
+    expect(out.aliases).toEqual({ mine: ["com.demo.app"] });
+    expect(out.foldRules).toHaveLength(1);
+    expect(out.highlightRules?.[0].bgColor).toBe("#ff0000");
+    expect(out.highlightRules?.[1].bgColor).toBe("#3b82f6");
+    expect(out.favorites).toHaveLength(1);
+  });
+
+  it("rejects non-object roots", () => {
+    expect(() => sanitizeImportedConfig(null)).toThrow();
+    expect(() => sanitizeImportedConfig([])).toThrow();
+  });
+});

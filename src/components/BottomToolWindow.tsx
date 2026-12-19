@@ -68,7 +68,7 @@ export const BottomToolWindow: React.FC<BottomToolWindowProps> = ({
     >
       <div
         className="drawer-resizer"
-        title="Drag to resize panel"
+        title={t.dragResizeTip}
         onMouseDown={handleResizeMouseDown}
       />
       <div className="tool-window-tabbar">

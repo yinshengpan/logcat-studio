@@ -24,6 +24,7 @@ import {
 } from "../types";
 import { I18nMessages } from "../i18n";
 import { copyText } from "../utils/clipboard";
+import { extractPackageHint, openStackLocation, STACK_LINK_RE } from "../utils/stackLink";
 import { ConfirmModal } from "./modals/ConfirmModal";
 import {
   extractFirstJsonPayload,
@@ -113,6 +114,8 @@ interface LogViewportProps {
   highlightRules?: HighlightRule[];
   /** 已添加书签的日志条目 ID 集合 */
   bookmarkedIds?: number[];
+  /** 已解析的全部书签在当前过滤列表中的行下标（滚出缓存窗口仍可在标尺绘制） */
+  bookmarkIndices?: number[];
   /** 切换某条日志的书签状态 */
   onToggleBookmark?: (entryId: number) => void;
   /** 选中行变化回调（用于详情检查器与状态栏 Δ Time 测量） */
@@ -187,6 +190,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   onSyncAllToTimestamp,
   highlightRules = [],
   bookmarkedIds = [],
+  bookmarkIndices = [],
   onToggleBookmark,
   onSelectionChange,
   onOpenDetail,
@@ -222,6 +226,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     pkg: string;
   } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   /** 程序触发跳转滚动后的时间轴广播抑制截止时间戳，防止自身跳转再次反向触发同步循环 */
   const suppressSyncUntilRef = useRef<number>(0);
   /** 上一次发出时间轴锚点广播的时间戳，用于 80ms 节流 */
@@ -287,8 +292,15 @@ export const LogViewport: React.FC<LogViewportProps> = ({
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 1700);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 1700);
   };
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    },
+    []
+  );
 
   /** 配置虚拟列表实例：预设 24 行过扫描（overscan）以降低快速滚动时的白块闪烁 */
   const virtualizer = useVirtualizer({
@@ -624,16 +636,14 @@ export const LogViewport: React.FC<LogViewportProps> = ({
       ctx.fillStyle = "#56a8f5";
       ctx.fillRect(0, Math.floor(y), 4, 2);
     }
-    if (bookmarkSet.size > 0) {
+    if (bookmarkIndices.length > 0) {
       ctx.fillStyle = "#38bdf8";
-      cacheRef.current.forEach((row, idx) => {
-        if (bookmarkSet.has(row.entry.id)) {
-          const y = (idx / filteredCount) * h;
-          ctx.fillRect(0, Math.floor(y), rect.width, 3);
-        }
-      });
+      for (const idx of bookmarkIndices) {
+        const y = (idx / filteredCount) * h;
+        ctx.fillRect(0, Math.floor(y), rect.width, 3);
+      }
     }
-  }, [markers, findHitIndices, filteredCount, bookmarkSet, renderTick]);
+  }, [markers, findHitIndices, filteredCount, bookmarkIndices]);
 
   /** 编译用于高亮页内查找命中的正则表达式（外层包裹捕获组以便 split 保留匹配片段） */
   const findRegexCompiled = useMemo(() => {
@@ -655,35 +665,14 @@ export const LogViewport: React.FC<LogViewportProps> = ({
 
   /** 点击异常堆栈中的 `(FileName.kt:Line)` 链接：优先尝试在外部编辑器中定位打开，失败则回退复制文本 */
   const handleStackLinkClick = async (rawParen: string, packageHint?: string) => {
-    const clean = rawParen.slice(1, -1); // 例如 MainActivity.kt:42
-    const colon = clean.lastIndexOf(":");
-    if (colon > 0) {
-      const fileName = clean.slice(0, colon);
-      const lineNum = parseInt(clean.slice(colon + 1), 10) || 1;
-      try {
-        const opened = await invoke<boolean>("open_in_external_editor", {
-          commandTemplate: externalEditorCmd,
-          projectRoot: projectRoot || null,
-          fileName,
-          line: lineNum,
-          packageHint: packageHint || null,
-        });
-        if (opened) {
-          showToast(t.toastOpenedEditor(clean));
-          return;
-        }
-      } catch {
-        // 打开外部编辑器失败时静默回退到复制剪贴板
-      }
-    }
-    await copyText(clean);
-    showToast(t.toastCopied(clean));
+    const res = await openStackLocation(rawParen, externalEditorCmd, projectRoot, packageHint);
+    showToast(res.status === "opened" ? t.toastOpenedEditor(res.label) : t.toastCopied(res.label));
   };
 
   /** 渲染日志消息正文：依次处理查找关键词高亮、堆栈源码可点击链接以及末尾 `{JSON}` 快捷按钮 */
   const renderMessageContent = (entry: LogEntry, isActiveHit: boolean) => {
     const text = entry.message;
-    const jsonPayload = useMemoMaybeJson(entry);
+    const jsonPayload = useMemoMaybeJson(streamKey, entry);
 
     const renderParts = (segment: string, keyPrefix: string) => {
       if (!findRegexCompiled) {
@@ -712,15 +701,12 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     };
 
     const renderStackLinks = (str: string, keyPrefix: string) => {
-      const stackRe = /(\([A-Za-z0-9_.$]+\.(?:kt|java|cpp|c|h):\d+\))/g;
-      const parts = str.split(stackRe);
+      const parts = str.split(STACK_LINK_RE);
       if (parts.length === 1) return str;
       return parts.map((p, idx) => {
         if (idx % 2 === 1) {
           // 从前一段堆栈文本中提取包名提示，帮助外部编辑器在存在同名文件时精确定位
-          const prevText = parts[idx - 1] ?? "";
-          const pkgMatch = prevText.match(/([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\.[A-Za-z0-9_$]+\.[A-Za-z0-9_$<>]+\s*$/);
-          const packageHint = pkgMatch?.[1];
+          const packageHint = extractPackageHint(parts[idx - 1] ?? "");
           return (
             <span
               key={`${keyPrefix}-s-${idx}`}
@@ -1133,7 +1119,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                       });
                     }}
                   >
-                    {isBookmarked && <span className="bookmark-dot" title="Bookmark" />}
+                    {isBookmarked && <span className="bookmark-dot" title={t.bookmarkLabel} />}
 
                     {formatting.showTimestamp && (
                       <span className="log-col log-col-ts">
@@ -1563,19 +1549,20 @@ export const LogViewport: React.FC<LogViewportProps> = ({
 };
 
 /**
- * 按 entry.id 对 JSON 提取结果做有界 LRU 缓存（上限 500 条），
- * 避免虚拟滚动每次重渲染都重复对可见行执行括号扫描 + JSON.parse + JSON.stringify。
+ * 按 `${streamKey}:${entry.id}` 对 JSON 提取结果做有界 LRU 缓存（上限 500 条），
+ * 避免虚拟滚动重复解析的同时彻底防止多设备/多流之间同 entry.id 发生缓存碰撞。
  */
-const jsonPayloadCache = new Map<number, string | null>();
+const jsonPayloadCache = new Map<string, string | null>();
 const MAX_JSON_CACHE = 500;
 
-function useMemoMaybeJson(entry: LogEntry): string | null {
+function useMemoMaybeJson(streamKey: string, entry: LogEntry): string | null {
   if (!entry.message.includes("{") && !entry.message.includes("[")) return null;
-  if (jsonPayloadCache.has(entry.id)) {
-    return jsonPayloadCache.get(entry.id) ?? null;
+  const cacheKey = `${streamKey}:${entry.id}`;
+  if (jsonPayloadCache.has(cacheKey)) {
+    return jsonPayloadCache.get(cacheKey) ?? null;
   }
   const parsed = extractFirstJsonPayload(entry.message);
-  jsonPayloadCache.set(entry.id, parsed);
+  jsonPayloadCache.set(cacheKey, parsed);
   if (jsonPayloadCache.size > MAX_JSON_CACHE) {
     const oldestKey = jsonPayloadCache.keys().next().value;
     if (oldestKey !== undefined) {
