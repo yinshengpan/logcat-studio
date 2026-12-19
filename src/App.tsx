@@ -345,6 +345,13 @@ export function App() {
         : "light"
       : settings.themeMode;
 
+  const themeModeLabel =
+    settings.themeMode === "dark"
+      ? t.themeDark
+      : settings.themeMode === "light"
+      ? t.themeLight
+      : t.themeAuto;
+
   // 将最终解析的主题写入 HTML 根节点的 data-theme 属性，并同步原生窗口主题（使 Windows 标题栏跟随深/浅色）
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", resolvedTheme);
@@ -1276,7 +1283,7 @@ export function App() {
 
           <button
             className="icon-btn"
-            title={t.themeToggleTitle(settings.themeMode)}
+            title={t.themeToggleTitle(themeModeLabel)}
             onClick={() =>
               setSettings((s) => ({
                 ...s,
@@ -1494,7 +1501,7 @@ export function App() {
               </span>
             </>
           )}
-          <span>{t.themeStatus(settings.themeMode)}</span>
+          <span>{t.themeStatus(themeModeLabel)}</span>
           <span
             title={t.langToggleTitle}
             onClick={() =>

@@ -78,7 +78,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
     setConnectedSerial(null);
     try {
       const res = await invoke<string>("switch_usb_to_wifi", { serial });
-      setStatus(res || "Switched to Wi-Fi");
+      setStatus(res || t.wifiStatusSwitched);
       const matched = extractConnectedWifiSerial(res);
       if (matched) {
         setConnectedSerial(matched);
@@ -98,7 +98,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
     setConnectedSerial(null);
     try {
       const res = await invoke<string>("wifi_adb_connect", { address: connectAddr });
-      setStatus(res.trim() || "Connected");
+      setStatus(res.trim() || t.wifiStatusConnected);
       const matched = extractConnectedWifiSerial(res);
       if (matched) {
         setConnectedSerial(matched);
@@ -120,7 +120,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
         address: pairAddr,
         code: pairCode,
       });
-      setStatus(res.trim() || "Paired");
+      setStatus(res.trim() || t.wifiStatusPaired);
     } catch (e) {
       setStatus(String(e));
     } finally {
@@ -164,12 +164,15 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
           <div>
             <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
               {t.wifiPairLabel}
+              <span style={{ fontSize: 11, fontWeight: 400, color: "var(--text-muted)", marginLeft: 6 }}>
+                {t.wifiPairBadge}
+              </span>
             </div>
             <div style={{ display: "flex", gap: 6 }}>
               <input
                 className="ij-input mono"
                 style={{ flex: 1, minWidth: 0 }}
-                placeholder="IP:PairingPort"
+                placeholder={t.wifiPairAddrPlaceholder}
                 value={pairAddr}
                 onChange={(e) => setPairAddr(e.target.value)}
               />
@@ -202,11 +205,12 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
               <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 110, overflowY: "auto" }}>
                 {mdnsList.map((svc) => {
                   const isPair = svc.serviceType.includes("pairing");
+                  const mdnsTag = isPair ? t.wifiMdnsPairTag : t.wifiMdnsConnectTag;
                   return (
                     <div key={`${svc.serviceType}-${svc.address}`} className="popup-item" style={{ border: "1px solid var(--border-subtle)" }}>
                       <span
                         className="mono"
-                        title={`${svc.address} (${isPair ? "pair" : "connect"})`}
+                        title={`${svc.address} (${mdnsTag})`}
                         style={{
                           flex: 1,
                           minWidth: 0,
@@ -216,7 +220,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
                           whiteSpace: "nowrap",
                         }}
                       >
-                        {svc.address} ({isPair ? "pair" : "connect"})
+                        {svc.address} ({mdnsTag})
                       </span>
                       <button
                         className="ij-btn"

@@ -10,6 +10,7 @@ import {
   Download,
   Filter,
   FolderOpen,
+  HelpCircle,
   Minus,
   Palette,
   Plus,
@@ -322,6 +323,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
   }, []);
+
+  const formatRuleKind = (kind: FoldRule["kind"] | HighlightRule["kind"]): string => {
+    switch (kind) {
+      case "tag":
+        return t.foldKindTag;
+      case "message_contains":
+        return t.foldKindContains;
+      case "regex":
+        return t.foldKindRegex;
+    }
+  };
 
   const addFoldRule = () => {
     const pattern = newRulePattern.trim();
@@ -668,23 +680,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                         }
                       />
                       <span style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
-                        {t.mbPerDevice}
+                        {t.mbUnit}
                       </span>
                     </div>
                   </div>
 
                   {/* 新建标签页默认筛选条件 */}
-                  <div className="settings-row">
+                  <div className="settings-row align-top">
                     <span className="settings-row-label">{t.defaultFilterLabel}</span>
-                    <input
-                      className="ij-input mono"
-                      style={{ width: "100%" }}
-                      placeholder="e.g. package:mine"
-                      value={draft.defaultNewTabQuery}
-                      onChange={(e) =>
-                        setDraft((prev) => ({ ...prev, defaultNewTabQuery: e.target.value }))
-                      }
-                    />
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+                      <input
+                        className="ij-input mono"
+                        style={{ width: "100%" }}
+                        placeholder={t.defaultFilterPlaceholder}
+                        value={draft.defaultNewTabQuery}
+                        onChange={(e) =>
+                          setDraft((prev) => ({ ...prev, defaultNewTabQuery: e.target.value }))
+                        }
+                      />
+                      <div className="settings-field-hint">{t.defaultFilterHint}</div>
+                    </div>
                   </div>
                 </div>
               </>
@@ -698,7 +713,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 <div className="settings-form-grid">
                   {/* ADB 可执行文件路径 + 来源状态条 */}
                   <div className="settings-row align-top">
-                    <span className="settings-row-label">{t.adbPathLabel}</span>
+                    <span className="settings-row-label">
+                      <span>{t.adbPathLabel}</span>
+                      <span className="settings-help-icon" data-tooltip={t.adbPathTooltip}>
+                        <HelpCircle size={12} strokeWidth={1.6} />
+                      </span>
+                    </span>
                     <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
                       <div style={{ display: "flex", gap: 6 }}>
                         <input
@@ -761,74 +781,85 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   {/* 清屏时同步清空设备缓冲区 */}
                   <div className="settings-row">
                     <span className="settings-row-label" />
-                    <label
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 6,
-                        fontSize: 12,
-                        cursor: "pointer",
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={draft.clearDeviceOnClear}
-                        onChange={(e) =>
-                          setDraft((prev) => ({ ...prev, clearDeviceOnClear: e.target.checked }))
-                        }
-                      />
-                      <span>{t.clearDeviceCheck}</span>
-                    </label>
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <label
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                          fontSize: 12,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={draft.clearDeviceOnClear}
+                          onChange={(e) =>
+                            setDraft((prev) => ({ ...prev, clearDeviceOnClear: e.target.checked }))
+                          }
+                        />
+                        <span>{t.clearDeviceCheck}</span>
+                      </label>
+                      <span className="settings-help-icon" data-tooltip={t.clearDeviceTooltip}>
+                        <HelpCircle size={12} strokeWidth={1.6} />
+                      </span>
+                    </div>
                   </div>
                 </div>
 
                 <div className="settings-divider-title">{t.settingsSecSource}</div>
                 <div className="settings-form-grid">
                   {/* 项目源码根目录 */}
-                  <div className="settings-row">
+                  <div className="settings-row align-top">
                     <span className="settings-row-label">{t.projectRootLabel}</span>
-                    <div style={{ display: "flex", gap: 6, minWidth: 0 }}>
-                      <input
-                        className="ij-input mono"
-                        style={{ flex: 1, minWidth: 0 }}
-                        placeholder={t.projectRootPlaceholder}
-                        value={draft.projectRoot || ""}
-                        onChange={(e) =>
-                          setDraft((prev) => ({ ...prev, projectRoot: e.target.value }))
-                        }
-                      />
-                      <button
-                        type="button"
-                        className="ij-btn"
-                        title={t.selectProjectRootDialogTitle}
-                        onClick={browseProjectRoot}
-                      >
-                        <FolderOpen size={13} strokeWidth={1.5} />
-                      </button>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+                      <div style={{ display: "flex", gap: 6, minWidth: 0 }}>
+                        <input
+                          className="ij-input mono"
+                          style={{ flex: 1, minWidth: 0 }}
+                          placeholder={t.projectRootPlaceholder}
+                          value={draft.projectRoot || ""}
+                          onChange={(e) =>
+                            setDraft((prev) => ({ ...prev, projectRoot: e.target.value }))
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="ij-btn"
+                          title={t.selectProjectRootDialogTitle}
+                          onClick={browseProjectRoot}
+                        >
+                          <FolderOpen size={13} strokeWidth={1.5} />
+                        </button>
+                      </div>
+                      <div className="settings-field-hint">{t.projectRootHint}</div>
                     </div>
                   </div>
 
                   {/* R8 / ProGuard mapping.txt 路径 */}
-                  <div className="settings-row">
+                  <div className="settings-row align-top">
                     <span className="settings-row-label">{t.mappingPathLabel}</span>
-                    <div style={{ display: "flex", gap: 6, minWidth: 0 }}>
-                      <input
-                        className="ij-input mono"
-                        style={{ flex: 1, minWidth: 0 }}
-                        placeholder={t.mappingPathPlaceholder}
-                        value={draft.mappingPath || ""}
-                        onChange={(e) =>
-                          setDraft((prev) => ({ ...prev, mappingPath: e.target.value }))
-                        }
-                      />
-                      <button
-                        type="button"
-                        className="ij-btn"
-                        title={t.selectMappingDialogTitle}
-                        onClick={browseMapping}
-                      >
-                        <FolderOpen size={13} strokeWidth={1.5} />
-                      </button>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+                      <div style={{ display: "flex", gap: 6, minWidth: 0 }}>
+                        <input
+                          className="ij-input mono"
+                          style={{ flex: 1, minWidth: 0 }}
+                          placeholder={t.mappingPathPlaceholder}
+                          value={draft.mappingPath || ""}
+                          onChange={(e) =>
+                            setDraft((prev) => ({ ...prev, mappingPath: e.target.value }))
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="ij-btn"
+                          title={t.selectMappingDialogTitle}
+                          onClick={browseMapping}
+                        >
+                          <FolderOpen size={13} strokeWidth={1.5} />
+                        </button>
+                      </div>
+                      <div className="settings-field-hint">{t.mappingPathHint}</div>
                     </div>
                   </div>
                 </div>
@@ -863,6 +894,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                           </button>
                         ))}
                       </div>
+                      <div className="settings-field-hint">{t.editorCmdHint}</div>
                     </div>
                   </div>
                 </div>
@@ -1125,14 +1157,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                                 )
                               }
                             />
-                            <span
-                              style={{
-                                fontSize: 11,
-                                color: "var(--text-secondary)",
-                                flexShrink: 0,
-                              }}
-                            >
-                              [{r.kind}]
+                            <span className="settings-rule-kind">
+                              {formatRuleKind(r.kind)}
                             </span>
                             <span
                               className="mono"
@@ -1258,14 +1284,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                                 flexShrink: 0,
                               }}
                             />
-                            <span
-                              style={{
-                                fontSize: 11,
-                                color: "var(--text-secondary)",
-                                flexShrink: 0,
-                              }}
-                            >
-                              [{r.kind}]
+                            <span className="settings-rule-kind">
+                              {formatRuleKind(r.kind)}
                             </span>
                             <span
                               className="mono"
@@ -1307,7 +1327,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                     <input
                       className="ij-input mono"
                       style={{ width: 160 }}
-                      placeholder="720x1280"
+                      placeholder={t.recordSizePlaceholder}
                       value={draft.recordSize || ""}
                       onChange={(e) =>
                         setDraft((prev) => ({ ...prev, recordSize: e.target.value }))
@@ -1317,20 +1337,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
 
                   <div className="settings-row">
                     <span className="settings-row-label">{t.recordBitRateLabel}</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={24}
-                      className="ij-input mono"
-                      style={{ width: 80 }}
-                      value={draft.recordBitRateMb ?? 4}
-                      onChange={(e) =>
-                        setDraft((prev) => ({
-                          ...prev,
-                          recordBitRateMb: Math.max(1, Math.min(24, Number(e.target.value) || 4)),
-                        }))
-                      }
-                    />
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <input
+                        type="number"
+                        min={1}
+                        max={24}
+                        className="ij-input mono"
+                        style={{ width: 80 }}
+                        value={draft.recordBitRateMb ?? 4}
+                        onChange={(e) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            recordBitRateMb: Math.max(1, Math.min(24, Number(e.target.value) || 4)),
+                          }))
+                        }
+                      />
+                      <span style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
+                        {t.mbpsUnit}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="settings-row">
