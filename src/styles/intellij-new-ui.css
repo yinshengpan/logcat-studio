@@ -855,6 +855,8 @@ body,
   display: flex;
   align-items: center;
   justify-content: center;
+  isolation: isolate;
+  contain: layout style;
 }
 
 .modal-card {
@@ -868,6 +870,8 @@ body,
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  contain: layout style paint;
+  transform: translateZ(0);
 }
 
 .modal-card.wide {
@@ -882,14 +886,51 @@ body,
   justify-content: space-between;
   font-weight: 600;
   font-size: 13.5px;
+  flex-shrink: 0;
 }
 
 .modal-body {
   padding: 16px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.modal-body > * {
+  flex-shrink: 0;
+}
+
+.modal-body .ij-select {
+  max-width: none;
+  height: 28px;
+}
+
+.settings-color-input {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 30px;
+  height: 22px;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-input);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.settings-color-input::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.settings-color-input::-webkit-color-swatch {
+  border: none;
+  border-radius: 2px;
 }
 
 .modal-footer {
@@ -899,6 +940,7 @@ body,
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .ij-btn {
@@ -912,7 +954,10 @@ body,
   cursor: pointer;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ij-btn:hover {

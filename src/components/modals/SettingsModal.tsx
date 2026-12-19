@@ -48,7 +48,7 @@ const LOG_LEVELS: LogLevel[] = ["VERBOSE", "DEBUG", "INFO", "WARN", "ERROR", "AS
  * @param props.onSaveFoldRules 保存折叠规则回调
  * @param props.onClose 关闭弹窗回调
  */
-export const SettingsModal: React.FC<SettingsModalProps> = ({
+export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   t,
   settings,
   foldRules,
@@ -121,9 +121,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        <div className="modal-body" style={{ gap: 14 }}>
+        <div className="modal-body" style={{ gap: 12 }}>
           {/* 基础外观与性能：语言、主题、字号及单设备缓冲上限 */}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr)",
+              gap: 12,
+              alignItems: "end",
+            }}
+          >
             <div>
               <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
                 {t.languageLabel}
@@ -170,7 +177,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   min={10}
                   max={22}
                   className="ij-input"
-                  style={{ width: 62 }}
+                  style={{ width: 58 }}
                   value={draft.fontSize}
                   onChange={(e) =>
                     setDraft({ ...draft, fontSize: Math.max(10, Math.min(22, Number(e.target.value) || 12)) })
@@ -181,7 +188,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   min={1}
                   max={256}
                   className="ij-input"
-                  style={{ width: 68 }}
+                  style={{ width: 64 }}
                   value={draft.maxBufferMb}
                   onChange={(e) =>
                     setDraft({
@@ -190,7 +197,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     })
                   }
                 />
-                <span style={{ alignSelf: "center", fontSize: 11, color: "var(--text-secondary)" }}>
+                <span style={{ alignSelf: "center", fontSize: 11, color: "var(--text-secondary)", whiteSpace: "nowrap", flexShrink: 0 }}>
                   {t.mbPerDevice}
                 </span>
               </div>
@@ -198,7 +205,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           {/* 默认新建标签页筛选条件与 ADB 路径配置 */}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+              gap: 12,
+              alignItems: "end",
+            }}
+          >
             <div>
               <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
                 {t.defaultFilterLabel}
@@ -219,7 +233,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div style={{ display: "flex", gap: 6 }}>
                 <input
                   className="ij-input mono"
-                  style={{ flex: 1 }}
+                  style={{ flex: 1, minWidth: 0 }}
                   placeholder={t.adbPathPlaceholder}
                   value={draft.adbPath}
                   onChange={(e) => setDraft({ ...draft, adbPath: e.target.value })}
@@ -231,38 +245,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* 外部编辑器命令、项目源码根目录与 R8 混淆映射文件配置 */}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
-                {t.editorCmdLabel}
-              </div>
-              <input
-                className="ij-input mono"
-                style={{ width: "100%" }}
-                placeholder="code -g {file}:{line}"
-                value={draft.externalEditorCmd}
-                onChange={(e) => setDraft({ ...draft, externalEditorCmd: e.target.value })}
-              />
-              <div style={{ display: "flex", gap: 6, marginTop: 4, flexWrap: "wrap" }}>
-                {[
-                  { label: "VS Code", cmd: "code -g {file}:{line}" },
-                  { label: "Cursor", cmd: "cursor -g {file}:{line}" },
-                  { label: "Android Studio", cmd: "studio --line {line} {file}" },
-                ].map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    className="alias-chip"
-                    style={{ border: "1px solid var(--border-subtle)" }}
-                    onClick={() => setDraft({ ...draft, externalEditorCmd: preset.cmd })}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
+          {/* 项目源码根目录与 R8 混淆映射文件配置（两列对称） */}
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+              gap: 12,
+              alignItems: "end",
+            }}
+          >
             <div>
               <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
                 {t.projectRootLabel}
@@ -270,7 +261,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div style={{ display: "flex", gap: 6 }}>
                 <input
                   className="ij-input mono"
-                  style={{ flex: 1 }}
+                  style={{ flex: 1, minWidth: 0 }}
                   placeholder={t.projectRootPlaceholder}
                   value={draft.projectRoot || ""}
                   onChange={(e) => setDraft({ ...draft, projectRoot: e.target.value })}
@@ -288,7 +279,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div style={{ display: "flex", gap: 6 }}>
                 <input
                   className="ij-input mono"
-                  style={{ flex: 1 }}
+                  style={{ flex: 1, minWidth: 0 }}
                   placeholder={t.mappingPathPlaceholder}
                   value={draft.mappingPath || ""}
                   onChange={(e) => setDraft({ ...draft, mappingPath: e.target.value })}
@@ -300,22 +291,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
+          {/* 外部编辑器命令（通栏 + 标题同行预设标签） */}
+          <div>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+                marginBottom: 4,
+              }}
+            >
+              <span style={{ fontSize: 12, fontWeight: 600 }}>{t.editorCmdLabel}</span>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {[
+                  { label: "VS Code", cmd: "code -g {file}:{line}" },
+                  { label: "Cursor", cmd: "cursor -g {file}:{line}" },
+                  { label: "Android Studio", cmd: "studio --line {line} {file}" },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    className="alias-chip"
+                    style={{ border: "1px solid var(--border-subtle)" }}
+                    onClick={() => setDraft({ ...draft, externalEditorCmd: preset.cmd })}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <input
+              className="ij-input mono"
+              style={{ width: "100%" }}
+              placeholder="code -g {file}:{line}"
+              value={draft.externalEditorCmd}
+              onChange={(e) => setDraft({ ...draft, externalEditorCmd: e.target.value })}
+            />
+          </div>
+
           {/* ADB 日志缓冲区与清空设备日志行为配置 */}
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center" }}>
-            <span style={{ fontSize: 12, fontWeight: 600 }}>{t.adbBuffersLabel}</span>
-            {ALL_BUFFERS.map((buf) => (
-              <label key={buf} style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                <input
-                  type="checkbox"
-                  checked={draft.buffers.includes(buf)}
-                  onChange={() => toggleBuffer(buf)}
-                />
-                <span className="mono" style={{ fontSize: 12 }}>
-                  {buf}
-                </span>
-              </label>
-            ))}
-            <label style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: "auto" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center" }}>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>{t.adbBuffersLabel}</span>
+              {ALL_BUFFERS.map((buf) => (
+                <label key={buf} style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                  <input
+                    type="checkbox"
+                    checked={draft.buffers.includes(buf)}
+                    onChange={() => toggleBuffer(buf)}
+                  />
+                  <span className="mono" style={{ fontSize: 12 }}>
+                    {buf}
+                  </span>
+                </label>
+              ))}
+            </div>
+            <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
               <input
                 type="checkbox"
                 checked={draft.clearDeviceOnClear}
@@ -327,7 +360,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* 各日志级别在暗色/亮色主题下的文字前景色配置 */}
           <div>
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
               <span style={{ fontSize: 12, fontWeight: 600 }}>{t.levelColorsLabel}</span>
               <button
                 className="ij-btn"
@@ -343,7 +376,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {t.resetDefaults}
               </button>
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: 8 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(6, minmax(0, 1fr))", gap: 8 }}>
               {LOG_LEVELS.map((lvl) => (
                 <div
                   key={lvl}
@@ -361,6 +394,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div style={{ display: "flex", gap: 4 }}>
                     <input
                       type="color"
+                      className="settings-color-input"
                       title={t.darkTextColorTip}
                       value={draft.darkColors[lvl].fg}
                       onChange={(e) =>
@@ -375,6 +409,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     />
                     <input
                       type="color"
+                      className="settings-color-input"
                       title={t.lightTextColorTip}
                       value={draft.lightColors[lvl].fg}
                       onChange={(e) =>
@@ -410,7 +445,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </select>
               <input
                 className="ij-input mono"
-                style={{ flex: 1 }}
+                style={{ flex: 1, minWidth: 0 }}
                 placeholder={t.foldPatternPlaceholder}
                 value={newRulePattern}
                 onChange={(e) => setNewRulePattern(e.target.value)}
@@ -436,7 +471,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             <div
               style={{
-                maxHeight: 110,
+                maxHeight: 96,
                 overflowY: "auto",
                 border: "1px solid var(--border-subtle)",
                 borderRadius: 5,
@@ -497,16 +532,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </select>
               <input
                 className="ij-input mono"
-                style={{ flex: 1 }}
-                placeholder={t.foldPatternPlaceholder}
+                style={{ flex: 1, minWidth: 0 }}
+                placeholder={t.highlightPatternPlaceholder}
                 value={newHlPattern}
                 onChange={(e) => setNewHlPattern(e.target.value)}
               />
               <input
                 type="color"
+                className="settings-color-input"
                 value={newHlColor}
                 onChange={(e) => setNewHlColor(e.target.value)}
-                style={{ width: 32, height: 28, padding: 1, border: "1px solid var(--border-strong)", borderRadius: 4, background: "transparent" }}
+                style={{ width: 32, height: 28 }}
               />
               <button
                 className="ij-btn"
@@ -530,7 +566,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             <div
               style={{
-                maxHeight: 110,
+                maxHeight: 96,
                 overflowY: "auto",
                 border: "1px solid var(--border-subtle)",
                 borderRadius: 5,
@@ -662,4 +698,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       </div>
     </div>
   );
-};
+});
+
+SettingsModal.displayName = "SettingsModal";

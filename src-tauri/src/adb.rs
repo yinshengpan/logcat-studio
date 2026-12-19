@@ -206,6 +206,25 @@ pub async fn run_adb_bytes(adb_path: &Path, args: &[&str]) -> Result<Vec<u8>, St
     Ok(output.stdout)
 }
 
+/// 根据 ADB 设备序列号格式推断连接类型：
+/// - `emulator-` 前缀 → 模拟器 (`"emulator"`)
+/// - 含冒号（`IP:Port`）或 mDNS 无线调试服务名（`._adb-tls-connect.` / `._adb._tcp` / `._tcp`）→ 无线 (`"wifi"`)
+/// - 其余 → USB (`"usb"`)
+fn classify_connection_type(serial: &str) -> &'static str {
+    if serial.starts_with("emulator-") {
+        "emulator"
+    } else if serial.contains(':')
+        || serial.contains("._adb-tls-connect.")
+        || serial.contains("._adb._tcp")
+        || serial.ends_with("._tcp")
+        || serial.ends_with("._tcp.")
+    {
+        "wifi"
+    } else {
+        "usb"
+    }
+}
+
 /// 查询当前连接的所有 ADB 设备列表，并补全在线设备的型号、Android 版本与 API Level。
 /// 参数 `adb_path` 为 `adb` 可执行文件路径，`prop_cache` 用于缓存已查询过的在线设备属性以减少轮询时的 `getprop` 开销。
 /// 注意点：处于 `unauthorized` 或 `offline` 状态的设备无法执行 `shell getprop`，仅从 `adb devices -l` 中提取基础字段。
@@ -241,14 +260,8 @@ pub async fn list_devices(
             }
         }
 
-        // 根据序列号格式推断连接类型：emulator- 前缀为模拟器，含冒号为无线 ADB，其余为 USB
-        let connection_type = if serial.starts_with("emulator-") {
-            "emulator".to_string()
-        } else if serial.contains(':') {
-            "wifi".to_string()
-        } else {
-            "usb".to_string()
-        };
+        // 根据序列号格式推断连接类型
+        let connection_type = classify_connection_type(serial).to_string();
 
         // 仅当设备处于就绪状态（"device"）时才可通过 shell 查询系统属性，并复用缓存结果避免频繁轮询拖慢设备响应
         let (resolved_model, android_version, api_level) = if state == "device" {
@@ -512,6 +525,22 @@ mod tests {
 
         let ip_out = "    inet 192.168.1.88/24 brd 192.168.1.255 scope global wlan0\n";
         assert_eq!(parse_wlan_ip(ip_out).as_deref(), Some("192.168.1.88"));
+    }
+
+    #[test]
+    fn test_classify_connection_type() {
+        assert_eq!(classify_connection_type("emulator-5554"), "emulator");
+        assert_eq!(classify_connection_type("192.168.0.118:40783"), "wifi");
+        assert_eq!(
+            classify_connection_type("adb-a60d01ef-hnoD2d._adb-tls-connect._tcp"),
+            "wifi"
+        );
+        assert_eq!(
+            classify_connection_type("adb-a60d01ef-hnoD2d._adb-tls-connect._tcp."),
+            "wifi"
+        );
+        assert_eq!(classify_connection_type("adb-a60d01ef._adb._tcp"), "wifi");
+        assert_eq!(classify_connection_type("a60d01ef"), "usb");
     }
 
     /// 测试 `resolve_adb_near_dir` 能按优先级探测同级、`platform-tools/` 与 `adb/` 目录中的便携 `adb`。

@@ -105,7 +105,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = ({ t, devices = [], onC
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal-card" style={{ width: 440 }} onMouseDown={(e) => e.stopPropagation()}>
+      <div className="modal-card" style={{ width: 480 }} onMouseDown={(e) => e.stopPropagation()}>
         {/* 弹窗标题栏 */}
         <div className="modal-header">
           <span>{t.wifiModalTitle}</span>
@@ -122,7 +122,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = ({ t, devices = [], onC
             <div style={{ display: "flex", gap: 6 }}>
               <input
                 className="ij-input mono"
-                style={{ flex: 1 }}
+                style={{ flex: 1, minWidth: 0 }}
                 placeholder="192.168.1.50:5555"
                 value={connectAddr}
                 onChange={(e) => setConnectAddr(e.target.value)}
@@ -143,7 +143,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = ({ t, devices = [], onC
             <div style={{ display: "flex", gap: 6 }}>
               <input
                 className="ij-input mono"
-                style={{ flex: 1 }}
+                style={{ flex: 1, minWidth: 0 }}
                 placeholder="IP:PairingPort"
                 value={pairAddr}
                 onChange={(e) => setPairAddr(e.target.value)}
@@ -179,12 +179,23 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = ({ t, devices = [], onC
                   const isPair = svc.serviceType.includes("pairing");
                   return (
                     <div key={`${svc.serviceType}-${svc.address}`} className="popup-item" style={{ border: "1px solid var(--border-subtle)" }}>
-                      <span className="mono" style={{ fontSize: 11.5 }}>
+                      <span
+                        className="mono"
+                        title={`${svc.address} (${isPair ? "pair" : "connect"})`}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          fontSize: 11.5,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
                         {svc.address} ({isPair ? "pair" : "connect"})
                       </span>
                       <button
                         className="ij-btn"
-                        style={{ height: 20, fontSize: 11, padding: "0 6px" }}
+                        style={{ height: 20, fontSize: 11, padding: "0 6px", flexShrink: 0, whiteSpace: "nowrap" }}
                         onClick={() => (isPair ? setPairAddr(svc.address) : setConnectAddr(svc.address))}
                       >
                         {t.fillConnectBtn}
@@ -205,12 +216,22 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = ({ t, devices = [], onC
                 <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                   {usbDevices.map((d) => (
                     <div key={d.serial} className="popup-item" style={{ border: "1px solid var(--border-subtle)" }}>
-                      <span style={{ fontSize: 11.5 }}>
+                      <span
+                        title={`${d.model} (${d.serial})`}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          fontSize: 11.5,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
                         {d.model} <span className="mono" style={{ color: "var(--text-secondary)" }}>({d.serial})</span>
                       </span>
                       <button
                         className="ij-btn"
-                        style={{ height: 22, fontSize: 11, padding: "0 8px" }}
+                        style={{ height: 22, fontSize: 11, padding: "0 8px", flexShrink: 0, whiteSpace: "nowrap" }}
                         disabled={busy}
                         onClick={() => handleUsbToWifi(d.serial)}
                       >
@@ -233,6 +254,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = ({ t, devices = [], onC
                 background: "var(--bg-editor)",
                 border: "1px solid var(--border-subtle)",
                 fontSize: 11.5,
+                wordBreak: "break-word",
               }}
             >
               {status}

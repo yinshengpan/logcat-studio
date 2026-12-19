@@ -4,7 +4,7 @@
  * Rust 后端配置与设备列表同步、分屏时间轴联动以及各类全局弹窗编排。
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -862,6 +862,19 @@ export function App() {
     }
   };
 
+  // 通过 ref + 稳定回调包裹设置弹窗入参，避免日志实时流触发 App 高频重渲染时穿透至 SettingsModal
+  const configActionsRef = useRef({
+    exportConfig: handleExportConfig,
+    importConfig: handleImportConfig,
+  });
+  configActionsRef.current = {
+    exportConfig: handleExportConfig,
+    importConfig: handleImportConfig,
+  };
+  const handleExportConfigStable = useCallback(() => configActionsRef.current.exportConfig(), []);
+  const handleImportConfigStable = useCallback(() => configActionsRef.current.importConfig(), []);
+  const handleCloseSettings = useCallback(() => setShowSettingsModal(false), []);
+
   const activeStats = activePane ? paneStats[activePane.id]?.evalRes : undefined;
   const activeSelInfo = activePane ? paneSelections[activePane.id] : null;
   const formatDeltaTime = (ms: number) =>
@@ -1261,9 +1274,9 @@ export function App() {
           onSaveSettings={setSettings}
           onSaveFoldRules={setFoldRules}
           onSaveHighlightRules={setHighlightRules}
-          onExportConfig={handleExportConfig}
-          onImportConfig={handleImportConfig}
-          onClose={() => setShowSettingsModal(false)}
+          onExportConfig={handleExportConfigStable}
+          onImportConfig={handleImportConfigStable}
+          onClose={handleCloseSettings}
         />
       )}
 
