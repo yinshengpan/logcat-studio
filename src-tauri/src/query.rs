@@ -562,7 +562,7 @@ fn parse_time_bound_sec(raw: &str) -> Result<i64, String> {
     if let Ok(unix) = t.parse::<i64>() {
         return Ok(unix);
     }
-    let normalized = t.replace('T', " ").replace('_', " ");
+    let normalized = t.replace(['T', '_'], " ");
     if let Ok(ndt) = NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%d %H:%M:%S") {
         let ts = Local
             .from_local_datetime(&ndt)
@@ -758,8 +758,8 @@ fn eval_pred(
             FilterKey::Process => matcher.matches(&entry.process_name, case_sensitive),
             FilterKey::Package => {
                 // 在非正则模式下，优先检查查询值是否命中已配置的包名别名（如 `mine`、`eu`、`us`）
-                if *mode != MatchMode::Regex {
-                    if let Some((_, targets)) = aliases
+                if *mode != MatchMode::Regex
+                    && let Some((_, targets)) = aliases
                         .iter()
                         .find(|(k, _)| k.eq_ignore_ascii_case(raw_value))
                     {
@@ -770,7 +770,6 @@ fn eval_pred(
                             *mode == MatchMode::Exact,
                         );
                     }
-                }
                 // 若未能解析出应用包名（例如原生/系统守护进程），回退使用进程名参与包名过滤
                 let pkg = if entry.package_name.is_empty() {
                     &entry.process_name
@@ -874,7 +873,7 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     let mut match_ti = 0usize;
 
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi].to_ascii_lowercase() == t[ti].to_ascii_lowercase()) {
+        if pi < p.len() && (p[pi] == b'?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
             pi += 1;
             ti += 1;
         } else if pi < p.len() && p[pi] == b'*' {

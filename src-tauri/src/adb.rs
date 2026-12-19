@@ -68,11 +68,9 @@ pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
     if let Some(exe_dir) = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
-    {
-        if let Some(bundled) = resolve_adb_near_dir(&exe_dir, adb_bin) {
+        && let Some(bundled) = resolve_adb_near_dir(&exe_dir, adb_bin) {
             return Some(bundled);
         }
-    }
 
     // 2. 检查 Android SDK 标准环境变量
     for env_key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
@@ -413,11 +411,10 @@ pub async fn get_foreground_package(adb_path: &Path, serial: &str) -> Result<Str
         vec!["-s", serial, "shell", "dumpsys", "window", "windows"],
         vec!["-s", serial, "shell", "dumpsys", "activity", "activities"],
     ] {
-        if let Ok(out) = run_adb_capture(adb_path, &args).await {
-            if let Some(pkg) = parse_foreground_package(&out) {
+        if let Ok(out) = run_adb_capture(adb_path, &args).await
+            && let Some(pkg) = parse_foreground_package(&out) {
                 return Ok(pkg);
             }
-        }
     }
     Err("Could not detect foreground package".to_string())
 }
@@ -459,23 +456,21 @@ pub fn parse_wlan_ip(out: &str) -> Option<String> {
     for line in out.lines() {
         let cols: Vec<&str> = line.split_whitespace().collect();
         // `ip route`: "... src 192.168.1.42 ..."
-        if let Some(pos) = cols.iter().position(|&c| c == "src") {
-            if let Some(ip) = cols.get(pos + 1) {
+        if let Some(pos) = cols.iter().position(|&c| c == "src")
+            && let Some(ip) = cols.get(pos + 1) {
                 let clean = ip.trim();
                 if clean.split('.').count() == 4 && clean.chars().all(|c| c.is_ascii_digit() || c == '.') {
                     return Some(clean.to_string());
                 }
             }
-        }
         // `ip -f inet addr show wlan0`: "inet 192.168.1.42/24 ..."
-        if let Some(pos) = cols.iter().position(|&c| c == "inet") {
-            if let Some(cidr) = cols.get(pos + 1) {
+        if let Some(pos) = cols.iter().position(|&c| c == "inet")
+            && let Some(cidr) = cols.get(pos + 1) {
                 let ip = cidr.split('/').next().unwrap_or("").trim();
                 if ip.split('.').count() == 4 && !ip.starts_with("127.") && ip.chars().all(|c| c.is_ascii_digit() || c == '.') {
                     return Some(ip.to_string());
                 }
             }
-        }
     }
     None
 }

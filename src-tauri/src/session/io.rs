@@ -146,25 +146,45 @@ pub(super) async fn list_connected_devices_inner(state: &AppState) -> Vec<Device
     devs
 }
 
-/// 将文本内容写入指定本地文件（用于导出 JSON 配置备份）。
+/// 校验配置备份文件路径必须为 `.json` 扩展名，收紧通用文件读写 IPC 的攻击面。
+fn ensure_json_path(file_path: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(file_path);
+    let is_json = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+    if !is_json {
+        return Err("Only .json config files are allowed".to_string());
+    }
+    Ok(path)
+}
+
+/// 将 JSON 文本内容写入指定本地 `.json` 文件（用于导出配置备份）。
 #[tauri::command]
 pub async fn write_text_file(file_path: String, content: String) -> Result<(), String> {
+    let path = ensure_json_path(&file_path)?;
     tokio::task::spawn_blocking(move || {
-        std::fs::write(&file_path, content).map_err(|e| format!("Failed to write file: {e}"))
+        let _: serde_json::Value = serde_json::from_str(&content)
+            .map_err(|e| format!("Invalid JSON config content: {e}"))?;
+        std::fs::write(&path, content).map_err(|e| format!("Failed to write file: {e}"))
     })
     .await
     .map_err(|e| format!("Write file task failed: {e}"))?
 }
 
-/// 读取指定本地文本文件（用于导入 JSON 配置备份，上限 10 MB 防止误选超大文件）。
+/// 读取指定本地 `.json` 配置文件（上限 10 MB 防止误选超大文件）。
 #[tauri::command]
 pub async fn read_text_file(file_path: String) -> Result<String, String> {
+    let path = ensure_json_path(&file_path)?;
     tokio::task::spawn_blocking(move || {
-        let meta = std::fs::metadata(&file_path).map_err(|e| format!("Failed to stat file: {e}"))?;
+        let meta = std::fs::metadata(&path).map_err(|e| format!("Failed to stat file: {e}"))?;
         if meta.len() > 10 * 1024 * 1024 {
             return Err("Config file is too large (> 10 MB)".to_string());
         }
-        std::fs::read_to_string(&file_path).map_err(|e| format!("Failed to read file: {e}"))
+        let content = std::fs::read_to_string(&path).map_err(|e| format!("Failed to read file: {e}"))?;
+        let _: serde_json::Value = serde_json::from_str(&content)
+            .map_err(|e| format!("Invalid JSON config file: {e}"))?;
+        Ok(content)
     })
     .await
     .map_err(|e| format!("Read file task failed: {e}"))?

@@ -169,7 +169,7 @@ fn resolve_editor_command(program: &str, args: &[String]) -> (String, Vec<String
                 }
             }
         }
-        return (program.to_string(), args.to_vec());
+        (program.to_string(), args.to_vec())
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]

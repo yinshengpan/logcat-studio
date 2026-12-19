@@ -16,7 +16,7 @@ use session::{
     get_autocomplete_suggestions, get_foreground_package, get_installed_packages,
     get_latest_entry_id, get_pane_crashes, get_pane_slice, import_logcat_file,
     list_connected_devices, list_mdns_devices, open_in_external_editor, process_debug_action,
-    read_text_file, remove_offline_device, restart_device_stream, save_base64_png, set_adb_path,
+    read_text_file, remove_offline_device, resolve_entry_indices, restart_device_stream, save_base64_png, set_adb_path,
     set_max_buffer_mb, set_package_aliases, start_device_stream, start_device_watcher,
     start_screen_record, stop_screen_record, switch_usb_to_wifi, sync_pane_query,
     take_device_screenshot, wifi_adb_connect, wifi_adb_pair, write_text_file, AppState,
@@ -89,11 +89,9 @@ pub fn run() {
                 .ok()
                 .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
                 .and_then(|dir| resolve_portable_data_dir(&dir))
-            {
-                if std::fs::create_dir_all(&data_dir).is_ok() {
+                && std::fs::create_dir_all(&data_dir).is_ok() {
                     win_builder = win_builder.data_directory(data_dir);
                 }
-            }
 
             win_builder.build()?;
 
@@ -161,6 +159,7 @@ pub fn run() {
             get_pane_slice,
             get_pane_crashes,
             find_next_stacktrace,
+            resolve_entry_indices,
             get_latest_entry_id,
             find_in_pane,
             find_index_by_timestamp,
@@ -191,11 +190,10 @@ pub fn run() {
                 let state = app_handle.state::<AppState>();
                 if let Ok(mut streams) = state.streams.try_lock() {
                     for (_, store_arc) in streams.drain() {
-                        if let Ok(mut guard) = store_arc.try_lock() {
-                            if let Some(tx) = guard.cancel_tx.take() {
+                        if let Ok(mut guard) = store_arc.try_lock()
+                            && let Some(tx) = guard.cancel_tx.take() {
                                 let _ = tx.send(true);
                             }
-                        }
                     }
                 }
                 if let Ok(mut recs) = state.screen_records.try_lock() {

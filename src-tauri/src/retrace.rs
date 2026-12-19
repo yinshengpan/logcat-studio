@@ -157,11 +157,10 @@ impl Mapping {
     /// 查找原始类对应的源文件名：优先读取 R8 mapping 注释中的 `sourceFile`（兼容 `.kt` 等文件），
     /// 缺失时按外部类名推导 `{OuterClass}.java`。
     fn source_file_for(&self, original_class: &str) -> String {
-        if let Some(obf) = self.by_original.get(original_class) {
-            if let Some(file) = self.classes.get(obf).and_then(|c| c.source_file.clone()) {
+        if let Some(obf) = self.by_original.get(original_class)
+            && let Some(file) = self.classes.get(obf).and_then(|c| c.source_file.clone()) {
                 return file;
             }
-        }
         // 内部类（Foo$Bar）与外部类位于同一源文件，剥离 `$` 后缀取外部类简单名
         let outer = original_class
             .rsplit('.')
@@ -208,18 +207,17 @@ pub fn parse_mapping(text: &str) -> Mapping {
         }
         if line.starts_with('#') {
             // R8 会在类声明下方用 `# {"id":"sourceFile","fileName":"..."}` 附带真实源文件名
-            if let Some((_, cm)) = current.as_mut() {
-                if let Some(f) = extract_source_file(line) {
+            if let Some((_, cm)) = current.as_mut()
+                && let Some(f) = extract_source_file(line) {
                     cm.source_file = Some(f);
                 }
-            }
             continue;
         }
         // 非空白缩进行表示顶层类映射声明：`original.Class -> obf.a:`
         if !line.starts_with(char::is_whitespace) {
             flush(&mut mapping, current.take());
-            if let Some(body) = line.strip_suffix(':') {
-                if let Some((orig, obf)) = body.split_once(" -> ") {
+            if let Some(body) = line.strip_suffix(':')
+                && let Some((orig, obf)) = body.split_once(" -> ") {
                     current = Some((
                         obf.trim().to_string(),
                         ClassMapping {
@@ -228,16 +226,14 @@ pub fn parse_mapping(text: &str) -> Mapping {
                         },
                     ));
                 }
-            }
             continue;
         }
         // 缩进行属于当前类的成员（字段或方法）映射
-        if let Some((_, cm)) = current.as_mut() {
-            if let Some((obf_name, mm)) = parse_method_line(line.trim()) {
+        if let Some((_, cm)) = current.as_mut()
+            && let Some((obf_name, mm)) = parse_method_line(line.trim()) {
                 mapping.method_count += 1;
                 cm.methods.entry(obf_name).or_default().push(mm);
             }
-        }
     }
     flush(&mut mapping, current.take());
     mapping

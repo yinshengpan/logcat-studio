@@ -23,12 +23,11 @@ pub fn start_device_watcher(app: AppHandle) {
                     drop(cache);
                     let offline = state.offline_devices.lock().await.clone();
                     devs.extend(offline);
-                    if let Ok(json) = serde_json::to_string(&devs) {
-                        if json != last_snapshot {
+                    if let Ok(json) = serde_json::to_string(&devs)
+                        && json != last_snapshot {
                             last_snapshot = json;
                             let _ = app.emit("devices-changed", &devs);
                         }
-                    }
                 }
             }
             tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -236,11 +235,10 @@ pub(super) fn spawn_logcat_reader(
                     let mut lines = BufReader::new(stderr).lines();
                     while let Ok(Some(line)) = lines.next_line().await {
                         let t = line.trim();
-                        if !t.is_empty() {
-                            if let Ok(mut g) = buf.lock() {
+                        if !t.is_empty()
+                            && let Ok(mut g) = buf.lock() {
                                 *g = t.chars().take(300).collect();
                             }
-                        }
                     }
                 });
             }
@@ -273,8 +271,8 @@ pub(super) fn spawn_logcat_reader(
                         }
                     }
                     _ = flush_tick.tick() => {
-                        if let Some(idle_entry) = assembler.flush_if_idle() {
-                            if should_accept_after_reconnect(
+                        if let Some(idle_entry) = assembler.flush_if_idle()
+                            && should_accept_after_reconnect(
                                 &idle_entry,
                                 &mut skipping_dups,
                                 &mut last_seen_epoch,
@@ -282,7 +280,6 @@ pub(super) fn spawn_logcat_reader(
                             ) {
                                 pending_batch.push(idle_entry);
                             }
-                        }
                         if !pending_batch.is_empty() {
                             commit_batch(&app, &stream_key, &store, &mut pending_batch).await;
                         }
@@ -290,8 +287,8 @@ pub(super) fn spawn_logcat_reader(
                     line_res = reader.read_until(b'\n', &mut raw_buf) => {
                         match line_res {
                             Ok(0) | Err(_) => {
-                                if let Some(last) = assembler.flush() {
-                                    if should_accept_after_reconnect(
+                                if let Some(last) = assembler.flush()
+                                    && should_accept_after_reconnect(
                                         &last,
                                         &mut skipping_dups,
                                         &mut last_seen_epoch,
@@ -299,7 +296,6 @@ pub(super) fn spawn_logcat_reader(
                                     ) {
                                         pending_batch.push(last);
                                     }
-                                }
                                 if !pending_batch.is_empty() {
                                     commit_batch(&app, &stream_key, &store, &mut pending_batch).await;
                                 }
@@ -586,13 +582,12 @@ pub(super) fn spawn_process_tracker(
                 // 回填近期因进程表尚未就绪而缺失 package_name 的日志条目；限制扫描最近 2000 条以控制锁持有时间。
                 let mut did_backfill = false;
                 for entry in guard.entries.iter_mut().rev().take(2000) {
-                    if entry.package_name.is_empty() {
-                        if let Some(name) = new_map.get(&entry.pid) {
+                    if entry.package_name.is_empty()
+                        && let Some(name) = new_map.get(&entry.pid) {
                             entry.process_name = name.clone();
                             entry.package_name = extract_package_from_process(name);
                             did_backfill = true;
                         }
-                    }
                 }
                 if did_backfill {
                     // 递增回填版本号，使依赖包名过滤条件的前端面板缓存触发重算。

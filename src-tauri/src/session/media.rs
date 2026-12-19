@@ -139,12 +139,11 @@ pub async fn start_screen_record(
     let remote_path = "/sdcard/logcat_studio_recording.mp4".to_string();
     let mut cmd = Command::new(&adb);
     cmd.args(["-s", &serial, "shell", "screenrecord"]);
-    if let Some(sz) = size.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if sz.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == 'X') && sz.contains(['x', 'X']) {
+    if let Some(sz) = size.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && sz.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == 'X') && sz.contains(['x', 'X']) {
             cmd.args(["--size", sz]);
         }
-    }
-    if let Some(br) = bit_rate.filter(|&b| b >= 100_000 && b <= 50_000_000) {
+    if let Some(br) = bit_rate.filter(|b| (100_000..=50_000_000).contains(b)) {
         cmd.args(["--bit-rate", &br.to_string()]);
     }
     cmd.arg(&remote_path)

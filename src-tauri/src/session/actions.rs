@@ -56,15 +56,14 @@ pub(super) fn parse_runtime_permissions(dump: &str, granted: bool) -> Vec<String
         if !in_runtime {
             continue;
         }
-        if let Some((name, rest)) = trimmed.split_once(": granted=") {
-            if name.contains('.') && !name.contains(' ') {
+        if let Some((name, rest)) = trimmed.split_once(": granted=")
+            && name.contains('.') && !name.contains(' ') {
                 let is_granted = rest.starts_with("true");
                 if is_granted == granted && !out.iter().any(|p| p == name) {
                     out.push(name.to_string());
                 }
                 continue;
             }
-        }
         // 离开缩进的 runtime permissions 区块后立即终止收集，避免误匹配其他段落中的字段
         if !line.starts_with(' ') || (!trimmed.is_empty() && !trimmed.contains("granted=") && !trimmed.contains("runtime permissions")) {
             in_runtime = false;
@@ -104,11 +103,10 @@ pub async fn process_debug_action(
         .map(|p| p.split(':').next().unwrap_or(p))
         .filter(|p| !p.is_empty());
     // `adb shell` 会在设备端再次解析参数，因此在命令进入 shell 前必须拦截非标准包名字符串，防止命令注入
-    if let Some(p) = clean_pkg {
-        if !is_valid_package_name(p) {
+    if let Some(p) = clean_pkg
+        && !is_valid_package_name(p) {
             return Err(format!("Invalid package name: {p}"));
         }
-    }
 
     match action.as_str() {
         "force_stop" => {

@@ -183,11 +183,10 @@ pub async fn clear_stream_buffer(
             cache.last_scanned_id = next_id.saturating_sub(1);
         }
     }
-    if clear_device && !serial.starts_with("offline://") {
-        if let Some(adb) = state.get_adb_path().await {
+    if clear_device && !serial.starts_with("offline://")
+        && let Some(adb) = state.get_adb_path().await {
             let _ = run_adb_capture(&adb, &["-s", &serial, "logcat", "-c"]).await;
         }
-    }
     Ok(next_id)
 }
 
@@ -287,7 +286,7 @@ pub async fn switch_usb_to_wifi(
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
     let route_out = run_adb_capture(&adb, &["-s", &serial, "shell", "ip", "route"]).await.unwrap_or_default();
-    let ip = parse_wlan_ip(&route_out).or_else(|| None);
+    let ip = parse_wlan_ip(&route_out);
     let ip = match ip {
         Some(v) => v,
         None => {

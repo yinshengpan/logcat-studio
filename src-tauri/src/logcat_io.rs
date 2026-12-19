@@ -207,11 +207,10 @@ pub fn import_logcat_auto(path: &Path) -> Result<(Option<LogcatFileMetadata>, Ve
     }
     let raw = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {e}"))?;
     let trimmed = raw.trim_start_matches('\u{feff}').trim_start();
-    if trimmed.starts_with('{') {
-        if let Ok(parsed) = parse_logcat_json_str(trimmed) {
+    if trimmed.starts_with('{')
+        && let Ok(parsed) = parse_logcat_json_str(trimmed) {
             return Ok(parsed);
         }
-    }
     Ok((None, parse_plain_text_logcat(&raw)))
 }
 

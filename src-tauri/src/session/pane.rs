@@ -80,6 +80,7 @@ pub(super) fn match_fold_rule<'a>(entry: &LogEntry, compiled: &'a [CompiledFoldR
 /// - `stream_key`: 绑定的日志流标识；若流尚不存在则返回空结果。
 /// - `min_entry_id` / `max_entry_id`: 可选的日志 ID 起止范围（用于时间冻结或局部窗口过滤）。
 /// - `fold_rules` / `expanded_fold_ids`: 连续同类日志折叠规则及用户手动展开的折叠首行 ID 集合。
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn sync_pane_query(
     state: tauri::State<'_, AppState>,
@@ -211,9 +212,9 @@ pub(super) fn evaluate_pane(
     }
 
     // 对含 `age:` 的查询每秒最多执行一次增量重算，避免同一秒内重复全量或重编译查询
-    if !needs_full_rebuild && cache.last_age_eval_sec != now_sec {
-        if let Some(ref compiled) = cache.compiled {
-            if compiled.has_age_filter {
+    if !needs_full_rebuild && cache.last_age_eval_sec != now_sec
+        && let Some(ref compiled) = cache.compiled
+            && compiled.has_age_filter {
                 cache.last_age_eval_sec = now_sec;
                 slots_dirty = true;
                 if compiled.has_negated_age {
@@ -226,35 +227,31 @@ pub(super) fn evaluate_pane(
                     cache.matched_ids.retain(|&id| {
                         store
                             .get_by_id(id)
-                            .is_some_and(|e| compiled.matches(e, &aliases, now_sec))
+                            .is_some_and(|e| compiled.matches(e, aliases, now_sec))
                     });
                     front_evicted_raw += before_len.saturating_sub(cache.matched_ids.len());
                 }
             }
-        }
-    }
 
     // 利用连续自增的 entry id 直接计算 VecDeque 跳过偏移量，实现 O(1) 定位到未扫描起点
     let new_start = cache.matched_ids.len();
-    if let Some(ref compiled) = cache.compiled {
-        if let Some(front) = store.entries.front() {
+    if let Some(ref compiled) = cache.compiled
+        && let Some(front) = store.entries.front() {
             let start_scan_id = cache.last_scanned_id.max(min_entry_id.saturating_sub(1));
             let skip_count = start_scan_id
                 .saturating_add(1)
                 .saturating_sub(front.id) as usize;
             for entry in store.entries.iter().skip(skip_count) {
-                if let Some(max_id) = max_entry_id {
-                    if entry.id > max_id {
+                if let Some(max_id) = max_entry_id
+                    && entry.id > max_id {
                         break;
                     }
-                }
-                if compiled.matches(entry, &aliases, now_sec) {
+                if compiled.matches(entry, aliases, now_sec) {
                     cache.matched_ids.push_back(entry.id);
                 }
                 cache.last_scanned_id = entry.id;
             }
         }
-    }
 
     let fold_sig_parts: Vec<(String, String, String, bool)> = fold_rules
         .as_deref()
@@ -393,12 +390,11 @@ pub(super) fn evaluate_pane(
                     if expanded_set.contains(&next_id) {
                         break;
                     }
-                    if let Some(next_entry) = store.get_by_id(next_id) {
-                        if match_fold_rule(next_entry, compiled_folds) == Some(label) {
+                    if let Some(next_entry) = store.get_by_id(next_id)
+                        && match_fold_rule(next_entry, compiled_folds) == Some(label) {
                             j += 1;
                             continue;
                         }
-                    }
                     break;
                 }
                 let run_len = j - i;
@@ -453,8 +449,8 @@ pub(super) fn evaluate_pane(
     let mut crash_cnt = 0usize;
 
     for (idx, slot) in cache.display_slots.iter().enumerate() {
-        if let Some(entry) = store.get_by_id(slot.entry_id) {
-            if entry.entry_type == EntryType::Log && slot.folded_label.is_none() {
+        if let Some(entry) = store.get_by_id(slot.entry_id)
+            && entry.entry_type == EntryType::Log && slot.folded_label.is_none() {
                 let lvl_u8 = match entry.level {
                     LogLevel::Error | LogLevel::Assert => {
                         err_cnt += 1;
@@ -484,7 +480,6 @@ pub(super) fn evaluate_pane(
                     crash_cnt += 1;
                 }
             }
-        }
     }
 
     let markers: Vec<MarkerTick> = bucket_levels
@@ -806,8 +801,8 @@ pub(super) fn collect_pane_crashes(cache: &PaneCache, store: &StreamStore) -> Ve
         if slot.folded_label.is_some() {
             continue;
         }
-        if let Some(entry) = store.get_by_id(slot.entry_id) {
-            if entry.entry_type == EntryType::Log && entry.is_crash {
+        if let Some(entry) = store.get_by_id(slot.entry_id)
+            && entry.entry_type == EntryType::Log && entry.is_crash {
                 out.push(CrashSummaryItem {
                     filtered_index: idx,
                     entry_id: entry.id,
@@ -821,7 +816,6 @@ pub(super) fn collect_pane_crashes(cache: &PaneCache, store: &StreamStore) -> Ve
                     message: entry.message.clone(),
                 });
             }
-        }
     }
     out
 }
@@ -861,6 +855,33 @@ pub async fn find_next_stacktrace(
             .or_else(|| list.last().copied());
         Ok(prev)
     }
+}
+
+/// 批量解析指定日志条目 ID 在当前窗格过滤槽位 `display_slots` 中的行下标（单次扫描，替代前端串行分页拉取）。
+#[tauri::command]
+pub async fn resolve_entry_indices(
+    state: tauri::State<'_, AppState>,
+    pane_id: String,
+    entry_ids: Vec<u64>,
+) -> Result<Vec<(u64, usize)>, String> {
+    if entry_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let targets: HashSet<u64> = entry_ids.into_iter().collect();
+    let caches = state.pane_caches.lock().await;
+    let Some(cache) = caches.get(&pane_id) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(targets.len());
+    for (idx, slot) in cache.display_slots.iter().enumerate() {
+        if targets.contains(&slot.entry_id) {
+            out.push((slot.entry_id, idx));
+            if out.len() == targets.len() {
+                break;
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// 获取指定窗格当前可见结果中的所有崩溃与 ANR 汇总列表，供崩溃抽屉面板展示和点击跳转。

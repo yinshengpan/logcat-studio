@@ -133,12 +133,11 @@ impl StreamStore {
         self.next_id += 1;
 
         // 若原始日志未带包名（常见于早期系统日志或仅含 PID 的格式），尝试用已缓存的 pid_map 即时补全。
-        if entry.package_name.is_empty() && entry.pid > 0 {
-            if let Some(proc_name) = self.pid_map.get(&entry.pid) {
+        if entry.package_name.is_empty() && entry.pid > 0
+            && let Some(proc_name) = self.pid_map.get(&entry.pid) {
                 entry.process_name = proc_name.clone();
                 entry.package_name = extract_package_from_process(proc_name);
             }
-        }
 
         if !entry.tag.is_empty() {
             self.known_tags.insert(entry.tag.clone());
@@ -261,6 +260,9 @@ pub struct ScreenRecordSession {
     pub child: tokio::process::Child,
 }
 
+/// 缓存的设备基础属性元组：`(model, android_version, api_level)`。
+pub type DevicePropTuple = (String, String, Option<u32>);
+
 /// Tauri 后端全局应用状态，在所有命令和后台任务之间共享。
 ///
 /// # 锁顺序与并发注意点
@@ -273,7 +275,7 @@ pub struct AppState {
     pub max_buffer_bytes: RwLock<usize>,
     pub aliases: RwLock<PackageAliasMap>,
     pub aliases_version: RwLock<u64>,
-    pub prop_cache: Mutex<HashMap<String, (String, String, Option<u32>)>>,
+    pub prop_cache: Mutex<HashMap<String, DevicePropTuple>>,
     pub streams: Mutex<HashMap<String, Arc<Mutex<StreamStore>>>>,
     pub offline_devices: Mutex<Vec<DeviceInfo>>,
     pub offline_counter: Mutex<u64>,
