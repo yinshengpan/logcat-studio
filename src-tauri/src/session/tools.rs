@@ -70,20 +70,14 @@ pub async fn detect_project_packages(project_root: String) -> Result<Vec<String>
         .map_err(|e| e.to_string())
 }
 
-/// 释放指定的窗格缓存，并停止不再被任何剩余窗格引用的实时日志流采集任务。
+/// 停止并移除不再被任何活跃窗格引用的实时日志流（`offline://` 离线流予以保留）。
 ///
-/// 注意：离线文件流（`offline://`）即使暂时无窗格引用也会保留，以便用户切换回该离线设备查看。
-#[tauri::command]
-pub async fn dispose_panes(
-    state: tauri::State<'_, AppState>,
-    pane_ids: Vec<String>,
-) -> Result<(), String> {
-    // 先移除目标窗格缓存并收集仍处于活跃引用的 stream_key，保证集合快照一致性
+/// # 锁顺序
+/// 先短持有 `pane_caches` 收集活跃 `stream_key` 并释放，再锁定 `streams` 移除孤立流并释放，
+/// 最后逐个锁定已移除的 [`StreamStore`] 发送取消信号，避免锁嵌套或死锁。
+pub(super) async fn prune_orphan_live_streams(state: &AppState) {
     let referenced_keys: HashSet<String> = {
-        let mut caches = state.pane_caches.lock().await;
-        for pid in &pane_ids {
-            caches.remove(pid);
-        }
+        let caches = state.pane_caches.lock().await;
         caches.values().map(|c| c.stream_key.clone()).collect()
     };
 
@@ -110,6 +104,23 @@ pub async fn dispose_panes(
             let _ = tx.send(true);
         }
     }
+}
+
+/// 释放指定的窗格缓存，并停止不再被任何剩余窗格引用的实时日志流采集任务。
+///
+/// 注意：离线文件流（`offline://`）即使暂时无窗格引用也会保留，以便用户切换回该离线设备查看。
+#[tauri::command]
+pub async fn dispose_panes(
+    state: tauri::State<'_, AppState>,
+    pane_ids: Vec<String>,
+) -> Result<(), String> {
+    {
+        let mut caches = state.pane_caches.lock().await;
+        for pid in &pane_ids {
+            caches.remove(pid);
+        }
+    }
+    prune_orphan_live_streams(&state).await;
     Ok(())
 }
 
@@ -363,4 +374,52 @@ pub(super) fn parse_command_args(input: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_store_with_cancel(
+        serial: &str,
+        is_offline: bool,
+    ) -> (Arc<Mutex<StreamStore>>, watch::Receiver<bool>) {
+        let mut store = StreamStore::new(serial.to_string(), is_offline, 1024 * 1024);
+        let (tx, rx) = watch::channel(false);
+        store.cancel_tx = Some(tx);
+        (Arc::new(Mutex::new(store)), rx)
+    }
+
+    #[tokio::test]
+    async fn prune_orphan_live_streams_prunes_unreferenced_and_preserves_referenced_and_offline() {
+        let state = AppState::new();
+        let (active_store, active_rx) = make_store_with_cancel("dev-a", false);
+        let (orphan_store, orphan_rx) = make_store_with_cancel("dev-b", false);
+        let (offline_store, offline_rx) = make_store_with_cancel("offline://1", true);
+
+        {
+            let mut streams = state.streams.lock().await;
+            streams.insert("live:dev-a:main".to_string(), active_store);
+            streams.insert("live:dev-b:main".to_string(), orphan_store);
+            streams.insert("offline://1".to_string(), offline_store);
+        }
+        {
+            let mut caches = state.pane_caches.lock().await;
+            let cache = PaneCache {
+                stream_key: "live:dev-a:main".to_string(),
+                ..PaneCache::default()
+            };
+            caches.insert("pane-1".to_string(), cache);
+        }
+
+        prune_orphan_live_streams(&state).await;
+
+        let streams = state.streams.lock().await;
+        assert!(streams.contains_key("live:dev-a:main"));
+        assert!(!streams.contains_key("live:dev-b:main"));
+        assert!(streams.contains_key("offline://1"));
+        assert!(!*active_rx.borrow());
+        assert!(*orphan_rx.borrow());
+        assert!(!*offline_rx.borrow());
+    }
 }

@@ -11,6 +11,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { ArrowDown } from "lucide-react";
 import {
   DisplayRow,
   FoldRule,
@@ -69,6 +70,12 @@ interface LogViewportProps {
   autoScroll: boolean;
   /** 自动滚动状态变更回调 */
   onAutoScrollChange: (enabled: boolean) => void;
+  /** 当前窗格是否处于暂停接收状态 */
+  isPaused?: boolean;
+  /** 上滑浏览或暂停期间累计新到达的未读日志条数 */
+  unreadCount?: number;
+  /** 点击「回到底部 / N 条新日志」悬浮胶囊时触发：恢复自动滚动（如已暂停则一并恢复）并滚到底部 */
+  onJumpToLatest?: () => void;
   /** 右侧标记轨道上的 Warn/Error/Assert 位置列表 */
   markers: MarkerTick[];
   /** 当前页内查找关键词（查找栏关闭时为空字符串） */
@@ -82,7 +89,7 @@ interface LogViewportProps {
   /** 当前激活的高亮命中项在 `findHitIndices` 中的下标 */
   activeFindHitPos: number;
   /** 外部发起的跳转至指定行请求（通过 `nonce` 区分重复跳转同一行的请求） */
-  scrollToIndexRequest: { index: number; nonce: number } | null;
+  scrollToIndexRequest: { index: number; nonce: number; alignEnd?: boolean } | null;
   /** 全局包名别名映射（用于右键菜单快速绑定包名到别名） */
   aliases: PackageAliases;
   /** 外部编辑器启动命令模板（点击堆栈源码位置时使用） */
@@ -170,6 +177,9 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   colors,
   autoScroll,
   onAutoScrollChange,
+  isPaused = false,
+  unreadCount = 0,
+  onJumpToLatest,
   markers,
   findQuery,
   findRegex,
@@ -205,6 +215,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   onImportFile,
   hasQuery = false,
 }) => {
+  const viewportWrapperRef = useRef<HTMLDivElement>(null);
   const scrollParentRef = useRef<HTMLDivElement>(null);
   const colHeaderRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -218,9 +229,11 @@ export const LogViewport: React.FC<LogViewportProps> = ({
 
   /** 用于在切片加载完成或需要重绘、驱动下一轮缺失切片检查时触发刷新（合并避免双 tick 冗余 effect） */
   const [renderTick, setRenderTick] = useState(0);
-  /** 多行选区的起始锚点行索引与结束行索引 */
+  /** 多行选区的起始锚点行索引与结束行索引（同步维护 ref 以支持高速 Shift+↑/↓ 连按） */
   const [selAnchor, setSelAnchor] = useState<number | null>(null);
   const [selEnd, setSelEnd] = useState<number | null>(null);
+  const anchorIdxRef = useRef<number | null>(null);
+  const activeIdxRef = useRef<number | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const [contextMenuPos, setContextMenuPos] = useState<{ left: number; top: number } | null>(null);
@@ -283,13 +296,23 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   useEffect(() => {
     const pending = pendingSelShiftRef.current;
     if (pending.reset) {
+      anchorIdxRef.current = null;
+      activeIdxRef.current = null;
       setSelAnchor(null);
       setSelEnd(null);
       pendingSelShiftRef.current = { reset: false, evict: 0 };
     } else if (pending.evict > 0) {
       const evict = pending.evict;
-      setSelAnchor((a) => (a !== null && a >= evict ? a - evict : null));
-      setSelEnd((e) => (e !== null && e >= evict ? e - evict : null));
+      anchorIdxRef.current =
+        anchorIdxRef.current !== null && anchorIdxRef.current >= evict
+          ? anchorIdxRef.current - evict
+          : null;
+      activeIdxRef.current =
+        activeIdxRef.current !== null && activeIdxRef.current >= evict
+          ? activeIdxRef.current - evict
+          : null;
+      setSelAnchor(anchorIdxRef.current);
+      setSelEnd(activeIdxRef.current);
       pendingSelShiftRef.current = { reset: false, evict: 0 };
     }
   }, [evalVersion, cacheResetKey]);
@@ -390,22 +413,26 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visKey, filteredCount, streamKey, paneId, cacheResetKey, evalVersion, renderTick]);
 
-  // 开启自动滚动时，随着日志数量变化自动贴底
+  // 开启自动滚动时，随日志数量及每次新评估批次（环形缓冲区满后淘汰 1 条新增 1 条时 filteredCount 不变）自动贴底
   useEffect(() => {
     if (autoScroll && filteredCount > 0) {
       virtualizer.scrollToIndex(filteredCount - 1, { align: "end" });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoScroll, filteredCount]);
+  }, [autoScroll, filteredCount, evalVersion]);
 
-  // 响应外部跳转请求（上/下堆栈、页内查找命中、崩溃抽屉点击、时间轴同步等）
+  // 响应外部跳转请求（上/下堆栈、页内查找命中、崩溃抽屉点击、时间轴同步或一键回底等）
   useEffect(() => {
     if (!scrollToIndexRequest || filteredCount === 0) return;
     const clamped = Math.max(0, Math.min(filteredCount - 1, scrollToIndexRequest.index));
     // 跳转后 300ms 内抑制时间轴锚点广播，避免多窗格之间产生回弹循环
     suppressSyncUntilRef.current = Date.now() + 300;
-    onAutoScrollChange(false);
-    virtualizer.scrollToIndex(clamped, { align: "center" });
+    if (scrollToIndexRequest.alignEnd) {
+      virtualizer.scrollToIndex(clamped, { align: "end" });
+    } else {
+      onAutoScrollChange(false);
+      virtualizer.scrollToIndex(clamped, { align: "center" });
+    }
   }, [scrollToIndexRequest]);
 
   /** 复制当前选中的多行日志（优先命中前端缓存，未缓存区间按需向后端拉取最多 5000 行） */
@@ -542,14 +569,31 @@ export const LogViewport: React.FC<LogViewportProps> = ({
       }
       return;
     }
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    if (
+      (e.key === "ArrowDown" || e.key === "ArrowUp") &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey
+    ) {
       if (filteredCount <= 0) return;
       e.preventDefault();
-      const cur = selEnd ?? selAnchor ?? (e.key === "ArrowDown" ? -1 : filteredCount);
-      const next = Math.max(0, Math.min(filteredCount - 1, cur + (e.key === "ArrowDown" ? 1 : -1)));
-      if (e.shiftKey && selAnchor !== null) {
+      const anchor = anchorIdxRef.current;
+      const active = activeIdxRef.current;
+      const cur = active ?? anchor ?? (e.key === "ArrowDown" ? -1 : filteredCount);
+      const next = Math.max(
+        0,
+        Math.min(filteredCount - 1, cur + (e.key === "ArrowDown" ? 1 : -1))
+      );
+      if (e.shiftKey) {
+        if (anchor === null) {
+          anchorIdxRef.current = next;
+          setSelAnchor(next);
+        }
+        activeIdxRef.current = next;
         setSelEnd(next);
       } else {
+        anchorIdxRef.current = next;
+        activeIdxRef.current = next;
         setSelAnchor(next);
         setSelEnd(next);
       }
@@ -633,25 +677,31 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     ctx.clearRect(0, 0, rect.width, rect.height);
     if (filteredCount <= 0) return;
 
+    const styles = getComputedStyle(canvas);
+    const errorColor = styles.getPropertyValue("--marker-error").trim() || "#f75464";
+    const warnColor = styles.getPropertyValue("--marker-warn").trim() || "#e2a83b";
+    const findColor = styles.getPropertyValue("--marker-find").trim() || "#56a8f5";
+    const bookmarkColor = styles.getPropertyValue("--marker-bookmark").trim() || "#38bdf8";
+
     const h = rect.height;
     for (const m of markers) {
       const y = (m.filteredIndex / filteredCount) * h;
-      ctx.fillStyle = m.level >= 4 ? "#f75464" : "#e2a83b";
+      ctx.fillStyle = m.level >= 4 ? errorColor : warnColor;
       ctx.fillRect(1, Math.floor(y), rect.width - 2, 2);
     }
     for (const idx of findHitIndices) {
       const y = (idx / filteredCount) * h;
-      ctx.fillStyle = "#56a8f5";
+      ctx.fillStyle = findColor;
       ctx.fillRect(0, Math.floor(y), 4, 2);
     }
     if (bookmarkIndices.length > 0) {
-      ctx.fillStyle = "#38bdf8";
+      ctx.fillStyle = bookmarkColor;
       for (const idx of bookmarkIndices) {
         const y = (idx / filteredCount) * h;
         ctx.fillRect(0, Math.floor(y), rect.width, 3);
       }
     }
-  }, [markers, findHitIndices, filteredCount, bookmarkIndices]);
+  }, [markers, findHitIndices, filteredCount, bookmarkIndices, colors]);
 
   /** 编译用于高亮页内查找命中的正则表达式（外层包裹捕获组以便 split 保留匹配片段） */
   const findRegexCompiled = useMemo(() => {
@@ -886,7 +936,13 @@ export const LogViewport: React.FC<LogViewportProps> = ({
         </div>
       )}
 
-      <div className="log-viewport-wrapper" tabIndex={0} onKeyDown={handleContainerKeyDown} style={{ outline: "none" }}>
+      <div
+        ref={viewportWrapperRef}
+        className="log-viewport-wrapper"
+        tabIndex={0}
+        onKeyDown={handleContainerKeyDown}
+        style={{ outline: "none" }}
+      >
         <div
           ref={scrollParentRef}
           className="log-scroll-container mono"
@@ -1112,11 +1168,17 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                       if (onOpenDetail) onOpenDetail(entry);
                     }}
                     onClick={(e) => {
-                      if (e.shiftKey && selAnchor !== null) {
+                      if (e.shiftKey && anchorIdxRef.current !== null) {
+                        activeIdxRef.current = vItem.index;
                         setSelEnd(vItem.index);
                       } else {
+                        anchorIdxRef.current = vItem.index;
+                        activeIdxRef.current = vItem.index;
                         setSelAnchor(vItem.index);
                         setSelEnd(vItem.index);
+                      }
+                      if (!window.getSelection()?.toString()) {
+                        viewportWrapperRef.current?.focus({ preventScroll: true });
                       }
                       if (onTimelineAnchor) {
                         onTimelineAnchor(entry.timestampSec, entry.timestampNanos);
@@ -1129,6 +1191,8 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                         vItem.index < selectedRange.start ||
                         vItem.index > selectedRange.end
                       ) {
+                        anchorIdxRef.current = vItem.index;
+                        activeIdxRef.current = vItem.index;
                         setSelAnchor(vItem.index);
                         setSelEnd(vItem.index);
                       }
@@ -1225,9 +1289,43 @@ export const LogViewport: React.FC<LogViewportProps> = ({
           }}
         />
 
+        {/* 上滑查看历史或暂停时悬浮于右下角的「回到底部 / N 条新日志」胶囊按钮 */}
+        {(!autoScroll || isPaused) && filteredCount > 0 && (
+          <button
+            type="button"
+            className={`scroll-to-bottom-pill ${unreadCount > 0 ? "has-unread" : ""}`}
+            title={t.scrollToEnd}
+            onClick={() => {
+              if (onJumpToLatest) {
+                onJumpToLatest();
+              } else {
+                onAutoScrollChange(true);
+              }
+              if (filteredCount > 0) {
+                virtualizer.scrollToIndex(filteredCount - 1, { align: "end" });
+              }
+            }}
+          >
+            <ArrowDown size={13} strokeWidth={2} />
+            <span>
+              {unreadCount > 0
+                ? t.scrollToLatestWithCount(unreadCount)
+                : t.scrollToLatestBtn}
+            </span>
+          </button>
+        )}
+
         {/* JetBrains Balloon 风格轻量通知条 */}
         {toast && (
-          <div className="ij-balloon" style={{ position: "absolute", bottom: 14, right: 22, zIndex: 50 }}>
+          <div
+            className="ij-balloon"
+            style={{
+              position: "absolute",
+              bottom: (!autoScroll || isPaused) && filteredCount > 0 ? 46 : 14,
+              right: 22,
+              zIndex: 50,
+            }}
+          >
             <span>{toast}</span>
           </div>
         )}
@@ -1331,6 +1429,19 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                   {t.ctxIgnoreTag(contextMenu.entry.tag)}
                 </div>
               </>
+            )}
+
+            {contextMenu.entry.pid > 0 && (
+              <div
+                className="popup-item"
+                onClick={() => {
+                  const pid = contextMenu.entry.pid;
+                  onUpdateQuery((q) => (q.trim() ? `${q.trim()} pid:${pid}` : `pid:${pid}`));
+                  setContextMenu(null);
+                }}
+              >
+                {t.ctxFilterPid(contextMenu.entry.pid)}
+              </div>
             )}
 
             {(contextMenu.entry.packageName || contextMenu.entry.processName) && (

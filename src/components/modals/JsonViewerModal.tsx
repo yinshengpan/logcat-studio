@@ -38,7 +38,12 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal-card wide" onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="modal-card wide"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         {/* 弹窗标题栏 */}
         <div className="modal-header">
           <span>{title ?? t.jsonModalTitle}</span>

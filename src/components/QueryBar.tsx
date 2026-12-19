@@ -4,7 +4,7 @@
  * 智能自动补全（键盘上下切换/Tab/Enter 补全/Ctrl+Space 触发）、筛选历史与收藏下拉菜单及匹配条数展示。
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Star, X } from "lucide-react";
+import { AlertCircle, Star, X } from "lucide-react";
 import {
   AutocompleteSuggestions,
   FilterHistoryItem,
@@ -404,6 +404,16 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         >
           <X size={13} strokeWidth={1.5} />
         </button>
+      )}
+
+      {/* 查询语法错误内联提示条（锚定在查询栏正下方，不挤占布局且不拦截输入交互） */}
+      {queryError && (
+        <div className="query-error-banner" role="alert">
+          <AlertCircle size={13} strokeWidth={1.8} style={{ flexShrink: 0 }} />
+          <span className="query-error-banner-text">
+            {t.querySyntaxError} {queryError}
+          </span>
+        </div>
       )}
 
       {/* 自动补全候选弹出菜单（使用 onMouseDown + preventDefault 防止点击时输入框失焦收起弹窗） */}

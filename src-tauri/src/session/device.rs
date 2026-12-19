@@ -14,20 +14,96 @@ pub async fn get_adb_status(state: tauri::State<'_, AppState>) -> Result<Option<
         .map(|p| p.to_string_lossy().to_string()))
 }
 
+/// 从 `live:<serial>:<b1,b2,...>` 格式的实时流键解析出设备序列号与缓冲区列表。
+///
+/// 使用 `rsplit_once(':')` 分隔缓冲区后缀，以正确兼容含冒号的无线 ADB 序列号（如 `192.168.1.5:5555`）。
+pub(super) fn parse_live_stream_key(stream_key: &str) -> Option<(String, Vec<String>)> {
+    let rest = stream_key.strip_prefix("live:")?;
+    let (serial, buf_str) = rest.rsplit_once(':')?;
+    if serial.is_empty() {
+        return None;
+    }
+    let buffers: Vec<String> = buf_str
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
+    Some((serial.to_string(), buffers))
+}
+
 /// 设置或清除用户自定义的 ADB 路径（传入空或纯空白字符串时恢复自动探测），并返回最终生效路径。
+///
+/// 若最终解析出的 ADB 路径发生变化，会清空设备属性缓存、停止所有活跃的实时日志流并重置关联窗格游标；
+/// 当新路径有效时自动重新拉起这些实时日志流以完成热切换。
 #[tauri::command]
 pub async fn set_adb_path(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
     path: Option<String>,
 ) -> Result<Option<String>, String> {
+    let old_resolved = state.get_adb_path().await;
     {
         let mut guard = state.custom_adb_path.write().await;
         *guard = path.filter(|s| !s.trim().is_empty());
     }
-    Ok(state
-        .get_adb_path()
-        .await
-        .map(|p| p.to_string_lossy().to_string()))
+    let new_resolved = state.get_adb_path().await;
+
+    if old_resolved != new_resolved {
+        state.prop_cache.lock().await.clear();
+
+        let mut to_stop = Vec::new();
+        let mut live_specs: Vec<(String, String, Vec<String>)> = Vec::new();
+        let mut affected_keys = HashSet::new();
+        {
+            let mut streams = state.streams.lock().await;
+            let live_keys: Vec<String> = streams
+                .keys()
+                .filter(|k| !k.starts_with("offline://") && k.starts_with("live:"))
+                .cloned()
+                .collect();
+            for key in live_keys {
+                if let Some(store) = streams.remove(&key) {
+                    to_stop.push(store);
+                }
+                affected_keys.insert(key.clone());
+                if let Some((serial, buffers)) = parse_live_stream_key(&key) {
+                    live_specs.push((key, serial, buffers));
+                }
+            }
+        }
+
+        // 在释放 streams 锁后再触发取消信号，避免持锁期间发生锁顺序反转
+        for s in to_stop {
+            let mut guard = s.lock().await;
+            if let Some(tx) = guard.cancel_tx.take() {
+                let _ = tx.send(true);
+            }
+        }
+
+        if !affected_keys.is_empty() {
+            let mut caches = state.pane_caches.lock().await;
+            for cache in caches.values_mut() {
+                if affected_keys.contains(&cache.stream_key) {
+                    cache.min_entry_id = 0;
+                    cache.max_entry_id = None;
+                    cache.matched_ids.clear();
+                    cache.display_slots.clear();
+                    cache.last_scanned_id = 0;
+                    cache.stats = None;
+                    cache.error_count = 0;
+                    cache.warn_count = 0;
+                }
+            }
+        }
+
+        if new_resolved.is_some() {
+            for (_key, serial, buffers) in live_specs {
+                let _ = ensure_stream_started(&app, &state, &serial, buffers).await;
+            }
+        }
+    }
+
+    Ok(new_resolved.map(|p| p.to_string_lossy().to_string()))
 }
 
 /// 获取当前全部可用设备列表（合并在线 ADB 设备与已导入的离线日志会话设备）。
@@ -301,4 +377,33 @@ pub async fn switch_usb_to_wifi(
     let addr = format!("{ip}:5555");
     let res = run_adb_capture(&adb, &["connect", &addr]).await?;
     Ok(res.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_live_stream_key_handles_usb_and_wifi_serials() {
+        assert_eq!(
+            parse_live_stream_key("live:emulator-5554:crash,main,system"),
+            Some((
+                "emulator-5554".to_string(),
+                vec!["crash".to_string(), "main".to_string(), "system".to_string()]
+            ))
+        );
+        assert_eq!(
+            parse_live_stream_key("live:192.168.1.50:5555:main,system"),
+            Some((
+                "192.168.1.50:5555".to_string(),
+                vec!["main".to_string(), "system".to_string()]
+            ))
+        );
+        assert_eq!(
+            parse_live_stream_key("live:[fe80::1]:5555:main"),
+            Some(("[fe80::1]:5555".to_string(), vec!["main".to_string()]))
+        );
+        assert_eq!(parse_live_stream_key("offline://1"), None);
+        assert_eq!(parse_live_stream_key("live::main"), None);
+    }
 }

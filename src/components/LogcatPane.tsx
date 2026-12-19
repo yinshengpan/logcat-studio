@@ -209,7 +209,13 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     processes: [],
   });
   /** 传递给 LogViewport 的目标行跳转请求 */
-  const [scrollToReq, setScrollToReq] = useState<{ index: number; nonce: number } | null>(null);
+  const [scrollToReq, setScrollToReq] = useState<{
+    index: number;
+    nonce: number;
+    alignEnd?: boolean;
+  } | null>(null);
+  /** 上滑浏览或暂停期间新到达的未读日志条数（用于悬浮「回到底部 / N 条新日志」胶囊） */
+  const [unreadCount, setUnreadCount] = useState(0);
   /** 页内查找命中的所有过滤行索引及当前高亮游标位置 */
   const [findHits, setFindHits] = useState<number[]>([]);
   const [activeFindPos, setActiveFindPos] = useState(-1);
@@ -261,6 +267,48 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   const [expandedFoldIds, setExpandedFoldIds] = useState<number[]>([]);
   const findInputRef = useRef<HTMLInputElement>(null);
   const syncTimerRef = useRef<number | null>(null);
+
+  /** 与 LogViewport 共享的缓存失效键：任一影响行集合或映射关系的条件变化时重置未读计数 */
+  const cacheResetKey = useMemo(
+    () =>
+      `${streamKey}|${pane.id}|${pane.query}|${pane.caseSensitive}|${pane.minEntryId}|${aliasesSyncedTick}|${JSON.stringify(foldRules)}|${expandedFoldIds.join(",")}`,
+    [
+      streamKey,
+      pane.id,
+      pane.query,
+      pane.caseSensitive,
+      pane.minEntryId,
+      aliasesSyncedTick,
+      foldRules,
+      expandedFoldIds,
+    ]
+  );
+  const cacheResetKeyRef = useRef(cacheResetKey);
+  cacheResetKeyRef.current = cacheResetKey;
+  const autoScrollRef = useRef(pane.autoScroll);
+  autoScrollRef.current = pane.autoScroll;
+  const isPausedRef = useRef(pane.isPaused);
+  isPausedRef.current = pane.isPaused;
+  const evalTotalBufferedRef = useRef(evalRes.totalBuffered);
+  evalTotalBufferedRef.current = evalRes.totalBuffered;
+  const prevFilteredRef = useRef<{ count: number; resetKey: string }>({
+    count: 0,
+    resetKey: "",
+  });
+  const prevPausedTotalRef = useRef<number | null>(null);
+
+  // 恢复自动滚底（且未暂停）或流/查询/清屏/折叠条件变更时清零未读计数
+  useEffect(() => {
+    if (pane.autoScroll && !pane.isPaused) {
+      setUnreadCount(0);
+      prevPausedTotalRef.current = null;
+    }
+  }, [pane.autoScroll, pane.isPaused]);
+
+  useEffect(() => {
+    setUnreadCount(0);
+    prevPausedTotalRef.current = null;
+  }, [cacheResetKey]);
 
   const selectedDevice = useMemo(
     () => devices.find((d) => d.serial === pane.deviceSerial),
@@ -461,6 +509,21 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       setEvalRes(res);
       setEvalVersion((v) => v + 1);
       onReportStats(pane.id, res, streamKey);
+      const evicted = res.frontEvicted ?? 0;
+      const prev = prevFilteredRef.current;
+      const currentResetKey = cacheResetKeyRef.current;
+      if (
+        prev.resetKey === currentResetKey &&
+        evicted <= 1_000_000_000 &&
+        !autoScrollRef.current &&
+        !isPausedRef.current
+      ) {
+        const delta = Math.max(0, res.filteredCount - prev.count + evicted);
+        if (delta > 0) {
+          setUnreadCount((c) => c + delta);
+        }
+      }
+      prevFilteredRef.current = { count: res.filteredCount, resetKey: currentResetKey };
     } catch {
       // 忽略瞬时通信错误，等待下次流更新或防抖重算恢复
     } finally {
@@ -496,12 +559,26 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     };
   }, [runSync, aliases, aliasesSyncedTick]);
 
-  // 监听后端流增量更新事件（stream-updated），通过 110ms 节流合并策略刷新未暂停的窗格
+  // 监听后端流增量更新事件（stream-updated），通过 110ms 节流合并策略刷新未暂停的窗格；暂停期间累计未读新增条数
   useEffect(() => {
     if (!streamKey) return;
     let timer: number | null = null;
-    const unlistenPromise = listen<{ streamKey: string }>("stream-updated", (ev) => {
-      if (ev.payload.streamKey === streamKey && !pane.isPaused) {
+    const unlistenPromise = listen<{ streamKey: string; totalBuffered?: number }>(
+      "stream-updated",
+      (ev) => {
+        if (ev.payload.streamKey !== streamKey) return;
+        if (pane.isPaused) {
+          const tb = ev.payload.totalBuffered;
+          if (typeof tb === "number") {
+            const prevTb = prevPausedTotalRef.current ?? evalTotalBufferedRef.current;
+            const delta = Math.max(0, tb - prevTb);
+            prevPausedTotalRef.current = tb;
+            if (delta > 0) {
+              setUnreadCount((c) => c + delta);
+            }
+          }
+          return;
+        }
         const elapsed = Date.now() - lastSyncAtRef.current;
         if (elapsed >= 110 && !syncInflightRef.current) {
           runSync();
@@ -512,7 +589,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           }, Math.max(20, 110 - elapsed));
         }
       }
-    });
+    );
     return () => {
       if (timer !== null) window.clearTimeout(timer);
       unlistenPromise.then((fn) => fn());
@@ -696,9 +773,28 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     }
   };
 
+  /** 一键跳回最新日志：清零未读计数、恢复自动滚底（若已暂停则同步恢复接收）并滚动至末尾 */
+  const handleJumpToLatest = useCallback(() => {
+    setUnreadCount(0);
+    prevPausedTotalRef.current = null;
+    onUpdatePane({
+      autoScroll: true,
+      ...(pane.isPaused ? { isPaused: false, pausedMaxId: null } : {}),
+    });
+    if (evalRes.filteredCount > 0) {
+      setScrollToReq({
+        index: evalRes.filteredCount - 1,
+        nonce: Date.now(),
+        alignEnd: true,
+      });
+    }
+  }, [onUpdatePane, pane.isPaused, evalRes.filteredCount]);
+
   /** 清空当前窗格视图（同时根据全局设置决定是否执行 `adb logcat -c` 清除设备端环形日志） */
   const handleClear = useCallback(async () => {
     if (!streamKey || !isLiveDeviceOnline) return;
+    setUnreadCount(0);
+    prevPausedTotalRef.current = null;
     // 立即乐观清零前端视图状态，未清设备端缓存时保留 totalBuffered 与 bufferBytes
     setEvalRes((prev) => ({
       totalBuffered: settings.clearDeviceOnClear ? 0 : prev.totalBuffered,
@@ -788,6 +884,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   /** 重启当前设备的后端日志采集流，并重置窗格评估状态与游标 */
   const handleRestart = async () => {
     if (!isLiveDeviceOnline || !pane.deviceSerial) return;
+    setUnreadCount(0);
+    prevPausedTotalRef.current = null;
     setEvalRes({
       totalBuffered: 0,
       filteredCount: 0,
@@ -1037,7 +1135,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
 
   return (
     <div
-      className={`logcat-pane ${isFocused ? "focused-pane" : ""}`}
+      className={`logcat-pane ${canCloseSplit ? "split-pane" : ""} ${isFocused ? "focused-pane" : ""}`}
       onMouseDown={onFocus}
     >
       {paneToast && (
@@ -1234,12 +1332,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             className={`icon-btn ${pane.autoScroll ? "active" : ""}`}
             title={t.scrollToEnd}
             disabled={!hasActiveStream || evalRes.filteredCount === 0}
-            onClick={() => {
-              onUpdatePane({ autoScroll: true });
-              if (evalRes.filteredCount > 0) {
-                setScrollToReq({ index: evalRes.filteredCount - 1, nonce: Date.now() });
-              }
-            }}
+            onClick={handleJumpToLatest}
           >
             <ScrollEndIcon />
           </button>
@@ -1546,21 +1639,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             </div>
           )}
 
-          {/* 查询语法错误提示横幅 */}
-          {evalRes.queryError && (
-            <div
-              style={{
-                padding: "3px 10px",
-                background: "rgba(247, 84, 100, 0.14)",
-                borderBottom: "1px solid var(--border-error)",
-                color: "var(--border-error)",
-                fontSize: 11.5,
-              }}
-            >
-              {t.querySyntaxError} {evalRes.queryError}
-            </div>
-          )}
-
           {/* USB 设备未授权或离线提示横幅 */}
           {selectedDevice &&
             !selectedDevice.isOfflineFile &&
@@ -1604,13 +1682,16 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             frontEvicted={evalRes.frontEvicted ?? 0}
             tailStartIndex={evalRes.tailStartIndex ?? 0}
             tailEntries={evalRes.tailEntries ?? []}
-            cacheResetKey={`${streamKey}|${pane.id}|${pane.query}|${pane.caseSensitive}|${pane.minEntryId}|${aliasesSyncedTick}|${JSON.stringify(foldRules)}|${expandedFoldIds.join(",")}`}
+            cacheResetKey={cacheResetKey}
             evalVersion={evalVersion}
             formatting={pane.formatting}
             fontSize={settings.fontSize}
             colors={colors}
             autoScroll={pane.autoScroll}
             onAutoScrollChange={(enabled) => onUpdatePane({ autoScroll: enabled })}
+            isPaused={pane.isPaused}
+            unreadCount={unreadCount}
+            onJumpToLatest={handleJumpToLatest}
             markers={evalRes.markers}
             findQuery={pane.findOpen ? pane.findQuery : ""}
             findRegex={pane.findRegex}

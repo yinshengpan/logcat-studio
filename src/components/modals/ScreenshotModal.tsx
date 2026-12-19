@@ -61,7 +61,13 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal-card" style={{ width: 520 }} onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="modal-card"
+        style={{ width: 520 }}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         {/* 弹窗标题栏 */}
         <div className="modal-header">
           <span>{t.screenshotTitle(deviceModel)}</span>

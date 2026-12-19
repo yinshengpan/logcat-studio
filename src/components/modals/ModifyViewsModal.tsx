@@ -43,7 +43,12 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal-card" onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="modal-card"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <div className="modal-header">
           <span>{t.modifyViewsTitle}</span>
           <button className="icon-btn" title={t.close} onClick={onClose}>

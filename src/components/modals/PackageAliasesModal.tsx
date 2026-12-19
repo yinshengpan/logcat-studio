@@ -3,7 +3,7 @@
  * 用于创建、删除自定义包名别名（如 `mine`、`eu`、`us`），并绑定具体的包名或通配符表达式；
  * 支持从在线设备实时拉取已安装应用包名，并与当前日志中出现过的包名合并去重后供快捷勾选。
  */
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { DeviceInfo, PackageAliases } from "../../types";
@@ -66,6 +66,11 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
   const [pkgSearch, setPkgSearch] = useState("");
   // 是否正在请求设备已安装包名列表
   const [loadingPkgs, setLoadingPkgs] = useState(false);
+  const manualPkgInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    manualPkgInputRef.current?.focus();
+  }, []);
 
   // 仅当设备在线且非离线导入文件时，调用 Rust 后端 `pm list packages` 获取完整包名列表
   const loadDevicePackages = async () => {
@@ -122,7 +127,12 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal-card wide" onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="modal-card wide"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <div className="modal-header">
           <span>{t.aliasesModalTitle}</span>
           <button className="icon-btn" title={t.close} onClick={onClose}>
@@ -238,6 +248,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
               {/* 手动输入包名或通配符 */}
               <div style={{ display: "flex", gap: 6 }}>
                 <input
+                  ref={manualPkgInputRef}
                   className="ij-input mono"
                   style={{ flex: 1, minWidth: 0 }}
                   placeholder={t.addPkgPlaceholder}

@@ -2,7 +2,7 @@
  * @file Wi-Fi ADB 无线连接与配对弹窗组件。
  * 支持通过 `adb connect` 直接连接已开启无线调试端口的设备，以及 Android 11+ 的 `adb pair` 配对码配对流程。
  */
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw, X } from "lucide-react";
 import { DeviceInfo } from "../../types";
@@ -51,6 +51,11 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
   // mDNS 自动发现的局域网无线调试设备
   const [mdnsList, setMdnsList] = useState<MdnsService[]>([]);
   const [scanningMdns, setScanningMdns] = useState(false);
+  const connectInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    connectInputRef.current?.focus();
+  }, []);
 
   const usbDevices = devices.filter(
     (d) => !d.isOfflineFile && d.state === "device" && d.connectionType === "usb"
@@ -130,7 +135,13 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal-card" style={{ width: 480 }} onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="modal-card"
+        style={{ width: 480 }}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         {/* 弹窗标题栏 */}
         <div className="modal-header">
           <span>{t.wifiModalTitle}</span>
@@ -146,6 +157,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
             </div>
             <div style={{ display: "flex", gap: 6 }}>
               <input
+                ref={connectInputRef}
                 className="ij-input mono"
                 style={{ flex: 1, minWidth: 0 }}
                 placeholder="192.168.1.50:5555"

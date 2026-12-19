@@ -117,23 +117,35 @@ pub async fn sync_pane_query(
     let aliases_ver = *state.aliases_version.read().await;
     let now_sec = now_epoch().0;
 
-    let store = store_arc.lock().await;
-    let mut caches = state.pane_caches.lock().await;
-    let cache = caches.entry(pane_id).or_default();
-    Ok(evaluate_pane(
-        cache,
-        &store,
-        &aliases,
-        aliases_ver,
-        now_sec,
-        stream_key,
-        query,
-        case_sensitive,
-        min_entry_id,
-        max_entry_id,
-        fold_rules,
-        expanded_fold_ids,
-    ))
+    let (result, should_prune) = {
+        let store = store_arc.lock().await;
+        let mut caches = state.pane_caches.lock().await;
+        let cache = caches.entry(pane_id).or_default();
+        let should_prune = !cache.stream_key.is_empty()
+            && !cache.stream_key.starts_with("offline://")
+            && cache.stream_key != stream_key;
+        let res = evaluate_pane(
+            cache,
+            &store,
+            &aliases,
+            aliases_ver,
+            now_sec,
+            stream_key,
+            query,
+            case_sensitive,
+            min_entry_id,
+            max_entry_id,
+            fold_rules,
+            expanded_fold_ids,
+        );
+        (res, should_prune)
+    };
+
+    if should_prune {
+        prune_orphan_live_streams(&state).await;
+    }
+
+    Ok(result)
 }
 
 /// 针对单个窗格执行纯内存的缓存维护与查询求值（与 Tauri 命令解耦以便单元测试）。

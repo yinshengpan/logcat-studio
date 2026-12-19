@@ -529,13 +529,12 @@ pub(super) fn spawn_process_tracker(
             if initialized {
                 for (&pid, name) in &new_map {
                     if !prev_map.contains_key(&pid) && is_app_process(name) {
-                        let (sec, nanos) = now_epoch();
                         let pkg = extract_package_from_process(name);
                         lifecycle_events.push(LogEntry {
                             id: 0,
                             entry_type: EntryType::ProcessStarted,
-                            timestamp_sec: sec,
-                            timestamp_nanos: nanos,
+                            timestamp_sec: 0,
+                            timestamp_nanos: 0,
                             pid,
                             tid: pid,
                             uid: None,
@@ -553,13 +552,12 @@ pub(super) fn spawn_process_tracker(
                 }
                 for (&pid, name) in &prev_map {
                     if !new_map.contains_key(&pid) && is_app_process(name) {
-                        let (sec, nanos) = now_epoch();
                         let pkg = extract_package_from_process(name);
                         lifecycle_events.push(LogEntry {
                             id: 0,
                             entry_type: EntryType::ProcessEnded,
-                            timestamp_sec: sec,
-                            timestamp_nanos: nanos,
+                            timestamp_sec: 0,
+                            timestamp_nanos: 0,
                             pid,
                             tid: pid,
                             uid: None,
@@ -596,7 +594,15 @@ pub(super) fn spawn_process_tracker(
                 for (pid, name) in &new_map {
                     guard.pid_map.insert(*pid, name.clone());
                 }
-                for ev in lifecycle_events.drain(..) {
+                for mut ev in lifecycle_events.drain(..) {
+                    // 锚定设备端最新日志时间戳并递进 1ns，避免设备与宿主机时钟偏差导致横幅乱序。
+                    let last_ts = guard
+                        .entries
+                        .back()
+                        .map(|e| (e.timestamp_sec, e.timestamp_nanos));
+                    let (sec, nanos) = next_banner_timestamp(last_ts);
+                    ev.timestamp_sec = sec;
+                    ev.timestamp_nanos = nanos;
                     guard.push_entry(ev);
                 }
                 if !guard.entries.is_empty() {
@@ -624,9 +630,107 @@ pub(super) fn is_process_death_hint(entry: &LogEntry) -> bool {
         && (entry.message.contains("has died") || entry.message.starts_with("Killing "))
 }
 
+/// 计算进程生命周期横幅时间戳：若已有设备日志则取最新日志时间戳 `+ 1ns`（满 `1_000_000_000` 进位到下一秒），
+/// 否则回退到宿主机当前时间 [`now_epoch`]。
+pub(super) fn next_banner_timestamp(last_ts: Option<(i64, u32)>) -> (i64, u32) {
+    match last_ts {
+        Some((sec, nanos)) => {
+            let next_nanos = nanos.saturating_add(1);
+            if next_nanos >= 1_000_000_000 {
+                (sec.saturating_add(1), 0)
+            } else {
+                (sec, next_nanos)
+            }
+        }
+        None => now_epoch(),
+    }
+}
+
 /// 判断进程名是否为普通 Android 应用进程（排除内核线程 `[...]` 及无点号的底层原生守护进程）。
 pub(super) fn is_app_process(name: &str) -> bool {
     !name.starts_with('[') && name.contains('.')
 }
 
 // ---------------- Tauri 命令 ----------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_banner_timestamp_anchors_to_device_clock_and_carries_nanos() {
+        assert_eq!(
+            next_banner_timestamp(Some((1_700_000_000, 123_456_789))),
+            (1_700_000_000, 123_456_790)
+        );
+        // 纳秒满 1_000_000_000 时应向秒位进位并归零
+        assert_eq!(
+            next_banner_timestamp(Some((1_700_000_000, 999_999_999))),
+            (1_700_000_001, 0)
+        );
+        // 空缓冲区回退到宿主机当前时间
+        let before = now_epoch().0;
+        let (sec, nanos) = next_banner_timestamp(None);
+        let after = now_epoch().0;
+        assert!(sec >= before && sec <= after);
+        assert!(nanos < 1_000_000_000);
+    }
+
+    #[test]
+    fn next_banner_timestamp_preserves_monotonic_order_for_multiple_banners() {
+        let mut store = StreamStore::new("dev-1".to_string(), false, 1024 * 1024);
+        // 模拟设备时钟大幅落后宿主机时钟的场景
+        store.push_entry(LogEntry {
+            id: 0,
+            entry_type: EntryType::Log,
+            timestamp_sec: 946_684_800,
+            timestamp_nanos: 999_999_999,
+            pid: 100,
+            tid: 100,
+            uid: None,
+            level: LogLevel::Info,
+            tag: "App".to_string(),
+            package_name: "com.demo".to_string(),
+            process_name: "com.demo".to_string(),
+            message: "boot".to_string(),
+            is_crash: false,
+            is_stacktrace: false,
+            line_count: 1,
+            buffer: String::new(),
+        });
+
+        let ts1 = next_banner_timestamp(
+            store
+                .entries
+                .back()
+                .map(|e| (e.timestamp_sec, e.timestamp_nanos)),
+        );
+        assert_eq!(ts1, (946_684_801, 0));
+        store.push_entry(LogEntry {
+            id: 0,
+            entry_type: EntryType::ProcessStarted,
+            timestamp_sec: ts1.0,
+            timestamp_nanos: ts1.1,
+            pid: 200,
+            tid: 200,
+            uid: None,
+            level: LogLevel::Info,
+            tag: String::new(),
+            package_name: "com.demo".to_string(),
+            process_name: "com.demo".to_string(),
+            message: "PROCESS STARTED (200) for package com.demo".to_string(),
+            is_crash: false,
+            is_stacktrace: false,
+            line_count: 1,
+            buffer: String::new(),
+        });
+
+        let ts2 = next_banner_timestamp(
+            store
+                .entries
+                .back()
+                .map(|e| (e.timestamp_sec, e.timestamp_nanos)),
+        );
+        assert_eq!(ts2, (946_684_801, 1));
+    }
+}

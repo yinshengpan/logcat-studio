@@ -4,7 +4,7 @@
  * Rust 后端配置与设备列表同步、分屏时间轴联动以及各类全局弹窗编排。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -28,16 +28,6 @@ import {
 import { LogcatPane } from "./components/LogcatPane";
 import { SplitView } from "./components/SplitView";
 import { GlobalTooltip } from "./components/GlobalTooltip";
-import {
-  GuideModal,
-  JsonViewerModal,
-  ModifyViewsModal,
-  PackageAliasesModal,
-  ScreenshotModal,
-  SettingsModal,
-  WifiAdbModal,
-  XlogDecodeModal,
-} from "./components/Modals";
 import { formatBytes } from "./utils/formatters";
 import { MINE_ROOT_STORAGE_KEY, mergeMineAlias, shouldDetectMine } from "./utils/aliases";
 import { IS_MAC } from "./utils/platform";
@@ -51,6 +41,34 @@ import {
   splitTreeUpdateRatio,
 } from "./utils/splitTree";
 import { I18N, resolveLanguage } from "./i18n";
+
+// 全局业务弹窗按需懒加载：拆分主包体积，首次打开对应弹窗时才下载其代码块
+const SettingsModal = lazy(() =>
+  import("./components/modals/SettingsModal").then((m) => ({ default: m.SettingsModal }))
+);
+const XlogDecodeModal = lazy(() =>
+  import("./components/modals/XlogDecodeModal").then((m) => ({ default: m.XlogDecodeModal }))
+);
+const GuideModal = lazy(() =>
+  import("./components/modals/GuideModal").then((m) => ({ default: m.GuideModal }))
+);
+const PackageAliasesModal = lazy(() =>
+  import("./components/modals/PackageAliasesModal").then((m) => ({
+    default: m.PackageAliasesModal,
+  }))
+);
+const WifiAdbModal = lazy(() =>
+  import("./components/modals/WifiAdbModal").then((m) => ({ default: m.WifiAdbModal }))
+);
+const ModifyViewsModal = lazy(() =>
+  import("./components/modals/ModifyViewsModal").then((m) => ({ default: m.ModifyViewsModal }))
+);
+const ScreenshotModal = lazy(() =>
+  import("./components/modals/ScreenshotModal").then((m) => ({ default: m.ScreenshotModal }))
+);
+const JsonViewerModal = lazy(() =>
+  import("./components/modals/JsonViewerModal").then((m) => ({ default: m.JsonViewerModal }))
+);
 
 /** 工作区持久化在 localStorage 中的存储键名 */
 const STORAGE_KEY = "logcat_studio_workspace_v1";
@@ -297,6 +315,9 @@ export function App() {
   }, [settings.mappingPath]);
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editingTabTitle, setEditingTabTitle] = useState("");
+  const draggingTabIdRef = useRef<string | null>(null);
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+  const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
 
   const hasOpenModal =
     Boolean(modifyViewsPaneId) ||
@@ -666,12 +687,9 @@ export function App() {
       }
 
       // 若当前存在打开的模态弹窗（含子组件渲染的 ConfirmModal 等 aria-modal 对话框）：
-      // Escape 关闭顶层弹窗，其余工作区全局快捷键一律禁止穿透触发
-      if (document.querySelector('[aria-modal="true"]')) {
-        return;
-      }
+      // 顶层业务弹窗由 Escape 关闭（若弹窗自身捕获监听器已处理则跳过），其余工作区全局快捷键一律禁止穿透触发
       if (hasOpenModal) {
-        if (e.key === "Escape") {
+        if (e.key === "Escape" && !e.defaultPrevented) {
           e.preventDefault();
           setModifyViewsPaneId(null);
           setShowAliasesModal(false);
@@ -684,6 +702,9 @@ export function App() {
           setJsonModalText(null);
           setRetraceModalText(null);
         }
+        return;
+      }
+      if (document.querySelector('[aria-modal="true"]')) {
         return;
       }
 
@@ -1162,13 +1183,66 @@ export function App() {
               <div
                 key={tab.id}
                 className={`tab-item ${isActive ? "active" : ""}`}
+                draggable={editingTabId !== tab.id}
+                style={
+                  draggingTabId === tab.id
+                    ? { opacity: 0.5 }
+                    : dragOverTabId === tab.id && draggingTabId && draggingTabId !== tab.id
+                      ? { boxShadow: "inset 2px 0 0 var(--accent)" }
+                      : undefined
+                }
                 onClick={() => setActiveTabId(tab.id)}
+                onMouseDown={(e) => {
+                  if (e.button === 1) e.preventDefault();
+                }}
                 onAuxClick={(e) => {
                   // 鼠标中键点击关闭标签页（保留至少 1 个标签页）
-                  if (e.button === 1 && tabs.length > 1) {
+                  if (e.button === 1) {
                     e.preventDefault();
+                    e.stopPropagation();
                     closeTab(tab.id);
                   }
+                }}
+                onDragStart={(e) => {
+                  if (editingTabId === tab.id) {
+                    e.preventDefault();
+                    return;
+                  }
+                  draggingTabIdRef.current = tab.id;
+                  setDraggingTabId(tab.id);
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("text/plain", tab.id);
+                }}
+                onDragOver={(e) => {
+                  if (!draggingTabIdRef.current) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  if (dragOverTabId !== tab.id) setDragOverTabId(tab.id);
+                }}
+                onDragLeave={() => {
+                  if (dragOverTabId === tab.id) setDragOverTabId(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const fromId = draggingTabIdRef.current || e.dataTransfer.getData("text/plain");
+                  draggingTabIdRef.current = null;
+                  setDraggingTabId(null);
+                  setDragOverTabId(null);
+                  if (!fromId || fromId === tab.id) return;
+                  setTabs((prev) => {
+                    const fromIdx = prev.findIndex((x) => x.id === fromId);
+                    const toIdx = prev.findIndex((x) => x.id === tab.id);
+                    if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return prev;
+                    const next = [...prev];
+                    const [moved] = next.splice(fromIdx, 1);
+                    next.splice(toIdx, 0, moved);
+                    return next;
+                  });
+                }}
+                onDragEnd={() => {
+                  draggingTabIdRef.current = null;
+                  setDraggingTabId(null);
+                  setDragOverTabId(null);
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -1228,9 +1302,10 @@ export function App() {
           >
             <Plus size={15} />
           </button>
-          {/* 顶栏剩余空白区单独挂载拖拽属性，避免 WKWebView 事件命中非拖拽容器导致窗口拖不动 */}
+          {/* 顶栏剩余空白区单独挂载拖拽属性，避免 WKWebView 事件命中非拖拽容器导致窗口拖不动；双击新建标签页 */}
           <div
             style={{ flex: 1, height: "100%", minWidth: 16 }}
+            onDoubleClick={() => createNewTab()}
             {...(IS_MAC ? { "data-tauri-drag-region": "" } : {})}
           />
         </div>
@@ -1526,62 +1601,90 @@ export function App() {
       </div>
 
       {/* 全局业务弹窗（视图格式、包名别名、应用设置、Wi-Fi ADB、截屏、JSON/R8 堆栈还原、使用指南） */}
-      {modifyViewsPaneId && panes[modifyViewsPaneId] && (
-        <ModifyViewsModal
-          t={t}
-          formatting={panes[modifyViewsPaneId].formatting}
-          onApply={handleApplyModifyViews}
-          onClose={handleCloseModifyViews}
-        />
-      )}
+      <Suspense fallback={null}>
+        {modifyViewsPaneId && panes[modifyViewsPaneId] && (
+          <ModifyViewsModal
+            t={t}
+            formatting={panes[modifyViewsPaneId].formatting}
+            onApply={handleApplyModifyViews}
+            onClose={handleCloseModifyViews}
+          />
+        )}
 
-      {showAliasesModal && (
-        <PackageAliasesModal
-          t={t}
-          aliases={aliases}
-          activeDevice={aliasesActiveDevice}
-          seenPackages={seenPackages}
-          onSave={setAliases}
-          onApplyAliasFilter={handleApplyAliasFilter}
-          onClose={handleCloseAliases}
-        />
-      )}
+        {showAliasesModal && (
+          <PackageAliasesModal
+            t={t}
+            aliases={aliases}
+            activeDevice={aliasesActiveDevice}
+            seenPackages={seenPackages}
+            onSave={setAliases}
+            onApplyAliasFilter={handleApplyAliasFilter}
+            onClose={handleCloseAliases}
+          />
+        )}
 
-      {showSettingsModal && (
-        <SettingsModal
-          t={t}
-          settings={settings}
-          foldRules={foldRules}
-          highlightRules={highlightRules}
-          adbPathResolved={adbPathResolved}
-          importRevision={configImportRevision}
-          onSaveSettings={setSettings}
-          onSaveFoldRules={setFoldRules}
-          onSaveHighlightRules={setHighlightRules}
-          onExportConfig={handleExportConfigStable}
-          onImportConfig={handleImportConfigStable}
-          onClose={handleCloseSettings}
-        />
-      )}
+        {showSettingsModal && (
+          <SettingsModal
+            t={t}
+            settings={settings}
+            foldRules={foldRules}
+            highlightRules={highlightRules}
+            adbPathResolved={adbPathResolved}
+            importRevision={configImportRevision}
+            onSaveSettings={setSettings}
+            onSaveFoldRules={setFoldRules}
+            onSaveHighlightRules={setHighlightRules}
+            onExportConfig={handleExportConfigStable}
+            onImportConfig={handleImportConfigStable}
+            onClose={handleCloseSettings}
+          />
+        )}
 
-      {showWifiModal && (
-        <WifiAdbModal
-          t={t}
-          devices={devices}
-          onRefreshDevices={handleRefreshDevices}
-          onSelectDevice={handleSelectWifiDevice}
-          onClose={handleCloseWifi}
-        />
-      )}
+        {showWifiModal && (
+          <WifiAdbModal
+            t={t}
+            devices={devices}
+            onRefreshDevices={handleRefreshDevices}
+            onSelectDevice={handleSelectWifiDevice}
+            onClose={handleCloseWifi}
+          />
+        )}
 
-      {showXlogModal && (
-        <XlogDecodeModal
-          t={t}
-          initialTarget={xlogInitialTarget}
-          onOpenDecodedFile={handleOpenDecodedXlog}
-          onClose={handleCloseXlog}
-        />
-      )}
+        {showXlogModal && (
+          <XlogDecodeModal
+            t={t}
+            initialTarget={xlogInitialTarget}
+            onOpenDecodedFile={handleOpenDecodedXlog}
+            onClose={handleCloseXlog}
+          />
+        )}
+
+        {screenshotData && (
+          <ScreenshotModal
+            t={t}
+            dataUrl={screenshotData.dataUrl}
+            deviceModel={screenshotData.model}
+            onClose={() => setScreenshotData(null)}
+          />
+        )}
+
+        {jsonModalText && (
+          <JsonViewerModal t={t} jsonText={jsonModalText} onClose={() => setJsonModalText(null)} />
+        )}
+
+        {retraceModalText !== null && (
+          <JsonViewerModal
+            t={t}
+            jsonText={retraceModalText}
+            title={t.retraceModalTitle}
+            onClose={() => setRetraceModalText(null)}
+          />
+        )}
+
+        {showGuideModal && (
+          <GuideModal t={t} lang={resolvedLang} onClose={() => setShowGuideModal(false)} />
+        )}
+      </Suspense>
 
       {isDraggingFile && <div className="drop-overlay">{t.dropFileHint}</div>}
 
@@ -1671,32 +1774,6 @@ export function App() {
             <X size={12} strokeWidth={1.5} />
           </button>
         </div>
-      )}
-
-      {screenshotData && (
-        <ScreenshotModal
-          t={t}
-          dataUrl={screenshotData.dataUrl}
-          deviceModel={screenshotData.model}
-          onClose={() => setScreenshotData(null)}
-        />
-      )}
-
-      {jsonModalText && (
-        <JsonViewerModal t={t} jsonText={jsonModalText} onClose={() => setJsonModalText(null)} />
-      )}
-
-      {retraceModalText !== null && (
-        <JsonViewerModal
-          t={t}
-          jsonText={retraceModalText}
-          title={t.retraceModalTitle}
-          onClose={() => setRetraceModalText(null)}
-        />
-      )}
-
-      {showGuideModal && (
-        <GuideModal t={t} lang={resolvedLang} onClose={() => setShowGuideModal(false)} />
       )}
 
       {/* 全局悬停功能提示气泡（IntelliJ New UI 风格，支持快捷键徽章与热启动切换） */}
