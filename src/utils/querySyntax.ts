@@ -445,6 +445,53 @@ export function applyQuickLevelQuery(
 }
 
 /**
+ * 转义正则表达式元字符，便于将动态别名安全嵌入 RegExp。
+ */
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * 移除查询字符串中所有正向（非取反）的 `package:` / `pkg:` 过滤项，
+ * 同时保留取反排除项（`-package:` / `-pkg:`）与其他过滤条件（如 `level:`、`tag:`、`is:`）。
+ */
+export function stripPositivePackageFilters(query: string): string {
+  let prev = "";
+  let cur = query;
+  // 循环直到稳定，避免相邻的正向 package token 因共享单个空格分隔符而漏删
+  while (cur !== prev) {
+    prev = cur;
+    cur = cur
+      .replace(/(^|\s)(?:package|pkg)[=~]?:"[^"]*"(?=\s|$)/gi, "$1")
+      .replace(/(^|\s)(?:package|pkg)[=~]?:[^\s()&|]+(?=\s|$|[()&|])/gi, "$1");
+  }
+  return cur.trim().replace(/\s+/g, " ");
+}
+
+/**
+ * 将查询中的正向包名过滤项互斥替换为 `package:<packageOrAlias>`，保留其他过滤条件与取反排除项。
+ */
+export function setPackageFilterQuery(query: string, packageOrAlias: string): string {
+  const rest = stripPositivePackageFilters(query);
+  const token = `package:${packageOrAlias}`;
+  return rest ? `${token} ${rest}` : token;
+}
+
+/**
+ * 切换快捷包名别名芯片：
+ * - 若当前查询已精确包含正向 `package:<aliasKey>`，则仅移除该别名；
+ * - 否则清除所有既有正向 `package:` / `pkg:`（含前台应用包名），并在开头填入 `package:<aliasKey>`。
+ */
+export function togglePackageAliasQuery(query: string, aliasKey: string): string {
+  const exactRe = new RegExp(`(^|\\s)package:${escapeRegExp(aliasKey)}(\\s|$)`, "i");
+  if (exactRe.test(query)) {
+    const removeRe = new RegExp(`(^|\\s)package:${escapeRegExp(aliasKey)}(?=\\s|$)`, "ig");
+    return query.replace(removeRe, " ").trim().replace(/\s+/g, " ");
+  }
+  return setPackageFilterQuery(query, aliasKey);
+}
+
+/**
  * 从 `adb connect` 或一键转 Wi-Fi 的输出中提取已成功连接的设备序列号（如 `192.168.1.50:5555`）。
  * 若输出包含失败关键词则返回 `null`。
  */

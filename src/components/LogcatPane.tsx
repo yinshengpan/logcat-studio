@@ -12,7 +12,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Bookmark, BookmarkX, ChevronDown, ChevronUp, Crosshair, FileText, Loader2, SlidersHorizontal, Wifi, X } from "lucide-react";
-import { applyQuickLevelQuery, detectActiveQuickLevel } from "../utils/querySyntax";
+import {
+  applyQuickLevelQuery,
+  detectActiveQuickLevel,
+  setPackageFilterQuery,
+  togglePackageAliasQuery,
+} from "../utils/querySyntax";
 import {
   AppSettings,
   AutocompleteSuggestions,
@@ -1035,7 +1040,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       const pkg = await invoke<string>("get_foreground_package", {
         serial: pane.deviceSerial,
       });
-      onUpdatePane({ query: `package:${pkg}` });
+      onUpdatePane({ query: setPackageFilterQuery(pane.query, pkg) });
       showPaneToast(t.foregroundAppSet(pkg));
     } catch (e) {
       showPaneToast(t.toastActionFailed(String(e)));
@@ -1107,25 +1112,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     return null;
   }, [pane.query, aliases]);
 
-  /** 点击快捷别名芯片：若已存在则移除；否则替换掉其他已有别名 token 并在查询开头插入 `package:<alias>` */
+  /** 点击快捷别名芯片：若已存在则移除；否则互斥替换掉所有既有正向 `package:` / `pkg:` 并在开头插入 `package:<alias>` */
   const toggleQuickAlias = (aliasKey: string) => {
-    const token = `package:${aliasKey}`;
-    const hasExact = new RegExp(`(^|\\s)package:${aliasKey}(\\s|$)`, "i").test(pane.query);
-    if (hasExact) {
-      const cleaned = pane.query
-        .replace(new RegExp(`(^|\\s)package:${aliasKey}(?=\\s|$)`, "ig"), " ")
-        .trim()
-        .replace(/\s+/g, " ");
-      onUpdatePane({ query: cleaned });
-    } else {
-      // 互斥替换掉查询中已有的任意别名 token，再将新的 package:<alias> 拼接到最前面
-      let base = pane.query;
-      for (const k of Object.keys(aliases)) {
-        base = base.replace(new RegExp(`(^|\\s)package:${k}(?=\\s|$)`, "ig"), " ");
-      }
-      base = base.trim().replace(/\s+/g, " ");
-      onUpdatePane({ query: base ? `${token} ${base}` : token });
-    }
+    onUpdatePane({ query: togglePackageAliasQuery(pane.query, aliasKey) });
   };
 
   const setFormatting = (fmt: FormattingOptions) => {

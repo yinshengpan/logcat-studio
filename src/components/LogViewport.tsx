@@ -26,6 +26,7 @@ import {
 } from "../types";
 import { I18nMessages } from "../i18n";
 import { copyText } from "../utils/clipboard";
+import { setPackageFilterQuery } from "../utils/querySyntax";
 import { extractPackageHint, openStackLocation, STACK_LINK_RE } from "../utils/stackLink";
 import { ConfirmModal } from "./modals/ConfirmModal";
 import {
@@ -1450,7 +1451,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                   className="popup-item"
                   onClick={() => {
                     const p = contextMenu.entry.packageName || contextMenu.entry.processName;
-                    onUpdateQuery((q) => (q ? `${q.trim()} package:${p}` : `package:${p}`));
+                    onUpdateQuery((q) => setPackageFilterQuery(q, p));
                     setContextMenu(null);
                   }}
                 >

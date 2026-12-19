@@ -9,6 +9,8 @@ import {
   computeAutocomplete,
   detectActiveQuickLevel,
   extractConnectedWifiSerial,
+  setPackageFilterQuery,
+  togglePackageAliasQuery,
   tokenizeQueryForHighlight,
 } from "./querySyntax";
 
@@ -111,5 +113,27 @@ describe("querySyntax: quick levels and Wi-Fi serial", () => {
     expect(extractConnectedWifiSerial("cannot connect to 192.168.1.50:5555: Connection refused")).toBeNull();
     expect(extractConnectedWifiSerial("failed to connect to 192.168.1.50:5555")).toBeNull();
     expect(extractConnectedWifiSerial("unable to resolve host")).toBeNull();
+  });
+
+  it("replaces previous positive package filters when switching alias or package", () => {
+    expect(
+      togglePackageAliasQuery("package:com.google.android.googlequicksearchbox", "us")
+    ).toBe("package:us");
+    expect(
+      togglePackageAliasQuery(
+        "package:com.google.android.googlequicksearchbox level:error tag:Net -package:com.android.systemui",
+        "us"
+      )
+    ).toBe("package:us level:error tag:Net -package:com.android.systemui");
+    expect(togglePackageAliasQuery("package:a package:b tag:OkHttp", "us")).toBe(
+      "package:us tag:OkHttp"
+    );
+    expect(togglePackageAliasQuery('pkg=:foo package~:"^bar.*" level:warn', "us")).toBe(
+      "package:us level:warn"
+    );
+    expect(togglePackageAliasQuery("package:us level:error", "us")).toBe("level:error");
+    expect(setPackageFilterQuery("package:us level:warn", "com.demo.app")).toBe(
+      "package:com.demo.app level:warn"
+    );
   });
 });
