@@ -257,6 +257,28 @@ export interface FoldRule {
   enabled: boolean;
 }
 
+/** 日志关键词高亮规则定义 */
+export interface HighlightRule {
+  /** 规则唯一 ID */
+  id: string;
+  /** 匹配类型：精确 Tag、正文包含或正则表达式 */
+  kind: "tag" | "message_contains" | "regex";
+  /** 匹配模式字符串 */
+  pattern: string;
+  /** 命中行背景高亮色 */
+  bgColor: string;
+  /** 是否启用该规则 */
+  enabled: boolean;
+}
+
+/** 多选日志行统计与时间差（Δ Time）快照 */
+export interface SelectionInfo {
+  /** 选中的总行数 */
+  count: number;
+  /** 首尾行时间差（毫秒，绝对值） */
+  deltaMs: number;
+}
+
 /** 单个 Logcat 分屏窗格的运行时与持久化状态 */
 export interface PaneState {
   /** 窗格唯一 ID */
@@ -350,6 +372,12 @@ export interface AppSettings {
   projectRoot: string;
   /** R8/ProGuard mapping.txt 文件路径（用于混淆堆栈还原） */
   mappingPath: string;
+  /** 录屏可选分辨率（如 "720x1280"，留空为设备默认） */
+  recordSize?: string;
+  /** 录屏可选码率（Mbps，留空为设备默认 4Mbps） */
+  recordBitRateMb?: number;
+  /** 录屏期间是否临时开启系统「显示触摸点」 */
+  recordShowTouches?: boolean;
   /** 深色主题下的日志级别配色 */
   darkColors: LogColorScheme;
   /** 浅色主题下的日志级别配色 */
@@ -390,6 +418,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   externalEditorCmd: "code -g {file}:{line}",
   projectRoot: "",
   mappingPath: "",
+  recordSize: "",
+  recordBitRateMb: 4,
+  recordShowTouches: false,
   darkColors: DEFAULT_DARK_COLORS,
   lightColors: DEFAULT_LIGHT_COLORS,
 };
