@@ -181,16 +181,29 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings
 
 ### macOS 打包
 
+推荐直接使用一键打包脚本（会自动清理残留临时 DMG 挂载、处理偶发 `hdiutil` 占用重试，并归档至 `releases/`）：
+
 ```bash
-pnpm install
-npm run tauri build
+# 仅打包并归档 DMG 到 releases/
+npm run package:mac
+
+# 打包、归档并覆盖安装到 /Applications/Logcat Studio.app（自动验证内置 adb）
+npm run package:mac:install
 ```
 
-- 指定架构：`npm run tauri build -- --target aarch64-apple-darwin`（Apple Silicon）、`--target x86_64-apple-darwin`（Intel）或 `--target universal-apple-darwin`（Universal Binary，需先通过 `rustup target add` 安装双目标）。
+如需手动指定架构：
+
+```bash
+pnpm install
+npm run tauri build -- --target aarch64-apple-darwin   # Apple Silicon
+npm run tauri build -- --target x86_64-apple-darwin    # Intel
+npm run tauri build -- --target universal-apple-darwin # Universal Binary（需先安装双目标）
+```
+
 - 产物默认位于 `src-tauri/target/release/bundle/`（或 `src-tauri/target/<target>/release/bundle/`）：
   - `macos/Logcat Studio.app`
   - `dmg/Logcat Studio_<version>_<arch>.dmg`
-- 本地归档发布的安装包可统一放置于仓库根目录的 `releases/` 下（例如 `releases/Logcat Studio_0.1.0_aarch64.dmg`）。
+- 本地归档发布的安装包统一放置于仓库根目录的 `releases/` 下（已加入 `.gitignore`）。
 
 ### Windows 打包
 
@@ -204,6 +217,24 @@ npm run tauri build
   - `nsis/Logcat Studio_<version>_x64-setup.exe`
   - `msi/Logcat Studio_<version>_x64_en-US.msi`
 - **绿色便携模式**：将 `src-tauri/target/release/logcat-studio.exe` 与 `platform-tools/` 放入同一目录并放置空文件 `portable.flag`（或预先创建 `data/` 目录），应用会将配置与 WebView 数据保存在 `<exe_dir>/data/` 中随身携带。
+
+### 未签名安装包首次运行提示
+
+自用或内部分发尚未接入 Apple Developer ID 公证与 Windows 代码签名时，首次打开可能出现系统安全拦截：
+
+- **macOS**：若提示“无法验证开发者”或“应用已损坏”，请执行以下命令移除隔离属性后重试：
+  ```bash
+  xattr -cr "/Applications/Logcat Studio.app"
+  ```
+- **Windows**：若 SmartScreen 弹出“Windows 已保护你的电脑”，点击 **「更多信息」→「仍要运行」** 即可。
+
+### GitHub Actions 自动构建（macOS / Windows）
+
+仓库已内置 [`.github/workflows/build.yml`](.github/workflows/build.yml)：
+
+- **日常检查（`push` / `pull_request` 至 `main`）**：自动运行前端构建、`vitest`、`cargo test --lib` 与 `cargo clippy --all-targets -- -D warnings`。
+- **手动构建安装包（`workflow_dispatch`）**：在 GitHub 仓库的 **Actions → Build & Release → Run workflow** 中触发，可并行产出 `macos-arm64`、`macos-x64` 与 `windows-x64`（`.exe` / `.msi`）产物包，方便在无本地 Windows 环境时获取并实测 Windows 安装包。
+- **打 Tag 发布（`v*`）**：推送形如 `v0.1.0` 的标签后自动构建三端安装包，并创建带 Release Notes 的 **GitHub Release 草稿**。
 
 ### 发版前检查
 

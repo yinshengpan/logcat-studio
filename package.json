@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "package:mac": "bash scripts/package-macos.sh",
+    "package:mac:install": "bash scripts/package-macos.sh --install"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.15.3",
