@@ -4,7 +4,13 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { computeAutocomplete, tokenizeQueryForHighlight } from "./querySyntax";
+import {
+  applyQuickLevelQuery,
+  computeAutocomplete,
+  detectActiveQuickLevel,
+  extractConnectedWifiSerial,
+  tokenizeQueryForHighlight,
+} from "./querySyntax";
 
 // 测试基础查询高亮与包名别名补全行为
 describe("querySyntax", () => {
@@ -76,5 +82,34 @@ describe("querySyntax: pid / tid / buffer", () => {
     const items = computeAutocomplete("-buffer:r", 9, suggestions, {});
     expect(items.map((i) => i.label)).toEqual(["radio"]);
     expect(items[0].replaceStart).toBe("-buffer:".length);
+  });
+});
+
+// 测试快捷级别切换与 Wi-Fi ADB 输出序列号提取工具函数
+describe("querySyntax: quick levels and Wi-Fi serial", () => {
+  it("detects active quick level modes", () => {
+    expect(detectActiveQuickLevel("")).toBe("all");
+    expect(detectActiveQuickLevel("tag:Net level:w")).toBe("warn");
+    expect(detectActiveQuickLevel("level:warning")).toBe("warn");
+    expect(detectActiveQuickLevel("package:mine level:error")).toBe("error");
+    expect(detectActiveQuickLevel("is:crash tag:AndroidRuntime")).toBe("crash");
+  });
+
+  it("applies and toggles off quick level filters cleanly", () => {
+    expect(applyQuickLevelQuery("tag:Net", "warn")).toBe("tag:Net level:warn");
+    expect(applyQuickLevelQuery("tag:Net level:warn", "error")).toBe("tag:Net level:error");
+    expect(applyQuickLevelQuery("tag:Net level:error", "error", true)).toBe("tag:Net");
+    expect(applyQuickLevelQuery("is:crash tag:Net", "warn")).toBe("tag:Net level:warn");
+    expect(applyQuickLevelQuery("level:error tag:Net", "all")).toBe("tag:Net");
+    expect(applyQuickLevelQuery("package:mine", "crash")).toBe("package:mine is:crash");
+    expect(applyQuickLevelQuery("package:mine is:crash", "crash", true)).toBe("package:mine");
+  });
+
+  it("extracts connected Wi-Fi ADB serial and rejects error outputs", () => {
+    expect(extractConnectedWifiSerial("connected to 192.168.1.50:5555")).toBe("192.168.1.50:5555");
+    expect(extractConnectedWifiSerial("already connected to 10.0.0.8:5555\n")).toBe("10.0.0.8:5555");
+    expect(extractConnectedWifiSerial("cannot connect to 192.168.1.50:5555: Connection refused")).toBeNull();
+    expect(extractConnectedWifiSerial("failed to connect to 192.168.1.50:5555")).toBeNull();
+    expect(extractConnectedWifiSerial("unable to resolve host")).toBeNull();
   });
 });

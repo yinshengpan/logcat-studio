@@ -231,3 +231,86 @@ fn crash_summary_classifies_summarizes_and_collects() {
     assert_eq!(items[2].filtered_index, 3);
     assert!(items[2].summary.starts_with("Fatal signal 11"));
 }
+
+/// 测试意图：验证折叠分组支持展开（生成 1 条合成标题行 + N 条原始日志行）并支持再次收起。
+#[test]
+fn expand_and_collapse_fold_group_slots() {
+    let mut store = StreamStore::new("t".into(), false, 1024 * 1024);
+    for i in 0..3 {
+        let mut e = entry(i);
+        e.tag = "Net".into();
+        store.push_entry(e);
+    }
+    let fold_net = Some(vec![FoldRuleInput {
+        id: "f1".into(),
+        kind: "tag".into(),
+        pattern: "Net".into(),
+        enabled: true,
+    }]);
+    let mut cache = PaneCache::default();
+
+    // 默认折叠为 1 个槽位
+    let collapsed = evaluate_pane(
+        &mut cache,
+        &store,
+        &PackageAliasMap::new(),
+        0,
+        1_700_001_000,
+        "stream".to_string(),
+        String::new(),
+        false,
+        0,
+        None,
+        fold_net.clone(),
+        None,
+    );
+    assert_eq!(collapsed.filtered_count, 1);
+    assert_eq!(cache.display_slots.len(), 1);
+    assert_eq!(cache.display_slots[0].folded_count, 3);
+    assert!(!cache.display_slots[0].folded_expanded);
+    let first_id = cache.display_slots[0].entry_id;
+
+    // 展开后应为 1 个合成标题行 + 3 条原始日志行
+    let expanded = evaluate_pane(
+        &mut cache,
+        &store,
+        &PackageAliasMap::new(),
+        0,
+        1_700_001_000,
+        "stream".to_string(),
+        String::new(),
+        false,
+        0,
+        None,
+        fold_net.clone(),
+        Some(vec![first_id]),
+    );
+    assert_eq!(expanded.filtered_count, 4);
+    assert_eq!(cache.display_slots.len(), 4);
+    assert_eq!(cache.display_slots[0].folded_count, 3);
+    assert!(cache.display_slots[0].folded_label.is_some());
+    assert!(cache.display_slots[0].folded_expanded);
+    for k in 1..4 {
+        assert!(cache.display_slots[k].folded_label.is_none());
+        assert!(!cache.display_slots[k].folded_expanded);
+    }
+
+    // 再次收起后应恢复为 1 个折叠槽位
+    let recollapsed = evaluate_pane(
+        &mut cache,
+        &store,
+        &PackageAliasMap::new(),
+        0,
+        1_700_001_000,
+        "stream".to_string(),
+        String::new(),
+        false,
+        0,
+        None,
+        fold_net,
+        None,
+    );
+    assert_eq!(recollapsed.filtered_count, 1);
+    assert_eq!(cache.display_slots[0].folded_count, 3);
+    assert!(!cache.display_slots[0].folded_expanded);
+}

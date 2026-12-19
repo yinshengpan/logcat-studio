@@ -38,7 +38,7 @@ interface PackageAliasesModalProps {
  * @param props.onApplyAliasFilter 保存并应用别名筛选回调
  * @param props.onClose 关闭弹窗回调
  */
-export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
+export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.memo(({
   t,
   aliases,
   activeDevice,
@@ -135,7 +135,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
             {t.aliasesModalDesc}
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "210px 1fr", gap: 12, minHeight: 330 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "210px minmax(0, 1fr)", gap: 12, minHeight: 330 }}>
             {/* 左侧别名列表面板 */}
             <div
               style={{
@@ -144,6 +144,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
                 display: "flex",
                 flexDirection: "column",
                 overflow: "hidden",
+                minWidth: 0,
               }}
             >
               <div
@@ -214,6 +215,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
                 flexDirection: "column",
                 gap: 8,
                 overflow: "hidden",
+                minWidth: 0,
               }}
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -237,7 +239,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
               <div style={{ display: "flex", gap: 6 }}>
                 <input
                   className="ij-input mono"
-                  style={{ flex: 1 }}
+                  style={{ flex: 1, minWidth: 0 }}
                   placeholder={t.addPkgPlaceholder}
                   value={manualPkgInput}
                   onChange={(e) => setManualPkgInput(e.target.value)}
@@ -283,12 +285,23 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
                         background: "var(--accent-soft)",
                         color: "var(--accent)",
                         fontSize: 11.5,
+                        maxWidth: "100%",
                       }}
                     >
-                      {pkg}
+                      <span
+                        title={pkg}
+                        style={{
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          minWidth: 0,
+                        }}
+                      >
+                        {pkg}
+                      </span>
                       <X
                         size={12}
-                        style={{ cursor: "pointer" }}
+                        style={{ cursor: "pointer", flexShrink: 0 }}
                         onClick={() => togglePackageInSelected(pkg)}
                       />
                     </span>
@@ -302,7 +315,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <input
                   className="ij-input"
-                  style={{ flex: 1, height: 24 }}
+                  style={{ flex: 1, minWidth: 0, height: 24 }}
                   placeholder={t.searchDevicePkgs}
                   value={pkgSearch}
                   onChange={(e) => setPkgSearch(e.target.value)}
@@ -330,14 +343,26 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
                     <label
                       key={pkg}
                       className="popup-item"
-                      style={{ justifyContent: "flex-start", gap: 8 }}
+                      style={{ justifyContent: "flex-start", gap: 8, minWidth: 0 }}
                     >
                       <input
                         type="checkbox"
+                        style={{ flexShrink: 0 }}
                         checked={checked}
                         onChange={() => togglePackageInSelected(pkg)}
                       />
-                      <span className="mono" style={{ fontSize: 11.5 }}>
+                      <span
+                        className="mono"
+                        title={pkg}
+                        style={{
+                          fontSize: 11.5,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          flex: 1,
+                          minWidth: 0,
+                        }}
+                      >
                         {pkg}
                       </span>
                     </label>
@@ -370,4 +395,6 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = ({
       </div>
     </div>
   );
-};
+});
+
+PackageAliasesModal.displayName = "PackageAliasesModal";

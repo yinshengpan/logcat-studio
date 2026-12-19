@@ -308,6 +308,7 @@ pub(super) fn evaluate_pane(
                     entry_id: eid,
                     folded_count: 1,
                     folded_label: None,
+                    folded_expanded: false,
                 });
             }
         } else {
@@ -318,33 +319,27 @@ pub(super) fn evaluate_pane(
                     entry_id: eid,
                     folded_count: 1,
                     folded_label: None,
+                    folded_expanded: false,
                 });
             }
         }
-    } else if !slots_dirty && !folds_changed && front_evicted_raw == 0 {
-        // 启用折叠且仅尾部追加新日志时，直接对新增的 matched_ids[new_start..] 执行 O(新增量) 增量合并
+    } else if !slots_dirty && !folds_changed && front_evicted_raw == 0 && expanded_set.is_empty() {
+        // 启用折叠且仅尾部追加新日志（且无展开组）时，直接对新增的 matched_ids[new_start..] 执行 O(新增量) 增量合并
         slots_changed = cache.matched_ids.len() > new_start;
         for &eid in cache.matched_ids.range(new_start..) {
             let Some(entry) = store.get_by_id(eid) else {
                 continue;
             };
             if let Some(label) = match_fold_rule(entry, compiled_folds) {
-                if expanded_set.contains(&eid) {
-                    cache.display_slots.push_back(DisplaySlot {
-                        entry_id: eid,
-                        folded_count: 1,
-                        folded_label: None,
-                    });
-                } else if let Some(last_slot) = cache.display_slots.back_mut() {
-                    if last_slot.folded_label.as_deref() == Some(label)
-                        && !expanded_set.contains(&last_slot.entry_id)
-                    {
+                if let Some(last_slot) = cache.display_slots.back_mut() {
+                    if last_slot.folded_label.as_deref() == Some(label) {
                         last_slot.folded_count += 1;
                     } else {
                         cache.display_slots.push_back(DisplaySlot {
                             entry_id: eid,
                             folded_count: 1,
                             folded_label: Some(label.to_string()),
+                            folded_expanded: false,
                         });
                     }
                 } else {
@@ -352,6 +347,7 @@ pub(super) fn evaluate_pane(
                         entry_id: eid,
                         folded_count: 1,
                         folded_label: Some(label.to_string()),
+                        folded_expanded: false,
                     });
                 }
             } else {
@@ -359,6 +355,7 @@ pub(super) fn evaluate_pane(
                     entry_id: eid,
                     folded_count: 1,
                     folded_label: None,
+                    folded_expanded: false,
                 });
             }
         }
@@ -373,23 +370,10 @@ pub(super) fn evaluate_pane(
                 continue;
             };
             if let Some(label) = match_fold_rule(entry, compiled_folds) {
-                // 用户显式展开的条目单独成行展示，不并入相邻折叠组
-                if expanded_set.contains(&eid) {
-                    cache.display_slots.push_back(DisplaySlot {
-                        entry_id: eid,
-                        folded_count: 1,
-                        folded_label: None,
-                    });
-                    i += 1;
-                    continue;
-                }
-                // 向后合并连续命中同一折叠标签且未被展开的条目为单个折叠槽位
+                // 向后合并连续命中同一折叠标签的条目，得到完整分组区间 [i, j)
                 let mut j = i + 1;
                 while j < len {
                     let next_id = cache.matched_ids[j];
-                    if expanded_set.contains(&next_id) {
-                        break;
-                    }
                     if let Some(next_entry) = store.get_by_id(next_id)
                         && match_fold_rule(next_entry, compiled_folds) == Some(label) {
                             j += 1;
@@ -398,17 +382,37 @@ pub(super) fn evaluate_pane(
                     break;
                 }
                 let run_len = j - i;
-                cache.display_slots.push_back(DisplaySlot {
-                    entry_id: eid,
-                    folded_count: run_len,
-                    folded_label: Some(label.to_string()),
-                });
+                if expanded_set.contains(&eid) {
+                    // 展开状态：先插入可点击再次收起的合成标题行，再逐行输出组内原始日志
+                    cache.display_slots.push_back(DisplaySlot {
+                        entry_id: eid,
+                        folded_count: run_len,
+                        folded_label: Some(label.to_string()),
+                        folded_expanded: true,
+                    });
+                    for k in i..j {
+                        cache.display_slots.push_back(DisplaySlot {
+                            entry_id: cache.matched_ids[k],
+                            folded_count: 1,
+                            folded_label: None,
+                            folded_expanded: false,
+                        });
+                    }
+                } else {
+                    cache.display_slots.push_back(DisplaySlot {
+                        entry_id: eid,
+                        folded_count: run_len,
+                        folded_label: Some(label.to_string()),
+                        folded_expanded: false,
+                    });
+                }
                 i = j;
             } else {
                 cache.display_slots.push_back(DisplaySlot {
                     entry_id: eid,
                     folded_count: 1,
                     folded_label: None,
+                    folded_expanded: false,
                 });
                 i += 1;
             }
@@ -512,6 +516,7 @@ pub(super) fn evaluate_pane(
                 entry,
                 folded_count: slot.folded_count,
                 folded_label: slot.folded_label.clone(),
+                folded_expanded: slot.folded_expanded,
             })
         })
         .collect();
@@ -578,6 +583,7 @@ pub async fn get_pane_slice(
                 entry: e.clone(),
                 folded_count: slot.folded_count,
                 folded_label: slot.folded_label.clone(),
+                folded_expanded: slot.folded_expanded,
             });
         }
     }
@@ -671,12 +677,17 @@ pub async fn find_in_pane(
     let Some(store_arc) = store_opt else {
         return Ok(Vec::new());
     };
-    // 拷贝当前展示槽位 ID 后立即释放 pane_caches 锁，避免正则编译或扫描期间长期占用缓存锁
-    let ids: Vec<u64> = {
+    // 拷贝当前展示槽位 ID 及展开标题标记后立即释放 pane_caches 锁，避免正则编译或扫描期间长期占用缓存锁
+    let ids: Vec<(u64, bool)> = {
         let caches = state.pane_caches.lock().await;
         caches
             .get(&pane_id)
-            .map(|c| c.display_slots.iter().map(|s| s.entry_id).collect())
+            .map(|c| {
+                c.display_slots
+                    .iter()
+                    .map(|s| (s.entry_id, s.folded_expanded))
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let re = if is_regex {
@@ -693,7 +704,10 @@ pub async fn find_in_pane(
 
     let store = store_arc.lock().await;
     let mut hits = Vec::new();
-    for (idx, eid) in ids.iter().enumerate() {
+    for (idx, (eid, is_expanded_header)) in ids.iter().enumerate() {
+        if *is_expanded_header {
+            continue;
+        }
         if let Some(entry) = store.get_by_id(*eid) {
             let matched = if let Some(ref r) = re {
                 r.is_match(&entry.message) || r.is_match(&entry.tag) || r.is_match(&entry.package_name)
@@ -874,6 +888,9 @@ pub async fn resolve_entry_indices(
     };
     let mut out = Vec::with_capacity(targets.len());
     for (idx, slot) in cache.display_slots.iter().enumerate() {
+        if slot.folded_expanded {
+            continue;
+        }
         if targets.contains(&slot.entry_id) {
             out.push((slot.entry_id, idx));
             if out.len() == targets.len() {

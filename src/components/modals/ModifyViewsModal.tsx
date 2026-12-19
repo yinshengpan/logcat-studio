@@ -27,7 +27,7 @@ interface ModifyViewsModalProps {
  * @param props.onApply 应用配置的回调
  * @param props.onClose 关闭弹窗的回调
  */
-export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = ({
+export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
   t,
   formatting,
   onApply,
@@ -251,4 +251,6 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = ({
       </div>
     </div>
   );
-};
+});
+
+ModifyViewsModal.displayName = "ModifyViewsModal";

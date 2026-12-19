@@ -10,16 +10,17 @@ mod retrace;
 mod session;
 
 use session::{
-    clear_stream_buffer, copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_project_packages,
-    dispose_panes, export_pane_logs, load_mapping_file, retrace_text,
-    find_in_pane, find_index_by_timestamp, find_next_stacktrace, get_adb_status,
-    get_autocomplete_suggestions, get_foreground_package, get_installed_packages,
+    cleanup_screen_records_on_exit, clear_stream_buffer, copy_base64_png_to_clipboard,
+    copy_text_to_clipboard, detect_project_packages, dispose_panes, export_pane_logs,
+    find_in_pane, find_index_by_timestamp, find_next_stacktrace, finish_screen_record,
+    get_adb_status, get_autocomplete_suggestions, get_foreground_package, get_installed_packages,
     get_latest_entry_id, get_pane_crashes, get_pane_slice, import_logcat_file,
-    list_connected_devices, list_mdns_devices, open_in_external_editor, process_debug_action,
-    read_text_file, remove_offline_device, resolve_entry_indices, restart_device_stream, save_base64_png, set_adb_path,
-    set_max_buffer_mb, set_package_aliases, start_device_stream, start_device_watcher,
-    start_screen_record, stop_screen_record, switch_usb_to_wifi, sync_pane_query,
-    take_device_screenshot, wifi_adb_connect, wifi_adb_pair, write_text_file, AppState,
+    list_connected_devices, list_mdns_devices, load_mapping_file, open_in_external_editor,
+    process_debug_action, read_text_file, remove_offline_device, resolve_entry_indices,
+    restart_device_stream, retrace_text, save_base64_png, set_adb_path, set_max_buffer_mb,
+    set_package_aliases, start_device_stream, start_device_watcher, start_screen_record,
+    stop_screen_record, switch_usb_to_wifi, sync_pane_query, take_device_screenshot,
+    wifi_adb_connect, wifi_adb_pair, write_text_file, AppState,
 };
 #[cfg(target_os = "macos")]
 use tauri::menu::{MenuBuilder, SubmenuBuilder};
@@ -179,6 +180,7 @@ pub fn run() {
             copy_base64_png_to_clipboard,
             copy_text_to_clipboard,
             start_screen_record,
+            finish_screen_record,
             stop_screen_record,
         ])
         .build(tauri::generate_context!())
@@ -196,11 +198,7 @@ pub fn run() {
                             }
                     }
                 }
-                if let Ok(mut recs) = state.screen_records.try_lock() {
-                    for (_, mut session) in recs.drain() {
-                        let _ = session.child.start_kill();
-                    }
-                }
+                cleanup_screen_records_on_exit(&state);
             }
         });
 }

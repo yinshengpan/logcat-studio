@@ -185,6 +185,9 @@ pub struct DisplayRow {
     pub folded_count: usize,
     /// 折叠组展示标签（例如命中的折叠规则名称或摘要）
     pub folded_label: Option<String>,
+    /// 当为已展开折叠组的合成标题行时为 `true`
+    #[serde(default)]
+    pub folded_expanded: bool,
 }
 
 /// 滚动条小地图（Minimap / Gutter）上的异常标记刻度。

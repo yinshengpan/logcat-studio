@@ -21,6 +21,7 @@ import {
   MarkerTick,
   PackageAliases,
   SelectionInfo,
+  STANDARD_FORMATTING,
 } from "../types";
 import { I18nMessages } from "../i18n";
 import { copyText } from "../utils/clipboard";
@@ -118,6 +119,8 @@ interface LogViewportProps {
   bookmarkIndices?: number[];
   /** 切换某条日志的书签状态 */
   onToggleBookmark?: (entryId: number) => void;
+  /** 一键清空全部书签 */
+  onClearBookmarks?: () => void;
   /** 选中行变化回调（用于详情检查器与状态栏 Δ Time 测量） */
   onSelectionChange?: (entry: LogEntry | null, info: SelectionInfo | null) => void;
   /** 双击某条日志打开详情检查器 */
@@ -192,6 +195,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   bookmarkedIds = [],
   bookmarkIndices = [],
   onToggleBookmark,
+  onClearBookmarks,
   onSelectionChange,
   onOpenDetail,
   adbReady = true,
@@ -437,9 +441,13 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     }
 
     if (rows.length === 0) return;
-    const text = rows.map((r) => formatLogEntryAsText(r.entry, formatting)).join("\n");
+    const text = rows
+      .filter((r) => !r.foldedExpanded)
+      .map((r) => formatLogEntryAsText(r.entry, formatting))
+      .join("\n");
+    if (!text) return;
     await copyText(text);
-    showToast(t.toastCopiedLines(rows.length));
+    showToast(t.toastCopiedLines(rows.filter((r) => !r.foldedExpanded).length));
   }, [selectedRange, streamKey, paneId, formatting, t]);
 
   // 预编译已启用的关键词高亮规则，避免逐行渲染重复构造 RegExp
@@ -848,7 +856,12 @@ export const LogViewport: React.FC<LogViewportProps> = ({
               {padOrTruncate(t.colTag, formatting.tagWidth)}
               <span
                 className="col-resizer"
+                title={t.doubleClickResetColWidth}
                 onMouseDown={(e) => startResizeCol("tag", formatting.tagWidth, e)}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  onUpdateFormatting({ tagWidth: STANDARD_FORMATTING.tagWidth });
+                }}
               />
             </span>
           )}
@@ -857,7 +870,12 @@ export const LogViewport: React.FC<LogViewportProps> = ({
               {padOrTruncate(t.colPackage, formatting.packageWidth)}
               <span
                 className="col-resizer"
+                title={t.doubleClickResetColWidth}
                 onMouseDown={(e) => startResizeCol("package", formatting.packageWidth, e)}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  onUpdateFormatting({ packageWidth: STANDARD_FORMATTING.packageWidth });
+                }}
               />
             </span>
           )}
@@ -961,13 +979,14 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                 const prevEntry = prevRow?.entry;
 
                 if (displayRow.foldedLabel) {
-                  // 折叠分组摘要行：点击后通知父组件展开该分组
+                  // 折叠分组摘要行（支持展开与再次收起）
+                  const isExpandedHeader = Boolean(displayRow.foldedExpanded);
                   return (
                     <div
                       key={vItem.key}
                       data-index={vItem.index}
                       ref={virtualizer.measureElement}
-                      className="log-row folded-row"
+                      className={`log-row folded-row ${isExpandedHeader ? "expanded" : ""}`}
                       style={{
                         position: "absolute",
                         top: 0,
@@ -977,11 +996,13 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                       }}
                       onClick={() => onToggleFoldGroup(entry.id)}
                     >
-                      {t.foldedGroupText(
-                        displayRow.foldedLabel,
-                        displayRow.foldedCount,
-                        `${entry.tag}: ${entry.message.slice(0, 90)}`
-                      )}
+                      {isExpandedHeader
+                        ? t.expandedGroupText(displayRow.foldedLabel, displayRow.foldedCount)
+                        : t.foldedGroupText(
+                            displayRow.foldedLabel,
+                            displayRow.foldedCount,
+                            `${entry.tag}: ${entry.message.slice(0, 90)}`
+                          )}
                     </div>
                   );
                 }
@@ -1072,7 +1093,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                     key={vItem.key}
                     data-index={vItem.index}
                     ref={virtualizer.measureElement}
-                    className={`log-row ${isRowSelected ? "selected" : ""}`}
+                    className={`log-row ${isRowSelected ? "selected" : ""} ${isBookmarked ? "bookmarked" : ""}`}
                     style={{
                       position: "absolute",
                       top: 0,
@@ -1455,6 +1476,17 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                 {bookmarkSet.has(contextMenu.entry.id)
                   ? t.ctxRemoveBookmark
                   : t.ctxToggleBookmark}
+              </div>
+            )}
+            {onClearBookmarks && bookmarkedIds.length > 0 && (
+              <div
+                className="popup-item"
+                onClick={() => {
+                  onClearBookmarks();
+                  setContextMenu(null);
+                }}
+              >
+                {t.ctxClearBookmarks(bookmarkedIds.length)}
               </div>
             )}
 

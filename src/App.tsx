@@ -40,6 +40,7 @@ import { formatBytes } from "./utils/formatters";
 import { MINE_ROOT_STORAGE_KEY, mergeMineAlias, shouldDetectMine } from "./utils/aliases";
 import { IS_MAC } from "./utils/platform";
 import { sanitizeImportedConfig } from "./utils/configBackup";
+import { applyQuickLevelQuery } from "./utils/querySyntax";
 import {
   collectPaneIds,
   makeLocalId as makeId,
@@ -191,6 +192,23 @@ export function App() {
   const [tabCtxMenu, setTabCtxMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [appToast, setAppToast] = useState<string | null>(null);
+  const appToastTimerRef = useRef<number | null>(null);
+  const showAppToast = useCallback((msg: string, ms = 3000) => {
+    setAppToast(msg);
+    if (appToastTimerRef.current !== null) window.clearTimeout(appToastTimerRef.current);
+    appToastTimerRef.current = window.setTimeout(() => {
+      appToastTimerRef.current = null;
+      setAppToast(null);
+    }, ms);
+  }, []);
+  useEffect(
+    () => () => {
+      if (appToastTimerRef.current !== null) window.clearTimeout(appToastTimerRef.current);
+    },
+    []
+  );
+  const [configImportRevision, setConfigImportRevision] = useState(0);
+  const [devicesLoaded, setDevicesLoaded] = useState(false);
   const [tabs, setTabs] = useState<LogcatTab[]>(initial.tabs);
   const [panes, setPanes] = useState<Record<string, PaneState>>(initial.panes);
   const [activeTabId, setActiveTabId] = useState<string>(initial.activeTabId);
@@ -266,8 +284,7 @@ export function App() {
       .catch((e) => {
         if (!cancelled) {
           setMappingInfo(null);
-          setAppToast(t.toastActionFailed(`mapping.txt: ${String(e)}`));
-          window.setTimeout(() => setAppToast(null), 4000);
+          showAppToast(t.toastActionFailed(`mapping.txt: ${String(e)}`), 4000);
         }
       });
     return () => {
@@ -380,15 +397,56 @@ export function App() {
   // 启动时主动拉取一次已连接设备，并监听后端推送的 devices-changed 事件保持列表实时更新
   useEffect(() => {
     invoke<DeviceInfo[]>("list_connected_devices")
-      .then(setDevices)
-      .catch(() => {});
+      .then((list) => {
+        setDevices(list);
+        setDevicesLoaded(true);
+      })
+      .catch(() => {
+        setDevicesLoaded(true);
+      });
     const unlisten = listen<DeviceInfo[]>("devices-changed", (ev) => {
       setDevices(ev.payload);
+      setDevicesLoaded(true);
     });
     return () => {
       unlisten.then((fn) => fn());
     };
   }, []);
+
+  // 当设备列表变化（如移除离线文件）后，同步复位所有引用失效 offline://N 的窗格
+  useEffect(() => {
+    if (!devicesLoaded) return;
+    const validSet = new Set(devices.map((d) => d.serial));
+    const fallback = devices.find((d) => d.state === "device")?.serial || devices[0]?.serial || "";
+    const resetToEmptyIds: string[] = [];
+    setPanes((prev) => {
+      let changed = false;
+      const next: Record<string, PaneState> = {};
+      for (const [id, p] of Object.entries(prev)) {
+        if (p.deviceSerial.startsWith("offline://") && !validSet.has(p.deviceSerial)) {
+          changed = true;
+          if (!fallback) resetToEmptyIds.push(id);
+          next[id] = {
+            ...p,
+            deviceSerial: fallback,
+            minEntryId: 0,
+            isPaused: false,
+            pausedMaxId: null,
+          };
+        } else {
+          next[id] = p;
+        }
+      }
+      return changed ? next : prev;
+    });
+    if (resetToEmptyIds.length > 0) {
+      setPaneStats((prev) => {
+        const copy = { ...prev };
+        for (const id of resetToEmptyIds) delete copy[id];
+        return copy;
+      });
+    }
+  }, [devices, devicesLoaded]);
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) || tabs[0],
@@ -702,8 +760,6 @@ export function App() {
     tabs,
     activeTab,
     activePane,
-    paneStats,
-    settings.clearDeviceOnClear,
     createNewTab,
     closeTab,
     closeSplitPane,
@@ -765,9 +821,13 @@ export function App() {
           setIsDraggingFile(false);
         } else if (ev.payload.type === "drop") {
           setIsDraggingFile(false);
-          const paths = ev.payload.paths.filter((p) =>
+          const droppedPaths = ev.payload.paths;
+          const paths = droppedPaths.filter((p) =>
             /\.(logcat|json|txt|log)$/i.test(p)
           );
+          if (droppedPaths.length > 0 && paths.length < droppedPaths.length) {
+            showAppToast(t.toastUnsupportedDropFile, 3500);
+          }
           for (const p of paths) {
             try {
               const [, serial, filterHint] = await invoke<[DeviceInfo, string, string | null]>(
@@ -776,8 +836,7 @@ export function App() {
               );
               createNewTab(serial, filterHint || "", undefined);
             } catch (e) {
-              setAppToast(t.toastActionFailed(String(e)));
-              window.setTimeout(() => setAppToast(null), 3500);
+              showAppToast(t.toastActionFailed(String(e)), 3500);
             }
           }
         }
@@ -789,7 +848,7 @@ export function App() {
     return () => {
       if (unlisten) unlisten();
     };
-  }, [createNewTab, t]);
+  }, [createNewTab, showAppToast, t]);
 
   // 快捷导出/导入 JSON 配置备份（别名、折叠规则、高亮规则、收藏筛选与设置）
   const handleExportConfig = async () => {
@@ -812,11 +871,9 @@ export function App() {
         2
       );
       await invoke("write_text_file", { filePath: path, content });
-      setAppToast(t.configExportedToast);
-      window.setTimeout(() => setAppToast(null), 2500);
+      showAppToast(t.configExportedToast, 2500);
     } catch (e) {
-      setAppToast(t.toastActionFailed(String(e)));
-      window.setTimeout(() => setAppToast(null), 3500);
+      showAppToast(t.toastActionFailed(String(e)), 3500);
     }
   };
 
@@ -850,19 +907,18 @@ export function App() {
           return Array.from(map.values()).slice(0, 60);
         });
       }
+      setConfigImportRevision((v) => v + 1);
       const notice =
         parsed.skippedSensitiveKeys.length > 0
           ? t.configSkippedSensitiveNotice(parsed.skippedSensitiveKeys.join(", "))
           : t.configImportedToast;
-      setAppToast(notice);
-      window.setTimeout(() => setAppToast(null), 3500);
+      showAppToast(notice, 3500);
     } catch (e) {
-      setAppToast(t.toastActionFailed(String(e)));
-      window.setTimeout(() => setAppToast(null), 3500);
+      showAppToast(t.toastActionFailed(String(e)), 3500);
     }
   };
 
-  // 通过 ref + 稳定回调包裹设置弹窗入参，避免日志实时流触发 App 高频重渲染时穿透至 SettingsModal
+  // 通过 ref + 稳定回调包裹弹窗入参，避免日志实时流触发 App 高频重渲染时穿透至 memo 弹窗
   const configActionsRef = useRef({
     exportConfig: handleExportConfig,
     importConfig: handleImportConfig,
@@ -871,9 +927,133 @@ export function App() {
     exportConfig: handleExportConfig,
     importConfig: handleImportConfig,
   };
+  const devicesRef = useRef(devices);
+  devicesRef.current = devices;
+  const activePaneIdRef = useRef<string | undefined>(activePane?.id);
+  activePaneIdRef.current = activePane?.id;
+  const modifyViewsPaneIdRef = useRef<string | null>(modifyViewsPaneId);
+  modifyViewsPaneIdRef.current = modifyViewsPaneId;
+  const tRef = useRef(t);
+  tRef.current = t;
+
   const handleExportConfigStable = useCallback(() => configActionsRef.current.exportConfig(), []);
   const handleImportConfigStable = useCallback(() => configActionsRef.current.importConfig(), []);
   const handleCloseSettings = useCallback(() => setShowSettingsModal(false), []);
+  const handleCloseAliases = useCallback(() => setShowAliasesModal(false), []);
+  const handleCloseWifi = useCallback(() => setShowWifiModal(false), []);
+  const handleCloseModifyViews = useCallback(() => setModifyViewsPaneId(null), []);
+  const handleApplyModifyViews = useCallback(
+    (fmt: PaneState["formatting"]) => {
+      const pid = modifyViewsPaneIdRef.current;
+      if (pid) updatePane(pid, { formatting: fmt });
+    },
+    [updatePane]
+  );
+  const handleApplyAliasFilter = useCallback(
+    (aliasKey: string) => {
+      const pid = activePaneIdRef.current;
+      if (pid) updatePane(pid, { query: `package:${aliasKey}` });
+    },
+    [updatePane]
+  );
+  const handleRefreshDevices = useCallback(async () => {
+    try {
+      const list = await invoke<DeviceInfo[]>("list_connected_devices");
+      setDevices(list);
+      setDevicesLoaded(true);
+      return list;
+    } catch {
+      return devicesRef.current;
+    }
+  }, []);
+  const handleSelectWifiDevice = useCallback(
+    async (serial: string) => {
+      try {
+        const list = await invoke<DeviceInfo[]>("list_connected_devices");
+        setDevices(list);
+        setDevicesLoaded(true);
+      } catch {
+        // 忽略刷新异常，仍尝试切换目标序列号
+      }
+      const pid = activePaneIdRef.current;
+      if (pid) {
+        updatePane(pid, {
+          deviceSerial: serial,
+          minEntryId: 0,
+          isPaused: false,
+          pausedMaxId: null,
+        });
+      }
+      setShowWifiModal(false);
+    },
+    [updatePane]
+  );
+  const handleRemoveOfflineDevice = useCallback(
+    async (serialToRemove: string) => {
+      try {
+        await invoke("remove_offline_device", { serial: serialToRemove });
+        const remaining = devicesRef.current.filter((d) => d.serial !== serialToRemove);
+        const fallback =
+          remaining.find((d) => d.state === "device")?.serial || remaining[0]?.serial || "";
+        const affectedIds: string[] = [];
+        setPanes((prev) => {
+          let changed = false;
+          const next: Record<string, PaneState> = {};
+          for (const [id, p] of Object.entries(prev)) {
+            if (p.deviceSerial === serialToRemove) {
+              changed = true;
+              affectedIds.push(id);
+              next[id] = {
+                ...p,
+                deviceSerial: fallback,
+                minEntryId: 0,
+                isPaused: false,
+                pausedMaxId: null,
+              };
+            } else {
+              next[id] = p;
+            }
+          }
+          return changed ? next : prev;
+        });
+        if (!fallback && affectedIds.length > 0) {
+          setPaneStats((prev) => {
+            const copy = { ...prev };
+            for (const id of affectedIds) delete copy[id];
+            return copy;
+          });
+        }
+      } catch (e) {
+        showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+      }
+    },
+    [showAppToast]
+  );
+  const handleReportStats = useCallback(
+    (paneId: string, evalRes: QueryEvalResult, sk: string) => {
+      setPaneStats((prev) => {
+        const cur = prev[paneId];
+        if (
+          cur &&
+          cur.streamKey === sk &&
+          cur.evalRes.filteredCount === evalRes.filteredCount &&
+          cur.evalRes.totalBuffered === evalRes.totalBuffered &&
+          cur.evalRes.errorCount === evalRes.errorCount &&
+          cur.evalRes.warnCount === evalRes.warnCount &&
+          cur.evalRes.bufferBytes === evalRes.bufferBytes &&
+          cur.evalRes.queryName === evalRes.queryName
+        ) {
+          return prev;
+        }
+        return { ...prev, [paneId]: { evalRes, streamKey: sk } };
+      });
+    },
+    []
+  );
+  const aliasesActiveDevice = useMemo(
+    () => devices.find((d) => d.serial === activePane?.deviceSerial),
+    [devices, activePane?.deviceSerial]
+  );
 
   const activeStats = activePane ? paneStats[activePane.id]?.evalRes : undefined;
   const activeSelInfo = activePane ? paneSelections[activePane.id] : null;
@@ -1132,12 +1312,8 @@ export function App() {
                   onImportedFileDevice={(serial, filterHint) =>
                     createNewTab(serial, filterHint || "", undefined)
                   }
-                  onReportStats={(pid, evalRes, sk) =>
-                    setPaneStats((prev) => ({
-                      ...prev,
-                      [pid]: { evalRes, streamKey: sk },
-                    }))
-                  }
+                  onRemoveOfflineDevice={handleRemoveOfflineDevice}
+                  onReportStats={handleReportStats}
                   timelineSyncEnabled={timelineSyncEnabled}
                   timelineSyncTarget={timelineSyncTarget}
                   onEmitTimelineAnchor={(timestampSec, timestampNanos) =>
@@ -1171,7 +1347,11 @@ export function App() {
       {/* 底部状态栏（显示 ADB 状态、在线设备数、R8 Mapping 及当前聚焦窗格日志统计） */}
       <div className="app-statusbar">
         <div className="status-group">
-          <span>
+          <span
+            className="status-action"
+            title={t.settingsTitle}
+            onClick={() => setShowSettingsModal(true)}
+          >
             <span className={`status-dot ${adbPathResolved ? "ok" : "err"}`} />
             {adbPathResolved ? t.adbReady : t.adbNotFound}
           </span>
@@ -1209,8 +1389,32 @@ export function App() {
                   activeStats.totalBuffered.toLocaleString()
                 )}
               </span>
-              <span style={{ color: "#f75464" }}>E: {activeStats.errorCount}</span>
-              <span style={{ color: "#e2a83b" }}>W: {activeStats.warnCount}</span>
+              <span
+                className="status-action"
+                style={{ color: "#f75464" }}
+                title={t.statusClickFilterTip("E+")}
+                onClick={() =>
+                  activePane &&
+                  updatePane(activePane.id, {
+                    query: applyQuickLevelQuery(activePane.query, "error", true),
+                  })
+                }
+              >
+                E: {activeStats.errorCount}
+              </span>
+              <span
+                className="status-action"
+                style={{ color: "#e2a83b" }}
+                title={t.statusClickFilterTip("W+")}
+                onClick={() =>
+                  activePane &&
+                  updatePane(activePane.id, {
+                    query: applyQuickLevelQuery(activePane.query, "warn", true),
+                  })
+                }
+              >
+                W: {activeStats.warnCount}
+              </span>
               <span>
                 {t.bufferStats(formatBytes(activeStats.bufferBytes), settings.maxBufferMb)}
               </span>
@@ -1245,8 +1449,8 @@ export function App() {
         <ModifyViewsModal
           t={t}
           formatting={panes[modifyViewsPaneId].formatting}
-          onApply={(fmt) => updatePane(modifyViewsPaneId, { formatting: fmt })}
-          onClose={() => setModifyViewsPaneId(null)}
+          onApply={handleApplyModifyViews}
+          onClose={handleCloseModifyViews}
         />
       )}
 
@@ -1254,14 +1458,11 @@ export function App() {
         <PackageAliasesModal
           t={t}
           aliases={aliases}
-          activeDevice={devices.find((d) => d.serial === activePane?.deviceSerial)}
+          activeDevice={aliasesActiveDevice}
           seenPackages={seenPackages}
           onSave={setAliases}
-          onApplyAliasFilter={(aliasKey) => {
-            if (!activePane) return;
-            updatePane(activePane.id, { query: `package:${aliasKey}` });
-          }}
-          onClose={() => setShowAliasesModal(false)}
+          onApplyAliasFilter={handleApplyAliasFilter}
+          onClose={handleCloseAliases}
         />
       )}
 
@@ -1271,6 +1472,8 @@ export function App() {
           settings={settings}
           foldRules={foldRules}
           highlightRules={highlightRules}
+          adbPathResolved={adbPathResolved}
+          importRevision={configImportRevision}
           onSaveSettings={setSettings}
           onSaveFoldRules={setFoldRules}
           onSaveHighlightRules={setHighlightRules}
@@ -1281,7 +1484,13 @@ export function App() {
       )}
 
       {showWifiModal && (
-        <WifiAdbModal t={t} devices={devices} onClose={() => setShowWifiModal(false)} />
+        <WifiAdbModal
+          t={t}
+          devices={devices}
+          onRefreshDevices={handleRefreshDevices}
+          onSelectDevice={handleSelectWifiDevice}
+          onClose={handleCloseWifi}
+        />
       )}
 
       {isDraggingFile && <div className="drop-overlay">{t.dropFileHint}</div>}

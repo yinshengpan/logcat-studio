@@ -80,3 +80,28 @@
 - [x] **6.6 抽离重复逻辑（`stackLink.ts`、`splitTree.ts`）并补充单元测试** — 消除重复堆栈跳转代码并覆盖分屏树与配置校验测试
 - [x] **6.7 消除硬编码英文文案与清理无用死代码** — 补齐 i18n 键并移除 `foldedRowText`、`addEuUsPreset`、`App.css`、`react.svg`
 - [x] **6.8 Rust 全面通过 `cargo clippy --all-targets -- -D warnings`** — 清理全部 38 处告警
+
+---
+
+## 阶段七：待执行缺陷修复与用户体验提升
+
+### 高优先级缺陷（功能逻辑 Bug）
+
+- [x] **7.1 修复设置页内「导入配置 JSON」后草稿未刷新导致保存倒灌覆盖** — 导入成功后同步刷新 `SettingsModal` 本地草稿（`settings` / `foldRules` / `highlightRules`），或提示后自动关闭弹窗（涉及：`src/components/modals/SettingsModal.tsx`、`src/App.tsx`）
+- [x] **7.2 修复录屏停止时机及异常退出泄漏风险** — 点击停止录屏时先终止设备端 `screenrecord` 再弹保存对话框；切设备、关分屏/标签页或退出应用时自动停录、清理设备端临时 MP4 并还原 `show_touches` 系统开关（涉及：`src/components/LogcatPane.tsx`、`src-tauri/src/session/media.rs`、`src-tauri/src/lib.rs`）
+- [x] **7.3 修复移除离线日志文件后引用该 `offline://N` 的窗格未自动复位** — 在设备下拉框移除离线文件后，同步将引用该序列号的窗格 `deviceSerial` 复位为空或回退至可用设备，避免残留旧流或静默失效（涉及：`src/components/LogcatPane.tsx`、`src/App.tsx`、`src-tauri/src/session/io.rs`）
+
+### 中优先级缺陷（视觉对齐 / 交互细节 / 输入法兼容）
+
+- [x] **7.4 修复书签行圆点占 10px 宽度导致等宽列右移错位** — 将 `.bookmark-dot` 改为左侧边条（如 `inset 3px 0 0 #38bdf8`）或绝对定位在行最左端，确保书签行与普通行及表头严格对齐（涉及：`src/components/LogViewport.tsx`、`src/styles/intellij-new-ui.css`）
+- [x] **7.5 修复筛选框在中文输入法（IME）拼词时按 `Enter` 误触补全/提交历史** — 在 `onKeyDown` 中判断 `e.nativeEvent.isComposing` 或 `keyCode === 229`，避免中文/英文拼词确认时误应用补全项或写入历史（涉及：`src/components/QueryBar.tsx`）
+- [x] **7.6 补齐筛选历史/收藏下拉菜单的键盘交互** — 支持方向键上下导航高亮、自动滚动入视口、`Enter` 选中应用及 `Esc` 收起菜单（涉及：`src/components/QueryBar.tsx`）
+- [x] **7.7 补齐导出、截屏与文件拖放的状态反馈** — 导出 `.logcat` / `.txt` 成功后显示 Toast（含条数）；截屏进行中禁用按钮并显示加载态防连点；拖入不支持的文件扩展名时给出明确提示（涉及：`src/components/LogcatPane.tsx`、`src/App.tsx`、`src/i18n.ts`）
+- [x] **7.8 修复 `PackageAliasesModal` 长包名与输入框布局溢出** — 为两处 `flex: 1` 输入框补充 `minWidth: 0`，并为超长包名列表项增加单行省略号截断及 `title` 全称悬停提示（涉及：`src/components/modals/PackageAliasesModal.tsx`）
+
+### 用户体验与性能优化
+
+- [x] **7.9 设置页升级为轻量 Tab 分组并优化路径/规则交互** — 按「常规与路径 / 配色与规则 / 录屏与备份」分组减少纵向滚动；折叠规则与高亮规则输入框支持按 `Enter` 添加；在 ADB 路径旁直接展示当前实际生效的探测路径与就绪状态（涉及：`src/components/modals/SettingsModal.tsx`、`src/App.tsx`、`src/i18n.ts`）
+- [x] **7.10 Wi-Fi ADB 连接或「一键转 Wi-Fi」成功后支持一键切换设备** — 连接成功后提供快捷切换按钮或引导在当前窗格直接切换至新连接设备，减少手动下拉查找步骤（涉及：`src/components/modals/WifiAdbModal.tsx`、`src/App.tsx`）
+- [x] **7.11 高频日志阅读与快捷联动打磨** — 支持双击表头列分隔线恢复默认列宽；底部状态栏 `E` / `W` 计数点击联动 `E+` / `W+` 快捷筛选、`ADB` 状态点击直达设置页；增加一键清空全部书签入口；已展开的折叠分组支持再次收起（涉及：`src/components/LogViewport.tsx`、`src/components/LogcatPane.tsx`、`src/App.tsx`）
+- [x] **7.12 降低日志流高频刷新时的全局 `App` 重渲染** — 在 `onReportStats` 更新 `paneStats` 前对关键字段（`filteredCount` / `totalBuffered` / `errorCount` / `warnCount` / `bufferBytes` / `queryName`）做浅比较避免无效状态更新，并为 `WifiAdbModal`、`PackageAliasesModal`、`ModifyViewsModal` 稳定回调并套用 `React.memo`（涉及：`src/App.tsx`、`src/components/modals/WifiAdbModal.tsx`、`src/components/modals/PackageAliasesModal.tsx`、`src/components/modals/ModifyViewsModal.tsx`）

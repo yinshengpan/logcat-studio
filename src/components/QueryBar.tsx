@@ -99,6 +99,14 @@ export const QueryBar: React.FC<QueryBarProps> = ({
   const [autoIndex, setAutoIndex] = useState(0);
   // 是否显示筛选历史与收藏下拉列表
   const [showHistory, setShowHistory] = useState(false);
+  // 当前键盘高亮选中的历史记录下标
+  const [historyIndex, setHistoryIndex] = useState(0);
+  const historyIndexRef = useRef(0);
+  historyIndexRef.current = historyIndex;
+  // 历史菜单容器引用，用于键盘导航时自动 scrollIntoView
+  const historyMenuRef = useRef<HTMLDivElement>(null);
+  // 记录输入法（IME）拼词状态，兼容 WKWebView / WebView2 下 Enter 上屏误触问题
+  const isComposingRef = useRef(false);
   // 整个查询栏容器引用，用于检测点击外部区域时关闭弹出菜单
   const containerRef = useRef<HTMLDivElement>(null);
   // 自动补全列表容器引用，用于键盘上下键切换时自动 scrollIntoView
@@ -201,6 +209,64 @@ export const QueryBar: React.FC<QueryBarProps> = ({
     });
   }, [history]);
 
+  // 打开历史下拉菜单时重置高亮游标到首项
+  useEffect(() => {
+    if (showHistory) {
+      setHistoryIndex(0);
+    }
+  }, [showHistory]);
+
+  // 历史列表长度缩减时钳制高亮索引，防止越界
+  useEffect(() => {
+    if (!showHistory) return;
+    setHistoryIndex((i) => {
+      if (sortedHistory.length === 0) return 0;
+      return Math.min(i, sortedHistory.length - 1);
+    });
+  }, [sortedHistory.length, showHistory]);
+
+  // 键盘上下导航历史列表时自动滚动使高亮项保持在可视区域内
+  useEffect(() => {
+    if (!showHistory) return;
+    historyMenuRef.current
+      ?.querySelector(".popup-item.highlighted")
+      ?.scrollIntoView({ block: "nearest" });
+  }, [historyIndex, showHistory]);
+
+  // 历史下拉展开期间监听键盘方向键、Enter 与 Esc，提供完整键盘流交互
+  useEffect(() => {
+    if (!showHistory) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || isComposingRef.current) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowHistory(false);
+        return;
+      }
+      if (sortedHistory.length === 0) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        e.stopPropagation();
+        setHistoryIndex((i) => (i + 1) % sortedHistory.length);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        setHistoryIndex((i) => (i - 1 + sortedHistory.length) % sortedHistory.length);
+      } else if (e.key === "Enter") {
+        const picked = sortedHistory[historyIndexRef.current];
+        if (!picked) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onChangeQuery(picked.query);
+        setShowHistory(false);
+        requestAnimationFrame(() => inputRef.current?.focus());
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [showHistory, sortedHistory, onChangeQuery]);
+
   return (
     <div
       ref={containerRef}
@@ -241,6 +307,14 @@ export const QueryBar: React.FC<QueryBarProps> = ({
             setShowAuto(true);
             setShowHistory(false);
           }}
+          onCompositionStart={() => {
+            isComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            window.setTimeout(() => {
+              isComposingRef.current = false;
+            }, 0);
+          }}
           onScroll={syncScroll}
           onClick={(e) => {
             setCursorPos(e.currentTarget.selectionStart ?? query.length);
@@ -250,6 +324,10 @@ export const QueryBar: React.FC<QueryBarProps> = ({
             syncScroll();
           }}
           onKeyDown={(e) => {
+            // 输入法拼词期间忽略所有快捷键与 Enter 提交，避免中文/日文等确认上屏时误触补全或历史
+            if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current) {
+              return;
+            }
             // Ctrl + Space / Ctrl + Shift + Space / Alt + / 唤起自动补全（备用快捷键避开 Windows 中文输入法冲突）
             if (
               (e.ctrlKey && e.code === "Space") ||
@@ -395,6 +473,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
       {/* 筛选历史与收藏下拉菜单 */}
       {showHistory && (
         <div
+          ref={historyMenuRef}
           className="popup-menu"
           style={{
             position: "absolute",
@@ -423,13 +502,15 @@ export const QueryBar: React.FC<QueryBarProps> = ({
               {t.historyEmpty}
             </div>
           ) : (
-            sortedHistory.map((item) => (
+            sortedHistory.map((item, idx) => (
               <div
                 key={item.id}
-                className="popup-item"
+                className={`popup-item ${idx === historyIndex ? "highlighted" : ""}`}
+                onMouseEnter={() => setHistoryIndex(idx)}
                 onClick={() => {
                   onChangeQuery(item.query);
                   setShowHistory(false);
+                  requestAnimationFrame(() => inputRef.current?.focus());
                 }}
               >
                 <div style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>

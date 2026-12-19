@@ -191,6 +191,7 @@ pub struct DisplaySlot {
     pub entry_id: u64,
     pub folded_count: usize,
     pub folded_label: Option<String>,
+    pub folded_expanded: bool,
 }
 
 /// 当前面板匹配日志的统计快照（时间轴标记、堆栈索引及各级别计数）。
@@ -257,7 +258,7 @@ impl Default for PaneCache {
 pub struct ScreenRecordSession {
     pub remote_path: String,
     pub restore_show_touches: Option<String>,
-    pub child: tokio::process::Child,
+    pub child: Option<tokio::process::Child>,
 }
 
 /// 缓存的设备基础属性元组：`(model, android_version, api_level)`。

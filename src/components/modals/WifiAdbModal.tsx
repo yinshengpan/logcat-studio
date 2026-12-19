@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw, X } from "lucide-react";
 import { DeviceInfo } from "../../types";
 import { I18nMessages } from "../../i18n";
+import { extractConnectedWifiSerial } from "../../utils/querySyntax";
 
 interface MdnsService {
   name: string;
@@ -20,11 +21,21 @@ interface WifiAdbModalProps {
   t: I18nMessages;
   /** 当前已连接设备列表（用于展示一键 USB 转 Wi-Fi） */
   devices?: DeviceInfo[];
+  /** 连接成功后请求刷新全局设备列表 */
+  onRefreshDevices?: () => Promise<DeviceInfo[]> | void;
+  /** 连接成功后一键切换当前窗格到目标无线设备 */
+  onSelectDevice?: (serial: string) => Promise<void> | void;
   /** 关闭弹窗的回调函数。 */
   onClose: () => void;
 }
 
-export const WifiAdbModal: React.FC<WifiAdbModalProps> = ({ t, devices = [], onClose }) => {
+export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
+  t,
+  devices = [],
+  onRefreshDevices,
+  onSelectDevice,
+  onClose,
+}) => {
   // 默认预填常见局域网网段前缀，减少用户手动输入 IP 时的击键次数
   const [connectAddr, setConnectAddr] = useState("192.168.1.");
   // Android 11+ 无线调试配对地址（IP:配对端口，通常与连接端口不同）
@@ -33,6 +44,8 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = ({ t, devices = [], onC
   const [pairCode, setPairCode] = useState("");
   // 最近一次 connect/pair 命令返回的标准输出或错误信息
   const [status, setStatus] = useState("");
+  // 最近一次成功连接的无线设备序列号（用于一键切换）
+  const [connectedSerial, setConnectedSerial] = useState<string | null>(null);
   // 防止命令执行期间重复触发并发 ADB 调用
   const [busy, setBusy] = useState(false);
   // mDNS 自动发现的局域网无线调试设备
@@ -62,9 +75,15 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = ({ t, devices = [], onC
   const handleUsbToWifi = async (serial: string) => {
     setBusy(true);
     setStatus("");
+    setConnectedSerial(null);
     try {
       const res = await invoke<string>("switch_usb_to_wifi", { serial });
       setStatus(res || "Switched to Wi-Fi");
+      const matched = extractConnectedWifiSerial(res);
+      if (matched) {
+        setConnectedSerial(matched);
+        await onRefreshDevices?.();
+      }
     } catch (e) {
       setStatus(String(e));
     } finally {
@@ -76,9 +95,15 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = ({ t, devices = [], onC
   const handleConnect = async () => {
     setBusy(true);
     setStatus("");
+    setConnectedSerial(null);
     try {
       const res = await invoke<string>("wifi_adb_connect", { address: connectAddr });
       setStatus(res.trim() || "Connected");
+      const matched = extractConnectedWifiSerial(res);
+      if (matched) {
+        setConnectedSerial(matched);
+        await onRefreshDevices?.();
+      }
     } catch (e) {
       setStatus(String(e));
     } finally {
@@ -247,17 +272,30 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = ({ t, devices = [], onC
           {/* 命令执行回显状态框 */}
           {status && (
             <div
-              className="mono"
               style={{
                 padding: 8,
                 borderRadius: 5,
                 background: "var(--bg-editor)",
                 border: "1px solid var(--border-subtle)",
-                fontSize: 11.5,
-                wordBreak: "break-word",
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
               }}
             >
-              {status}
+              <div className="mono" style={{ fontSize: 11.5, wordBreak: "break-word" }}>
+                {status}
+              </div>
+              {connectedSerial && onSelectDevice && (
+                <div>
+                  <button
+                    className="ij-btn primary"
+                    style={{ height: 24, fontSize: 11.5 }}
+                    onClick={() => onSelectDevice(connectedSerial)}
+                  >
+                    {t.switchToDeviceBtn(connectedSerial)}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -269,4 +307,6 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = ({ t, devices = [], onC
       </div>
     </div>
   );
-};
+});
+
+WifiAdbModal.displayName = "WifiAdbModal";

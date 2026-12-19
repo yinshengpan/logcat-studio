@@ -401,3 +401,58 @@ export function computeAutocomplete(
     };
   });
 }
+
+/** 快捷日志级别筛选模式 */
+export type QuickLevelMode = "all" | "warn" | "error" | "crash";
+
+/**
+ * 识别查询表达式当前激活的快捷级别筛选模式。
+ */
+export function detectActiveQuickLevel(query: string): QuickLevelMode {
+  if (/(?:^|\s)is:crash(?:\s|$)/i.test(query)) return "crash";
+  if (/(?:^|\s)(?:level|lvl):(?:e|error)(?:\s|$)/i.test(query)) return "error";
+  if (/(?:^|\s)(?:level|lvl):(?:w|warn|warning)(?:\s|$)/i.test(query)) return "warn";
+  return "all";
+}
+
+/**
+ * 互斥切换查询表达式中的快捷级别/崩溃条件。
+ * 当 `toggleOffIfActive` 为 `true` 且当前已处于目标模式时，移除该过滤条件恢复为 `all`。
+ */
+export function applyQuickLevelQuery(
+  query: string,
+  mode: QuickLevelMode,
+  toggleOffIfActive = false
+): string {
+  const effectiveMode: QuickLevelMode =
+    toggleOffIfActive && mode !== "all" && detectActiveQuickLevel(query) === mode
+      ? "all"
+      : mode;
+  const cleaned = query
+    .replace(/(^|\s)(?:level|lvl)[=~]?:[^\s()&|]+/gi, " ")
+    .replace(/(^|\s)is:crash(?=\s|$)/gi, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+  const token =
+    effectiveMode === "warn"
+      ? "level:warn"
+      : effectiveMode === "error"
+        ? "level:error"
+        : effectiveMode === "crash"
+          ? "is:crash"
+          : "";
+  return token ? (cleaned ? `${cleaned} ${token}` : token) : cleaned;
+}
+
+/**
+ * 从 `adb connect` 或一键转 Wi-Fi 的输出中提取已成功连接的设备序列号（如 `192.168.1.50:5555`）。
+ * 若输出包含失败关键词则返回 `null`。
+ */
+export function extractConnectedWifiSerial(adbOutput: string): string | null {
+  const text = adbOutput.trim();
+  if (!text || /failed|unable|cannot|refused|error/i.test(text)) {
+    return null;
+  }
+  const match = text.match(/\b(?:already\s+)?connected\s+to\s+([^\s]+)/i);
+  return match ? match[1].trim() : null;
+}

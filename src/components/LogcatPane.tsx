@@ -11,7 +11,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { Bookmark, ChevronDown, ChevronUp, Crosshair, FileText, SlidersHorizontal, Wifi, X } from "lucide-react";
+import { Bookmark, BookmarkX, ChevronDown, ChevronUp, Crosshair, FileText, Loader2, SlidersHorizontal, Wifi, X } from "lucide-react";
+import { applyQuickLevelQuery, detectActiveQuickLevel } from "../utils/querySyntax";
 import {
   AppSettings,
   AutocompleteSuggestions,
@@ -121,6 +122,8 @@ interface LogcatPaneProps {
   onAddFoldRule: (rule: FoldRule) => void;
   /** 导入离线日志或文件后通知父组件注册虚拟设备并可选填充默认过滤条件 */
   onImportedFileDevice: (serial: string, filterHint?: string | null) => void;
+  /** 移除离线日志设备回调（负责同步复位所有引用该设备的窗格） */
+  onRemoveOfflineDevice?: (serial: string) => Promise<void> | void;
   /** 向主界面状态栏上报当前窗格的缓冲区统计信息与流标识 */
   onReportStats: (paneId: string, evalRes: QueryEvalResult, streamKey: string) => void;
   /** 更新全局可用包名补全列表回调 */
@@ -173,6 +176,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   onBindPackageToAlias,
   onAddFoldRule,
   onImportedFileDevice,
+  onRemoveOfflineDevice,
   onReportStats,
   onSuggestionsUpdated,
   timelineSyncEnabled = false,
@@ -218,6 +222,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   const fmtMenuWrapRef = useRef<HTMLDivElement>(null);
   const ioMenuWrapRef = useRef<HTMLDivElement>(null);
   const [isRecording, setIsRecording] = useState(false);
+  const [isStoppingRecord, setIsStoppingRecord] = useState(false);
+  const [isTakingScreenshot, setIsTakingScreenshot] = useState(false);
+  const recordingSerialRef = useRef<string | null>(null);
   const [recordElapsedSec, setRecordElapsedSec] = useState(0);
   const [recordLimitWarned, setRecordLimitWarned] = useState(false);
   const [bookmarkedIds, setBookmarkedIds] = useState<number[]>([]);
@@ -265,9 +272,19 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   );
   const hasActiveStream = isLiveDeviceOnline || (isOfflineFile && Boolean(streamKey));
 
-  // 若当前未选中设备或已保存设备已断开/移除，自动回退选中首个在线设备（其次列表首项）
+  // 若当前未选中设备或已保存设备已断开/移除，自动回退选中首个在线设备（其次列表首项）；无设备时复位离线引用
   useEffect(() => {
-    if (devices.length === 0) return;
+    if (devices.length === 0) {
+      if (pane.deviceSerial && pane.deviceSerial.startsWith("offline://")) {
+        onUpdatePane({
+          deviceSerial: "",
+          minEntryId: 0,
+          isPaused: false,
+          pausedMaxId: null,
+        });
+      }
+      return;
+    }
     const stillExists =
       pane.deviceSerial && devices.some((d) => d.serial === pane.deviceSerial);
     if (!stillExists) {
@@ -280,6 +297,35 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       });
     }
   }, [devices, pane.deviceSerial]);
+
+  // 主动中止当前录屏会话并清理设备端临时 MP4 与 show_touches 开关
+  const abortActiveRecording = useCallback(() => {
+    const recSerial = recordingSerialRef.current;
+    if (!recSerial) return;
+    recordingSerialRef.current = null;
+    setIsRecording(false);
+    invoke("stop_screen_record", { serial: recSerial, savePath: null }).catch(() => {});
+  }, []);
+
+  // 窗格卸载或录屏设备掉线/切换时自动停录清理，防止泄漏
+  useEffect(() => {
+    if (
+      recordingSerialRef.current &&
+      (!isLiveDeviceOnline || pane.deviceSerial !== recordingSerialRef.current)
+    ) {
+      abortActiveRecording();
+    }
+  }, [isLiveDeviceOnline, pane.deviceSerial, abortActiveRecording]);
+
+  useEffect(() => {
+    return () => {
+      const recSerial = recordingSerialRef.current;
+      if (recSerial) {
+        recordingSerialRef.current = null;
+        invoke("stop_screen_record", { serial: recSerial, savePath: null }).catch(() => {});
+      }
+    };
+  }, []);
 
   // 录屏期间每秒更新计时器，并在接近 Android 默认 3 分钟上限（165s）时给出温和提醒
   useEffect(() => {
@@ -320,6 +366,24 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     setSelectedEntry(null);
     if (!pane.deviceSerial) {
       setStreamKey("");
+      setEvalRes({
+        totalBuffered: 0,
+        filteredCount: 0,
+        firstEntryId: 0,
+        frontEvicted: 0,
+        tailStartIndex: 0,
+        tailEntries: [],
+        errorCount: 0,
+        warnCount: 0,
+        crashCount: 0,
+        bufferBytes: 0,
+        markers: [],
+        stacktraceIndices: [],
+      });
+      setEvalVersion((v) => v + 1);
+      setCrashItems([]);
+      setFindHits([]);
+      setBookmarkIndices([]);
       return;
     }
     if (pane.deviceSerial.startsWith("offline://")) {
@@ -757,9 +821,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     }
   };
 
-  /** 抓取当前在线设备屏幕截图并打开预览弹窗 */
+  /** 抓取当前在线设备屏幕截图并打开预览弹窗（带防连点加载态） */
   const handleScreenshot = async () => {
-    if (!isLiveDeviceOnline || !pane.deviceSerial) return;
+    if (!isLiveDeviceOnline || !pane.deviceSerial || isTakingScreenshot) return;
+    setIsTakingScreenshot(true);
     try {
       const dataUrl = await invoke<string>("take_device_screenshot", {
         serial: pane.deviceSerial,
@@ -767,13 +832,16 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       onOpenScreenshot(dataUrl, selectedDevice?.model || pane.deviceSerial);
     } catch (e) {
       showPaneToast(t.toastActionFailed(`Screenshot: ${e}`));
+    } finally {
+      setIsTakingScreenshot(false);
     }
   };
 
-  /** 开始或停止设备屏幕录制，停止时弹出保存对话框拉取 MP4 文件到本地 */
+  /** 开始或停止设备屏幕录制：停止时先终止设备端 screenrecord 并还原触摸点，再弹保存对话框 */
   const handleToggleRecord = async () => {
-    if (!isLiveDeviceOnline || !pane.deviceSerial) return;
+    if (isStoppingRecord) return;
     if (!isRecording) {
+      if (!isLiveDeviceOnline || !pane.deviceSerial) return;
       try {
         await invoke("start_screen_record", {
           serial: pane.deviceSerial,
@@ -781,26 +849,35 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           bitRate: settings.recordBitRateMb ? settings.recordBitRateMb * 1_000_000 : null,
           showTouches: Boolean(settings.recordShowTouches),
         });
+        recordingSerialRef.current = pane.deviceSerial;
         setIsRecording(true);
       } catch (e) {
         showPaneToast(t.toastActionFailed(`Screenrecord: ${e}`));
       }
     } else {
+      const serial = recordingSerialRef.current || pane.deviceSerial;
+      recordingSerialRef.current = null;
       setIsRecording(false);
-      const savePath = await saveDialog({
-        defaultPath: `recording-${Date.now()}.mp4`,
-        filters: [{ name: "MP4 Video", extensions: ["mp4"] }],
-      });
-      // 无论用户点击保存还是取消，都必须通知后端停止设备端 screenrecord 并删除临时文件，防止进程泄漏
+      setIsStoppingRecord(true);
+      let savePath: string | null = null;
       try {
+        await invoke("finish_screen_record", { serial });
+        savePath = await saveDialog({
+          defaultPath: `recording-${Date.now()}.mp4`,
+          filters: [{ name: "MP4 Video", extensions: ["mp4"] }],
+        });
         await invoke("stop_screen_record", {
-          serial: pane.deviceSerial,
+          serial,
           savePath: savePath || null,
         });
-      } catch (e) {
         if (savePath) {
-          showPaneToast(t.toastActionFailed(`Save recording: ${e}`));
+          showPaneToast(t.toastRecordingSaved);
         }
+      } catch (e) {
+        await invoke("stop_screen_record", { serial, savePath: null }).catch(() => {});
+        showPaneToast(t.toastActionFailed(`Save recording: ${e}`));
+      } finally {
+        setIsStoppingRecord(false);
       }
     }
   };
@@ -821,13 +898,14 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     });
     if (!filePath) return;
     try {
-      await invoke("export_pane_logs", {
+      const count = await invoke<number>("export_pane_logs", {
         paneId: pane.id,
         streamKey,
         filePath,
         format,
         device: selectedDevice || null,
       });
+      showPaneToast(t.toastExportedLines(count));
     } catch (e) {
       showPaneToast(t.toastActionFailed(`Export: ${e}`));
     }
@@ -873,6 +951,13 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     );
   }, []);
 
+  /** 一键清空当前窗格全部书签 */
+  const handleClearBookmarks = useCallback(() => {
+    setBookmarkedIds([]);
+    setBookmarkIndices([]);
+    setBookmarkCursor(-1);
+  }, []);
+
   // 通过后端单次扫描解析全部书签在当前过滤槽位中的下标，避免串行拉取切片并在标尺上持久化绘制
   useEffect(() => {
     if (!streamKey || bookmarkedIds.length === 0) {
@@ -909,28 +994,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
 
   /** 快捷级别筛选芯片互斥切换：All / W+ / E+ / Crash */
   const applyQuickLevel = (mode: "all" | "warn" | "error" | "crash") => {
-    const cleaned = pane.query
-      .replace(/(^|\s)(?:level|lvl)[=~]?:[^\s()&|]+/gi, " ")
-      .replace(/(^|\s)is:crash(?=\s|$)/gi, " ")
-      .trim()
-      .replace(/\s+/g, " ");
-    const token =
-      mode === "warn"
-        ? "level:warn"
-        : mode === "error"
-          ? "level:error"
-          : mode === "crash"
-            ? "is:crash"
-            : "";
-    onUpdatePane({ query: token ? (cleaned ? `${cleaned} ${token}` : token) : cleaned });
+    onUpdatePane({ query: applyQuickLevelQuery(pane.query, mode) });
   };
 
-  const activeQuickLevel = useMemo(() => {
-    if (/(?:^|\s)is:crash(?:\s|$)/i.test(pane.query)) return "crash";
-    if (/(?:^|\s)(?:level|lvl):(?:e|error)(?:\s|$)/i.test(pane.query)) return "error";
-    if (/(?:^|\s)(?:level|lvl):(?:w|warn|warning)(?:\s|$)/i.test(pane.query)) return "warn";
-    return "all";
-  }, [pane.query]);
+  const activeQuickLevel = useMemo(() => detectActiveQuickLevel(pane.query), [pane.query]);
 
   // 检测当前查询语句中激活的包名别名，用于高亮顶部快捷别名芯片
   const activeAliasInQuery = useMemo(() => {
@@ -1002,6 +1069,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             devices={devices}
             value={pane.deviceSerial}
             onChange={(serial) => {
+              if (recordingSerialRef.current && serial !== recordingSerialRef.current) {
+                abortActiveRecording();
+              }
               setExpandedFoldIds([]);
               onUpdatePane({
                 deviceSerial: serial,
@@ -1011,6 +1081,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
               });
             }}
             onRemoveOffline={async (serialToRemove) => {
+              if (onRemoveOfflineDevice) {
+                await onRemoveOfflineDevice(serialToRemove);
+                return;
+              }
               try {
                 await invoke("remove_offline_device", { serial: serialToRemove });
               } catch (e) {
@@ -1228,6 +1302,16 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             )}
           </button>
 
+          {bookmarkedIds.length > 0 && (
+            <button
+              className="icon-btn"
+              title={t.clearBookmarksTip}
+              onClick={handleClearBookmarks}
+            >
+              <BookmarkX size={14} strokeWidth={1.5} />
+            </button>
+          )}
+
           <div className="toolbar-sep" />
 
           <button
@@ -1326,17 +1410,21 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
 
           <button
             className="icon-btn"
-            title={t.takeScreenshot}
-            disabled={!isLiveDeviceOnline}
+            title={isTakingScreenshot ? t.takingScreenshot : t.takeScreenshot}
+            disabled={!isLiveDeviceOnline || isTakingScreenshot}
             onClick={handleScreenshot}
           >
-            <ScreenshotIcon />
+            {isTakingScreenshot ? (
+              <Loader2 size={14} strokeWidth={1.5} className="spin-icon" />
+            ) : (
+              <ScreenshotIcon />
+            )}
           </button>
 
           <button
             className={`icon-btn ${isRecording ? "active" : ""}`}
             title={isRecording ? `${t.stopRecordScreen} (${formatRecordTimer(recordElapsedSec)})` : t.recordScreen}
-            disabled={!isLiveDeviceOnline}
+            disabled={(!isLiveDeviceOnline && !isRecording) || isStoppingRecord}
             onClick={handleToggleRecord}
           >
             <RecordIcon recording={isRecording} />
@@ -1540,7 +1628,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             }
             onToggleFoldGroup={(firstEntryId) =>
               setExpandedFoldIds((prev) =>
-                prev.includes(firstEntryId) ? prev : [...prev, firstEntryId]
+                prev.includes(firstEntryId)
+                  ? prev.filter((id) => id !== firstEntryId)
+                  : [...prev, firstEntryId]
               )
             }
             onUpdateQuery={(fn) => onUpdatePane({ query: fn(pane.query) })}
@@ -1560,6 +1650,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             bookmarkedIds={bookmarkedIds}
             bookmarkIndices={bookmarkIndices}
             onToggleBookmark={handleToggleBookmark}
+            onClearBookmarks={handleClearBookmarks}
             onSelectionChange={(entry, info) => {
               setSelectedEntry(entry);
               if (onSelectionInfoChange) onSelectionInfoChange(pane.id, info);

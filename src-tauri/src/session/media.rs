@@ -93,9 +93,103 @@ async fn send_screenrecord_sigint(adb: &std::path::Path, serial: &str) {
     }
 }
 
+/// 终止设备端 `screenrecord` 子进程并还原录屏前临时修改的 `show_touches` 系统设置。
+/// 该操作具备幂等性：重复调用时 `child` 与 `restore_show_touches` 已为 `None`，直接跳过。
+async fn finalize_device_recording(
+    adb: &std::path::Path,
+    serial: &str,
+    session: &mut ScreenRecordSession,
+) {
+    if let Some(mut child) = session.child.take() {
+        // 向设备端 screenrecord 发送 SIGINT，确保 MP4 的 moov atom 正常写入封尾后再结束子进程
+        send_screenrecord_sigint(adb, serial).await;
+        match tokio::time::timeout(Duration::from_millis(1500), child.wait()).await {
+            Ok(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+            Err(_) => {
+                let _ = child.kill().await;
+            }
+        }
+    }
+    if let Some(orig) = session.restore_show_touches.take() {
+        let _ = run_adb_capture(
+            adb,
+            &["-s", serial, "shell", "settings", "put", "system", "show_touches", &orig],
+        )
+        .await;
+    }
+}
+
+/// 同步执行无输出的 ADB 命令（仅用于应用退出清理阶段，避免依赖异步运行时）。
+fn run_adb_sync(adb: &std::path::Path, args: &[&str]) -> bool {
+    let mut cmd = std::process::Command::new(adb);
+    cmd.args(args).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.status().map(|s| s.success()).unwrap_or(false)
+}
+
+/// 在应用退出时同步清理所有活跃录屏会话：发送 SIGINT、杀子进程、还原 `show_touches` 并删除临时 MP4。
+pub fn cleanup_screen_records_on_exit(state: &AppState) {
+    let sessions: Vec<(String, ScreenRecordSession)> = match state.screen_records.try_lock() {
+        Ok(mut recs) => recs.drain().collect(),
+        Err(_) => return,
+    };
+    if sessions.is_empty() {
+        return;
+    }
+    let custom = state
+        .custom_adb_path
+        .try_read()
+        .ok()
+        .and_then(|g| g.clone());
+    let adb = resolve_adb_path(custom.as_deref());
+
+    let mut had_active_child = false;
+    let mut remote_cleanups: Vec<(String, String)> = Vec::new();
+    for (serial, mut session) in sessions {
+        if let Some(mut child) = session.child.take() {
+            had_active_child = true;
+            if let Some(ref adb_path) = adb {
+                for args in [
+                    ["-s", &serial, "shell", "pkill", "-INT", "screenrecord"],
+                    ["-s", &serial, "shell", "pkill", "-2", "screenrecord"],
+                    ["-s", &serial, "shell", "killall", "-2", "screenrecord"],
+                ] {
+                    if run_adb_sync(adb_path, &args) {
+                        break;
+                    }
+                }
+            }
+            let _ = child.start_kill();
+        }
+        if let Some(orig) = session.restore_show_touches.take()
+            && let Some(ref adb_path) = adb
+        {
+            let _ = run_adb_sync(
+                adb_path,
+                &["-s", &serial, "shell", "settings", "put", "system", "show_touches", &orig],
+            );
+        }
+        remote_cleanups.push((serial, session.remote_path));
+    }
+
+    if let Some(ref adb_path) = adb {
+        if had_active_child {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        for (serial, remote_path) in remote_cleanups {
+            let _ = run_adb_sync(adb_path, &["-s", &serial, "shell", "rm", "-f", &remote_path]);
+        }
+    }
+}
+
 /// 在指定设备上启动后台 `screenrecord` 录屏进程，支持可选分辨率、码率与显示触摸点。
 ///
-/// 注意：部分设备系统对单次 `screenrecord` 存在约 3 分钟的默认时长限制；调用 `stop_screen_record` 结束并拉取文件。
+/// 注意：部分设备系统对单次 `screenrecord` 存在约 3 分钟的默认时长限制；调用 `finish_screen_record` / `stop_screen_record` 结束并拉取文件。
 #[tauri::command]
 pub async fn start_screen_record(
     state: tauri::State<'_, AppState>,
@@ -115,11 +209,7 @@ pub async fn start_screen_record(
     // 若同一设备已有残留录屏会话，先终止并清理，避免设备端进程泄漏与覆盖句柄
     let prev = state.screen_records.lock().await.remove(&serial);
     if let Some(mut old) = prev {
-        send_screenrecord_sigint(&adb, &serial).await;
-        let _ = old.child.kill().await;
-        if let Some(orig) = old.restore_show_touches {
-            let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "settings", "put", "system", "show_touches", &orig]).await;
-        }
+        finalize_device_recording(&adb, &serial, &mut old).await;
         let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &old.remote_path]).await;
     }
 
@@ -160,9 +250,43 @@ pub async fn start_screen_record(
         ScreenRecordSession {
             remote_path,
             restore_show_touches,
-            child,
+            child: Some(child),
         },
     );
+    Ok(())
+}
+
+/// 立即终止设备端 `screenrecord` 并还原 `show_touches`，但保留设备端临时 MP4 以便在保存对话框确认后再拉取。
+#[tauri::command]
+pub async fn finish_screen_record(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+) -> Result<(), String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    let session_opt = state.screen_records.lock().await.remove(&serial);
+    let Some(mut session) = session_opt else {
+        return Ok(());
+    };
+    finalize_device_recording(&adb, &serial, &mut session).await;
+
+    let remote_to_remove = {
+        let mut guard = state.screen_records.lock().await;
+        if let std::collections::hash_map::Entry::Vacant(slot) = guard.entry(serial.clone()) {
+            slot.insert(session);
+            None
+        } else {
+            Some(session.remote_path)
+        }
+    };
+    if let Some(remote_path) = remote_to_remove {
+        let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &remote_path]).await;
+    }
     Ok(())
 }
 
@@ -180,23 +304,16 @@ pub async fn stop_screen_record(
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
-    let mut session = state
-        .screen_records
-        .lock()
-        .await
-        .remove(&serial)
-        .ok_or_else(|| "No active recording for device".to_string())?;
+    let session_opt = state.screen_records.lock().await.remove(&serial);
+    let Some(mut session) = session_opt else {
+        if save_path.as_deref().map(str::trim).is_none_or(str::is_empty) {
+            return Ok(());
+        }
+        return Err("No active recording for device".to_string());
+    };
 
-    // 向设备端 screenrecord 发送 SIGINT，确保 MP4 的 moov atom 正常写入封尾后再结束子进程
-    send_screenrecord_sigint(&adb, &serial).await;
-    // 等待设备端进程完成文件落盘与元数据收尾
-    tokio::time::sleep(Duration::from_millis(900)).await;
-    let _ = session.child.kill().await;
-
-    // 若录屏期间临时开启了显示触摸点，恢复设备原始设置
-    if let Some(orig) = session.restore_show_touches.as_deref() {
-        let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "settings", "put", "system", "show_touches", orig]).await;
-    }
+    // 若尚未通过 finish_screen_record 停录，则在此执行 SIGINT 封尾与设置还原（已停录时为空操作）
+    finalize_device_recording(&adb, &serial, &mut session).await;
 
     let pull_res = if let Some(target) = save_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         match run_adb_capture(&adb, &["-s", &serial, "pull", &session.remote_path, target]).await {

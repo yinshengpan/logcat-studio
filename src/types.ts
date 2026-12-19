@@ -74,6 +74,8 @@ export interface DisplayRow {
   foldedCount: number;
   /** 命中折叠规则的提示标签 */
   foldedLabel?: string | null;
+  /** 是否为已展开折叠组的合成标题行 */
+  foldedExpanded?: boolean;
 }
 
 /** 滚动条右侧时间轴上的错误/警告标记刻度 */
