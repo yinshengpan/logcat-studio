@@ -75,7 +75,7 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
               setTimeout(() => setCopied(false), 1500);
             }}
           >
-            <Copy size={13} /> {copied ? t.copiedBtn : t.copyJson}
+            <Copy size={13} /> {copied ? t.copiedBtn : t.copyContent}
           </button>
           <button className="ij-btn" onClick={onClose}>
             {t.close}

@@ -173,10 +173,10 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
             <span>{formatTimestamp(entry.timestampSec, entry.timestampNanos, timestampFormat)}</span>
             <span>PID: {entry.pid}</span>
             <span>TID: {entry.tid}</span>
-            <span>LVL: {entry.level}</span>
-            {entry.tag && <span>TAG: {entry.tag}</span>}
+            <span>{t.detailMetaLevel}: {entry.level}</span>
+            {entry.tag && <span>Tag: {entry.tag}</span>}
             {(entry.packageName || entry.processName) && (
-              <span>PKG: {entry.packageName || entry.processName}</span>
+              <span>{t.detailMetaPkg}: {entry.packageName || entry.processName}</span>
             )}
           </div>
           <pre className="detail-content mono">{renderWithStackLinks(displayContent)}</pre>

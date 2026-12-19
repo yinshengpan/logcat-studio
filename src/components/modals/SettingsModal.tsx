@@ -1425,35 +1425,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
           </div>
         </div>
 
-        {/* 底部操作栏：左侧快捷导入导出 + 未保存指示；右侧 Cancel / Apply / Save */}
+        {/* 底部操作栏：左侧未保存指示；右侧 Cancel / Apply / Save */}
         <div className="modal-footer" style={{ justifyContent: "space-between" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              {onImportConfig && (
-                <button
-                  type="button"
-                  className="ij-btn"
-                  style={{ height: 24, padding: "0 8px", fontSize: 11.5 }}
-                  title={t.importConfigBtn}
-                  onClick={() => onImportConfig()}
-                >
-                  <Upload size={12} strokeWidth={1.5} />
-                  <span>{t.importConfigBtn}</span>
-                </button>
-              )}
-              {onExportConfig && (
-                <button
-                  type="button"
-                  className="ij-btn"
-                  style={{ height: 24, padding: "0 8px", fontSize: 11.5 }}
-                  title={t.exportConfigBtn}
-                  onClick={() => onExportConfig()}
-                >
-                  <Download size={12} strokeWidth={1.5} />
-                  <span>{t.exportConfigBtn}</span>
-                </button>
-              )}
-            </div>
             {isDirty && (
               <span
                 style={{

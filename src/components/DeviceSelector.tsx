@@ -152,7 +152,13 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
                         {d.isOfflineFile ? d.model.replace(/^📄\s*/, "") : d.model}
                       </span>
                       {!d.isOfflineFile && d.state !== "device" && (
-                        <span className="device-state-pill">{d.state}</span>
+                        <span className="device-state-pill">
+                          {d.state === "offline"
+                            ? t.deviceStateOffline
+                            : d.state === "unauthorized"
+                              ? t.deviceStateUnauthorized
+                              : d.state}
+                        </span>
                       )}
                     </div>
                     <div className="device-option-sub mono">{subtitle}</div>
