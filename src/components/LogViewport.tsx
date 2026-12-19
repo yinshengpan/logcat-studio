@@ -730,7 +730,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   /** 渲染日志消息正文：依次处理查找关键词高亮、堆栈源码可点击链接以及末尾 `{JSON}` 快捷按钮 */
   const renderMessageContent = (entry: LogEntry, isActiveHit: boolean) => {
     const text = entry.message;
-    const jsonPayload = useMemoMaybeJson(streamKey, entry);
+    const jsonPayload = useMemoMaybeJson(streamKey, cacheResetKey, entry);
 
     const renderParts = (segment: string, keyPrefix: string) => {
       if (!findRegexCompiled) {
@@ -1698,9 +1698,9 @@ export const LogViewport: React.FC<LogViewportProps> = ({
 const jsonPayloadCache = new Map<string, string | null>();
 const MAX_JSON_CACHE = 500;
 
-function useMemoMaybeJson(streamKey: string, entry: LogEntry): string | null {
+function useMemoMaybeJson(streamKey: string, cacheResetKey: string, entry: LogEntry): string | null {
   if (!entry.message.includes("{") && !entry.message.includes("[")) return null;
-  const cacheKey = `${streamKey}:${entry.id}`;
+  const cacheKey = `${streamKey}:${cacheResetKey}:${entry.id}`;
   if (jsonPayloadCache.has(cacheKey)) {
     return jsonPayloadCache.get(cacheKey) ?? null;
   }

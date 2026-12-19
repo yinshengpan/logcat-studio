@@ -916,7 +916,7 @@ pub async fn decode_xlog_files(
 }
 
 /// 规范化待在系统文件管理器中定位的路径：
-/// 去除首尾空白、剥离非 UNC 形态的 Windows 扩展长度前缀 `\\?\`，
+/// 去除首尾空白、剥离非 UNC 形态的 Windows 扩展长度前缀 `\\?\`、清理非根目录末尾分隔符，
 /// 并在 Windows 上将 `/` 统一为 `\` 以适配 `SHOpenFolderAndSelectItems`。
 fn normalize_reveal_path(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -934,13 +934,30 @@ fn normalize_reveal_path(raw: &str) -> String {
         trimmed
     };
     #[cfg(target_os = "windows")]
-    {
-        stripped.replace('/', r"\")
-    }
+    let mut normalized = stripped.replace('/', r"\");
     #[cfg(not(target_os = "windows"))]
+    let mut normalized = stripped.to_string();
+
+    // 去除非根目录末尾多余的路径分隔符（保留 Unix `/`、Windows 盘符根如 `C:\` 与 UNC 根）
+    while normalized.len() > 1
+        && (normalized.ends_with('/') || normalized.ends_with('\\'))
     {
-        stripped.to_string()
+        let bytes = normalized.as_bytes();
+        // 保留 Windows 盘符根目录（如 `C:\` 或 `C:/`）
+        if bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            break;
+        }
+        // 保留 `\\?\UNC\server\share` 这类 UNC 前缀本身（至少包含服务器与共享名时不截断前缀）
+        if normalized
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\"))
+            && normalized.len() <= 8
+        {
+            break;
+        }
+        normalized.pop();
     }
+    normalized
 }
 
 /// 在系统文件管理器（Finder / Explorer）中定位并高亮显示解密后的文件或目录。
@@ -1243,6 +1260,16 @@ mod tests {
                 normalize_reveal_path("  /Users/demo/out.log  "),
                 "/Users/demo/out.log"
             );
+            assert_eq!(
+                normalize_reveal_path("/Users/demo/out/"),
+                "/Users/demo/out"
+            );
+            assert_eq!(normalize_reveal_path("/"), "/");
         }
+        assert_eq!(
+            normalize_reveal_path(r"C:\Users\demo\out_decoded\"),
+            r"C:\Users\demo\out_decoded"
+        );
+        assert_eq!(normalize_reveal_path(r"C:\"), r"C:\");
     }
 }

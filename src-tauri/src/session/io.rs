@@ -136,8 +136,9 @@ pub async fn import_logcat_file(
 /// 若当前未配置或未找到可用的 `adb` 可执行文件，仅返回离线设备列表而不报错。
 pub(super) async fn list_connected_devices_inner(state: &AppState) -> Vec<DeviceInfo> {
     let mut devs = if let Some(adb) = state.get_adb_path().await {
-        let mut cache = state.prop_cache.lock().await;
-        list_devices(&adb, &mut cache).await.unwrap_or_default()
+        list_devices_cached(&adb, &state.prop_cache)
+            .await
+            .unwrap_or_default()
     } else {
         Vec::new()
     };

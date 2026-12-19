@@ -6,8 +6,9 @@
 
 use crate::adb::{
     configure_background_command, fetch_process_map, get_foreground_package as adb_get_foreground_package,
-    list_devices, list_installed_packages, parse_mdns_services, parse_wlan_ip,
-    resolve_adb_path_with_resource, run_adb_bytes, run_adb_capture, MdnsService,
+    list_devices_cached, list_installed_packages, parse_mdns_services, parse_wlan_ip,
+    resolve_adb_info_with_resource, resolve_adb_path_with_resource, run_adb_bytes,
+    run_adb_capture, run_adb_capture_timeout, AdbSource, MdnsService, ResolvedAdb,
 };
 use crate::logcat_io::{export_logcat_json, export_plain_text, import_logcat_auto};
 use crate::models::{
@@ -307,11 +308,16 @@ impl AppState {
         }
     }
 
-    /// 解析当前生效的 ADB 可执行文件路径（自定义路径 -> 系统 SDK / PATH -> 便携目录 -> 随包内置兜底）。
-    pub async fn get_adb_path(&self) -> Option<PathBuf> {
+    /// 解析当前生效的 ADB 可执行文件路径与来源分类。
+    pub async fn get_adb_info(&self) -> Option<ResolvedAdb> {
         let custom = self.custom_adb_path.read().await.clone();
         let resource_dir = self.resource_dir.read().await.clone();
-        resolve_adb_path_with_resource(custom.as_deref(), resource_dir.as_deref())
+        resolve_adb_info_with_resource(custom.as_deref(), resource_dir.as_deref())
+    }
+
+    /// 解析当前生效的 ADB 可执行文件路径（自定义路径 -> 系统 SDK / PATH -> 便携目录 -> 随包内置兜底）。
+    pub async fn get_adb_path(&self) -> Option<PathBuf> {
+        self.get_adb_info().await.map(|r| r.path)
     }
 }
 

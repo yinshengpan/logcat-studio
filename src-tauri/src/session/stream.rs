@@ -16,18 +16,16 @@ pub fn start_device_watcher(app: AppHandle) {
         let mut last_snapshot = String::new();
         loop {
             let state = app.state::<AppState>();
-            if let Some(adb) = state.get_adb_path().await {
-                let mut cache = state.prop_cache.lock().await;
-                if let Ok(mut devs) = list_devices(&adb, &mut cache).await {
-                    // 在获取 offline_devices 锁前显式释放 prop_cache，避免锁嵌套。
-                    drop(cache);
-                    let offline = state.offline_devices.lock().await.clone();
-                    devs.extend(offline);
-                    if let Ok(json) = serde_json::to_string(&devs)
-                        && json != last_snapshot {
-                            last_snapshot = json;
-                            let _ = app.emit("devices-changed", &devs);
-                        }
+            if let Some(adb) = state.get_adb_path().await
+                && let Ok(mut devs) = list_devices_cached(&adb, &state.prop_cache).await
+            {
+                let offline = state.offline_devices.lock().await.clone();
+                devs.extend(offline);
+                if let Ok(json) = serde_json::to_string(&devs)
+                    && json != last_snapshot
+                {
+                    last_snapshot = json;
+                    let _ = app.emit("devices-changed", &devs);
                 }
             }
             tokio::time::sleep(Duration::from_millis(1500)).await;

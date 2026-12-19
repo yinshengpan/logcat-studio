@@ -411,7 +411,13 @@ pub async fn stop_screen_record(
     finalize_device_recording(&adb, &serial, &mut session).await;
 
     let pull_res = if let Some(target) = save_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        match run_adb_capture(&adb, &["-s", &serial, "pull", &session.remote_path, target]).await {
+        match run_adb_capture_timeout(
+            &adb,
+            &["-s", &serial, "pull", &session.remote_path, target],
+            Duration::from_secs(60),
+        )
+        .await
+        {
             Ok(_) => Ok(()),
             Err(first_err) => {
                 // Windows 部分 adb 版本对包含非 ASCII 字符的目标路径 pull 失败时，先拉到纯 ASCII 临时目录再复制兜底
@@ -421,7 +427,13 @@ pub async fn stop_screen_record(
                     chrono::Utc::now().timestamp_millis()
                 ));
                 let tmp_str = tmp_file.to_string_lossy().to_string();
-                match run_adb_capture(&adb, &["-s", &serial, "pull", &session.remote_path, &tmp_str]).await {
+                match run_adb_capture_timeout(
+                    &adb,
+                    &["-s", &serial, "pull", &session.remote_path, &tmp_str],
+                    Duration::from_secs(60),
+                )
+                .await
+                {
                     Ok(_) => {
                         let copy_res = std::fs::copy(&tmp_file, target)
                             .map(|_| ())

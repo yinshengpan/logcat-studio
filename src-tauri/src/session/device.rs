@@ -5,13 +5,26 @@
 
 use super::*;
 
-/// 查询当前解析到的 ADB 可执行文件路径；未找到时返回 `Ok(None)`。
+/// 返回给前端的 ADB 生效状态（路径 + 精确来源分类）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AdbStatusPayload {
+    pub path: Option<String>,
+    pub source: Option<AdbSource>,
+}
+
+/// 查询当前解析到的 ADB 可执行文件路径与来源分类；未找到时字段均为 `null`。
 #[tauri::command]
-pub async fn get_adb_status(state: tauri::State<'_, AppState>) -> Result<Option<String>, String> {
-    Ok(state
-        .get_adb_path()
-        .await
-        .map(|p| p.to_string_lossy().to_string()))
+pub async fn get_adb_status(state: tauri::State<'_, AppState>) -> Result<AdbStatusPayload, String> {
+    match state.get_adb_info().await {
+        Some(info) => Ok(AdbStatusPayload {
+            path: Some(info.path.to_string_lossy().to_string()),
+            source: Some(info.source),
+        }),
+        None => Ok(AdbStatusPayload {
+            path: None,
+            source: None,
+        }),
+    }
 }
 
 /// 从 `live:<serial>:<b1,b2,...>` 格式的实时流键解析出设备序列号与缓冲区列表。
@@ -40,13 +53,14 @@ pub async fn set_adb_path(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
     path: Option<String>,
-) -> Result<Option<String>, String> {
+) -> Result<AdbStatusPayload, String> {
     let old_resolved = state.get_adb_path().await;
     {
         let mut guard = state.custom_adb_path.write().await;
         *guard = path.filter(|s| !s.trim().is_empty());
     }
-    let new_resolved = state.get_adb_path().await;
+    let new_info = state.get_adb_info().await;
+    let new_resolved = new_info.as_ref().map(|r| r.path.clone());
 
     if old_resolved != new_resolved {
         state.prop_cache.lock().await.clear();
@@ -103,20 +117,27 @@ pub async fn set_adb_path(
         }
     }
 
-    Ok(new_resolved.map(|p| p.to_string_lossy().to_string()))
+    Ok(match new_info {
+        Some(info) => AdbStatusPayload {
+            path: Some(info.path.to_string_lossy().to_string()),
+            source: Some(info.source),
+        },
+        None => AdbStatusPayload {
+            path: None,
+            source: None,
+        },
+    })
 }
 
 /// 获取当前全部可用设备列表（合并在线 ADB 设备与已导入的离线日志会话设备）。
-///
-/// # 并发注意点
-/// `prop_cache` 锁在 `if let` 作用域结束时立即释放，随后再锁定 `offline_devices`，避免锁嵌套。
 #[tauri::command]
 pub async fn list_connected_devices(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<DeviceInfo>, String> {
     let mut devs = if let Some(adb) = state.get_adb_path().await {
-        let mut cache = state.prop_cache.lock().await;
-        list_devices(&adb, &mut cache).await.unwrap_or_default()
+        list_devices_cached(&adb, &state.prop_cache)
+            .await
+            .unwrap_or_default()
     } else {
         Vec::new()
     };

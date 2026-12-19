@@ -56,6 +56,8 @@ interface SettingsModalProps {
   onImportConfig?: () => Promise<void> | void;
   /** 当前后端实际探测/生效的 ADB 可执行文件路径（未就绪时为 null）。 */
   adbPathResolved?: string | null;
+  /** 当前后端精确上报的 ADB 来源分类（手动指定 / 系统 SDK / 内置 ADB）。 */
+  adbSourceResolved?: "custom" | "system" | "bundled" | null;
   /** 配置 JSON 导入成功后的递增版本号，用于触发草稿同步刷新避免保存倒灌覆盖。 */
   importRevision?: number;
   /** 关闭弹窗的回调函数。 */
@@ -154,6 +156,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   onExportConfig,
   onImportConfig,
   adbPathResolved = null,
+  adbSourceResolved = null,
   importRevision = 0,
   onClose,
 }) => {
@@ -400,19 +403,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
     }
   };
 
-  // 推导当前 ADB 来源标签（手动指定 / 内置兜底 / 系统 SDK）
+  // 优先使用后端精确上报的来源分类（草稿手动填写了自定义路径时立即显示“手动指定”）
   const adbSourceBadge = useMemo(() => {
     if (draft.adbPath.trim()) return t.settingsAdbSourceCustom;
     if (!adbPathResolved) return null;
-    const normalized = adbPathResolved.replace(/\\/g, "/");
-    const isBundled =
-      /\/resources\/platform-tools\//i.test(normalized) ||
-      (/(\.app\/|logcat[-_ ]?studio)/i.test(normalized) &&
-        /\/platform-tools\//i.test(normalized));
-    return isBundled ? t.settingsAdbSourceBundled : t.settingsAdbSourceSystem;
+    if (adbSourceResolved === "bundled") return t.settingsAdbSourceBundled;
+    if (adbSourceResolved === "system") return t.settingsAdbSourceSystem;
+    if (adbSourceResolved === "custom") return t.settingsAdbSourceCustom;
+    return null;
   }, [
     draft.adbPath,
     adbPathResolved,
+    adbSourceResolved,
     t.settingsAdbSourceCustom,
     t.settingsAdbSourceBundled,
     t.settingsAdbSourceSystem,

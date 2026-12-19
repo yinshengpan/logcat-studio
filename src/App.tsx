@@ -235,6 +235,7 @@ export function App() {
 
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [adbPathResolved, setAdbPathResolved] = useState<string | null>(null);
+  const [adbSourceResolved, setAdbSourceResolved] = useState<"custom" | "system" | "bundled" | null>(null);
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     window.matchMedia("(prefers-color-scheme: dark)").matches
   );
@@ -408,10 +409,13 @@ export function App() {
 
   // 同步前端配置至 Rust 后端并订阅 ADB 设备列表实时变更事件
   useEffect(() => {
-    invoke<string | null>("set_adb_path", {
+    invoke<{ path: string | null; source: "custom" | "system" | "bundled" | null }>("set_adb_path", {
       path: settings.adbPath || null,
     })
-      .then(setAdbPathResolved)
+      .then((res) => {
+        setAdbPathResolved(res.path);
+        setAdbSourceResolved(res.source);
+      })
       .catch(() => {});
   }, [settings.adbPath]);
 
@@ -1167,15 +1171,9 @@ export function App() {
 
   return (
     <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column" }}>
-      {/* 顶部标签栏（在 macOS 上融为一体化标题栏并挂载拖拽区，Windows/Linux 上保留原生标题栏避免冲突） */}
-      <div
-        className={`app-tabbar ${IS_MAC ? "is-macos" : ""}`}
-        {...(IS_MAC ? { "data-tauri-drag-region": "" } : {})}
-      >
-        <div
-          className="tabs-scroll"
-          {...(IS_MAC ? { "data-tauri-drag-region": "" } : {})}
-        >
+      {/* 顶部标签栏（在 macOS 上仅空白区域挂载拖拽属性，避免 WKWebView 拦截标签页拖拽排序） */}
+      <div className={`app-tabbar ${IS_MAC ? "is-macos" : ""}`}>
+        <div className="tabs-scroll">
           {tabs.map((tab) => {
             const isActive = tab.id === activeTab?.id;
             const label = getTabDisplayTitle(tab);
@@ -1302,10 +1300,10 @@ export function App() {
           >
             <Plus size={15} />
           </button>
-          {/* 顶栏剩余空白区单独挂载拖拽属性，避免 WKWebView 事件命中非拖拽容器导致窗口拖不动；双击新建标签页 */}
+          {/* 顶栏剩余空白区单独挂载拖拽属性；非 macOS 下双击空白处新建标签页（macOS 保留原生双击缩放窗口语义） */}
           <div
             style={{ flex: 1, height: "100%", minWidth: 16 }}
-            onDoubleClick={() => createNewTab()}
+            {...(!IS_MAC ? { onDoubleClick: () => createNewTab() } : {})}
             {...(IS_MAC ? { "data-tauri-drag-region": "" } : {})}
           />
         </div>
@@ -1630,6 +1628,7 @@ export function App() {
             foldRules={foldRules}
             highlightRules={highlightRules}
             adbPathResolved={adbPathResolved}
+            adbSourceResolved={adbSourceResolved}
             importRevision={configImportRevision}
             onSaveSettings={setSettings}
             onSaveFoldRules={setFoldRules}

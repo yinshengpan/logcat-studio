@@ -203,18 +203,25 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
-            // 应用退出时清理所有实时日志流与录屏子进程，防止 Windows 平台残留孤儿 adb.exe
+            // 应用退出时有界等待并清理所有实时日志流与录屏子进程，防止 Windows 平台残留孤儿 adb.exe
             if matches!(event, tauri::RunEvent::Exit) {
                 use tauri::Manager;
                 let state = app_handle.state::<AppState>();
-                if let Ok(mut streams) = state.streams.try_lock() {
-                    for (_, store_arc) in streams.drain() {
-                        if let Ok(mut guard) = store_arc.try_lock()
-                            && let Some(tx) = guard.cancel_tx.take() {
+                let _ = tauri::async_runtime::block_on(tokio::time::timeout(
+                    std::time::Duration::from_millis(300),
+                    async {
+                        let drained: Vec<_> = {
+                            let mut streams = state.streams.lock().await;
+                            streams.drain().map(|(_, s)| s).collect()
+                        };
+                        for store_arc in drained {
+                            let mut guard = store_arc.lock().await;
+                            if let Some(tx) = guard.cancel_tx.take() {
                                 let _ = tx.send(true);
                             }
-                    }
-                }
+                        }
+                    },
+                ));
                 cleanup_screen_records_on_exit(&state);
             }
         });

@@ -124,6 +124,27 @@ pub async fn dispose_panes(
     Ok(())
 }
 
+/// 为 Windows `cmd.exe /D /S /C` 构造单层外引号包裹的原始命令行，解决程序路径与参数同时含空格时被剥引号的 Bug。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(super) fn build_windows_cmd_raw_arg(program: &str, args: &[String]) -> String {
+    let quote_one = |s: &str| -> String {
+        let needs_quote = s.is_empty()
+            || s.chars()
+                .any(|c| c.is_whitespace() || matches!(c, '&' | '|' | '<' | '>' | '^' | '(' | ')' | '"'));
+        if needs_quote {
+            format!("\"{}\"", s.replace('"', "\"\""))
+        } else {
+            s.to_string()
+        }
+    };
+    let mut parts = Vec::with_capacity(args.len() + 1);
+    parts.push(quote_one(program));
+    for arg in args {
+        parts.push(quote_one(arg));
+    }
+    format!("\"{}\"", parts.join(" "))
+}
+
 /// 在不同操作系统上解析外部编辑器可执行文件路径（macOS GUI 进程不继承终端 PATH，Windows 需识别 .cmd/.bat）。
 fn resolve_editor_command(program: &str, args: &[String]) -> (String, Vec<String>) {
     #[cfg(target_os = "windows")]
@@ -143,14 +164,6 @@ fn resolve_editor_command(program: &str, args: &[String]) -> (String, Vec<String
                     }
                 }
             }
-        }
-        let r_low = resolved.to_ascii_lowercase();
-        if r_low.ends_with(".cmd") || r_low.ends_with(".bat") {
-            let mut cmd_args = Vec::with_capacity(args.len() + 2);
-            cmd_args.push("/C".to_string());
-            cmd_args.push(resolved);
-            cmd_args.extend(args.iter().cloned());
-            return ("cmd".to_string(), cmd_args);
         }
         return (resolved, args.to_vec());
     }
@@ -244,16 +257,34 @@ pub async fn open_in_external_editor(
     let program = args.remove(0);
     let (launch_prog, launch_args) = resolve_editor_command(&program, &args);
 
-    let mut cmd = std::process::Command::new(&launch_prog);
-    cmd.args(&launch_args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
     #[cfg(target_os = "windows")]
-    {
+    let mut cmd = {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+        let r_low = launch_prog.to_ascii_lowercase();
+        let mut c = if r_low.ends_with(".cmd") || r_low.ends_with(".bat") {
+            let mut cmd_proc = std::process::Command::new("cmd");
+            cmd_proc
+                .args(["/D", "/S", "/C"])
+                .raw_arg(build_windows_cmd_raw_arg(&launch_prog, &launch_args));
+            cmd_proc
+        } else {
+            let mut proc_cmd = std::process::Command::new(&launch_prog);
+            proc_cmd.args(&launch_args);
+            proc_cmd
+        };
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = {
+        let mut c = std::process::Command::new(&launch_prog);
+        c.args(&launch_args);
+        c
+    };
+
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
     cmd.spawn()
         .map_err(|e| format!("Failed to launch {program}: {e}"))?;
 
@@ -421,5 +452,20 @@ mod tests {
         assert!(!*active_rx.borrow());
         assert!(*orphan_rx.borrow());
         assert!(!*offline_rx.borrow());
+    }
+
+    #[test]
+    fn build_windows_cmd_raw_arg_preserves_spaces_in_program_and_file() {
+        let raw = build_windows_cmd_raw_arg(
+            r"C:\Program Files\Microsoft VS Code\bin\code.cmd",
+            &[
+                "-g".to_string(),
+                r"C:\Users\My Name\App\MainActivity.kt:42".to_string(),
+            ],
+        );
+        assert_eq!(
+            raw,
+            r#"""C:\Program Files\Microsoft VS Code\bin\code.cmd" -g "C:\Users\My Name\App\MainActivity.kt:42"""#
+        );
     }
 }
