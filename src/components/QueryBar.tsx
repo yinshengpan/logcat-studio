@@ -20,6 +20,8 @@ import { FilterFunnelIcon } from "./Icons";
 
 /** QueryBar 组件的入参定义。 */
 interface QueryBarProps {
+  /** 可选窗格 ID（用于响应 Cmd/Ctrl+L 聚焦筛选框事件） */
+  paneId?: string;
   /** 国际化文案字典对象。 */
   t: I18nMessages;
   /** 当前筛选查询表达式文本。 */
@@ -69,6 +71,7 @@ interface QueryBarProps {
  * @param props.onOpenAliasesModal 打开别名配置弹窗回调
  */
 export const QueryBar: React.FC<QueryBarProps> = ({
+  paneId,
   t,
   query,
   onChangeQuery,
@@ -98,6 +101,8 @@ export const QueryBar: React.FC<QueryBarProps> = ({
   const [showHistory, setShowHistory] = useState(false);
   // 整个查询栏容器引用，用于检测点击外部区域时关闭弹出菜单
   const containerRef = useRef<HTMLDivElement>(null);
+  // 自动补全列表容器引用，用于键盘上下键切换时自动 scrollIntoView
+  const autoMenuRef = useRef<HTMLDivElement>(null);
 
   // 将查询文本拆分为词法 Token 序列，驱动底层高亮层渲染不同颜色
   const tokens = useMemo(
@@ -115,6 +120,27 @@ export const QueryBar: React.FC<QueryBarProps> = ({
   useEffect(() => {
     setAutoIndex(0);
   }, [autoItems.length, query]);
+
+  // 键盘上下导航补全列表时自动滚动使高亮项保持在可视区域内
+  useEffect(() => {
+    if (!showAuto) return;
+    autoMenuRef.current
+      ?.querySelector(".popup-item.highlighted")
+      ?.scrollIntoView({ block: "nearest" });
+  }, [autoIndex, showAuto]);
+
+  // 监听 Cmd/Ctrl+L 聚焦筛选框事件，聚焦并全选当前查询内容
+  useEffect(() => {
+    if (!paneId) return;
+    const onFocusQuery = (ev: Event) => {
+      if ((ev as CustomEvent<string>).detail === paneId) {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      }
+    };
+    window.addEventListener("logcat-focus-query", onFocusQuery);
+    return () => window.removeEventListener("logcat-focus-query", onFocusQuery);
+  }, [paneId]);
 
   // 监听文档级 mousedown，点击查询栏外部时收起自动补全与历史下拉面板
   useEffect(() => {
@@ -285,7 +311,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         disabled={!query.trim()}
         onClick={() => query.trim() && onSaveHistory(query.trim(), true)}
       >
-        <Star size={13} fill={isStarred ? "currentColor" : "none"} />
+        <Star size={13} strokeWidth={1.5} fill={isStarred ? "currentColor" : "none"} />
       </button>
 
       {/* 清空筛选条件按钮 */}
@@ -298,13 +324,14 @@ export const QueryBar: React.FC<QueryBarProps> = ({
             inputRef.current?.focus();
           }}
         >
-          <X size={13} />
+          <X size={13} strokeWidth={1.5} />
         </button>
       )}
 
       {/* 自动补全候选弹出菜单（使用 onMouseDown + preventDefault 防止点击时输入框失焦收起弹窗） */}
       {showAuto && autoItems.length > 0 && (
         <div
+          ref={autoMenuRef}
           className="popup-menu"
           style={{
             position: "absolute",

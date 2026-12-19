@@ -8,7 +8,7 @@
  * 4. 在右侧滚动条轨道绘制 Error/Warn 及查找命中（Find）标记 Canvas，支持点击直达；
  * 5. 支持多行选择（Shift+点击）、Cmd/Ctrl+C 批量复制、JSON 负载快速预览、堆栈源码链接跳转外部编辑器、R8 Retrace 还原、应用调试右键菜单与多窗格时间轴同步。
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -24,6 +24,7 @@ import {
 } from "../types";
 import { I18nMessages } from "../i18n";
 import { copyText } from "../utils/clipboard";
+import { ConfirmModal } from "./modals/ConfirmModal";
 import {
   extractFirstJsonPayload,
   formatLogEntryAsText,
@@ -118,6 +119,18 @@ interface LogViewportProps {
   onSelectionChange?: (entry: LogEntry | null, info: SelectionInfo | null) => void;
   /** 双击某条日志打开详情检查器 */
   onOpenDetail?: (entry: LogEntry) => void;
+  /** 当前 ADB 是否就绪（用于空状态引导） */
+  adbReady?: boolean;
+  /** 当前是否有可用设备（用于空状态引导） */
+  hasDevices?: boolean;
+  /** 空状态点击「配置 ADB 路径」 */
+  onOpenSettings?: () => void;
+  /** 空状态点击「连接 Wi-Fi ADB」 */
+  onOpenWifi?: () => void;
+  /** 空状态点击「导入离线日志」 */
+  onImportFile?: () => void;
+  /** 当前是否激活了过滤查询 */
+  hasQuery?: boolean;
 }
 
 /** 右键上下文菜单定位及关联日志行信息 */
@@ -177,6 +190,12 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   onToggleBookmark,
   onSelectionChange,
   onOpenDetail,
+  adbReady = true,
+  hasDevices = true,
+  onOpenSettings,
+  onOpenWifi,
+  onImportFile,
+  hasQuery = false,
 }) => {
   const scrollParentRef = useRef<HTMLDivElement>(null);
   const colHeaderRef = useRef<HTMLDivElement>(null);
@@ -195,6 +214,13 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   const [selAnchor, setSelAnchor] = useState<number | null>(null);
   const [selEnd, setSelEnd] = useState<number | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
+  const [contextMenuPos, setContextMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    action: "clear_data" | "clear_data_restart";
+    label: string;
+    pkg: string;
+  } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   /** 程序触发跳转滚动后的时间轴广播抑制截止时间戳，防止自身跳转再次反向触发同步循环 */
   const suppressSyncUntilRef = useRef<number>(0);
@@ -540,12 +566,37 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     }
   }, [autoScroll, filteredCount, onAutoScrollChange, onTimelineAnchor, virtualizer]);
 
-  // 点击页面其他区域时关闭右键菜单
+  // 点击页面其他区域或按 Esc 时关闭右键菜单
   useEffect(() => {
     if (!contextMenu) return;
     const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setContextMenu(null);
+      }
+    };
     window.addEventListener("mousedown", close);
-    return () => window.removeEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [contextMenu]);
+
+  // 基于右键菜单真实渲染尺寸动态贴边钳制，彻底避免靠近窗口底部/右侧时被截断
+  useLayoutEffect(() => {
+    if (!contextMenu) {
+      setContextMenuPos(null);
+      return;
+    }
+    const el = contextMenuRef.current;
+    const w = el?.offsetWidth ?? 260;
+    const h = el?.offsetHeight ?? 420;
+    const left = Math.max(6, Math.min(contextMenu.x, window.innerWidth - w - 6));
+    const top = Math.max(6, Math.min(contextMenu.y, window.innerHeight - h - 6));
+    setContextMenuPos({ left, top });
   }, [contextMenu]);
 
   // 在右侧滚动条轨道 Canvas 上绘制 Error/Warn 标记线和页内查找命中位置
@@ -749,17 +800,13 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     | "revoke_permissions_restart"
     | "grant_permissions";
 
-  /** 执行右键菜单中的在线设备应用调试命令（强停、重启、清数据、授/撤权限），高危操作前弹二次确认 */
-  const runProcessAction = async (
+  /** 真正调用后端执行应用调试操作 */
+  const executeProcessAction = async (
     action: ProcessAction,
     label: string,
     pkg: string
   ) => {
-    setContextMenu(null);
     if (!isLiveDeviceOnline || !deviceSerial) return;
-    if (action === "clear_data" || action === "clear_data_restart") {
-      if (!window.confirm(t.confirmClearData(pkg))) return;
-    }
     try {
       const res = await invoke<string>("process_debug_action", {
         serial: deviceSerial,
@@ -776,18 +823,37 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     }
   };
 
+  /** 执行右键菜单中的在线设备应用调试命令（强停、重启、清数据、授/撤权限），高危操作弹主题化确认框 */
+  const runProcessAction = async (
+    action: ProcessAction,
+    label: string,
+    pkg: string
+  ) => {
+    setContextMenu(null);
+    if (!isLiveDeviceOnline || !deviceSerial) return;
+    if (action === "clear_data" || action === "clear_data_restart") {
+      setConfirmState({ action, label, pkg });
+      return;
+    }
+    await executeProcessAction(action, label, pkg);
+  };
+
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
-      {/* 可拖拽调节列宽的吸顶列表头 */}
+      {/* 可拖拽调节列宽的吸顶列表头（与正文保持相同 fontSize 与字符宽度，确保任意缩放下严格对齐） */}
       {(formatting.showTag || formatting.showPackage) && (
-        <div ref={colHeaderRef} className="log-col-header mono" style={{ fontSize: Math.max(10, fontSize - 1) }}>
+        <div
+          ref={colHeaderRef}
+          className="log-col-header mono"
+          style={{ fontSize, fontWeight: 600 }}
+        >
           {formatting.showTimestamp && (
             <span className="log-col-header-cell">
               {padOrTruncate(t.colTime, tsWidthChars)}
             </span>
           )}
           {formatting.showPid && (
-            <span className="log-col-header-cell" style={{ minWidth: 76 }}>
+            <span className="log-col-header-cell">
               {padOrTruncate(t.colPid, pidWidthChars)}
             </span>
           )}
@@ -809,7 +875,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
               />
             </span>
           )}
-          <span className="log-col-header-cell" style={{ width: 20 }}>
+          <span className="log-col-header-cell" style={{ width: 17, marginRight: 8 }}>
             {" "}
           </span>
           <span className="log-col-header-cell">{t.colMessage}</span>
@@ -824,18 +890,51 @@ export const LogViewport: React.FC<LogViewportProps> = ({
           onScroll={handleScroll}
         >
           {filteredCount === 0 ? (
-            <div
-              style={{
-                height: "100%",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "var(--text-muted)",
-                fontSize: 13,
-                fontFamily: "inherit",
-              }}
-            >
-              {t.noMatchingLogs}
+            <div className="empty-state-box">
+              {!adbReady ? (
+                <>
+                  <div>{t.emptyNoAdb}</div>
+                  {onOpenSettings && (
+                    <div className="empty-state-actions">
+                      <button className="ij-btn primary" onClick={onOpenSettings}>
+                        {t.emptyActionSettings}
+                      </button>
+                      {onImportFile && (
+                        <button className="ij-btn" onClick={onImportFile}>
+                          {t.emptyActionImport}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
+              ) : !hasDevices ? (
+                <>
+                  <div>{t.emptyNoDevices}</div>
+                  <div className="empty-state-actions">
+                    {onOpenWifi && (
+                      <button className="ij-btn primary" onClick={onOpenWifi}>
+                        {t.emptyActionWifi}
+                      </button>
+                    )}
+                    {onImportFile && (
+                      <button className="ij-btn" onClick={onImportFile}>
+                        {t.emptyActionImport}
+                      </button>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>{t.noMatchingLogs}</div>
+                  {hasQuery && (
+                    <div className="empty-state-actions">
+                      <button className="ij-btn" onClick={() => onUpdateQuery(() => "")}>
+                        {t.emptyActionClearFilter}
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           ) : (
             <div
@@ -1073,14 +1172,22 @@ export const LogViewport: React.FC<LogViewportProps> = ({
                       </span>
                     )}
 
-                    <span
-                      className="level-badge"
-                      style={{
-                        background: lvlStyle.badgeBg,
-                        color: lvlStyle.badgeFg,
-                      }}
-                    >
-                      {levelShort(entry.level)}
+                    <span className="level-col">
+                      <span
+                        className="level-badge"
+                        style={{
+                          background: lvlStyle.badgeBg,
+                          color: lvlStyle.badgeFg,
+                        }}
+                      >
+                        {levelShort(entry.level)}
+                      </span>
+                      {(entry.lineCount > 1 || formatting.softWrap) && (
+                        <span
+                          className="level-stripe"
+                          style={{ background: lvlStyle.badgeFg }}
+                        />
+                      )}
                     </span>
 
                     <span
@@ -1111,34 +1218,41 @@ export const LogViewport: React.FC<LogViewportProps> = ({
           }}
         />
 
-        {/* 轻量级操作反馈浮层（Toast） */}
+        {/* JetBrains Balloon 风格轻量通知条 */}
         {toast && (
-          <div
-            style={{
-              position: "absolute",
-              bottom: 14,
-              right: 22,
-              padding: "5px 10px",
-              borderRadius: 6,
-              background: "var(--bg-elevated)",
-              border: "1px solid var(--border-strong)",
-              boxShadow: "var(--shadow-popup)",
-              fontSize: 12,
-              zIndex: 50,
-            }}
-          >
-            {toast}
+          <div className="ij-balloon" style={{ position: "absolute", bottom: 14, right: 22, zIndex: 50 }}>
+            <span>{toast}</span>
           </div>
+        )}
+
+        {/* 主题化危险操作确认框（替代原生 window.confirm） */}
+        {confirmState && (
+          <ConfirmModal
+            title={t.confirmClearDataTitle}
+            message={t.confirmClearData(confirmState.pkg)}
+            confirmLabel={t.confirmBtn}
+            cancelLabel={t.cancel}
+            danger
+            onCancel={() => setConfirmState(null)}
+            onConfirm={() => {
+              const s = confirmState;
+              setConfirmState(null);
+              executeProcessAction(s.action, s.label, s.pkg);
+            }}
+          />
         )}
 
         {/* 右键上下文菜单（多行复制、Retrace、Tag/包名筛选与别名绑定、应用进程调试、折叠规则、JSON、时间轴同步） */}
         {contextMenu && (
           <div
+            ref={contextMenuRef}
             className="popup-menu"
             style={{
-              left: Math.min(contextMenu.x, window.innerWidth - 270),
-              top: Math.min(contextMenu.y, window.innerHeight - 380),
+              left: contextMenuPos?.left ?? contextMenu.x,
+              top: contextMenuPos?.top ?? contextMenu.y,
+              visibility: contextMenuPos ? "visible" : "hidden",
               width: 260,
+              maxHeight: "calc(100vh - 16px)",
             }}
             onMouseDown={(e) => e.stopPropagation()}
           >

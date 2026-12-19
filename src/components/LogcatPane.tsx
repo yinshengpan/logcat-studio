@@ -52,6 +52,8 @@ import { LogViewport } from "./LogViewport";
 import { QueryBar } from "./QueryBar";
 import { CrashSummaryDrawer } from "./CrashSummaryDrawer";
 import { LogDetailDrawer } from "./LogDetailDrawer";
+import { BottomToolTab, BottomToolWindow } from "./BottomToolWindow";
+import { DeviceSelector } from "./DeviceSelector";
 
 /** LogcatPane 组件属性 */
 interface LogcatPaneProps {
@@ -81,6 +83,12 @@ interface LogcatPaneProps {
   highlightRules?: HighlightRule[];
   /** 向父组件上报当前窗格选区统计与时间差 */
   onSelectionInfoChange?: (paneId: string, info: SelectionInfo | null) => void;
+  /** 向父组件上报当前窗格录屏秒数（未录制时为 null） */
+  onRecordingStatusChange?: (paneId: string, elapsedSec: number | null) => void;
+  /** 当前 ADB 是否已探测就绪 */
+  adbReady?: boolean;
+  /** 打开全局设置弹窗回调 */
+  onOpenSettings?: () => void;
   /** 点击或交互当前窗格时设为焦点的回调 */
   onFocus: () => void;
   /** 更新当前窗格部分状态的回调 */
@@ -146,6 +154,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   foldRules,
   highlightRules = [],
   onSelectionInfoChange,
+  onRecordingStatusChange,
+  adbReady = true,
+  onOpenSettings,
   onFocus,
   onUpdatePane,
   onSplit,
@@ -211,7 +222,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   const [recordLimitWarned, setRecordLimitWarned] = useState(false);
   const [bookmarkedIds, setBookmarkedIds] = useState<number[]>([]);
   const [bookmarkCursor, setBookmarkCursor] = useState(-1);
-  const [showDetailDrawer, setShowDetailDrawer] = useState(false);
   const [selectedEntry, setSelectedEntry] = useState<LogEntry | null>(null);
   const [paneToast, setPaneToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -229,8 +239,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   );
   /** 上/下异常堆栈跳转的当前游标下标 */
   const [stackCursor, setStackCursor] = useState(-1);
-  /** 是否展开非模态崩溃/ANR 汇总抽屉面板及当前崩溃列表 */
-  const [showCrashPanel, setShowCrashPanel] = useState(false);
+  /** 底部统一 Tool Window 当前激活 Tab（crash / detail / null）与可拖拽高度 */
+  const [bottomTab, setBottomTab] = useState<BottomToolTab | null>(null);
+  const [bottomHeight, setBottomHeight] = useState(230);
   const [crashItems, setCrashItems] = useState<CrashSummaryItem[]>([]);
   /** 后端 ADB 读取器上报的非正常流连接状态（重连中或错误），正常流式传输时置为 null */
   const [streamStatus, setStreamStatus] = useState<{
@@ -288,6 +299,12 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       showPaneToast(t.recordNearLimit);
     }
   }, [isRecording, recordElapsedSec, recordLimitWarned, t]);
+
+  useEffect(() => {
+    if (onRecordingStatusChange) {
+      onRecordingStatusChange(pane.id, isRecording ? recordElapsedSec : null);
+    }
+  }, [isRecording, recordElapsedSec, pane.id, onRecordingStatusChange]);
 
   const formatRecordTimer = (sec: number) => {
     const mm = String(Math.floor(sec / 60)).padStart(2, "0");
@@ -535,12 +552,28 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     streamKey,
   ]);
 
-  // 打开页内查找栏时自动将焦点移入输入框
+  // 打开页内查找栏时自动将焦点移入输入框；重复按 Cmd/Ctrl+F 时重新聚焦并全选
   useEffect(() => {
     if (pane.findOpen) {
-      setTimeout(() => findInputRef.current?.focus(), 30);
+      setTimeout(() => {
+        findInputRef.current?.focus();
+        findInputRef.current?.select();
+      }, 30);
     }
   }, [pane.findOpen]);
+
+  useEffect(() => {
+    const onFocusFind = (ev: Event) => {
+      if ((ev as CustomEvent<string>).detail === pane.id) {
+        requestAnimationFrame(() => {
+          findInputRef.current?.focus();
+          findInputRef.current?.select();
+        });
+      }
+    };
+    window.addEventListener("logcat-focus-find", onFocusFind);
+    return () => window.removeEventListener("logcat-focus-find", onFocusFind);
+  }, [pane.id]);
 
   /** 在页内查找命中列表中循环跳转（delta 为 +1 下一个或 -1 上一个） */
   const jumpFindHit = (delta: number) => {
@@ -552,7 +585,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
 
   // 汇总面板打开且评估结果刷新时，同步拉取最新的崩溃/ANR 列表
   useEffect(() => {
-    if (!showCrashPanel || !streamKey) {
+    if (bottomTab !== "crash" || !streamKey) {
       if (!streamKey) setCrashItems([]);
       return;
     }
@@ -570,7 +603,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [showCrashPanel, streamKey, pane.id, evalVersion]);
+  }, [bottomTab, streamKey, pane.id, evalVersion]);
 
   /** 在当前过滤结果中通过后端全量缓存循环跳转到上一条或下一条异常堆栈首行 */
   const jumpStackTrace = async (delta: number) => {
@@ -923,73 +956,55 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       {paneToast && (
         <div
           role="status"
+          className="ij-balloon"
           style={{
             position: "fixed",
             bottom: 36,
             right: 22,
-            maxWidth: 420,
-            padding: "6px 12px",
-            borderRadius: 6,
-            background: "var(--bg-elevated)",
-            border: "1px solid var(--border-strong)",
-            boxShadow: "var(--shadow-popup)",
-            fontSize: 12,
-            wordBreak: "break-word",
             zIndex: 1000,
           }}
         >
-          {paneToast}
+          <span>{paneToast}</span>
+          <button
+            className="icon-btn"
+            style={{ width: 18, height: 18 }}
+            onClick={() => setPaneToast(null)}
+          >
+            <X size={12} strokeWidth={1.5} />
+          </button>
         </div>
       )}
-      {/* 窗格顶部栏：设备选择器 + 快捷包名别名芯片 + 查询栏 + 关闭分屏 */}
+      {/* 窗格顶部栏：自绘设备选择器 + 快捷包名别名芯片 + 查询栏 + 关闭分屏 */}
       <div className="pane-header">
         <div className="device-select-wrap">
-          <select
-            className="ij-select"
+          <DeviceSelector
+            t={t}
+            devices={devices}
             value={pane.deviceSerial}
-            onChange={(e) => {
+            onChange={(serial) => {
               setExpandedFoldIds([]);
               onUpdatePane({
-                deviceSerial: e.target.value,
+                deviceSerial: serial,
                 minEntryId: 0,
                 isPaused: false,
                 pausedMaxId: null,
               });
             }}
-          >
-            {devices.length === 0 && <option value="">{t.noDevices}</option>}
-            {devices.map((d) => (
-              <option key={d.serial} value={d.serial}>
-                {d.isOfflineFile
-                  ? d.model
-                  : `${d.model}${d.androidVersion ? ` (Android ${d.androidVersion}, API ${d.apiLevel ?? "?"})` : ""} [${d.state}]`}
-              </option>
-            ))}
-          </select>
-
-          {isOfflineFile && selectedDevice && (
-            <button
-              className="icon-btn"
-              title={t.removeOfflineTitle}
-              onClick={async () => {
-                const serialToRemove = selectedDevice.serial;
-                try {
-                  await invoke("remove_offline_device", { serial: serialToRemove });
-                } catch (e) {
-                  showPaneToast(t.toastActionFailed(String(e)));
-                }
-              }}
-            >
-              <X size={13} />
-            </button>
-          )}
+            onRemoveOffline={async (serialToRemove) => {
+              try {
+                await invoke("remove_offline_device", { serial: serialToRemove });
+              } catch (e) {
+                showPaneToast(t.toastActionFailed(String(e)));
+              }
+            }}
+          />
 
           <button
             className="icon-btn"
             title={t.wifiAdbTitle}
             onClick={onOpenWifiModal}
           >
-            <Wifi size={14} />
+            <Wifi size={14} strokeWidth={1.5} />
           </button>
         </div>
 
@@ -1027,7 +1042,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             disabled={!isLiveDeviceOnline}
             onClick={handleFilterForegroundApp}
           >
-            <Crosshair size={12} />
+            <Crosshair size={12} strokeWidth={1.5} />
           </button>
 
           <button
@@ -1036,7 +1051,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             title={t.configureAliasesTip}
             onClick={onOpenAliasesModal}
           >
-            <SlidersHorizontal size={12} />
+            <SlidersHorizontal size={12} strokeWidth={1.5} />
           </button>
         </div>
 
@@ -1062,6 +1077,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
         </div>
 
         <QueryBar
+          paneId={pane.id}
           t={t}
           query={pane.query}
           onChangeQuery={(q) => onUpdatePane({ query: q })}
@@ -1154,11 +1170,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           </button>
 
           <button
-            className={`icon-btn ${showCrashPanel ? "active" : ""}`}
+            className={`icon-btn ${bottomTab === "crash" ? "active" : ""}`}
             style={{ position: "relative" }}
             title={t.crashSummaryBtn}
             disabled={!hasActiveStream}
-            onClick={() => setShowCrashPanel((v) => !v)}
+            onClick={() => setBottomTab((cur) => (cur === "crash" ? null : "crash"))}
           >
             <CrashSummaryIcon />
             {evalRes.crashCount > 0 && (
@@ -1169,11 +1185,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           </button>
 
           <button
-            className={`icon-btn ${showDetailDrawer ? "active" : ""}`}
+            className={`icon-btn ${bottomTab === "detail" ? "active" : ""}`}
             title={t.detailInspectorBtn}
-            onClick={() => setShowDetailDrawer((v) => !v)}
+            onClick={() => setBottomTab((cur) => (cur === "detail" ? null : "detail"))}
           >
-            <FileText size={14} />
+            <FileText size={14} strokeWidth={1.5} />
           </button>
 
           <button
@@ -1183,7 +1199,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             disabled={bookmarkedIds.length === 0}
             onClick={() => jumpBookmark(1)}
           >
-            <Bookmark size={14} />
+            <Bookmark size={14} strokeWidth={1.5} />
             {bookmarkedIds.length > 0 && (
               <span className="toolbar-badge" style={{ background: "#0284c7" }}>
                 {bookmarkedIds.length > 99 ? "99+" : bookmarkedIds.length}
@@ -1304,9 +1320,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           >
             <RecordIcon recording={isRecording} />
           </button>
-          {isRecording && (
-            <div className="rec-timer-pill mono">{formatRecordTimer(recordElapsedSec)}</div>
-          )}
 
           <div ref={ioMenuWrapRef} style={{ position: "relative" }}>
             <button
@@ -1531,37 +1544,54 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
             }}
             onOpenDetail={(entry) => {
               setSelectedEntry(entry);
-              setShowDetailDrawer(true);
+              setBottomTab("detail");
             }}
+            adbReady={adbReady}
+            hasDevices={devices.length > 0}
+            hasQuery={pane.query.trim().length > 0}
+            onOpenSettings={onOpenSettings}
+            onOpenWifi={onOpenWifiModal}
+            onImportFile={handleImport}
           />
 
-          {/* 单行日志详情检查器抽屉 */}
-          {showDetailDrawer && (
-            <LogDetailDrawer
+          {/* 统一可拖拽调高的底部 Tool Window（Crash / ANR 与 Log Detail 切换） */}
+          {bottomTab && (
+            <BottomToolWindow
               t={t}
-              entry={selectedEntry}
-              timestampFormat={pane.formatting.timestampFormat}
-              externalEditorCmd={settings.externalEditorCmd}
-              projectRoot={settings.projectRoot || ""}
-              onShowToast={showPaneToast}
-              onClose={() => setShowDetailDrawer(false)}
-            />
-          )}
-
-          {/* 非模态崩溃 / ANR 汇总抽屉面板（支持点击直达对应日志行与 R8 还原） */}
-          {showCrashPanel && (
-            <CrashSummaryDrawer
-              t={t}
-              items={crashItems}
-              timestampFormat={pane.formatting.timestampFormat}
-              onJumpToIndex={(idx) => {
-                onUpdatePane({ autoScroll: false });
-                setScrollToReq({ index: idx, nonce: Date.now() });
-              }}
-              onOpenRetraceModal={onOpenRetraceModal}
-              onShowToast={showPaneToast}
-              onClose={() => setShowCrashPanel(false)}
-            />
+              activeTab={bottomTab}
+              height={bottomHeight}
+              crashCount={evalRes.crashCount}
+              onChangeTab={setBottomTab}
+              onChangeHeight={setBottomHeight}
+              onClose={() => setBottomTab(null)}
+            >
+              {bottomTab === "crash" ? (
+                <CrashSummaryDrawer
+                  t={t}
+                  items={crashItems}
+                  timestampFormat={pane.formatting.timestampFormat}
+                  onJumpToIndex={(idx) => {
+                    onUpdatePane({ autoScroll: false });
+                    setScrollToReq({ index: idx, nonce: Date.now() });
+                  }}
+                  onOpenRetraceModal={onOpenRetraceModal}
+                  onShowToast={showPaneToast}
+                  onClose={() => setBottomTab(null)}
+                  embedded
+                />
+              ) : (
+                <LogDetailDrawer
+                  t={t}
+                  entry={selectedEntry}
+                  timestampFormat={pane.formatting.timestampFormat}
+                  externalEditorCmd={settings.externalEditorCmd}
+                  projectRoot={settings.projectRoot || ""}
+                  onShowToast={showPaneToast}
+                  onClose={() => setBottomTab(null)}
+                  embedded
+                />
+              )}
+            </BottomToolWindow>
           )}
         </div>
       </div>

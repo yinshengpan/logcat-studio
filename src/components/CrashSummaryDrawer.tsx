@@ -24,6 +24,8 @@ interface CrashSummaryDrawerProps {
   onShowToast: (msg: string) => void;
   /** 关闭汇总抽屉 */
   onClose: () => void;
+  /** 是否嵌入统一 BottomToolWindow 容器（隐藏重复关闭按钮并撑满容器高度） */
+  embedded?: boolean;
 }
 
 type FilterTab = "all" | CrashKind;
@@ -52,6 +54,7 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
   onOpenRetraceModal,
   onShowToast,
   onClose,
+  embedded = false,
 }) => {
   const [filterKind, setFilterKind] = useState<FilterTab>("all");
   const [newestFirst, setNewestFirst] = useState(true);
@@ -110,10 +113,10 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
   };
 
   return (
-    <div className="crash-drawer" onMouseDown={(e) => e.stopPropagation()}>
+    <div className={`crash-drawer ${embedded ? "embedded" : ""}`} onMouseDown={(e) => e.stopPropagation()}>
       <div className="crash-drawer-header">
         <div className="crash-drawer-title-group">
-          <span className="crash-drawer-title">{t.crashSummaryTitle(counts.total)}</span>
+          {!embedded && <span className="crash-drawer-title">{t.crashSummaryTitle(counts.total)}</span>}
           <div className="crash-filter-tabs">
             <button
               className={`crash-filter-tab ${filterKind === "all" ? "active" : ""}`}
@@ -150,9 +153,11 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
           >
             {newestFirst ? t.crashSortNewest : t.crashSortOldest}
           </button>
-          <button className="icon-btn" title={t.close} onClick={onClose}>
-            <X size={14} />
-          </button>
+          {!embedded && (
+            <button className="icon-btn" title={t.close} onClick={onClose}>
+              <X size={14} strokeWidth={1.5} />
+            </button>
+          )}
         </div>
       </div>
 

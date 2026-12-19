@@ -87,6 +87,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
         ["Ctrl + Space / Alt + /", "在筛选框中唤起智能自动补全"],
         [`${m} + + / ${m} + - / ${m} + ,`, "放大字号 / 缩小字号 / 打开设置"],
         [`${m} + 1~9 / ${m} + 0`, "切换标签页 / 重置默认字号 (12px)"],
+        [`${m} + L / Esc`, "聚焦筛选框 / 关闭弹窗或菜单"],
         [`${m} + B / ↑↓`, "添加或取消书签 / 上下移动选中行"],
       ]
     : [
@@ -98,6 +99,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
         ["Ctrl + Space / Alt + /", "Trigger query autocomplete"],
         [`${m} + + / ${m} + - / ${m} + ,`, "Zoom font in / out / Open Settings"],
         [`${m} + 1~9 / ${m} + 0`, "Switch tab / Reset font size (12px)"],
+        [`${m} + L / Esc`, "Focus filter bar / Close modal or menu"],
         [`${m} + B / ↑↓`, "Toggle bookmark / Move selected row"],
       ];
 

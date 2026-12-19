@@ -266,6 +266,8 @@ export function App() {
   const [foldRules, setFoldRules] = useState<FoldRule[]>(initial.foldRules);
   const [highlightRules, setHighlightRules] = useState<HighlightRule[]>(initial.highlightRules || []);
   const [paneSelections, setPaneSelections] = useState<Record<string, SelectionInfo | null>>({});
+  const [paneRecordings, setPaneRecordings] = useState<Record<string, number | null>>({});
+  const [tabCtxMenu, setTabCtxMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [appToast, setAppToast] = useState<string | null>(null);
   const [tabs, setTabs] = useState<LogcatTab[]>(initial.tabs);
@@ -352,6 +354,34 @@ export function App() {
   }, [settings.mappingPath]);
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editingTabTitle, setEditingTabTitle] = useState("");
+
+  const hasOpenModal =
+    Boolean(modifyViewsPaneId) ||
+    showAliasesModal ||
+    showGuideModal ||
+    showSettingsModal ||
+    showWifiModal ||
+    Boolean(screenshotData) ||
+    Boolean(jsonModalText) ||
+    retraceModalText !== null;
+
+  // 点击外部或按 Esc 关闭标签页右键菜单
+  useEffect(() => {
+    if (!tabCtxMenu) return;
+    const close = () => setTabCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setTabCtxMenu(null);
+      }
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [tabCtxMenu]);
 
   // 监听操作系统浅色/深色主题变化，以支持 themeMode === "system" 自动切换
   useEffect(() => {
@@ -580,7 +610,59 @@ export function App() {
     [tabs]
   );
 
-  // 注册全局快捷键（macOS Cmd / Windows·Linux Ctrl）：新建/关闭、查找、清屏、分屏、字号缩放与设置
+  /** 关闭除指定标签页外的所有其他标签页，并释放其关联窗格资源 */
+  const closeOtherTabs = useCallback(
+    (keepTabId: string) => {
+      const removed = tabs.filter((t) => t.id !== keepTabId);
+      if (removed.length === 0) return;
+      const idsToRemove = removed.flatMap((t) => collectPaneIds(t.root));
+      invoke("dispose_panes", { paneIds: idsToRemove }).catch(() => {});
+      setPanes((prev) => {
+        const copy = { ...prev };
+        for (const pid of idsToRemove) delete copy[pid];
+        return copy;
+      });
+      setTabs(tabs.filter((t) => t.id === keepTabId));
+      setActiveTabId(keepTabId);
+    },
+    [tabs]
+  );
+
+  /** 关闭指定标签页右侧的所有标签页 */
+  const closeTabsToRight = useCallback(
+    (tabId: string) => {
+      const idx = tabs.findIndex((t) => t.id === tabId);
+      if (idx === -1 || idx === tabs.length - 1) return;
+      const removed = tabs.slice(idx + 1);
+      const idsToRemove = removed.flatMap((t) => collectPaneIds(t.root));
+      invoke("dispose_panes", { paneIds: idsToRemove }).catch(() => {});
+      setPanes((prev) => {
+        const copy = { ...prev };
+        for (const pid of idsToRemove) delete copy[pid];
+        return copy;
+      });
+      const kept = tabs.slice(0, idx + 1);
+      setTabs(kept);
+      if (!kept.some((t) => t.id === activeTabId)) {
+        setActiveTabId(kept[kept.length - 1].id);
+      }
+    },
+    [tabs, activeTabId]
+  );
+
+  /** 复制指定标签页（继承首窗格设备与查询条件） */
+  const duplicateTab = useCallback(
+    (tabId: string) => {
+      const srcTab = tabs.find((t) => t.id === tabId);
+      if (!srcTab) return;
+      const srcPane = panes[collectPaneIds(srcTab.root)[0]];
+      if (!srcPane) return;
+      createNewTab(srcPane.deviceSerial, srcPane.query, undefined);
+    },
+    [tabs, panes, createNewTab]
+  );
+
+  // 注册全局快捷键（macOS Cmd / Windows·Linux Ctrl）：支持弹窗 Esc 关闭与快捷键隔离、新建/关闭、查找带入选区、聚焦筛选框、清屏、分屏、字号缩放与设置
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       // 拦截 WebView2 / 浏览器默认 F5 刷新，避免误触丢失日志流与运行状态
@@ -588,6 +670,23 @@ export function App() {
         e.preventDefault();
         return;
       }
+
+      // 若当前存在打开的模态弹窗：Escape 直接关闭弹窗，其余工作区全局快捷键不再穿透触发
+      if (hasOpenModal) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setModifyViewsPaneId(null);
+          setShowAliasesModal(false);
+          setShowGuideModal(false);
+          setShowSettingsModal(false);
+          setShowWifiModal(false);
+          setScreenshotData(null);
+          setJsonModalText(null);
+          setRetraceModalText(null);
+        }
+        return;
+      }
+
       const meta = e.metaKey || e.ctrlKey;
       if (!meta) return;
 
@@ -614,7 +713,22 @@ export function App() {
       } else if (key === "f") {
         e.preventDefault();
         if (activePane) {
-          updatePane(activePane.id, { findOpen: true });
+          const selText = window.getSelection()?.toString().trim() || "";
+          const canSeed = selText.length > 0 && selText.length <= 120 && !selText.includes("\n");
+          updatePane(
+            activePane.id,
+            canSeed ? { findOpen: true, findQuery: selText } : { findOpen: true }
+          );
+          window.dispatchEvent(
+            new CustomEvent("logcat-focus-find", { detail: activePane.id })
+          );
+        }
+      } else if (key === "l") {
+        e.preventDefault();
+        if (activePane) {
+          window.dispatchEvent(
+            new CustomEvent("logcat-focus-query", { detail: activePane.id })
+          );
         }
       } else if (key === "k") {
         e.preventDefault();
@@ -656,6 +770,7 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    hasOpenModal,
     tabs,
     activeTab,
     activePane,
@@ -852,6 +967,17 @@ export function App() {
                 key={tab.id}
                 className={`tab-item ${isActive ? "active" : ""}`}
                 onClick={() => setActiveTabId(tab.id)}
+                onAuxClick={(e) => {
+                  // 鼠标中键点击关闭标签页（保留至少 1 个标签页）
+                  if (e.button === 1 && tabs.length > 1) {
+                    e.preventDefault();
+                    closeTab(tab.id);
+                  }
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setTabCtxMenu({ x: e.clientX, y: e.clientY, tabId: tab.id });
+                }}
                 onDoubleClick={() => {
                   setEditingTabId(tab.id);
                   setEditingTabTitle(label);
@@ -1016,6 +1142,13 @@ export function App() {
                       return { ...prev, [pid]: info };
                     })
                   }
+                  onRecordingStatusChange={(pid, sec) =>
+                    setPaneRecordings((prev) =>
+                      prev[pid] === sec ? prev : { ...prev, [pid]: sec }
+                    )
+                  }
+                  adbReady={Boolean(adbPathResolved)}
+                  onOpenSettings={() => setShowSettingsModal(true)}
                   onFocus={() =>
                     setTabs((prev) =>
                       prev.map((t) =>
@@ -1098,6 +1231,17 @@ export function App() {
           {activePane?.isPaused && (
             <span style={{ color: "var(--syn-name)", fontWeight: 600 }}>{t.pausedBadge}</span>
           )}
+          {(() => {
+            const recSec = activePane ? paneRecordings[activePane.id] : null;
+            if (recSec === null || recSec === undefined) return null;
+            const mm = String(Math.floor(recSec / 60)).padStart(2, "0");
+            const ss = String(recSec % 60).padStart(2, "0");
+            return (
+              <span style={{ color: "#f75464", fontWeight: 600 }} className="mono">
+                ● {t.recordingBadge(`${mm}:${ss}`)}
+              </span>
+            );
+          })()}
         </div>
 
         <div className="status-group">
@@ -1191,24 +1335,91 @@ export function App() {
 
       {isDraggingFile && <div className="drop-overlay">{t.dropFileHint}</div>}
 
+      {tabCtxMenu && (() => {
+        const idx = tabs.findIndex((x) => x.id === tabCtxMenu.tabId);
+        const targetTab = tabs[idx];
+        if (!targetTab) return null;
+        return (
+          <div
+            className="popup-menu"
+            style={{
+              left: Math.min(tabCtxMenu.x, window.innerWidth - 200),
+              top: Math.min(tabCtxMenu.y, window.innerHeight - 190),
+              width: 190,
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div
+              className="popup-item"
+              onClick={() => {
+                setEditingTabId(targetTab.id);
+                setEditingTabTitle(getTabDisplayTitle(targetTab));
+                setTabCtxMenu(null);
+              }}
+            >
+              {t.tabCtxRename}
+            </div>
+            <div
+              className="popup-item"
+              onClick={() => {
+                duplicateTab(targetTab.id);
+                setTabCtxMenu(null);
+              }}
+            >
+              {t.tabCtxDuplicate}
+            </div>
+            <div className="popup-divider" />
+            <div
+              className={`popup-item ${tabs.length <= 1 ? "disabled" : ""}`}
+              onClick={() => {
+                closeTab(targetTab.id);
+                setTabCtxMenu(null);
+              }}
+            >
+              {t.tabCtxClose}
+            </div>
+            <div
+              className={`popup-item ${tabs.length <= 1 ? "disabled" : ""}`}
+              onClick={() => {
+                closeOtherTabs(targetTab.id);
+                setTabCtxMenu(null);
+              }}
+            >
+              {t.tabCtxCloseOthers}
+            </div>
+            <div
+              className={`popup-item ${idx >= tabs.length - 1 ? "disabled" : ""}`}
+              onClick={() => {
+                closeTabsToRight(targetTab.id);
+                setTabCtxMenu(null);
+              }}
+            >
+              {t.tabCtxCloseRight}
+            </div>
+          </div>
+        );
+      })()}
+
       {appToast && (
         <div
           role="status"
+          className="ij-balloon"
           style={{
             position: "fixed",
             bottom: 34,
             left: "50%",
             transform: "translateX(-50%)",
-            padding: "6px 14px",
-            borderRadius: 6,
-            background: "var(--bg-elevated)",
-            border: "1px solid var(--border-strong)",
-            boxShadow: "var(--shadow-popup)",
-            fontSize: 12,
             zIndex: 1500,
           }}
         >
-          {appToast}
+          <span>{appToast}</span>
+          <button
+            className="icon-btn"
+            style={{ width: 18, height: 18 }}
+            onClick={() => setAppToast(null)}
+          >
+            <X size={12} strokeWidth={1.5} />
+          </button>
         </div>
       )}
 

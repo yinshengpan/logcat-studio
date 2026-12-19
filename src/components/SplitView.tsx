@@ -82,10 +82,11 @@ export const SplitView: React.FC<SplitViewProps> = ({
         <SplitView node={node.first} renderPane={renderPane} onUpdateRatio={onUpdateRatio} />
       </div>
 
-      {/* 可拖拽分隔条 */}
+      {/* 可拖拽分隔条（双击恢复 50/50 均分） */}
       <div
         className={`split-divider ${node.direction}`}
         onMouseDown={handleMouseDown}
+        onDoubleClick={() => onUpdateRatio(node.id, 0.5)}
       />
 
       {/* 第二子窗格：使用 flex: 1 自动占满剩余空间 */}

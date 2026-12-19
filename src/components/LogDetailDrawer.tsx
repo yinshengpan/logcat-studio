@@ -25,6 +25,8 @@ interface LogDetailDrawerProps {
   onShowToast: (msg: string) => void;
   /** 关闭抽屉回调 */
   onClose: () => void;
+  /** 是否嵌入统一 BottomToolWindow 容器 */
+  embedded?: boolean;
 }
 
 type DetailTab = "raw" | "json" | "retrace";
@@ -40,6 +42,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
   projectRoot,
   onShowToast,
   onClose,
+  embedded = false,
 }) => {
   const [tab, setTab] = useState<DetailTab>("raw");
   const [retracedText, setRetracedText] = useState<string | null>(null);
@@ -133,10 +136,10 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
   };
 
   return (
-    <div className="crash-drawer detail-drawer" onMouseDown={(e) => e.stopPropagation()}>
+    <div className={`crash-drawer detail-drawer ${embedded ? "embedded" : ""}`} onMouseDown={(e) => e.stopPropagation()}>
       <div className="crash-drawer-header">
         <div className="crash-drawer-title-group">
-          <span className="crash-drawer-title">{t.detailInspectorTitle}</span>
+          {!embedded && <span className="crash-drawer-title">{t.detailInspectorTitle}</span>}
           {entry && (
             <div className="crash-filter-tabs">
               <button
@@ -176,9 +179,11 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
               <Copy size={13} />
             </button>
           )}
-          <button className="icon-btn" title={t.close} onClick={onClose}>
-            <X size={14} />
-          </button>
+          {!embedded && (
+            <button className="icon-btn" title={t.close} onClick={onClose}>
+              <X size={14} strokeWidth={1.5} />
+            </button>
+          )}
         </div>
       </div>
 

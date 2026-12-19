@@ -9,6 +9,7 @@
    ========================================================================== */
 :root,
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg-window: #2b2d30;
   --bg-toolbar: #2b2d30;
   --bg-editor: #1e1f22;
@@ -52,6 +53,7 @@
 
 /* 亮色主题配色变量覆盖 */
 [data-theme="light"] {
+  color-scheme: light;
   --bg-window: #f2f3f5;
   --bg-toolbar: #f7f8fa;
   --bg-editor: #ffffff;
@@ -332,10 +334,18 @@ body,
   border-radius: 5px;
   padding: 2px 4px;
   height: 26px;
-  flex-shrink: 0;
+  max-width: 240px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 1;
+  min-width: 0;
+}
+.alias-pill-group::-webkit-scrollbar {
+  display: none;
 }
 
 .alias-chip {
+  flex-shrink: 0;
   height: 20px;
   padding: 0 6px;
   border-radius: 4px;
@@ -366,7 +376,7 @@ body,
 .query-bar-outer {
   position: relative;
   flex: 1;
-  min-width: 180px;
+  min-width: 140px;
   height: 26px;
   display: flex;
   align-items: center;
@@ -669,7 +679,6 @@ body,
 
 .log-col-pid {
   color: var(--text-muted);
-  min-width: 76px;
 }
 
 .log-col-tag {
@@ -683,6 +692,16 @@ body,
   text-overflow: ellipsis;
 }
 
+.level-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  align-self: stretch;
+  width: 17px;
+  margin-right: 8px;
+  flex-shrink: 0;
+}
+
 .level-badge {
   display: inline-flex;
   align-items: center;
@@ -692,9 +711,18 @@ body,
   border-radius: 3px;
   font-weight: 700;
   font-size: 11px;
-  margin-right: 8px;
   flex-shrink: 0;
   margin-top: 1px;
+}
+
+.level-stripe {
+  width: 3px;
+  flex: 1;
+  min-height: 4px;
+  margin-top: 2px;
+  margin-bottom: 1px;
+  border-radius: 2px;
+  opacity: 0.45;
 }
 
 .log-col-msg {
@@ -899,6 +927,14 @@ body,
 .ij-btn.primary:hover {
   background: var(--accent-hover);
 }
+.ij-btn.danger {
+  background: #c93b48;
+  border-color: #c93b48;
+  color: #ffffff;
+}
+.ij-btn.danger:hover {
+  background: #dc4654;
+}
 
 .ij-btn:disabled {
   opacity: 0.38;
@@ -952,6 +988,262 @@ body,
 .status-dot.ok { background: #59a869; }
 .status-dot.warn { background: #e2a83b; }
 .status-dot.err { background: #f75464; }
+.status-dot.file { background: #56a8f5; }
+
+/* ==========================================================================
+   15. 自绘设备选择器、统一底部 Tool Window、空状态引导与 Balloon 通知
+   ========================================================================== */
+.device-selector-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.ij-select-trigger {
+  height: 26px;
+  max-width: 215px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  outline: none;
+}
+
+.ij-select-trigger:hover {
+  background: var(--bg-hover);
+}
+
+.ij-select-trigger.open,
+.ij-select-trigger:focus-visible {
+  border-color: var(--border-focus);
+}
+
+.device-type-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.device-trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-dropdown {
+  position: absolute;
+  top: 30px;
+  left: 0;
+  width: 310px;
+  max-width: 85vw;
+  z-index: 1050;
+}
+
+.device-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.device-option:hover,
+.device-option.highlighted {
+  background: var(--accent-soft);
+}
+
+.device-option.selected .device-option-name {
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.device-option-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.device-option-title {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.device-option-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-state-pill {
+  margin-left: 6px;
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: rgba(226, 168, 59, 0.18);
+  color: #e2a83b;
+  flex-shrink: 0;
+}
+
+.device-option-sub {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bottom-tool-window {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elevated);
+  border-top: 1px solid var(--border-strong);
+  flex-shrink: 0;
+  min-height: 130px;
+  position: relative;
+}
+
+.drawer-resizer {
+  position: absolute;
+  top: -2px;
+  left: 0;
+  right: 0;
+  height: 5px;
+  cursor: row-resize;
+  z-index: 10;
+}
+
+.drawer-resizer:hover {
+  background: var(--accent-soft);
+}
+
+.tool-window-tabbar {
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px;
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.tool-window-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tool-window-tab {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.tool-window-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.tool-window-tab.active {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  border-color: var(--border-focus);
+  font-weight: 600;
+}
+
+.tool-window-count {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: #f75464;
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.tool-window-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.crash-drawer.embedded,
+.detail-drawer.embedded {
+  height: 100%;
+  min-height: 0;
+  border-top: none;
+  flex: 1;
+}
+
+.empty-state-box {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--text-secondary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
+  font-size: 13px;
+  padding: 24px;
+  text-align: center;
+}
+
+.empty-state-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+@keyframes balloon-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ij-balloon {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent);
+  box-shadow: var(--shadow-popup);
+  font-size: 12px;
+  color: var(--text-primary);
+  max-width: 440px;
+  word-break: break-word;
+  animation: balloon-in 0.14s ease-out;
+}
 
 /* ==========================================================================
    14. 工具栏角标与非模态崩溃/ANR 汇总抽屉面板
