@@ -34,6 +34,26 @@ IntelliJ IDEA New UI look & feel · 1:1 Android Studio query syntax · Zero-conf
 
 ---
 
+## Installation
+
+Download the latest installer from the [**Releases**](https://github.com/yinshengpan/logcat-studio/releases) page:
+
+- **macOS**: `.dmg` (choose `arm64` for Apple Silicon, `x64` for Intel). Open it and drag **Logcat Studio** into **Applications**.
+- **Windows**: `.exe` / `.msi` installer, or the portable `.zip`.
+
+> [!IMPORTANT]
+> **macOS: "Logcat Studio is damaged and can't be opened. You should move it to the Trash."**
+>
+> The app is not yet signed or notarized with an Apple Developer ID, so Gatekeeper shows this misleading message for apps downloaded from the internet. **The file is not damaged — do NOT click "Move to Trash".** Click **Cancel**, then run this in Terminal and open the app again:
+>
+> ```bash
+> xattr -cr "/Applications/Logcat Studio.app"
+> ```
+>
+> **Windows:** if SmartScreen shows "Windows protected your PC", click **More info → Run anyway**.
+
+---
+
 ## Features
 
 - **IntelliJ IDEA New UI & two-column settings**: follows system / dark / light themes, Chinese / English UI, and a left-nav + right-form settings dialog (Appearance, Tools & ADB, Colors & Highlights, Folding Rules, Media). Config can be imported / exported as JSON (secrets such as private keys are stripped automatically).

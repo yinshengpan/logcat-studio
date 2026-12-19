@@ -34,6 +34,26 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 
 ---
 
+## 安装
+
+前往 [**Releases**](https://github.com/yinshengpan/logcat-studio/releases) 页面下载最新安装包：
+
+- **macOS**：`.dmg`（Apple Silicon 选 `arm64`，Intel 选 `x64`），打开后将 **Logcat Studio** 拖入 **应用程序** 文件夹。
+- **Windows**：`.exe` / `.msi` 安装包，或绿色便携版 `.zip`。
+
+> [!IMPORTANT]
+> **macOS 提示「“Logcat Studio”已损坏，无法打开。你应该将它移到废纸篓」**
+>
+> 应用暂未使用 Apple Developer ID 签名与公证，从网络下载后 macOS Gatekeeper 会显示这条具有误导性的提示。**文件并没有损坏，请不要点击「移到废纸篓」**。请点击 **「取消」**，然后在终端执行以下命令，再重新打开应用：
+>
+> ```bash
+> xattr -cr "/Applications/Logcat Studio.app"
+> ```
+>
+> **Windows：** 若 SmartScreen 提示「Windows 已保护你的电脑」，点击 **「更多信息」→「仍要运行」** 即可。
+
+---
+
 ## 核心亮点
 
 - **IntelliJ IDEA New UI 体验与双栏设置**：支持跟随系统 / 深色 / 浅色主题、中/英双语切换，设置面板采用左侧分类导航 + 右侧表单的双栏结构（外观、工具与 ADB、颜色与高亮、折叠规则、媒体），并支持配置 JSON 导入/导出（自动剔除私钥等敏感字段）。
