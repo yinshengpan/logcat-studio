@@ -1,252 +1,288 @@
+<div align="center">
+
+<img src="src-tauri/icons/128x128.png" width="96" alt="Logcat Studio" />
+
 # Logcat Studio
 
-基于 **Tauri v2 + React 19 + TypeScript + Vite + Rust** 构建的跨平台桌面端 Android Logcat 日志查看与分析工具，界面与交互对标 **IntelliJ IDEA New UI**，提供 1:1 Android Studio Logcat 查询语法、零配置内置 ADB、纯 Rust Mars Xlog 解密、崩溃 / ANR 自动去重汇总与多窗格分屏分析能力。
+**A modern desktop Logcat viewer and analyzer for Android developers**
+
+IntelliJ IDEA New UI look & feel · 1:1 Android Studio query syntax · Zero-config bundled ADB · Automatic Crash / ANR summary
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app)
+[![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev)
+[![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-lightgrey)](#build--release)
+
+**English** | [简体中文](README.zh-CN.md)
+
+[Features](#features) · [Query Syntax](#query-syntax) · [Shortcuts](#keyboard-shortcuts) · [Development](#development--testing) · [Build & Release](#build--release)
+
+<br />
+
+<img src="docs/images/screenshot.png" alt="Logcat Studio screenshot" width="900" />
+
+</div>
+
+## Overview
+
+**Logcat Studio** is a cross-platform desktop Android Logcat viewer and analyzer built with **Tauri v2 + React 19 + TypeScript + Vite + Rust**. Its UI and interactions follow **IntelliJ IDEA New UI**, and it provides 1:1 Android Studio Logcat query syntax, zero-config bundled ADB, a pure-Rust Mars Xlog decryptor, automatic crash / ANR de-duplication, and multi-pane split analysis.
+
+| ⚡ Fast | 🔍 Powerful filtering | 🧰 Batteries included |
+| --- | --- | --- |
+| Virtual scrolling + incremental Rust-side filtering | Android Studio-compatible query syntax with semantic highlighting and auto-completion | Bundled ADB, Wi-Fi debugging, Xlog decryption, Retrace |
 
 ---
 
-## 核心亮点
+## Features
 
-- **IntelliJ IDEA New UI 体验与双栏设置**：支持跟随系统 / 深色 / 浅色主题、中/英双语切换，设置面板采用左侧分类导航 + 右侧表单的双栏结构（外观、工具与 ADB、颜色与高亮、折叠规则、媒体），并支持配置 JSON 导入/导出（自动剔除私钥等敏感字段）。
-- **1:1 Android Studio Logcat 查询语法**：双层语义高亮输入框 + `Ctrl+Space` 智能补全 + 收藏与历史记录；完整支持 `package:`、`tag:`、`message:`、`line:`、`process:`、`level:`、`age:`、`from:` / `to:`、`is:`、`pid:`、`tid:`、`buffer:`、`name:"..."` 与逻辑运算 `&` / `|` / `()` / `-` / `=:` / `~:`；内置 `package:mine` 及自定义包名别名（支持通配符与从 `build.gradle(.kts)` 自动探测 `applicationId`），点击别名芯片或前台应用按钮自动互斥替换旧的正向 `package:` 条件并保留其他筛选。
-- **零配置内置 ADB（macOS & Windows）**：优先复用本机 Android SDK / `PATH` 中的 `adb`，未安装时自动回退至随包内置的官方精简 `platform-tools`，默认共享 `5037` 端口与 Android Studio 和平共存；同时支持 Wi-Fi ADB 无线配对（`adb pair` / `adb connect`）与 mDNS 服务发现。
-- **多标签页、递归分屏与时间轴同步**：标签页支持中键关闭、双击空白处新建、拖拽排序与双击重命名；支持横向/纵向无限递归分屏、拖拽调节比例及**分屏时间轴同步**，在多设备或多过滤视图之间联动对齐时间戳。
-- **纯 Rust Mars Xlog 解密引擎**：原生实现 `secp256k1` ECDH + 16 轮 TEA 解密及 `zlib`（raw deflate）/ `zstd` 双解压，支持单文件或目录批量解密、按 App 管理本地私钥档案（仅存本机，不随配置导出）、损坏块滑窗恢复、实时进度取消及直接拖拽 `.xlog` 文件/目录打开。
-- **崩溃 / ANR 汇总抽屉与自动去重**：底部工具窗口实时汇总当前过滤流中的 **Java Crash**、**Native Crash**（覆盖 tombstone、`Fatal signal`、Scudo ERROR、ART `Abort message` 等并自动合并同一次崩溃碎片）与 **ANR**（自动归并 `ActivityManager` / `AnrHelper` / `InputDispatcher` 重复上报），支持按类型筛选、正/倒序切换、堆栈展开、复制与一键定位。
-- **R8 / ProGuard Retrace 堆栈还原**：配置 `mapping.txt` 后可还原混淆类、方法、行号区间与内联帧，支持在日志右键菜单或崩溃汇总面板中直接查看还原结果。
-- **高效日志阅读与调试交互**：
-  - 高性能虚拟滚动、环形字节缓存（**默认 20 MB/设备**，可在设置中调整为 `1–256 MB`）、后端 `VecDeque` 增量过滤、降采样错误/警告标尺与 `Cmd/Ctrl+F` 视图内查找（大小写/正则）。
-  - **智能行尾 `{JSON}` 预览**：仅识别行尾具备实际结构的 JSON 对象/数组，自动忽略 `[pid]`、空容器及纯标量噪声。
-  - **悬浮「回到底部 / N 条新日志」药丸**：向上翻阅历史或暂停时自动出现，一键跳回最新日志。
-  - 右键快捷操作：仅看 PID / Tag / 包名、按时间边界（之后/之前/±5s）筛选、绑定别名、规则折叠、关键字高亮、进程调试（强停/重启/清数据/权限管理）及点击堆栈蓝色 `(File.kt:42)` 跳转外部编辑器。
-  - **进程生命周期分隔行**：自动插入 `▶ PROCESS STARTED` / `■ PROCESS ENDED` 分隔标识，且不受常规级别过滤隐藏。
-  - **媒体与离线文件**：一键截屏（支持复制剪贴板与保存 PNG）、设备录屏（MP4），支持导入/导出及拖拽打开 `.logcat`（兼容 Android Studio JSON）、`.json`、`.txt`、`.log` 与 `.xlog`。
+- **IntelliJ IDEA New UI & two-column settings**: follows system / dark / light themes, Chinese / English UI, and a left-nav + right-form settings dialog (Appearance, Tools & ADB, Colors & Highlights, Folding Rules, Media). Config can be imported / exported as JSON (secrets such as private keys are stripped automatically).
+- **1:1 Android Studio Logcat query syntax**: a two-layer semantic-highlighting input, `Ctrl+Space` smart completion, favorites and history. Supports `package:`, `tag:`, `message:`, `line:`, `process:`, `level:`, `age:`, `from:` / `to:`, `is:`, `pid:`, `tid:`, `buffer:`, `name:"..."` and the operators `&` / `|` / `()` / `-` / `=:` / `~:`. Includes the built-in `package:mine` and custom package aliases (wildcards supported, `applicationId` auto-detected from `build.gradle(.kts)`). Clicking an alias chip or the foreground-app button replaces the previous positive `package:` condition and keeps your other filters.
+- **Zero-config bundled ADB (macOS & Windows)**: reuses the `adb` from your Android SDK / `PATH` first, and falls back to the bundled official trimmed `platform-tools`. Shares port `5037` with Android Studio so they coexist. Also supports Wi-Fi ADB pairing (`adb pair` / `adb connect`) and mDNS discovery.
+- **Tabs, recursive split panes & timeline sync**: middle-click to close tabs, double-click empty space to create one, drag to reorder, double-click to rename. Unlimited horizontal / vertical recursive splits with draggable ratios and **split timeline sync** to align timestamps across devices or filtered views.
+- **Pure-Rust Mars Xlog decryption**: native `secp256k1` ECDH + 16-round TEA decryption and `zlib` (raw deflate) / `zstd` decompression. Single-file or directory batch decryption, per-app local private-key profiles (stored locally, never exported), sliding-window recovery of corrupted blocks, cancelable progress, and drag-and-drop of `.xlog` files / folders.
+- **Crash / ANR summary drawer with auto de-duplication**: a bottom tool window summarizes **Java Crash**, **Native Crash** (tombstone, `Fatal signal`, Scudo ERROR, ART `Abort message`, … with fragments of the same crash merged) and **ANR** (duplicate `ActivityManager` / `AnrHelper` / `InputDispatcher` reports merged) from the current filtered stream. Filter by type, toggle sort order, expand stacks, copy and jump to the source line.
+- **R8 / ProGuard Retrace**: configure `mapping.txt` to restore obfuscated classes, methods, line ranges and inlined frames from the context menu or the crash summary panel.
+- **Efficient reading & debugging**:
+  - High-performance virtual scrolling, ring byte buffer (**20 MB per device by default**, adjustable `1–256 MB`), incremental `VecDeque` filtering on the backend, down-sampled error / warning ruler and in-view search (`Cmd/Ctrl+F`, case-sensitive / regex).
+  - **Smart trailing `{JSON}` preview**: only structurally meaningful trailing JSON objects / arrays are detected; `[pid]`, empty containers and scalar noise are ignored.
+  - **Floating "Back to bottom / N new logs" pill** appears when you scroll up or pause, jumping back to the latest log in one click.
+  - Context menu actions: only this PID / Tag / package, time-boundary filters (after / before / ±5s), bind alias, folding rules, keyword highlight, process debugging (force stop / restart / clear data / permissions), and click blue `(File.kt:42)` stack frames to open your external editor.
+  - **Process lifecycle dividers**: `▶ PROCESS STARTED` / `■ PROCESS ENDED` rows are inserted automatically and are never hidden by level filters.
+  - **Media & offline files**: one-click screenshot (copy to clipboard or save PNG), screen recording (MP4), and import / export / drag-and-drop of `.logcat` (Android Studio JSON compatible), `.json`, `.txt`, `.log` and `.xlog`.
 
 ---
 
-## 内置 ADB 探测策略
+## ADB Discovery Strategy
 
-应用后端（`src-tauri/src/adb.rs`）按以下优先级自动解析可用 `adb`：
+The backend (`src-tauri/src/adb.rs`) resolves a usable `adb` in this order:
 
-1. **用户自定义路径**：设置页中显式指定的 `adb` 可执行文件或其所在目录。
-2. **Android SDK 环境变量**：`ANDROID_HOME`、`ANDROID_SDK_ROOT` 下的 `platform-tools/adb(.exe)`。
-3. **平台默认 SDK 与常见包管理器路径**：如 macOS `~/Library/Android/sdk/platform-tools` / Homebrew，Windows `%LOCALAPPDATA%\Android\Sdk\platform-tools` / Scoop / Chocolatey，Linux `~/Android/Sdk/platform-tools`。
-4. **系统 `PATH` 环境变量**：扫描系统 `PATH` 中的可执行 `adb`。
-5. **便携目录兜底**：探测应用可执行文件同级目录、`platform-tools/` 或 `adb/` 子目录。
-6. **随包内置官方精简 `platform-tools` 最终兜底**：读取 Tauri `resource_dir` 中打包的官方精简 `adb`（macOS：`adb`；Windows：`adb.exe`、`AdbWinApi.dll`、`AdbWinUsbApi.dll`）。
+1. **Custom path**: an `adb` executable (or its directory) explicitly set in Settings.
+2. **Android SDK environment variables**: `platform-tools/adb(.exe)` under `ANDROID_HOME` / `ANDROID_SDK_ROOT`.
+3. **Default SDK & package-manager locations**: e.g. macOS `~/Library/Android/sdk/platform-tools` / Homebrew, Windows `%LOCALAPPDATA%\Android\Sdk\platform-tools` / Scoop / Chocolatey, Linux `~/Android/Sdk/platform-tools`.
+4. **System `PATH`**: any executable `adb` found on `PATH`.
+5. **Portable fallback**: next to the app executable, or in a `platform-tools/` / `adb/` subdirectory.
+6. **Bundled official trimmed `platform-tools`** (final fallback): read from Tauri's `resource_dir` (macOS: `adb`; Windows: `adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll`).
 
 > [!NOTE]
-> 所有模式均默认共享标准 ADB 守护进程端口 `5037`，优先复用本机 Android SDK 的 `adb` 版本，避免与 Android Studio 发生端口或守护进程版本冲突；在未安装 Android SDK 的测试机/办公机上则无需任何配置即可开箱即用。
+> All modes share the standard ADB daemon port `5037` and prefer your local Android SDK's `adb`, avoiding port or daemon-version conflicts with Android Studio. On machines without an Android SDK it works out of the box with no configuration.
 
 ---
 
-## 查询语法速查
+## Query Syntax
 
-| 语法示例 | 说明 |
+| Example | Description |
 | --- | --- |
-| `package:mine` / `pkg:com.demo` | 按包名别名或包名子串筛选 |
-| `tag:OkHttp` / `tag=:MainActivity` | Tag 子串匹配 / `=:` 精确匹配 |
-| `tag~:^Http.*` 或 `/regex/` | `~:` 或 `/.../` 正则匹配 |
-| `message:timeout` / `line:error` / `process:app` | 按消息正文、整行内容或进程名匹配 |
-| `-tag:Chatty` / `-package:eu` | `-` 前缀取反排除 |
-| `level:warn` / `level=:error` | 最低日志级别（`verbose`/`debug`/`info`/`warn`/`error`/`assert`）；`=:` 仅匹配精确级别 |
-| `age:5m` | 相对时间窗口（支持 `s` / `m` / `h` / `d`） |
-| `from:12:00:00 to:12:05:00` | 绝对时间边界（支持 `HH:MM:SS`、`YYYY-MM-DD_HH:MM:SS`、`YYYY-MM-DDTHH:MM:SS`、Unix 秒） |
-| `is:crash` / `is:stacktrace` / `is:firebase` | 筛选崩溃、堆栈或 Firebase 日志 |
-| `pid:1234` / `tid:5` | 按进程 ID 或线程 ID 精确筛选 |
-| `buffer:crash` / `buf:main` | 按日志缓冲区筛选（`main` / `system` / `crash` / `events` / `radio`） |
-| `name:"支付链路" (tag:Pay \| level:error)` | 指定筛选显示名称 + `&`（AND）、`\|`（OR）、`()` 分组组合 |
+| `package:mine` / `pkg:com.demo` | Filter by package alias or package substring |
+| `tag:OkHttp` / `tag=:MainActivity` | Tag substring match / `=:` exact match |
+| `tag~:^Http.*` or `/regex/` | `~:` or `/.../` regex match |
+| `message:timeout` / `line:error` / `process:app` | Match message body, whole line or process name |
+| `-tag:Chatty` / `-package:eu` | `-` prefix negates the condition |
+| `level:warn` / `level=:error` | Minimum level (`verbose`/`debug`/`info`/`warn`/`error`/`assert`); `=:` matches the exact level only |
+| `age:5m` | Relative time window (`s` / `m` / `h` / `d`) |
+| `from:12:00:00 to:12:05:00` | Absolute time bounds (`HH:MM:SS`, `YYYY-MM-DD_HH:MM:SS`, `YYYY-MM-DDTHH:MM:SS`, Unix seconds) |
+| `is:crash` / `is:stacktrace` / `is:firebase` | Filter crashes, stack traces or Firebase logs |
+| `pid:1234` / `tid:5` | Exact process ID / thread ID |
+| `buffer:crash` / `buf:main` | Filter by log buffer (`main` / `system` / `crash` / `events` / `radio`) |
+| `name:"Payment" (tag:Pay \| level:error)` | Name a filter, combined with `&` (AND), `\|` (OR) and `()` grouping |
 
 ---
 
-## 常用快捷键速查
+## Keyboard Shortcuts
 
-macOS 使用 `⌘ (Cmd)`，Windows / Linux 使用 `Ctrl`：
+On macOS use `⌘ (Cmd)`; on Windows / Linux use `Ctrl`:
 
-| 快捷键 | 功能 |
+| Shortcut | Action |
 | --- | --- |
-| `Cmd/Ctrl + T` / `Cmd/Ctrl + W` | 新建标签页 / 关闭当前分屏或标签页 |
-| `Cmd/Ctrl + D` / `Cmd/Ctrl + Shift + D` | 向右分屏 / 向下分屏 |
-| `Cmd/Ctrl + F` | 当前视图内查找（支持区分大小写与正则） |
-| `Enter` / `Shift + Enter` | 在查找结果中跳转下 / 上一个匹配 |
-| `Cmd/Ctrl + K` | 清空日志视图及设备缓冲区 |
-| `↑` / `↓` / `Shift + ↑/↓` | 上下移动选中行 / 扩展连续多选 |
-| `Shift + 点击` / `Cmd/Ctrl + C` | 范围多选日志行 / 格式化复制选中行 |
-| `Ctrl + Space` / `Alt + /` | 触发筛选栏智能自动补全 |
-| `Cmd/Ctrl + +` / `-` / `0` | 放大字号 / 缩小字号 / 重置默认字号 (12px) |
-| `Cmd/Ctrl + 1~9` | 快速切换标签页 |
-| `Cmd/Ctrl + L` / `Cmd/Ctrl + B` | 聚焦筛选栏 / 切换当前行书签 |
-| `Cmd/Ctrl + ,` | 打开设置弹窗 |
-| `Cmd/Ctrl + Enter` / `Esc` | 设置弹窗内保存并关闭 / 关闭弹窗或右键菜单 |
+| `Cmd/Ctrl + T` / `Cmd/Ctrl + W` | New tab / close current split or tab |
+| `Cmd/Ctrl + D` / `Cmd/Ctrl + Shift + D` | Split right / split down |
+| `Cmd/Ctrl + F` | Find in view (case-sensitive / regex) |
+| `Enter` / `Shift + Enter` | Next / previous match |
+| `Cmd/Ctrl + K` | Clear the log view and the device buffer |
+| `↑` / `↓` / `Shift + ↑/↓` | Move selection / extend selection |
+| `Shift + Click` / `Cmd/Ctrl + C` | Range-select rows / copy selected rows (formatted) |
+| `Ctrl + Space` / `Alt + /` | Trigger filter bar auto-completion |
+| `Cmd/Ctrl + +` / `-` / `0` | Increase / decrease / reset font size (12px) |
+| `Cmd/Ctrl + 1~9` | Switch to tab N |
+| `Cmd/Ctrl + L` / `Cmd/Ctrl + B` | Focus filter bar / toggle bookmark on current row |
+| `Cmd/Ctrl + ,` | Open Settings |
+| `Cmd/Ctrl + Enter` / `Esc` | Save & close Settings / close dialog or context menu |
 
 ---
 
-## 技术架构与目录结构
+## Architecture & Project Layout
 
-- **前端 (`src/`)**：React 19 + TypeScript + Vite 8 + `@tanstack/react-virtual` + `lucide-react`
-- **后端 (`src-tauri/`)**：Tauri v2 + Rust（Edition 2024），依赖 `tokio`、`regex`、`chrono`、`k256`、`flate2`、`zstd`、`arboard`、`image`
+- **Frontend (`src/`)**: React 19 + TypeScript + Vite 8 + `@tanstack/react-virtual` + `lucide-react`
+- **Backend (`src-tauri/`)**: Tauri v2 + Rust (Edition 2024), built on `tokio`, `regex`, `chrono`, `k256`, `flate2`, `zstd`, `arboard`, `image`
 
 ```text
-├── src/                                  # React 19 + TypeScript 前端源码
+├── src/                                  # React 19 + TypeScript frontend
 │   ├── components/
-│   │   ├── LogcatPane.tsx                # 单窗格工具栏、设备流绑定、查找与导入导出控制
-│   │   ├── LogViewport.tsx               # 虚拟滚动日志视口、右键菜单、标尺、悬浮最新药丸与列拖拽
-│   │   ├── QueryBar.tsx                  # 双层语义高亮查询栏、校验提示、补全与收藏历史
-│   │   ├── SplitView.tsx                 # 递归二叉树分屏布局与拖拽分割条
-│   │   ├── BottomToolWindow.tsx          # 底部工具窗口容器（崩溃汇总 / 日志详情切换）
-│   │   ├── CrashSummaryDrawer.tsx        # Java / Native / ANR 崩溃汇总面板（含单测）
-│   │   ├── LogDetailDrawer.tsx           # 单行日志详情与 JSON 检视面板
-│   │   ├── DeviceSelector.tsx            # 设备与离线文件选择器
-│   │   ├── GlobalTooltip.tsx             # 全局自定义 Tooltip（含单测）
-│   │   └── modals/                       # Settings、PackageAliases、ModifyViews、WifiAdb、
-│   │                                     # XlogDecode、Screenshot、JsonViewer、Guide、Confirm 弹窗
-│   ├── utils/                            # querySyntax、formatters、aliases、splitTree、
-│   │                                     # configBackup、xlogProfiles、clipboard、stackLink、platform
-│   ├── styles/intellij-new-ui.css        # IntelliJ IDEA New UI 主题变量与布局样式
-│   ├── App.tsx                           # 多标签页管理、工作区持久化、拖拽打开与全局快捷键
-│   ├── i18n.ts                           # 中/英文完整国际化文案
-│   └── types.ts                          # 前后端共享数据模型与默认配置
-├── src-tauri/                            # Tauri v2 + Rust 后端引擎
+│   │   ├── LogcatPane.tsx                # Pane toolbar, device stream binding, search, import/export
+│   │   ├── LogViewport.tsx               # Virtualized log viewport, context menu, ruler, "new logs" pill, column resize
+│   │   ├── QueryBar.tsx                  # Semantic-highlighting query bar, validation, completion, favorites/history
+│   │   ├── SplitView.tsx                 # Recursive binary-tree split layout with draggable dividers
+│   │   ├── BottomToolWindow.tsx          # Bottom tool window (crash summary / log details)
+│   │   ├── CrashSummaryDrawer.tsx        # Java / Native / ANR crash summary panel (with tests)
+│   │   ├── LogDetailDrawer.tsx           # Single-line details and JSON inspector
+│   │   ├── DeviceSelector.tsx            # Device and offline-file selector
+│   │   ├── GlobalTooltip.tsx             # Global custom tooltip (with tests)
+│   │   └── modals/                       # Settings, PackageAliases, ModifyViews, WifiAdb,
+│   │                                     # XlogDecode, Screenshot, JsonViewer, Guide, Confirm dialogs
+│   ├── utils/                            # querySyntax, formatters, aliases, splitTree,
+│   │                                     # configBackup, xlogProfiles, clipboard, stackLink, platform
+│   ├── styles/intellij-new-ui.css        # IntelliJ IDEA New UI theme variables and layout styles
+│   ├── App.tsx                           # Tabs, workspace persistence, drag-and-drop open, global shortcuts
+│   ├── i18n.ts                           # Full Chinese / English localization
+│   └── types.ts                          # Shared data models and defaults
+├── src-tauri/                            # Tauri v2 + Rust backend
 │   ├── src/
-│   │   ├── session/                      # 会话状态与命令子模块
-│   │   │   ├── mod.rs                    # AppState、环形缓存 StreamStore 与全局状态定义
-│   │   │   ├── stream.rs                 # adb logcat 异步流读取、退避重连与进程生命周期跟踪
-│   │   │   ├── pane.rs                   # 增量查询评估、折叠、标尺统计与崩溃/ANR 去重汇总
-│   │   │   ├── device.rs                 # 设备监听、Wi-Fi ADB、ADB 路径切换与别名配置命令
-│   │   │   ├── io.rs                     # 日志导出与离线文件导入命令
-│   │   │   ├── media.rs                  # 截屏、剪贴板写入与 MP4 录屏会话管理
-│   │   │   ├── actions.rs                # 进程调试操作（强停/重启/清数据/权限）
-│   │   │   ├── tools.rs                  # R8 Retrace、Gradle 包名探测与外部编辑器跳转
-│   │   │   └── pane_tests.rs             # 增量一致性、重连与崩溃去重单元测试
-│   │   ├── adb.rs                        # 跨平台 6 级 ADB 探测、进程表、mDNS 与设备属性解析
-│   │   ├── parser.rs                     # logcat -v epoch/-v long 行解析与 Crash/ANR 识别状态机
-│   │   ├── query.rs                      # 布尔查询语法编译器与求值器
-│   │   ├── xlog.rs                       # 纯 Rust Tencent Mars Xlog 扫描与 ECDH+TEA+zlib/zstd 解密
-│   │   ├── retrace.rs                    # R8/ProGuard mapping.txt 解析与堆栈还原
-│   │   ├── project.rs                    # Gradle applicationId 自动探测
-│   │   ├── logcat_io.rs                  # Android Studio .logcat JSON 与纯文本编解码
-│   │   ├── models.rs                     # 前后端序列化数据结构
-│   │   └── lib.rs                        # Tauri 命令注册、窗口创建与菜单初始化
-│   ├── resources/platform-tools/         # 随包内置官方精简 adb（macos/ 与 windows/）
-│   ├── tauri.conf.json                   # Tauri 公共构建与打包配置
-│   ├── tauri.macos.conf.json             # macOS 专属资源覆盖配置（打包 macos platform-tools）
-│   └── tauri.windows.conf.json           # Windows 专属资源覆盖配置（打包 windows platform-tools）
-└── releases/                             # 本地发布的安装包产物归档目录（如 .dmg）
+│   │   ├── session/                      # Session state and command submodules
+│   │   │   ├── mod.rs                    # AppState, ring-buffer StreamStore, global state
+│   │   │   ├── stream.rs                 # Async adb logcat reading, backoff reconnect, process lifecycle tracking
+│   │   │   ├── pane.rs                   # Incremental query evaluation, folding, ruler stats, crash/ANR de-dup
+│   │   │   ├── device.rs                 # Device watching, Wi-Fi ADB, ADB path switching, alias commands
+│   │   │   ├── io.rs                     # Log export and offline file import
+│   │   │   ├── media.rs                  # Screenshot, clipboard, MP4 screen recording sessions
+│   │   │   ├── actions.rs                # Process debugging (force stop / restart / clear data / permissions)
+│   │   │   ├── tools.rs                  # R8 Retrace, Gradle package detection, external editor jump
+│   │   │   └── pane_tests.rs             # Incremental consistency, reconnect and crash de-dup tests
+│   │   ├── adb.rs                        # Cross-platform 6-level ADB discovery, process table, mDNS, device props
+│   │   ├── parser.rs                     # logcat -v epoch/-v long parsing and Crash/ANR state machine
+│   │   ├── query.rs                      # Boolean query compiler and evaluator
+│   │   ├── xlog.rs                       # Pure-Rust Tencent Mars Xlog scanning and ECDH+TEA+zlib/zstd decryption
+│   │   ├── retrace.rs                    # R8/ProGuard mapping.txt parsing and stack restoration
+│   │   ├── project.rs                    # Gradle applicationId detection
+│   │   ├── logcat_io.rs                  # Android Studio .logcat JSON and plain-text codecs
+│   │   ├── models.rs                     # Serialized data structures shared with the frontend
+│   │   └── lib.rs                        # Tauri command registration, window creation, menu setup
+│   ├── resources/platform-tools/         # Bundled trimmed official adb (macos/ and windows/)
+│   ├── tauri.conf.json                   # Shared Tauri build and bundle config
+│   ├── tauri.macos.conf.json             # macOS resource override (bundles macos platform-tools)
+│   └── tauri.windows.conf.json           # Windows resource override (bundles windows platform-tools)
+└── releases/                             # Local archive of release artifacts (e.g. .dmg)
 ```
 
 ---
 
-## 环境要求
+## Requirements
 
-### 通用依赖
+### Common
 
-- **Node.js**（建议 20+）与 **pnpm**（仓库使用 `pnpm-lock.yaml` 锁定依赖）
-- **Rust 工具链**（支持 Rust Edition 2024，包含 `rustc`、`cargo`、`clippy`）
-- **Android Platform Tools (`adb`)**：可选；未安装时应用会自动回退至随包内置的 `adb`
+- **Node.js** (20+ recommended) and **pnpm** (dependencies are locked via `pnpm-lock.yaml`)
+- **Rust toolchain** (Edition 2024 support, including `rustc`, `cargo`, `clippy`)
+- **Android Platform Tools (`adb`)**: optional; the app falls back to the bundled `adb` when it is not installed
 
-### 平台系统依赖
+### Platform prerequisites
 
-- **macOS**：Xcode Command Line Tools（`xcode-select --install`）
-- **Windows**：Microsoft C++ Build Tools（勾选「使用 C++ 的桌面开发」）及 WebView2 Runtime（Win10/11 通常已预装）
+- **macOS**: Xcode Command Line Tools (`xcode-select --install`)
+- **Windows**: Microsoft C++ Build Tools (select "Desktop development with C++") and WebView2 Runtime (usually preinstalled on Windows 10/11)
 
 ---
 
-## 本地开发与测试
+## Development & Testing
 
 ```bash
-# 1. 安装前端依赖
+# 1. Install frontend dependencies
 pnpm install
 
-# 2. 启动桌面应用开发模式（自动拉起 Vite 与 Tauri Rust 后端）
+# 2. Run the desktop app in dev mode (starts Vite and the Tauri Rust backend)
 npm run tauri dev
 
-# 3. 前端类型检查与生产构建
+# 3. Type-check and build the frontend
 npx tsc --noEmit && npm run build
 
-# 4. 运行前端单元测试（Vitest）
+# 4. Run frontend unit tests (Vitest)
 npx vitest run
 
-# 5. 运行 Rust 后端库单元测试
+# 5. Run Rust backend unit tests
 cd src-tauri && cargo test --lib
 
-# 6. 运行 Rust Clippy 静态检查（零告警）
+# 6. Run Rust Clippy (zero warnings)
 cd src-tauri && cargo clippy --all-targets -- -D warnings
 ```
 
 ---
 
-## 打包与发布
+## Build & Release
 
 > [!NOTE]
-> Tauri 桌面端打包依赖原生平台编译器与系统 SDK，**需要在对应操作系统上构建对应平台的安装包**。`src-tauri/tauri.macos.conf.json` 与 `src-tauri/tauri.windows.conf.json` 会由 Tauri CLI 在对应平台构建时自动合并，仅将当前平台的精简 `platform-tools` 打入应用资源包。
+> Tauri desktop bundling relies on native compilers and system SDKs, so **each platform's installer must be built on that OS**. `src-tauri/tauri.macos.conf.json` and `src-tauri/tauri.windows.conf.json` are merged automatically by the Tauri CLI on the matching platform, bundling only the current platform's trimmed `platform-tools`.
 
-### macOS 打包
+### macOS
 
-推荐直接使用一键打包脚本（会自动清理残留临时 DMG 挂载、处理偶发 `hdiutil` 占用重试，并归档至 `releases/`）：
+Use the one-click packaging script (cleans stale temporary DMG mounts, retries on occasional `hdiutil` busy errors, and archives into `releases/`):
 
 ```bash
-# 仅打包并归档 DMG 到 releases/
+# Build and archive the DMG into releases/
 npm run package:mac
 
-# 打包、归档并覆盖安装到 /Applications/Logcat Studio.app（自动验证内置 adb）
+# Build, archive and install over /Applications/Logcat Studio.app (verifies the bundled adb)
 npm run package:mac:install
 ```
 
-如需手动指定架构：
+To pick an architecture manually:
 
 ```bash
 pnpm install
 npm run tauri build -- --target aarch64-apple-darwin   # Apple Silicon
 npm run tauri build -- --target x86_64-apple-darwin    # Intel
-npm run tauri build -- --target universal-apple-darwin # Universal Binary（需先安装双目标）
+npm run tauri build -- --target universal-apple-darwin # Universal Binary (install both targets first)
 ```
 
-- 产物默认位于 `src-tauri/target/release/bundle/`（或 `src-tauri/target/<target>/release/bundle/`）：
+- Artifacts are located in `src-tauri/target/release/bundle/` (or `src-tauri/target/<target>/release/bundle/`):
   - `macos/Logcat Studio.app`
   - `dmg/Logcat Studio_<version>_<arch>.dmg`
-- 本地归档发布的安装包统一放置于仓库根目录的 `releases/` 下（已加入 `.gitignore`）。
+- Locally archived installers live in `releases/` at the repo root (git-ignored).
 
-### Windows 打包
+### Windows
 
 ```bash
 pnpm install
 npm run tauri build
 ```
 
-- 仅生成免管理员提权的 NSIS 安装包：`npm run tauri build -- --bundles nsis`（`tauri.conf.json` 已显式配置 `installMode: "currentUser"`，默认安装至 `%LOCALAPPDATA%\Logcat Studio\`，无需 UAC 提权）。
-- 产物默认位于 `src-tauri/target/release/bundle/`：
+- Build only the per-user NSIS installer (no admin rights): `npm run tauri build -- --bundles nsis` (`tauri.conf.json` sets `installMode: "currentUser"`, installing to `%LOCALAPPDATA%\Logcat Studio\` with no UAC prompt).
+- Artifacts are located in `src-tauri/target/release/bundle/`:
   - `nsis/Logcat Studio_<version>_x64-setup.exe`
   - `msi/Logcat Studio_<version>_x64_en-US.msi`
-- **绿色便携模式**：将 `src-tauri/target/release/logcat-studio.exe` 与 `platform-tools/` 放入同一目录并放置空文件 `portable.flag`（或预先创建 `data/` 目录），应用会将配置与 WebView 数据保存在 `<exe_dir>/data/` 中随身携带。
+- **Portable mode**: put `src-tauri/target/release/logcat-studio.exe` and `platform-tools/` in one folder together with an empty `portable.flag` file (or create a `data/` directory beforehand). The app then keeps its config and WebView data in `<exe_dir>/data/`.
 
-### 未签名安装包首次运行提示
+### First launch of unsigned builds
 
-自用或内部分发尚未接入 Apple Developer ID 公证与 Windows 代码签名时，首次打开可能出现系统安全拦截：
+Without Apple Developer ID notarization or Windows code signing, the OS may block the first launch:
 
-- **macOS**：若提示“无法验证开发者”或“应用已损坏”，请执行以下命令移除隔离属性后重试：
+- **macOS**: if you see "cannot verify the developer" or "app is damaged", remove the quarantine attribute and retry:
   ```bash
   xattr -cr "/Applications/Logcat Studio.app"
   ```
-- **Windows**：若 SmartScreen 弹出“Windows 已保护你的电脑”，点击 **「更多信息」→「仍要运行」** 即可。
+- **Windows**: if SmartScreen shows "Windows protected your PC", click **More info → Run anyway**.
 
-### GitHub Actions 手动打包与发布（macOS / Windows）
+### GitHub Actions manual build & release (macOS / Windows)
 
-仓库内置的 [`.github/workflows/build.yml`](.github/workflows/build.yml) **仅支持手动触发（`workflow_dispatch`）**，不会在 `push` 或打 Tag 时自动打包：
+[`.github/workflows/build.yml`](.github/workflows/build.yml) is **manual-only (`workflow_dispatch`)**; it never builds on `push` or tags:
 
-1. 打开 GitHub 仓库 → **Actions → Manual Build & Release → Run workflow**。
-2. 按需勾选打包类型（可单选或多选，至少选一项）：
-   - **`build_dmg`**：macOS 安装包（`arm64` & `x64` `.dmg`）
-   - **`build_exe`**：Windows 安装版（NSIS `.exe`）
-   - **`build_portable`**：Windows 绿色便携版（含 `logcat-studio.exe`、`platform-tools/`、`portable.flag` 的 `.zip`）
-   - **`build_msi`**：Windows 安装版（`.msi`）
-   - **`draft_release`**：新建 Release 时是否先存为草稿
-3. 工作流会读取 `src-tauri/tauri.conf.json` 中的 `version`，自动定位或创建对应 **`v<version>`** 的 GitHub Release。
-4. **同类型产物唯一替换**：在同一版本 Release 中，每种类型（`arm64 DMG` / `x64 DMG` / `.exe` / `.msi` / `.zip`）仅保留最新一份——上传新产物前会自动删除该版本下同类型的旧文件，其他未勾选的类型保持不变。
+1. Open the GitHub repo → **Actions → Manual Build & Release → Run workflow**.
+2. Pick one or more targets (at least one):
+   - **`build_dmg`**: macOS installers (`arm64` & `x64` `.dmg`)
+   - **`build_exe`**: Windows installer (NSIS `.exe`)
+   - **`build_portable`**: Windows portable `.zip` (contains `logcat-studio.exe`, `platform-tools/`, `portable.flag`)
+   - **`build_msi`**: Windows installer (`.msi`)
+   - **`draft_release`**: create the Release as a draft
+3. The workflow reads `version` from `src-tauri/tauri.conf.json` and finds or creates the matching **`v<version>`** GitHub Release.
+4. **One asset per type**: within a version's Release, each type (`arm64 DMG` / `x64 DMG` / `.exe` / `.msi` / `.zip`) keeps only the latest file — older files of the same type are deleted before upload, and unselected types are left untouched.
 
-### 发版前检查
+### Pre-release checklist
 
-1. 同步确认 `package.json`、`src-tauri/tauri.conf.json` 与 `src-tauri/Cargo.toml` 中的 `version` 一致。
-2. 确认以下检查全部零错误、零告警通过：
+1. Make sure `version` matches in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`.
+2. Make sure all of these pass with zero errors and zero warnings:
    - `npm run build`
    - `npx vitest run`
    - `cd src-tauri && cargo test --lib`
    - `cd src-tauri && cargo clippy --all-targets -- -D warnings`
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
