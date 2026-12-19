@@ -1,0 +1,219 @@
+/**
+ * @file IntelliJ New UI 风格全局悬停功能提示（GlobalTooltip）
+ *
+ * 自动接管全站所有带有 `title` 或 `data-tooltip` 属性的交互元素：
+ * - 悬停时临时剥离原生 `title` 到 `data-ij-title`，避免 macOS WKWebView 原生气泡延迟重影；
+ * - 首次悬停 320ms 后展示；连续在图标间移动（450ms 内）热启动 70ms 极速切换；
+ * - 自动识别文案末尾括号中的快捷键（如 `(Cmd+K)`、`(Esc)`）并渲染为 `<kbd>` 徽章；
+ * - `.left-toolbar` 内按钮默认在右侧弹出，其余按钮默认在下方弹出，贴边自动翻转防裁切。
+ */
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+
+interface TooltipState {
+  text: string;
+  rect: DOMRect;
+  preferRight: boolean;
+}
+
+/** 识别末尾括号内的快捷键标记（如 "(Cmd+K)"、"(Shift+Enter)"、"(Esc)"） */
+const SHORTCUT_SUFFIX_RE = /^(.*?)\s*\(((?:(?:Cmd|Ctrl|Alt|Option|Shift)\+)*(?:[A-Za-z0-9,./+\-=]+|Space|Enter|Esc|Escape|Tab))\)\s*$/;
+
+function parseTooltipContent(raw: string): { label: string; shortcut: string | null } {
+  const m = raw.match(SHORTCUT_SUFFIX_RE);
+  if (m && m[1].trim().length > 0) {
+    return { label: m[1].trim(), shortcut: m[2] };
+  }
+  return { label: raw, shortcut: null };
+}
+
+/** 查找最近带 `title` / `data-ij-title` / `data-tooltip` 的元素 */
+function findTooltipTarget(node: EventTarget | null): HTMLElement | null {
+  let el = node instanceof HTMLElement ? node : node instanceof Node ? node.parentElement : null;
+  while (el) {
+    if (
+      el.hasAttribute("data-tooltip") ||
+      el.hasAttribute("data-ij-title") ||
+      el.hasAttribute("title")
+    ) {
+      const text =
+        el.getAttribute("data-tooltip") ||
+        el.getAttribute("data-ij-title") ||
+        el.getAttribute("title") ||
+        "";
+      if (text.trim().length > 0) {
+        return el;
+      }
+    }
+    el = el.parentElement;
+  }
+  return null;
+}
+
+/** 临时隐藏元素原生 `title`，避免 WKWebView 双重提示 */
+function suppressNativeTitle(el: HTMLElement): string {
+  const dataTip = el.getAttribute("data-tooltip");
+  if (dataTip && dataTip.trim()) return dataTip.trim();
+  const title = el.getAttribute("title");
+  if (title !== null) {
+    el.setAttribute("data-ij-title", title);
+    el.removeAttribute("title");
+    return title.trim();
+  }
+  return (el.getAttribute("data-ij-title") || "").trim();
+}
+
+/** 恢复元素原生 `title` 属性 */
+function restoreNativeTitle(el: HTMLElement | null) {
+  if (!el) return;
+  const saved = el.getAttribute("data-ij-title");
+  if (saved !== null) {
+    if (!el.hasAttribute("title")) {
+      el.setAttribute("title", saved);
+    }
+    el.removeAttribute("data-ij-title");
+  }
+}
+
+export const GlobalTooltip: React.FC = () => {
+  const [tip, setTip] = useState<TooltipState | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let activeTarget: HTMLElement | null = null;
+    let showTimer: number | null = null;
+    let lastHiddenAt = 0;
+
+    const clearTimer = () => {
+      if (showTimer !== null) {
+        window.clearTimeout(showTimer);
+        showTimer = null;
+      }
+    };
+
+    const hide = () => {
+      clearTimer();
+      restoreNativeTitle(activeTarget);
+      if (activeTarget) {
+        lastHiddenAt = Date.now();
+        activeTarget = null;
+      }
+      setTip(null);
+      setPos(null);
+    };
+
+    const onPointerOver = (e: PointerEvent) => {
+      const target = findTooltipTarget(e.target);
+      if (!target) {
+        if (activeTarget) hide();
+        return;
+      }
+      if (target === activeTarget) return;
+
+      clearTimer();
+      restoreNativeTitle(activeTarget);
+      activeTarget = target;
+
+      const text = suppressNativeTitle(target);
+      if (!text) {
+        activeTarget = null;
+        setTip(null);
+        return;
+      }
+
+      const preferRight = Boolean(target.closest(".left-toolbar"));
+      const warm = Date.now() - lastHiddenAt <= 450;
+      const delay = warm ? 70 : 320;
+
+      showTimer = window.setTimeout(() => {
+        showTimer = null;
+        if (!activeTarget || !document.body.contains(activeTarget)) return;
+        const latestText = suppressNativeTitle(activeTarget);
+        if (!latestText) return;
+        setTip({
+          text: latestText,
+          rect: activeTarget.getBoundingClientRect(),
+          preferRight,
+        });
+      }, delay);
+    };
+
+    const onPointerOut = (e: PointerEvent) => {
+      if (!activeTarget) return;
+      const related = e.relatedTarget as Node | null;
+      if (related && activeTarget.contains(related)) return;
+      hide();
+    };
+
+    document.addEventListener("pointerover", onPointerOver, true);
+    document.addEventListener("pointerout", onPointerOut, true);
+    document.addEventListener("pointerdown", hide, true);
+    document.addEventListener("wheel", hide, true);
+    document.addEventListener("keydown", hide, true);
+    document.addEventListener("scroll", hide, true);
+    window.addEventListener("blur", hide);
+
+    return () => {
+      clearTimer();
+      restoreNativeTitle(activeTarget);
+      document.removeEventListener("pointerover", onPointerOver, true);
+      document.removeEventListener("pointerout", onPointerOut, true);
+      document.removeEventListener("pointerdown", hide, true);
+      document.removeEventListener("wheel", hide, true);
+      document.removeEventListener("keydown", hide, true);
+      document.removeEventListener("scroll", hide, true);
+      window.removeEventListener("blur", hide);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!tip) {
+      setPos(null);
+      return;
+    }
+    const el = tipRef.current;
+    const w = el?.offsetWidth ?? 160;
+    const h = el?.offsetHeight ?? 28;
+    const margin = 8;
+    const gap = 7;
+
+    let left = 0;
+    let top = 0;
+    if (tip.preferRight) {
+      left = tip.rect.right + gap;
+      top = tip.rect.top + (tip.rect.height - h) / 2;
+      if (left + w > window.innerWidth - margin) {
+        left = tip.rect.left - w - gap;
+      }
+    } else {
+      left = tip.rect.left + (tip.rect.width - w) / 2;
+      top = tip.rect.bottom + gap;
+      if (top + h > window.innerHeight - margin) {
+        top = tip.rect.top - h - gap;
+      }
+    }
+
+    left = Math.max(margin, Math.min(left, window.innerWidth - w - margin));
+    top = Math.max(margin, Math.min(top, window.innerHeight - h - margin));
+    setPos({ left, top });
+  }, [tip]);
+
+  if (!tip) return null;
+  const { label, shortcut } = parseTooltipContent(tip.text);
+
+  return (
+    <div
+      ref={tipRef}
+      role="tooltip"
+      className="ij-tooltip"
+      style={{
+        left: pos?.left ?? -9999,
+        top: pos?.top ?? -9999,
+        visibility: pos ? "visible" : "hidden",
+      }}
+    >
+      <span className="ij-tooltip-text">{label}</span>
+      {shortcut && <kbd className="ij-tooltip-kbd mono">{shortcut}</kbd>}
+    </div>
+  );
+};

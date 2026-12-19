@@ -46,7 +46,7 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = ({
       <div className="modal-card" onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <span>{t.modifyViewsTitle}</span>
-          <button className="icon-btn" onClick={onClose}>
+          <button className="icon-btn" title={t.close} onClick={onClose}>
             <X size={15} />
           </button>
         </div>

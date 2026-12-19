@@ -42,7 +42,7 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
         {/* 弹窗标题栏 */}
         <div className="modal-header">
           <span>{title ?? t.jsonModalTitle}</span>
-          <button className="icon-btn" onClick={onClose}>
+          <button className="icon-btn" title={t.close} onClick={onClose}>
             <X size={15} />
           </button>
         </div>

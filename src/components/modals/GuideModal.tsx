@@ -111,7 +111,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
             <BookOpen size={15} />
             {t.guideModalTitle}
           </span>
-          <button className="icon-btn" onClick={onClose}>
+          <button className="icon-btn" title={t.close} onClick={onClose}>
             <X size={15} />
           </button>
         </div>

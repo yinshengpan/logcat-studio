@@ -1079,16 +1079,17 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
         <div className="quick-level-group">
           {(
             [
-              { id: "all", label: t.quickAll },
-              { id: "warn", label: "W+" },
-              { id: "error", label: "E+" },
-              { id: "crash", label: "Crash" },
+              { id: "all", label: t.quickAll, tip: t.quickLevelTipAll },
+              { id: "warn", label: "W+", tip: t.quickLevelTipWarn },
+              { id: "error", label: "E+", tip: t.quickLevelTipError },
+              { id: "crash", label: "Crash", tip: t.quickLevelTipCrash },
             ] as const
           ).map((lv) => (
             <button
               key={lv.id}
               className={`alias-chip ${activeQuickLevel === lv.id ? "active" : ""}`}
               style={{ padding: "0 5px", fontSize: 11 }}
+              title={lv.tip}
               onClick={() => applyQuickLevel(lv.id)}
             >
               {lv.label}

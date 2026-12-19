@@ -176,6 +176,7 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
                 <div className="crash-item-top">
                   <button
                     className="icon-btn crash-expand-btn"
+                    title={t.toggleExpandTip}
                     onClick={(e) => {
                       e.stopPropagation();
                       toggleExpand(item.entryId);

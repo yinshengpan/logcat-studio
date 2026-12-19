@@ -65,7 +65,7 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
         {/* 弹窗标题栏 */}
         <div className="modal-header">
           <span>{t.screenshotTitle(deviceModel)}</span>
-          <button className="icon-btn" onClick={onClose}>
+          <button className="icon-btn" title={t.close} onClick={onClose}>
             <X size={15} />
           </button>
         </div>

@@ -61,7 +61,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             {danger && <AlertTriangle size={15} strokeWidth={1.5} color="#f75464" />}
             {title}
           </span>
-          <button className="icon-btn" onClick={onCancel}>
+          <button className="icon-btn" title={cancelLabel} onClick={onCancel}>
             <X size={15} strokeWidth={1.5} />
           </button>
         </div>

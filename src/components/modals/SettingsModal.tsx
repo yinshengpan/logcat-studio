@@ -116,7 +116,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       <div className="modal-card wide" onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <span>{t.settingsModalTitle}</span>
-          <button className="icon-btn" onClick={onClose}>
+          <button className="icon-btn" title={t.close} onClick={onClose}>
             <X size={15} />
           </button>
         </div>
@@ -469,6 +469,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </label>
                     <button
                       className="icon-btn"
+                      title={t.deleteRuleTip}
                       onClick={() => setRules((prev) => prev.filter((x) => x.id !== r.id))}
                     >
                       <Trash2 size={12} />
@@ -572,6 +573,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </label>
                     <button
                       className="icon-btn"
+                      title={t.deleteRuleTip}
                       onClick={() => setHlRules((prev) => prev.filter((x) => x.id !== r.id))}
                     >
                       <Trash2 size={12} />

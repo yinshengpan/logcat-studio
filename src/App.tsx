@@ -26,6 +26,7 @@ import {
 } from "./types";
 import { LogcatPane } from "./components/LogcatPane";
 import { SplitView } from "./components/SplitView";
+import { GlobalTooltip } from "./components/GlobalTooltip";
 import {
   GuideModal,
   JsonViewerModal,
@@ -887,7 +888,10 @@ export function App() {
         className={`app-tabbar ${IS_MAC ? "is-macos" : ""}`}
         {...(IS_MAC ? { "data-tauri-drag-region": "" } : {})}
       >
-        <div className="tabs-scroll">
+        <div
+          className="tabs-scroll"
+          {...(IS_MAC ? { "data-tauri-drag-region": "" } : {})}
+        >
           {tabs.map((tab) => {
             const isActive = tab.id === activeTab?.id;
             const label = getTabDisplayTitle(tab);
@@ -961,6 +965,11 @@ export function App() {
           >
             <Plus size={15} />
           </button>
+          {/* 顶栏剩余空白区单独挂载拖拽属性，避免 WKWebView 事件命中非拖拽容器导致窗口拖不动 */}
+          <div
+            style={{ flex: 1, height: "100%", minWidth: 16 }}
+            {...(IS_MAC ? { "data-tauri-drag-region": "" } : {})}
+          />
         </div>
 
         {/* 右侧全局控制按钮组（时间轴联动、使用指南、语言、主题、设置） */}
@@ -1377,6 +1386,9 @@ export function App() {
       {showGuideModal && (
         <GuideModal t={t} lang={resolvedLang} onClose={() => setShowGuideModal(false)} />
       )}
+
+      {/* 全局悬停功能提示气泡（IntelliJ New UI 风格，支持快捷键徽章与热启动切换） */}
+      <GlobalTooltip />
     </div>
   );
 }
