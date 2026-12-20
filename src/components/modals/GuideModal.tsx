@@ -3,10 +3,13 @@
  * 根据当前界面语言展示设备连接、包名别名、筛选语法、核心功能与快捷键速查说明。
  */
 import React, { useId, useRef } from "react";
-import { BookOpen, X } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { BookOpen, ExternalLink, X } from "lucide-react";
 import { I18nMessages } from "../../i18n";
 import { MOD_KEY_LABEL, OS_NAME_LABEL } from "../../utils/platform";
+import { GITHUB_REPO_URL } from "../../utils/updateCheck";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
+import { GitHubIcon } from "../Icons";
 
 /** GuideModal 组件的入参定义。 */
 interface GuideModalProps {
@@ -222,8 +225,18 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
           </div>
         </div>
 
-        <div className="modal-footer">
-          <button className="ij-btn primary" onClick={onClose}>
+        <div className="modal-footer" style={{ justifyContent: "space-between" }}>
+          <button
+            type="button"
+            className="ij-btn"
+            title={GITHUB_REPO_URL}
+            onClick={() => void openUrl(GITHUB_REPO_URL).catch(() => {})}
+          >
+            <GitHubIcon size={13} />
+            <span>{t.guideGithubLink}</span>
+            <ExternalLink size={11} strokeWidth={1.6} aria-hidden="true" style={{ opacity: 0.7 }} />
+          </button>
+          <button type="button" className="ij-btn primary" onClick={onClose}>
             {t.close}
           </button>
         </div>

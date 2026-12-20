@@ -30,6 +30,8 @@ export const I18N = {
     aliasesBtnTitle: "Manage Package Aliases",
     guideBtnTitle: "User Guide",
     guideModalTitle: "User Guide",
+    githubBtnTitle: "GitHub Repository",
+    guideGithubLink: "GitHub · Source & Issues",
     updateBtnTitle: "Check for Updates",
     updateAvailableTitle: "New Version Available",
     updateAvailableMessage: (latest: string, current: string) =>
@@ -479,6 +481,8 @@ export const I18N = {
     aliasesBtnTitle: "管理包名别名",
     guideBtnTitle: "使用指南",
     guideModalTitle: "使用指南",
+    githubBtnTitle: "GitHub 仓库",
+    guideGithubLink: "GitHub · 源码与反馈",
     updateBtnTitle: "检查更新",
     updateAvailableTitle: "发现新版本",
     updateAvailableMessage: (latest: string, current: string) =>

@@ -6,8 +6,10 @@ import { fetchLatestReleaseTag } from "../api/tauri";
 
 /** GitHub 仓库标识 */
 export const GITHUB_REPO = "yinshengpan/logcat-studio";
+/** GitHub 仓库主页链接 */
+export const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO}`;
 /** Release 列表页（兜底下载页） */
-export const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases`;
+export const RELEASES_PAGE_URL = `${GITHUB_REPO_URL}/releases`;
 
 /** 最新版本信息 */
 export interface LatestRelease {

@@ -32,8 +32,9 @@ import {
 import { LogcatPane } from "./components/LogcatPane";
 import { SplitView } from "./components/SplitView";
 import { GlobalTooltip } from "./components/GlobalTooltip";
+import { GitHubIcon } from "./components/Icons";
 import { ConfirmModal } from "./components/modals/ConfirmModal";
-import { checkForUpdate, type UpdateCheckResult } from "./utils/updateCheck";
+import { checkForUpdate, GITHUB_REPO_URL, type UpdateCheckResult } from "./utils/updateCheck";
 import { formatBytes } from "./utils/formatters";
 import { IS_MAC } from "./utils/platform";
 import { applyQuickLevelQuery, setPackageFilterQuery } from "./utils/querySyntax";
@@ -978,11 +979,13 @@ export function App() {
             );
           })}
           <button
+            type="button"
             className="icon-btn"
             title={t.newTabTitle}
+            aria-label={t.newTabTitle}
             onClick={() => createNewTab()}
           >
-            <Plus size={15} />
+            <Plus size={15} aria-hidden="true" />
           </button>
           {/* 顶栏剩余空白区单独挂载拖拽属性并撑满高度；非 macOS 下双击空白处新建标签页（macOS 保留原生双击缩放窗口语义） */}
           <div
@@ -1012,35 +1015,53 @@ export function App() {
             </button>
           )}
           <button
+            type="button"
             className="icon-btn"
             title={t.xlogBtnTitle}
+            aria-label={t.xlogBtnTitle}
             onClick={() => {
               setXlogInitialTarget(null);
               setShowXlogModal(true);
             }}
           >
-            <KeyRound size={14} strokeWidth={1.5} />
+            <KeyRound size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
 
           <button
+            type="button"
             className="icon-btn"
             title={t.updateBtnTitle}
+            aria-label={t.updateBtnTitle}
             onClick={() => void runUpdateCheck(false)}
           >
-            <CircleArrowUp size={14} style={hasNewVersion ? { color: "var(--accent)" } : undefined} />
+            <CircleArrowUp size={14} aria-hidden="true" style={hasNewVersion ? { color: "var(--accent)" } : undefined} />
           </button>
 
           <button
+            type="button"
+            className="icon-btn"
+            title={t.githubBtnTitle}
+            aria-label={t.githubBtnTitle}
+            onClick={() => void openUrl(GITHUB_REPO_URL).catch(() => {})}
+          >
+            <GitHubIcon size={14} />
+          </button>
+
+          <button
+            type="button"
             className="icon-btn"
             title={t.guideBtnTitle}
+            aria-label={t.guideBtnTitle}
             onClick={() => setShowGuideModal(true)}
           >
-            <BookOpen size={14} />
+            <BookOpen size={14} aria-hidden="true" />
           </button>
 
           <button
+            type="button"
             className="icon-btn"
             title={t.langToggleTitle}
+            aria-label={t.langToggleTitle}
             onClick={() =>
               setSettings((s) => ({
                 ...s,
@@ -1048,12 +1069,14 @@ export function App() {
               }))
             }
           >
-            <Languages size={14} />
+            <Languages size={14} aria-hidden="true" />
           </button>
 
           <button
+            type="button"
             className="icon-btn"
             title={t.themeToggleTitle(themeModeLabel)}
+            aria-label={t.themeToggleTitle(themeModeLabel)}
             onClick={() =>
               setSettings((s) => ({
                 ...s,
@@ -1066,15 +1089,21 @@ export function App() {
               }))
             }
           >
-            {resolvedTheme === "dark" ? <Moon size={14} /> : <Sun size={14} />}
+            {resolvedTheme === "dark" ? (
+              <Moon size={14} aria-hidden="true" />
+            ) : (
+              <Sun size={14} aria-hidden="true" />
+            )}
           </button>
 
           <button
+            type="button"
             className="icon-btn"
             title={t.settingsTitle}
+            aria-label={t.settingsTitle}
             onClick={() => setShowSettingsModal(true)}
           >
-            <Settings size={14} />
+            <Settings size={14} aria-hidden="true" />
           </button>
         </div>
         {IS_MAC && (

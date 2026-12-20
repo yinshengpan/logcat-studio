@@ -211,7 +211,6 @@ export function useFocusTrap(
       window.removeEventListener("keydown", onKeyDown, true);
       const wasTopMost = isTopMostModal(container);
       removeModalElement(container);
-      prevFocusedRef.current = null;
       if (!restoreFocus || !wasTopMost) return;
       const nextTop = getTopMostModal();
       if (!nextTop) {
