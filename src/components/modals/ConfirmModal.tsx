@@ -37,15 +37,11 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
         e.preventDefault();
         e.stopPropagation();
         onCancel();
-      } else if (e.key === "Enter") {
-        e.preventDefault();
-        e.stopPropagation();
-        onConfirm();
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onCancel, onConfirm]);
+  }, [onCancel]);
 
   return (
     <div className="modal-backdrop" onMouseDown={onCancel}>
@@ -69,12 +65,12 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           {message}
         </div>
         <div className="modal-footer">
-          <button className="ij-btn" onClick={onCancel}>
+          <button className="ij-btn" autoFocus={danger} onClick={onCancel}>
             {cancelLabel}
           </button>
           <button
             className={`ij-btn ${danger ? "danger" : "primary"}`}
-            autoFocus
+            autoFocus={!danger}
             onClick={onConfirm}
           >
             {confirmLabel}

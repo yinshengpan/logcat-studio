@@ -2,7 +2,7 @@
  * @file 递归分屏布局容器组件。
  * 基于二叉树节点结构渲染水平/垂直分屏，并支持通过拖拽分隔条实时调整两侧窗格比例。
  */
-import React, { useRef } from "react";
+import React, { useEffect, useRef } from "react";
 import { SplitNode } from "../types";
 
 /** SplitView 组件的入参定义。 */
@@ -36,6 +36,9 @@ export const SplitView: React.FC<SplitViewProps> = ({
 
   const isHorizontal = node.direction === "horizontal";
 
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanupRef.current?.(), []);
+
   // 按下分隔条时在 window 上绑定全局 mousemove/mouseup，确保鼠标移出分隔条后仍可顺滑拖拽
   const handleMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -53,10 +56,13 @@ export const SplitView: React.FC<SplitViewProps> = ({
       onUpdateRatio(node.id, clamped);
     };
 
+    dragCleanupRef.current?.();
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      dragCleanupRef.current = null;
     };
+    dragCleanupRef.current = onUp;
 
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);

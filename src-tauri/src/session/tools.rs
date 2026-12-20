@@ -19,6 +19,9 @@ pub struct MappingStats {
 ///
 /// 文件读取与解析放在阻塞线程池中执行，避免大体积 mapping 文件阻塞 Tokio 异步调度器；
 /// 若解析后类映射数量为 0，则返回错误以避免静默覆盖已有映射。
+/// 最大允许加载的 R8/ProGuard `mapping.txt` 文件体积（256 MB）。
+const MAX_MAPPING_FILE_BYTES: u64 = 256 * 1024 * 1024;
+
 #[tauri::command]
 pub async fn load_mapping_file(
     state: tauri::State<'_, AppState>,
@@ -30,6 +33,11 @@ pub async fn load_mapping_file(
         return Ok(MappingStats { classes: 0, methods: 0 });
     }
     let mapping = tokio::task::spawn_blocking(move || -> Result<Mapping, String> {
+        let meta = std::fs::metadata(&trimmed)
+            .map_err(|e| format!("Failed to stat mapping file: {e}"))?;
+        if meta.len() > MAX_MAPPING_FILE_BYTES {
+            return Err("Mapping file is too large (> 256 MB)".to_string());
+        }
         let bytes = std::fs::read(&trimmed).map_err(|e| format!("Failed to read mapping file: {e}"))?;
         Ok(parse_mapping(&String::from_utf8_lossy(&bytes)))
     })
@@ -70,28 +78,47 @@ pub async fn detect_project_packages(project_root: String) -> Result<Vec<String>
         .map_err(|e| e.to_string())
 }
 
-/// 停止并移除不再被任何活跃窗格引用的实时日志流（`offline://` 离线流予以保留）。
+/// 新建实时流的孤立回收宽限期（防止 `start_device_stream` 刚建流尚未绑定窗格时被并发清理误杀）。
+const ORPHAN_STREAM_GRACE: Duration = Duration::from_secs(8);
+
+/// 停止并移除不再被任何活跃窗格引用的实时日志流（`offline://` 离线流与宽限期内的刚启动流予以保留）。
+pub(super) async fn prune_orphan_live_streams(state: &AppState) {
+    prune_orphan_live_streams_with_grace(state, ORPHAN_STREAM_GRACE).await;
+}
+
+/// 按指定宽限期 `grace` 回收未被任何活跃窗格引用的孤立实时流。
 ///
 /// # 锁顺序
 /// 先短持有 `pane_caches` 收集活跃 `stream_key` 并释放，再锁定 `streams` 移除孤立流并释放，
 /// 最后逐个锁定已移除的 [`StreamStore`] 发送取消信号，避免锁嵌套或死锁。
-pub(super) async fn prune_orphan_live_streams(state: &AppState) {
+pub(super) async fn prune_orphan_live_streams_with_grace(state: &AppState, grace: Duration) {
     let referenced_keys: HashSet<String> = {
         let caches = state.pane_caches.lock().await;
         caches.values().map(|c| c.stream_key.clone()).collect()
     };
 
+    let now = std::time::Instant::now();
     let mut to_stop = Vec::new();
     {
         let mut streams = state.streams.lock().await;
-        // 仅清理非离线且无任何窗格引用的实时流，避免影响仍在其他分屏窗格中使用的流
-        let orphan_keys: Vec<String> = streams
-            .keys()
-            .filter(|k| !k.starts_with("offline://") && !referenced_keys.contains(*k))
-            .cloned()
+        // 仅清理非离线、无任何窗格引用且已过创建宽限期的实时流
+        let candidate_keys: Vec<(String, Arc<Mutex<StreamStore>>)> = streams
+            .iter()
+            .filter(|(k, _)| !k.starts_with("offline://") && !referenced_keys.contains(*k))
+            .map(|(k, s)| (k.clone(), Arc::clone(s)))
             .collect();
-        for k in orphan_keys {
-            if let Some(s) = streams.remove(&k) {
+        for (k, store_arc) in candidate_keys {
+            let expired = if grace.is_zero() {
+                true
+            } else {
+                store_arc
+                    .try_lock()
+                    .map(|g| now.duration_since(g.created_at) >= grace)
+                    .unwrap_or(false)
+            };
+            if expired
+                && let Some(s) = streams.remove(&k)
+            {
                 to_stop.push(s);
             }
         }
@@ -124,15 +151,53 @@ pub async fn dispose_panes(
     Ok(())
 }
 
-/// 为 Windows `cmd.exe /D /S /C` 构造单层外引号包裹的原始命令行，解决程序路径与参数同时含空格时被剥引号的 Bug。
+/// 判断程序名是否为禁止直接作为外部编辑器模板拉起的通用脚本/Shell 解释器。
+pub(super) fn is_blocked_editor_shell(program: &str) -> bool {
+    let base = std::path::Path::new(program)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "sh" | "bash"
+            | "zsh"
+            | "fish"
+            | "dash"
+            | "ksh"
+            | "csh"
+            | "cmd"
+            | "cmd.exe"
+            | "powershell"
+            | "powershell.exe"
+            | "pwsh"
+            | "pwsh.exe"
+            | "osascript"
+            | "wscript"
+            | "wscript.exe"
+            | "cscript"
+            | "cscript.exe"
+            | "mshta"
+            | "mshta.exe"
+    )
+}
+
+/// 为 Windows `cmd.exe /D /S /C` 构造单层外引号包裹的原始命令行，并拒绝含 `cmd.exe` 逃逸/注入字符的参数。
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(super) fn build_windows_cmd_raw_arg(program: &str, args: &[String]) -> String {
+pub(super) fn build_windows_cmd_raw_arg(program: &str, args: &[String]) -> Result<String, String> {
+    let reject_dangerous = |s: &str| -> Result<(), String> {
+        if s.chars().any(|c| matches!(c, '\r' | '\n' | '"' | '%' | '\0')) {
+            return Err("Editor command or file path contains unsupported characters for cmd.exe".to_string());
+        }
+        Ok(())
+    };
+    reject_dangerous(program)?;
     let quote_one = |s: &str| -> String {
         let needs_quote = s.is_empty()
             || s.chars()
-                .any(|c| c.is_whitespace() || matches!(c, '&' | '|' | '<' | '>' | '^' | '(' | ')' | '"'));
+                .any(|c| c.is_whitespace() || matches!(c, '&' | '|' | '<' | '>' | '^' | '(' | ')'));
         if needs_quote {
-            format!("\"{}\"", s.replace('"', "\"\""))
+            format!("\"{s}\"")
         } else {
             s.to_string()
         }
@@ -140,9 +205,10 @@ pub(super) fn build_windows_cmd_raw_arg(program: &str, args: &[String]) -> Strin
     let mut parts = Vec::with_capacity(args.len() + 1);
     parts.push(quote_one(program));
     for arg in args {
+        reject_dangerous(arg)?;
         parts.push(quote_one(arg));
     }
-    format!("\"{}\"", parts.join(" "))
+    Ok(format!("\"{}\"", parts.join(" ")))
 }
 
 /// 在不同操作系统上解析外部编辑器可执行文件路径（macOS GUI 进程不继承终端 PATH，Windows 需识别 .cmd/.bat）。
@@ -255,7 +321,13 @@ pub async fn open_in_external_editor(
         })
         .collect();
     let program = args.remove(0);
+    if is_blocked_editor_shell(&program) {
+        return Err(format!("Refusing to launch shell interpreter as editor: {program}"));
+    }
     let (launch_prog, launch_args) = resolve_editor_command(&program, &args);
+    if is_blocked_editor_shell(&launch_prog) {
+        return Err(format!("Refusing to launch shell interpreter as editor: {launch_prog}"));
+    }
 
     #[cfg(target_os = "windows")]
     let mut cmd = {
@@ -263,10 +335,9 @@ pub async fn open_in_external_editor(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let r_low = launch_prog.to_ascii_lowercase();
         let mut c = if r_low.ends_with(".cmd") || r_low.ends_with(".bat") {
+            let raw_arg = build_windows_cmd_raw_arg(&launch_prog, &launch_args)?;
             let mut cmd_proc = std::process::Command::new("cmd");
-            cmd_proc
-                .args(["/D", "/S", "/C"])
-                .raw_arg(build_windows_cmd_raw_arg(&launch_prog, &launch_args));
+            cmd_proc.args(["/D", "/S", "/C"]).raw_arg(raw_arg);
             cmd_proc
         } else {
             let mut proc_cmd = std::process::Command::new(&launch_prog);
@@ -285,8 +356,13 @@ pub async fn open_in_external_editor(
     };
 
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
-    cmd.spawn()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("Failed to launch {program}: {e}"))?;
+    // 后台回收已退出的子进程句柄，防止 Unix 平台长期累积 <defunct> 僵尸进程
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
 
     Ok(true)
 }
@@ -329,7 +405,10 @@ pub(super) fn find_file_under_root(
             let path = entry.path();
             let name = entry.file_name();
             let name_s = name.to_string_lossy();
-            if path.is_dir() {
+            let is_real_dir = entry
+                .file_type()
+                .is_ok_and(|t| t.is_dir() && !t.is_symlink());
+            if is_real_dir {
                 // 跳过版本控制、依赖及构建产物目录，避免无效遍历和匹配到生成文件
                 if matches!(
                     name_s.as_ref(),
@@ -443,7 +522,7 @@ mod tests {
             caches.insert("pane-1".to_string(), cache);
         }
 
-        prune_orphan_live_streams(&state).await;
+        prune_orphan_live_streams_with_grace(&state, Duration::ZERO).await;
 
         let streams = state.streams.lock().await;
         assert!(streams.contains_key("live:dev-a:main"));
@@ -454,6 +533,21 @@ mod tests {
         assert!(!*offline_rx.borrow());
     }
 
+    #[tokio::test]
+    async fn prune_orphan_live_streams_respects_grace_period() {
+        let state = AppState::new();
+        let (fresh_store, fresh_rx) = make_store_with_cancel("dev-fresh", false);
+        state
+            .streams
+            .lock()
+            .await
+            .insert("live:dev-fresh:main".to_string(), fresh_store);
+
+        prune_orphan_live_streams_with_grace(&state, Duration::from_secs(60)).await;
+        assert!(state.streams.lock().await.contains_key("live:dev-fresh:main"));
+        assert!(!*fresh_rx.borrow());
+    }
+
     #[test]
     fn build_windows_cmd_raw_arg_preserves_spaces_in_program_and_file() {
         let raw = build_windows_cmd_raw_arg(
@@ -462,10 +556,18 @@ mod tests {
                 "-g".to_string(),
                 r"C:\Users\My Name\App\MainActivity.kt:42".to_string(),
             ],
-        );
+        )
+        .unwrap();
         assert_eq!(
             raw,
             r#"""C:\Program Files\Microsoft VS Code\bin\code.cmd" -g "C:\Users\My Name\App\MainActivity.kt:42"""#
         );
+        assert!(build_windows_cmd_raw_arg("code.cmd", &["a\"&calc&".to_string()]).is_err());
+        assert!(build_windows_cmd_raw_arg("code.cmd", &["%COMSPEC%".to_string()]).is_err());
+        assert!(build_windows_cmd_raw_arg("code.cmd", &["foo\nbar".to_string()]).is_err());
+        assert!(is_blocked_editor_shell("sh"));
+        assert!(is_blocked_editor_shell("powershell.exe"));
+        assert!(!is_blocked_editor_shell("code"));
+        assert!(!is_blocked_editor_shell("studio"));
     }
 }

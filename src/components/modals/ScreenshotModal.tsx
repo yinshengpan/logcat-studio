@@ -49,13 +49,17 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
 
   // 打开系统原生保存对话框并由后端写入 PNG 文件
   const savePng = async () => {
-    const path = await saveDialog({
-      defaultPath: `screenshot-${Date.now()}.png`,
-      filters: [{ name: "PNG Image", extensions: ["png"] }],
-    });
-    if (path) {
-      await invoke("save_base64_png", { dataUrl, filePath: path });
-      setNotice(t.savedPngNotice);
+    try {
+      const path = await saveDialog({
+        defaultPath: `screenshot-${Date.now()}.png`,
+        filters: [{ name: "PNG Image", extensions: ["png"] }],
+      });
+      if (path) {
+        await invoke("save_base64_png", { dataUrl, filePath: path });
+        setNotice(t.savedPngNotice);
+      }
+    } catch (e) {
+      setNotice(String(e));
     }
   };
 

@@ -8,6 +8,7 @@
 
 use flate2::{Decompress, FlushDecompress, Status};
 use k256::ecdh::diffie_hellman;
+use k256::elliptic_curve::zeroize::Zeroizing;
 use k256::{PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -22,6 +23,10 @@ use tauri_plugin_opener::OpenerExt;
 
 const MAX_BLOCK_COMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DECODED_BYTES_PER_FILE: usize = 256 * 1024 * 1024;
+const MAX_XLOG_SOURCE_FILE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_XLOG_SCAN_DEPTH: usize = 16;
+const MAX_XLOG_SCAN_FILES: usize = 5_000;
+const MAX_LOG_START_LOOKAHEAD: usize = 64 * 1024;
 
 /// 维护进行中的 Xlog 解密任务取消令牌，支持前端并发隔离与中途取消。
 #[derive(Default)]
@@ -117,18 +122,18 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// 解析 64 位 Hex 格式的 `secp256k1` 私钥；报错信息绝不包含私钥明文。
+/// 解析 64 位 Hex 格式的 `secp256k1` 私钥；报错信息绝不包含私钥明文，临时缓冲退出自动清零。
 fn parse_private_key(hex_key: &str) -> Result<SecretKey, String> {
     let trimmed = hex_key.trim();
     if trimmed.len() != 64 {
         return Err("Private key must be exactly 64 hex characters (32 bytes)".to_string());
     }
-    let raw = hex_decode(trimmed)?;
+    let raw = Zeroizing::new(hex_decode(trimmed)?);
     SecretKey::from_slice(&raw).map_err(|_| "Invalid secp256k1 private key".to_string())
 }
 
-/// 通过 `secp256k1` ECDH 与块头 64 字节未压缩公钥协商生成 16 字节 TEA 会话密钥（小端 4 × u32）。
-fn ecdh_tea_key(secret: &SecretKey, client_pubkey_64: &[u8]) -> Result<[u32; 4], String> {
+/// 通过 `secp256k1` ECDH 与块头 64 字节未压缩公钥协商生成 16 字节 TEA 会话密钥（退出自动清零）。
+fn ecdh_tea_key(secret: &SecretKey, client_pubkey_64: &[u8]) -> Result<Zeroizing<[u32; 4]>, String> {
     if client_pubkey_64.len() != 64 {
         return Err("Invalid client public key length in xlog header".to_string());
     }
@@ -139,7 +144,7 @@ fn ecdh_tea_key(secret: &SecretKey, client_pubkey_64: &[u8]) -> Result<[u32; 4],
         .map_err(|_| "Invalid client public key point in xlog header".to_string())?;
     let shared = diffie_hellman(secret.to_nonzero_scalar(), peer_pub.as_affine());
     let raw = shared.raw_secret_bytes();
-    let mut key = [0u32; 4];
+    let mut key = Zeroizing::new([0u32; 4]);
     for (i, slot) in key.iter_mut().enumerate() {
         let base = i * 4;
         *slot = u32::from_le_bytes([raw[base], raw[base + 1], raw[base + 2], raw[base + 3]]);
@@ -312,10 +317,18 @@ fn is_good_log_buffer(buf: &[u8], offset: usize, count: usize) -> bool {
     is_good_log_buffer(buf, next, count - 1)
 }
 
-/// 从 `start` 起单遍扫描下一个合法 Xlog 日志块起始偏移（优先连续 2 块确认，回退单块）。
-fn find_log_start(buf: &[u8], start: usize) -> Option<usize> {
+/// 从 `start` 起扫描下一个合法 Xlog 日志块起始偏移（优先连续 2 块确认，有界前瞻防 O(N²) 退化，支持取消）。
+fn find_log_start(buf: &[u8], start: usize, cancel_flag: Option<&AtomicBool>) -> Option<usize> {
     let mut first_single: Option<usize> = None;
     for i in start..buf.len() {
+        if (i - start) & 0x3FFF == 0 && cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            return None;
+        }
+        if let Some(fs) = first_single
+            && i.saturating_sub(fs) > MAX_LOG_START_LOOKAHEAD
+        {
+            return Some(fs);
+        }
         if header_len_for_magic(buf[i]).is_some() && is_good_log_buffer(buf, i, 1) {
             if is_good_log_buffer(buf, i, 2) {
                 return Some(i);
@@ -340,8 +353,13 @@ pub fn decode_xlog_bytes_cancellable(
             failed_blocks: 0,
         });
     }
-    let mut offset = find_log_start(buf, 0)
-        .ok_or_else(|| "No valid Mars xlog header found in file".to_string())?;
+    let mut offset = find_log_start(buf, 0, cancel_flag).ok_or_else(|| {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            "CANCELLED".to_string()
+        } else {
+            "No valid Mars xlog header found in file".to_string()
+        }
+    })?;
     let mut out = Vec::with_capacity(buf.len().saturating_mul(2).min(16 * 1024 * 1024));
     let mut last_seq: u16 = 0;
     let mut decoded_blocks = 0usize;
@@ -352,7 +370,7 @@ pub fn decode_xlog_bytes_cancellable(
             return Err("CANCELLED".to_string());
         }
         if !is_good_log_buffer(buf, offset, 1) {
-            if let Some(next_start) = find_log_start(buf, offset + 1) {
+            if let Some(next_start) = find_log_start(buf, offset + 1, cancel_flag) {
                 writeln!(
                     out,
                     "[F]decode error: skipped {} corrupted byte(s) between offset {} and {}",
@@ -560,21 +578,30 @@ fn is_likely_xlog_file(path: &Path) -> bool {
     file.read_exact(&mut tail).is_ok() && tail[0] == MAGIC_END
 }
 
-/// 收集目录下所有待解密的 Xlog 文件并按路径排序。
+/// 收集目录下所有待解密的 Xlog 文件并按路径排序（不跟踪符号链接目录，带深度与文件数上限防死循环/OOM）。
 fn collect_xlog_files(dir: &Path, recursive: bool) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(cur) = stack.pop() {
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((cur, depth)) = stack.pop() {
+        if depth > MAX_XLOG_SCAN_DEPTH || out.len() >= MAX_XLOG_SCAN_FILES {
+            continue;
+        }
         let Ok(rd) = fs::read_dir(&cur) else {
             continue;
         };
         for entry in rd.flatten() {
+            if out.len() >= MAX_XLOG_SCAN_FILES {
+                break;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
             let p = entry.path();
-            if p.is_dir() {
-                if recursive {
-                    stack.push(p);
+            if ft.is_dir() && !ft.is_symlink() {
+                if recursive && depth < MAX_XLOG_SCAN_DEPTH {
+                    stack.push((p, depth + 1));
                 }
-            } else if is_likely_xlog_file(&p) {
+            } else if ft.is_file() && is_likely_xlog_file(&p) {
                 out.push(p);
             }
         }
@@ -728,7 +755,8 @@ pub async fn decode_xlog_files(
     private_key_hex: Option<String>,
     recursive: bool,
 ) -> Result<XlogDecodeResult, String> {
-    let secret_key = match private_key_hex.as_deref().map(str::trim) {
+    let private_key_hex = private_key_hex.map(Zeroizing::new);
+    let secret_key = match private_key_hex.as_ref().map(|s| s.trim()) {
         Some("") => return Err("Private key cannot be empty when selected".to_string()),
         Some(hex) => Some(parse_private_key(hex)?),
         None => None,
@@ -760,6 +788,10 @@ pub async fn decode_xlog_files(
                     file_name,
                 },
             );
+            let meta = fs::metadata(&src).map_err(|e| format!("Failed to stat source file: {e}"))?;
+            if meta.len() > MAX_XLOG_SOURCE_FILE_BYTES {
+                return Err("Source xlog file is too large (> 256 MB)".to_string());
+            }
             let raw = fs::read(&src).map_err(|e| format!("Failed to read source file: {e}"))?;
             let decoded = match decode_xlog_bytes_cancellable(
                 &raw,
@@ -861,6 +893,10 @@ pub async fn decode_xlog_files(
             };
 
             let res = (|| -> Result<(String, usize), String> {
+                let meta = fs::metadata(file_path).map_err(|e| format!("Stat failed: {e}"))?;
+                if meta.len() > MAX_XLOG_SOURCE_FILE_BYTES {
+                    return Err("Source xlog file is too large (> 256 MB)".to_string());
+                }
                 let raw = fs::read(file_path).map_err(|e| format!("Read failed: {e}"))?;
                 let decoded = decode_xlog_bytes_cancellable(
                     &raw,
@@ -1271,5 +1307,22 @@ mod tests {
             r"C:\Users\demo\out_decoded"
         );
         assert_eq!(normalize_reveal_path(r"C:\"), r"C:\");
+    }
+
+    /// 回归测试：`collect_xlog_files` 遇到指向父目录的符号链接时不得死循环。
+    #[cfg(unix)]
+    #[test]
+    fn test_collect_xlog_files_ignores_symlink_cycles() {
+        let root = std::env::temp_dir().join(format!(
+            "logcat_studio_xlog_cycle_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let _ = std::os::unix::fs::symlink(&root, sub.join("loop"));
+        let files = collect_xlog_files(&root, true);
+        let _ = fs::remove_dir_all(&root);
+        assert!(files.is_empty());
     }
 }

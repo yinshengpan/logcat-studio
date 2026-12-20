@@ -49,7 +49,10 @@ pub fn detect_application_ids(root: &str) -> Vec<String> {
             let path = entry.path();
             let name = entry.file_name();
             let name_s = name.to_string_lossy();
-            if path.is_dir() {
+            let is_real_dir = entry
+                .file_type()
+                .is_ok_and(|t| t.is_dir() && !t.is_symlink());
+            if is_real_dir {
                 // 跳过版本控制、依赖缓存与构建产物目录以减少无效 I/O
                 if matches!(
                     name_s.as_ref(),

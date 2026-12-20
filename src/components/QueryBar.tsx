@@ -455,7 +455,19 @@ export const QueryBar: React.FC<QueryBarProps> = ({
                     textTransform: "uppercase",
                   }}
                 >
-                  {item.kind}
+                  {t.quickAll === "全部"
+                    ? {
+                        alias: "别名",
+                        package: "包名",
+                        tag: "TAG",
+                        process: "进程",
+                        level: "级别",
+                        is: "特征",
+                        buffer: "缓冲",
+                        age: "时间",
+                        key: "键",
+                      }[item.kind] ?? item.kind
+                    : item.kind}
                 </span>
                 <span className="mono" style={{ fontSize: 12 }}>
                   {item.label}

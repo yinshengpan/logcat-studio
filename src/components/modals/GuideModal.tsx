@@ -171,19 +171,19 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
             <div>
               {isZh ? (
                 <>
-                  • <strong>右键筛选与行操作</strong>：右键日志行支持 <strong>仅看 PID</strong> / 仅看或屏蔽 Tag、仅看包名、按时间前后/区间筛选、绑定包名别名、按 Tag 折叠同类日志、强制停止/重启进程及 <strong>R8 Retrace</strong> 堆栈还原。<br />
-                  • <strong>智能行尾 <code>{"{JSON}"}</code> 预览与浮层定位</strong>：自动识别行尾有效 JSON 对象/数组（忽略 <code>[pid]</code>、空容器与纯标量噪声）一键美化查看；向上滚读或暂停时，右下角出现悬浮 <strong>回到底部 / N 条新日志</strong> 药丸提示，点击即刻跳回最新日志。<br />
-                  • <strong>崩溃 / ANR 汇总与详情面板</strong>：底部工具窗口按 Java Crash、Native Crash（支持 Scudo / ART Abort 识别及 tombstone 自动去重）与 ANR（自动归并 <code>ActivityManager</code> / <code>AnrHelper</code> / <code>InputDispatcher</code> 重复上报）分类汇总，并支持查看单行详情与 <code>Mapping</code> 还原混淆堆栈。<br />
-                  • <strong>纯 Rust Mars Xlog 解密</strong>：点击顶栏钥匙图标可解密单文件或整目录 <code>.xlog</code>，支持按 App 管理本地私钥档案（不随配置导出），也可直接拖拽 <code>.xlog</code> 文件或目录到窗口打开。<br />
-                  • <strong>标签栏、分屏与工具栏</strong>：标签页支持<strong>中键关闭</strong>、<strong>双击空白处新建</strong>（Windows/Linux）、<strong>拖拽排序</strong>与双击重命名；多分屏可开启顶栏<strong>时间轴同步</strong>联动对齐时间戳；单设备默认环形缓存为 <strong>20 MB</strong>（可在设置中调整为 1–256 MB）；左侧工具栏集成清空、暂停、重启流、自动换行、视图定制、截屏/录屏（MP4）与 <code>.logcat</code>/<code>.txt</code> 导入导出；配置源码根目录与编辑器命令后，点击堆栈蓝色 <code>(File.kt:42)</code> 可直达源码。
+                  • <strong>右键筛选与行操作</strong>：右键日志行可快速按 PID / Tag / 包名 / 时间区间筛选，或执行屏蔽、按 Tag 折叠、绑定别名、强停/重启进程及 <strong>R8 Retrace</strong> 还原。<br />
+                  • <strong>JSON 预览与快速回底</strong>：自动识别行尾 <code>{"{JSON}"}</code> 一键美化查看；向上滚读或暂停时，点击右下角悬浮 <strong>回到底部</strong> 药丸即可跳回最新日志。<br />
+                  • <strong>崩溃 / ANR 汇总与详情</strong>：底部面板自动归类去重 Java / Native Crash 与 ANR，支持单行详情查看与 <code>Mapping</code> 堆栈还原。<br />
+                  • <strong>Mars Xlog 解密</strong>：点击顶栏钥匙图标或直接拖入 <code>.xlog</code> 文件/目录即可解密查看，支持按 App 本地管理私钥。<br />
+                  • <strong>标签、分屏与常用工具</strong>：标签页支持拖拽排序、双击重命名与中键关闭；多分屏可开启<strong>时间轴同步</strong>；侧栏内置视图定制、截屏/录屏（MP4）及 <code>.logcat</code>/<code>.txt</code> 导入导出；配置源码根目录后点击蓝色 <code>(File.kt:42)</code> 可直达源码。
                 </>
               ) : (
                 <>
-                  • <strong>Context-Menu Filtering &amp; Actions</strong>: Right-click any row to <strong>Filter by PID</strong>, filter/hide Tag, filter Package, filter by time range (from/to/±5s), bind to alias, fold similar lines, run process actions, or run <strong>R8 Retrace</strong>.<br />
-                  • <strong>Smart Tail <code>{"{JSON}"}</code> Preview &amp; Latest Pill</strong>: Detects meaningful trailing JSON objects/arrays (ignoring <code>[pid]</code>, empty containers, and scalar noise) for 1-click formatted inspection; when scrolled up or paused, a floating <strong>Latest / N new</strong> pill jumps right back to the bottom.<br />
-                  • <strong>Crash / ANR Summary &amp; Inspector</strong>: Bottom tool window groups Java Crashes, Native Crashes (including Scudo / ART Abort detection &amp; automatic tombstone deduplication), and ANRs (deduplicating <code>ActivityManager</code> / <code>AnrHelper</code> / <code>InputDispatcher</code> reports), alongside row inspection and R8 <code>Mapping</code> retrace.<br />
-                  • <strong>Pure-Rust Mars Xlog Decryption</strong>: Click the top-bar key icon to decrypt a single <code>.xlog</code> file or an entire folder with local per-app private key profiles (excluded from config exports), or drag and drop <code>.xlog</code> files/folders directly onto the window.<br />
-                  • <strong>Tabs, Split Panes &amp; Toolbar</strong>: <strong>Middle-click</strong> a tab to close, <strong>double-click blank area</strong> for a new tab (Windows/Linux), <strong>drag</strong> to reorder, or double-click a title to rename; toggle <strong>Sync Time</strong> to align timestamps across split panes. Default per-device ring buffer is <strong>20 MB</strong> (configurable 1–256 MB in Settings). Left toolbar provides Clear, Pause, Restart, Soft-Wrap, View Formatting, Screenshot/Record (MP4), <code>.logcat</code>/<code>.txt</code> Import/Export, and clickable <code>(File.kt:42)</code> source jump.
+                  • <strong>Context Menu &amp; Row Actions</strong>: Right-click any row to filter by PID, Tag, Package, or time range, hide/fold tags, bind aliases, stop/restart processes, or run <strong>R8 Retrace</strong>.<br />
+                  • <strong>JSON Preview &amp; Jump to Latest</strong>: Detects trailing <code>{"{JSON}"}</code> for 1-click formatted viewing; while scrolled up or paused, click the floating <strong>Latest</strong> pill to jump back.<br />
+                  • <strong>Crash / ANR Summary &amp; Inspector</strong>: Bottom panel groups and deduplicates Java/Native Crashes and ANRs, with row details and R8 <code>Mapping</code> retrace.<br />
+                  • <strong>Mars Xlog Decryption</strong>: Click the top-bar key icon or drag and drop <code>.xlog</code> files/folders to decrypt, with local per-app private key profiles.<br />
+                  • <strong>Tabs, Splits &amp; Tools</strong>: Drag to reorder tabs, double-click to rename, or middle-click to close; toggle <strong>Sync Time</strong> across splits; toolbar includes view formatting, Screenshot/Record (MP4), and <code>.logcat</code>/<code>.txt</code> import/export; click <code>(File.kt:42)</code> to jump to source once Source Root is set.
                 </>
               )}
             </div>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseTooltipContent } from "./GlobalTooltip";
+import { parseTooltipContent, shouldHideTooltipOnScroll } from "./GlobalTooltip";
 
 describe("parseTooltipContent", () => {
   it("extracts modifier-based keyboard shortcuts", () => {
@@ -93,5 +93,18 @@ describe("parseTooltipContent", () => {
       label: "(Cmd+K)",
       shortcut: null,
     });
+  });
+});
+
+describe("shouldHideTooltipOnScroll", () => {
+  it("hides only when scroll container contains the active tooltip target", () => {
+    const activeTarget = {} as Node;
+    const ancestor = { contains: (node: Node) => node === activeTarget } as unknown as EventTarget;
+    const unrelated = { contains: () => false } as unknown as EventTarget;
+
+    expect(shouldHideTooltipOnScroll(unrelated, activeTarget)).toBe(false);
+    expect(shouldHideTooltipOnScroll(ancestor, activeTarget)).toBe(true);
+    expect(shouldHideTooltipOnScroll(ancestor, null)).toBe(false);
+    expect(shouldHideTooltipOnScroll(null, activeTarget)).toBe(false);
   });
 });

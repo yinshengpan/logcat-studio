@@ -50,7 +50,25 @@ function findTooltipTarget(node: EventTarget | null): HTMLElement | null {
   return null;
 }
 
-/** 临时隐藏元素原生 `title`，避免 WKWebView 双重提示 */
+/**
+ * 判断某个 scroll 事件是否应隐藏当前显示的 tooltip：
+ * 仅当滚动容器本身包含当前悬停目标节点时才隐藏，避免日志流自动滚动误关工具栏/标签提示。
+ */
+export function shouldHideTooltipOnScroll(
+  scrollTarget: EventTarget | null,
+  activeTarget: Node | null
+): boolean {
+  if (!activeTarget || !scrollTarget) return false;
+  if (typeof Node !== "undefined" && scrollTarget instanceof Node) {
+    return scrollTarget.contains(activeTarget);
+  }
+  const maybeContainer = scrollTarget as { contains?: (node: Node) => boolean };
+  return typeof maybeContainer.contains === "function"
+    ? maybeContainer.contains(activeTarget)
+    : false;
+}
+
+/** 临时隐藏元素原生 `title`，避免 WKWebView 双重提示；无 `aria-label` 时同步补全可访问名称 */
 function suppressNativeTitle(el: HTMLElement): string {
   const dataTip = el.getAttribute("data-tooltip");
   if (dataTip && dataTip.trim()) return dataTip.trim();
@@ -58,12 +76,16 @@ function suppressNativeTitle(el: HTMLElement): string {
   if (title !== null) {
     el.setAttribute("data-ij-title", title);
     el.removeAttribute("title");
+    if (!el.hasAttribute("aria-label") && title.trim()) {
+      el.setAttribute("aria-label", title);
+      el.setAttribute("data-ij-aria", "1");
+    }
     return title.trim();
   }
   return (el.getAttribute("data-ij-title") || "").trim();
 }
 
-/** 恢复元素原生 `title` 属性 */
+/** 恢复元素原生 `title` 属性并清理临时写入的 `aria-label` */
 function restoreNativeTitle(el: HTMLElement | null) {
   if (!el) return;
   const saved = el.getAttribute("data-ij-title");
@@ -72,6 +94,10 @@ function restoreNativeTitle(el: HTMLElement | null) {
       el.setAttribute("title", saved);
     }
     el.removeAttribute("data-ij-title");
+  }
+  if (el.getAttribute("data-ij-aria") === "1") {
+    el.removeAttribute("aria-label");
+    el.removeAttribute("data-ij-aria");
   }
 }
 
@@ -146,12 +172,18 @@ export const GlobalTooltip: React.FC = () => {
       hide();
     };
 
+    const onScroll = (e: Event) => {
+      if (shouldHideTooltipOnScroll(e.target, activeTarget)) {
+        hide();
+      }
+    };
+
     document.addEventListener("pointerover", onPointerOver, true);
     document.addEventListener("pointerout", onPointerOut, true);
     document.addEventListener("pointerdown", hide, true);
     document.addEventListener("wheel", hide, true);
     document.addEventListener("keydown", hide, true);
-    document.addEventListener("scroll", hide, true);
+    document.addEventListener("scroll", onScroll, true);
     window.addEventListener("blur", hide);
 
     return () => {
@@ -162,7 +194,7 @@ export const GlobalTooltip: React.FC = () => {
       document.removeEventListener("pointerdown", hide, true);
       document.removeEventListener("wheel", hide, true);
       document.removeEventListener("keydown", hide, true);
-      document.removeEventListener("scroll", hide, true);
+      document.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("blur", hide);
     };
   }, []);

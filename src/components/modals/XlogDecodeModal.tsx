@@ -193,7 +193,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
         }
       });
       return () => {
-        unlistenPromise.then((fn) => fn());
+        unlistenPromise.then((fn) => fn()).catch(() => {});
       };
     }, []);
 

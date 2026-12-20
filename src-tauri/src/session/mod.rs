@@ -38,8 +38,8 @@ use tokio::sync::{watch, Mutex, Notify, RwLock};
 pub struct LruSet {
     max_len: usize,
     seq: u64,
-    items: HashMap<String, u64>,
-    order: VecDeque<(String, u64)>,
+    items: HashMap<Arc<str>, u64>,
+    order: VecDeque<(Arc<str>, u64)>,
 }
 
 impl LruSet {
@@ -53,12 +53,22 @@ impl LruSet {
         }
     }
 
-    /// 插入或刷新一个元素；若集合超出 `max_len` 则淘汰最久未更新的条目。
-    pub fn insert(&mut self, value: String) {
+    /// 插入或刷新一个元素；已存在时零分配复用既有 `Arc<str>`，超出 `max_len` 时淘汰最久未更新的条目。
+    pub fn insert(&mut self, value: &str) {
         self.seq += 1;
         let stamp = self.seq;
-        self.items.insert(value.clone(), stamp);
-        self.order.push_back((value, stamp));
+        let key: Arc<str> = if let Some((existing, _)) = self.items.get_key_value(value) {
+            let k = Arc::clone(existing);
+            if let Some(entry_stamp) = self.items.get_mut(value) {
+                *entry_stamp = stamp;
+            }
+            k
+        } else {
+            let k: Arc<str> = Arc::from(value);
+            self.items.insert(Arc::clone(&k), stamp);
+            k
+        };
+        self.order.push_back((key, stamp));
         // 惰性淘汰：只有队列头部的版本号与哈希表中最新版本号一致时，才说明该键未被后续重新插入刷新，可以安全移除。
         while self.items.len() > self.max_len {
             let Some((old_val, old_stamp)) = self.order.pop_front() else {
@@ -78,7 +88,7 @@ impl LruSet {
 
     /// 返回按字典序排序后的全部候选字符串，供前端自动补全使用。
     pub fn to_sorted_vec(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.items.keys().cloned().collect();
+        let mut out: Vec<String> = self.items.keys().map(|k| k.as_ref().to_string()).collect();
         out.sort();
         out
     }
@@ -102,6 +112,10 @@ pub struct StreamStore {
     pub known_processes: LruSet,
     pub cancel_tx: Option<watch::Sender<bool>>,
     pub refresh_pids: Arc<Notify>,
+    pub created_at: std::time::Instant,
+    pub last_emit_at: Option<std::time::Instant>,
+    pub reader_handle: Option<tauri::async_runtime::JoinHandle<()>>,
+    pub tracker_handle: Option<tauri::async_runtime::JoinHandle<()>>,
 }
 
 impl StreamStore {
@@ -125,6 +139,10 @@ impl StreamStore {
             known_processes: LruSet::new(2000),
             cancel_tx: None,
             refresh_pids: Arc::new(Notify::new()),
+            created_at: std::time::Instant::now(),
+            last_emit_at: None,
+            reader_handle: None,
+            tracker_handle: None,
         }
     }
 
@@ -141,13 +159,13 @@ impl StreamStore {
             }
 
         if !entry.tag.is_empty() {
-            self.known_tags.insert(entry.tag.clone());
+            self.known_tags.insert(&entry.tag);
         }
         if !entry.package_name.is_empty() {
-            self.known_packages.insert(entry.package_name.clone());
+            self.known_packages.insert(&entry.package_name);
         }
         if !entry.process_name.is_empty() {
-            self.known_processes.insert(entry.process_name.clone());
+            self.known_processes.insert(&entry.process_name);
         }
 
         self.total_bytes += entry.approx_bytes();
@@ -275,8 +293,9 @@ pub type DevicePropTuple = (String, String, Option<u32>);
 pub struct AppState {
     pub custom_adb_path: RwLock<Option<String>>,
     pub resource_dir: RwLock<Option<PathBuf>>,
+    pub resolved_adb_cache: RwLock<Option<ResolvedAdb>>,
     pub max_buffer_bytes: RwLock<usize>,
-    pub aliases: RwLock<PackageAliasMap>,
+    pub aliases: RwLock<Arc<PackageAliasMap>>,
     pub aliases_version: RwLock<u64>,
     pub prop_cache: Mutex<HashMap<String, DevicePropTuple>>,
     pub streams: Mutex<HashMap<String, Arc<Mutex<StreamStore>>>>,
@@ -285,6 +304,7 @@ pub struct AppState {
     pub pane_caches: Mutex<HashMap<String, PaneCache>>,
     pub screen_records: Mutex<HashMap<String, ScreenRecordSession>>,
     pub mapping: RwLock<Option<Arc<Mapping>>>,
+    pub shutdown_tx: watch::Sender<bool>,
 }
 
 impl AppState {
@@ -292,11 +312,13 @@ impl AppState {
     pub fn new() -> Self {
         let mut default_aliases = HashMap::new();
         default_aliases.insert("mine".to_string(), Vec::new());
+        let (shutdown_tx, _shutdown_rx) = watch::channel(false);
         Self {
             custom_adb_path: RwLock::new(None),
             resource_dir: RwLock::new(None),
+            resolved_adb_cache: RwLock::new(None),
             max_buffer_bytes: RwLock::new(20 * 1024 * 1024), // 默认 20 MB
-            aliases: RwLock::new(default_aliases),
+            aliases: RwLock::new(Arc::new(default_aliases)),
             aliases_version: RwLock::new(1),
             prop_cache: Mutex::new(HashMap::new()),
             streams: Mutex::new(HashMap::new()),
@@ -305,14 +327,32 @@ impl AppState {
             pane_caches: Mutex::new(HashMap::new()),
             screen_records: Mutex::new(HashMap::new()),
             mapping: RwLock::new(None),
+            shutdown_tx,
         }
     }
 
-    /// 解析当前生效的 ADB 可执行文件路径与来源分类。
+    /// 清除已缓存的 ADB 解析结果（在手动修改路径或资源目录更新时调用）。
+    pub async fn invalidate_adb_cache(&self) {
+        *self.resolved_adb_cache.write().await = None;
+    }
+
+    /// 解析当前生效的 ADB 可执行文件路径与来源分类（带内存缓存，避免 1.5s 设备轮询反复扫描磁盘 `PATH`）。
     pub async fn get_adb_info(&self) -> Option<ResolvedAdb> {
+        if let Some(cached) = self.resolved_adb_cache.read().await.clone()
+            && cached.path.is_file()
+        {
+            return Some(cached);
+        }
         let custom = self.custom_adb_path.read().await.clone();
         let resource_dir = self.resource_dir.read().await.clone();
-        resolve_adb_info_with_resource(custom.as_deref(), resource_dir.as_deref())
+        let resolved = tokio::task::spawn_blocking(move || {
+            resolve_adb_info_with_resource(custom.as_deref(), resource_dir.as_deref())
+        })
+        .await
+        .ok()
+        .flatten();
+        *self.resolved_adb_cache.write().await = resolved.clone();
+        resolved
     }
 
     /// 解析当前生效的 ADB 可执行文件路径（自定义路径 -> 系统 SDK / PATH -> 便携目录 -> 随包内置兜底）。
@@ -470,14 +510,14 @@ mod tests {
     fn test_lru_set_order_bounded_under_duplicate_inserts() {
         let mut set = LruSet::new(16);
         for _ in 0..10_000 {
-            set.insert("RepeatedTag".to_string());
+            set.insert("RepeatedTag");
         }
         assert_eq!(set.items.len(), 1);
         assert!(set.order.len() <= 16 * 2 + 1, "order grew to {}", set.order.len());
 
         // 插入超过 max_len 的唯一键，应淘汰最早的键
         for i in 0..20 {
-            set.insert(format!("Tag{i}"));
+            set.insert(&format!("Tag{i}"));
         }
         assert_eq!(set.items.len(), 16);
         assert!(!set.items.contains_key("RepeatedTag"));

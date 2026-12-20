@@ -589,24 +589,29 @@ fn parse_time_bound_sec(raw: &str) -> Result<i64, String> {
 /// 解析时间跨度字面量（支持 `s`/`m`/`h`/`d` 后缀，如 `30s`、`5m`、`2h`、`1d`），换算为非负秒数。
 fn parse_age_secs(raw: &str) -> Result<i64, String> {
     let trimmed = raw.trim();
-    if trimmed.len() < 2 {
+    let mut chars = trimmed.chars();
+    let Some(unit) = chars.next_back() else {
+        return Err(format!("Invalid age '{raw}' (expected e.g. 30s, 5m, 2h, 1d)"));
+    };
+    let num_str = chars.as_str();
+    if num_str.is_empty() {
         return Err(format!("Invalid age '{raw}' (expected e.g. 30s, 5m, 2h, 1d)"));
     }
-    let (num_str, unit) = trimmed.split_at(trimmed.len() - 1);
     let num: i64 = num_str
         .parse()
         .map_err(|_| format!("Invalid age number '{raw}'"))?;
     if num < 0 {
         return Err(format!("Age cannot be negative '{raw}'"));
     }
-    let multiplier = match unit.to_ascii_lowercase().as_str() {
-        "s" => 1,
-        "m" => 60,
-        "h" => 3600,
-        "d" => 86_400,
+    let multiplier: i64 = match unit.to_ascii_lowercase() {
+        's' => 1,
+        'm' => 60,
+        'h' => 3600,
+        'd' => 86_400,
         _ => return Err(format!("Invalid age unit in '{raw}' (use s, m, h, d)")),
     };
-    Ok(num * multiplier)
+    num.checked_mul(multiplier)
+        .ok_or_else(|| format!("Age value is too large: '{raw}'"))
 }
 
 /// 将用户查询字符串编译为可重复求值的 `CompiledQuery`。
@@ -725,7 +730,7 @@ fn eval_pred(
                 entry.level >= *level
             }
         }
-        Predicate::Age { max_age_secs } => entry.timestamp_sec >= (now_sec - *max_age_secs),
+        Predicate::Age { max_age_secs } => entry.timestamp_sec >= now_sec.saturating_sub(*max_age_secs),
         Predicate::FromTime { min_sec } => entry.timestamp_sec >= *min_sec,
         Predicate::ToTime { max_sec } => entry.timestamp_sec <= *max_sec,
         Predicate::Pid(p) => entry.pid == *p,
@@ -822,15 +827,16 @@ fn match_alias_targets(
             candidate.eq_ignore_ascii_case(target)
         } else {
             candidate.eq_ignore_ascii_case(target)
-                || candidate
-                    .to_ascii_lowercase()
-                    .starts_with(&format!("{}:", target.to_ascii_lowercase()))
+                || (candidate.len() > target.len()
+                    && candidate.as_bytes()[target.len()] == b':'
+                    && candidate.is_char_boundary(target.len())
+                    && candidate[..target.len()].eq_ignore_ascii_case(target))
         }
     })
 }
 
 /// 零分配 ASCII 大小写不敏感子串匹配（当模式含非 ASCII 字符时回退为 Unicode 小写比较）。
-fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+pub(crate) fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
         return true;
     }
@@ -1020,5 +1026,15 @@ mod tests {
         let q = compile_query("name:\"Crash Watch\" is:crash", false).unwrap();
         assert_eq!(q.name.as_deref(), Some("Crash Watch"));
         assert!(q.matches(&e, &aliases, 1700000010));
+    }
+
+    /// 回归测试：多字节中文单位与超大 `age:` 值必须安全返回 Err，不得发生 UTF-8 边界 panic 或整数溢出。
+    #[test]
+    fn test_age_multibyte_and_overflow_safe() {
+        assert!(compile_query("age:5秒", false).is_err());
+        assert!(compile_query("age:中文", false).is_err());
+        assert!(compile_query("age:9999999999999999d", false).is_err());
+        assert!(compile_query("age:s", false).is_err());
+        assert!(compile_query("age:5m", false).is_ok());
     }
 }

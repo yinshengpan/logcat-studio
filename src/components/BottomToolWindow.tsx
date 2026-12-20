@@ -4,7 +4,7 @@
  * - 单一容器内通过 Tab 切换 `Crash / ANR` 与 `Log Detail`，避免双抽屉叠加挤压日志区；
  * - 顶部提供 4px 可拖拽调高分隔把手（130px ~ 520px）。
  */
-import React, { useRef } from "react";
+import React, { useEffect, useRef } from "react";
 import { FileText, X } from "lucide-react";
 import { CrashSummaryIcon } from "./Icons";
 import { I18nMessages } from "../i18n";
@@ -42,6 +42,8 @@ export const BottomToolWindow: React.FC<BottomToolWindowProps> = ({
 }) => {
   const startYRef = useRef(0);
   const startHeightRef = useRef(height);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => resizeCleanupRef.current?.(), []);
 
   const handleResizeMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -52,10 +54,13 @@ export const BottomToolWindow: React.FC<BottomToolWindowProps> = ({
       const next = Math.max(130, Math.min(520, startHeightRef.current + delta));
       onChangeHeight(next);
     };
+    resizeCleanupRef.current?.();
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      resizeCleanupRef.current = null;
     };
+    resizeCleanupRef.current = onUp;
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   };
@@ -64,7 +69,6 @@ export const BottomToolWindow: React.FC<BottomToolWindowProps> = ({
     <div
       className="bottom-tool-window"
       style={{ height }}
-      onMouseDown={(e) => e.stopPropagation()}
     >
       <div
         className="drawer-resizer"

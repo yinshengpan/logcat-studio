@@ -59,6 +59,7 @@ pub async fn set_adb_path(
         let mut guard = state.custom_adb_path.write().await;
         *guard = path.filter(|s| !s.trim().is_empty());
     }
+    state.invalidate_adb_cache().await;
     let new_info = state.get_adb_info().await;
     let new_resolved = new_info.as_ref().map(|r| r.path.clone());
 
@@ -274,6 +275,7 @@ pub async fn clear_stream_buffer(
             cache.max_entry_id = None;
             cache.matched_ids.clear();
             cache.display_slots.clear();
+            cache.stats = None;
             cache.error_count = 0;
             cache.warn_count = 0;
             // 将增量扫描游标对齐到清屏水位前一条，避免下次增量过滤重复扫描旧日志。
@@ -295,7 +297,7 @@ pub async fn set_package_aliases(
 ) -> Result<(), String> {
     {
         let mut guard = state.aliases.write().await;
-        *guard = aliases;
+        *guard = Arc::new(aliases);
     }
     let mut ver = state.aliases_version.write().await;
     *ver += 1;
@@ -316,7 +318,16 @@ pub async fn set_max_buffer_mb(
     let streams = state.streams.lock().await;
     for s in streams.values() {
         let mut guard = s.lock().await;
-        guard.max_bytes = bytes;
+        guard.max_bytes = if guard.is_offline {
+            bytes.max(64 * 1024 * 1024)
+        } else {
+            bytes
+        };
+        while guard.total_bytes > guard.max_bytes && guard.entries.len() > 1 {
+            if let Some(popped) = guard.entries.pop_front() {
+                guard.total_bytes = guard.total_bytes.saturating_sub(popped.approx_bytes());
+            }
+        }
     }
     Ok(())
 }

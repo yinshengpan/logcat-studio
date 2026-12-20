@@ -314,13 +314,13 @@ export function App() {
       .catch((e) => {
         if (!cancelled) {
           setMappingInfo(null);
-          showAppToast(t.toastActionFailed(`mapping.txt: ${String(e)}`), 4000);
+          showAppToast(tRef.current.toastActionFailed(`mapping.txt: ${String(e)}`), 4000);
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [settings.mappingPath]);
+  }, [settings.mappingPath, showAppToast]);
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editingTabTitle, setEditingTabTitle] = useState("");
   const draggingTabIdRef = useRef<string | null>(null);
@@ -402,11 +402,12 @@ export function App() {
       ? t.themeLight
       : t.themeAuto;
 
-  // 将最终解析的主题写入 HTML 根节点的 data-theme 属性，并同步原生窗口主题（使 Windows 标题栏跟随深/浅色）
+  // 将最终解析的主题写入 HTML 根节点的 data-theme 属性，同步 lang，并同步原生窗口主题（使 Windows 标题栏跟随深/浅色）
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", resolvedTheme);
+    document.documentElement.lang = resolvedLang === "zh" ? "zh-CN" : "en";
     invoke("set_window_theme", { theme: settings.themeMode }).catch(() => {});
-  }, [resolvedTheme, settings.themeMode]);
+  }, [resolvedTheme, resolvedLang, settings.themeMode]);
 
   // 将工作区状态防抖（400ms）持久化到 localStorage，并在窗口关闭前兜底刷盘，避免拖拽分屏/列宽时高频同步序列化
   useEffect(() => {
@@ -474,23 +475,28 @@ export function App() {
       setDevicesLoaded(true);
     });
     return () => {
-      unlisten.then((fn) => fn());
+      unlisten.then((fn) => fn()).catch(() => {});
     };
   }, []);
 
   // 当设备列表变化（如移除离线文件）后，同步复位所有引用失效 offline://N 的窗格
+  const panesRef = useRef(panes);
+  panesRef.current = panes;
   useEffect(() => {
     if (!devicesLoaded) return;
     const validSet = new Set(devices.map((d) => d.serial));
     const fallback = devices.find((d) => d.state === "device")?.serial || devices[0]?.serial || "";
-    const resetToEmptyIds: string[] = [];
+    const resetToEmptyIds = Object.values(panesRef.current)
+      .filter((p) => p.deviceSerial.startsWith("offline://") && !validSet.has(p.deviceSerial))
+      .map((p) => p.id);
+    if (resetToEmptyIds.length === 0) return;
+
     setPanes((prev) => {
       let changed = false;
       const next: Record<string, PaneState> = {};
       for (const [id, p] of Object.entries(prev)) {
         if (p.deviceSerial.startsWith("offline://") && !validSet.has(p.deviceSerial)) {
           changed = true;
-          if (!fallback) resetToEmptyIds.push(id);
           next[id] = {
             ...p,
             deviceSerial: fallback,
@@ -504,7 +510,7 @@ export function App() {
       }
       return changed ? next : prev;
     });
-    if (resetToEmptyIds.length > 0) {
+    if (!fallback) {
       setPaneStats((prev) => {
         const copy = { ...prev };
         for (const id of resetToEmptyIds) delete copy[id];
@@ -740,7 +746,10 @@ export function App() {
         return;
       }
 
-      const meta = e.metaKey || e.ctrlKey;
+      if (editingTabId !== null) return;
+
+      // macOS 使用 Cmd（不劫持 Ctrl+K/D/F/W/T 等系统文本编辑快捷键）；Windows/Linux 使用 Ctrl
+      const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (!meta) return;
 
       const key = e.key.toLowerCase();
@@ -827,6 +836,7 @@ export function App() {
     tabs,
     activeTab,
     activePane,
+    editingTabId,
     createNewTab,
     closeTab,
     closeSplitPane,
@@ -877,8 +887,13 @@ export function App() {
     });
   };
 
-  // 监听窗口文件拖放事件：拖入 `.logcat`/`.json`/`.txt`/`.log` 文件直接导入并在新标签打开
+  // 监听窗口文件拖放事件：仅挂载一次并通过 refs 访问最新回调，避免每次输入重绑与异步卸载泄漏
+  const createNewTabRef = useRef(createNewTab);
+  createNewTabRef.current = createNewTab;
+  const showAppToastRef = useRef(showAppToast);
+  showAppToastRef.current = showAppToast;
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     getCurrentWebview()
       .onDragDropEvent(async (ev) => {
@@ -929,7 +944,7 @@ export function App() {
             }
           }
           if (hasUnsupported) {
-            showAppToast(t.toastUnsupportedDropFile, 3500);
+            showAppToastRef.current(tRef.current.toastUnsupportedDropFile, 3500);
           }
           for (const p of logcatPaths) {
             try {
@@ -937,21 +952,26 @@ export function App() {
                 "import_logcat_file",
                 { filePath: p }
               );
-              createNewTab(serial, filterHint || "", undefined);
+              createNewTabRef.current(serial, filterHint || "", undefined);
             } catch (e) {
-              showAppToast(t.toastActionFailed(String(e)), 3500);
+              showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
             }
           }
         }
       })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
       })
       .catch(() => {});
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
-  }, [createNewTab, showAppToast, t]);
+  }, []);
 
   // 快捷导出/导入 JSON 配置备份（别名、折叠规则、高亮规则、收藏筛选与设置）
   const handleExportConfig = async () => {
@@ -1118,14 +1138,15 @@ export function App() {
         const remaining = devicesRef.current.filter((d) => d.serial !== serialToRemove);
         const fallback =
           remaining.find((d) => d.state === "device")?.serial || remaining[0]?.serial || "";
-        const affectedIds: string[] = [];
+        const affectedIds = Object.values(panesRef.current)
+          .filter((p) => p.deviceSerial === serialToRemove)
+          .map((p) => p.id);
         setPanes((prev) => {
           let changed = false;
           const next: Record<string, PaneState> = {};
           for (const [id, p] of Object.entries(prev)) {
             if (p.deviceSerial === serialToRemove) {
               changed = true;
-              affectedIds.push(id);
               next[id] = {
                 ...p,
                 deviceSerial: fallback,
@@ -1514,6 +1535,7 @@ export function App() {
                     createNewTab(serial, filterHint || "", undefined)
                   }
                   onRemoveOfflineDevice={handleRemoveOfflineDevice}
+                  onRefreshDevices={handleRefreshDevices}
                   onReportStats={handleReportStats}
                   timelineSyncEnabled={timelineSyncEnabled}
                   timelineSyncTarget={timelineSyncTarget}

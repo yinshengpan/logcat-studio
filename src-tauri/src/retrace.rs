@@ -145,7 +145,8 @@ impl Mapping {
                 let cls = m.orig_class.clone().unwrap_or_else(|| cm.original.clone());
                 // 根据混淆行号相对起点的偏移量推算原始源码行号；若映射仅提供单点行号 orig_start（无 orig_end）则直接固定到 orig_start
                 let mapped_line = match (line_no, m.start, m.orig_start, m.orig_end) {
-                    (Some(l), Some(s), Some(os), Some(_)) => Some(os + l.saturating_sub(s)),
+                    (Some(_), _, Some(os), Some(oe)) if os == oe => Some(os),
+                    (Some(l), Some(s), Some(os), Some(oe)) => Some(os.saturating_add(l.saturating_sub(s)).min(oe)),
                     (_, _, Some(os), None) => Some(os),
                     (l, _, _, _) => l,
                 };
@@ -364,5 +365,16 @@ com.example.Util -> a.b:
             "Caused by: com.example.Foo: boom"
         );
         assert_eq!(m.retrace("untouched line"), "untouched line");
+    }
+
+    /// 回归测试：当 `orig_start == orig_end`（常见于 R8 内联点）时，映射行号不得超出 `orig_end`。
+    #[test]
+    fn test_retrace_clamps_inline_single_line_range() {
+        let mapping = "\
+com.example.Inline -> a.b:
+    1:5:void run():42:42 -> c
+";
+        let m = parse_mapping(mapping);
+        assert_eq!(m.retrace("\tat a.b.c(SourceFile:4)"), "\tat com.example.Inline.run(Inline.java:42)");
     }
 }

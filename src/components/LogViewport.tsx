@@ -26,6 +26,7 @@ import {
 } from "../types";
 import { I18nMessages } from "../i18n";
 import { copyText } from "../utils/clipboard";
+import { splitHighlightMatches } from "../utils/findHighlight";
 import { setPackageFilterQuery } from "../utils/querySyntax";
 import { extractPackageHint, openStackLocation, STACK_LINK_RE } from "../utils/stackLink";
 import { ConfirmModal } from "./modals/ConfirmModal";
@@ -161,7 +162,7 @@ const SLICE_BATCH = 80;
 const MAX_CACHE_ENTRIES = 2400;
 
 /** 日志虚拟滚动视口组件 */
-export const LogViewport: React.FC<LogViewportProps> = ({
+export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   t,
   paneId,
   deviceSerial,
@@ -250,6 +251,16 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   /** 上一次发出时间轴锚点广播的时间戳，用于 80ms 节流 */
   const lastSyncEmitRef = useRef<number>(0);
   const prevResetKeyRef = useRef(cacheResetKey);
+  /** 累计前部淘汰偏移量（用于与异步 get_pane_slice 响应对齐，避免淘汰期间旧切片写错下标） */
+  const evictionEpochRef = useRef(0);
+  /** 记录已应用到 cacheRef 的最近一次 (evalVersion, cacheResetKey)，保证 StrictMode 双执行幂等 */
+  const lastAppliedSyncRef = useRef<{ evalVersion: number; resetKey: string }>({
+    evalVersion: -1,
+    resetKey: "",
+  });
+  /** 活跃列宽拖拽监听器清理函数（组件卸载时自动释放） */
+  const colResizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => colResizeCleanupRef.current?.(), []);
   /** 待在 effect 中同步应用的缓存复位/选区前移指令，避免在 useMemo 渲染阶段调用 setState */
   const pendingSelShiftRef = useRef<{ reset: boolean; evict: number }>({ reset: false, evict: 0 });
 
@@ -263,29 +274,42 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     };
   }, [selAnchor, selEnd]);
 
-  // 在虚拟列表渲染之前，同步完成缓存重置/前部淘汰索引偏移以及尾部热数据直填（避免出现一帧空白或错位）
+  // 在虚拟列表渲染之前，幂等完成缓存重置/前部淘汰索引偏移以及尾部热数据直填（避免 StrictMode 双执行错位）
   useMemo(() => {
-    if (prevResetKeyRef.current !== cacheResetKey) {
-      prevResetKeyRef.current = cacheResetKey;
-      cacheRef.current.clear();
-      inflightRef.current.clear();
-      pendingSelShiftRef.current = { reset: true, evict: 0 };
-    } else if (frontEvicted > 1_000_000_000) {
-      // 超大值哨兵代表全量失效（如缓冲区彻底重建），直接清空缓存
-      cacheRef.current.clear();
-      pendingSelShiftRef.current = { reset: true, evict: 0 };
-    } else if (frontEvicted > 0 && cacheRef.current.size > 0) {
-      // 环形缓冲区头部淘汰了 frontEvicted 行，将现有缓存键同步前移对齐
-      const shifted = new Map<number, DisplayRow>();
-      cacheRef.current.forEach((val, idx) => {
-        if (idx >= frontEvicted) {
-          shifted.set(idx - frontEvicted, val);
-        }
-      });
-      cacheRef.current = shifted;
-      pendingSelShiftRef.current = { reset: false, evict: frontEvicted };
-    } else {
-      pendingSelShiftRef.current = { reset: false, evict: 0 };
+    const alreadyApplied =
+      lastAppliedSyncRef.current.evalVersion === evalVersion &&
+      lastAppliedSyncRef.current.resetKey === cacheResetKey;
+    if (!alreadyApplied) {
+      lastAppliedSyncRef.current = { evalVersion, resetKey: cacheResetKey };
+      if (prevResetKeyRef.current !== cacheResetKey) {
+        prevResetKeyRef.current = cacheResetKey;
+        evictionEpochRef.current = 0;
+        cacheRef.current.clear();
+        inflightRef.current.clear();
+        pendingSelShiftRef.current = { reset: true, evict: 0 };
+      } else if (frontEvicted > 1_000_000_000) {
+        // 超大值哨兵代表全量失效（如缓冲区彻底重建），直接清空缓存
+        evictionEpochRef.current = 0;
+        cacheRef.current.clear();
+        inflightRef.current.clear();
+        pendingSelShiftRef.current = { reset: true, evict: 0 };
+      } else if (frontEvicted > 0 && cacheRef.current.size > 0) {
+        // 环形缓冲区头部淘汰了 frontEvicted 行，将现有缓存键同步前移对齐
+        evictionEpochRef.current += frontEvicted;
+        const shifted = new Map<number, DisplayRow>();
+        cacheRef.current.forEach((val, idx) => {
+          if (idx >= frontEvicted) {
+            shifted.set(idx - frontEvicted, val);
+          }
+        });
+        cacheRef.current = shifted;
+        pendingSelShiftRef.current = { reset: false, evict: frontEvicted };
+      } else if (frontEvicted > 0) {
+        evictionEpochRef.current += frontEvicted;
+        pendingSelShiftRef.current = { reset: false, evict: frontEvicted };
+      } else {
+        pendingSelShiftRef.current = { reset: false, evict: 0 };
+      }
     }
     for (let i = 0; i < tailEntries.length; i++) {
       cacheRef.current.set(tailStartIndex + i, tailEntries[i]);
@@ -339,6 +363,11 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   });
 
   const virtualItems = virtualizer.getVirtualItems();
+
+  // 字号、换行模式或列宽变化时重新测量虚拟行高，防止缩放后行重叠或留白
+  useEffect(() => {
+    virtualizer.measure();
+  }, [fontSize, formatting.softWrap, formatting.tagWidth, formatting.packageWidth, virtualizer]);
   const visKey =
     virtualItems.length > 0
       ? `${virtualItems[0].index}-${virtualItems[virtualItems.length - 1].index}`
@@ -388,6 +417,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     if (blocksToFetch.length === 0) return;
 
     const capturedResetKey = cacheResetKey;
+    const capturedEvictionEpoch = evictionEpochRef.current;
     for (const base of blocksToFetch) {
       inflightRef.current.add(base);
       invoke<DisplayRow[]>("get_pane_slice", {
@@ -399,16 +429,25 @@ export const LogViewport: React.FC<LogViewportProps> = ({
         .then((rows) => {
           // 若期间查询/流已切换（resetKey 改变），丢弃旧响应以防污染当前缓存
           if (capturedResetKey !== cacheResetKeyRef.current) return;
+          const evictDelta = evictionEpochRef.current - capturedEvictionEpoch;
+          if (evictDelta < 0) return;
+          let wrote = false;
           rows.forEach((row, idx) => {
-            cacheRef.current.set(base + idx, row);
+            const targetIdx = base + idx - evictDelta;
+            if (targetIdx >= 0) {
+              cacheRef.current.set(targetIdx, row);
+              wrote = true;
+            }
           });
-          setRenderTick((t) => t + 1);
+          if (wrote) {
+            setRenderTick((t) => t + 1);
+          }
+        })
+        .catch(() => {
+          // 忽略瞬时 IPC 错误，避免触发 renderTick 死循环重试
         })
         .finally(() => {
           inflightRef.current.delete(base);
-          if (capturedResetKey === cacheResetKeyRef.current) {
-            setRenderTick((t) => t + 1);
-          }
         });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -474,8 +513,12 @@ export const LogViewport: React.FC<LogViewportProps> = ({
       .map((r) => formatLogEntryAsText(r.entry, formatting))
       .join("\n");
     if (!text) return;
-    await copyText(text);
-    showToast(t.toastCopiedLines(rows.filter((r) => !r.foldedExpanded).length));
+    try {
+      await copyText(text);
+      showToast(t.toastCopiedLines(rows.filter((r) => !r.foldedExpanded).length));
+    } catch (e) {
+      showToast(t.toastActionFailed(String(e)));
+    }
   }, [selectedRange, streamKey, paneId, formatting, t]);
 
   // 预编译已启用的关键词高亮规则，避免逐行渲染重复构造 RegExp
@@ -613,7 +656,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     const nearBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 28;
     if (!nearBottom && autoScroll) {
       onAutoScrollChange(false);
-    } else if (nearBottom && !autoScroll && filteredCount > 0) {
+    } else if (nearBottom && !autoScroll && !isPaused && filteredCount > 0) {
       onAutoScrollChange(true);
     }
     if (onTimelineAnchor && Date.now() > suppressSyncUntilRef.current) {
@@ -629,7 +672,7 @@ export const LogViewport: React.FC<LogViewportProps> = ({
         }
       }
     }
-  }, [autoScroll, filteredCount, onAutoScrollChange, onTimelineAnchor, virtualizer]);
+  }, [autoScroll, isPaused, filteredCount, onAutoScrollChange, onTimelineAnchor, virtualizer]);
 
   // 点击页面其他区域或按 Esc 时关闭右键菜单
   useEffect(() => {
@@ -664,8 +707,27 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     setContextMenuPos({ left, top });
   }, [contextMenu]);
 
-  // 在右侧滚动条轨道 Canvas 上绘制 Error/Warn 标记线和页内查找命中位置
+  // 缓存右侧滚动条轨道标记配色（仅在主题/配色变化时读取一次 CSS 变量，避免每批日志流强制样式重算）
+  const markerColorsRef = useRef({
+    error: "#f75464",
+    warn: "#e2a83b",
+    find: "#56a8f5",
+    bookmark: "#38bdf8",
+  });
   useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const styles = getComputedStyle(canvas);
+    markerColorsRef.current = {
+      error: styles.getPropertyValue("--marker-error").trim() || "#f75464",
+      warn: styles.getPropertyValue("--marker-warn").trim() || "#e2a83b",
+      find: styles.getPropertyValue("--marker-find").trim() || "#56a8f5",
+      bookmark: styles.getPropertyValue("--marker-bookmark").trim() || "#38bdf8",
+    };
+  }, [colors]);
+
+  // 在右侧滚动条轨道 Canvas 上绘制 Error/Warn 标记线、书签和页内查找命中位置，并监听容器缩放重绘
+  const drawMarkers = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -678,11 +740,8 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     ctx.clearRect(0, 0, rect.width, rect.height);
     if (filteredCount <= 0) return;
 
-    const styles = getComputedStyle(canvas);
-    const errorColor = styles.getPropertyValue("--marker-error").trim() || "#f75464";
-    const warnColor = styles.getPropertyValue("--marker-warn").trim() || "#e2a83b";
-    const findColor = styles.getPropertyValue("--marker-find").trim() || "#56a8f5";
-    const bookmarkColor = styles.getPropertyValue("--marker-bookmark").trim() || "#38bdf8";
+    const { error: errorColor, warn: warnColor, find: findColor, bookmark: bookmarkColor } =
+      markerColorsRef.current;
 
     const h = rect.height;
     for (const m of markers) {
@@ -704,14 +763,26 @@ export const LogViewport: React.FC<LogViewportProps> = ({
     }
   }, [markers, findHitIndices, filteredCount, bookmarkIndices, colors]);
 
-  /** 编译用于高亮页内查找命中的正则表达式（外层包裹捕获组以便 split 保留匹配片段） */
+  useEffect(() => {
+    drawMarkers();
+  }, [drawMarkers]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => drawMarkers());
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, [drawMarkers]);
+
+  /** 编译用于高亮页内查找命中的正则表达式（不额外包捕获组，配合 splitHighlightMatches 使用 exec） */
   const findRegexCompiled = useMemo(() => {
     if (!findQuery) return null;
     try {
       const pattern = findRegex
         ? findQuery
         : findQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return new RegExp(`(${pattern})`, findCaseSensitive ? "g" : "gi");
+      return new RegExp(pattern, findCaseSensitive ? "g" : "gi");
     } catch {
       return null;
     }
@@ -731,29 +802,28 @@ export const LogViewport: React.FC<LogViewportProps> = ({
   /** 渲染日志消息正文：依次处理查找关键词高亮、堆栈源码可点击链接以及末尾 `{JSON}` 快捷按钮 */
   const renderMessageContent = (entry: LogEntry, isActiveHit: boolean) => {
     const text = entry.message;
-    const jsonPayload = useMemoMaybeJson(streamKey, cacheResetKey, entry);
+    const jsonPayload = getCachedJsonPayload(streamKey, entry);
 
     const renderParts = (segment: string, keyPrefix: string) => {
       if (!findRegexCompiled) {
         return renderStackLinks(segment, keyPrefix);
       }
-      // 带捕获组的正则 split 后，奇数下标（i % 2 === 1）即为匹配到的高亮片段
-      const chunks = segment.split(findRegexCompiled);
-      return chunks.map((part, i) => {
-        if (!part) return null;
-        if (i % 2 === 1) {
+      const chunks = splitHighlightMatches(segment, findRegexCompiled);
+      return chunks.map((chunk, i) => {
+        if (!chunk.text) return null;
+        if (chunk.matched) {
           return (
             <mark
               key={`${keyPrefix}-f-${i}`}
               className={`find-highlight ${isActiveHit ? "current" : ""}`}
             >
-              {part}
+              {chunk.text}
             </mark>
           );
         }
         return (
           <React.Fragment key={`${keyPrefix}-t-${i}`}>
-            {renderStackLinks(part, `${keyPrefix}-${i}`)}
+            {renderStackLinks(chunk.text, `${keyPrefix}-${i}`)}
           </React.Fragment>
         );
       });
@@ -825,10 +895,13 @@ export const LogViewport: React.FC<LogViewportProps> = ({
         });
       }
     };
+    colResizeCleanupRef.current?.();
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      colResizeCleanupRef.current = null;
     };
+    colResizeCleanupRef.current = onUp;
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   };
@@ -1499,48 +1572,41 @@ export const LogViewport: React.FC<LogViewportProps> = ({
 
             {isLiveDeviceOnline &&
               (Boolean(contextMenu.entry.packageName || contextMenu.entry.processName) ||
-                contextMenu.entry.pid > 0) && (
-                <>
-                  <div className="popup-divider" />
-                  {(() => {
-                    const rawPkg =
-                      contextMenu.entry.packageName || contextMenu.entry.processName || "";
-                    const basePkg = rawPkg.split(":")[0].trim();
-                    const hasValidPkg = basePkg.includes(".");
-                    const items: { action: ProcessAction; label: string; danger?: boolean }[] = [
-                      { action: "force_stop", label: t.actForceStop },
-                      { action: "restart", label: t.actRestart },
-                      { action: "clear_data", label: t.actClearData, danger: true },
-                      { action: "clear_data_restart", label: t.actClearDataRestart, danger: true },
-                      { action: "grant_permissions", label: t.actGrantPerms },
-                      { action: "revoke_permissions", label: t.actRevokePerms },
-                      { action: "revoke_permissions_restart", label: t.actRevokePermsRestart },
-                    ];
-                    return (
-                      <>
-                        {hasValidPkg && (
-                          <div
-                            style={{ padding: "3px 8px", fontSize: 11, color: "var(--text-secondary)" }}
-                          >
-                            {t.ctxAppActionsTitle(basePkg)}
-                          </div>
-                        )}
-                        {items
-                          .filter(() => hasValidPkg)
-                          .map((it) => (
-                            <div
-                              key={it.action}
-                              className={`popup-item ${it.danger ? "danger" : ""}`}
-                              onClick={() => runProcessAction(it.action, it.label, basePkg)}
-                            >
-                              {it.label}
-                            </div>
-                          ))}
-                      </>
-                    );
-                  })()}
-                </>
-              )}
+                contextMenu.entry.pid > 0) && (() => {
+                const rawPkg =
+                  contextMenu.entry.packageName || contextMenu.entry.processName || "";
+                const basePkg = rawPkg.split(":")[0].trim();
+                const hasValidPkg = basePkg.includes(".");
+                if (!hasValidPkg) return null;
+                const items: { action: ProcessAction; label: string; danger?: boolean }[] = [
+                  { action: "force_stop", label: t.actForceStop },
+                  { action: "restart", label: t.actRestart },
+                  { action: "clear_data", label: t.actClearData, danger: true },
+                  { action: "clear_data_restart", label: t.actClearDataRestart, danger: true },
+                  { action: "grant_permissions", label: t.actGrantPerms },
+                  { action: "revoke_permissions", label: t.actRevokePerms },
+                  { action: "revoke_permissions_restart", label: t.actRevokePermsRestart },
+                ];
+                return (
+                  <>
+                    <div className="popup-divider" />
+                    <div
+                      style={{ padding: "3px 8px", fontSize: 11, color: "var(--text-secondary)" }}
+                    >
+                      {t.ctxAppActionsTitle(basePkg)}
+                    </div>
+                    {items.map((it) => (
+                      <div
+                        key={it.action}
+                        className={`popup-item ${it.danger ? "danger" : ""}`}
+                        onClick={() => runProcessAction(it.action, it.label, basePkg)}
+                      >
+                        {it.label}
+                      </div>
+                    ))}
+                  </>
+                );
+              })()}
 
             <div className="popup-divider" />
 
@@ -1562,18 +1628,21 @@ export const LogViewport: React.FC<LogViewportProps> = ({
               </div>
             )}
 
-            {extractFirstJsonPayload(contextMenu.entry.message) && (
-              <div
-                className="popup-item"
-                onClick={() => {
-                  const payload = extractFirstJsonPayload(contextMenu.entry.message);
-                  if (payload) onOpenJsonModal(payload);
-                  setContextMenu(null);
-                }}
-              >
-                {t.ctxInspectJson}
-              </div>
-            )}
+            {(() => {
+              const payload = getCachedJsonPayload(streamKey, contextMenu.entry);
+              if (!payload) return null;
+              return (
+                <div
+                  className="popup-item"
+                  onClick={() => {
+                    onOpenJsonModal(payload);
+                    setContextMenu(null);
+                  }}
+                >
+                  {t.ctxInspectJson}
+                </div>
+              );
+            })()}
 
             <div className="popup-divider" />
 
@@ -1690,18 +1759,18 @@ export const LogViewport: React.FC<LogViewportProps> = ({
       </div>
     </div>
   );
-};
+});
 
 /**
  * 按 `${streamKey}:${entry.id}` 对 JSON 提取结果做有界 LRU 缓存（上限 500 条），
- * 避免虚拟滚动重复解析的同时彻底防止多设备/多流之间同 entry.id 发生缓存碰撞。
+ * 避免虚拟滚动与查询词变化时重复解析，同时防止多设备/多流之间同 entry.id 发生缓存碰撞。
  */
 const jsonPayloadCache = new Map<string, string | null>();
 const MAX_JSON_CACHE = 500;
 
-function useMemoMaybeJson(streamKey: string, cacheResetKey: string, entry: LogEntry): string | null {
+function getCachedJsonPayload(streamKey: string, entry: LogEntry): string | null {
   if (!entry.message.includes("{") && !entry.message.includes("[")) return null;
-  const cacheKey = `${streamKey}:${cacheResetKey}:${entry.id}`;
+  const cacheKey = `${streamKey}:${entry.id}`;
   if (jsonPayloadCache.has(cacheKey)) {
     return jsonPayloadCache.get(cacheKey) ?? null;
   }

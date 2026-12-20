@@ -149,7 +149,11 @@ pub fn run() {
             }
 
             // 启动后台设备轮询任务，及时向前端推送设备插拔与状态变更
-            start_device_watcher(app.handle().clone());
+            let shutdown_rx = {
+                use tauri::Manager;
+                app.state::<AppState>().shutdown_tx.subscribe()
+            };
+            start_device_watcher(app.handle().clone(), shutdown_rx);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -211,17 +215,28 @@ pub fn run() {
                 let state = app_handle.state::<AppState>();
                 // 注意：`tokio::time::timeout` 在构造时即需要处于 Tokio 运行时上下文，
                 // 必须放进 `block_on` 的 async 块内创建，否则在主线程调用会 panic（panic=abort 导致“意外退出”）
-                let _ = tauri::async_runtime::block_on(async {
-                    let _ = tokio::time::timeout(std::time::Duration::from_millis(300), async {
+                tauri::async_runtime::block_on(async {
+                    let _ = state.shutdown_tx.send(true);
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(450), async {
                         let drained: Vec<_> = {
                             let mut streams = state.streams.lock().await;
                             streams.drain().map(|(_, s)| s).collect()
                         };
+                        let mut handles = Vec::new();
                         for store_arc in drained {
                             let mut guard = store_arc.lock().await;
                             if let Some(tx) = guard.cancel_tx.take() {
                                 let _ = tx.send(true);
                             }
+                            if let Some(h) = guard.reader_handle.take() {
+                                handles.push(h);
+                            }
+                            if let Some(h) = guard.tracker_handle.take() {
+                                handles.push(h);
+                            }
+                        }
+                        for h in handles {
+                            let _ = h.await;
                         }
                     })
                     .await;

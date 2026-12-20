@@ -129,6 +129,8 @@ interface LogcatPaneProps {
   onImportedFileDevice: (serial: string, filterHint?: string | null) => void;
   /** 移除离线日志设备回调（负责同步复位所有引用该设备的窗格） */
   onRemoveOfflineDevice?: (serial: string) => Promise<void> | void;
+  /** 手动刷新在线设备列表（用于未授权/离线横幅重试按钮） */
+  onRefreshDevices?: () => Promise<DeviceInfo[]> | void;
   /** 向主界面状态栏上报当前窗格的缓冲区统计信息与流标识 */
   onReportStats: (paneId: string, evalRes: QueryEvalResult, streamKey: string) => void;
   /** 更新全局可用包名补全列表回调 */
@@ -148,7 +150,7 @@ interface LogcatPaneProps {
 
 /** 单个 Logcat 分屏窗格容器组件 */
 
-export const LogcatPane: React.FC<LogcatPaneProps> = ({
+export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   t,
   pane,
   aliasesSyncedTick,
@@ -182,6 +184,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   onAddFoldRule,
   onImportedFileDevice,
   onRemoveOfflineDevice,
+  onRefreshDevices,
   onReportStats,
   onSuggestionsUpdated,
   timelineSyncEnabled = false,
@@ -481,7 +484,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       }
     });
     return () => {
-      unlistenPromise.then((fn) => fn());
+      unlistenPromise.then((fn) => fn()).catch(() => {});
     };
   }, [streamKey]);
 
@@ -490,6 +493,23 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
   /** 若在请求进行期间又有新变化或新日志到达，记为脏标记以便结束后补跑一次 */
   const syncDirtyRef = useRef(false);
   const lastSyncAtRef = useRef(0);
+  const syncSeqRef = useRef(0);
+  const syncRetryTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const runSyncRef = useRef<() => Promise<void>>(async () => {});
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (syncRetryTimerRef.current !== null) {
+        window.clearTimeout(syncRetryTimerRef.current);
+        syncRetryTimerRef.current = null;
+      }
+    };
+  }, []);
+  useEffect(() => {
+    syncSeqRef.current += 1;
+  }, [streamKey]);
 
   /** 向后端同步当前窗格的查询条件与折叠配置，获取最新评估结果与尾部热数据 */
   const runSync = useCallback(async () => {
@@ -500,6 +520,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     }
     syncInflightRef.current = true;
     lastSyncAtRef.current = Date.now();
+    const seq = ++syncSeqRef.current;
     try {
       const res = await invoke<QueryEvalResult>("sync_pane_query", {
         paneId: pane.id,
@@ -511,6 +532,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
         foldRules,
         expandedFoldIds,
       });
+      // 若期间切换了流或已发起更新的同步请求，丢弃过期响应防止跨设备覆盖
+      if (!mountedRef.current || seq !== syncSeqRef.current) return;
       setEvalRes(res);
       setEvalVersion((v) => v + 1);
       onReportStats(pane.id, res, streamKey);
@@ -533,12 +556,18 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       // 忽略瞬时通信错误，等待下次流更新或防抖重算恢复
     } finally {
       syncInflightRef.current = false;
-      if (syncDirtyRef.current) {
+      if (syncDirtyRef.current && mountedRef.current) {
         syncDirtyRef.current = false;
-        // 保证两次同步至少间隔 110ms（最小退避 20ms），兼顾实时性与 IPC 负载
+        // 保证两次同步至少间隔 110ms（最小退避 20ms），并通过 runSyncRef 调用最新闭包
         const elapsed = Date.now() - lastSyncAtRef.current;
         const delay = Math.max(20, 110 - elapsed);
-        window.setTimeout(() => runSync(), delay);
+        if (syncRetryTimerRef.current !== null) {
+          window.clearTimeout(syncRetryTimerRef.current);
+        }
+        syncRetryTimerRef.current = window.setTimeout(() => {
+          syncRetryTimerRef.current = null;
+          runSyncRef.current();
+        }, delay);
       }
     }
   }, [
@@ -551,28 +580,31 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     pane.pausedMaxId,
     foldRules,
     expandedFoldIds,
+    onReportStats,
   ]);
+  runSyncRef.current = runSync;
 
   // 查询语句、过滤选项、折叠规则或别名变更时，进行 50ms 防抖同步
   useEffect(() => {
     if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
     syncTimerRef.current = window.setTimeout(() => {
-      runSync();
+      runSyncRef.current();
     }, 50);
     return () => {
       if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
     };
   }, [runSync, aliases, aliasesSyncedTick]);
 
-  // 监听后端流增量更新事件（stream-updated），通过 110ms 节流合并策略刷新未暂停的窗格；暂停期间累计未读新增条数
+  // 监听后端流增量更新事件（stream-updated）：仅依赖 [streamKey]，通过 refs 读取最新回调避免输入时反复重绑 IPC
   useEffect(() => {
     if (!streamKey) return;
+    let disposed = false;
     let timer: number | null = null;
     const unlistenPromise = listen<{ streamKey: string; totalBuffered?: number }>(
       "stream-updated",
       (ev) => {
-        if (ev.payload.streamKey !== streamKey) return;
-        if (pane.isPaused) {
+        if (disposed || ev.payload.streamKey !== streamKey) return;
+        if (isPausedRef.current) {
           const tb = ev.payload.totalBuffered;
           if (typeof tb === "number") {
             const prevTb = prevPausedTotalRef.current ?? evalTotalBufferedRef.current;
@@ -586,20 +618,21 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
         }
         const elapsed = Date.now() - lastSyncAtRef.current;
         if (elapsed >= 110 && !syncInflightRef.current) {
-          runSync();
+          runSyncRef.current();
         } else if (timer === null) {
           timer = window.setTimeout(() => {
             timer = null;
-            runSync();
+            runSyncRef.current();
           }, Math.max(20, 110 - elapsed));
         }
       }
     );
     return () => {
+      disposed = true;
       if (timer !== null) window.clearTimeout(timer);
-      unlistenPromise.then((fn) => fn());
+      unlistenPromise.then((fn) => fn()).catch(() => {});
     };
-  }, [streamKey, pane.isPaused, runSync]);
+  }, [streamKey]);
 
   // 当查询包含 age: 时间窗过滤且未暂停时，每秒驱动一次重算，确保日志静默时过期条目也会自动移出视图
   const hasAgeFilter = useMemo(
@@ -630,20 +663,30 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     return () => document.removeEventListener("mousedown", onDocDown);
   }, [showFmtMenu, showIoMenu]);
 
-  // 定时（每 3.5 秒）拉取当前流的 Tag/包名/进程名自动补全候选词
+  // 实时流定时（每 3.5 秒）拉取当前流的 Tag/包名/进程名自动补全候选词；静态离线文件仅拉取一次
   useEffect(() => {
     if (!streamKey) return;
+    let cancelled = false;
     const fetchSug = () => {
       invoke<AutocompleteSuggestions>("get_autocomplete_suggestions", { streamKey })
         .then((sug) => {
+          if (cancelled) return;
           setSuggestions(sug);
           onSuggestionsUpdated(sug.packages);
         })
         .catch(() => {});
     };
     fetchSug();
+    if (streamKey.startsWith("offline://")) {
+      return () => {
+        cancelled = true;
+      };
+    }
     const timer = window.setInterval(fetchSug, 3500);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [streamKey]);
 
   // 执行页内查找（Cmd/Ctrl+F）：仅在查找参数本身变化时重置光标并跳至首条匹配；
@@ -656,9 +699,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       setFindError(null);
       return;
     }
+    let cancelled = false;
     const spec = `${streamKey}|${pane.findQuery}|${pane.findRegex}|${pane.findCaseSensitive}`;
     const specChanged = spec !== lastFindSpecRef.current;
-    const t = window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
       invoke<number[]>("find_in_pane", {
         paneId: pane.id,
         streamKey,
@@ -667,6 +711,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
         caseSensitive: pane.findCaseSensitive,
       })
         .then((hits) => {
+          if (cancelled) return;
           setFindError(null);
           setFindHits(hits);
           if (specChanged) {
@@ -684,12 +729,16 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           }
         })
         .catch((err) => {
+          if (cancelled) return;
           setFindHits([]);
           setActiveFindPos(-1);
           setFindError(String(err));
         });
     }, 100);
-    return () => window.clearTimeout(t);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [
     pane.findOpen,
     pane.findQuery,
@@ -730,7 +779,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     setScrollToReq({ index: findHits[nextPos], nonce: Date.now() });
   };
 
-  // 汇总面板打开且评估结果刷新时，同步拉取最新的崩溃/ANR 列表
+  // 汇总面板打开时仅在崩溃数量、淘汰位移或过滤条件变化时刷新崩溃/ANR 列表，避免高频日志流无意义轮询
+  const crashRefreshKey = `${bottomTab}|${streamKey}|${pane.id}|${cacheResetKey}|${evalRes.crashCount}|${(evalRes.frontEvicted ?? 0) > 0 ? evalVersion : 0}`;
   useEffect(() => {
     if (bottomTab !== "crash" || !streamKey) {
       if (!streamKey) setCrashItems([]);
@@ -750,7 +800,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [bottomTab, streamKey, pane.id, evalVersion]);
+  }, [crashRefreshKey]);
 
   /** 在当前过滤结果中通过后端全量缓存循环跳转到上一条或下一条异常堆栈首行 */
   const jumpStackTrace = async (delta: number) => {
@@ -832,7 +882,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
         autoScroll: true,
       });
     } catch (e) {
-      showPaneToast(t.toastActionFailed(`Clear: ${e}`));
+      showPaneToast(t.toastActionFailed(`${t.errPrefixClear}: ${e}`));
     }
   }, [streamKey, isLiveDeviceOnline, pane.id, settings.clearDeviceOnClear, onUpdatePane, t]);
 
@@ -879,7 +929,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           : 0;
         onUpdatePane({ isPaused: true, pausedMaxId: latest, autoScroll: false });
       } catch (e) {
-        showPaneToast(t.toastActionFailed(`Pause: ${e}`));
+        showPaneToast(t.toastActionFailed(`${t.errPrefixPause}: ${e}`));
       }
     } else {
       onUpdatePane({ isPaused: false, pausedMaxId: null });
@@ -918,9 +968,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
         buffers: settings.buffers,
       });
       setStreamKey(key);
-      window.setTimeout(() => runSync(), 80);
     } catch (e) {
-      showPaneToast(t.toastActionFailed(`Restart: ${e}`));
+      showPaneToast(t.toastActionFailed(`${t.errPrefixRestart}: ${e}`));
     }
   };
 
@@ -934,7 +983,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       });
       onOpenScreenshot(dataUrl, selectedDevice?.model || pane.deviceSerial);
     } catch (e) {
-      showPaneToast(t.toastActionFailed(`Screenshot: ${e}`));
+      showPaneToast(t.toastActionFailed(`${t.errPrefixScreenshot}: ${e}`));
     } finally {
       setIsTakingScreenshot(false);
     }
@@ -955,7 +1004,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
         recordingSerialRef.current = pane.deviceSerial;
         setIsRecording(true);
       } catch (e) {
-        showPaneToast(t.toastActionFailed(`Screenrecord: ${e}`));
+        showPaneToast(t.toastActionFailed(`${t.errPrefixScreenrecord}: ${e}`));
       }
     } else {
       const serial = recordingSerialRef.current || pane.deviceSerial;
@@ -978,7 +1027,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
         }
       } catch (e) {
         await invoke("stop_screen_record", { serial, savePath: null }).catch(() => {});
-        showPaneToast(t.toastActionFailed(`Save recording: ${e}`));
+        showPaneToast(t.toastActionFailed(`${t.errPrefixSaveRecording}: ${e}`));
       } finally {
         setIsStoppingRecord(false);
       }
@@ -1010,7 +1059,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       });
       showPaneToast(t.toastExportedLines(count));
     } catch (e) {
-      showPaneToast(t.toastActionFailed(`Export: ${e}`));
+      showPaneToast(t.toastActionFailed(`${t.errPrefixExport}: ${e}`));
     }
   };
 
@@ -1029,7 +1078,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       );
       onImportedFileDevice(serial, filterHint);
     } catch (e) {
-      showPaneToast(t.toastActionFailed(`Import: ${e}`));
+      showPaneToast(t.toastActionFailed(`${t.errPrefixImport}: ${e}`));
     }
   };
 
@@ -1102,10 +1151,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
 
   const activeQuickLevel = useMemo(() => detectActiveQuickLevel(pane.query), [pane.query]);
 
-  // 检测当前查询语句中激活的包名别名，用于高亮顶部快捷别名芯片
+  // 检测当前查询语句中激活的包名别名，用于高亮顶部快捷别名芯片（转义正则特殊字符防崩溃）
   const activeAliasInQuery = useMemo(() => {
     for (const key of Object.keys(aliases)) {
-      if (new RegExp(`(^|\\s)package:${key}(\\s|$)`, "i").test(pane.query)) {
+      const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (new RegExp(`(^|\\s)package:${escaped}(\\s|$)`, "i").test(pane.query)) {
         return key;
       }
     }
@@ -1243,7 +1293,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
               { id: "all", label: t.quickAll, tip: t.quickLevelTipAll },
               { id: "warn", label: "W+", tip: t.quickLevelTipWarn },
               { id: "error", label: "E+", tip: t.quickLevelTipError },
-              { id: "crash", label: "Crash", tip: t.quickLevelTipCrash },
+              { id: "crash", label: t.quickCrash, tip: t.quickLevelTipCrash },
             ] as const
           ).map((lv) => (
             <button
@@ -1641,7 +1691,13 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
                 <button
                   className="ij-btn"
                   style={{ height: 22, fontSize: 11 }}
-                  onClick={() => invoke("list_connected_devices").catch(() => {})}
+                  onClick={() => {
+                    if (onRefreshDevices) {
+                      onRefreshDevices();
+                    } else {
+                      invoke("list_connected_devices").catch(() => {});
+                    }
+                  }}
                 >
                   {t.retryBtn}
                 </button>
@@ -1780,4 +1836,4 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
       </div>
     </div>
   );
-};
+});

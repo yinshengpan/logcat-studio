@@ -46,6 +46,13 @@ pub async fn export_pane_logs(
         ids.iter().filter_map(|id| store.get_by_id(*id).cloned()).collect()
     };
     let path = PathBuf::from(&file_path);
+    let ext_ok = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "logcat" | "json" | "txt" | "log"));
+    if !ext_ok {
+        return Err("Only .logcat, .json, .txt, or .log export paths are allowed".to_string());
+    }
 
     tokio::task::spawn_blocking(move || {
         let refs: Vec<&LogEntry> = entries.iter().collect();

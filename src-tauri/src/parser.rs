@@ -262,9 +262,10 @@ struct PendingHeader {
     tid: u32,
     level: LogLevel,
     tag: String,
-    lines: Vec<String>,
+    message: String,
+    has_lines: bool,
     /// 暂存的连续空行计数：由于 `-v long` 用空行分隔条目但正文内部也可能自带空行，
-    /// 需延迟到后续遇到非空行时再补回 `lines`，或在空闲超时/下个头行到来时作为结束分隔符丢弃。
+    /// 需延迟到后续遇到非空行时再补回 `message`，或在空闲超时/下个头行到来时作为结束分隔符丢弃。
     trailing_empty_lines: usize,
     buffer: String,
 }
@@ -296,7 +297,8 @@ impl LogcatStreamAssembler {
                 tid,
                 level,
                 tag,
-                lines: Vec::new(),
+                message: String::new(),
+                has_lines: false,
                 trailing_empty_lines: 0,
                 buffer: self.current_buffer.clone(),
             });
@@ -319,10 +321,17 @@ impl LogcatStreamAssembler {
                 p.trailing_empty_lines += 1;
             } else {
                 for _ in 0..p.trailing_empty_lines {
-                    p.lines.push(String::new());
+                    if p.has_lines {
+                        p.message.push('\n');
+                    }
+                    p.has_lines = true;
                 }
                 p.trailing_empty_lines = 0;
-                p.lines.push(line.to_string());
+                if p.has_lines {
+                    p.message.push('\n');
+                }
+                p.message.push_str(line);
+                p.has_lines = true;
             }
         }
         None
@@ -345,11 +354,7 @@ impl LogcatStreamAssembler {
     /// 强制提交当前挂起的日志条目（即使尚未遇到下一个头行或尾部空行），常用于流结束或重连清理阶段。
     pub fn flush(&mut self) -> Option<LogEntry> {
         let p = self.pending.take()?;
-        let message = if p.lines.is_empty() {
-            String::new()
-        } else {
-            p.lines.join("\n")
-        };
+        let message = p.message;
         let (is_crash, is_stacktrace) = detect_crash_and_stack(&p.tag, p.level, &message);
         let line_count = message.lines().count().max(1);
         Some(LogEntry {

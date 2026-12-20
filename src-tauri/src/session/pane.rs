@@ -63,8 +63,8 @@ pub(super) fn match_fold_rule<'a>(entry: &LogEntry, compiled: &'a [CompiledFoldR
     }
     for r in compiled {
         let hit = match &r.kind {
-            CompiledFoldKind::Tag(t) => entry.tag.to_ascii_lowercase() == *t,
-            CompiledFoldKind::Contains(c) => entry.message.to_ascii_lowercase().contains(c),
+            CompiledFoldKind::Tag(t) => entry.tag.eq_ignore_ascii_case(t),
+            CompiledFoldKind::Contains(c) => crate::query::contains_ignore_case(&entry.message, c),
             CompiledFoldKind::Regex(re) => re.is_match(&entry.message) || re.is_match(&entry.tag),
         };
         if hit {
@@ -434,8 +434,8 @@ pub(super) fn evaluate_pane(
     let front_evicted = if compiled_folds.is_empty() {
         front_evicted_raw
     } else if prev_first_slot_id != cache.display_slots.front().map(|s| s.entry_id) && front_evicted_raw > 0 {
-        // 启用折叠时一次淘汰可能引起首个折叠组计数和索引整体偏移，保守返回 usize::MAX 通知前端失效整页行缓存
-        usize::MAX
+        // 启用折叠时一次淘汰可能引起首个折叠组计数和索引整体偏移，返回 JS 安全整数哨兵通知前端失效整页行缓存
+        u32::MAX as usize
     } else {
         0
     };
@@ -498,11 +498,11 @@ pub(super) fn evaluate_pane(
             }
     }
 
-    // 与崩溃抽屉保持 100% 计数一致：无崩溃时零额外开销，存在崩溃时复用去重合并口径
+    // 与崩溃抽屉保持 100% 计数一致：无崩溃时零额外开销，存在崩溃时走零字符串克隆的轻量去重口径
     let crash_cnt = if raw_crash_cnt == 0 {
         0
     } else {
-        collect_pane_crashes(cache, store).len()
+        count_pane_crashes(cache, store)
     };
 
     let markers: Vec<MarkerTick> = bucket_levels
@@ -590,7 +590,7 @@ pub async fn get_pane_slice(
         if offset >= cache.display_slots.len() {
             return Ok(Vec::new());
         }
-        let end = (offset + limit).min(cache.display_slots.len());
+        let end = offset.saturating_add(limit).min(cache.display_slots.len());
         cache.display_slots.range(offset..end).cloned().collect()
     };
 
@@ -735,9 +735,9 @@ pub async fn find_in_pane(
                     || entry.tag.contains(&pattern)
                     || entry.package_name.contains(&pattern)
             } else {
-                entry.message.to_ascii_lowercase().contains(&pat_lower)
-                    || entry.tag.to_ascii_lowercase().contains(&pat_lower)
-                    || entry.package_name.to_ascii_lowercase().contains(&pat_lower)
+                crate::query::contains_ignore_case(&entry.message, &pat_lower)
+                    || crate::query::contains_ignore_case(&entry.tag, &pat_lower)
+                    || crate::query::contains_ignore_case(&entry.package_name, &pat_lower)
             };
             if matched {
                 hits.push(idx);
@@ -909,6 +909,67 @@ fn merge_crash_entry(prev: &mut CrashSummaryItem, entry: &LogEntry) {
         prev.package_name = entry.package_name.clone();
     }
     prev.summary = summarize_crash_message(&prev.message);
+}
+
+/// 轻量级崩溃去重计数：与 [`collect_pane_crashes`] 保持完全一致的合并口径，但不克隆 `message`/`tag`/`summary`。
+pub(super) fn count_pane_crashes(cache: &PaneCache, store: &StreamStore) -> usize {
+    let mut count = 0usize;
+    let mut last_kind: Option<crate::parser::CrashKind> = None;
+    let mut last_ts: i64 = 0;
+    let mut last_pid: u32 = 0;
+    let mut last_tag: &str = "";
+    let mut last_pkg: &str = "";
+
+    for slot in &cache.display_slots {
+        if slot.folded_label.is_some() {
+            continue;
+        }
+        if let Some(entry) = store.get_by_id(slot.entry_id)
+            && entry.entry_type == EntryType::Log
+            && entry.is_crash
+        {
+            let kind = crate::parser::detect_crash_kind(&entry.tag, entry.level, &entry.message)
+                .unwrap_or(crate::parser::CrashKind::JavaCrash);
+            let merge = if let Some(pk) = last_kind {
+                if pk != kind {
+                    false
+                } else {
+                    let dt = (entry.timestamp_sec - last_ts).abs();
+                    match kind {
+                        crate::parser::CrashKind::NativeCrash => {
+                            dt <= 2
+                                && (entry.pid == last_pid
+                                    || is_native_crash_merge_tag(&entry.tag)
+                                    || is_native_crash_merge_tag(last_tag))
+                        }
+                        crate::parser::CrashKind::Anr => {
+                            dt <= 3
+                                && (entry.pid == last_pid
+                                    || (!entry.package_name.is_empty()
+                                        && entry.package_name == last_pkg)
+                                    || is_anr_tag_pair(last_tag, &entry.tag))
+                        }
+                        crate::parser::CrashKind::JavaCrash => false,
+                    }
+                }
+            } else {
+                false
+            };
+            if merge {
+                if last_pkg.is_empty() && !entry.package_name.is_empty() {
+                    last_pkg = &entry.package_name;
+                }
+                continue;
+            }
+            count += 1;
+            last_kind = Some(kind);
+            last_ts = entry.timestamp_sec;
+            last_pid = entry.pid;
+            last_tag = &entry.tag;
+            last_pkg = &entry.package_name;
+        }
+    }
+    count
 }
 
 /// 遍历窗格当前的 `display_slots`，汇总所有未折叠的崩溃/ANR 条目及其在窗格中的跳转索引，

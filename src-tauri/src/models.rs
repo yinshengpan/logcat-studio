@@ -132,7 +132,12 @@ impl LogEntry {
     /// 估算单条 `LogEntry` 在内存环形缓冲区中的近似字节占用（结构体固定开销 + 变长字符串长度）。
     /// 用于限制全局内存上限，避免长时间抓包导致 OOM。
     pub fn approx_bytes(&self) -> usize {
-        96 + self.tag.len() + self.package_name.len() + self.process_name.len() + self.message.len()
+        std::mem::size_of::<LogEntry>()
+            + self.tag.len()
+            + self.package_name.len()
+            + self.process_name.len()
+            + self.message.len()
+            + self.buffer.len()
     }
 }
 

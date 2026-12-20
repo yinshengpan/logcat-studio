@@ -5,19 +5,36 @@
 
 use super::*;
 
+/// 可被取消信号中断的异步休眠；收到取消信号时返回 `true`。
+async fn cancellable_sleep(cancel_rx: &mut watch::Receiver<bool>, dur: Duration) -> bool {
+    if *cancel_rx.borrow() {
+        return true;
+    }
+    tokio::select! {
+        _ = tokio::time::sleep(dur) => false,
+        res = cancel_rx.changed() => res.is_err() || *cancel_rx.borrow(),
+    }
+}
+
 /// 启动后台设备监听任务，每 1.5 秒轮询一次在线 ADB 设备并合并离线设备列表。
 ///
 /// 仅当序列化后的设备列表快照发生变化时才向前端发送 `devices-changed` 事件，避免无效重绘。
 ///
 /// # 并发注意点
 /// 先释放 `prop_cache` 锁后再获取 `offline_devices` 锁，避免同时持有两把互斥锁。
-pub fn start_device_watcher(app: AppHandle) {
+pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<bool>) {
     tauri::async_runtime::spawn(async move {
         let mut last_snapshot = String::new();
         loop {
+            if *shutdown_rx.borrow() {
+                break;
+            }
             let state = app.state::<AppState>();
             if let Some(adb) = state.get_adb_path().await
-                && let Ok(mut devs) = list_devices_cached(&adb, &state.prop_cache).await
+                && let Ok(mut devs) = tokio::select! {
+                    res = list_devices_cached(&adb, &state.prop_cache) => res,
+                    _ = shutdown_rx.changed() => break,
+                }
             {
                 let offline = state.offline_devices.lock().await.clone();
                 devs.extend(offline);
@@ -28,7 +45,9 @@ pub fn start_device_watcher(app: AppHandle) {
                     let _ = app.emit("devices-changed", &devs);
                 }
             }
-            tokio::time::sleep(Duration::from_millis(1500)).await;
+            if cancellable_sleep(&mut shutdown_rx, Duration::from_millis(1500)).await {
+                break;
+            }
         }
     });
 }
@@ -99,7 +118,7 @@ pub async fn ensure_stream_started(
         streams.insert(stream_key.clone(), store_arc.clone());
     }
 
-    spawn_logcat_reader(
+    let reader_handle = spawn_logcat_reader(
         app.clone(),
         adb_path.clone(),
         serial.to_string(),
@@ -109,18 +128,29 @@ pub async fn ensure_stream_started(
         cancel_rx.clone(),
     );
 
-    spawn_process_tracker(
+    let tracker_handle = spawn_process_tracker(
         app.clone(),
         adb_path,
         serial.to_string(),
         stream_key.clone(),
-        store_arc,
+        store_arc.clone(),
         refresh_pids,
         cancel_rx,
     );
 
+    {
+        let mut guard = store_arc.lock().await;
+        guard.reader_handle = Some(reader_handle);
+        guard.tracker_handle = Some(tracker_handle);
+    }
+
     Ok(stream_key)
 }
+
+/// 单行原始 logcat 字节缓冲上限（4 MiB），防止异常无换行符输出导致内存暴涨。
+const MAX_LOG_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// `commit_batch` 广播 `stream-updated` 的最小间隔（约 30 Hz），抑制高吞吐日志风暴的 IPC 压力。
+const STREAM_EMIT_MIN_INTERVAL: Duration = Duration::from_millis(33);
 
 /// 启动后台 `adb logcat` 读取任务，持续解析日志流并支持断线重连与增量去重。
 ///
@@ -140,7 +170,7 @@ pub(super) fn spawn_logcat_reader(
     stream_key: String,
     store: Arc<Mutex<StreamStore>>,
     mut cancel_rx: watch::Receiver<bool>,
-) {
+) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         let mut first_connect = true;
         let mut use_epoch = true;
@@ -159,12 +189,23 @@ pub(super) fn spawn_logcat_reader(
 
             if !epoch_probed {
                 // 仅探测一次：较老的 Android 版本不支持 `-v epoch`，确认语法错误后再回退到 `-v long`。
-                match run_adb_capture(
-                    &adb_path,
-                    &["-s", &serial, "logcat", "-d", "-t", "1", "-v", "long", "-v", "epoch"],
-                )
-                .await
-                {
+                let probe_args = [
+                    "-s",
+                    serial.as_str(),
+                    "logcat",
+                    "-d",
+                    "-t",
+                    "1",
+                    "-v",
+                    "long",
+                    "-v",
+                    "epoch",
+                ];
+                let probe_res = tokio::select! {
+                    res = run_adb_capture(&adb_path, &probe_args) => res,
+                    _ = cancel_rx.changed() => break,
+                };
+                match probe_res {
                     Ok(_) => epoch_probed = true,
                     Err(err) => {
                         let lower = err.to_ascii_lowercase();
@@ -205,7 +246,9 @@ pub(super) fn spawn_logcat_reader(
                         Some(format!("Failed to start adb: {e}")),
                         attempt,
                     );
-                    tokio::time::sleep(reconnect_delay(attempt)).await;
+                    if cancellable_sleep(&mut cancel_rx, reconnect_delay(attempt)).await {
+                        break;
+                    }
                     continue;
                 }
             };
@@ -220,7 +263,9 @@ pub(super) fn spawn_logcat_reader(
                     Some("Failed to capture adb output".to_string()),
                     attempt,
                 );
-                tokio::time::sleep(reconnect_delay(attempt)).await;
+                if cancellable_sleep(&mut cancel_rx, reconnect_delay(attempt)).await {
+                    break;
+                }
                 continue;
             };
 
@@ -245,7 +290,13 @@ pub(super) fn spawn_logcat_reader(
             if first_connect {
                 first_connect = false;
                 // 在推送首批日志前先拉取一次初始进程表，避免初期日志缺失包名和进程名。
-                let initial_map = fetch_process_map(&adb_path, &serial).await;
+                let initial_map = tokio::select! {
+                    m = fetch_process_map(&adb_path, &serial) => m,
+                    _ = cancel_rx.changed() => {
+                        let _ = child.kill().await;
+                        break;
+                    }
+                };
                 let mut guard = store.lock().await;
                 guard.pid_map = initial_map;
             }
@@ -260,7 +311,6 @@ pub(super) fn spawn_logcat_reader(
             flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
             loop {
-                raw_buf.clear();
                 tokio::select! {
                     _ = cancel_rx.changed() => {
                         if *cancel_rx.borrow() {
@@ -279,12 +329,13 @@ pub(super) fn spawn_logcat_reader(
                                 pending_batch.push(idle_entry);
                             }
                         if !pending_batch.is_empty() {
-                            commit_batch(&app, &stream_key, &store, &mut pending_batch).await;
+                            commit_batch(&app, &stream_key, &store, &mut pending_batch, false).await;
                         }
                     }
                     line_res = reader.read_until(b'\n', &mut raw_buf) => {
                         match line_res {
                             Ok(0) | Err(_) => {
+                                raw_buf.clear();
                                 if let Some(last) = assembler.flush()
                                     && should_accept_after_reconnect(
                                         &last,
@@ -295,7 +346,7 @@ pub(super) fn spawn_logcat_reader(
                                         pending_batch.push(last);
                                     }
                                 if !pending_batch.is_empty() {
-                                    commit_batch(&app, &stream_key, &store, &mut pending_batch).await;
+                                    commit_batch(&app, &stream_key, &store, &mut pending_batch, true).await;
                                 }
                                 break;
                             }
@@ -308,8 +359,16 @@ pub(super) fn spawn_logcat_reader(
                                 if raw_buf.ends_with(b"\n") {
                                     raw_buf.pop();
                                 }
-                                let line = String::from_utf8_lossy(&raw_buf);
-                                if let Some(entry) = assembler.push_line(&line) {
+                                if raw_buf.len() > MAX_LOG_LINE_BYTES {
+                                    raw_buf.truncate(MAX_LOG_LINE_BYTES);
+                                }
+                                let maybe_entry = {
+                                    let line = String::from_utf8_lossy(&raw_buf);
+                                    assembler.push_line(&line)
+                                };
+                                // 仅在 read_until 完整返回并消费完本行后清空缓冲，保证 select! 取消安全
+                                raw_buf.clear();
+                                if let Some(entry) = maybe_entry {
                                     if !should_accept_after_reconnect(
                                         &entry,
                                         &mut skipping_dups,
@@ -320,7 +379,7 @@ pub(super) fn spawn_logcat_reader(
                                     }
                                     pending_batch.push(entry);
                                     if pending_batch.len() >= 128 {
-                                        commit_batch(&app, &stream_key, &store, &mut pending_batch).await;
+                                        commit_batch(&app, &stream_key, &store, &mut pending_batch, false).await;
                                     }
                                 }
                             }
@@ -334,7 +393,9 @@ pub(super) fn spawn_logcat_reader(
                 break;
             }
             // 短暂等待 stderr 读取协程收尾，确保在读取错误信息前已捕获子进程退出前的最后一行输出。
-            tokio::time::sleep(Duration::from_millis(60)).await;
+            if cancellable_sleep(&mut cancel_rx, Duration::from_millis(60)).await {
+                break;
+            }
             let err_msg = stderr_last
                 .lock()
                 .ok()
@@ -344,9 +405,11 @@ pub(super) fn spawn_logcat_reader(
             attempt = if announced { 1 } else { attempt.saturating_add(1) };
             let state = if err_msg.is_some() { "error" } else { "reconnecting" };
             emit_stream_status(&app, &stream_key, state, err_msg, attempt);
-            tokio::time::sleep(reconnect_delay(attempt)).await;
+            if cancellable_sleep(&mut cancel_rx, reconnect_delay(attempt)).await {
+                break;
+            }
         }
-    });
+    })
 }
 
 /// 计算日志条目的内容指纹，用于在重连同毫秒去重时区分不同日志而不误吞。
@@ -447,8 +510,9 @@ pub(super) async fn commit_batch(
     stream_key: &str,
     store: &Arc<Mutex<StreamStore>>,
     batch: &mut Vec<LogEntry>,
+    force_emit: bool,
 ) {
-    let (total, bytes, refresh_notify) = {
+    let (total, bytes, refresh_notify, should_emit) = {
         let mut guard = store.lock().await;
         let mut unseen_pid = false;
         for entry in batch.drain(..) {
@@ -465,21 +529,31 @@ pub(super) async fn commit_batch(
         } else {
             None
         };
-        (guard.entries.len(), guard.total_bytes, notify)
+        let now = std::time::Instant::now();
+        let emit = force_emit
+            || guard
+                .last_emit_at
+                .is_none_or(|prev| now.duration_since(prev) >= STREAM_EMIT_MIN_INTERVAL);
+        if emit {
+            guard.last_emit_at = Some(now);
+        }
+        (guard.entries.len(), guard.total_bytes, notify, emit)
     };
 
     if let Some(notify) = refresh_notify {
         notify.notify_one();
     }
 
-    let _ = app.emit(
-        "stream-updated",
-        StreamUpdateEvent {
-            stream_key: stream_key.to_string(),
-            total_buffered: total,
-            buffer_bytes: bytes,
-        },
-    );
+    if should_emit {
+        let _ = app.emit(
+            "stream-updated",
+            StreamUpdateEvent {
+                stream_key: stream_key.to_string(),
+                total_buffered: total,
+                buffer_bytes: bytes,
+            },
+        );
+    }
 }
 
 /// 启动后台进程跟踪任务，周期性或按需拉取设备进程映射表以维护进程生命周期与包名回填。
@@ -495,7 +569,7 @@ pub(super) fn spawn_process_tracker(
     store: Arc<Mutex<StreamStore>>,
     refresh_pids: Arc<Notify>,
     mut cancel_rx: watch::Receiver<bool>,
-) {
+) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         let mut initialized = false;
         let mut prev_map: HashMap<u32, String> = HashMap::new();
@@ -508,7 +582,9 @@ pub(super) fn spawn_process_tracker(
                 }
                 _ = refresh_pids.notified() => {
                     // 收到未知 PID 或死亡线索通知后防抖 200ms，合并高频触发并等待设备端进程表更新落盘。
-                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    if cancellable_sleep(&mut cancel_rx, Duration::from_millis(200)).await {
+                        break;
+                    }
                 }
                 _ = tokio::time::sleep(Duration::from_millis(2000)) => {}
             }
@@ -517,7 +593,10 @@ pub(super) fn spawn_process_tracker(
                 break;
             }
 
-            let new_map = fetch_process_map(&adb_path, &serial).await;
+            let new_map = tokio::select! {
+                m = fetch_process_map(&adb_path, &serial) => m,
+                _ = cancel_rx.changed() => break,
+            };
             if new_map.is_empty() {
                 continue;
             }
@@ -573,25 +652,51 @@ pub(super) fn spawn_process_tracker(
                 }
             }
 
-            {
+            let emit_payload = {
                 let mut guard = store.lock().await;
-                // 回填近期因进程表尚未就绪而缺失 package_name 的日志条目；限制扫描最近 2000 条以控制锁持有时间。
+                // 回填近期因进程表尚未就绪而缺失 process_name 的日志条目；
+                // 判定依据改为 process_name.is_empty() 避免内核线程（无 package_name）每 2 秒重复触发全量重建。
                 let mut did_backfill = false;
+                let mut byte_delta: isize = 0;
+                let mut backfilled_names: Vec<(String, String)> = Vec::new();
                 for entry in guard.entries.iter_mut().rev().take(2000) {
-                    if entry.package_name.is_empty()
-                        && let Some(name) = new_map.get(&entry.pid) {
-                            entry.process_name = name.clone();
-                            entry.package_name = extract_package_from_process(name);
-                            did_backfill = true;
-                        }
+                    if entry.process_name.is_empty()
+                        && let Some(name) = new_map.get(&entry.pid)
+                    {
+                        let old_bytes = entry.approx_bytes();
+                        entry.process_name = name.clone();
+                        entry.package_name = extract_package_from_process(name);
+                        let new_bytes = entry.approx_bytes();
+                        byte_delta += new_bytes as isize - old_bytes as isize;
+                        backfilled_names.push((entry.package_name.clone(), entry.process_name.clone()));
+                        did_backfill = true;
+                    }
+                }
+                if byte_delta > 0 {
+                    guard.total_bytes = guard.total_bytes.saturating_add(byte_delta as usize);
+                } else if byte_delta < 0 {
+                    guard.total_bytes = guard.total_bytes.saturating_sub((-byte_delta) as usize);
+                }
+                for (pkg, proc_name) in backfilled_names {
+                    if !pkg.is_empty() {
+                        guard.known_packages.insert(&pkg);
+                    }
+                    if !proc_name.is_empty() {
+                        guard.known_processes.insert(&proc_name);
+                    }
                 }
                 if did_backfill {
                     // 递增回填版本号，使依赖包名过滤条件的前端面板缓存触发重算。
                     guard.backfill_version += 1;
                 }
+                // 当 pid_map 积累过多已退出的历史 PID 时按当前活跃进程表重置，防止长时运行内存膨胀与 PID 复用误映射
+                if guard.pid_map.len() > 2048 {
+                    guard.pid_map.retain(|pid, _| new_map.contains_key(pid));
+                }
                 for (pid, name) in &new_map {
                     guard.pid_map.insert(*pid, name.clone());
                 }
+                let emitted_lifecycle = !lifecycle_events.is_empty();
                 for mut ev in lifecycle_events.drain(..) {
                     // 锚定设备端最新日志时间戳并递进 1ns，避免设备与宿主机时钟偏差导致横幅乱序。
                     let last_ts = guard
@@ -603,22 +708,25 @@ pub(super) fn spawn_process_tracker(
                     ev.timestamp_nanos = nanos;
                     guard.push_entry(ev);
                 }
-                if !guard.entries.is_empty() {
-                    let _ = app.emit(
-                        "stream-updated",
-                        StreamUpdateEvent {
-                            stream_key: stream_key.clone(),
-                            total_buffered: guard.entries.len(),
-                            buffer_bytes: guard.total_bytes,
-                        },
-                    );
+                if (did_backfill || emitted_lifecycle) && !guard.entries.is_empty() {
+                    Some(StreamUpdateEvent {
+                        stream_key: stream_key.clone(),
+                        total_buffered: guard.entries.len(),
+                        buffer_bytes: guard.total_bytes,
+                    })
+                } else {
+                    None
                 }
+            };
+
+            if let Some(payload) = emit_payload {
+                let _ = app.emit("stream-updated", payload);
             }
 
             prev_map = new_map;
             initialized = true;
         }
-    });
+    })
 }
 
 /// `ActivityManager` 会输出进程终止日志（如 `Process x (pid N) has died`、`Killing N:x/...`）；

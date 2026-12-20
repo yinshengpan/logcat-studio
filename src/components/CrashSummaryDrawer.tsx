@@ -113,7 +113,7 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
   };
 
   return (
-    <div className={`crash-drawer ${embedded ? "embedded" : ""}`} onMouseDown={(e) => e.stopPropagation()}>
+    <div className={`crash-drawer ${embedded ? "embedded" : ""}`}>
       <div className="crash-drawer-header">
         <div className="crash-drawer-title-group">
           {!embedded && <span className="crash-drawer-title">{t.crashSummaryTitle(counts.total)}</span>}

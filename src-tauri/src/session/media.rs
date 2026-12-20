@@ -23,17 +23,46 @@ pub async fn take_device_screenshot(
     Ok(format!("data:image/png;base64,{}", BASE64.encode(&bytes)))
 }
 
-/// 将前端传入的 Base64 PNG（支持带或不带 `data:image/png;base64,` 前缀）写入指定文件路径。
+const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+const MAX_PNG_BYTES: usize = 50 * 1024 * 1024;
+const MAX_PNG_DIMENSION: u32 = 16_384;
+const MAX_PNG_PIXELS: u64 = 64_000_000;
+
+/// 解码 Base64 PNG 字符串并校验体积与 PNG 文件头魔数。
+fn decode_and_validate_png(data_url: &str) -> Result<Vec<u8>, String> {
+    let b64 = data_url
+        .strip_prefix("data:image/png;base64,")
+        .unwrap_or(data_url);
+    // Base64 编码后体积约 4/3 倍，先做快速上界检查避免无效大内存分配
+    if b64.len() > MAX_PNG_BYTES.saturating_mul(2) {
+        return Err("PNG payload is too large (> 50 MB)".to_string());
+    }
+    let bytes = BASE64
+        .decode(b64)
+        .map_err(|e| format!("Invalid PNG data: {e}"))?;
+    if bytes.len() > MAX_PNG_BYTES {
+        return Err("PNG payload is too large (> 50 MB)".to_string());
+    }
+    if bytes.len() < PNG_MAGIC.len() || &bytes[..8] != PNG_MAGIC {
+        return Err("Invalid PNG file header".to_string());
+    }
+    Ok(bytes)
+}
+
+/// 将前端传入的 Base64 PNG（支持带或不带 `data:image/png;base64,` 前缀）写入指定 `.png` 文件路径。
 #[tauri::command]
 pub async fn save_base64_png(data_url: String, file_path: String) -> Result<(), String> {
+    let target = PathBuf::from(&file_path);
+    let is_png = target
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
+    if !is_png {
+        return Err("Only .png files are allowed".to_string());
+    }
     tokio::task::spawn_blocking(move || {
-        let b64 = data_url
-            .strip_prefix("data:image/png;base64,")
-            .unwrap_or(&data_url);
-        let bytes = BASE64
-            .decode(b64)
-            .map_err(|e| format!("Invalid PNG data: {e}"))?;
-        std::fs::write(&file_path, bytes).map_err(|e| format!("Failed to save PNG: {e}"))
+        let bytes = decode_and_validate_png(&data_url)?;
+        std::fs::write(&target, bytes).map_err(|e| format!("Failed to save PNG: {e}"))
     })
     .await
     .map_err(|e| format!("Save PNG task failed: {e}"))?
@@ -52,20 +81,22 @@ pub async fn copy_text_to_clipboard(text: String) -> Result<(), String> {
     .map_err(|e| format!("Clipboard task failed: {e}"))?
 }
 
-/// 将 Base64 PNG 图像解码为 RGBA 像素并写入系统剪贴板。
+/// 将 Base64 PNG 图像解码为 RGBA 像素并写入系统剪贴板（预先校验尺寸以防 PNG 解压炸弹）。
 #[tauri::command]
 pub async fn copy_base64_png_to_clipboard(data_url: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
-        let b64 = data_url
-            .strip_prefix("data:image/png;base64,")
-            .unwrap_or(&data_url);
-        let bytes = BASE64
-            .decode(b64)
-            .map_err(|e| format!("Invalid PNG data: {e}"))?;
+        let bytes = decode_and_validate_png(&data_url)?;
+        let (w, h) = image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .map_err(|e| format!("Failed to read PNG header: {e}"))?
+            .into_dimensions()
+            .map_err(|e| format!("Invalid PNG dimensions: {e}"))?;
+        if w == 0 || h == 0 || w > MAX_PNG_DIMENSION || h > MAX_PNG_DIMENSION || (w as u64) * (h as u64) > MAX_PNG_PIXELS {
+            return Err("PNG dimensions exceed safe clipboard limits".to_string());
+        }
         let img = image::load_from_memory(&bytes)
             .map_err(|e| format!("Failed to decode PNG: {e}"))?
             .to_rgba8();
-        let (w, h) = img.dimensions();
         let mut clipboard = arboard::Clipboard::new().map_err(|e| format!("Clipboard error: {e}"))?;
         clipboard
             .set_image(arboard::ImageData {
@@ -325,9 +356,13 @@ pub async fn start_screen_record(
     let mut cmd = Command::new(&adb);
     cmd.args(["-s", &serial, "shell", "screenrecord"]);
     if let Some(sz) = size.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && sz.chars().all(|c| c.is_ascii_digit() || c == 'x' || c == 'X') && sz.contains(['x', 'X']) {
-            cmd.args(["--size", sz]);
-        }
+        && let Some((w_s, h_s)) = sz.split_once(['x', 'X'])
+        && let (Ok(w), Ok(h)) = (w_s.parse::<u32>(), h_s.parse::<u32>())
+        && (128..=8192).contains(&w)
+        && (128..=8192).contains(&h)
+    {
+        cmd.args(["--size", &format!("{w}x{h}")]);
+    }
     if let Some(br) = bit_rate.filter(|b| (100_000..=50_000_000).contains(b)) {
         cmd.args(["--bit-rate", &br.to_string()]);
     }
@@ -336,9 +371,22 @@ pub async fn start_screen_record(
         .stderr(Stdio::null())
         .kill_on_drop(true);
     configure_background_command(&mut cmd);
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start screenrecord: {e}"))?;
+
+    // 短暂检查子进程是否立即退出（如设备不支持该分辨率/码率）
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    if let Ok(Some(status)) = child.try_wait() {
+        if let Some(orig) = restore_show_touches.take() {
+            let _ = run_adb_capture(
+                &adb,
+                &["-s", &serial, "shell", "settings", "put", "system", "show_touches", &orig],
+            )
+            .await;
+        }
+        return Err(format!("screenrecord exited immediately ({status})"));
+    }
 
     state.screen_records.lock().await.insert(
         serial,
@@ -435,11 +483,16 @@ pub async fn stop_screen_record(
                 .await
                 {
                     Ok(_) => {
-                        let copy_res = std::fs::copy(&tmp_file, target)
-                            .map(|_| ())
-                            .map_err(|e| format!("Failed to save recording: {e}"));
-                        let _ = std::fs::remove_file(&tmp_file);
-                        copy_res
+                        let dst = target.to_string();
+                        tokio::task::spawn_blocking(move || {
+                            let copy_res = std::fs::copy(&tmp_file, &dst)
+                                .map(|_| ())
+                                .map_err(|e| format!("Failed to save recording: {e}"));
+                            let _ = std::fs::remove_file(&tmp_file);
+                            copy_res
+                        })
+                        .await
+                        .map_err(|e| format!("Save recording task failed: {e}"))?
                     }
                     Err(_) => Err(first_err),
                 }

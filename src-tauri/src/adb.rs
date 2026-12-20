@@ -72,9 +72,43 @@ fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
 }
 
 /// Unix 只读目录（如 DMG / 只读 `/Applications`）下无法原地 `chmod` 时，
-/// 将 `adb` 复制到临时回退目录并赋权：
-/// - 若目标副本已存在、字节长度一致且具备执行权限，则直接复用，避免周期轮询反复拷贝或覆盖运行中二进制引发 `ETXTBSY`。
-/// - 需要复制时先写入同目录唯一临时文件并设置 `0o755`，再通过原子 `rename` 替换目标文件，失败时清理临时文件。
+/// 将 `adb` 复制到用户私有缓存目录（`0o700`）并赋权，防止公共 `/tmp` 同长度二进制劫持。
+#[cfg(unix)]
+fn user_adb_fallback_dir() -> PathBuf {
+    let ver = env!("CARGO_PKG_VERSION");
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Caches")
+            .join("com.logcatstudio.desktop")
+            .join("adb")
+            .join(ver);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
+            && !xdg.trim().is_empty()
+        {
+            return PathBuf::from(xdg).join("logcat-studio").join("adb").join(ver);
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join(".cache")
+                .join("logcat-studio")
+                .join("adb")
+                .join(ver);
+        }
+    }
+    // 极端无 HOME 环境时按当前用户目录隔离（避免所有人共享固定路径）
+    std::env::temp_dir()
+        .join(format!(
+            "logcat-studio-adb-{}",
+            std::env::var("USER").unwrap_or_else(|_| std::process::id().to_string())
+        ))
+        .join(ver)
+}
+
 #[cfg(unix)]
 fn copy_executable_fallback(src: &Path, fallback_dir: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
@@ -84,10 +118,11 @@ fn copy_executable_fallback(src: &Path, fallback_dir: &Path) -> Option<PathBuf> 
 
     let src_meta = std::fs::metadata(src).ok()?;
     std::fs::create_dir_all(fallback_dir).ok()?;
+    let _ = std::fs::set_permissions(fallback_dir, std::fs::Permissions::from_mode(0o700));
     let fallback = fallback_dir.join("adb");
 
-    if let Ok(fb_meta) = std::fs::metadata(&fallback)
-        && fb_meta.is_file()
+    if let Ok(fb_meta) = std::fs::symlink_metadata(&fallback)
+        && fb_meta.file_type().is_file()
         && fb_meta.len() == src_meta.len()
         && fb_meta.permissions().mode() & 0o111 != 0
     {
@@ -108,7 +143,7 @@ fn copy_executable_fallback(src: &Path, fallback_dir: &Path) -> Option<PathBuf> 
     }
 }
 
-/// 校验内置/便携 `adb` 的可用性并自动修复 Unix 执行权限（只读目录时回退复制到临时目录赋权）。
+/// 校验内置/便携 `adb` 的可用性并自动修复 Unix 执行权限（只读目录时回退复制到用户私有缓存目录赋权）。
 fn ensure_usable_bundled_adb(path: PathBuf) -> Option<PathBuf> {
     let clean = strip_windows_verbatim_prefix(path);
     if !clean.is_file() {
@@ -133,8 +168,8 @@ fn ensure_usable_bundled_adb(path: PathBuf) -> Option<PathBuf> {
             let mut perms = meta.permissions();
             perms.set_mode(0o755);
             if std::fs::set_permissions(&clean, perms).is_err() {
-                // 只读挂载（如 DMG / 只读 /Applications）下无法原地 chmod，回退复制到临时目录
-                let fallback_dir = std::env::temp_dir().join("logcat-studio-adb");
+                // 只读挂载（如 DMG / 只读 /Applications）下无法原地 chmod，回退复制到用户私有缓存目录
+                let fallback_dir = user_adb_fallback_dir();
                 return copy_executable_fallback(&clean, &fallback_dir);
             }
         }
@@ -155,7 +190,7 @@ pub fn resolve_bundled_adb(resource_dir: Option<&Path>) -> Option<PathBuf> {
         }
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, any(target_os = "windows", target_os = "macos")))]
     {
         let platform_subdir = if cfg!(target_os = "windows") {
             "windows"
@@ -287,6 +322,17 @@ pub fn resolve_adb_info_with_resource(
             if mac_sdk.is_file() {
                 return Some(ResolvedAdb {
                     path: mac_sdk,
+                    source: AdbSource::System,
+                });
+            }
+            let linux_sdk = Path::new(&home)
+                .join("Android")
+                .join("Sdk")
+                .join("platform-tools")
+                .join(adb_bin);
+            if linux_sdk.is_file() {
+                return Some(ResolvedAdb {
+                    path: linux_sdk,
                     source: AdbSource::System,
                 });
             }
@@ -513,18 +559,44 @@ pub async fn list_devices_cached(
         });
     }
 
-    if !fetched.is_empty() {
+    let active_serials: std::collections::HashSet<String> =
+        devices.iter().map(|d| d.serial.clone()).collect();
+    {
         let mut guard = prop_cache.lock().await;
+        // 清理已断开设备的历史属性缓存，避免短期 Wi-Fi/mDNS 序列号长期堆积
+        guard.retain(|k, _| active_serials.contains(k));
         for (serial, props) in fetched {
-            guard.insert(serial, props);
+            // 仅缓存有效非空属性，设备刚接入时瞬时 getprop 失败会在下轮轮询自动重试
+            if !props.0.is_empty() || !props.1.is_empty() || props.2.is_some() {
+                guard.insert(serial, props);
+            }
         }
     }
 
     Ok(devices)
 }
 
-/// 并发执行三条 `getprop` 命令获取指定设备的型号、系统版本号及 SDK API Level。
+/// 单次 `adb shell` 组合查询设备型号、系统版本号及 SDK API Level（减少子进程启动开销），失败时回退并发三条。
 async fn fetch_device_props(adb_path: &Path, serial: &str) -> (String, String, Option<u32>) {
+    if let Ok(combined) = run_adb_capture(
+        adb_path,
+        &[
+            "-s",
+            serial,
+            "shell",
+            "getprop ro.product.model; getprop ro.build.version.release; getprop ro.build.version.sdk",
+        ],
+    )
+    .await
+    {
+        let mut lines = combined.lines().map(str::trim);
+        let model = lines.next().unwrap_or_default().to_string();
+        let release = lines.next().unwrap_or_default().to_string();
+        let sdk = lines.next().and_then(|s| s.parse::<u32>().ok());
+        if !model.is_empty() || !release.is_empty() || sdk.is_some() {
+            return (model, release, sdk);
+        }
+    }
     let args_model = ["-s", serial, "shell", "getprop", "ro.product.model"];
     let args_rel = ["-s", serial, "shell", "getprop", "ro.build.version.release"];
     let args_sdk = ["-s", serial, "shell", "getprop", "ro.build.version.sdk"];
@@ -554,15 +626,22 @@ pub async fn fetch_process_map(adb_path: &Path, serial: &str) -> HashMap<u32, St
     };
 
     for line in out.lines().skip(1) {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() == 2 {
-            if let Ok(pid) = cols[0].parse::<u32>() {
-                let name = normalize_proc_name(cols[1]);
+        let trimmed = line.trim();
+        if let Some((pid_s, rest)) = trimmed.split_once(char::is_whitespace)
+            && let Ok(pid) = pid_s.parse::<u32>()
+        {
+            let rest_trimmed = rest.trim();
+            // 仅当 `ps -A -o PID,NAME` 输出（首列即数字 PID）时使用整段名称（兼容含空格的进程/内核线程名）
+            if !rest_trimmed.is_empty() {
+                let name = normalize_proc_name(rest_trimmed);
                 if !name.is_empty() {
                     map.insert(pid, name);
                 }
+                continue;
             }
-        } else if cols.len() >= 9 {
+        }
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 9 {
             // 标准 `ps` 输出列格式：USER PID PPID ... NAME
             if let Ok(pid) = cols[1].parse::<u32>() {
                 let name = normalize_proc_name(cols.last().copied().unwrap_or(""));

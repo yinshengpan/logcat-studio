@@ -24,7 +24,7 @@ for arg in "$@"; do
 done
 
 detach_stale_volumes() {
-  for vol in "/Volumes/Logcat Studio"* "/Volumes/dmg."*; do
+  for vol in "/Volumes/Logcat Studio"*; do
     if [[ -d "$vol" ]]; then
       echo "Detaching stale volume: $vol"
       hdiutil detach -force "$vol" >/dev/null 2>&1 || true
@@ -38,12 +38,14 @@ APP_BUNDLE="$ROOT_DIR/src-tauri/target/release/bundle/macos/Logcat Studio.app"
 DMG_DIR="$ROOT_DIR/src-tauri/target/release/bundle/dmg"
 RELEASES_DIR="$ROOT_DIR/releases"
 
-if ! npm run tauri build; then
+rm -f "$DMG_DIR"/Logcat\ Studio_*.dmg
+
+if ! pnpm tauri build; then
   if [[ -d "$APP_BUNDLE" ]]; then
     echo "Initial build failed during bundling; retrying DMG step once after detaching stale mounts..."
     detach_stale_volumes
     sleep 1
-    npm run tauri build -- --bundles dmg
+    pnpm tauri build -- --bundles dmg
   else
     exit 1
   fi
@@ -62,10 +64,15 @@ for dmg in "${dmgs[@]}"; do
 done
 
 if [[ "$INSTALL_APP" -eq 1 ]]; then
-  if pgrep -fi "Logcat Studio" >/dev/null 2>&1; then
+  if pgrep -x "logcat-studio" >/dev/null 2>&1; then
     echo "Quitting running Logcat Studio..."
     osascript -e 'tell application "Logcat Studio" to quit' >/dev/null 2>&1 || true
-    sleep 1
+    for _ in $(seq 1 10); do
+      if ! pgrep -x "logcat-studio" >/dev/null 2>&1; then
+        break
+      fi
+      sleep 0.5
+    done
   fi
   rm -rf "/Applications/Logcat Studio.app"
   ditto "$APP_BUNDLE" "/Applications/Logcat Studio.app"

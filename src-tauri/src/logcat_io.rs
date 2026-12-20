@@ -163,15 +163,19 @@ pub fn export_logcat_json(
     Ok(count)
 }
 
+/// 最大允许导入的单个离线日志文件体积（256 MB），防止误选超大文件导致 OOM。
+const MAX_IMPORT_FILE_BYTES: u64 = 256 * 1024 * 1024;
+
 /// 将日志条目导出为人类可读的纯文本 `.txt` / `.log` 文件。
 /// 参数 `path` 为输出路径，`entries` 为待导出条目切片；返回导出的总行数（含进程启停和系统提示行）。
 pub fn export_plain_text(path: &Path, entries: &[&LogEntry]) -> Result<usize, String> {
-    let mut out = String::with_capacity(entries.len() * 120);
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(entries.len().saturating_mul(120));
     for e in entries {
         let ts = format_epoch_local(e.timestamp_sec, e.timestamp_nanos);
         match e.entry_type {
             EntryType::ProcessStarted | EntryType::ProcessEnded | EntryType::SystemNotice => {
-                out.push_str(&format!("{ts}  {}\n", e.message));
+                let _ = writeln!(out, "{ts}  {}", e.message);
             }
             EntryType::Log => {
                 let pkg = if e.package_name.is_empty() {
@@ -179,15 +183,21 @@ pub fn export_plain_text(path: &Path, entries: &[&LogEntry]) -> Result<usize, St
                 } else {
                     &e.package_name
                 };
-                out.push_str(&format!(
-                    "{ts}  {}-{}  {}  {}  {}  {}\n",
+                let tag = if e.tag.trim().is_empty() {
+                    "-"
+                } else {
+                    e.tag.trim()
+                };
+                let _ = writeln!(
+                    out,
+                    "{ts}  {}-{}  {}  {}  {}  {}",
                     e.pid,
                     e.tid,
-                    e.tag,
+                    tag,
                     pkg,
                     e.level.short_letter(),
                     e.message
-                ));
+                );
             }
         }
     }
@@ -197,6 +207,10 @@ pub fn export_plain_text(path: &Path, entries: &[&LogEntry]) -> Result<usize, St
 
 /// 从磁盘读取并自动识别 `.logcat` JSON 或常见纯文本日志格式（`.txt`/`.log`）。
 pub fn import_logcat_auto(path: &Path) -> Result<(Option<LogcatFileMetadata>, Vec<LogEntry>), String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("Failed to stat file: {e}"))?;
+    if meta.len() > MAX_IMPORT_FILE_BYTES {
+        return Err("Log file is too large (> 256 MB)".to_string());
+    }
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -215,9 +229,9 @@ pub fn import_logcat_auto(path: &Path) -> Result<(Option<LogcatFileMetadata>, Ve
     Ok((None, parse_plain_text_logcat(&raw)))
 }
 
-/// 解析 Logcat Studio 导出格式：`YYYY-MM-DD HH:MM:SS.mmm  PID-TID  Tag  Pkg  L  Message`
+/// 解析 Logcat Studio 导出格式：`YYYY-MM-DD HH:MM:SS.mmm  PID-TID  Tag  Pkg  L  Message`（兼容含空格 Tag）
 static STUDIO_TXT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+(\d+)-(\d+)\s+(\S+)\s+(\S+)\s+([VDIWEAF])\s+(.*)$")
+    Regex::new(r"^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+(\d+)-(\d+)\s+(.+?)\s{2,}(\S+)\s{2,}([VDIWEAF])\s{2,}(.*)$")
         .expect("valid studio txt regex")
 });
 
@@ -251,9 +265,11 @@ fn parse_local_datetime(year_opt: Option<&str>, mm_dd: &str, hms_frac: &str) -> 
     let (mm_s, dd_s) = mm_dd.split_once('-')?;
     let month: u32 = mm_s.parse().ok()?;
     let day: u32 = dd_s.parse().ok()?;
+    let now = Local::now();
+    let explicit_year = year_opt.is_some();
     let year: i32 = match year_opt {
         Some(y) => y.parse().ok()?,
-        None => Local::now().year(),
+        None => now.year(),
     };
     let (hms_s, frac_s) = match hms_frac.split_once('.') {
         Some((h, f)) => (h, f),
@@ -273,7 +289,22 @@ fn parse_local_datetime(year_opt: Option<&str>, mm_dd: &str, hms_frac: &str) -> 
         padded.push('0');
     }
     let nanos: u32 = padded.parse().unwrap_or(0);
-    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    let mut date = NaiveDate::from_ymd_opt(year, month, day)?;
+    // 未携带年份时做跨年回退：若组合时间超前当前时间 >1 天（常见于 1 月导入去年 12 月日志），回退一年
+    if !explicit_year {
+        let time = NaiveTime::from_hms_nano_opt(hour, min, sec, nanos)?;
+        let candidate = NaiveDateTime::new(date, time);
+        let cand_ts = Local
+            .from_local_datetime(&candidate)
+            .earliest()
+            .map(|dt| dt.timestamp())
+            .unwrap_or_else(|| candidate.and_utc().timestamp());
+        if cand_ts > now.timestamp() + 86_400
+            && let Some(prev_year_date) = NaiveDate::from_ymd_opt(year - 1, month, day)
+        {
+            date = prev_year_date;
+        }
+    }
     let time = NaiveTime::from_hms_nano_opt(hour, min, sec, nanos)?;
     let ndt = NaiveDateTime::new(date, time);
     let ts = Local
@@ -559,6 +590,10 @@ fn parse_logcat_json_str(raw: &str) -> Result<(Option<LogcatFileMetadata>, Vec<L
 /// 参数 `path` 为 `.logcat` 文件路径；返回 `(metadata, entries)` 元组。
 /// 注意点：导入时会重新执行崩溃与堆栈识别，并优先读取 `application_id` 再回退到 `package_name`。
 pub fn import_logcat_json(path: &Path) -> Result<(Option<LogcatFileMetadata>, Vec<LogEntry>), String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("Failed to stat file: {e}"))?;
+    if meta.len() > MAX_IMPORT_FILE_BYTES {
+        return Err("Logcat file is too large (> 256 MB)".to_string());
+    }
     let raw = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {e}"))?;
     parse_logcat_json_str(&raw)
 }
@@ -664,5 +699,41 @@ mod tests {
         assert_eq!(e7.len(), 1);
         assert_eq!(e7[0].level, LogLevel::Info);
         assert_eq!(e7[0].message, "custom plaintext line");
+    }
+
+    /// 回归测试：含空格 Tag 的纯文本日志经 `export_plain_text` 导出后再导入可正确还原。
+    #[test]
+    fn test_plain_text_export_reimport_with_spaced_tag() {
+        let path = std::env::temp_dir().join(format!(
+            "logcat_studio_spaced_tag_{}.txt",
+            std::process::id()
+        ));
+        let entry = LogEntry {
+            id: 1,
+            entry_type: EntryType::Log,
+            timestamp_sec: 1_700_000_000,
+            timestamp_nanos: 123_000_000,
+            pid: 55,
+            tid: 66,
+            uid: None,
+            level: LogLevel::Error,
+            tag: "Android Runtime".into(),
+            package_name: "com.demo.app".into(),
+            process_name: "com.demo.app".into(),
+            message: "boom".into(),
+            is_crash: false,
+            is_stacktrace: false,
+            line_count: 1,
+            buffer: String::new(),
+        };
+        export_plain_text(&path, &[&entry]).unwrap();
+        let (_, imported) = import_logcat_auto(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].tag, "Android Runtime");
+        assert_eq!(imported[0].package_name, "com.demo.app");
+        assert_eq!(imported[0].pid, 55);
+        assert_eq!(imported[0].tid, 66);
+        assert_eq!(imported[0].message, "boom");
     }
 }
