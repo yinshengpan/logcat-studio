@@ -8,8 +8,14 @@
  * 4. 在右侧滚动条轨道绘制 Error/Warn 及查找命中（Find）标记 Canvas，支持点击直达；
  * 5. 支持多行选择（Shift+点击）、Cmd/Ctrl+C 批量复制、JSON 负载快速预览、堆栈源码链接跳转外部编辑器、R8 Retrace 还原、应用调试右键菜单与多窗格时间轴同步。
  */
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  getPaneSlice,
+  isNoMappingError,
+  processDebugAction,
+  retraceText,
+  type ProcessDebugAction,
+} from "../api/tauri";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown } from "lucide-react";
 import {
@@ -27,8 +33,10 @@ import {
 import { I18nMessages } from "../i18n";
 import { copyText } from "../utils/clipboard";
 import { splitHighlightMatches } from "../utils/findHighlight";
-import { setPackageFilterQuery } from "../utils/querySyntax";
 import { extractPackageHint, openStackLocation, STACK_LINK_RE } from "../utils/stackLink";
+import { useViewportSlices } from "../hooks/useViewportSlices";
+import { LogRulerCanvas } from "./LogRulerCanvas";
+import { LogContextMenu, type ContextMenuState } from "./LogContextMenu";
 import { ConfirmModal } from "./modals/ConfirmModal";
 import {
   extractFirstJsonPayload,
@@ -148,19 +156,6 @@ interface LogViewportProps {
   hasQuery?: boolean;
 }
 
-/** 右键上下文菜单定位及关联日志行信息 */
-interface ContextMenuState {
-  x: number;
-  y: number;
-  entry: LogEntry;
-  rowIndex: number;
-}
-
-/** 单次向后端请求日志切片的行数批次大小 */
-const SLICE_BATCH = 80;
-/** 前端行缓存最大条数上限，避免长时间滚动大日志时内存无限增长 */
-const MAX_CACHE_ENTRIES = 2400;
-
 /** 日志虚拟滚动视口组件 */
 export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   t,
@@ -220,25 +215,12 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   const viewportWrapperRef = useRef<HTMLDivElement>(null);
   const scrollParentRef = useRef<HTMLDivElement>(null);
   const colHeaderRef = useRef<HTMLDivElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  /** 行渲染缓存：filteredIndex -> DisplayRow */
-  const cacheRef = useRef<Map<number, DisplayRow>>(new Map());
-  /** 记录正在请求中的切片起始偏移量，避免同一批次重复发起 IPC 请求 */
-  const inflightRef = useRef<Set<number>>(new Set());
-  /** 保存最新的 cacheResetKey，供异步回调比对以丢弃过期响应 */
-  const cacheResetKeyRef = useRef(cacheResetKey);
-  cacheResetKeyRef.current = cacheResetKey;
-
-  /** 用于在切片加载完成或需要重绘、驱动下一轮缺失切片检查时触发刷新（合并避免双 tick 冗余 effect） */
-  const [renderTick, setRenderTick] = useState(0);
   /** 多行选区的起始锚点行索引与结束行索引（同步维护 ref 以支持高速 Shift+↑/↓ 连按） */
   const [selAnchor, setSelAnchor] = useState<number | null>(null);
   const [selEnd, setSelEnd] = useState<number | null>(null);
   const anchorIdxRef = useRef<number | null>(null);
   const activeIdxRef = useRef<number | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
-  const contextMenuRef = useRef<HTMLDivElement>(null);
-  const [contextMenuPos, setContextMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [confirmState, setConfirmState] = useState<{
     action: "clear_data" | "clear_data_restart";
     label: string;
@@ -250,21 +232,9 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   const suppressSyncUntilRef = useRef<number>(0);
   /** 上一次发出时间轴锚点广播的时间戳，用于 80ms 节流 */
   const lastSyncEmitRef = useRef<number>(0);
-  const prevResetKeyRef = useRef(cacheResetKey);
-  /** 累计前部淘汰偏移量（用于与异步 get_pane_slice 响应对齐，避免淘汰期间旧切片写错下标） */
-  const evictionEpochRef = useRef(0);
-  /** 单调递增缓存代次（每次全量清空 cacheRef 均 +1，永不归零，彻底修复折叠态 u32::MAX 淘汰竞态） */
-  const cacheGenerationRef = useRef(0);
-  /** 记录已应用到 cacheRef 的最近一次 (evalVersion, cacheResetKey)，保证 StrictMode 双执行幂等 */
-  const lastAppliedSyncRef = useRef<{ evalVersion: number; resetKey: string }>({
-    evalVersion: -1,
-    resetKey: "",
-  });
   /** 活跃列宽拖拽监听器清理函数（组件卸载时自动释放） */
   const colResizeCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => colResizeCleanupRef.current?.(), []);
-  /** 待在 effect 中同步应用的缓存复位/选区前移指令，避免在 useMemo 渲染阶段调用 setState */
-  const pendingSelShiftRef = useRef<{ reset: boolean; evict: number }>({ reset: false, evict: 0 });
 
   /** 规范化后的当前选中行闭区间 [start, end] */
   const selectedRange = useMemo(() => {
@@ -276,60 +246,12 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     };
   }, [selAnchor, selEnd]);
 
-  // 在虚拟列表渲染之前，幂等完成缓存重置/前部淘汰索引偏移以及尾部热数据直填（避免 StrictMode 双执行错位）
-  useMemo(() => {
-    const alreadyApplied =
-      lastAppliedSyncRef.current.evalVersion === evalVersion &&
-      lastAppliedSyncRef.current.resetKey === cacheResetKey;
-    if (!alreadyApplied) {
-      lastAppliedSyncRef.current = { evalVersion, resetKey: cacheResetKey };
-      if (prevResetKeyRef.current !== cacheResetKey) {
-        prevResetKeyRef.current = cacheResetKey;
-        evictionEpochRef.current = 0;
-        cacheGenerationRef.current += 1;
-        cacheRef.current.clear();
-        inflightRef.current.clear();
-        pendingSelShiftRef.current = { reset: true, evict: 0 };
-      } else if (frontEvicted > 1_000_000_000) {
-        // 超大值哨兵代表全量失效（如折叠态淘汰 / age 重建 / 缓冲区重建），递增单调代次使在途切片全部作废
-        evictionEpochRef.current = 0;
-        cacheGenerationRef.current += 1;
-        cacheRef.current.clear();
-        inflightRef.current.clear();
-        pendingSelShiftRef.current = { reset: true, evict: 0 };
-      } else if (frontEvicted > 0 && cacheRef.current.size > 0) {
-        // 环形缓冲区头部淘汰了 frontEvicted 行，将现有缓存键同步前移对齐
-        evictionEpochRef.current += frontEvicted;
-        const shifted = new Map<number, DisplayRow>();
-        cacheRef.current.forEach((val, idx) => {
-          if (idx >= frontEvicted) {
-            shifted.set(idx - frontEvicted, val);
-          }
-        });
-        cacheRef.current = shifted;
-        pendingSelShiftRef.current = { reset: false, evict: frontEvicted };
-      } else if (frontEvicted > 0) {
-        evictionEpochRef.current += frontEvicted;
-        pendingSelShiftRef.current = { reset: false, evict: frontEvicted };
-      } else {
-        pendingSelShiftRef.current = { reset: false, evict: 0 };
-      }
-    }
-    for (let i = 0; i < tailEntries.length; i++) {
-      cacheRef.current.set(tailStartIndex + i, tailEntries[i]);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [evalVersion, cacheResetKey]);
-
-  // 将选区复位/前移移入 effect，严格遵循 React 渲染纯度约束
-  useEffect(() => {
-    const pending = pendingSelShiftRef.current;
+  const handleSelectionShift = useCallback((pending: { reset: boolean; evict: number }) => {
     if (pending.reset) {
       anchorIdxRef.current = null;
       activeIdxRef.current = null;
       setSelAnchor(null);
       setSelEnd(null);
-      pendingSelShiftRef.current = { reset: false, evict: 0 };
     } else if (pending.evict > 0) {
       const evict = pending.evict;
       anchorIdxRef.current =
@@ -342,15 +264,14 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           : null;
       setSelAnchor(anchorIdxRef.current);
       setSelEnd(activeIdxRef.current);
-      pendingSelShiftRef.current = { reset: false, evict: 0 };
     }
-  }, [evalVersion, cacheResetKey]);
+  }, []);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 1700);
-  };
+  }, []);
   useEffect(
     () => () => {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
@@ -377,96 +298,20 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       ? `${virtualItems[0].index}-${virtualItems[virtualItems.length - 1].index}`
       : "";
 
-  // 当浏览大量历史日志导致 cacheRef 超过 MAX_CACHE_ENTRIES 时，保留当前可见窗口前后 900 行并裁剪其余缓存
-  useEffect(() => {
-    if (cacheRef.current.size <= MAX_CACHE_ENTRIES || virtualItems.length === 0) return;
-    const visStart = virtualItems[0].index;
-    const visEnd = virtualItems[virtualItems.length - 1].index;
-    const keepMin = Math.max(0, visStart - 900);
-    const keepMax = visEnd + 900;
-    for (const key of cacheRef.current.keys()) {
-      if (key < keepMin || key > keepMax) {
-        cacheRef.current.delete(key);
-      }
-      if (cacheRef.current.size <= MAX_CACHE_ENTRIES - 400) break;
-    }
-  }, [visKey]);
-
-  // 按 SLICE_BATCH 对齐计算可见区及其附近缺失的批次，向后端异步预取切片
-  useEffect(() => {
-    if (!streamKey || filteredCount === 0 || virtualItems.length === 0) return;
-    const first = virtualItems[0].index;
-    const last = virtualItems[virtualItems.length - 1].index;
-    const rangeStart = Math.max(0, Math.floor(first / SLICE_BATCH) * SLICE_BATCH);
-    const rangeEnd = Math.min(
-      filteredCount - 1,
-      Math.floor((last + SLICE_BATCH) / SLICE_BATCH) * SLICE_BATCH
-    );
-
-    const blocksToFetch: number[] = [];
-    for (let base = rangeStart; base <= rangeEnd; base += SLICE_BATCH) {
-      let missing = false;
-      const limit = Math.min(SLICE_BATCH, filteredCount - base);
-      for (let i = 0; i < limit; i++) {
-        if (!cacheRef.current.has(base + i)) {
-          missing = true;
-          break;
-        }
-      }
-      if (missing && !inflightRef.current.has(base)) {
-        blocksToFetch.push(base);
-      }
-    }
-
-    if (blocksToFetch.length === 0) return;
-
-    const capturedResetKey = cacheResetKey;
-    const capturedGen = cacheGenerationRef.current;
-    const capturedEvictionEpoch = evictionEpochRef.current;
-    for (const base of blocksToFetch) {
-      inflightRef.current.add(base);
-      invoke<DisplayRow[]>("get_pane_slice", {
-        paneId,
-        streamKey,
-        offset: base,
-        limit: SLICE_BATCH,
-      })
-        .then((rows) => {
-          // 若期间发生重置/折叠态淘汰/age 重建（代次改变），丢弃旧响应以防污染当前缓存
-          if (
-            capturedResetKey !== cacheResetKeyRef.current ||
-            capturedGen !== cacheGenerationRef.current
-          ) {
-            return;
-          }
-          const evictDelta = evictionEpochRef.current - capturedEvictionEpoch;
-          if (evictDelta < 0) return;
-          let wrote = false;
-          rows.forEach((row, idx) => {
-            const targetIdx = base + idx - evictDelta;
-            if (targetIdx >= 0) {
-              cacheRef.current.set(targetIdx, row);
-              wrote = true;
-            }
-          });
-          if (wrote || evictDelta > 0) {
-            setRenderTick((t) => t + 1);
-          }
-        })
-        .catch(() => {
-          // 忽略瞬时 IPC 错误，避免触发 renderTick 死循环重试
-        })
-        .finally(() => {
-          if (
-            capturedGen === cacheGenerationRef.current &&
-            capturedResetKey === cacheResetKeyRef.current
-          ) {
-            inflightRef.current.delete(base);
-          }
-        });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visKey, filteredCount, streamKey, paneId, cacheResetKey, evalVersion, renderTick]);
+  // 必须在 useVirtualizer 之后、JSX 读取 cacheRef 之前调用，保证同步 useMemo 先完成重置/淘汰/尾填
+  const { cacheRef, renderTick } = useViewportSlices({
+    paneId,
+    streamKey,
+    filteredCount,
+    frontEvicted,
+    tailStartIndex,
+    tailEntries,
+    cacheResetKey,
+    evalVersion,
+    virtualItems,
+    visKey,
+    onSelectionShift: handleSelectionShift,
+  });
 
   // 开启自动滚动时，随日志数量及每次新评估批次（环形缓冲区满后淘汰 1 条新增 1 条时 filteredCount 不变）自动贴底
   useEffect(() => {
@@ -509,7 +354,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
 
     if (!allCached) {
       try {
-        const fetched = await invoke<DisplayRow[]>("get_pane_slice", {
+        const fetched = await getPaneSlice({
           paneId,
           streamKey,
           offset: start,
@@ -689,107 +534,6 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     }
   }, [autoScroll, isPaused, filteredCount, onAutoScrollChange, onTimelineAnchor, virtualizer]);
 
-  // 点击页面其他区域或按 Esc 时关闭右键菜单
-  useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setContextMenu(null);
-      }
-    };
-    window.addEventListener("mousedown", close);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      window.removeEventListener("mousedown", close);
-      window.removeEventListener("keydown", onKey, true);
-    };
-  }, [contextMenu]);
-
-  // 基于右键菜单真实渲染尺寸动态贴边钳制，彻底避免靠近窗口底部/右侧时被截断
-  useLayoutEffect(() => {
-    if (!contextMenu) {
-      setContextMenuPos(null);
-      return;
-    }
-    const el = contextMenuRef.current;
-    const w = el?.offsetWidth ?? 260;
-    const h = el?.offsetHeight ?? 420;
-    const left = Math.max(6, Math.min(contextMenu.x, window.innerWidth - w - 6));
-    const top = Math.max(6, Math.min(contextMenu.y, window.innerHeight - h - 6));
-    setContextMenuPos({ left, top });
-  }, [contextMenu]);
-
-  // 缓存右侧滚动条轨道标记配色（仅在主题/配色变化时读取一次 CSS 变量，避免每批日志流强制样式重算）
-  const markerColorsRef = useRef({
-    error: "#f75464",
-    warn: "#e2a83b",
-    find: "#56a8f5",
-    bookmark: "#38bdf8",
-  });
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const styles = getComputedStyle(canvas);
-    markerColorsRef.current = {
-      error: styles.getPropertyValue("--marker-error").trim() || "#f75464",
-      warn: styles.getPropertyValue("--marker-warn").trim() || "#e2a83b",
-      find: styles.getPropertyValue("--marker-find").trim() || "#56a8f5",
-      bookmark: styles.getPropertyValue("--marker-bookmark").trim() || "#38bdf8",
-    };
-  }, [colors]);
-
-  // 在右侧滚动条轨道 Canvas 上绘制 Error/Warn 标记线、书签和页内查找命中位置，并监听容器缩放重绘
-  const drawMarkers = useCallback(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-    canvas.height = Math.max(1, Math.floor(rect.height * dpr));
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, rect.width, rect.height);
-    if (filteredCount <= 0) return;
-
-    const { error: errorColor, warn: warnColor, find: findColor, bookmark: bookmarkColor } =
-      markerColorsRef.current;
-
-    const h = rect.height;
-    for (const m of markers) {
-      const y = (m.filteredIndex / filteredCount) * h;
-      ctx.fillStyle = m.level >= 4 ? errorColor : warnColor;
-      ctx.fillRect(1, Math.floor(y), rect.width - 2, 2);
-    }
-    for (const idx of findHitIndices) {
-      const y = (idx / filteredCount) * h;
-      ctx.fillStyle = findColor;
-      ctx.fillRect(0, Math.floor(y), 4, 2);
-    }
-    if (bookmarkIndices.length > 0) {
-      ctx.fillStyle = bookmarkColor;
-      for (const idx of bookmarkIndices) {
-        const y = (idx / filteredCount) * h;
-        ctx.fillRect(0, Math.floor(y), rect.width, 3);
-      }
-    }
-  }, [markers, findHitIndices, filteredCount, bookmarkIndices, colors]);
-
-  useEffect(() => {
-    drawMarkers();
-  }, [drawMarkers]);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => drawMarkers());
-    ro.observe(canvas);
-    return () => ro.disconnect();
-  }, [drawMarkers]);
-
   /** 编译用于高亮页内查找命中的正则表达式（不额外包捕获组，配合 splitHighlightMatches 使用 exec） */
   const findRegexCompiled = useMemo(() => {
     if (!findQuery) return null;
@@ -924,24 +668,15 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   const tsWidthChars = formatting.timestampFormat === "datetime" ? 23 : 12;
   const pidWidthChars = formatting.showTid ? 11 : 5;
 
-  type ProcessAction =
-    | "force_stop"
-    | "restart"
-    | "clear_data"
-    | "clear_data_restart"
-    | "revoke_permissions"
-    | "revoke_permissions_restart"
-    | "grant_permissions";
-
   /** 真正调用后端执行应用调试操作 */
   const executeProcessAction = async (
-    action: ProcessAction,
+    action: ProcessDebugAction,
     label: string,
     pkg: string
   ) => {
     if (!isLiveDeviceOnline || !deviceSerial) return;
     try {
-      const res = await invoke<string>("process_debug_action", {
+      const res = await processDebugAction({
         serial: deviceSerial,
         action,
         packageName: pkg || null,
@@ -958,7 +693,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
 
   /** 执行右键菜单中的在线设备应用调试命令（强停、重启、清数据、授/撤权限），高危操作弹主题化确认框 */
   const runProcessAction = async (
-    action: ProcessAction,
+    action: ProcessDebugAction,
     label: string,
     pkg: string
   ) => {
@@ -970,6 +705,30 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     }
     await executeProcessAction(action, label, pkg);
   };
+
+  const handleRulerJump = useCallback(
+    (targetIdx: number) => {
+      onAutoScrollChange(false);
+      virtualizer.scrollToIndex(targetIdx, { align: "center" });
+    },
+    [onAutoScrollChange, virtualizer]
+  );
+
+  const handleCloseContextMenu = useCallback(() => setContextMenu(null), []);
+
+  const handleRetraceFromMenu = useCallback(
+    async (msg: string) => {
+      try {
+        const res = await retraceText(msg);
+        onOpenRetraceModal(res);
+      } catch (e) {
+        showToast(
+          isNoMappingError(e) ? t.retraceNoMapping : t.toastActionFailed(String(e))
+        );
+      }
+    },
+    [onOpenRetraceModal, showToast, t]
+  );
 
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
@@ -1363,19 +1122,15 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           )}
         </div>
 
-        {/* 右侧边缘 Error / Warn / Find 定位标记轨道 */}
-        <canvas
-          ref={canvasRef}
-          className="marker-track"
+        {/* 右键边缘 Error / Warn / Find 定位标记轨道 */}
+        <LogRulerCanvas
+          filteredCount={filteredCount}
+          markers={markers}
+          findHitIndices={findHitIndices}
+          bookmarkIndices={bookmarkIndices}
+          colors={colors}
           title={t.clickMarkerTip}
-          onClick={(e) => {
-            if (filteredCount <= 0) return;
-            const rect = e.currentTarget.getBoundingClientRect();
-            const ratio = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-            const targetIdx = Math.floor(ratio * filteredCount);
-            onAutoScrollChange(false);
-            virtualizer.scrollToIndex(targetIdx, { align: "center" });
-          }}
+          onJumpToIndex={handleRulerJump}
         />
 
         {/* 上滑查看历史或暂停时悬浮于右下角的「回到底部 / N 条新日志」胶囊按钮 */}
@@ -1436,340 +1191,34 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           />
         )}
 
-        {/* 右键上下文菜单（多行复制、Retrace、Tag/包名筛选与别名绑定、应用进程调试、折叠规则、JSON、时间轴同步） */}
+        {/* 右键上下文菜单（Portal + 无障碍键盘导航） */}
         {contextMenu && (
-          <div
-            ref={contextMenuRef}
-            className="popup-menu"
-            style={{
-              left: contextMenuPos?.left ?? contextMenu.x,
-              top: contextMenuPos?.top ?? contextMenu.y,
-              visibility: contextMenuPos ? "visible" : "hidden",
-              width: 260,
-              maxHeight: "calc(100vh - 16px)",
-            }}
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            {selectedRange && selectedRange.end > selectedRange.start && (
-              <>
-                <div
-                  className="popup-item"
-                  style={{ fontWeight: 600, color: "var(--accent)" }}
-                  onClick={() => {
-                    copySelectedRows();
-                    setContextMenu(null);
-                  }}
-                >
-                  {t.ctxCopySelected(selectedRange.end - selectedRange.start + 1)}
-                </div>
-                <div className="popup-divider" />
-              </>
-            )}
-
-            {(contextMenu.entry.isStacktrace || contextMenu.entry.isCrash) && (
-              <>
-                <div
-                  className="popup-item"
-                  onClick={async () => {
-                    const msg = contextMenu.entry.message;
-                    setContextMenu(null);
-                    try {
-                      const res = await invoke<string>("retrace_text", { text: msg });
-                      onOpenRetraceModal(res);
-                    } catch (e) {
-                      showToast(
-                        String(e).includes("NO_MAPPING")
-                          ? t.retraceNoMapping
-                          : t.toastActionFailed(String(e))
-                      );
-                    }
-                  }}
-                >
-                  {t.ctxRetrace}
-                </div>
-                <div className="popup-divider" />
-              </>
-            )}
-
-            {contextMenu.entry.tag && (
-              <>
-                <div
-                  className="popup-item"
-                  onClick={() => {
-                    const tagVal = /\s/.test(contextMenu.entry.tag)
-                      ? `"${contextMenu.entry.tag}"`
-                      : contextMenu.entry.tag;
-                    onUpdateQuery((q) => (q ? `${q.trim()} tag=:${tagVal}` : `tag=:${tagVal}`));
-                    setContextMenu(null);
-                  }}
-                >
-                  {t.ctxFilterTag(contextMenu.entry.tag)}
-                </div>
-                <div
-                  className="popup-item"
-                  onClick={() => {
-                    const tagVal = /\s/.test(contextMenu.entry.tag)
-                      ? `"${contextMenu.entry.tag}"`
-                      : contextMenu.entry.tag;
-                    onUpdateQuery((q) => (q ? `${q.trim()} -tag=:${tagVal}` : `-tag=:${tagVal}`));
-                    setContextMenu(null);
-                  }}
-                >
-                  {t.ctxIgnoreTag(contextMenu.entry.tag)}
-                </div>
-              </>
-            )}
-
-            {contextMenu.entry.pid > 0 && (
-              <div
-                className="popup-item"
-                onClick={() => {
-                  const pid = contextMenu.entry.pid;
-                  onUpdateQuery((q) => (q.trim() ? `${q.trim()} pid:${pid}` : `pid:${pid}`));
-                  setContextMenu(null);
-                }}
-              >
-                {t.ctxFilterPid(contextMenu.entry.pid)}
-              </div>
-            )}
-
-            {(contextMenu.entry.packageName || contextMenu.entry.processName) && (
-              <>
-                <div
-                  className="popup-item"
-                  onClick={() => {
-                    const p = contextMenu.entry.packageName || contextMenu.entry.processName;
-                    onUpdateQuery((q) => setPackageFilterQuery(q, p));
-                    setContextMenu(null);
-                  }}
-                >
-                  {t.ctxFilterPkg}
-                </div>
-                <div
-                  className="popup-item"
-                  onClick={() => {
-                    const p = contextMenu.entry.packageName || contextMenu.entry.processName;
-                    onUpdateQuery((q) => (q ? `${q.trim()} -package:${p}` : `-package:${p}`));
-                    setContextMenu(null);
-                  }}
-                >
-                  {t.ctxIgnorePkg}
-                </div>
-                <div className="popup-divider" />
-                <div
-                  style={{
-                    padding: "3px 8px",
-                    fontSize: 11,
-                    color: "var(--text-secondary)",
-                  }}
-                >
-                  {t.ctxBindPkgTitle(contextMenu.entry.packageName || contextMenu.entry.processName)}
-                </div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 4, padding: "2px 8px 6px" }}>
-                  {Object.keys(aliases).map((aliasKey) => (
-                    <button
-                      key={aliasKey}
-                      className="alias-chip active"
-                      onClick={() => {
-                        const p =
-                          contextMenu.entry.packageName || contextMenu.entry.processName;
-                        onBindPackageToAlias(aliasKey, p);
-                        showToast(t.toastBoundAlias(p, aliasKey));
-                        setContextMenu(null);
-                      }}
-                    >
-                      package:{aliasKey}
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
-
-            {isLiveDeviceOnline &&
-              (Boolean(contextMenu.entry.packageName || contextMenu.entry.processName) ||
-                contextMenu.entry.pid > 0) && (() => {
-                const rawPkg =
-                  contextMenu.entry.packageName || contextMenu.entry.processName || "";
-                const basePkg = rawPkg.split(":")[0].trim();
-                const hasValidPkg = basePkg.includes(".");
-                if (!hasValidPkg) return null;
-                const items: { action: ProcessAction; label: string; danger?: boolean }[] = [
-                  { action: "force_stop", label: t.actForceStop },
-                  { action: "restart", label: t.actRestart },
-                  { action: "clear_data", label: t.actClearData, danger: true },
-                  { action: "clear_data_restart", label: t.actClearDataRestart, danger: true },
-                  { action: "grant_permissions", label: t.actGrantPerms },
-                  { action: "revoke_permissions", label: t.actRevokePerms },
-                  { action: "revoke_permissions_restart", label: t.actRevokePermsRestart },
-                ];
-                return (
-                  <>
-                    <div className="popup-divider" />
-                    <div
-                      style={{ padding: "3px 8px", fontSize: 11, color: "var(--text-secondary)" }}
-                    >
-                      {t.ctxAppActionsTitle(basePkg)}
-                    </div>
-                    {items.map((it) => (
-                      <div
-                        key={it.action}
-                        className={`popup-item ${it.danger ? "danger" : ""}`}
-                        onClick={() => runProcessAction(it.action, it.label, basePkg)}
-                      >
-                        {it.label}
-                      </div>
-                    ))}
-                  </>
-                );
-              })()}
-
-            <div className="popup-divider" />
-
-            {contextMenu.entry.tag && (
-              <div
-                className="popup-item"
-                onClick={() => {
-                  onAddFoldRule({
-                    id: `fold-${Date.now()}`,
-                    kind: "tag",
-                    pattern: contextMenu.entry.tag,
-                    enabled: true,
-                  });
-                  showToast(t.toastFoldingTag(contextMenu.entry.tag));
-                  setContextMenu(null);
-                }}
-              >
-                {t.ctxFoldLikeThis(contextMenu.entry.tag)}
-              </div>
-            )}
-
-            {(() => {
-              const payload = getCachedJsonPayload(streamKey, contextMenu.entry);
-              if (!payload) return null;
-              return (
-                <div
-                  className="popup-item"
-                  onClick={() => {
-                    onOpenJsonModal(payload);
-                    setContextMenu(null);
-                  }}
-                >
-                  {t.ctxInspectJson}
-                </div>
-              );
-            })()}
-
-            <div className="popup-divider" />
-
-            {onToggleBookmark && (
-              <div
-                className="popup-item"
-                onClick={() => {
-                  onToggleBookmark(contextMenu.entry.id);
-                  setContextMenu(null);
-                }}
-              >
-                {bookmarkSet.has(contextMenu.entry.id)
-                  ? t.ctxRemoveBookmark
-                  : t.ctxToggleBookmark}
-              </div>
-            )}
-            {onClearBookmarks && bookmarkedIds.length > 0 && (
-              <div
-                className="popup-item"
-                onClick={() => {
-                  onClearBookmarks();
-                  setContextMenu(null);
-                }}
-              >
-                {t.ctxClearBookmarks(bookmarkedIds.length)}
-              </div>
-            )}
-
-            <div
-              className="popup-item"
-              onClick={() => {
-                const ts = contextMenu.entry.timestampSec;
-                onUpdateQuery((q) => (q ? `${q.trim()} from:${ts}` : `from:${ts}`));
-                setContextMenu(null);
-              }}
-            >
-              {t.ctxTimeFrom}
-            </div>
-            <div
-              className="popup-item"
-              onClick={() => {
-                const ts = contextMenu.entry.timestampSec;
-                onUpdateQuery((q) => (q ? `${q.trim()} to:${ts}` : `to:${ts}`));
-                setContextMenu(null);
-              }}
-            >
-              {t.ctxTimeTo}
-            </div>
-            <div
-              className="popup-item"
-              onClick={() => {
-                const ts = contextMenu.entry.timestampSec;
-                onUpdateQuery((q) =>
-                  q ? `${q.trim()} from:${ts - 5} to:${ts + 5}` : `from:${ts - 5} to:${ts + 5}`
-                );
-                setContextMenu(null);
-              }}
-            >
-              {t.ctxTimeAround}
-            </div>
-
-            <div className="popup-divider" />
-
-            <div
-              className="popup-item"
-              onClick={() => {
-                copyText(contextMenu.entry.message).catch(() => {});
-                showToast(t.toastCopiedMsg);
-                setContextMenu(null);
-              }}
-            >
-              {t.ctxCopyMsg}
-            </div>
-            <div
-              className="popup-item"
-              onClick={() => {
-                copyText(formatLogEntryAsText(contextMenu.entry, formatting)).catch(() => {});
-                showToast(t.toastCopiedLine);
-                setContextMenu(null);
-              }}
-            >
-              {t.ctxCopyLine}
-            </div>
-            <div className="popup-divider" />
-            <div
-              className="popup-item"
-              onClick={() => {
-                onClearView();
-                setContextMenu(null);
-              }}
-            >
-              {t.ctxClearLogcat}
-            </div>
-            {canSyncTimeline && onSyncAllToTimestamp && (
-              <>
-                <div className="popup-divider" />
-                <div
-                  className="popup-item"
-                  onClick={() => {
-                    onSyncAllToTimestamp(
-                      contextMenu.entry.timestampSec,
-                      contextMenu.entry.timestampNanos
-                    );
-                    showToast(t.toastTimelineSynced);
-                    setContextMenu(null);
-                  }}
-                >
-                  {t.ctxSyncTimeline}
-                </div>
-              </>
-            )}
-          </div>
+          <LogContextMenu
+            menu={contextMenu}
+            t={t}
+            formatting={formatting}
+            selectedCount={selectedRange ? selectedRange.end - selectedRange.start + 1 : 0}
+            aliases={aliases}
+            isLiveDeviceOnline={isLiveDeviceOnline}
+            isBookmarked={bookmarkSet.has(contextMenu.entry.id)}
+            bookmarkCount={bookmarkedIds.length}
+            jsonPayload={getCachedJsonPayload(streamKey, contextMenu.entry)}
+            canSyncTimeline={canSyncTimeline}
+            returnFocusToRef={viewportWrapperRef}
+            onClose={handleCloseContextMenu}
+            onCopySelected={copySelectedRows}
+            onRetrace={handleRetraceFromMenu}
+            onUpdateQuery={onUpdateQuery}
+            onBindPackageToAlias={onBindPackageToAlias}
+            onRunProcessAction={runProcessAction}
+            onAddFoldRule={onAddFoldRule}
+            onOpenJsonModal={onOpenJsonModal}
+            onToggleBookmark={onToggleBookmark}
+            onClearBookmarks={onClearBookmarks}
+            onClearView={onClearView}
+            onSyncAllToTimestamp={onSyncAllToTimestamp}
+            onShowToast={showToast}
+          />
         )}
       </div>
     </div>

@@ -2,10 +2,11 @@
  * @file 格式化 JSON 预览弹窗组件。
  * 用于展示从日志消息中提取并格式化后的 JSON 字符串或还原后的堆栈详情，支持一键复制。
  */
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { Copy, X } from "lucide-react";
 import { I18nMessages } from "../../i18n";
 import { copyText } from "../../utils/clipboard";
+import { useFocusTrap } from "../../hooks/useFocusTrap";
 
 /** JsonViewerModal 组件的入参定义。 */
 interface JsonViewerModalProps {
@@ -33,6 +34,9 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
   title,
   onClose,
 }) => {
+  const titleId = useId();
+  const cardRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(cardRef, true);
   // 标记是否刚刚完成复制，用于短暂切换按钮反馈文案（挂载生命周期内安全清理定时器）
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
@@ -46,16 +50,25 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div
+        ref={cardRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
         className="modal-card wide"
         onMouseDown={(e) => e.stopPropagation()}
       >
         {/* 弹窗标题栏 */}
         <div className="modal-header">
-          <span>{title ?? t.jsonModalTitle}</span>
-          <button className="icon-btn" title={t.close} onClick={onClose}>
-            <X size={15} />
+          <span id={titleId}>{title ?? t.jsonModalTitle}</span>
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.close}
+            aria-label={t.close}
+            onClick={onClose}
+          >
+            <X size={15} aria-hidden="true" />
           </button>
         </div>
         {/* 等宽文本内容预览区 */}
@@ -80,6 +93,7 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
         {/* 底部操作按钮：复制与关闭 */}
         <div className="modal-footer">
           <button
+            type="button"
             className="ij-btn primary"
             onClick={async () => {
               try {
@@ -97,7 +111,7 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
           >
             <Copy size={13} /> {copied ? t.copiedBtn : t.copyContent}
           </button>
-          <button className="ij-btn" onClick={onClose}>
+          <button type="button" className="ij-btn" onClick={onClose}>
             {t.close}
           </button>
         </div>

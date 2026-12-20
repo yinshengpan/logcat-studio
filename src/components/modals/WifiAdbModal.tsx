@@ -2,18 +2,19 @@
  * @file Wi-Fi ADB 无线连接与配对弹窗组件。
  * 支持通过 `adb connect` 直接连接已开启无线调试端口的设备，以及 Android 11+ 的 `adb pair` 配对码配对流程。
  */
-import React, { useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import React, { useEffect, useId, useRef, useState } from "react";
+import {
+  listMdnsDevices,
+  switchUsbToWifi,
+  wifiAdbConnect,
+  wifiAdbPair,
+  type MdnsService,
+} from "../../api/tauri";
 import { RefreshCw, X } from "lucide-react";
 import { DeviceInfo } from "../../types";
 import { I18nMessages } from "../../i18n";
 import { extractConnectedWifiSerial } from "../../utils/querySyntax";
-
-interface MdnsService {
-  name: string;
-  serviceType: string;
-  address: string;
-}
+import { useFocusTrap } from "../../hooks/useFocusTrap";
 
 /** WifiAdbModal 组件的入参定义。 */
 interface WifiAdbModalProps {
@@ -36,6 +37,9 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
   onSelectDevice,
   onClose,
 }) => {
+  const titleId = useId();
+  const cardRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(cardRef, true);
   // 默认预填常见局域网网段前缀，减少用户手动输入 IP 时的击键次数
   const [connectAddr, setConnectAddr] = useState("192.168.1.");
   // Android 11+ 无线调试配对地址（IP:配对端口，通常与连接端口不同）
@@ -64,7 +68,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
   const scanMdns = async () => {
     setScanningMdns(true);
     try {
-      const list = await invoke<MdnsService[]>("list_mdns_devices");
+      const list = await listMdnsDevices();
       setMdnsList(list);
     } catch {
       setMdnsList([]);
@@ -82,7 +86,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
     setStatus("");
     setConnectedSerial(null);
     try {
-      const res = await invoke<string>("switch_usb_to_wifi", { serial });
+      const res = await switchUsbToWifi(serial);
       setStatus(res || t.wifiStatusSwitched);
       const matched = extractConnectedWifiSerial(res);
       if (matched) {
@@ -102,7 +106,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
     setStatus("");
     setConnectedSerial(null);
     try {
-      const res = await invoke<string>("wifi_adb_connect", { address: connectAddr });
+      const res = await wifiAdbConnect(connectAddr);
       setStatus(res.trim() || t.wifiStatusConnected);
       const matched = extractConnectedWifiSerial(res);
       if (matched) {
@@ -121,10 +125,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
     setBusy(true);
     setStatus("");
     try {
-      const res = await invoke<string>("wifi_adb_pair", {
-        address: pairAddr,
-        code: pairCode,
-      });
+      const res = await wifiAdbPair(pairAddr, pairCode);
       setStatus(res.trim() || t.wifiStatusPaired);
     } catch (e) {
       setStatus(String(e));
@@ -136,17 +137,26 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div
+        ref={cardRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
         className="modal-card"
         style={{ width: 480 }}
         onMouseDown={(e) => e.stopPropagation()}
       >
         {/* 弹窗标题栏 */}
         <div className="modal-header">
-          <span>{t.wifiModalTitle}</span>
-          <button className="icon-btn" title={t.close} onClick={onClose}>
-            <X size={15} />
+          <span id={titleId}>{t.wifiModalTitle}</span>
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.close}
+            aria-label={t.close}
+            onClick={onClose}
+          >
+            <X size={15} aria-hidden="true" />
           </button>
         </div>
         <div className="modal-body">

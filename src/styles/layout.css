@@ -1,0 +1,885 @@
+/**
+ * @file 应用骨架布局、标签栏、分屏、查询栏、工具栏、弹出菜单、表单控件、状态栏与全局提示。
+ */
+
+/* ==========================================================================
+   3. 顶部标签栏（macOS 采用沉浸式覆盖标题栏，Windows/Linux 为标准顶栏）与通用图标按钮
+   ========================================================================== */
+.app-tabbar {
+  height: 38px;
+  display: flex;
+  align-items: center;
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-subtle);
+  padding-left: 10px;
+  padding-right: 10px;
+  gap: 2px;
+}
+
+.app-tabbar.is-macos {
+  padding-left: 0;
+  padding-right: 0;
+  gap: 0;
+}
+
+.tabbar-drag-region {
+  height: 100%;
+  flex-shrink: 0;
+}
+
+.tabbar-traffic-spacer {
+  width: 78px; /* 为 macOS 左上角红绿灯窗口控制按钮预留安全边距，并保持该区域可拖动窗口 */
+}
+
+.tabbar-drag-handle {
+  width: 24px; /* 标签页溢出横向滚动时，仍在可视区保留固定可拖动区域 */
+}
+
+.tabbar-right-pad {
+  width: 10px;
+}
+
+.tabs-scroll {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.tab-item {
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  max-width: 220px;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  transition: background 0.1s ease;
+}
+
+.tab-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.tab-item.active {
+  background: var(--bg-active-tab);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+  font-weight: 500;
+}
+
+.tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-close {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.6;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+.tab-close:hover {
+  opacity: 1;
+  background: var(--bg-pill);
+}
+
+.icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.icon-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* ==========================================================================
+   4. 主工作区与递归分屏容器（扣除顶栏 38px 与状态栏 24px 高度）
+   ========================================================================== */
+.workspace-root {
+  height: calc(100vh - 38px - 24px);
+  width: 100%;
+  display: flex;
+  overflow: hidden;
+}
+
+.split-container {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.split-divider {
+  background: var(--border-subtle);
+  flex-shrink: 0;
+  transition: background 0.12s;
+}
+.split-divider:hover,
+.split-divider.dragging {
+  background: var(--accent);
+}
+.split-divider.horizontal {
+  width: 3px;
+  cursor: col-resize;
+}
+.split-divider.vertical {
+  height: 3px;
+  cursor: row-resize;
+}
+
+/* ==========================================================================
+   5. 单个 Logcat 窗格与顶部工具条（设备选择、包名别名芯片）
+   ========================================================================== */
+.logcat-pane {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-editor);
+  position: relative;
+}
+
+.logcat-pane.split-pane.focused-pane > .pane-header {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.logcat-pane.split-pane:not(.focused-pane) > .pane-header {
+  background: var(--bg-sidebar);
+  color: var(--text-secondary);
+}
+
+.logcat-pane.split-pane:not(.focused-pane) > .pane-header > * {
+  opacity: 0.72;
+  transition: opacity 0.14s ease;
+}
+
+.logcat-pane.split-pane:not(.focused-pane) > .pane-header:hover > * {
+  opacity: 0.92;
+}
+
+.pane-header {
+  height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  transition: box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+.device-select-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ij-select {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+  max-width: 215px;
+  cursor: pointer;
+}
+
+.ij-select:focus {
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-ring);
+}
+
+.alias-pill-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  padding: 2px 4px;
+  height: 26px;
+  max-width: 240px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 1;
+  min-width: 0;
+}
+.alias-pill-group::-webkit-scrollbar {
+  display: none;
+}
+
+.alias-chip {
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.alias-chip:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.alias-chip.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* ==========================================================================
+   6. 语法高亮筛选查询栏（透明真实输入框 + 底层高亮镜像层）
+   ========================================================================== */
+.query-bar-outer {
+  position: relative;
+  flex: 1;
+  min-width: 140px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  padding: 0 4px;
+  gap: 2px;
+}
+
+.query-bar-outer:focus-within {
+  border-color: var(--border-focus);
+}
+
+.query-bar-outer.has-error {
+  border-color: var(--border-error);
+}
+
+.query-error-banner {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 5px;
+  background: #362428;
+  border: 1px solid var(--border-error);
+  box-shadow: var(--shadow-popup);
+  color: #ff808b;
+  font-size: 11.5px;
+  line-height: 1.35;
+  pointer-events: none;
+}
+
+.query-error-banner-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-theme="light"] .query-error-banner {
+  background: #fff0f1;
+  border-color: var(--border-error);
+  color: #b91c2c;
+}
+
+.query-editor-wrap {
+  position: relative;
+  flex: 1;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.query-highlight-layer,
+.query-input-real {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0 4px;
+  margin: 0;
+  border: none;
+  outline: none;
+  font-family: "JetBrains Mono", "SF Mono", "Menlo", "Cascadia Mono", "Consolas", monospace;
+  font-size: 12px;
+  line-height: 24px;
+  letter-spacing: 0;
+  white-space: pre;
+  overflow: hidden;
+}
+
+.query-highlight-layer {
+  pointer-events: none;
+  color: var(--text-primary);
+}
+
+.query-input-real {
+  background: transparent;
+  color: transparent;
+  caret-color: var(--text-primary);
+  user-select: text;
+}
+
+.query-input-real::placeholder {
+  color: var(--text-muted);
+}
+
+.syn-key { color: var(--syn-key); font-weight: 500; }
+.syn-modifier { color: var(--syn-mod); font-weight: 600; }
+.syn-operator { color: var(--syn-op); font-weight: 600; }
+.syn-value { color: var(--syn-val); }
+.syn-alias { color: var(--syn-alias); font-weight: 600; text-decoration: underline dotted; }
+.syn-regex { color: var(--syn-regex); }
+.syn-string { color: var(--syn-str); }
+.syn-name { color: var(--syn-name); font-weight: 600; }
+.syn-plain { color: var(--text-primary); }
+
+.query-count-badge {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 0 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   7. 窗格主体布局：左侧垂直工具栏 + 右侧日志主区域
+   ========================================================================== */
+.pane-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+}
+
+.left-toolbar {
+  width: 32px;
+  background: var(--bg-toolbar);
+  border-right: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 0;
+  gap: 3px;
+  flex-shrink: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.left-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.toolbar-sep {
+  width: 18px;
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 3px 0;
+}
+
+.log-area-col {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+/* ==========================================================================
+   8. 窗格内文本查找栏 (Cmd+F)
+   ========================================================================== */
+.find-bar {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.find-input {
+  height: 22px;
+  width: 240px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+  user-select: text;
+}
+.find-input:focus {
+  border-color: var(--border-focus);
+}
+.find-input.has-error,
+.find-input.has-error:focus {
+  border-color: var(--border-error);
+}
+
+
+.quick-level-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  padding: 2px 3px;
+  height: 26px;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   14. 工具栏角标与非模态崩溃/ANR 汇总抽屉面板
+   ========================================================================== */
+.toolbar-badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  min-width: 11px;
+  height: 11px;
+  padding: 0 2.5px;
+  border-radius: 6px;
+  background: #f75464;
+  color: #ffffff;
+  font-size: 7.5px;
+  font-weight: 600;
+  line-height: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  box-shadow: 0 0 0 1.5px var(--bg-toolbar);
+  pointer-events: none;
+}
+
+/* ==========================================================================
+   11. 悬浮弹出菜单、自动补全候选框与右键上下文菜单
+   ========================================================================== */
+.popup-menu {
+  position: fixed;
+  z-index: 1000;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  box-shadow: var(--shadow-popup);
+  padding: 4px;
+  min-width: 210px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.popup-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 9px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.popup-item:hover,
+.popup-item.highlighted {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.popup-item.disabled {
+  opacity: 0.38;
+  pointer-events: none;
+  cursor: default;
+}
+
+.popup-item.danger {
+  color: #f75464;
+}
+
+.popup-item-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+.popup-divider {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 4px 0;
+}
+
+
+.ij-btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ij-btn:hover {
+  background: var(--bg-hover);
+}
+
+.ij-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+.ij-btn.primary:hover {
+  background: var(--accent-hover);
+}
+.ij-btn.danger {
+  background: #c93b48;
+  border-color: #c93b48;
+  color: #ffffff;
+}
+.ij-btn.danger:hover {
+  background: #dc4654;
+}
+
+.ij-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+  pointer-events: none;
+}
+
+.ij-input {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+  user-select: text;
+}
+.ij-input:focus {
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-ring);
+}
+
+
+.ij-input.has-error {
+  border-color: var(--marker-error);
+}
+
+/* ==========================================================================
+   13. 底部全局状态栏与连接状态指示灯
+   ========================================================================== */
+.app-statusbar {
+  height: 24px;
+  background: var(--bg-toolbar);
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.status-group {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  margin-right: 5px;
+}
+.status-dot.ok { background: #59a869; }
+
+.status-dot.warn { background: var(--marker-warn); }
+.status-dot.err { background: #f75464; }
+.status-dot.file { background: #56a8f5; }
+
+.status-action {
+  cursor: pointer;
+  border-radius: 3px;
+  padding: 0 4px;
+  transition: background 0.1s ease;
+}
+
+.status-action:hover {
+  background: var(--bg-hover);
+}
+
+/* 键盘无障碍焦点环（仅在键盘 Tab 导航时显示，不影响鼠标点击视觉） */
+.icon-btn:focus-visible,
+.ij-btn:focus-visible,
+.alias-chip:focus-visible,
+.tab-item:focus-visible,
+.settings-nav-item:focus-visible,
+.ij-segmented-btn:focus-visible,
+.tool-window-tab:focus-visible,
+.ij-select-trigger:focus-visible,
+.popup-item:focus-visible,
+.device-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* ==========================================================================
+   15. 自绘设备选择器、统一底部 Tool Window、空状态引导与 Balloon 通知
+   ========================================================================== */
+.device-selector-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.ij-select-trigger {
+  height: 26px;
+  max-width: 215px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  outline: none;
+}
+
+.ij-select-trigger:hover {
+  background: var(--bg-hover);
+}
+
+.ij-select-trigger.open,
+.ij-select-trigger:focus-visible {
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-ring);
+}
+
+.device-type-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.device-trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-dropdown {
+  width: 310px;
+  max-width: 85vw;
+  z-index: 1050;
+}
+
+.device-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.device-option:hover,
+.device-option.highlighted {
+  background: var(--accent-soft);
+}
+
+.device-option.selected .device-option-name {
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.device-option-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.device-option-title {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.device-option-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-state-pill {
+  margin-left: 6px;
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: rgba(226, 168, 59, 0.18);
+  color: var(--marker-warn);
+  flex-shrink: 0;
+}
+
+.device-option-sub {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ij-balloon {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent);
+  box-shadow: var(--shadow-popup);
+  font-size: 12px;
+  color: var(--text-primary);
+  max-width: 440px;
+  word-break: break-word;
+  animation: balloon-in 0.14s ease-out;
+}
+
+.ij-tooltip {
+  position: fixed;
+  z-index: 3000;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 340px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popup);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+  animation: tooltip-in 0.1s ease-out;
+}
+
+.ij-tooltip-text {
+  min-width: 0;
+}
+
+.ij-tooltip-kbd {
+  flex-shrink: 0;
+  padding: 0 4px;
+  height: 16px;
+  line-height: 15px;
+  font-size: 10px;
+  border-radius: 3px;
+  background: var(--bg-pill);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: rgba(53, 116, 240, 0.16);
+  border: 3px dashed var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--accent);
+  backdrop-filter: blur(2px);
+}

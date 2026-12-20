@@ -3,7 +3,7 @@
  * 优先尝试浏览器原生 `navigator.clipboard.writeText`，在 Windows WebView2 权限受限或非安全上下文失败时
  * 自动回退至 Rust 后端的 `arboard` 命令 `copy_text_to_clipboard`。
  */
-import { invoke } from "@tauri-apps/api/core";
+import { copyTextToClipboard } from "../api/tauri";
 
 /**
  * 将纯文本可靠地复制到系统剪贴板。
@@ -18,5 +18,5 @@ export async function copyText(text: string): Promise<void> {
   } catch {
     // 浏览器剪贴板 API 失败时静默回退到 Rust 原生剪贴板
   }
-  await invoke("copy_text_to_clipboard", { text });
+  await copyTextToClipboard(text);
 }

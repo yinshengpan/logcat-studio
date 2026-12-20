@@ -2,8 +2,9 @@
  * @file 主题化确认对话框组件（ConfirmModal）
  * 替代浏览器原生 `window.confirm()`，支持 IntelliJ New UI 深/浅主题、危险按钮高亮与 `Esc` 关闭。
  */
-import React, { useEffect } from "react";
+import React, { useEffect, useId, useRef } from "react";
 import { AlertTriangle, X } from "lucide-react";
+import { isTopMostModal, useFocusTrap } from "../../hooks/useFocusTrap";
 
 interface ConfirmModalProps {
   /** 弹窗标题 */
@@ -31,8 +32,15 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  const titleId = useId();
+  const descId = useId();
+  const cardRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(cardRef, true);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (!isTopMostModal(cardRef.current)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -46,29 +54,40 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   return (
     <div className="modal-backdrop" onMouseDown={onCancel}>
       <div
+        ref={cardRef}
+        tabIndex={-1}
         className="modal-card"
         style={{ width: 420 }}
         role="alertdialog"
         aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={descId}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-            {danger && <AlertTriangle size={15} strokeWidth={1.5} color="#f75464" />}
+          <span id={titleId} style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+            {danger && <AlertTriangle size={15} strokeWidth={1.5} color="#f75464" aria-hidden="true" />}
             {title}
           </span>
-          <button className="icon-btn" title={cancelLabel} onClick={onCancel}>
-            <X size={15} strokeWidth={1.5} />
+          <button
+            type="button"
+            className="icon-btn"
+            title={cancelLabel}
+            aria-label={cancelLabel}
+            onClick={onCancel}
+          >
+            <X size={15} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
-        <div className="modal-body" style={{ fontSize: 12.5, lineHeight: 1.6, whiteSpace: "pre-line" }}>
+        <div id={descId} className="modal-body" style={{ fontSize: 12.5, lineHeight: 1.6, whiteSpace: "pre-line" }}>
           {message}
         </div>
         <div className="modal-footer">
-          <button className="ij-btn" autoFocus={danger} onClick={onCancel}>
+          <button type="button" className="ij-btn" autoFocus={danger} onClick={onCancel}>
             {cancelLabel}
           </button>
           <button
+            type="button"
             className={`ij-btn ${danger ? "danger" : "primary"}`}
             autoFocus={!danger}
             onClick={onConfirm}

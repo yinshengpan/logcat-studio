@@ -2,11 +2,12 @@
  * @file 设备截屏预览与导出弹窗组件。
  * 展示通过 ADB 抓取的设备屏幕 PNG（Base64 Data URL），支持一键复制到系统剪贴板或另存为 PNG 文件。
  */
-import React, { useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import React, { useId, useRef, useState } from "react";
+import { copyBase64PngToClipboard, saveBase64Png } from "../../api/tauri";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Copy, Download, X } from "lucide-react";
 import { I18nMessages } from "../../i18n";
+import { useFocusTrap } from "../../hooks/useFocusTrap";
 
 /** ScreenshotModal 组件的入参定义。 */
 interface ScreenshotModalProps {
@@ -34,13 +35,16 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
   deviceModel,
   onClose,
 }) => {
+  const titleId = useId();
+  const cardRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(cardRef, true);
   // 操作结果提示文本（如“已复制图片”或异常报错信息）
   const [notice, setNotice] = useState("");
 
   // 调用 Rust 后端将 Base64 PNG 解码并写入系统原生剪贴板，绕过 WebView 剪贴板权限与图片格式限制
   const copyImage = async () => {
     try {
-      await invoke("copy_base64_png_to_clipboard", { dataUrl });
+      await copyBase64PngToClipboard(dataUrl);
       setNotice(t.copiedImageNotice);
     } catch (e) {
       setNotice(String(e));
@@ -55,7 +59,7 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
         filters: [{ name: "PNG Image", extensions: ["png"] }],
       });
       if (path) {
-        await invoke("save_base64_png", { dataUrl, filePath: path });
+        await saveBase64Png(dataUrl, path);
         setNotice(t.savedPngNotice);
       }
     } catch (e) {
@@ -66,17 +70,26 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div
+        ref={cardRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
         className="modal-card"
         style={{ width: 520 }}
         onMouseDown={(e) => e.stopPropagation()}
       >
         {/* 弹窗标题栏 */}
         <div className="modal-header">
-          <span>{t.screenshotTitle(deviceModel)}</span>
-          <button className="icon-btn" title={t.close} onClick={onClose}>
-            <X size={15} />
+          <span id={titleId}>{t.screenshotTitle(deviceModel)}</span>
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.close}
+            aria-label={t.close}
+            onClick={onClose}
+          >
+            <X size={15} aria-hidden="true" />
           </button>
         </div>
         {/* 截屏预览画布与操作状态提示 */}
@@ -95,11 +108,11 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
         </div>
         {/* 底部操作区：复制到剪贴板、保存 PNG */}
         <div className="modal-footer">
-          <button className="ij-btn" onClick={copyImage}>
-            <Copy size={13} /> {t.copyClipboard}
+          <button type="button" className="ij-btn" onClick={copyImage}>
+            <Copy size={13} aria-hidden="true" /> {t.copyClipboard}
           </button>
-          <button className="ij-btn primary" onClick={savePng}>
-            <Download size={13} /> {t.savePng}
+          <button type="button" className="ij-btn primary" onClick={savePng}>
+            <Download size={13} aria-hidden="true" /> {t.savePng}
           </button>
         </div>
       </div>

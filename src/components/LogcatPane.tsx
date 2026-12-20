@@ -8,8 +8,22 @@
  * 4. 查询同步与事件联动：采用单飞合并（single-flight coalescing）防抖/节流机制调用 `sync_pane_query`，并联动 `LogViewport` 与非模态 `CrashSummaryDrawer` 以及多窗格时间轴同步。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import {
+  exportPaneLogs,
+  findIndexByTimestamp,
+  findNextStacktrace,
+  getAutocompleteSuggestions,
+  getForegroundPackage,
+  getPaneCrashes,
+  importLogcatFile,
+  listConnectedDevices,
+  removeOfflineDevice,
+  resolveEntryIndices,
+  takeDeviceScreenshot,
+} from "../api/tauri";
+import { usePaneStreamSync } from "../hooks/usePaneStreamSync";
+import { usePaneRecording } from "../hooks/usePaneRecording";
+import { usePaneSearch } from "../hooks/usePaneSearch";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Bookmark, BookmarkX, ChevronDown, ChevronUp, Crosshair, FileText, Loader2, SlidersHorizontal, Wifi, X } from "lucide-react";
 import {
@@ -191,25 +205,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   timelineSyncTarget = null,
   onEmitTimelineAnchor,
 }) => {
-  /** 当前绑定的后端日志流唯一键（在线设备由 start_device_stream 返回，离线文件直接使用 offline:// 标识） */
-  const [streamKey, setStreamKey] = useState("");
-  /** 最近一次后端查询评估结果（包含过滤行数、尾部热数据、前部淘汰偏移、标记点与异常堆栈索引） */
-  const [evalRes, setEvalRes] = useState<QueryEvalResult>({
-    totalBuffered: 0,
-    filteredCount: 0,
-    firstEntryId: 0,
-    frontEvicted: 0,
-    tailStartIndex: 0,
-    tailEntries: [],
-    errorCount: 0,
-    warnCount: 0,
-    crashCount: 0,
-    bufferBytes: 0,
-    markers: [],
-    stacktraceIndices: [],
-  });
-  /** 每次查询评估完成后递增的版本号，驱动视口更新缓存并触发关联面板刷新 */
-  const [evalVersion, setEvalVersion] = useState(0);
   /** 查询栏自动补全候选词（Tag / 包名 / 进程名） */
   const [suggestions, setSuggestions] = useState<AutocompleteSuggestions>({
     tags: [],
@@ -222,25 +217,13 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     nonce: number;
     alignEnd?: boolean;
   } | null>(null);
-  /** 上滑浏览或暂停期间新到达的未读日志条数（用于悬浮「回到底部 / N 条新日志」胶囊） */
-  const [unreadCount, setUnreadCount] = useState(0);
-  /** 页内查找命中的所有过滤行索引及当前高亮游标位置 */
-  const [findHits, setFindHits] = useState<number[]>([]);
-  const [activeFindPos, setActiveFindPos] = useState(-1);
-  const [findError, setFindError] = useState<string | null>(null);
-  const lastFindSpecRef = useRef("");
   const [showFmtMenu, setShowFmtMenu] = useState(false);
   const [fmtMenuPos, setFmtMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [showIoMenu, setShowIoMenu] = useState(false);
   const [ioMenuPos, setIoMenuPos] = useState<{ left: number; top: number } | null>(null);
   const fmtMenuWrapRef = useRef<HTMLDivElement>(null);
   const ioMenuWrapRef = useRef<HTMLDivElement>(null);
-  const [isRecording, setIsRecording] = useState(false);
-  const [isStoppingRecord, setIsStoppingRecord] = useState(false);
   const [isTakingScreenshot, setIsTakingScreenshot] = useState(false);
-  const recordingSerialRef = useRef<string | null>(null);
-  const [recordElapsedSec, setRecordElapsedSec] = useState(0);
-  const [recordLimitWarned, setRecordLimitWarned] = useState(false);
   const [bookmarkedIds, setBookmarkedIds] = useState<number[]>([]);
   const [bookmarkIndices, setBookmarkIndices] = useState<number[]>([]);
   const [bookmarkCursor, setBookmarkCursor] = useState(-1);
@@ -248,11 +231,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const [paneToast, setPaneToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   /** 展示窗格级 Toast 提示，4 秒后自动消失，并清理上一次残留定时器 */
-  const showPaneToast = (msg: string) => {
+  const showPaneToast = useCallback((msg: string) => {
     setPaneToast(msg);
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setPaneToast(null), 4000);
-  };
+  }, []);
   useEffect(
     () => () => {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
@@ -265,63 +248,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const [bottomTab, setBottomTab] = useState<BottomToolTab | null>(null);
   const [bottomHeight, setBottomHeight] = useState(230);
   const [crashItems, setCrashItems] = useState<CrashSummaryItem[]>([]);
-  /** 后端 ADB 读取器上报的非正常流连接状态（重连中或错误），正常流式传输时置为 null */
-  const [streamStatus, setStreamStatus] = useState<{
-    state: string;
-    message?: string | null;
-    attempt: number;
-  } | null>(null);
   /** 用户在视口中手动点开展开的折叠分组首行 ID 集合 */
   const [expandedFoldIds, setExpandedFoldIds] = useState<number[]>([]);
-  /** 重启日志流时递增以强制重置 LogViewport 缓存（streamKey 不变时防止残留旧行） */
-  const [restartNonce, setRestartNonce] = useState(0);
   const paneRef = useRef(pane);
   paneRef.current = pane;
-  const findInputRef = useRef<HTMLInputElement>(null);
-  const syncTimerRef = useRef<number | null>(null);
-
-  /** 与 LogViewport 共享的缓存失效键：任一影响行集合或映射关系的条件变化时重置未读计数与前端缓存 */
-  const cacheResetKey = useMemo(
-    () =>
-      `${streamKey}|${restartNonce}|${pane.id}|${pane.query}|${pane.caseSensitive}|${pane.minEntryId}|${aliasesSyncedTick}|${JSON.stringify(foldRules)}|${expandedFoldIds.join(",")}`,
-    [
-      streamKey,
-      restartNonce,
-      pane.id,
-      pane.query,
-      pane.caseSensitive,
-      pane.minEntryId,
-      aliasesSyncedTick,
-      foldRules,
-      expandedFoldIds,
-    ]
-  );
-  const cacheResetKeyRef = useRef(cacheResetKey);
-  cacheResetKeyRef.current = cacheResetKey;
-  const autoScrollRef = useRef(pane.autoScroll);
-  autoScrollRef.current = pane.autoScroll;
-  const isPausedRef = useRef(pane.isPaused);
-  isPausedRef.current = pane.isPaused;
-  const evalTotalBufferedRef = useRef(evalRes.totalBuffered);
-  evalTotalBufferedRef.current = evalRes.totalBuffered;
-  const prevFilteredRef = useRef<{ count: number; resetKey: string }>({
-    count: 0,
-    resetKey: "",
-  });
-  const prevPausedTotalRef = useRef<number | null>(null);
-
-  // 恢复自动滚底（且未暂停）或流/查询/清屏/折叠条件变更时清零未读计数
-  useEffect(() => {
-    if (pane.autoScroll && !pane.isPaused) {
-      setUnreadCount(0);
-      prevPausedTotalRef.current = null;
-    }
-  }, [pane.autoScroll, pane.isPaused]);
-
-  useEffect(() => {
-    setUnreadCount(0);
-    prevPausedTotalRef.current = null;
-  }, [cacheResetKey]);
 
   const selectedDevice = useMemo(
     () => devices.find((d) => d.serial === pane.deviceSerial),
@@ -331,7 +261,76 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const isLiveDeviceOnline = Boolean(
     selectedDevice && !selectedDevice.isOfflineFile && selectedDevice.state === "device"
   );
+
+  const handleStreamReset = useCallback(() => {
+    setExpandedFoldIds([]);
+    setBookmarkedIds([]);
+    setSelectedEntry(null);
+    if (!paneRef.current.deviceSerial) {
+      setCrashItems([]);
+      setBookmarkIndices([]);
+    }
+  }, []);
+
+  const {
+    streamKey,
+    evalRes,
+    evalVersion,
+    unreadCount,
+    streamStatus,
+    evictTick,
+    cacheResetKey,
+    handleClear,
+    handleRestart,
+    handleTogglePause,
+    handleJumpToLatest,
+  } = usePaneStreamSync({
+    pane,
+    devices,
+    selectedDevice,
+    isLiveDeviceOnline,
+    settingsBuffers: settings.buffers,
+    clearDeviceOnClear: settings.clearDeviceOnClear,
+    aliases,
+    aliasesSyncedTick,
+    foldRules,
+    expandedFoldIds,
+    t,
+    onUpdatePane,
+    onReportStats,
+    onScrollToIndex: setScrollToReq,
+    onStreamReset: handleStreamReset,
+    showPaneToast,
+  });
+
   const hasActiveStream = isLiveDeviceOnline || (isOfflineFile && Boolean(streamKey));
+
+  const {
+    isRecording,
+    isStoppingRecord,
+    formattedRecordTimer,
+    handleToggleRecord,
+    abortRecordingIfSerialChanges,
+  } = usePaneRecording({
+    paneId: pane.id,
+    deviceSerial: pane.deviceSerial,
+    isLiveDeviceOnline,
+    settings,
+    t,
+    showPaneToast,
+    onRecordingStatusChange,
+  });
+
+  const { findInputRef, findHits, activeFindPos, findError, jumpFindHit } = usePaneSearch({
+    paneId: pane.id,
+    streamKey,
+    findOpen: pane.findOpen,
+    findQuery: pane.findQuery,
+    findRegex: pane.findRegex,
+    findCaseSensitive: pane.findCaseSensitive,
+    evalVersion,
+    onScrollToIndex: setScrollToReq,
+  });
 
   // 若当前未选中设备或已保存设备已断开/移除，自动回退选中首个在线设备（其次列表首项）；无设备时复位离线引用
   useEffect(() => {
@@ -359,299 +358,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     }
   }, [devices, pane.deviceSerial]);
 
-  // 主动中止当前录屏会话并清理设备端临时 MP4 与 show_touches 开关
-  const abortActiveRecording = useCallback(() => {
-    const recSerial = recordingSerialRef.current;
-    if (!recSerial) return;
-    recordingSerialRef.current = null;
-    setIsRecording(false);
-    invoke("stop_screen_record", { serial: recSerial, savePath: null }).catch(() => {});
-  }, []);
-
-  // 窗格卸载或录屏设备掉线/切换时自动停录清理，防止泄漏
-  useEffect(() => {
-    if (
-      recordingSerialRef.current &&
-      (!isLiveDeviceOnline || pane.deviceSerial !== recordingSerialRef.current)
-    ) {
-      abortActiveRecording();
-    }
-  }, [isLiveDeviceOnline, pane.deviceSerial, abortActiveRecording]);
-
-  useEffect(() => {
-    return () => {
-      const recSerial = recordingSerialRef.current;
-      if (recSerial) {
-        recordingSerialRef.current = null;
-        invoke("stop_screen_record", { serial: recSerial, savePath: null }).catch(() => {});
-      }
-    };
-  }, []);
-
-  // 录屏期间每秒更新计时器，并在接近 Android 默认 3 分钟上限（165s）时给出温和提醒
-  useEffect(() => {
-    if (!isRecording) {
-      setRecordElapsedSec(0);
-      setRecordLimitWarned(false);
-      return;
-    }
-    const timer = window.setInterval(() => {
-      setRecordElapsedSec((s) => s + 1);
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [isRecording]);
-
-  useEffect(() => {
-    if (isRecording && recordElapsedSec >= 165 && !recordLimitWarned) {
-      setRecordLimitWarned(true);
-      showPaneToast(t.recordNearLimit);
-    }
-  }, [isRecording, recordElapsedSec, recordLimitWarned, t]);
-
-  useEffect(() => {
-    if (onRecordingStatusChange) {
-      onRecordingStatusChange(pane.id, isRecording ? recordElapsedSec : null);
-    }
-  }, [isRecording, recordElapsedSec, pane.id, onRecordingStatusChange]);
-
-  const formatRecordTimer = (sec: number) => {
-    const mm = String(Math.floor(sec / 60)).padStart(2, "0");
-    const ss = String(sec % 60).padStart(2, "0");
-    return `${mm}:${ss}`;
-  };
-
-  /** 当选中设备或 ADB 日志缓冲区配置变化时，启动或复用对应设备的后端日志流并重置折叠展开态 */
-  useEffect(() => {
-    setExpandedFoldIds([]);
-    setBookmarkedIds([]);
-    setSelectedEntry(null);
-    if (!pane.deviceSerial) {
-      setStreamKey("");
-      setEvalRes({
-        totalBuffered: 0,
-        filteredCount: 0,
-        firstEntryId: 0,
-        frontEvicted: 0,
-        tailStartIndex: 0,
-        tailEntries: [],
-        errorCount: 0,
-        warnCount: 0,
-        crashCount: 0,
-        bufferBytes: 0,
-        markers: [],
-        stacktraceIndices: [],
-      });
-      setEvalVersion((v) => v + 1);
-      setCrashItems([]);
-      setFindHits([]);
-      setBookmarkIndices([]);
-      return;
-    }
-    if (pane.deviceSerial.startsWith("offline://")) {
-      // 离线导入文件无需启动 ADB 采集线程，直接将虚拟标识作为 streamKey
-      setStreamKey(pane.deviceSerial);
-      return;
-    }
-    const dev = devices.find((d) => d.serial === pane.deviceSerial);
-    if (dev && dev.state !== "device") {
-      return;
-    }
-    let cancelled = false;
-    invoke<string>("start_device_stream", {
-      serial: pane.deviceSerial,
-      buffers: settings.buffers,
-    })
-      .then((key) => {
-        if (!cancelled) setStreamKey(key);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [pane.deviceSerial, settings.buffers.join(","), selectedDevice?.state]);
-
-  // 监听后端流读取器推送的 ADB 连接状态（如正在重连 / 异常报错），用于在窗格顶部显示提示横幅
-  useEffect(() => {
-    setStreamStatus(null);
-    if (!streamKey || streamKey.startsWith("offline://")) return;
-    const unlistenPromise = listen<{
-      streamKey: string;
-      state: string;
-      message?: string | null;
-      attempt: number;
-    }>("stream-status", (ev) => {
-      if (ev.payload.streamKey !== streamKey) return;
-      const { state, message, attempt } = ev.payload;
-      if (state === "streaming" || state === "connecting") {
-        setStreamStatus(null);
-      } else {
-        setStreamStatus({ state, message, attempt });
-      }
-    });
-    return () => {
-      unlistenPromise.then((fn) => fn()).catch(() => {});
-    };
-  }, [streamKey]);
-
-  /** 单飞合并控制标志：避免高吞吐日志下同时并发多个 sync_pane_query 请求 */
-  const syncInflightRef = useRef(false);
-  /** 若在请求进行期间又有新变化或新日志到达，记为脏标记以便结束后补跑一次 */
-  const syncDirtyRef = useRef(false);
-  const lastSyncAtRef = useRef(0);
-  const syncSeqRef = useRef(0);
-  const syncRetryTimerRef = useRef<number | null>(null);
-  const mountedRef = useRef(true);
-  const runSyncRef = useRef<() => Promise<void>>(async () => {});
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (syncRetryTimerRef.current !== null) {
-        window.clearTimeout(syncRetryTimerRef.current);
-        syncRetryTimerRef.current = null;
-      }
-    };
-  }, []);
-  useEffect(() => {
-    syncSeqRef.current += 1;
-  }, [streamKey]);
-
-  /** 向后端同步当前窗格的查询条件与折叠配置，获取最新评估结果与尾部热数据 */
-  const runSync = useCallback(async () => {
-    if (!streamKey) return;
-    if (syncInflightRef.current) {
-      syncDirtyRef.current = true;
-      return;
-    }
-    syncInflightRef.current = true;
-    lastSyncAtRef.current = Date.now();
-    const seq = ++syncSeqRef.current;
-    try {
-      const res = await invoke<QueryEvalResult>("sync_pane_query", {
-        paneId: pane.id,
-        streamKey,
-        query: pane.query,
-        caseSensitive: pane.caseSensitive,
-        minEntryId: pane.minEntryId,
-        maxEntryId: pane.isPaused ? pane.pausedMaxId ?? null : null,
-        foldRules,
-        expandedFoldIds,
-      });
-      // 若期间切换了流或已发起更新的同步请求，丢弃过期响应防止跨设备覆盖
-      if (!mountedRef.current || seq !== syncSeqRef.current) return;
-      setEvalRes(res);
-      setEvalVersion((v) => v + 1);
-      onReportStats(pane.id, res, streamKey);
-      const evicted = res.frontEvicted ?? 0;
-      const prev = prevFilteredRef.current;
-      const currentResetKey = cacheResetKeyRef.current;
-      if (
-        prev.resetKey === currentResetKey &&
-        evicted <= 1_000_000_000 &&
-        !autoScrollRef.current &&
-        !isPausedRef.current
-      ) {
-        const delta = Math.max(0, res.filteredCount - prev.count + evicted);
-        if (delta > 0) {
-          setUnreadCount((c) => c + delta);
-        }
-      }
-      prevFilteredRef.current = { count: res.filteredCount, resetKey: currentResetKey };
-    } catch {
-      // 忽略瞬时通信错误，等待下次流更新或防抖重算恢复
-    } finally {
-      syncInflightRef.current = false;
-      if (syncDirtyRef.current && mountedRef.current) {
-        syncDirtyRef.current = false;
-        // 保证两次同步至少间隔 110ms（最小退避 20ms），并通过 runSyncRef 调用最新闭包
-        const elapsed = Date.now() - lastSyncAtRef.current;
-        const delay = Math.max(20, 110 - elapsed);
-        if (syncRetryTimerRef.current !== null) {
-          window.clearTimeout(syncRetryTimerRef.current);
-        }
-        syncRetryTimerRef.current = window.setTimeout(() => {
-          syncRetryTimerRef.current = null;
-          runSyncRef.current();
-        }, delay);
-      }
-    }
-  }, [
-    streamKey,
-    pane.id,
-    pane.query,
-    pane.caseSensitive,
-    pane.minEntryId,
-    pane.isPaused,
-    pane.pausedMaxId,
-    foldRules,
-    expandedFoldIds,
-    onReportStats,
-  ]);
-  runSyncRef.current = runSync;
-
-  // 查询语句、过滤选项、折叠规则或别名变更时，进行 50ms 防抖同步
-  useEffect(() => {
-    if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
-    syncTimerRef.current = window.setTimeout(() => {
-      runSyncRef.current();
-    }, 50);
-    return () => {
-      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
-    };
-  }, [runSync, aliases, aliasesSyncedTick]);
-
-  // 监听后端流增量更新事件（stream-updated）：仅依赖 [streamKey]，通过 refs 读取最新回调避免输入时反复重绑 IPC
-  useEffect(() => {
-    if (!streamKey) return;
-    let disposed = false;
-    let timer: number | null = null;
-    const unlistenPromise = listen<{ streamKey: string; totalBuffered?: number }>(
-      "stream-updated",
-      (ev) => {
-        if (disposed || ev.payload.streamKey !== streamKey) return;
-        if (isPausedRef.current) {
-          const tb = ev.payload.totalBuffered;
-          if (typeof tb === "number") {
-            const prevTb = prevPausedTotalRef.current ?? evalTotalBufferedRef.current;
-            const delta = Math.max(0, tb - prevTb);
-            prevPausedTotalRef.current = tb;
-            if (delta > 0) {
-              setUnreadCount((c) => c + delta);
-            }
-          }
-          return;
-        }
-        const elapsed = Date.now() - lastSyncAtRef.current;
-        if (elapsed >= 110 && !syncInflightRef.current) {
-          runSyncRef.current();
-        } else if (timer === null) {
-          timer = window.setTimeout(() => {
-            timer = null;
-            runSyncRef.current();
-          }, Math.max(20, 110 - elapsed));
-        }
-      }
-    );
-    return () => {
-      disposed = true;
-      if (timer !== null) window.clearTimeout(timer);
-      unlistenPromise.then((fn) => fn()).catch(() => {});
-    };
-  }, [streamKey]);
-
-  // 当查询包含 age: 时间窗过滤且未暂停时，每秒驱动一次重算，确保日志静默时过期条目也会自动移出视图
-  const hasAgeFilter = useMemo(
-    () => /(?:^|[\s(|&-])age:/i.test(pane.query),
-    [pane.query]
-  );
-  useEffect(() => {
-    if (!streamKey || !hasAgeFilter || pane.isPaused) return;
-    const timer = window.setInterval(() => {
-      runSync();
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [streamKey, hasAgeFilter, pane.isPaused, runSync]);
-
   // 点击外部区域时自动关闭工具栏的格式化 / 导入导出菜单
   useEffect(() => {
     if (!showFmtMenu && !showIoMenu) return;
@@ -673,7 +379,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     if (!streamKey) return;
     let cancelled = false;
     const fetchSug = () => {
-      invoke<AutocompleteSuggestions>("get_autocomplete_suggestions", { streamKey })
+      getAutocompleteSuggestions(streamKey)
         .then((sug) => {
           if (cancelled) return;
           setSuggestions(sug);
@@ -694,129 +400,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     };
   }, [streamKey]);
 
-  // 执行页内查找（Cmd/Ctrl+F）：仅在查找参数本身变化时重置光标并跳至首条匹配；
-  // 实时日志（evalVersion）刷新时仅更新命中数与钳制游标，避免不断抢占用户滚动位置。
-  useEffect(() => {
-    if (!pane.findOpen || !pane.findQuery || !streamKey) {
-      lastFindSpecRef.current = "";
-      setFindHits([]);
-      setActiveFindPos(-1);
-      setFindError(null);
-      return;
-    }
-    let cancelled = false;
-    const spec = `${streamKey}|${pane.findQuery}|${pane.findRegex}|${pane.findCaseSensitive}`;
-    const specChanged = spec !== lastFindSpecRef.current;
-    const timer = window.setTimeout(() => {
-      invoke<number[]>("find_in_pane", {
-        paneId: pane.id,
-        streamKey,
-        pattern: pane.findQuery,
-        isRegex: pane.findRegex,
-        caseSensitive: pane.findCaseSensitive,
-      })
-        .then((hits) => {
-          if (cancelled) return;
-          setFindError(null);
-          setFindHits(hits);
-          if (specChanged) {
-            lastFindSpecRef.current = spec;
-            setActiveFindPos(hits.length > 0 ? 0 : -1);
-            if (hits.length > 0) {
-              setScrollToReq({ index: hits[0], nonce: Date.now() });
-            }
-          } else {
-            setActiveFindPos((pos) => {
-              if (hits.length === 0) return -1;
-              if (pos < 0) return 0;
-              return Math.min(pos, hits.length - 1);
-            });
-          }
-        })
-        .catch((err) => {
-          if (cancelled) return;
-          setFindHits([]);
-          setActiveFindPos(-1);
-          setFindError(String(err));
-        });
-    }, 100);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [
-    pane.findOpen,
-    pane.findQuery,
-    pane.findRegex,
-    pane.findCaseSensitive,
-    evalVersion,
-    streamKey,
-  ]);
-
-  // 打开页内查找栏时自动将焦点移入输入框；重复按 Cmd/Ctrl+F 时重新聚焦并全选
-  useEffect(() => {
-    if (pane.findOpen) {
-      setTimeout(() => {
-        findInputRef.current?.focus();
-        findInputRef.current?.select();
-      }, 30);
-    }
-  }, [pane.findOpen]);
-
-  useEffect(() => {
-    const onFocusFind = (ev: Event) => {
-      if ((ev as CustomEvent<string>).detail === pane.id) {
-        requestAnimationFrame(() => {
-          findInputRef.current?.focus();
-          findInputRef.current?.select();
-        });
-      }
-    };
-    window.addEventListener("logcat-focus-find", onFocusFind);
-    return () => window.removeEventListener("logcat-focus-find", onFocusFind);
-  }, [pane.id]);
-
-  /** 在页内查找命中列表中循环跳转（delta 为 +1 下一个或 -1 上一个） */
-  const jumpFindHit = (delta: number) => {
-    if (findHits.length === 0) return;
-    const nextPos = (activeFindPos + delta + findHits.length) % findHits.length;
-    setActiveFindPos(nextPos);
-    setScrollToReq({ index: findHits[nextPos], nonce: Date.now() });
-  };
-
-  // 汇总面板打开时仅在崩溃数量、过滤条件或淘汰发生（leading+trailing 500ms 节流）时刷新崩溃/ANR 列表
-  const [evictTick, setEvictTick] = useState(0);
-  const lastEvictBumpRef = useRef(0);
-  const evictTrailTimerRef = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      if (evictTrailTimerRef.current !== null) {
-        window.clearTimeout(evictTrailTimerRef.current);
-        evictTrailTimerRef.current = null;
-      }
-    },
-    []
-  );
-  useEffect(() => {
-    if ((evalRes.frontEvicted ?? 0) > 0) {
-      const now = Date.now();
-      const elapsed = now - lastEvictBumpRef.current;
-      if (elapsed >= 500) {
-        lastEvictBumpRef.current = now;
-        if (evictTrailTimerRef.current !== null) {
-          window.clearTimeout(evictTrailTimerRef.current);
-          evictTrailTimerRef.current = null;
-        }
-        setEvictTick((v) => v + 1);
-      } else if (evictTrailTimerRef.current === null) {
-        evictTrailTimerRef.current = window.setTimeout(() => {
-          evictTrailTimerRef.current = null;
-          lastEvictBumpRef.current = Date.now();
-          setEvictTick((v) => v + 1);
-        }, 500 - elapsed);
-      }
-    }
-  }, [evalVersion, evalRes.frontEvicted]);
+  // 汇总面板打开时仅在崩溃数量、过滤条件或淘汰发生（evictTick）时刷新崩溃/ANR 列表
   const crashRefreshKey = `${bottomTab}|${streamKey}|${pane.id}|${cacheResetKey}|${evalRes.crashCount}|${evictTick}`;
   useEffect(() => {
     if (bottomTab !== "crash" || !streamKey) {
@@ -824,10 +408,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       return;
     }
     let cancelled = false;
-    invoke<CrashSummaryItem[]>("get_pane_crashes", {
-      paneId: pane.id,
-      streamKey,
-    })
+    getPaneCrashes(pane.id, streamKey)
       .then((list) => {
         if (!cancelled) setCrashItems(list);
       })
@@ -843,7 +424,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const jumpStackTrace = async (delta: number) => {
     if (!streamKey) return;
     try {
-      const nextIdx = await invoke<number | null>("find_next_stacktrace", {
+      const nextIdx = await findNextStacktrace({
         paneId: pane.id,
         fromIndex: stackCursor,
         delta,
@@ -865,85 +446,13 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     }
   };
 
-  /** 一键跳回最新日志：清零未读计数、恢复自动滚底（若已暂停则同步恢复接收）并滚动至末尾 */
-  const handleJumpToLatest = useCallback(() => {
-    setUnreadCount(0);
-    prevPausedTotalRef.current = null;
-    onUpdatePane({
-      autoScroll: true,
-      ...(pane.isPaused ? { isPaused: false, pausedMaxId: null } : {}),
-    });
-    if (evalRes.filteredCount > 0) {
-      setScrollToReq({
-        index: evalRes.filteredCount - 1,
-        nonce: Date.now(),
-        alignEnd: true,
-      });
-    }
-  }, [onUpdatePane, pane.isPaused, evalRes.filteredCount]);
-
-  /** 清空当前窗格视图（同时根据全局设置决定是否执行 `adb logcat -c` 清除设备端环形日志） */
-  const handleClear = useCallback(async () => {
-    if (!streamKey || !isLiveDeviceOnline) return;
-    // 提前递增请求序号，丢弃清屏前已发出的在途 sync_pane_query 响应
-    syncSeqRef.current += 1;
-    setUnreadCount(0);
-    prevPausedTotalRef.current = null;
-    // 立即乐观清零前端视图状态，未清设备端缓存时保留 totalBuffered 与 bufferBytes
-    setEvalRes((prev) => ({
-      totalBuffered: settings.clearDeviceOnClear ? 0 : prev.totalBuffered,
-      filteredCount: 0,
-      firstEntryId: 0,
-      frontEvicted: 0,
-      tailStartIndex: 0,
-      tailEntries: [],
-      errorCount: 0,
-      warnCount: 0,
-      crashCount: 0,
-      bufferBytes: settings.clearDeviceOnClear ? 0 : prev.bufferBytes,
-      markers: [],
-      stacktraceIndices: [],
-      queryError: prev.queryError,
-      queryName: prev.queryName,
-    }));
-    setEvalVersion((v) => v + 1);
-    try {
-      const nextId = await invoke<number>("clear_stream_buffer", {
-        paneId: pane.id,
-        streamKey,
-        clearDevice: settings.clearDeviceOnClear,
-      });
-      // 将 minEntryId 推进至后端返回的基准 ID，实现“仅隐藏清空前的旧日志”
-      onUpdatePane({
-        minEntryId: nextId,
-        pausedMaxId: null,
-        isPaused: false,
-        autoScroll: true,
-      });
-    } catch (e) {
-      showPaneToast(t.toastActionFailed(`${t.errPrefixClear}: ${e}`));
-    }
-  }, [streamKey, isLiveDeviceOnline, pane.id, settings.clearDeviceOnClear, onUpdatePane, t]);
-
-  // 响应应用级全局快捷键派发的清屏事件（仅当目标 paneId 匹配当前窗格时执行）
-  useEffect(() => {
-    const onClearEv = (ev: Event) => {
-      const detail = (ev as CustomEvent<string>).detail;
-      if (detail === pane.id) {
-        handleClear();
-      }
-    };
-    window.addEventListener("logcat-clear-pane", onClearEv);
-    return () => window.removeEventListener("logcat-clear-pane", onClearEv);
-  }, [pane.id, handleClear]);
-
   // 监听来自其他分屏窗格的时间轴同步广播，查找最接近目标时间戳的日志行并滚动居中
   useEffect(() => {
     if (!timelineSyncTarget || !streamKey) return;
     // 跳过自己发出的同步事件，防止自身重复滚动
     if (timelineSyncTarget.sourcePaneId === pane.id) return;
     let cancelled = false;
-    invoke<number | null>("find_index_by_timestamp", {
+    findIndexByTimestamp({
       paneId: pane.id,
       streamKey,
       targetSec: timelineSyncTarget.timestampSec,
@@ -959,123 +468,17 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     };
   }, [timelineSyncTarget, pane.id, streamKey]);
 
-  /** 切换暂停/恢复显示：暂停时锁定当前最新 entryId 为上限，后台流仍持续采集不丢日志 */
-  const handleTogglePause = async () => {
-    if (!pane.isPaused) {
-      try {
-        const latest = streamKey
-          ? await invoke<number>("get_latest_entry_id", { streamKey })
-          : 0;
-        onUpdatePane({ isPaused: true, pausedMaxId: latest, autoScroll: false });
-      } catch (e) {
-        showPaneToast(t.toastActionFailed(`${t.errPrefixPause}: ${e}`));
-      }
-    } else {
-      onUpdatePane({ isPaused: false, pausedMaxId: null });
-    }
-  };
-
-  /** 重启当前设备的后端日志采集流，并重置窗格评估状态与游标 */
-  const handleRestart = async () => {
-    if (!isLiveDeviceOnline || !pane.deviceSerial) return;
-    // 提前递增请求序号并强制更新 restartNonce，避免重启前旧同步覆盖及缓存残留“幽灵行”
-    syncSeqRef.current += 1;
-    setUnreadCount(0);
-    prevPausedTotalRef.current = null;
-    setEvalRes({
-      totalBuffered: 0,
-      filteredCount: 0,
-      firstEntryId: 0,
-      frontEvicted: 0,
-      tailStartIndex: 0,
-      tailEntries: [],
-      errorCount: 0,
-      warnCount: 0,
-      crashCount: 0,
-      bufferBytes: 0,
-      markers: [],
-      stacktraceIndices: [],
-    });
-    setEvalVersion((v) => v + 1);
-    setRestartNonce((n) => n + 1);
-    onUpdatePane({
-      minEntryId: 0,
-      pausedMaxId: null,
-      isPaused: false,
-      autoScroll: true,
-    });
-    try {
-      const key = await invoke<string>("restart_device_stream", {
-        serial: pane.deviceSerial,
-        buffers: settings.buffers,
-      });
-      setStreamKey(key);
-      window.setTimeout(() => {
-        runSyncRef.current();
-      }, 60);
-    } catch (e) {
-      showPaneToast(t.toastActionFailed(`${t.errPrefixRestart}: ${e}`));
-    }
-  };
-
   /** 抓取当前在线设备屏幕截图并打开预览弹窗（带防连点加载态） */
   const handleScreenshot = async () => {
     if (!isLiveDeviceOnline || !pane.deviceSerial || isTakingScreenshot) return;
     setIsTakingScreenshot(true);
     try {
-      const dataUrl = await invoke<string>("take_device_screenshot", {
-        serial: pane.deviceSerial,
-      });
+      const dataUrl = await takeDeviceScreenshot(pane.deviceSerial);
       onOpenScreenshot(dataUrl, selectedDevice?.model || pane.deviceSerial);
     } catch (e) {
       showPaneToast(t.toastActionFailed(`${t.errPrefixScreenshot}: ${e}`));
     } finally {
       setIsTakingScreenshot(false);
-    }
-  };
-
-  /** 开始或停止设备屏幕录制：停止时先终止设备端 screenrecord 并还原触摸点，再弹保存对话框 */
-  const handleToggleRecord = async () => {
-    if (isStoppingRecord) return;
-    if (!isRecording) {
-      if (!isLiveDeviceOnline || !pane.deviceSerial) return;
-      try {
-        await invoke("start_screen_record", {
-          serial: pane.deviceSerial,
-          size: settings.recordSize?.trim() || null,
-          bitRate: settings.recordBitRateMb ? settings.recordBitRateMb * 1_000_000 : null,
-          showTouches: Boolean(settings.recordShowTouches),
-        });
-        recordingSerialRef.current = pane.deviceSerial;
-        setIsRecording(true);
-      } catch (e) {
-        showPaneToast(t.toastActionFailed(`${t.errPrefixScreenrecord}: ${e}`));
-      }
-    } else {
-      const serial = recordingSerialRef.current || pane.deviceSerial;
-      recordingSerialRef.current = null;
-      setIsRecording(false);
-      setIsStoppingRecord(true);
-      let savePath: string | null = null;
-      try {
-        await invoke("finish_screen_record", { serial });
-        savePath = await saveDialog({
-          defaultPath: `recording-${Date.now()}.mp4`,
-          filters: [{ name: "MP4 Video", extensions: ["mp4"] }],
-        });
-        await invoke("stop_screen_record", {
-          serial,
-          savePath: savePath || null,
-        });
-        if (savePath) {
-          showPaneToast(t.toastRecordingSaved);
-        }
-      } catch (e) {
-        await invoke("stop_screen_record", { serial, savePath: null }).catch(() => {});
-        showPaneToast(t.toastActionFailed(`${t.errPrefixSaveRecording}: ${e}`));
-      } finally {
-        setIsStoppingRecord(false);
-      }
     }
   };
 
@@ -1095,7 +498,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     });
     if (!filePath) return;
     try {
-      const count = await invoke<number>("export_pane_logs", {
+      const count = await exportPaneLogs({
         paneId: pane.id,
         streamKey,
         filePath,
@@ -1117,10 +520,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     });
     if (typeof picked !== "string") return;
     try {
-      const [, serial, filterHint] = await invoke<[DeviceInfo, string, string | null]>(
-        "import_logcat_file",
-        { filePath: picked }
-      );
+      const [, serial, filterHint] = await importLogcatFile(picked);
       onImportedFileDevice(serial, filterHint);
     } catch (e) {
       showPaneToast(t.toastActionFailed(`${t.errPrefixImport}: ${e}`));
@@ -1163,9 +563,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const handleFilterForegroundApp = async () => {
     if (!isLiveDeviceOnline || !pane.deviceSerial) return;
     try {
-      const pkg = await invoke<string>("get_foreground_package", {
-        serial: pane.deviceSerial,
-      });
+      const pkg = await getForegroundPackage(pane.deviceSerial);
       onUpdatePane({ query: setPackageFilterQuery(pane.query, pkg) });
       showPaneToast(t.foregroundAppSet(pkg));
     } catch (e) {
@@ -1194,10 +592,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       return;
     }
     let cancelled = false;
-    invoke<[number, number][]>("resolve_entry_indices", {
-      paneId: pane.id,
-      entryIds: bookmarkedIds,
-    })
+    resolveEntryIndices(pane.id, bookmarkedIds)
       .then((pairs) => {
         if (!cancelled) {
           setBookmarkIndices(pairs.map(([, idx]) => idx));
@@ -1267,8 +662,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
         >
           <span>{paneToast}</span>
           <button
+            type="button"
             className="icon-btn"
             style={{ width: 18, height: 18 }}
+            aria-label={t.close}
             onClick={() => setPaneToast(null)}
           >
             <X size={12} strokeWidth={1.5} />
@@ -1283,9 +680,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             devices={devices}
             value={pane.deviceSerial}
             onChange={(serial) => {
-              if (recordingSerialRef.current && serial !== recordingSerialRef.current) {
-                abortActiveRecording();
-              }
+              abortRecordingIfSerialChanges(serial);
               setExpandedFoldIds([]);
               onUpdatePane({
                 deviceSerial: serial,
@@ -1300,7 +695,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                 return;
               }
               try {
-                await invoke("remove_offline_device", { serial: serialToRemove });
+                await removeOfflineDevice(serialToRemove);
               } catch (e) {
                 showPaneToast(t.toastActionFailed(String(e)));
               }
@@ -1308,11 +703,13 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           />
 
           <button
+            type="button"
             className="icon-btn"
             title={t.wifiAdbTitle}
+            aria-label={t.wifiAdbTitle}
             onClick={onOpenWifiModal}
           >
-            <Wifi size={14} strokeWidth={1.5} />
+            <Wifi size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
 
@@ -1632,7 +1029,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
           <button
             className={`icon-btn ${isRecording ? "active" : ""}`}
-            title={isRecording ? `${t.stopRecordScreen} (${formatRecordTimer(recordElapsedSec)})` : t.recordScreen}
+            title={isRecording ? `${t.stopRecordScreen} (${formattedRecordTimer})` : t.recordScreen}
             disabled={(!isLiveDeviceOnline && !isRecording) || isStoppingRecord}
             onClick={handleToggleRecord}
           >
@@ -1713,44 +1110,56 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                 {findHits.length > 0 ? `${activeFindPos + 1}/${findHits.length}` : t.findZeroResults}
               </span>
               <button
+                type="button"
                 className="icon-btn"
                 title={t.prevMatch}
+                aria-label={t.prevMatch}
                 disabled={findHits.length === 0}
                 onClick={() => jumpFindHit(-1)}
               >
-                <ChevronUp size={14} />
+                <ChevronUp size={14} aria-hidden="true" />
               </button>
               <button
+                type="button"
                 className="icon-btn"
                 title={t.nextMatch}
+                aria-label={t.nextMatch}
                 disabled={findHits.length === 0}
                 onClick={() => jumpFindHit(1)}
               >
-                <ChevronDown size={14} />
+                <ChevronDown size={14} aria-hidden="true" />
               </button>
               <button
+                type="button"
                 className={`icon-btn ${pane.findCaseSensitive ? "active" : ""}`}
                 title={t.matchCaseTip}
+                aria-label={t.matchCaseTip}
+                aria-pressed={pane.findCaseSensitive}
                 style={{ fontSize: 11, fontWeight: 700 }}
                 onClick={() => onUpdatePane({ findCaseSensitive: !pane.findCaseSensitive })}
               >
                 Aa
               </button>
               <button
+                type="button"
                 className={`icon-btn ${pane.findRegex ? "active" : ""}`}
                 title={t.findRegexTip}
+                aria-label={t.findRegexTip}
+                aria-pressed={pane.findRegex}
                 style={{ fontSize: 11, fontWeight: 700 }}
                 onClick={() => onUpdatePane({ findRegex: !pane.findRegex })}
               >
                 .*
               </button>
               <button
+                type="button"
                 className="icon-btn"
                 style={{ marginLeft: "auto" }}
                 title={t.closeFindTip}
+                aria-label={t.closeFindTip}
                 onClick={() => onUpdatePane({ findOpen: false })}
               >
-                <X size={14} />
+                <X size={14} aria-hidden="true" />
               </button>
             </div>
           )}
@@ -1772,7 +1181,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                     if (onRefreshDevices) {
                       onRefreshDevices();
                     } else {
-                      invoke("list_connected_devices").catch(() => {});
+                      listConnectedDevices().catch(() => {});
                     }
                   }}
                 >

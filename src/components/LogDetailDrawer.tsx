@@ -3,7 +3,7 @@
  * 展示选中日志条目的完整元信息与正文，支持原文 / 美化 JSON / R8 还原多视图切换与一键复制。
  */
 import React, { useMemo, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { isNoMappingError, retraceText } from "../api/tauri";
 import { Copy, Sparkles, X } from "lucide-react";
 import { LogEntry } from "../types";
 import { extractFirstJsonPayload, formatTimestamp } from "../utils/formatters";
@@ -65,13 +65,13 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
   const handleRetrace = async () => {
     if (!entry) return;
     try {
-      const res = await invoke<string>("retrace_text", { text: entry.message });
+      const res = await retraceText(entry.message);
       setRetracedText(res);
       setRetraceEntryId(entry.id);
       setTab("retrace");
     } catch (err) {
       onShowToast(
-        String(err).includes("NO_MAPPING")
+        isNoMappingError(err)
           ? t.retraceNoMapping
           : t.toastActionFailed(String(err))
       );

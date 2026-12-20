@@ -3,7 +3,7 @@
  * 替换原生 `<select>`，支持展示设备类型图标（USB/Wi-Fi/模拟器/离线文件）、
  * 在线状态色点、Android 版本与 API 副标题、离线文件一键移除以及键盘上下导航/Esc 关闭。
  */
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, FileText, Monitor, Smartphone, Wifi, X } from "lucide-react";
 import { DeviceInfo } from "../types";
@@ -43,6 +43,8 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
   onChange,
   onRemoveOffline,
 }) => {
+  const listboxId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
   const activeIdxRef = useRef(0);
@@ -138,20 +140,36 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
       }
     };
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
+        requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }));
+      } else if (e.key === "Tab") {
+        setOpen(false);
       } else if (e.key === "ArrowDown" && devices.length > 0) {
         e.preventDefault();
+        e.stopPropagation();
         setActiveIdx((i) => (i + 1) % devices.length);
       } else if (e.key === "ArrowUp" && devices.length > 0) {
         e.preventDefault();
+        e.stopPropagation();
         setActiveIdx((i) => (i - 1 + devices.length) % devices.length);
+      } else if (e.key === "Home" && devices.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        setActiveIdx(0);
+      } else if (e.key === "End" && devices.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        setActiveIdx(devices.length - 1);
       } else if (e.key === "Enter" && devices[activeIdxRef.current]) {
         e.preventDefault();
+        e.stopPropagation();
         onChange(devices[activeIdxRef.current].serial);
         setOpen(false);
+        requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }));
       }
     };
     document.addEventListener("mousedown", onDocDown);
@@ -171,24 +189,40 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
   return (
     <div ref={wrapRef} className="device-selector-wrap">
       <button
+        ref={triggerRef}
         type="button"
         className={`ij-select-trigger ${open ? "open" : ""}`}
         title={selected ? `${selected.model} (${selected.serial})` : t.noDevices}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listboxId : undefined}
+        aria-label={selected ? `${selected.model} (${selected.serial})` : t.noDevices}
         onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+            e.preventDefault();
+            setOpen(true);
+          }
+        }}
       >
         {selected && (
           <>
-            <span className={`device-type-icon`}>{renderDeviceIcon(selected)}</span>
-            <span className={`status-dot ${statusDotClass(selected)}`} style={{ marginRight: 0 }} />
+            <span className="device-type-icon" aria-hidden="true">{renderDeviceIcon(selected)}</span>
+            <span className={`status-dot ${statusDotClass(selected)}`} aria-hidden="true" style={{ marginRight: 0 }} />
           </>
         )}
         <span className="device-trigger-label">{triggerLabel}</span>
-        <ChevronDown size={12} strokeWidth={1.5} style={{ opacity: 0.7, flexShrink: 0 }} />
+        <ChevronDown size={12} strokeWidth={1.5} aria-hidden="true" style={{ opacity: 0.7, flexShrink: 0 }} />
       </button>
 
       {open && dropPos && createPortal(
         <div
           ref={dropdownRef}
+          id={listboxId}
+          role="listbox"
+          tabIndex={-1}
+          aria-label={t.noDevices}
+          aria-activedescendant={devices[activeIdx] ? `${listboxId}-opt-${activeIdx}` : undefined}
           className="device-dropdown popup-menu"
           style={{
             position: "fixed",
@@ -219,17 +253,21 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
               return (
                 <div
                   key={d.serial}
+                  id={`${listboxId}-opt-${idx}`}
+                  role="option"
+                  aria-selected={isSelected}
                   className={`device-option ${isHighlighted ? "highlighted" : ""} ${isSelected ? "selected" : ""}`}
                   onMouseEnter={() => setActiveIdx(idx)}
                   onClick={() => {
                     onChange(d.serial);
                     setOpen(false);
+                    requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }));
                   }}
                 >
-                  <span className="device-type-icon">{renderDeviceIcon(d)}</span>
+                  <span className="device-type-icon" aria-hidden="true">{renderDeviceIcon(d)}</span>
                   <div className="device-option-main">
                     <div className="device-option-title">
-                      <span className={`status-dot ${statusDotClass(d)}`} style={{ marginRight: 5 }} />
+                      <span className={`status-dot ${statusDotClass(d)}`} aria-hidden="true" style={{ marginRight: 5 }} />
                       <span className="device-option-name">
                         {d.isOfflineFile ? d.model.replace(/^📄\s*/, "") : d.model}
                       </span>
@@ -248,15 +286,17 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
                   {d.isOfflineFile && onRemoveOffline && (
                     <button
                       type="button"
+                      tabIndex={-1}
                       className="icon-btn"
                       style={{ width: 20, height: 20 }}
                       title={t.removeOfflineTitle}
+                      aria-label={t.removeOfflineTitle}
                       onClick={(e) => {
                         e.stopPropagation();
                         onRemoveOffline(d.serial);
                       }}
                     >
-                      <X size={12} strokeWidth={1.5} />
+                      <X size={12} strokeWidth={1.5} aria-hidden="true" />
                     </button>
                   )}
                 </div>

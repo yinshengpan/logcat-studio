@@ -2,10 +2,11 @@
  * @file 应用内置快速使用指南弹窗组件。
  * 根据当前界面语言展示设备连接、包名别名、筛选语法、核心功能与快捷键速查说明。
  */
-import React from "react";
+import React, { useId, useRef } from "react";
 import { BookOpen, X } from "lucide-react";
 import { I18nMessages } from "../../i18n";
 import { MOD_KEY_LABEL, OS_NAME_LABEL } from "../../utils/platform";
+import { useFocusTrap } from "../../hooks/useFocusTrap";
 
 /** GuideModal 组件的入参定义。 */
 interface GuideModalProps {
@@ -26,6 +27,9 @@ interface GuideModalProps {
  */
 export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
   const isZh = lang === "zh";
+  const titleId = useId();
+  const cardRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(cardRef, true);
 
   // 各指南区块的统一样式
   const sectionStyle: React.CSSProperties = {
@@ -110,18 +114,27 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div
+        ref={cardRef}
+        tabIndex={-1}
         className="modal-card wide"
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-            <BookOpen size={15} />
+          <span id={titleId} style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+            <BookOpen size={15} aria-hidden="true" />
             {t.guideModalTitle}
           </span>
-          <button className="icon-btn" title={t.close} onClick={onClose}>
-            <X size={15} />
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.close}
+            aria-label={t.close}
+            onClick={onClose}
+          >
+            <X size={15} aria-hidden="true" />
           </button>
         </div>
 

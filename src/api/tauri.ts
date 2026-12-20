@@ -1,0 +1,499 @@
+/**
+ * @file Tauri IPC 统一契约层
+ * 集中封装所有 Rust `#[tauri::command]` 调用（48 个命令）及后端事件监听（4 个事件），
+ * 确保前后端命令名、参数键（camelCase）与返回类型保持单一事实来源。
+ *
+ * 注意：本模块不包含任何顶层副作用，以便在 Node Vitest 环境中安全导入引用它的工具模块。
+ */
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AutocompleteSuggestions,
+  CrashSummaryItem,
+  DeviceInfo,
+  DisplayRow,
+  FoldRule,
+  PackageAliases,
+  QueryEvalResult,
+  ThemeMode,
+  XlogDecodeProgress,
+  XlogDecodeResult,
+  XlogScanResult,
+} from "../types";
+
+// ---------------------------------------------------------------------------
+// 共享 IPC 类型定义
+// ---------------------------------------------------------------------------
+
+/** ADB 可执行文件来源分类 */
+export type AdbSource = "custom" | "system" | "bundled";
+
+/** `get_adb_status` / `set_adb_path` 返回的 ADB 生效状态 */
+export interface AdbStatusPayload {
+  path: string | null;
+  source: AdbSource | null;
+}
+
+/** 局域网 mDNS 无线调试服务信息 */
+export interface MdnsService {
+  name: string;
+  serviceType: string;
+  address: string;
+}
+
+/** 已加载的 R8/ProGuard mapping.txt 统计信息 */
+export interface MappingStats {
+  classes: number;
+  methods: number;
+}
+
+/** 设备应用调试动作类型 */
+export type ProcessDebugAction =
+  | "force_stop"
+  | "restart"
+  | "clear_data"
+  | "clear_data_restart"
+  | "revoke_permissions"
+  | "revoke_permissions_restart"
+  | "grant_permissions";
+
+/** 日志导出格式 */
+export type LogExportFormat = "logcat" | "txt";
+
+/** `import_logcat_file` 返回值：[虚拟设备信息, streamKey, 可选过滤表达式提示] */
+export type ImportedLogcatResult = [DeviceInfo, string, string | null];
+
+/** `stream-updated` 事件载荷 */
+export interface StreamUpdateEvent {
+  streamKey: string;
+  totalBuffered: number;
+  bufferBytes: number;
+}
+
+/** 实时日志流连接状态 */
+export type StreamStatusState = "connecting" | "streaming" | "reconnecting" | "error";
+
+/** `stream-status` 事件载荷 */
+export interface StreamStatusEvent {
+  streamKey: string;
+  state: StreamStatusState | (string & {});
+  message: string | null;
+  attempt: number;
+}
+
+/** `sync_pane_query` 参数对象 */
+export interface SyncPaneQueryParams {
+  paneId: string;
+  streamKey: string;
+  query: string;
+  caseSensitive: boolean;
+  minEntryId: number;
+  maxEntryId: number | null;
+  foldRules?: FoldRule[] | null;
+  expandedFoldIds?: number[] | null;
+}
+
+/** 判断后端 `retrace_text` 返回的错误是否表示尚未加载 mapping.txt 文件 */
+export function isNoMappingError(err: unknown): boolean {
+  return String(err).includes("NO_MAPPING");
+}
+
+// ---------------------------------------------------------------------------
+// A. 窗口与诊断（src-tauri/src/lib.rs）
+// ---------------------------------------------------------------------------
+
+/** 上报前端未捕获异常到后端日志文件 */
+export function reportFrontendError(message: string): Promise<void> {
+  return invoke<void>("report_frontend_error", { message });
+}
+
+/** 同步原生窗口标题栏主题 */
+export function setWindowTheme(theme: ThemeMode): Promise<void> {
+  return invoke<void>("set_window_theme", { theme });
+}
+
+// ---------------------------------------------------------------------------
+// B. ADB、设备与日志流控制（src-tauri/src/session/device.rs）
+// ---------------------------------------------------------------------------
+
+/** 查询当前生效的 ADB 可执行文件路径与来源 */
+export function getAdbStatus(): Promise<AdbStatusPayload> {
+  return invoke<AdbStatusPayload>("get_adb_status");
+}
+
+/** 设置或清除自定义 ADB 路径（传 `null` 恢复自动探测） */
+export function setAdbPath(path: string | null): Promise<AdbStatusPayload> {
+  return invoke<AdbStatusPayload>("set_adb_path", { path });
+}
+
+/** 获取所有已连接 ADB 设备与离线虚拟日志设备列表 */
+export function listConnectedDevices(): Promise<DeviceInfo[]> {
+  return invoke<DeviceInfo[]>("list_connected_devices");
+}
+
+/** 通过 `adb mdns services` 发现局域网无线调试设备 */
+export function listMdnsDevices(): Promise<MdnsService[]> {
+  return invoke<MdnsService[]>("list_mdns_devices");
+}
+
+/** 将 USB 设备切换至无线 TCP/IP 调试模式 */
+export function switchUsbToWifi(serial: string): Promise<string> {
+  return invoke<string>("switch_usb_to_wifi", { serial });
+}
+
+/** 获取设备当前前台 Activity 所属包名 */
+export function getForegroundPackage(serial: string): Promise<string> {
+  return invoke<string>("get_foreground_package", { serial });
+}
+
+/** 连接指定 `ip:port` 无线调试设备 */
+export function wifiAdbConnect(address: string): Promise<string> {
+  return invoke<string>("wifi_adb_connect", { address });
+}
+
+/** 配对指定 `ip:port` 无线调试设备 */
+export function wifiAdbPair(address: string, code: string): Promise<string> {
+  return invoke<string>("wifi_adb_pair", { address, code });
+}
+
+/** 启动（或复用）指定设备与缓冲区的实时 Logcat 流 */
+export function startDeviceStream(serial: string, buffers: string[]): Promise<string> {
+  return invoke<string>("start_device_stream", { serial, buffers });
+}
+
+/** 强制重启指定设备与缓冲区的实时 Logcat 流 */
+export function restartDeviceStream(serial: string, buffers: string[]): Promise<string> {
+  return invoke<string>("restart_device_stream", { serial, buffers });
+}
+
+/** 清空内存流缓冲区（可选同步执行 `adb logcat -c` 清空设备端缓冲） */
+export function clearStreamBuffer(params: {
+  paneId?: string | null;
+  streamKey: string;
+  clearDevice: boolean;
+}): Promise<number> {
+  return invoke<number>("clear_stream_buffer", {
+    paneId: params.paneId ?? null,
+    streamKey: params.streamKey,
+    clearDevice: params.clearDevice,
+  });
+}
+
+/** 同步包名别名映射表至后端查询引擎 */
+export function setPackageAliases(aliases: PackageAliases): Promise<void> {
+  return invoke<void>("set_package_aliases", { aliases });
+}
+
+/** 设置单设备环形日志缓冲区上限（MB） */
+export function setMaxBufferMb(mb: number): Promise<void> {
+  return invoke<void>("set_max_buffer_mb", { mb });
+}
+
+/** 获取设备已安装的应用包名列表 */
+export function getInstalledPackages(serial: string): Promise<string[]> {
+  return invoke<string[]>("get_installed_packages", { serial });
+}
+
+// ---------------------------------------------------------------------------
+// C. 窗格查询、切片、检索、崩溃与书签（src-tauri/src/session/pane.rs）
+// ---------------------------------------------------------------------------
+
+/** 增量同步或重算窗格查询表达式并返回汇总统计与尾部切片 */
+export function syncPaneQuery(params: SyncPaneQueryParams): Promise<QueryEvalResult> {
+  return invoke<QueryEvalResult>("sync_pane_query", {
+    paneId: params.paneId,
+    streamKey: params.streamKey,
+    query: params.query,
+    caseSensitive: params.caseSensitive,
+    minEntryId: params.minEntryId,
+    maxEntryId: params.maxEntryId,
+    foldRules: params.foldRules ?? null,
+    expandedFoldIds: params.expandedFoldIds ?? null,
+  });
+}
+
+/** 按偏移量与条数读取窗格过滤后的虚拟列表切片 */
+export function getPaneSlice(params: {
+  paneId: string;
+  streamKey: string;
+  offset: number;
+  limit: number;
+}): Promise<DisplayRow[]> {
+  return invoke<DisplayRow[]>("get_pane_slice", params);
+}
+
+/** 获取当前窗格匹配的崩溃/ANR 汇总列表 */
+export function getPaneCrashes(paneId: string, streamKey: string): Promise<CrashSummaryItem[]> {
+  return invoke<CrashSummaryItem[]>("get_pane_crashes", { paneId, streamKey });
+}
+
+/** 查找上一条或下一条含堆栈日志的过滤行索引 */
+export function findNextStacktrace(params: {
+  paneId: string;
+  fromIndex: number;
+  delta: number;
+}): Promise<number | null> {
+  return invoke<number | null>("find_next_stacktrace", params);
+}
+
+/** 将一批条目 ID 映射为当前过滤结果中的 `[entryId, filteredIndex]` 索引对 */
+export function resolveEntryIndices(
+  paneId: string,
+  entryIds: number[]
+): Promise<[number, number][]> {
+  return invoke<[number, number][]>("resolve_entry_indices", { paneId, entryIds });
+}
+
+/** 获取指定流当前最新的条目 ID */
+export function getLatestEntryId(streamKey: string): Promise<number> {
+  return invoke<number>("get_latest_entry_id", { streamKey });
+}
+
+/** 在当前窗格过滤结果中搜索关键词或正则，返回命中的行索引列表 */
+export function findInPane(params: {
+  paneId: string;
+  streamKey: string;
+  pattern: string;
+  isRegex: boolean;
+  caseSensitive: boolean;
+}): Promise<number[]> {
+  return invoke<number[]>("find_in_pane", params);
+}
+
+/** 根据目标时间戳在窗格中查找最接近的行索引 */
+export function findIndexByTimestamp(params: {
+  paneId: string;
+  streamKey: string;
+  targetSec: number;
+  targetNanos: number;
+}): Promise<number | null> {
+  return invoke<number | null>("find_index_by_timestamp", params);
+}
+
+/** 获取指定日志流中出现过的 Tag / 包名 / 进程名自动补全候选 */
+export function getAutocompleteSuggestions(streamKey: string): Promise<AutocompleteSuggestions> {
+  return invoke<AutocompleteSuggestions>("get_autocomplete_suggestions", { streamKey });
+}
+
+// ---------------------------------------------------------------------------
+// D. 工具链、反混淆、项目探测与外部编辑器（src-tauri/src/session/tools.rs）
+// ---------------------------------------------------------------------------
+
+/** 释放已关闭窗格的后端缓存，并回收不再被引用的实时流 */
+export function disposePanes(paneIds: string[]): Promise<void> {
+  return invoke<void>("dispose_panes", { paneIds });
+}
+
+/** 加载（或传空字符串清空）R8/ProGuard `mapping.txt` 文件 */
+export function loadMappingFile(path: string): Promise<MappingStats> {
+  return invoke<MappingStats>("load_mapping_file", { path });
+}
+
+/** 使用当前已加载的 mapping 还原混淆堆栈文本 */
+export function retraceText(text: string): Promise<string> {
+  return invoke<string>("retrace_text", { text });
+}
+
+/** 扫描本地 Android 工程 Gradle 脚本提取 `applicationId` 列表 */
+export function detectProjectPackages(projectRoot: string): Promise<string[]> {
+  return invoke<string[]>("detect_project_packages", { projectRoot });
+}
+
+/** 在工程目录下定位源码文件并用外部编辑器打开指定行号 */
+export function openInExternalEditor(params: {
+  commandTemplate: string;
+  projectRoot?: string | null;
+  fileName: string;
+  line: number;
+  packageHint?: string | null;
+}): Promise<boolean> {
+  return invoke<boolean>("open_in_external_editor", {
+    commandTemplate: params.commandTemplate,
+    projectRoot: params.projectRoot ?? null,
+    fileName: params.fileName,
+    line: params.line,
+    packageHint: params.packageHint ?? null,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// E. 文件导入导出与离线设备（src-tauri/src/session/io.rs）
+// ---------------------------------------------------------------------------
+
+/** 导出指定窗格当前过滤后的日志为 `.logcat` JSON 或纯文本 */
+export function exportPaneLogs(params: {
+  paneId: string;
+  streamKey: string;
+  filePath: string;
+  format: LogExportFormat;
+  device?: DeviceInfo | null;
+}): Promise<number> {
+  return invoke<number>("export_pane_logs", {
+    paneId: params.paneId,
+    streamKey: params.streamKey,
+    filePath: params.filePath,
+    format: params.format,
+    device: params.device ?? null,
+  });
+}
+
+/** 导入本地离线 `.logcat` / `.txt` 日志文件并创建虚拟设备流 */
+export function importLogcatFile(filePath: string): Promise<ImportedLogcatResult> {
+  return invoke<ImportedLogcatResult>("import_logcat_file", { filePath });
+}
+
+/** 移除离线导入文件虚拟设备及其内存流 */
+export function removeOfflineDevice(serial: string): Promise<void> {
+  return invoke<void>("remove_offline_device", { serial });
+}
+
+/** 将 JSON 配置文本写入指定 `.json` 文件 */
+export function writeTextFile(filePath: string, content: string): Promise<void> {
+  return invoke<void>("write_text_file", { filePath, content });
+}
+
+/** 读取指定 `.json` 配置文件文本内容 */
+export function readTextFile(filePath: string): Promise<string> {
+  return invoke<string>("read_text_file", { filePath });
+}
+
+// ---------------------------------------------------------------------------
+// F. 进程调试操作（src-tauri/src/session/actions.rs）
+// ---------------------------------------------------------------------------
+
+/** 执行目标应用的强停、重启、清数据或运行时权限批量授权/撤销 */
+export function processDebugAction(params: {
+  serial: string;
+  action: ProcessDebugAction;
+  packageName?: string | null;
+}): Promise<string> {
+  return invoke<string>("process_debug_action", {
+    serial: params.serial,
+    action: params.action,
+    packageName: params.packageName ?? null,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// G. 截屏、剪贴板与录屏（src-tauri/src/session/media.rs）
+// ---------------------------------------------------------------------------
+
+/** 截取设备屏幕并返回 PNG Base64 Data URL */
+export function takeDeviceScreenshot(serial: string): Promise<string> {
+  return invoke<string>("take_device_screenshot", { serial });
+}
+
+/** 将 Base64 PNG Data URL 保存为本地 `.png` 文件 */
+export function saveBase64Png(dataUrl: string, filePath: string): Promise<void> {
+  return invoke<void>("save_base64_png", { dataUrl, filePath });
+}
+
+/** 将 Base64 PNG 图像写入系统剪贴板 */
+export function copyBase64PngToClipboard(dataUrl: string): Promise<void> {
+  return invoke<void>("copy_base64_png_to_clipboard", { dataUrl });
+}
+
+/** 将纯文本写入系统剪贴板（WebView API 失败时的跨平台兜底） */
+export function copyTextToClipboard(text: string): Promise<void> {
+  return invoke<void>("copy_text_to_clipboard", { text });
+}
+
+/** 启动设备端 `screenrecord` 录屏任务 */
+export function startScreenRecord(params: {
+  serial: string;
+  size?: string | null;
+  bitRate?: number | null;
+  showTouches?: boolean | null;
+}): Promise<void> {
+  return invoke<void>("start_screen_record", {
+    serial: params.serial,
+    size: params.size ?? null,
+    bitRate: params.bitRate ?? null,
+    showTouches: params.showTouches ?? null,
+  });
+}
+
+/** 结束设备端录屏进程并还原 `show_touches`，保留临时 MP4 待拉取 */
+export function finishScreenRecord(serial: string): Promise<void> {
+  return invoke<void>("finish_screen_record", { serial });
+}
+
+/** 停止设备录屏；传入 `savePath` 时拉取到本地，否则仅清理设备端临时文件 */
+export function stopScreenRecord(serial: string, savePath: string | null): Promise<void> {
+  return invoke<void>("stop_screen_record", { serial, savePath });
+}
+
+// ---------------------------------------------------------------------------
+// H. Mars Xlog 解密（src-tauri/src/xlog.rs）
+// ---------------------------------------------------------------------------
+
+/** 扫描目标 Xlog 文件或目录元数据 */
+export function scanXlogTarget(path: string, recursive: boolean): Promise<XlogScanResult> {
+  return invoke<XlogScanResult>("scan_xlog_target", { path, recursive });
+}
+
+/** 批量解密/解压 Xlog 文件 */
+export function decodeXlogFiles(params: {
+  jobId: string;
+  inputPath: string;
+  outputPath: string;
+  privateKeyHex?: string | null;
+  recursive: boolean;
+}): Promise<XlogDecodeResult> {
+  return invoke<XlogDecodeResult>("decode_xlog_files", {
+    jobId: params.jobId,
+    inputPath: params.inputPath,
+    outputPath: params.outputPath,
+    privateKeyHex: params.privateKeyHex ?? null,
+    recursive: params.recursive,
+  });
+}
+
+/** 取消进行中的 Xlog 解密任务 */
+export function cancelXlogDecode(jobId: string): Promise<void> {
+  return invoke<void>("cancel_xlog_decode", { jobId });
+}
+
+/** 在系统文件管理器中定位显示指定路径 */
+export function revealInFileManager(path: string): Promise<void> {
+  return invoke<void>("reveal_in_file_manager", { path });
+}
+
+// ---------------------------------------------------------------------------
+// I. 更新检查（src-tauri/src/update.rs）
+// ---------------------------------------------------------------------------
+
+/** 获取 GitHub 最新正式版 Release tag（无 Release 时返回 `null`） */
+export function fetchLatestReleaseTag(): Promise<string | null> {
+  return invoke<string | null>("fetch_latest_release_tag");
+}
+
+// ---------------------------------------------------------------------------
+// 后端推送事件监听封装
+// ---------------------------------------------------------------------------
+
+/** 监听设备列表变更事件 */
+export function onDevicesChanged(handler: (devices: DeviceInfo[]) => void): Promise<UnlistenFn> {
+  return listen<DeviceInfo[]>("devices-changed", (ev) => handler(ev.payload));
+}
+
+/** 监听日志流增量更新事件 */
+export function onStreamUpdated(
+  handler: (event: StreamUpdateEvent) => void
+): Promise<UnlistenFn> {
+  return listen<StreamUpdateEvent>("stream-updated", (ev) => handler(ev.payload));
+}
+
+/** 监听日志流连接状态变更事件 */
+export function onStreamStatus(
+  handler: (event: StreamStatusEvent) => void
+): Promise<UnlistenFn> {
+  return listen<StreamStatusEvent>("stream-status", (ev) => handler(ev.payload));
+}
+
+/** 监听 Xlog 解密进度事件 */
+export function onXlogDecodeProgress(
+  handler: (progress: XlogDecodeProgress) => void
+): Promise<UnlistenFn> {
+  return listen<XlogDecodeProgress>("xlog-decode-progress", (ev) => handler(ev.payload));
+}

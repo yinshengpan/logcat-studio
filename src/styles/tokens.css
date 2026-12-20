@@ -1,0 +1,194 @@
+/**
+ * @file 全局设计令牌、主题变量、基础重置、自定义滚动条与通用动画。
+ */
+
+/* ==========================================================================
+   1. 主题配色与语义高亮变量（默认暗色 / 亮色）
+   ========================================================================== */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-window: #2b2d30;
+  --bg-toolbar: #2b2d30;
+  --bg-sidebar: #26282e;
+  --bg-surface: #23252a;
+  --bg-editor: #1e1f22;
+  --bg-elevated: #2b2d30;
+  --bg-input: #1e1f22;
+  --bg-hover: #35373b;
+  --bg-nav-active: #2e436e;
+  --bg-active-tab: #1e1f22;
+  --bg-selected-row: #26374d;
+  --bg-banner: #26282e;
+  --bg-folded: #25272c;
+  --bg-pill: #393b40;
+
+  --border-subtle: #393b40;
+  --border-strong: #4e5157;
+  --border-focus: #3574f0;
+  --border-error: #f75464;
+  --focus-ring: 0 0 0 2px rgba(53, 116, 240, 0.35);
+
+  --text-primary: #dfe1e5;
+  --text-log: #bcbec4;
+  --text-secondary: #8c8f96;
+  --text-muted: #6f737a;
+
+  --accent: #3574f0;
+  --accent-hover: #4682fa;
+  --accent-soft: rgba(53, 116, 240, 0.18);
+
+  --syn-key: #cf8e6d;
+  --syn-mod: #cc7832;
+  --syn-op: #56a8f5;
+  --syn-val: #6aab73;
+  --syn-alias: #c77dbb;
+  --syn-regex: #2aacb8;
+  --syn-str: #6aab73;
+  --syn-name: #e2a83b;
+
+  --find-hit-bg: rgba(226, 168, 59, 0.32);
+  --find-hit-active-bg: rgba(226, 168, 59, 0.72);
+  --stack-link: #589df6;
+  --marker-error: #f75464;
+  --marker-warn: #e2a83b;
+  --marker-find: #56a8f5;
+  --marker-bookmark: #38bdf8;
+  --shadow-popup: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+
+/* 亮色主题配色变量覆盖 */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-window: #f2f3f5;
+  --bg-toolbar: #f7f8fa;
+  --bg-sidebar: #f5f6f8;
+  --bg-surface: #fafbfc;
+  --bg-editor: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-input: #ffffff;
+  --bg-hover: #e8eaef;
+  --bg-nav-active: #d4e2ff;
+  --bg-active-tab: #ffffff;
+  --bg-selected-row: #d4e2ff;
+  --bg-banner: #f0f2f6;
+  --bg-folded: #f4f5f8;
+  --bg-pill: #e6e8ec;
+
+  --border-subtle: #dfe1e5;
+  --border-strong: #c9ccd6;
+  --border-focus: #3574f0;
+  --border-error: #db3b4b;
+  --focus-ring: 0 0 0 2px rgba(53, 116, 240, 0.25);
+
+  --text-primary: #080808;
+  --text-log: #1e1f22;
+  --text-secondary: #5a5d65;
+  --text-muted: #818594;
+
+  --accent: #3574f0;
+  --accent-hover: #2963d9;
+  --accent-soft: rgba(53, 116, 240, 0.12);
+
+  --syn-key: #9c4a1a;
+  --syn-mod: #b35c00;
+  --syn-op: #0055cc;
+  --syn-val: #067d17;
+  --syn-alias: #871094;
+  --syn-regex: #007377;
+  --syn-str: #067d17;
+  --syn-name: #9e6b00;
+
+  --find-hit-bg: rgba(255, 200, 50, 0.45);
+  --find-hit-active-bg: rgba(255, 166, 0, 0.78);
+  --stack-link: #1750eb;
+  --marker-error: #dc2626;
+  --marker-warn: #b26b00;
+  --marker-find: #2563eb;
+  --marker-bookmark: #0284c7;
+  --shadow-popup: 0 10px 28px rgba(15, 23, 42, 0.16);
+}
+
+/* ==========================================================================
+   2. 全局基础重置与通用等宽字体类
+   ========================================================================== */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-window);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.mono {
+  font-family: "JetBrains Mono", "SF Mono", "Menlo", "Monaco", "Consolas", monospace;
+}
+
+
+/* 跨平台定制细滚动条（解决 Windows WebView2 默认 17px 亮色大滚动条与暗色主题割裂的问题） */
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 132, 142, 0.35);
+  border-radius: 5px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 132, 142, 0.6);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+@keyframes balloon-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 全局悬停功能提示气泡（IntelliJ New UI Tooltip） */
+@keyframes tooltip-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin-icon {
+  animation: spin 0.9s linear infinite;
+}

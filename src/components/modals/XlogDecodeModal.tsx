@@ -6,14 +6,21 @@
 import React, {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import {
+  cancelXlogDecode,
+  decodeXlogFiles,
+  onXlogDecodeProgress,
+  revealInFileManager,
+  scanXlogTarget,
+} from "../../api/tauri";
+import { isTopMostModal, useFocusTrap } from "../../hooks/useFocusTrap";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   AlertCircle,
@@ -57,6 +64,9 @@ interface XlogDecodeModalProps {
 
 export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
   ({ t, initialTarget, onOpenDecodedFile, onClose }) => {
+    const titleId = useId();
+    const appListboxId = useId();
+    const cardRef = useRef<HTMLDivElement>(null);
     // 仅在首次挂载读取一次本地密钥配置并同步推导默认选中的 App
     const [initialState] = useState(() => {
       const saved = loadXlogProfiles();
@@ -99,6 +109,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
     const appSelectWrapRef = useRef<HTMLDivElement>(null);
     const appTriggerRef = useRef<HTMLButtonElement>(null);
     const appDropdownRef = useRef<HTMLDivElement>(null);
+    useFocusTrap(cardRef, true, { allowOutsideRefs: [appDropdownRef] });
     const nameInputRef = useRef<HTMLInputElement>(null);
 
     // 内嵌 App 私钥管理面板状态
@@ -165,7 +176,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
       const timer = window.setTimeout(() => {
         setScanning(true);
         setScanError(null);
-        invoke<XlogScanResult>("scan_xlog_target", { path: target, recursive })
+        scanXlogTarget(target, recursive)
           .then((res) => {
             if (!cancelled) setScan(res);
           })
@@ -187,9 +198,9 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
 
     // 订阅后端解密进度事件并按 jobId 隔离，避免并发串台
     useEffect(() => {
-      const unlistenPromise = listen<XlogDecodeProgress>("xlog-decode-progress", (ev) => {
-        if (activeJobIdRef.current && ev.payload.jobId === activeJobIdRef.current) {
-          setProgress(ev.payload);
+      const unlistenPromise = onXlogDecodeProgress((payload) => {
+        if (activeJobIdRef.current && payload.jobId === activeJobIdRef.current) {
+          setProgress(payload);
         }
       });
       return () => {
@@ -386,7 +397,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
       setResult(null);
       setProgress({ jobId, current: 0, total: scan.fileCount, fileName: "" });
       try {
-        const res = await invoke<XlogDecodeResult>("decode_xlog_files", {
+        const res = await decodeXlogFiles({
           jobId,
           inputPath: scan.inputPath,
           outputPath: targetOut,
@@ -406,7 +417,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
     const handleCancelDecode = () => {
       const jobId = activeJobIdRef.current;
       if (jobId) {
-        invoke("cancel_xlog_decode", { jobId }).catch(() => {});
+        cancelXlogDecode(jobId).catch(() => {});
       }
     };
 
@@ -414,6 +425,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
     useEffect(() => {
       const onKey = (e: KeyboardEvent) => {
         if (e.isComposing || e.keyCode === 229) return;
+        if (!isTopMostModal(cardRef.current)) return;
         if (e.key === "Escape") {
           e.preventDefault();
           e.stopPropagation();
@@ -465,7 +477,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
     }, [appMenuOpen, appOptions, editingId, showManage, decoding, canDecrypt, resetForm, onClose, handleDecrypt]);
 
     const handleReveal = (target: string) => {
-      invoke("reveal_in_file_manager", { path: target }).catch(() => {});
+      revealInFileManager(target).catch(() => {});
     };
 
     const trimmedKeyLen = draftKey.trim().length;
@@ -495,24 +507,29 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
     return (
       <div className="modal-backdrop" onMouseDown={() => !decoding && onClose()}>
         <div
+          ref={cardRef}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
+          aria-labelledby={titleId}
           className="modal-card"
           style={{ width: 640 }}
           onMouseDown={(e) => e.stopPropagation()}
         >
           <div className="modal-header">
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <FileKey2 size={15} strokeWidth={1.5} />
+            <span id={titleId} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <FileKey2 size={15} strokeWidth={1.5} aria-hidden="true" />
               {t.xlogModalTitle}
             </span>
             <button
+              type="button"
               className="icon-btn"
               title={t.close}
+              aria-label={t.close}
               disabled={decoding}
               onClick={onClose}
             >
-              <X size={15} strokeWidth={1.5} />
+              <X size={15} strokeWidth={1.5} aria-hidden="true" />
             </button>
           </div>
 
@@ -643,6 +660,9 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                   className={`ij-select-trigger ${appMenuOpen ? "open" : ""}`}
                   style={{ width: "100%", maxWidth: "none", justifyContent: "space-between" }}
                   disabled={decoding}
+                  aria-haspopup="listbox"
+                  aria-expanded={appMenuOpen}
+                  aria-controls={appMenuOpen ? appListboxId : undefined}
                   onClick={() => setAppMenuOpen((v) => !v)}
                 >
                   <span
@@ -681,11 +701,14 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                       }}
                       onMouseDown={(e) => e.stopPropagation()}
                     >
+                      <div id={appListboxId} role="listbox" aria-label={t.xlogAppLabel}>
                       {appOptions.map((opt, idx) => {
                         const isSelected = opt.id === selectedAppId;
                         return (
                           <div
                             key={opt.id}
+                            role="option"
+                            aria-selected={isSelected}
                             className={`popup-item ${idx === appMenuIdx ? "highlighted" : ""}`}
                             onMouseEnter={() => setAppMenuIdx(idx)}
                             onClick={() => {
@@ -704,7 +727,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                               }}
                             >
                               <span style={{ width: 14, display: "inline-flex", flexShrink: 0 }}>
-                                {isSelected && <Check size={13} strokeWidth={1.5} />}
+                                {isSelected && <Check size={13} strokeWidth={1.5} aria-hidden="true" />}
                               </span>
                               <span
                                 style={{
@@ -723,6 +746,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                           </div>
                         );
                       })}
+                      </div>
                       <div className="popup-divider" />
                       <div
                         className="popup-item"

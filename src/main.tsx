@@ -5,7 +5,7 @@
 
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { invoke } from "@tauri-apps/api/core";
+import { reportFrontendError } from "./api/tauri";
 import "./styles/intellij-new-ui.css";
 import App from "./App";
 
@@ -16,7 +16,7 @@ import App from "./App";
  */
 function reportError(msg: string) {
   try {
-    invoke("report_frontend_error", { message: msg }).catch(() => {});
+    reportFrontendError(msg).catch(() => {});
   } catch {
     // 在非 Tauri 运行环境（如纯浏览器预览）下忽略调用异常
   }

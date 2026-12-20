@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { isNoMappingError, retraceText } from "../api/tauri";
 import { ChevronDown, ChevronRight, Copy, LocateFixed, Sparkles, X } from "lucide-react";
 import { CrashKind, CrashSummaryItem } from "../types";
 import { formatTimestamp } from "../utils/formatters";
@@ -95,11 +95,11 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
   const handleRetrace = async (e: React.MouseEvent, msg: string) => {
     e.stopPropagation();
     try {
-      const res = await invoke<string>("retrace_text", { text: msg });
+      const res = await retraceText(msg);
       onOpenRetraceModal(res);
     } catch (err) {
       onShowToast(
-        String(err).includes("NO_MAPPING")
+        isNoMappingError(err)
           ? t.retraceNoMapping
           : t.toastActionFailed(String(err))
       );

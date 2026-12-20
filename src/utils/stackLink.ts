@@ -2,7 +2,7 @@
  * @file 堆栈源码链接识别与外部编辑器跳转公共工具模块
  * 消除 `LogViewport` 与 `LogDetailDrawer` 中重复的正则表达式与跳转逻辑。
  */
-import { invoke } from "@tauri-apps/api/core";
+import { openInExternalEditor } from "../api/tauri";
 import { copyText } from "./clipboard";
 
 /** 匹配 Java/Kotlin/C++ 堆栈括号内源文件名与行号，如 `(MainActivity.kt:42)` */
@@ -32,7 +32,7 @@ export async function openStackLocation(
     const fileName = clean.slice(0, colon);
     const line = parseInt(clean.slice(colon + 1), 10) || 1;
     try {
-      const opened = await invoke<boolean>("open_in_external_editor", {
+      const opened = await openInExternalEditor({
         commandTemplate: externalEditorCmd,
         projectRoot: projectRoot || null,
         fileName,

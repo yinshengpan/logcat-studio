@@ -2,10 +2,11 @@
  * @file 日志视图列格式自定义弹窗组件。
  * 允许用户切换 Standard/Compact 预设，或自定义时间戳、PID/TID、Tag、包名列的显示状态、列宽与重复折叠行为，并提供实时单行预览。
  */
-import React, { useState } from "react";
+import React, { useId, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { FormattingOptions, STANDARD_FORMATTING, COMPACT_FORMATTING } from "../../types";
 import { I18nMessages } from "../../i18n";
+import { useFocusTrap } from "../../hooks/useFocusTrap";
 
 /** ModifyViewsModal 组件的入参定义。 */
 interface ModifyViewsModalProps {
@@ -33,6 +34,9 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
   onApply,
   onClose,
 }) => {
+  const titleId = useId();
+  const cardRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(cardRef, true);
   // 在本地维护一份草稿副本，避免未点确定前直接污染主视图状态
   const [draft, setDraft] = useState<FormattingOptions>({ ...formatting });
 
@@ -44,15 +48,24 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div
+        ref={cardRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
         className="modal-card"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <span>{t.modifyViewsTitle}</span>
-          <button className="icon-btn" title={t.close} onClick={onClose}>
-            <X size={15} />
+          <span id={titleId}>{t.modifyViewsTitle}</span>
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.close}
+            aria-label={t.close}
+            onClick={onClose}
+          >
+            <X size={15} aria-hidden="true" />
           </button>
         </div>
 

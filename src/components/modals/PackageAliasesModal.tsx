@@ -3,11 +3,12 @@
  * 用于创建、删除自定义包名别名（默认仅预置 `mine`），并绑定具体的包名或通配符表达式；
  * 支持从在线设备实时拉取已安装应用包名，并与当前日志中出现过的包名合并去重后供快捷勾选。
  */
-import React, { useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import React, { useEffect, useId, useRef, useState } from "react";
+import { getInstalledPackages } from "../../api/tauri";
 import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { DeviceInfo, PackageAliases } from "../../types";
 import { I18nMessages } from "../../i18n";
+import { useFocusTrap } from "../../hooks/useFocusTrap";
 
 /** PackageAliasesModal 组件的入参定义。 */
 interface PackageAliasesModalProps {
@@ -47,6 +48,9 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
   onApplyAliasFilter,
   onClose,
 }) => {
+  const titleId = useId();
+  const cardRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(cardRef, true);
   // 深拷贝别名配置作为本地草稿，并确保内置保留别名 `mine` 始终存在
   const [draft, setDraft] = useState<PackageAliases>(() => {
     const copy: PackageAliases = { mine: [], ...aliases };
@@ -83,9 +87,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
     }
     setLoadingPkgs(true);
     try {
-      const pkgs = await invoke<string[]>("get_installed_packages", {
-        serial: activeDevice.serial,
-      });
+      const pkgs = await getInstalledPackages(activeDevice.serial);
       if (seq === pkgReqSeqRef.current) setDevicePackages(pkgs);
     } catch {
       // 获取失败时静默回退，仅展示日志中已出现过的包名列表 (seenPackages)
@@ -138,15 +140,24 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div
+        ref={cardRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
         className="modal-card wide"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <span>{t.aliasesModalTitle}</span>
-          <button className="icon-btn" title={t.close} onClick={onClose}>
-            <X size={15} />
+          <span id={titleId}>{t.aliasesModalTitle}</span>
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.close}
+            aria-label={t.close}
+            onClick={onClose}
+          >
+            <X size={15} aria-hidden="true" />
           </button>
         </div>
 
@@ -213,8 +224,10 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
                     </div>
                     {key !== "mine" && (
                       <button
+                        type="button"
                         className="icon-btn"
                         title={t.removeTip}
+                        aria-label={t.removeTip}
                         onClick={(e) => {
                           e.stopPropagation();
                           setDraft((prev) => {
@@ -333,11 +346,15 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
                       >
                         {pkg}
                       </span>
-                      <X
-                        size={12}
-                        style={{ cursor: "pointer", flexShrink: 0 }}
+                      <button
+                        type="button"
+                        className="alias-unbind-btn"
+                        title={t.removeTip}
+                        aria-label={`${t.removeTip} ${pkg}`}
                         onClick={() => togglePackageInSelected(pkg)}
-                      />
+                      >
+                        <X size={12} aria-hidden="true" />
+                      </button>
                     </span>
                   ))
                 )}

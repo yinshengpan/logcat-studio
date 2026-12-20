@@ -5,27 +5,29 @@
  */
 
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import {
+  disposePanes,
+  importLogcatFile,
+  loadMappingFile,
+  scanXlogTarget,
+  setMaxBufferMb,
+  setPackageAliases,
+  setWindowTheme,
+} from "./api/tauri";
+import { useWorkspacePersistence } from "./hooks/useWorkspacePersistence";
+import { useDeviceEvents } from "./hooks/useDeviceEvents";
+import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { BookOpen, CircleArrowUp, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, X } from "lucide-react";
 import {
-  AppSettings,
-  DEFAULT_SETTINGS,
-  DeviceInfo,
-  FilterHistoryItem,
   FoldRule,
-  HighlightRule,
   LogcatTab,
-  PackageAliases,
   PaneState,
   QueryEvalResult,
   SelectionInfo,
   STANDARD_FORMATTING,
-  XlogScanResult,
 } from "./types";
 import { LogcatPane } from "./components/LogcatPane";
 import { SplitView } from "./components/SplitView";
@@ -33,9 +35,7 @@ import { GlobalTooltip } from "./components/GlobalTooltip";
 import { ConfirmModal } from "./components/modals/ConfirmModal";
 import { checkForUpdate, type UpdateCheckResult } from "./utils/updateCheck";
 import { formatBytes } from "./utils/formatters";
-import { MINE_ROOT_STORAGE_KEY, mergeMineAlias, shouldDetectMine } from "./utils/aliases";
 import { IS_MAC } from "./utils/platform";
-import { sanitizeImportedConfig } from "./utils/configBackup";
 import { applyQuickLevelQuery, setPackageFilterQuery } from "./utils/querySyntax";
 import {
   collectPaneIds,
@@ -74,147 +74,12 @@ const JsonViewerModal = lazy(() =>
   import("./components/modals/JsonViewerModal").then((m) => ({ default: m.JsonViewerModal }))
 );
 
-/** 工作区持久化在 localStorage 中的存储键名 */
-const STORAGE_KEY = "logcat_studio_workspace_v1";
-
-/** 持久化到本地存储的完整工作区快照结构 */
-interface PersistedState {
-  /** 全局应用设置 */
-  settings: AppSettings;
-  /** 包名别名映射表 */
-  aliases: PackageAliases;
-  /** 筛选历史与收藏列表 */
-  history: FilterHistoryItem[];
-  /** 日志自动折叠规则列表 */
-  foldRules: FoldRule[];
-  /** 关键词高亮规则列表 */
-  highlightRules?: HighlightRule[];
-  /** 已打开的标签页列表 */
-  tabs: LogcatTab[];
-  /** 所有分屏窗格的状态映射表（以 paneId 为键） */
-  panes: Record<string, PaneState>;
-  /** 当前处于激活状态的标签页 ID */
-  activeTabId: string;
-}
-
-/**
- * 从 localStorage 恢复工作区状态并执行跨版本数据结构迁移；若无缓存或数据损坏则初始化默认单窗格工作区。
- * @returns 初始化完成的工作区完整状态对象
- */
-function createInitialWorkspace(): PersistedState {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as PersistedState;
-      if (parsed.tabs?.length > 0 && parsed.panes && parsed.activeTabId) {
-        const migratedPanes: Record<string, PaneState> = {};
-        for (const [id, pane] of Object.entries(parsed.panes)) {
-          // 每次重启后重置运行期临时状态（清屏水位线与暂停标记），避免残留上次会话的条目 ID 导致日志不可见
-          const basePane: PaneState = {
-            ...pane,
-            minEntryId: 0,
-            isPaused: false,
-            pausedMaxId: null,
-          };
-          // 若窗格采用 standard 预设，同步合入最新标准列宽配置并保留用户单独切换的 softWrap 状态
-          migratedPanes[id] =
-            basePane.formatting?.preset === "standard"
-              ? {
-                  ...basePane,
-                  formatting: {
-                    ...STANDARD_FORMATTING,
-                    softWrap: basePane.formatting.softWrap,
-                  },
-                }
-              : basePane;
-        }
-        // 根据 settingsVersion 执行渐进式配置迁移，兼容旧版本工作区缓存
-        const prevVer = parsed.settings?.settingsVersion ?? 1;
-        const migratedSettings: AppSettings = {
-          ...DEFAULT_SETTINGS,
-          ...parsed.settings,
-          // v2 起默认开启清屏时同步清空设备缓冲区
-          clearDeviceOnClear:
-            prevVer < 2
-              ? true
-              : parsed.settings?.clearDeviceOnClear ?? true,
-          settingsVersion: 3,
-        };
-        const rawAliases: PackageAliases = { mine: [], ...parsed.aliases };
-        // v3 起移除默认预置但为空的 eu/us 占位别名，避免筛选栏出现无效预设按钮
-        if (prevVer < 3) {
-          if (rawAliases.eu && rawAliases.eu.length === 0) delete rawAliases.eu;
-          if (rawAliases.us && rawAliases.us.length === 0) delete rawAliases.us;
-        }
-        return {
-          ...parsed,
-          panes: migratedPanes,
-          settings: migratedSettings,
-          aliases: rawAliases,
-          history: parsed.history || [],
-          foldRules: parsed.foldRules || [],
-          highlightRules: parsed.highlightRules || [],
-        };
-      }
-    }
-  } catch {
-    // 忽略损坏的本地缓存数据，回退到默认工作区
-  }
-
-  const firstPaneId = makeId("pane");
-  const firstTabId = makeId("tab");
-  return {
-    settings: DEFAULT_SETTINGS,
-    aliases: { mine: [] },
-    history: [],
-    foldRules: [],
-    highlightRules: [],
-    tabs: [
-      {
-        id: firstTabId,
-        title: "Logcat",
-        root: { type: "leaf", paneId: firstPaneId },
-        activePaneId: firstPaneId,
-      },
-    ],
-    panes: {
-      [firstPaneId]: {
-        id: firstPaneId,
-        deviceSerial: "",
-        query: "",
-        caseSensitive: false,
-        minEntryId: 0,
-        isPaused: false,
-        pausedMaxId: null,
-        autoScroll: true,
-        formatting: STANDARD_FORMATTING,
-        findOpen: false,
-        findQuery: "",
-        findRegex: false,
-        findCaseSensitive: false,
-      },
-    },
-    activeTabId: firstTabId,
-  };
-}
-
 /**
  * Logcat Studio 根应用组件。
  * 维护全局配置、设备列表、多标签分屏工作区以及前后端 IPC 同步状态。
  * @returns 应用主界面 JSX 元素
  */
 export function App() {
-  // 仅在首次挂载时同步读取并迁移本地工作区状态，避免后续重渲染重复反序列化
-  const initial = useMemo(() => createInitialWorkspace(), []);
-  const [settings, setSettings] = useState<AppSettings>(initial.settings);
-  const [aliases, setAliases] = useState<PackageAliases>(initial.aliases);
-  const [history, setHistory] = useState<FilterHistoryItem[]>(initial.history);
-  const [foldRules, setFoldRules] = useState<FoldRule[]>(initial.foldRules);
-  const [highlightRules, setHighlightRules] = useState<HighlightRule[]>(initial.highlightRules || []);
-  const [paneSelections, setPaneSelections] = useState<Record<string, SelectionInfo | null>>({});
-  const [paneRecordings, setPaneRecordings] = useState<Record<string, number | null>>({});
-  const [tabCtxMenu, setTabCtxMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
-  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [appToast, setAppToast] = useState<string | null>(null);
   const appToastTimerRef = useRef<number | null>(null);
   const showAppToast = useCallback((msg: string, ms = 3000) => {
@@ -231,15 +96,33 @@ export function App() {
     },
     []
   );
-  const [configImportRevision, setConfigImportRevision] = useState(0);
-  const [devicesLoaded, setDevicesLoaded] = useState(false);
-  const [tabs, setTabs] = useState<LogcatTab[]>(initial.tabs);
-  const [panes, setPanes] = useState<Record<string, PaneState>>(initial.panes);
-  const [activeTabId, setActiveTabId] = useState<string>(initial.activeTabId);
 
-  const [devices, setDevices] = useState<DeviceInfo[]>([]);
-  const [adbPathResolved, setAdbPathResolved] = useState<string | null>(null);
-  const [adbSourceResolved, setAdbSourceResolved] = useState<"custom" | "system" | "bundled" | null>(null);
+  const {
+    settings,
+    setSettings,
+    aliases,
+    setAliases,
+    history,
+    setHistory,
+    foldRules,
+    setFoldRules,
+    highlightRules,
+    setHighlightRules,
+    tabs,
+    setTabs,
+    panes,
+    setPanes,
+    activeTabId,
+    setActiveTabId,
+    configImportRevision,
+    handleExportConfigStable,
+    handleImportConfigStable,
+  } = useWorkspacePersistence(showAppToast);
+
+  const [paneSelections, setPaneSelections] = useState<Record<string, SelectionInfo | null>>({});
+  const [paneRecordings, setPaneRecordings] = useState<Record<string, number | null>>({});
+  const [tabCtxMenu, setTabCtxMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     window.matchMedia("(prefers-color-scheme: dark)").matches
   );
@@ -279,37 +162,59 @@ export function App() {
     null
   );
 
-  // 根据配置的源码根目录自动识别项目 applicationId，并合入 package:mine 别名
-  useEffect(() => {
-    const root = settings.projectRoot;
-    // 同一项目根目录仅自动探测一次，防止用户手动删除 mine 条目后被反复自动加回
-    if (!shouldDetectMine(root, localStorage.getItem(MINE_ROOT_STORAGE_KEY))) return;
-    let cancelled = false;
-    invoke<string[]>("detect_project_packages", { projectRoot: root })
-      .then((ids) => {
-        if (cancelled) return;
-        if (ids.length > 0) {
-          setAliases((prev) => mergeMineAlias(prev, ids));
-        }
-        localStorage.setItem(MINE_ROOT_STORAGE_KEY, root);
-      })
-      .catch(() => {});
-    return () => {
-      // 防止 projectRoot 快速切换时旧异步结果覆盖新状态
-      cancelled = true;
-    };
-  }, [settings.projectRoot]);
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.id === activeTabId) || tabs[0],
+    [tabs, activeTabId]
+  );
+  const activePane = panes[activeTab?.activePaneId];
+  const activePaneIdRef = useRef<string | undefined>(activePane?.id);
+  activePaneIdRef.current = activePane?.id;
+  const modifyViewsPaneIdRef = useRef<string | null>(modifyViewsPaneId);
+  modifyViewsPaneIdRef.current = modifyViewsPaneId;
+  const tEarly = I18N[resolveLanguage(settings.language)];
+  const tRef = useRef(tEarly);
+  tRef.current = tEarly;
+
+  /** 局部更新指定窗格的状态字段 */
+  const updatePane = useCallback((paneId: string, patch: Partial<PaneState>) => {
+    setPanes((prev) => {
+      const cur = prev[paneId];
+      if (!cur) return prev;
+      return { ...prev, [paneId]: { ...cur, ...patch } };
+    });
+  }, [setPanes]);
+
+  const handleCloseWifi = useCallback(() => setShowWifiModal(false), []);
+
+  const {
+    devices,
+    adbPathResolved,
+    adbSourceResolved,
+    handleRefreshDevices,
+    handleSelectWifiDevice,
+    handleRemoveOfflineDevice,
+  } = useDeviceEvents({
+    adbPath: settings.adbPath,
+    panes,
+    setPanes,
+    setPaneStats,
+    activePaneIdRef,
+    updatePane,
+    onCloseWifiModal: handleCloseWifi,
+    showAppToast,
+    tRef,
+  });
 
   // 当配置了 R8/ProGuard mapping.txt 路径时通知后端加载映射表；清空时同步清除后端已加载映射
   useEffect(() => {
     const path = settings.mappingPath;
     if (!path) {
       setMappingInfo(null);
-      invoke("load_mapping_file", { path: "" }).catch(() => {});
+      loadMappingFile("").catch(() => {});
       return;
     }
     let cancelled = false;
-    invoke<{ classes: number; methods: number }>("load_mapping_file", { path })
+    loadMappingFile(path)
       .then((info) => !cancelled && setMappingInfo(info))
       .catch((e) => {
         if (!cancelled) {
@@ -334,6 +239,7 @@ export function App() {
     showSettingsModal ||
     showWifiModal ||
     showXlogModal ||
+    Boolean(updateInfo) ||
     Boolean(screenshotData) ||
     Boolean(jsonModalText) ||
     retraceModalText !== null;
@@ -409,134 +315,20 @@ export function App() {
     document.documentElement.lang = resolvedLang === "zh" ? "zh-CN" : "en";
   }, [resolvedTheme, resolvedLang]);
   useEffect(() => {
-    invoke("set_window_theme", { theme: settings.themeMode }).catch(() => {});
+    setWindowTheme(settings.themeMode).catch(() => {});
   }, [settings.themeMode]);
-
-  // 将工作区状态防抖（400ms）持久化到 localStorage，并在窗口关闭前兜底刷盘，避免拖拽分屏/列宽时高频同步序列化
-  useEffect(() => {
-    const persist = () => {
-      try {
-        const payload: PersistedState = {
-          settings,
-          aliases,
-          history,
-          foldRules,
-          highlightRules,
-          tabs,
-          panes,
-          activeTabId,
-        };
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-      } catch {
-        // 忽略浏览器本地存储配额超限等写入异常
-      }
-    };
-    const timer = window.setTimeout(persist, 400);
-    window.addEventListener("beforeunload", persist);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("beforeunload", persist);
-    };
-  }, [settings, aliases, history, foldRules, highlightRules, tabs, panes, activeTabId]);
-
-  // 同步前端配置至 Rust 后端并订阅 ADB 设备列表实时变更事件
-  useEffect(() => {
-    invoke<{ path: string | null; source: "custom" | "system" | "bundled" | null }>("set_adb_path", {
-      path: settings.adbPath || null,
-    })
-      .then((res) => {
-        setAdbPathResolved(res.path);
-        setAdbSourceResolved(res.source);
-      })
-      .catch(() => {});
-  }, [settings.adbPath]);
 
   // 同步单设备环形缓冲区容量上限至后端
   useEffect(() => {
-    invoke("set_max_buffer_mb", { mb: settings.maxBufferMb }).catch(() => {});
+    setMaxBufferMb(settings.maxBufferMb).catch(() => {});
   }, [settings.maxBufferMb]);
 
   // 同步包名别名至后端，并在成功后递增 aliasesSyncedTick 触发各窗格重新执行过滤
   useEffect(() => {
-    invoke("set_package_aliases", { aliases })
+    setPackageAliases(aliases)
       .then(() => setAliasesSyncedTick((v) => v + 1))
       .catch(() => {});
   }, [aliases]);
-
-  // 启动时主动拉取一次已连接设备，并监听后端推送的 devices-changed 事件保持列表实时更新
-  useEffect(() => {
-    invoke<DeviceInfo[]>("list_connected_devices")
-      .then((list) => {
-        setDevices(list);
-        setDevicesLoaded(true);
-      })
-      .catch(() => {
-        setDevicesLoaded(true);
-      });
-    const unlisten = listen<DeviceInfo[]>("devices-changed", (ev) => {
-      setDevices(ev.payload);
-      setDevicesLoaded(true);
-    });
-    return () => {
-      unlisten.then((fn) => fn()).catch(() => {});
-    };
-  }, []);
-
-  // 当设备列表变化（如移除离线文件）后，同步复位所有引用失效 offline://N 的窗格
-  const panesRef = useRef(panes);
-  panesRef.current = panes;
-  useEffect(() => {
-    if (!devicesLoaded) return;
-    const validSet = new Set(devices.map((d) => d.serial));
-    const fallback = devices.find((d) => d.state === "device")?.serial || devices[0]?.serial || "";
-    const resetToEmptyIds = Object.values(panesRef.current)
-      .filter((p) => p.deviceSerial.startsWith("offline://") && !validSet.has(p.deviceSerial))
-      .map((p) => p.id);
-    if (resetToEmptyIds.length === 0) return;
-
-    setPanes((prev) => {
-      let changed = false;
-      const next: Record<string, PaneState> = {};
-      for (const [id, p] of Object.entries(prev)) {
-        if (p.deviceSerial.startsWith("offline://") && !validSet.has(p.deviceSerial)) {
-          changed = true;
-          next[id] = {
-            ...p,
-            deviceSerial: fallback,
-            minEntryId: 0,
-            isPaused: false,
-            pausedMaxId: null,
-          };
-        } else {
-          next[id] = p;
-        }
-      }
-      return changed ? next : prev;
-    });
-    if (!fallback) {
-      setPaneStats((prev) => {
-        const copy = { ...prev };
-        for (const id of resetToEmptyIds) delete copy[id];
-        return copy;
-      });
-    }
-  }, [devices, devicesLoaded]);
-
-  const activeTab = useMemo(
-    () => tabs.find((t) => t.id === activeTabId) || tabs[0],
-    [tabs, activeTabId]
-  );
-
-  const activePane = panes[activeTab?.activePaneId];
-
-  /** 局部更新指定窗格的状态字段 */
-  const updatePane = useCallback((paneId: string, patch: Partial<PaneState>) => {
-    setPanes((prev) => {
-      const cur = prev[paneId];
-      if (!cur) return prev;
-      return { ...prev, [paneId]: { ...cur, ...patch } };
-    });
-  }, []);
 
   /** 新建标签页并自动继承当前活动窗格设备/格式或回退至首台在线设备 */
   const createNewTab = useCallback(
@@ -600,7 +392,7 @@ export function App() {
   const cleanupRemovedPanes = useCallback((idsToRemove: string[]) => {
     if (idsToRemove.length === 0) return;
     for (const pid of idsToRemove) paneCallbacksCacheRef.current.delete(pid);
-    invoke("dispose_panes", { paneIds: idsToRemove }).catch(() => {});
+    disposePanes(idsToRemove).catch(() => {});
     setPanes((prev) => {
       const copy = { ...prev };
       for (const pid of idsToRemove) delete copy[pid];
@@ -734,134 +526,38 @@ export function App() {
     [tabs, panes, createNewTab]
   );
 
-  // 注册全局快捷键（macOS Cmd / Windows·Linux Ctrl）：支持弹窗 Esc 关闭与快捷键隔离、新建/关闭、查找带入选区、聚焦筛选框、清屏、分屏、字号缩放与设置
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      // 拦截 WebView2 / 浏览器默认 F5 刷新，避免误触丢失日志流与运行状态
-      if (e.key === "F5") {
-        e.preventDefault();
-        return;
-      }
+  const handleCloseAllModals = useCallback(() => {
+    setModifyViewsPaneId(null);
+    setShowAliasesModal(false);
+    setShowGuideModal(false);
+    setShowSettingsModal(false);
+    setShowWifiModal(false);
+    setShowXlogModal(false);
+    setXlogInitialTarget(null);
+    setUpdateInfo(null);
+    setScreenshotData(null);
+    setJsonModalText(null);
+    setRetraceModalText(null);
+  }, []);
 
-      // 若当前存在打开的模态弹窗（含子组件渲染的 ConfirmModal 等 aria-modal 对话框）：
-      // 顶层业务弹窗由 Escape 关闭（若弹窗自身捕获监听器已处理则跳过），其余工作区全局快捷键一律禁止穿透触发
-      if (hasOpenModal) {
-        if (e.key === "Escape" && !e.defaultPrevented) {
-          e.preventDefault();
-          setModifyViewsPaneId(null);
-          setShowAliasesModal(false);
-          setShowGuideModal(false);
-          setShowSettingsModal(false);
-          setShowWifiModal(false);
-          setShowXlogModal(false);
-          setXlogInitialTarget(null);
-          setScreenshotData(null);
-          setJsonModalText(null);
-          setRetraceModalText(null);
-        }
-        return;
-      }
-      if (document.querySelector('[aria-modal="true"]')) {
-        return;
-      }
+  const handleOpenSettingsModal = useCallback(() => setShowSettingsModal(true), []);
 
-      if (editingTabId !== null) return;
-
-      // macOS 使用 Cmd（不劫持 Ctrl+K/D/F/W/T 等系统文本编辑快捷键）；Windows/Linux 使用 Ctrl
-      const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      if (!meta) return;
-
-      const key = e.key.toLowerCase();
-      if (key === "r" || key === "p") {
-        // 拦截 Ctrl/Cmd+R 页面刷新与 Ctrl/Cmd+P 打印弹窗
-        e.preventDefault();
-        return;
-      }
-      if (key === "t") {
-        e.preventDefault();
-        createNewTab();
-      } else if (key === "w") {
-        e.preventDefault();
-        if (activeTab) {
-          const paneIds = collectPaneIds(activeTab.root);
-          // 存在分屏时 Cmd+W 优先关闭当前分屏窗格，单窗格时再关闭整个标签页
-          if (paneIds.length > 1) {
-            closeSplitPane(activeTab.id, activeTab.activePaneId);
-          } else {
-            closeTab(activeTab.id);
-          }
-        }
-      } else if (key === "f") {
-        e.preventDefault();
-        if (activePane) {
-          const selText = window.getSelection()?.toString().trim() || "";
-          const canSeed = selText.length > 0 && selText.length <= 120 && !selText.includes("\n");
-          updatePane(
-            activePane.id,
-            canSeed ? { findOpen: true, findQuery: selText } : { findOpen: true }
-          );
-          window.dispatchEvent(
-            new CustomEvent("logcat-focus-find", { detail: activePane.id })
-          );
-        }
-      } else if (key === "l") {
-        e.preventDefault();
-        if (activePane) {
-          window.dispatchEvent(
-            new CustomEvent("logcat-focus-query", { detail: activePane.id })
-          );
-        }
-      } else if (key === "k") {
-        e.preventDefault();
-        if (activePane) {
-          // 通过自定义事件通知目标 LogcatPane 执行清屏，确保触发其内部的逻辑水位线与设备清屏逻辑
-          window.dispatchEvent(
-            new CustomEvent("logcat-clear-pane", { detail: activePane.id })
-          );
-        }
-      } else if (key === "d") {
-        e.preventDefault();
-        if (activeTab) {
-          splitPane(
-            activeTab.id,
-            activeTab.activePaneId,
-            e.shiftKey ? "vertical" : "horizontal"
-          );
-        }
-      } else if (key === "=" || key === "+") {
-        e.preventDefault();
-        setSettings((s) => ({ ...s, fontSize: Math.min(22, s.fontSize + 1) }));
-      } else if (key === "-") {
-        e.preventDefault();
-        setSettings((s) => ({ ...s, fontSize: Math.max(10, s.fontSize - 1) }));
-      } else if (key === "0") {
-        e.preventDefault();
-        setSettings((s) => ({ ...s, fontSize: 12 }));
-      } else if (/^[1-9]$/.test(key)) {
-        const idx = parseInt(key, 10) - 1;
-        if (idx < tabs.length) {
-          e.preventDefault();
-          setActiveTabId(tabs[idx].id);
-        }
-      } else if (key === ",") {
-        e.preventDefault();
-        setShowSettingsModal(true);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
+  useGlobalShortcuts({
     hasOpenModal,
+    onCloseAllModals: handleCloseAllModals,
+    editingTabId,
     tabs,
     activeTab,
     activePane,
-    editingTabId,
+    setActiveTabId,
+    setSettings,
     createNewTab,
     closeTab,
     closeSplitPane,
     splitPane,
     updatePane,
-  ]);
+    onOpenSettings: handleOpenSettingsModal,
+  });
 
   /** 将查询语句写入最近历史（最多保留 50 条），并支持从 `name:` 提取展示名称或切换收藏星标 */
   const handleSaveHistory = useCallback((query: string, toggleStar?: boolean) => {
@@ -996,10 +692,7 @@ export function App() {
           let hasUnsupported = false;
           for (const p of unknownPaths) {
             try {
-              const probe = await invoke<XlogScanResult>("scan_xlog_target", {
-                path: p,
-                recursive: true,
-              });
+              const probe = await scanXlogTarget(p, true);
               if ((probe.isDir && probe.fileCount > 0) || (!probe.isDir && probe.isLikelyXlog)) {
                 if (!openedXlog) {
                   setXlogInitialTarget({ path: p, nonce: Date.now() });
@@ -1018,10 +711,7 @@ export function App() {
           }
           for (const p of logcatPaths) {
             try {
-              const [, serial, filterHint] = await invoke<[DeviceInfo, string, string | null]>(
-                "import_logcat_file",
-                { filePath: p }
-              );
+              const [, serial, filterHint] = await importLogcatFile(p);
               createNewTabRef.current(serial, filterHint || "", undefined);
             } catch (e) {
               showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
@@ -1043,97 +733,8 @@ export function App() {
     };
   }, []);
 
-  // 快捷导出/导入 JSON 配置备份（别名、折叠规则、高亮规则、收藏筛选与设置）
-  const handleExportConfig = async () => {
-    const path = await saveDialog({
-      defaultPath: `logcat-studio-config-${Date.now()}.json`,
-      filters: [{ name: "JSON Config", extensions: ["json"] }],
-    });
-    if (!path) return;
-    try {
-      const content = JSON.stringify(
-        {
-          version: 1,
-          settings,
-          aliases,
-          foldRules,
-          highlightRules,
-          favorites: history.filter((h) => h.starred),
-        },
-        null,
-        2
-      );
-      await invoke("write_text_file", { filePath: path, content });
-      showAppToast(t.configExportedToast, 2500);
-    } catch (e) {
-      showAppToast(t.toastActionFailed(String(e)), 3500);
-    }
-  };
-
-  const handleImportConfig = async () => {
-    const picked = await openDialog({
-      multiple: false,
-      filters: [{ name: "JSON Config", extensions: ["json"] }],
-    });
-    if (typeof picked !== "string") return;
-    try {
-      const raw = await invoke<string>("read_text_file", { filePath: picked });
-      const parsed = sanitizeImportedConfig(JSON.parse(raw));
-      if (parsed.settings) {
-        setSettings((prev) => ({ ...prev, ...parsed.settings }));
-      }
-      if (parsed.aliases) {
-        setAliases((prev) => ({ ...prev, ...parsed.aliases }));
-      }
-      if (parsed.foldRules) {
-        setFoldRules(parsed.foldRules);
-      }
-      if (parsed.highlightRules) {
-        setHighlightRules(parsed.highlightRules);
-      }
-      if (parsed.favorites && parsed.favorites.length > 0) {
-        setHistory((prev) => {
-          const map = new Map(prev.map((h) => [h.query, h]));
-          for (const fav of parsed.favorites ?? []) {
-            map.set(fav.query, fav);
-          }
-          return Array.from(map.values()).slice(0, 60);
-        });
-      }
-      setConfigImportRevision((v) => v + 1);
-      const notice =
-        parsed.skippedSensitiveKeys.length > 0
-          ? t.configSkippedSensitiveNotice(parsed.skippedSensitiveKeys.join(", "))
-          : t.configImportedToast;
-      showAppToast(notice, 3500);
-    } catch (e) {
-      showAppToast(t.toastActionFailed(String(e)), 3500);
-    }
-  };
-
-  // 通过 ref + 稳定回调包裹弹窗入参，避免日志实时流触发 App 高频重渲染时穿透至 memo 弹窗
-  const configActionsRef = useRef({
-    exportConfig: handleExportConfig,
-    importConfig: handleImportConfig,
-  });
-  configActionsRef.current = {
-    exportConfig: handleExportConfig,
-    importConfig: handleImportConfig,
-  };
-  const devicesRef = useRef(devices);
-  devicesRef.current = devices;
-  const activePaneIdRef = useRef<string | undefined>(activePane?.id);
-  activePaneIdRef.current = activePane?.id;
-  const modifyViewsPaneIdRef = useRef<string | null>(modifyViewsPaneId);
-  modifyViewsPaneIdRef.current = modifyViewsPaneId;
-  const tRef = useRef(t);
-  tRef.current = t;
-
-  const handleExportConfigStable = useCallback(() => configActionsRef.current.exportConfig(), []);
-  const handleImportConfigStable = useCallback(() => configActionsRef.current.importConfig(), []);
   const handleCloseSettings = useCallback(() => setShowSettingsModal(false), []);
   const handleCloseAliases = useCallback(() => setShowAliasesModal(false), []);
-  const handleCloseWifi = useCallback(() => setShowWifiModal(false), []);
   const handleCloseXlog = useCallback(() => {
     setShowXlogModal(false);
     setXlogInitialTarget(null);
@@ -1141,10 +742,7 @@ export function App() {
   const handleOpenDecodedXlog = useCallback(
     async (filePath: string) => {
       try {
-        const [, serial, filterHint] = await invoke<[DeviceInfo, string, string | null]>(
-          "import_logcat_file",
-          { filePath }
-        );
+        const [, serial, filterHint] = await importLogcatFile(filePath);
         createNewTab(serial, filterHint || "", undefined);
         setShowXlogModal(false);
         setXlogInitialTarget(null);
@@ -1176,80 +774,6 @@ export function App() {
       });
     },
     []
-  );
-  const handleRefreshDevices = useCallback(async () => {
-    try {
-      const list = await invoke<DeviceInfo[]>("list_connected_devices");
-      setDevices(list);
-      setDevicesLoaded(true);
-      return list;
-    } catch {
-      return devicesRef.current;
-    }
-  }, []);
-  const handleSelectWifiDevice = useCallback(
-    async (serial: string) => {
-      try {
-        const list = await invoke<DeviceInfo[]>("list_connected_devices");
-        setDevices(list);
-        setDevicesLoaded(true);
-      } catch {
-        // 忽略刷新异常，仍尝试切换目标序列号
-      }
-      const pid = activePaneIdRef.current;
-      if (pid) {
-        updatePane(pid, {
-          deviceSerial: serial,
-          minEntryId: 0,
-          isPaused: false,
-          pausedMaxId: null,
-        });
-      }
-      setShowWifiModal(false);
-    },
-    [updatePane]
-  );
-  const handleRemoveOfflineDevice = useCallback(
-    async (serialToRemove: string) => {
-      try {
-        await invoke("remove_offline_device", { serial: serialToRemove });
-        const remaining = devicesRef.current.filter((d) => d.serial !== serialToRemove);
-        const fallback =
-          remaining.find((d) => d.state === "device")?.serial || remaining[0]?.serial || "";
-        const affectedIds = Object.values(panesRef.current)
-          .filter((p) => p.deviceSerial === serialToRemove)
-          .map((p) => p.id);
-        setPanes((prev) => {
-          let changed = false;
-          const next: Record<string, PaneState> = {};
-          for (const [id, p] of Object.entries(prev)) {
-            if (p.deviceSerial === serialToRemove) {
-              changed = true;
-              next[id] = {
-                ...p,
-                deviceSerial: fallback,
-                minEntryId: 0,
-                isPaused: false,
-                pausedMaxId: null,
-              };
-            } else {
-              next[id] = p;
-            }
-          }
-          return changed ? next : prev;
-        });
-        if (!fallback && affectedIds.length > 0) {
-          setPaneStats((prev) => {
-            const copy = { ...prev };
-            for (const id of affectedIds) delete copy[id];
-            return copy;
-          });
-        }
-      } catch (e) {
-        showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
-      }
-    },
-    [showAppToast]
   );
   const handleReportStats = useCallback(
     (paneId: string, evalRes: QueryEvalResult, sk: string) => {

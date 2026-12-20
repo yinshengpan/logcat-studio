@@ -2,7 +2,7 @@
  * @file 轻量更新检查工具
  * 通过 GitHub `releases/latest` 重定向查询最新正式版本，仅提示用户前往下载页手动安装（无自动下载/安装、无需签名密钥）。
  */
-import { invoke } from "@tauri-apps/api/core";
+import { fetchLatestReleaseTag } from "../api/tauri";
 
 /** GitHub 仓库标识 */
 export const GITHUB_REPO = "yinshengpan/logcat-studio";
@@ -76,7 +76,7 @@ export function releaseFromTag(tag: string | null | undefined): LatestRelease | 
  * @throws 网络失败或响应非法时抛出错误
  */
 export async function checkForUpdate(current: string): Promise<UpdateCheckResult> {
-  const tag = await invoke<string | null>("fetch_latest_release_tag");
+  const tag = await fetchLatestReleaseTag();
   if (tag === null) {
     return { hasUpdate: false, current, latest: current, url: RELEASES_PAGE_URL };
   }

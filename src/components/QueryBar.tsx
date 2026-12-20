@@ -3,7 +3,7 @@
  * 实现类 Android Studio Logcat 风格的语法高亮查询框（透明真实输入框 + 底层高亮镜像层双层叠加）、
  * 智能自动补全（键盘上下切换/Tab/Enter 补全/Ctrl+Space 触发）、筛选历史与收藏下拉菜单及匹配条数展示。
  */
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, Star, X } from "lucide-react";
 import {
@@ -88,6 +88,10 @@ export const QueryBar: React.FC<QueryBarProps> = ({
   onDeleteHistory,
   onOpenAliasesModal,
 }) => {
+  const autoListId = useId();
+  const historyListId = useId();
+  const errorId = useId();
+  const historyBtnRef = useRef<HTMLButtonElement>(null);
   // 真实透明 <input> 引用，用于控制焦点、选区光标位置与横向滚动读取
   const inputRef = useRef<HTMLInputElement>(null);
   // 底层语法高亮渲染层引用，需与 inputRef 保持横向滚动位置同步
@@ -282,6 +286,11 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         e.preventDefault();
         e.stopPropagation();
         setShowHistory(false);
+        requestAnimationFrame(() => historyBtnRef.current?.focus({ preventScroll: true }));
+        return;
+      }
+      if (e.key === "Tab") {
+        setShowHistory(false);
         return;
       }
       if (sortedHistory.length === 0) return;
@@ -293,6 +302,14 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         e.preventDefault();
         e.stopPropagation();
         setHistoryIndex((i) => (i - 1 + sortedHistory.length) % sortedHistory.length);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        e.stopPropagation();
+        setHistoryIndex(0);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        e.stopPropagation();
+        setHistoryIndex(sortedHistory.length - 1);
       } else if (e.key === "Enter") {
         const picked = sortedHistory[historyIndexRef.current];
         if (!picked) return;
@@ -314,8 +331,14 @@ export const QueryBar: React.FC<QueryBarProps> = ({
     >
       {/* 筛选历史与收藏按钮 */}
       <button
+        ref={historyBtnRef}
+        type="button"
         className={`icon-btn ${showHistory ? "active" : ""}`}
         title={t.filterHistoryTitle}
+        aria-label={t.filterHistoryTitle}
+        aria-haspopup="listbox"
+        aria-expanded={showHistory}
+        aria-controls={showHistory ? historyListId : undefined}
         onClick={() => {
           setShowHistory((v) => !v);
           setShowAuto(false);
@@ -326,7 +349,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
 
       {/* 语法高亮查询输入框（双层叠加：底层为仅视觉着色层，上层为透明原生 input 承载光标与输入法） */}
       <div className="query-editor-wrap">
-        <div ref={highlightRef} className="query-highlight-layer">
+        <div ref={highlightRef} className="query-highlight-layer" aria-hidden="true">
           {tokens.map((t, i) => (
             <span key={i} className={`syn-${t.kind}`}>
               {t.text}
@@ -336,6 +359,16 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         <input
           ref={inputRef}
           className="query-input-real"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={showAuto && autoItems.length > 0}
+          aria-controls={showAuto && autoItems.length > 0 ? autoListId : undefined}
+          aria-activedescendant={
+            showAuto && autoItems[autoIndex] ? `${autoListId}-opt-${autoIndex}` : undefined
+          }
+          aria-invalid={Boolean(queryError)}
+          aria-describedby={queryError ? errorId : undefined}
+          aria-label={t.queryPlaceholder}
           value={query}
           spellCheck={false}
           autoComplete="off"
@@ -395,6 +428,8 @@ export const QueryBar: React.FC<QueryBarProps> = ({
                 return;
               }
               if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
                 setShowAuto(false);
                 return;
               }
@@ -413,8 +448,11 @@ export const QueryBar: React.FC<QueryBarProps> = ({
 
       {/* 区分大小写开关 (Aa) */}
       <button
+        type="button"
         className={`icon-btn ${caseSensitive ? "active" : ""}`}
         title={t.matchCaseTip}
+        aria-label={t.matchCaseTip}
+        aria-pressed={caseSensitive}
         onClick={onToggleCaseSensitive}
         style={{ fontSize: 11, fontWeight: 700, width: 24 }}
       >
@@ -423,32 +461,37 @@ export const QueryBar: React.FC<QueryBarProps> = ({
 
       {/* 收藏 / 保存到常用筛选 */}
       <button
+        type="button"
         className={`icon-btn ${isStarred ? "active" : ""}`}
         title={isStarred ? t.savedFavTip : t.saveFavTip}
+        aria-label={isStarred ? t.savedFavTip : t.saveFavTip}
+        aria-pressed={isStarred}
         disabled={!query.trim()}
         onClick={() => query.trim() && onSaveHistory(query.trim(), true)}
       >
-        <Star size={13} strokeWidth={1.5} fill={isStarred ? "currentColor" : "none"} />
+        <Star size={13} strokeWidth={1.5} aria-hidden="true" fill={isStarred ? "currentColor" : "none"} />
       </button>
 
       {/* 清空筛选条件按钮 */}
       {query && (
         <button
+          type="button"
           className="icon-btn"
           title={t.clearFilterTip}
+          aria-label={t.clearFilterTip}
           onClick={() => {
             onChangeQuery("");
             inputRef.current?.focus();
           }}
         >
-          <X size={13} strokeWidth={1.5} />
+          <X size={13} strokeWidth={1.5} aria-hidden="true" />
         </button>
       )}
 
       {/* 查询语法错误内联提示条（锚定在查询栏正下方，不挤占布局且不拦截输入交互） */}
       {queryError && (
-        <div className="query-error-banner" role="alert">
-          <AlertCircle size={13} strokeWidth={1.8} style={{ flexShrink: 0 }} />
+        <div id={errorId} className="query-error-banner" role="alert">
+          <AlertCircle size={13} strokeWidth={1.8} aria-hidden="true" style={{ flexShrink: 0 }} />
           <span className="query-error-banner-text">
             {t.querySyntaxError} {queryError}
           </span>
@@ -469,9 +512,13 @@ export const QueryBar: React.FC<QueryBarProps> = ({
             zIndex: 1050,
           }}
         >
+          <div id={autoListId} role="listbox" aria-label={t.queryPlaceholder}>
           {autoItems.map((item, idx) => (
             <div
               key={`${item.kind}-${item.label}-${idx}`}
+              id={`${autoListId}-opt-${idx}`}
+              role="option"
+              aria-selected={idx === autoIndex}
               className={`popup-item ${idx === autoIndex ? "highlighted" : ""}`}
               onMouseDown={(e) => {
                 e.preventDefault();
@@ -516,6 +563,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
               <span className="popup-item-sub">{item.detail}</span>
             </div>
           ))}
+          </div>
           <div className="popup-divider" />
           <div
             className="popup-item"
@@ -566,9 +614,20 @@ export const QueryBar: React.FC<QueryBarProps> = ({
               {t.historyEmpty}
             </div>
           ) : (
-            sortedHistory.map((item, idx) => (
+            <div
+              id={historyListId}
+              role="listbox"
+              aria-label={t.historyHeaderTitle}
+              aria-activedescendant={
+                sortedHistory[historyIndex] ? `${historyListId}-opt-${historyIndex}` : undefined
+              }
+            >
+            {sortedHistory.map((item, idx) => (
               <div
                 key={item.id}
+                id={`${historyListId}-opt-${idx}`}
+                role="option"
+                aria-selected={idx === historyIndex}
                 className={`popup-item ${idx === historyIndex ? "highlighted" : ""}`}
                 onMouseEnter={() => setHistoryIndex(idx)}
                 onClick={() => {
@@ -597,28 +656,35 @@ export const QueryBar: React.FC<QueryBarProps> = ({
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
                   <button
+                    type="button"
+                    tabIndex={-1}
                     className={`icon-btn ${item.starred ? "active" : ""}`}
                     title={t.toggleFavTip}
+                    aria-label={t.toggleFavTip}
                     onClick={(e) => {
                       e.stopPropagation();
                       onToggleStarHistory(item.id);
                     }}
                   >
-                    <Star size={12} fill={item.starred ? "currentColor" : "none"} />
+                    <Star size={12} aria-hidden="true" fill={item.starred ? "currentColor" : "none"} />
                   </button>
                   <button
+                    type="button"
+                    tabIndex={-1}
                     className="icon-btn"
                     title={t.removeTip}
+                    aria-label={t.removeTip}
                     onClick={(e) => {
                       e.stopPropagation();
                       onDeleteHistory(item.id);
                     }}
                   >
-                    <X size={12} />
+                    <X size={12} aria-hidden="true" />
                   </button>
                 </div>
               </div>
-            ))
+            ))}
+            </div>
           )}
         </div>,
         document.body

@@ -1,0 +1,519 @@
+/**
+ * @file 窗格日志流生命周期与单飞合并查询同步 Hook。
+ * 管理 `streamKey`、`evalRes`、`evalVersion`、`unreadCount`、`streamStatus`、`restartNonce`、
+ * leading+trailing 500ms `evictTick` 节流以及清屏/暂停/重启/回底等核心流控动作。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  clearStreamBuffer,
+  getLatestEntryId,
+  onStreamStatus,
+  onStreamUpdated,
+  restartDeviceStream,
+  startDeviceStream,
+  syncPaneQuery,
+} from "../api/tauri";
+import type { I18nMessages } from "../i18n";
+import type {
+  DeviceInfo,
+  FoldRule,
+  PackageAliases,
+  PaneState,
+  QueryEvalResult,
+} from "../types";
+
+const EMPTY_EVAL_RES: QueryEvalResult = {
+  totalBuffered: 0,
+  filteredCount: 0,
+  firstEntryId: 0,
+  frontEvicted: 0,
+  tailStartIndex: 0,
+  tailEntries: [],
+  errorCount: 0,
+  warnCount: 0,
+  crashCount: 0,
+  bufferBytes: 0,
+  markers: [],
+  stacktraceIndices: [],
+};
+
+export interface UsePaneStreamSyncParams {
+  pane: PaneState;
+  devices: DeviceInfo[];
+  selectedDevice: DeviceInfo | undefined;
+  isLiveDeviceOnline: boolean;
+  settingsBuffers: string[];
+  clearDeviceOnClear: boolean;
+  aliases: PackageAliases;
+  aliasesSyncedTick: number;
+  foldRules: FoldRule[];
+  expandedFoldIds: number[];
+  t: I18nMessages;
+  onUpdatePane: (patch: Partial<PaneState>) => void;
+  onReportStats: (paneId: string, evalRes: QueryEvalResult, streamKey: string) => void;
+  onScrollToIndex: (req: { index: number; nonce: number; alignEnd?: boolean }) => void;
+  /** 设备流/缓冲区变化时重置窗格关联状态（expandedFoldIds / bookmarkedIds / selectedEntry / findHits / crashItems / bookmarkIndices） */
+  onStreamReset: () => void;
+  showPaneToast: (msg: string) => void;
+}
+
+export interface StreamStatusState {
+  state: string;
+  message?: string | null;
+  attempt: number;
+}
+
+export interface UsePaneStreamSyncResult {
+  streamKey: string;
+  evalRes: QueryEvalResult;
+  evalVersion: number;
+  unreadCount: number;
+  streamStatus: StreamStatusState | null;
+  restartNonce: number;
+  evictTick: number;
+  cacheResetKey: string;
+  handleClear: () => Promise<void>;
+  handleRestart: () => Promise<void>;
+  handleTogglePause: () => Promise<void>;
+  handleJumpToLatest: () => void;
+}
+
+export function usePaneStreamSync({
+  pane,
+  devices,
+  selectedDevice,
+  isLiveDeviceOnline,
+  settingsBuffers,
+  clearDeviceOnClear,
+  aliases,
+  aliasesSyncedTick,
+  foldRules,
+  expandedFoldIds,
+  t,
+  onUpdatePane,
+  onReportStats,
+  onScrollToIndex,
+  onStreamReset,
+  showPaneToast,
+}: UsePaneStreamSyncParams): UsePaneStreamSyncResult {
+  const [streamKey, setStreamKey] = useState("");
+  const [evalRes, setEvalRes] = useState<QueryEvalResult>(EMPTY_EVAL_RES);
+  const [evalVersion, setEvalVersion] = useState(0);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [streamStatus, setStreamStatus] = useState<StreamStatusState | null>(null);
+  const [restartNonce, setRestartNonce] = useState(0);
+  const syncTimerRef = useRef<number | null>(null);
+
+  const onStreamResetRef = useRef(onStreamReset);
+  onStreamResetRef.current = onStreamReset;
+  const showPaneToastRef = useRef(showPaneToast);
+  showPaneToastRef.current = showPaneToast;
+
+  /** 与 LogViewport 共享的缓存失效键：任一影响行集合或映射关系的条件变化时重置未读计数与前端缓存 */
+  const cacheResetKey = useMemo(
+    () =>
+      `${streamKey}|${restartNonce}|${pane.id}|${pane.query}|${pane.caseSensitive}|${pane.minEntryId}|${aliasesSyncedTick}|${JSON.stringify(foldRules)}|${expandedFoldIds.join(",")}`,
+    [
+      streamKey,
+      restartNonce,
+      pane.id,
+      pane.query,
+      pane.caseSensitive,
+      pane.minEntryId,
+      aliasesSyncedTick,
+      foldRules,
+      expandedFoldIds,
+    ]
+  );
+  const cacheResetKeyRef = useRef(cacheResetKey);
+  cacheResetKeyRef.current = cacheResetKey;
+  const autoScrollRef = useRef(pane.autoScroll);
+  autoScrollRef.current = pane.autoScroll;
+  const isPausedRef = useRef(pane.isPaused);
+  isPausedRef.current = pane.isPaused;
+  const evalTotalBufferedRef = useRef(evalRes.totalBuffered);
+  evalTotalBufferedRef.current = evalRes.totalBuffered;
+  const prevFilteredRef = useRef<{ count: number; resetKey: string }>({
+    count: 0,
+    resetKey: "",
+  });
+  const prevPausedTotalRef = useRef<number | null>(null);
+
+  // 恢复自动滚底（且未暂停）或流/查询/清屏/折叠条件变更时清零未读计数
+  useEffect(() => {
+    if (pane.autoScroll && !pane.isPaused) {
+      setUnreadCount(0);
+      prevPausedTotalRef.current = null;
+    }
+  }, [pane.autoScroll, pane.isPaused]);
+
+  useEffect(() => {
+    setUnreadCount(0);
+    prevPausedTotalRef.current = null;
+  }, [cacheResetKey]);
+
+  /** 单飞合并控制标志：避免高吞吐日志下同时并发多个 sync_pane_query 请求 */
+  const syncInflightRef = useRef(false);
+  const syncDirtyRef = useRef(false);
+  const lastSyncAtRef = useRef(0);
+  const syncSeqRef = useRef(0);
+  const syncRetryTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const runSyncRef = useRef<() => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (syncRetryTimerRef.current !== null) {
+        window.clearTimeout(syncRetryTimerRef.current);
+        syncRetryTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // 1) streamKey 变化时递增 syncSeqRef，丢弃切换前的在途响应
+  useEffect(() => {
+    syncSeqRef.current += 1;
+    syncDirtyRef.current = false;
+    if (syncRetryTimerRef.current !== null) {
+      window.clearTimeout(syncRetryTimerRef.current);
+      syncRetryTimerRef.current = null;
+    }
+  }, [streamKey]);
+
+  /** 当选中设备或 ADB 日志缓冲区配置变化时，启动或复用对应设备的后端日志流并重置折叠展开态 */
+  const buffersKey = settingsBuffers.join(",");
+  useEffect(() => {
+    onStreamResetRef.current();
+    if (!pane.deviceSerial) {
+      setStreamKey("");
+      setEvalRes(EMPTY_EVAL_RES);
+      setEvalVersion((v) => v + 1);
+      return;
+    }
+    if (pane.deviceSerial.startsWith("offline://")) {
+      setStreamKey(pane.deviceSerial);
+      return;
+    }
+    const dev = devices.find((d) => d.serial === pane.deviceSerial);
+    if (dev && dev.state !== "device") {
+      return;
+    }
+    let cancelled = false;
+    startDeviceStream(pane.deviceSerial, settingsBuffers)
+      .then((key) => {
+        if (!cancelled) setStreamKey(key);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pane.deviceSerial, buffersKey, selectedDevice?.state]);
+
+  // 监听后端流读取器推送的 ADB 连接状态（如正在重连 / 异常报错）
+  useEffect(() => {
+    setStreamStatus(null);
+    if (!streamKey || streamKey.startsWith("offline://")) return;
+    const unlistenPromise = onStreamStatus((payload) => {
+      if (payload.streamKey !== streamKey) return;
+      const { state, message, attempt } = payload;
+      if (state === "streaming" || state === "connecting") {
+        setStreamStatus(null);
+      } else {
+        setStreamStatus({ state, message, attempt });
+      }
+    });
+    return () => {
+      unlistenPromise.then((fn) => fn()).catch(() => {});
+    };
+  }, [streamKey]);
+
+  // 2) runSync 开始时递增 syncSeqRef
+  const runSync = useCallback(async () => {
+    if (!streamKey) return;
+    if (syncInflightRef.current) {
+      syncDirtyRef.current = true;
+      return;
+    }
+    syncInflightRef.current = true;
+    lastSyncAtRef.current = Date.now();
+    const seq = ++syncSeqRef.current;
+    try {
+      const res = await syncPaneQuery({
+        paneId: pane.id,
+        streamKey,
+        query: pane.query,
+        caseSensitive: pane.caseSensitive,
+        minEntryId: pane.minEntryId,
+        maxEntryId: pane.isPaused ? pane.pausedMaxId ?? null : null,
+        foldRules,
+        expandedFoldIds,
+      });
+      if (!mountedRef.current || seq !== syncSeqRef.current) return;
+      setEvalRes(res);
+      setEvalVersion((v) => v + 1);
+      onReportStats(pane.id, res, streamKey);
+      const evicted = res.frontEvicted ?? 0;
+      const prev = prevFilteredRef.current;
+      const currentResetKey = cacheResetKeyRef.current;
+      if (
+        prev.resetKey === currentResetKey &&
+        evicted <= 1_000_000_000 &&
+        !autoScrollRef.current &&
+        !isPausedRef.current
+      ) {
+        const delta = Math.max(0, res.filteredCount - prev.count + evicted);
+        if (delta > 0) {
+          setUnreadCount((c) => c + delta);
+        }
+      }
+      prevFilteredRef.current = { count: res.filteredCount, resetKey: currentResetKey };
+    } catch {
+      // 忽略瞬时通信错误，等待下次流更新或防抖重算恢复
+    } finally {
+      syncInflightRef.current = false;
+      if (syncDirtyRef.current && mountedRef.current) {
+        syncDirtyRef.current = false;
+        const elapsed = Date.now() - lastSyncAtRef.current;
+        const delay = Math.max(20, 110 - elapsed);
+        if (syncRetryTimerRef.current !== null) {
+          window.clearTimeout(syncRetryTimerRef.current);
+        }
+        syncRetryTimerRef.current = window.setTimeout(() => {
+          syncRetryTimerRef.current = null;
+          runSyncRef.current();
+        }, delay);
+      }
+    }
+  }, [
+    streamKey,
+    pane.id,
+    pane.query,
+    pane.caseSensitive,
+    pane.minEntryId,
+    pane.isPaused,
+    pane.pausedMaxId,
+    foldRules,
+    expandedFoldIds,
+    onReportStats,
+  ]);
+  runSyncRef.current = runSync;
+
+  // 查询语句、过滤选项、折叠规则或别名变更时，进行 50ms 防抖同步
+  useEffect(() => {
+    if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = window.setTimeout(() => {
+      runSyncRef.current();
+    }, 50);
+    return () => {
+      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    };
+  }, [runSync, aliases, aliasesSyncedTick]);
+
+  // 监听后端流增量更新事件（stream-updated）：严格仅依赖 [streamKey]
+  useEffect(() => {
+    if (!streamKey) return;
+    let disposed = false;
+    let timer: number | null = null;
+    const unlistenPromise = onStreamUpdated((payload) => {
+      if (disposed || payload.streamKey !== streamKey) return;
+      if (isPausedRef.current) {
+        const tb = payload.totalBuffered;
+        if (typeof tb === "number") {
+          const prevTb = prevPausedTotalRef.current ?? evalTotalBufferedRef.current;
+          const delta = Math.max(0, tb - prevTb);
+          prevPausedTotalRef.current = tb;
+          if (delta > 0) {
+            setUnreadCount((c) => c + delta);
+          }
+        }
+        return;
+      }
+      const elapsed = Date.now() - lastSyncAtRef.current;
+      if (elapsed >= 110 && !syncInflightRef.current) {
+        runSyncRef.current();
+      } else if (timer === null) {
+        timer = window.setTimeout(() => {
+          timer = null;
+          runSyncRef.current();
+        }, Math.max(20, 110 - elapsed));
+      }
+    });
+    return () => {
+      disposed = true;
+      if (timer !== null) window.clearTimeout(timer);
+      unlistenPromise.then((fn) => fn()).catch(() => {});
+    };
+  }, [streamKey]);
+
+  // 当查询包含 age: 时间窗过滤且未暂停时，每秒驱动一次重算
+  const hasAgeFilter = useMemo(
+    () => /(?:^|[\s(|&-])age:/i.test(pane.query),
+    [pane.query]
+  );
+  useEffect(() => {
+    if (!streamKey || !hasAgeFilter || pane.isPaused) return;
+    const timer = window.setInterval(() => {
+      runSync();
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [streamKey, hasAgeFilter, pane.isPaused, runSync]);
+
+  // 淘汰事件 leading + trailing 500ms 节流（驱动崩溃列表与书签下标重算）
+  const [evictTick, setEvictTick] = useState(0);
+  const lastEvictBumpRef = useRef(0);
+  const evictTrailTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (evictTrailTimerRef.current !== null) {
+        window.clearTimeout(evictTrailTimerRef.current);
+        evictTrailTimerRef.current = null;
+      }
+    },
+    []
+  );
+  useEffect(() => {
+    if ((evalRes.frontEvicted ?? 0) > 0) {
+      const now = Date.now();
+      const elapsed = now - lastEvictBumpRef.current;
+      if (elapsed >= 500) {
+        lastEvictBumpRef.current = now;
+        if (evictTrailTimerRef.current !== null) {
+          window.clearTimeout(evictTrailTimerRef.current);
+          evictTrailTimerRef.current = null;
+        }
+        setEvictTick((v) => v + 1);
+      } else if (evictTrailTimerRef.current === null) {
+        evictTrailTimerRef.current = window.setTimeout(() => {
+          evictTrailTimerRef.current = null;
+          lastEvictBumpRef.current = Date.now();
+          setEvictTick((v) => v + 1);
+        }, 500 - elapsed);
+      }
+    }
+  }, [evalVersion, evalRes.frontEvicted]);
+
+  const handleJumpToLatest = useCallback(() => {
+    setUnreadCount(0);
+    prevPausedTotalRef.current = null;
+    onUpdatePane({
+      autoScroll: true,
+      ...(pane.isPaused ? { isPaused: false, pausedMaxId: null } : {}),
+    });
+    if (evalRes.filteredCount > 0) {
+      onScrollToIndex({
+        index: evalRes.filteredCount - 1,
+        nonce: Date.now(),
+        alignEnd: true,
+      });
+    }
+  }, [onUpdatePane, pane.isPaused, evalRes.filteredCount, onScrollToIndex]);
+
+  // 3) handleClear 前置递增 syncSeqRef，丢弃清屏前的在途同步响应
+  const handleClear = useCallback(async () => {
+    if (!streamKey || !isLiveDeviceOnline) return;
+    syncSeqRef.current += 1;
+    setUnreadCount(0);
+    prevPausedTotalRef.current = null;
+    setEvalRes((prev) => ({
+      totalBuffered: clearDeviceOnClear ? 0 : prev.totalBuffered,
+      filteredCount: 0,
+      firstEntryId: 0,
+      frontEvicted: 0,
+      tailStartIndex: 0,
+      tailEntries: [],
+      errorCount: 0,
+      warnCount: 0,
+      crashCount: 0,
+      bufferBytes: clearDeviceOnClear ? 0 : prev.bufferBytes,
+      markers: [],
+      stacktraceIndices: [],
+      queryError: prev.queryError,
+      queryName: prev.queryName,
+    }));
+    setEvalVersion((v) => v + 1);
+    try {
+      const nextId = await clearStreamBuffer({
+        paneId: pane.id,
+        streamKey,
+        clearDevice: clearDeviceOnClear,
+      });
+      onUpdatePane({
+        minEntryId: nextId,
+        pausedMaxId: null,
+        isPaused: false,
+        autoScroll: true,
+      });
+    } catch (e) {
+      showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixClear}: ${e}`));
+    }
+  }, [streamKey, isLiveDeviceOnline, pane.id, clearDeviceOnClear, onUpdatePane, t]);
+
+  // 响应应用级全局快捷键派发的清屏事件
+  useEffect(() => {
+    const onClearEv = (ev: Event) => {
+      const detail = (ev as CustomEvent<string>).detail;
+      if (detail === pane.id) {
+        handleClear();
+      }
+    };
+    window.addEventListener("logcat-clear-pane", onClearEv);
+    return () => window.removeEventListener("logcat-clear-pane", onClearEv);
+  }, [pane.id, handleClear]);
+
+  const handleTogglePause = async () => {
+    if (!pane.isPaused) {
+      try {
+        const latest = streamKey ? await getLatestEntryId(streamKey) : 0;
+        onUpdatePane({ isPaused: true, pausedMaxId: latest, autoScroll: false });
+      } catch (e) {
+        showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixPause}: ${e}`));
+      }
+    } else {
+      onUpdatePane({ isPaused: false, pausedMaxId: null });
+    }
+  };
+
+  // 4) handleRestart 前置递增 syncSeqRef + restartNonce，防止残留旧行
+  const handleRestart = async () => {
+    if (!isLiveDeviceOnline || !pane.deviceSerial) return;
+    syncSeqRef.current += 1;
+    setUnreadCount(0);
+    prevPausedTotalRef.current = null;
+    setEvalRes(EMPTY_EVAL_RES);
+    setEvalVersion((v) => v + 1);
+    setRestartNonce((n) => n + 1);
+    onUpdatePane({
+      minEntryId: 0,
+      pausedMaxId: null,
+      isPaused: false,
+      autoScroll: true,
+    });
+    try {
+      const key = await restartDeviceStream(pane.deviceSerial, settingsBuffers);
+      setStreamKey(key);
+      window.setTimeout(() => {
+        runSyncRef.current();
+      }, 60);
+    } catch (e) {
+      showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixRestart}: ${e}`));
+    }
+  };
+
+  return {
+    streamKey,
+    evalRes,
+    evalVersion,
+    unreadCount,
+    streamStatus,
+    restartNonce,
+    evictTick,
+    cacheResetKey,
+    handleClear,
+    handleRestart,
+    handleTogglePause,
+    handleJumpToLatest,
+  };
+}
