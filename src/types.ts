@@ -479,6 +479,65 @@ export interface XlogDecodeResult {
   elapsedMs: number;
 }
 
+/** ADB 工具箱 - 单个已安装应用详情 */
+export interface AdbPackageInfo {
+  packageName: string;
+  versionName: string;
+  versionCode: string;
+  targetSdk: string;
+  minSdk: string;
+  apkPath: string;
+  isSystem: boolean;
+}
+
+/** ADB 工具箱 - 设备运行概览与高频开发者开关快照 */
+export interface AdbDeviceOverview {
+  model: string;
+  manufacturer: string;
+  androidVersion: string;
+  apiLevel: string;
+  abi: string;
+  resolution: string;
+  density: string;
+  ipAddress: string;
+  batteryLevel: number | null;
+  batteryTempC: number | null;
+  isCharging: boolean;
+  storageSummary: string;
+  showLayoutBounds: boolean;
+  showTouches: boolean;
+  pointerLocation: boolean;
+  overdrawMode: string;
+  stayAwake: boolean;
+  animatorScale: string;
+  httpProxy: string;
+}
+
+/** ADB 工具箱 - 当前顶层前台 Activity */
+export interface AdbTopActivity {
+  packageName: string;
+  activityName: string;
+  rawLine: string;
+}
+
+/** ADB 工具箱 - 支持的开发者开关与代理键 */
+export type AdbDevToggleKind =
+  | "layout_bounds"
+  | "show_touches"
+  | "pointer_location"
+  | "overdraw"
+  | "stay_awake"
+  | "animator_scale"
+  | "http_proxy";
+
+/** ADB 工具箱 - 支持的快捷动作类型 */
+export type AdbQuickActionKind =
+  | "deeplink"
+  | "input_text"
+  | "keyevent"
+  | "open_dev_settings"
+  | "launch_app";
+
 /** 应用初始默认设置 */
 export const DEFAULT_SETTINGS: AppSettings = {
   settingsVersion: 3,

@@ -21,7 +21,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { BookOpen, CircleArrowUp, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, X } from "lucide-react";
+import { BookOpen, CircleArrowUp, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, Wrench, X } from "lucide-react";
 import {
   FoldRule,
   LogcatTab,
@@ -63,6 +63,9 @@ const SettingsModal = lazy(() =>
 );
 const XlogDecodeModal = lazy(() =>
   import("./components/modals/XlogDecodeModal").then((m) => ({ default: m.XlogDecodeModal }))
+);
+const AdbToolsModal = lazy(() =>
+  import("./components/modals/AdbToolsModal").then((m) => ({ default: m.AdbToolsModal }))
 );
 const GuideModal = lazy(() =>
   import("./components/modals/GuideModal").then((m) => ({ default: m.GuideModal }))
@@ -161,6 +164,7 @@ export function App() {
   /** 是否已发现新版本（用于让工具栏更新按钮高亮为强调色） */
   const [hasNewVersion, setHasNewVersion] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showAdbToolsModal, setShowAdbToolsModal] = useState(false);
   const [settingsInitialSection, setSettingsInitialSection] =
     useState<SettingsSectionId>("appearance");
   const [showWifiModal, setShowWifiModal] = useState(false);
@@ -293,6 +297,7 @@ export function App() {
     showAliasesModal ||
     showGuideModal ||
     showSettingsModal ||
+    showAdbToolsModal ||
     showWifiModal ||
     showXlogModal ||
     Boolean(updateInfo) ||
@@ -619,6 +624,7 @@ export function App() {
     setShowAliasesModal(false);
     setShowGuideModal(false);
     setShowSettingsModal(false);
+    setShowAdbToolsModal(false);
     setShowWifiModal(false);
     setShowXlogModal(false);
     setXlogInitialTarget(null);
@@ -869,6 +875,24 @@ export function App() {
     setShowXlogModal(false);
     setXlogInitialTarget(null);
   }, []);
+  const handleCloseAdbTools = useCallback(() => setShowAdbToolsModal(false), []);
+  const handleFilterPackageFromAdbTools = useCallback(
+    (pkg: string) => {
+      const pid = activePaneIdRef.current;
+      if (pid) {
+        setPanes((prev) => {
+          const cur = prev[pid];
+          if (!cur) return prev;
+          return {
+            ...prev,
+            [pid]: { ...cur, query: setPackageFilterQuery(cur.query, pkg) },
+          };
+        });
+      }
+      setShowAdbToolsModal(false);
+    },
+    [setPanes]
+  );
   const handleOpenDecodedXlog = useCallback(
     async (filePath: string) => {
       try {
@@ -1145,6 +1169,16 @@ export function App() {
               <span>{t.timelineSyncLabel}</span>
             </button>
           )}
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.adbToolsBtnTitle}
+            aria-label={t.adbToolsBtnTitle}
+            onClick={() => setShowAdbToolsModal(true)}
+          >
+            <Wrench size={14} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+
           <button
             type="button"
             className="icon-btn"
@@ -1491,6 +1525,17 @@ export function App() {
             initialTarget={xlogInitialTarget}
             onOpenDecodedFile={handleOpenDecodedXlog}
             onClose={handleCloseXlog}
+          />
+        )}
+
+        {showAdbToolsModal && (
+          <AdbToolsModal
+            t={t}
+            devices={devices}
+            initialSerial={activePane?.deviceSerial || ""}
+            aliases={aliases}
+            onFilterPackage={handleFilterPackageFromAdbTools}
+            onClose={handleCloseAdbTools}
           />
         )}
 

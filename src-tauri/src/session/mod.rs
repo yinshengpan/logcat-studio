@@ -383,6 +383,8 @@ mod media;
 pub use media::*;
 mod actions;
 pub use actions::*;
+mod adb_tools;
+pub use adb_tools::*;
 mod tools;
 pub use tools::*;
 

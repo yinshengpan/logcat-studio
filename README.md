@@ -58,7 +58,7 @@ Download the latest installer from the [**Releases**](https://github.com/yinshen
 
 - **IntelliJ IDEA New UI & two-column settings**: follows system / dark / light themes, Chinese / English UI, and a left-nav + right-form settings dialog (Appearance, Tools & ADB, Log Colors, Folding & Highlight Rules, Keymap, Media). Config can be imported / exported as JSON (secrets such as private keys are stripped automatically).
 - **1:1 Android Studio Logcat query syntax**: a two-layer semantic-highlighting input, `Ctrl+Space` smart completion, favorites and history. Supports `package:`, `tag:`, `message:`, `line:`, `process:`, `level:`, `age:`, `from:` / `to:`, `is:`, `pid:`, `tid:`, `buffer:`, `name:"..."` and the operators `&` / `|` / `()` / `-` / `=:` / `~:`. Includes the built-in `package:mine` and custom package aliases (wildcards supported, `applicationId` auto-detected from `build.gradle(.kts)`). Clicking an alias chip or the foreground-app button replaces the previous positive `package:` condition and keeps your other filters.
-- **Zero-config bundled ADB (macOS & Windows)**: reuses the `adb` from your Android SDK / `PATH` first, and falls back to the bundled official trimmed `platform-tools`. Shares port `5037` with Android Studio so they coexist. Also supports Wi-Fi ADB pairing (`adb pair` / `adb connect`) and mDNS discovery.
+- **Zero-config bundled ADB (macOS & Windows)**: reuses the `adb` from your Android SDK / `PATH` first, and falls back to the bundled official trimmed `platform-tools`. Shares port `5037` with Android Studio so they coexist. Also supports Wi-Fi ADB pairing (`adb pair` / `adb connect`), mDNS discovery, and a built-in **ADB Tools** modal (APK install/uninstall/extract, app actions, device overview, developer toggles, HTTP proxy, top Activity, DeepLink launcher, and quick keys).
 - **Tabs, recursive split panes & timeline sync**: middle-click to close tabs, double-click empty space to create one (Windows/Linux; macOS preserves native title-bar zoom), drag to reorder, double-click to rename. Unlimited horizontal / vertical recursive splits with draggable ratios and **split timeline sync** to align timestamps across devices or filtered views.
 - **Pure-Rust Mars Xlog decryption**: native `secp256k1` ECDH + 16-round TEA decryption and `zlib` (raw deflate) / `zstd` decompression. Single-file or directory batch decryption, per-app local private-key profiles (stored locally, never exported), sliding-window recovery of corrupted blocks, cancelable progress, and drag-and-drop of `.xlog` files / folders.
 - **Crash / ANR summary drawer with auto de-duplication**: a bottom tool window summarizes **Java Crash**, **Native Crash** (tombstone, `Fatal signal`, Scudo ERROR, ART `Abort message`, … with fragments of the same crash merged) and **ANR** (duplicate `ActivityManager` / `AnrHelper` / `InputDispatcher` reports merged) from the current filtered stream. Filter by type, toggle sort order, expand stacks, copy and jump to the source line.
@@ -158,8 +158,8 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   ├── LogDetailDrawer.tsx           # Single-line details and JSON inspector
 │   │   ├── DeviceSelector.tsx            # Device and offline-file selector with keyboard navigation
 │   │   ├── GlobalTooltip.tsx             # Global custom tooltip (with tests)
-│   │   └── modals/                       # Settings (+ settings/ 6 section components incl. Keymap), PackageAliases,
-│   │                                     # ModifyViews, WifiAdb, XlogDecode, Screenshot, JsonViewer, Guide, Confirm
+│   │   └── modals/                       # Settings (+ settings/ 6 section components incl. Keymap), AdbTools (+ adb/ 3 sections),
+│   │                                     # PackageAliases, ModifyViews, WifiAdb, XlogDecode, Screenshot, JsonViewer, Guide, Confirm
 │   ├── utils/                            # querySyntax, keymap, foldRules, mappingHistory, formatters, aliases, splitTree, findHighlight,
 │   │                                     # configBackup, xlogProfiles, updateCheck, clipboard, stackLink, platform
 │   ├── styles/                           # intellij-new-ui.css barrel importing tokens, layout, viewport, modals
@@ -176,6 +176,7 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   │   ├── io.rs                     # Log export and offline file import
 │   │   │   ├── media.rs                  # Screenshot, clipboard, MP4 screen recording sessions
 │   │   │   ├── actions.rs                # Process debugging (force stop / restart / clear data / permissions)
+│   │   │   ├── adb_tools.rs              # ADB Tools commands (APK/app manager, device overview, toggles, proxy, DeepLink)
 │   │   │   ├── tools.rs                  # R8 Retrace, Gradle package detection, external editor jump
 │   │   │   └── pane_tests.rs             # Incremental consistency, reconnect and crash de-dup tests
 │   │   ├── adb.rs                        # Cross-platform 6-level ADB discovery, process table, mDNS, device props

@@ -237,7 +237,7 @@ fn select_ascii_pull_temp_dir_from(default_temp: PathBuf, candidates: &[PathBuf]
 ///
 /// 优先使用系统默认临时目录；当默认目录包含非 ASCII 字符（例如 Windows 中文用户名路径）时，
 /// 依次探测纯 ASCII 且可写的候选目录，避免部分 Windows `adb` 版本因路径编码导致 `pull` 失败。
-fn select_ascii_pull_temp_dir() -> PathBuf {
+pub(super) fn select_ascii_pull_temp_dir() -> PathBuf {
     let default_temp = std::env::temp_dir();
     #[cfg(target_os = "windows")]
     let candidates = {

@@ -302,3 +302,79 @@ pub struct StreamStatusEvent {
     /// 当前重连尝试次数
     pub attempt: u32,
 }
+
+/// ADB 工具箱返回的单个已安装应用详情。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdbPackageInfo {
+    /// 应用包名
+    pub package_name: String,
+    /// 版本名称（`versionName`）
+    pub version_name: String,
+    /// 版本号（`versionCode`）
+    pub version_code: String,
+    /// 目标 SDK 版本
+    pub target_sdk: String,
+    /// 最低兼容 SDK 版本
+    pub min_sdk: String,
+    /// Base APK 在设备端路径
+    pub apk_path: String,
+    /// 是否为系统应用
+    pub is_system: bool,
+}
+
+/// ADB 工具箱返回的设备运行概览与高频开发者开关快照。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdbDeviceOverview {
+    /// 设备型号
+    pub model: String,
+    /// 制造商
+    pub manufacturer: String,
+    /// Android 版本号（如 `14`）
+    pub android_version: String,
+    /// API Level（如 `34`）
+    pub api_level: String,
+    /// 主 CPU ABI（如 `arm64-v8a`）
+    pub abi: String,
+    /// 屏幕分辨率（优先 Override，如 `1080x2400`）
+    pub resolution: String,
+    /// 屏幕密度 DPI（如 `420`）
+    pub density: String,
+    /// `wlan0` 局域网 IPv4 地址
+    pub ip_address: String,
+    /// 当前电量百分比（0~100）
+    pub battery_level: Option<u32>,
+    /// 电池温度（摄氏度）
+    pub battery_temp_c: Option<f32>,
+    /// 是否正在充电（AC / USB / Wireless）
+    pub is_charging: bool,
+    /// `/data` 存储占用摘要
+    pub storage_summary: String,
+    /// 是否开启显示布局边界
+    pub show_layout_bounds: bool,
+    /// 是否开启显示触摸点
+    pub show_touches: bool,
+    /// 是否开启指针位置
+    pub pointer_location: bool,
+    /// GPU 过度绘制模式（`""` / `"show"` / `"show_deuteranomaly"`）
+    pub overdraw_mode: String,
+    /// 是否开启充电时屏幕常亮
+    pub stay_awake: bool,
+    /// 动画缩放倍率（`0` / `0.5` / `1` 等）
+    pub animator_scale: String,
+    /// 当前全局 HTTP 代理（如 `192.168.1.5:8888`，无代理为空字符串）
+    pub http_proxy: String,
+}
+
+/// ADB 工具箱返回的当前顶层前台 Activity 信息。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdbTopActivity {
+    /// 顶层应用包名
+    pub package_name: String,
+    /// 顶层 Activity 类名
+    pub activity_name: String,
+    /// 原始匹配行（便于复制排查）
+    pub raw_line: String,
+}

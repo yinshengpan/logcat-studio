@@ -989,3 +989,208 @@
   font-size: 12px;
   color: var(--text-muted);
 }
+
+/* ADB 工具箱弹窗 */
+.adb-tools-modal-card {
+  width: 860px;
+  height: min(640px, 84vh);
+}
+
+.adb-tools-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  padding: 10px 12px;
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.adb-tools-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.adb-tools-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.adb-tools-inline-checks {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.adb-tools-inline-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.adb-tools-apps-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(280px, 1.15fr);
+  gap: 10px;
+  min-height: 290px;
+}
+
+@media (max-width: 760px) {
+  .adb-tools-apps-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.adb-tools-apps-left,
+.adb-tools-apps-right {
+  min-width: 0;
+}
+
+.adb-tools-app-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 270px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.adb-tools-app-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.adb-tools-app-item:hover {
+  background: var(--bg-hover);
+}
+
+.adb-tools-app-item.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.adb-tools-app-pkg {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.adb-tools-app-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.adb-tools-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--bg-pill);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.adb-tools-badge.accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.adb-tools-selected-pkg {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adb-tools-kv-grid,
+.adb-tools-overview-grid {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 5px 10px;
+  font-size: 11.5px;
+  align-items: center;
+}
+
+.adb-tools-kv-label {
+  color: var(--text-secondary);
+}
+
+.adb-tools-kv-val {
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adb-tools-action-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.adb-tools-toggle-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.adb-tools-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 26px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.adb-tools-empty,
+.adb-tools-empty-state {
+  padding: 16px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.adb-tools-empty-state {
+  padding: 48px 16px;
+}
+
+.adb-tools-feedback {
+  display: block;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adb-tools-feedback.ok {
+  color: var(--text-secondary);
+}
+
+.adb-tools-feedback.error {
+  color: var(--border-error);
+}

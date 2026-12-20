@@ -1,0 +1,1063 @@
+//! ADB 工具箱命令模块。
+//!
+//! 提供应用管理（列表/详情/安装/卸载/提取 APK/打开系统设置页）、设备概览与开发者开关、
+//! HTTP 代理设置、顶层 Activity 检查及快捷操作（DeepLink、文本输入、按键事件）。
+//! 所有进入 `adb` / `adb shell` 的外部参数均经过严格白名单或单引号转义校验。
+
+use super::*;
+use crate::models::{AdbDeviceOverview, AdbPackageInfo, AdbTopActivity};
+
+/// 静态设备概览采集脚本（不含任何外部输入插值，单次往返拉齐属性、开关与硬件状态）。
+const DEVICE_OVERVIEW_SCRIPT: &str = "\
+echo __MODEL__=$(getprop ro.product.model);\
+echo __MFR__=$(getprop ro.product.manufacturer);\
+echo __REL__=$(getprop ro.build.version.release);\
+echo __SDK__=$(getprop ro.build.version.sdk);\
+echo __ABI__=$(getprop ro.product.cpu.abi);\
+echo __LAYOUT__=$(getprop debug.layout);\
+echo __OVERDRAW__=$(getprop debug.hwui.overdraw);\
+echo __TOUCHES__=$(settings get system show_touches);\
+echo __POINTER__=$(settings get system pointer_location);\
+echo __STAY__=$(settings get global stay_on_while_plugged_in);\
+echo __ANIM__=$(settings get global animator_duration_scale);\
+echo __PROXY__=$(settings get global http_proxy);\
+echo __WMSIZE__; wm size 2>/dev/null;\
+echo __WMDENS__; wm density 2>/dev/null;\
+echo __BATT__; dumpsys battery 2>/dev/null;\
+echo __DF__; df -h /data 2>/dev/null;\
+echo __IP__; ip -f inet addr show wlan0 2>/dev/null";
+
+/// 校验 HTTP 代理设置值：允许空字符串或 `:0`（清除代理），否则须为 `host:port`。
+pub(super) fn is_valid_http_proxy(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == ":0" {
+        return true;
+    }
+    let Some((host, port_str)) = trimmed.rsplit_once(':') else {
+        return false;
+    };
+    if host.is_empty()
+        || host.len() > 253
+        || host.starts_with('-')
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return false;
+    }
+    port_str
+        .parse::<u16>()
+        .is_ok_and(|port| port > 0)
+}
+
+/// 校验 DeepLink / URI 格式：须含合法 `scheme://` 且不含空白或控制字符。
+pub(super) fn is_valid_deeplink_uri(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return false;
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return false;
+    };
+    if scheme.is_empty() || rest.is_empty() {
+        return false;
+    }
+    let mut chars = scheme.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+}
+
+/// 将字符串包裹为安全的 POSIX 单引号字面量，供 `adb shell` 远端解析。
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// 编码待发送给 `adb shell input text` 的 ASCII 文本。
+pub(super) fn encode_adb_input_text(raw: &str) -> Result<String, String> {
+    if raw.is_empty() {
+        return Err("Text cannot be empty".to_string());
+    }
+    if raw.len() > 512 {
+        return Err("Text is too long (max 512 chars)".to_string());
+    }
+    if !raw.is_ascii() {
+        return Err("adb input text only supports ASCII characters".to_string());
+    }
+    if raw.chars().any(|c| c.is_control()) {
+        return Err("Text cannot contain control characters".to_string());
+    }
+    let mut out = String::with_capacity(raw.len() + 16);
+    for ch in raw.chars() {
+        match ch {
+            ' ' => out.push_str("%s"),
+            '\\' | '"' | '\'' | '&' | '|' | ';' | '<' | '>' | '(' | ')' | '$' | '`' | '*'
+            | '?' | '[' | ']' | '#' | '~' | '!' | '{' | '}' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    Ok(out)
+}
+
+/// 解析 `pm list packages` 输出（去除 `package:` 前缀、去重并排序）。
+pub(super) fn parse_pm_list_packages(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let pkg = trimmed.strip_prefix("package:").unwrap_or(trimmed).trim();
+        if is_valid_package_name(pkg) && !out.iter().any(|p| p == pkg) {
+            out.push(pkg.to_string());
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 解析 `dumpsys package <pkg>` 与 `pm path <pkg>` 组合输出为 [`AdbPackageInfo`]。
+pub(super) fn parse_package_info(package_name: &str, dump: &str, pm_path: &str) -> AdbPackageInfo {
+    let mut version_name = String::new();
+    let mut version_code = String::new();
+    let mut target_sdk = String::new();
+    let mut min_sdk = String::new();
+    let mut is_system = false;
+
+    for line in dump.lines() {
+        let trimmed = line.trim();
+        if version_name.is_empty()
+            && let Some(v) = trimmed.strip_prefix("versionName=")
+        {
+            version_name = v.trim().to_string();
+        }
+        if version_code.is_empty()
+            && let Some(rest) = trimmed.strip_prefix("versionCode=")
+        {
+            let mut parts = rest.split_whitespace();
+            if let Some(vc) = parts.next() {
+                version_code = vc.trim().to_string();
+            }
+            for tok in parts {
+                if min_sdk.is_empty()
+                    && let Some(v) = tok.strip_prefix("minSdk=")
+                {
+                    min_sdk = v.trim().to_string();
+                } else if target_sdk.is_empty()
+                    && let Some(v) = tok.strip_prefix("targetSdk=")
+                {
+                    target_sdk = v.trim().to_string();
+                }
+            }
+        }
+        if target_sdk.is_empty()
+            && let Some(v) = trimmed.strip_prefix("targetSdk=")
+        {
+            target_sdk = v.trim().to_string();
+        }
+        if min_sdk.is_empty()
+            && let Some(v) = trimmed.strip_prefix("minSdk=")
+        {
+            min_sdk = v.trim().to_string();
+        }
+        if (trimmed.starts_with("flags=[") || trimmed.starts_with("pkgFlags=["))
+            && trimmed.split_whitespace().any(|t| t == "SYSTEM" || t == "[SYSTEM")
+        {
+            is_system = true;
+        }
+    }
+
+    let apk_path = pm_path
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("package:"))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+
+    AdbPackageInfo {
+        package_name: package_name.to_string(),
+        version_name,
+        version_code,
+        target_sdk,
+        min_sdk,
+        apk_path,
+        is_system,
+    }
+}
+
+/// 解析静态概览脚本输出为 [`AdbDeviceOverview`]。
+pub(super) fn parse_device_overview(raw: &str) -> AdbDeviceOverview {
+    let mut overview = AdbDeviceOverview {
+        model: String::new(),
+        manufacturer: String::new(),
+        android_version: String::new(),
+        api_level: String::new(),
+        abi: String::new(),
+        resolution: String::new(),
+        density: String::new(),
+        ip_address: String::new(),
+        battery_level: None,
+        battery_temp_c: None,
+        is_charging: false,
+        storage_summary: String::new(),
+        show_layout_bounds: false,
+        show_touches: false,
+        pointer_location: false,
+        overdraw_mode: String::new(),
+        stay_awake: false,
+        animator_scale: "1".to_string(),
+        http_proxy: String::new(),
+    };
+
+    let mut section = "";
+    let mut physical_size = String::new();
+    let mut override_size = String::new();
+    let mut physical_density = String::new();
+    let mut override_density = String::new();
+    let mut ip_buf = String::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match trimmed {
+            "__WMSIZE__" => {
+                section = "wmsize";
+                continue;
+            }
+            "__WMDENS__" => {
+                section = "wmdens";
+                continue;
+            }
+            "__BATT__" => {
+                section = "batt";
+                continue;
+            }
+            "__DF__" => {
+                section = "df";
+                continue;
+            }
+            "__IP__" => {
+                section = "ip";
+                continue;
+            }
+            _ => {}
+        }
+
+        if section.is_empty() {
+            if let Some(v) = trimmed.strip_prefix("__MODEL__=") {
+                overview.model = v.trim().to_string();
+            } else if let Some(v) = trimmed.strip_prefix("__MFR__=") {
+                overview.manufacturer = v.trim().to_string();
+            } else if let Some(v) = trimmed.strip_prefix("__REL__=") {
+                overview.android_version = v.trim().to_string();
+            } else if let Some(v) = trimmed.strip_prefix("__SDK__=") {
+                overview.api_level = v.trim().to_string();
+            } else if let Some(v) = trimmed.strip_prefix("__ABI__=") {
+                overview.abi = v.trim().to_string();
+            } else if let Some(v) = trimmed.strip_prefix("__LAYOUT__=") {
+                let lv = v.trim();
+                overview.show_layout_bounds = lv.eq_ignore_ascii_case("true") || lv == "1";
+            } else if let Some(v) = trimmed.strip_prefix("__OVERDRAW__=") {
+                let ov = v.trim();
+                overview.overdraw_mode = if ov == "null" || ov == "false" {
+                    String::new()
+                } else {
+                    ov.to_string()
+                };
+            } else if let Some(v) = trimmed.strip_prefix("__TOUCHES__=") {
+                overview.show_touches = v.trim() == "1";
+            } else if let Some(v) = trimmed.strip_prefix("__POINTER__=") {
+                overview.pointer_location = v.trim() == "1";
+            } else if let Some(v) = trimmed.strip_prefix("__STAY__=") {
+                overview.stay_awake = v.trim().parse::<u32>().is_ok_and(|n| n > 0);
+            } else if let Some(v) = trimmed.strip_prefix("__ANIM__=") {
+                let av = v.trim();
+                overview.animator_scale = if av.is_empty() || av == "null" {
+                    "1".to_string()
+                } else {
+                    av.to_string()
+                };
+            } else if let Some(v) = trimmed.strip_prefix("__PROXY__=") {
+                let pv = v.trim();
+                overview.http_proxy = if pv == "null" || pv == ":0" {
+                    String::new()
+                } else {
+                    pv.to_string()
+                };
+            }
+            continue;
+        }
+
+        match section {
+            "wmsize" => {
+                if let Some(v) = trimmed.strip_prefix("Override size:") {
+                    override_size = v.trim().to_string();
+                } else if let Some(v) = trimmed.strip_prefix("Physical size:") {
+                    physical_size = v.trim().to_string();
+                }
+            }
+            "wmdens" => {
+                if let Some(v) = trimmed.strip_prefix("Override density:") {
+                    override_density = v.trim().to_string();
+                } else if let Some(v) = trimmed.strip_prefix("Physical density:") {
+                    physical_density = v.trim().to_string();
+                }
+            }
+            "batt" => {
+                if let Some(v) = trimmed.strip_prefix("level:") {
+                    overview.battery_level = v.trim().parse::<u32>().ok();
+                } else if let Some(v) = trimmed.strip_prefix("temperature:") {
+                    if let Ok(raw_t) = v.trim().parse::<f32>() {
+                        overview.battery_temp_c = Some(raw_t / 10.0);
+                    }
+                } else if (trimmed.starts_with("AC powered:")
+                    || trimmed.starts_with("USB powered:")
+                    || trimmed.starts_with("Wireless powered:"))
+                    && trimmed.ends_with("true")
+                {
+                    overview.is_charging = true;
+                }
+            }
+            "df" => {
+                if !trimmed.starts_with("Filesystem") {
+                    let cols: Vec<&str> = trimmed.split_whitespace().collect();
+                    if cols.len() >= 5 {
+                        overview.storage_summary =
+                            format!("{} / {} ({} free)", cols[2], cols[1], cols[3]);
+                    }
+                }
+            }
+            "ip" => {
+                ip_buf.push_str(trimmed);
+                ip_buf.push('\n');
+            }
+            _ => {}
+        }
+    }
+
+    overview.resolution = if !override_size.is_empty() {
+        override_size
+    } else {
+        physical_size
+    };
+    overview.density = if !override_density.is_empty() {
+        override_density
+    } else {
+        physical_density
+    };
+    overview.ip_address = parse_wlan_ip(&ip_buf).unwrap_or_default();
+    overview
+}
+
+/// 从 `dumpsys activity activities` 或 `dumpsys window displays` 输出中提取当前顶层 Activity。
+pub(super) fn parse_top_activity(raw: &str) -> Option<AdbTopActivity> {
+    const KEYS: [&str; 5] = [
+        "topResumedActivity=",
+        "mResumedActivity:",
+        "ResumedActivity:",
+        "mCurrentFocus=",
+        "mFocusedApp=",
+    ];
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if !KEYS.iter().any(|k| trimmed.contains(k)) {
+            continue;
+        }
+        // 提取形如 `com.example.app/.MainActivity` 或 `com.example.app/com.example.app.MainActivity` 的组件名
+        let component = trimmed
+            .split_whitespace()
+            .find_map(|tok| {
+                let cleaned = tok.trim_end_matches('}').trim_start_matches('{');
+                if cleaned.contains('/') && !cleaned.contains("http://") && !cleaned.contains("https://") {
+                    Some(cleaned)
+                } else {
+                    None
+                }
+            })?;
+        let (pkg, act_raw) = component.split_once('/')?;
+        let pkg_clean = pkg.trim();
+        if !is_valid_package_name(pkg_clean) {
+            continue;
+        }
+        let activity_name = if let Some(rel) = act_raw.strip_prefix('.') {
+            format!("{pkg_clean}.{rel}")
+        } else {
+            act_raw.to_string()
+        };
+        return Some(AdbTopActivity {
+            package_name: pkg_clean.to_string(),
+            activity_name,
+            raw_line: trimmed.to_string(),
+        });
+    }
+    None
+}
+
+/// 列出设备已安装包名（`include_system` 为 `false` 时仅返回第三方应用 `-3`）。
+#[tauri::command]
+pub async fn adb_list_packages(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+    include_system: bool,
+) -> Result<Vec<String>, String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    let out = if include_system {
+        run_adb_capture_timeout(
+            &adb,
+            &["-s", &serial, "shell", "pm", "list", "packages"],
+            Duration::from_secs(15),
+        )
+        .await?
+    } else {
+        run_adb_capture_timeout(
+            &adb,
+            &["-s", &serial, "shell", "pm", "list", "packages", "-3"],
+            Duration::from_secs(15),
+        )
+        .await?
+    };
+    Ok(parse_pm_list_packages(&out))
+}
+
+/// 查询指定应用的版本信息、目标 SDK、APK 路径及系统应用标记。
+#[tauri::command]
+pub async fn adb_get_package_info(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+    package_name: String,
+) -> Result<AdbPackageInfo, String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    if !is_valid_package_name(&package_name) {
+        return Err(format!("Invalid package name: {package_name}"));
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    let dump = run_adb_capture_timeout(
+        &adb,
+        &["-s", &serial, "shell", "dumpsys", "package", &package_name],
+        Duration::from_secs(12),
+    )
+    .await?;
+    let pm_path = run_adb_capture_timeout(
+        &adb,
+        &["-s", &serial, "shell", "pm", "path", &package_name],
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap_or_default();
+    Ok(parse_package_info(&package_name, &dump, &pm_path))
+}
+
+/// 安装本地 APK 到指定设备，支持 `-r` 覆盖、`-d` 降级与 `-g` 自动授权。
+#[tauri::command]
+pub async fn adb_install_apk(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+    apk_path: String,
+    replace: bool,
+    allow_downgrade: bool,
+    grant_permissions: bool,
+) -> Result<String, String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let trimmed = apk_path.trim().to_string();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return Err("Invalid APK path".to_string());
+    }
+    let is_apk = std::path::Path::new(&trimmed)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("apk"));
+    if !is_apk {
+        return Err("Selected file must have .apk extension".to_string());
+    }
+    let path_check = trimmed.clone();
+    let is_file = tokio::task::spawn_blocking(move || {
+        std::fs::metadata(&path_check)
+            .map(|m| m.is_file())
+            .unwrap_or(false)
+    })
+    .await
+    .map_err(|e| format!("Failed to stat APK: {e}"))?;
+    if !is_file {
+        return Err("APK file does not exist".to_string());
+    }
+
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    let mut args: Vec<&str> = vec!["-s", &serial, "install"];
+    if replace {
+        args.push("-r");
+    }
+    if allow_downgrade {
+        args.push("-d");
+    }
+    if grant_permissions {
+        args.push("-g");
+    }
+    args.push(&trimmed);
+
+    let out = run_adb_capture_timeout(&adb, &args, Duration::from_secs(120)).await?;
+    if out.contains("Failure") {
+        return Err(out.trim().to_string());
+    }
+    Ok(out.trim().to_string())
+}
+
+/// 卸载指定设备上的应用（可选 `-k` 保留数据与缓存）。
+#[tauri::command]
+pub async fn adb_uninstall_package(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+    package_name: String,
+    keep_data: bool,
+) -> Result<String, String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    if !is_valid_package_name(&package_name) {
+        return Err(format!("Invalid package name: {package_name}"));
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    let mut args: Vec<&str> = vec!["-s", &serial, "uninstall"];
+    if keep_data {
+        args.push("-k");
+    }
+    args.push(&package_name);
+    let out = run_adb_capture_timeout(&adb, &args, Duration::from_secs(30)).await?;
+    if out.contains("Failure") {
+        return Err(out.trim().to_string());
+    }
+    Ok(out.trim().to_string())
+}
+
+/// 从设备提取指定应用的 Base APK 到本地 `.apk` 文件（Windows 非 ASCII 路径自动走临时目录兜底）。
+#[tauri::command]
+pub async fn adb_pull_apk(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+    package_name: String,
+    save_path: String,
+) -> Result<String, String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    if !is_valid_package_name(&package_name) {
+        return Err(format!("Invalid package name: {package_name}"));
+    }
+    let target = save_path.trim().to_string();
+    if target.is_empty() || target.starts_with('-') {
+        return Err("Invalid APK save path".to_string());
+    }
+    let has_apk_ext = std::path::Path::new(&target)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("apk"));
+    if !has_apk_ext {
+        return Err("Save path must end with .apk".to_string());
+    }
+
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    let pm_path = run_adb_capture_timeout(
+        &adb,
+        &["-s", &serial, "shell", "pm", "path", &package_name],
+        Duration::from_secs(10),
+    )
+    .await?;
+    let remote_apk = pm_path
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("package:"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.starts_with('-'))
+        .ok_or_else(|| format!("APK path not found for {package_name}"))?;
+
+    match run_adb_capture_timeout(
+        &adb,
+        &["-s", &serial, "pull", &remote_apk, &target],
+        Duration::from_secs(120),
+    )
+    .await
+    {
+        Ok(_) => Ok(target),
+        Err(first_err) => {
+            let tmp_file = super::select_ascii_pull_temp_dir().join(format!(
+                "logcat_studio_apk_{}_{}.apk",
+                std::process::id(),
+                chrono::Utc::now().timestamp_millis()
+            ));
+            let tmp_str = tmp_file.to_string_lossy().to_string();
+            run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "pull", &remote_apk, &tmp_str],
+                Duration::from_secs(120),
+            )
+            .await
+            .map_err(|_| first_err)?;
+            let dst = target.clone();
+            tokio::task::spawn_blocking(move || {
+                let copy_res = std::fs::copy(&tmp_file, &dst)
+                    .map(|_| ())
+                    .map_err(|e| format!("Failed to save APK: {e}"));
+                let _ = std::fs::remove_file(&tmp_file);
+                copy_res
+            })
+            .await
+            .map_err(|e| format!("Save APK task failed: {e}"))??;
+            Ok(target)
+        }
+    }
+}
+
+/// 打开指定应用的系统「应用信息」详情页。
+#[tauri::command]
+pub async fn adb_open_app_settings(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+    package_name: String,
+) -> Result<(), String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    if !is_valid_package_name(&package_name) {
+        return Err(format!("Invalid package name: {package_name}"));
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    let uri = format!("package:{package_name}");
+    run_adb_capture_timeout(
+        &adb,
+        &[
+            "-s",
+            &serial,
+            "shell",
+            "am",
+            "start",
+            "-a",
+            "android.settings.APPLICATION_DETAILS_SETTINGS",
+            "-d",
+            &uri,
+        ],
+        Duration::from_secs(10),
+    )
+    .await?;
+    Ok(())
+}
+
+/// 读取设备运行概览与常用开发者开关状态。
+#[tauri::command]
+pub async fn adb_get_device_overview(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+) -> Result<AdbDeviceOverview, String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    let out = run_adb_capture_timeout(
+        &adb,
+        &["-s", &serial, "shell", DEVICE_OVERVIEW_SCRIPT],
+        Duration::from_secs(12),
+    )
+    .await?;
+    Ok(parse_device_overview(&out))
+}
+
+/// 设置设备上的高频开发者开关或全局 HTTP 代理（仅接受白名单键与值）。
+#[tauri::command]
+pub async fn adb_set_dev_toggle(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+    toggle: String,
+    value: String,
+) -> Result<(), String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+
+    match toggle.as_str() {
+        "layout_bounds" => {
+            let v = if value == "true" || value == "1" {
+                "true"
+            } else {
+                "false"
+            };
+            run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "shell", "setprop", "debug.layout", v],
+                Duration::from_secs(10),
+            )
+            .await?;
+            // 通知 ActivityManager 刷新系统属性，避免必须手动切后台才生效
+            let _ = run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "shell", "service", "call", "activity", "1599295570"],
+                Duration::from_secs(10),
+            )
+            .await;
+            Ok(())
+        }
+        "show_touches" => {
+            let v = if value == "true" || value == "1" { "1" } else { "0" };
+            run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "shell", "settings", "put", "system", "show_touches", v],
+                Duration::from_secs(10),
+            )
+            .await?;
+            Ok(())
+        }
+        "pointer_location" => {
+            let v = if value == "true" || value == "1" { "1" } else { "0" };
+            run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "shell", "settings", "put", "system", "pointer_location", v],
+                Duration::from_secs(10),
+            )
+            .await?;
+            Ok(())
+        }
+        "overdraw" => {
+            let v = match value.as_str() {
+                "show" | "show_deuteranomaly" => value.as_str(),
+                "" | "false" | "off" => "false",
+                _ => return Err(format!("Unsupported overdraw mode: {value}")),
+            };
+            run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "shell", "setprop", "debug.hwui.overdraw", v],
+                Duration::from_secs(10),
+            )
+            .await?;
+            let _ = run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "shell", "service", "call", "activity", "1599295570"],
+                Duration::from_secs(10),
+            )
+            .await;
+            Ok(())
+        }
+        "stay_awake" => {
+            // 7 = AC(1) | USB(2) | Wireless(4)
+            let v = if value == "true" || value == "1" { "7" } else { "0" };
+            run_adb_capture_timeout(
+                &adb,
+                &[
+                    "-s",
+                    &serial,
+                    "shell",
+                    "settings",
+                    "put",
+                    "global",
+                    "stay_on_while_plugged_in",
+                    v,
+                ],
+                Duration::from_secs(10),
+            )
+            .await?;
+            Ok(())
+        }
+        "animator_scale" => {
+            let v = match value.as_str() {
+                "0" | "0.5" | "1" | "1.5" | "2" => value.as_str(),
+                _ => return Err(format!("Unsupported animation scale: {value}")),
+            };
+            for key in [
+                "window_animation_scale",
+                "transition_animation_scale",
+                "animator_duration_scale",
+            ] {
+                run_adb_capture_timeout(
+                    &adb,
+                    &["-s", &serial, "shell", "settings", "put", "global", key, v],
+                    Duration::from_secs(10),
+                )
+                .await?;
+            }
+            Ok(())
+        }
+        "http_proxy" => {
+            if !is_valid_http_proxy(&value) {
+                return Err("Invalid proxy format (expected host:port or empty to clear)".to_string());
+            }
+            let trimmed = value.trim();
+            let target = if trimmed.is_empty() { ":0" } else { trimmed };
+            run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "shell", "settings", "put", "global", "http_proxy", target],
+                Duration::from_secs(10),
+            )
+            .await?;
+            Ok(())
+        }
+        _ => Err(format!("Unsupported toggle: {toggle}")),
+    }
+}
+
+/// 检查设备当前顶层前台 Activity（优先读取 `dumpsys activity activities`，失败时回退 `dumpsys window displays`）。
+#[tauri::command]
+pub async fn adb_get_top_activity(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+) -> Result<AdbTopActivity, String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    let activities_out = run_adb_capture_timeout(
+        &adb,
+        &["-s", &serial, "shell", "dumpsys", "activity", "activities"],
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap_or_default();
+    if let Some(top) = parse_top_activity(&activities_out) {
+        return Ok(top);
+    }
+    let window_out = run_adb_capture_timeout(
+        &adb,
+        &["-s", &serial, "shell", "dumpsys", "window", "displays"],
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap_or_default();
+    parse_top_activity(&window_out).ok_or_else(|| "No resumed activity found".to_string())
+}
+
+/// 执行白名单快捷 ADB 调试动作（DeepLink 跳转、文本输入、硬件按键、开发者选项、启动应用）。
+#[tauri::command]
+pub async fn adb_quick_action(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+    kind: String,
+    value: Option<String>,
+) -> Result<String, String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+
+    match kind.as_str() {
+        "deeplink" => {
+            let uri = value.unwrap_or_default();
+            if !is_valid_deeplink_uri(&uri) {
+                return Err("Invalid DeepLink URI (expected scheme://...)".to_string());
+            }
+            let quoted = shell_single_quote(uri.trim());
+            let cmd = format!("am start -a android.intent.action.VIEW -d {quoted}");
+            let out = run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "shell", &cmd],
+                Duration::from_secs(12),
+            )
+            .await?;
+            Ok(out.trim().to_string())
+        }
+        "input_text" => {
+            let text = value.unwrap_or_default();
+            let encoded = encode_adb_input_text(&text)?;
+            let cmd = format!("input text {encoded}");
+            run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "shell", &cmd],
+                Duration::from_secs(10),
+            )
+            .await?;
+            Ok("OK".to_string())
+        }
+        "keyevent" => {
+            let code = match value.as_deref().unwrap_or("") {
+                "KEYCODE_BACK" | "4" => "4",
+                "KEYCODE_HOME" | "3" => "3",
+                "KEYCODE_APP_SWITCH" | "187" => "187",
+                "KEYCODE_POWER" | "26" => "26",
+                "KEYCODE_VOLUME_UP" | "24" => "24",
+                "KEYCODE_VOLUME_DOWN" | "25" => "25",
+                other => return Err(format!("Unsupported keyevent: {other}")),
+            };
+            run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "shell", "input", "keyevent", code],
+                Duration::from_secs(10),
+            )
+            .await?;
+            Ok(code.to_string())
+        }
+        "open_dev_settings" => {
+            run_adb_capture_timeout(
+                &adb,
+                &[
+                    "-s",
+                    &serial,
+                    "shell",
+                    "am",
+                    "start",
+                    "-a",
+                    "android.settings.APPLICATION_DEVELOPMENT_SETTINGS",
+                ],
+                Duration::from_secs(10),
+            )
+            .await?;
+            Ok("OK".to_string())
+        }
+        "launch_app" => {
+            let pkg = value.unwrap_or_default();
+            let clean = pkg.trim();
+            if !is_valid_package_name(clean) {
+                return Err(format!("Invalid package name: {clean}"));
+            }
+            launch_app(&adb, &serial, clean).await?;
+            Ok(clean.to_string())
+        }
+        _ => Err(format!("Unsupported quick action: {kind}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_http_proxy_and_deeplink_uri() {
+        assert!(is_valid_http_proxy(""));
+        assert!(is_valid_http_proxy(":0"));
+        assert!(is_valid_http_proxy("192.168.1.5:8888"));
+        assert!(is_valid_http_proxy("proxy.local:9090"));
+        assert!(!is_valid_http_proxy("-bad:8080"));
+        assert!(!is_valid_http_proxy("192.168.1.5"));
+        assert!(!is_valid_http_proxy("192.168.1.5:0"));
+        assert!(!is_valid_http_proxy("192.168.1.5:99999"));
+        assert!(!is_valid_http_proxy("192.168.1.5:8888;id"));
+
+        assert!(is_valid_deeplink_uri("myapp://order/detail?id=42&from=push"));
+        assert!(is_valid_deeplink_uri("https://example.com/a/b"));
+        assert!(!is_valid_deeplink_uri(""));
+        assert!(!is_valid_deeplink_uri("javascript:alert(1)"));
+        assert!(!is_valid_deeplink_uri("myapp://a b"));
+        assert!(!is_valid_deeplink_uri("1bad://host"));
+    }
+
+    #[test]
+    fn encodes_adb_input_text_safely() {
+        assert_eq!(encode_adb_input_text("hello world").unwrap(), "hello%sworld");
+        assert_eq!(encode_adb_input_text("a&b;c").unwrap(), r"a\&b\;c");
+        assert!(encode_adb_input_text("").is_err());
+        assert!(encode_adb_input_text("中文").is_err());
+        assert!(encode_adb_input_text("a\nb").is_err());
+    }
+
+    #[test]
+    fn parses_package_info_and_top_activity() {
+        let dump = "\
+Packages:
+  Package [com.demo.app] (abc123):
+    versionCode=120 minSdk=26 targetSdk=34
+    versionName=2.4.1
+    flags=[ SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA ]
+";
+        let pm_path = "package:/data/app/~~xyz/com.demo.app/base.apk\n";
+        let info = parse_package_info("com.demo.app", dump, pm_path);
+        assert_eq!(info.version_name, "2.4.1");
+        assert_eq!(info.version_code, "120");
+        assert_eq!(info.min_sdk, "26");
+        assert_eq!(info.target_sdk, "34");
+        assert_eq!(info.apk_path, "/data/app/~~xyz/com.demo.app/base.apk");
+        assert!(info.is_system);
+
+        let top_out = "  topResumedActivity=ActivityRecord{12345 u0 com.demo.app/.MainActivity t99}\n";
+        let top = parse_top_activity(top_out).unwrap();
+        assert_eq!(top.package_name, "com.demo.app");
+        assert_eq!(top.activity_name, "com.demo.app.MainActivity");
+    }
+
+    #[test]
+    fn parses_device_overview_snapshot() {
+        let sample = "\
+__MODEL__=Pixel 8
+__MFR__=Google
+__REL__=14
+__SDK__=34
+__ABI__=arm64-v8a
+__LAYOUT__=true
+__OVERDRAW__=show
+__TOUCHES__=1
+__POINTER__=0
+__STAY__=7
+__ANIM__=0.5
+__PROXY__=192.168.1.10:8888
+__WMSIZE__
+Physical size: 1080x2400
+Override size: 720x1600
+__WMDENS__
+Physical density: 420
+__BATT__
+  AC powered: false
+  USB powered: true
+  level: 82
+  temperature: 315
+__DF__
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/block/dm-5 110G  42G   68G  39% /data
+__IP__
+    inet 192.168.1.25/24 brd 192.168.1.255 scope global wlan0
+";
+        let ov = parse_device_overview(sample);
+        assert_eq!(ov.model, "Pixel 8");
+        assert_eq!(ov.resolution, "720x1600");
+        assert_eq!(ov.density, "420");
+        assert_eq!(ov.ip_address, "192.168.1.25");
+        assert_eq!(ov.battery_level, Some(82));
+        assert_eq!(ov.battery_temp_c, Some(31.5));
+        assert!(ov.is_charging);
+        assert!(ov.show_layout_bounds);
+        assert!(ov.show_touches);
+        assert!(!ov.pointer_location);
+        assert_eq!(ov.overdraw_mode, "show");
+        assert!(ov.stay_awake);
+        assert_eq!(ov.animator_scale, "0.5");
+        assert_eq!(ov.http_proxy, "192.168.1.10:8888");
+        assert_eq!(ov.storage_summary, "42G / 110G (68G free)");
+    }
+}

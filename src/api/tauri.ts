@@ -1,6 +1,6 @@
 /**
  * @file Tauri IPC 统一契约层
- * 集中封装所有 Rust `#[tauri::command]` 调用（48 个命令）及后端事件监听（4 个事件），
+ * 集中封装所有 Rust `#[tauri::command]` 调用（58 个命令）及后端事件监听（4 个事件），
  * 确保前后端命令名、参数键（camelCase）与返回类型保持单一事实来源。
  *
  * 注意：本模块不包含任何顶层副作用，以便在 Node Vitest 环境中安全导入引用它的工具模块。
@@ -8,6 +8,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AdbDeviceOverview,
+  AdbDevToggleKind,
+  AdbPackageInfo,
+  AdbQuickActionKind,
+  AdbTopActivity,
   AutocompleteSuggestions,
   CrashSummaryItem,
   DeviceInfo,
@@ -466,6 +471,82 @@ export function revealInFileManager(path: string): Promise<void> {
 /** 获取 GitHub 最新正式版 Release tag（无 Release 时返回 `null`） */
 export function fetchLatestReleaseTag(): Promise<string | null> {
   return invoke<string | null>("fetch_latest_release_tag");
+}
+
+// ---------------------------------------------------------------------------
+// I. ADB 工具箱（src-tauri/src/session/adb_tools.rs）
+// ---------------------------------------------------------------------------
+
+/** 列出设备已安装包名（`includeSystem` 为 `false` 时仅返回第三方应用） */
+export function adbListPackages(serial: string, includeSystem: boolean): Promise<string[]> {
+  return invoke<string[]>("adb_list_packages", { serial, includeSystem });
+}
+
+/** 查询指定已安装应用的版本、SDK、APK 路径及系统应用标记 */
+export function adbGetPackageInfo(serial: string, packageName: string): Promise<AdbPackageInfo> {
+  return invoke<AdbPackageInfo>("adb_get_package_info", { serial, packageName });
+}
+
+/** 安装本地 APK 到指定设备 */
+export function adbInstallApk(params: {
+  serial: string;
+  apkPath: string;
+  replace: boolean;
+  allowDowngrade: boolean;
+  grantPermissions: boolean;
+}): Promise<string> {
+  return invoke<string>("adb_install_apk", params);
+}
+
+/** 卸载指定设备上的应用（可选保留数据） */
+export function adbUninstallPackage(
+  serial: string,
+  packageName: string,
+  keepData: boolean
+): Promise<string> {
+  return invoke<string>("adb_uninstall_package", { serial, packageName, keepData });
+}
+
+/** 提取指定应用的 Base APK 到本地 `.apk` 文件 */
+export function adbPullApk(
+  serial: string,
+  packageName: string,
+  savePath: string
+): Promise<string> {
+  return invoke<string>("adb_pull_apk", { serial, packageName, savePath });
+}
+
+/** 打开指定应用的系统「应用信息」详情页 */
+export function adbOpenAppSettings(serial: string, packageName: string): Promise<void> {
+  return invoke<void>("adb_open_app_settings", { serial, packageName });
+}
+
+/** 读取设备运行概览与常用开发者开关快照 */
+export function adbGetDeviceOverview(serial: string): Promise<AdbDeviceOverview> {
+  return invoke<AdbDeviceOverview>("adb_get_device_overview", { serial });
+}
+
+/** 设置设备高频开发者开关或全局 HTTP 代理 */
+export function adbSetDevToggle(
+  serial: string,
+  toggle: AdbDevToggleKind,
+  value: string
+): Promise<void> {
+  return invoke<void>("adb_set_dev_toggle", { serial, toggle, value });
+}
+
+/** 读取设备当前顶层前台 Activity */
+export function adbGetTopActivity(serial: string): Promise<AdbTopActivity> {
+  return invoke<AdbTopActivity>("adb_get_top_activity", { serial });
+}
+
+/** 执行白名单快捷 ADB 调试动作（DeepLink、文本输入、按键、开发者选项、启动应用） */
+export function adbQuickAction(
+  serial: string,
+  kind: AdbQuickActionKind,
+  value?: string
+): Promise<string> {
+  return invoke<string>("adb_quick_action", { serial, kind, value });
 }
 
 // ---------------------------------------------------------------------------
