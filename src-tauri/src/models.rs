@@ -378,3 +378,41 @@ pub struct AdbTopActivity {
     /// 原始匹配行（便于复制排查）
     pub raw_line: String,
 }
+
+/// 设备文件浏览器（Device Explorer）中的单个目录项。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceFileEntry {
+    /// 文件或目录名
+    pub name: String,
+    /// 设备端完整规范路径
+    pub path: String,
+    /// 是否为目录
+    pub is_dir: bool,
+    /// 是否为符号链接
+    pub is_symlink: bool,
+    /// 符号链接指向的目标路径（非软链为 `None`）
+    pub link_target: Option<String>,
+    /// Unix 权限字符串（如 `drwxrwx--x`）
+    pub permissions: String,
+    /// 文件大小（字节）
+    pub size: u64,
+    /// 修改时间展示文本
+    pub modified: String,
+}
+
+/// 设备文件只读快速预览结果（受字节上限保护）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceFilePreview {
+    /// 设备端完整路径
+    pub path: String,
+    /// 解码后的 UTF-8 预览文本（二进制文件为空字符串）
+    pub content: String,
+    /// 是否因超过预览上限而被截断
+    pub truncated: bool,
+    /// 是否判定为二进制文件
+    pub is_binary: bool,
+    /// 实际读取的字节数
+    pub bytes_read: usize,
+}

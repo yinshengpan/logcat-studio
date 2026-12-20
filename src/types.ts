@@ -538,6 +538,27 @@ export type AdbQuickActionKind =
   | "open_dev_settings"
   | "launch_app";
 
+/** 设备文件浏览器 - 单个目录项 */
+export interface DeviceFileEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  isSymlink: boolean;
+  linkTarget?: string | null;
+  permissions: string;
+  size: number;
+  modified: string;
+}
+
+/** 设备文件浏览器 - 只读预览结果 */
+export interface DeviceFilePreview {
+  path: string;
+  content: string;
+  truncated: boolean;
+  isBinary: boolean;
+  bytesRead: number;
+}
+
 /** 应用初始默认设置 */
 export const DEFAULT_SETTINGS: AppSettings = {
   settingsVersion: 3,

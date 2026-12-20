@@ -992,8 +992,8 @@
 
 /* ADB 工具箱弹窗 */
 .adb-tools-modal-card {
-  width: 860px;
-  height: min(640px, 84vh);
+  width: 920px;
+  height: min(680px, 86vh);
 }
 
 .adb-tools-card {
@@ -1193,4 +1193,217 @@
 
 .adb-tools-feedback.error {
   color: var(--border-error);
+}
+
+/* 设备文件浏览器（Device Explorer） */
+.adb-explorer-root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 100%;
+}
+
+.adb-explorer-bookmarks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.adb-explorer-chip-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.adb-explorer-chip {
+  height: 22px;
+  font-size: 11px;
+  padding: 0 8px;
+}
+
+.adb-explorer-runas {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.adb-explorer-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.adb-explorer-filter-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 150px;
+}
+
+.adb-explorer-breadcrumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+}
+
+.adb-explorer-crumb {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  padding: 1px 4px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.adb-explorer-crumb:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.adb-explorer-crumb-sep {
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.adb-explorer-mkdir-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--bg-surface);
+}
+
+.adb-explorer-table-wrap {
+  flex: 1 1 auto;
+  min-height: 220px;
+  max-height: 360px;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-editor);
+}
+
+.adb-explorer-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  table-layout: fixed;
+}
+
+.adb-explorer-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 5px 8px;
+  text-align: left;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.adb-explorer-th-btn {
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+.adb-explorer-row td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: middle;
+}
+
+.adb-explorer-row:hover {
+  background: var(--bg-hover);
+}
+
+.adb-explorer-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.adb-explorer-name {
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.adb-explorer-symlink {
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.adb-explorer-meta {
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.adb-explorer-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 1px;
+  width: 100%;
+}
+
+.adb-explorer-preview {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-editor);
+  max-height: 210px;
+  overflow: hidden;
+}
+
+.adb-explorer-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11px;
+}
+
+.adb-explorer-preview-title {
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.adb-explorer-preview-body {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
 }

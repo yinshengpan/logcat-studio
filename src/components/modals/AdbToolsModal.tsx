@@ -4,15 +4,16 @@
  * 默认联动当前聚焦窗格的在线设备，并支持弹窗内切换其他在线设备。
  */
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { AppWindow, Cpu, TerminalSquare, Wrench, X } from "lucide-react";
+import { AppWindow, Cpu, FolderTree, TerminalSquare, Wrench, X } from "lucide-react";
 import type { DeviceInfo, PackageAliases } from "../../types";
 import type { I18nMessages } from "../../i18n";
 import { isTopMostModal, useFocusTrap } from "../../hooks/useFocusTrap";
 import { AdbAppsSection } from "./adb/AdbAppsSection";
 import { AdbDeviceSection } from "./adb/AdbDeviceSection";
 import { AdbActionsSection } from "./adb/AdbActionsSection";
+import { AdbExplorerSection } from "./adb/AdbExplorerSection";
 
-type AdbToolsTabId = "apps" | "device" | "actions";
+type AdbToolsTabId = "apps" | "device" | "actions" | "explorer";
 
 export interface AdbToolsModalProps {
   t: I18nMessages;
@@ -20,6 +21,8 @@ export interface AdbToolsModalProps {
   initialSerial: string;
   aliases: PackageAliases;
   onFilterPackage: (pkg: string) => void;
+  onOpenLogFile: (localPath: string) => Promise<void> | void;
+  onOpenXlogFile: (localPath: string) => void;
   onClose: () => void;
 }
 
@@ -29,6 +32,8 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
   initialSerial,
   aliases,
   onFilterPackage,
+  onOpenLogFile,
+  onOpenXlogFile,
   onClose,
 }) => {
   const titleId = useId();
@@ -85,8 +90,14 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
         { id: "apps" as const, label: t.adbToolsNavApps, icon: AppWindow },
         { id: "device" as const, label: t.adbToolsNavDevice, icon: Cpu },
         { id: "actions" as const, label: t.adbToolsNavActions, icon: TerminalSquare },
+        { id: "explorer" as const, label: t.adbToolsNavExplorer, icon: FolderTree },
       ] as const,
-    [t.adbToolsNavApps, t.adbToolsNavDevice, t.adbToolsNavActions]
+    [
+      t.adbToolsNavApps,
+      t.adbToolsNavDevice,
+      t.adbToolsNavActions,
+      t.adbToolsNavExplorer,
+    ]
   );
 
   return (
@@ -186,6 +197,16 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
                     serial={selectedSerial}
                     onFeedback={handleFeedback}
                     onFilterPackage={onFilterPackage}
+                  />
+                )}
+                {activeTab === "explorer" && (
+                  <AdbExplorerSection
+                    t={t}
+                    serial={selectedSerial}
+                    aliases={aliases}
+                    onFeedback={handleFeedback}
+                    onOpenLogFile={onOpenLogFile}
+                    onOpenXlogFile={onOpenXlogFile}
                   />
                 )}
               </>

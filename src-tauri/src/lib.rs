@@ -12,6 +12,7 @@ mod update;
 mod xlog;
 
 use session::{
+    adb_fs_delete, adb_fs_list, adb_fs_mkdir, adb_fs_pull, adb_fs_push, adb_fs_read_preview,
     adb_get_device_overview, adb_get_package_info, adb_get_top_activity, adb_install_apk,
     adb_list_packages, adb_open_app_settings, adb_pull_apk, adb_quick_action, adb_set_dev_toggle,
     adb_uninstall_package, cleanup_screen_records_on_exit, clear_stream_buffer,
@@ -205,6 +206,12 @@ pub fn run() {
             adb_set_dev_toggle,
             adb_get_top_activity,
             adb_quick_action,
+            adb_fs_list,
+            adb_fs_read_preview,
+            adb_fs_pull,
+            adb_fs_push,
+            adb_fs_mkdir,
+            adb_fs_delete,
             take_device_screenshot,
             save_base64_png,
             copy_base64_png_to_clipboard,

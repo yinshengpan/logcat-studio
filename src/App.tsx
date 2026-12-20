@@ -906,6 +906,23 @@ export function App() {
     },
     [createNewTab, showAppToast]
   );
+  const handleOpenDeviceLogFile = useCallback(
+    async (localPath: string) => {
+      try {
+        const [, serial, filterHint] = await importLogcatFile(localPath);
+        createNewTab(serial, filterHint || "", undefined);
+        setShowAdbToolsModal(false);
+      } catch (e) {
+        showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+      }
+    },
+    [createNewTab, showAppToast]
+  );
+  const handleOpenDeviceXlogFile = useCallback((localPath: string) => {
+    setShowAdbToolsModal(false);
+    setXlogInitialTarget({ path: localPath, nonce: Date.now() });
+    setShowXlogModal(true);
+  }, []);
   const handleCloseModifyViews = useCallback(() => setModifyViewsPaneId(null), []);
   const handleApplyModifyViews = useCallback(
     (fmt: PaneState["formatting"]) => {
@@ -1535,6 +1552,8 @@ export function App() {
             initialSerial={activePane?.deviceSerial || ""}
             aliases={aliases}
             onFilterPackage={handleFilterPackageFromAdbTools}
+            onOpenLogFile={handleOpenDeviceLogFile}
+            onOpenXlogFile={handleOpenDeviceXlogFile}
             onClose={handleCloseAdbTools}
           />
         )}

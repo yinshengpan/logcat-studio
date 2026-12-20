@@ -77,7 +77,7 @@ pub(super) fn is_valid_deeplink_uri(raw: &str) -> bool {
 }
 
 /// 将字符串包裹为安全的 POSIX 单引号字面量，供 `adb shell` 远端解析。
-fn shell_single_quote(s: &str) -> String {
+pub(super) fn shell_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 

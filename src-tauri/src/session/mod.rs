@@ -385,6 +385,8 @@ mod actions;
 pub use actions::*;
 mod adb_tools;
 pub use adb_tools::*;
+mod device_explorer;
+pub use device_explorer::*;
 mod tools;
 pub use tools::*;
 

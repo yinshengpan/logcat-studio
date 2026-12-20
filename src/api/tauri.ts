@@ -1,6 +1,6 @@
 /**
  * @file Tauri IPC 统一契约层
- * 集中封装所有 Rust `#[tauri::command]` 调用（58 个命令）及后端事件监听（4 个事件），
+ * 集中封装所有 Rust `#[tauri::command]` 调用（64 个命令）及后端事件监听（4 个事件），
  * 确保前后端命令名、参数键（camelCase）与返回类型保持单一事实来源。
  *
  * 注意：本模块不包含任何顶层副作用，以便在 Node Vitest 环境中安全导入引用它的工具模块。
@@ -15,6 +15,8 @@ import type {
   AdbTopActivity,
   AutocompleteSuggestions,
   CrashSummaryItem,
+  DeviceFileEntry,
+  DeviceFilePreview,
   DeviceInfo,
   DisplayRow,
   FoldRule,
@@ -547,6 +549,98 @@ export function adbQuickAction(
   value?: string
 ): Promise<string> {
   return invoke<string>("adb_quick_action", { serial, kind, value });
+}
+
+// ---------------------------------------------------------------------------
+// J. 设备文件浏览器（src-tauri/src/session/device_explorer.rs）
+// ---------------------------------------------------------------------------
+
+/** 列出设备指定目录项（支持可选 `runAsPkg` 应用沙盒模式） */
+export function adbFsList(
+  serial: string,
+  path: string,
+  runAsPkg?: string | null
+): Promise<DeviceFileEntry[]> {
+  return invoke<DeviceFileEntry[]>("adb_fs_list", {
+    serial,
+    path,
+    runAsPkg: runAsPkg || null,
+  });
+}
+
+/** 只读流式预览设备文本文件（默认 1 MiB，自动检测二进制） */
+export function adbFsReadPreview(
+  serial: string,
+  path: string,
+  runAsPkg?: string | null,
+  maxBytes?: number
+): Promise<DeviceFilePreview> {
+  return invoke<DeviceFilePreview>("adb_fs_read_preview", {
+    serial,
+    path,
+    runAsPkg: runAsPkg || null,
+    maxBytes,
+  });
+}
+
+/** 从设备拉取文件到本地路径（未指定 `localPath` 时写入临时目录并返回路径） */
+export function adbFsPull(params: {
+  serial: string;
+  remotePath: string;
+  localPath?: string | null;
+  isDir: boolean;
+  runAsPkg?: string | null;
+}): Promise<string> {
+  return invoke<string>("adb_fs_pull", {
+    serial: params.serial,
+    remotePath: params.remotePath,
+    localPath: params.localPath || null,
+    isDir: params.isDir,
+    runAsPkg: params.runAsPkg || null,
+  });
+}
+
+/** 上传本地文件到设备目标目录 */
+export function adbFsPush(params: {
+  serial: string;
+  localPath: string;
+  remoteDir: string;
+  runAsPkg?: string | null;
+}): Promise<string> {
+  return invoke<string>("adb_fs_push", {
+    serial: params.serial,
+    localPath: params.localPath,
+    remoteDir: params.remoteDir,
+    runAsPkg: params.runAsPkg || null,
+  });
+}
+
+/** 在设备端创建目录 */
+export function adbFsMkdir(
+  serial: string,
+  remotePath: string,
+  runAsPkg?: string | null
+): Promise<void> {
+  return invoke<void>("adb_fs_mkdir", {
+    serial,
+    remotePath,
+    runAsPkg: runAsPkg || null,
+  });
+}
+
+/** 删除设备端文件或目录（受系统根目录/沙盒根目录保护） */
+export function adbFsDelete(
+  serial: string,
+  remotePath: string,
+  isDir: boolean,
+  runAsPkg?: string | null
+): Promise<void> {
+  return invoke<void>("adb_fs_delete", {
+    serial,
+    remotePath,
+    isDir,
+    runAsPkg: runAsPkg || null,
+  });
 }
 
 // ---------------------------------------------------------------------------
