@@ -720,6 +720,12 @@
   gap: 8px;
 }
 
+@media (max-width: 680px) {
+  .guide-shortcut-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .guide-shortcut-group {
   border: 1px solid var(--border-subtle);
   border-radius: 6px;

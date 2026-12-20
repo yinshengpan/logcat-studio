@@ -111,23 +111,26 @@ The backend (`src-tauri/src/adb.rs`) resolves a usable `adb` in this order:
 
 ## Keyboard Shortcuts
 
-On macOS use `⌘ (Cmd)`; on Windows / Linux use `Ctrl`:
+On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); on Windows / Linux use `Ctrl`:
 
-| Shortcut | Action |
-| --- | --- |
-| `Cmd/Ctrl + T` / `Cmd/Ctrl + W` | New tab / close current split or tab |
-| `Cmd/Ctrl + D` / `Cmd/Ctrl + Shift + D` | Split right / split down |
-| `Cmd/Ctrl + F` | Find in view (case-sensitive / regex) |
-| `Enter` / `Shift + Enter` | Next / previous match |
-| `Cmd/Ctrl + K` | Clear the log view and the device buffer |
-| `↑` / `↓` / `Shift + ↑/↓` | Move selection / extend selection |
-| `Shift + Click` / `Cmd/Ctrl + C` | Range-select rows / copy selected rows (formatted) |
-| `Ctrl + Space` / `Alt + /` | Trigger filter bar auto-completion |
-| `Cmd/Ctrl + +` / `-` / `0` | Increase / decrease / reset font size (12px) |
-| `Cmd/Ctrl + 1~9` | Switch to tab N |
-| `Cmd/Ctrl + L` / `Cmd/Ctrl + B` | Focus filter bar / toggle bookmark on current row |
-| `Cmd/Ctrl + ,` | Open Settings |
-| `Cmd/Ctrl + Enter` / `Esc` | Save & close Settings / close dialog or context menu |
+| macOS | Windows / Linux | Action |
+| --- | --- | --- |
+| `⌘ T` / `⌘ W` | `Ctrl + T` / `Ctrl + W` | New tab / close current split or tab |
+| `⌘ D` / `⌘ ⇧ D` | `Ctrl + D` / `Ctrl + Shift + D` | Split right / split down |
+| `⌘ 1–9` | `Ctrl + 1–9` | Switch to tab N |
+| `⌘ L` | `Ctrl + L` | Focus filter bar |
+| `⌃ Space` / `⌥ /` | `Ctrl + Space` / `Alt + /` | Trigger filter bar auto-completion |
+| `⌘ F` | `Ctrl + F` | Find in view (case-sensitive / regex, seeds selection) |
+| `Enter` / `⇧ Enter` | `Enter` / `Shift + Enter` | Next / previous match |
+| `⌘ K` | `Ctrl + K` | Clear the log view and the device buffer |
+| `↑` / `↓` | `↑` / `↓` | Move active row |
+| `⇧ ↑/↓` / `⇧ Click` | `Shift + ↑/↓` / `Shift + Click` | Extend range selection |
+| `⌘ C` | `Ctrl + C` | Copy selected rows (formatted) |
+| `⌘ B` | `Ctrl + B` | Toggle bookmark on current row |
+| `⌘ +` / `⌘ -` / `⌘ 0` | `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | Increase / decrease / reset font size (12px) |
+| `⌘ ,` | `Ctrl + ,` | Open Settings |
+| `⌘ Enter` | `Ctrl + Enter` | Save Settings / Start Xlog decrypt |
+| `Esc` | `Esc` | Close modal, dropdown, or context menu |
 
 ---
 
@@ -138,23 +141,30 @@ On macOS use `⌘ (Cmd)`; on Windows / Linux use `Ctrl`:
 
 ```text
 ├── src/                                  # React 19 + TypeScript frontend
+│   ├── api/
+│   │   └── tauri.ts                      # Unified typed Tauri IPC layer (48 commands & 4 events)
+│   ├── hooks/                            # Extracted core hooks (useWorkspacePersistence, useDeviceEvents,
+│   │                                     # useGlobalShortcuts, usePaneStreamSync, usePaneRecording,
+│   │                                     # usePaneSearch, useViewportSlices, useFocusTrap + tests)
 │   ├── components/
-│   │   ├── LogcatPane.tsx                # Pane toolbar, device stream binding, search, import/export
-│   │   ├── LogViewport.tsx               # Virtualized log viewport, context menu, ruler, "new logs" pill, column resize
+│   │   ├── LogcatPane.tsx                # Pane toolbar, device binding, import/export, crash/bookmark coordination
+│   │   ├── LogViewport.tsx               # Virtualized log viewport, selection, "new logs" pill, column resize
+│   │   ├── LogRulerCanvas.tsx            # Right-edge error/warn/find/bookmark ruler canvas
+│   │   ├── LogContextMenu.tsx            # Portal context menu with full keyboard navigation & A11y
 │   │   ├── QueryBar.tsx                  # Semantic-highlighting query bar, validation, completion, favorites/history
 │   │   ├── SplitView.tsx                 # Recursive binary-tree split layout with draggable dividers
 │   │   ├── BottomToolWindow.tsx          # Bottom tool window (crash summary / log details)
 │   │   ├── CrashSummaryDrawer.tsx        # Java / Native / ANR crash summary panel (with tests)
 │   │   ├── LogDetailDrawer.tsx           # Single-line details and JSON inspector
-│   │   ├── DeviceSelector.tsx            # Device and offline-file selector
+│   │   ├── DeviceSelector.tsx            # Device and offline-file selector with keyboard navigation
 │   │   ├── GlobalTooltip.tsx             # Global custom tooltip (with tests)
-│   │   └── modals/                       # Settings, PackageAliases, ModifyViews, WifiAdb,
-│   │                                     # XlogDecode, Screenshot, JsonViewer, Guide, Confirm dialogs
+│   │   └── modals/                       # Settings (+ settings/ 5 section components), PackageAliases,
+│   │                                     # ModifyViews, WifiAdb, XlogDecode, Screenshot, JsonViewer, Guide, Confirm
 │   ├── utils/                            # querySyntax, formatters, aliases, splitTree, findHighlight,
 │   │                                     # configBackup, xlogProfiles, updateCheck, clipboard, stackLink, platform
-│   ├── styles/intellij-new-ui.css        # IntelliJ IDEA New UI theme variables and layout styles
-│   ├── App.tsx                           # Tabs, workspace persistence, drag-and-drop open, global shortcuts
-│   ├── i18n.ts                           # Full Chinese / English localization
+│   ├── styles/                           # intellij-new-ui.css barrel importing tokens, layout, viewport, modals
+│   ├── App.tsx                           # Tabs, modal orchestration, drag-and-drop open, topbar & status bar
+│   ├── i18n.ts                           # Full Chinese / English localization (with i18n.test.ts parity checks)
 │   └── types.ts                          # Shared data models and defaults
 ├── src-tauri/                            # Tauri v2 + Rust backend
 │   ├── src/

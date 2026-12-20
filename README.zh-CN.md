@@ -111,23 +111,26 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 
 ## 常用快捷键速查
 
-macOS 使用 `⌘ (Cmd)`，Windows / Linux 使用 `Ctrl`：
+macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键），Windows / Linux 使用 `Ctrl`：
 
-| 快捷键 | 功能 |
-| --- | --- |
-| `Cmd/Ctrl + T` / `Cmd/Ctrl + W` | 新建标签页 / 关闭当前分屏或标签页 |
-| `Cmd/Ctrl + D` / `Cmd/Ctrl + Shift + D` | 向右分屏 / 向下分屏 |
-| `Cmd/Ctrl + F` | 当前视图内查找（支持区分大小写与正则） |
-| `Enter` / `Shift + Enter` | 在查找结果中跳转下 / 上一个匹配 |
-| `Cmd/Ctrl + K` | 清空日志视图及设备缓冲区 |
-| `↑` / `↓` / `Shift + ↑/↓` | 上下移动选中行 / 扩展连续多选 |
-| `Shift + 点击` / `Cmd/Ctrl + C` | 范围多选日志行 / 格式化复制选中行 |
-| `Ctrl + Space` / `Alt + /` | 触发筛选栏智能自动补全 |
-| `Cmd/Ctrl + +` / `-` / `0` | 放大字号 / 缩小字号 / 重置默认字号 (12px) |
-| `Cmd/Ctrl + 1~9` | 快速切换标签页 |
-| `Cmd/Ctrl + L` / `Cmd/Ctrl + B` | 聚焦筛选栏 / 切换当前行书签 |
-| `Cmd/Ctrl + ,` | 打开设置弹窗 |
-| `Cmd/Ctrl + Enter` / `Esc` | 设置弹窗内保存并关闭 / 关闭弹窗或右键菜单 |
+| macOS | Windows / Linux | 功能 |
+| --- | --- | --- |
+| `⌘ T` / `⌘ W` | `Ctrl + T` / `Ctrl + W` | 新建标签页 / 关闭当前分屏或标签页 |
+| `⌘ D` / `⌘ ⇧ D` | `Ctrl + D` / `Ctrl + Shift + D` | 向右分屏 / 向下分屏 |
+| `⌘ 1–9` | `Ctrl + 1–9` | 快速切换第 1~9 个标签页 |
+| `⌘ L` | `Ctrl + L` | 聚焦筛选输入框 |
+| `⌃ Space` / `⌥ /` | `Ctrl + Space` / `Alt + /` | 触发筛选栏智能自动补全 |
+| `⌘ F` | `Ctrl + F` | 当前视图内查找（支持区分大小写与正则，带入选区） |
+| `Enter` / `⇧ Enter` | `Enter` / `Shift + Enter` | 在查找结果中跳转下 / 上一个匹配 |
+| `⌘ K` | `Ctrl + K` | 清空日志视图及设备缓冲区 |
+| `↑` / `↓` | `↑` / `↓` | 上下移动选中行 |
+| `⇧ ↑/↓` / `⇧ 点击` | `Shift + ↑/↓` / `Shift + 点击` | 扩展连续多选日志行 |
+| `⌘ C` | `Ctrl + C` | 格式化复制选中日志行 |
+| `⌘ B` | `Ctrl + B` | 切换当前行书签 |
+| `⌘ +` / `⌘ -` / `⌘ 0` | `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | 放大字号 / 缩小字号 / 重置默认字号 (12px) |
+| `⌘ ,` | `Ctrl + ,` | 打开设置弹窗 |
+| `⌘ Enter` | `Ctrl + Enter` | 设置保存 / 开始 Xlog 解密 |
+| `Esc` | `Esc` | 关闭弹窗、下拉菜单或右键菜单 |
 
 ---
 
@@ -138,23 +141,30 @@ macOS 使用 `⌘ (Cmd)`，Windows / Linux 使用 `Ctrl`：
 
 ```text
 ├── src/                                  # React 19 + TypeScript 前端源码
+│   ├── api/
+│   │   └── tauri.ts                      # 统一 Tauri IPC 契约层（48 个命令 + 4 个事件）
+│   ├── hooks/                            # 抽离的核心 Hooks（useWorkspacePersistence、useDeviceEvents、
+│   │                                     # useGlobalShortcuts、usePaneStreamSync、usePaneRecording、
+│   │                                     # usePaneSearch、useViewportSlices、useFocusTrap 及单测）
 │   ├── components/
-│   │   ├── LogcatPane.tsx                # 单窗格工具栏、设备流绑定、查找与导入导出控制
-│   │   ├── LogViewport.tsx               # 虚拟滚动日志视口、右键菜单、标尺、悬浮最新药丸与列拖拽
+│   │   ├── LogcatPane.tsx                # 单窗格工具栏、设备绑定、导入导出与崩溃/书签联动
+│   │   ├── LogViewport.tsx               # 虚拟滚动日志视口、选区、悬浮最新药丸与列拖拽
+│   │   ├── LogRulerCanvas.tsx            # 右侧边缘 Error/Warn/Find/书签定位标尺 Canvas
+│   │   ├── LogContextMenu.tsx            # Portal 右键菜单（完整键盘导航与无障碍支持）
 │   │   ├── QueryBar.tsx                  # 双层语义高亮查询栏、校验提示、补全与收藏历史
 │   │   ├── SplitView.tsx                 # 递归二叉树分屏布局与拖拽分割条
 │   │   ├── BottomToolWindow.tsx          # 底部工具窗口容器（崩溃汇总 / 日志详情切换）
 │   │   ├── CrashSummaryDrawer.tsx        # Java / Native / ANR 崩溃汇总面板（含单测）
 │   │   ├── LogDetailDrawer.tsx           # 单行日志详情与 JSON 检视面板
-│   │   ├── DeviceSelector.tsx            # 设备与离线文件选择器
+│   │   ├── DeviceSelector.tsx            # 设备与离线文件选择器（支持键盘导航）
 │   │   ├── GlobalTooltip.tsx             # 全局自定义 Tooltip（含单测）
-│   │   └── modals/                       # Settings、PackageAliases、ModifyViews、WifiAdb、
-│   │                                     # XlogDecode、Screenshot、JsonViewer、Guide、Confirm 弹窗
+│   │   └── modals/                       # Settings（含 settings/ 5 个分区子组件）、PackageAliases、
+│   │                                     # ModifyViews、WifiAdb、XlogDecode、Screenshot、JsonViewer、Guide、Confirm
 │   ├── utils/                            # querySyntax、formatters、aliases、splitTree、findHighlight、
 │   │                                     # configBackup、xlogProfiles、updateCheck、clipboard、stackLink、platform
-│   ├── styles/intellij-new-ui.css        # IntelliJ IDEA New UI 主题变量与布局样式
-│   ├── App.tsx                           # 多标签页管理、工作区持久化、拖拽打开与全局快捷键
-│   ├── i18n.ts                           # 中/英文完整国际化文案
+│   ├── styles/                           # intellij-new-ui.css 入口（按序导入 tokens/layout/viewport/modals）
+│   ├── App.tsx                           # 多标签页管理、弹窗编排、拖拽打开、顶栏与状态栏
+│   ├── i18n.ts                           # 中/英文完整国际化文案（含 i18n.test.ts 一致性测试）
 │   └── types.ts                          # 前后端共享数据模型与默认配置
 ├── src-tauri/                            # Tauri v2 + Rust 后端引擎
 │   ├── src/
