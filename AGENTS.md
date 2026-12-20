@@ -37,9 +37,13 @@
 - **输入与资源边界**：外部参数进入 ADB、文件系统或外部编辑器前必须完成校验；读取文件前先校验 `metadata().len()`；Xlog 私钥与会话密钥使用 `Zeroizing` 包装，绝不写入日志或错误文案；导入配置 JSON 时继续由 `configBackup.ts` 剥离本机路径与命令模板。
 - **敏感文件与 Git 操作**：严禁读取、修改或暂存密钥、证书、`.env*`、`local.properties` 或 CI 配置；提交时仅按**显式文件路径**暂存（使用 `git add -- <paths>`），禁止 `git push`、`git tag`、强推或改写历史。
 
+## 测试准则
+
+- **只测核心逻辑**：仅在涉及复杂算法、协议/语法解析、状态机、跨端匹配、安全/并发不变量（如查询编译、Logcat/Xlog 解密、Retrace 还原、增量评估与折叠去重、快捷键匹配/冲突、配置安全白名单），或修复真实回归 Bug 时新增或补充单测。
+- **拒绝冗余测试**：纯 UI 展示、透传包装、常量表、简单数组/路径拼接或显而易见的小工具函数不单独创建 `*.test.ts` / `#[cfg(test)]`，避免测试噪音与维护负担。
+
 ## 完成定义（交付前必跑）
 
 - **前端改动**：`pnpm build`（`tsc && vite build`，严格模式 0 错误）与 `pnpm test`（`vitest run` 全部通过）。
 - **Rust 改动**：`cargo test --manifest-path src-tauri/Cargo.toml` 与 `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets`（0 警告）。
-- **测试要求**：新增纯函数逻辑或修复回归 Bug 时，同步补充或更新对应单测（`*.test.ts` 或 `#[cfg(test)]`）。
 - **打包安装（仅按需）**：`pnpm package:mac:install`（macOS）/ `pnpm package:win`（Windows）。

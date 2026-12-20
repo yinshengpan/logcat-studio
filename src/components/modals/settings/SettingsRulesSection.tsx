@@ -5,6 +5,7 @@ import React, { useState } from "react";
 import { Trash2 } from "lucide-react";
 import { FoldRule, HighlightRule } from "../../../types";
 import { I18nMessages } from "../../../i18n";
+import { upsertFoldRule } from "../../../utils/foldRules";
 
 /** 高亮规则快捷柔和色板。 */
 const HIGHLIGHT_SWATCHES = ["#3b82f6", "#22c55e", "#eab308", "#f97316", "#ef4444", "#a855f7"];
@@ -54,16 +55,18 @@ export const SettingsRulesSection: React.FC<SettingsRulesSectionProps> = ({
         return;
       }
     }
+    const result = upsertFoldRule(rules, {
+      id: `fold-${Date.now()}`,
+      kind: newRuleKind,
+      pattern,
+      enabled: true,
+    });
+    if (result.status === "exists") {
+      setFoldRuleError(t.foldRuleDuplicateErr);
+      return;
+    }
     setFoldRuleError(null);
-    setRules((prev) => [
-      ...prev,
-      {
-        id: `fold-${Date.now()}`,
-        kind: newRuleKind,
-        pattern,
-        enabled: true,
-      },
-    ]);
+    setRules(result.rules);
     setNewRulePattern("");
   };
 

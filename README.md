@@ -62,7 +62,7 @@ Download the latest installer from the [**Releases**](https://github.com/yinshen
 - **Tabs, recursive split panes & timeline sync**: middle-click to close tabs, double-click empty space to create one (Windows/Linux; macOS preserves native title-bar zoom), drag to reorder, double-click to rename. Unlimited horizontal / vertical recursive splits with draggable ratios and **split timeline sync** to align timestamps across devices or filtered views.
 - **Pure-Rust Mars Xlog decryption**: native `secp256k1` ECDH + 16-round TEA decryption and `zlib` (raw deflate) / `zstd` decompression. Single-file or directory batch decryption, per-app local private-key profiles (stored locally, never exported), sliding-window recovery of corrupted blocks, cancelable progress, and drag-and-drop of `.xlog` files / folders.
 - **Crash / ANR summary drawer with auto de-duplication**: a bottom tool window summarizes **Java Crash**, **Native Crash** (tombstone, `Fatal signal`, Scudo ERROR, ART `Abort message`, … with fragments of the same crash merged) and **ANR** (duplicate `ActivityManager` / `AnrHelper` / `InputDispatcher` reports merged) from the current filtered stream. Filter by type, toggle sort order, expand stacks, copy and jump to the source line.
-- **R8 / ProGuard Retrace**: configure `mapping.txt` to restore obfuscated classes, methods, line ranges and inlined frames from the context menu or the crash summary panel.
+- **R8 / ProGuard Retrace**: switch `mapping.txt` directly from the left-sidebar Mapping button (with recent version history, reload, and unload) or Settings to restore obfuscated classes, methods, line ranges and inlined frames from the context menu or crash summary panel.
 - **Lightweight update check**: on startup (or via the toolbar button) the app queries the latest GitHub Release and, if a newer version exists, offers to open the download page. Nothing is downloaded or installed automatically.
 - **Efficient reading & debugging**:
   - High-performance virtual scrolling, ring byte buffer (**20 MB per device by default**, adjustable `1–256 MB`), incremental `VecDeque` filtering on the backend, down-sampled error / warning ruler and in-view search (`Cmd/Ctrl+F`, case-sensitive / regex).
@@ -160,7 +160,7 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   ├── GlobalTooltip.tsx             # Global custom tooltip (with tests)
 │   │   └── modals/                       # Settings (+ settings/ 6 section components incl. Keymap), PackageAliases,
 │   │                                     # ModifyViews, WifiAdb, XlogDecode, Screenshot, JsonViewer, Guide, Confirm
-│   ├── utils/                            # querySyntax, keymap, formatters, aliases, splitTree, findHighlight,
+│   ├── utils/                            # querySyntax, keymap, foldRules, mappingHistory, formatters, aliases, splitTree, findHighlight,
 │   │                                     # configBackup, xlogProfiles, updateCheck, clipboard, stackLink, platform
 │   ├── styles/                           # intellij-new-ui.css barrel importing tokens, layout, viewport, modals
 │   ├── App.tsx                           # Tabs, modal orchestration, drag-and-drop open, topbar & status bar

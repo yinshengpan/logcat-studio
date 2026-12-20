@@ -13,6 +13,7 @@ import {
   PackageAliases,
   ShortcutActionId,
 } from "../types";
+import { dedupeFoldRules } from "./foldRules";
 import { normalizeShortcutString, SHORTCUT_ACTION_IDS } from "./keymap";
 
 const LOG_LEVELS: LogLevel[] = ["VERBOSE", "DEBUG", "INFO", "WARN", "ERROR", "ASSERT"];
@@ -147,9 +148,11 @@ export function sanitizeImportedConfig(raw: unknown): SanitizedConfigImport {
   }
 
   if (Array.isArray(raw.foldRules)) {
-    result.foldRules = raw.foldRules
-      .map((item, idx) => sanitizeRuleBase(item, "fold", idx))
-      .filter((r): r is FoldRule => r !== null);
+    result.foldRules = dedupeFoldRules(
+      raw.foldRules
+        .map((item, idx) => sanitizeRuleBase(item, "fold", idx))
+        .filter((r): r is FoldRule => r !== null)
+    );
   }
 
   if (Array.isArray(raw.highlightRules)) {

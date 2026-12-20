@@ -25,7 +25,8 @@ import { usePaneStreamSync } from "../hooks/usePaneStreamSync";
 import { usePaneRecording } from "../hooks/usePaneRecording";
 import { usePaneSearch } from "../hooks/usePaneSearch";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { Bookmark, BookmarkX, ChevronDown, ChevronUp, Crosshair, FileText, Loader2, SlidersHorizontal, Wifi, X } from "lucide-react";
+import { Bookmark, BookmarkX, ChevronDown, ChevronUp, Crosshair, FileCode2, FileText, Loader2, SlidersHorizontal, Wifi, X } from "lucide-react";
+import { formatMappingDisplayLabel } from "../utils/mappingHistory";
 import {
   applyQuickLevelQuery,
   detectActiveQuickLevel,
@@ -141,6 +142,16 @@ interface LogcatPaneProps {
   onBindPackageToAlias: (alias: string, pkg: string) => void;
   /** 新增折叠规则回调 */
   onAddFoldRule: (rule: FoldRule) => void;
+  /** 当前已加载的 R8/ProGuard Mapping 统计信息 */
+  mappingInfo?: { classes: number; methods: number } | null;
+  /** 本机最近使用的 Mapping 文件路径列表 */
+  recentMappings?: string[];
+  /** 切换/加载或卸载 Mapping 文件回调（传空字符串表示卸载） */
+  onChangeMappingPath?: (path: string) => void;
+  /** 重新加载当前 Mapping 文件回调 */
+  onReloadMapping?: () => void;
+  /** 清空最近使用的 Mapping 列表回调 */
+  onClearRecentMappings?: () => void;
   /** 导入离线日志或文件后通知父组件注册虚拟设备并可选填充默认过滤条件 */
   onImportedFileDevice: (serial: string, filterHint?: string | null) => void;
   /** 移除离线日志设备回调（负责同步复位所有引用该设备的窗格） */
@@ -198,6 +209,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   onDeleteHistory,
   onBindPackageToAlias,
   onAddFoldRule,
+  mappingInfo = null,
+  recentMappings = [],
+  onChangeMappingPath,
+  onReloadMapping,
+  onClearRecentMappings,
   onImportedFileDevice,
   onRemoveOfflineDevice,
   onRefreshDevices,
@@ -245,12 +261,17 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const [fmtMenuPos, setFmtMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [showIoMenu, setShowIoMenu] = useState(false);
   const [ioMenuPos, setIoMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [showMappingMenu, setShowMappingMenu] = useState(false);
+  const [mappingMenuPos, setMappingMenuPos] = useState<{ left: number; top: number } | null>(null);
   const fmtMenuWrapRef = useRef<HTMLDivElement>(null);
   const ioMenuWrapRef = useRef<HTMLDivElement>(null);
+  const mappingMenuWrapRef = useRef<HTMLDivElement>(null);
   const fmtBtnRef = useRef<HTMLButtonElement>(null);
   const ioBtnRef = useRef<HTMLButtonElement>(null);
+  const mappingBtnRef = useRef<HTMLButtonElement>(null);
   const fmtMenuRef = useRef<HTMLDivElement>(null);
   const ioMenuRef = useRef<HTMLDivElement>(null);
+  const mappingMenuRef = useRef<HTMLDivElement>(null);
   const [isTakingScreenshot, setIsTakingScreenshot] = useState(false);
   const [bookmarkedIds, setBookmarkedIds] = useState<number[]>([]);
   const [bookmarkIndices, setBookmarkIndices] = useState<number[]>([]);
@@ -386,9 +407,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     }
   }, [devices, pane.deviceSerial]);
 
-  // 点击外部区域、按 Esc 或 Tab 时自动关闭工具栏的格式化 / 导入导出菜单并归还焦点
+  // 点击外部区域、按 Esc 或 Tab 时自动关闭工具栏的格式化 / 导入导出 / Mapping 菜单并归还焦点
   useEffect(() => {
-    if (!showFmtMenu && !showIoMenu) return;
+    if (!showFmtMenu && !showIoMenu && !showMappingMenu) return;
     const onDocDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (showFmtMenu && fmtMenuWrapRef.current && !fmtMenuWrapRef.current.contains(target)) {
@@ -397,19 +418,32 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       if (showIoMenu && ioMenuWrapRef.current && !ioMenuWrapRef.current.contains(target)) {
         setShowIoMenu(false);
       }
+      if (
+        showMappingMenu &&
+        mappingMenuWrapRef.current &&
+        !mappingMenuWrapRef.current.contains(target)
+      ) {
+        setShowMappingMenu(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        const restoreBtn = showFmtMenu ? fmtBtnRef.current : ioBtnRef.current;
+        const restoreBtn = showFmtMenu
+          ? fmtBtnRef.current
+          : showIoMenu
+          ? ioBtnRef.current
+          : mappingBtnRef.current;
         setShowFmtMenu(false);
         setShowIoMenu(false);
+        setShowMappingMenu(false);
         requestAnimationFrame(() => restoreBtn?.focus({ preventScroll: true }));
       } else if (e.key === "Tab") {
         setShowFmtMenu(false);
         setShowIoMenu(false);
+        setShowMappingMenu(false);
       }
     };
     document.addEventListener("mousedown", onDocDown);
@@ -418,7 +452,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       document.removeEventListener("mousedown", onDocDown);
       window.removeEventListener("keydown", onKey, true);
     };
-  }, [showFmtMenu, showIoMenu]);
+  }, [showFmtMenu, showIoMenu, showMappingMenu]);
 
   useEffect(() => {
     if (showFmtMenu && fmtMenuPos) fmtMenuRef.current?.focus({ preventScroll: true });
@@ -426,6 +460,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   useEffect(() => {
     if (showIoMenu && ioMenuPos) ioMenuRef.current?.focus({ preventScroll: true });
   }, [showIoMenu, ioMenuPos]);
+  useEffect(() => {
+    if (showMappingMenu && mappingMenuPos) mappingMenuRef.current?.focus({ preventScroll: true });
+  }, [showMappingMenu, mappingMenuPos]);
 
   const handleToolbarMenuKeyDown = (
     e: React.KeyboardEvent<HTMLDivElement>,
@@ -1063,6 +1100,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                 });
                 setShowFmtMenu((v) => !v);
                 setShowIoMenu(false);
+                setShowMappingMenu(false);
               }}
             >
               <FormattingIcon />
@@ -1188,6 +1226,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                 });
                 setShowIoMenu((v) => !v);
                 setShowFmtMenu(false);
+                setShowMappingMenu(false);
               }}
             >
               <ExportImportIcon />
@@ -1235,6 +1274,169 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
               </div>
             )}
           </div>
+
+          {onChangeMappingPath && (
+            <div ref={mappingMenuWrapRef} style={{ position: "relative" }}>
+              <button
+                ref={mappingBtnRef}
+                type="button"
+                className={`icon-btn ${showMappingMenu || mappingInfo ? "active" : ""}`}
+                style={{ position: "relative" }}
+                title={
+                  mappingInfo
+                    ? `${t.mappingToolbarBtn} — ${formatMappingDisplayLabel(settings.mappingPath).fileName || settings.mappingPath}`
+                    : t.mappingToolbarBtn
+                }
+                aria-label={t.mappingToolbarBtn}
+                aria-haspopup="menu"
+                aria-expanded={showMappingMenu}
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setMappingMenuPos({
+                    left: Math.min(rect.right + 4, window.innerWidth - 300),
+                    top: Math.max(8, Math.min(rect.top, window.innerHeight - 320)),
+                  });
+                  setShowMappingMenu((v) => !v);
+                  setShowFmtMenu(false);
+                  setShowIoMenu(false);
+                }}
+              >
+                <FileCode2 size={14} strokeWidth={1.5} aria-hidden="true" />
+                {mappingInfo && <span className="toolbar-dot-ok" aria-hidden="true" />}
+              </button>
+              {showMappingMenu && mappingMenuPos && (
+                <div
+                  ref={mappingMenuRef}
+                  role="menu"
+                  tabIndex={-1}
+                  aria-label={t.mappingToolbarBtn}
+                  className="popup-menu"
+                  style={{
+                    position: "fixed",
+                    left: mappingMenuPos.left,
+                    top: mappingMenuPos.top,
+                    width: 290,
+                  }}
+                  onKeyDown={(e) => handleToolbarMenuKeyDown(e, mappingMenuRef.current)}
+                >
+                  <div className="mapping-menu-header">
+                    <span className="mapping-menu-title" title={settings.mappingPath || undefined}>
+                      {settings.mappingPath
+                        ? formatMappingDisplayLabel(settings.mappingPath).fileName ||
+                          settings.mappingPath
+                        : t.mappingToolbarBtn}
+                    </span>
+                    <span className="mapping-menu-meta">
+                      {mappingInfo
+                        ? t.mappingMenuLoaded(mappingInfo.classes, mappingInfo.methods)
+                        : t.mappingMenuEmpty}
+                    </span>
+                  </div>
+                  <div role="separator" className="popup-divider" />
+                  <div
+                    role="menuitem"
+                    tabIndex={-1}
+                    className="popup-item"
+                    onClick={async () => {
+                      setShowMappingMenu(false);
+                      const picked = await openDialog({
+                        multiple: false,
+                        title: t.selectMappingDialogTitle,
+                        filters: [{ name: "Mapping", extensions: ["txt", "map"] }],
+                      });
+                      if (typeof picked === "string") {
+                        onChangeMappingPath(picked);
+                      }
+                    }}
+                  >
+                    {t.mappingMenuSelect}
+                  </div>
+                  {settings.mappingPath && (
+                    <>
+                      {onReloadMapping && (
+                        <div
+                          role="menuitem"
+                          tabIndex={-1}
+                          className="popup-item"
+                          onClick={() => {
+                            setShowMappingMenu(false);
+                            onReloadMapping();
+                          }}
+                        >
+                          {t.mappingMenuReload}
+                        </div>
+                      )}
+                      <div
+                        role="menuitem"
+                        tabIndex={-1}
+                        className="popup-item danger"
+                        onClick={() => {
+                          setShowMappingMenu(false);
+                          onChangeMappingPath("");
+                        }}
+                      >
+                        {t.mappingMenuClear}
+                      </div>
+                    </>
+                  )}
+                  {recentMappings.length > 0 && (
+                    <>
+                      <div role="separator" className="popup-divider" />
+                      <div className="mapping-menu-section-label">{t.mappingMenuRecent}</div>
+                      {recentMappings.map((p) => {
+                        const { fileName, parentDir } = formatMappingDisplayLabel(p);
+                        const isActive = p === settings.mappingPath;
+                        return (
+                          <div
+                            key={p}
+                            role="menuitem"
+                            tabIndex={-1}
+                            className="popup-item"
+                            title={p}
+                            onClick={() => {
+                              setShowMappingMenu(false);
+                              onChangeMappingPath(p);
+                            }}
+                          >
+                            <span className="mapping-menu-item-main">
+                              <span
+                                className="mono"
+                                style={{
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {fileName}
+                              </span>
+                              {parentDir && <span className="mapping-menu-parent">{parentDir}</span>}
+                            </span>
+                            {isActive && <span aria-hidden="true">✓</span>}
+                          </div>
+                        );
+                      })}
+                      {onClearRecentMappings && (
+                        <>
+                          <div role="separator" className="popup-divider" />
+                          <div
+                            role="menuitem"
+                            tabIndex={-1}
+                            className="popup-item"
+                            onClick={() => {
+                              setShowMappingMenu(false);
+                              onClearRecentMappings();
+                            }}
+                          >
+                            {t.mappingMenuClearRecent}
+                          </div>
+                        </>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="log-area-col">

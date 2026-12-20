@@ -20,6 +20,7 @@ import {
 } from "../types";
 import { MINE_ROOT_STORAGE_KEY, mergeMineAlias, shouldDetectMine } from "../utils/aliases";
 import { sanitizeImportedConfig } from "../utils/configBackup";
+import { dedupeFoldRules } from "../utils/foldRules";
 import { makeLocalId as makeId } from "../utils/splitTree";
 
 /** 工作区持久化在 localStorage 中的存储键名 */
@@ -84,7 +85,7 @@ function createInitialWorkspace(): PersistedState {
           settings: migratedSettings,
           aliases: rawAliases,
           history: parsed.history || [],
-          foldRules: parsed.foldRules || [],
+          foldRules: dedupeFoldRules(parsed.foldRules || []),
           highlightRules: parsed.highlightRules || [],
         };
       }

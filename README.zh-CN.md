@@ -62,7 +62,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 - **多标签页、递归分屏与时间轴同步**：标签页支持中键关闭、双击空白处新建（Windows/Linux；macOS 保留原生顶栏双击缩放）、拖拽排序与双击重命名；支持横向/纵向无限递归分屏、拖拽调节比例及**分屏时间轴同步**，在多设备或多过滤视图之间联动对齐时间戳。
 - **纯 Rust Mars Xlog 解密引擎**：原生实现 `secp256k1` ECDH + 16 轮 TEA 解密及 `zlib`（raw deflate）/ `zstd` 双解压，支持单文件或目录批量解密、按 App 管理本地私钥档案（仅存本机，不随配置导出）、损坏块滑窗恢复、实时进度取消及直接拖拽 `.xlog` 文件/目录打开。
 - **崩溃 / ANR 汇总抽屉与自动去重**：底部工具窗口实时汇总当前过滤流中的 **Java Crash**、**Native Crash**（覆盖 tombstone、`Fatal signal`、Scudo ERROR、ART `Abort message` 等并自动合并同一次崩溃碎片）与 **ANR**（自动归并 `ActivityManager` / `AnrHelper` / `InputDispatcher` 重复上报），支持按类型筛选、正/倒序切换、堆栈展开、复制与一键定位。
-- **R8 / ProGuard Retrace 堆栈还原**：配置 `mapping.txt` 后可还原混淆类、方法、行号区间与内联帧，支持在日志右键菜单或崩溃汇总面板中直接查看还原结果。
+- **R8 / ProGuard Retrace 堆栈还原**：支持在左侧工具栏 **Mapping 图标**（含最近版本切换、重载与卸载）或设置中快速配置 `mapping.txt`，在日志右键菜单或崩溃汇总面板中直接还原混淆类、方法、行号区间与内联帧。
 - **轻量更新检查**：启动时（或点击顶部工具栏按钮）查询 GitHub 最新 Release，发现新版本时提示前往下载页，不会自动下载或安装。
 - **高效日志阅读与调试交互**：
   - 高性能虚拟滚动、环形字节缓存（**默认 20 MB/设备**，可在设置中调整为 `1–256 MB`）、后端 `VecDeque` 增量过滤、降采样错误/警告标尺与 `Cmd/Ctrl+F` 视图内查找（大小写/正则）。
@@ -160,7 +160,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   ├── GlobalTooltip.tsx             # 全局自定义 Tooltip（含单测）
 │   │   └── modals/                       # Settings（含 settings/ 6 个分区子组件，含 Keymap）、PackageAliases、
 │   │                                     # ModifyViews、WifiAdb、XlogDecode、Screenshot、JsonViewer、Guide、Confirm
-│   ├── utils/                            # querySyntax、keymap、formatters、aliases、splitTree、findHighlight、
+│   ├── utils/                            # querySyntax、keymap、foldRules、mappingHistory、formatters、aliases、splitTree、findHighlight、
 │   │                                     # configBackup、xlogProfiles、updateCheck、clipboard、stackLink、platform
 │   ├── styles/                           # intellij-new-ui.css 入口（按序导入 tokens/layout/viewport/modals）
 │   ├── App.tsx                           # 多标签页管理、弹窗编排、拖拽打开、顶栏与状态栏

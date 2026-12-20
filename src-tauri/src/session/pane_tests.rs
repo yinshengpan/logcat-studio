@@ -314,3 +314,18 @@ fn expand_and_collapse_fold_group_slots() {
     assert_eq!(cache.display_slots[0].folded_count, 3);
     assert!(!cache.display_slots[0].folded_expanded);
 }
+
+#[test]
+fn compile_fold_rules_deduplicates_matching_entries_and_preserves_regex_case() {
+    let rules = vec![
+        FoldRuleInput { id: "1".into(), kind: "tag".into(), pattern: " OkHttp ".into(), enabled: true },
+        FoldRuleInput { id: "2".into(), kind: "tag".into(), pattern: "okhttp".into(), enabled: true },
+        FoldRuleInput { id: "3".into(), kind: "message_contains".into(), pattern: "Ping".into(), enabled: true },
+        FoldRuleInput { id: "4".into(), kind: "message_contains".into(), pattern: "PING".into(), enabled: true },
+        FoldRuleInput { id: "5".into(), kind: "regex".into(), pattern: r"\d+".into(), enabled: true },
+        FoldRuleInput { id: "6".into(), kind: "regex".into(), pattern: r"\D+".into(), enabled: true },
+        FoldRuleInput { id: "7".into(), kind: "regex".into(), pattern: r"\d+".into(), enabled: true },
+    ];
+    let compiled = compile_fold_rules(&rules);
+    assert_eq!(compiled.len(), 4);
+}

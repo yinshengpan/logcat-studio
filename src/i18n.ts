@@ -390,6 +390,7 @@ export const I18N = {
     highlightPatternPlaceholder: "Pattern to highlight...",
     addRule: "Add Rule",
     noFoldRules: 'No folding rules. Right-click any log line → "Fold Lines Like This".',
+    foldRuleDuplicateErr: "This fold rule already exists.",
     saveSettings: "Save",
 
     // Wi-Fi ADB 连接弹窗
@@ -416,11 +417,23 @@ export const I18N = {
     jsonModalTitle: "JSON Viewer",
     mappingPathLabel: "Mapping File",
     mappingPathPlaceholder: "Select mapping.txt",
-    mappingPathHint: "Retraces obfuscated R8 / ProGuard stack traces",
+    mappingPathHint: "Retraces obfuscated R8 / ProGuard stack traces (also switchable from the left sidebar)",
     ctxRetrace: "Retrace with R8 mapping",
     retraceModalTitle: "Retraced Stack Trace",
-    retraceNoMapping: "Select a mapping.txt in Settings first",
+    retraceNoMapping: "Select a mapping.txt from the sidebar Mapping button or Settings first",
     mappingStatus: (n: number) => `R8 mapping: ${n} classes`,
+    mappingToolbarBtn: "R8 / ProGuard Mapping",
+    mappingMenuLoaded: (classes: number, methods: number) =>
+      `${classes.toLocaleString()} classes · ${methods.toLocaleString()} methods`,
+    mappingMenuEmpty: "No mapping.txt loaded",
+    mappingMenuSelect: "Select mapping.txt...",
+    mappingMenuReload: "Reload current file",
+    mappingMenuClear: "Unload mapping",
+    mappingMenuRecent: "Recent Mapping Files",
+    mappingMenuClearRecent: "Clear recent list",
+    mappingLoadedToast: (name: string, classes: number) =>
+      `Loaded ${name} (${classes.toLocaleString()} classes)`,
+    mappingUnloadedToast: "Mapping unloaded",
     copyContent: "Copy",
     copiedBtn: "Copied",
 
@@ -881,6 +894,7 @@ export const I18N = {
     highlightPatternPlaceholder: "输入要高亮的匹配模式...",
     addRule: "添加规则",
     noFoldRules: "暂无折叠规则，可在任意日志行右键选择「折叠此类日志」。",
+    foldRuleDuplicateErr: "该折叠规则已存在。",
     saveSettings: "保存",
 
     // Wi-Fi ADB 连接弹窗
@@ -907,11 +921,23 @@ export const I18N = {
     jsonModalTitle: "JSON 预览",
     mappingPathLabel: "Mapping 文件",
     mappingPathPlaceholder: "选择 mapping.txt",
-    mappingPathHint: "用于还原 R8 / ProGuard 混淆堆栈",
+    mappingPathHint: "用于还原 R8 / ProGuard 混淆堆栈（也可在左侧工具栏一键切换）",
     ctxRetrace: "使用 R8 mapping 还原堆栈",
     retraceModalTitle: "还原后的堆栈",
-    retraceNoMapping: "请先在设置中选择 mapping.txt",
+    retraceNoMapping: "请先点击左侧栏 Mapping 图标或在设置中选择 mapping.txt",
     mappingStatus: (n: number) => `R8 mapping：${n} 个类`,
+    mappingToolbarBtn: "R8 / ProGuard Mapping 映射",
+    mappingMenuLoaded: (classes: number, methods: number) =>
+      `已加载：${classes.toLocaleString()} 个类 · ${methods.toLocaleString()} 个方法`,
+    mappingMenuEmpty: "未加载 mapping.txt",
+    mappingMenuSelect: "选择 mapping.txt...",
+    mappingMenuReload: "重新加载当前文件",
+    mappingMenuClear: "卸载当前 Mapping",
+    mappingMenuRecent: "最近使用的 Mapping",
+    mappingMenuClearRecent: "清空最近列表",
+    mappingLoadedToast: (name: string, classes: number) =>
+      `已加载 ${name}（${classes.toLocaleString()} 个类）`,
+    mappingUnloadedToast: "已卸载 Mapping 文件",
     copyContent: "复制",
     copiedBtn: "已复制",
 

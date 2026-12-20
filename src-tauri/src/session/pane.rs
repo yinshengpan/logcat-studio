@@ -21,26 +21,43 @@ pub(crate) struct CompiledFoldRule {
     kind: CompiledFoldKind,
 }
 
-/// 将前端传入的折叠规则列表编译为可快速匹配的内部规则结构。
+/// 将前端传入的折叠规则列表编译为可快速匹配的内部规则结构（自动按规范键去重）。
 ///
-/// 会跳过未启用或模式为空的规则；无效的正则表达式也会被静默忽略，避免影响其他有效规则。
+/// 会跳过未启用或模式为空的规则；对 `tag`/`message_contains` 按 ASCII 小写去重、
+/// 对 `regex` 按原文去重（保留 `\d`/`\D` 等大小写语义）；无效正则也会被静默忽略。
 pub(super) fn compile_fold_rules(rules: &[FoldRuleInput]) -> Vec<CompiledFoldRule> {
     let mut out = Vec::new();
+    let mut seen: std::collections::HashSet<(u8, String)> = std::collections::HashSet::new();
     for r in rules {
         if !r.enabled || r.pattern.trim().is_empty() {
             continue;
         }
         let pat = r.pattern.trim();
         match r.kind.as_str() {
-            "tag" => out.push(CompiledFoldRule {
-                label: format!("Tag: {pat}"),
-                kind: CompiledFoldKind::Tag(pat.to_ascii_lowercase()),
-            }),
-            "message_contains" => out.push(CompiledFoldRule {
-                label: format!("Contains: {pat}"),
-                kind: CompiledFoldKind::Contains(pat.to_ascii_lowercase()),
-            }),
+            "tag" => {
+                let canon = pat.to_ascii_lowercase();
+                if !seen.insert((0, canon.clone())) {
+                    continue;
+                }
+                out.push(CompiledFoldRule {
+                    label: format!("Tag: {pat}"),
+                    kind: CompiledFoldKind::Tag(canon),
+                });
+            }
+            "message_contains" => {
+                let canon = pat.to_ascii_lowercase();
+                if !seen.insert((1, canon.clone())) {
+                    continue;
+                }
+                out.push(CompiledFoldRule {
+                    label: format!("Contains: {pat}"),
+                    kind: CompiledFoldKind::Contains(canon),
+                });
+            }
             "regex" => {
+                if !seen.insert((2, pat.to_string())) {
+                    continue;
+                }
                 if let Ok(re) = RegexBuilder::new(pat)
                     .case_insensitive(true)
                     .size_limit(2 * 1024 * 1024)

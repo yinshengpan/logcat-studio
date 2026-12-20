@@ -223,7 +223,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                 <>
                   • <strong>右键筛选与行操作</strong>：右键日志行可快速按 PID / Tag / 包名 / 时间区间筛选，或执行屏蔽、按 Tag 折叠、绑定别名、强停/重启进程及 <strong>R8 Retrace</strong> 还原。<br />
                   • <strong>JSON 预览与快速回底</strong>：自动识别行尾 <code>{"{JSON}"}</code> 一键美化查看；向上滚读或暂停时，点击右下角悬浮 <strong>回到底部</strong> 药丸即可跳回最新日志。<br />
-                  • <strong>崩溃 / ANR 汇总与详情</strong>：底部面板自动归类去重 Java / Native Crash 与 ANR，支持单行详情查看与 <code>Mapping</code> 堆栈还原。<br />
+                  • <strong>崩溃 / ANR 汇总与详情</strong>：底部面板自动归类去重 Java / Native Crash 与 ANR，支持单行详情查看与 <code>Mapping</code> 堆栈还原（可在左侧工具栏 <strong>Mapping 图标</strong> 或底部状态栏一键切换不同版本的 <code>mapping.txt</code> 与最近记录）。<br />
                   • <strong>Mars Xlog 解密</strong>：点击顶栏钥匙图标或直接拖入 <code>.xlog</code> 文件/目录即可解密查看，支持按 App 本地管理私钥。<br />
                   • <strong>标签、分屏与常用工具</strong>：标签页支持拖拽排序、双击重命名与中键关闭；多分屏可开启<strong>时间轴同步</strong>；侧栏内置视图定制、截屏/录屏（MP4）及 <code>.logcat</code>/<code>.txt</code> 导入导出；配置源码根目录后点击蓝色 <code>(File.kt:42)</code> 可直达源码。
                 </>
@@ -231,7 +231,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                 <>
                   • <strong>Context Menu &amp; Row Actions</strong>: Right-click any row to filter by PID, Tag, Package, or time range, hide/fold tags, bind aliases, stop/restart processes, or run <strong>R8 Retrace</strong>.<br />
                   • <strong>JSON Preview &amp; Jump to Latest</strong>: Detects trailing <code>{"{JSON}"}</code> for 1-click formatted viewing; while scrolled up or paused, click the floating <strong>Latest</strong> pill to jump back.<br />
-                  • <strong>Crash / ANR Summary &amp; Inspector</strong>: Bottom panel groups and deduplicates Java/Native Crashes and ANRs, with row details and R8 <code>Mapping</code> retrace.<br />
+                  • <strong>Crash / ANR Summary &amp; Inspector</strong>: Bottom panel groups and deduplicates Java/Native Crashes and ANRs, with row details and R8 <code>Mapping</code> retrace (switch <code>mapping.txt</code> versions or recent files right from the left sidebar <strong>Mapping</strong> button or status bar).<br />
                   • <strong>Mars Xlog Decryption</strong>: Click the top-bar key icon or drag and drop <code>.xlog</code> files/folders to decrypt, with local per-app private key profiles.<br />
                   • <strong>Tabs, Splits &amp; Tools</strong>: Drag to reorder tabs, double-click to rename, or middle-click to close; toggle <strong>Sync Time</strong> across splits; toolbar includes view formatting, Screenshot/Record (MP4), and <code>.logcat</code>/<code>.txt</code> import/export; click <code>(File.kt:42)</code> to jump to source once Source Root is set.
                 </>

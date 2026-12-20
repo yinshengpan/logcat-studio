@@ -19,6 +19,7 @@ import { useDeviceEvents } from "./hooks/useDeviceEvents";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getVersion } from "@tauri-apps/api/app";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { BookOpen, CircleArrowUp, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, X } from "lucide-react";
 import {
@@ -33,6 +34,13 @@ import { LogcatPane } from "./components/LogcatPane";
 import { SplitView } from "./components/SplitView";
 import { GlobalTooltip, parseTooltipContent } from "./components/GlobalTooltip";
 import { GitHubIcon } from "./components/Icons";
+import { upsertFoldRule } from "./utils/foldRules";
+import {
+  formatMappingDisplayLabel,
+  loadRecentMappingPaths,
+  recordRecentMappingPath,
+  saveRecentMappingPaths,
+} from "./utils/mappingHistory";
 import { resolveKeymap, withShortcutTooltip } from "./utils/keymap";
 import type { SettingsSectionId } from "./components/modals/SettingsModal";
 import { ConfirmModal } from "./components/modals/ConfirmModal";
@@ -167,6 +175,11 @@ export function App() {
   const [mappingInfo, setMappingInfo] = useState<{ classes: number; methods: number } | null>(
     null
   );
+  const [mappingReloadTick, setMappingReloadTick] = useState(0);
+  const [recentMappings, setRecentMappings] = useState<string[]>(() =>
+    loadRecentMappingPaths()
+  );
+  const mappingActionToastRef = useRef(false);
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) || tabs[0],
@@ -236,13 +249,31 @@ export function App() {
     if (!path) {
       setMappingInfo(null);
       loadMappingFile("").catch(() => {});
+      if (mappingActionToastRef.current) {
+        mappingActionToastRef.current = false;
+        showAppToast(tRef.current.mappingUnloadedToast, 2200);
+      }
       return;
     }
     let cancelled = false;
     loadMappingFile(path)
-      .then((info) => !cancelled && setMappingInfo(info))
+      .then((info) => {
+        if (cancelled) return;
+        setMappingInfo(info);
+        setRecentMappings((prev) => {
+          const next = recordRecentMappingPath(prev, path);
+          saveRecentMappingPaths(next);
+          return next;
+        });
+        if (mappingActionToastRef.current) {
+          mappingActionToastRef.current = false;
+          const { fileName } = formatMappingDisplayLabel(path);
+          showAppToast(tRef.current.mappingLoadedToast(fileName || path, info.classes), 2600);
+        }
+      })
       .catch((e) => {
         if (!cancelled) {
+          mappingActionToastRef.current = false;
           setMappingInfo(null);
           showAppToast(tRef.current.toastActionFailed(`mapping.txt: ${String(e)}`), 4000);
         }
@@ -250,7 +281,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [settings.mappingPath, showAppToast]);
+  }, [settings.mappingPath, mappingReloadTick, showAppToast]);
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editingTabTitle, setEditingTabTitle] = useState("");
   const draggingTabIdRef = useRef<string | null>(null);
@@ -670,8 +701,39 @@ export function App() {
     setHistory((prev) => prev.filter((h) => h.id !== id));
   }, []);
   const handleAddFoldRule = useCallback((rule: FoldRule) => {
-    setFoldRules((prev) => [...prev, rule]);
+    setFoldRules((prev) => upsertFoldRule(prev, rule).rules);
   }, []);
+  const handleChangeMappingPath = useCallback(
+    (nextPath: string) => {
+      const cleaned = nextPath.trim();
+      mappingActionToastRef.current = true;
+      if (cleaned && cleaned === settings.mappingPath) {
+        setMappingReloadTick((n) => n + 1);
+        return;
+      }
+      setSettings((s) => ({ ...s, mappingPath: cleaned }));
+    },
+    [settings.mappingPath, setSettings]
+  );
+  const handleReloadMapping = useCallback(() => {
+    if (!settings.mappingPath) return;
+    mappingActionToastRef.current = true;
+    setMappingReloadTick((n) => n + 1);
+  }, [settings.mappingPath]);
+  const handleClearRecentMappings = useCallback(() => {
+    setRecentMappings([]);
+    saveRecentMappingPaths([]);
+  }, []);
+  const handlePickMappingFile = useCallback(async () => {
+    const picked = await openDialog({
+      multiple: false,
+      title: tRef.current.selectMappingDialogTitle,
+      filters: [{ name: "Mapping", extensions: ["txt", "map"] }],
+    });
+    if (typeof picked === "string") {
+      handleChangeMappingPath(picked);
+    }
+  }, [handleChangeMappingPath]);
   const handleOpenKeymapFromGuide = useCallback(() => {
     setShowGuideModal(false);
     setSettingsInitialSection("keymap");
@@ -1233,6 +1295,11 @@ export function App() {
                   onDeleteHistory={handleDeleteHistory}
                   onBindPackageToAlias={handleBindPackageToAlias}
                   onAddFoldRule={handleAddFoldRule}
+                  mappingInfo={mappingInfo}
+                  recentMappings={recentMappings}
+                  onChangeMappingPath={handleChangeMappingPath}
+                  onReloadMapping={handleReloadMapping}
+                  onClearRecentMappings={handleClearRecentMappings}
                   onImportedFileDevice={handleImportedFileDevice}
                   onRemoveOfflineDevice={handleRemoveOfflineDevice}
                   onRefreshDevices={handleRefreshDevices}
@@ -1264,7 +1331,17 @@ export function App() {
           <span>
             {t.devicesOnline(devices.filter((d) => !d.isOfflineFile && d.state === "device").length)}
           </span>
-          {mappingInfo && <span>{t.mappingStatus(mappingInfo.classes)}</span>}
+          {mappingInfo && (
+            <button
+              type="button"
+              className="status-action"
+              title={`${settings.mappingPath}\n${t.mappingMenuSelect}`}
+              aria-label={t.mappingMenuSelect}
+              onClick={() => void handlePickMappingFile()}
+            >
+              {t.mappingStatus(mappingInfo.classes)}
+            </button>
+          )}
           {activePane?.isPaused && (
             <span style={{ color: "var(--syn-name)", fontWeight: 600 }}>{t.pausedBadge}</span>
           )}

@@ -72,6 +72,25 @@ describe("sanitizeImportedConfig", () => {
     });
   });
 
+  it("deduplicates fold rules case-insensitively for tag/contains and promotes enabled duplicates", () => {
+    const out = sanitizeImportedConfig({
+      foldRules: [
+        { id: "1", kind: "tag", pattern: "  OkHttp ", enabled: false },
+        { id: "2", kind: "tag", pattern: "okhttp", enabled: true },
+        { id: "3", kind: "message_contains", pattern: "ping", enabled: true },
+        { id: "4", kind: "message_contains", pattern: "PING", enabled: true },
+        { id: "5", kind: "regex", pattern: "\\d+", enabled: true },
+        { id: "6", kind: "regex", pattern: "\\D+", enabled: true },
+      ],
+    });
+    expect(out.foldRules).toEqual([
+      { id: "1", kind: "tag", pattern: "OkHttp", enabled: true },
+      { id: "3", kind: "message_contains", pattern: "ping", enabled: true },
+      { id: "5", kind: "regex", pattern: "\\d+", enabled: true },
+      { id: "6", kind: "regex", pattern: "\\D+", enabled: true },
+    ]);
+  });
+
   it("rejects non-object roots", () => {
     expect(() => sanitizeImportedConfig(null)).toThrow();
     expect(() => sanitizeImportedConfig([])).toThrow();

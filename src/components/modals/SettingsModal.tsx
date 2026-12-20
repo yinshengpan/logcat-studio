@@ -17,6 +17,7 @@ import {
 import { AppSettings, FoldRule, HighlightRule } from "../../types";
 import { I18nMessages } from "../../i18n";
 import type { AdbSource } from "../../api/tauri";
+import { dedupeFoldRules } from "../../utils/foldRules";
 import { isTopMostModal, useFocusTrap } from "../../hooks/useFocusTrap";
 import { SettingsAppearanceSection } from "./settings/SettingsAppearanceSection";
 import { SettingsToolsSection } from "./settings/SettingsToolsSection";
@@ -237,7 +238,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
     clamped.recordBitRateMb = Math.max(1, Math.min(24, Number(clamped.recordBitRateMb) || 4));
     setDraft(clamped);
     onSaveSettings(clamped);
-    onSaveFoldRules(rules.map((r) => ({ ...r })));
+    const dedupedRules = dedupeFoldRules(rules).map((r) => ({ ...r }));
+    setRules(dedupedRules);
+    onSaveFoldRules(dedupedRules);
     onSaveHighlightRules(hlRules.map((r) => ({ ...r })));
   };
 
