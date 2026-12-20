@@ -69,7 +69,24 @@ class RootErrorBoundary extends React.Component<
             userSelect: "text",
           }}
         >
-          <h3>Logcat Studio Render Error</h3>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+            <h3 style={{ margin: 0 }}>Logcat Studio Render Error</h3>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              style={{
+                padding: "4px 12px",
+                borderRadius: 5,
+                border: "1px solid #43454a",
+                background: "#2b2d30",
+                color: "#bcbec4",
+                cursor: "pointer",
+                fontSize: 12,
+              }}
+            >
+              重新加载 / Reload
+            </button>
+          </div>
           <pre style={{ whiteSpace: "pre-wrap" }}>
             {this.state.error.message}
             {"\n"}

@@ -49,7 +49,12 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
   activeIdxRef.current = activeIdx;
   const wrapRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
-  const [dropPos, setDropPos] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
+  const [dropPos, setDropPos] = useState<{
+    left: number;
+    top?: number;
+    bottom?: number;
+    maxHeight: number;
+  } | null>(null);
 
   const selected = devices.find((d) => d.serial === value);
 
@@ -90,14 +95,16 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
       const maxHeight = flipUp
         ? Math.max(120, Math.min(340, r.top - 14))
         : Math.max(120, Math.min(340, spaceBelow));
-      const top = flipUp ? Math.max(8, r.top - maxHeight - 4) : Math.min(r.bottom + 4, window.innerHeight - maxHeight - 8);
-      const next = {
-        left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)),
-        top: Math.max(8, top),
-        maxHeight,
-      };
+      const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+      const next = flipUp
+        ? { left, bottom: Math.max(8, window.innerHeight - r.top + 4), maxHeight }
+        : { left, top: Math.max(8, Math.min(r.bottom + 4, window.innerHeight - maxHeight - 8)), maxHeight };
       setDropPos((prev) =>
-        prev && prev.left === next.left && prev.top === next.top && prev.maxHeight === next.maxHeight
+        prev &&
+        prev.left === next.left &&
+        prev.top === next.top &&
+        prev.bottom === next.bottom &&
+        prev.maxHeight === next.maxHeight
           ? prev
           : next
       );
@@ -187,6 +194,7 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
             position: "fixed",
             left: dropPos.left,
             top: dropPos.top,
+            bottom: dropPos.bottom,
             maxHeight: dropPos.maxHeight,
             zIndex: 1050,
           }}
