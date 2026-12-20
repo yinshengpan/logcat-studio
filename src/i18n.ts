@@ -48,7 +48,7 @@ export const I18N = {
     deviceStateUnauthorized: "Unauthorized",
     removeOfflineTitle: "Remove offline log",
     wifiAdbTitle: "Connect Wi-Fi ADB Device",
-    aliasGroupTitle: "Quick switch package alias filters (package:mine, package:eu, package:us)",
+    aliasGroupTitle: "Quick switch package alias filters (built-in package:mine and custom aliases)",
     aliasConfiguredTip: (key: string, pkgs: string) => `Toggle package:${key} (${pkgs})`,
     aliasUnboundTip: (key: string) => `package:${key} is unbound — click to bind package`,
     configureAliasesTip: "Configure Package Aliases",
@@ -71,7 +71,7 @@ export const I18N = {
 
     // 自动补全说明
     acKeyDesc: {
-      package: "Filter by package or alias (mine, eu, us...)",
+      package: "Filter by package name or alias (e.g. mine)",
       tag: "Filter by log tag",
       level: "Minimum log level (v/d/i/w/e/a)",
       message: "Filter inside message text",
@@ -283,13 +283,13 @@ export const I18N = {
     // 包名别名管理弹窗
     aliasesModalTitle: "Package Aliases",
     aliasesModalDesc:
-      "Configure aliases so you can type package:mine, package:eu, or package:us in any Logcat query (wildcards like com.app.eu* supported).",
-    newAliasPlaceholder: "New alias (e.g. eu)",
+      "Only package:mine is built in (auto-populated when Source Root is set). Create custom aliases to use package:<alias> in any Logcat query; wildcards (e.g. com.example.*) and multiple packages are supported.",
+    newAliasPlaceholder: "New alias (e.g. dev)",
     unbound: "Unbound",
     pkgCount: (n: number) => `${n} package(s)`,
     mappedPkgsFor: "Mapped packages for",
     saveAndApply: "Save & Apply Filter",
-    addPkgPlaceholder: "Add package ID or wildcard (e.g. com.company.app.eu)",
+    addPkgPlaceholder: "Package ID or wildcard (e.g. com.example.app.*)",
     noPkgBoundYet: "No package bound yet. Type above or pick from device packages below.",
     searchDevicePkgs: "Search installed / running device packages...",
     noMatchingPkgs: "No matching packages found.",
@@ -340,7 +340,8 @@ export const I18N = {
     defaultFilterHint: "Applied automatically to newly opened tabs",
     adbPathLabel: "ADB Path",
     adbPathPlaceholder: "Auto-detect if empty",
-    adbPathTooltip: "Leave empty to prefer system SDK / PATH, falling back to bundled ADB",
+    adbPathTooltip:
+      "Accepts an adb executable or its directory. Leave empty to auto-detect: ANDROID_HOME / ANDROID_SDK_ROOT → default SDK & package manager paths → PATH → portable dir → bundled adb.",
     editorCmdLabel: "Editor Command",
     editorCmdHint: "Placeholders: {file} path, {line} line number",
     projectRootLabel: "Source Root",
@@ -485,7 +486,7 @@ export const I18N = {
     deviceStateUnauthorized: "未授权",
     removeOfflineTitle: "移除离线日志",
     wifiAdbTitle: "通过 Wi-Fi 连接 ADB 设备",
-    aliasGroupTitle: "快速切换包名别名筛选 (package:mine, package:eu, package:us)",
+    aliasGroupTitle: "快速切换包名别名筛选（默认预置 package:mine，可自定义新增别名）",
     aliasConfiguredTip: (key: string, pkgs: string) => `切换筛选 package:${key} (${pkgs})`,
     aliasUnboundTip: (key: string) => `package:${key} 尚未绑定包名 — 点击配置`,
     configureAliasesTip: "配置包名别名",
@@ -508,7 +509,7 @@ export const I18N = {
 
     // 自动补全说明
     acKeyDesc: {
-      package: "按包名或别名筛选 (mine, eu, us...)",
+      package: "按包名或别名筛选（如 mine 或自定义别名）",
       tag: "按日志 Tag 筛选",
       level: "最低日志级别 (v/d/i/w/e/a)",
       message: "按日志正文内容筛选",
@@ -720,13 +721,13 @@ export const I18N = {
     // 包名别名管理弹窗
     aliasesModalTitle: "包名别名",
     aliasesModalDesc:
-      "配置别名后，可在任意筛选框直接使用 package:mine、package:eu、package:us（支持如 com.app.eu* 通配符与多包名绑定）。",
-    newAliasPlaceholder: "新建别名（如 eu）",
+      "默认仅预置 package:mine（配置源码根目录后会自动探测并合并包名）。可按需新增自定义别名，在任意筛选框直接使用 package:<别名>；支持通配符（如 com.example.*）与多包名绑定。",
+    newAliasPlaceholder: "新建别名（如 dev）",
     unbound: "未绑定",
     pkgCount: (n: number) => `已绑定 ${n} 个包名`,
     mappedPkgsFor: "已映射包名：",
     saveAndApply: "保存并立即筛选",
-    addPkgPlaceholder: "输入包名或通配符（如 com.company.app.eu）",
+    addPkgPlaceholder: "输入包名或通配符（如 com.example.app.*）",
     noPkgBoundYet: "暂未绑定包名，可在上方手动输入或从下方设备列表中勾选。",
     searchDevicePkgs: "搜索设备已安装 / 运行中的包名...",
     noMatchingPkgs: "未找到匹配的包名。",
@@ -777,7 +778,8 @@ export const I18N = {
     defaultFilterHint: "新建标签页时自动填入的筛选条件",
     adbPathLabel: "ADB 路径",
     adbPathPlaceholder: "留空自动探测",
-    adbPathTooltip: "留空时优先使用系统 SDK / PATH，未找到时自动使用内置 ADB",
+    adbPathTooltip:
+      "支持填写 adb 可执行文件或所在目录。留空时按顺序自动探测：ANDROID_HOME / ANDROID_SDK_ROOT → 默认 SDK 与包管理器目录 → PATH → 便携目录 → 内置 adb。",
     editorCmdLabel: "编辑器命令",
     editorCmdHint: "可用变量：{file} 文件路径，{line} 行号",
     projectRootLabel: "源码根目录",

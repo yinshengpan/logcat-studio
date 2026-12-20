@@ -1199,8 +1199,11 @@ export function App() {
 
   return (
     <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column" }}>
-      {/* 顶部标签栏（在 macOS 上仅空白区域挂载拖拽属性，避免 WKWebView 拦截标签页拖拽排序） */}
+      {/* 顶部标签栏（在 macOS 上仅空白占位区域挂载拖拽属性，避免 WKWebView 拦截标签页拖拽排序） */}
       <div className={`app-tabbar ${IS_MAC ? "is-macos" : ""}`}>
+        {IS_MAC && (
+          <div className="tabbar-drag-region tabbar-traffic-spacer" data-tauri-drag-region="" />
+        )}
         <div className="tabs-scroll">
           {tabs.map((tab) => {
             const isActive = tab.id === activeTab?.id;
@@ -1328,16 +1331,21 @@ export function App() {
           >
             <Plus size={15} />
           </button>
-          {/* 顶栏剩余空白区单独挂载拖拽属性；非 macOS 下双击空白处新建标签页（macOS 保留原生双击缩放窗口语义） */}
+          {/* 顶栏剩余空白区单独挂载拖拽属性并撑满高度；非 macOS 下双击空白处新建标签页（macOS 保留原生双击缩放窗口语义） */}
           <div
-            style={{ flex: 1, height: "100%", minWidth: 16 }}
+            style={{ flex: 1, height: "100%", alignSelf: "stretch", minWidth: IS_MAC ? 0 : 16 }}
             {...(!IS_MAC ? { onDoubleClick: () => createNewTab() } : {})}
             {...(IS_MAC ? { "data-tauri-drag-region": "" } : {})}
           />
         </div>
 
+        {/* macOS 下在滚动区外固定保留一段拖拽区，避免标签页溢出滚动后无处可拖 */}
+        {IS_MAC && (
+          <div className="tabbar-drag-region tabbar-drag-handle" data-tauri-drag-region="" />
+        )}
+
         {/* 右侧全局控制按钮组（时间轴联动、使用指南、语言、主题、设置） */}
-        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
           {/* 仅当前标签页存在多个分屏窗格时展示时间轴同步开关 */}
           {activeTab && collectPaneIds(activeTab.root).length > 1 && (
             <button
@@ -1416,6 +1424,9 @@ export function App() {
             <Settings size={14} />
           </button>
         </div>
+        {IS_MAC && (
+          <div className="tabbar-drag-region tabbar-right-pad" data-tauri-drag-region="" />
+        )}
       </div>
 
       {/* 主分屏工作区 */}

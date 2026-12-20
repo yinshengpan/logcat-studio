@@ -1189,7 +1189,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = ({
           </button>
         </div>
 
-        {/* 快捷包名别名芯片组（mine、eu、us 等） */}
+        {/* 快捷包名别名芯片组（默认仅预置 mine，可自定义新增） */}
         <div className="alias-pill-group" title={t.aliasGroupTitle}>
           {Object.keys(aliases).map((aliasKey) => {
             const configured = (aliases[aliasKey] || []).length > 0;

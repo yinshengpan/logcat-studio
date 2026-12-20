@@ -54,7 +54,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
         ["package:mine / tag:OkHttp", "按包名别名或 Tag 包含匹配"],
         ["tag=:MainActivity", "= 精确匹配字段内容"],
         ["tag~:^Http.*  或  /regex/", "~ 或 /.../ 正则表达式匹配"],
-        ["-tag:Chatty  /  -package:eu", "- 前缀取反排除指定条件"],
+        ["-tag:Chatty  /  -package:com.android.systemui", "- 前缀取反排除指定条件"],
         ["level:warn  /  level=:error", "匹配该级别及以上；=: 仅匹配精确级别"],
         ["age:5m  /  from:12:00:00  to:12:05:00", "按相对时间或起止时间区间筛选"],
         ["is:crash / is:stacktrace / is:firebase", "匹配崩溃、堆栈或 Firebase 日志"],
@@ -66,7 +66,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
         ["package:mine / tag:OkHttp", "Substring match on package alias or tag"],
         ["tag=:MainActivity", "= Exact match on field"],
         ["tag~:^Http.*  or  /regex/", "~ or /.../ Regular expression match"],
-        ["-tag:Chatty  /  -package:eu", "- Negation to exclude matching logs"],
+        ["-tag:Chatty  /  -package:com.android.systemui", "- Negation to exclude matching logs"],
         ["level:warn  /  level=:error", "Minimum severity level; =: for exact level"],
         ["age:5m  /  from:12:00:00  to:12:05:00", "Filter by relative window or time range"],
         ["is:crash / is:stacktrace / is:firebase", "Match crashes, stacktraces, or Firebase logs"],
@@ -134,13 +134,13 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
             <div>
               {isZh ? (
                 <>
-                  • <strong>零配置内置 ADB 兜底</strong>：优先复用本机 Android SDK / <code>PATH</code> 中的 <code>adb</code>，未配置时自动回退随包内置官方 <code>adb</code>；默认共享 <code>5037</code> 端口，与 Android Studio 和平共存。点击设备下拉框旁的 <strong>Wi-Fi 图标</strong> 可无线配对或连接（<code>adb pair</code> / <code>adb connect</code>）。<br />
-                  • <strong>包名别名与互斥筛选</strong>：工具栏自带 <code>mine</code> 快捷筛选，点击右侧 <strong>配置图标</strong> 可为 <code>mine</code> 绑定包名，或新增 <code>eu</code>、<code>us</code>、<code>dev</code> 等自定义别名（支持通配符如 <code>com.app.eu*</code> 及多包名绑定）；点击别名芯片或<strong>抓取前台应用</strong>按钮会自动替换掉上一次的正向 <code>package:</code> 条件，同时保留 <code>level:</code> / <code>tag:</code> / <code>-package:</code> 等其他筛选。也可在任意日志行上 <strong>右键 → 绑定到别名</strong> 一键添加。
+                  • <strong>ADB 路径复用与全局配置</strong>：全局配置入口为 <strong>设置 → ADB 与工具链 → ADB 路径</strong>（<code>{m} + ,</code>），支持直接填写 <code>adb</code> 可执行文件或所在目录（如 <code>.../platform-tools</code>）。留空时按以下顺序自动探测：<code>ANDROID_HOME</code> / <code>ANDROID_SDK_ROOT</code> → 平台默认 SDK 与包管理器目录（macOS：<code>~/Library/Android/sdk</code>、<code>/opt/homebrew/bin</code>、<code>/usr/local/bin</code>、<code>/usr/bin</code>；Windows：<code>%LOCALAPPDATA%\Android\Sdk</code>、Scoop、Chocolatey）→ 系统 <code>PATH</code> → 可执行文件同级便携目录（<code>./</code>、<code>./platform-tools</code>、<code>./adb</code>）→ 随包内置官方 <code>adb</code>。设置页下方会实时显示当前<strong>来源徽章</strong>（手动指定 / 系统 SDK / 内置 ADB）与<strong>生效路径</strong>；与 Android Studio 使用同一 <code>adb</code>（或同主版本）并共享默认 <code>5037</code> 端口可复用同一 <code>adb server</code>，避免互相重启连接。点击设备下拉框旁的 <strong>Wi-Fi 图标</strong> 可无线配对或连接（<code>adb pair</code> / <code>adb connect</code>）。<br />
+                  • <strong>包名别名与互斥筛选</strong>：默认仅预置 <code>mine</code> 别名（在设置中配置<strong>源码根目录</strong>后会自动探测项目 <code>applicationId</code> 并合并到 <code>mine</code>）。点击 <code>mine</code> 右侧 <strong>配置图标</strong> 可手动绑定包名，或按需新增自定义别名（如 <code>dev</code>、<code>staging</code>、<code>demo</code>，支持通配符如 <code>com.example.*</code> 及多包名绑定）；点击别名芯片或<strong>抓取前台应用</strong>按钮会自动替换掉上一次的正向 <code>package:</code> 条件，同时保留 <code>level:</code> / <code>tag:</code> / <code>-package:</code> 等其他筛选。也可在任意日志行上 <strong>右键 → 绑定到别名</strong> 一键添加。
                 </>
               ) : (
                 <>
-                  • <strong>Zero-Config Built-in ADB Fallback</strong>: Prefers system Android SDK / <code>PATH</code> <code>adb</code> and automatically falls back to the bundled official <code>adb</code>, sharing port <code>5037</code> cleanly with Android Studio. Click the <strong>Wi-Fi icon</strong> next to the device picker for <code>adb pair</code> / <code>adb connect</code>.<br />
-                  • <strong>Package Aliases &amp; Exclusive Switching</strong>: Click the <strong>alias config icon</strong> next to the <code>mine</code> chip to bind packages or add custom aliases (e.g. <code>eu</code>, <code>us</code>, wildcards like <code>com.app.eu*</code>). Clicking an alias chip or the <strong>foreground app</strong> button cleanly replaces any previous positive <code>package:</code> filter while preserving other conditions (<code>level:</code>, <code>tag:</code>, <code>-package:</code>). Right-click any log row → <strong>Bind to alias</strong> for 1-click assignment.
+                  • <strong>ADB Resolution &amp; Global Config</strong>: Configure globally under <strong>Settings → ADB &amp; Toolchain → ADB Path</strong> (<code>{m} + ,</code>); accepts either the <code>adb</code> binary path or its directory (e.g. <code>.../platform-tools</code>). When left empty, it resolves in order: <code>ANDROID_HOME</code> / <code>ANDROID_SDK_ROOT</code> → platform SDK &amp; package manager paths (macOS: <code>~/Library/Android/sdk</code>, <code>/opt/homebrew/bin</code>, <code>/usr/local/bin</code>, <code>/usr/bin</code>; Windows: <code>%LOCALAPPDATA%\Android\Sdk</code>, Scoop, Chocolatey) → system <code>PATH</code> → portable dirs next to the binary (<code>./</code>, <code>./platform-tools</code>, <code>./adb</code>) → bundled official <code>adb</code>. The Settings pane shows the live <strong>source badge</strong> (Custom / System SDK / Bundled) and <strong>active path</strong>; reusing the same <code>adb</code> binary (or major version) on default port <code>5037</code> shares the running <code>adb server</code> with Android Studio without restarts. Click the <strong>Wi-Fi icon</strong> next to the device picker for <code>adb pair</code> / <code>adb connect</code>.<br />
+                  • <strong>Package Aliases &amp; Exclusive Switching</strong>: Only <code>mine</code> is built in by default (setting <strong>Source Root</strong> auto-detects project <code>applicationId</code>s and merges them into <code>mine</code>). Click the <strong>alias config icon</strong> next to the <code>mine</code> chip to bind packages or create custom aliases (e.g. <code>dev</code>, <code>staging</code>, wildcards like <code>com.example.*</code>, and multi-package bindings). Clicking an alias chip or the <strong>foreground app</strong> button cleanly replaces any previous positive <code>package:</code> filter while preserving other conditions (<code>level:</code>, <code>tag:</code>, <code>-package:</code>). Right-click any log row → <strong>Bind to alias</strong> for 1-click assignment.
                 </>
               )}
             </div>

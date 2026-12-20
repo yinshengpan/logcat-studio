@@ -153,7 +153,26 @@ body,
 }
 
 .app-tabbar.is-macos {
-  padding-left: 78px; /* 为 macOS 左上角红绿灯窗口控制按钮预留安全边距 */
+  padding-left: 0;
+  padding-right: 0;
+  gap: 0;
+}
+
+.tabbar-drag-region {
+  height: 100%;
+  flex-shrink: 0;
+}
+
+.tabbar-traffic-spacer {
+  width: 78px; /* 为 macOS 左上角红绿灯窗口控制按钮预留安全边距，并保持该区域可拖动窗口 */
+}
+
+.tabbar-drag-handle {
+  width: 24px; /* 标签页溢出横向滚动时，仍在可视区保留固定可拖动区域 */
+}
+
+.tabbar-right-pad {
+  width: 10px;
 }
 
 .tabs-scroll {
@@ -162,6 +181,7 @@ body,
   gap: 2px;
   flex: 1;
   min-width: 0;
+  height: 100%;
   overflow-x: auto;
   scrollbar-width: none;
 }
