@@ -2,14 +2,49 @@
  * @file 应用内置快速使用指南弹窗组件。
  * 根据当前界面语言展示设备连接、包名别名、筛选语法、核心功能与快捷键速查说明。
  */
-import React, { useId, useRef } from "react";
+import React, { useId, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { BookOpen, ExternalLink, X } from "lucide-react";
 import { I18nMessages } from "../../i18n";
-import { MOD_KEY_LABEL, OS_NAME_LABEL } from "../../utils/platform";
+import { IS_MAC, MOD_KEY_LABEL } from "../../utils/platform";
 import { GITHUB_REPO_URL } from "../../utils/updateCheck";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import { GitHubIcon } from "../Icons";
+
+interface ShortcutItem {
+  desc: string;
+  mac: string[][];
+  win: string[][];
+}
+
+interface ShortcutGroup {
+  title: string;
+  items: ShortcutItem[];
+}
+
+function renderKeyCombos(combos: string[][], isMacPlatform: boolean) {
+  return (
+    <span className="guide-shortcut-keys">
+      {combos.map((combo, cIdx) => (
+        <React.Fragment key={cIdx}>
+          {cIdx > 0 && <span className="guide-kbd-sep">/</span>}
+          <span className="guide-kbd-combo">
+            {combo.map((key, kIdx) => {
+              const showPlus =
+                kIdx > 0 && (!isMacPlatform || key === "Click" || key === "点击");
+              return (
+                <React.Fragment key={`${cIdx}-${kIdx}`}>
+                  {showPlus && <span className="guide-kbd-sep">+</span>}
+                  <kbd className="guide-kbd">{key}</kbd>
+                </React.Fragment>
+              );
+            })}
+          </span>
+        </React.Fragment>
+      ))}
+    </span>
+  );
+}
 
 /** GuideModal 组件的入参定义。 */
 interface GuideModalProps {
@@ -32,6 +67,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
   const isZh = lang === "zh";
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
+  const [shortcutOs, setShortcutOs] = useState<"mac" | "win">(() => (IS_MAC ? "mac" : "win"));
   useFocusTrap(cardRef, true, { onEscape: onClose });
 
   // 各指南区块的统一样式
@@ -82,36 +118,90 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
         ['name:"Pay Flow"  (tag:Pay | level:error)', "Display name + &, |, () boolean logic"],
       ];
 
-  // 按当前语言与操作系统准备常用快捷键速查行：[快捷键组合, 功能描述]
+  // 按当前语言准备分组快捷键速查表（显式区分 macOS 与 Windows / Linux 真实键位）
   const m = MOD_KEY_LABEL;
-  const shortcutRows = isZh
+  const shortcutGroups: ShortcutGroup[] = isZh
     ? [
-        [`${m} + T / ${m} + W`, "新建标签页 / 关闭当前分屏或标签页"],
-        [`${m} + D / ${m} + Shift + D`, "向右分屏 / 向下分屏"],
-        [`${m} + F`, "当前视图查找（支持大小写与正则）"],
-        ["Enter / Shift + Enter", "查找下 / 上一个匹配"],
-        [`${m} + K`, "清空日志视图及设备缓冲区"],
-        ["↑ / ↓ / Shift + ↑/↓", "移动选中行 / 扩展连续多选"],
-        [`Shift + 点击 / ${m} + C`, "范围多选日志 / 格式化复制选中行"],
-        ["Ctrl + Space / Alt + /", "筛选框智能自动补全"],
-        [`${m} + + / ${m} + - / ${m} + ,`, "放大 / 缩小字号 / 打开设置"],
-        [`${m} + 1~9 / ${m} + 0`, "切换标签页 / 重置默认字号 (12px)"],
-        [`${m} + L / ${m} + B`, "聚焦筛选框 / 切换行书签"],
-        [`${m} + Enter / Esc`, "设置页保存并关闭 / 关闭弹窗或菜单"],
+        {
+          title: "标签页与分屏",
+          items: [
+            { desc: "新建标签页", mac: [["⌘", "T"]], win: [["Ctrl", "T"]] },
+            { desc: "关闭分屏或标签页", mac: [["⌘", "W"]], win: [["Ctrl", "W"]] },
+            { desc: "向右分屏", mac: [["⌘", "D"]], win: [["Ctrl", "D"]] },
+            { desc: "向下分屏", mac: [["⌘", "⇧", "D"]], win: [["Ctrl", "Shift", "D"]] },
+            { desc: "切换第 1~9 个标签", mac: [["⌘", "1–9"]], win: [["Ctrl", "1–9"]] },
+          ],
+        },
+        {
+          title: "筛选与页内查找",
+          items: [
+            { desc: "聚焦筛选输入框", mac: [["⌘", "L"]], win: [["Ctrl", "L"]] },
+            { desc: "触发智能自动补全", mac: [["⌃", "Space"], ["⌥", "/"]], win: [["Ctrl", "Space"], ["Alt", "/"]] },
+            { desc: "打开页内查找（带入选区）", mac: [["⌘", "F"]], win: [["Ctrl", "F"]] },
+            { desc: "下一个 / 上一个匹配", mac: [["Enter"], ["⇧", "Enter"]], win: [["Enter"], ["Shift", "Enter"]] },
+            { desc: "清空日志及设备缓冲", mac: [["⌘", "K"]], win: [["Ctrl", "K"]] },
+          ],
+        },
+        {
+          title: "日志选择与操作",
+          items: [
+            { desc: "移动选中行", mac: [["↑"], ["↓"]], win: [["↑"], ["↓"]] },
+            { desc: "连续多选行", mac: [["⇧", "↑/↓"], ["⇧", "点击"]], win: [["Shift", "↑/↓"], ["Shift", "点击"]] },
+            { desc: "复制选中日志行", mac: [["⌘", "C"]], win: [["Ctrl", "C"]] },
+            { desc: "切换当前行书签", mac: [["⌘", "B"]], win: [["Ctrl", "B"]] },
+          ],
+        },
+        {
+          title: "视图与弹窗",
+          items: [
+            { desc: "放大 / 缩小字号", mac: [["⌘", "+"], ["⌘", "-"]], win: [["Ctrl", "+"], ["Ctrl", "-"]] },
+            { desc: "重置默认字号 (12px)", mac: [["⌘", "0"]], win: [["Ctrl", "0"]] },
+            { desc: "打开全局设置", mac: [["⌘", ","]], win: [["Ctrl", ","]] },
+            { desc: "设置页保存并关闭", mac: [["⌘", "Enter"]], win: [["Ctrl", "Enter"]] },
+            { desc: "关闭弹窗 / 下拉 / 菜单", mac: [["Esc"]], win: [["Esc"]] },
+          ],
+        },
       ]
     : [
-        [`${m} + T / ${m} + W`, "New tab / Close split pane or tab"],
-        [`${m} + D / ${m} + Shift + D`, "Split Right / Split Down"],
-        [`${m} + F`, "Find in current view (Case / Regex)"],
-        ["Enter / Shift + Enter", "Next / previous find match"],
-        [`${m} + K`, "Clear log view and device buffer"],
-        ["↑ / ↓ / Shift + ↑/↓", "Move selection / Extend row selection"],
-        [`Shift + Click / ${m} + C`, "Range select / Copy selected lines"],
-        ["Ctrl + Space / Alt + /", "Trigger query autocomplete"],
-        [`${m} + + / ${m} + - / ${m} + ,`, "Zoom font in / out / Open Settings"],
-        [`${m} + 1~9 / ${m} + 0`, "Switch tab / Reset font size (12px)"],
-        [`${m} + L / ${m} + B`, "Focus filter bar / Toggle bookmark"],
-        [`${m} + Enter / Esc`, "Save & close Settings / Close modal"],
+        {
+          title: "Tabs & Splits",
+          items: [
+            { desc: "New tab", mac: [["⌘", "T"]], win: [["Ctrl", "T"]] },
+            { desc: "Close split or tab", mac: [["⌘", "W"]], win: [["Ctrl", "W"]] },
+            { desc: "Split right", mac: [["⌘", "D"]], win: [["Ctrl", "D"]] },
+            { desc: "Split down", mac: [["⌘", "⇧", "D"]], win: [["Ctrl", "Shift", "D"]] },
+            { desc: "Switch to tab 1–9", mac: [["⌘", "1–9"]], win: [["Ctrl", "1–9"]] },
+          ],
+        },
+        {
+          title: "Filter & Find",
+          items: [
+            { desc: "Focus filter input", mac: [["⌘", "L"]], win: [["Ctrl", "L"]] },
+            { desc: "Trigger autocomplete", mac: [["⌃", "Space"], ["⌥", "/"]], win: [["Ctrl", "Space"], ["Alt", "/"]] },
+            { desc: "Find in view (seeds selection)", mac: [["⌘", "F"]], win: [["Ctrl", "F"]] },
+            { desc: "Next / previous match", mac: [["Enter"], ["⇧", "Enter"]], win: [["Enter"], ["Shift", "Enter"]] },
+            { desc: "Clear view & device buffer", mac: [["⌘", "K"]], win: [["Ctrl", "K"]] },
+          ],
+        },
+        {
+          title: "Logs & Selection",
+          items: [
+            { desc: "Move active row", mac: [["↑"], ["↓"]], win: [["↑"], ["↓"]] },
+            { desc: "Extend range selection", mac: [["⇧", "↑/↓"], ["⇧", "Click"]], win: [["Shift", "↑/↓"], ["Shift", "Click"]] },
+            { desc: "Copy selected rows", mac: [["⌘", "C"]], win: [["Ctrl", "C"]] },
+            { desc: "Toggle row bookmark", mac: [["⌘", "B"]], win: [["Ctrl", "B"]] },
+          ],
+        },
+        {
+          title: "View & Modals",
+          items: [
+            { desc: "Zoom font in / out", mac: [["⌘", "+"], ["⌘", "-"]], win: [["Ctrl", "+"], ["Ctrl", "-"]] },
+            { desc: "Reset font size (12px)", mac: [["⌘", "0"]], win: [["Ctrl", "0"]] },
+            { desc: "Open Settings", mac: [["⌘", ","]], win: [["Ctrl", ","]] },
+            { desc: "Save & close Settings", mac: [["⌘", "Enter"]], win: [["Ctrl", "Enter"]] },
+            { desc: "Close modal / menu", mac: [["Esc"]], win: [["Esc"]] },
+          ],
+        },
       ];
 
   return (
@@ -120,6 +210,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
         ref={cardRef}
         tabIndex={-1}
         className="modal-card wide"
+        style={{ width: 760 }}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -207,20 +298,75 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
 
           {/* 4. 常用快捷键 */}
           <div style={sectionStyle}>
-            <div style={headingStyle}>
-              {isZh ? `4. 常用快捷键 (${OS_NAME_LABEL})` : `4. Keyboard Shortcuts (${OS_NAME_LABEL})`}
+            <div className="guide-shortcut-header">
+              <div style={headingStyle}>
+                {isZh ? "4. 常用快捷键" : "4. Keyboard Shortcuts"}
+              </div>
+              <div
+                className="ij-segmented"
+                role="radiogroup"
+                aria-label={isZh ? "快捷键平台" : "Shortcut platform"}
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={shortcutOs === "mac"}
+                  className={`ij-segmented-btn ${shortcutOs === "mac" ? "active" : ""}`}
+                  style={{ height: 22, fontSize: 11, padding: "0 9px" }}
+                  onClick={() => setShortcutOs("mac")}
+                >
+                  macOS{IS_MAC ? (isZh ? " (当前)" : " (Current)") : ""}
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={shortcutOs === "win"}
+                  className={`ij-segmented-btn ${shortcutOs === "win" ? "active" : ""}`}
+                  style={{ height: 22, fontSize: 11, padding: "0 9px" }}
+                  onClick={() => setShortcutOs("win")}
+                >
+                  Windows / Linux{!IS_MAC ? (isZh ? " (当前)" : " (Current)") : ""}
+                </button>
+              </div>
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px 12px" }}>
-              {shortcutRows.map(([k, d]) => (
-                <div key={k} style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                  <code className="mono" style={{ color: "var(--text-primary)", fontSize: 11.5 }}>
-                    {k}
-                  </code>
-                  <span style={{ color: "var(--text-secondary)", fontSize: 11.5, textAlign: "right" }}>
-                    {d}
-                  </span>
+
+            <div className="guide-shortcut-grid">
+              {shortcutGroups.map((group) => (
+                <div key={group.title} className="guide-shortcut-group">
+                  <div className="guide-shortcut-group-title">{group.title}</div>
+                  {group.items.map((item) => (
+                    <div key={item.desc} className="guide-shortcut-row">
+                      <span className="guide-shortcut-desc">{item.desc}</span>
+                      {renderKeyCombos(
+                        shortcutOs === "mac" ? item.mac : item.win,
+                        shortcutOs === "mac"
+                      )}
+                    </div>
+                  ))}
                 </div>
               ))}
+            </div>
+
+            <div className="guide-shortcut-tip">
+              {shortcutOs === "mac" ? (
+                isZh ? (
+                  <>
+                    说明：macOS 全局快捷键统一使用 <kbd className="guide-kbd">⌘</kbd>（不劫持系统文本框常用的 <kbd className="guide-kbd">⌃</kbd> 编辑键）；符号对应：<kbd className="guide-kbd">⌘</kbd> Command · <kbd className="guide-kbd">⇧</kbd> Shift · <kbd className="guide-kbd">⌃</kbd> Control · <kbd className="guide-kbd">⌥</kbd> Option。
+                  </>
+                ) : (
+                  <>
+                    Tip: macOS global shortcuts use <kbd className="guide-kbd">⌘</kbd> without hijacking standard <kbd className="guide-kbd">⌃</kbd> text-editing keys. Symbols: <kbd className="guide-kbd">⌘</kbd> Command · <kbd className="guide-kbd">⇧</kbd> Shift · <kbd className="guide-kbd">⌃</kbd> Control · <kbd className="guide-kbd">⌥</kbd> Option.
+                  </>
+                )
+              ) : isZh ? (
+                <>
+                  说明：Windows / Linux 下已自动屏蔽浏览器默认的 <kbd className="guide-kbd">F5</kbd> / <kbd className="guide-kbd">Ctrl</kbd>+<kbd className="guide-kbd">R</kbd> 刷新与 <kbd className="guide-kbd">Ctrl</kbd>+<kbd className="guide-kbd">P</kbd> 打印；若 <kbd className="guide-kbd">Ctrl</kbd>+<kbd className="guide-kbd">Space</kbd> 与输入法冲突，可使用 <kbd className="guide-kbd">Alt</kbd>+<kbd className="guide-kbd">/</kbd> 触发补全。
+                </>
+              ) : (
+                <>
+                  Tip: Default browser reload (<kbd className="guide-kbd">F5</kbd> / <kbd className="guide-kbd">Ctrl</kbd>+<kbd className="guide-kbd">R</kbd>) and print (<kbd className="guide-kbd">Ctrl</kbd>+<kbd className="guide-kbd">P</kbd>) are blocked. Use <kbd className="guide-kbd">Alt</kbd>+<kbd className="guide-kbd">/</kbd> if <kbd className="guide-kbd">Ctrl</kbd>+<kbd className="guide-kbd">Space</kbd> conflicts with your IME.
+                </>
+              )}
             </div>
           </div>
         </div>
