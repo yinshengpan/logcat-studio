@@ -405,10 +405,12 @@ pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
     resolve_adb_path_with_resource(custom_path, None)
 }
 
-/// 读取子进程管道并仅保留前 `cap` 字节，超出上限后继续排空至 EOF 以防管道阻塞导致死锁。
-pub async fn read_stream_capped<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> Vec<u8> {
+/// 读取子进程管道并仅保留前 `cap` 字节，返回 `(bytes, truncated)`；
+/// 超出上限后继续排空至 EOF 以防管道阻塞导致死锁。
+pub async fn read_stream_capped<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> (Vec<u8>, bool) {
     let mut out = Vec::with_capacity(cap.min(64 * 1024));
     let mut buf = [0u8; 16 * 1024];
+    let mut truncated = false;
     loop {
         match reader.read(&mut buf).await {
             Ok(0) | Err(_) => break,
@@ -416,14 +418,19 @@ pub async fn read_stream_capped<R: AsyncRead + Unpin>(mut reader: R, cap: usize)
                 if out.len() < cap {
                     let keep = (cap - out.len()).min(n);
                     out.extend_from_slice(&buf[..keep]);
+                    if keep < n {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
                 }
             }
         }
     }
-    out
+    (out, truncated)
 }
 
-/// 异步执行带超时保护与输出上限的 `adb` 子命令，分离返回 `(status, stdout, stderr)`。
+/// 异步执行带超时保护与输出上限的 `adb` 子命令，分离返回 `(status, stdout, stderr, stdout_truncated)`。
 ///
 /// 并发排空 `stdout` 与 `stderr` 以防管道写满死锁；即使子进程返回非零退出码（例如
 /// 非 Root 设备 `ls -la /` 跳过受保护条目但已输出有效列表），调用方仍可检查 `stdout`。
@@ -432,9 +439,10 @@ pub async fn run_adb_raw_timeout(
     args: &[&str],
     timeout: Duration,
     max_stdout_bytes: usize,
-) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>, bool), String> {
     let mut cmd = Command::new(adb_path);
     cmd.args(args)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -453,13 +461,13 @@ pub async fn run_adb_raw_timeout(
 
     const MAX_STDERR_BYTES: usize = 64 * 1024;
     let res = tokio::time::timeout(timeout, async {
-        let (out_bytes, err_bytes, wait_res) = tokio::join!(
+        let ((out_bytes, out_truncated), (err_bytes, _), wait_res) = tokio::join!(
             read_stream_capped(stdout, max_stdout_bytes),
             read_stream_capped(stderr, MAX_STDERR_BYTES),
             child.wait()
         );
         let status = wait_res.map_err(|e| format!("Failed to wait adb: {e}"))?;
-        Ok::<_, String>((status, out_bytes, err_bytes))
+        Ok::<_, String>((status, out_bytes, err_bytes, out_truncated))
     })
     .await;
 
@@ -480,6 +488,7 @@ pub async fn run_adb_bytes_timeout(
 ) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new(adb_path);
     cmd.args(args)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -876,37 +885,148 @@ fn is_usable_lan_ipv4(ip: &str) -> bool {
         && ip.split('.').all(|oct| oct.parse::<u8>().is_ok())
 }
 
-/// 从 `ip route` 或 `ip -f inet addr show wlan0` 输出中提取局域网 IPv4 地址（优先 `dev wlan` 路由）。
+/// 判断 IPv4 地址是否属于 RFC1918 私有局域网网段。
+fn is_private_ipv4(ip: &str) -> bool {
+    let mut octs = ip.split('.').filter_map(|p| p.parse::<u8>().ok());
+    let (Some(a), Some(b)) = (octs.next(), octs.next()) else {
+        return false;
+    };
+    a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168)
+}
+
+/// 根据网络接口名称计算候选 IP 优先级（越小越优先；返回 `None` 表示应忽略回环/虚拟/蜂窝接口）。
+fn classify_iface_priority(iface: &str, is_private: bool) -> Option<u8> {
+    let name = iface.trim().trim_end_matches(':').to_ascii_lowercase();
+    if name.is_empty() {
+        return Some(if is_private { 3 } else { 4 });
+    }
+    if name == "lo"
+        || name.starts_with("dummy")
+        || name.starts_with("tun")
+        || name.starts_with("tap")
+        || name.starts_with("wg")
+        || name.starts_with("ppp")
+        || name.starts_with("rmnet")
+        || name.starts_with("ccmni")
+        || name.starts_with("pdp")
+        || name.starts_with("seth_lte")
+        || name.starts_with("v4-rmnet")
+        || name.starts_with("clat")
+    {
+        return None;
+    }
+    if name.starts_with("wlan")
+        || name.starts_with("swlan")
+        || name.starts_with("wifi")
+        || name.starts_with("ap")
+    {
+        return Some(0);
+    }
+    if name.starts_with("eth")
+        || name.starts_with("en")
+        || name.starts_with("usb")
+        || name.starts_with("rndis")
+    {
+        return Some(1);
+    }
+    Some(if is_private { 2 } else { 4 })
+}
+
+/// 从 `ip addr` / `ip route` / `ifconfig` / `cmd wifi status` / `getprop` 组合输出中提取最佳局域网 IPv4 地址。
+///
+/// 优先级：Wi-Fi（`wlan*` / `swlan*` / `ap*` / `cmd wifi` / DHCP 属性）> 有线/模拟器（`eth*` / `usb*`）>
+/// 其它非 VPN/非蜂窝私有 IPv4 > 其它可用 IPv4。
 pub fn parse_wlan_ip(out: &str) -> Option<String> {
-    let mut fallback: Option<String> = None;
+    let mut best: Option<(u8, String)> = None;
+    let mut record = |prio: u8, ip: &str| {
+        if is_usable_lan_ipv4(ip) && best.as_ref().is_none_or(|(bp, _)| prio < *bp) {
+            best = Some((prio, ip.to_string()));
+        }
+    };
+
+    let mut current_iface = String::new();
     for line in out.lines() {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        let is_wlan_line = line.contains("dev wlan") || line.contains("wlan0");
-        // `ip route`: "... dev wlan0 ... src 192.168.1.42 ..."
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        // 识别 `ip addr` 接口头：`24: wlan0: <BROADCAST,...>` 或 `24: wlan0@if2: <...>`
+        if let Some((num_part, rest)) = trimmed.split_once(": ")
+            && num_part.bytes().all(|b| b.is_ascii_digit())
+            && !num_part.is_empty()
+        {
+            let raw_iface = rest.split([':', '@', ' ']).next().unwrap_or("");
+            if !raw_iface.is_empty() {
+                current_iface = raw_iface.to_string();
+                continue;
+            }
+        }
+        // 识别 `ifconfig` 接口头：`wlan0     Link encap:...`
+        if !line.starts_with(' ') && !line.starts_with('\t') && trimmed.contains("Link encap:") {
+            if let Some(raw_iface) = trimmed.split_whitespace().next() {
+                current_iface = raw_iface.trim_end_matches(':').to_string();
+            }
+            continue;
+        }
+
+        // 1) `cmd wifi status`: `IP: /192.168.1.42` or `IP: 192.168.1.42`
+        if let Some(rest) = trimmed.strip_prefix("IP:") {
+            let ip = rest.trim().trim_start_matches('/').split('/').next().unwrap_or("").trim();
+            record(0, ip);
+            continue;
+        }
+
+        // 2) `getprop dhcp.wlan0.ipaddress`: 纯 IPv4 行
+        if is_usable_lan_ipv4(trimmed) {
+            record(0, trimmed);
+            continue;
+        }
+
+        let cols: Vec<&str> = trimmed.split_whitespace().collect();
+
+        // 3) `ip route`: "... dev wlan0 ... src 192.168.1.42 ..."
         if let Some(pos) = cols.iter().position(|&c| c == "src")
             && let Some(ip) = cols.get(pos + 1)
         {
-            let clean = ip.trim();
-            if is_usable_lan_ipv4(clean) {
-                if is_wlan_line {
-                    return Some(clean.to_string());
-                }
-                if fallback.is_none() {
-                    fallback = Some(clean.to_string());
-                }
+            let dev = cols
+                .iter()
+                .position(|&c| c == "dev")
+                .and_then(|p| cols.get(p + 1))
+                .copied()
+                .unwrap_or("");
+            if let Some(prio) = classify_iface_priority(dev, is_private_ipv4(ip)) {
+                record(prio, ip);
             }
         }
-        // `ip -f inet addr show wlan0`: "inet 192.168.1.42/24 ..."
+
+        // 4) `ip -f inet addr`: "inet 192.168.1.42/24 ... wlan0"
         if let Some(pos) = cols.iter().position(|&c| c == "inet")
-            && let Some(cidr) = cols.get(pos + 1)
+            && let Some(next_tok) = cols.get(pos + 1)
         {
-            let ip = cidr.split('/').next().unwrap_or("").trim();
-            if is_usable_lan_ipv4(ip) {
-                return Some(ip.to_string());
+            let raw_ip = next_tok
+                .strip_prefix("addr:")
+                .unwrap_or(next_tok)
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .trim();
+            let iface = if cols.len() >= 2 && cols[cols.len() - 1] != raw_ip && !cols[cols.len() - 1].contains('/') {
+                let tail = cols[cols.len() - 1];
+                if matches!(tail, "host" | "global" | "link" | "dynamic" | "permanent" | "noprefixroute") {
+                    current_iface.as_str()
+                } else {
+                    tail
+                }
+            } else {
+                current_iface.as_str()
+            };
+            if let Some(prio) = classify_iface_priority(iface, is_private_ipv4(raw_ip)) {
+                record(prio, raw_ip);
             }
         }
     }
-    fallback
+    best.map(|(_, ip)| ip)
 }
 
 #[cfg(test)]
@@ -1139,5 +1259,38 @@ R5CT12345AB            device usb:1-1 product:panther model:Pixel_8 device:panth
 192.168.1.0/24 dev wlan0 proto kernel scope link src 192.168.1.42
 ";
         assert_eq!(parse_wlan_ip(route_out), Some("192.168.1.42".into()));
+
+        // 多网卡（VPN tun0 + 蜂窝 rmnet_data0 + wlan0）必须优先选中 wlan0
+        let multi_addr = "\
+1: lo: <LOOPBACK,UP> mtu 65536
+    inet 127.0.0.1/8 scope host lo
+10: tun0: <POINTOPOINT,UP> mtu 1500
+    inet 198.18.0.1/16 scope global tun0
+12: rmnet_data0: <UP> mtu 1500
+    inet 10.12.34.56/24 scope global rmnet_data0
+24: wlan0: <BROADCAST,UP> mtu 1500
+    inet 192.168.31.120/24 brd 192.168.31.255 scope global dynamic wlan0
+";
+        assert_eq!(parse_wlan_ip(multi_addr), Some("192.168.31.120".into()));
+
+        // ifconfig `inet addr:` 格式
+        let ifconfig_out = "\
+wlan0     Link encap:Ethernet  HWaddr aa:bb:cc:dd:ee:ff
+          inet addr:192.168.2.88  Bcast:192.168.2.255  Mask:255.255.255.0
+";
+        assert_eq!(parse_wlan_ip(ifconfig_out), Some("192.168.2.88".into()));
+
+        // `cmd wifi status` 与 `getprop dhcp.wlan0.ipaddress`
+        let wifi_status = "Wifi is connected to \"Office\"\nIP: /10.20.30.40\n";
+        assert_eq!(parse_wlan_ip(wifi_status), Some("10.20.30.40".into()));
+        assert_eq!(parse_wlan_ip("192.168.50.66\n"), Some("192.168.50.66".into()));
+        // 仅存在回环/蜂窝/VPN 时返回 None
+        let only_vpn = "\
+10: tun0: <UP> mtu 1500
+    inet 198.18.0.1/16 scope global tun0
+12: rmnet_data0: <UP> mtu 1500
+    inet 10.12.34.56/24 scope global rmnet_data0
+";
+        assert_eq!(parse_wlan_ip(only_vpn), None);
     }
 }

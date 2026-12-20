@@ -53,17 +53,26 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
   const [recentUris, setRecentUris] = useState<string[]>(() => loadRecentDeeplinks());
   const [textInput, setTextInput] = useState("");
   const [isBusy, setIsBusy] = useState(false);
+  const mountedRef = useRef(true);
   const serialRef = useRef(serial);
   serialRef.current = serial;
   const inspectSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      inspectSeqRef.current += 1;
+    };
+  }, []);
 
   const handleCopy = useCallback(
     async (text: string) => {
       try {
         await copyText(text);
-        onFeedback(t.copiedBtn, false);
+        if (mountedRef.current) onFeedback(t.copiedBtn, false);
       } catch (e) {
-        onFeedback(String(e), true);
+        if (mountedRef.current) onFeedback(String(e), true);
       }
     },
     [onFeedback, t.copiedBtn]
@@ -77,14 +86,18 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
     setIsInspecting(true);
     try {
       const res = await adbGetTopActivity(activeSerial);
-      if (serialRef.current !== activeSerial || inspectSeqRef.current !== seq) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial || inspectSeqRef.current !== seq) {
+        return;
+      }
       setTopActivity(res);
     } catch (e) {
-      if (serialRef.current !== activeSerial || inspectSeqRef.current !== seq) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial || inspectSeqRef.current !== seq) {
+        return;
+      }
       setTopActivity(null);
       onFeedback(String(e), true);
     } finally {
-      if (serialRef.current === activeSerial && inspectSeqRef.current === seq) {
+      if (mountedRef.current && serialRef.current === activeSerial && inspectSeqRef.current === seq) {
         setIsInspecting(false);
       }
     }
@@ -106,7 +119,7 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
     setIsBusy(true);
     try {
       await adbQuickAction(activeSerial, "deeplink", uri);
-      if (serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial) return;
       setRecentUris((prev) => {
         const next = [uri, ...prev.filter((u) => u !== uri)].slice(0, MAX_RECENT_DEEPLINKS);
         saveRecentDeeplinks(next);
@@ -114,10 +127,10 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
       });
       onFeedback(`${t.adbToolsDone}: ${uri}`, false);
     } catch (e) {
-      if (serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial) return;
       onFeedback(String(e), true);
     } finally {
-      if (serialRef.current === activeSerial) setIsBusy(false);
+      if (mountedRef.current && serialRef.current === activeSerial) setIsBusy(false);
     }
   };
 
@@ -135,14 +148,14 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
     setIsBusy(true);
     try {
       await adbQuickAction(activeSerial, "input_text", textInput);
-      if (serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial) return;
       setTextInput("");
       onFeedback(t.adbToolsDone, false);
     } catch (e) {
-      if (serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial) return;
       onFeedback(String(e), true);
     } finally {
-      if (serialRef.current === activeSerial) setIsBusy(false);
+      if (mountedRef.current && serialRef.current === activeSerial) setIsBusy(false);
     }
   };
 

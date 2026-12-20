@@ -301,6 +301,10 @@ pub struct AppState {
     pub aliases: RwLock<Arc<PackageAliasMap>>,
     pub aliases_version: RwLock<u64>,
     pub prop_cache: Mutex<HashMap<String, DevicePropTuple>>,
+    /// 设备已安装应用 APK 路径缓存：`(serial, package_name) -> apk_path`（叶子锁，严禁跨 `.await` 持锁）
+    pub pkg_apk_cache: Mutex<HashMap<(String, String), String>>,
+    /// 设备应用显示名称缓存：`(serial, apk_path, prefer_zh) -> app_name`（叶子锁，严禁跨 `.await` 持锁）
+    pub app_label_cache: Mutex<HashMap<(String, String, bool), String>>,
     pub streams: Mutex<HashMap<String, Arc<Mutex<StreamStore>>>>,
     pub offline_devices: Mutex<Vec<DeviceInfo>>,
     pub offline_counter: Mutex<u64>,
@@ -325,6 +329,8 @@ impl AppState {
             aliases: RwLock::new(Arc::new(default_aliases)),
             aliases_version: RwLock::new(1),
             prop_cache: Mutex::new(HashMap::new()),
+            pkg_apk_cache: Mutex::new(HashMap::new()),
+            app_label_cache: Mutex::new(HashMap::new()),
             streams: Mutex::new(HashMap::new()),
             offline_devices: Mutex::new(Vec::new()),
             offline_counter: Mutex::new(1),

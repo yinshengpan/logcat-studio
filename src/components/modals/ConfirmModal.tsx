@@ -3,6 +3,7 @@
  * 替代浏览器原生 `window.confirm()`，支持 IntelliJ New UI 深/浅主题、危险按钮高亮与 `Esc` 关闭。
  */
 import React, { useId, useRef } from "react";
+import { createPortal } from "react-dom";
 import { AlertTriangle, X } from "lucide-react";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 
@@ -42,7 +43,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     onEscape: onCancel,
   });
 
-  return (
+  // 通过 Portal 挂载到 document.body，防止嵌套在含 transform/overflow 的弹窗内被裁切或误触外层遮罩
+  return createPortal(
     <div className="modal-backdrop" onMouseDown={onCancel}>
       <div
         ref={cardRef}
@@ -87,6 +89,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

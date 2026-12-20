@@ -484,9 +484,30 @@ export function adbListPackages(serial: string, includeSystem: boolean): Promise
   return invoke<string[]>("adb_list_packages", { serial, includeSystem });
 }
 
-/** 查询指定已安装应用的版本、SDK、APK 路径及系统应用标记 */
-export function adbGetPackageInfo(serial: string, packageName: string): Promise<AdbPackageInfo> {
-  return invoke<AdbPackageInfo>("adb_get_package_info", { serial, packageName });
+/** 批量解析已安装应用的显示名称（优先命中后端内存缓存，单批最多 32 个） */
+export function adbGetAppLabels(
+  serial: string,
+  packages: string[],
+  preferZh: boolean
+): Promise<Record<string, string>> {
+  return invoke<Record<string, string>>("adb_get_app_labels", {
+    serial,
+    packages,
+    preferZh,
+  });
+}
+
+/** 查询指定已安装应用的版本、SDK、应用名称及系统应用标记 */
+export function adbGetPackageInfo(
+  serial: string,
+  packageName: string,
+  preferZh?: boolean
+): Promise<AdbPackageInfo> {
+  return invoke<AdbPackageInfo>("adb_get_package_info", {
+    serial,
+    packageName,
+    preferZh,
+  });
 }
 
 /** 安装本地 APK 到指定设备 */

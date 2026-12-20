@@ -318,7 +318,8 @@ pub(super) fn spawn_logcat_reader(
                 cmd.arg("-v").arg("epoch");
             }
             configure_background_command(&mut cmd);
-            cmd.stdout(Stdio::piped())
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
 

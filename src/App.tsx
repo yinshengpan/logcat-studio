@@ -335,6 +335,11 @@ export function App() {
   }, [tabCtxMenu]);
 
   const handleTabCtxMenuKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      setTabCtxMenu(null);
+      return;
+    }
     const items = Array.from(
       e.currentTarget.querySelectorAll<HTMLElement>(
         '[role="menuitem"]:not([aria-disabled="true"])'
@@ -1581,6 +1586,7 @@ export function App() {
         {showAdbToolsModal && (
           <AdbToolsModal
             t={t}
+            lang={resolvedLang}
             devices={devices}
             initialSerial={activePane?.deviceSerial || ""}
             aliases={aliases}

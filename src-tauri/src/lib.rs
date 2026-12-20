@@ -1,6 +1,7 @@
 //! Logcat Studio 后端核心库，负责组织子模块、初始化 Tauri 应用上下文与系统菜单，并注册前端 IPC 命令。
 
 mod adb;
+mod apk_label;
 mod logcat_io;
 mod models;
 mod parser;
@@ -13,7 +14,8 @@ mod xlog;
 
 use session::{
     adb_fs_delete, adb_fs_list, adb_fs_mkdir, adb_fs_pull, adb_fs_push, adb_fs_read_preview,
-    adb_get_device_overview, adb_get_package_info, adb_get_top_activity, adb_install_apk,
+    adb_get_app_labels, adb_get_device_overview, adb_get_package_info, adb_get_top_activity,
+    adb_install_apk,
     adb_list_packages, adb_open_app_settings, adb_pull_apk, adb_quick_action, adb_set_dev_toggle,
     adb_uninstall_package, cleanup_screen_records_on_exit, clear_stream_buffer,
     copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_project_packages, dispose_panes,
@@ -197,6 +199,7 @@ pub fn run() {
             open_in_external_editor,
             process_debug_action,
             adb_list_packages,
+            adb_get_app_labels,
             adb_get_package_info,
             adb_install_apk,
             adb_uninstall_package,

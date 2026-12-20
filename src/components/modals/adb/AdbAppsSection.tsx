@@ -1,7 +1,7 @@
 /**
  * @file ADB 工具箱 - 应用管理分区组件
- * 支持本地 APK 安装（-r/-d/-g）、第三方/全部应用列表搜索、置顶高亮前台与 mine 包、
- * 查看版本/SDK/路径、启动/强停/重启/清数据/权限管理/提取 APK/跳转系统应用详情及卸载确认。
+ * 支持本地 APK 安装（-r/-d/-g）、列表直接展示应用名称（从 APK 清单/资源表按语言批量解析并缓存）、
+ * 秒开应用详情（应用名/包名/版本/SDK，设备端 grep 单次往返 + 前端缓存）、分组操作及卸载确认。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
@@ -21,6 +21,7 @@ import {
   Upload,
 } from "lucide-react";
 import {
+  adbGetAppLabels,
   adbGetPackageInfo,
   adbInstallApk,
   adbListPackages,
@@ -38,6 +39,7 @@ import { ConfirmModal } from "../ConfirmModal";
 
 export interface AdbAppsSectionProps {
   t: I18nMessages;
+  preferZh?: boolean;
   serial: string;
   aliases: PackageAliases;
   droppedApk?: { path: string; nonce: number } | null;
@@ -45,6 +47,9 @@ export interface AdbAppsSectionProps {
   onFeedback: (msg: string, isError?: boolean) => void;
   onFilterPackage: (pkg: string) => void;
 }
+
+const LABEL_BATCH_SIZE = 12;
+const MAX_AUTO_LABEL_ALL = 60;
 
 function matchesMineAlias(pkg: string, patterns: string[]): boolean {
   return patterns.some((pat) => {
@@ -59,6 +64,7 @@ function matchesMineAlias(pkg: string, patterns: string[]): boolean {
 
 export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   t,
+  preferZh = true,
   serial,
   aliases,
   droppedApk = null,
@@ -67,9 +73,22 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   onFilterPackage,
 }) => {
   const [apkPath, setApkPath] = useState("");
+  const mountedRef = useRef(true);
   const serialRef = useRef(serial);
   serialRef.current = serial;
   const listSeqRef = useRef(0);
+  const labelEpochRef = useRef(0);
+  const requestedLabelsRef = useRef<Set<string>>(new Set());
+  const pkgInfoCacheRef = useRef<Map<string, AdbPackageInfo>>(new Map());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      listSeqRef.current += 1;
+      labelEpochRef.current += 1;
+    };
+  }, []);
 
   // 支持直接将本地 .apk 文件拖入窗口/弹窗自动填入安装输入框，并消费掉以防切 Tab 重复覆盖
   useEffect(() => {
@@ -77,6 +96,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     setApkPath(droppedApk.path);
     onConsumeDroppedApk?.();
   }, [droppedApk, onConsumeDroppedApk]);
+
   const [optReplace, setOptReplace] = useState(true);
   const [optDowngrade, setOptDowngrade] = useState(false);
   const [optGrant, setOptGrant] = useState(false);
@@ -85,6 +105,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   const [includeSystem, setIncludeSystem] = useState(false);
   const [search, setSearch] = useState("");
   const [packages, setPackages] = useState<string[]>([]);
+  const [appLabels, setAppLabels] = useState<Record<string, string>>({});
   const [foregroundPkg, setForegroundPkg] = useState<string | null>(null);
   const [isLoadingList, setIsLoadingList] = useState(false);
 
@@ -104,9 +125,9 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     async (text: string) => {
       try {
         await copyText(text);
-        onFeedback(t.copiedBtn, false);
+        if (mountedRef.current) onFeedback(t.copiedBtn, false);
       } catch (e) {
-        onFeedback(String(e), true);
+        if (mountedRef.current) onFeedback(String(e), true);
       }
     },
     [onFeedback, t.copiedBtn]
@@ -123,26 +144,33 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
         adbListPackages(activeSerial, includeSystem),
         getForegroundPackage(activeSerial).catch(() => null),
       ]);
-      if (serialRef.current !== activeSerial || listSeqRef.current !== seq) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial || listSeqRef.current !== seq) {
+        return;
+      }
       setPackages(list);
       setForegroundPkg(fg);
       setSelectedPkg((prev) =>
         prev && list.includes(prev) ? prev : fg && list.includes(fg) ? fg : list[0] ?? ""
       );
     } catch (e) {
-      if (serialRef.current !== activeSerial || listSeqRef.current !== seq) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial || listSeqRef.current !== seq) {
+        return;
+      }
       onFeedback(String(e), true);
     } finally {
-      if (serialRef.current === activeSerial && listSeqRef.current === seq) {
+      if (mountedRef.current && serialRef.current === activeSerial && listSeqRef.current === seq) {
         setIsLoadingList(false);
       }
     }
   }, [serial, includeSystem, onFeedback]);
 
-  // 切换设备时立即清空旧设备瞬态状态，避免确认弹窗或详情误指向新设备
+  // 切换设备时立即清空旧设备瞬态状态（刻意保留 apkPath 与安装选项），避免确认弹窗误指向新设备
   useEffect(() => {
     listSeqRef.current += 1;
+    labelEpochRef.current += 1;
+    requestedLabelsRef.current.clear();
     setPackages([]);
+    setAppLabels({});
     setForegroundPkg(null);
     setSelectedPkg("");
     setPkgInfo(null);
@@ -155,35 +183,120 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     void loadApps();
   }, [loadApps]);
 
+  // 后台分批解析应用显示名称（优先前台/mine/选中/搜索命中项；第三方全量，全部模式限首屏 60 个）
+  useEffect(() => {
+    if (!serial || packages.length === 0) return;
+    const activeSerial = serial;
+    const epoch = labelEpochRef.current;
+    const q = search.trim().toLowerCase();
+
+    const prioritized: string[] = [];
+    const seen = new Set<string>();
+    const pushIfNew = (pkg: string | null | undefined) => {
+      if (!pkg || seen.has(pkg) || !packages.includes(pkg)) return;
+      seen.add(pkg);
+      prioritized.push(pkg);
+    };
+
+    pushIfNew(selectedPkg);
+    pushIfNew(foregroundPkg);
+    for (const p of packages) {
+      if (matchesMineAlias(p, minePatterns)) pushIfNew(p);
+    }
+    if (q) {
+      for (const p of packages) {
+        if (p.toLowerCase().includes(q)) pushIfNew(p);
+      }
+    }
+    const maxTotal = includeSystem ? MAX_AUTO_LABEL_ALL : packages.length;
+    for (const p of packages) {
+      if (prioritized.length >= maxTotal) break;
+      pushIfNew(p);
+    }
+
+    const toFetch = prioritized.filter(
+      (pkg) => !requestedLabelsRef.current.has(`${activeSerial}:${preferZh}:${pkg}`)
+    );
+    if (toFetch.length === 0) return;
+    for (const pkg of toFetch) {
+      requestedLabelsRef.current.add(`${activeSerial}:${preferZh}:${pkg}`);
+    }
+
+    let cancelled = false;
+    (async () => {
+      for (let i = 0; i < toFetch.length; i += LABEL_BATCH_SIZE) {
+        if (cancelled || !mountedRef.current || serialRef.current !== activeSerial || labelEpochRef.current !== epoch) {
+          return;
+        }
+        const batch = toFetch.slice(i, i + LABEL_BATCH_SIZE);
+        try {
+          const map = await adbGetAppLabels(activeSerial, batch, preferZh);
+          if (cancelled || !mountedRef.current || serialRef.current !== activeSerial || labelEpochRef.current !== epoch) {
+            return;
+          }
+          if (Object.keys(map).length > 0) {
+            setAppLabels((prev) => ({ ...prev, ...map }));
+          }
+        } catch {
+          // 单批应用名解析失败不阻断其它批次，列表继续以包名兜底显示
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [serial, packages, foregroundPkg, minePatterns, selectedPkg, search, includeSystem, preferZh]);
+
+  // 加载应用详情（优先命中前端内存缓存实现 0ms 秒开，未命中走后端设备端 grep 单次往返）
   useEffect(() => {
     if (!serial || !selectedPkg) {
       setPkgInfo(null);
+      setIsLoadingInfo(false);
+      return;
+    }
+    const cacheKey = `${serial}:${selectedPkg}`;
+    const cached = pkgInfoCacheRef.current.get(cacheKey);
+    if (cached) {
+      setPkgInfo(cached);
+      setIsLoadingInfo(false);
       return;
     }
     let cancelled = false;
+    const activeSerial = serial;
     setIsLoadingInfo(true);
-    adbGetPackageInfo(serial, selectedPkg)
+    setPkgInfo(null);
+    adbGetPackageInfo(activeSerial, selectedPkg, preferZh)
       .then((info) => {
-        if (!cancelled) setPkgInfo(info);
+        pkgInfoCacheRef.current.set(`${activeSerial}:${selectedPkg}`, info);
+        if (!cancelled && mountedRef.current && serialRef.current === activeSerial) {
+          setPkgInfo(info);
+        }
       })
       .catch((e) => {
-        if (!cancelled) {
+        if (!cancelled && mountedRef.current && serialRef.current === activeSerial) {
           setPkgInfo(null);
           onFeedback(String(e), true);
         }
       })
       .finally(() => {
-        if (!cancelled) setIsLoadingInfo(false);
+        if (!cancelled && mountedRef.current && serialRef.current === activeSerial) {
+          setIsLoadingInfo(false);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [serial, selectedPkg, onFeedback]);
+  }, [serial, selectedPkg, preferZh, onFeedback]);
 
   const sortedFilteredPackages = useMemo(() => {
     const q = search.trim().toLowerCase();
     const filtered = q
-      ? packages.filter((p) => p.toLowerCase().includes(q))
+      ? packages.filter((p) => {
+          if (p.toLowerCase().includes(q)) return true;
+          const label = appLabels[p];
+          return label ? label.toLowerCase().includes(q) : false;
+        })
       : packages;
     return [...filtered].sort((a, b) => {
       const aFg = a === foregroundPkg ? 0 : 1;
@@ -192,9 +305,11 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
       const aMine = matchesMineAlias(a, minePatterns) ? 0 : 1;
       const bMine = matchesMineAlias(b, minePatterns) ? 0 : 1;
       if (aMine !== bMine) return aMine - bMine;
-      return a.localeCompare(b);
+      const aName = appLabels[a] || a;
+      const bName = appLabels[b] || b;
+      return aName.localeCompare(bName);
     });
-  }, [packages, search, foregroundPkg, minePatterns]);
+  }, [packages, appLabels, search, foregroundPkg, minePatterns]);
 
   const handleBrowseApk = async () => {
     const picked = await openDialog({
@@ -202,7 +317,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
       title: t.adbToolsInstallTitle,
       filters: [{ name: "Android Package", extensions: ["apk"] }],
     });
-    if (typeof picked === "string") setApkPath(picked);
+    if (mountedRef.current && typeof picked === "string") setApkPath(picked);
   };
 
   const handleInstall = async () => {
@@ -218,15 +333,21 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
         allowDowngrade: optDowngrade,
         grantPermissions: optGrant,
       });
-      if (serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      // 安装新版本后使该设备详情与应用名缓存失效以便刷新
+      for (const k of Array.from(pkgInfoCacheRef.current.keys())) {
+        if (k.startsWith(`${activeSerial}:`)) pkgInfoCacheRef.current.delete(k);
+      }
+      requestedLabelsRef.current.clear();
+      labelEpochRef.current += 1;
       const fileName = target.split(/[\\/]/).pop() || target;
       onFeedback(t.adbToolsInstallOk(fileName), false);
       void loadApps();
     } catch (e) {
-      if (serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial) return;
       onFeedback(String(e), true);
     } finally {
-      if (serialRef.current === activeSerial) setIsInstalling(false);
+      if (mountedRef.current && serialRef.current === activeSerial) setIsInstalling(false);
     }
   };
 
@@ -235,13 +356,13 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     setBusyAction(label);
     try {
       await task();
-      if (serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial) return;
       onFeedback(`${t.adbToolsDone}: ${label}`, false);
     } catch (e) {
-      if (serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial) return;
       onFeedback(String(e), true);
     } finally {
-      if (serialRef.current === activeSerial) setBusyAction(null);
+      if (mountedRef.current && serialRef.current === activeSerial) setBusyAction(null);
     }
   };
 
@@ -253,19 +374,22 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
       defaultPath: `${selectedPkg}.apk`,
       filters: [{ name: "Android Package", extensions: ["apk"] }],
     });
-    if (!dst || serialRef.current !== activeSerial) return;
+    if (!dst || !mountedRef.current || serialRef.current !== activeSerial) return;
     setBusyAction("pull_apk");
     try {
       await adbPullApk(activeSerial, selectedPkg, dst);
-      if (serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial) return;
       onFeedback(t.adbToolsPullApkOk(dst), false);
     } catch (e) {
-      if (serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial) return;
       onFeedback(String(e), true);
     } finally {
-      if (serialRef.current === activeSerial) setBusyAction(null);
+      if (mountedRef.current && serialRef.current === activeSerial) setBusyAction(null);
     }
   };
+
+  const selectedDisplayName =
+    (selectedPkg && (appLabels[selectedPkg] || pkgInfo?.appName)) || selectedPkg;
 
   return (
     <>
@@ -336,7 +460,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
         </div>
       </div>
 
-      {/* 已安装应用列表 + 选中详情 */}
+      {/* 已安装应用列表（直接展示应用名称） + 选中详情 */}
       <div className="adb-tools-apps-layout">
         <div className="adb-tools-card adb-tools-apps-left">
           <div className="adb-tools-card-header">
@@ -403,6 +527,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
               sortedFilteredPackages.map((pkg) => {
                 const isFg = pkg === foregroundPkg;
                 const isMine = matchesMineAlias(pkg, minePatterns);
+                const resolvedLabel = appLabels[pkg];
                 return (
                   <button
                     key={pkg}
@@ -411,8 +536,11 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
                     className={`adb-tools-app-item ${selectedPkg === pkg ? "active" : ""}`}
                     onClick={() => setSelectedPkg(pkg)}
                   >
-                    <span className="mono adb-tools-app-pkg" title={pkg}>
-                      {pkg}
+                    <span
+                      className={`adb-tools-app-pkg ${resolvedLabel ? "" : "mono"}`}
+                      title={resolvedLabel ? `${resolvedLabel} (${pkg})` : pkg}
+                    >
+                      {resolvedLabel || pkg}
                     </span>
                     <span className="adb-tools-app-badges">
                       {isFg && <span className="adb-tools-badge accent">{t.adbToolsBadgeForeground}</span>}
@@ -431,8 +559,8 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
           ) : (
             <>
               <div className="adb-tools-card-header">
-                <span className="mono adb-tools-selected-pkg" title={selectedPkg}>
-                  {selectedPkg}
+                <span className="adb-tools-selected-pkg" title={`${selectedDisplayName} (${selectedPkg})`}>
+                  {selectedDisplayName}
                 </span>
                 {pkgInfo?.isSystem && (
                   <span className="adb-tools-badge">{t.adbToolsBadgeSystem}</span>
@@ -440,6 +568,24 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
               </div>
 
               <div className="adb-tools-kv-grid">
+                <span className="adb-tools-kv-label">{t.adbToolsPkgAppName}</span>
+                <button
+                  type="button"
+                  className="adb-tools-kv-copy"
+                  title={selectedDisplayName}
+                  onClick={() => void handleCopy(selectedDisplayName)}
+                >
+                  {selectedDisplayName || "-"}
+                </button>
+                <span className="adb-tools-kv-label">{t.adbToolsPkgPackageName}</span>
+                <button
+                  type="button"
+                  className="mono adb-tools-kv-copy"
+                  title={selectedPkg}
+                  onClick={() => void handleCopy(selectedPkg)}
+                >
+                  {selectedPkg}
+                </button>
                 <span className="adb-tools-kv-label">{t.adbToolsPkgVersion}</span>
                 <button
                   type="button"
@@ -464,18 +610,6 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
                     ? `${pkgInfo.minSdk || "-"} / ${pkgInfo.targetSdk || "-"}`
                     : "-"}
                 </span>
-                <span className="adb-tools-kv-label">{t.adbToolsPkgPath}</span>
-                <button
-                  type="button"
-                  className="mono adb-tools-kv-copy"
-                  title={pkgInfo?.apkPath || undefined}
-                  onClick={() => {
-                    if (!pkgInfo?.apkPath) return;
-                    void handleCopy(pkgInfo.apkPath);
-                  }}
-                >
-                  {isLoadingInfo ? "..." : pkgInfo?.apkPath || "-"}
-                </button>
               </div>
 
               <div className="adb-tools-action-group">
@@ -654,6 +788,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
             if (kind === "uninstall") {
               void runAppAction(t.adbToolsActUninstall, async () => {
                 await adbUninstallPackage(serial, pkg, false);
+                pkgInfoCacheRef.current.delete(`${serial}:${pkg}`);
                 await loadApps();
               });
             } else {

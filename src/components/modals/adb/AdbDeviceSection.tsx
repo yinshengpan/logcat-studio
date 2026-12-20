@@ -52,10 +52,19 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [proxyInput, setProxyInput] = useState("");
   const [isUpdating, setIsUpdating] = useState<string | null>(null);
+  const mountedRef = useRef(true);
   const serialRef = useRef(serial);
   serialRef.current = serial;
   const overviewSeqRef = useRef(0);
   const isProxyEditingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      overviewSeqRef.current += 1;
+    };
+  }, []);
 
   const loadOverview = useCallback(async () => {
     if (!serial) return;
@@ -65,16 +74,20 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
     setIsLoading(true);
     try {
       const data = await adbGetDeviceOverview(activeSerial);
-      if (serialRef.current !== activeSerial || overviewSeqRef.current !== seq) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial || overviewSeqRef.current !== seq) {
+        return;
+      }
       setOverview(data);
       if (!isProxyEditingRef.current) {
         setProxyInput(data.httpProxy);
       }
     } catch (e) {
-      if (serialRef.current !== activeSerial || overviewSeqRef.current !== seq) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial || overviewSeqRef.current !== seq) {
+        return;
+      }
       onFeedback(String(e), true);
     } finally {
-      if (serialRef.current === activeSerial && overviewSeqRef.current === seq) {
+      if (mountedRef.current && serialRef.current === activeSerial && overviewSeqRef.current === seq) {
         setIsLoading(false);
       }
     }
@@ -100,15 +113,15 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
     setIsUpdating(toggle);
     try {
       await adbSetDevToggle(activeSerial, toggle, value);
-      if (serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial) return;
       if (toggle === "http_proxy") isProxyEditingRef.current = false;
       onFeedback(successMsg ?? t.adbToolsDone, false);
       await loadOverview();
     } catch (e) {
-      if (serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial) return;
       onFeedback(String(e), true);
     } finally {
-      if (serialRef.current === activeSerial) setIsUpdating(null);
+      if (mountedRef.current && serialRef.current === activeSerial) setIsUpdating(null);
     }
   };
 
@@ -118,13 +131,13 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
     setIsUpdating("dev_settings");
     try {
       await adbQuickAction(activeSerial, "open_dev_settings");
-      if (serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial) return;
       onFeedback(t.adbToolsDone, false);
     } catch (e) {
-      if (serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialRef.current !== activeSerial) return;
       onFeedback(String(e), true);
     } finally {
-      if (serialRef.current === activeSerial) setIsUpdating(null);
+      if (mountedRef.current && serialRef.current === activeSerial) setIsUpdating(null);
     }
   };
 
@@ -220,7 +233,24 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
           </div>
           <div className="adb-tools-kv-pair">
             <span className="adb-tools-kv-label">{t.adbToolsFieldIp}</span>
-            <span className="mono adb-tools-kv-val">{overview?.ipAddress || "-"}</span>
+            <button
+              type="button"
+              className="mono adb-tools-kv-copy"
+              title={overview?.ipAddress ? t.copyContent : undefined}
+              disabled={!overview?.ipAddress}
+              onClick={() => {
+                if (!overview?.ipAddress) return;
+                void copyText(overview.ipAddress)
+                  .then(() => {
+                    if (mountedRef.current) onFeedback(t.copiedBtn, false);
+                  })
+                  .catch((e) => {
+                    if (mountedRef.current) onFeedback(String(e), true);
+                  });
+              }}
+            >
+              {overview?.ipAddress || "-"}
+            </button>
           </div>
           <div className="adb-tools-kv-pair">
             <span className="adb-tools-kv-label">{t.adbToolsFieldBattery}</span>

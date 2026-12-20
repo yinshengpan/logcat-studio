@@ -317,8 +317,8 @@ pub struct AdbPackageInfo {
     pub target_sdk: String,
     /// 最低兼容 SDK 版本
     pub min_sdk: String,
-    /// Base APK 在设备端路径
-    pub apk_path: String,
+    /// 应用显示名称（从 APK 清单/资源表解析，未解析到时为空字符串）
+    pub app_name: String,
     /// 是否为系统应用
     pub is_system: bool,
 }

@@ -486,7 +486,7 @@ export interface AdbPackageInfo {
   versionCode: string;
   targetSdk: string;
   minSdk: string;
-  apkPath: string;
+  appName: string;
   isSystem: boolean;
 }
 

@@ -204,7 +204,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
         ?.scrollIntoView({ block: "nearest" });
     }, [appMenuOpen, appMenuIdx]);
 
-    // 订阅后端解密进度事件并按 jobId 隔离，避免并发串台
+    // 订阅后端解密进度事件并按 jobId 隔离，避免并发串台；卸载时自动取消仍在运行的任务
     useEffect(() => {
       const unlistenPromise = onXlogDecodeProgress((payload) => {
         if (activeJobIdRef.current && payload.jobId === activeJobIdRef.current) {
@@ -213,6 +213,11 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
       });
       return () => {
         unlistenPromise.then((fn) => fn()).catch(() => {});
+        const runningJobId = activeJobIdRef.current;
+        if (runningJobId) {
+          activeJobIdRef.current = null;
+          cancelXlogDecode(runningJobId).catch(() => {});
+        }
       };
     }, []);
 
@@ -1081,7 +1086,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                     color:
                       result.failed > 0 || result.cancelled
                         ? "var(--border-error)"
-                        : "#59a869",
+                        : "var(--status-ok)",
                   }}
                 >
                   {result.failed > 0 || result.cancelled ? (
@@ -1099,7 +1104,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                 </div>
 
                 {result.warningBlocks > 0 && (
-                  <div style={{ fontSize: 11.5, color: "#e2a83b" }}>
+                  <div style={{ fontSize: 11.5, color: "var(--marker-warn)" }}>
                     {t.xlogWarningBlocksHint(result.warningBlocks)}
                   </div>
                 )}

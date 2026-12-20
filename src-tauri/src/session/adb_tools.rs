@@ -5,6 +5,8 @@
 //! 所有进入 `adb` / `adb shell` 的外部参数均经过严格白名单或单引号转义校验。
 
 use super::*;
+use crate::adb::run_adb_raw_timeout;
+use crate::apk_label::{parse_axml_app_label, resolve_arsc_string, AxmlLabel};
 use crate::models::{AdbDeviceOverview, AdbPackageInfo, AdbTopActivity};
 
 /// 静态设备概览采集脚本（不含任何外部输入插值，单次往返拉齐属性、开关与硬件状态）。
@@ -25,7 +27,7 @@ echo __WMSIZE__; wm size 2>/dev/null;\
 echo __WMDENS__; wm density 2>/dev/null;\
 echo __BATT__; dumpsys battery 2>/dev/null;\
 echo __DF__; df -hP /data 2>/dev/null;\
-echo __IP__; ip -f inet addr show wlan0 2>/dev/null; ip route 2>/dev/null";
+echo __IP__; ip -f inet addr 2>/dev/null; ip route show table all 2>/dev/null | grep -E 'dev (wlan|swlan|eth|ap)' | head -n 10; ifconfig wlan0 2>/dev/null; cmd wifi status 2>/dev/null | head -n 30; getprop dhcp.wlan0.ipaddress 2>/dev/null";
 
 /// 校验 HTTP 代理设置值：允许空字符串或 `:0`（清除代理），否则须为 `host:port`。
 pub(super) fn is_valid_http_proxy(raw: &str) -> bool {
@@ -153,8 +155,31 @@ fn check_am_start_output(out: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 解析 `dumpsys package <pkg>` 与 `pm path <pkg>` 组合输出为 [`AdbPackageInfo`]。
-pub(super) fn parse_package_info(package_name: &str, dump: &str, pm_path: &str) -> AdbPackageInfo {
+/// 解析 `pm list packages -f` 输出为 `(package_name, apk_path)` 列表（去重排序）。
+pub(super) fn parse_pm_list_packages_with_paths(raw: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let body = trimmed.strip_prefix("package:").unwrap_or(trimmed).trim();
+        if let Some((apk, pkg)) = body.rsplit_once('=') {
+            let pkg_clean = pkg.trim();
+            let apk_clean = apk.trim();
+            if is_valid_package_name(pkg_clean)
+                && !apk_clean.is_empty()
+                && !out.iter().any(|(p, _)| p == pkg_clean)
+            {
+                out.push((pkg_clean.to_string(), apk_clean.to_string()));
+            }
+        } else if is_valid_package_name(body) && !out.iter().any(|(p, _)| p == body) {
+            out.push((body.to_string(), String::new()));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// 解析 `dumpsys package <pkg>` 输出为 [`AdbPackageInfo`]。
+pub(super) fn parse_package_info(package_name: &str, dump: &str, app_name: &str) -> AdbPackageInfo {
     let mut version_name = String::new();
     let mut version_code = String::new();
     let mut target_sdk = String::new();
@@ -207,15 +232,13 @@ pub(super) fn parse_package_info(package_name: &str, dump: &str, pm_path: &str) 
         }
     }
 
-    let apk_path = pick_base_apk_path(pm_path).unwrap_or_default();
-
     AdbPackageInfo {
         package_name: package_name.to_string(),
         version_name,
         version_code,
         target_sdk,
         min_sdk,
-        apk_path,
+        app_name: app_name.to_string(),
         is_system,
     }
 }
@@ -427,7 +450,10 @@ pub(super) fn parse_top_activity(raw: &str) -> Option<AdbTopActivity> {
             let (pkg, act) = cleaned.split_once('/')?;
             let pkg_clean = pkg.trim();
             let act_clean = act.trim();
-            if is_valid_package_name(pkg_clean) && !act_clean.is_empty() {
+            if is_valid_package_name(pkg_clean)
+                && (pkg_clean.contains('.') || pkg_clean == "android")
+                && !act_clean.is_empty()
+            {
                 Some((pkg_clean, act_clean))
             } else {
                 None
@@ -455,7 +481,7 @@ pub(super) fn parse_top_activity(raw: &str) -> Option<AdbTopActivity> {
     best.map(|(_, act)| act)
 }
 
-/// 列出设备已安装包名（`include_system` 为 `false` 时仅返回第三方应用 `-3`）。
+/// 列出设备已安装包名（`include_system` 为 `false` 时仅返回第三方应用 `-3`），并缓存 APK 路径。
 #[tauri::command]
 pub async fn adb_list_packages(
     state: tauri::State<'_, AppState>,
@@ -469,30 +495,185 @@ pub async fn adb_list_packages(
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
-    let out = if include_system {
-        run_adb_capture_timeout(
-            &adb,
-            &["-s", &serial, "shell", "pm", "list", "packages"],
-            Duration::from_secs(15),
-        )
-        .await?
+    let args: Vec<&str> = if include_system {
+        vec!["-s", &serial, "shell", "pm", "list", "packages", "-f"]
     } else {
-        run_adb_capture_timeout(
-            &adb,
-            &["-s", &serial, "shell", "pm", "list", "packages", "-3"],
-            Duration::from_secs(15),
-        )
-        .await?
+        vec!["-s", &serial, "shell", "pm", "list", "packages", "-3", "-f"]
     };
-    Ok(parse_pm_list_packages(&out))
+    let out = run_adb_capture_timeout(&adb, &args, Duration::from_secs(15)).await?;
+    let pairs = parse_pm_list_packages_with_paths(&out);
+    {
+        let mut cache = state.pkg_apk_cache.lock().await;
+        if cache.len() > 4096 {
+            cache.clear();
+        }
+        for (pkg, apk) in &pairs {
+            if !apk.is_empty() {
+                cache.insert((serial.clone(), pkg.clone()), apk.clone());
+            }
+        }
+    }
+    Ok(pairs.into_iter().map(|(pkg, _)| pkg).collect())
 }
 
-/// 查询指定应用的版本信息、目标 SDK、APK 路径及系统应用标记。
+/// 从设备 APK 读取并解析单个应用的显示名称（先读 AXML，若为资源引用再读 `resources.arsc`）。
+async fn extract_single_app_label(
+    adb: &std::path::Path,
+    serial: &str,
+    apk_path: &str,
+    prefer_zh: bool,
+) -> Option<String> {
+    let quoted_apk = shell_single_quote(apk_path);
+    let manifest_cmd = format!("unzip -p {quoted_apk} AndroidManifest.xml");
+    let (status, axml_bytes, _, truncated) = run_adb_raw_timeout(
+        adb,
+        &["-s", serial, "shell", "-T", &manifest_cmd],
+        Duration::from_secs(6),
+        4 * 1024 * 1024,
+    )
+    .await
+    .ok()?;
+    if !status.success() || truncated || axml_bytes.is_empty() {
+        return None;
+    }
+    match parse_axml_app_label(&axml_bytes)? {
+        AxmlLabel::Literal(text) => Some(text),
+        AxmlLabel::ResId(res_id) => {
+            let arsc_cmd = format!("unzip -p {quoted_apk} resources.arsc");
+            let (st, arsc_bytes, _, arsc_trunc) = run_adb_raw_timeout(
+                adb,
+                &["-s", serial, "shell", "-T", &arsc_cmd],
+                Duration::from_secs(12),
+                64 * 1024 * 1024,
+            )
+            .await
+            .ok()?;
+            if !st.success() || arsc_trunc || arsc_bytes.is_empty() {
+                return None;
+            }
+            resolve_arsc_string(&arsc_bytes, res_id, prefer_zh)
+        }
+    }
+}
+
+/// 批量解析指定应用的显示名称（优先命中内存缓存，单批最多 32 个、并发度 4）。
+#[tauri::command]
+pub async fn adb_get_app_labels(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+    packages: Vec<String>,
+    prefer_zh: bool,
+) -> Result<HashMap<String, String>, String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+
+    let mut result: HashMap<String, String> = HashMap::new();
+    let mut pending: Vec<(String, Option<String>)> = Vec::new();
+    {
+        let apk_cache = state.pkg_apk_cache.lock().await;
+        let label_cache = state.app_label_cache.lock().await;
+        for raw_pkg in packages {
+            if pending.len() >= 32 {
+                break;
+            }
+            let pkg = raw_pkg.trim();
+            if !is_valid_package_name(pkg) {
+                continue;
+            }
+            let cached_apk = apk_cache.get(&(serial.clone(), pkg.to_string())).cloned();
+            if let Some(ref apk) = cached_apk
+                && let Some(label) = label_cache.get(&(serial.clone(), apk.clone(), prefer_zh))
+            {
+                result.insert(pkg.to_string(), label.clone());
+                continue;
+            }
+            if !pending.iter().any(|(p, _)| p == pkg) {
+                pending.push((pkg.to_string(), cached_apk));
+            }
+        }
+    }
+
+    if pending.is_empty() {
+        return Ok(result);
+    }
+
+    let sem = Arc::new(tokio::sync::Semaphore::new(4));
+    let mut join_set = tokio::task::JoinSet::new();
+    for (pkg, cached_apk) in pending {
+        let adb_c = adb.clone();
+        let serial_c = serial.clone();
+        let sem_c = sem.clone();
+        join_set.spawn(async move {
+            let Ok(_permit) = sem_c.acquire_owned().await else {
+                return (pkg, None, None);
+            };
+            let apk = match cached_apk {
+                Some(a) => a,
+                None => {
+                    let out = run_adb_capture_timeout(
+                        &adb_c,
+                        &["-s", &serial_c, "shell", "pm", "path", &pkg],
+                        Duration::from_secs(6),
+                    )
+                    .await
+                    .unwrap_or_default();
+                    let Some(a) = pick_base_apk_path(&out) else {
+                        return (pkg, None, None);
+                    };
+                    a
+                }
+            };
+            let label = extract_single_app_label(&adb_c, &serial_c, &apk, prefer_zh).await;
+            (pkg, Some(apk), label)
+        });
+    }
+
+    let mut fresh_apks: Vec<(String, String)> = Vec::new();
+    let mut fresh_labels: Vec<(String, String)> = Vec::new();
+    while let Some(Ok((pkg, apk_opt, label_opt))) = join_set.join_next().await {
+        if let Some(apk) = apk_opt {
+            fresh_apks.push((pkg.clone(), apk.clone()));
+            if let Some(label) = label_opt {
+                result.insert(pkg, label.clone());
+                fresh_labels.push((apk, label));
+            }
+        }
+    }
+
+    if !fresh_apks.is_empty() {
+        let mut apk_cache = state.pkg_apk_cache.lock().await;
+        if apk_cache.len() > 4096 {
+            apk_cache.clear();
+        }
+        for (pkg, apk) in fresh_apks {
+            apk_cache.insert((serial.clone(), pkg), apk);
+        }
+    }
+    if !fresh_labels.is_empty() {
+        let mut label_cache = state.app_label_cache.lock().await;
+        if label_cache.len() > 2048 {
+            label_cache.clear();
+        }
+        for (apk, label) in fresh_labels {
+            label_cache.insert((serial.clone(), apk, prefer_zh), label);
+        }
+    }
+
+    Ok(result)
+}
+
+/// 快速查询指定应用的版本信息、目标 SDK 与系统应用标记（设备端 grep 过滤，单次往返毫秒级返回）。
 #[tauri::command]
 pub async fn adb_get_package_info(
     state: tauri::State<'_, AppState>,
     serial: String,
     package_name: String,
+    prefer_zh: Option<bool>,
 ) -> Result<AdbPackageInfo, String> {
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
@@ -504,20 +685,31 @@ pub async fn adb_get_package_info(
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
+    let cmd = format!(
+        "dumpsys package {} | grep -E 'versionName=|versionCode=|minSdk=|targetSdk=|flags=\\[|pkgFlags=\\['",
+        shell_single_quote(&package_name)
+    );
     let dump = run_adb_capture_timeout(
         &adb,
-        &["-s", &serial, "shell", "dumpsys", "package", &package_name],
-        Duration::from_secs(12),
-    )
-    .await?;
-    let pm_path = run_adb_capture_timeout(
-        &adb,
-        &["-s", &serial, "shell", "pm", "path", &package_name],
+        &["-s", &serial, "shell", &cmd],
         Duration::from_secs(10),
     )
-    .await
-    .unwrap_or_default();
-    Ok(parse_package_info(&package_name, &dump, &pm_path))
+    .await?;
+    let cached_app_name = {
+        let apk_cache = state.pkg_apk_cache.lock().await;
+        let label_cache = state.app_label_cache.lock().await;
+        let key_zh = prefer_zh.unwrap_or(true);
+        apk_cache
+            .get(&(serial.clone(), package_name.clone()))
+            .and_then(|apk| {
+                label_cache
+                    .get(&(serial.clone(), apk.clone(), key_zh))
+                    .or_else(|| label_cache.get(&(serial.clone(), apk.clone(), !key_zh)))
+                    .cloned()
+            })
+            .unwrap_or_default()
+    };
+    Ok(parse_package_info(&package_name, &dump, &cached_app_name))
 }
 
 /// 安装本地 APK 到指定设备，支持 `-r` 覆盖、`-d` 降级与 `-g` 自动授权。
@@ -1093,17 +1285,22 @@ Packages:
 package:/data/app/~~xyz/com.demo.app/split_config.arm64_v8a.apk
 package:/data/app/~~xyz/com.demo.app/base.apk
 ";
-        let info = parse_package_info("com.demo.app", dump, pm_path);
+        let info = parse_package_info("com.demo.app", dump, "Demo App");
         assert_eq!(info.version_name, "2.4.1");
         assert_eq!(info.version_code, "120");
         assert_eq!(info.min_sdk, "26");
         assert_eq!(info.target_sdk, "34");
-        assert_eq!(info.apk_path, "/data/app/~~xyz/com.demo.app/base.apk");
+        assert_eq!(info.app_name, "Demo App");
         assert!(info.is_system);
+        assert_eq!(
+            pick_base_apk_path(pm_path).as_deref(),
+            Some("/data/app/~~xyz/com.demo.app/base.apk")
+        );
 
-        // 前导 null、无包名 StatusBar 以及含 `/` 片段不能中断或劫持高优先级 topResumedActivity
+        // 前导 null、无包名 StatusBar、含 `/` 窗口标题不能中断或劫持有效 Activity
         let top_out = "\
   mResumedActivity: null
+  mCurrentFocus=Window{1234 u0 Volume/Ring}
   mCurrentFocus=Window{1234 u0 1/2 StatusBar}
   mResumedActivity: ActivityRecord{999 u0 com.android.launcher/.Launcher t1}
   topResumedActivity=ActivityRecord{12345 u0 com.demo.app/.MainActivity t99}
@@ -1113,6 +1310,17 @@ package:/data/app/~~xyz/com.demo.app/base.apk
         assert_eq!(top.activity_name, "com.demo.app.MainActivity");
         assert!(check_am_start_output("Error: Activity not started, unable to resolve Intent").is_err());
         assert!(check_am_start_output("Starting: Intent { dat=myapp://home }").is_ok());
+
+        // `pm list packages -f` 解析（含 APK 路径中可能出现的 `=`）
+        let pm_list = "package:/data/app/~~abc==/com.demo.app-1/base.apk=com.demo.app\n";
+        let parsed = parse_pm_list_packages_with_paths(pm_list);
+        assert_eq!(
+            parsed,
+            vec![(
+                "com.demo.app".to_string(),
+                "/data/app/~~abc==/com.demo.app-1/base.apk".to_string()
+            )]
+        );
     }
 
     #[test]

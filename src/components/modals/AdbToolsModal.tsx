@@ -17,6 +17,7 @@ type AdbToolsTabId = "apps" | "device" | "actions" | "explorer";
 
 export interface AdbToolsModalProps {
   t: I18nMessages;
+  lang?: "en" | "zh";
   devices: DeviceInfo[];
   initialSerial: string;
   aliases: PackageAliases;
@@ -29,6 +30,7 @@ export interface AdbToolsModalProps {
 
 export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
   t,
+  lang = "zh",
   devices,
   initialSerial,
   aliases,
@@ -197,8 +199,8 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
               <>
                 {activeTab === "apps" && (
                   <AdbAppsSection
-                    key={selectedSerial}
                     t={t}
+                    preferZh={lang === "zh"}
                     serial={selectedSerial}
                     aliases={aliases}
                     droppedApk={pendingDroppedApk}
@@ -209,7 +211,6 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
                 )}
                 {activeTab === "device" && (
                   <AdbDeviceSection
-                    key={selectedSerial}
                     t={t}
                     serial={selectedSerial}
                     onFeedback={handleFeedback}
@@ -217,7 +218,6 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
                 )}
                 {activeTab === "actions" && (
                   <AdbActionsSection
-                    key={selectedSerial}
                     t={t}
                     serial={selectedSerial}
                     onFeedback={handleFeedback}
@@ -226,7 +226,6 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
                 )}
                 {activeTab === "explorer" && (
                   <AdbExplorerSection
-                    key={selectedSerial}
                     t={t}
                     serial={selectedSerial}
                     menuContainerRef={ctxMenuOutsideRef}

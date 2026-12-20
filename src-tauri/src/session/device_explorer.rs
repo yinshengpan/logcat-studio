@@ -52,7 +52,7 @@ fn spawn_stderr_drain(
 ) -> tokio::task::JoinHandle<Vec<u8>> {
     tokio::spawn(async move {
         match stderr {
-            Some(se) => read_stream_capped(se, MAX_STDERR_BYTES).await,
+            Some(se) => read_stream_capped(se, MAX_STDERR_BYTES).await.0,
             None => Vec::new(),
         }
     })
@@ -132,10 +132,15 @@ pub(super) fn is_protected_device_path(normalized: &str, run_as_pkg: Option<&str
     const PROTECTED: &[&str] = &[
         "/",
         "/sdcard",
+        "/sdcard/Android",
         "/sdcard/Android/data",
+        "/sdcard/Android/obb",
         "/storage",
         "/storage/emulated",
         "/storage/emulated/0",
+        "/storage/emulated/0/Android",
+        "/storage/emulated/0/Android/data",
+        "/storage/emulated/0/Android/obb",
         "/storage/self/primary",
         "/data",
         "/data/data",
@@ -157,12 +162,13 @@ pub(super) fn is_protected_device_path(normalized: &str, run_as_pkg: Option<&str
         return true;
     }
 
-    // 无论是否传入 run_as_pkg，均拒绝删除任意用户的沙盒根目录与多用户根目录
+    // 无论是否传入 run_as_pkg，均拒绝删除任意用户的沙盒根目录（含 DE 存储）与多用户根目录
     let segs: Vec<&str> = normalized.trim_start_matches('/').split('/').collect();
     if matches!(segs.as_slice(), ["data", "data", _]) {
         return true;
     }
-    if let ["data", "user", uid] | ["data", "user", uid, _] = segs.as_slice()
+    if let ["data", "user" | "user_de", uid] | ["data", "user" | "user_de", uid, _] =
+        segs.as_slice()
         && !uid.is_empty()
         && uid.bytes().all(|b| b.is_ascii_digit())
     {
@@ -467,20 +473,52 @@ fn sanitize_local_filename(name: &str) -> String {
     }
 }
 
-/// 执行单次 `ls -la` 并优先解析 `stdout`（避免部分受保护项导致退出码非 0 时丢弃整个列表）。
+/// 执行单次 `ls -lan`（无 PTY `shell -T` + 截断裁行 + 瞬态超时自动重试一次）。
+///
+/// 改用 `-lan` 跳过逐条目 UID/GID 名称解析以显著降低高负载真机卡顿；首次超时 8s 后自动退避 150ms 重试一次（15s）。
 async fn run_ls_once(
     adb: &Path,
     serial: &str,
     remote_cmd: &str,
     base_dir: &str,
 ) -> Result<Vec<DeviceFileEntry>, String> {
-    let (status, stdout_bytes, stderr_bytes) = run_adb_raw_timeout(
-        adb,
-        &["-s", serial, "shell", remote_cmd],
-        Duration::from_secs(12),
-        MAX_LIST_STDOUT_BYTES,
-    )
-    .await?;
+    let timeouts = [Duration::from_secs(8), Duration::from_secs(15)];
+    let mut last_err = String::new();
+    let (status, mut stdout_bytes, stderr_bytes, stdout_truncated) = {
+        let mut outcome = None;
+        for (attempt, timeout) in timeouts.iter().enumerate() {
+            match run_adb_raw_timeout(
+                adb,
+                &["-s", serial, "shell", "-T", remote_cmd],
+                *timeout,
+                MAX_LIST_STDOUT_BYTES,
+            )
+            .await
+            {
+                Ok(ok) => {
+                    outcome = Some(ok);
+                    break;
+                }
+                Err(err) => {
+                    let is_timeout = err.contains("timed out");
+                    last_err = err;
+                    if !is_timeout || attempt + 1 >= timeouts.len() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+            }
+        }
+        match outcome {
+            Some(v) => v,
+            None => return Err(last_err),
+        }
+    };
+    if stdout_truncated
+        && let Some(last_nl) = stdout_bytes.iter().rposition(|&b| b == b'\n')
+    {
+        stdout_bytes.truncate(last_nl + 1);
+    }
     let stdout = String::from_utf8_lossy(&stdout_bytes);
     let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
     let entries = parse_ls_la_output(&stdout, base_dir);
@@ -492,6 +530,9 @@ async fn run_ls_once(
         if out_trimmed.contains("not debuggable")
             || out_trimmed.contains("is unknown")
             || out_trimmed.contains("Permission denied")
+            || out_trimmed.contains("Operation not permitted")
+            || out_trimmed.contains("No such file")
+            || out_trimmed.contains("Not a directory")
         {
             return Err(out_trimmed.to_string());
         }
@@ -521,6 +562,7 @@ pub async fn adb_fs_list(
         return Err(format!("Invalid device serial: {serial}"));
     }
     let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
+    let has_explicit = explicit_pkg.is_some();
     let norm_path = normalize_and_validate_device_path(&path)?;
     let effective_target = resolve_run_as_target(explicit_pkg, &norm_path);
     let adb = state
@@ -535,15 +577,19 @@ pub async fn adb_fs_list(
         format!("{norm_path}/")
     };
     let quoted = shell_single_quote(&list_target);
-    let direct_cmd = format!("ls -la {quoted}");
+    let direct_cmd = format!("ls -lan {quoted}");
 
     if let Some(ref target) = effective_target {
         let run_as_cmd = wrap_shell_cmd(direct_cmd.clone(), Some(target));
         match run_ls_once(&adb, &serial, &run_as_cmd, &norm_path).await {
             Ok(list) => return Ok(list),
             Err(run_as_err) => {
-                // Root 设备或 `adb root` 模拟器可直接列出非 debuggable 包私有目录
-                if let Ok(direct_list) = run_ls_once(&adb, &serial, &direct_cmd, &norm_path).await {
+                // 仅在自动推断 `run-as` 且命中权限/未开启调试类错误时直连重试，避免超时双重等待或绕过显式包名
+                if !has_explicit
+                    && is_run_as_fallback_err(&run_as_err)
+                    && let Ok(direct_list) =
+                        run_ls_once(&adb, &serial, &direct_cmd, &norm_path).await
+                {
                     return Ok(direct_list);
                 }
                 return Err(format_run_as_error(run_as_err, Some(&target.package)));
@@ -605,6 +651,7 @@ async fn stream_preview_once(
 ) -> Result<DeviceFilePreview, String> {
     let mut cmd = Command::new(adb);
     cmd.args(["-s", serial, "shell", "-T", remote_cmd])
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -751,19 +798,22 @@ fn build_atomic_part_path(target_path: &Path) -> PathBuf {
     ))
 }
 
-/// 将临时 `.part` 文件原子替换到目标路径（Windows 下若目标已存在则先移除旧目标）。
+/// 将临时 `.part` 文件原子替换到目标路径（Rust `rename` 在 Windows 上已启用 `MOVEFILE_REPLACE_EXISTING`）。
+/// 绝不主动删除已有目标文件；针对杀毒软件/索引器短暂占用 `.part` 的情况做最多 3 次短退避重试。
 async fn commit_atomic_part_file(part_path: &Path, target_path: &Path) -> Result<(), String> {
-    if let Err(rename_err) = tokio::fs::rename(part_path, target_path).await {
-        if cfg!(target_os = "windows") && target_path.exists() {
-            let _ = tokio::fs::remove_file(target_path).await;
-            tokio::fs::rename(part_path, target_path)
-                .await
-                .map_err(|e| format!("Failed to finalize file: {e}"))?;
-            return Ok(());
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        match tokio::fs::rename(part_path, target_path).await {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = e.to_string();
+                if attempt < 2 {
+                    tokio::time::sleep(Duration::from_millis(50 * (attempt as u64 + 1))).await;
+                }
+            }
         }
-        return Err(format!("Failed to finalize file: {rename_err}"));
     }
-    Ok(())
+    Err(format!("Failed to finalize file: {last_err}"))
 }
 
 /// 通过 `adb shell -T` 流式拉取单个文件到临时 `.part`，确认远端退出码 `0` 后再原子替换目标文件。
@@ -776,6 +826,7 @@ async fn stream_pull_once(
     let part_path = build_atomic_part_path(target_path);
     let mut cmd = Command::new(adb);
     cmd.args(["-s", serial, "shell", "-T", remote_cmd])
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -1347,12 +1398,16 @@ mod tests {
 
         assert!(is_protected_device_path("/", None));
         assert!(is_protected_device_path("/sdcard", None));
+        assert!(is_protected_device_path("/sdcard/Android", None));
         assert!(is_protected_device_path("/sdcard/Android/data", None));
+        assert!(is_protected_device_path("/sdcard/Android/obb", None));
+        assert!(is_protected_device_path("/storage/emulated/0/Android/data", None));
         assert!(is_protected_device_path("/storage/self/primary", None));
         assert!(is_protected_device_path("/data/local/tmp", None));
         assert!(is_protected_device_path("/data/data/com.demo.app", None));
         assert!(is_protected_device_path("/data/user/10", None));
         assert!(is_protected_device_path("/data/user/10/com.demo.app", None));
+        assert!(is_protected_device_path("/data/user_de/0/com.demo.app", None));
         assert!(is_protected_device_path(
             "/data/data/com.demo.app",
             Some("com.demo.app")

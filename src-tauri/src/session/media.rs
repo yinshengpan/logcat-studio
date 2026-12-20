@@ -398,6 +398,7 @@ pub async fn start_screen_record(
         cmd.args(["--bit-rate", &br.to_string()]);
     }
     cmd.arg(&remote_path)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
@@ -532,7 +533,10 @@ pub async fn stop_screen_record(
         {
             Ok(_) => Ok(()),
             Err(first_err) => {
-                // Windows 部分 adb 版本对包含非 ASCII 字符的目标路径 pull 失败时，先拉到纯 ASCII 临时目录再复制兜底
+                // 仅在 Windows 且目标路径包含非 ASCII 字符时走纯 ASCII 临时目录兜底
+                if !cfg!(target_os = "windows") || target.is_ascii() {
+                    return Err(first_err);
+                }
                 let tmp_file = select_ascii_pull_temp_dir().join(format!(
                     "logcat_studio_rec_{}_{}.mp4",
                     std::process::id(),
@@ -558,7 +562,10 @@ pub async fn stop_screen_record(
                         .await
                         .map_err(|e| format!("Save recording task failed: {e}"))?
                     }
-                    Err(_) => Err(first_err),
+                    Err(_) => {
+                        let _ = tokio::fs::remove_file(&tmp_file).await;
+                        Err(first_err)
+                    }
                 }
             }
         }

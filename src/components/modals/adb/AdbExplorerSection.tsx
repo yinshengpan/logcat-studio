@@ -180,16 +180,18 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     [menuContainerRef]
   );
 
-  // 注册子层 Escape 拦截器：优先关闭右键菜单，其次关闭内联新建文件夹栏
+  // 注册子层 Escape 拦截器：优先关闭右键菜单或内联新建文件夹栏，并将焦点归还至文件树
   useEffect(() => {
     if (!escapeInterceptorRef) return;
     escapeInterceptorRef.current = () => {
       if (ctxMenuRef.current) {
         setCtxMenu(null);
+        treeWrapRef.current?.focus({ preventScroll: true });
         return true;
       }
       if (mkdirParentRef.current) {
         setMkdirParent(null);
+        treeWrapRef.current?.focus({ preventScroll: true });
         return true;
       }
       return false;
@@ -198,6 +200,13 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       escapeInterceptorRef.current = null;
     };
   }, [escapeInterceptorRef]);
+
+  // 组件卸载时递增世代号，阻断切 Tab 或关闭弹窗后的在途 IPC 回调（含 onOpenLogFile/onOpenXlogFile）
+  useEffect(() => {
+    return () => {
+      serialEpochRef.current += 1;
+    };
+  }, []);
 
   const handleCopy = useCallback(
     async (text: string) => {
@@ -242,6 +251,14 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
         }
         const msg = String(e);
         setErrorByPath((prev) => ({ ...prev, [targetPath]: msg }));
+        if (/not a directory/i.test(msg)) {
+          setExpandedPaths((prev) => {
+            if (!prev.has(targetPath)) return prev;
+            const next = new Set(prev);
+            next.delete(targetPath);
+            return next;
+          });
+        }
         onFeedback(msg, true);
       } finally {
         if (serialEpochRef.current === epoch && folderReqSeqRef.current.get(targetPath) === seq) {
@@ -494,7 +511,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
         serial,
         remotePath: entry.path,
         localPath: dst,
-        isDir: entry.isDir || (entry.isSymlink && expandedPathsRef.current.has(entry.path)),
+        isDir: entry.isDir || (entry.isSymlink && entry.path in childrenByPathRef.current),
         runAsPkg: null,
       });
       if (serialEpochRef.current !== epoch) return;
@@ -723,9 +740,6 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
               if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault();
                 void handleCreateDir();
-              } else if (e.key === "Escape") {
-                e.stopPropagation();
-                setMkdirParent(null);
               }
             }}
           />
@@ -742,7 +756,10 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
             type="button"
             className="ij-btn"
             style={{ height: 24, fontSize: 11, padding: "0 8px" }}
-            onClick={() => setMkdirParent(null)}
+            onClick={() => {
+              setMkdirParent(null);
+              treeWrapRef.current?.focus({ preventScroll: true });
+            }}
           >
             {t.cancel}
           </button>
