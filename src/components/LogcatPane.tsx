@@ -220,6 +220,14 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     () => withShortcutTooltip(parseTooltipContent(t.splitDown).label, resolvedKeymap.splitDown),
     [t.splitDown, resolvedKeymap.splitDown]
   );
+  const closeSplitTooltip = useMemo(
+    () =>
+      withShortcutTooltip(
+        parseTooltipContent(t.closeSplitTitle).label,
+        resolvedKeymap.closePaneOrTab
+      ),
+    [t.closeSplitTitle, resolvedKeymap.closePaneOrTab]
+  );
 
   /** 查询栏自动补全候选词（Tag / 包名 / 进程名） */
   const [suggestions, setSuggestions] = useState<AutocompleteSuggestions>({
@@ -881,11 +889,13 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
         {canCloseSplit && (
           <button
+            type="button"
             className="icon-btn"
-            title={t.closeSplitTitle}
+            title={closeSplitTooltip}
+            aria-label={closeSplitTooltip}
             onClick={onClosePane}
           >
-            <X size={14} />
+            <X size={14} aria-hidden="true" />
           </button>
         )}
       </div>
@@ -894,8 +904,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       <div className="pane-body">
         <div className="left-toolbar">
           <button
+            type="button"
             className="icon-btn"
             title={clearLogcatTooltip}
+            aria-label={clearLogcatTooltip}
             disabled={!isLiveDeviceOnline}
             onClick={handleClear}
           >
@@ -903,8 +915,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           </button>
 
           <button
+            type="button"
             className={`icon-btn ${pane.isPaused ? "active" : ""}`}
             title={pane.isPaused ? t.resumeLogcat : t.pauseLogcat}
+            aria-label={pane.isPaused ? t.resumeLogcat : t.pauseLogcat}
             disabled={!isLiveDeviceOnline}
             onClick={handleTogglePause}
           >
@@ -912,8 +926,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           </button>
 
           <button
+            type="button"
             className="icon-btn"
             title={t.restartLogcat}
+            aria-label={t.restartLogcat}
             disabled={!isLiveDeviceOnline}
             onClick={handleRestart}
           >
@@ -921,8 +937,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           </button>
 
           <button
+            type="button"
             className={`icon-btn ${pane.autoScroll ? "active" : ""}`}
             title={t.scrollToEnd}
+            aria-label={t.scrollToEnd}
             disabled={!hasActiveStream || evalRes.filteredCount === 0}
             onClick={handleJumpToLatest}
           >
@@ -932,8 +950,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           <div className="toolbar-sep" />
 
           <button
+            type="button"
             className="icon-btn"
             title={t.prevStack}
+            aria-label={t.prevStack}
             disabled={!hasActiveStream || evalRes.stacktraceIndices.length === 0}
             onClick={() => jumpStackTrace(-1)}
           >
@@ -941,8 +961,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           </button>
 
           <button
+            type="button"
             className="icon-btn"
             title={t.nextStack}
+            aria-label={t.nextStack}
             disabled={!hasActiveStream || evalRes.stacktraceIndices.length === 0}
             onClick={() => jumpStackTrace(1)}
           >
@@ -950,9 +972,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           </button>
 
           <button
+            type="button"
             className={`icon-btn ${bottomTab === "crash" ? "active" : ""}`}
             style={{ position: "relative" }}
             title={t.crashSummaryBtn}
+            aria-label={t.crashSummaryBtn}
             disabled={!hasActiveStream}
             onClick={() => setBottomTab((cur) => (cur === "crash" ? null : "crash"))}
           >
@@ -965,21 +989,25 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           </button>
 
           <button
+            type="button"
             className={`icon-btn ${bottomTab === "detail" ? "active" : ""}`}
             title={t.detailInspectorBtn}
+            aria-label={t.detailInspectorBtn}
             onClick={() => setBottomTab((cur) => (cur === "detail" ? null : "detail"))}
           >
-            <FileText size={14} strokeWidth={1.5} />
+            <FileText size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
 
           <button
+            type="button"
             className="icon-btn"
             style={{ position: "relative" }}
             title={t.nextBookmarkTip}
+            aria-label={t.nextBookmarkTip}
             disabled={bookmarkedIds.length === 0}
             onClick={() => jumpBookmark(1)}
           >
-            <Bookmark size={14} strokeWidth={1.5} />
+            <Bookmark size={14} strokeWidth={1.5} aria-hidden="true" />
             {bookmarkedIds.length > 0 && (
               <span className="toolbar-badge" style={{ background: "#0284c7" }}>
                 {bookmarkedIds.length > 99 ? "99+" : bookmarkedIds.length}
@@ -989,19 +1017,23 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
           {bookmarkedIds.length > 0 && (
             <button
+              type="button"
               className="icon-btn"
               title={t.clearBookmarksTip}
+              aria-label={t.clearBookmarksTip}
               onClick={handleClearBookmarks}
             >
-              <BookmarkX size={14} strokeWidth={1.5} />
+              <BookmarkX size={14} strokeWidth={1.5} aria-hidden="true" />
             </button>
           )}
 
           <div className="toolbar-sep" />
 
           <button
+            type="button"
             className={`icon-btn ${pane.formatting.softWrap ? "active" : ""}`}
             title={t.softWrap}
+            aria-label={t.softWrap}
             onClick={() =>
               onUpdatePane({
                 formatting: {
@@ -1092,16 +1124,20 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           <div className="toolbar-sep" />
 
           <button
+            type="button"
             className="icon-btn"
             title={splitRightTooltip}
+            aria-label={splitRightTooltip}
             onClick={() => onSplit("horizontal")}
           >
             <SplitRightIcon />
           </button>
 
           <button
+            type="button"
             className="icon-btn"
             title={splitDownTooltip}
+            aria-label={splitDownTooltip}
             onClick={() => onSplit("vertical")}
           >
             <SplitDownIcon />
@@ -1110,21 +1146,25 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           <div className="toolbar-sep" />
 
           <button
+            type="button"
             className="icon-btn"
             title={isTakingScreenshot ? t.takingScreenshot : t.takeScreenshot}
+            aria-label={isTakingScreenshot ? t.takingScreenshot : t.takeScreenshot}
             disabled={!isLiveDeviceOnline || isTakingScreenshot}
             onClick={handleScreenshot}
           >
             {isTakingScreenshot ? (
-              <Loader2 size={14} strokeWidth={1.5} className="spin-icon" />
+              <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
             ) : (
               <ScreenshotIcon />
             )}
           </button>
 
           <button
+            type="button"
             className={`icon-btn ${isRecording ? "active" : ""}`}
             title={isRecording ? `${t.stopRecordScreen} (${formattedRecordTimer})` : t.recordScreen}
+            aria-label={isRecording ? `${t.stopRecordScreen} (${formattedRecordTimer})` : t.recordScreen}
             disabled={(!isLiveDeviceOnline && !isRecording) || isStoppingRecord}
             onClick={handleToggleRecord}
           >

@@ -211,7 +211,7 @@ pub fn resolve_bundled_adb(resource_dir: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
-/// 按方案 3 优先级顺序探测本地可用的 `adb` 可执行文件路径及其来源分类：
+/// 按内置六级优先级顺序探测本地可用的 `adb` 可执行文件路径及其来源分类：
 /// 1. 用户设置页显式指定的自定义路径（`AdbSource::Custom`）
 /// 2. `ANDROID_HOME` / `ANDROID_SDK_ROOT`（`AdbSource::System`）
 /// 3. 平台默认 SDK 目录与常见包管理器路径（Homebrew / Scoop / Chocolatey，`AdbSource::System`）
@@ -229,7 +229,11 @@ pub fn resolve_adb_info_with_resource(
         let trimmed = custom.trim();
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
-            if p.is_file() {
+            if p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(adb_bin))
+            {
                 return Some(ResolvedAdb {
                     path: p,
                     source: AdbSource::Custom,

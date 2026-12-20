@@ -35,6 +35,8 @@ export interface LogEntry {
   processName: string;
   /** 日志正文（多行堆栈会合并在此字段） */
   message: string;
+  /** 来源日志缓冲区（如 main / system / crash / events / radio） */
+  buffer?: string;
   /** 是否属于应用崩溃或 Tombstone 日志 */
   isCrash: boolean;
   /** 是否包含 Java/Kotlin 异常堆栈 */
@@ -70,7 +72,7 @@ export type PackageAliases = Record<string, string[]>;
 export interface DisplayRow {
   /** 原始日志条目（折叠组时为代表行） */
   entry: LogEntry;
-  /** 当前行折叠合并的额外日志数量，未折叠时为 0 */
+  /** 当前行代表的折叠组总行数（未折叠时为 1，折叠时为合并后的组内行数 `run_len`） */
   foldedCount: number;
   /** 命中折叠规则的提示标签 */
   foldedLabel?: string | null;

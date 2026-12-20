@@ -420,13 +420,17 @@ export const QueryBar: React.FC<QueryBarProps> = ({
             if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current) {
               return;
             }
-            // 按自定义 Keymap 唤起自动补全；默认方案下额外保留 Alt+/ 备选以避开 Windows 中文输入法冲突
+            // 按自定义 Keymap 唤起自动补全；默认方案下额外保留纯 Alt+/ 备选以避开 Windows 中文输入法冲突
             const useDefaultFallback =
               autocompleteShortcut === DEFAULT_KEYMAP.triggerAutocomplete &&
               e.altKey &&
+              !e.ctrlKey &&
+              !e.metaKey &&
+              !e.shiftKey &&
               (e.code === "Slash" || e.key === "/");
             if (matchesShortcut(e.nativeEvent, autocompleteShortcut) || useDefaultFallback) {
               e.preventDefault();
+              e.stopPropagation();
               setCursorPos(e.currentTarget.selectionStart ?? query.length);
               setShowHistory(false);
               setShowAuto(true);

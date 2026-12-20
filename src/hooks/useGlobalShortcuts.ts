@@ -26,6 +26,13 @@ export interface UseGlobalShortcutsParams {
   onOpenSettings: () => void;
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return target.isContentEditable;
+}
+
 export function useGlobalShortcuts({
   keymap,
   hasOpenModal,
@@ -63,6 +70,9 @@ export function useGlobalShortcuts({
       }
 
       if (editingTabId !== null) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      // macOS 编辑框内跳过仅含 Alt 的快捷键，避免劫持 Option 符号输入；Win/Linux 保留 Alt 全局绑定
+      if (IS_MAC && isEditableTarget(e.target) && e.altKey && !e.metaKey && !e.ctrlKey) return;
 
       // 先匹配可自定义全局快捷键（支持 macOS Ctrl/Option 等非 Mod 绑定）
       if (matchesShortcut(e, keymap.newTab)) {

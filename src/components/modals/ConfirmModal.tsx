@@ -57,7 +57,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
       >
         <div className="modal-header">
           <span id={titleId} style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-            {danger && <AlertTriangle size={15} strokeWidth={1.5} color="#f75464" aria-hidden="true" />}
+            {danger && <AlertTriangle size={15} strokeWidth={1.5} color="var(--marker-error)" aria-hidden="true" />}
             {title}
           </span>
           <button

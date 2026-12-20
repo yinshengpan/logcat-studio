@@ -56,7 +56,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 
 ## 核心亮点
 
-- **IntelliJ IDEA New UI 体验与双栏设置**：支持跟随系统 / 深色 / 浅色主题、中/英双语切换，设置面板采用左侧分类导航 + 右侧表单的双栏结构（外观、工具与 ADB、日志配色、折叠与高亮规则、媒体），并支持配置 JSON 导入/导出（自动剔除私钥等敏感字段）。
+- **IntelliJ IDEA New UI 体验与双栏设置**：支持跟随系统 / 深色 / 浅色主题、中/英双语切换，设置面板采用左侧分类导航 + 右侧表单的双栏结构（外观、工具与 ADB、日志配色、折叠与高亮规则、快捷键、媒体），并支持配置 JSON 导入/导出（自动剔除私钥等敏感字段）。
 - **1:1 Android Studio Logcat 查询语法**：双层语义高亮输入框 + `Ctrl+Space` 智能补全 + 收藏与历史记录；完整支持 `package:`、`tag:`、`message:`、`line:`、`process:`、`level:`、`age:`、`from:` / `to:`、`is:`、`pid:`、`tid:`、`buffer:`、`name:"..."` 与逻辑运算 `&` / `|` / `()` / `-` / `=:` / `~:`；内置 `package:mine` 及自定义包名别名（支持通配符与从 `build.gradle(.kts)` 自动探测 `applicationId`），点击别名芯片或前台应用按钮自动互斥替换旧的正向 `package:` 条件并保留其他筛选。
 - **零配置内置 ADB（macOS & Windows）**：优先复用本机 Android SDK / `PATH` 中的 `adb`，未安装时自动回退至随包内置的官方精简 `platform-tools`，默认共享 `5037` 端口与 Android Studio 和平共存；同时支持 Wi-Fi ADB 无线配对（`adb pair` / `adb connect`）与 mDNS 服务发现。
 - **多标签页、递归分屏与时间轴同步**：标签页支持中键关闭、双击空白处新建（Windows/Linux；macOS 保留原生顶栏双击缩放）、拖拽排序与双击重命名；支持横向/纵向无限递归分屏、拖拽调节比例及**分屏时间轴同步**，在多设备或多过滤视图之间联动对齐时间戳。
@@ -111,7 +111,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 
 ## 常用快捷键速查
 
-macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键），Windows / Linux 使用 `Ctrl`：
+macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键），Windows / Linux 使用 `Ctrl`；常用快捷键均可在 **设置 → 快捷键** 中搜索、反查与自定义：
 
 | macOS | Windows / Linux | 功能 |
 | --- | --- | --- |
@@ -158,9 +158,9 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   ├── LogDetailDrawer.tsx           # 单行日志详情与 JSON 检视面板
 │   │   ├── DeviceSelector.tsx            # 设备与离线文件选择器（支持键盘导航）
 │   │   ├── GlobalTooltip.tsx             # 全局自定义 Tooltip（含单测）
-│   │   └── modals/                       # Settings（含 settings/ 5 个分区子组件）、PackageAliases、
+│   │   └── modals/                       # Settings（含 settings/ 6 个分区子组件，含 Keymap）、PackageAliases、
 │   │                                     # ModifyViews、WifiAdb、XlogDecode、Screenshot、JsonViewer、Guide、Confirm
-│   ├── utils/                            # querySyntax、formatters、aliases、splitTree、findHighlight、
+│   ├── utils/                            # querySyntax、keymap、formatters、aliases、splitTree、findHighlight、
 │   │                                     # configBackup、xlogProfiles、updateCheck、clipboard、stackLink、platform
 │   ├── styles/                           # intellij-new-ui.css 入口（按序导入 tokens/layout/viewport/modals）
 │   ├── App.tsx                           # 多标签页管理、弹窗编排、拖拽打开、顶栏与状态栏

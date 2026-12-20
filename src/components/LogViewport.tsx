@@ -464,6 +464,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       const nativeSel = window.getSelection()?.toString() || "";
       if (!nativeSel && selectedRange) {
         e.preventDefault();
+        e.stopPropagation();
         copySelectedRows();
       }
       return;
@@ -473,6 +474,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         const row = cacheRef.current.get(selEnd ?? selAnchor);
         if (row) {
           e.preventDefault();
+          e.stopPropagation();
           onToggleBookmark(row.entry.id);
         }
       }

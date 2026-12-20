@@ -505,7 +505,7 @@
   height: 11px;
   padding: 0 2.5px;
   border-radius: 6px;
-  background: #f75464;
+  background: var(--marker-error);
   color: #ffffff;
   font-size: 7.5px;
   font-weight: 600;
@@ -559,7 +559,7 @@
 }
 
 .popup-item.danger {
-  color: #f75464;
+  color: var(--marker-error);
 }
 
 .popup-item-sub {
@@ -674,10 +674,16 @@
 .status-dot.ok { background: #59a869; }
 
 .status-dot.warn { background: var(--marker-warn); }
-.status-dot.err { background: #f75464; }
+.status-dot.err { background: var(--marker-error); }
 .status-dot.file { background: #56a8f5; }
 
 .status-action {
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
   cursor: pointer;
   border-radius: 3px;
   padding: 0 4px;
@@ -697,7 +703,8 @@
 .ij-segmented-btn:focus-visible,
 .tool-window-tab:focus-visible,
 .popup-item:focus-visible,
-.device-option:focus-visible {
+.device-option:focus-visible,
+.status-action:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }

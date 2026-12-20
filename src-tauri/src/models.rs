@@ -186,7 +186,7 @@ pub struct FoldRuleInput {
 pub struct DisplayRow {
     /// 代表性日志条目（被折叠组中的首条或主条目）
     pub entry: LogEntry,
-    /// 当前行折叠隐藏的额外条目数量（未折叠时为 0）
+    /// 当前行代表的折叠组总行数（未折叠时为 `1`，折叠时为合并后的组内行数 `run_len`）
     pub folded_count: usize,
     /// 折叠组展示标签（例如命中的折叠规则名称或摘要）
     pub folded_label: Option<String>,

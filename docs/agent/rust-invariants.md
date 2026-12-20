@@ -1,0 +1,49 @@
+# Rust Backend Invariants (`src-tauri/src/`)
+
+修改 `src-tauri/src/` 前查阅本清单，守住并发、进程生命周期、跨平台与安全边界。
+
+## 1. 锁层级与异步安全
+
+- **严格锁顺序**：`streams` → `StreamStore` → `pane_caches`，严禁逆序加锁。从 `pane_caches` 出发的逻辑必须先拷贝所需 ID / 状态并释放 `pane_caches`，再获取 `StreamStore`。
+- 禁止在持有 `StreamStore`、`streams`、`prop_cache`、`screen_records` 等锁期间执行任何 ADB、文件、网络或 `.await` 阻塞操作。
+- `offline_devices` 与 `prop_cache` 为叶子锁，不与其他业务锁嵌套。
+
+## 2. `StreamStore` 环形缓冲与连续 ID 不变量
+
+- `StreamStore::get_by_id` 与 `evaluate_pane` 通过 `id - front.id` 直接索引 `VecDeque`，必须保持条目 ID 严格连续：
+  - 仅在尾部 `push`、头部 `pop` 淘汰，严禁删除缓冲区中间元素；
+  - `clear()` 保留 `next_id` 递增序列，绝不归零；
+  - 原地回填 `LogEntry` 字段（如 PID → 包名回填）时，必须同步更新 `total_bytes`、重新约束 `total_bytes <= max_bytes`，并递增 `backfill_version`。
+
+## 3. Tokio 线程、退出处理与 `panic = "abort"`
+
+- 同步 `#[tauri::command]` 运行在**主 UI 线程**，仅用于瞬时无阻塞操作；文件管理器定位、重 I/O、解压/解密、剪贴板（`arboard`）与目录扫描必须改为 `async` + `tokio::task::spawn_blocking`。
+- 大缓冲区（最高 `256 MB`）的全量查询、正则查找、崩溃扫描与导入解析同样应避免长时间阻塞 Tokio worker 或持锁扫描。
+- release 配置为 `panic = "abort"`：在 `RunEvent::Exit` 中构造 `tokio::time::timeout` 时，必须写在 `tauri::async_runtime::block_on(async { ... })` **内部**。
+- 流重启、切换 ADB 或清理孤儿流时，发送 `cancel_tx` 后需配合退出同步（或世代号/handle await），防止旧 reader/tracker 针对同一 `stream_key` 发射过期 `stream-updated`。
+- 录屏会话（`session/media.rs`）避免并发覆盖同一设备远端路径；异步收尾期间禁止先移除再盲插回，避免与并发 `stop_screen_record` / `start_screen_record` 产生竞态误删。
+
+## 4. 跨平台（Windows）与子进程生命周期
+
+- 每个 `tokio::process::Command` 必须调用 `configure_background_command(&mut cmd)`，每个 `std::process::Command` 在 Windows 上必须设置 `CREATE_NO_WINDOW (0x0800_0000)`，杜绝弹窗闪烁。
+- 所有 spawned 子进程设置 `.kill_on_drop(true)`，并排空或丢弃 `stderr`（防止管道填满导致死锁）。
+- Windows 内置 `adb.exe` 依赖同目录的 `AdbWinApi.dll` 与 `AdbWinUsbApi.dll`；传递给 Windows API 或 `adb` 前需剥离 `\\?\` 逐字前缀（保留 `\\?\UNC\`）；保留 `adb pull` 的纯 ASCII 临时目录回退逻辑。
+- `AppState::resource_dir` 必须在 `lib.rs` 的 `setup()` 中、窗口 `build()?` **之前**初始化；变更 ADB 路径时统一通过 `state.invalidate_adb_cache().await` 递增 `adb_cache_gen`，防止旧探测结果回写覆盖。
+
+## 5. 查询引擎、序列化契约与精度
+
+- 修改 `evaluate_pane` 的增量路径后，结果必须与全量重建逐项一致（以 `src-tauri/src/session/pane_tests.rs` 为基线）。
+- 向前端 JS `Number` 传递全量失效哨兵时统一使用 `u32::MAX as usize`（而非 `usize::MAX`，避免 IEEE 754 精度丢失）。
+- 所有跨 IPC 返回的 Payload 结构体均标注 `#[serde(rename_all = "camelCase")]`。
+- 进程启停分隔行时间戳基于上一条设备日志时间 `+ 1ns`（`next_banner_timestamp`），避免使用宿主机时钟导致时间轴乱序。
+- 保持 `count_pane_crashes` 与 `collect_pane_crashes` 复用同一套折叠/去重判定逻辑，避免两处漂移。
+- 当前实际契约：`DisplayRow.folded_count` 对未折叠行返回 `1`，对折叠组返回组内总行数 `run_len`（改动时需同步更新 `models.rs` 与 `src/types.ts` 注释及前端渲染）。
+
+## 6. 安全与资源上限
+
+- 传给 `adb` 的 `serial`、`package`、`buffers`、`wifi` 地址必须先经白名单函数校验；保存路径参数拒绝以 `-` 开头（防选项注入）并校验目标扩展名（如 `.mp4`、`.logcat`、`.png`）。
+- 解析 `live:<serial>:<buffers>` 时统一使用 `rsplit_once(':')`（Wi-Fi / IPv6 序列号包含 `:`）；严禁对 `offline://` 流执行 `adb` 命令或按孤儿流回收。
+- 读取文件前先检查 `metadata().len()` 上限，再执行 `fs::read()`。
+- 解压/解密等输出缓冲（如 `xlog.rs`）必须在**正常输出与错误/占位行分支**同时受上限保护，防止畸形输入触发内存放大。
+- `set_adb_path` 与外部编辑器命令执行路径须收紧可执行名与首个参数检查（禁止直接执行项目文件或脚本解释器逃逸）。
+- Xlog 私钥与衍生密钥使用 `Zeroizing` 包装，错误信息中严禁回显密钥内容；导出任务注册表（`XlogJobRegistry`）需在任务 panic 或提前返回时也能可靠清理。

@@ -23,13 +23,18 @@ describe("keymap engine", () => {
     expect(normalizeShortcutString("Cmd++")).toBe("Mod+=");
     expect(normalizeShortcutString("F8")).toBe("F8");
     expect(normalizeShortcutString("a")).toBeNull();
+    expect(normalizeShortcutString("Shift+K")).toBeNull();
+    expect(normalizeShortcutString("Shift+Enter")).toBeNull();
     expect(normalizeShortcutString("Escape")).toBeNull();
     expect(normalizeShortcutString("F5")).toBeNull();
     expect(normalizeShortcutString("Mod+Q")).toBeNull();
+    expect(normalizeShortcutString("Ctrl+Q")).toBeNull();
     expect(normalizeShortcutString("Mod+H")).toBeNull();
+    expect(normalizeShortcutString("Mod+M")).toBeNull();
     expect(isValidShortcutBinding("Mod+K")).toBe(true);
     expect(isValidShortcutBinding("")).toBe(true);
     expect(isValidShortcutBinding("K")).toBe(false);
+    expect(isValidShortcutBinding("Shift+K")).toBe(false);
   });
 
   it("resolves overrides while preserving disabled actions and dropping invalid entries", () => {
@@ -124,6 +129,34 @@ describe("keymap engine", () => {
       )
     ).toEqual({ binding: null, reason: "modifier" });
 
+    // 纯 Shift 组合不得抢占文本框输入与查找栏上一项
+    expect(
+      eventToShortcutBinding(
+        { key: "K", code: "KeyK", metaKey: false, ctrlKey: false, altKey: false, shiftKey: true },
+        true
+      )
+    ).toEqual({ binding: null, reason: "modifier" });
+    expect(
+      eventToShortcutBinding(
+        { key: "Enter", code: "Enter", metaKey: false, ctrlKey: false, altKey: false, shiftKey: true },
+        false
+      )
+    ).toEqual({ binding: null, reason: "modifier" });
+
+    // 保留键跨平台对称拒绝（避免 Windows 录 Ctrl+H/M 或 macOS 录 Ctrl+Q 后静默回退）
+    expect(
+      eventToShortcutBinding(
+        { key: "h", code: "KeyH", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false },
+        false
+      )
+    ).toEqual({ binding: null, reason: "reserved" });
+    expect(
+      eventToShortcutBinding(
+        { key: "q", code: "KeyQ", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false },
+        true
+      )
+    ).toEqual({ binding: null, reason: "reserved" });
+
     expect(
       eventToShortcutBinding(
         { key: "q", code: "KeyQ", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false },
@@ -164,6 +197,12 @@ describe("keymap engine", () => {
         expect(parsed.label).toBe("Action");
         expect(parsed.shortcut).toBe(formatted);
       }
+    }
+    for (const punctBinding of ["Mod+[", "Mod+]", "Mod+;", "Mod+'", "Mod+\\", "Mod+`"]) {
+      const tooltip = withShortcutTooltip("Custom", punctBinding, true);
+      const parsed = parseTooltipContent(tooltip);
+      expect(parsed.label).toBe("Custom");
+      expect(parsed.shortcut).toBe(formatShortcutForTooltip(punctBinding, true));
     }
     expect(withShortcutTooltip("Action", "", true)).toBe("Action");
   });

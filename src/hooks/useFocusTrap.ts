@@ -173,7 +173,7 @@ export function useFocusTrap(
         return;
       }
 
-      if (e.key !== "Tab") return;
+      if (e.key !== "Tab" || e.ctrlKey || e.metaKey || e.altKey) return;
 
       const roots = getRoots();
       const focusables = getVisibleFocusableElements(roots);

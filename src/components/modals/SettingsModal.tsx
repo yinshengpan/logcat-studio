@@ -1,6 +1,6 @@
 /**
  * @file 全局设置弹窗组件（IntelliJ IDEA New UI 双栏布局）。
- * 左侧支持关键字实时检索与五大分类导航，右侧按分区渲染外观、工具链、配色、规则与媒体备份子模块；
+ * 左侧支持关键字实时检索与六大分类导航，右侧按分区渲染外观、工具链、配色、规则、快捷键与媒体备份子模块；
  * 集中管理草稿隔离编辑、未保存状态提示、应用不关闭（Apply）与快捷键保存逻辑。
  */
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -395,6 +395,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 t={t}
                 draft={draft}
                 setDraft={setDraft}
+                savedAdbPath={settings.adbPath}
                 adbPathResolved={adbPathResolved}
                 adbSourceResolved={adbSourceResolved}
               />

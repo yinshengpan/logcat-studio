@@ -895,31 +895,58 @@ fn is_anr_tag_pair(a: &str, b: &str) -> bool {
         || (b.eq_ignore_ascii_case("InputDispatcher") && is_anr_manager_tag(a))
 }
 
+/// 共享崩溃去重合并判定，供 [`collect_pane_crashes`] 与 [`count_pane_crashes`] 复用以保证角标与抽屉口径一致。
+fn should_merge_crash_fields(
+    prev_kind: crate::parser::CrashKind,
+    prev_ts: i64,
+    prev_pid: u32,
+    prev_tag: &str,
+    prev_pkg: &str,
+    entry: &LogEntry,
+    kind: crate::parser::CrashKind,
+) -> bool {
+    if prev_kind != kind {
+        return false;
+    }
+    let dt = (entry.timestamp_sec - prev_ts).abs();
+    match kind {
+        crate::parser::CrashKind::NativeCrash => {
+            dt <= 2
+                && (entry.pid == prev_pid
+                    || is_native_crash_merge_tag(&entry.tag)
+                    || is_native_crash_merge_tag(prev_tag))
+        }
+        crate::parser::CrashKind::Anr => {
+            dt <= 3
+                && (entry.pid == prev_pid
+                    || (!entry.package_name.is_empty() && entry.package_name == prev_pkg)
+                    || is_anr_tag_pair(prev_tag, &entry.tag))
+        }
+        crate::parser::CrashKind::JavaCrash => false,
+    }
+}
+
 /// 判断当前崩溃日志是否应与前一条已汇总的崩溃项合并去重。
 fn should_merge_crash_item(
     prev: &CrashSummaryItem,
     entry: &LogEntry,
     kind: crate::parser::CrashKind,
 ) -> bool {
-    if prev.kind != kind.as_str() {
-        return false;
-    }
-    let dt = (entry.timestamp_sec - prev.timestamp_sec).abs();
-    match kind {
-        crate::parser::CrashKind::NativeCrash => {
-            dt <= 2
-                && (entry.pid == prev.pid
-                    || is_native_crash_merge_tag(&entry.tag)
-                    || is_native_crash_merge_tag(&prev.tag))
-        }
-        crate::parser::CrashKind::Anr => {
-            dt <= 3
-                && (entry.pid == prev.pid
-                    || (!entry.package_name.is_empty() && entry.package_name == prev.package_name)
-                    || is_anr_tag_pair(&prev.tag, &entry.tag))
-        }
-        crate::parser::CrashKind::JavaCrash => false,
-    }
+    let prev_kind = match prev.kind.as_str() {
+        "java_crash" => crate::parser::CrashKind::JavaCrash,
+        "native_crash" => crate::parser::CrashKind::NativeCrash,
+        "anr" => crate::parser::CrashKind::Anr,
+        _ => return false,
+    };
+    should_merge_crash_fields(
+        prev_kind,
+        prev.timestamp_sec,
+        prev.pid,
+        &prev.tag,
+        &prev.package_name,
+        entry,
+        kind,
+    )
 }
 
 /// 将关联日志正文并入已有崩溃摘要项：避免重复追加相同文本，补全缺失包名并重新提炼摘要。
@@ -956,31 +983,9 @@ pub(super) fn count_pane_crashes(cache: &PaneCache, store: &StreamStore) -> usiz
         {
             let kind = crate::parser::detect_crash_kind(&entry.tag, entry.level, &entry.message)
                 .unwrap_or(crate::parser::CrashKind::JavaCrash);
-            let merge = if let Some(pk) = last_kind {
-                if pk != kind {
-                    false
-                } else {
-                    let dt = (entry.timestamp_sec - last_ts).abs();
-                    match kind {
-                        crate::parser::CrashKind::NativeCrash => {
-                            dt <= 2
-                                && (entry.pid == last_pid
-                                    || is_native_crash_merge_tag(&entry.tag)
-                                    || is_native_crash_merge_tag(last_tag))
-                        }
-                        crate::parser::CrashKind::Anr => {
-                            dt <= 3
-                                && (entry.pid == last_pid
-                                    || (!entry.package_name.is_empty()
-                                        && entry.package_name == last_pkg)
-                                    || is_anr_tag_pair(last_tag, &entry.tag))
-                        }
-                        crate::parser::CrashKind::JavaCrash => false,
-                    }
-                }
-            } else {
-                false
-            };
+            let merge = last_kind.is_some_and(|pk| {
+                should_merge_crash_fields(pk, last_ts, last_pid, last_tag, last_pkg, entry, kind)
+            });
             if merge {
                 if last_pkg.is_empty() && !entry.package_name.is_empty() {
                     last_pkg = &entry.package_name;

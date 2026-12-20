@@ -1,0 +1,45 @@
+# AGENTS.md — Logcat Studio 开发准则
+
+> Tauri v2 + Rust (2024 edition) + React 19 + TypeScript + Vite 8 桌面端 Android Logcat 与 Mars Xlog 查看器。
+
+## 按需查阅的深层不变量（Context Pointers）
+
+在修改对应目录前，**先读取**对应参考文档，避免返工：
+
+- 修改 `src/` 下任何前端代码、样式或测试前 → 读取 [docs/agent/frontend-invariants.md](docs/agent/frontend-invariants.md)
+- 修改 `src-tauri/src/` 下任何 Rust 代码或 Tauri 配置前 → 读取 [docs/agent/rust-invariants.md](docs/agent/rust-invariants.md)
+
+## 架构边界
+
+1. **单一 IPC 契约**：所有 `invoke` / `listen` 调用及 `@tauri-apps/api/(core|event)` 导入收敛在 `src/api/tauri.ts`（当前 48 个命令、4 个事件）；保持 `src/api/tauri.ts` **无顶层副作用**，以便 Node 环境下的 Vitest 安全导入依赖它的工具模块。
+2. **职责内聚**：新增逻辑优先复用既有 Hook 与工具模块；文件出现多职责耦合时及时拆分到 `src/hooks/`、`src/components/modals/settings/` 或 `src-tauri/src/session/`，保持单文件职责清晰。
+3. **样式分层**：CSS 按域维护在 `src/styles/tokens.css`、`layout.css`、`viewport.css`、`modals.css`；新增颜色一律使用 `tokens.css` 中同时定义在 `dark` 与 `light` 主题的语义变量。
+
+## 注释与文档规范（中文优先）
+
+- **前端（`.ts` / `.tsx` / `.css`）**：文件顶部保留简体中文 `/** @file ... */` 说明；导出的类型、接口、Hook、组件及非平凡函数补充简洁 `/** ... */` JSDoc（说明职责、契约与边界条件）。
+- **后端（`.rs`）**：每个模块顶部使用 `//!` 模块文档；公开结构体、命令及关键私有辅助函数紧贴目标项上方写 `///` 文档（保持文档注释与目标项之间无其他常量或无关定义插入）。
+- **注释内容原则**：解释 **为什么** 与不变量（锁顺序、ID 连续性、IME/捕获阶段守卫、哨兵上界），避免复述显而易见的代码；修改用户可见行为或目录结构时，同一变更内同步更新受影响的注释、`README.md` 与 `README.zh-CN.md`。
+
+## 跨层同步清单
+
+一次改动命中以下任一类别时，在**同一轮提交**内同步全部关联文件：
+
+| 变更类型 | 必须同步的位置 |
+| :--- | :--- |
+| 新增/修改 Tauri 命令或事件 | `src-tauri/src/session/*.rs`（或对应模块）→ `src-tauri/src/lib.rs`（`generate_handler!`）→ `src-tauri/src/models.rs`（`#[serde(rename_all = "camelCase")]`）→ `src/api/tauri.ts` → `src/types.ts` |
+| 新增/修改 `AppSettings` 字段 | `src/types.ts`（`AppSettings` & `DEFAULT_SETTINGS`）→ `src/utils/configBackup.ts`（加入白名单或显式 `sensitiveKey` 剥离 + 单测）→ `src/hooks/useWorkspacePersistence.ts`（需迁移时递增 `settingsVersion`）→ `src/components/modals/settings/*` |
+| 新增/修改可自定义快捷键 | `src/types.ts`（`ShortcutActionId`）→ `src/utils/keymap.ts` & `keymap.test.ts` → `src/components/modals/settings/SettingsKeymapSection.tsx` → `src/i18n.ts`（`en` & `zh`）→ 动态 Tooltip（`withShortcutTooltip(parseTooltipContent(...).label, ...)`）→ 若含新标点，同步更新 `GlobalTooltip.tsx` 的 `SHORTCUT_SUFFIX_RE` |
+| 新增/修改界面文案 | 同时更新 `src/i18n.ts` 的 `en` 与 `zh`（键名、类型、函数参数个数、非空约束由 `src/i18n.test.ts` 强制校验） |
+
+## 安全与 Git 守卫
+
+- **输入与资源边界**：外部参数进入 ADB、文件系统或外部编辑器前必须完成校验；读取文件前先校验 `metadata().len()`；Xlog 私钥与会话密钥使用 `Zeroizing` 包装，绝不写入日志或错误文案；导入配置 JSON 时继续由 `configBackup.ts` 剥离本机路径与命令模板。
+- **敏感文件与 Git 操作**：严禁读取、修改或暂存密钥、证书、`.env*`、`local.properties` 或 CI 配置；提交时仅按**显式文件路径**暂存（使用 `git add -- <paths>`），禁止 `git push`、`git tag`、强推或改写历史。
+
+## 完成定义（交付前必跑）
+
+- **前端改动**：`pnpm build`（`tsc && vite build`，严格模式 0 错误）与 `pnpm test`（`vitest run` 全部通过）。
+- **Rust 改动**：`cargo test --manifest-path src-tauri/Cargo.toml` 与 `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets`（0 警告）。
+- **测试要求**：新增纯函数逻辑或修复回归 Bug 时，同步补充或更新对应单测（`*.test.ts` 或 `#[cfg(test)]`）。
+- **打包安装（仅按需）**：`pnpm package:mac:install`（macOS）/ `pnpm package:win`（Windows）。

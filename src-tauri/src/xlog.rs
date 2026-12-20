@@ -341,6 +341,22 @@ fn find_log_start(buf: &[u8], start: usize, cancel_flag: Option<&AtomicBool>) ->
     first_single
 }
 
+/// 向输出缓冲追加诊断占位行并严格执行体积上限，避免畸形输入触发错误行内存放大。
+fn push_diagnostic_line(
+    out: &mut Vec<u8>,
+    args: std::fmt::Arguments<'_>,
+    max_bytes: usize,
+) -> Result<(), String> {
+    if out.len() >= max_bytes {
+        return Err("Decoded file exceeded maximum allowed size (256 MB)".to_string());
+    }
+    let _ = writeln!(out, "{args}");
+    if out.len() > max_bytes {
+        return Err("Decoded file exceeded maximum allowed size (256 MB)".to_string());
+    }
+    Ok(())
+}
+
 /// 解密并解压整份 Mars Xlog 二进制内容（支持取消令牌与块级成功/失败计数）。
 pub fn decode_xlog_bytes_cancellable(
     buf: &[u8],
@@ -371,14 +387,16 @@ pub fn decode_xlog_bytes_cancellable(
         }
         if !is_good_log_buffer(buf, offset, 1) {
             if let Some(next_start) = find_log_start(buf, offset + 1, cancel_flag) {
-                writeln!(
-                    out,
-                    "[F]decode error: skipped {} corrupted byte(s) between offset {} and {}",
-                    next_start - offset,
-                    offset,
-                    next_start
-                )
-                .ok();
+                push_diagnostic_line(
+                    &mut out,
+                    format_args!(
+                        "[F]decode error: skipped {} corrupted byte(s) between offset {} and {}",
+                        next_start - offset,
+                        offset,
+                        next_start
+                    ),
+                    MAX_DECODED_BYTES_PER_FILE,
+                )?;
                 offset = next_start;
                 continue;
             }
@@ -399,13 +417,15 @@ pub fn decode_xlog_bytes_cancellable(
         let payload = &buf[payload_start..payload_end];
 
         if seq != 0 && seq != 1 && last_seq != 0 && seq != last_seq.wrapping_add(1) {
-            writeln!(
-                out,
-                "[F]log seq:{}-{} is missing!",
-                last_seq.wrapping_add(1),
-                seq.wrapping_sub(1)
-            )
-            .ok();
+            push_diagnostic_line(
+                &mut out,
+                format_args!(
+                    "[F]log seq:{}-{} is missing!",
+                    last_seq.wrapping_add(1),
+                    seq.wrapping_sub(1)
+                ),
+                MAX_DECODED_BYTES_PER_FILE,
+            )?;
         }
         if seq != 0 {
             last_seq = seq;
@@ -457,7 +477,11 @@ pub fn decode_xlog_bytes_cancellable(
                     return Err(err);
                 }
                 failed_blocks += 1;
-                writeln!(out, "[F]decode error at seq {seq}: {err}").ok();
+                push_diagnostic_line(
+                    &mut out,
+                    format_args!("[F]decode error at seq {seq}: {err}"),
+                    MAX_DECODED_BYTES_PER_FILE,
+                )?;
             }
         }
 
@@ -766,7 +790,7 @@ pub async fn decode_xlog_files(
     let cancel_flag = state.register(&clean_job_id);
     let progress_job_id = clean_job_id.clone();
 
-    let res = tokio::task::spawn_blocking(move || {
+    let join_res = tokio::task::spawn_blocking(move || {
         let start = Instant::now();
         let src = PathBuf::from(input_path.trim());
         let dst = PathBuf::from(output_path.trim());
@@ -775,6 +799,13 @@ pub async fn decode_xlog_files(
         }
 
         if src.is_file() {
+            let valid_ext = dst
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("txt"));
+            if !valid_ext {
+                return Err("Output file path must end with .log or .txt".to_string());
+            }
             let file_name = src
                 .file_name()
                 .map(|s| s.to_string_lossy().to_string())
@@ -944,11 +975,11 @@ pub async fn decode_xlog_files(
             elapsed_ms: start.elapsed().as_millis() as u64,
         })
     })
-    .await
-    .map_err(|e| format!("Decode task failed: {e}"))?;
+    .await;
 
+    // 无论后台任务成功、返回业务错误还是 panic，均可靠移除 job_id 防止注册表泄漏
     state.remove(&clean_job_id);
-    res
+    join_res.map_err(|e| format!("Decode task failed: {e}"))?
 }
 
 /// 规范化待在系统文件管理器中定位的路径：
@@ -997,12 +1028,18 @@ fn normalize_reveal_path(raw: &str) -> String {
 }
 
 /// 在系统文件管理器（Finder / Explorer）中定位并高亮显示解密后的文件或目录。
+///
+/// 使用 `spawn_blocking` 避免同步外壳调用阻塞主 UI 线程。
 #[tauri::command]
-pub fn reveal_in_file_manager(app: AppHandle, path: String) -> Result<(), String> {
+pub async fn reveal_in_file_manager(app: AppHandle, path: String) -> Result<(), String> {
     let normalized = normalize_reveal_path(&path);
-    app.opener()
-        .reveal_item_in_dir(&normalized)
-        .map_err(|e| format!("Failed to reveal path: {e}"))
+    tokio::task::spawn_blocking(move || {
+        app.opener()
+            .reveal_item_in_dir(&normalized)
+            .map_err(|e| format!("Failed to reveal path: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Reveal task failed: {e}"))?
 }
 
 #[cfg(test)]
@@ -1324,5 +1361,13 @@ mod tests {
         let files = collect_xlog_files(&root, true);
         let _ = fs::remove_dir_all(&root);
         assert!(files.is_empty());
+    }
+
+    #[test]
+    fn test_push_diagnostic_line_enforces_max_bytes() {
+        let mut out = Vec::new();
+        assert!(push_diagnostic_line(&mut out, format_args!("hello"), 16).is_ok());
+        assert!(push_diagnostic_line(&mut out, format_args!("123456789012"), 16).is_err());
+        assert!(push_diagnostic_line(&mut out, format_args!("x"), 16).is_err());
     }
 }

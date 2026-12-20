@@ -102,7 +102,7 @@ export function isNoMappingError(err: unknown): boolean {
 // A. 窗口与诊断（src-tauri/src/lib.rs）
 // ---------------------------------------------------------------------------
 
-/** 上报前端未捕获异常到后端日志文件 */
+/** 上报前端未捕获异常到后端标准错误输出（stderr） */
 export function reportFrontendError(message: string): Promise<void> {
   return invoke<void>("report_frontend_error", { message });
 }

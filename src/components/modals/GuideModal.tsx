@@ -16,9 +16,7 @@ import { GitHubIcon } from "../Icons";
 interface CoreShortcutItem {
   id: string;
   desc: string;
-  actionId?: ShortcutActionId;
-  macFallback?: string[][];
-  winFallback?: string[][];
+  actionId: ShortcutActionId;
 }
 
 function renderKeyCombos(combos: string[][], isMacPlatform: boolean) {
@@ -291,20 +289,14 @@ export const GuideModal: React.FC<GuideModalProps> = ({
             <div className="guide-shortcut-group">
               <div className="guide-shortcut-grid">
                 {coreShortcuts.map((item) => {
-                  const binding = item.actionId ? keymap[item.actionId] : "";
+                  const binding = keymap[item.actionId];
                   const caps = binding ? formatShortcutCaps(binding, isMacView) : [];
-                  const combos =
-                    caps.length > 0
-                      ? [caps]
-                      : isMacView
-                      ? item.macFallback ?? []
-                      : item.winFallback ?? [];
 
                   return (
                     <div key={item.id} className="guide-shortcut-row">
                       <span className="guide-shortcut-desc">{item.desc}</span>
-                      {combos.length > 0 ? (
-                        renderKeyCombos(combos, isMacView)
+                      {caps.length > 0 ? (
+                        renderKeyCombos([caps], isMacView)
                       ) : (
                         <span className="settings-keymap-unassigned">{t.keymapUnassigned}</span>
                       )}

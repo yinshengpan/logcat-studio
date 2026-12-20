@@ -13,6 +13,7 @@ import {
   formatShortcutCaps,
   formatShortcutForTooltip,
   resolveKeymap,
+  SHORTCUT_ACTION_IDS,
   SHORTCUT_GROUPS,
   type ShortcutGroupId,
 } from "../../../utils/keymap";
@@ -107,8 +108,8 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
 
   const resolvedKeymap = useMemo(() => resolveKeymap(draft.keymap), [draft.keymap]);
   const hasAnyOverride = useMemo(
-    () => Boolean(draft.keymap && Object.keys(draft.keymap).length > 0),
-    [draft.keymap]
+    () => SHORTCUT_ACTION_IDS.some((id) => resolvedKeymap[id] !== DEFAULT_KEYMAP[id]),
+    [resolvedKeymap]
   );
 
   // 同步录制态给 SettingsModal，避免录制期间 Esc / Cmd+Enter 误关闭或保存弹窗
@@ -451,10 +452,25 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
                           aria-label={t.keymapResetItem}
                           disabled={!isModified}
                           onClick={() => {
+                            const defaultBinding = DEFAULT_KEYMAP[actionId];
+                            const conflict = findShortcutConflict(
+                              resolvedKeymap,
+                              actionId,
+                              defaultBinding,
+                              IS_MAC
+                            );
                             setRecordingAction(null);
-                            setPendingConflict(null);
                             setErrorState(null);
-                            updateActionBinding(actionId, DEFAULT_KEYMAP[actionId]);
+                            if (conflict) {
+                              setPendingConflict({
+                                actionId,
+                                binding: defaultBinding,
+                                conflictWith: conflict,
+                              });
+                              return;
+                            }
+                            setPendingConflict(null);
+                            updateActionBinding(actionId, defaultBinding);
                           }}
                         >
                           <RotateCcw size={12} aria-hidden="true" />

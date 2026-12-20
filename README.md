@@ -56,7 +56,7 @@ Download the latest installer from the [**Releases**](https://github.com/yinshen
 
 ## Features
 
-- **IntelliJ IDEA New UI & two-column settings**: follows system / dark / light themes, Chinese / English UI, and a left-nav + right-form settings dialog (Appearance, Tools & ADB, Log Colors, Folding & Highlight Rules, Media). Config can be imported / exported as JSON (secrets such as private keys are stripped automatically).
+- **IntelliJ IDEA New UI & two-column settings**: follows system / dark / light themes, Chinese / English UI, and a left-nav + right-form settings dialog (Appearance, Tools & ADB, Log Colors, Folding & Highlight Rules, Keymap, Media). Config can be imported / exported as JSON (secrets such as private keys are stripped automatically).
 - **1:1 Android Studio Logcat query syntax**: a two-layer semantic-highlighting input, `Ctrl+Space` smart completion, favorites and history. Supports `package:`, `tag:`, `message:`, `line:`, `process:`, `level:`, `age:`, `from:` / `to:`, `is:`, `pid:`, `tid:`, `buffer:`, `name:"..."` and the operators `&` / `|` / `()` / `-` / `=:` / `~:`. Includes the built-in `package:mine` and custom package aliases (wildcards supported, `applicationId` auto-detected from `build.gradle(.kts)`). Clicking an alias chip or the foreground-app button replaces the previous positive `package:` condition and keeps your other filters.
 - **Zero-config bundled ADB (macOS & Windows)**: reuses the `adb` from your Android SDK / `PATH` first, and falls back to the bundled official trimmed `platform-tools`. Shares port `5037` with Android Studio so they coexist. Also supports Wi-Fi ADB pairing (`adb pair` / `adb connect`) and mDNS discovery.
 - **Tabs, recursive split panes & timeline sync**: middle-click to close tabs, double-click empty space to create one (Windows/Linux; macOS preserves native title-bar zoom), drag to reorder, double-click to rename. Unlimited horizontal / vertical recursive splits with draggable ratios and **split timeline sync** to align timestamps across devices or filtered views.
@@ -111,7 +111,7 @@ The backend (`src-tauri/src/adb.rs`) resolves a usable `adb` in this order:
 
 ## Keyboard Shortcuts
 
-On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); on Windows / Linux use `Ctrl`:
+On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); on Windows / Linux use `Ctrl`. All common bindings can be customized or searched in **Settings → Keymap**:
 
 | macOS | Windows / Linux | Action |
 | --- | --- | --- |
@@ -158,9 +158,9 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   ├── LogDetailDrawer.tsx           # Single-line details and JSON inspector
 │   │   ├── DeviceSelector.tsx            # Device and offline-file selector with keyboard navigation
 │   │   ├── GlobalTooltip.tsx             # Global custom tooltip (with tests)
-│   │   └── modals/                       # Settings (+ settings/ 5 section components), PackageAliases,
+│   │   └── modals/                       # Settings (+ settings/ 6 section components incl. Keymap), PackageAliases,
 │   │                                     # ModifyViews, WifiAdb, XlogDecode, Screenshot, JsonViewer, Guide, Confirm
-│   ├── utils/                            # querySyntax, formatters, aliases, splitTree, findHighlight,
+│   ├── utils/                            # querySyntax, keymap, formatters, aliases, splitTree, findHighlight,
 │   │                                     # configBackup, xlogProfiles, updateCheck, clipboard, stackLink, platform
 │   ├── styles/                           # intellij-new-ui.css barrel importing tokens, layout, viewport, modals
 │   ├── App.tsx                           # Tabs, modal orchestration, drag-and-drop open, topbar & status bar

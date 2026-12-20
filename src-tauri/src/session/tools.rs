@@ -15,13 +15,13 @@ pub struct MappingStats {
     pub methods: usize,
 }
 
+/// 最大允许加载的 R8/ProGuard `mapping.txt` 文件体积（256 MB）。
+const MAX_MAPPING_FILE_BYTES: u64 = 256 * 1024 * 1024;
+
 /// 加载（或当 `path` 为空时清空）用于反混淆的 R8/ProGuard `mapping.txt` 文件。
 ///
 /// 文件读取与解析放在阻塞线程池中执行，避免大体积 mapping 文件阻塞 Tokio 异步调度器；
 /// 若解析后类映射数量为 0，则返回错误以避免静默覆盖已有映射。
-/// 最大允许加载的 R8/ProGuard `mapping.txt` 文件体积（256 MB）。
-const MAX_MAPPING_FILE_BYTES: u64 = 256 * 1024 * 1024;
-
 #[tauri::command]
 pub async fn load_mapping_file(
     state: tauri::State<'_, AppState>,
@@ -124,13 +124,8 @@ pub(super) async fn prune_orphan_live_streams_with_grace(state: &AppState, grace
         }
     }
 
-    // 释放 streams 锁后再触发取消信号，避免在持锁期间阻塞或发生锁顺序反转
-    for s in to_stop {
-        let mut guard = s.lock().await;
-        if let Some(tx) = guard.cancel_tx.take() {
-            let _ = tx.send(true);
-        }
-    }
+    // 释放 streams 锁后再触发取消并等待旧句柄退出，避免持锁阻塞或产生过期事件
+    stream::stop_stream_stores(to_stop).await;
 }
 
 /// 释放指定的窗格缓存，并停止不再被任何剩余窗格引用的实时日志流采集任务。
@@ -179,7 +174,24 @@ pub(super) fn is_blocked_editor_shell(program: &str) -> bool {
             | "cscript.exe"
             | "mshta"
             | "mshta.exe"
+            | "python"
+            | "python3"
+            | "python.exe"
+            | "pythonw.exe"
+            | "node"
+            | "node.exe"
+            | "perl"
+            | "ruby"
+            | "env"
+            | "open"
+            | "rundll32.exe"
+            | "wsl.exe"
     )
+}
+
+/// 校验编辑器命令模板首个 token 是否安全（禁止将 `{file}` 占位符直接作为待执行程序）。
+pub(super) fn is_safe_editor_template_program(raw_first_token: &str) -> bool {
+    !raw_first_token.contains("{file}") && !raw_first_token.contains("{line}")
 }
 
 /// 为 Windows `cmd.exe /D /S /C` 构造单层外引号包裹的原始命令行，并拒绝含 `cmd.exe` 逃逸/注入字符的参数。
@@ -311,6 +323,9 @@ pub async fn open_in_external_editor(
     let tokens = parse_command_args(template);
     if tokens.is_empty() {
         return Ok(false);
+    }
+    if !is_safe_editor_template_program(&tokens[0]) {
+        return Err("Editor command executable cannot contain {file} or {line} placeholders".to_string());
     }
 
     let mut args: Vec<String> = tokens
@@ -567,6 +582,12 @@ mod tests {
         assert!(build_windows_cmd_raw_arg("code.cmd", &["foo\nbar".to_string()]).is_err());
         assert!(is_blocked_editor_shell("sh"));
         assert!(is_blocked_editor_shell("powershell.exe"));
+        assert!(is_blocked_editor_shell("python3"));
+        assert!(is_blocked_editor_shell("node"));
+        assert!(is_blocked_editor_shell("open"));
+        assert!(is_blocked_editor_shell("wsl.exe"));
+        assert!(!is_safe_editor_template_program("{file}"));
+        assert!(is_safe_editor_template_program("code"));
         assert!(!is_blocked_editor_shell("code"));
         assert!(!is_blocked_editor_shell("studio"));
     }

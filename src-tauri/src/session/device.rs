@@ -7,6 +7,7 @@ use super::*;
 
 /// 返回给前端的 ADB 生效状态（路径 + 精确来源分类）。
 #[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AdbStatusPayload {
     pub path: Option<String>,
     pub source: Option<AdbSource>,
@@ -87,13 +88,8 @@ pub async fn set_adb_path(
             }
         }
 
-        // 在释放 streams 锁后再触发取消信号，避免持锁期间发生锁顺序反转
-        for s in to_stop {
-            let mut guard = s.lock().await;
-            if let Some(tx) = guard.cancel_tx.take() {
-                let _ = tx.send(true);
-            }
-        }
+        // 在释放 streams 锁后再触发取消并等待旧句柄退出，避免旧 reader/tracker 发射过期事件
+        stream::stop_stream_stores(to_stop).await;
 
         if !affected_keys.is_empty() {
             let mut caches = state.pane_caches.lock().await;
@@ -214,10 +210,7 @@ pub async fn restart_device_stream(
     let stream_key = format!("live:{}:{}", serial, norm.join(","));
 
     if let Some(old) = state.streams.lock().await.remove(&stream_key) {
-        let mut guard = old.lock().await;
-        if let Some(tx) = guard.cancel_tx.take() {
-            let _ = tx.send(true);
-        }
+        stream::stop_stream_stores(vec![old]).await;
     }
     {
         let mut caches = state.pane_caches.lock().await;

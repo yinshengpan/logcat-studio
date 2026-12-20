@@ -255,28 +255,39 @@ fn select_ascii_pull_temp_dir() -> PathBuf {
 
 /// 在应用退出时同步清理所有活跃录屏会话：发送 SIGINT、杀子进程、还原 `show_touches` 并删除临时 MP4。
 pub fn cleanup_screen_records_on_exit(state: &AppState) {
-    let sessions: Vec<(String, ScreenRecordSession)> = match state.screen_records.try_lock() {
+    let sessions: Vec<(String, Arc<Mutex<ScreenRecordSession>>)> = match state.screen_records.try_lock() {
         Ok(mut recs) => recs.drain().collect(),
         Err(_) => return,
     };
     if sessions.is_empty() {
         return;
     }
-    let custom = state
-        .custom_adb_path
+    // 优先读取已解析缓存，避免退出路径重新扫描文件系统
+    let adb = state
+        .resolved_adb_cache
         .try_read()
         .ok()
-        .and_then(|g| g.clone());
-    let resource_dir = state
-        .resource_dir
-        .try_read()
-        .ok()
-        .and_then(|g| g.clone());
-    let adb = resolve_adb_path_with_resource(custom.as_deref(), resource_dir.as_deref());
+        .and_then(|g| g.as_ref().map(|r| r.path.clone()))
+        .or_else(|| {
+            let custom = state
+                .custom_adb_path
+                .try_read()
+                .ok()
+                .and_then(|g| g.clone());
+            let resource_dir = state
+                .resource_dir
+                .try_read()
+                .ok()
+                .and_then(|g| g.clone());
+            resolve_adb_path_with_resource(custom.as_deref(), resource_dir.as_deref())
+        });
 
     let mut had_active_child = false;
     let mut remote_cleanups: Vec<(String, String)> = Vec::new();
-    for (serial, mut session) in sessions {
+    for (serial, session_arc) in sessions {
+        let Ok(mut session) = session_arc.try_lock() else {
+            continue;
+        };
         if let Some(mut child) = session.child.take() {
             had_active_child = true;
             if let Some(ref adb_path) = adb {
@@ -300,7 +311,7 @@ pub fn cleanup_screen_records_on_exit(state: &AppState) {
                 &["-s", &serial, "shell", "settings", "put", "system", "show_touches", &orig],
             );
         }
-        remote_cleanups.push((serial, session.remote_path));
+        remote_cleanups.push((serial, session.remote_path.clone()));
     }
 
     if let Some(ref adb_path) = adb {
@@ -313,8 +324,13 @@ pub fn cleanup_screen_records_on_exit(state: &AppState) {
     }
 }
 
+/// 单调递增的录屏文件名序号，防止同一毫秒内重复启动撞名。
+static RECORD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// 在指定设备上启动后台 `screenrecord` 录屏进程，支持可选分辨率、码率与显示触摸点。
 ///
+/// 通过原子占位机制拒绝同一设备的并发重复启动，并在 `show_touches` 修改与子进程健康检查期间
+/// 持有单设备会话锁，避免覆盖已有录屏或导致 `show_touches` 永久残留开启状态。
 /// 注意：部分设备系统对单次 `screenrecord` 存在约 3 分钟的默认时长限制；调用 `finish_screen_record` / `stop_screen_record` 结束并拉取文件。
 #[tauri::command]
 pub async fn start_screen_record(
@@ -332,11 +348,27 @@ pub async fn start_screen_record(
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
 
-    // 若同一设备已有残留录屏会话，先终止并清理，避免设备端进程泄漏与覆盖句柄
-    let prev = state.screen_records.lock().await.remove(&serial);
-    if let Some(mut old) = prev {
-        finalize_device_recording(&adb, &serial, &mut old).await;
-        let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &old.remote_path]).await;
+    // 每场录屏分配唯一设备端文件名，避免同毫秒启停撞名或误删新会话文件
+    let seq = RECORD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let remote_path = format!(
+        "/sdcard/logcat_studio_rec_{}_{}_{}.mp4",
+        std::process::id(),
+        chrono::Utc::now().timestamp_millis(),
+        seq
+    );
+    let session_arc = Arc::new(Mutex::new(ScreenRecordSession {
+        remote_path: remote_path.clone(),
+        restore_show_touches: None,
+        child: None,
+    }));
+    // 先取得单设备会话锁再占位写入 map，确保并发 finish/stop 会等待初始化完成后再执行
+    let mut session_guard = session_arc.clone().lock_owned().await;
+    {
+        let mut recs = state.screen_records.lock().await;
+        if recs.contains_key(&serial) {
+            return Err("A recording is already active for this device".to_string());
+        }
+        recs.insert(serial.clone(), session_arc.clone());
     }
 
     let mut restore_show_touches = None;
@@ -352,7 +384,6 @@ pub async fn start_screen_record(
         }
     }
 
-    let remote_path = "/sdcard/logcat_studio_recording.mp4".to_string();
     let mut cmd = Command::new(&adb);
     cmd.args(["-s", &serial, "shell", "screenrecord"]);
     if let Some(sz) = size.as_deref().map(str::trim).filter(|s| !s.is_empty())
@@ -371,9 +402,28 @@ pub async fn start_screen_record(
         .stderr(Stdio::null())
         .kill_on_drop(true);
     configure_background_command(&mut cmd);
-    let mut child = cmd
+
+    let spawn_res = cmd
         .spawn()
-        .map_err(|e| format!("Failed to start screenrecord: {e}"))?;
+        .map_err(|e| format!("Failed to start screenrecord: {e}"));
+    let mut child = match spawn_res {
+        Ok(c) => c,
+        Err(err) => {
+            if let Some(orig) = restore_show_touches.take() {
+                let _ = run_adb_capture(
+                    &adb,
+                    &["-s", &serial, "shell", "settings", "put", "system", "show_touches", &orig],
+                )
+                .await;
+            }
+            drop(session_guard);
+            let mut recs = state.screen_records.lock().await;
+            if recs.get(&serial).is_some_and(|cur| Arc::ptr_eq(cur, &session_arc)) {
+                recs.remove(&serial);
+            }
+            return Err(err);
+        }
+    };
 
     // 短暂检查子进程是否立即退出（如设备不支持该分辨率/码率）
     tokio::time::sleep(Duration::from_millis(120)).await;
@@ -385,21 +435,39 @@ pub async fn start_screen_record(
             )
             .await;
         }
+        drop(session_guard);
+        let mut recs = state.screen_records.lock().await;
+        if recs.get(&serial).is_some_and(|cur| Arc::ptr_eq(cur, &session_arc)) {
+            recs.remove(&serial);
+        }
         return Err(format!("screenrecord exited immediately ({status})"));
     }
 
-    state.screen_records.lock().await.insert(
-        serial,
-        ScreenRecordSession {
-            remote_path,
-            restore_show_touches,
-            child: Some(child),
-        },
-    );
+    session_guard.restore_show_touches = restore_show_touches;
+    session_guard.child = Some(child);
+    drop(session_guard);
+    Ok(())
+}
+
+/// 校验录屏本地保存路径：拒绝 `-` 开头的选项注入并强制 `.mp4` 扩展名。
+fn validate_recording_save_path(target: &str) -> Result<(), String> {
+    if target.starts_with('-') {
+        return Err("Invalid recording save path: cannot start with '-'".to_string());
+    }
+    let has_mp4_ext = std::path::Path::new(target)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
+    if !has_mp4_ext {
+        return Err("Recording save path must end with .mp4".to_string());
+    }
     Ok(())
 }
 
 /// 立即终止设备端 `screenrecord` 并还原 `show_touches`，但保留设备端临时 MP4 以便在保存对话框确认后再拉取。
+///
+/// 保持会话句柄留在 `screen_records` 映射中并仅锁定单设备 `Arc`，确保并发 `stop_screen_record`
+/// 可顺序等待封尾完成，而不会误报“无活跃录屏”或误删新启动的录屏文件。
 #[tauri::command]
 pub async fn finish_screen_record(
     state: tauri::State<'_, AppState>,
@@ -412,24 +480,12 @@ pub async fn finish_screen_record(
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
-    let session_opt = state.screen_records.lock().await.remove(&serial);
-    let Some(mut session) = session_opt else {
+    let session_arc = state.screen_records.lock().await.get(&serial).cloned();
+    let Some(session_arc) = session_arc else {
         return Ok(());
     };
+    let mut session = session_arc.lock().await;
     finalize_device_recording(&adb, &serial, &mut session).await;
-
-    let remote_to_remove = {
-        let mut guard = state.screen_records.lock().await;
-        if let std::collections::hash_map::Entry::Vacant(slot) = guard.entry(serial.clone()) {
-            slot.insert(session);
-            None
-        } else {
-            Some(session.remote_path)
-        }
-    };
-    if let Some(remote_path) = remote_to_remove {
-        let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &remote_path]).await;
-    }
     Ok(())
 }
 
@@ -443,22 +499,30 @@ pub async fn stop_screen_record(
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }
+    let target_opt = save_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(target) = target_opt {
+        validate_recording_save_path(target)?;
+    }
     let adb = state
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
-    let session_opt = state.screen_records.lock().await.remove(&serial);
-    let Some(mut session) = session_opt else {
-        if save_path.as_deref().map(str::trim).is_none_or(str::is_empty) {
+    let session_arc_opt = state.screen_records.lock().await.remove(&serial);
+    let Some(session_arc) = session_arc_opt else {
+        if target_opt.is_none() {
             return Ok(());
         }
         return Err("No active recording for device".to_string());
     };
 
-    // 若尚未通过 finish_screen_record 停录，则在此执行 SIGINT 封尾与设置还原（已停录时为空操作）
+    // 若 finish_screen_record 正在封尾，此处等待其释放锁后再读取 remote_path 并拉取
+    let mut session = session_arc.lock().await;
     finalize_device_recording(&adb, &serial, &mut session).await;
 
-    let pull_res = if let Some(target) = save_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let pull_res = if let Some(target) = target_opt {
         match run_adb_capture_timeout(
             &adb,
             &["-s", &serial, "pull", &session.remote_path, target],
@@ -510,6 +574,15 @@ pub async fn stop_screen_record(
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn test_validate_recording_save_path() {
+        assert!(validate_recording_save_path("/tmp/demo.mp4").is_ok());
+        assert!(validate_recording_save_path(r"C:\out\DEMO.MP4").is_ok());
+        assert!(validate_recording_save_path("-x.mp4").is_err());
+        assert!(validate_recording_save_path("/tmp/demo.txt").is_err());
+        assert!(validate_recording_save_path("/tmp/demo").is_err());
+    }
 
     #[test]
     fn test_select_ascii_pull_temp_dir_prefers_ascii_default() {

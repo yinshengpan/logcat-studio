@@ -125,6 +125,7 @@ export function App() {
   const [paneSelections, setPaneSelections] = useState<Record<string, SelectionInfo | null>>({});
   const [paneRecordings, setPaneRecordings] = useState<Record<string, number | null>>({});
   const [tabCtxMenu, setTabCtxMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
+  const tabCtxMenuRef = useRef<HTMLDivElement>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     window.matchMedia("(prefers-color-scheme: dark)").matches
@@ -268,9 +269,15 @@ export function App() {
     Boolean(jsonModalText) ||
     retraceModalText !== null;
 
-  // 点击外部或按 Esc 关闭标签页右键菜单
+  // 点击外部或按 Esc 关闭标签页右键菜单，打开时自动聚焦首个可用菜单项
   useEffect(() => {
     if (!tabCtxMenu) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const first = tabCtxMenuRef.current?.querySelector<HTMLElement>(
+        '[role="menuitem"]:not([aria-disabled="true"])'
+      );
+      first?.focus({ preventScroll: true });
+    });
     const close = () => setTabCtxMenu(null);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -281,10 +288,39 @@ export function App() {
     window.addEventListener("mousedown", close);
     window.addEventListener("keydown", onKey);
     return () => {
+      window.cancelAnimationFrame(rafId);
       window.removeEventListener("mousedown", close);
       window.removeEventListener("keydown", onKey);
     };
   }, [tabCtxMenu]);
+
+  const handleTabCtxMenuKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(
+      e.currentTarget.querySelectorAll<HTMLElement>(
+        '[role="menuitem"]:not([aria-disabled="true"])'
+      )
+    );
+    if (items.length === 0) return;
+    const cur = items.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(cur + 1) % items.length].focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(cur - 1 + items.length) % items.length].focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0].focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1].focus();
+    } else if (e.key === "Enter" || e.key === " ") {
+      if (cur >= 0) {
+        e.preventDefault();
+        items[cur].click();
+      }
+    }
+  }, []);
 
   // 监听操作系统浅色/深色主题变化，以支持 themeMode === "system" 自动切换
   useEffect(() => {
@@ -561,7 +597,7 @@ export function App() {
     setRetraceModalText(null);
   }, []);
 
-  const handleOpenSettingsModal = useCallback(() => {
+  const handleOpenSettings = useCallback(() => {
     setSettingsInitialSection("appearance");
     setShowSettingsModal(true);
   }, []);
@@ -581,7 +617,7 @@ export function App() {
     closeSplitPane,
     splitPane,
     updatePane,
-    onOpenSettings: handleOpenSettingsModal,
+    onOpenSettings: handleOpenSettings,
   });
 
   /** 将查询语句写入最近历史（最多保留 50 条），并支持从 `name:` 提取展示名称或切换收藏星标 */
@@ -635,10 +671,6 @@ export function App() {
   }, []);
   const handleAddFoldRule = useCallback((rule: FoldRule) => {
     setFoldRules((prev) => [...prev, rule]);
-  }, []);
-  const handleOpenSettings = useCallback(() => {
-    setSettingsInitialSection("appearance");
-    setShowSettingsModal(true);
   }, []);
   const handleOpenKeymapFromGuide = useCallback(() => {
     setShowGuideModal(false);
@@ -1219,14 +1251,16 @@ export function App() {
       {/* 底部状态栏（显示 ADB 状态、在线设备数、R8 Mapping 及当前聚焦窗格日志统计） */}
       <div className="app-statusbar">
         <div className="status-group">
-          <span
+          <button
+            type="button"
             className="status-action"
             title={settingsTooltip}
+            aria-label={settingsTooltip}
             onClick={handleOpenSettings}
           >
-            <span className={`status-dot ${adbPathResolved ? "ok" : "err"}`} />
+            <span className={`status-dot ${adbPathResolved ? "ok" : "err"}`} aria-hidden="true" />
             {adbPathResolved ? t.adbReady : t.adbNotFound}
-          </span>
+          </button>
           <span>
             {t.devicesOnline(devices.filter((d) => !d.isOfflineFile && d.state === "device").length)}
           </span>
@@ -1240,7 +1274,7 @@ export function App() {
             const mm = String(Math.floor(recSec / 60)).padStart(2, "0");
             const ss = String(recSec % 60).padStart(2, "0");
             return (
-              <span style={{ color: "#f75464", fontWeight: 600 }} className="mono">
+              <span style={{ color: "var(--marker-error)", fontWeight: 600 }} className="mono">
                 ● {t.recordingBadge(`${mm}:${ss}`)}
               </span>
             );
@@ -1261,10 +1295,12 @@ export function App() {
                   activeStats.totalBuffered.toLocaleString()
                 )}
               </span>
-              <span
+              <button
+                type="button"
                 className="status-action"
-                style={{ color: "#f75464" }}
+                style={{ color: "var(--marker-error)" }}
                 title={t.statusClickFilterTip("E+")}
+                aria-label={t.statusClickFilterTip("E+")}
                 onClick={() =>
                   activePane &&
                   updatePane(activePane.id, {
@@ -1273,11 +1309,13 @@ export function App() {
                 }
               >
                 E: {activeStats.errorCount}
-              </span>
-              <span
+              </button>
+              <button
+                type="button"
                 className="status-action"
                 style={{ color: "var(--marker-warn)" }}
                 title={t.statusClickFilterTip("W+")}
+                aria-label={t.statusClickFilterTip("W+")}
                 onClick={() =>
                   activePane &&
                   updatePane(activePane.id, {
@@ -1286,15 +1324,18 @@ export function App() {
                 }
               >
                 W: {activeStats.warnCount}
-              </span>
+              </button>
               <span>
                 {t.bufferStats(formatBytes(activeStats.bufferBytes), settings.maxBufferMb)}
               </span>
             </>
           )}
           <span>{t.themeStatus(themeModeLabel)}</span>
-          <span
+          <button
+            type="button"
+            className="status-action"
             title={t.langToggleTitle}
+            aria-label={t.langToggleTitle}
             onClick={() =>
               setSettings((s) => ({
                 ...s,
@@ -1302,7 +1343,6 @@ export function App() {
               }))
             }
             style={{
-              cursor: "pointer",
               padding: "1px 6px",
               borderRadius: 4,
               background: "var(--bg-pill)",
@@ -1312,7 +1352,7 @@ export function App() {
             }}
           >
             {resolvedLang === "zh" ? "中文" : "EN"}
-          </span>
+          </button>
         </div>
       </div>
 
@@ -1430,8 +1470,14 @@ export function App() {
         const idx = tabs.findIndex((x) => x.id === tabCtxMenu.tabId);
         const targetTab = tabs[idx];
         if (!targetTab) return null;
+        const canCloseTab = tabs.length > 1;
+        const canCloseRight = idx < tabs.length - 1;
         return (
           <div
+            ref={tabCtxMenuRef}
+            role="menu"
+            tabIndex={-1}
+            aria-label={getTabDisplayTitle(targetTab)}
             className="popup-menu"
             style={{
               left: Math.min(tabCtxMenu.x, window.innerWidth - 200),
@@ -1439,8 +1485,11 @@ export function App() {
               width: 190,
             }}
             onMouseDown={(e) => e.stopPropagation()}
+            onKeyDown={handleTabCtxMenuKeyDown}
           >
             <div
+              role="menuitem"
+              tabIndex={-1}
               className="popup-item"
               onClick={() => {
                 setEditingTabId(targetTab.id);
@@ -1451,6 +1500,8 @@ export function App() {
               {t.tabCtxRename}
             </div>
             <div
+              role="menuitem"
+              tabIndex={-1}
               className="popup-item"
               onClick={() => {
                 duplicateTab(targetTab.id);
@@ -1459,10 +1510,14 @@ export function App() {
             >
               {t.tabCtxDuplicate}
             </div>
-            <div className="popup-divider" />
+            <div role="separator" className="popup-divider" />
             <div
-              className={`popup-item ${tabs.length <= 1 ? "disabled" : ""}`}
+              role="menuitem"
+              tabIndex={-1}
+              aria-disabled={!canCloseTab || undefined}
+              className={`popup-item ${!canCloseTab ? "disabled" : ""}`}
               onClick={() => {
+                if (!canCloseTab) return;
                 closeTab(targetTab.id);
                 setTabCtxMenu(null);
               }}
@@ -1470,8 +1525,12 @@ export function App() {
               {t.tabCtxClose}
             </div>
             <div
-              className={`popup-item ${tabs.length <= 1 ? "disabled" : ""}`}
+              role="menuitem"
+              tabIndex={-1}
+              aria-disabled={!canCloseTab || undefined}
+              className={`popup-item ${!canCloseTab ? "disabled" : ""}`}
               onClick={() => {
+                if (!canCloseTab) return;
                 closeOtherTabs(targetTab.id);
                 setTabCtxMenu(null);
               }}
@@ -1479,8 +1538,12 @@ export function App() {
               {t.tabCtxCloseOthers}
             </div>
             <div
-              className={`popup-item ${idx >= tabs.length - 1 ? "disabled" : ""}`}
+              role="menuitem"
+              tabIndex={-1}
+              aria-disabled={!canCloseRight || undefined}
+              className={`popup-item ${!canCloseRight ? "disabled" : ""}`}
               onClick={() => {
+                if (!canCloseRight) return;
                 closeTabsToRight(targetTab.id);
                 setTabCtxMenu(null);
               }}

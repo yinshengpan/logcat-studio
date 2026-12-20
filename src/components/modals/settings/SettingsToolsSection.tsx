@@ -21,6 +21,7 @@ export interface SettingsToolsSectionProps {
   t: I18nMessages;
   draft: AppSettings;
   setDraft: React.Dispatch<React.SetStateAction<AppSettings>>;
+  savedAdbPath: string;
   adbPathResolved: string | null;
   adbSourceResolved: AdbSource | null;
 }
@@ -29,6 +30,7 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
   t,
   draft,
   setDraft,
+  savedAdbPath,
   adbPathResolved,
   adbSourceResolved,
 }) => {
@@ -66,9 +68,13 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
     }
   };
 
-  // 优先使用后端精确上报的来源分类（草稿手动填写了自定义路径时立即显示“手动指定”）
+  // 仅当用户修改了尚未保存的自定义路径时预览“手动指定”；否则以后端精确上报的来源分类为准
+  // （避免非法文件名被后端回退至系统/内置 ADB 后仍误显示“手动指定”）。
   const adbSourceBadge = useMemo(() => {
-    if (draft.adbPath.trim()) return t.settingsAdbSourceCustom;
+    const draftTrim = draft.adbPath.trim();
+    if (draftTrim && draftTrim !== savedAdbPath.trim()) {
+      return t.settingsAdbSourceCustom;
+    }
     if (!adbPathResolved) return null;
     if (adbSourceResolved === "bundled") return t.settingsAdbSourceBundled;
     if (adbSourceResolved === "system") return t.settingsAdbSourceSystem;
@@ -76,6 +82,7 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
     return null;
   }, [
     draft.adbPath,
+    savedAdbPath,
     adbPathResolved,
     adbSourceResolved,
     t.settingsAdbSourceCustom,

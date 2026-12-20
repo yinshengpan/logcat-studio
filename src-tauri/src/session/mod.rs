@@ -305,7 +305,7 @@ pub struct AppState {
     pub offline_devices: Mutex<Vec<DeviceInfo>>,
     pub offline_counter: Mutex<u64>,
     pub pane_caches: Mutex<HashMap<String, PaneCache>>,
-    pub screen_records: Mutex<HashMap<String, ScreenRecordSession>>,
+    pub screen_records: Mutex<HashMap<String, Arc<Mutex<ScreenRecordSession>>>>,
     pub mapping: RwLock<Option<Arc<Mapping>>>,
     pub shutdown_tx: watch::Sender<bool>,
 }

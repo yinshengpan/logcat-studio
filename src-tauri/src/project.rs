@@ -62,13 +62,16 @@ pub fn detect_application_ids(root: &str) -> Vec<String> {
                 }
                 stack.push((path, depth + 1));
             } else if name_s == "build.gradle" || name_s == "build.gradle.kts" {
+                // 先检查元数据大小，避免将异常大文件完整读入内存后再丢弃
+                let Ok(meta) = std::fs::metadata(&path) else {
+                    continue;
+                };
+                if meta.len() > 512 * 1024 {
+                    continue;
+                }
                 let Ok(bytes) = std::fs::read(&path) else {
                     continue;
                 };
-                // 跳过超过 512KB 的异常大文件，避免正则扫描耗费过多 CPU
-                if bytes.len() > 512 * 1024 {
-                    continue;
-                }
                 let text = String::from_utf8_lossy(&bytes);
                 for id in extract_application_ids(&text) {
                     if !ids.contains(&id) {

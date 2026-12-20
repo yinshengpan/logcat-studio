@@ -485,7 +485,8 @@ export const I18N = {
     keymapRecordingHint: "Press shortcut (Esc to cancel)",
     keymapUnassigned: "Unassigned",
     keymapModifiedBadge: "Modified",
-    keymapErrModifier: "Include a modifier key (Cmd / Ctrl / Alt / Shift) or use F1–F12.",
+    keymapErrModifier:
+      "Include Cmd, Ctrl, or Alt (optionally with Shift), or use F1–F12.",
     keymapErrReserved: "This shortcut is reserved by the system and cannot be reassigned.",
     keymapConflictPrompt: (action: string) => `Already assigned to "${action}". Replace it?`,
     keymapConflictReplace: "Replace",
@@ -975,7 +976,8 @@ export const I18N = {
     keymapRecordingHint: "按下新快捷键（Esc 取消）",
     keymapUnassigned: "未绑定",
     keymapModifiedBadge: "已修改",
-    keymapErrModifier: "请包含修饰键（Cmd / Ctrl / Alt / Shift），或直接使用 F1–F12。",
+    keymapErrModifier:
+      "请包含 Cmd、Ctrl 或 Alt 修饰键（可搭配 Shift），或直接使用 F1–F12。",
     keymapErrReserved: "该快捷键为系统保留键，无法重新绑定。",
     keymapConflictPrompt: (action: string) => `已被「${action}」占用，是否替换？`,
     keymapConflictReplace: "替换",

@@ -147,6 +147,33 @@ pub async fn ensure_stream_started(
     Ok(stream_key)
 }
 
+/// 停止一组已从 `state.streams` 移除的实时流，并在限时窗口内等待其 reader/tracker 句柄退出。
+///
+/// 调用方必须先释放 `state.streams` 锁，避免持锁等待后台任务退出引发死锁或阻塞高频请求。
+pub(super) async fn stop_stream_stores(stores: Vec<Arc<Mutex<StreamStore>>>) {
+    let mut handles = Vec::new();
+    for store_arc in stores {
+        let mut guard = store_arc.lock().await;
+        if let Some(tx) = guard.cancel_tx.take() {
+            let _ = tx.send(true);
+        }
+        if let Some(h) = guard.reader_handle.take() {
+            handles.push(h);
+        }
+        if let Some(h) = guard.tracker_handle.take() {
+            handles.push(h);
+        }
+    }
+    if !handles.is_empty() {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(450);
+        for mut h in handles {
+            if tokio::time::timeout_at(deadline, &mut h).await.is_err() {
+                h.abort();
+            }
+        }
+    }
+}
+
 /// 单行原始 logcat 字节缓冲上限（4 MiB），防止异常无换行符输出导致内存暴涨。
 const MAX_LOG_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// `commit_batch` 广播 `stream-updated` 的最小间隔（约 30 Hz），抑制高吞吐日志风暴的 IPC 压力。
@@ -424,10 +451,12 @@ pub(super) fn spawn_logcat_reader(
                                     ) {
                                         pending_batch.push(last);
                                     }
-                                if !pending_batch.is_empty() {
-                                    commit_batch(&app, &stream_key, &store, &mut pending_batch, true).await;
-                                } else {
-                                    flush_unemitted_if_due(&app, &stream_key, &store, true).await;
+                                if !*cancel_rx.borrow() {
+                                    if !pending_batch.is_empty() {
+                                        commit_batch(&app, &stream_key, &store, &mut pending_batch, true).await;
+                                    } else {
+                                        flush_unemitted_if_due(&app, &stream_key, &store, true).await;
+                                    }
                                 }
                                 break;
                             }
@@ -762,6 +791,11 @@ pub(super) fn spawn_process_tracker(
                 } else if byte_delta < 0 {
                     guard.total_bytes = guard.total_bytes.saturating_sub((-byte_delta) as usize);
                 }
+                while guard.total_bytes > guard.max_bytes && guard.entries.len() > 1 {
+                    if let Some(ev) = guard.entries.pop_front() {
+                        guard.total_bytes = guard.total_bytes.saturating_sub(ev.approx_bytes());
+                    }
+                }
                 for (pkg, proc_name) in backfilled_names {
                     if !pkg.is_empty() {
                         guard.known_packages.insert(&pkg);
@@ -804,7 +838,9 @@ pub(super) fn spawn_process_tracker(
                 }
             };
 
-            if let Some(payload) = emit_payload {
+            if let Some(payload) = emit_payload
+                && !*cancel_rx.borrow()
+            {
                 let _ = app.emit("stream-updated", payload);
             }
 
@@ -841,8 +877,6 @@ pub(super) fn next_banner_timestamp(last_ts: Option<(i64, u32)>) -> (i64, u32) {
 pub(super) fn is_app_process(name: &str) -> bool {
     !name.starts_with('[') && name.contains('.')
 }
-
-// ---------------- Tauri 命令 ----------------
 
 #[cfg(test)]
 mod tests {

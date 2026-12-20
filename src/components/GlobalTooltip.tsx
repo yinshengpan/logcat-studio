@@ -17,7 +17,7 @@ interface TooltipState {
 
 /** 识别末尾括号内的真实快捷键标记（需至少含一个修饰键，或为明确的独立功能键） */
 const SHORTCUT_SUFFIX_RE =
-  /^(.*?)\s*\(((?:(?:Cmd|Ctrl|Alt|Option|Shift)\+)+(?:[A-Za-z0-9,./+\-=]+|Space|Enter|Esc|Escape|Tab|F(?:1[0-2]|[1-9]))|(?:Esc|Escape|Enter|Tab|Space|F(?:1[0-2]|[1-9])))\)\s*$/;
+  /^(.*?)\s*\(((?:(?:Cmd|Ctrl|Alt|Option|Shift)\+)+(?:[A-Za-z0-9,./+\-=;'[\]\\`]+|Space|Enter|Esc|Escape|Tab|F(?:1[0-2]|[1-9]))|(?:Esc|Escape|Enter|Tab|Space|F(?:1[0-2]|[1-9])))\)\s*$/;
 
 export function parseTooltipContent(raw: string): { label: string; shortcut: string | null } {
   const m = raw.match(SHORTCUT_SUFFIX_RE);
