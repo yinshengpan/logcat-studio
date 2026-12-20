@@ -1,19 +1,18 @@
 /**
  * @file ADB 工具箱弹窗组件（IntelliJ IDEA New UI 双栏布局）
- * 聚合应用管理、设备概览与开发者开关、HTTP 代理及 DeepLink / 按键快捷操作；
- * 默认联动当前聚焦窗格的在线设备，并支持弹窗内切换其他在线设备。
+ * 聚合应用管理、设备概览与开发者开关、HTTP 代理及 DeepLink 快捷操作；
+ * 设备文件浏览器已独立为右侧停靠面板（`DeviceExplorerDock`），与日志主区同级并行操作。
  */
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { AppWindow, Cpu, FolderTree, TerminalSquare, Wrench, X } from "lucide-react";
+import { AppWindow, Cpu, TerminalSquare, Wrench, X } from "lucide-react";
 import type { DeviceInfo, PackageAliases } from "../../types";
 import type { I18nMessages } from "../../i18n";
 import { isTopMostModal, useFocusTrap } from "../../hooks/useFocusTrap";
 import { AdbAppsSection } from "./adb/AdbAppsSection";
 import { AdbDeviceSection } from "./adb/AdbDeviceSection";
 import { AdbActionsSection } from "./adb/AdbActionsSection";
-import { AdbExplorerSection } from "./adb/AdbExplorerSection";
 
-type AdbToolsTabId = "apps" | "device" | "actions" | "explorer";
+type AdbToolsTabId = "apps" | "device" | "actions";
 
 export interface AdbToolsModalProps {
   t: I18nMessages;
@@ -23,8 +22,6 @@ export interface AdbToolsModalProps {
   aliases: PackageAliases;
   droppedApk?: { path: string; nonce: number } | null;
   onFilterPackage: (pkg: string) => void;
-  onOpenLogFile: (localPath: string) => Promise<void> | void;
-  onOpenXlogFile: (localPath: string) => void;
   onClose: () => void;
 }
 
@@ -36,16 +33,12 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
   aliases,
   droppedApk = null,
   onFilterPackage,
-  onOpenLogFile,
-  onOpenXlogFile,
   onClose,
 }) => {
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
-  const ctxMenuOutsideRef = useRef<HTMLDivElement | null>(null);
-  const escapeInterceptorRef = useRef<(() => boolean) | null>(null);
-  // 内部可能叠开卸载/清数据 ConfirmModal，并支持 Portal 右键菜单，故将菜单容器纳入焦点陷阱白名单
-  useFocusTrap(cardRef, true, { allowOutsideRefs: [ctxMenuOutsideRef] });
+  // 内部可能叠开卸载/清数据 ConfirmModal（Portal），故由捕获阶段按 LIFO 栈顶判定 Escape
+  useFocusTrap(cardRef, true);
 
   const onlineDevices = useMemo(
     () => devices.filter((d) => !d.isOfflineFile && d.state === "device"),
@@ -98,7 +91,6 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        if (escapeInterceptorRef.current?.()) return;
         onCloseRef.current();
       }
     };
@@ -110,16 +102,10 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
     () =>
       [
         { id: "apps" as const, label: t.adbToolsNavApps, icon: AppWindow },
-        { id: "explorer" as const, label: t.adbToolsNavExplorer, icon: FolderTree },
         { id: "device" as const, label: t.adbToolsNavDevice, icon: Cpu },
         { id: "actions" as const, label: t.adbToolsNavActions, icon: TerminalSquare },
       ] as const,
-    [
-      t.adbToolsNavApps,
-      t.adbToolsNavDevice,
-      t.adbToolsNavActions,
-      t.adbToolsNavExplorer,
-    ]
+    [t.adbToolsNavApps, t.adbToolsNavDevice, t.adbToolsNavActions]
   );
 
   return (
@@ -222,17 +208,6 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
                     serial={selectedSerial}
                     onFeedback={handleFeedback}
                     onFilterPackage={onFilterPackage}
-                  />
-                )}
-                {activeTab === "explorer" && (
-                  <AdbExplorerSection
-                    t={t}
-                    serial={selectedSerial}
-                    menuContainerRef={ctxMenuOutsideRef}
-                    escapeInterceptorRef={escapeInterceptorRef}
-                    onFeedback={handleFeedback}
-                    onOpenLogFile={onOpenLogFile}
-                    onOpenXlogFile={onOpenXlogFile}
                   />
                 )}
               </>

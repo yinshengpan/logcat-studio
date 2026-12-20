@@ -578,24 +578,21 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
           ) : (
             <>
               <div className="adb-tools-card-header">
-                <span className="adb-tools-selected-pkg" title={`${selectedDisplayName} (${selectedPkg})`}>
+                <button
+                  type="button"
+                  className="adb-tools-kv-copy adb-tools-selected-pkg"
+                  style={{ fontWeight: 600 }}
+                  title={`${selectedDisplayName} (${selectedPkg})`}
+                  onClick={() => void handleCopy(selectedDisplayName)}
+                >
                   {selectedDisplayName}
-                </span>
+                </button>
                 {pkgInfo?.isSystem && (
                   <span className="adb-tools-badge">{t.adbToolsBadgeSystem}</span>
                 )}
               </div>
 
               <div className="adb-tools-kv-grid">
-                <span className="adb-tools-kv-label">{t.adbToolsPkgAppName}</span>
-                <button
-                  type="button"
-                  className="adb-tools-kv-copy"
-                  title={selectedDisplayName}
-                  onClick={() => void handleCopy(selectedDisplayName)}
-                >
-                  {selectedDisplayName || "-"}
-                </button>
                 <span className="adb-tools-kv-label">{t.adbToolsPkgPackageName}</span>
                 <button
                   type="button"

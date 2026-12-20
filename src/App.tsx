@@ -21,7 +21,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { BookOpen, CircleArrowUp, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, Wrench, X } from "lucide-react";
+import { BookOpen, CircleArrowUp, FolderTree, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, Wrench, X } from "lucide-react";
 import {
   FoldRule,
   LogcatTab,
@@ -66,6 +66,9 @@ const XlogDecodeModal = lazy(() =>
 );
 const AdbToolsModal = lazy(() =>
   import("./components/modals/AdbToolsModal").then((m) => ({ default: m.AdbToolsModal }))
+);
+const DeviceExplorerDock = lazy(() =>
+  import("./components/DeviceExplorerDock").then((m) => ({ default: m.DeviceExplorerDock }))
 );
 const GuideModal = lazy(() =>
   import("./components/modals/GuideModal").then((m) => ({ default: m.GuideModal }))
@@ -165,6 +168,19 @@ export function App() {
   const [hasNewVersion, setHasNewVersion] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showAdbToolsModal, setShowAdbToolsModal] = useState(false);
+  const [showExplorerDock, setShowExplorerDock] = useState(false);
+  // 首次打开后保持右侧设备文件面板挂载，收起再打开完整保留目录树/过滤/预览状态
+  const [hasOpenedExplorerDock, setHasOpenedExplorerDock] = useState(false);
+  const [explorerDockWidth, setExplorerDockWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("logcat_studio_explorer_width_v1"));
+      if (Number.isFinite(saved) && saved >= 280 && saved <= 960) return saved;
+    } catch {
+      // 忽略受限存储异常
+    }
+    return 400;
+  });
+  const [isDraggingExplorerDock, setIsDraggingExplorerDock] = useState(false);
   const [adbToolsDroppedApk, setAdbToolsDroppedApk] = useState<{
     path: string;
     nonce: number;
@@ -942,13 +958,45 @@ export function App() {
     },
     [createNewTab, showAppToast]
   );
+  const handleToggleExplorerDock = useCallback(() => {
+    setHasOpenedExplorerDock(true);
+    setShowExplorerDock((prev) => !prev);
+  }, []);
+  const handleCloseExplorerDock = useCallback(() => {
+    setShowExplorerDock(false);
+  }, []);
+  const handleStartResizeExplorerDock = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startWidth = explorerDockWidth;
+      let latestWidth = startWidth;
+      setIsDraggingExplorerDock(true);
+      const onMove = (ev: MouseEvent) => {
+        const maxW = Math.max(320, Math.floor(window.innerWidth * 0.65));
+        latestWidth = Math.max(280, Math.min(maxW, startWidth + (startX - ev.clientX)));
+        setExplorerDockWidth(latestWidth);
+      };
+      const onUp = () => {
+        setIsDraggingExplorerDock(false);
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        try {
+          localStorage.setItem("logcat_studio_explorer_width_v1", String(Math.round(latestWidth)));
+        } catch {
+          // 忽略受限存储异常
+        }
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    },
+    [explorerDockWidth]
+  );
   const handleOpenDeviceLogFile = useCallback(
     async (localPath: string) => {
       try {
         const [, serial, filterHint] = await importLogcatFile(localPath);
         createNewTab(serial, filterHint || "", undefined);
-        setShowAdbToolsModal(false);
-        setAdbToolsDroppedApk(null);
       } catch (e) {
         showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
       }
@@ -956,8 +1004,6 @@ export function App() {
     [createNewTab, showAppToast]
   );
   const handleOpenDeviceXlogFile = useCallback((localPath: string) => {
-    setShowAdbToolsModal(false);
-    setAdbToolsDroppedApk(null);
     setXlogInitialTarget({ path: localPath, nonce: Date.now() });
     setShowXlogModal(true);
   }, []);
@@ -1226,6 +1272,17 @@ export function App() {
           )}
           <button
             type="button"
+            className={`icon-btn ${showExplorerDock ? "active" : ""}`}
+            title={t.explorerBtnTitle}
+            aria-label={t.explorerBtnTitle}
+            aria-pressed={showExplorerDock}
+            onClick={handleToggleExplorerDock}
+          >
+            <FolderTree size={14} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
             className="icon-btn"
             title={t.adbToolsBtnTitle}
             aria-label={t.adbToolsBtnTitle}
@@ -1331,76 +1388,101 @@ export function App() {
         )}
       </div>
 
-      {/* 主分屏工作区 */}
+      {/* 主分屏工作区 + 右侧停靠式设备文件浏览器 */}
       <div className="workspace-root">
-        {activeTab && (
-          <SplitView
-            node={activeTab.root}
-            onUpdateRatio={(splitId, ratio) =>
-              setTabs((prev) =>
-                prev.map((t) =>
-                  t.id === activeTab.id
-                    ? { ...t, root: splitTreeUpdateRatio(t.root, splitId, ratio) }
-                    : t
+        <div className="workspace-main">
+          {activeTab && (
+            <SplitView
+              node={activeTab.root}
+              onUpdateRatio={(splitId, ratio) =>
+                setTabs((prev) =>
+                  prev.map((t) =>
+                    t.id === activeTab.id
+                      ? { ...t, root: splitTreeUpdateRatio(t.root, splitId, ratio) }
+                      : t
+                  )
                 )
-              )
-            }
-            renderPane={(paneId) => {
-              const p = panes[paneId];
-              if (!p) return null;
-              const paneCount = collectPaneIds(activeTab.root).length;
-              const pcb = getPaneCallbacks(paneId);
-              return (
-                <LogcatPane
-                  key={paneId}
-                  t={t}
-                  pane={p}
-                  aliasesSyncedTick={aliasesSyncedTick}
-                  isFocused={activeTab.activePaneId === paneId}
-                  canCloseSplit={paneCount > 1}
-                  devices={devices}
-                  settings={settings}
-                  colors={activeColors}
-                  aliases={aliases}
-                  history={history}
-                  foldRules={foldRules}
-                  highlightRules={highlightRules}
-                  onSelectionInfoChange={handleSelectionInfoChange}
-                  onRecordingStatusChange={handleRecordingStatusChange}
-                  adbReady={Boolean(adbPathResolved)}
-                  onOpenSettings={handleOpenSettings}
-                  onFocus={pcb.onFocus}
-                  onUpdatePane={pcb.onUpdatePane}
-                  onSplit={pcb.onSplit}
-                  onClosePane={pcb.onClosePane}
-                  onOpenModifyViews={pcb.onOpenModifyViews}
-                  onOpenAliasesModal={handleOpenAliasesModal}
-                  onOpenWifiModal={handleOpenWifiModal}
-                  onOpenScreenshot={handleOpenScreenshot}
-                  onOpenJsonModal={handleOpenJsonModal}
-                  onOpenRetraceModal={handleOpenRetraceModal}
-                  onSaveHistory={handleSaveHistory}
-                  onToggleStarHistory={handleToggleStarHistory}
-                  onDeleteHistory={handleDeleteHistory}
-                  onBindPackageToAlias={handleBindPackageToAlias}
-                  onAddFoldRule={handleAddFoldRule}
-                  mappingInfo={mappingInfo}
-                  recentMappings={recentMappings}
-                  onChangeMappingPath={handleChangeMappingPath}
-                  onReloadMapping={handleReloadMapping}
-                  onClearRecentMappings={handleClearRecentMappings}
-                  onImportedFileDevice={handleImportedFileDevice}
-                  onRemoveOfflineDevice={handleRemoveOfflineDevice}
-                  onRefreshDevices={handleRefreshDevices}
-                  onReportStats={handleReportStats}
-                  timelineSyncEnabled={timelineSyncEnabled}
-                  timelineSyncTarget={timelineSyncTarget}
-                  onEmitTimelineAnchor={pcb.onEmitTimelineAnchor}
-                  onSuggestionsUpdated={handleSuggestionsUpdated}
-                />
-              );
-            }}
-          />
+              }
+              renderPane={(paneId) => {
+                const p = panes[paneId];
+                if (!p) return null;
+                const paneCount = collectPaneIds(activeTab.root).length;
+                const pcb = getPaneCallbacks(paneId);
+                return (
+                  <LogcatPane
+                    key={paneId}
+                    t={t}
+                    pane={p}
+                    aliasesSyncedTick={aliasesSyncedTick}
+                    isFocused={activeTab.activePaneId === paneId}
+                    canCloseSplit={paneCount > 1}
+                    devices={devices}
+                    settings={settings}
+                    colors={activeColors}
+                    aliases={aliases}
+                    history={history}
+                    foldRules={foldRules}
+                    highlightRules={highlightRules}
+                    onSelectionInfoChange={handleSelectionInfoChange}
+                    onRecordingStatusChange={handleRecordingStatusChange}
+                    adbReady={Boolean(adbPathResolved)}
+                    onOpenSettings={handleOpenSettings}
+                    onFocus={pcb.onFocus}
+                    onUpdatePane={pcb.onUpdatePane}
+                    onSplit={pcb.onSplit}
+                    onClosePane={pcb.onClosePane}
+                    onOpenModifyViews={pcb.onOpenModifyViews}
+                    onOpenAliasesModal={handleOpenAliasesModal}
+                    onOpenWifiModal={handleOpenWifiModal}
+                    onOpenScreenshot={handleOpenScreenshot}
+                    onOpenJsonModal={handleOpenJsonModal}
+                    onOpenRetraceModal={handleOpenRetraceModal}
+                    onSaveHistory={handleSaveHistory}
+                    onToggleStarHistory={handleToggleStarHistory}
+                    onDeleteHistory={handleDeleteHistory}
+                    onBindPackageToAlias={handleBindPackageToAlias}
+                    onAddFoldRule={handleAddFoldRule}
+                    mappingInfo={mappingInfo}
+                    recentMappings={recentMappings}
+                    onChangeMappingPath={handleChangeMappingPath}
+                    onReloadMapping={handleReloadMapping}
+                    onClearRecentMappings={handleClearRecentMappings}
+                    onImportedFileDevice={handleImportedFileDevice}
+                    onRemoveOfflineDevice={handleRemoveOfflineDevice}
+                    onRefreshDevices={handleRefreshDevices}
+                    onReportStats={handleReportStats}
+                    timelineSyncEnabled={timelineSyncEnabled}
+                    timelineSyncTarget={timelineSyncTarget}
+                    onEmitTimelineAnchor={pcb.onEmitTimelineAnchor}
+                    onSuggestionsUpdated={handleSuggestionsUpdated}
+                  />
+                );
+              }}
+            />
+          )}
+        </div>
+
+        {hasOpenedExplorerDock && (
+          <>
+            {showExplorerDock && (
+              <div
+                className={`split-divider horizontal ${isDraggingExplorerDock ? "dragging" : ""}`}
+                onMouseDown={handleStartResizeExplorerDock}
+              />
+            )}
+            <Suspense fallback={null}>
+              <DeviceExplorerDock
+                t={t}
+                devices={devices}
+                preferredSerial={activePane?.deviceSerial || ""}
+                visible={showExplorerDock}
+                width={explorerDockWidth}
+                onOpenLogFile={handleOpenDeviceLogFile}
+                onOpenXlogFile={handleOpenDeviceXlogFile}
+                onClose={handleCloseExplorerDock}
+              />
+            </Suspense>
+          </>
         )}
       </div>
 
@@ -1592,8 +1674,6 @@ export function App() {
             aliases={aliases}
             droppedApk={adbToolsDroppedApk}
             onFilterPackage={handleFilterPackageFromAdbTools}
-            onOpenLogFile={handleOpenDeviceLogFile}
-            onOpenXlogFile={handleOpenDeviceXlogFile}
             onClose={handleCloseAdbTools}
           />
         )}

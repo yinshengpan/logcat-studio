@@ -1,0 +1,149 @@
+/**
+ * @file 右侧停靠式设备文件浏览器（Android Studio Device Explorer 风格工具窗口）。
+ *
+ * 与主分屏工作区处于同一层级并排显示，支持拖拽调宽、设备切换与底部状态反馈；
+ * 通过 `visible` 控制显隐而非卸载组件，确保收起再打开时完整保留已展开的目录树、过滤词与预览状态。
+ */
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { FolderTree, X } from "lucide-react";
+import type { DeviceInfo } from "../types";
+import type { I18nMessages } from "../i18n";
+import { AdbExplorerSection } from "./modals/adb/AdbExplorerSection";
+
+export interface DeviceExplorerDockProps {
+  t: I18nMessages;
+  devices: DeviceInfo[];
+  /** 当前聚焦窗格关联的设备序列号（用户未手动锁定其他设备时默认跟随） */
+  preferredSerial: string;
+  /** 面板当前是否处于展开可见态（收起时保持挂载以保留目录树状态） */
+  visible: boolean;
+  /** 面板当前像素宽度 */
+  width: number;
+  onOpenLogFile: (localPath: string) => Promise<void> | void;
+  onOpenXlogFile: (localPath: string) => void;
+  onClose: () => void;
+}
+
+export const DeviceExplorerDock: React.FC<DeviceExplorerDockProps> = ({
+  t,
+  devices,
+  preferredSerial,
+  visible,
+  width,
+  onOpenLogFile,
+  onOpenXlogFile,
+  onClose,
+}) => {
+  const onlineDevices = useMemo(
+    () => devices.filter((d) => !d.isOfflineFile && d.state === "device"),
+    [devices]
+  );
+
+  const [selectedSerial, setSelectedSerial] = useState<string>(() => {
+    if (onlineDevices.some((d) => d.serial === preferredSerial)) return preferredSerial;
+    return onlineDevices[0]?.serial ?? "";
+  });
+  const [hasManualPick, setHasManualPick] = useState(false);
+  const [feedback, setFeedback] = useState<{ msg: string; isError: boolean } | null>(null);
+
+  // 未手动切换设备时跟随当前聚焦窗格；手动锁定的设备离线时自动回退至首个在线设备
+  useEffect(() => {
+    if (onlineDevices.length === 0) {
+      setSelectedSerial("");
+      setHasManualPick(false);
+      return;
+    }
+    const preferredOnline = onlineDevices.some((d) => d.serial === preferredSerial);
+    const currentOnline = onlineDevices.some((d) => d.serial === selectedSerial);
+    if (!hasManualPick && preferredOnline && preferredSerial !== selectedSerial) {
+      setSelectedSerial(preferredSerial);
+    } else if (!currentOnline) {
+      setSelectedSerial(preferredOnline ? preferredSerial : onlineDevices[0].serial);
+      setHasManualPick(false);
+    }
+  }, [onlineDevices, preferredSerial, selectedSerial, hasManualPick]);
+
+  const handleFeedback = useCallback((msg: string, isError = false) => {
+    setFeedback({ msg, isError });
+  }, []);
+
+  return (
+    <aside
+      className="device-explorer-dock"
+      role="complementary"
+      aria-label={t.explorerBtnTitle}
+      style={{
+        width,
+        display: visible ? "flex" : "none",
+      }}
+    >
+      <div className="device-explorer-dock-header">
+        <span className="device-explorer-dock-title">
+          <FolderTree size={14} strokeWidth={1.6} aria-hidden="true" />
+          <span>{t.adbToolsNavExplorer}</span>
+        </span>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0 }}>
+          {onlineDevices.length > 0 && (
+            <select
+              className="ij-select mono device-explorer-dock-select"
+              aria-label={t.adbToolsDeviceLabel}
+              value={selectedSerial}
+              onChange={(e) => {
+                setSelectedSerial(e.target.value);
+                setHasManualPick(true);
+                setFeedback(null);
+              }}
+            >
+              {onlineDevices.map((d) => (
+                <option key={d.serial} value={d.serial}>
+                  {d.model || d.serial}
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.close}
+            aria-label={t.close}
+            onClick={onClose}
+          >
+            <X size={14} strokeWidth={1.6} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      <div className="device-explorer-dock-body">
+        {onlineDevices.length === 0 || !selectedSerial ? (
+          <div className="adb-tools-empty-state">{t.adbToolsNoOnlineDevice}</div>
+        ) : (
+          <AdbExplorerSection
+            t={t}
+            serial={selectedSerial}
+            hideHeader
+            visible={visible}
+            onFeedback={handleFeedback}
+            onOpenLogFile={onOpenLogFile}
+            onOpenXlogFile={onOpenXlogFile}
+          />
+        )}
+      </div>
+
+      {feedback && (
+        <div className="device-explorer-dock-footer">
+          <span
+            role={feedback.isError ? "alert" : "status"}
+            className={`adb-tools-feedback ${feedback.isError ? "error" : "ok"}`}
+            title={feedback.msg}
+          >
+            <span
+              className={`adb-tools-feedback-dot ${feedback.isError ? "error" : "ok"}`}
+              aria-hidden="true"
+            />
+            <span className="adb-tools-feedback-text">{feedback.msg}</span>
+          </span>
+        </div>
+      )}
+    </aside>
+  );
+};

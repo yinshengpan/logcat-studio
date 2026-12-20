@@ -26,7 +26,7 @@ echo __PROXY__=$(settings get global http_proxy);\
 echo __WMSIZE__; wm size 2>/dev/null;\
 echo __WMDENS__; wm density 2>/dev/null;\
 echo __BATT__; dumpsys battery 2>/dev/null;\
-echo __DF__; df -hP /data 2>/dev/null;\
+echo __DF__; df -kP /data 2>/dev/null;\
 echo __IP__; ip -f inet addr 2>/dev/null; ip route show table all 2>/dev/null | grep -E 'dev (wlan|swlan|eth|ap)' | head -n 10; ifconfig wlan0 2>/dev/null; cmd wifi status 2>/dev/null | head -n 30; getprop dhcp.wlan0.ipaddress 2>/dev/null";
 
 /// 校验 HTTP 代理设置值：允许空字符串或 `:0`（清除代理），否则须为 `host:port`。
@@ -243,6 +243,49 @@ pub(super) fn parse_package_info(package_name: &str, dump: &str, app_name: &str)
     }
 }
 
+/// 将字节数格式化为易读的 TB / GB / MB / KB 文本（保留合适小数位）。
+fn format_storage_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    const TIB: f64 = GIB * 1024.0;
+    let b = bytes as f64;
+    if b >= TIB {
+        format!("{:.1} TB", b / TIB)
+    } else if b >= GIB {
+        format!("{:.1} GB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1} MB", b / MIB)
+    } else {
+        format!("{:.0} KB", (b / KIB).max(0.0))
+    }
+}
+
+/// 将 `df` 列值格式化为统一单位：纯数字按 `block_bytes` 换算，已带单位后缀则规范化为 `GB`/`MB`/`KB`/`TB`。
+fn format_df_token(tok: &str, block_bytes: u64) -> String {
+    let trimmed = tok.trim();
+    if let Ok(blocks) = trimmed.parse::<u64>() {
+        return format_storage_bytes(blocks.saturating_mul(block_bytes));
+    }
+    if let Some(last) = trimmed.chars().last()
+        && let Some(num_part) = trimmed.strip_suffix(last)
+        && !num_part.is_empty()
+        && num_part.chars().all(|c| c.is_ascii_digit() || c == '.')
+    {
+        let unit = match last.to_ascii_uppercase() {
+            'T' => Some("TB"),
+            'G' => Some("GB"),
+            'M' => Some("MB"),
+            'K' => Some("KB"),
+            _ => None,
+        };
+        if let Some(u) = unit {
+            return format!("{num_part} {u}");
+        }
+    }
+    trimmed.to_string()
+}
+
 /// 解析静态概览脚本输出为 [`AdbDeviceOverview`]。
 pub(super) fn parse_device_overview(raw: &str) -> AdbDeviceOverview {
     let mut overview = AdbDeviceOverview {
@@ -268,6 +311,7 @@ pub(super) fn parse_device_overview(raw: &str) -> AdbDeviceOverview {
     };
 
     let mut section = "";
+    let mut df_block_bytes: u64 = 1024;
     let mut physical_size = String::new();
     let mut override_size = String::new();
     let mut physical_density = String::new();
@@ -379,20 +423,21 @@ pub(super) fn parse_device_overview(raw: &str) -> AdbDeviceOverview {
                 }
             }
             "df" => {
-                if !trimmed.starts_with("Filesystem") {
+                if trimmed.starts_with("Filesystem") {
+                    df_block_bytes = if trimmed.contains("512-blocks") { 512 } else { 1024 };
+                } else {
                     let cols: Vec<&str> = trimmed.split_whitespace().collect();
                     // 按 `%` 列相对定位，兼容长设备路径导致的折行或不同列数输出
-                    if let Some(pct_idx) = cols
-                        .iter()
-                        .position(|c| c.ends_with('%') && c.len() > 1 && c[..c.len() - 1].bytes().all(|b| b.is_ascii_digit()))
-                        && pct_idx >= 3
+                    if let Some(pct_idx) = cols.iter().position(|c| {
+                        c.ends_with('%')
+                            && c.len() > 1
+                            && c[..c.len() - 1].bytes().all(|b| b.is_ascii_digit())
+                    }) && pct_idx >= 3
                     {
-                        overview.storage_summary = format!(
-                            "{} / {} ({} free)",
-                            cols[pct_idx - 2],
-                            cols[pct_idx - 3],
-                            cols[pct_idx - 1]
-                        );
+                        let used = format_df_token(cols[pct_idx - 2], df_block_bytes);
+                        let total = format_df_token(cols[pct_idx - 3], df_block_bytes);
+                        let avail = format_df_token(cols[pct_idx - 1], df_block_bytes);
+                        overview.storage_summary = format!("{used} / {total} ({avail} free)");
                     }
                 }
             }
@@ -1388,6 +1433,26 @@ __IP__
         assert!(ov.stay_awake);
         assert_eq!(ov.animator_scale, "0.5");
         assert_eq!(ov.http_proxy, "192.168.1.10:8888");
-        assert_eq!(ov.storage_summary, "42G / 110G (68G free)");
+        assert_eq!(ov.storage_summary, "42 GB / 110 GB (68 GB free)");
+
+        // Android toybox `df -kP`（1024-blocks）与 `df -hP`（512-blocks）均应正确换算为 MB/GB
+        let df_kp = "\
+__DF__
+Filesystem       1024-blocks    Used Available Capacity Mounted on
+/dev/block/dm-45   241506284 8763860 232611352       4% /data/user/0
+";
+        assert_eq!(
+            parse_device_overview(df_kp).storage_summary,
+            "8.4 GB / 230.3 GB (221.8 GB free)"
+        );
+        let df_512 = "\
+__DF__
+Filesystem       512-blocks     Used Available Capacity Mounted on
+/dev/block/dm-45    2097152  1048576   1048576      50% /data
+";
+        assert_eq!(
+            parse_device_overview(df_512).storage_summary,
+            "512.0 MB / 1.0 GB (512.0 MB free)"
+        );
     }
 }

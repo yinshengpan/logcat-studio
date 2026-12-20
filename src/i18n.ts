@@ -529,7 +529,8 @@ export const I18N = {
     guideCustomizeShortcuts: "Customize Shortcuts",
 
     // ADB 工具箱
-    adbToolsBtnTitle: "ADB Tools (Apps, Device Explorer, Debug & Proxy)",
+    adbToolsBtnTitle: "ADB Tools (Apps, Debug & Proxy, Activity & Input)",
+    explorerBtnTitle: "Device Explorer",
     adbToolsModalTitle: "ADB Tools",
     adbToolsNoOnlineDevice: "Connect an online Android device to use ADB Tools.",
     adbToolsDeviceLabel: "Device",
@@ -557,7 +558,6 @@ export const I18N = {
     adbToolsBadgeForeground: "Foreground",
     adbToolsBadgeMine: "mine",
     adbToolsBadgeSystem: "System",
-    adbToolsPkgAppName: "App Name",
     adbToolsPkgPackageName: "Package Name",
     adbToolsPkgVersion: "Version",
     adbToolsPkgSdk: "SDK (min / target)",
@@ -1169,7 +1169,8 @@ export const I18N = {
     guideCustomizeShortcuts: "自定义快捷键",
 
     // ADB 工具箱
-    adbToolsBtnTitle: "ADB 工具箱（应用管理、设备文件、调试与代理）",
+    adbToolsBtnTitle: "ADB 工具箱（应用管理、调试与代理、页面与输入）",
+    explorerBtnTitle: "设备文件浏览器",
     adbToolsModalTitle: "ADB 工具箱",
     adbToolsNoOnlineDevice: "请先连接一台在线的 Android 设备后再使用 ADB 工具箱。",
     adbToolsDeviceLabel: "当前设备",
@@ -1197,7 +1198,6 @@ export const I18N = {
     adbToolsBadgeForeground: "前台",
     adbToolsBadgeMine: "mine",
     adbToolsBadgeSystem: "系统",
-    adbToolsPkgAppName: "应用名称",
     adbToolsPkgPackageName: "应用包名",
     adbToolsPkgVersion: "版本",
     adbToolsPkgSdk: "SDK (min / target)",

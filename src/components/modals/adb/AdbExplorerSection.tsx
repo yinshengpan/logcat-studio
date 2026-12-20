@@ -40,10 +40,10 @@ import { ConfirmModal } from "../ConfirmModal";
 export interface AdbExplorerSectionProps {
   t: I18nMessages;
   serial: string;
-  /** 供父弹窗 `useFocusTrap` 放行 Portal 右键菜单容器的 ref */
-  menuContainerRef?: React.RefObject<HTMLDivElement | null>;
-  /** 供父弹窗捕获阶段 `Escape` 优先关闭右键菜单/内联新建输入框的拦截 ref */
-  escapeInterceptorRef?: React.MutableRefObject<(() => boolean) | null>;
+  /** 停靠面板自带顶栏标题时隐藏内部标题文案 */
+  hideHeader?: boolean;
+  /** 当前面板是否可见（隐藏时自动收起 Portal 右键菜单，避免悬浮残留） */
+  visible?: boolean;
   onFeedback: (msg: string, isError?: boolean) => void;
   onOpenLogFile: (localPath: string) => Promise<void> | void;
   onOpenXlogFile: (localPath: string) => void;
@@ -133,8 +133,8 @@ function renderEntryIcon(entry: DeviceFileEntry) {
 export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   t,
   serial,
-  menuContainerRef,
-  escapeInterceptorRef,
+  hideHeader = false,
+  visible = true,
   onFeedback,
   onOpenLogFile,
   onOpenXlogFile,
@@ -172,36 +172,18 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   const expandedPathsRef = useRef(expandedPaths);
   expandedPathsRef.current = expandedPaths;
 
-  const setMenuRef = useCallback(
-    (node: HTMLDivElement | null) => {
-      ctxMenuRef.current = node;
-      if (menuContainerRef) menuContainerRef.current = node;
-    },
-    [menuContainerRef]
-  );
+  const setMenuRef = useCallback((node: HTMLDivElement | null) => {
+    ctxMenuRef.current = node;
+  }, []);
 
-  // 注册子层 Escape 拦截器：优先关闭右键菜单或内联新建文件夹栏，并将焦点归还至文件树
+  // 收起停靠面板时自动关闭 Portal 右键菜单与删除确认弹窗前的残留浮层
   useEffect(() => {
-    if (!escapeInterceptorRef) return;
-    escapeInterceptorRef.current = () => {
-      if (ctxMenuRef.current) {
-        setCtxMenu(null);
-        treeWrapRef.current?.focus({ preventScroll: true });
-        return true;
-      }
-      if (mkdirParentRef.current) {
-        setMkdirParent(null);
-        treeWrapRef.current?.focus({ preventScroll: true });
-        return true;
-      }
-      return false;
-    };
-    return () => {
-      escapeInterceptorRef.current = null;
-    };
-  }, [escapeInterceptorRef]);
+    if (!visible) {
+      setCtxMenu(null);
+    }
+  }, [visible]);
 
-  // 组件卸载时递增世代号，阻断切 Tab 或关闭弹窗后的在途 IPC 回调（含 onOpenLogFile/onOpenXlogFile）
+  // 组件卸载时递增世代号，阻断关闭后的在途 IPC 回调（含 onOpenLogFile/onOpenXlogFile）
   useEffect(() => {
     return () => {
       serialEpochRef.current += 1;
@@ -314,7 +296,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     setCtxMenuPos({ left: clampedLeft, top: clampedTop });
   }, [ctxMenu]);
 
-  // 右键菜单外部点击关闭与初始聚焦
+  // 右键菜单外部点击、Escape 关闭与初始聚焦（非模态面板内独立消费 Esc）
   useEffect(() => {
     if (!ctxMenu) return;
     const raf = window.requestAnimationFrame(() => {
@@ -326,10 +308,21 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       if (ctxMenuRef.current?.contains(ev.target as Node)) return;
       setCtxMenu(null);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setCtxMenu(null);
+        treeWrapRef.current?.focus({ preventScroll: true });
+      }
+    };
     window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey, true);
     return () => {
       window.cancelAnimationFrame(raf);
       window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey, true);
     };
   }, [ctxMenu]);
 
@@ -678,12 +671,14 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     <div className="adb-explorer-root">
       {/* 极简单行工具栏（对齐 Android Studio Device Explorer） */}
       <div className="adb-tree-toolbar">
-        <span className="settings-page-title" style={{ marginBottom: 0 }}>
-          {t.adbToolsNavExplorer}
-        </span>
+        {!hideHeader && (
+          <span className="settings-page-title" style={{ marginBottom: 0 }}>
+            {t.adbToolsNavExplorer}
+          </span>
+        )}
 
-        <div className="adb-tree-toolbar-actions">
-          <div className="adb-explorer-filter-wrap">
+        <div className={`adb-tree-toolbar-actions ${hideHeader ? "fill" : ""}`}>
+          <div className={`adb-explorer-filter-wrap ${hideHeader ? "fill" : ""}`}>
             <Search size={12} strokeWidth={1.5} className="settings-search-icon" aria-hidden="true" />
             <input
               type="text"
@@ -741,6 +736,11 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
               if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault();
                 void handleCreateDir();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setMkdirParent(null);
+                treeWrapRef.current?.focus({ preventScroll: true });
               }
             }}
           />
@@ -782,9 +782,9 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
           <thead>
             <tr>
               <th>{t.explorerColName}</th>
-              <th style={{ width: 92 }}>{t.explorerColPerms}</th>
-              <th style={{ width: 122 }}>{t.explorerColModified}</th>
-              <th style={{ width: 78, textAlign: "right" }}>{t.explorerColSize}</th>
+              <th className="adb-explorer-col-perms" style={{ width: 88 }}>{t.explorerColPerms}</th>
+              <th className="adb-explorer-col-modified" style={{ width: 118 }}>{t.explorerColModified}</th>
+              <th style={{ width: 72, textAlign: "right" }}>{t.explorerColSize}</th>
             </tr>
           </thead>
           <tbody>
@@ -868,7 +868,16 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                         {renderEntryIcon(entry)}
                         <span
                           className="mono adb-explorer-name"
-                          title={entry.linkTarget ? `${entry.path} → ${entry.linkTarget}` : entry.path}
+                          title={
+                            [
+                              entry.linkTarget ? `${entry.path} → ${entry.linkTarget}` : entry.path,
+                              entry.permissions,
+                              entry.modified || "",
+                              entry.isDir || entry.isSymlink ? "" : formatBytes(entry.size),
+                            ]
+                              .filter(Boolean)
+                              .join("  ·  ")
+                          }
                         >
                           {entry.name}
                           {entry.linkTarget && (
@@ -877,8 +886,8 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                         </span>
                       </div>
                     </td>
-                    <td className="mono adb-explorer-meta">{entry.permissions}</td>
-                    <td className="mono adb-explorer-meta">{entry.modified || "-"}</td>
+                    <td className="mono adb-explorer-meta adb-explorer-col-perms">{entry.permissions}</td>
+                    <td className="mono adb-explorer-meta adb-explorer-col-modified">{entry.modified || "-"}</td>
                     <td className="mono adb-explorer-meta" style={{ textAlign: "right" }}>
                       {entry.isDir || entry.isSymlink ? "" : formatBytes(entry.size)}
                     </td>

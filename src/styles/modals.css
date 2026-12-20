@@ -1439,11 +1439,22 @@
   gap: 4px;
 }
 
+.adb-tree-toolbar-actions.fill {
+  flex: 1;
+  min-width: 0;
+}
+
 .adb-explorer-filter-wrap {
   position: relative;
   display: flex;
   align-items: center;
   width: 180px;
+}
+
+.adb-explorer-filter-wrap.fill {
+  flex: 1;
+  width: auto;
+  min-width: 0;
 }
 
 .adb-explorer-mkdir-bar {
@@ -1645,4 +1656,17 @@
   z-index: 2500;
   min-width: 196px;
   width: auto;
+}
+
+/* 右侧停靠面板宽度自适应：窄面板下自动隐藏修改时间与权限列，优先保障文件名可读性 */
+@container explorer-dock (max-width: 500px) {
+  .adb-explorer-col-modified {
+    display: none;
+  }
+}
+
+@container explorer-dock (max-width: 380px) {
+  .adb-explorer-col-perms {
+    display: none;
+  }
 }
