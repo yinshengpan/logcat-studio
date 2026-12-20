@@ -49,6 +49,7 @@ fn read_u32(data: &[u8], off: usize) -> Option<u32> {
 }
 
 /// 已解析的 `ResStringPool` 零拷贝视图，按索引懒解码 UTF-8 或 UTF-16LE 字符串。
+#[derive(Clone, Copy)]
 struct StringPool<'a> {
     data: &'a [u8],
     offsets_start: usize,
@@ -186,26 +187,26 @@ pub fn parse_axml_app_label(axml: &[u8]) -> Option<AxmlLabel> {
                     offset = chunk_end;
                     continue;
                 };
-                if chunk.len() < 36 {
+                if header_size < 16 || chunk.len() < header_size + 20 {
                     offset = chunk_end;
                     continue;
                 }
-                let name_idx = read_u32(chunk, 20)?;
+                let name_idx = read_u32(chunk, header_size + 4)?;
                 let Some(elem_name) = sp.get(name_idx) else {
                     offset = chunk_end;
                     continue;
                 };
                 if elem_name == "application" {
-                    let attr_start = read_u16(chunk, 24)? as usize;
-                    let attr_size = read_u16(chunk, 26)? as usize;
-                    let attr_count = read_u16(chunk, 28)? as usize;
+                    let attr_start = read_u16(chunk, header_size + 8)? as usize;
+                    let attr_size = read_u16(chunk, header_size + 10)? as usize;
+                    let attr_count = read_u16(chunk, header_size + 12)? as usize;
                     if attr_size < 20 {
                         offset = chunk_end;
                         continue;
                     }
                     let mut fallback_label: Option<AxmlLabel> = None;
                     for i in 0..attr_count {
-                        let Some(attr_off) = 16usize
+                        let Some(attr_off) = header_size
                             .checked_add(attr_start)
                             .and_then(|v| v.checked_add(i.checked_mul(attr_size)?))
                         else {
@@ -267,42 +268,54 @@ pub fn parse_axml_app_label(axml: &[u8]) -> Option<AxmlLabel> {
     None
 }
 
-/// 根据 `ResTable_config` 语言/地区与 `prefer_zh` 对候选条目打分（分数越高越优先）。
+/// 根据 `ResTable_config` 语言/地区、`localeScript` 与 `prefer_zh` 对候选条目打分（分数越高越优先）。
 fn score_arsc_config(config: &[u8], prefer_zh: bool) -> i32 {
     if config.len() < 12 {
         return 0;
     }
     let lang = [config[8], config[9]];
     let country = [config[10], config[11]];
+    let script = if config.len() >= 40 {
+        [config[36], config[37], config[38], config[39]]
+    } else {
+        [0, 0, 0, 0]
+    };
 
     let mut score = if prefer_zh {
-        match (lang, country) {
-            ([b'z', b'h'], [b'C', b'N']) => 100,
-            ([b'z', b'h'], [0, 0]) => 92,
-            ([b'z', b'h'], [b'S', b'G']) => 88,
-            ([b'z', b'h'], [b'T', b'W'] | [b'H', b'K']) => 84,
-            ([b'z', b'h'], _) => 80,
-            ([0, 0], [0, 0]) => 60,
-            ([b'e', b'n'], [0, 0]) => 50,
-            ([b'e', b'n'], _) => 45,
+        match (lang, country, script) {
+            ([b'z', b'h'], [b'C', b'N'], _) => 100,
+            ([b'z', b'h'], [0, 0], [b'H', b'a', b'n', b's']) => 98,
+            ([b'z', b'h'], [0, 0], [0, 0, 0, 0]) => 92,
+            ([b'z', b'h'], [b'S', b'G'], _) => 88,
+            ([b'z', b'h'], [b'T', b'W'] | [b'H', b'K'], _) => 84,
+            ([b'z', b'h'], [0, 0], [b'H', b'a', b'n', b't']) => 82,
+            ([b'z', b'h'], _, _) => 80,
+            ([0, 0], [0, 0], _) => 60,
+            ([b'e', b'n'], [0, 0], _) => 50,
+            ([b'e', b'n'], _, _) => 45,
             _ => 10,
         }
     } else {
-        match (lang, country) {
-            ([b'e', b'n'], [0, 0]) => 100,
-            ([b'e', b'n'], [b'U', b'S']) => 96,
-            ([b'e', b'n'], _) => 90,
-            ([0, 0], [0, 0]) => 75,
-            ([b'z', b'h'], [b'C', b'N']) => 40,
-            ([b'z', b'h'], _) => 35,
+        match (lang, country, script) {
+            ([b'e', b'n'], [0, 0], _) => 100,
+            ([b'e', b'n'], [b'U', b'S'], _) => 96,
+            ([b'e', b'n'], _, _) => 90,
+            ([0, 0], [0, 0], _) => 75,
+            ([b'z', b'h'], [b'C', b'N'], _) => 40,
+            ([b'z', b'h'], _, _) => 35,
             _ => 10,
         }
     };
 
-    // 轻微偏爱未限定 mcc/mnc 与旧 SDK 版本限制的通用配置
+    // 偏爱未限定 mcc/mnc 与非设备形态（uiMode/screenWidthDp/orientation/density）的通用配置
     let imsi = read_u32(config, 4).unwrap_or(0);
     if imsi != 0 {
         score -= 5;
+    }
+    let has_screen_or_ui_qualifier = (config.len() >= 20 && config[12..20].iter().any(|&b| b != 0))
+        || (config.len() >= 36 && (config[32] != 0 || config[34] != 0 || config[35] != 0));
+    if has_screen_or_ui_qualifier {
+        score -= 15;
     }
     score
 }
@@ -441,7 +454,7 @@ fn resolve_arsc_with_index(
     let target_type_id = ((res_id >> 16) & 0xFF) as u8;
     let target_entry_idx = (res_id & 0xFFFF) as usize;
 
-    let mut best: Option<(i32, u8, u32)> = None;
+    let mut best: Option<(i32, String)> = None;
 
     for pkg_chunk in packages {
         let Some(pkg_header) = read_u16(pkg_chunk, 2).map(|v| v as usize) else {
@@ -480,17 +493,18 @@ fn resolve_arsc_with_index(
                 {
                     let cfg = type_chunk.get(20..hs).unwrap_or(&[]);
                     let score = score_arsc_config(cfg, prefer_zh);
-                    if data_type == TYPE_STRING {
-                        let non_empty = sp
-                            .get(data)
-                            .is_some_and(|s| !s.trim().is_empty());
-                        if !non_empty {
-                            off = end;
-                            continue;
+                    if best.as_ref().is_none_or(|(bs, _)| score > *bs) {
+                        // 先完整解析候选字符串（含跨条目引用），避免不可解析的框架引用盖掉可用文本
+                        let resolved = match data_type {
+                            TYPE_STRING => sp.get(data).filter(|s| !s.trim().is_empty()),
+                            TYPE_REFERENCE => {
+                                resolve_arsc_with_index(sp, packages, data, prefer_zh, depth + 1)
+                            }
+                            _ => None,
+                        };
+                        if let Some(text) = resolved {
+                            best = Some((score, text));
                         }
-                    }
-                    if best.is_none_or(|(bs, _, _)| score > bs) {
-                        best = Some((score, data_type, data));
                     }
                 }
             }
@@ -498,12 +512,7 @@ fn resolve_arsc_with_index(
         }
     }
 
-    let (_, data_type, data) = best?;
-    match data_type {
-        TYPE_STRING => sp.get(data).filter(|s| !s.trim().is_empty()),
-        TYPE_REFERENCE => resolve_arsc_with_index(sp, packages, data, prefer_zh, depth + 1),
-        _ => None,
-    }
+    best.map(|(_, text)| text)
 }
 
 #[cfg(test)]
@@ -689,6 +698,19 @@ mod tests {
         assert_eq!(
             resolve_arsc_string(&arsc_locale, 0x7f01_0000, false).as_deref(),
             Some("EnglishApp")
+        );
+
+        // `zh-Hans` 应优于 `zh-Hant`；不可解析的框架引用（0x0104_0001）不能盖掉可用的默认值
+        let mut zh_hant = build_type_chunk(0, *b"zh", [0, 0], 1, TYPE_STRING, false);
+        zh_hant[56..60].copy_from_slice(b"Hant");
+        let mut zh_hans = build_type_chunk(0, *b"zh", [0, 0], 2, TYPE_STRING, false);
+        zh_hans[56..60].copy_from_slice(b"Hans");
+        let mut zh_cn_watch = build_type_chunk(0, *b"zh", *b"CN", 0x0104_0001, TYPE_REFERENCE, false);
+        zh_cn_watch[52] = 0x04; // UI_MODE_TYPE_WATCH
+        let arsc_script = build_arsc(&["Fallback", "繁體應用", "简体应用"], &[zh_hant, zh_hans, zh_cn_watch]);
+        assert_eq!(
+            resolve_arsc_string(&arsc_script, 0x7f01_0000, true).as_deref(),
+            Some("简体应用")
         );
     }
 }

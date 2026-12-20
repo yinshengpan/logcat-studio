@@ -285,6 +285,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     setSelectedPath("/");
     setPreview(null);
     setIsPreviewLoading(false);
+    setIsBusy(false);
     setDeleteTarget(null);
     setCtxMenu(null);
     setMkdirParent(null);

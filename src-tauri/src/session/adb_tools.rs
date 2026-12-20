@@ -686,7 +686,7 @@ pub async fn adb_get_package_info(
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
     let cmd = format!(
-        "dumpsys package {} | grep -E 'versionName=|versionCode=|minSdk=|targetSdk=|flags=\\[|pkgFlags=\\['",
+        "dumpsys package {} | grep -E 'versionName=|versionCode=|minSdk=|targetSdk=|flags=\\[|pkgFlags=\\[' || true",
         shell_single_quote(&package_name)
     );
     let dump = run_adb_capture_timeout(
@@ -794,6 +794,15 @@ pub async fn adb_install_apk(
     if out.contains("Failure") {
         return Err(out.trim().to_string());
     }
+    // 清理当前设备缓存，兼容 Android <= 10 覆盖安装复用旧 APK 路径导致应用名陈旧
+    {
+        let mut apk_cache = state.pkg_apk_cache.lock().await;
+        apk_cache.retain(|(s, _), _| s != &serial);
+    }
+    {
+        let mut label_cache = state.app_label_cache.lock().await;
+        label_cache.retain(|(s, _, _), _| s != &serial);
+    }
     Ok(out.trim().to_string())
 }
 
@@ -823,6 +832,15 @@ pub async fn adb_uninstall_package(
     let out = run_adb_capture_timeout(&adb, &args, Duration::from_secs(30)).await?;
     if out.contains("Failure") {
         return Err(out.trim().to_string());
+    }
+    if let Some(old_apk) = state
+        .pkg_apk_cache
+        .lock()
+        .await
+        .remove(&(serial.clone(), package_name.clone()))
+    {
+        let mut label_cache = state.app_label_cache.lock().await;
+        label_cache.retain(|(s, apk, _), _| !(s == &serial && apk == &old_apk));
     }
     Ok(out.trim().to_string())
 }

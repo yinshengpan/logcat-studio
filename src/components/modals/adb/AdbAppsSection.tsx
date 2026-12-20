@@ -111,6 +111,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
 
   const [selectedPkg, setSelectedPkg] = useState<string>("");
   const [pkgInfo, setPkgInfo] = useState<AdbPackageInfo | null>(null);
+  const [infoReloadTick, setInfoReloadTick] = useState(0);
   const [isLoadingInfo, setIsLoadingInfo] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
@@ -164,7 +165,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     }
   }, [serial, includeSystem, onFeedback]);
 
-  // 切换设备时立即清空旧设备瞬态状态（刻意保留 apkPath 与安装选项），避免确认弹窗误指向新设备
+  // 切换设备时立即清空旧设备瞬态状态（刻意保留 apkPath 与安装选项），避免确认弹窗误指向新设备或按钮永久锁死
   useEffect(() => {
     listSeqRef.current += 1;
     labelEpochRef.current += 1;
@@ -177,13 +178,15 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     setConfirmState(null);
     setIsLoadingList(false);
     setIsLoadingInfo(false);
+    setIsInstalling(false);
+    setBusyAction(null);
   }, [serial]);
 
   useEffect(() => {
     void loadApps();
   }, [loadApps]);
 
-  // 后台分批解析应用显示名称（优先前台/mine/选中/搜索命中项；第三方全量，全部模式限首屏 60 个）
+  // 后台分批解析应用显示名称（按单批派发标记，取消或失败时回滚未完成批次，防止切换选中/搜索导致列表永久卡在包名）
   useEffect(() => {
     if (!serial || packages.length === 0) return;
     const activeSerial = serial;
@@ -218,9 +221,6 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
       (pkg) => !requestedLabelsRef.current.has(`${activeSerial}:${preferZh}:${pkg}`)
     );
     if (toFetch.length === 0) return;
-    for (const pkg of toFetch) {
-      requestedLabelsRef.current.add(`${activeSerial}:${preferZh}:${pkg}`);
-    }
 
     let cancelled = false;
     (async () => {
@@ -229,16 +229,25 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
           return;
         }
         const batch = toFetch.slice(i, i + LABEL_BATCH_SIZE);
+        const batchKeys = batch.map((pkg) => `${activeSerial}:${preferZh}:${pkg}`);
+        for (const k of batchKeys) {
+          requestedLabelsRef.current.add(k);
+        }
         try {
           const map = await adbGetAppLabels(activeSerial, batch, preferZh);
-          if (cancelled || !mountedRef.current || serialRef.current !== activeSerial || labelEpochRef.current !== epoch) {
+          if (!mountedRef.current || serialRef.current !== activeSerial || labelEpochRef.current !== epoch) {
             return;
           }
+          // 即使本轮 effect 已被新选中/搜索取消，仍合并已成功返回的本批结果，避免浪费已完成请求
           if (Object.keys(map).length > 0) {
             setAppLabels((prev) => ({ ...prev, ...map }));
           }
+          if (cancelled) return;
         } catch {
-          // 单批应用名解析失败不阻断其它批次，列表继续以包名兜底显示
+          for (const k of batchKeys) {
+            requestedLabelsRef.current.delete(k);
+          }
+          if (cancelled) return;
         }
       }
     })();
@@ -287,7 +296,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [serial, selectedPkg, preferZh, onFeedback]);
+  }, [serial, selectedPkg, preferZh, infoReloadTick, onFeedback]);
 
   const sortedFilteredPackages = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -496,7 +505,17 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
                 title={t.refresh}
                 aria-label={t.refresh}
                 disabled={isLoadingList}
-                onClick={() => void loadApps()}
+                onClick={() => {
+                  for (const k of Array.from(pkgInfoCacheRef.current.keys())) {
+                    if (k.startsWith(`${serial}:`)) pkgInfoCacheRef.current.delete(k);
+                  }
+                  for (const k of Array.from(requestedLabelsRef.current)) {
+                    if (k.startsWith(`${serial}:`)) requestedLabelsRef.current.delete(k);
+                  }
+                  labelEpochRef.current += 1;
+                  setInfoReloadTick((n) => n + 1);
+                  void loadApps();
+                }}
               >
                 <RefreshCw
                   size={13}

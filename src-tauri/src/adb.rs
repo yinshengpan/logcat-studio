@@ -932,6 +932,52 @@ fn classify_iface_priority(iface: &str, is_private: bool) -> Option<u8> {
     Some(if is_private { 2 } else { 4 })
 }
 
+/// 判断 token 是否为 `ip addr` / `ifconfig` 中不应作为网卡名的修饰词。
+fn is_non_iface_token(tok: &str) -> bool {
+    let lower = tok.to_ascii_lowercase();
+    lower.starts_with("mask:")
+        || lower.starts_with("bcast:")
+        || lower.starts_with("p-t-p:")
+        || matches!(
+            lower.as_str(),
+            "host"
+                | "global"
+                | "link"
+                | "dynamic"
+                | "permanent"
+                | "noprefixroute"
+                | "secondary"
+                | "deprecated"
+                | "tentative"
+                | "mngtmpaddr"
+                | "temporary"
+                | "optimistic"
+                | "dadfailed"
+                | "home"
+                | "nodad"
+        )
+}
+
+/// 从 `cmd wifi status` 行中提取内联的 `IP: /x.x.x.x` 或 `IP: x.x.x.x` 地址。
+fn extract_wifi_status_ip(line: &str) -> Option<&str> {
+    let pos = line.find("IP:")?;
+    let after = line[pos + 3..].trim_start();
+    let token = after
+        .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if is_usable_lan_ipv4(token) {
+        Some(token)
+    } else {
+        None
+    }
+}
+
 /// 从 `ip addr` / `ip route` / `ifconfig` / `cmd wifi status` / `getprop` 组合输出中提取最佳局域网 IPv4 地址。
 ///
 /// 优先级：Wi-Fi（`wlan*` / `swlan*` / `ap*` / `cmd wifi` / DHCP 属性）> 有线/模拟器（`eth*` / `usb*`）>
@@ -962,17 +1008,19 @@ pub fn parse_wlan_ip(out: &str) -> Option<String> {
                 continue;
             }
         }
-        // 识别 `ifconfig` 接口头：`wlan0     Link encap:...`
-        if !line.starts_with(' ') && !line.starts_with('\t') && trimmed.contains("Link encap:") {
+        // 识别 `ifconfig` 接口头（传统 `wlan0  Link encap:...` 与 BSD/Toybox `wlan0: flags=4163<...>`）
+        if !line.starts_with(' ')
+            && !line.starts_with('\t')
+            && (trimmed.contains("Link encap:") || trimmed.contains(": flags="))
+        {
             if let Some(raw_iface) = trimmed.split_whitespace().next() {
                 current_iface = raw_iface.trim_end_matches(':').to_string();
             }
             continue;
         }
 
-        // 1) `cmd wifi status`: `IP: /192.168.1.42` or `IP: 192.168.1.42`
-        if let Some(rest) = trimmed.strip_prefix("IP:") {
-            let ip = rest.trim().trim_start_matches('/').split('/').next().unwrap_or("").trim();
+        // 1) `cmd wifi status`（支持行首 `IP: /...` 与 AOSP 单行 `WifiInfo: ..., IP: /192.168.1.42, ...`）
+        if let Some(ip) = extract_wifi_status_ip(trimmed) {
             record(0, ip);
             continue;
         }
@@ -1000,7 +1048,7 @@ pub fn parse_wlan_ip(out: &str) -> Option<String> {
             }
         }
 
-        // 4) `ip -f inet addr`: "inet 192.168.1.42/24 ... wlan0"
+        // 4) `ip -f inet addr` / `ifconfig`: "inet [addr:]192.168.1.42[/24] ..."
         if let Some(pos) = cols.iter().position(|&c| c == "inet")
             && let Some(next_tok) = cols.get(pos + 1)
         {
@@ -1011,15 +1059,17 @@ pub fn parse_wlan_ip(out: &str) -> Option<String> {
                 .next()
                 .unwrap_or("")
                 .trim();
-            let iface = if cols.len() >= 2 && cols[cols.len() - 1] != raw_ip && !cols[cols.len() - 1].contains('/') {
-                let tail = cols[cols.len() - 1];
-                if matches!(tail, "host" | "global" | "link" | "dynamic" | "permanent" | "noprefixroute") {
-                    current_iface.as_str()
-                } else {
-                    tail
-                }
-            } else {
+            // 优先使用已跟踪的接口头，防止 `Mask:...` / `secondary` / `deprecated` 等尾标记覆盖网卡名
+            let iface = if !current_iface.is_empty() {
                 current_iface.as_str()
+            } else if let Some(&tail) = cols.last()
+                && tail != raw_ip
+                && !tail.contains('/')
+                && !is_non_iface_token(tail)
+            {
+                tail
+            } else {
+                ""
             };
             if let Some(prio) = classify_iface_priority(iface, is_private_ipv4(raw_ip)) {
                 record(prio, raw_ip);
@@ -1280,16 +1330,26 @@ wlan0     Link encap:Ethernet  HWaddr aa:bb:cc:dd:ee:ff
 ";
         assert_eq!(parse_wlan_ip(ifconfig_out), Some("192.168.2.88".into()));
 
-        // `cmd wifi status` 与 `getprop dhcp.wlan0.ipaddress`
-        let wifi_status = "Wifi is connected to \"Office\"\nIP: /10.20.30.40\n";
+        // `cmd wifi status`（AOSP 单行 WifiInfo）与 `getprop dhcp.wlan0.ipaddress`
+        let wifi_status = "Wifi is connected to \"Office\"\nWifiInfo: SSID: \"Office\", BSSID: aa:bb, IP: /10.20.30.40, Security type: 2\n";
         assert_eq!(parse_wlan_ip(wifi_status), Some("10.20.30.40".into()));
         assert_eq!(parse_wlan_ip("192.168.50.66\n"), Some("192.168.50.66".into()));
-        // 仅存在回环/蜂窝/VPN 时返回 None
+
+        // BSD/Toybox `ifconfig` 与 `eth0` 并存时仍优先选 `wlan0`
+        let ifconfig_mix = "\
+eth0: flags=4163<UP,BROADCAST,RUNNING> mtu 1500
+    inet 10.0.2.15 netmask 255.255.255.0 broadcast 10.0.2.255
+wlan0: flags=4163<UP,BROADCAST,RUNNING> mtu 1500
+    inet addr:192.168.3.99  Bcast:192.168.3.255  Mask:255.255.255.0
+";
+        assert_eq!(parse_wlan_ip(ifconfig_mix), Some("192.168.3.99".into()));
+
+        // 仅存在回环/蜂窝/VPN（含 secondary 尾标记）时返回 None
         let only_vpn = "\
 10: tun0: <UP> mtu 1500
-    inet 198.18.0.1/16 scope global tun0
+    inet 198.18.0.1/16 scope global secondary tun0
 12: rmnet_data0: <UP> mtu 1500
-    inet 10.12.34.56/24 scope global rmnet_data0
+    inet 10.12.34.56/24 scope global deprecated
 ";
         assert_eq!(parse_wlan_ip(only_vpn), None);
     }
