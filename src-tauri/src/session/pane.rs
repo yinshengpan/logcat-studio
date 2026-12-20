@@ -41,7 +41,11 @@ pub(super) fn compile_fold_rules(rules: &[FoldRuleInput]) -> Vec<CompiledFoldRul
                 kind: CompiledFoldKind::Contains(pat.to_ascii_lowercase()),
             }),
             "regex" => {
-                if let Ok(re) = RegexBuilder::new(pat).case_insensitive(true).build() {
+                if let Ok(re) = RegexBuilder::new(pat)
+                    .case_insensitive(true)
+                    .size_limit(2 * 1024 * 1024)
+                    .build()
+                {
                     out.push(CompiledFoldRule {
                         label: format!("Regex: {pat}"),
                         kind: CompiledFoldKind::Regex(re),
@@ -224,24 +228,39 @@ pub(super) fn evaluate_pane(
     }
 
     // 对含 `age:` 的查询每秒最多执行一次增量重算，避免同一秒内重复全量或重编译查询
+    let mut age_full_invalidate = false;
     if !needs_full_rebuild && cache.last_age_eval_sec != now_sec
         && let Some(ref compiled) = cache.compiled
             && compiled.has_age_filter {
                 cache.last_age_eval_sec = now_sec;
                 slots_dirty = true;
                 if compiled.has_negated_age {
-                    // 否定形式的 `-age:` 会随时间推移让原本不匹配的旧日志重新变成匹配，无法仅靠裁剪处理，必须重置扫描游标
+                    // 否定形式的 `-age:` 会随时间推移让原本不匹配的旧日志重新变成匹配，重置游标并通知前端全量清缓存
                     cache.matched_ids.clear();
                     cache.display_slots.clear();
                     cache.last_scanned_id = 0;
+                    age_full_invalidate = true;
                 } else {
-                    let before_len = cache.matched_ids.len();
+                    let prev_ids: Vec<u64> = cache.matched_ids.iter().copied().collect();
                     cache.matched_ids.retain(|&id| {
                         store
                             .get_by_id(id)
                             .is_some_and(|e| compiled.matches(e, aliases, now_sec))
                     });
-                    front_evicted_raw += before_len.saturating_sub(cache.matched_ids.len());
+                    // 检查被移除的 ID 是否严格构成前部连续前缀；若涉及中间移除（如 `tag:Foo | age:30s`），触发全量缓存失效
+                    let kept_len = cache.matched_ids.len();
+                    let removed = prev_ids.len().saturating_sub(kept_len);
+                    let prefix_only = removed <= prev_ids.len()
+                        && cache
+                            .matched_ids
+                            .iter()
+                            .enumerate()
+                            .all(|(idx, &id)| prev_ids[idx + removed] == id);
+                    if prefix_only {
+                        front_evicted_raw += removed;
+                    } else {
+                        age_full_invalidate = true;
+                    }
                 }
             }
 
@@ -431,7 +450,9 @@ pub(super) fn evaluate_pane(
         }
     }
 
-    let front_evicted = if compiled_folds.is_empty() {
+    let front_evicted = if age_full_invalidate {
+        u32::MAX as usize
+    } else if compiled_folds.is_empty() {
         front_evicted_raw
     } else if prev_first_slot_id != cache.display_slots.front().map(|s| s.entry_id) && front_evicted_raw > 0 {
         // 启用折叠时一次淘汰可能引起首个折叠组计数和索引整体偏移，返回 JS 安全整数哨兵通知前端失效整页行缓存
@@ -587,7 +608,7 @@ pub async fn get_pane_slice(
         let Some(cache) = caches.get(&pane_id) else {
             return Ok(Vec::new());
         };
-        if offset >= cache.display_slots.len() {
+        if cache.stream_key != stream_key || offset >= cache.display_slots.len() {
             return Ok(Vec::new());
         }
         let end = offset.saturating_add(limit).min(cache.display_slots.len());
@@ -629,6 +650,9 @@ pub async fn find_index_by_timestamp(
     let Some(cache) = caches.get(&pane_id) else {
         return Ok(None);
     };
+    if cache.stream_key != stream_key {
+        return Ok(None);
+    }
     let slots = &cache.display_slots;
     if slots.is_empty() {
         return Ok(None);
@@ -701,6 +725,7 @@ pub async fn find_in_pane(
         let caches = state.pane_caches.lock().await;
         caches
             .get(&pane_id)
+            .filter(|c| c.stream_key == stream_key)
             .map(|c| {
                 c.display_slots
                     .iter()
@@ -713,6 +738,7 @@ pub async fn find_in_pane(
         Some(
             regex::RegexBuilder::new(&pattern)
                 .case_insensitive(!case_sensitive)
+                .size_limit(2 * 1024 * 1024)
                 .build()
                 .map_err(|e| format!("Invalid regex: {e}"))?,
         )
@@ -1094,6 +1120,9 @@ pub async fn get_pane_crashes(
     let Some(cache) = caches.get(&pane_id) else {
         return Ok(Vec::new());
     };
+    if cache.stream_key != stream_key {
+        return Ok(Vec::new());
+    }
     Ok(collect_pane_crashes(cache, &store))
 }
 

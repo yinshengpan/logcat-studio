@@ -11,7 +11,7 @@ export const STACK_LINK_RE = /(\([A-Za-z0-9_.$]+\.(?:kt|java|cpp|c|h):\d+\))/g;
 /** 从堆栈括号前一段文本中提取全限定包名提示，用于多模块同名文件精准匹配 */
 export function extractPackageHint(prevText: string): string | undefined {
   const pkgMatch = prevText.match(
-    /([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\.[A-Za-z0-9_$]+\.[A-Za-z0-9_$<>]+\s*$/
+    /([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\.[A-Za-z0-9_$]+\.[A-Za-z0-9_$<>-]+\s*$/
   );
   return pkgMatch?.[1];
 }

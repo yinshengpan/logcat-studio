@@ -146,8 +146,11 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
                   className="ij-input"
                   style={{ width: 70 }}
                   disabled={!draft.showTag}
-                  value={draft.tagWidth}
+                  value={draft.tagWidth || ""}
                   onChange={(e) =>
+                    update({ tagWidth: e.target.value === "" ? 0 : Number(e.target.value) })
+                  }
+                  onBlur={(e) =>
                     update({ tagWidth: Math.max(8, Math.min(60, Number(e.target.value) || 23)) })
                   }
                 />
@@ -182,8 +185,13 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
                   className="ij-input"
                   style={{ width: 70 }}
                   disabled={!draft.showPackage}
-                  value={draft.packageWidth}
+                  value={draft.packageWidth || ""}
                   onChange={(e) =>
+                    update({
+                      packageWidth: e.target.value === "" ? 0 : Number(e.target.value),
+                    })
+                  }
+                  onBlur={(e) =>
                     update({
                       packageWidth: Math.max(10, Math.min(80, Number(e.target.value) || 32)),
                     })
@@ -226,9 +234,15 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
                     : "14:20:05.128"
                   : null,
                 draft.showPid ? (draft.showTid ? "14820-14820" : "14820") : null,
-                draft.showTag ? "MainActivity".padEnd(draft.tagWidth).slice(0, draft.tagWidth) : null,
+                draft.showTag
+                  ? "MainActivity"
+                      .padEnd(Math.max(8, Math.min(60, Number(draft.tagWidth) || 23)))
+                      .slice(0, Math.max(8, Math.min(60, Number(draft.tagWidth) || 23)))
+                  : null,
                 draft.showPackage
-                  ? "com.example.app.eu".padEnd(draft.packageWidth).slice(0, draft.packageWidth)
+                  ? "com.example.app.eu"
+                      .padEnd(Math.max(10, Math.min(80, Number(draft.packageWidth) || 32)))
+                      .slice(0, Math.max(10, Math.min(80, Number(draft.packageWidth) || 32)))
                   : null,
                 "I",
                 "User signed in successfully",
@@ -246,7 +260,11 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
           <button
             className="ij-btn primary"
             onClick={() => {
-              onApply(draft);
+              onApply({
+                ...draft,
+                tagWidth: Math.max(8, Math.min(60, Number(draft.tagWidth) || 23)),
+                packageWidth: Math.max(10, Math.min(80, Number(draft.packageWidth) || 32)),
+              });
               onClose();
             }}
           >

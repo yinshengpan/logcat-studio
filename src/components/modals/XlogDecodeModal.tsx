@@ -302,37 +302,51 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
       }
     };
 
+    const pickingDialogRef = useRef(false);
+
     const handlePickFile = async () => {
-      const picked = await openDialog({
-        multiple: false,
-        title: t.xlogPickFile,
-      });
-      if (typeof picked === "string") {
-        immediateScanRef.current = true;
-        setSourcePath(picked);
-        setResult(null);
-        setDecodeError(null);
+      if (pickingDialogRef.current) return;
+      pickingDialogRef.current = true;
+      try {
+        const picked = await openDialog({
+          multiple: false,
+          title: t.xlogPickFile,
+        });
+        if (typeof picked === "string") {
+          immediateScanRef.current = true;
+          setSourcePath(picked);
+          setResult(null);
+          setDecodeError(null);
+        }
+      } finally {
+        pickingDialogRef.current = false;
       }
     };
 
     const handlePickFolder = async () => {
-      const picked = await openDialog({
-        directory: true,
-        multiple: false,
-        title: t.xlogPickFolder,
-      });
-      if (typeof picked === "string") {
-        immediateScanRef.current = true;
-        setSourcePath(picked);
-        setResult(null);
-        setDecodeError(null);
+      if (pickingDialogRef.current) return;
+      pickingDialogRef.current = true;
+      try {
+        const picked = await openDialog({
+          directory: true,
+          multiple: false,
+          title: t.xlogPickFolder,
+        });
+        if (typeof picked === "string") {
+          immediateScanRef.current = true;
+          setSourcePath(picked);
+          setResult(null);
+          setDecodeError(null);
+        }
+      } finally {
+        pickingDialogRef.current = false;
       }
     };
 
     const canDecrypt = Boolean(scan && scan.fileCount > 0 && !scanning && !decoding);
 
     const handleDecrypt = useCallback(async () => {
-      if (!scan || scan.fileCount === 0 || decoding) return;
+      if (!scan || scan.fileCount === 0 || decoding || pickingDialogRef.current) return;
       setDecodeError(null);
 
       let privateKeyHex: string | null = null;
@@ -345,19 +359,25 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
         privateKeyHex = active.privateKey.trim();
       }
 
-      // 弹出保存对话框，默认定位在与加密文件/目录同级位置
-      const targetOut = scan.isDir
-        ? await openDialog({
-            directory: true,
-            multiple: false,
-            defaultPath: scan.defaultSaveDir,
-            title: t.xlogSelectOutDirTitle,
-          })
-        : await saveDialog({
-            defaultPath: scan.defaultSavePath,
-            title: t.xlogSaveFileTitle,
-            filters: [{ name: "Log File", extensions: ["log", "txt"] }],
-          });
+      // 弹出保存对话框（加锁防双击/连按触发重复系统对话框），默认定位在与加密文件/目录同级位置
+      pickingDialogRef.current = true;
+      let targetOut: string | string[] | null = null;
+      try {
+        targetOut = scan.isDir
+          ? await openDialog({
+              directory: true,
+              multiple: false,
+              defaultPath: scan.defaultSaveDir,
+              title: t.xlogSelectOutDirTitle,
+            })
+          : await saveDialog({
+              defaultPath: scan.defaultSavePath,
+              title: t.xlogSaveFileTitle,
+              filters: [{ name: "Log File", extensions: ["log", "txt"] }],
+            });
+      } finally {
+        pickingDialogRef.current = false;
+      }
       if (typeof targetOut !== "string" || !targetOut.trim()) return;
 
       const jobId = `xlog-job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -733,7 +753,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
 
               {showRequiresKeyWarn && (
                 <div className="xlog-hint-banner">
-                  <AlertCircle size={13} strokeWidth={1.5} style={{ flexShrink: 0, color: "#e2a83b" }} />
+                  <AlertCircle size={13} strokeWidth={1.5} style={{ flexShrink: 0, color: "var(--marker-warn)" }} />
                   <span>{t.xlogRequiresKeyWarning}</span>
                 </div>
               )}

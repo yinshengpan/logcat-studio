@@ -474,6 +474,38 @@ fn classify_connection_type(serial: &str) -> &'static str {
 /// 缓存的设备系统属性三元组：`(model, android_version, api_level)`。
 pub type DevicePropTuple = (String, String, Option<u32>);
 
+/// 解析 `adb devices -l` 输出为 `(serial, state, model, product)` 列表（安全跳过 daemon 启动提示行与标题行）。
+fn parse_adb_devices_output(stdout: &str) -> Vec<(String, String, String, String)> {
+    let mut out = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('*')
+            || trimmed.starts_with("List of devices")
+        {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(serial) = parts.next() else {
+            continue;
+        };
+        let Some(state) = parts.next() else {
+            continue;
+        };
+        let mut model = String::new();
+        let mut product = String::new();
+        for kv in parts {
+            if let Some(v) = kv.strip_prefix("model:") {
+                model = v.replace('_', " ");
+            } else if let Some(v) = kv.strip_prefix("product:") {
+                product = v.to_string();
+            }
+        }
+        out.push((serial.to_string(), state.to_string(), model, product));
+    }
+    out
+}
+
 /// 无锁持有状态下查询当前连接的所有 ADB 设备列表，并按需补全在线设备属性。
 ///
 /// 全程不在 `prop_cache` 互斥锁内执行任何 `adb` 子进程 I/O，防止 Windows/USB 慢响应阻塞设备轮询与 IPC。
@@ -490,47 +522,23 @@ pub async fn list_devices_cached(
     let mut devices = Vec::new();
     let mut fetched: Vec<(String, DevicePropTuple)> = Vec::new();
 
-    // 跳过首行标题 "List of devices attached"
-    for line in stdout.lines().skip(1) {
-        let trimmed = line.trim();
-        // 忽略空行及 adb daemon 启动/重启提示行（如 "* daemon started successfully *"）
-        if trimmed.is_empty() || trimmed.starts_with('*') {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let Some(serial) = parts.next() else {
-            continue;
-        };
-        let Some(state) = parts.next() else {
-            continue;
-        };
-
-        let mut model = String::new();
-        let mut product = String::new();
-        for kv in parts {
-            if let Some(v) = kv.strip_prefix("model:") {
-                model = v.replace('_', " ");
-            } else if let Some(v) = kv.strip_prefix("product:") {
-                product = v.to_string();
-            }
-        }
-
+    for (serial, state, model, product) in parse_adb_devices_output(&stdout) {
         // 根据序列号格式推断连接类型
-        let connection_type = classify_connection_type(serial).to_string();
+        let connection_type = classify_connection_type(&serial).to_string();
 
         // 仅当设备处于就绪状态（"device"）时才可通过 shell 查询系统属性，并复用快照避免在锁内执行 I/O
         let (resolved_model, android_version, api_level) = if state == "device" {
-            if let Some(cached) = snapshot.get(serial) {
+            if let Some(cached) = snapshot.get(&serial) {
                 cached.clone()
             } else {
-                let props = fetch_device_props(adb_path, serial).await;
-                fetched.push((serial.to_string(), props.clone()));
+                let props = fetch_device_props(adb_path, &serial).await;
+                fetched.push((serial.clone(), props.clone()));
                 props
             }
         } else {
             (
                 if model.is_empty() {
-                    serial.to_string()
+                    serial.clone()
                 } else {
                     model.clone()
                 },
@@ -544,12 +552,12 @@ pub async fn list_devices_cached(
         } else if !model.is_empty() {
             model
         } else {
-            serial.to_string()
+            serial.clone()
         };
 
         devices.push(DeviceInfo {
-            serial: serial.to_string(),
-            state: state.to_string(),
+            serial,
+            state,
             model: final_model,
             product,
             android_version,
@@ -576,7 +584,25 @@ pub async fn list_devices_cached(
     Ok(devices)
 }
 
-/// 单次 `adb shell` 组合查询设备型号、系统版本号及 SDK API Level（减少子进程启动开销），失败时回退并发三条。
+/// 解析带前缀的组合 `getprop` 输出（防 linker 警告或空属性导致行位错位）。
+fn parse_prefixed_props(combined: &str) -> (String, String, Option<u32>) {
+    let mut model = String::new();
+    let mut release = String::new();
+    let mut sdk = None;
+    for line in combined.lines() {
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("M=") {
+            model = v.trim().to_string();
+        } else if let Some(v) = t.strip_prefix("R=") {
+            release = v.trim().to_string();
+        } else if let Some(v) = t.strip_prefix("S=") {
+            sdk = v.trim().parse::<u32>().ok();
+        }
+    }
+    (model, release, sdk)
+}
+
+/// 单次 `adb shell` 带前缀组合查询设备型号、系统版本号及 SDK API Level，失败时回退并发三条。
 async fn fetch_device_props(adb_path: &Path, serial: &str) -> (String, String, Option<u32>) {
     if let Ok(combined) = run_adb_capture(
         adb_path,
@@ -584,17 +610,14 @@ async fn fetch_device_props(adb_path: &Path, serial: &str) -> (String, String, O
             "-s",
             serial,
             "shell",
-            "getprop ro.product.model; getprop ro.build.version.release; getprop ro.build.version.sdk",
+            "echo \"M=$(getprop ro.product.model)\"; echo \"R=$(getprop ro.build.version.release)\"; echo \"S=$(getprop ro.build.version.sdk)\"",
         ],
     )
     .await
     {
-        let mut lines = combined.lines().map(str::trim);
-        let model = lines.next().unwrap_or_default().to_string();
-        let release = lines.next().unwrap_or_default().to_string();
-        let sdk = lines.next().and_then(|s| s.parse::<u32>().ok());
-        if !model.is_empty() || !release.is_empty() || sdk.is_some() {
-            return (model, release, sdk);
+        let parsed = parse_prefixed_props(&combined);
+        if !parsed.0.is_empty() || !parsed.1.is_empty() || parsed.2.is_some() {
+            return parsed;
         }
     }
     let args_model = ["-s", serial, "shell", "getprop", "ro.product.model"];
@@ -611,27 +634,15 @@ async fn fetch_device_props(adb_path: &Path, serial: &str) -> (String, String, O
     (model, release, sdk)
 }
 
-/// 采集指定设备当前存活进程的 `PID -> 进程名` 映射表，用于在日志解析阶段将 PID 关联到应用包名。
-/// 注意点：优先使用 `ps -A -o PID,NAME` 获取紧凑输出；若旧版 Android（< API 26）不支持该参数则回退到无参 `ps`。
-pub async fn fetch_process_map(adb_path: &Path, serial: &str) -> HashMap<u32, String> {
+/// 解析 `ps -A -o PID,NAME` 或无参 `ps` 输出为 `PID -> 进程名` 映射。
+fn parse_process_map_output(out: &str) -> HashMap<u32, String> {
     let mut map = HashMap::new();
-    let out = match run_adb_capture(adb_path, &["-s", serial, "shell", "ps", "-A", "-o", "PID,NAME"]).await {
-        Ok(o) => o,
-        Err(_) => {
-            // 兼容旧版 Android（< API 26）的回退方案
-            run_adb_capture(adb_path, &["-s", serial, "shell", "ps"])
-                .await
-                .unwrap_or_default()
-        }
-    };
-
-    for line in out.lines().skip(1) {
+    for line in out.lines() {
         let trimmed = line.trim();
         if let Some((pid_s, rest)) = trimmed.split_once(char::is_whitespace)
             && let Ok(pid) = pid_s.parse::<u32>()
         {
             let rest_trimmed = rest.trim();
-            // 仅当 `ps -A -o PID,NAME` 输出（首列即数字 PID）时使用整段名称（兼容含空格的进程/内核线程名）
             if !rest_trimmed.is_empty() {
                 let name = normalize_proc_name(rest_trimmed);
                 if !name.is_empty() {
@@ -652,6 +663,21 @@ pub async fn fetch_process_map(adb_path: &Path, serial: &str) -> HashMap<u32, St
         }
     }
     map
+}
+
+/// 采集指定设备当前存活进程的 `PID -> 进程名` 映射表，用于在日志解析阶段将 PID 关联到应用包名。
+/// 注意点：优先使用 `ps -A -o PID,NAME`；若失败或旧版 Android（< API 26）exit 0 报错导致解析为空，则回退无参 `ps`。
+pub async fn fetch_process_map(adb_path: &Path, serial: &str) -> HashMap<u32, String> {
+    if let Ok(out) = run_adb_capture(adb_path, &["-s", serial, "shell", "ps", "-A", "-o", "PID,NAME"]).await {
+        let map = parse_process_map_output(&out);
+        if !map.is_empty() {
+            return map;
+        }
+    }
+    let fallback_out = run_adb_capture(adb_path, &["-s", serial, "shell", "ps"])
+        .await
+        .unwrap_or_default();
+    parse_process_map_output(&fallback_out)
 }
 
 /// 规范化进程名称字符串（裁剪空白并保留 `[kernel]` 形式的内核线程名）。
@@ -736,7 +762,7 @@ pub struct MdnsService {
     pub address: String,
 }
 
-/// 解析 `adb mdns services` 输出文本为结构化服务列表。
+/// 解析 `adb mdns services` 输出文本为结构化服务列表（优先按 `\t` 分隔以兼容含空格设备名）。
 pub fn parse_mdns_services(out: &str) -> Vec<MdnsService> {
     let mut services = Vec::new();
     for line in out.lines() {
@@ -744,43 +770,71 @@ pub fn parse_mdns_services(out: &str) -> Vec<MdnsService> {
         if trimmed.is_empty() || trimmed.starts_with("List of discovered") || trimmed.starts_with('*') {
             continue;
         }
-        let cols: Vec<&str> = trimmed.split_whitespace().collect();
-        if cols.len() >= 3 {
-            let service_type = cols[1].to_string();
-            if service_type.contains("_adb") {
-                services.push(MdnsService {
-                    name: cols[0].to_string(),
-                    service_type,
-                    address: cols[2].to_string(),
-                });
+        let tab_cols: Vec<&str> = trimmed.split('\t').map(str::trim).filter(|s| !s.is_empty()).collect();
+        let (name, service_type, address) = if tab_cols.len() >= 3 {
+            (tab_cols[0], tab_cols[1], tab_cols[2])
+        } else {
+            let cols: Vec<&str> = trimmed.split_whitespace().collect();
+            if cols.len() < 3 {
+                continue;
             }
+            let addr = cols[cols.len() - 1];
+            let stype = cols[cols.len() - 2];
+            let search_end = trimmed.len().saturating_sub(addr.len());
+            let idx = trimmed[..search_end].rfind(stype).unwrap_or(0);
+            (trimmed[..idx].trim(), stype, addr)
+        };
+        if service_type.contains("_adb") {
+            services.push(MdnsService {
+                name: name.to_string(),
+                service_type: service_type.to_string(),
+                address: address.to_string(),
+            });
         }
     }
     services
 }
 
-/// 从 `ip route` 或 `ip -f inet addr show wlan0` 输出中提取局域网 IPv4 地址。
+/// 校验是否为非回环、非链路本地的 IPv4 地址。
+fn is_usable_lan_ipv4(ip: &str) -> bool {
+    ip.split('.').count() == 4
+        && !ip.starts_with("127.")
+        && !ip.starts_with("169.254.")
+        && ip.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && ip.split('.').all(|oct| oct.parse::<u8>().is_ok())
+}
+
+/// 从 `ip route` 或 `ip -f inet addr show wlan0` 输出中提取局域网 IPv4 地址（优先 `dev wlan` 路由）。
 pub fn parse_wlan_ip(out: &str) -> Option<String> {
+    let mut fallback: Option<String> = None;
     for line in out.lines() {
         let cols: Vec<&str> = line.split_whitespace().collect();
-        // `ip route`: "... src 192.168.1.42 ..."
+        let is_wlan_line = line.contains("dev wlan") || line.contains("wlan0");
+        // `ip route`: "... dev wlan0 ... src 192.168.1.42 ..."
         if let Some(pos) = cols.iter().position(|&c| c == "src")
-            && let Some(ip) = cols.get(pos + 1) {
-                let clean = ip.trim();
-                if clean.split('.').count() == 4 && clean.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            && let Some(ip) = cols.get(pos + 1)
+        {
+            let clean = ip.trim();
+            if is_usable_lan_ipv4(clean) {
+                if is_wlan_line {
                     return Some(clean.to_string());
                 }
-            }
-        // `ip -f inet addr show wlan0`: "inet 192.168.1.42/24 ..."
-        if let Some(pos) = cols.iter().position(|&c| c == "inet")
-            && let Some(cidr) = cols.get(pos + 1) {
-                let ip = cidr.split('/').next().unwrap_or("").trim();
-                if ip.split('.').count() == 4 && !ip.starts_with("127.") && ip.chars().all(|c| c.is_ascii_digit() || c == '.') {
-                    return Some(ip.to_string());
+                if fallback.is_none() {
+                    fallback = Some(clean.to_string());
                 }
             }
+        }
+        // `ip -f inet addr show wlan0`: "inet 192.168.1.42/24 ..."
+        if let Some(pos) = cols.iter().position(|&c| c == "inet")
+            && let Some(cidr) = cols.get(pos + 1)
+        {
+            let ip = cidr.split('/').next().unwrap_or("").trim();
+            if is_usable_lan_ipv4(ip) {
+                return Some(ip.to_string());
+            }
+        }
     }
-    None
+    fallback
 }
 
 #[cfg(test)]
@@ -984,5 +1038,34 @@ mod tests {
         assert_eq!(custom.path, fake_adb);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_adb_parsers_regression() {
+        let devices_out = "\
+* daemon not running; starting now at tcp:5037
+* daemon started successfully
+List of devices attached
+R5CT12345AB            device usb:1-1 product:panther model:Pixel_8 device:panther
+";
+        let devs = parse_adb_devices_output(devices_out);
+        assert_eq!(devs.len(), 1);
+        assert_eq!(devs[0].0, "R5CT12345AB");
+        assert_eq!(devs[0].2, "Pixel 8");
+
+        let props_out = "WARNING: linker warning\nM=Pixel 8\nR=\nS=34\n";
+        assert_eq!(parse_prefixed_props(props_out), ("Pixel 8".into(), "".into(), Some(34)));
+
+        let mdns_out = "List of discovered mdns services\nPixel 8\t_adb-tls-connect._tcp.\t192.168.1.20:37099\n";
+        let svcs = parse_mdns_services(mdns_out);
+        assert_eq!(svcs.len(), 1);
+        assert_eq!(svcs[0].name, "Pixel 8");
+        assert_eq!(svcs[0].address, "192.168.1.20:37099");
+
+        let route_out = "\
+10.0.0.0/24 dev rmnet_data0 proto kernel scope link src 10.0.0.5
+192.168.1.0/24 dev wlan0 proto kernel scope link src 192.168.1.42
+";
+        assert_eq!(parse_wlan_ip(route_out), Some("192.168.1.42".into()));
     }
 }

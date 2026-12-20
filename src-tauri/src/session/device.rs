@@ -393,15 +393,16 @@ pub async fn switch_usb_to_wifi(
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
-    let route_out = run_adb_capture(&adb, &["-s", &serial, "shell", "ip", "route"]).await.unwrap_or_default();
-    let ip = parse_wlan_ip(&route_out);
-    let ip = match ip {
+    let wlan_out = run_adb_capture(&adb, &["-s", &serial, "shell", "ip", "-f", "inet", "addr", "show", "wlan0"])
+        .await
+        .unwrap_or_default();
+    let ip = match parse_wlan_ip(&wlan_out) {
         Some(v) => v,
         None => {
-            let wlan_out = run_adb_capture(&adb, &["-s", &serial, "shell", "ip", "-f", "inet", "addr", "show", "wlan0"])
+            let route_out = run_adb_capture(&adb, &["-s", &serial, "shell", "ip", "route"])
                 .await
                 .map_err(|e| format!("Failed to read device IP: {e}"))?;
-            parse_wlan_ip(&wlan_out).ok_or_else(|| "Device Wi-Fi IPv4 address not found (check Wi-Fi connection)".to_string())?
+            parse_wlan_ip(&route_out).ok_or_else(|| "Device Wi-Fi IPv4 address not found (check Wi-Fi connection)".to_string())?
         }
     };
     run_adb_capture(&adb, &["-s", &serial, "tcpip", "5555"]).await?;

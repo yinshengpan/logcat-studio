@@ -33,6 +33,9 @@ pub async fn export_pane_logs(
         let Some(c) = caches.get(&pane_id) else {
             return Err("Pane cache not ready".to_string());
         };
+        if c.stream_key != stream_key {
+            return Err("Pane stream mismatch".to_string());
+        }
         (c.matched_ids.iter().copied().collect::<Vec<u64>>(), c.query_str.clone())
     };
     let aliases = state.aliases.read().await;

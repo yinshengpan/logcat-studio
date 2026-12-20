@@ -253,6 +253,8 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   const prevResetKeyRef = useRef(cacheResetKey);
   /** 累计前部淘汰偏移量（用于与异步 get_pane_slice 响应对齐，避免淘汰期间旧切片写错下标） */
   const evictionEpochRef = useRef(0);
+  /** 单调递增缓存代次（每次全量清空 cacheRef 均 +1，永不归零，彻底修复折叠态 u32::MAX 淘汰竞态） */
+  const cacheGenerationRef = useRef(0);
   /** 记录已应用到 cacheRef 的最近一次 (evalVersion, cacheResetKey)，保证 StrictMode 双执行幂等 */
   const lastAppliedSyncRef = useRef<{ evalVersion: number; resetKey: string }>({
     evalVersion: -1,
@@ -284,12 +286,14 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       if (prevResetKeyRef.current !== cacheResetKey) {
         prevResetKeyRef.current = cacheResetKey;
         evictionEpochRef.current = 0;
+        cacheGenerationRef.current += 1;
         cacheRef.current.clear();
         inflightRef.current.clear();
         pendingSelShiftRef.current = { reset: true, evict: 0 };
       } else if (frontEvicted > 1_000_000_000) {
-        // 超大值哨兵代表全量失效（如缓冲区彻底重建），直接清空缓存
+        // 超大值哨兵代表全量失效（如折叠态淘汰 / age 重建 / 缓冲区重建），递增单调代次使在途切片全部作废
         evictionEpochRef.current = 0;
+        cacheGenerationRef.current += 1;
         cacheRef.current.clear();
         inflightRef.current.clear();
         pendingSelShiftRef.current = { reset: true, evict: 0 };
@@ -417,6 +421,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     if (blocksToFetch.length === 0) return;
 
     const capturedResetKey = cacheResetKey;
+    const capturedGen = cacheGenerationRef.current;
     const capturedEvictionEpoch = evictionEpochRef.current;
     for (const base of blocksToFetch) {
       inflightRef.current.add(base);
@@ -427,8 +432,13 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         limit: SLICE_BATCH,
       })
         .then((rows) => {
-          // 若期间查询/流已切换（resetKey 改变），丢弃旧响应以防污染当前缓存
-          if (capturedResetKey !== cacheResetKeyRef.current) return;
+          // 若期间发生重置/折叠态淘汰/age 重建（代次改变），丢弃旧响应以防污染当前缓存
+          if (
+            capturedResetKey !== cacheResetKeyRef.current ||
+            capturedGen !== cacheGenerationRef.current
+          ) {
+            return;
+          }
           const evictDelta = evictionEpochRef.current - capturedEvictionEpoch;
           if (evictDelta < 0) return;
           let wrote = false;
@@ -439,7 +449,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
               wrote = true;
             }
           });
-          if (wrote) {
+          if (wrote || evictDelta > 0) {
             setRenderTick((t) => t + 1);
           }
         })
@@ -447,7 +457,12 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           // 忽略瞬时 IPC 错误，避免触发 renderTick 死循环重试
         })
         .finally(() => {
-          inflightRef.current.delete(base);
+          if (
+            capturedGen === cacheGenerationRef.current &&
+            capturedResetKey === cacheResetKeyRef.current
+          ) {
+            inflightRef.current.delete(base);
+          }
         });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

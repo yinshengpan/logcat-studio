@@ -10,7 +10,8 @@
     "test": "vitest run",
     "tauri": "tauri",
     "package:mac": "bash scripts/package-macos.sh",
-    "package:mac:install": "bash scripts/package-macos.sh --install"
+    "package:mac:install": "bash scripts/package-macos.sh --install",
+    "package:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.15.3",

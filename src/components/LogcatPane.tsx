@@ -273,15 +273,20 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   } | null>(null);
   /** 用户在视口中手动点开展开的折叠分组首行 ID 集合 */
   const [expandedFoldIds, setExpandedFoldIds] = useState<number[]>([]);
+  /** 重启日志流时递增以强制重置 LogViewport 缓存（streamKey 不变时防止残留旧行） */
+  const [restartNonce, setRestartNonce] = useState(0);
+  const paneRef = useRef(pane);
+  paneRef.current = pane;
   const findInputRef = useRef<HTMLInputElement>(null);
   const syncTimerRef = useRef<number | null>(null);
 
-  /** 与 LogViewport 共享的缓存失效键：任一影响行集合或映射关系的条件变化时重置未读计数 */
+  /** 与 LogViewport 共享的缓存失效键：任一影响行集合或映射关系的条件变化时重置未读计数与前端缓存 */
   const cacheResetKey = useMemo(
     () =>
-      `${streamKey}|${pane.id}|${pane.query}|${pane.caseSensitive}|${pane.minEntryId}|${aliasesSyncedTick}|${JSON.stringify(foldRules)}|${expandedFoldIds.join(",")}`,
+      `${streamKey}|${restartNonce}|${pane.id}|${pane.query}|${pane.caseSensitive}|${pane.minEntryId}|${aliasesSyncedTick}|${JSON.stringify(foldRules)}|${expandedFoldIds.join(",")}`,
     [
       streamKey,
+      restartNonce,
       pane.id,
       pane.query,
       pane.caseSensitive,
@@ -779,8 +784,40 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     setScrollToReq({ index: findHits[nextPos], nonce: Date.now() });
   };
 
-  // 汇总面板打开时仅在崩溃数量、淘汰位移或过滤条件变化时刷新崩溃/ANR 列表，避免高频日志流无意义轮询
-  const crashRefreshKey = `${bottomTab}|${streamKey}|${pane.id}|${cacheResetKey}|${evalRes.crashCount}|${(evalRes.frontEvicted ?? 0) > 0 ? evalVersion : 0}`;
+  // 汇总面板打开时仅在崩溃数量、过滤条件或淘汰发生（leading+trailing 500ms 节流）时刷新崩溃/ANR 列表
+  const [evictTick, setEvictTick] = useState(0);
+  const lastEvictBumpRef = useRef(0);
+  const evictTrailTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (evictTrailTimerRef.current !== null) {
+        window.clearTimeout(evictTrailTimerRef.current);
+        evictTrailTimerRef.current = null;
+      }
+    },
+    []
+  );
+  useEffect(() => {
+    if ((evalRes.frontEvicted ?? 0) > 0) {
+      const now = Date.now();
+      const elapsed = now - lastEvictBumpRef.current;
+      if (elapsed >= 500) {
+        lastEvictBumpRef.current = now;
+        if (evictTrailTimerRef.current !== null) {
+          window.clearTimeout(evictTrailTimerRef.current);
+          evictTrailTimerRef.current = null;
+        }
+        setEvictTick((v) => v + 1);
+      } else if (evictTrailTimerRef.current === null) {
+        evictTrailTimerRef.current = window.setTimeout(() => {
+          evictTrailTimerRef.current = null;
+          lastEvictBumpRef.current = Date.now();
+          setEvictTick((v) => v + 1);
+        }, 500 - elapsed);
+      }
+    }
+  }, [evalVersion, evalRes.frontEvicted]);
+  const crashRefreshKey = `${bottomTab}|${streamKey}|${pane.id}|${cacheResetKey}|${evalRes.crashCount}|${evictTick}`;
   useEffect(() => {
     if (bottomTab !== "crash" || !streamKey) {
       if (!streamKey) setCrashItems([]);
@@ -848,6 +885,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   /** 清空当前窗格视图（同时根据全局设置决定是否执行 `adb logcat -c` 清除设备端环形日志） */
   const handleClear = useCallback(async () => {
     if (!streamKey || !isLiveDeviceOnline) return;
+    // 提前递增请求序号，丢弃清屏前已发出的在途 sync_pane_query 响应
+    syncSeqRef.current += 1;
     setUnreadCount(0);
     prevPausedTotalRef.current = null;
     // 立即乐观清零前端视图状态，未清设备端缓存时保留 totalBuffered 与 bufferBytes
@@ -939,6 +978,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   /** 重启当前设备的后端日志采集流，并重置窗格评估状态与游标 */
   const handleRestart = async () => {
     if (!isLiveDeviceOnline || !pane.deviceSerial) return;
+    // 提前递增请求序号并强制更新 restartNonce，避免重启前旧同步覆盖及缓存残留“幽灵行”
+    syncSeqRef.current += 1;
     setUnreadCount(0);
     prevPausedTotalRef.current = null;
     setEvalRes({
@@ -956,6 +997,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       stacktraceIndices: [],
     });
     setEvalVersion((v) => v + 1);
+    setRestartNonce((n) => n + 1);
     onUpdatePane({
       minEntryId: 0,
       pausedMaxId: null,
@@ -968,6 +1010,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
         buffers: settings.buffers,
       });
       setStreamKey(key);
+      window.setTimeout(() => {
+        runSyncRef.current();
+      }, 60);
     } catch (e) {
       showPaneToast(t.toastActionFailed(`${t.errPrefixRestart}: ${e}`));
     }
@@ -1064,7 +1109,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   };
 
   /** 导入外部 `.logcat` / `.json` / `.txt` / `.log` 日志文件作为离线设备流并切换当前窗格 */
-  const handleImport = async () => {
+  const handleImport = useCallback(async () => {
     setShowIoMenu(false);
     const picked = await openDialog({
       multiple: false,
@@ -1080,7 +1125,39 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     } catch (e) {
       showPaneToast(t.toastActionFailed(`${t.errPrefixImport}: ${e}`));
     }
-  };
+  }, [onImportedFileDevice, t]);
+
+  const handleViewportAutoScrollChange = useCallback(
+    (enabled: boolean) => onUpdatePane({ autoScroll: enabled }),
+    [onUpdatePane]
+  );
+  const handleViewportUpdateFormatting = useCallback(
+    (patch: Partial<FormattingOptions>) =>
+      onUpdatePane({ formatting: { ...paneRef.current.formatting, ...patch, preset: "custom" } }),
+    [onUpdatePane]
+  );
+  const handleViewportToggleFoldGroup = useCallback((firstEntryId: number) => {
+    setExpandedFoldIds((prev) =>
+      prev.includes(firstEntryId)
+        ? prev.filter((id) => id !== firstEntryId)
+        : [...prev, firstEntryId]
+    );
+  }, []);
+  const handleViewportUpdateQuery = useCallback(
+    (fn: (prev: string) => string) => onUpdatePane({ query: fn(paneRef.current.query) }),
+    [onUpdatePane]
+  );
+  const handleViewportSelectionChange = useCallback(
+    (entry: LogEntry | null, info: SelectionInfo | null) => {
+      setSelectedEntry(entry);
+      if (onSelectionInfoChange) onSelectionInfoChange(paneRef.current.id, info);
+    },
+    [onSelectionInfoChange]
+  );
+  const handleViewportOpenDetail = useCallback((entry: LogEntry) => {
+    setSelectedEntry(entry);
+    setBottomTab("detail");
+  }, []);
 
   /** 一键拉取当前设备前台焦点应用包名并应用为 `package:<pkg>` 过滤 */
   const handleFilterForegroundApp = async () => {
@@ -1110,7 +1187,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     setBookmarkCursor(-1);
   }, []);
 
-  // 通过后端单次扫描解析全部书签在当前过滤槽位中的下标，避免串行拉取切片并在标尺上持久化绘制
+  // 仅在书签集合、过滤条件/流或发生淘汰（节流 evictTick）时重算书签下标，尾部追加不改变已有下标
   useEffect(() => {
     if (!streamKey || bookmarkedIds.length === 0) {
       setBookmarkIndices([]);
@@ -1132,7 +1209,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     return () => {
       cancelled = true;
     };
-  }, [pane.id, streamKey, bookmarkedIds, evalVersion]);
+  }, [pane.id, streamKey, cacheResetKey, bookmarkedIds, evictTick]);
 
   /** 在已解析的 `bookmarkIndices` 中 O(1) 循环跳转到上/下一个书签行 */
   const jumpBookmark = (delta: number) => {
@@ -1733,7 +1810,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             fontSize={settings.fontSize}
             colors={colors}
             autoScroll={pane.autoScroll}
-            onAutoScrollChange={(enabled) => onUpdatePane({ autoScroll: enabled })}
+            onAutoScrollChange={handleViewportAutoScrollChange}
             isPaused={pane.isPaused}
             unreadCount={unreadCount}
             onJumpToLatest={handleJumpToLatest}
@@ -1747,19 +1824,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             aliases={aliases}
             externalEditorCmd={settings.externalEditorCmd}
             projectRoot={settings.projectRoot || ""}
-            onUpdateFormatting={(patch) =>
-              onUpdatePane({
-                formatting: { ...pane.formatting, ...patch, preset: "custom" },
-              })
-            }
-            onToggleFoldGroup={(firstEntryId) =>
-              setExpandedFoldIds((prev) =>
-                prev.includes(firstEntryId)
-                  ? prev.filter((id) => id !== firstEntryId)
-                  : [...prev, firstEntryId]
-              )
-            }
-            onUpdateQuery={(fn) => onUpdatePane({ query: fn(pane.query) })}
+            onUpdateFormatting={handleViewportUpdateFormatting}
+            onToggleFoldGroup={handleViewportToggleFoldGroup}
+            onUpdateQuery={handleViewportUpdateQuery}
             onBindPackageToAlias={onBindPackageToAlias}
             onAddFoldRule={onAddFoldRule}
             onClearView={handleClear}
@@ -1777,14 +1844,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             bookmarkIndices={bookmarkIndices}
             onToggleBookmark={handleToggleBookmark}
             onClearBookmarks={handleClearBookmarks}
-            onSelectionChange={(entry, info) => {
-              setSelectedEntry(entry);
-              if (onSelectionInfoChange) onSelectionInfoChange(pane.id, info);
-            }}
-            onOpenDetail={(entry) => {
-              setSelectedEntry(entry);
-              setBottomTab("detail");
-            }}
+            onSelectionChange={handleViewportSelectionChange}
+            onOpenDetail={handleViewportOpenDetail}
             adbReady={adbReady}
             hasDevices={devices.length > 0}
             hasQuery={pane.query.trim().length > 0}

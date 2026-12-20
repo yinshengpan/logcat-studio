@@ -3,7 +3,8 @@
  * 实现类 Android Studio Logcat 风格的语法高亮查询框（透明真实输入框 + 底层高亮镜像层双层叠加）、
  * 智能自动补全（键盘上下切换/Tab/Enter 补全/Ctrl+Space 触发）、筛选历史与收藏下拉菜单及匹配条数展示。
  */
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AlertCircle, Star, X } from "lucide-react";
 import {
   AutocompleteSuggestions,
@@ -150,10 +151,16 @@ export const QueryBar: React.FC<QueryBarProps> = ({
     return () => window.removeEventListener("logcat-focus-query", onFocusQuery);
   }, [paneId]);
 
-  // 监听文档级 mousedown，点击查询栏外部时收起自动补全与历史下拉面板
+  // 监听文档级 mousedown，点击查询栏及 Portal 弹层外部时收起自动补全与历史下拉面板
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(target) &&
+        !(autoMenuRef.current && autoMenuRef.current.contains(target)) &&
+        !(historyMenuRef.current && historyMenuRef.current.contains(target))
+      ) {
         setShowAuto(false);
         setShowHistory(false);
       }
@@ -161,6 +168,38 @@ export const QueryBar: React.FC<QueryBarProps> = ({
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
   }, []);
+
+  // 为 Portal 下拉面板计算相对视口定位，避免在窄/矮分屏裁切，并忽略无关日志区滚动
+  const [menuRect, setMenuRect] = useState<{ left: number; top: number; width: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!showAuto && !showHistory) {
+      setMenuRect(null);
+      return;
+    }
+    const update = () => {
+      const r = containerRef.current?.getBoundingClientRect();
+      if (!r) return;
+      const next = { left: r.left, top: r.bottom + 4, width: r.width };
+      setMenuRect((prev) =>
+        prev && prev.left === next.left && prev.top === next.top && prev.width === next.width
+          ? prev
+          : next
+      );
+    };
+    const onScroll = (ev: Event) => {
+      const anchor = containerRef.current;
+      if (anchor && ev.target instanceof Node && ev.target.contains(anchor)) {
+        update();
+      }
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [showAuto, showHistory, query]);
 
   const isStarred = useMemo(
     () => history.some((h) => h.query === query.trim() && h.starred),
@@ -180,11 +219,12 @@ export const QueryBar: React.FC<QueryBarProps> = ({
       (item.insertText.endsWith(":") ? 0 : 1);
     onChangeQuery(next);
     setCursorPos(nextCursor);
-    // 等待 React 完成受控 input 的 value 更新后再恢复焦点与选区光标
+    // 等待 React 完成受控 input 的 value 更新后再恢复焦点、选区光标与横向滚动对齐
     requestAnimationFrame(() => {
       if (inputRef.current) {
         inputRef.current.focus();
         inputRef.current.setSelectionRange(nextCursor, nextCursor);
+        syncScroll();
       }
       if (item.insertText.endsWith(":")) {
         setShowAuto(true);
@@ -271,7 +311,6 @@ export const QueryBar: React.FC<QueryBarProps> = ({
     <div
       ref={containerRef}
       className={`query-bar-outer ${queryError ? "has-error" : ""}`}
-      title={queryError || undefined}
     >
       {/* 筛选历史与收藏按钮 */}
       <button
@@ -416,17 +455,18 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         </div>
       )}
 
-      {/* 自动补全候选弹出菜单（使用 onMouseDown + preventDefault 防止点击时输入框失焦收起弹窗） */}
-      {showAuto && autoItems.length > 0 && (
+      {/* 自动补全候选弹出菜单（Portal 到 body 防窄/矮分屏裁切） */}
+      {showAuto && autoItems.length > 0 && menuRect && createPortal(
         <div
           ref={autoMenuRef}
           className="popup-menu"
           style={{
-            position: "absolute",
-            top: 30,
-            left: 26,
-            right: 40,
-            maxHeight: 280,
+            position: "fixed",
+            top: Math.min(menuRect.top, window.innerHeight - 160),
+            left: Math.max(8, Math.min(menuRect.left + 26, window.innerWidth - 280)),
+            width: Math.max(260, Math.min(menuRect.width - 26, window.innerWidth - 16)),
+            maxHeight: Math.max(120, Math.min(280, window.innerHeight - menuRect.top - 12)),
+            zIndex: 1050,
           }}
         >
           {autoItems.map((item, idx) => (
@@ -489,20 +529,22 @@ export const QueryBar: React.FC<QueryBarProps> = ({
               {t.configureAliasesMenu}
             </span>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
-      {/* 筛选历史与收藏下拉菜单 */}
-      {showHistory && (
+      {/* 筛选历史与收藏下拉菜单（Portal 到 body 防窄/矮分屏裁切） */}
+      {showHistory && menuRect && createPortal(
         <div
           ref={historyMenuRef}
           className="popup-menu"
           style={{
-            position: "absolute",
-            top: 30,
-            left: 0,
-            width: 440,
-            maxWidth: "90vw",
+            position: "fixed",
+            top: Math.min(menuRect.top, window.innerHeight - 160),
+            left: Math.max(8, Math.min(menuRect.left, window.innerWidth - Math.min(440, window.innerWidth - 16) - 8)),
+            width: Math.min(440, window.innerWidth - 16),
+            maxHeight: Math.max(140, Math.min(340, window.innerHeight - menuRect.top - 12)),
+            zIndex: 1050,
           }}
         >
           <div
@@ -578,7 +620,8 @@ export const QueryBar: React.FC<QueryBarProps> = ({
               </div>
             ))
           )}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

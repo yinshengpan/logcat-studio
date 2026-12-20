@@ -2,7 +2,7 @@
  * @file 格式化 JSON 预览弹窗组件。
  * 用于展示从日志消息中提取并格式化后的 JSON 字符串或还原后的堆栈详情，支持一键复制。
  */
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Copy, X } from "lucide-react";
 import { I18nMessages } from "../../i18n";
 import { copyText } from "../../utils/clipboard";
@@ -33,8 +33,15 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
   title,
   onClose,
 }) => {
-  // 标记是否刚刚完成复制，用于短暂切换按钮反馈文案
+  // 标记是否刚刚完成复制，用于短暂切换按钮反馈文案（挂载生命周期内安全清理定时器）
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    []
+  );
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
@@ -74,10 +81,18 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
         <div className="modal-footer">
           <button
             className="ij-btn primary"
-            onClick={() => {
-              copyText(jsonText).catch(() => {});
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1500);
+            onClick={async () => {
+              try {
+                await copyText(jsonText);
+                setCopied(true);
+                if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+                copyTimerRef.current = window.setTimeout(() => {
+                  copyTimerRef.current = null;
+                  setCopied(false);
+                }, 1500);
+              } catch {
+                // 复制失败时不误显示“已复制”
+              }
             }}
           >
             <Copy size={13} /> {copied ? t.copiedBtn : t.copyContent}

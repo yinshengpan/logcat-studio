@@ -152,6 +152,66 @@ const MAX_LOG_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// `commit_batch` 广播 `stream-updated` 的最小间隔（约 30 Hz），抑制高吞吐日志风暴的 IPC 压力。
 const STREAM_EMIT_MIN_INTERVAL: Duration = Duration::from_millis(33);
 
+/// 可取消安全的有界单行读取：超出 `max_bytes` 的字节直接丢弃不压入 `buf`，防止无换行巨行导致 OOM。
+async fn read_bounded_line(
+    reader: &mut BufReader<tokio::process::ChildStdout>,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<usize> {
+    let mut total_read = 0usize;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(total_read);
+        }
+        let (done, used) = match available.iter().position(|&b| b == b'\n') {
+            Some(pos) => (true, pos + 1),
+            None => (false, available.len()),
+        };
+        let remaining_cap = max_bytes.saturating_sub(buf.len());
+        if remaining_cap > 0 {
+            let take = used.min(remaining_cap);
+            buf.extend_from_slice(&available[..take]);
+        }
+        reader.consume(used);
+        total_read += used;
+        if done {
+            return Ok(total_read);
+        }
+    }
+}
+
+/// 当节流窗口已过（或 `force == true`）且存在尚未推送的缓冲条目时，补发一次 `stream-updated`，避免尾批次永久卡在后端。
+async fn flush_unemitted_if_due(
+    app: &AppHandle,
+    stream_key: &str,
+    store: &Arc<Mutex<StreamStore>>,
+    force: bool,
+) {
+    let payload = {
+        let mut guard = store.lock().await;
+        if !guard.has_unemitted {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let due = force
+            || guard
+                .last_emit_at
+                .is_none_or(|prev| now.duration_since(prev) >= STREAM_EMIT_MIN_INTERVAL);
+        if !due {
+            return;
+        }
+        guard.last_emit_at = Some(now);
+        guard.has_unemitted = false;
+        StreamUpdateEvent {
+            stream_key: stream_key.to_string(),
+            total_buffered: guard.entries.len(),
+            buffer_bytes: guard.total_bytes,
+        }
+    };
+    let _ = app.emit("stream-updated", payload);
+}
+
 /// 启动后台 `adb logcat` 读取任务，持续解析日志流并支持断线重连与增量去重。
 ///
 /// # 参数
@@ -330,12 +390,31 @@ pub(super) fn spawn_logcat_reader(
                             }
                         if !pending_batch.is_empty() {
                             commit_batch(&app, &stream_key, &store, &mut pending_batch, false).await;
+                        } else {
+                            flush_unemitted_if_due(&app, &stream_key, &store, false).await;
                         }
                     }
-                    line_res = reader.read_until(b'\n', &mut raw_buf) => {
+                    line_res = read_bounded_line(&mut reader, &mut raw_buf, MAX_LOG_LINE_BYTES) => {
                         match line_res {
                             Ok(0) | Err(_) => {
-                                raw_buf.clear();
+                                // 若此前被 flush_tick 取消时 raw_buf 已累积了无换行尾行，先喂入状态机避免丢弃最后半行
+                                if !raw_buf.is_empty() {
+                                    let maybe_entry = {
+                                        let line = String::from_utf8_lossy(&raw_buf);
+                                        assembler.push_line(&line)
+                                    };
+                                    raw_buf.clear();
+                                    if let Some(entry) = maybe_entry
+                                        && should_accept_after_reconnect(
+                                            &entry,
+                                            &mut skipping_dups,
+                                            &mut last_seen_epoch,
+                                            &mut last_seen_fps,
+                                        )
+                                    {
+                                        pending_batch.push(entry);
+                                    }
+                                }
                                 if let Some(last) = assembler.flush()
                                     && should_accept_after_reconnect(
                                         &last,
@@ -347,6 +426,8 @@ pub(super) fn spawn_logcat_reader(
                                     }
                                 if !pending_batch.is_empty() {
                                     commit_batch(&app, &stream_key, &store, &mut pending_batch, true).await;
+                                } else {
+                                    flush_unemitted_if_due(&app, &stream_key, &store, true).await;
                                 }
                                 break;
                             }
@@ -359,15 +440,15 @@ pub(super) fn spawn_logcat_reader(
                                 if raw_buf.ends_with(b"\n") {
                                     raw_buf.pop();
                                 }
-                                if raw_buf.len() > MAX_LOG_LINE_BYTES {
-                                    raw_buf.truncate(MAX_LOG_LINE_BYTES);
-                                }
                                 let maybe_entry = {
                                     let line = String::from_utf8_lossy(&raw_buf);
                                     assembler.push_line(&line)
                                 };
-                                // 仅在 read_until 完整返回并消费完本行后清空缓冲，保证 select! 取消安全
+                                // 仅在 read_bounded_line 完整返回并消费完本行后清空缓冲，超长后自动收缩容量
                                 raw_buf.clear();
+                                if raw_buf.capacity() > 64 * 1024 {
+                                    raw_buf.shrink_to(4096);
+                                }
                                 if let Some(entry) = maybe_entry {
                                     if !should_accept_after_reconnect(
                                         &entry,
@@ -536,6 +617,10 @@ pub(super) async fn commit_batch(
                 .is_none_or(|prev| now.duration_since(prev) >= STREAM_EMIT_MIN_INTERVAL);
         if emit {
             guard.last_emit_at = Some(now);
+            guard.has_unemitted = false;
+        } else {
+            // 记录存在被节流跳过发送的新增批次，待下一次 flush_tick 补发避免尾批次永久不可见
+            guard.has_unemitted = true;
         }
         (guard.entries.len(), guard.total_bytes, notify, emit)
     };

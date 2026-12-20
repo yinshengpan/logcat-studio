@@ -166,6 +166,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   const [rules, setRules] = useState<FoldRule[]>(() => foldRules.map((r) => ({ ...r })));
   const [newRulePattern, setNewRulePattern] = useState("");
   const [newRuleKind, setNewRuleKind] = useState<FoldRule["kind"]>("tag");
+  const [foldRuleError, setFoldRuleError] = useState<string | null>(null);
   // 高亮规则草稿
   const [hlRules, setHlRules] = useState<HighlightRule[]>(() =>
     highlightRules.map((r) => ({ ...r }))
@@ -173,6 +174,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   const [newHlPattern, setNewHlPattern] = useState("");
   const [newHlKind, setNewHlKind] = useState<HighlightRule["kind"]>("message_contains");
   const [newHlColor, setNewHlColor] = useState("#3b82f6");
+  const [hlRuleError, setHlRuleError] = useState<string | null>(null);
 
   // 左侧双栏导航与搜索关键字
   const [activeSection, setActiveSection] = useState<SettingsSectionId>("appearance");
@@ -278,9 +280,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       ? activeSection
       : (filteredNavItems[0]?.id ?? activeSection);
 
-  // 保存草稿到外部但不关闭弹窗（Apply）
+  // 保存草稿到外部但不关闭弹窗（Apply）；保存时统一钳制所有数值范围防止空/越界输入
   const applyChanges = () => {
-    onSaveSettings(JSON.parse(JSON.stringify(draft)));
+    const clamped: AppSettings = JSON.parse(JSON.stringify(draft));
+    clamped.fontSize = Math.max(10, Math.min(22, Number(clamped.fontSize) || 12));
+    clamped.maxBufferMb = Math.max(1, Math.min(256, Number(clamped.maxBufferMb) || 20));
+    clamped.recordBitRateMb = Math.max(1, Math.min(24, Number(clamped.recordBitRateMb) || 4));
+    setDraft(clamped);
+    onSaveSettings(clamped);
     onSaveFoldRules(rules.map((r) => ({ ...r })));
     onSaveHighlightRules(hlRules.map((r) => ({ ...r })));
   };
@@ -341,6 +348,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   const addFoldRule = () => {
     const pattern = newRulePattern.trim();
     if (!pattern) return;
+    if (newRuleKind === "regex") {
+      try {
+        new RegExp(pattern);
+      } catch (e) {
+        setFoldRuleError(String(e));
+        return;
+      }
+    }
+    setFoldRuleError(null);
     setRules((prev) => [
       ...prev,
       {
@@ -356,6 +372,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   const addHighlightRule = () => {
     const pattern = newHlPattern.trim();
     if (!pattern) return;
+    if (newHlKind === "regex") {
+      try {
+        new RegExp(pattern);
+      } catch (e) {
+        setHlRuleError(String(e));
+        return;
+      }
+    }
+    setHlRuleError(null);
     setHlRules((prev) => [
       ...prev,
       {
@@ -559,6 +584,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                         <button
                           key={opt.id}
                           type="button"
+                          role="radio"
+                          aria-checked={draft.themeMode === opt.id}
                           className={`ij-segmented-btn ${draft.themeMode === opt.id ? "active" : ""}`}
                           onClick={() => setDraft((prev) => ({ ...prev, themeMode: opt.id }))}
                         >
@@ -582,6 +609,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                         <button
                           key={opt.id}
                           type="button"
+                          role="radio"
+                          aria-checked={(draft.language || "auto") === opt.id}
                           className={`ij-segmented-btn ${(draft.language || "auto") === opt.id ? "active" : ""}`}
                           onClick={() => setDraft((prev) => ({ ...prev, language: opt.id }))}
                         >
@@ -619,8 +648,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                           max={22}
                           className="ij-input mono"
                           style={{ width: 56, height: 26, textAlign: "center" }}
-                          value={draft.fontSize}
-                          onChange={(e) =>
+                          value={draft.fontSize || ""}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setDraft((prev) => ({
+                              ...prev,
+                              fontSize: raw === "" ? (0 as number) : Number(raw),
+                            }));
+                          }}
+                          onBlur={(e) =>
                             setDraft((prev) => ({
                               ...prev,
                               fontSize: Math.max(10, Math.min(22, Number(e.target.value) || 12)),
@@ -646,7 +682,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                       <div
                         className="mono"
                         style={{
-                          fontSize: `${draft.fontSize}px`,
+                          fontSize: `${Math.max(10, Math.min(22, Number(draft.fontSize) || 12))}px`,
                           lineHeight: 1.45,
                           padding: "6px 10px",
                           borderRadius: 5,
@@ -673,8 +709,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                         max={256}
                         className="ij-input mono"
                         style={{ width: 76 }}
-                        value={draft.maxBufferMb}
-                        onChange={(e) =>
+                        value={draft.maxBufferMb || ""}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setDraft((prev) => ({
+                            ...prev,
+                            maxBufferMb: raw === "" ? (0 as number) : Number(raw),
+                          }));
+                        }}
+                        onBlur={(e) =>
                           setDraft((prev) => ({
                             ...prev,
                             maxBufferMb: Math.max(1, Math.min(256, Number(e.target.value) || 20)),
@@ -1047,7 +1090,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 <div className="settings-divider-title">{t.settingsLivePreview}</div>
                 <div
                   className="settings-color-preview"
-                  style={{ background: previewBg, fontSize: `${draft.fontSize}px` }}
+                  style={{
+                    background: previewBg,
+                    fontSize: `${Math.max(10, Math.min(22, Number(draft.fontSize) || 12))}px`,
+                  }}
                 >
                   {PREVIEW_SAMPLE_LOGS.map((sample) => {
                     const c = activeColorScheme[sample.level];
@@ -1113,11 +1159,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                       <option value="regex">{t.foldKindRegex}</option>
                     </select>
                     <input
-                      className="ij-input mono"
+                      className={`ij-input mono ${foldRuleError ? "has-error" : ""}`}
                       style={{ flex: 1, minWidth: 0 }}
                       placeholder={t.foldPatternPlaceholder}
                       value={newRulePattern}
-                      onChange={(e) => setNewRulePattern(e.target.value)}
+                      onChange={(e) => {
+                        setNewRulePattern(e.target.value);
+                        if (foldRuleError) setFoldRuleError(null);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                           e.preventDefault();
@@ -1129,6 +1178,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                       {t.addRule}
                     </button>
                   </div>
+                  {foldRuleError && (
+                    <div style={{ fontSize: 11, color: "var(--marker-error)" }}>
+                      {foldRuleError}
+                    </div>
+                  )}
 
                   <div className="settings-rule-list">
                     {rules.length === 0 ? (
@@ -1203,11 +1257,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                       <option value="regex">{t.foldKindRegex}</option>
                     </select>
                     <input
-                      className="ij-input mono"
+                      className={`ij-input mono ${hlRuleError ? "has-error" : ""}`}
                       style={{ flex: 1, minWidth: 0 }}
                       placeholder={t.highlightPatternPlaceholder}
                       value={newHlPattern}
-                      onChange={(e) => setNewHlPattern(e.target.value)}
+                      onChange={(e) => {
+                        setNewHlPattern(e.target.value);
+                        if (hlRuleError) setHlRuleError(null);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                           e.preventDefault();
@@ -1219,6 +1276,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                       {t.addRule}
                     </button>
                   </div>
+                  {hlRuleError && (
+                    <div style={{ fontSize: 11, color: "var(--marker-error)" }}>
+                      {hlRuleError}
+                    </div>
+                  )}
 
                   {/* 柔和预设色点 + 自定义取色器 */}
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -1346,8 +1408,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                         max={24}
                         className="ij-input mono"
                         style={{ width: 80 }}
-                        value={draft.recordBitRateMb ?? 4}
-                        onChange={(e) =>
+                        value={draft.recordBitRateMb === 0 ? "" : (draft.recordBitRateMb ?? 4)}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setDraft((prev) => ({
+                            ...prev,
+                            recordBitRateMb: raw === "" ? (0 as number) : Number(raw),
+                          }));
+                        }}
+                        onBlur={(e) =>
                           setDraft((prev) => ({
                             ...prev,
                             recordBitRateMb: Math.max(1, Math.min(24, Number(e.target.value) || 4)),

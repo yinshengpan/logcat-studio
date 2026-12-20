@@ -56,10 +56,10 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 
 ## 核心亮点
 
-- **IntelliJ IDEA New UI 体验与双栏设置**：支持跟随系统 / 深色 / 浅色主题、中/英双语切换，设置面板采用左侧分类导航 + 右侧表单的双栏结构（外观、工具与 ADB、颜色与高亮、折叠规则、媒体），并支持配置 JSON 导入/导出（自动剔除私钥等敏感字段）。
+- **IntelliJ IDEA New UI 体验与双栏设置**：支持跟随系统 / 深色 / 浅色主题、中/英双语切换，设置面板采用左侧分类导航 + 右侧表单的双栏结构（外观、工具与 ADB、日志配色、折叠与高亮规则、媒体），并支持配置 JSON 导入/导出（自动剔除私钥等敏感字段）。
 - **1:1 Android Studio Logcat 查询语法**：双层语义高亮输入框 + `Ctrl+Space` 智能补全 + 收藏与历史记录；完整支持 `package:`、`tag:`、`message:`、`line:`、`process:`、`level:`、`age:`、`from:` / `to:`、`is:`、`pid:`、`tid:`、`buffer:`、`name:"..."` 与逻辑运算 `&` / `|` / `()` / `-` / `=:` / `~:`；内置 `package:mine` 及自定义包名别名（支持通配符与从 `build.gradle(.kts)` 自动探测 `applicationId`），点击别名芯片或前台应用按钮自动互斥替换旧的正向 `package:` 条件并保留其他筛选。
 - **零配置内置 ADB（macOS & Windows）**：优先复用本机 Android SDK / `PATH` 中的 `adb`，未安装时自动回退至随包内置的官方精简 `platform-tools`，默认共享 `5037` 端口与 Android Studio 和平共存；同时支持 Wi-Fi ADB 无线配对（`adb pair` / `adb connect`）与 mDNS 服务发现。
-- **多标签页、递归分屏与时间轴同步**：标签页支持中键关闭、双击空白处新建、拖拽排序与双击重命名；支持横向/纵向无限递归分屏、拖拽调节比例及**分屏时间轴同步**，在多设备或多过滤视图之间联动对齐时间戳。
+- **多标签页、递归分屏与时间轴同步**：标签页支持中键关闭、双击空白处新建（Windows/Linux；macOS 保留原生顶栏双击缩放）、拖拽排序与双击重命名；支持横向/纵向无限递归分屏、拖拽调节比例及**分屏时间轴同步**，在多设备或多过滤视图之间联动对齐时间戳。
 - **纯 Rust Mars Xlog 解密引擎**：原生实现 `secp256k1` ECDH + 16 轮 TEA 解密及 `zlib`（raw deflate）/ `zstd` 双解压，支持单文件或目录批量解密、按 App 管理本地私钥档案（仅存本机，不随配置导出）、损坏块滑窗恢复、实时进度取消及直接拖拽 `.xlog` 文件/目录打开。
 - **崩溃 / ANR 汇总抽屉与自动去重**：底部工具窗口实时汇总当前过滤流中的 **Java Crash**、**Native Crash**（覆盖 tombstone、`Fatal signal`、Scudo ERROR、ART `Abort message` 等并自动合并同一次崩溃碎片）与 **ANR**（自动归并 `ActivityManager` / `AnrHelper` / `InputDispatcher` 重复上报），支持按类型筛选、正/倒序切换、堆栈展开、复制与一键定位。
 - **R8 / ProGuard Retrace 堆栈还原**：配置 `mapping.txt` 后可还原混淆类、方法、行号区间与内联帧，支持在日志右键菜单或崩溃汇总面板中直接查看还原结果。
@@ -150,8 +150,8 @@ macOS 使用 `⌘ (Cmd)`，Windows / Linux 使用 `Ctrl`：
 │   │   ├── GlobalTooltip.tsx             # 全局自定义 Tooltip（含单测）
 │   │   └── modals/                       # Settings、PackageAliases、ModifyViews、WifiAdb、
 │   │                                     # XlogDecode、Screenshot、JsonViewer、Guide、Confirm 弹窗
-│   ├── utils/                            # querySyntax、formatters、aliases、splitTree、
-│   │                                     # configBackup、xlogProfiles、clipboard、stackLink、platform
+│   ├── utils/                            # querySyntax、formatters、aliases、splitTree、findHighlight、
+│   │                                     # configBackup、xlogProfiles、updateCheck、clipboard、stackLink、platform
 │   ├── styles/intellij-new-ui.css        # IntelliJ IDEA New UI 主题变量与布局样式
 │   ├── App.tsx                           # 多标签页管理、工作区持久化、拖拽打开与全局快捷键
 │   ├── i18n.ts                           # 中/英文完整国际化文案
@@ -175,6 +175,7 @@ macOS 使用 `⌘ (Cmd)`，Windows / Linux 使用 `Ctrl`：
 │   │   ├── retrace.rs                    # R8/ProGuard mapping.txt 解析与堆栈还原
 │   │   ├── project.rs                    # Gradle applicationId 自动探测
 │   │   ├── logcat_io.rs                  # Android Studio .logcat JSON 与纯文本编解码
+│   │   ├── update.rs                     # 轻量 GitHub Releases 更新检查（reqwest）
 │   │   ├── models.rs                     # 前后端序列化数据结构
 │   │   └── lib.rs                        # Tauri 命令注册、窗口创建与菜单初始化
 │   ├── resources/platform-tools/         # 随包内置官方精简 adb（macos/ 与 windows/）
@@ -208,13 +209,13 @@ macOS 使用 `⌘ (Cmd)`，Windows / Linux 使用 `Ctrl`：
 pnpm install
 
 # 2. 启动桌面应用开发模式（自动拉起 Vite 与 Tauri Rust 后端）
-npm run tauri dev
+pnpm tauri dev
 
 # 3. 前端类型检查与生产构建
-npx tsc --noEmit && npm run build
+pnpm build
 
 # 4. 运行前端单元测试（Vitest）
-npx vitest run
+pnpm test
 
 # 5. 运行 Rust 后端库单元测试
 cd src-tauri && cargo test --lib

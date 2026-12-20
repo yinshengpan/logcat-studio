@@ -56,10 +56,10 @@ Download the latest installer from the [**Releases**](https://github.com/yinshen
 
 ## Features
 
-- **IntelliJ IDEA New UI & two-column settings**: follows system / dark / light themes, Chinese / English UI, and a left-nav + right-form settings dialog (Appearance, Tools & ADB, Colors & Highlights, Folding Rules, Media). Config can be imported / exported as JSON (secrets such as private keys are stripped automatically).
+- **IntelliJ IDEA New UI & two-column settings**: follows system / dark / light themes, Chinese / English UI, and a left-nav + right-form settings dialog (Appearance, Tools & ADB, Log Colors, Folding & Highlight Rules, Media). Config can be imported / exported as JSON (secrets such as private keys are stripped automatically).
 - **1:1 Android Studio Logcat query syntax**: a two-layer semantic-highlighting input, `Ctrl+Space` smart completion, favorites and history. Supports `package:`, `tag:`, `message:`, `line:`, `process:`, `level:`, `age:`, `from:` / `to:`, `is:`, `pid:`, `tid:`, `buffer:`, `name:"..."` and the operators `&` / `|` / `()` / `-` / `=:` / `~:`. Includes the built-in `package:mine` and custom package aliases (wildcards supported, `applicationId` auto-detected from `build.gradle(.kts)`). Clicking an alias chip or the foreground-app button replaces the previous positive `package:` condition and keeps your other filters.
 - **Zero-config bundled ADB (macOS & Windows)**: reuses the `adb` from your Android SDK / `PATH` first, and falls back to the bundled official trimmed `platform-tools`. Shares port `5037` with Android Studio so they coexist. Also supports Wi-Fi ADB pairing (`adb pair` / `adb connect`) and mDNS discovery.
-- **Tabs, recursive split panes & timeline sync**: middle-click to close tabs, double-click empty space to create one, drag to reorder, double-click to rename. Unlimited horizontal / vertical recursive splits with draggable ratios and **split timeline sync** to align timestamps across devices or filtered views.
+- **Tabs, recursive split panes & timeline sync**: middle-click to close tabs, double-click empty space to create one (Windows/Linux; macOS preserves native title-bar zoom), drag to reorder, double-click to rename. Unlimited horizontal / vertical recursive splits with draggable ratios and **split timeline sync** to align timestamps across devices or filtered views.
 - **Pure-Rust Mars Xlog decryption**: native `secp256k1` ECDH + 16-round TEA decryption and `zlib` (raw deflate) / `zstd` decompression. Single-file or directory batch decryption, per-app local private-key profiles (stored locally, never exported), sliding-window recovery of corrupted blocks, cancelable progress, and drag-and-drop of `.xlog` files / folders.
 - **Crash / ANR summary drawer with auto de-duplication**: a bottom tool window summarizes **Java Crash**, **Native Crash** (tombstone, `Fatal signal`, Scudo ERROR, ART `Abort message`, … with fragments of the same crash merged) and **ANR** (duplicate `ActivityManager` / `AnrHelper` / `InputDispatcher` reports merged) from the current filtered stream. Filter by type, toggle sort order, expand stacks, copy and jump to the source line.
 - **R8 / ProGuard Retrace**: configure `mapping.txt` to restore obfuscated classes, methods, line ranges and inlined frames from the context menu or the crash summary panel.
@@ -150,8 +150,8 @@ On macOS use `⌘ (Cmd)`; on Windows / Linux use `Ctrl`:
 │   │   ├── GlobalTooltip.tsx             # Global custom tooltip (with tests)
 │   │   └── modals/                       # Settings, PackageAliases, ModifyViews, WifiAdb,
 │   │                                     # XlogDecode, Screenshot, JsonViewer, Guide, Confirm dialogs
-│   ├── utils/                            # querySyntax, formatters, aliases, splitTree,
-│   │                                     # configBackup, xlogProfiles, clipboard, stackLink, platform
+│   ├── utils/                            # querySyntax, formatters, aliases, splitTree, findHighlight,
+│   │                                     # configBackup, xlogProfiles, updateCheck, clipboard, stackLink, platform
 │   ├── styles/intellij-new-ui.css        # IntelliJ IDEA New UI theme variables and layout styles
 │   ├── App.tsx                           # Tabs, workspace persistence, drag-and-drop open, global shortcuts
 │   ├── i18n.ts                           # Full Chinese / English localization
@@ -175,6 +175,7 @@ On macOS use `⌘ (Cmd)`; on Windows / Linux use `Ctrl`:
 │   │   ├── retrace.rs                    # R8/ProGuard mapping.txt parsing and stack restoration
 │   │   ├── project.rs                    # Gradle applicationId detection
 │   │   ├── logcat_io.rs                  # Android Studio .logcat JSON and plain-text codecs
+│   │   ├── update.rs                     # Lightweight GitHub Releases update check (reqwest)
 │   │   ├── models.rs                     # Serialized data structures shared with the frontend
 │   │   └── lib.rs                        # Tauri command registration, window creation, menu setup
 │   ├── resources/platform-tools/         # Bundled trimmed official adb (macos/ and windows/)
@@ -208,13 +209,13 @@ On macOS use `⌘ (Cmd)`; on Windows / Linux use `Ctrl`:
 pnpm install
 
 # 2. Run the desktop app in dev mode (starts Vite and the Tauri Rust backend)
-npm run tauri dev
+pnpm tauri dev
 
 # 3. Type-check and build the frontend
-npx tsc --noEmit && npm run build
+pnpm build
 
 # 4. Run frontend unit tests (Vitest)
-npx vitest run
+pnpm test
 
 # 5. Run Rust backend unit tests
 cd src-tauri && cargo test --lib

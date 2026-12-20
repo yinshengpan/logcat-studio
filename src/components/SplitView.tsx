@@ -27,17 +27,16 @@ export const SplitView: React.FC<SplitViewProps> = ({
   renderPane,
   onUpdateRatio,
 }) => {
-  // 记录当前分割容器的 DOM 引用，用于拖拽时获取容器包围盒尺寸
+  // 记录当前分割容器的 DOM 引用，用于拖拽时获取容器包围盒尺寸（所有 Hooks 必须在提前 return 之前声明）
   const containerRef = useRef<HTMLDivElement>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanupRef.current?.(), []);
 
   if (node.type === "leaf") {
     return <>{renderPane(node.paneId)}</>;
   }
 
   const isHorizontal = node.direction === "horizontal";
-
-  const dragCleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => dragCleanupRef.current?.(), []);
 
   // 按下分隔条时在 window 上绑定全局 mousemove/mouseup，确保鼠标移出分隔条后仍可顺滑拖拽
   const handleMouseDown = (e: React.MouseEvent) => {

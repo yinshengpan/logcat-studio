@@ -163,8 +163,24 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
                 placeholder="192.168.1.50:5555"
                 value={connectAddr}
                 onChange={(e) => setConnectAddr(e.target.value)}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    !e.nativeEvent.isComposing &&
+                    e.keyCode !== 229 &&
+                    !busy &&
+                    connectAddr.trim()
+                  ) {
+                    e.preventDefault();
+                    handleConnect();
+                  }
+                }}
               />
-              <button className="ij-btn primary" disabled={busy} onClick={handleConnect}>
+              <button
+                className="ij-btn primary"
+                disabled={busy || !connectAddr.trim()}
+                onClick={handleConnect}
+              >
                 {t.connectBtn}
               </button>
             </div>
@@ -187,6 +203,19 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
                 placeholder={t.wifiPairAddrPlaceholder}
                 value={pairAddr}
                 onChange={(e) => setPairAddr(e.target.value)}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    !e.nativeEvent.isComposing &&
+                    e.keyCode !== 229 &&
+                    !busy &&
+                    pairAddr.trim() &&
+                    pairCode.trim()
+                  ) {
+                    e.preventDefault();
+                    handlePair();
+                  }
+                }}
               />
               <input
                 className="ij-input mono"
@@ -194,8 +223,25 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
                 placeholder={t.pairCodePlaceholder}
                 value={pairCode}
                 onChange={(e) => setPairCode(e.target.value)}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    !e.nativeEvent.isComposing &&
+                    e.keyCode !== 229 &&
+                    !busy &&
+                    pairAddr.trim() &&
+                    pairCode.trim()
+                  ) {
+                    e.preventDefault();
+                    handlePair();
+                  }
+                }}
               />
-              <button className="ij-btn" disabled={busy} onClick={handlePair}>
+              <button
+                className="ij-btn"
+                disabled={busy || !pairAddr.trim() || !pairCode.trim()}
+                onClick={handlePair}
+              >
                 {t.pairBtn}
               </button>
             </div>

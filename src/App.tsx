@@ -4,7 +4,7 @@
  * Rust 后端配置与设备列表同步、分屏时间轴联动以及各类全局弹窗编排。
  */
 
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -36,7 +36,7 @@ import { formatBytes } from "./utils/formatters";
 import { MINE_ROOT_STORAGE_KEY, mergeMineAlias, shouldDetectMine } from "./utils/aliases";
 import { IS_MAC } from "./utils/platform";
 import { sanitizeImportedConfig } from "./utils/configBackup";
-import { applyQuickLevelQuery } from "./utils/querySyntax";
+import { applyQuickLevelQuery, setPackageFilterQuery } from "./utils/querySyntax";
 import {
   collectPaneIds,
   makeLocalId as makeId,
@@ -402,12 +402,15 @@ export function App() {
       ? t.themeLight
       : t.themeAuto;
 
-  // 将最终解析的主题写入 HTML 根节点的 data-theme 属性，同步 lang，并同步原生窗口主题（使 Windows 标题栏跟随深/浅色）
-  useEffect(() => {
+  // 同步 HTML 根节点的 data-theme 属性必须在 useLayoutEffect 中先于子组件 useEffect 执行，
+  // 确保 LogViewport 的标记轨道 Canvas 读取到切换后的最新 CSS 变量
+  useLayoutEffect(() => {
     document.documentElement.setAttribute("data-theme", resolvedTheme);
     document.documentElement.lang = resolvedLang === "zh" ? "zh-CN" : "en";
+  }, [resolvedTheme, resolvedLang]);
+  useEffect(() => {
     invoke("set_window_theme", { theme: settings.themeMode }).catch(() => {});
-  }, [resolvedTheme, resolvedLang, settings.themeMode]);
+  }, [settings.themeMode]);
 
   // 将工作区状态防抖（400ms）持久化到 localStorage，并在窗口关闭前兜底刷盘，避免拖拽分屏/列宽时高频同步序列化
   useEffect(() => {
@@ -578,9 +581,25 @@ export function App() {
     [activePane, devices, settings.defaultNewTabQuery]
   );
 
+  // 按 paneId 缓存稳定的分屏回调集合（声明在 cleanupRemovedPanes 之前以便关闭窗格时同步释放引用）
+  const paneCallbacksCacheRef = useRef<
+    Map<
+      string,
+      {
+        onFocus: () => void;
+        onUpdatePane: (patch: Partial<PaneState>) => void;
+        onSplit: (dir: "horizontal" | "vertical") => void;
+        onClosePane: () => void;
+        onOpenModifyViews: () => void;
+        onEmitTimelineAnchor: (timestampSec: number, timestampNanos: number) => void;
+      }
+    >
+  >(new Map());
+
   /** 统一释放被关闭窗格的后端缓存与前端映射状态，防止内存泄漏 */
   const cleanupRemovedPanes = useCallback((idsToRemove: string[]) => {
     if (idsToRemove.length === 0) return;
+    for (const pid of idsToRemove) paneCallbacksCacheRef.current.delete(pid);
     invoke("dispose_panes", { paneIds: idsToRemove }).catch(() => {});
     setPanes((prev) => {
       const copy = { ...prev };
@@ -845,7 +864,7 @@ export function App() {
   ]);
 
   /** 将查询语句写入最近历史（最多保留 50 条），并支持从 `name:` 提取展示名称或切换收藏星标 */
-  const handleSaveHistory = (query: string, toggleStar?: boolean) => {
+  const handleSaveHistory = useCallback((query: string, toggleStar?: boolean) => {
     const trimmed = query.trim();
     if (!trimmed) return;
     const nameMatch = trimmed.match(/name:(?:"([^"]+)"|(\S+))/i);
@@ -876,16 +895,67 @@ export function App() {
         ...prev.slice(0, 49),
       ];
     });
-  };
+  }, []);
 
   /** 将指定包名去重追加到对应别名组下 */
-  const handleBindPackageToAlias = (aliasKey: string, pkg: string) => {
+  const handleBindPackageToAlias = useCallback((aliasKey: string, pkg: string) => {
     setAliases((prev) => {
       const cur = prev[aliasKey] || [];
       if (cur.includes(pkg)) return prev;
       return { ...prev, [aliasKey]: [...cur, pkg] };
     });
-  };
+  }, []);
+
+  const handleToggleStarHistory = useCallback((id: string) => {
+    setHistory((prev) => prev.map((h) => (h.id === id ? { ...h, starred: !h.starred } : h)));
+  }, []);
+  const handleDeleteHistory = useCallback((id: string) => {
+    setHistory((prev) => prev.filter((h) => h.id !== id));
+  }, []);
+  const handleAddFoldRule = useCallback((rule: FoldRule) => {
+    setFoldRules((prev) => [...prev, rule]);
+  }, []);
+  const handleOpenSettings = useCallback(() => setShowSettingsModal(true), []);
+  const handleOpenAliasesModal = useCallback(() => setShowAliasesModal(true), []);
+  const handleOpenWifiModal = useCallback(() => setShowWifiModal(true), []);
+  const handleOpenScreenshot = useCallback((dataUrl: string, model: string) => {
+    setScreenshotData({ dataUrl, model });
+  }, []);
+  const handleOpenJsonModal = useCallback((jsonText: string) => setJsonModalText(jsonText), []);
+  const handleOpenRetraceModal = useCallback((text: string) => setRetraceModalText(text), []);
+  const handleCloseScreenshot = useCallback(() => setScreenshotData(null), []);
+  const handleCloseJson = useCallback(() => setJsonModalText(null), []);
+  const handleCloseRetrace = useCallback(() => setRetraceModalText(null), []);
+  const handleCloseGuide = useCallback(() => setShowGuideModal(false), []);
+  const handleSelectionInfoChange = useCallback((pid: string, info: SelectionInfo | null) => {
+    setPaneSelections((prev) => {
+      const old = prev[pid];
+      if (old?.count === info?.count && old?.deltaMs === info?.deltaMs) return prev;
+      return { ...prev, [pid]: info };
+    });
+  }, []);
+  const handleRecordingStatusChange = useCallback((pid: string, sec: number | null) => {
+    setPaneRecordings((prev) => (prev[pid] === sec ? prev : { ...prev, [pid]: sec }));
+  }, []);
+  const handleSuggestionsUpdated = useCallback((pkgs: string[]) => {
+    setSeenPackages((prev) => {
+      let hasNew = false;
+      for (const pkg of pkgs) {
+        if (!prev.includes(pkg)) {
+          hasNew = true;
+          break;
+        }
+      }
+      if (!hasNew) return prev;
+      return Array.from(new Set([...prev, ...pkgs])).sort();
+    });
+  }, []);
+  const handleImportedFileDevice = useCallback(
+    (serial: string, filterHint?: string | null) => {
+      createNewTabRef.current(serial, filterHint || "", undefined);
+    },
+    []
+  );
 
   // 监听窗口文件拖放事件：仅挂载一次并通过 refs 访问最新回调，避免每次输入重绑与异步卸载泄漏
   const createNewTabRef = useRef(createNewTab);
@@ -1095,9 +1165,17 @@ export function App() {
   const handleApplyAliasFilter = useCallback(
     (aliasKey: string) => {
       const pid = activePaneIdRef.current;
-      if (pid) updatePane(pid, { query: `package:${aliasKey}` });
+      if (!pid) return;
+      setPanes((prev) => {
+        const cur = prev[pid];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [pid]: { ...cur, query: setPackageFilterQuery(cur.query, aliasKey) },
+        };
+      });
     },
-    [updatePane]
+    []
   );
   const handleRefreshDevices = useCallback(async () => {
     try {
@@ -1198,6 +1276,38 @@ export function App() {
     () => devices.find((d) => d.serial === activePane?.deviceSerial),
     [devices, activePane?.deviceSerial]
   );
+
+  const paneActionsRef = useRef<{
+    activeTabId: string;
+    splitPane: typeof splitPane;
+    closeSplitPane: typeof closeSplitPane;
+    updatePane: typeof updatePane;
+  }>({ activeTabId: activeTab?.id || "", splitPane, closeSplitPane, updatePane });
+  paneActionsRef.current = { activeTabId: activeTab?.id || "", splitPane, closeSplitPane, updatePane };
+  const getPaneCallbacks = useCallback((paneId: string) => {
+    let entry = paneCallbacksCacheRef.current.get(paneId);
+    if (!entry) {
+      entry = {
+        onFocus: () => {
+          const tid = paneActionsRef.current.activeTabId;
+          setTabs((prev) => prev.map((t) => (t.id === tid ? { ...t, activePaneId: paneId } : t)));
+        },
+        onUpdatePane: (patch) => paneActionsRef.current.updatePane(paneId, patch),
+        onSplit: (dir) => paneActionsRef.current.splitPane(paneActionsRef.current.activeTabId, paneId, dir),
+        onClosePane: () => paneActionsRef.current.closeSplitPane(paneActionsRef.current.activeTabId, paneId),
+        onOpenModifyViews: () => setModifyViewsPaneId(paneId),
+        onEmitTimelineAnchor: (timestampSec, timestampNanos) =>
+          setTimelineSyncTarget({
+            sourcePaneId: paneId,
+            timestampSec,
+            timestampNanos,
+            nonce: Date.now(),
+          }),
+      };
+      paneCallbacksCacheRef.current.set(paneId, entry);
+    }
+    return entry;
+  }, []);
 
   const activeStats = activePane ? paneStats[activePane.id]?.evalRes : undefined;
   const activeSelInfo = activePane ? paneSelections[activePane.id] : null;
@@ -1468,6 +1578,7 @@ export function App() {
               const p = panes[paneId];
               if (!p) return null;
               const paneCount = collectPaneIds(activeTab.root).length;
+              const pcb = getPaneCallbacks(paneId);
               return (
                 <LogcatPane
                   key={paneId}
@@ -1483,83 +1594,33 @@ export function App() {
                   history={history}
                   foldRules={foldRules}
                   highlightRules={highlightRules}
-                  onSelectionInfoChange={(pid, info) =>
-                    setPaneSelections((prev) => {
-                      const old = prev[pid];
-                      if (
-                        old?.count === info?.count &&
-                        old?.deltaMs === info?.deltaMs
-                      ) {
-                        return prev;
-                      }
-                      return { ...prev, [pid]: info };
-                    })
-                  }
-                  onRecordingStatusChange={(pid, sec) =>
-                    setPaneRecordings((prev) =>
-                      prev[pid] === sec ? prev : { ...prev, [pid]: sec }
-                    )
-                  }
+                  onSelectionInfoChange={handleSelectionInfoChange}
+                  onRecordingStatusChange={handleRecordingStatusChange}
                   adbReady={Boolean(adbPathResolved)}
-                  onOpenSettings={() => setShowSettingsModal(true)}
-                  onFocus={() =>
-                    setTabs((prev) =>
-                      prev.map((t) =>
-                        t.id === activeTab.id ? { ...t, activePaneId: paneId } : t
-                      )
-                    )
-                  }
-                  onUpdatePane={(patch) => updatePane(paneId, patch)}
-                  onSplit={(dir) => splitPane(activeTab.id, paneId, dir)}
-                  onClosePane={() => closeSplitPane(activeTab.id, paneId)}
-                  onOpenModifyViews={() => setModifyViewsPaneId(paneId)}
-                  onOpenAliasesModal={() => setShowAliasesModal(true)}
-                  onOpenWifiModal={() => setShowWifiModal(true)}
-                  onOpenScreenshot={(dataUrl, model) =>
-                    setScreenshotData({ dataUrl, model })
-                  }
-                  onOpenJsonModal={(jsonText) => setJsonModalText(jsonText)}
-                  onOpenRetraceModal={(text) => setRetraceModalText(text)}
+                  onOpenSettings={handleOpenSettings}
+                  onFocus={pcb.onFocus}
+                  onUpdatePane={pcb.onUpdatePane}
+                  onSplit={pcb.onSplit}
+                  onClosePane={pcb.onClosePane}
+                  onOpenModifyViews={pcb.onOpenModifyViews}
+                  onOpenAliasesModal={handleOpenAliasesModal}
+                  onOpenWifiModal={handleOpenWifiModal}
+                  onOpenScreenshot={handleOpenScreenshot}
+                  onOpenJsonModal={handleOpenJsonModal}
+                  onOpenRetraceModal={handleOpenRetraceModal}
                   onSaveHistory={handleSaveHistory}
-                  onToggleStarHistory={(id) =>
-                    setHistory((prev) =>
-                      prev.map((h) => (h.id === id ? { ...h, starred: !h.starred } : h))
-                    )
-                  }
-                  onDeleteHistory={(id) =>
-                    setHistory((prev) => prev.filter((h) => h.id !== id))
-                  }
+                  onToggleStarHistory={handleToggleStarHistory}
+                  onDeleteHistory={handleDeleteHistory}
                   onBindPackageToAlias={handleBindPackageToAlias}
-                  onAddFoldRule={(rule) => setFoldRules((prev) => [...prev, rule])}
-                  onImportedFileDevice={(serial, filterHint) =>
-                    createNewTab(serial, filterHint || "", undefined)
-                  }
+                  onAddFoldRule={handleAddFoldRule}
+                  onImportedFileDevice={handleImportedFileDevice}
                   onRemoveOfflineDevice={handleRemoveOfflineDevice}
                   onRefreshDevices={handleRefreshDevices}
                   onReportStats={handleReportStats}
                   timelineSyncEnabled={timelineSyncEnabled}
                   timelineSyncTarget={timelineSyncTarget}
-                  onEmitTimelineAnchor={(timestampSec, timestampNanos) =>
-                    setTimelineSyncTarget({
-                      sourcePaneId: paneId,
-                      timestampSec,
-                      timestampNanos,
-                      nonce: Date.now(),
-                    })
-                  }
-                  onSuggestionsUpdated={(pkgs) =>
-                    setSeenPackages((prev) => {
-                      let hasNew = false;
-                      for (const pkg of pkgs) {
-                        if (!prev.includes(pkg)) {
-                          hasNew = true;
-                          break;
-                        }
-                      }
-                      if (!hasNew) return prev;
-                      return Array.from(new Set([...prev, ...pkgs])).sort();
-                    })
-                  }
+                  onEmitTimelineAnchor={pcb.onEmitTimelineAnchor}
+                  onSuggestionsUpdated={handleSuggestionsUpdated}
                 />
               );
             }}
@@ -1627,7 +1688,7 @@ export function App() {
               </span>
               <span
                 className="status-action"
-                style={{ color: "#e2a83b" }}
+                style={{ color: "var(--marker-warn)" }}
                 title={t.statusClickFilterTip("W+")}
                 onClick={() =>
                   activePane &&
@@ -1732,12 +1793,12 @@ export function App() {
             t={t}
             dataUrl={screenshotData.dataUrl}
             deviceModel={screenshotData.model}
-            onClose={() => setScreenshotData(null)}
+            onClose={handleCloseScreenshot}
           />
         )}
 
         {jsonModalText && (
-          <JsonViewerModal t={t} jsonText={jsonModalText} onClose={() => setJsonModalText(null)} />
+          <JsonViewerModal t={t} jsonText={jsonModalText} onClose={handleCloseJson} />
         )}
 
         {retraceModalText !== null && (
@@ -1745,12 +1806,12 @@ export function App() {
             t={t}
             jsonText={retraceModalText}
             title={t.retraceModalTitle}
-            onClose={() => setRetraceModalText(null)}
+            onClose={handleCloseRetrace}
           />
         )}
 
         {showGuideModal && (
-          <GuideModal t={t} lang={resolvedLang} onClose={() => setShowGuideModal(false)} />
+          <GuideModal t={t} lang={resolvedLang} onClose={handleCloseGuide} />
         )}
       </Suspense>
 

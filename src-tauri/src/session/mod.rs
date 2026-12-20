@@ -114,6 +114,7 @@ pub struct StreamStore {
     pub refresh_pids: Arc<Notify>,
     pub created_at: std::time::Instant,
     pub last_emit_at: Option<std::time::Instant>,
+    pub has_unemitted: bool,
     pub reader_handle: Option<tauri::async_runtime::JoinHandle<()>>,
     pub tracker_handle: Option<tauri::async_runtime::JoinHandle<()>>,
 }
@@ -141,6 +142,7 @@ impl StreamStore {
             refresh_pids: Arc::new(Notify::new()),
             created_at: std::time::Instant::now(),
             last_emit_at: None,
+            has_unemitted: false,
             reader_handle: None,
             tracker_handle: None,
         }
@@ -294,6 +296,7 @@ pub struct AppState {
     pub custom_adb_path: RwLock<Option<String>>,
     pub resource_dir: RwLock<Option<PathBuf>>,
     pub resolved_adb_cache: RwLock<Option<ResolvedAdb>>,
+    pub adb_cache_gen: std::sync::atomic::AtomicU64,
     pub max_buffer_bytes: RwLock<usize>,
     pub aliases: RwLock<Arc<PackageAliasMap>>,
     pub aliases_version: RwLock<u64>,
@@ -317,6 +320,7 @@ impl AppState {
             custom_adb_path: RwLock::new(None),
             resource_dir: RwLock::new(None),
             resolved_adb_cache: RwLock::new(None),
+            adb_cache_gen: std::sync::atomic::AtomicU64::new(0),
             max_buffer_bytes: RwLock::new(20 * 1024 * 1024), // 默认 20 MB
             aliases: RwLock::new(Arc::new(default_aliases)),
             aliases_version: RwLock::new(1),
@@ -331,18 +335,21 @@ impl AppState {
         }
     }
 
-    /// 清除已缓存的 ADB 解析结果（在手动修改路径或资源目录更新时调用）。
+    /// 清除已缓存的 ADB 解析结果（在持有写锁期间递增代次并清空，消除并发 TOCTOU 竞态）。
     pub async fn invalidate_adb_cache(&self) {
-        *self.resolved_adb_cache.write().await = None;
+        let mut cache_guard = self.resolved_adb_cache.write().await;
+        self.adb_cache_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *cache_guard = None;
     }
 
-    /// 解析当前生效的 ADB 可执行文件路径与来源分类（带内存缓存，避免 1.5s 设备轮询反复扫描磁盘 `PATH`）。
+    /// 解析当前生效的 ADB 可执行文件路径与来源分类（带锁内代次校验缓存，防并发探测覆盖最新 `set_adb_path`）。
     pub async fn get_adb_info(&self) -> Option<ResolvedAdb> {
         if let Some(cached) = self.resolved_adb_cache.read().await.clone()
             && cached.path.is_file()
         {
             return Some(cached);
         }
+        let cache_gen = self.adb_cache_gen.load(std::sync::atomic::Ordering::SeqCst);
         let custom = self.custom_adb_path.read().await.clone();
         let resource_dir = self.resource_dir.read().await.clone();
         let resolved = tokio::task::spawn_blocking(move || {
@@ -351,7 +358,10 @@ impl AppState {
         .await
         .ok()
         .flatten();
-        *self.resolved_adb_cache.write().await = resolved.clone();
+        let mut cache_guard = self.resolved_adb_cache.write().await;
+        if self.adb_cache_gen.load(std::sync::atomic::Ordering::SeqCst) == cache_gen {
+            *cache_guard = resolved.clone();
+        }
         resolved
     }
 

@@ -229,10 +229,16 @@ pub fn import_logcat_auto(path: &Path) -> Result<(Option<LogcatFileMetadata>, Ve
     Ok((None, parse_plain_text_logcat(&raw)))
 }
 
-/// 解析 Logcat Studio 导出格式：`YYYY-MM-DD HH:MM:SS.mmm  PID-TID  Tag  Pkg  L  Message`（兼容含空格 Tag）
+/// 解析 Logcat Studio 导出格式：`YYYY-MM-DD HH:MM:SS.mmm  PID-TID  Tag  Pkg  L  Message`（列间隔严格双空格，Tag 仅允许单词间单空格）
 static STUDIO_TXT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+(\d+)-(\d+)\s+(.+?)\s{2,}(\S+)\s{2,}([VDIWEAF])\s{2,}(.*)$")
+    Regex::new(r"^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s{2,}(\d+)-(\d+)\s{2,}(\S+(?: \S+)*)\s{2,}(\S+)\s{2,}([VDIWEAF])(?:\s{2,}(.*))?$")
         .expect("valid studio txt regex")
+});
+
+/// 兼容单空格分隔的 Android Studio / 旧版 `.txt` 导出格式（以及列宽收缩至单空格的行）
+static STUDIO_TXT_SINGLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+(\d+)-(\d+)\s+(\S+)\s+(\S+)\s+([VDIWEAF])(?:\s+(.*))?$")
+        .expect("valid studio single txt regex")
 });
 
 /// 解析 `adb logcat -v threadtime`（可选带年份）：`[YYYY-]MM-DD HH:MM:SS.mmm PID TID L Tag: Message`
@@ -357,7 +363,7 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
             continue;
         }
 
-        if let Some(c) = STUDIO_TXT_RE.captures(line) {
+        if let Some(c) = STUDIO_TXT_RE.captures(line).or_else(|| STUDIO_TXT_SINGLE_RE.captures(line)) {
             let date = &c[1];
             let (year, mm_dd) = date.split_at(4);
             let mm_dd = mm_dd.trim_start_matches('-');
@@ -377,7 +383,7 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
                     tag: c[5].trim().to_string(),
                     package_name: pkg.to_string(),
                     process_name: pkg.to_string(),
-                    message: c[8].to_string(),
+                    message: c.get(8).map(|m| m.as_str()).unwrap_or("").to_string(),
                     is_crash: false,
                     is_stacktrace: false,
                     line_count: 1,
@@ -735,5 +741,23 @@ mod tests {
         assert_eq!(imported[0].pid, 55);
         assert_eq!(imported[0].tid, 66);
         assert_eq!(imported[0].message, "boom");
+    }
+
+    /// 回归测试：兼容单空格分隔的 Android Studio / 旧版 `.txt`、空消息行，以及消息内含双空格与单字母时不跨列误吞。
+    #[test]
+    fn test_plain_text_single_space_and_empty_message() {
+        let single = "2026-12-18 14:20:05.128 55-66 TagA com.demo.app I ready\n\
+2026-12-18 14:20:06.000  55-66  TagB  com.demo.app  W\n\
+2026-12-18 14:20:07.000 55-66 TagC com.demo.app I step  ok  E  done\n";
+        let parsed = parse_plain_text_logcat(single);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].tag, "TagA");
+        assert_eq!(parsed[0].message, "ready");
+        assert_eq!(parsed[1].tag, "TagB");
+        assert_eq!(parsed[1].message, "");
+        assert_eq!(parsed[2].tag, "TagC");
+        assert_eq!(parsed[2].package_name, "com.demo.app");
+        assert_eq!(parsed[2].level, LogLevel::Info);
+        assert_eq!(parsed[2].message, "step  ok  E  done");
     }
 }

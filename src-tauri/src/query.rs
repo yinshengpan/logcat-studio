@@ -71,13 +71,19 @@ pub enum Matcher {
     Regex(Regex),
 }
 
+const MAX_QUERY_BYTES: usize = 8 * 1024;
+const MAX_QUERY_TOKENS: usize = 256;
+const MAX_QUERY_DEPTH: usize = 64;
+const MAX_REGEX_SIZE: usize = 2 * 1024 * 1024;
+
 impl Matcher {
-    /// 根据匹配模式与大小写敏感配置构造 `Matcher`（正则语法非法时返回错误信息）。
+    /// 根据匹配模式与大小写敏感配置构造 `Matcher`（正则语法非法或超限时返回错误信息）。
     fn new(pattern: &str, mode: MatchMode, case_sensitive: bool) -> Result<Self, String> {
         match mode {
             MatchMode::Regex => {
                 let re = RegexBuilder::new(pattern)
                     .case_insensitive(!case_sensitive)
+                    .size_limit(MAX_REGEX_SIZE)
                     .build()
                     .map_err(|e| format!("Invalid regex '{pattern}': {e}"))?;
                 Ok(Matcher::Regex(re))
@@ -167,13 +173,13 @@ pub enum Predicate {
     AnyText(Matcher),
 }
 
-/// 查询布尔表达式抽象语法树（AST）。
+/// 查询布尔表达式抽象语法树（AST）：扁平化 `And`/`Or` 防止长序列空格词项导致深度 N 递归栈溢出。
 #[derive(Debug, Clone)]
 pub enum Expr {
     True,
     Not(Box<Expr>),
-    And(Box<Expr>, Box<Expr>),
-    Or(Box<Expr>, Box<Expr>),
+    And(Vec<Expr>),
+    Or(Vec<Expr>),
     Atom(Predicate),
 }
 
@@ -199,6 +205,7 @@ enum Token {
     RParen,
     And,
     Or,
+    Not,
     Term {
         negated: bool,
         key: Option<(FilterKey, MatchMode)>,
@@ -207,8 +214,11 @@ enum Token {
     },
 }
 
-/// 将原始查询字符串切分为词法 Token 序列，遇到未闭合引号等词法错误时返回 `Err`。
+/// 将原始查询字符串切分为词法 Token 序列，遇到未闭合引号或超限输入时返回 `Err`。
 fn tokenize(input: &str) -> Result<Vec<Token>, String> {
+    if input.len() > MAX_QUERY_BYTES {
+        return Err(format!("Query is too long (> {} bytes)", MAX_QUERY_BYTES));
+    }
     let mut tokens = Vec::new();
     let chars: Vec<char> = input.chars().collect();
     let n = chars.len();
@@ -218,6 +228,9 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
         if chars[i].is_whitespace() {
             i += 1;
             continue;
+        }
+        if tokens.len() >= MAX_QUERY_TOKENS {
+            return Err(format!("Query has too many tokens (> {})", MAX_QUERY_TOKENS));
         }
         match chars[i] {
             '(' => {
@@ -234,6 +247,10 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
             }
             '|' => {
                 tokens.push(Token::Or);
+                i += 1;
+            }
+            '-' if i + 1 < n && chars[i + 1] == '(' => {
+                tokens.push(Token::Not);
                 i += 1;
             }
             _ => {
@@ -375,6 +392,7 @@ fn read_term(chars: &[char], start: usize) -> Result<(Token, usize), String> {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    depth: usize,
     case_sensitive: bool,
     query_name: Option<String>,
 }
@@ -394,43 +412,62 @@ impl Parser {
         tok
     }
 
-    /// 解析或表达式（`expr | expr`）。
+    /// 解析或表达式（`expr | expr`），扁平化为 `Expr::Or(Vec<Expr>)`。
     fn parse_or(&mut self) -> Result<Expr, String> {
-        let mut left = self.parse_and()?;
+        let mut items = vec![self.parse_and()?];
         while matches!(self.peek(), Some(Token::Or)) {
             self.next();
-            let right = self.parse_and()?;
-            left = Expr::Or(Box::new(left), Box::new(right));
+            items.push(self.parse_and()?);
         }
-        Ok(left)
+        if items.len() == 1 {
+            Ok(items.pop().unwrap_or(Expr::True))
+        } else {
+            Ok(Expr::Or(items))
+        }
     }
 
-    /// 解析与表达式（显式 `expr & expr` 以及空格分隔的隐式邻接与）。
+    /// 解析与表达式（显式 `expr & expr` 以及空格分隔的隐式邻接与），扁平化为 `Expr::And(Vec<Expr>)`。
     fn parse_and(&mut self) -> Result<Expr, String> {
-        let mut left = self.parse_primary()?;
+        let mut items = vec![self.parse_primary()?];
         loop {
             match self.peek() {
                 Some(Token::And) => {
                     self.next();
-                    let right = self.parse_primary()?;
-                    left = Expr::And(Box::new(left), Box::new(right));
+                    items.push(self.parse_primary()?);
                 }
-                // 相邻词项或左括号之间默认按隐式 AND 组合（符合搜索框直觉）
-                Some(Token::Term { .. }) | Some(Token::LParen) => {
-                    let right = self.parse_primary()?;
-                    left = Expr::And(Box::new(left), Box::new(right));
+                // 相邻词项、左括号或一元取反 `-(...)` 之间默认按隐式 AND 组合
+                Some(Token::Term { .. }) | Some(Token::LParen) | Some(Token::Not) => {
+                    items.push(self.parse_primary()?);
                 }
                 _ => break,
             }
         }
-        Ok(left)
+        if items.len() == 1 {
+            Ok(items.pop().unwrap_or(Expr::True))
+        } else {
+            Ok(Expr::And(items))
+        }
     }
 
-    /// 解析原子主表达式（括号子表达式或带可选取反前缀的词项）。
+    /// 解析原子主表达式（括号子表达式、一元取反组或带可选取反前缀的词项）。
     fn parse_primary(&mut self) -> Result<Expr, String> {
         match self.next() {
+            Some(Token::Not) => {
+                self.depth += 1;
+                if self.depth > MAX_QUERY_DEPTH {
+                    return Err(format!("Query nesting too deep (> {})", MAX_QUERY_DEPTH));
+                }
+                let inner = self.parse_primary()?;
+                self.depth -= 1;
+                Ok(Expr::Not(Box::new(inner)))
+            }
             Some(Token::LParen) => {
+                self.depth += 1;
+                if self.depth > MAX_QUERY_DEPTH {
+                    return Err(format!("Query nesting too deep (> {})", MAX_QUERY_DEPTH));
+                }
                 let inner = self.parse_or()?;
+                self.depth -= 1;
                 match self.next() {
                     Some(Token::RParen) => Ok(inner),
                     _ => Err("Missing closing ')'".to_string()),
@@ -641,6 +678,7 @@ pub fn compile_query(query: &str, case_sensitive: bool) -> Result<CompiledQuery,
     let mut parser = Parser {
         tokens,
         pos: 0,
+        depth: 0,
         case_sensitive,
         query_name: None,
     };
@@ -664,10 +702,15 @@ fn inspect_age_expr(expr: &Expr, negated: bool) -> (bool, bool) {
     match expr {
         Expr::True => (false, false),
         Expr::Not(inner) => inspect_age_expr(inner, !negated),
-        Expr::And(a, b) | Expr::Or(a, b) => {
-            let (ha, na) = inspect_age_expr(a, negated);
-            let (hb, nb) = inspect_age_expr(b, negated);
-            (ha || hb, na || nb)
+        Expr::And(items) | Expr::Or(items) => {
+            let mut has_age = false;
+            let mut has_neg = false;
+            for item in items {
+                let (h, n) = inspect_age_expr(item, negated);
+                has_age |= h;
+                has_neg |= n;
+            }
+            (has_age, has_neg)
         }
         Expr::Atom(Predicate::Age { .. }) => (true, negated),
         Expr::Atom(_) => (false, false),
@@ -697,14 +740,12 @@ fn eval_expr(
     match expr {
         Expr::True => true,
         Expr::Not(inner) => !eval_expr(inner, entry, aliases, case_sensitive, now_sec),
-        Expr::And(a, b) => {
-            eval_expr(a, entry, aliases, case_sensitive, now_sec)
-                && eval_expr(b, entry, aliases, case_sensitive, now_sec)
-        }
-        Expr::Or(a, b) => {
-            eval_expr(a, entry, aliases, case_sensitive, now_sec)
-                || eval_expr(b, entry, aliases, case_sensitive, now_sec)
-        }
+        Expr::And(items) => items
+            .iter()
+            .all(|e| eval_expr(e, entry, aliases, case_sensitive, now_sec)),
+        Expr::Or(items) => items
+            .iter()
+            .any(|e| eval_expr(e, entry, aliases, case_sensitive, now_sec)),
         Expr::Atom(pred) => eval_pred(pred, entry, aliases, case_sensitive, now_sec),
     }
 }
@@ -1036,5 +1077,27 @@ mod tests {
         assert!(compile_query("age:9999999999999999d", false).is_err());
         assert!(compile_query("age:s", false).is_err());
         assert!(compile_query("age:5m", false).is_ok());
+    }
+
+    /// 回归测试：括号组取反 `-(a | b)`、查询深度/长度限制以及长扁平化词项不栈溢出。
+    #[test]
+    fn test_negated_group_and_query_limits() {
+        let aliases = PackageAliasMap::new();
+        let e_a = sample_entry("Alpha", "com.demo", LogLevel::Info, "msg");
+        let e_c = sample_entry("Gamma", "com.demo", LogLevel::Info, "msg");
+        let q = compile_query("-(tag:Alpha | tag:Beta)", false).unwrap();
+        assert!(!q.matches(&e_a, &aliases, 0));
+        assert!(q.matches(&e_c, &aliases, 0));
+
+        let q_combined = compile_query("level:info -(tag:Alpha | tag:Beta)", false).unwrap();
+        assert!(!q_combined.matches(&e_a, &aliases, 0));
+        assert!(q_combined.matches(&e_c, &aliases, 0));
+
+        let deep = format!("{}{}{}", "(".repeat(70), "tag:A", ")".repeat(70));
+        assert!(compile_query(&deep, false).is_err());
+        assert!(compile_query(&"a".repeat(MAX_QUERY_BYTES + 10), false).is_err());
+
+        let many_terms = (0..200).map(|i| format!("msg{i}")).collect::<Vec<_>>().join(" ");
+        assert!(compile_query(&many_terms, false).is_ok());
     }
 }

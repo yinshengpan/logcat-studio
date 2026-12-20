@@ -3,7 +3,8 @@
  * 替换原生 `<select>`，支持展示设备类型图标（USB/Wi-Fi/模拟器/离线文件）、
  * 在线状态色点、Android 版本与 API 副标题、离线文件一键移除以及键盘上下导航/Esc 关闭。
  */
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ChevronDown, FileText, Monitor, Smartphone, Wifi, X } from "lucide-react";
 import { DeviceInfo } from "../types";
 import { I18nMessages } from "../i18n";
@@ -47,6 +48,8 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
   const activeIdxRef = useRef(0);
   activeIdxRef.current = activeIdx;
   const wrapRef = useRef<HTMLDivElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const [dropPos, setDropPos] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
 
   const selected = devices.find((d) => d.serial === value);
 
@@ -58,11 +61,72 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  // 设备列表缩短时钳制 activeIdx 防止越界（如移除离线文件）
+  useEffect(() => {
+    if (!open) return;
+    setActiveIdx((idx) => (devices.length === 0 ? 0 : Math.min(idx, devices.length - 1)));
+  }, [open, devices.length]);
+
+  // 键盘导航时确保高亮设备滚入可视区域
+  useEffect(() => {
+    if (!open) return;
+    dropdownRef.current
+      ?.querySelector(".device-option.highlighted")
+      ?.scrollIntoView({ block: "nearest" });
+  }, [open, activeIdx]);
+
+  // Portal 定位：避免在窄/矮分屏容器中被 overflow: hidden 或视口底部裁切，并忽略无关日志区滚动
+  useLayoutEffect(() => {
+    if (!open) {
+      setDropPos(null);
+      return;
+    }
+    const update = () => {
+      const r = wrapRef.current?.getBoundingClientRect();
+      if (!r) return;
+      const width = 310;
+      const spaceBelow = window.innerHeight - r.bottom - 14;
+      const flipUp = spaceBelow < 140 && r.top > spaceBelow;
+      const maxHeight = flipUp
+        ? Math.max(120, Math.min(340, r.top - 14))
+        : Math.max(120, Math.min(340, spaceBelow));
+      const top = flipUp ? Math.max(8, r.top - maxHeight - 4) : Math.min(r.bottom + 4, window.innerHeight - maxHeight - 8);
+      const next = {
+        left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)),
+        top: Math.max(8, top),
+        maxHeight,
+      };
+      setDropPos((prev) =>
+        prev && prev.left === next.left && prev.top === next.top && prev.maxHeight === next.maxHeight
+          ? prev
+          : next
+      );
+    };
+    const onScroll = (ev: Event) => {
+      const anchor = wrapRef.current;
+      if (anchor && ev.target instanceof Node && ev.target.contains(anchor)) {
+        update();
+      }
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [open, devices.length]);
+
   useEffect(() => {
     if (!open) return;
 
     const onDocDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        wrapRef.current &&
+        !wrapRef.current.contains(target) &&
+        !(dropdownRef.current && dropdownRef.current.contains(target))
+      ) {
         setOpen(false);
       }
     };
@@ -115,8 +179,18 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
         <ChevronDown size={12} strokeWidth={1.5} style={{ opacity: 0.7, flexShrink: 0 }} />
       </button>
 
-      {open && (
-        <div className="device-dropdown popup-menu">
+      {open && dropPos && createPortal(
+        <div
+          ref={dropdownRef}
+          className="device-dropdown popup-menu"
+          style={{
+            position: "fixed",
+            left: dropPos.left,
+            top: dropPos.top,
+            maxHeight: dropPos.maxHeight,
+            zIndex: 1050,
+          }}
+        >
           {devices.length === 0 ? (
             <div style={{ padding: "8px 10px", fontSize: 12, color: "var(--text-muted)" }}>
               {t.noDevices}
@@ -181,7 +255,8 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
               );
             })
           )}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

@@ -73,24 +73,34 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
   }, []);
 
   // 仅当设备在线且非离线导入文件时，调用 Rust 后端 `pm list packages` 获取完整包名列表
+  const pkgReqSeqRef = useRef(0);
   const loadDevicePackages = async () => {
-    if (!activeDevice || activeDevice.isOfflineFile || activeDevice.state !== "device") return;
+    const seq = ++pkgReqSeqRef.current;
+    if (!activeDevice || activeDevice.isOfflineFile || activeDevice.state !== "device") {
+      setDevicePackages([]);
+      setLoadingPkgs(false);
+      return;
+    }
     setLoadingPkgs(true);
     try {
       const pkgs = await invoke<string[]>("get_installed_packages", {
         serial: activeDevice.serial,
       });
-      setDevicePackages(pkgs);
+      if (seq === pkgReqSeqRef.current) setDevicePackages(pkgs);
     } catch {
       // 获取失败时静默回退，仅展示日志中已出现过的包名列表 (seenPackages)
+      if (seq === pkgReqSeqRef.current) setDevicePackages([]);
     } finally {
-      setLoadingPkgs(false);
+      if (seq === pkgReqSeqRef.current) setLoadingPkgs(false);
     }
   };
 
   useEffect(() => {
     loadDevicePackages();
-  }, [activeDevice?.serial]);
+    return () => {
+      pkgReqSeqRef.current += 1;
+    };
+  }, [activeDevice?.serial, activeDevice?.state]);
 
   // 合并日志观测包名与设备已安装包名并按字典序去重排序
   const allKnownPackages = Array.from(
@@ -171,7 +181,15 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
                   placeholder={t.newAliasPlaceholder}
                   value={newAliasName}
                   onChange={(e) => setNewAliasName(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && addNewAlias()}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === "Enter" &&
+                      !e.nativeEvent.isComposing &&
+                      e.keyCode !== 229
+                    ) {
+                      addNewAlias();
+                    }
+                  }}
                 />
                 <button className="ij-btn" style={{ height: 24, padding: "0 8px" }} onClick={addNewAlias}>
                   <Plus size={13} />
@@ -255,7 +273,12 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
                   value={manualPkgInput}
                   onChange={(e) => setManualPkgInput(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && manualPkgInput.trim()) {
+                    if (
+                      e.key === "Enter" &&
+                      !e.nativeEvent.isComposing &&
+                      e.keyCode !== 229 &&
+                      manualPkgInput.trim()
+                    ) {
                       const val = manualPkgInput.trim();
                       if (!currentTargets.includes(val)) togglePackageInSelected(val);
                       setManualPkgInput("");
@@ -379,6 +402,13 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
                     </label>
                   );
                 })}
+                {filteredPackages.length > 120 && (
+                  <div style={{ padding: "6px 8px", color: "var(--text-muted)", fontSize: 11 }}>
+                    {t.quickAll === "全部"
+                      ? `仅显示前 120 / ${filteredPackages.length} 项，请继续输入关键词筛选`
+                      : `Showing first 120 of ${filteredPackages.length} packages — refine search`}
+                  </div>
+                )}
                 {filteredPackages.length === 0 && (
                   <div style={{ padding: 8, color: "var(--text-muted)", fontSize: 12 }}>
                     {t.noMatchingPkgs}
