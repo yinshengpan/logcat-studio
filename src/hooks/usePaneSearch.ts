@@ -101,12 +101,12 @@ export function usePaneSearch({
 
   // 打开页内查找栏时自动将焦点移入输入框
   useEffect(() => {
-    if (findOpen) {
-      window.setTimeout(() => {
-        findInputRef.current?.focus();
-        findInputRef.current?.select();
-      }, 30);
-    }
+    if (!findOpen) return;
+    const timer = window.setTimeout(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    }, 30);
+    return () => window.clearTimeout(timer);
   }, [findOpen]);
 
   // 重复按 Cmd/Ctrl+F 时重新聚焦并全选

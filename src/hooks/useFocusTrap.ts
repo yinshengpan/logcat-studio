@@ -2,10 +2,9 @@
  * @file 模态框 LIFO 焦点陷阱（Focus Trap）与顶层弹窗判定 Hook。
  *
  * 设计要点：
- * 1. 模块级维护 LIFO 弹窗栈，仅栈顶弹窗响应 `Tab` 循环与顶层判定（`isTopMostModal`），
- *    避免异步叠加弹窗（如 `ConfirmModal` 盖在 `SettingsModal` 上）时 Escape 误关下层弹窗；
- * 2. 不劫持 `Escape` / `Enter` / 方向键，由各弹窗保留自身领域快捷键（并结合 `isTopMostModal`）；
- * 3. 通过 `requestAnimationFrame` 延后执行初始聚焦，保留子组件 `autoFocus` 与 `useEffect` 聚焦；
+ * 1. 模块级维护 LIFO 弹窗栈，仅栈顶弹窗响应 `Tab` 循环、`Escape`（可选 `onEscape`）与顶层判定（`isTopMostModal`）；
+ * 2. 在 DOM commit 之前捕获打开前的 `activeElement`，避免 React `autoFocus` 或 `StrictMode` 双执行污染 `prevFocused`；
+ * 3. 关闭栈顶弹窗时：若下层仍有弹窗，则安全归还焦点到下层弹窗（或其原聚焦子元素），避免焦点掉回 `document.body`；
  * 4. 不在 `window` blur/focus 时强抢焦点，兼容 Tauri 原生文件选择对话框；
  * 5. 支持 `allowOutsideRefs`，将 `createPortal` 渲染到 `document.body` 的下拉菜单视为弹窗内部区域。
  */
@@ -47,6 +46,11 @@ export function getModalStackSize(): number {
   return activeTrapStack.length;
 }
 
+/** 返回当前栈顶弹窗容器（若栈为空则返回 `null`） */
+export function getTopMostModal(): HTMLElement | null {
+  return activeTrapStack.length > 0 ? activeTrapStack[activeTrapStack.length - 1] : null;
+}
+
 function getVisibleFocusableElements(roots: HTMLElement[]): HTMLElement[] {
   const seen = new Set<HTMLElement>();
   const out: HTMLElement[] = [];
@@ -73,12 +77,14 @@ export interface UseFocusTrapOptions {
   initialFocusRef?: React.RefObject<HTMLElement | null>;
   /** 允许视为“弹窗内部”的额外 Portal DOM 容器（如 XlogDecodeModal 的 App 下拉菜单） */
   allowOutsideRefs?: Array<React.RefObject<HTMLElement | null>>;
-  /** 关闭/卸载时是否把焦点归还给打开弹窗前的元素（默认 true） */
+  /** 关闭/卸载时是否把焦点归还给打开弹窗前的元素或下层栈顶弹窗（默认 true） */
   restoreFocus?: boolean;
+  /** 可选的顶层 Escape 关闭回调（内置 IME 组合态与 LIFO 栈顶校验） */
+  onEscape?: () => void;
 }
 
 /**
- * 为模态框容器绑定 LIFO 焦点陷阱与关闭焦点归还能力。
+ * 为模态框容器绑定 LIFO 焦点陷阱、可选顶层 Escape 响应与安全焦点归还能力。
  */
 export function useFocusTrap(
   containerRef: React.RefObject<HTMLElement | null>,
@@ -88,20 +94,44 @@ export function useFocusTrap(
   const initialFocusRef = options?.initialFocusRef;
   const allowOutsideRefs = options?.allowOutsideRefs;
   const restoreFocus = options?.restoreFocus ?? true;
+  const onEscape = options?.onEscape;
 
-  // 通过 ref 读取最新外部 Portal 引用列表，避免每次渲染重绑 listener 与重置弹窗栈位置
   const allowOutsideRefsRef = useRef(allowOutsideRefs);
   allowOutsideRefsRef.current = allowOutsideRefs;
   const initialFocusRefRef = useRef(initialFocusRef);
   initialFocusRefRef.current = initialFocusRef;
+  const onEscapeRef = useRef(onEscape);
+  onEscapeRef.current = onEscape;
+
+  // 在 render 阶段（React autoFocus 提交之前）捕获打开弹窗前的焦点元素，防 autoFocus/StrictMode 覆盖
+  const prevFocusedRef = useRef<HTMLElement | null>(null);
+  if (
+    active &&
+    prevFocusedRef.current === null &&
+    typeof document !== "undefined" &&
+    document.activeElement instanceof HTMLElement &&
+    !containerRef.current?.contains(document.activeElement)
+  ) {
+    prevFocusedRef.current = document.activeElement;
+  }
 
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      prevFocusedRef.current = null;
+      return;
+    }
     const container = containerRef.current;
     if (!container) return;
 
-    const prevFocused =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // 兜底：若首次激活时仍未捕获到有效外部焦点，补录一次（忽略已在容器内的元素）
+    if (
+      prevFocusedRef.current === null &&
+      document.activeElement instanceof HTMLElement &&
+      !container.contains(document.activeElement)
+    ) {
+      prevFocusedRef.current = document.activeElement;
+    }
+    const prevFocused = prevFocusedRef.current;
     pushModalElement(container);
 
     const getRoots = (): HTMLElement[] => {
@@ -134,8 +164,16 @@ export function useFocusTrap(
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
-      if (e.key !== "Tab") return;
       if (!isTopMostModal(container)) return;
+
+      if (e.key === "Escape" && onEscapeRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        onEscapeRef.current();
+        return;
+      }
+
+      if (e.key !== "Tab") return;
 
       const roots = getRoots();
       const focusables = getVisibleFocusableElements(roots);
@@ -171,9 +209,20 @@ export function useFocusTrap(
     return () => {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener("keydown", onKeyDown, true);
+      const wasTopMost = isTopMostModal(container);
       removeModalElement(container);
-      if (restoreFocus && activeTrapStack.length === 0 && prevFocused?.isConnected) {
+      prevFocusedRef.current = null;
+      if (!restoreFocus || !wasTopMost) return;
+      const nextTop = getTopMostModal();
+      if (!nextTop) {
+        if (prevFocused?.isConnected) {
+          prevFocused.focus({ preventScroll: true });
+        }
+      } else if (prevFocused?.isConnected && nextTop.contains(prevFocused)) {
         prevFocused.focus({ preventScroll: true });
+      } else if (nextTop.isConnected) {
+        const focusables = getVisibleFocusableElements([nextTop]);
+        (focusables[0] ?? nextTop).focus({ preventScroll: true });
       }
     };
   }, [active, containerRef, restoreFocus]);

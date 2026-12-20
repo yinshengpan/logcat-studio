@@ -164,7 +164,7 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
         e.preventDefault();
         e.stopPropagation();
         setActiveIdx(devices.length - 1);
-      } else if (e.key === "Enter" && devices[activeIdxRef.current]) {
+      } else if ((e.key === "Enter" || e.key === " ") && devices[activeIdxRef.current]) {
         e.preventDefault();
         e.stopPropagation();
         onChange(devices[activeIdxRef.current].serial);
@@ -196,6 +196,9 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}
+        aria-activedescendant={
+          open && devices[activeIdx] ? `${listboxId}-opt-${activeIdx}` : undefined
+        }
         aria-label={selected ? `${selected.model} (${selected.serial})` : t.noDevices}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={(e) => {
@@ -221,8 +224,7 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
           id={listboxId}
           role="listbox"
           tabIndex={-1}
-          aria-label={t.noDevices}
-          aria-activedescendant={devices[activeIdx] ? `${listboxId}-opt-${activeIdx}` : undefined}
+          aria-label={t.deviceListLabel}
           className="device-dropdown popup-menu"
           style={{
             position: "fixed",

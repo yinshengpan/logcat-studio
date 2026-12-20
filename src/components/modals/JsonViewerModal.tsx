@@ -36,7 +36,7 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
 }) => {
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(cardRef, true);
+  useFocusTrap(cardRef, true, { onEscape: onClose });
   // 标记是否刚刚完成复制，用于短暂切换按钮反馈文案（挂载生命周期内安全清理定时器）
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);

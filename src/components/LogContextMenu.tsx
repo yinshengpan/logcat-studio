@@ -86,9 +86,22 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
       if (menuRef.current?.contains(e.target as Node)) return;
       onClose();
     };
+    const onWinKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        requestAnimationFrame(() => returnFocusToRef.current?.focus({ preventScroll: true }));
+      }
+    };
     window.addEventListener("mousedown", onOutsideDown);
-    return () => window.removeEventListener("mousedown", onOutsideDown);
-  }, [onClose]);
+    window.addEventListener("keydown", onWinKey, true);
+    return () => {
+      window.removeEventListener("mousedown", onOutsideDown);
+      window.removeEventListener("keydown", onWinKey, true);
+    };
+  }, [onClose, returnFocusToRef]);
 
   // 基于真实渲染尺寸动态贴边钳制（使用 opacity: 0 而非 visibility: hidden，确保定位后 .focus() 生效）
   useLayoutEffect(() => {
@@ -100,25 +113,27 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
     setMenuPos({ left, top });
   }, [menu]);
 
-  // 完成定位且可见后聚焦菜单容器（避免 visibility: hidden 阻塞聚焦）
+  // 完成定位且可见后聚焦菜单容器（避免鼠标右键打开时无高亮的隐形聚焦在首项）
   useEffect(() => {
     if (!menuPos) return;
-    const el = menuRef.current;
-    if (!el) return;
-    const items = el.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])');
-    if (items.length > 0) {
-      items[0].focus({ preventScroll: true });
-    } else {
-      el.focus({ preventScroll: true });
-    }
+    menuRef.current?.focus({ preventScroll: true });
   }, [menuPos]);
+
+  const handleMenuMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(
+      '[role="menuitem"]:not([aria-disabled="true"])'
+    );
+    if (target && target !== document.activeElement && menuRef.current?.contains(target)) {
+      target.focus({ preventScroll: true });
+    }
+  };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const container = menuRef.current;
     if (!container) return;
 
-    if (e.key === "Escape") {
+    if (e.key === "Escape" || e.key === "Tab") {
       e.preventDefault();
       e.stopPropagation();
       closeAndRestoreFocus();
@@ -178,7 +193,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
       ref={menuRef}
       role="menu"
       tabIndex={-1}
-      aria-label={t.ctxCopyLine}
+      aria-label={t.ctxMenuLabel}
       className="popup-menu"
       style={{
         position: "fixed",
@@ -190,6 +205,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
         maxHeight: "calc(100vh - 16px)",
         zIndex: 1000,
       }}
+      onMouseMove={handleMenuMouseMove}
       onKeyDown={handleKeyDown}
     >
       {selectedCount > 1 && (

@@ -2,9 +2,9 @@
  * @file 主题化确认对话框组件（ConfirmModal）
  * 替代浏览器原生 `window.confirm()`，支持 IntelliJ New UI 深/浅主题、危险按钮高亮与 `Esc` 关闭。
  */
-import React, { useEffect, useId, useRef } from "react";
+import React, { useId, useRef } from "react";
 import { AlertTriangle, X } from "lucide-react";
-import { isTopMostModal, useFocusTrap } from "../../hooks/useFocusTrap";
+import { useFocusTrap } from "../../hooks/useFocusTrap";
 
 interface ConfirmModalProps {
   /** 弹窗标题 */
@@ -35,21 +35,12 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   const titleId = useId();
   const descId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(cardRef, true);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (!isTopMostModal(cardRef.current)) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        onCancel();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onCancel]);
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
+  const confirmBtnRef = useRef<HTMLButtonElement>(null);
+  useFocusTrap(cardRef, true, {
+    initialFocusRef: danger ? cancelBtnRef : confirmBtnRef,
+    onEscape: onCancel,
+  });
 
   return (
     <div className="modal-backdrop" onMouseDown={onCancel}>
@@ -83,13 +74,13 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           {message}
         </div>
         <div className="modal-footer">
-          <button type="button" className="ij-btn" autoFocus={danger} onClick={onCancel}>
+          <button ref={cancelBtnRef} type="button" className="ij-btn" onClick={onCancel}>
             {cancelLabel}
           </button>
           <button
+            ref={confirmBtnRef}
             type="button"
             className={`ij-btn ${danger ? "danger" : "primary"}`}
-            autoFocus={!danger}
             onClick={onConfirm}
           >
             {confirmLabel}

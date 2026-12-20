@@ -158,6 +158,9 @@ export function usePaneStreamSync({
   const lastSyncAtRef = useRef(0);
   const syncSeqRef = useRef(0);
   const syncRetryTimerRef = useRef<number | null>(null);
+  const restartSyncTimerRef = useRef<number | null>(null);
+  const deviceSerialRef = useRef(pane.deviceSerial);
+  deviceSerialRef.current = pane.deviceSerial;
   const mountedRef = useRef(true);
   const runSyncRef = useRef<() => Promise<void>>(async () => {});
 
@@ -169,6 +172,10 @@ export function usePaneStreamSync({
         window.clearTimeout(syncRetryTimerRef.current);
         syncRetryTimerRef.current = null;
       }
+      if (restartSyncTimerRef.current !== null) {
+        window.clearTimeout(restartSyncTimerRef.current);
+        restartSyncTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -179,6 +186,10 @@ export function usePaneStreamSync({
     if (syncRetryTimerRef.current !== null) {
       window.clearTimeout(syncRetryTimerRef.current);
       syncRetryTimerRef.current = null;
+    }
+    if (restartSyncTimerRef.current !== null) {
+      window.clearTimeout(restartSyncTimerRef.current);
+      restartSyncTimerRef.current = null;
     }
   }, [streamKey]);
 
@@ -476,9 +487,10 @@ export function usePaneStreamSync({
     }
   };
 
-  // 4) handleRestart 前置递增 syncSeqRef + restartNonce，防止残留旧行
+  // 4) handleRestart 前置递增 syncSeqRef + restartNonce，防止残留旧行；校验设备未切换防串流
   const handleRestart = async () => {
     if (!isLiveDeviceOnline || !pane.deviceSerial) return;
+    const capturedSerial = pane.deviceSerial;
     syncSeqRef.current += 1;
     setUnreadCount(0);
     prevPausedTotalRef.current = null;
@@ -492,12 +504,18 @@ export function usePaneStreamSync({
       autoScroll: true,
     });
     try {
-      const key = await restartDeviceStream(pane.deviceSerial, settingsBuffers);
+      const key = await restartDeviceStream(capturedSerial, settingsBuffers);
+      if (!mountedRef.current || deviceSerialRef.current !== capturedSerial) return;
       setStreamKey(key);
-      window.setTimeout(() => {
+      if (restartSyncTimerRef.current !== null) {
+        window.clearTimeout(restartSyncTimerRef.current);
+      }
+      restartSyncTimerRef.current = window.setTimeout(() => {
+        restartSyncTimerRef.current = null;
         runSyncRef.current();
       }, 60);
     } catch (e) {
+      if (!mountedRef.current || deviceSerialRef.current !== capturedSerial) return;
       showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixRestart}: ${e}`));
     }
   };

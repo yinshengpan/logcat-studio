@@ -545,9 +545,11 @@
 }
 
 .popup-item:hover,
+.popup-item:focus,
 .popup-item.highlighted {
   background: var(--accent-soft);
   color: var(--text-primary);
+  outline: none;
 }
 
 .popup-item.disabled {
@@ -694,7 +696,6 @@
 .settings-nav-item:focus-visible,
 .ij-segmented-btn:focus-visible,
 .tool-window-tab:focus-visible,
-.ij-select-trigger:focus-visible,
 .popup-item:focus-visible,
 .device-option:focus-visible {
   outline: 2px solid var(--accent);

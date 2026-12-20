@@ -39,7 +39,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
 }) => {
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(cardRef, true);
+  useFocusTrap(cardRef, true, { onEscape: onClose });
   // 默认预填常见局域网网段前缀，减少用户手动输入 IP 时的击键次数
   const [connectAddr, setConnectAddr] = useState("192.168.1.");
   // Android 11+ 无线调试配对地址（IP:配对端口，通常与连接端口不同）

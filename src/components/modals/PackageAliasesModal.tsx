@@ -50,7 +50,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
 }) => {
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(cardRef, true);
+  useFocusTrap(cardRef, true, { onEscape: onClose });
   // 深拷贝别名配置作为本地草稿，并确保内置保留别名 `mine` 始终存在
   const [draft, setDraft] = useState<PackageAliases>(() => {
     const copy: PackageAliases = { mine: [], ...aliases };

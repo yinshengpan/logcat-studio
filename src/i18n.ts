@@ -44,6 +44,7 @@ export const I18N = {
 
     // 分屏窗格头部
     noDevices: "No connected devices",
+    deviceListLabel: "Device List",
     deviceStateOffline: "Offline",
     deviceStateUnauthorized: "Unauthorized",
     removeOfflineTitle: "Remove offline log",
@@ -207,6 +208,7 @@ export const I18N = {
     ctxInspectJson: "Format & Inspect JSON Payload",
     ctxCopyMsg: "Copy Message",
     ctxCopyLine: "Copy Formatted Line",
+    ctxMenuLabel: "Log actions",
     ctxCopySelected: (n: number) => `Copy ${n} Selected Lines`,
     ctxClearLogcat: "Clear Logcat",
     ctxAppActionsTitle: (pkg: string) => `App Actions · ${pkg}`,
@@ -491,6 +493,7 @@ export const I18N = {
 
     // 分屏窗格头部
     noDevices: "未连接设备",
+    deviceListLabel: "设备列表",
     deviceStateOffline: "离线",
     deviceStateUnauthorized: "未授权",
     removeOfflineTitle: "移除离线日志",
@@ -654,6 +657,7 @@ export const I18N = {
     ctxInspectJson: "格式化并查看 JSON 内容",
     ctxCopyMsg: "复制日志正文",
     ctxCopyLine: "复制格式化整行",
+    ctxMenuLabel: "日志操作菜单",
     ctxCopySelected: (n: number) => `复制选中的 ${n} 行日志`,
     ctxClearLogcat: "清空日志",
     ctxAppActionsTitle: (pkg: string) => `应用操作 · ${pkg}`,

@@ -196,6 +196,14 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
       };
     }, [sourcePath, recursive]);
 
+    // 键盘导航时确保高亮 App 选项滚入可视区域
+    useEffect(() => {
+      if (!appMenuOpen) return;
+      appDropdownRef.current
+        ?.querySelector(".popup-item.highlighted")
+        ?.scrollIntoView({ block: "nearest" });
+    }, [appMenuOpen, appMenuIdx]);
+
     // 订阅后端解密进度事件并按 jobId 隔离，避免并发串台
     useEffect(() => {
       const unlistenPromise = onXlogDecodeProgress((payload) => {
@@ -431,6 +439,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
           e.stopPropagation();
           if (appMenuOpen) {
             setAppMenuOpen(false);
+            requestAnimationFrame(() => appTriggerRef.current?.focus({ preventScroll: true }));
           } else if (editingId) {
             resetForm();
           } else if (showManage) {
@@ -442,6 +451,10 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
           return;
         }
         if (appMenuOpen && appOptions.length > 0) {
+          if (e.key === "Tab") {
+            setAppMenuOpen(false);
+            return;
+          }
           if (e.key === "ArrowDown") {
             e.preventDefault();
             e.stopPropagation();
@@ -454,6 +467,18 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
             setAppMenuIdx((i) => (i - 1 + appOptions.length) % appOptions.length);
             return;
           }
+          if (e.key === "Home") {
+            e.preventDefault();
+            e.stopPropagation();
+            setAppMenuIdx(0);
+            return;
+          }
+          if (e.key === "End") {
+            e.preventDefault();
+            e.stopPropagation();
+            setAppMenuIdx(appOptions.length - 1);
+            return;
+          }
           if (e.key === "Enter") {
             const picked = appOptions[appMenuIdxRef.current];
             if (picked) {
@@ -462,6 +487,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
               setSelectedAppId(picked.id);
               setDecodeError(null);
               setAppMenuOpen(false);
+              requestAnimationFrame(() => appTriggerRef.current?.focus({ preventScroll: true }));
             }
             return;
           }
@@ -663,7 +689,18 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                   aria-haspopup="listbox"
                   aria-expanded={appMenuOpen}
                   aria-controls={appMenuOpen ? appListboxId : undefined}
+                  aria-activedescendant={
+                    appMenuOpen && appOptions[appMenuIdx]
+                      ? `${appListboxId}-opt-${appMenuIdx}`
+                      : undefined
+                  }
                   onClick={() => setAppMenuOpen((v) => !v)}
+                  onKeyDown={(e) => {
+                    if (!appMenuOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+                      e.preventDefault();
+                      setAppMenuOpen(true);
+                    }
+                  }}
                 >
                   <span
                     style={{
@@ -707,6 +744,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                         return (
                           <div
                             key={opt.id}
+                            id={`${appListboxId}-opt-${idx}`}
                             role="option"
                             aria-selected={isSelected}
                             className={`popup-item ${idx === appMenuIdx ? "highlighted" : ""}`}
@@ -715,6 +753,9 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                               setSelectedAppId(opt.id);
                               setDecodeError(null);
                               setAppMenuOpen(false);
+                              requestAnimationFrame(() =>
+                                appTriggerRef.current?.focus({ preventScroll: true })
+                              );
                             }}
                           >
                             <div

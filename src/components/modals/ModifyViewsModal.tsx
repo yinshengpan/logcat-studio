@@ -36,7 +36,7 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
 }) => {
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(cardRef, true);
+  useFocusTrap(cardRef, true, { onEscape: onClose });
   // 在本地维护一份草稿副本，避免未点确定前直接污染主视图状态
   const [draft, setDraft] = useState<FormattingOptions>({ ...formatting });
 

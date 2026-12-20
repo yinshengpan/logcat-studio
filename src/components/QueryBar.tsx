@@ -338,10 +338,22 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         aria-label={t.filterHistoryTitle}
         aria-haspopup="listbox"
         aria-expanded={showHistory}
-        aria-controls={showHistory ? historyListId : undefined}
+        aria-controls={showHistory && sortedHistory.length > 0 ? historyListId : undefined}
+        aria-activedescendant={
+          showHistory && sortedHistory[historyIndex]
+            ? `${historyListId}-opt-${historyIndex}`
+            : undefined
+        }
         onClick={() => {
           setShowHistory((v) => !v);
           setShowAuto(false);
+        }}
+        onKeyDown={(e) => {
+          if (!showHistory && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+            e.preventDefault();
+            setShowHistory(true);
+            setShowAuto(false);
+          }
         }}
       >
         <FilterFunnelIcon size={14} />
@@ -388,7 +400,11 @@ export const QueryBar: React.FC<QueryBarProps> = ({
             }, 0);
           }}
           onScroll={syncScroll}
+          onFocus={() => {
+            setShowHistory(false);
+          }}
           onClick={(e) => {
+            setShowHistory(false);
             setCursorPos(e.currentTarget.selectionStart ?? query.length);
           }}
           onKeyUp={(e) => {
@@ -407,6 +423,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
             ) {
               e.preventDefault();
               setCursorPos(e.currentTarget.selectionStart ?? query.length);
+              setShowHistory(false);
               setShowAuto(true);
               return;
             }
@@ -618,9 +635,6 @@ export const QueryBar: React.FC<QueryBarProps> = ({
               id={historyListId}
               role="listbox"
               aria-label={t.historyHeaderTitle}
-              aria-activedescendant={
-                sortedHistory[historyIndex] ? `${historyListId}-opt-${historyIndex}` : undefined
-              }
             >
             {sortedHistory.map((item, idx) => (
               <div

@@ -29,7 +29,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
   const isZh = lang === "zh";
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(cardRef, true);
+  useFocusTrap(cardRef, true, { onEscape: onClose });
 
   // 各指南区块的统一样式
   const sectionStyle: React.CSSProperties = {

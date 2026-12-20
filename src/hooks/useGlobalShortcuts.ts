@@ -49,7 +49,7 @@ export function useGlobalShortcuts({
       }
 
       if (hasOpenModal) {
-        if (e.key === "Escape" && !e.defaultPrevented) {
+        if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229) {
           e.preventDefault();
           onCloseAllModals();
         }

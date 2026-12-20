@@ -37,7 +37,7 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
 }) => {
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(cardRef, true);
+  useFocusTrap(cardRef, true, { onEscape: onClose });
   // 操作结果提示文本（如“已复制图片”或异常报错信息）
   const [notice, setNotice] = useState("");
 

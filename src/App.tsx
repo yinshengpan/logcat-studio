@@ -171,9 +171,10 @@ export function App() {
   activePaneIdRef.current = activePane?.id;
   const modifyViewsPaneIdRef = useRef<string | null>(modifyViewsPaneId);
   modifyViewsPaneIdRef.current = modifyViewsPaneId;
-  const tEarly = I18N[resolveLanguage(settings.language)];
-  const tRef = useRef(tEarly);
-  tRef.current = tEarly;
+  const resolvedLang = resolveLanguage(settings.language);
+  const t = I18N[resolvedLang];
+  const tRef = useRef(t);
+  tRef.current = t;
 
   /** 局部更新指定窗格的状态字段 */
   const updatePane = useCallback((paneId: string, patch: Partial<PaneState>) => {
@@ -269,9 +270,6 @@ export function App() {
     mq.addEventListener("change", listener);
     return () => mq.removeEventListener("change", listener);
   }, []);
-
-  const resolvedLang = resolveLanguage(settings.language);
-  const t = I18N[resolvedLang];
 
   /** 查询 GitHub 最新 Release；`silent` 为启动时的静默检查（仅在有新版本时弹窗，失败不打扰） */
   const runUpdateCheck = useCallback(

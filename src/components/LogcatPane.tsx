@@ -223,6 +223,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const [ioMenuPos, setIoMenuPos] = useState<{ left: number; top: number } | null>(null);
   const fmtMenuWrapRef = useRef<HTMLDivElement>(null);
   const ioMenuWrapRef = useRef<HTMLDivElement>(null);
+  const fmtBtnRef = useRef<HTMLButtonElement>(null);
+  const ioBtnRef = useRef<HTMLButtonElement>(null);
+  const fmtMenuRef = useRef<HTMLDivElement>(null);
+  const ioMenuRef = useRef<HTMLDivElement>(null);
   const [isTakingScreenshot, setIsTakingScreenshot] = useState(false);
   const [bookmarkedIds, setBookmarkedIds] = useState<number[]>([]);
   const [bookmarkIndices, setBookmarkIndices] = useState<number[]>([]);
@@ -358,7 +362,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     }
   }, [devices, pane.deviceSerial]);
 
-  // 点击外部区域时自动关闭工具栏的格式化 / 导入导出菜单
+  // 点击外部区域、按 Esc 或 Tab 时自动关闭工具栏的格式化 / 导入导出菜单并归还焦点
   useEffect(() => {
     if (!showFmtMenu && !showIoMenu) return;
     const onDocDown = (e: MouseEvent) => {
@@ -370,9 +374,67 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
         setShowIoMenu(false);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        const restoreBtn = showFmtMenu ? fmtBtnRef.current : ioBtnRef.current;
+        setShowFmtMenu(false);
+        setShowIoMenu(false);
+        requestAnimationFrame(() => restoreBtn?.focus({ preventScroll: true }));
+      } else if (e.key === "Tab") {
+        setShowFmtMenu(false);
+        setShowIoMenu(false);
+      }
+    };
     document.addEventListener("mousedown", onDocDown);
-    return () => document.removeEventListener("mousedown", onDocDown);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      window.removeEventListener("keydown", onKey, true);
+    };
   }, [showFmtMenu, showIoMenu]);
+
+  useEffect(() => {
+    if (showFmtMenu && fmtMenuPos) fmtMenuRef.current?.focus({ preventScroll: true });
+  }, [showFmtMenu, fmtMenuPos]);
+  useEffect(() => {
+    if (showIoMenu && ioMenuPos) ioMenuRef.current?.focus({ preventScroll: true });
+  }, [showIoMenu, ioMenuPos]);
+
+  const handleToolbarMenuKeyDown = (
+    e: React.KeyboardEvent<HTMLDivElement>,
+    container: HTMLDivElement | null
+  ) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229 || !container) return;
+    const items = Array.from(
+      container.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')
+    );
+    if (items.length === 0) return;
+    const currentIdx = items.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      e.stopPropagation();
+      items[currentIdx < 0 ? 0 : (currentIdx + 1) % items.length].focus({ preventScroll: true });
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      items[currentIdx <= 0 ? items.length - 1 : currentIdx - 1].focus({ preventScroll: true });
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      e.stopPropagation();
+      items[0].focus({ preventScroll: true });
+    } else if (e.key === "End") {
+      e.preventDefault();
+      e.stopPropagation();
+      items[items.length - 1].focus({ preventScroll: true });
+    } else if ((e.key === "Enter" || e.key === " ") && currentIdx >= 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      items[currentIdx].click();
+    }
+  };
 
   // 实时流定时（每 3.5 秒）拉取当前流的 Tag/包名/进程名自动补全候选词；静态离线文件仅拉取一次
   useEffect(() => {
@@ -937,8 +999,13 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
           <div ref={fmtMenuWrapRef} style={{ position: "relative" }}>
             <button
+              ref={fmtBtnRef}
+              type="button"
               className={`icon-btn ${showFmtMenu ? "active" : ""}`}
               title={t.formattingOptions}
+              aria-label={t.formattingOptions}
+              aria-haspopup="menu"
+              aria-expanded={showFmtMenu}
               onClick={(e) => {
                 const rect = e.currentTarget.getBoundingClientRect();
                 setFmtMenuPos({
@@ -953,10 +1020,17 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             </button>
             {showFmtMenu && fmtMenuPos && (
               <div
+                ref={fmtMenuRef}
+                role="menu"
+                tabIndex={-1}
+                aria-label={t.formattingOptions}
                 className="popup-menu"
                 style={{ position: "fixed", left: fmtMenuPos.left, top: fmtMenuPos.top, width: 210 }}
+                onKeyDown={(e) => handleToolbarMenuKeyDown(e, fmtMenuRef.current)}
               >
                 <div
+                  role="menuitem"
+                  tabIndex={-1}
                   className="popup-item"
                   onClick={() =>
                     setFormatting({
@@ -966,9 +1040,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                   }
                 >
                   <span>{t.standardView}</span>
-                  {pane.formatting.preset === "standard" && <span>✓</span>}
+                  {pane.formatting.preset === "standard" && <span aria-hidden="true">✓</span>}
                 </div>
                 <div
+                  role="menuitem"
+                  tabIndex={-1}
                   className="popup-item"
                   onClick={() =>
                     setFormatting({
@@ -978,10 +1054,12 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                   }
                 >
                   <span>{t.compactView}</span>
-                  {pane.formatting.preset === "compact" && <span>✓</span>}
+                  {pane.formatting.preset === "compact" && <span aria-hidden="true">✓</span>}
                 </div>
-                <div className="popup-divider" />
+                <div role="separator" className="popup-divider" />
                 <div
+                  role="menuitem"
+                  tabIndex={-1}
                   className="popup-item"
                   onClick={() => {
                     setShowFmtMenu(false);
@@ -1038,8 +1116,13 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
           <div ref={ioMenuWrapRef} style={{ position: "relative" }}>
             <button
+              ref={ioBtnRef}
+              type="button"
               className={`icon-btn ${showIoMenu ? "active" : ""}`}
               title={t.exportImport}
+              aria-label={t.exportImport}
+              aria-haspopup="menu"
+              aria-expanded={showIoMenu}
               onClick={(e) => {
                 const rect = e.currentTarget.getBoundingClientRect();
                 setIoMenuPos({
@@ -1054,10 +1137,18 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             </button>
             {showIoMenu && ioMenuPos && (
               <div
+                ref={ioMenuRef}
+                role="menu"
+                tabIndex={-1}
+                aria-label={t.exportImport}
                 className="popup-menu"
                 style={{ position: "fixed", left: ioMenuPos.left, top: ioMenuPos.top, width: 240 }}
+                onKeyDown={(e) => handleToolbarMenuKeyDown(e, ioMenuRef.current)}
               >
                 <div
+                  role="menuitem"
+                  tabIndex={-1}
+                  aria-disabled={!hasActiveStream || evalRes.filteredCount === 0}
                   className={`popup-item ${
                     !hasActiveStream || evalRes.filteredCount === 0 ? "disabled" : ""
                   }`}
@@ -1068,6 +1159,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                   {t.exportLogcat}
                 </div>
                 <div
+                  role="menuitem"
+                  tabIndex={-1}
+                  aria-disabled={!hasActiveStream || evalRes.filteredCount === 0}
                   className={`popup-item ${
                     !hasActiveStream || evalRes.filteredCount === 0 ? "disabled" : ""
                   }`}
@@ -1077,8 +1171,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                 >
                   {t.exportTxt}
                 </div>
-                <div className="popup-divider" />
-                <div className="popup-item" onClick={handleImport}>
+                <div role="separator" className="popup-divider" />
+                <div role="menuitem" tabIndex={-1} className="popup-item" onClick={handleImport}>
                   {t.importLogcat}
                 </div>
               </div>
