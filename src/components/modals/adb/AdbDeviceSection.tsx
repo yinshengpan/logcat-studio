@@ -2,7 +2,7 @@
  * @file ADB 工具箱 - 调试开关、设备概览与 HTTP 代理分区组件
  * 采用 IntelliJ IDEA 风格 Switch 拨动开关与清晰副标题，并在调试卡片右上角保留「开发者选项」快捷入口。
  */
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Copy, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { adbGetDeviceOverview, adbQuickAction, adbSetDevToggle } from "../../../api/tauri";
 import type { AdbDeviceOverview, AdbDevToggleKind } from "../../../types";
@@ -32,6 +32,8 @@ const SwitchRow: React.FC<SwitchRowProps> = ({ label, desc, checked, disabled, o
     <span className="ij-switch">
       <input
         type="checkbox"
+        role="switch"
+        aria-checked={checked}
         checked={checked}
         disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
@@ -50,49 +52,79 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [proxyInput, setProxyInput] = useState("");
   const [isUpdating, setIsUpdating] = useState<string | null>(null);
+  const serialRef = useRef(serial);
+  serialRef.current = serial;
+  const overviewSeqRef = useRef(0);
+  const isProxyEditingRef = useRef(false);
 
   const loadOverview = useCallback(async () => {
     if (!serial) return;
+    const activeSerial = serial;
+    const seq = overviewSeqRef.current + 1;
+    overviewSeqRef.current = seq;
     setIsLoading(true);
     try {
-      const data = await adbGetDeviceOverview(serial);
+      const data = await adbGetDeviceOverview(activeSerial);
+      if (serialRef.current !== activeSerial || overviewSeqRef.current !== seq) return;
       setOverview(data);
-      setProxyInput(data.httpProxy);
+      if (!isProxyEditingRef.current) {
+        setProxyInput(data.httpProxy);
+      }
     } catch (e) {
+      if (serialRef.current !== activeSerial || overviewSeqRef.current !== seq) return;
       onFeedback(String(e), true);
     } finally {
-      setIsLoading(false);
+      if (serialRef.current === activeSerial && overviewSeqRef.current === seq) {
+        setIsLoading(false);
+      }
     }
   }, [serial, onFeedback]);
+
+  // 切换设备时清空旧概览与编辑态
+  useEffect(() => {
+    overviewSeqRef.current += 1;
+    isProxyEditingRef.current = false;
+    setOverview(null);
+    setProxyInput("");
+    setIsUpdating(null);
+    setIsLoading(false);
+  }, [serial]);
 
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
 
   const applyToggle = async (toggle: AdbDevToggleKind, value: string, successMsg?: string) => {
-    if (!serial) return;
+    if (!serial || isUpdating !== null) return;
+    const activeSerial = serial;
     setIsUpdating(toggle);
     try {
-      await adbSetDevToggle(serial, toggle, value);
+      await adbSetDevToggle(activeSerial, toggle, value);
+      if (serialRef.current !== activeSerial) return;
+      if (toggle === "http_proxy") isProxyEditingRef.current = false;
       onFeedback(successMsg ?? t.adbToolsDone, false);
       await loadOverview();
     } catch (e) {
+      if (serialRef.current !== activeSerial) return;
       onFeedback(String(e), true);
     } finally {
-      setIsUpdating(null);
+      if (serialRef.current === activeSerial) setIsUpdating(null);
     }
   };
 
   const handleOpenDevSettings = async () => {
-    if (!serial) return;
+    if (!serial || isUpdating !== null) return;
+    const activeSerial = serial;
     setIsUpdating("dev_settings");
     try {
-      await adbQuickAction(serial, "open_dev_settings");
+      await adbQuickAction(activeSerial, "open_dev_settings");
+      if (serialRef.current !== activeSerial) return;
       onFeedback(t.adbToolsDone, false);
     } catch (e) {
+      if (serialRef.current !== activeSerial) return;
       onFeedback(String(e), true);
     } finally {
-      setIsUpdating(null);
+      if (serialRef.current === activeSerial) setIsUpdating(null);
     }
   };
 
@@ -111,8 +143,12 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
       `${t.adbToolsFieldBattery}: ${battery}`,
       `${t.adbToolsFieldStorage}: ${overview.storageSummary || "-"}`,
     ];
-    await copyText(lines.join("\n"));
-    onFeedback(t.copiedBtn, false);
+    try {
+      await copyText(lines.join("\n"));
+      onFeedback(t.copiedBtn, false);
+    } catch (e) {
+      onFeedback(String(e), true);
+    }
   };
 
   const batteryText = overview
@@ -318,11 +354,22 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
             className="ij-input mono"
             style={{ flex: 1, minWidth: 0 }}
             placeholder={t.adbToolsProxyPlaceholder}
+            aria-label={t.adbToolsProxyTitle}
             value={proxyInput}
-            onChange={(e) => setProxyInput(e.target.value)}
+            onFocus={() => {
+              isProxyEditingRef.current = true;
+            }}
+            onBlur={() => {
+              isProxyEditingRef.current = false;
+            }}
+            onChange={(e) => {
+              isProxyEditingRef.current = true;
+              setProxyInput(e.target.value);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault();
+                if (isUpdating !== null) return;
                 void applyToggle("http_proxy", proxyInput.trim(), t.adbToolsProxyUpdated(proxyInput.trim()));
               }
             }}

@@ -796,6 +796,8 @@ export function App() {
   createNewTabRef.current = createNewTab;
   const showAppToastRef = useRef(showAppToast);
   showAppToastRef.current = showAppToast;
+  const closeAllModalsRef = useRef(handleCloseAllModals);
+  closeAllModalsRef.current = handleCloseAllModals;
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
@@ -823,12 +825,24 @@ export function App() {
               unknownPaths.push(p);
             }
           }
+          let openedModalFromDrop = false;
           if (apkPaths.length > 0) {
+            // 拖入 .apk 前先关闭其他互斥顶层弹窗，避免同 z-index 下焦点陷阱与视觉层级错位
+            closeAllModalsRef.current();
             setAdbToolsDroppedApk({ path: apkPaths[0], nonce: Date.now() });
             setShowAdbToolsModal(true);
+            openedModalFromDrop = true;
+            if (apkPaths.length > 1) {
+              const firstName = apkPaths[0].split(/[\\/]/).pop() || apkPaths[0];
+              showAppToastRef.current(
+                tRef.current.toastMultiApkDropped(firstName, apkPaths.length),
+                3500
+              );
+            }
           }
-          let openedXlog = false;
-          if (xlogPaths.length > 0) {
+          let openedXlog = openedModalFromDrop;
+          if (xlogPaths.length > 0 && !openedXlog) {
+            closeAllModalsRef.current();
             setXlogInitialTarget({ path: xlogPaths[0], nonce: Date.now() });
             setShowXlogModal(true);
             openedXlog = true;
@@ -840,6 +854,7 @@ export function App() {
               const probe = await scanXlogTarget(p, true);
               if ((probe.isDir && probe.fileCount > 0) || (!probe.isDir && probe.isLikelyXlog)) {
                 if (!openedXlog) {
+                  closeAllModalsRef.current();
                   setXlogInitialTarget({ path: p, nonce: Date.now() });
                   setShowXlogModal(true);
                   openedXlog = true;

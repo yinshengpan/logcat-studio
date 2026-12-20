@@ -1,7 +1,7 @@
 //! ADB 工具箱命令模块。
 //!
 //! 提供应用管理（列表/详情/安装/卸载/提取 APK/打开系统设置页）、设备概览与开发者开关、
-//! HTTP 代理设置、顶层 Activity 检查及快捷操作（DeepLink、文本输入、按键事件）。
+//! HTTP 代理设置、顶层 Activity 检查及快捷操作（DeepLink、文本输入、开发者选项、启动应用）。
 //! 所有进入 `adb` / `adb shell` 的外部参数均经过严格白名单或单引号转义校验。
 
 use super::*;
@@ -24,8 +24,8 @@ echo __PROXY__=$(settings get global http_proxy);\
 echo __WMSIZE__; wm size 2>/dev/null;\
 echo __WMDENS__; wm density 2>/dev/null;\
 echo __BATT__; dumpsys battery 2>/dev/null;\
-echo __DF__; df -h /data 2>/dev/null;\
-echo __IP__; ip -f inet addr show wlan0 2>/dev/null";
+echo __DF__; df -hP /data 2>/dev/null;\
+echo __IP__; ip -f inet addr show wlan0 2>/dev/null; ip route 2>/dev/null";
 
 /// 校验 HTTP 代理设置值：允许空字符串或 `:0`（清除代理），否则须为 `host:port`。
 pub(super) fn is_valid_http_proxy(raw: &str) -> bool {
@@ -95,6 +95,9 @@ pub(super) fn encode_adb_input_text(raw: &str) -> Result<String, String> {
     if raw.chars().any(|c| c.is_control()) {
         return Err("Text cannot contain control characters".to_string());
     }
+    if raw.starts_with('-') {
+        return Err("Text cannot start with '-' (would be parsed as an input flag)".to_string());
+    }
     let mut out = String::with_capacity(raw.len() + 16);
     for ch in raw.chars() {
         match ch {
@@ -122,6 +125,32 @@ pub(super) fn parse_pm_list_packages(raw: &str) -> Vec<String> {
     }
     out.sort();
     out
+}
+
+/// 从 `pm path <pkg>` 输出中挑选 APK 路径（Split APK 场景优先返回 `/base.apk`）。
+fn pick_base_apk_path(pm_path: &str) -> Option<String> {
+    let paths: Vec<String> = pm_path
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("package:"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.starts_with('-'))
+        .collect();
+    paths
+        .iter()
+        .find(|p| p.ends_with("/base.apk"))
+        .cloned()
+        .or_else(|| paths.into_iter().next())
+}
+
+/// 检查 `am start` 输出是否包含 `Error:` 行（`am start` 无法解析 Intent 时仍返回退出码 0）。
+fn check_am_start_output(out: &str) -> Result<(), String> {
+    if out
+        .lines()
+        .any(|l| l.trim_start().starts_with("Error:"))
+    {
+        return Err(out.trim().to_string());
+    }
+    Ok(())
 }
 
 /// 解析 `dumpsys package <pkg>` 与 `pm path <pkg>` 组合输出为 [`AdbPackageInfo`]。
@@ -169,17 +198,16 @@ pub(super) fn parse_package_info(package_name: &str, dump: &str, pm_path: &str) 
             min_sdk = v.trim().to_string();
         }
         if (trimmed.starts_with("flags=[") || trimmed.starts_with("pkgFlags=["))
-            && trimmed.split_whitespace().any(|t| t == "SYSTEM" || t == "[SYSTEM")
+            && trimmed
+                .split_once('[')
+                .and_then(|(_, rest)| rest.split_once(']'))
+                .is_some_and(|(inner, _)| inner.split_whitespace().any(|t| t == "SYSTEM"))
         {
             is_system = true;
         }
     }
 
-    let apk_path = pm_path
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("package:"))
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
+    let apk_path = pick_base_apk_path(pm_path).unwrap_or_default();
 
     AdbPackageInfo {
         package_name: package_name.to_string(),
@@ -330,9 +358,18 @@ pub(super) fn parse_device_overview(raw: &str) -> AdbDeviceOverview {
             "df" => {
                 if !trimmed.starts_with("Filesystem") {
                     let cols: Vec<&str> = trimmed.split_whitespace().collect();
-                    if cols.len() >= 5 {
-                        overview.storage_summary =
-                            format!("{} / {} ({} free)", cols[2], cols[1], cols[3]);
+                    // 按 `%` 列相对定位，兼容长设备路径导致的折行或不同列数输出
+                    if let Some(pct_idx) = cols
+                        .iter()
+                        .position(|c| c.ends_with('%') && c.len() > 1 && c[..c.len() - 1].bytes().all(|b| b.is_ascii_digit()))
+                        && pct_idx >= 3
+                    {
+                        overview.storage_summary = format!(
+                            "{} / {} ({} free)",
+                            cols[pct_idx - 2],
+                            cols[pct_idx - 3],
+                            cols[pct_idx - 1]
+                        );
                     }
                 }
             }
@@ -359,47 +396,63 @@ pub(super) fn parse_device_overview(raw: &str) -> AdbDeviceOverview {
 }
 
 /// 从 `dumpsys activity activities` 或 `dumpsys window displays` 输出中提取当前顶层 Activity。
+///
+/// 全量扫描并按关键字优先级选择最佳匹配，避免前导 `mResumedActivity: null` / `mCurrentFocus=null`
+/// 提前中止解析。
 pub(super) fn parse_top_activity(raw: &str) -> Option<AdbTopActivity> {
-    const KEYS: [&str; 5] = [
-        "topResumedActivity=",
-        "mResumedActivity:",
-        "ResumedActivity:",
-        "mCurrentFocus=",
-        "mFocusedApp=",
+    const KEYS: [(&str, usize); 5] = [
+        ("topResumedActivity=", 0),
+        ("mCurrentFocus=", 1),
+        ("mResumedActivity:", 2),
+        ("ResumedActivity:", 3),
+        ("mFocusedApp=", 4),
     ];
+    let mut best: Option<(usize, AdbTopActivity)> = None;
     for line in raw.lines() {
         let trimmed = line.trim();
-        if !KEYS.iter().any(|k| trimmed.contains(k)) {
+        let Some((_, prio)) = KEYS.iter().find(|(k, _)| trimmed.contains(k)) else {
+            continue;
+        };
+        if let Some((best_prio, _)) = best
+            && *prio >= best_prio
+        {
             continue;
         }
-        // 提取形如 `com.example.app/.MainActivity` 或 `com.example.app/com.example.app.MainActivity` 的组件名
-        let component = trimmed
-            .split_whitespace()
-            .find_map(|tok| {
-                let cleaned = tok.trim_end_matches('}').trim_start_matches('{');
-                if cleaned.contains('/') && !cleaned.contains("http://") && !cleaned.contains("https://") {
-                    Some(cleaned)
-                } else {
-                    None
-                }
-            })?;
-        let (pkg, act_raw) = component.split_once('/')?;
-        let pkg_clean = pkg.trim();
-        if !is_valid_package_name(pkg_clean) {
+        // 仅接受合法 `pkg/activity` 组件名，忽略窗体标题中偶发的 `1/2` 等非包名片段
+        let Some((pkg_clean, act_raw)) = trimmed.split_whitespace().find_map(|tok| {
+            let cleaned = tok.trim_end_matches('}').trim_start_matches('{');
+            if cleaned.contains("http://") || cleaned.contains("https://") {
+                return None;
+            }
+            let (pkg, act) = cleaned.split_once('/')?;
+            let pkg_clean = pkg.trim();
+            let act_clean = act.trim();
+            if is_valid_package_name(pkg_clean) && !act_clean.is_empty() {
+                Some((pkg_clean, act_clean))
+            } else {
+                None
+            }
+        }) else {
             continue;
-        }
+        };
         let activity_name = if let Some(rel) = act_raw.strip_prefix('.') {
             format!("{pkg_clean}.{rel}")
         } else {
             act_raw.to_string()
         };
-        return Some(AdbTopActivity {
-            package_name: pkg_clean.to_string(),
-            activity_name,
-            raw_line: trimmed.to_string(),
-        });
+        best = Some((
+            *prio,
+            AdbTopActivity {
+                package_name: pkg_clean.to_string(),
+                activity_name,
+                raw_line: trimmed.to_string(),
+            },
+        ));
+        if *prio == 0 {
+            break;
+        }
     }
-    None
+    best.map(|(_, act)| act)
 }
 
 /// 列出设备已安装包名（`include_system` 为 `false` 时仅返回第三方应用 `-3`）。
@@ -519,7 +572,33 @@ pub async fn adb_install_apk(
     }
     args.push(&trimmed);
 
-    let out = run_adb_capture_timeout(&adb, &args, Duration::from_secs(120)).await?;
+    let out = match run_adb_capture_timeout(&adb, &args, Duration::from_secs(120)).await {
+        Ok(o) => o,
+        Err(first_err) => {
+            if !cfg!(target_os = "windows") || trimmed.is_ascii() {
+                return Err(first_err);
+            }
+            let tmp_file = super::select_ascii_pull_temp_dir().join(format!(
+                "logcat_studio_inst_{}_{}.apk",
+                std::process::id(),
+                chrono::Utc::now().timestamp_millis()
+            ));
+            let tmp_str = tmp_file.to_string_lossy().to_string();
+            let src_clone = PathBuf::from(&trimmed);
+            let tmp_clone = tmp_file.clone();
+            tokio::task::spawn_blocking(move || std::fs::copy(&src_clone, &tmp_clone))
+                .await
+                .map_err(|e| format!("Copy APK temp file failed: {e}"))?
+                .map_err(|_| first_err.clone())?;
+            let mut retry_args = args.clone();
+            if let Some(last) = retry_args.last_mut() {
+                *last = &tmp_str;
+            }
+            let res = run_adb_capture_timeout(&adb, &retry_args, Duration::from_secs(120)).await;
+            let _ = tokio::fs::remove_file(&tmp_file).await;
+            res.map_err(|_| first_err)?
+        }
+    };
     if out.contains("Failure") {
         return Err(out.trim().to_string());
     }
@@ -592,11 +671,7 @@ pub async fn adb_pull_apk(
         Duration::from_secs(10),
     )
     .await?;
-    let remote_apk = pm_path
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("package:"))
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && !s.starts_with('-'))
+    let remote_apk = pick_base_apk_path(&pm_path)
         .ok_or_else(|| format!("APK path not found for {package_name}"))?;
 
     match run_adb_capture_timeout(
@@ -608,19 +683,26 @@ pub async fn adb_pull_apk(
     {
         Ok(_) => Ok(target),
         Err(first_err) => {
+            if !cfg!(target_os = "windows") || target.is_ascii() {
+                return Err(first_err);
+            }
             let tmp_file = super::select_ascii_pull_temp_dir().join(format!(
                 "logcat_studio_apk_{}_{}.apk",
                 std::process::id(),
                 chrono::Utc::now().timestamp_millis()
             ));
             let tmp_str = tmp_file.to_string_lossy().to_string();
-            run_adb_capture_timeout(
+            if run_adb_capture_timeout(
                 &adb,
                 &["-s", &serial, "pull", &remote_apk, &tmp_str],
                 Duration::from_secs(120),
             )
             .await
-            .map_err(|_| first_err)?;
+            .is_err()
+            {
+                let _ = tokio::fs::remove_file(&tmp_file).await;
+                return Err(first_err);
+            }
             let dst = target.clone();
             tokio::task::spawn_blocking(move || {
                 let copy_res = std::fs::copy(&tmp_file, &dst)
@@ -654,7 +736,7 @@ pub async fn adb_open_app_settings(
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
     let uri = format!("package:{package_name}");
-    run_adb_capture_timeout(
+    let out = run_adb_capture_timeout(
         &adb,
         &[
             "-s",
@@ -670,6 +752,7 @@ pub async fn adb_open_app_settings(
         Duration::from_secs(10),
     )
     .await?;
+    check_am_start_output(&out)?;
     Ok(())
 }
 
@@ -817,14 +900,38 @@ pub async fn adb_set_dev_toggle(
                 return Err("Invalid proxy format (expected host:port or empty to clear)".to_string());
             }
             let trimmed = value.trim();
-            let target = if trimmed.is_empty() { ":0" } else { trimmed };
-            run_adb_capture_timeout(
-                &adb,
-                &["-s", &serial, "shell", "settings", "put", "global", "http_proxy", target],
-                Duration::from_secs(10),
-            )
-            .await?;
-            Ok(())
+            if trimmed.is_empty() || trimmed == ":0" {
+                // 先写 :0 触发旧版 Android 的 PROXY_CHANGE_ACTION 广播，再清理残留全局代理键
+                run_adb_capture_timeout(
+                    &adb,
+                    &["-s", &serial, "shell", "settings", "put", "global", "http_proxy", ":0"],
+                    Duration::from_secs(10),
+                )
+                .await?;
+                for key in [
+                    "http_proxy",
+                    "global_http_proxy_host",
+                    "global_http_proxy_port",
+                    "global_http_proxy_exclusion_list",
+                    "global_proxy_pac_url",
+                ] {
+                    let _ = run_adb_capture_timeout(
+                        &adb,
+                        &["-s", &serial, "shell", "settings", "delete", "global", key],
+                        Duration::from_secs(5),
+                    )
+                    .await;
+                }
+                Ok(())
+            } else {
+                run_adb_capture_timeout(
+                    &adb,
+                    &["-s", &serial, "shell", "settings", "put", "global", "http_proxy", trimmed],
+                    Duration::from_secs(10),
+                )
+                .await?;
+                Ok(())
+            }
         }
         _ => Err(format!("Unsupported toggle: {toggle}")),
     }
@@ -863,7 +970,7 @@ pub async fn adb_get_top_activity(
     parse_top_activity(&window_out).ok_or_else(|| "No resumed activity found".to_string())
 }
 
-/// 执行白名单快捷 ADB 调试动作（DeepLink 跳转、文本输入、硬件按键、开发者选项、启动应用）。
+/// 执行白名单快捷 ADB 调试动作（DeepLink 跳转、文本输入、开发者选项、启动应用）。
 #[tauri::command]
 pub async fn adb_quick_action(
     state: tauri::State<'_, AppState>,
@@ -893,6 +1000,7 @@ pub async fn adb_quick_action(
                 Duration::from_secs(12),
             )
             .await?;
+            check_am_start_output(&out)?;
             Ok(out.trim().to_string())
         }
         "input_text" => {
@@ -907,26 +1015,8 @@ pub async fn adb_quick_action(
             .await?;
             Ok("OK".to_string())
         }
-        "keyevent" => {
-            let code = match value.as_deref().unwrap_or("") {
-                "KEYCODE_BACK" | "4" => "4",
-                "KEYCODE_HOME" | "3" => "3",
-                "KEYCODE_APP_SWITCH" | "187" => "187",
-                "KEYCODE_POWER" | "26" => "26",
-                "KEYCODE_VOLUME_UP" | "24" => "24",
-                "KEYCODE_VOLUME_DOWN" | "25" => "25",
-                other => return Err(format!("Unsupported keyevent: {other}")),
-            };
-            run_adb_capture_timeout(
-                &adb,
-                &["-s", &serial, "shell", "input", "keyevent", code],
-                Duration::from_secs(10),
-            )
-            .await?;
-            Ok(code.to_string())
-        }
         "open_dev_settings" => {
-            run_adb_capture_timeout(
+            let out = run_adb_capture_timeout(
                 &adb,
                 &[
                     "-s",
@@ -940,6 +1030,7 @@ pub async fn adb_quick_action(
                 Duration::from_secs(10),
             )
             .await?;
+            check_am_start_output(&out)?;
             Ok("OK".to_string())
         }
         "launch_app" => {
@@ -984,6 +1075,7 @@ mod tests {
         assert_eq!(encode_adb_input_text("hello world").unwrap(), "hello%sworld");
         assert_eq!(encode_adb_input_text("a&b;c").unwrap(), r"a\&b\;c");
         assert!(encode_adb_input_text("").is_err());
+        assert!(encode_adb_input_text("-flag").is_err());
         assert!(encode_adb_input_text("中文").is_err());
         assert!(encode_adb_input_text("a\nb").is_err());
     }
@@ -995,9 +1087,12 @@ Packages:
   Package [com.demo.app] (abc123):
     versionCode=120 minSdk=26 targetSdk=34
     versionName=2.4.1
-    flags=[ SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA ]
+    flags=[SYSTEM]
 ";
-        let pm_path = "package:/data/app/~~xyz/com.demo.app/base.apk\n";
+        let pm_path = "\
+package:/data/app/~~xyz/com.demo.app/split_config.arm64_v8a.apk
+package:/data/app/~~xyz/com.demo.app/base.apk
+";
         let info = parse_package_info("com.demo.app", dump, pm_path);
         assert_eq!(info.version_name, "2.4.1");
         assert_eq!(info.version_code, "120");
@@ -1006,10 +1101,18 @@ Packages:
         assert_eq!(info.apk_path, "/data/app/~~xyz/com.demo.app/base.apk");
         assert!(info.is_system);
 
-        let top_out = "  topResumedActivity=ActivityRecord{12345 u0 com.demo.app/.MainActivity t99}\n";
+        // 前导 null、无包名 StatusBar 以及含 `/` 片段不能中断或劫持高优先级 topResumedActivity
+        let top_out = "\
+  mResumedActivity: null
+  mCurrentFocus=Window{1234 u0 1/2 StatusBar}
+  mResumedActivity: ActivityRecord{999 u0 com.android.launcher/.Launcher t1}
+  topResumedActivity=ActivityRecord{12345 u0 com.demo.app/.MainActivity t99}
+";
         let top = parse_top_activity(top_out).unwrap();
         assert_eq!(top.package_name, "com.demo.app");
         assert_eq!(top.activity_name, "com.demo.app.MainActivity");
+        assert!(check_am_start_output("Error: Activity not started, unable to resolve Intent").is_err());
+        assert!(check_am_start_output("Starting: Intent { dat=myapp://home }").is_ok());
     }
 
     #[test]
@@ -1039,7 +1142,8 @@ __BATT__
   temperature: 315
 __DF__
 Filesystem      Size  Used Avail Use% Mounted on
-/dev/block/dm-5 110G  42G   68G  39% /data
+/dev/block/platform/soc/by-name/userdata
+                110G  42G   68G  39% /data
 __IP__
     inet 192.168.1.25/24 brd 192.168.1.255 scope global wlan0
 ";

@@ -534,7 +534,6 @@ export type AdbDevToggleKind =
 export type AdbQuickActionKind =
   | "deeplink"
   | "input_text"
-  | "keyevent"
   | "open_dev_settings"
   | "launch_app";
 

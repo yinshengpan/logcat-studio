@@ -476,7 +476,7 @@ export function fetchLatestReleaseTag(): Promise<string | null> {
 }
 
 // ---------------------------------------------------------------------------
-// I. ADB 工具箱（src-tauri/src/session/adb_tools.rs）
+// J. ADB 工具箱（src-tauri/src/session/adb_tools.rs）
 // ---------------------------------------------------------------------------
 
 /** 列出设备已安装包名（`includeSystem` 为 `false` 时仅返回第三方应用） */
@@ -542,7 +542,7 @@ export function adbGetTopActivity(serial: string): Promise<AdbTopActivity> {
   return invoke<AdbTopActivity>("adb_get_top_activity", { serial });
 }
 
-/** 执行白名单快捷 ADB 调试动作（DeepLink、文本输入、按键、开发者选项、启动应用） */
+/** 执行白名单快捷 ADB 调试动作（DeepLink、文本输入、开发者选项、启动应用） */
 export function adbQuickAction(
   serial: string,
   kind: AdbQuickActionKind,
@@ -552,7 +552,7 @@ export function adbQuickAction(
 }
 
 // ---------------------------------------------------------------------------
-// J. 设备文件浏览器（src-tauri/src/session/device_explorer.rs）
+// K. 设备文件浏览器（src-tauri/src/session/device_explorer.rs）
 // ---------------------------------------------------------------------------
 
 /** 列出设备指定目录项（支持可选 `runAsPkg` 应用沙盒模式） */

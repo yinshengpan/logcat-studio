@@ -196,7 +196,7 @@
   padding: 10px 12px;
   border-radius: 6px;
   border: 1px solid var(--border-subtle);
-  border-left: 3px solid #59a869;
+  border-left: 3px solid var(--status-ok);
   background: var(--bg-toolbar);
   display: flex;
   flex-direction: column;
@@ -279,7 +279,7 @@
 }
 
 .xlog-key-counter.valid {
-  color: #59a869;
+  color: var(--status-ok);
   font-weight: 600;
 }
 
@@ -1131,8 +1131,8 @@
 }
 
 .adb-tools-status-pill.active {
-  background: color-mix(in srgb, #59a869 18%, transparent);
-  color: #59a869;
+  background: color-mix(in srgb, var(--status-ok) 16%, transparent);
+  color: var(--status-ok);
   font-weight: 600;
 }
 
@@ -1273,9 +1273,12 @@
 
 .ij-switch input {
   position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
   opacity: 0;
-  width: 0;
-  height: 0;
+  cursor: inherit;
 }
 
 .ij-switch-track {
@@ -1393,7 +1396,7 @@
 }
 
 .adb-tools-feedback-dot.ok {
-  background: #59a869;
+  background: var(--status-ok);
 }
 
 .adb-tools-feedback-dot.error {
@@ -1635,4 +1638,11 @@
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+/* Portal 渲染的设备文件浏览器右键菜单（层级须高于 .modal-backdrop 的 1100） */
+.adb-explorer-ctx-menu {
+  z-index: 2500;
+  min-width: 196px;
+  width: auto;
 }

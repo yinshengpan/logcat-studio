@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 /// `adb` 可执行文件的来源分类（用于设置页准确显示来源标签）。
@@ -402,6 +403,73 @@ pub fn resolve_adb_path_with_resource(
 #[cfg(test)]
 pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
     resolve_adb_path_with_resource(custom_path, None)
+}
+
+/// 读取子进程管道并仅保留前 `cap` 字节，超出上限后继续排空至 EOF 以防管道阻塞导致死锁。
+pub async fn read_stream_capped<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(cap.min(64 * 1024));
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if out.len() < cap {
+                    let keep = (cap - out.len()).min(n);
+                    out.extend_from_slice(&buf[..keep]);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 异步执行带超时保护与输出上限的 `adb` 子命令，分离返回 `(status, stdout, stderr)`。
+///
+/// 并发排空 `stdout` 与 `stderr` 以防管道写满死锁；即使子进程返回非零退出码（例如
+/// 非 Root 设备 `ls -la /` 跳过受保护条目但已输出有效列表），调用方仍可检查 `stdout`。
+pub async fn run_adb_raw_timeout(
+    adb_path: &Path,
+    args: &[&str],
+    timeout: Duration,
+    max_stdout_bytes: usize,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
+    let mut cmd = Command::new(adb_path);
+    cmd.args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    configure_background_command(&mut cmd);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to run adb: {e}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed to capture adb stdout".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "Failed to capture adb stderr".to_string())?;
+
+    const MAX_STDERR_BYTES: usize = 64 * 1024;
+    let res = tokio::time::timeout(timeout, async {
+        let (out_bytes, err_bytes, wait_res) = tokio::join!(
+            read_stream_capped(stdout, max_stdout_bytes),
+            read_stream_capped(stderr, MAX_STDERR_BYTES),
+            child.wait()
+        );
+        let status = wait_res.map_err(|e| format!("Failed to wait adb: {e}"))?;
+        Ok::<_, String>((status, out_bytes, err_bytes))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => inner,
+        Err(_) => {
+            let _ = child.kill().await;
+            Err(format!("adb timed out after {}s", timeout.as_secs()))
+        }
+    }
 }
 
 /// 异步执行带超时保护的 `adb` 子命令并捕获原始输出字节（超时自动终止子进程）。

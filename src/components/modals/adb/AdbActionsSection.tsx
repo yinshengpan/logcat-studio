@@ -2,7 +2,7 @@
  * @file ADB 工具箱 - 当前前台页面、DeepLink 跳转与焦点输入文本分区组件
  * 切换到本页时自动抓取前台 Activity；已按要求精简移除系统导航与硬件按键按钮。
  */
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Copy, ExternalLink, Filter, RefreshCw, Send, X } from "lucide-react";
 import { adbGetTopActivity, adbQuickAction } from "../../../api/tauri";
 import type { AdbTopActivity } from "../../../types";
@@ -53,32 +53,60 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
   const [recentUris, setRecentUris] = useState<string[]>(() => loadRecentDeeplinks());
   const [textInput, setTextInput] = useState("");
   const [isBusy, setIsBusy] = useState(false);
+  const serialRef = useRef(serial);
+  serialRef.current = serial;
+  const inspectSeqRef = useRef(0);
+
+  const handleCopy = useCallback(
+    async (text: string) => {
+      try {
+        await copyText(text);
+        onFeedback(t.copiedBtn, false);
+      } catch (e) {
+        onFeedback(String(e), true);
+      }
+    },
+    [onFeedback, t.copiedBtn]
+  );
 
   const handleInspectTopActivity = useCallback(async () => {
     if (!serial) return;
+    const activeSerial = serial;
+    const seq = inspectSeqRef.current + 1;
+    inspectSeqRef.current = seq;
     setIsInspecting(true);
     try {
-      const res = await adbGetTopActivity(serial);
+      const res = await adbGetTopActivity(activeSerial);
+      if (serialRef.current !== activeSerial || inspectSeqRef.current !== seq) return;
       setTopActivity(res);
     } catch (e) {
+      if (serialRef.current !== activeSerial || inspectSeqRef.current !== seq) return;
       setTopActivity(null);
       onFeedback(String(e), true);
     } finally {
-      setIsInspecting(false);
+      if (serialRef.current === activeSerial && inspectSeqRef.current === seq) {
+        setIsInspecting(false);
+      }
     }
   }, [serial, onFeedback]);
 
-  // 打开本分区或切换设备时自动抓取一次当前前台 Activity
+  // 切换设备时立即清空旧 Activity 并自动抓取一次新设备前台 Activity
   useEffect(() => {
+    inspectSeqRef.current += 1;
+    setTopActivity(null);
+    setIsInspecting(false);
+    setIsBusy(false);
     void handleInspectTopActivity();
   }, [handleInspectTopActivity]);
 
   const handleOpenDeeplink = async (rawUri: string) => {
     const uri = rawUri.trim();
-    if (!uri || !serial) return;
+    if (!uri || !serial || isBusy) return;
+    const activeSerial = serial;
     setIsBusy(true);
     try {
-      await adbQuickAction(serial, "deeplink", uri);
+      await adbQuickAction(activeSerial, "deeplink", uri);
+      if (serialRef.current !== activeSerial) return;
       setRecentUris((prev) => {
         const next = [uri, ...prev.filter((u) => u !== uri)].slice(0, MAX_RECENT_DEEPLINKS);
         saveRecentDeeplinks(next);
@@ -86,9 +114,10 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
       });
       onFeedback(`${t.adbToolsDone}: ${uri}`, false);
     } catch (e) {
+      if (serialRef.current !== activeSerial) return;
       onFeedback(String(e), true);
     } finally {
-      setIsBusy(false);
+      if (serialRef.current === activeSerial) setIsBusy(false);
     }
   };
 
@@ -101,16 +130,19 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
   };
 
   const handleSendText = async () => {
-    if (!textInput || !serial) return;
+    if (!textInput || !serial || isBusy) return;
+    const activeSerial = serial;
     setIsBusy(true);
     try {
-      await adbQuickAction(serial, "input_text", textInput);
+      await adbQuickAction(activeSerial, "input_text", textInput);
+      if (serialRef.current !== activeSerial) return;
       setTextInput("");
       onFeedback(t.adbToolsDone, false);
     } catch (e) {
+      if (serialRef.current !== activeSerial) return;
       onFeedback(String(e), true);
     } finally {
-      setIsBusy(false);
+      if (serialRef.current === activeSerial) setIsBusy(false);
     }
   };
 
@@ -153,10 +185,7 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
                 type="button"
                 className="mono adb-tools-kv-copy"
                 title={topActivity.activityName}
-                onClick={() => {
-                  void copyText(topActivity.activityName);
-                  onFeedback(t.copiedBtn, false);
-                }}
+                onClick={() => void handleCopy(topActivity.activityName)}
               >
                 {topActivity.activityName}
               </button>
@@ -165,10 +194,7 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
               <button
                 type="button"
                 className="ij-btn"
-                onClick={() => {
-                  void copyText(topActivity.activityName);
-                  onFeedback(t.copiedBtn, false);
-                }}
+                onClick={() => void handleCopy(topActivity.activityName)}
               >
                 <Copy size={12} strokeWidth={1.5} aria-hidden="true" />
                 <span>{t.copyContent}</span>
@@ -200,7 +226,7 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault();
-                void handleOpenDeeplink(deeplink);
+                if (!isBusy) void handleOpenDeeplink(deeplink);
               }
             }}
           />
@@ -227,6 +253,7 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
                     type="button"
                     className="adb-tools-recent-main"
                     title={u}
+                    disabled={isBusy}
                     onClick={() => {
                       setDeeplink(u);
                       void handleOpenDeeplink(u);
@@ -263,7 +290,7 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault();
-                void handleSendText();
+                if (!isBusy) void handleSendText();
               }
             }}
           />

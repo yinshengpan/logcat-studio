@@ -130,7 +130,9 @@ export const I18N = {
     toastExportedLines: (n: number) => `Exported ${n} log line(s)`,
     importLogcat: "Import Log File",
     dropFileHint: "Drop .logcat / .json / .txt / .log / .xlog / .apk file or folder",
-    toastUnsupportedDropFile: "Unsupported file type. Supported: .logcat, .json, .txt, .log, .xlog, or xlog folder.",
+    toastUnsupportedDropFile: "Unsupported file type. Supported: .logcat, .json, .txt, .log, .xlog, .apk, or xlog folder.",
+    toastMultiApkDropped: (fileName: string, count: number) =>
+      `Queued "${fileName}" for install (${count} APKs dropped; only the first is loaded)`,
     foregroundAppTip: "Filter by current foreground app package",
     foregroundAppSet: (pkg: string) => `Filtering foreground app: ${pkg}`,
     quickAll: "All",
@@ -767,7 +769,9 @@ export const I18N = {
     toastExportedLines: (n: number) => `已导出 ${n} 条日志`,
     importLogcat: "导入日志",
     dropFileHint: "松开以打开日志、解密 .xlog 或安装 .apk",
-    toastUnsupportedDropFile: "不支持的文件类型，支持 .logcat、.json、.txt、.log、.xlog 或包含 xlog 的目录。",
+    toastUnsupportedDropFile: "不支持的文件类型，支持 .logcat、.json、.txt、.log、.xlog、.apk 或包含 xlog 的目录。",
+    toastMultiApkDropped: (fileName: string, count: number) =>
+      `已填入「${fileName}」待安装（共拖入 ${count} 个 APK，仅载入首个）`,
     foregroundAppTip: "一键筛选当前手机前台应用包名",
     foregroundAppSet: (pkg: string) => `已切换筛选前台应用：${pkg}`,
     quickAll: "全部",

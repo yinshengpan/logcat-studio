@@ -54,6 +54,8 @@
   --marker-warn: #e2a83b;
   --marker-find: #56a8f5;
   --marker-bookmark: #38bdf8;
+  --status-ok: #59a869;
+  --font-mono: "JetBrains Mono", "SF Mono", "Menlo", "Monaco", "Consolas", monospace;
   --shadow-popup: 0 10px 28px rgba(0, 0, 0, 0.55);
 }
 
@@ -106,6 +108,7 @@
   --marker-warn: #b26b00;
   --marker-find: #2563eb;
   --marker-bookmark: #0284c7;
+  --status-ok: #067d17;
   --shadow-popup: 0 10px 28px rgba(15, 23, 42, 0.16);
 }
 
@@ -133,7 +136,7 @@ body,
 }
 
 .mono {
-  font-family: "JetBrains Mono", "SF Mono", "Menlo", "Monaco", "Consolas", monospace;
+  font-family: var(--font-mono);
 }
 
 

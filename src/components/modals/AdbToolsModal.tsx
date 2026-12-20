@@ -40,8 +40,10 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
 }) => {
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
-  // 内部可能叠开卸载/清数据 ConfirmModal，故由捕获阶段监听器按 LIFO 栈顶判定 Escape
-  useFocusTrap(cardRef, true);
+  const ctxMenuOutsideRef = useRef<HTMLDivElement | null>(null);
+  const escapeInterceptorRef = useRef<(() => boolean) | null>(null);
+  // 内部可能叠开卸载/清数据 ConfirmModal，并支持 Portal 右键菜单，故将菜单容器纳入焦点陷阱白名单
+  useFocusTrap(cardRef, true, { allowOutsideRefs: [ctxMenuOutsideRef] });
 
   const onlineDevices = useMemo(
     () => devices.filter((d) => !d.isOfflineFile && d.state === "device"),
@@ -54,12 +56,21 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
   });
   const [activeTab, setActiveTab] = useState<AdbToolsTabId>("apps");
   const [feedback, setFeedback] = useState<{ msg: string; isError: boolean } | null>(null);
+  const [pendingDroppedApk, setPendingDroppedApk] = useState<{
+    path: string;
+    nonce: number;
+  } | null>(droppedApk);
 
-  // 拖入 .apk 文件时自动切到「应用管理」页
+  // 拖入 .apk 文件时自动切到「应用管理」页，且由子分区消费后清空，避免切回 Tab 重复覆盖用户输入
   useEffect(() => {
     if (!droppedApk?.path) return;
     setActiveTab("apps");
+    setPendingDroppedApk(droppedApk);
   }, [droppedApk]);
+
+  const handleConsumeDroppedApk = useCallback(() => {
+    setPendingDroppedApk(null);
+  }, []);
 
   useEffect(() => {
     if (onlineDevices.length === 0) {
@@ -85,6 +96,7 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        if (escapeInterceptorRef.current?.()) return;
         onCloseRef.current();
       }
     };
@@ -185,16 +197,19 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
               <>
                 {activeTab === "apps" && (
                   <AdbAppsSection
+                    key={selectedSerial}
                     t={t}
                     serial={selectedSerial}
                     aliases={aliases}
-                    droppedApk={droppedApk}
+                    droppedApk={pendingDroppedApk}
+                    onConsumeDroppedApk={handleConsumeDroppedApk}
                     onFeedback={handleFeedback}
                     onFilterPackage={onFilterPackage}
                   />
                 )}
                 {activeTab === "device" && (
                   <AdbDeviceSection
+                    key={selectedSerial}
                     t={t}
                     serial={selectedSerial}
                     onFeedback={handleFeedback}
@@ -202,6 +217,7 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
                 )}
                 {activeTab === "actions" && (
                   <AdbActionsSection
+                    key={selectedSerial}
                     t={t}
                     serial={selectedSerial}
                     onFeedback={handleFeedback}
@@ -210,8 +226,11 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
                 )}
                 {activeTab === "explorer" && (
                   <AdbExplorerSection
+                    key={selectedSerial}
                     t={t}
                     serial={selectedSerial}
+                    menuContainerRef={ctxMenuOutsideRef}
+                    escapeInterceptorRef={escapeInterceptorRef}
                     onFeedback={handleFeedback}
                     onOpenLogFile={onOpenLogFile}
                     onOpenXlogFile={onOpenXlogFile}

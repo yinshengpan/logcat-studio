@@ -3,7 +3,7 @@
  * 支持本地 APK 安装（-r/-d/-g）、第三方/全部应用列表搜索、置顶高亮前台与 mine 包、
  * 查看版本/SDK/路径、启动/强停/重启/清数据/权限管理/提取 APK/跳转系统应用详情及卸载确认。
  */
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   Download,
@@ -41,6 +41,7 @@ export interface AdbAppsSectionProps {
   serial: string;
   aliases: PackageAliases;
   droppedApk?: { path: string; nonce: number } | null;
+  onConsumeDroppedApk?: () => void;
   onFeedback: (msg: string, isError?: boolean) => void;
   onFilterPackage: (pkg: string) => void;
 }
@@ -61,16 +62,21 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   serial,
   aliases,
   droppedApk = null,
+  onConsumeDroppedApk,
   onFeedback,
   onFilterPackage,
 }) => {
   const [apkPath, setApkPath] = useState("");
+  const serialRef = useRef(serial);
+  serialRef.current = serial;
+  const listSeqRef = useRef(0);
 
-  // 支持直接将本地 .apk 文件拖入窗口/弹窗自动填入安装输入框
+  // 支持直接将本地 .apk 文件拖入窗口/弹窗自动填入安装输入框，并消费掉以防切 Tab 重复覆盖
   useEffect(() => {
     if (!droppedApk?.path) return;
     setApkPath(droppedApk.path);
-  }, [droppedApk]);
+    onConsumeDroppedApk?.();
+  }, [droppedApk, onConsumeDroppedApk]);
   const [optReplace, setOptReplace] = useState(true);
   const [optDowngrade, setOptDowngrade] = useState(false);
   const [optGrant, setOptGrant] = useState(false);
@@ -94,23 +100,56 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
 
   const minePatterns = useMemo(() => aliases.mine ?? [], [aliases]);
 
+  const handleCopy = useCallback(
+    async (text: string) => {
+      try {
+        await copyText(text);
+        onFeedback(t.copiedBtn, false);
+      } catch (e) {
+        onFeedback(String(e), true);
+      }
+    },
+    [onFeedback, t.copiedBtn]
+  );
+
   const loadApps = useCallback(async () => {
     if (!serial) return;
+    const activeSerial = serial;
+    const seq = listSeqRef.current + 1;
+    listSeqRef.current = seq;
     setIsLoadingList(true);
     try {
       const [list, fg] = await Promise.all([
-        adbListPackages(serial, includeSystem),
-        getForegroundPackage(serial).catch(() => null),
+        adbListPackages(activeSerial, includeSystem),
+        getForegroundPackage(activeSerial).catch(() => null),
       ]);
+      if (serialRef.current !== activeSerial || listSeqRef.current !== seq) return;
       setPackages(list);
       setForegroundPkg(fg);
-      setSelectedPkg((prev) => (prev && list.includes(prev) ? prev : fg && list.includes(fg) ? fg : list[0] ?? ""));
+      setSelectedPkg((prev) =>
+        prev && list.includes(prev) ? prev : fg && list.includes(fg) ? fg : list[0] ?? ""
+      );
     } catch (e) {
+      if (serialRef.current !== activeSerial || listSeqRef.current !== seq) return;
       onFeedback(String(e), true);
     } finally {
-      setIsLoadingList(false);
+      if (serialRef.current === activeSerial && listSeqRef.current === seq) {
+        setIsLoadingList(false);
+      }
     }
   }, [serial, includeSystem, onFeedback]);
+
+  // 切换设备时立即清空旧设备瞬态状态，避免确认弹窗或详情误指向新设备
+  useEffect(() => {
+    listSeqRef.current += 1;
+    setPackages([]);
+    setForegroundPkg(null);
+    setSelectedPkg("");
+    setPkgInfo(null);
+    setConfirmState(null);
+    setIsLoadingList(false);
+    setIsLoadingInfo(false);
+  }, [serial]);
 
   useEffect(() => {
     void loadApps();
@@ -168,54 +207,63 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
 
   const handleInstall = async () => {
     const target = apkPath.trim();
-    if (!target || !serial) return;
+    if (!target || !serial || isInstalling) return;
+    const activeSerial = serial;
     setIsInstalling(true);
     try {
       await adbInstallApk({
-        serial,
+        serial: activeSerial,
         apkPath: target,
         replace: optReplace,
         allowDowngrade: optDowngrade,
         grantPermissions: optGrant,
       });
+      if (serialRef.current !== activeSerial) return;
       const fileName = target.split(/[\\/]/).pop() || target;
       onFeedback(t.adbToolsInstallOk(fileName), false);
       void loadApps();
     } catch (e) {
+      if (serialRef.current !== activeSerial) return;
       onFeedback(String(e), true);
     } finally {
-      setIsInstalling(false);
+      if (serialRef.current === activeSerial) setIsInstalling(false);
     }
   };
 
   const runAppAction = async (label: string, task: () => Promise<unknown>) => {
+    const activeSerial = serial;
     setBusyAction(label);
     try {
       await task();
+      if (serialRef.current !== activeSerial) return;
       onFeedback(`${t.adbToolsDone}: ${label}`, false);
     } catch (e) {
+      if (serialRef.current !== activeSerial) return;
       onFeedback(String(e), true);
     } finally {
-      setBusyAction(null);
+      if (serialRef.current === activeSerial) setBusyAction(null);
     }
   };
 
   const handlePullApk = async () => {
     if (!selectedPkg || !serial) return;
+    const activeSerial = serial;
     const dst = await saveDialog({
       title: t.adbToolsPullApkTitle,
       defaultPath: `${selectedPkg}.apk`,
       filters: [{ name: "Android Package", extensions: ["apk"] }],
     });
-    if (!dst) return;
+    if (!dst || serialRef.current !== activeSerial) return;
     setBusyAction("pull_apk");
     try {
-      await adbPullApk(serial, selectedPkg, dst);
+      await adbPullApk(activeSerial, selectedPkg, dst);
+      if (serialRef.current !== activeSerial) return;
       onFeedback(t.adbToolsPullApkOk(dst), false);
     } catch (e) {
+      if (serialRef.current !== activeSerial) return;
       onFeedback(String(e), true);
     } finally {
-      setBusyAction(null);
+      if (serialRef.current === activeSerial) setBusyAction(null);
     }
   };
 
@@ -232,8 +280,15 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
             className="ij-input mono"
             style={{ flex: 1, minWidth: 0 }}
             placeholder={t.adbToolsApkPlaceholder}
+            aria-label={t.adbToolsInstallTitle}
             value={apkPath}
             onChange={(e) => setApkPath(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                e.preventDefault();
+                if (apkPath.trim() && !isInstalling) void handleInstall();
+              }
+            }}
           />
           <button
             type="button"
@@ -352,6 +407,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
                   <button
                     key={pkg}
                     type="button"
+                    aria-current={selectedPkg === pkg ? "true" : undefined}
                     className={`adb-tools-app-item ${selectedPkg === pkg ? "active" : ""}`}
                     onClick={() => setSelectedPkg(pkg)}
                   >
@@ -391,8 +447,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
                   title={t.copyContent}
                   onClick={() => {
                     if (!pkgInfo) return;
-                    void copyText(`${pkgInfo.versionName || "-"} (${pkgInfo.versionCode || "-"})`);
-                    onFeedback(t.copiedBtn, false);
+                    void handleCopy(`${pkgInfo.versionName || "-"} (${pkgInfo.versionCode || "-"})`);
                   }}
                 >
                   {isLoadingInfo
@@ -416,8 +471,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
                   title={pkgInfo?.apkPath || undefined}
                   onClick={() => {
                     if (!pkgInfo?.apkPath) return;
-                    void copyText(pkgInfo.apkPath);
-                    onFeedback(t.copiedBtn, false);
+                    void handleCopy(pkgInfo.apkPath);
                   }}
                 >
                   {isLoadingInfo ? "..." : pkgInfo?.apkPath || "-"}

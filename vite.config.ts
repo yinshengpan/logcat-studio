@@ -12,6 +12,26 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(() => ({
   plugins: [react()],
 
+  // 拆分稳定第三方依赖，避免入口主包超过 500 kB 告警阈值并提升跨版本缓存命中率
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-react",
+              test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+            },
+            {
+              name: "vendor-virtual",
+              test: /[\\/]node_modules[\\/]@tanstack[\\/]/,
+            },
+          ],
+        },
+      },
+    },
+  },
+
   // 专为 Tauri 开发定制的 Vite 选项，仅在 `tauri dev` 或 `tauri build` 期间生效
   //
   // 1. 防止 Vite 清屏从而掩盖 Rust 编译期输出或报错信息
