@@ -70,6 +70,8 @@ import {
 } from "./Icons";
 import { LogViewport } from "./LogViewport";
 import { QueryBar } from "./QueryBar";
+import { parseTooltipContent } from "./GlobalTooltip";
+import { resolveKeymap, withShortcutTooltip } from "../utils/keymap";
 import { CrashSummaryDrawer } from "./CrashSummaryDrawer";
 import { LogDetailDrawer } from "./LogDetailDrawer";
 import { BottomToolTab, BottomToolWindow } from "./BottomToolWindow";
@@ -205,6 +207,20 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   timelineSyncTarget = null,
   onEmitTimelineAnchor,
 }) => {
+  const resolvedKeymap = useMemo(() => resolveKeymap(settings.keymap), [settings.keymap]);
+  const clearLogcatTooltip = useMemo(
+    () => withShortcutTooltip(parseTooltipContent(t.clearLogcat).label, resolvedKeymap.clearLogcat),
+    [t.clearLogcat, resolvedKeymap.clearLogcat]
+  );
+  const splitRightTooltip = useMemo(
+    () => withShortcutTooltip(parseTooltipContent(t.splitRight).label, resolvedKeymap.splitRight),
+    [t.splitRight, resolvedKeymap.splitRight]
+  );
+  const splitDownTooltip = useMemo(
+    () => withShortcutTooltip(parseTooltipContent(t.splitDown).label, resolvedKeymap.splitDown),
+    [t.splitDown, resolvedKeymap.splitDown]
+  );
+
   /** 查询栏自动补全候选词（Tag / 包名 / 进程名） */
   const [suggestions, setSuggestions] = useState<AutocompleteSuggestions>({
     tags: [],
@@ -860,6 +876,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           onToggleStarHistory={onToggleStarHistory}
           onDeleteHistory={onDeleteHistory}
           onOpenAliasesModal={onOpenAliasesModal}
+          autocompleteShortcut={resolvedKeymap.triggerAutocomplete}
         />
 
         {canCloseSplit && (
@@ -878,7 +895,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
         <div className="left-toolbar">
           <button
             className="icon-btn"
-            title={t.clearLogcat}
+            title={clearLogcatTooltip}
             disabled={!isLiveDeviceOnline}
             onClick={handleClear}
           >
@@ -1076,7 +1093,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
           <button
             className="icon-btn"
-            title={t.splitRight}
+            title={splitRightTooltip}
             onClick={() => onSplit("horizontal")}
           >
             <SplitRightIcon />
@@ -1084,7 +1101,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
           <button
             className="icon-btn"
-            title={t.splitDown}
+            title={splitDownTooltip}
             onClick={() => onSplit("vertical")}
           >
             <SplitDownIcon />
@@ -1343,6 +1360,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             }
             onSyncAllToTimestamp={onEmitTimelineAnchor}
             highlightRules={highlightRules}
+            keymap={resolvedKeymap}
             bookmarkedIds={bookmarkedIds}
             bookmarkIndices={bookmarkIndices}
             onToggleBookmark={handleToggleBookmark}

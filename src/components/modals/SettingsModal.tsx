@@ -3,9 +3,10 @@
  * 左侧支持关键字实时检索与五大分类导航，右侧按分区渲染外观、工具链、配色、规则与媒体备份子模块；
  * 集中管理草稿隔离编辑、未保存状态提示、应用不关闭（Apply）与快捷键保存逻辑。
  */
-import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Filter,
+  Keyboard,
   Palette,
   Search,
   SlidersHorizontal,
@@ -21,6 +22,7 @@ import { SettingsAppearanceSection } from "./settings/SettingsAppearanceSection"
 import { SettingsToolsSection } from "./settings/SettingsToolsSection";
 import { SettingsColorsSection } from "./settings/SettingsColorsSection";
 import { SettingsRulesSection } from "./settings/SettingsRulesSection";
+import { SettingsKeymapSection } from "./settings/SettingsKeymapSection";
 import { SettingsMediaSection } from "./settings/SettingsMediaSection";
 
 /** SettingsModal 组件的入参定义。 */
@@ -49,11 +51,19 @@ interface SettingsModalProps {
   adbSourceResolved?: AdbSource | null;
   /** 配置 JSON 导入成功后的递增版本号，用于触发草稿同步刷新避免保存倒灌覆盖。 */
   importRevision?: number;
+  /** 打开设置弹窗时默认选中的导航分区。 */
+  initialSection?: SettingsSectionId;
   /** 关闭弹窗的回调函数。 */
   onClose: () => void;
 }
 
-type SettingsSectionId = "appearance" | "tools" | "colors" | "rules" | "media";
+export type SettingsSectionId =
+  | "appearance"
+  | "tools"
+  | "colors"
+  | "rules"
+  | "keymap"
+  | "media";
 
 /** 根据当前应用主题推导配色编辑器默认展示的深/浅方案。 */
 function resolveInitialPreviewMode(themeMode: AppSettings["themeMode"]): "dark" | "light" {
@@ -84,6 +94,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   adbPathResolved = null,
   adbSourceResolved = null,
   importRevision = 0,
+  initialSection = "appearance",
   onClose,
 }) => {
   const titleId = useId();
@@ -99,9 +110,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   );
 
   // 左侧双栏导航与搜索关键字
-  const [activeSection, setActiveSection] = useState<SettingsSectionId>("appearance");
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(initialSection);
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const isRecordingKeymapRef = useRef(false);
+  const handleKeymapRecordingChange = useCallback((recording: boolean) => {
+    isRecordingKeymapRef.current = recording;
+  }, []);
+
+  useEffect(() => {
+    setActiveSection(initialSection);
+  }, [initialSection]);
 
   // 日志配色页预览/编辑模式（提升到壳层，切换分区时不丢失选择）
   const [previewMode, setPreviewMode] = useState<"dark" | "light">(() =>
@@ -160,6 +179,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
             "fold 折叠 folding highlight 高亮 keyword rule 规则 rules tag regex contains pattern color",
         },
         {
+          id: "keymap" as const,
+          label: t.settingsNavKeymap,
+          icon: Keyboard,
+          keywords:
+            "keymap shortcut shortcuts 快捷键 hotkey keybinding 热键 键位 binding tab split find clear zoom bookmark copy settings autocomplete",
+        },
+        {
           id: "media" as const,
           label: t.settingsNavMedia,
           icon: Video,
@@ -172,6 +198,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       t.settingsNavTools,
       t.settingsNavColors,
       t.settingsNavRules,
+      t.settingsNavKeymap,
       t.settingsNavMedia,
     ]
   );
@@ -231,6 +258,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
+      // 快捷键录制或按快捷键查找期间，交由 Keymap 分区处理键盘事件
+      if (isRecordingKeymapRef.current) return;
       // 仅当本弹窗处于 LIFO 栈顶时响应快捷键，避免上方 ConfirmModal 弹出时误关本窗口
       if (!isTopMostModal(cardRef.current)) return;
       if (e.key === "Escape") {
@@ -388,6 +417,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 setRules={setRules}
                 hlRules={hlRules}
                 setHlRules={setHlRules}
+              />
+            )}
+
+            {effectiveSection === "keymap" && (
+              <SettingsKeymapSection
+                t={t}
+                draft={draft}
+                setDraft={setDraft}
+                onRecordingChange={handleKeymapRecordingChange}
               />
             )}
 

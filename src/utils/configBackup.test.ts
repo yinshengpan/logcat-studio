@@ -54,6 +54,24 @@ describe("sanitizeImportedConfig", () => {
     expect(out.favorites).toHaveLength(1);
   });
 
+  it("sanitizes settings.keymap by normalizing valid bindings and dropping invalid entries", () => {
+    const out = sanitizeImportedConfig({
+      settings: {
+        keymap: {
+          newTab: "shift+cmd+n",
+          clearLogcat: "",
+          openSettings: "Escape",
+          unknownAction: "Mod+K",
+          findInPane: 123,
+        },
+      },
+    });
+    expect(out.settings?.keymap).toEqual({
+      newTab: "Mod+Shift+N",
+      clearLogcat: "",
+    });
+  });
+
   it("rejects non-object roots", () => {
     expect(() => sanitizeImportedConfig(null)).toThrow();
     expect(() => sanitizeImportedConfig([])).toThrow();

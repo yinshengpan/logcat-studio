@@ -28,10 +28,12 @@ import {
   MarkerTick,
   PackageAliases,
   SelectionInfo,
+  ShortcutActionId,
   STANDARD_FORMATTING,
 } from "../types";
 import { I18nMessages } from "../i18n";
 import { copyText } from "../utils/clipboard";
+import { DEFAULT_KEYMAP, matchesShortcut } from "../utils/keymap";
 import { splitHighlightMatches } from "../utils/findHighlight";
 import { extractPackageHint, openStackLocation, STACK_LINK_RE } from "../utils/stackLink";
 import { useViewportSlices } from "../hooks/useViewportSlices";
@@ -154,6 +156,8 @@ interface LogViewportProps {
   onImportFile?: () => void;
   /** 当前是否激活了过滤查询 */
   hasQuery?: boolean;
+  /** 动态解析后的快捷键映射表（缺省使用默认方案） */
+  keymap?: Record<ShortcutActionId, string>;
 }
 
 /** 日志虚拟滚动视口组件 */
@@ -211,6 +215,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   onOpenWifi,
   onImportFile,
   hasQuery = false,
+  keymap = DEFAULT_KEYMAP,
 }) => {
   const viewportWrapperRef = useRef<HTMLDivElement>(null);
   const scrollParentRef = useRef<HTMLDivElement>(null);
@@ -453,9 +458,9 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     onSelectionChange(anchorRow?.entry ?? startRow?.entry ?? null, { count, deltaMs });
   }, [selectedRange, selAnchor, selEnd, evalVersion, renderTick, onSelectionChange]);
 
-  // 当用户未在浏览器中拖选原生文本时，拦截 Cmd/Ctrl+C 复制、Cmd/Ctrl+B 书签及上下方向键移动选中行
+  // 当用户未在浏览器中拖选原生文本时，按自定义 Keymap 拦截复制、书签及上下方向键移动选中行
   const handleContainerKeyDown = (e: React.KeyboardEvent) => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c") {
+    if (matchesShortcut(e.nativeEvent, keymap.copySelected)) {
       const nativeSel = window.getSelection()?.toString() || "";
       if (!nativeSel && selectedRange) {
         e.preventDefault();
@@ -463,7 +468,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       }
       return;
     }
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+    if (matchesShortcut(e.nativeEvent, keymap.toggleBookmark)) {
       if (onToggleBookmark && selAnchor !== null) {
         const row = cacheRef.current.get(selEnd ?? selAnchor);
         if (row) {

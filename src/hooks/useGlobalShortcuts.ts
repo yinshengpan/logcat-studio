@@ -3,11 +3,13 @@
  * 统一隔离模态框与标签重命名态，支持 Escape 关闭业务弹窗、新建/关闭、查找带入选区、清屏、分屏、缩放与设置。
  */
 import { useEffect } from "react";
-import type { AppSettings, LogcatTab, PaneState } from "../types";
+import type { AppSettings, LogcatTab, PaneState, ShortcutActionId } from "../types";
+import { matchesShortcut } from "../utils/keymap";
 import { IS_MAC } from "../utils/platform";
 import { collectPaneIds } from "../utils/splitTree";
 
 export interface UseGlobalShortcutsParams {
+  keymap: Record<ShortcutActionId, string>;
   hasOpenModal: boolean;
   onCloseAllModals: () => void;
   editingTabId: string | null;
@@ -25,6 +27,7 @@ export interface UseGlobalShortcutsParams {
 }
 
 export function useGlobalShortcuts({
+  keymap,
   hasOpenModal,
   onCloseAllModals,
   editingTabId,
@@ -61,19 +64,13 @@ export function useGlobalShortcuts({
 
       if (editingTabId !== null) return;
 
-      // macOS 使用 Cmd（不劫持 Ctrl+K/D/F/W/T 等系统文本编辑快捷键）；Windows/Linux 使用 Ctrl
-      const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      if (!meta) return;
-
-      const key = e.key.toLowerCase();
-      if (key === "r" || key === "p") {
-        e.preventDefault();
-        return;
-      }
-      if (key === "t") {
+      // 先匹配可自定义全局快捷键（支持 macOS Ctrl/Option 等非 Mod 绑定）
+      if (matchesShortcut(e, keymap.newTab)) {
         e.preventDefault();
         createNewTab();
-      } else if (key === "w") {
+        return;
+      }
+      if (matchesShortcut(e, keymap.closePaneOrTab)) {
         e.preventDefault();
         if (activeTab) {
           const paneIds = collectPaneIds(activeTab.root);
@@ -83,7 +80,9 @@ export function useGlobalShortcuts({
             closeTab(activeTab.id);
           }
         }
-      } else if (key === "f") {
+        return;
+      }
+      if (matchesShortcut(e, keymap.findInPane)) {
         e.preventDefault();
         if (activePane) {
           const selText = window.getSelection()?.toString().trim() || "";
@@ -96,52 +95,82 @@ export function useGlobalShortcuts({
             new CustomEvent("logcat-focus-find", { detail: activePane.id })
           );
         }
-      } else if (key === "l") {
+        return;
+      }
+      if (matchesShortcut(e, keymap.focusQuery)) {
         e.preventDefault();
         if (activePane) {
           window.dispatchEvent(
             new CustomEvent("logcat-focus-query", { detail: activePane.id })
           );
         }
-      } else if (key === "k") {
+        return;
+      }
+      if (matchesShortcut(e, keymap.clearLogcat)) {
         e.preventDefault();
         if (activePane) {
           window.dispatchEvent(
             new CustomEvent("logcat-clear-pane", { detail: activePane.id })
           );
         }
-      } else if (key === "d") {
+        return;
+      }
+      if (matchesShortcut(e, keymap.splitRight)) {
         e.preventDefault();
         if (activeTab) {
-          splitPane(
-            activeTab.id,
-            activeTab.activePaneId,
-            e.shiftKey ? "vertical" : "horizontal"
-          );
+          splitPane(activeTab.id, activeTab.activePaneId, "horizontal");
         }
-      } else if (key === "=" || key === "+") {
+        return;
+      }
+      if (matchesShortcut(e, keymap.splitDown)) {
+        e.preventDefault();
+        if (activeTab) {
+          splitPane(activeTab.id, activeTab.activePaneId, "vertical");
+        }
+        return;
+      }
+      if (matchesShortcut(e, keymap.zoomIn)) {
         e.preventDefault();
         setSettings((s) => ({ ...s, fontSize: Math.min(22, s.fontSize + 1) }));
-      } else if (key === "-") {
+        return;
+      }
+      if (matchesShortcut(e, keymap.zoomOut)) {
         e.preventDefault();
         setSettings((s) => ({ ...s, fontSize: Math.max(10, s.fontSize - 1) }));
-      } else if (key === "0") {
+        return;
+      }
+      if (matchesShortcut(e, keymap.zoomReset)) {
         e.preventDefault();
         setSettings((s) => ({ ...s, fontSize: 12 }));
-      } else if (/^[1-9]$/.test(key)) {
+        return;
+      }
+      if (matchesShortcut(e, keymap.openSettings)) {
+        e.preventDefault();
+        onOpenSettings();
+        return;
+      }
+
+      // macOS 使用 Cmd；Windows/Linux 使用 Ctrl 保留固定的标签页切换与浏览器刷新/打印拦截
+      const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (!meta) return;
+
+      const key = e.key.toLowerCase();
+      if ((key === "r" || key === "p") && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        return;
+      }
+      if (/^[1-9]$/.test(key) && !e.shiftKey && !e.altKey) {
         const idx = parseInt(key, 10) - 1;
         if (idx < tabs.length) {
           e.preventDefault();
           setActiveTabId(tabs[idx].id);
         }
-      } else if (key === ",") {
-        e.preventDefault();
-        onOpenSettings();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    keymap,
     hasOpenModal,
     onCloseAllModals,
     editingTabId,

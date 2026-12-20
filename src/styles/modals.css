@@ -815,3 +815,177 @@
   border: 1px solid var(--border-subtle);
   line-height: 1.5;
 }
+
+/* 设置弹窗 - 快捷键方案（Keymap）分区 */
+.settings-keymap-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settings-keymap-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 180px;
+  max-width: 280px;
+}
+
+.settings-keymap-group {
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-keymap-row-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-keymap-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 32px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  transition: background 0.1s ease, border-color 0.1s ease;
+}
+
+.settings-keymap-row:hover {
+  background: var(--bg-hover);
+}
+
+.settings-keymap-row.modified .settings-keymap-label {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.settings-keymap-row.recording {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+}
+
+.settings-keymap-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-primary);
+  min-width: 0;
+}
+
+.settings-keymap-badge {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  padding: 1px 5px;
+  border-radius: 3px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.settings-keymap-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.settings-keymap-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  min-width: 68px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+}
+
+.settings-keymap-trigger:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-editor);
+}
+
+.settings-keymap-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.settings-keymap-unassigned {
+  font-size: 11px;
+  font-style: italic;
+  color: var(--text-muted);
+}
+
+.settings-keymap-recorder {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 4px 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--accent);
+  background: var(--bg-editor);
+  font-size: 11px;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.settings-keymap-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.settings-keymap-inline-err {
+  margin: 2px 6px 4px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--err-fg, #f75464);
+  background: color-mix(in srgb, var(--err-fg, #f75464) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--err-fg, #f75464) 30%, transparent);
+}
+
+.settings-keymap-conflict {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 2px 6px 6px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--warn-fg, #e2a83b) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn-fg, #e2a83b) 40%, transparent);
+}
+
+.settings-keymap-conflict-msg {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.settings-keymap-empty {
+  padding: 20px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+}

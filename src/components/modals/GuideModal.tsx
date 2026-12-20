@@ -4,22 +4,21 @@
  */
 import React, { useId, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { BookOpen, ExternalLink, X } from "lucide-react";
+import { BookOpen, ExternalLink, Keyboard, X } from "lucide-react";
+import type { ShortcutActionId } from "../../types";
 import { I18nMessages } from "../../i18n";
-import { IS_MAC, MOD_KEY_LABEL } from "../../utils/platform";
+import { DEFAULT_KEYMAP, formatShortcutCaps } from "../../utils/keymap";
+import { IS_MAC } from "../../utils/platform";
 import { GITHUB_REPO_URL } from "../../utils/updateCheck";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import { GitHubIcon } from "../Icons";
 
-interface ShortcutItem {
+interface CoreShortcutItem {
+  id: string;
   desc: string;
-  mac: string[][];
-  win: string[][];
-}
-
-interface ShortcutGroup {
-  title: string;
-  items: ShortcutItem[];
+  actionId?: ShortcutActionId;
+  macFallback?: string[][];
+  winFallback?: string[][];
 }
 
 function renderKeyCombos(combos: string[][], isMacPlatform: boolean) {
@@ -52,6 +51,10 @@ interface GuideModalProps {
   t: I18nMessages;
   /** 当前界面生效语言（决定指南正文采用中文或英文条目）。 */
   lang: "zh" | "en";
+  /** 当前生效的快捷键映射表（缺省使用默认方案）。 */
+  keymap?: Record<ShortcutActionId, string>;
+  /** 跳转打开「设置 → 快捷键」回调。 */
+  onOpenKeymapSettings?: () => void;
   /** 关闭弹窗的回调函数。 */
   onClose: () => void;
 }
@@ -61,9 +64,17 @@ interface GuideModalProps {
  * @param props 组件属性
  * @param props.t 国际化文案对象
  * @param props.lang 当前展示语言（"zh" 或 "en"）
+ * @param props.keymap 当前生效快捷键表
+ * @param props.onOpenKeymapSettings 跳转至自定义快捷键设置回调
  * @param props.onClose 关闭弹窗回调
  */
-export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
+export const GuideModal: React.FC<GuideModalProps> = ({
+  t,
+  lang,
+  keymap = DEFAULT_KEYMAP,
+  onOpenKeymapSettings,
+  onClose,
+}) => {
   const isZh = lang === "zh";
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
@@ -118,91 +129,25 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
         ['name:"Pay Flow"  (tag:Pay | level:error)', "Display name + &, |, () boolean logic"],
       ];
 
-  // 按当前语言准备分组快捷键速查表（显式区分 macOS 与 Windows / Linux 真实键位）
-  const m = MOD_KEY_LABEL;
-  const shortcutGroups: ShortcutGroup[] = isZh
-    ? [
-        {
-          title: "标签页与分屏",
-          items: [
-            { desc: "新建标签页", mac: [["⌘", "T"]], win: [["Ctrl", "T"]] },
-            { desc: "关闭分屏或标签页", mac: [["⌘", "W"]], win: [["Ctrl", "W"]] },
-            { desc: "向右分屏", mac: [["⌘", "D"]], win: [["Ctrl", "D"]] },
-            { desc: "向下分屏", mac: [["⌘", "⇧", "D"]], win: [["Ctrl", "Shift", "D"]] },
-            { desc: "切换第 1~9 个标签", mac: [["⌘", "1–9"]], win: [["Ctrl", "1–9"]] },
-          ],
-        },
-        {
-          title: "筛选与页内查找",
-          items: [
-            { desc: "聚焦筛选输入框", mac: [["⌘", "L"]], win: [["Ctrl", "L"]] },
-            { desc: "触发智能自动补全", mac: [["⌃", "Space"], ["⌥", "/"]], win: [["Ctrl", "Space"], ["Alt", "/"]] },
-            { desc: "打开页内查找（带入选区）", mac: [["⌘", "F"]], win: [["Ctrl", "F"]] },
-            { desc: "下一个 / 上一个匹配", mac: [["Enter"], ["⇧", "Enter"]], win: [["Enter"], ["Shift", "Enter"]] },
-            { desc: "清空日志及设备缓冲", mac: [["⌘", "K"]], win: [["Ctrl", "K"]] },
-          ],
-        },
-        {
-          title: "日志选择与操作",
-          items: [
-            { desc: "移动选中行", mac: [["↑"], ["↓"]], win: [["↑"], ["↓"]] },
-            { desc: "连续多选行", mac: [["⇧", "↑/↓"], ["⇧", "点击"]], win: [["Shift", "↑/↓"], ["Shift", "点击"]] },
-            { desc: "复制选中日志行", mac: [["⌘", "C"]], win: [["Ctrl", "C"]] },
-            { desc: "切换当前行书签", mac: [["⌘", "B"]], win: [["Ctrl", "B"]] },
-          ],
-        },
-        {
-          title: "视图与弹窗",
-          items: [
-            { desc: "放大 / 缩小字号", mac: [["⌘", "+"], ["⌘", "-"]], win: [["Ctrl", "+"], ["Ctrl", "-"]] },
-            { desc: "重置默认字号 (12px)", mac: [["⌘", "0"]], win: [["Ctrl", "0"]] },
-            { desc: "打开全局设置", mac: [["⌘", ","]], win: [["Ctrl", ","]] },
-            { desc: "设置保存 / 开始 Xlog 解密", mac: [["⌘", "Enter"]], win: [["Ctrl", "Enter"]] },
-            { desc: "关闭弹窗 / 下拉 / 菜单", mac: [["Esc"]], win: [["Esc"]] },
-          ],
-        },
-      ]
-    : [
-        {
-          title: "Tabs & Splits",
-          items: [
-            { desc: "New tab", mac: [["⌘", "T"]], win: [["Ctrl", "T"]] },
-            { desc: "Close split or tab", mac: [["⌘", "W"]], win: [["Ctrl", "W"]] },
-            { desc: "Split right", mac: [["⌘", "D"]], win: [["Ctrl", "D"]] },
-            { desc: "Split down", mac: [["⌘", "⇧", "D"]], win: [["Ctrl", "Shift", "D"]] },
-            { desc: "Switch to tab 1–9", mac: [["⌘", "1–9"]], win: [["Ctrl", "1–9"]] },
-          ],
-        },
-        {
-          title: "Filter & Find",
-          items: [
-            { desc: "Focus filter input", mac: [["⌘", "L"]], win: [["Ctrl", "L"]] },
-            { desc: "Trigger autocomplete", mac: [["⌃", "Space"], ["⌥", "/"]], win: [["Ctrl", "Space"], ["Alt", "/"]] },
-            { desc: "Find in view (seeds selection)", mac: [["⌘", "F"]], win: [["Ctrl", "F"]] },
-            { desc: "Next / previous match", mac: [["Enter"], ["⇧", "Enter"]], win: [["Enter"], ["Shift", "Enter"]] },
-            { desc: "Clear view & device buffer", mac: [["⌘", "K"]], win: [["Ctrl", "K"]] },
-          ],
-        },
-        {
-          title: "Logs & Selection",
-          items: [
-            { desc: "Move active row", mac: [["↑"], ["↓"]], win: [["↑"], ["↓"]] },
-            { desc: "Extend range selection", mac: [["⇧", "↑/↓"], ["⇧", "Click"]], win: [["Shift", "↑/↓"], ["Shift", "Click"]] },
-            { desc: "Copy selected rows", mac: [["⌘", "C"]], win: [["Ctrl", "C"]] },
-            { desc: "Toggle row bookmark", mac: [["⌘", "B"]], win: [["Ctrl", "B"]] },
-          ],
-        },
-        {
-          title: "View & Modals",
-          items: [
-            { desc: "Zoom font in / out", mac: [["⌘", "+"], ["⌘", "-"]], win: [["Ctrl", "+"], ["Ctrl", "-"]] },
-            { desc: "Reset font size (12px)", mac: [["⌘", "0"]], win: [["Ctrl", "0"]] },
-            { desc: "Open Settings", mac: [["⌘", ","]], win: [["Ctrl", ","]] },
-            { desc: "Save Settings / Start Xlog decrypt", mac: [["⌘", "Enter"]], win: [["Ctrl", "Enter"]] },
-            { desc: "Close modal / menu", mac: [["Esc"]], win: [["Esc"]] },
-          ],
-        },
-      ];
+  // 精简保留 8 个高频核心快捷键，动态读取当前生效的 Keymap 配置
+  const isMacView = shortcutOs === "mac";
+  const settingsCaps = formatShortcutCaps(keymap.openSettings, IS_MAC);
+  const settingsShortcutLabel =
+    settingsCaps.length > 0 ? settingsCaps.join(IS_MAC ? " " : " + ") : t.keymapUnassigned;
+  const coreShortcuts: CoreShortcutItem[] = [
+    { id: "newTab", actionId: "newTab", desc: t.keymapActNewTab },
+    { id: "focusQuery", actionId: "focusQuery", desc: t.keymapActFocusQuery },
+    { id: "findInPane", actionId: "findInPane", desc: t.keymapActFindInPane },
+    { id: "clearLogcat", actionId: "clearLogcat", desc: t.keymapActClearLogcat },
+    { id: "splitRight", actionId: "splitRight", desc: t.keymapActSplitRight },
+    { id: "triggerAutocomplete", actionId: "triggerAutocomplete", desc: t.keymapActTriggerAutocomplete },
+    { id: "toggleBookmark", actionId: "toggleBookmark", desc: t.keymapActToggleBookmark },
+    {
+      id: "openSettings",
+      actionId: "openSettings",
+      desc: t.keymapActOpenSettings,
+    },
+  ];
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
@@ -241,12 +186,12 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
             <div>
               {isZh ? (
                 <>
-                  • <strong>ADB 与设备连接</strong>：自动优先使用本机 Android SDK / <code>PATH</code> 中的 <code>adb</code>，未找到时回退内置 <code>adb</code>（复用 <code>5037</code> 端口，与 Android Studio 共存）；可在 <strong>设置（<code>{m} + ,</code>）→ ADB 路径</strong> 手动指定并查看生效来源。点击设备栏旁的 <strong>Wi-Fi 图标</strong> 可无线配对或连接（<code>adb pair</code> / <code>adb connect</code>）。<br />
+                  • <strong>ADB 与设备连接</strong>：自动优先使用本机 Android SDK / <code>PATH</code> 中的 <code>adb</code>，未找到时回退内置 <code>adb</code>（复用 <code>5037</code> 端口，与 Android Studio 共存）；可在 <strong>设置（<code>{settingsShortcutLabel}</code>）→ ADB 路径</strong> 手动指定并查看生效来源。点击设备栏旁的 <strong>Wi-Fi 图标</strong> 可无线配对或连接（<code>adb pair</code> / <code>adb connect</code>）。<br />
                   • <strong>包名别名与互斥筛选</strong>：默认预置 <code>mine</code>（配置<strong>源码根目录</strong>后自动识别项目 <code>applicationId</code>）；点击右侧<strong>配置图标</strong>可绑定包名或新增自定义别名（支持 <code>com.example.*</code> 通配符与多包名），也可在日志行 <strong>右键 → 绑定到别名</strong>。点击别名或<strong>抓取前台应用</strong>会自动替换上一次正向 <code>package:</code> 条件，同时保留其他筛选。
                 </>
               ) : (
                 <>
-                  • <strong>ADB &amp; Wireless Connection</strong>: Auto-detects system Android SDK / <code>PATH</code> <code>adb</code> and falls back to the bundled <code>adb</code> (sharing port <code>5037</code> with Android Studio); override or inspect the active path under <strong>Settings (<code>{m} + ,</code>) → ADB Path</strong>. Click the <strong>Wi-Fi icon</strong> next to the device picker for <code>adb pair</code> / <code>adb connect</code>.<br />
+                  • <strong>ADB &amp; Wireless Connection</strong>: Auto-detects system Android SDK / <code>PATH</code> <code>adb</code> and falls back to the bundled <code>adb</code> (sharing port <code>5037</code> with Android Studio); override or inspect the active path under <strong>Settings (<code>{settingsShortcutLabel}</code>) → ADB Path</strong>. Click the <strong>Wi-Fi icon</strong> next to the device picker for <code>adb pair</code> / <code>adb connect</code>.<br />
                   • <strong>Package Aliases &amp; Switching</strong>: Built-in <code>mine</code> auto-detects project <code>applicationId</code>s when <strong>Source Root</strong> is set; click the <strong>config icon</strong> next to it to bind packages or add custom aliases (supports <code>com.example.*</code> wildcards &amp; multi-package bindings), or right-click a row → <strong>Bind to alias</strong>. Clicking an alias chip or <strong>foreground app</strong> replaces the previous positive <code>package:</code> filter while keeping other conditions.
                 </>
               )}
@@ -296,77 +241,83 @@ export const GuideModal: React.FC<GuideModalProps> = ({ t, lang, onClose }) => {
             </div>
           </div>
 
-          {/* 4. 常用快捷键 */}
+          {/* 4. 常用快捷键（精简高频核心项，动态跟随 Keymap 设置） */}
           <div style={sectionStyle}>
             <div className="guide-shortcut-header">
               <div style={headingStyle}>
                 {isZh ? "4. 常用快捷键" : "4. Keyboard Shortcuts"}
               </div>
-              <div
-                className="ij-segmented"
-                role="radiogroup"
-                aria-label={isZh ? "快捷键平台" : "Shortcut platform"}
-              >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={shortcutOs === "mac"}
-                  className={`ij-segmented-btn ${shortcutOs === "mac" ? "active" : ""}`}
-                  style={{ height: 22, fontSize: 11, padding: "0 9px" }}
-                  onClick={() => setShortcutOs("mac")}
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <div
+                  className="ij-segmented"
+                  role="radiogroup"
+                  aria-label={isZh ? "快捷键平台" : "Shortcut platform"}
                 >
-                  macOS{IS_MAC ? (isZh ? " (当前)" : " (Current)") : ""}
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={shortcutOs === "win"}
-                  className={`ij-segmented-btn ${shortcutOs === "win" ? "active" : ""}`}
-                  style={{ height: 22, fontSize: 11, padding: "0 9px" }}
-                  onClick={() => setShortcutOs("win")}
-                >
-                  Windows / Linux{!IS_MAC ? (isZh ? " (当前)" : " (Current)") : ""}
-                </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={shortcutOs === "mac"}
+                    className={`ij-segmented-btn ${shortcutOs === "mac" ? "active" : ""}`}
+                    style={{ height: 22, fontSize: 11, padding: "0 9px" }}
+                    onClick={() => setShortcutOs("mac")}
+                  >
+                    macOS{IS_MAC ? (isZh ? " (当前)" : " (Current)") : ""}
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={shortcutOs === "win"}
+                    className={`ij-segmented-btn ${shortcutOs === "win" ? "active" : ""}`}
+                    style={{ height: 22, fontSize: 11, padding: "0 9px" }}
+                    onClick={() => setShortcutOs("win")}
+                  >
+                    Windows / Linux{!IS_MAC ? (isZh ? " (当前)" : " (Current)") : ""}
+                  </button>
+                </div>
+                {onOpenKeymapSettings && (
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    style={{ height: 24, fontSize: 11, padding: "0 9px", gap: 4 }}
+                    onClick={onOpenKeymapSettings}
+                  >
+                    <Keyboard size={12} strokeWidth={1.6} aria-hidden="true" />
+                    <span>{t.guideCustomizeShortcuts} →</span>
+                  </button>
+                )}
               </div>
             </div>
 
-            <div className="guide-shortcut-grid">
-              {shortcutGroups.map((group) => (
-                <div key={group.title} className="guide-shortcut-group">
-                  <div className="guide-shortcut-group-title">{group.title}</div>
-                  {group.items.map((item) => (
-                    <div key={item.desc} className="guide-shortcut-row">
+            <div className="guide-shortcut-group">
+              <div className="guide-shortcut-grid">
+                {coreShortcuts.map((item) => {
+                  const binding = item.actionId ? keymap[item.actionId] : "";
+                  const caps = binding ? formatShortcutCaps(binding, isMacView) : [];
+                  const combos =
+                    caps.length > 0
+                      ? [caps]
+                      : isMacView
+                      ? item.macFallback ?? []
+                      : item.winFallback ?? [];
+
+                  return (
+                    <div key={item.id} className="guide-shortcut-row">
                       <span className="guide-shortcut-desc">{item.desc}</span>
-                      {renderKeyCombos(
-                        shortcutOs === "mac" ? item.mac : item.win,
-                        shortcutOs === "mac"
+                      {combos.length > 0 ? (
+                        renderKeyCombos(combos, isMacView)
+                      ) : (
+                        <span className="settings-keymap-unassigned">{t.keymapUnassigned}</span>
                       )}
                     </div>
-                  ))}
-                </div>
-              ))}
+                  );
+                })}
+              </div>
             </div>
 
             <div className="guide-shortcut-tip">
-              {shortcutOs === "mac" ? (
-                isZh ? (
-                  <>
-                    说明：macOS 全局快捷键统一使用 <kbd className="guide-kbd">⌘</kbd>（不劫持系统文本框常用的 <kbd className="guide-kbd">⌃</kbd> 编辑键）；符号对应：<kbd className="guide-kbd">⌘</kbd> Command · <kbd className="guide-kbd">⇧</kbd> Shift · <kbd className="guide-kbd">⌃</kbd> Control · <kbd className="guide-kbd">⌥</kbd> Option。
-                  </>
-                ) : (
-                  <>
-                    Tip: macOS global shortcuts use <kbd className="guide-kbd">⌘</kbd> without hijacking standard <kbd className="guide-kbd">⌃</kbd> text-editing keys. Symbols: <kbd className="guide-kbd">⌘</kbd> Command · <kbd className="guide-kbd">⇧</kbd> Shift · <kbd className="guide-kbd">⌃</kbd> Control · <kbd className="guide-kbd">⌥</kbd> Option.
-                  </>
-                )
-              ) : isZh ? (
-                <>
-                  说明：Windows / Linux 下已自动屏蔽浏览器默认的 <kbd className="guide-kbd">F5</kbd> / <kbd className="guide-kbd">Ctrl</kbd>+<kbd className="guide-kbd">R</kbd> 刷新与 <kbd className="guide-kbd">Ctrl</kbd>+<kbd className="guide-kbd">P</kbd> 打印；若 <kbd className="guide-kbd">Ctrl</kbd>+<kbd className="guide-kbd">Space</kbd> 与输入法冲突，可使用 <kbd className="guide-kbd">Alt</kbd>+<kbd className="guide-kbd">/</kbd> 触发补全。
-                </>
-              ) : (
-                <>
-                  Tip: Default browser reload (<kbd className="guide-kbd">F5</kbd> / <kbd className="guide-kbd">Ctrl</kbd>+<kbd className="guide-kbd">R</kbd>) and print (<kbd className="guide-kbd">Ctrl</kbd>+<kbd className="guide-kbd">P</kbd>) are blocked. Use <kbd className="guide-kbd">Alt</kbd>+<kbd className="guide-kbd">/</kbd> if <kbd className="guide-kbd">Ctrl</kbd>+<kbd className="guide-kbd">Space</kbd> conflicts with your IME.
-                </>
-              )}
+              {isZh
+                ? "以上为高频核心快捷键，已实时同步你在「设置 → 快捷键」中的自定义修改；完整快捷键列表（含复制、分屏、字号缩放等）请点击右上角「自定义快捷键」查看与编辑。"
+                : "These core shortcuts reflect your live configuration in Settings → Keymap. Click \"Customize Shortcuts\" above to view or rebind the full list."}
             </div>
           </div>
         </div>

@@ -12,6 +12,7 @@ import {
   PackageAliases,
 } from "../types";
 import { I18nMessages } from "../i18n";
+import { DEFAULT_KEYMAP, matchesShortcut } from "../utils/keymap";
 import {
   AutocompleteItem,
   computeAutocomplete,
@@ -51,6 +52,8 @@ interface QueryBarProps {
   onDeleteHistory: (id: string) => void;
   /** 打开包名别名配置弹窗的回调。 */
   onOpenAliasesModal: () => void;
+  /** 触发自动补全的自定义快捷键（缺省为 Ctrl+Space，同时保留 Alt+/ 备选以避开输入法冲突）。 */
+  autocompleteShortcut?: string;
 }
 
 /**
@@ -87,6 +90,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
   onToggleStarHistory,
   onDeleteHistory,
   onOpenAliasesModal,
+  autocompleteShortcut = DEFAULT_KEYMAP.triggerAutocomplete,
 }) => {
   const autoListId = useId();
   const historyListId = useId();
@@ -416,11 +420,12 @@ export const QueryBar: React.FC<QueryBarProps> = ({
             if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current) {
               return;
             }
-            // Ctrl + Space / Ctrl + Shift + Space / Alt + / 唤起自动补全（备用快捷键避开 Windows 中文输入法冲突）
-            if (
-              (e.ctrlKey && e.code === "Space") ||
-              (e.altKey && e.key === "/")
-            ) {
+            // 按自定义 Keymap 唤起自动补全；默认方案下额外保留 Alt+/ 备选以避开 Windows 中文输入法冲突
+            const useDefaultFallback =
+              autocompleteShortcut === DEFAULT_KEYMAP.triggerAutocomplete &&
+              e.altKey &&
+              (e.code === "Slash" || e.key === "/");
+            if (matchesShortcut(e.nativeEvent, autocompleteShortcut) || useDefaultFallback) {
               e.preventDefault();
               setCursorPos(e.currentTarget.selectionStart ?? query.length);
               setShowHistory(false);

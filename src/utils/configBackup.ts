@@ -7,10 +7,13 @@ import {
   FilterHistoryItem,
   FoldRule,
   HighlightRule,
+  KeymapOverrides,
   LogColorScheme,
   LogLevel,
   PackageAliases,
+  ShortcutActionId,
 } from "../types";
+import { normalizeShortcutString, SHORTCUT_ACTION_IDS } from "./keymap";
 
 const LOG_LEVELS: LogLevel[] = ["VERBOSE", "DEBUG", "INFO", "WARN", "ERROR", "ASSERT"];
 const VALID_BUFFERS = new Set(["main", "system", "crash", "events", "radio"]);
@@ -112,6 +115,20 @@ export function sanitizeImportedConfig(raw: unknown): SanitizedConfigImport {
     }
     if (isValidColorScheme(s.darkColors)) clean.darkColors = s.darkColors;
     if (isValidColorScheme(s.lightColors)) clean.lightColors = s.lightColors;
+    if (isRecord(s.keymap)) {
+      const validIds = new Set<string>(SHORTCUT_ACTION_IDS);
+      const cleanKeymap: KeymapOverrides = {};
+      for (const [k, v] of Object.entries(s.keymap)) {
+        if (!validIds.has(k) || typeof v !== "string") continue;
+        const normalized = normalizeShortcutString(v);
+        if (normalized !== null) {
+          cleanKeymap[k as ShortcutActionId] = normalized;
+        }
+      }
+      if (Object.keys(cleanKeymap).length > 0) {
+        clean.keymap = cleanKeymap;
+      }
+    }
 
     if (Object.keys(clean).length > 0) {
       result.settings = clean;

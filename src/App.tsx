@@ -31,8 +31,10 @@ import {
 } from "./types";
 import { LogcatPane } from "./components/LogcatPane";
 import { SplitView } from "./components/SplitView";
-import { GlobalTooltip } from "./components/GlobalTooltip";
+import { GlobalTooltip, parseTooltipContent } from "./components/GlobalTooltip";
 import { GitHubIcon } from "./components/Icons";
+import { resolveKeymap, withShortcutTooltip } from "./utils/keymap";
+import type { SettingsSectionId } from "./components/modals/SettingsModal";
 import { ConfirmModal } from "./components/modals/ConfirmModal";
 import { checkForUpdate, GITHUB_REPO_URL, type UpdateCheckResult } from "./utils/updateCheck";
 import { formatBytes } from "./utils/formatters";
@@ -150,6 +152,8 @@ export function App() {
   /** 是否已发现新版本（用于让工具栏更新按钮高亮为强调色） */
   const [hasNewVersion, setHasNewVersion] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [settingsInitialSection, setSettingsInitialSection] =
+    useState<SettingsSectionId>("appearance");
   const [showWifiModal, setShowWifiModal] = useState(false);
   const [showXlogModal, setShowXlogModal] = useState(false);
   const [xlogInitialTarget, setXlogInitialTarget] = useState<{ path: string; nonce: number } | null>(null);
@@ -174,6 +178,24 @@ export function App() {
   modifyViewsPaneIdRef.current = modifyViewsPaneId;
   const resolvedLang = resolveLanguage(settings.language);
   const t = I18N[resolvedLang];
+  const resolvedKeymap = useMemo(() => resolveKeymap(settings.keymap), [settings.keymap]);
+  const newTabTooltip = useMemo(
+    () => withShortcutTooltip(parseTooltipContent(t.newTabTitle).label, resolvedKeymap.newTab),
+    [t.newTabTitle, resolvedKeymap.newTab]
+  );
+  const closeTabTooltip = useMemo(
+    () =>
+      withShortcutTooltip(
+        parseTooltipContent(t.closeTabTitle).label,
+        resolvedKeymap.closePaneOrTab
+      ),
+    [t.closeTabTitle, resolvedKeymap.closePaneOrTab]
+  );
+  const settingsTooltip = useMemo(
+    () =>
+      withShortcutTooltip(parseTooltipContent(t.settingsTitle).label, resolvedKeymap.openSettings),
+    [t.settingsTitle, resolvedKeymap.openSettings]
+  );
   const tRef = useRef(t);
   tRef.current = t;
 
@@ -539,9 +561,13 @@ export function App() {
     setRetraceModalText(null);
   }, []);
 
-  const handleOpenSettingsModal = useCallback(() => setShowSettingsModal(true), []);
+  const handleOpenSettingsModal = useCallback(() => {
+    setSettingsInitialSection("appearance");
+    setShowSettingsModal(true);
+  }, []);
 
   useGlobalShortcuts({
+    keymap: resolvedKeymap,
     hasOpenModal,
     onCloseAllModals: handleCloseAllModals,
     editingTabId,
@@ -610,7 +636,15 @@ export function App() {
   const handleAddFoldRule = useCallback((rule: FoldRule) => {
     setFoldRules((prev) => [...prev, rule]);
   }, []);
-  const handleOpenSettings = useCallback(() => setShowSettingsModal(true), []);
+  const handleOpenSettings = useCallback(() => {
+    setSettingsInitialSection("appearance");
+    setShowSettingsModal(true);
+  }, []);
+  const handleOpenKeymapFromGuide = useCallback(() => {
+    setShowGuideModal(false);
+    setSettingsInitialSection("keymap");
+    setShowSettingsModal(true);
+  }, []);
   const handleOpenAliasesModal = useCallback(() => setShowAliasesModal(true), []);
   const handleOpenWifiModal = useCallback(() => setShowWifiModal(true), []);
   const handleOpenScreenshot = useCallback((dataUrl: string, model: string) => {
@@ -732,7 +766,10 @@ export function App() {
     };
   }, []);
 
-  const handleCloseSettings = useCallback(() => setShowSettingsModal(false), []);
+  const handleCloseSettings = useCallback(() => {
+    setShowSettingsModal(false);
+    setSettingsInitialSection("appearance");
+  }, []);
   const handleCloseAliases = useCallback(() => setShowAliasesModal(false), []);
   const handleCloseXlog = useCallback(() => {
     setShowXlogModal(false);
@@ -966,7 +1003,7 @@ export function App() {
                 {tabs.length > 1 && (
                   <button
                     className="tab-close"
-                    title={t.closeTabTitle}
+                    title={closeTabTooltip}
                     onClick={(e) => {
                       e.stopPropagation();
                       closeTab(tab.id);
@@ -981,8 +1018,8 @@ export function App() {
           <button
             type="button"
             className="icon-btn"
-            title={t.newTabTitle}
-            aria-label={t.newTabTitle}
+            title={newTabTooltip}
+            aria-label={newTabTooltip}
             onClick={() => createNewTab()}
           >
             <Plus size={15} aria-hidden="true" />
@@ -1099,9 +1136,9 @@ export function App() {
           <button
             type="button"
             className="icon-btn"
-            title={t.settingsTitle}
-            aria-label={t.settingsTitle}
-            onClick={() => setShowSettingsModal(true)}
+            title={settingsTooltip}
+            aria-label={settingsTooltip}
+            onClick={handleOpenSettings}
           >
             <Settings size={14} aria-hidden="true" />
           </button>
@@ -1184,8 +1221,8 @@ export function App() {
         <div className="status-group">
           <span
             className="status-action"
-            title={t.settingsTitle}
-            onClick={() => setShowSettingsModal(true)}
+            title={settingsTooltip}
+            onClick={handleOpenSettings}
           >
             <span className={`status-dot ${adbPathResolved ? "ok" : "err"}`} />
             {adbPathResolved ? t.adbReady : t.adbNotFound}
@@ -1316,6 +1353,7 @@ export function App() {
             onSaveHighlightRules={setHighlightRules}
             onExportConfig={handleExportConfigStable}
             onImportConfig={handleImportConfigStable}
+            initialSection={settingsInitialSection}
             onClose={handleCloseSettings}
           />
         )}
@@ -1362,7 +1400,13 @@ export function App() {
         )}
 
         {showGuideModal && (
-          <GuideModal t={t} lang={resolvedLang} onClose={handleCloseGuide} />
+          <GuideModal
+            t={t}
+            lang={resolvedLang}
+            keymap={resolvedKeymap}
+            onOpenKeymapSettings={handleOpenKeymapFromGuide}
+            onClose={handleCloseGuide}
+          />
         )}
       </Suspense>
 

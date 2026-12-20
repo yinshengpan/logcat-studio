@@ -348,6 +348,26 @@ export interface LogcatTab {
   activePaneId: string;
 }
 
+/** 可自定义的快捷键动作 ID */
+export type ShortcutActionId =
+  | "newTab"
+  | "closePaneOrTab"
+  | "splitRight"
+  | "splitDown"
+  | "focusQuery"
+  | "triggerAutocomplete"
+  | "findInPane"
+  | "clearLogcat"
+  | "copySelected"
+  | "toggleBookmark"
+  | "zoomIn"
+  | "zoomOut"
+  | "zoomReset"
+  | "openSettings";
+
+/** 用户自定义快捷键覆写表（空字符串表示已解除绑定） */
+export type KeymapOverrides = Partial<Record<ShortcutActionId, string>>;
+
 /** 全局应用设置 */
 export interface AppSettings {
   /** 设置结构版本号，用于工作区升级迁移 */
@@ -384,6 +404,8 @@ export interface AppSettings {
   darkColors: LogColorScheme;
   /** 浅色主题下的日志级别配色 */
   lightColors: LogColorScheme;
+  /** 用户自定义快捷键覆写（未列出的项使用默认值，空字符串表示禁用） */
+  keymap?: KeymapOverrides;
 }
 
 /** 默认深色主题日志级别配色（对齐 IntelliJ New UI Dark） */
