@@ -255,11 +255,38 @@ fn wrap_shell_cmd(base_cmd: String, run_as_pkg: Option<&str>) -> String {
     }
 }
 
+/// 从设备绝对路径中自动推导可选的 `run-as` 应用包名（支持 `/data/data/<pkg>...` 与 `/data/user/0/<pkg>...`）。
+pub(super) fn infer_run_as_package(normalized_path: &str) -> Option<String> {
+    let rest = normalized_path
+        .strip_prefix("/data/data/")
+        .or_else(|| normalized_path.strip_prefix("/data/user/0/"))?;
+    let pkg = rest.split('/').next().unwrap_or("");
+    if is_valid_package_name(pkg) {
+        Some(pkg.to_string())
+    } else {
+        None
+    }
+}
+
+/// 生成非 Root 设备下受限系统父目录的合成子目录节点（对齐 Android Studio Device Explorer 体验）。
+fn synthetic_dir_entry(parent: &str, name: &str, permissions: &str) -> DeviceFileEntry {
+    DeviceFileEntry {
+        path: join_device_path(parent, name),
+        name: name.to_string(),
+        is_dir: true,
+        is_symlink: false,
+        link_target: None,
+        permissions: permissions.to_string(),
+        size: 0,
+        modified: String::new(),
+    }
+}
+
 /// 将 `run-as` 常见权限/不可调试错误转为更清晰的提示。
 fn format_run_as_error(err: String, run_as_pkg: Option<&str>) -> String {
     if let Some(pkg) = run_as_pkg {
         if err.contains("not debuggable") {
-            return format!("应用「{pkg}」未开启 debuggable，无法通过 run-as 访问私有目录");
+            return format!("应用「{pkg}」未开启 debuggable，系统禁止非 Root 访问其私有目录");
         }
         if err.contains("is unknown") {
             return format!("设备上未找到包名「{pkg}」");
@@ -288,7 +315,7 @@ fn sanitize_local_filename(name: &str) -> String {
     }
 }
 
-/// 列出设备指定目录的文件与子目录（支持 `run-as <pkg>` 沙盒模式）。
+/// 列出设备指定目录的文件与子目录（支持透明 `run-as` 沙盒回退与非 Root 受限目录引导）。
 #[tauri::command]
 pub async fn adb_fs_list(
     state: tauri::State<'_, AppState>,
@@ -299,26 +326,126 @@ pub async fn adb_fs_list(
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }
-    let clean_pkg = validate_optional_run_as(run_as_pkg)?;
+    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
     let norm_path = normalize_and_validate_device_path(&path)?;
+    let effective_pkg = explicit_pkg.or_else(|| infer_run_as_package(&norm_path));
     let adb = state
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
 
-    let quoted = shell_single_quote(&norm_path);
-    let cmd = wrap_shell_cmd(format!("ls -la {quoted}"), clean_pkg.as_deref());
-    let out = run_adb_capture_timeout(
+    // 对非根目录追加尾斜杠，确保 `/sdcard` 等指向目录的软链展开其子项而非只返回自身一行
+    let list_target = if norm_path == "/" {
+        "/".to_string()
+    } else {
+        format!("{norm_path}/")
+    };
+    let quoted = shell_single_quote(&list_target);
+
+    if let Some(ref pkg) = effective_pkg {
+        let run_as_cmd = format!("run-as {pkg} ls -la {quoted}");
+        match run_adb_capture_timeout(
+            &adb,
+            &["-s", &serial, "shell", &run_as_cmd],
+            Duration::from_secs(12),
+        )
+        .await
+        {
+            Ok(out)
+                if !out.contains("not debuggable")
+                    && !out.contains("is unknown")
+                    && !out.contains("Permission denied") =>
+            {
+                return Ok(parse_ls_la_output(&out, &norm_path));
+            }
+            Ok(out) => {
+                // Root 设备或模拟器可直接列出非 debuggable 包私有目录
+                let direct_cmd = format!("ls -la {quoted}");
+                if let Ok(direct_out) = run_adb_capture_timeout(
+                    &adb,
+                    &["-s", &serial, "shell", &direct_cmd],
+                    Duration::from_secs(12),
+                )
+                .await
+                    && !direct_out.contains("Permission denied")
+                {
+                    return Ok(parse_ls_la_output(&direct_out, &norm_path));
+                }
+                return Err(format_run_as_error(out.trim().to_string(), Some(pkg)));
+            }
+            Err(err) => {
+                let direct_cmd = format!("ls -la {quoted}");
+                if let Ok(direct_out) = run_adb_capture_timeout(
+                    &adb,
+                    &["-s", &serial, "shell", &direct_cmd],
+                    Duration::from_secs(12),
+                )
+                .await
+                    && !direct_out.contains("Permission denied")
+                {
+                    return Ok(parse_ls_la_output(&direct_out, &norm_path));
+                }
+                return Err(format_run_as_error(err, Some(pkg)));
+            }
+        }
+    }
+
+    let direct_cmd = format!("ls -la {quoted}");
+    let direct_res = run_adb_capture_timeout(
         &adb,
-        &["-s", &serial, "shell", &cmd],
+        &["-s", &serial, "shell", &direct_cmd],
         Duration::from_secs(12),
     )
-    .await
-    .map_err(|e| format_run_as_error(e, clean_pkg.as_deref()))?;
-    if out.contains("not debuggable") || out.contains("is unknown") || out.contains("Permission denied") {
-        return Err(format_run_as_error(out.trim().to_string(), clean_pkg.as_deref()));
+    .await;
+
+    let parsed = match &direct_res {
+        Ok(out) if !out.contains("Permission denied") => {
+            let list = parse_ls_la_output(out, &norm_path);
+            if !list.is_empty() {
+                return Ok(list);
+            }
+            Some(list)
+        }
+        _ => None,
+    };
+
+    // 非 Root 真机无权直接遍历 /data、/data/local、/data/data 时，无缝合成常见入口目录与第三方包节点
+    match norm_path.as_str() {
+        "/data" => {
+            return Ok(vec![
+                synthetic_dir_entry("/data", "data", "drwxrwx--x"),
+                synthetic_dir_entry("/data", "local", "drwxrwx--x"),
+            ]);
+        }
+        "/data/local" => {
+            return Ok(vec![synthetic_dir_entry("/data/local", "tmp", "drwxrwx--x")]);
+        }
+        "/data/data" | "/data/user/0" => {
+            let pm_out = run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "shell", "pm", "list", "packages", "-3"],
+                Duration::from_secs(15),
+            )
+            .await
+            .unwrap_or_default();
+            let pkgs = parse_pm_list_packages(&pm_out);
+            if !pkgs.is_empty() {
+                return Ok(pkgs
+                    .into_iter()
+                    .map(|p| synthetic_dir_entry(&norm_path, &p, "drwx------"))
+                    .collect());
+            }
+        }
+        _ => {}
     }
-    Ok(parse_ls_la_output(&out, &norm_path))
+
+    if let Some(empty_list) = parsed {
+        return Ok(empty_list);
+    }
+    match direct_res {
+        Ok(out) => Err(out.trim().to_string()),
+        Err(err) => Err(err),
+    }
 }
 
 /// 只读流式读取设备文件前 N 字节用于快速预览（默认 1 MiB，硬上限 2 MiB，二进制自动拦截）。
@@ -333,8 +460,9 @@ pub async fn adb_fs_read_preview(
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }
-    let clean_pkg = validate_optional_run_as(run_as_pkg)?;
+    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
     let norm_path = normalize_and_validate_device_path(&path)?;
+    let clean_pkg = explicit_pkg.or_else(|| infer_run_as_package(&norm_path));
     let limit = max_bytes
         .unwrap_or(DEFAULT_PREVIEW_MAX_BYTES)
         .clamp(1024, HARD_PREVIEW_MAX_BYTES);
@@ -449,8 +577,9 @@ pub async fn adb_fs_pull(
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }
-    let clean_pkg = validate_optional_run_as(run_as_pkg)?;
+    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
     let norm_remote = normalize_and_validate_device_path(&remote_path)?;
+    let clean_pkg = explicit_pkg.or_else(|| infer_run_as_package(&norm_remote));
     let adb = state
         .get_adb_path()
         .await
@@ -614,8 +743,9 @@ pub async fn adb_fs_push(
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }
-    let clean_pkg = validate_optional_run_as(run_as_pkg)?;
+    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
     let norm_dir = normalize_and_validate_device_path(&remote_dir)?;
+    let clean_pkg = explicit_pkg.or_else(|| infer_run_as_package(&norm_dir));
     let src_trimmed = local_path.trim().to_string();
     if src_trimmed.is_empty() || src_trimmed.starts_with('-') {
         return Err("Invalid local file path".to_string());
@@ -740,8 +870,9 @@ pub async fn adb_fs_mkdir(
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }
-    let clean_pkg = validate_optional_run_as(run_as_pkg)?;
+    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
     let norm_path = normalize_and_validate_device_path(&remote_path)?;
+    let clean_pkg = explicit_pkg.or_else(|| infer_run_as_package(&norm_path));
     let adb = state
         .get_adb_path()
         .await
@@ -771,8 +902,9 @@ pub async fn adb_fs_delete(
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }
-    let clean_pkg = validate_optional_run_as(run_as_pkg)?;
+    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
     let norm_path = normalize_and_validate_device_path(&remote_path)?;
+    let clean_pkg = explicit_pkg.or_else(|| infer_run_as_package(&norm_path));
     if is_protected_device_path(&norm_path, clean_pkg.as_deref()) {
         return Err(format!("Refusing to delete protected path: {norm_path}"));
     }
@@ -852,5 +984,24 @@ lrwxrwxrwx  1 root    root          21 2026-12-20 12:30 link_dir -> /storage/sel
         let cmd = build_run_as_write_cmd("com.demo.app", "/data/data/com.demo.app/files/a'b c.xml");
         assert!(cmd.starts_with("run-as com.demo.app sh -c '"));
         assert!(cmd.contains("cat > "));
+    }
+
+    #[test]
+    fn infers_run_as_package_from_sandbox_paths() {
+        assert_eq!(
+            infer_run_as_package("/data/data/com.demo.app").as_deref(),
+            Some("com.demo.app")
+        );
+        assert_eq!(
+            infer_run_as_package("/data/data/com.demo.app/shared_prefs/a.xml").as_deref(),
+            Some("com.demo.app")
+        );
+        assert_eq!(
+            infer_run_as_package("/data/user/0/com.demo.app/files").as_deref(),
+            Some("com.demo.app")
+        );
+        assert_eq!(infer_run_as_package("/data/data"), None);
+        assert_eq!(infer_run_as_package("/sdcard/Download"), None);
+        assert_eq!(infer_run_as_package("/data/data/123bad/files"), None);
     }
 }

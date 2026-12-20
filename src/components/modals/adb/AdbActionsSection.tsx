@@ -1,8 +1,9 @@
 /**
- * @file ADB 工具箱 - 顶层 Activity 诊断、DeepLink 跳转与快捷按键输入分区组件
+ * @file ADB 工具箱 - 当前前台页面、DeepLink 跳转与焦点输入文本分区组件
+ * 切换到本页时自动抓取前台 Activity；已按要求精简移除系统导航与硬件按键按钮。
  */
-import React, { useState } from "react";
-import { Copy, ExternalLink, RefreshCw, Send } from "lucide-react";
+import React, { useCallback, useEffect, useState } from "react";
+import { Copy, ExternalLink, Filter, RefreshCw, Send, X } from "lucide-react";
 import { adbGetTopActivity, adbQuickAction } from "../../../api/tauri";
 import type { AdbTopActivity } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
@@ -53,18 +54,24 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
   const [textInput, setTextInput] = useState("");
   const [isBusy, setIsBusy] = useState(false);
 
-  const handleInspectTopActivity = async () => {
+  const handleInspectTopActivity = useCallback(async () => {
     if (!serial) return;
     setIsInspecting(true);
     try {
       const res = await adbGetTopActivity(serial);
       setTopActivity(res);
     } catch (e) {
+      setTopActivity(null);
       onFeedback(String(e), true);
     } finally {
       setIsInspecting(false);
     }
-  };
+  }, [serial, onFeedback]);
+
+  // 打开本分区或切换设备时自动抓取一次当前前台 Activity
+  useEffect(() => {
+    void handleInspectTopActivity();
+  }, [handleInspectTopActivity]);
 
   const handleOpenDeeplink = async (rawUri: string) => {
     const uri = rawUri.trim();
@@ -85,6 +92,14 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
     }
   };
 
+  const handleRemoveRecentUri = (target: string) => {
+    setRecentUris((prev) => {
+      const next = prev.filter((u) => u !== target);
+      saveRecentDeeplinks(next);
+      return next;
+    });
+  };
+
   const handleSendText = async () => {
     if (!textInput || !serial) return;
     setIsBusy(true);
@@ -99,43 +114,18 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
     }
   };
 
-  const handleKey = async (code: string, label: string) => {
-    if (!serial) return;
-    setIsBusy(true);
-    try {
-      await adbQuickAction(serial, "keyevent", code);
-      onFeedback(`${t.adbToolsDone}: ${label}`, false);
-    } catch (e) {
-      onFeedback(String(e), true);
-    } finally {
-      setIsBusy(false);
-    }
-  };
-
-  const handleOpenDevSettings = async () => {
-    if (!serial) return;
-    setIsBusy(true);
-    try {
-      await adbQuickAction(serial, "open_dev_settings");
-      onFeedback(t.adbToolsDone, false);
-    } catch (e) {
-      onFeedback(String(e), true);
-    } finally {
-      setIsBusy(false);
-    }
-  };
-
   return (
     <>
       <div className="settings-page-title">{t.adbToolsNavActions}</div>
 
-      {/* 顶层 Activity 诊断 */}
+      {/* 当前前台页面（自动抓取） */}
       <div className="adb-tools-card">
         <div className="adb-tools-card-header">
           <span className="adb-tools-card-title">{t.adbToolsTopActTitle}</span>
           <button
             type="button"
-            className="ij-btn primary"
+            className="ij-btn"
+            style={{ height: 24, fontSize: 11, padding: "0 9px" }}
             disabled={isInspecting}
             onClick={() => void handleInspectTopActivity()}
           >
@@ -150,14 +140,26 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
         </div>
 
         {!topActivity ? (
-          <div className="adb-tools-empty">{t.adbToolsTopActEmpty}</div>
+          <div className="adb-tools-empty">
+            {isInspecting ? "..." : t.adbToolsTopActEmpty}
+          </div>
         ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <div className="adb-tools-kv-grid">
               <span className="adb-tools-kv-label">{t.adbToolsTopActPkg}</span>
               <span className="mono adb-tools-kv-val">{topActivity.packageName}</span>
               <span className="adb-tools-kv-label">{t.adbToolsTopActClass}</span>
-              <span className="mono adb-tools-kv-val">{topActivity.activityName}</span>
+              <button
+                type="button"
+                className="mono adb-tools-kv-copy"
+                title={topActivity.activityName}
+                onClick={() => {
+                  void copyText(topActivity.activityName);
+                  onFeedback(t.copiedBtn, false);
+                }}
+              >
+                {topActivity.activityName}
+              </button>
             </div>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
               <button
@@ -176,14 +178,15 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
                 className="ij-btn"
                 onClick={() => onFilterPackage(topActivity.packageName)}
               >
-                {t.adbToolsActFilterLogcat}
+                <Filter size={12} strokeWidth={1.5} aria-hidden="true" />
+                <span>{t.adbToolsActFilterLogcat}</span>
               </button>
             </div>
           </div>
         )}
       </div>
 
-      {/* DeepLink / URI 跳转 */}
+      {/* 打开 DeepLink / 网页链接 */}
       <div className="adb-tools-card">
         <div className="adb-tools-card-title">{t.adbToolsDeeplinkTitle}</div>
         <div style={{ display: "flex", gap: 6 }}>
@@ -219,28 +222,34 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
             </span>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
               {recentUris.map((u) => (
-                <button
-                  key={u}
-                  type="button"
-                  className="ij-btn mono"
-                  style={{ height: 22, fontSize: 11, padding: "0 8px", maxWidth: "100%" }}
-                  title={u}
-                  onClick={() => {
-                    setDeeplink(u);
-                    void handleOpenDeeplink(u);
-                  }}
-                >
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                <span key={u} className="adb-tools-recent-chip mono">
+                  <button
+                    type="button"
+                    className="adb-tools-recent-main"
+                    title={u}
+                    onClick={() => {
+                      setDeeplink(u);
+                      void handleOpenDeeplink(u);
+                    }}
+                  >
                     {u}
-                  </span>
-                </button>
+                  </button>
+                  <button
+                    type="button"
+                    className="adb-tools-recent-del"
+                    aria-label={t.close}
+                    onClick={() => handleRemoveRecentUri(u)}
+                  >
+                    <X size={10} aria-hidden="true" />
+                  </button>
+                </span>
               ))}
             </div>
           </div>
         )}
       </div>
 
-      {/* 文本输入与快捷按键 */}
+      {/* 发送文本到焦点输入框 */}
       <div className="adb-tools-card">
         <div className="adb-tools-card-title">{t.adbToolsInputTitle}</div>
         <div style={{ display: "flex", gap: 6 }}>
@@ -266,30 +275,6 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
           >
             <Send size={12} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.adbToolsInputSend}</span>
-          </button>
-        </div>
-
-        <div className="adb-tools-action-grid">
-          <button type="button" className="ij-btn" disabled={isBusy} onClick={() => void handleKey("KEYCODE_BACK", t.adbToolsKeyBack)}>
-            {t.adbToolsKeyBack}
-          </button>
-          <button type="button" className="ij-btn" disabled={isBusy} onClick={() => void handleKey("KEYCODE_HOME", t.adbToolsKeyHome)}>
-            {t.adbToolsKeyHome}
-          </button>
-          <button type="button" className="ij-btn" disabled={isBusy} onClick={() => void handleKey("KEYCODE_APP_SWITCH", t.adbToolsKeyRecents)}>
-            {t.adbToolsKeyRecents}
-          </button>
-          <button type="button" className="ij-btn" disabled={isBusy} onClick={() => void handleKey("KEYCODE_POWER", t.adbToolsKeyPower)}>
-            {t.adbToolsKeyPower}
-          </button>
-          <button type="button" className="ij-btn" disabled={isBusy} onClick={() => void handleKey("KEYCODE_VOLUME_UP", t.adbToolsKeyVolUp)}>
-            {t.adbToolsKeyVolUp}
-          </button>
-          <button type="button" className="ij-btn" disabled={isBusy} onClick={() => void handleKey("KEYCODE_VOLUME_DOWN", t.adbToolsKeyVolDown)}>
-            {t.adbToolsKeyVolDown}
-          </button>
-          <button type="button" className="ij-btn" disabled={isBusy} onClick={() => void handleOpenDevSettings()}>
-            {t.adbToolsKeyDevSettings}
           </button>
         </div>
       </div>

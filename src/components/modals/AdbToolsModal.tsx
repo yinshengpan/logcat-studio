@@ -20,6 +20,7 @@ export interface AdbToolsModalProps {
   devices: DeviceInfo[];
   initialSerial: string;
   aliases: PackageAliases;
+  droppedApk?: { path: string; nonce: number } | null;
   onFilterPackage: (pkg: string) => void;
   onOpenLogFile: (localPath: string) => Promise<void> | void;
   onOpenXlogFile: (localPath: string) => void;
@@ -31,6 +32,7 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
   devices,
   initialSerial,
   aliases,
+  droppedApk = null,
   onFilterPackage,
   onOpenLogFile,
   onOpenXlogFile,
@@ -52,6 +54,12 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
   });
   const [activeTab, setActiveTab] = useState<AdbToolsTabId>("apps");
   const [feedback, setFeedback] = useState<{ msg: string; isError: boolean } | null>(null);
+
+  // 拖入 .apk 文件时自动切到「应用管理」页
+  useEffect(() => {
+    if (!droppedApk?.path) return;
+    setActiveTab("apps");
+  }, [droppedApk]);
 
   useEffect(() => {
     if (onlineDevices.length === 0) {
@@ -88,9 +96,9 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
     () =>
       [
         { id: "apps" as const, label: t.adbToolsNavApps, icon: AppWindow },
+        { id: "explorer" as const, label: t.adbToolsNavExplorer, icon: FolderTree },
         { id: "device" as const, label: t.adbToolsNavDevice, icon: Cpu },
         { id: "actions" as const, label: t.adbToolsNavActions, icon: TerminalSquare },
-        { id: "explorer" as const, label: t.adbToolsNavExplorer, icon: FolderTree },
       ] as const,
     [
       t.adbToolsNavApps,
@@ -149,7 +157,7 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
         </div>
 
         <div className="settings-layout">
-          <aside className="settings-sidebar">
+          <aside className="settings-sidebar adb-tools-sidebar">
             <nav className="settings-nav-list" aria-label={t.adbToolsModalTitle}>
               {navItems.map((item) => {
                 const Icon = item.icon;
@@ -180,6 +188,7 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
                     t={t}
                     serial={selectedSerial}
                     aliases={aliases}
+                    droppedApk={droppedApk}
                     onFeedback={handleFeedback}
                     onFilterPackage={onFilterPackage}
                   />
@@ -203,7 +212,6 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
                   <AdbExplorerSection
                     t={t}
                     serial={selectedSerial}
-                    aliases={aliases}
                     onFeedback={handleFeedback}
                     onOpenLogFile={onOpenLogFile}
                     onOpenXlogFile={onOpenXlogFile}
@@ -222,7 +230,11 @@ export const AdbToolsModal: React.FC<AdbToolsModalProps> = ({
                 className={`adb-tools-feedback ${feedback.isError ? "error" : "ok"}`}
                 title={feedback.msg}
               >
-                {feedback.msg}
+                <span
+                  className={`adb-tools-feedback-dot ${feedback.isError ? "error" : "ok"}`}
+                  aria-hidden="true"
+                />
+                <span className="adb-tools-feedback-text">{feedback.msg}</span>
               </span>
             )}
           </div>

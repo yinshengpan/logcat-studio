@@ -1,29 +1,25 @@
 /**
- * @file ADB 工具箱 - 设备文件浏览器（Device Explorer）分区组件
- * 支持公共存储与 `run-as <debuggable-pkg>` 应用沙盒双模式浏览、面包屑与路径跳转、
- * 排序/过滤、受限文本预览、上传/下载/新建目录/删除确认，以及 `.log` / `.xlog` 一键联动。
+ * @file ADB 工具箱 - 设备文件浏览器（Android Studio Device Explorer 风格 TreeTable）
+ * 支持树形懒加载展开、透明 `run-as` 应用沙盒访问（展开 `/data/data/<pkg>` 自动启用）、
+ * 右键上下文菜单、键盘导航、受限只读文本预览及 `.log` / `.xlog` 一键联动。
  */
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
-  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
   Copy,
   Database,
-  Download,
-  Eye,
   File,
   FileCode2,
   FileKey2,
   FileText,
   Folder,
-  FolderPlus,
   Image,
-  KeyRound,
+  Loader2,
   RefreshCw,
-  ScrollText,
   Search,
-  Trash2,
-  Upload,
   X,
 } from "lucide-react";
 import {
@@ -33,10 +29,8 @@ import {
   adbFsPull,
   adbFsPush,
   adbFsReadPreview,
-  adbListPackages,
-  getForegroundPackage,
 } from "../../../api/tauri";
-import type { DeviceFileEntry, DeviceFilePreview, PackageAliases } from "../../../types";
+import type { DeviceFileEntry, DeviceFilePreview } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 import { copyText } from "../../../utils/clipboard";
 import { formatBytes } from "../../../utils/formatters";
@@ -45,21 +39,26 @@ import { ConfirmModal } from "../ConfirmModal";
 export interface AdbExplorerSectionProps {
   t: I18nMessages;
   serial: string;
-  aliases: PackageAliases;
   onFeedback: (msg: string, isError?: boolean) => void;
   onOpenLogFile: (localPath: string) => Promise<void> | void;
   onOpenXlogFile: (localPath: string) => void;
 }
 
-type SortKey = "name" | "size" | "modified";
+interface FlatTreeRow {
+  kind: "entry" | "status";
+  key: string;
+  depth: number;
+  entry?: DeviceFileEntry;
+  parentPath?: string;
+  statusText?: string;
+  isError?: boolean;
+}
 
-const PUBLIC_BOOKMARKS = [
-  { label: "/sdcard", path: "/sdcard" },
-  { label: "Download", path: "/sdcard/Download" },
-  { label: "/data/local/tmp", path: "/data/local/tmp" },
-] as const;
-
-const SANDBOX_SUBDIRS = ["files", "shared_prefs", "databases", "cache"] as const;
+interface ContextMenuState {
+  x: number;
+  y: number;
+  entry: DeviceFileEntry;
+}
 
 function getParentPath(path: string): string {
   const cleaned = path.replace(/\/+$/, "");
@@ -90,10 +89,21 @@ function isXlogFile(name: string): boolean {
   return getFileExt(name) === "xlog";
 }
 
+function isExpandable(entry: DeviceFileEntry): boolean {
+  return entry.isDir || (entry.isSymlink && Boolean(entry.linkTarget));
+}
+
 function renderEntryIcon(entry: DeviceFileEntry) {
-  if (entry.isDir) return <Folder size={13} strokeWidth={1.6} style={{ color: "var(--syn-name)", flexShrink: 0 }} aria-hidden="true" />;
+  if (entry.isDir) {
+    return <Folder size={13} strokeWidth={1.6} style={{ color: "var(--syn-name)", flexShrink: 0 }} aria-hidden="true" />;
+  }
+  if (entry.isSymlink) {
+    return <Folder size={13} strokeWidth={1.6} style={{ color: "var(--syn-regex)", flexShrink: 0 }} aria-hidden="true" />;
+  }
   const ext = getFileExt(entry.name);
-  if (ext === "xlog") return <FileKey2 size={13} strokeWidth={1.6} style={{ color: "var(--syn-alias)", flexShrink: 0 }} aria-hidden="true" />;
+  if (ext === "xlog") {
+    return <FileKey2 size={13} strokeWidth={1.6} style={{ color: "var(--syn-alias)", flexShrink: 0 }} aria-hidden="true" />;
+  }
   if (ext === "db" || ext === "sqlite" || ext === "sqlite3") {
     return <Database size={13} strokeWidth={1.6} style={{ color: "var(--syn-regex)", flexShrink: 0 }} aria-hidden="true" />;
   }
@@ -112,139 +122,213 @@ function renderEntryIcon(entry: DeviceFileEntry) {
 export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   t,
   serial,
-  aliases,
   onFeedback,
   onOpenLogFile,
   onOpenXlogFile,
 }) => {
-  const [runAsPkg, setRunAsPkg] = useState<string>("");
-  const [appPackages, setAppPackages] = useState<string[]>([]);
-  const [currentPath, setCurrentPath] = useState<string>("/sdcard");
-  const [pathInput, setPathInput] = useState<string>("/sdcard");
+  const [childrenByPath, setChildrenByPath] = useState<Record<string, DeviceFileEntry[]>>({});
+  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set(["/"]));
+  const [loadingPaths, setLoadingPaths] = useState<Set<string>>(() => new Set());
+  const [errorByPath, setErrorByPath] = useState<Record<string, string>>({});
+  const [selectedPath, setSelectedPath] = useState<string>("/");
   const [filterText, setFilterText] = useState("");
-  const [entries, setEntries] = useState<DeviceFileEntry[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
-  const [sortKey, setSortKey] = useState<SortKey>("name");
-  const [sortAsc, setSortAsc] = useState(true);
 
-  const [showMkdir, setShowMkdir] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement>(null);
+
+  const [mkdirParent, setMkdirParent] = useState<string | null>(null);
   const [mkdirName, setMkdirName] = useState("");
 
   const [preview, setPreview] = useState<DeviceFilePreview | null>(null);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeviceFileEntry | null>(null);
 
-  const minePatterns = useMemo(() => aliases.mine ?? [], [aliases]);
-
-  // 加载第三方应用列表供 run-as 沙盒模式快速选择（置顶前台应用与 mine 别名匹配项）
-  useEffect(() => {
-    if (!serial) return;
-    let cancelled = false;
-    Promise.all([
-      adbListPackages(serial, false).catch(() => [] as string[]),
-      getForegroundPackage(serial).catch(() => null),
-    ]).then(([pkgs, fg]) => {
-      if (cancelled) return;
-      const isMine = (p: string) =>
-        minePatterns.some((pat) => {
-          const clean = pat.trim();
-          return clean.endsWith("*") ? p.startsWith(clean.slice(0, -1)) : p === clean;
-        });
-      const sorted = [...pkgs].sort((a, b) => {
-        const aFg = a === fg ? 0 : 1;
-        const bFg = b === fg ? 0 : 1;
-        if (aFg !== bFg) return aFg - bFg;
-        const aMine = isMine(a) ? 0 : 1;
-        const bMine = isMine(b) ? 0 : 1;
-        if (aMine !== bMine) return aMine - bMine;
-        return a.localeCompare(b);
-      });
-      setAppPackages(sorted);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [serial, minePatterns]);
-
-  const loadDirectory = useCallback(
-    async (targetPath: string, pkg: string) => {
+  const loadFolder = useCallback(
+    async (targetPath: string) => {
       if (!serial) return;
-      setIsLoading(true);
+      setLoadingPaths((prev) => {
+        const next = new Set(prev);
+        next.add(targetPath);
+        return next;
+      });
+      setErrorByPath((prev) => {
+        if (!(targetPath in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[targetPath];
+        return copy;
+      });
       try {
-        const list = await adbFsList(serial, targetPath, pkg || null);
-        setEntries(list);
-        setCurrentPath(targetPath);
-        setPathInput(targetPath);
+        // 后端根据 `/data/data/<pkg>` 自动透明启用 `run-as`，无需前端显式切换模式
+        const list = await adbFsList(serial, targetPath, null);
+        setChildrenByPath((prev) => ({ ...prev, [targetPath]: list }));
       } catch (e) {
-        onFeedback(String(e), true);
+        const msg = String(e);
+        setErrorByPath((prev) => ({ ...prev, [targetPath]: msg }));
+        onFeedback(msg, true);
       } finally {
-        setIsLoading(false);
+        setLoadingPaths((prev) => {
+          const next = new Set(prev);
+          next.delete(targetPath);
+          return next;
+        });
       }
     },
     [serial, onFeedback]
   );
 
-  // 切换设备时重置回公共存储 /sdcard
+  // 切换设备时重置目录树并自动展开根目录 `/`
   useEffect(() => {
     if (!serial) return;
+    setChildrenByPath({});
+    setExpandedPaths(new Set(["/"]));
+    setErrorByPath({});
+    setSelectedPath("/");
     setPreview(null);
-    setRunAsPkg("");
-    void loadDirectory("/sdcard", "");
-  }, [serial, loadDirectory]);
+    setCtxMenu(null);
+    setMkdirParent(null);
+    void loadFolder("/");
+  }, [serial, loadFolder]);
 
-  const handleSelectRunAs = (pkg: string) => {
-    setRunAsPkg(pkg);
-    setPreview(null);
-    const nextPath = pkg ? `/data/data/${pkg}` : "/sdcard";
-    void loadDirectory(nextPath, pkg);
-  };
+  // 右键菜单外部点击与 Esc / 键盘导航
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const raf = window.requestAnimationFrame(() => {
+      ctxMenuRef.current
+        ?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')
+        ?.focus({ preventScroll: true });
+    });
+    const close = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setCtxMenu(null);
+      }
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [ctxMenu]);
 
-  const handleNavigate = (targetPath: string) => {
-    const clean = targetPath.trim();
-    if (!clean) return;
-    void loadDirectory(clean, runAsPkg);
-  };
-
-  const handleSort = (key: SortKey) => {
-    if (sortKey === key) {
-      setSortAsc((v) => !v);
-    } else {
-      setSortKey(key);
-      setSortAsc(key === "name");
+  const handleCtxMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(
+      e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')
+    );
+    if (items.length === 0) return;
+    const cur = items.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(cur + 1) % items.length].focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(cur - 1 + items.length) % items.length].focus();
+    } else if (e.key === "Enter" || e.key === " ") {
+      if (cur >= 0) {
+        e.preventDefault();
+        items[cur].click();
+      }
     }
   };
 
-  const visibleEntries = useMemo(() => {
-    const q = filterText.trim().toLowerCase();
-    const filtered = q ? entries.filter((e) => e.name.toLowerCase().includes(q)) : entries;
-    return [...filtered].sort((a, b) => {
-      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-      let cmp = 0;
-      if (sortKey === "name") {
-        cmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
-      } else if (sortKey === "size") {
-        cmp = a.size - b.size;
-      } else {
-        cmp = a.modified.localeCompare(b.modified);
-      }
-      return sortAsc ? cmp : -cmp;
-    });
-  }, [entries, filterText, sortKey, sortAsc]);
+  const toggleExpand = useCallback(
+    (entry: DeviceFileEntry) => {
+      if (!isExpandable(entry)) return;
+      const p = entry.path;
+      setExpandedPaths((prev) => {
+        const next = new Set(prev);
+        if (next.has(p)) {
+          next.delete(p);
+        } else {
+          next.add(p);
+          if (!(p in childrenByPath) && !loadingPaths.has(p)) {
+            void loadFolder(p);
+          }
+        }
+        return next;
+      });
+    },
+    [childrenByPath, loadingPaths, loadFolder]
+  );
 
-  const breadcrumbs = useMemo(() => {
-    const segs = currentPath.split("/").filter(Boolean);
-    return segs.map((seg, idx) => ({
-      label: seg,
-      path: "/" + segs.slice(0, idx + 1).join("/"),
-    }));
-  }, [currentPath]);
+  const flatRows = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    const out: FlatTreeRow[] = [];
+
+    const visit = (parentPath: string, depth: number) => {
+      if (loadingPaths.has(parentPath)) {
+        out.push({
+          kind: "status",
+          key: `loading:${parentPath}`,
+          depth,
+          parentPath,
+          statusText: t.explorerLoadingNode,
+        });
+        return;
+      }
+      const err = errorByPath[parentPath];
+      if (err) {
+        out.push({
+          kind: "status",
+          key: `err:${parentPath}`,
+          depth,
+          parentPath,
+          statusText: err,
+          isError: true,
+        });
+        return;
+      }
+      const list = childrenByPath[parentPath];
+      if (!list) return;
+      if (list.length === 0) {
+        out.push({
+          kind: "status",
+          key: `empty:${parentPath}`,
+          depth,
+          parentPath,
+          statusText: t.explorerEmptyDir,
+        });
+        return;
+      }
+      for (const entry of list) {
+        const matches = !q || entry.name.toLowerCase().includes(q) || entry.path.toLowerCase().includes(q);
+        const expanded = expandedPaths.has(entry.path);
+        if (q) {
+          // 过滤态下仅展示命中节点或已展开且含命中后代的目录
+          const childStart = out.length + 1;
+          if (matches) {
+            out.push({ kind: "entry", key: entry.path, depth, entry });
+            if (expanded) visit(entry.path, depth + 1);
+          } else if (expanded) {
+            const sub: FlatTreeRow[] = [];
+            const prevLen = out.length;
+            visit(entry.path, depth + 1);
+            if (out.length > prevLen) {
+              sub.push(...out.splice(prevLen));
+              out.push({ kind: "entry", key: entry.path, depth, entry }, ...sub);
+            }
+            void childStart;
+          }
+          continue;
+        }
+        out.push({ kind: "entry", key: entry.path, depth, entry });
+        if (expanded) visit(entry.path, depth + 1);
+      }
+    };
+
+    visit("/", 0);
+    return out;
+  }, [childrenByPath, expandedPaths, loadingPaths, errorByPath, filterText, t.explorerEmptyDir, t.explorerLoadingNode]);
 
   const handlePreview = async (entry: DeviceFileEntry) => {
-    if (!serial || entry.isDir) return;
+    if (!serial || isExpandable(entry)) return;
     setIsPreviewLoading(true);
     try {
-      const res = await adbFsReadPreview(serial, entry.path, runAsPkg || null);
+      const res = await adbFsReadPreview(serial, entry.path, null);
       setPreview(res);
     } catch (e) {
       onFeedback(String(e), true);
@@ -267,7 +351,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
         remotePath: entry.path,
         localPath: dst,
         isDir: entry.isDir,
-        runAsPkg: runAsPkg || null,
+        runAsPkg: null,
       });
       onFeedback(t.explorerSavedOk(dst), false);
     } catch (e) {
@@ -286,7 +370,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
         remotePath: entry.path,
         localPath: null,
         isDir: false,
-        runAsPkg: runAsPkg || null,
+        runAsPkg: null,
       });
       await onOpenLogFile(localPath);
     } catch (e) {
@@ -305,7 +389,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
         remotePath: entry.path,
         localPath: null,
         isDir: false,
-        runAsPkg: runAsPkg || null,
+        runAsPkg: null,
       });
       onOpenXlogFile(localPath);
     } catch (e) {
@@ -315,11 +399,11 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     }
   };
 
-  const handleUpload = async () => {
+  const handleUploadTo = async (targetDir: string) => {
     if (!serial) return;
     const picked = await openDialog({
       multiple: true,
-      title: t.explorerUploadBtn,
+      title: t.explorerUploadHere,
     });
     if (!picked) return;
     const paths = Array.isArray(picked) ? picked : [picked];
@@ -330,12 +414,13 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
         await adbFsPush({
           serial,
           localPath,
-          remoteDir: currentPath,
-          runAsPkg: runAsPkg || null,
+          remoteDir: targetDir,
+          runAsPkg: null,
         });
       }
       onFeedback(t.explorerUploadedOk(paths.length), false);
-      void loadDirectory(currentPath, runAsPkg);
+      setExpandedPaths((prev) => new Set(prev).add(targetDir));
+      void loadFolder(targetDir);
     } catch (e) {
       onFeedback(String(e), true);
     } finally {
@@ -344,15 +429,18 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   };
 
   const handleCreateDir = async () => {
+    if (!mkdirParent) return;
     const name = mkdirName.trim();
     if (!name || name.includes("/") || name === "." || name === "..") return;
     setIsBusy(true);
     try {
-      await adbFsMkdir(serial, joinPath(currentPath, name), runAsPkg || null);
-      setShowMkdir(false);
+      await adbFsMkdir(serial, joinPath(mkdirParent, name), null);
+      const targetParent = mkdirParent;
+      setMkdirParent(null);
       setMkdirName("");
+      setExpandedPaths((prev) => new Set(prev).add(targetParent));
       onFeedback(t.adbToolsDone, false);
-      void loadDirectory(currentPath, runAsPkg);
+      void loadFolder(targetParent);
     } catch (e) {
       onFeedback(String(e), true);
     } finally {
@@ -360,186 +448,99 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     }
   };
 
-  const handleEntryDoubleClick = (entry: DeviceFileEntry) => {
-    if (entry.isDir) {
-      handleNavigate(entry.path);
-    } else if (entry.isSymlink && entry.linkTarget) {
-      handleNavigate(entry.path);
-    } else {
-      void handlePreview(entry);
+  const handleTreeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const entryRows = flatRows.filter((r) => r.kind === "entry" && r.entry);
+    if (entryRows.length === 0) return;
+    const curIdx = entryRows.findIndex((r) => r.entry!.path === selectedPath);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      const next = entryRows[Math.min(entryRows.length - 1, curIdx + 1)];
+      if (next?.entry) setSelectedPath(next.entry.path);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      const prev = entryRows[Math.max(0, curIdx <= 0 ? 0 : curIdx - 1)];
+      if (prev?.entry) setSelectedPath(prev.entry.path);
+    } else if (e.key === "ArrowRight" && curIdx >= 0) {
+      const entry = entryRows[curIdx].entry!;
+      if (isExpandable(entry) && !expandedPaths.has(entry.path)) {
+        e.preventDefault();
+        toggleExpand(entry);
+      }
+    } else if (e.key === "ArrowLeft" && curIdx >= 0) {
+      const entry = entryRows[curIdx].entry!;
+      if (isExpandable(entry) && expandedPaths.has(entry.path)) {
+        e.preventDefault();
+        toggleExpand(entry);
+      } else {
+        const parent = getParentPath(entry.path);
+        if (parent) setSelectedPath(parent);
+      }
+    } else if (e.key === "Enter" && curIdx >= 0) {
+      e.preventDefault();
+      const entry = entryRows[curIdx].entry!;
+      if (isExpandable(entry)) toggleExpand(entry);
+      else void handlePreview(entry);
     }
   };
 
   return (
     <div className="adb-explorer-root">
-      <div className="settings-page-title">{t.adbToolsNavExplorer}</div>
+      {/* 极简单行工具栏（对齐 Android Studio Device Explorer） */}
+      <div className="adb-tree-toolbar">
+        <span className="settings-page-title" style={{ marginBottom: 0 }}>
+          {t.adbToolsNavExplorer}
+        </span>
 
-      {/* 顶部访问模式与快捷书签栏 */}
-      <div className="adb-explorer-bookmarks">
-        <div className="adb-explorer-chip-group">
-          {PUBLIC_BOOKMARKS.map((bm) => (
-            <button
-              key={bm.path}
-              type="button"
-              className={`ij-btn mono adb-explorer-chip ${!runAsPkg && currentPath === bm.path ? "primary" : ""}`}
-              onClick={() => {
-                setRunAsPkg("");
-                setPreview(null);
-                void loadDirectory(bm.path, "");
-              }}
-            >
-              {bm.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="adb-explorer-runas">
-          <span className="adb-tools-kv-label">{t.explorerRunAsLabel}</span>
-          <select
-            className="ij-select mono"
-            style={{ height: 24, maxWidth: 230, fontSize: 11.5 }}
-            aria-label={t.explorerRunAsLabel}
-            value={runAsPkg}
-            onChange={(e) => handleSelectRunAs(e.target.value)}
+        <div className="adb-tree-toolbar-actions">
+          <div className="adb-explorer-filter-wrap">
+            <Search size={12} strokeWidth={1.5} className="settings-search-icon" aria-hidden="true" />
+            <input
+              type="text"
+              className="ij-input settings-search-input"
+              style={{ height: 24, fontSize: 11.5 }}
+              placeholder={t.explorerFilterTreePlaceholder}
+              aria-label={t.explorerFilterTreePlaceholder}
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+            />
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.refresh}
+            aria-label={t.refresh}
+            disabled={loadingPaths.has("/")}
+            onClick={() => {
+              const target =
+                selectedPath && selectedPath in childrenByPath ? selectedPath : "/";
+              void loadFolder(target);
+            }}
           >
-            <option value="">{t.explorerRunAsNone}</option>
-            {appPackages.map((pkg) => (
-              <option key={pkg} value={pkg}>
-                {pkg}
-              </option>
-            ))}
-          </select>
+            <RefreshCw
+              size={13}
+              strokeWidth={1.5}
+              className={loadingPaths.size > 0 ? "spin-icon" : undefined}
+              aria-hidden="true"
+            />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.explorerCollapseAllTip}
+            aria-label={t.explorerCollapseAllTip}
+            onClick={() => setExpandedPaths(new Set(["/"]))}
+          >
+            <ChevronsDownUp size={13} strokeWidth={1.5} aria-hidden="true" />
+          </button>
         </div>
       </div>
 
-      {runAsPkg && (
-        <div className="adb-explorer-chip-group">
-          {SANDBOX_SUBDIRS.map((sub) => {
-            const subPath = `/data/data/${runAsPkg}/${sub}`;
-            return (
-              <button
-                key={sub}
-                type="button"
-                className={`ij-btn mono adb-explorer-chip ${currentPath === subPath ? "primary" : ""}`}
-                onClick={() => handleNavigate(subPath)}
-              >
-                {sub}/
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* 路径导航与工具栏 */}
-      <div className="adb-explorer-nav">
-        <button
-          type="button"
-          className="icon-btn"
-          title={t.explorerParentTip}
-          aria-label={t.explorerParentTip}
-          disabled={currentPath === "/" || isLoading}
-          onClick={() => handleNavigate(getParentPath(currentPath))}
-        >
-          <ArrowUp size={13} strokeWidth={1.6} aria-hidden="true" />
-        </button>
-
-        <input
-          type="text"
-          className="ij-input mono"
-          style={{ flex: 1, minWidth: 160, height: 26, fontSize: 11.5 }}
-          placeholder={t.explorerPathPlaceholder}
-          aria-label={t.explorerPathPlaceholder}
-          value={pathInput}
-          onChange={(e) => setPathInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-              e.preventDefault();
-              handleNavigate(pathInput);
-            }
-          }}
-        />
-
-        <div className="adb-explorer-filter-wrap">
-          <Search size={12} strokeWidth={1.5} className="settings-search-icon" aria-hidden="true" />
-          <input
-            type="text"
-            className="ij-input settings-search-input"
-            style={{ height: 26, fontSize: 11.5 }}
-            placeholder={t.explorerFilterPlaceholder}
-            aria-label={t.explorerFilterPlaceholder}
-            value={filterText}
-            onChange={(e) => setFilterText(e.target.value)}
-          />
-        </div>
-
-        <button
-          type="button"
-          className="icon-btn"
-          title={t.refresh}
-          aria-label={t.refresh}
-          disabled={isLoading}
-          onClick={() => void loadDirectory(currentPath, runAsPkg)}
-        >
-          <RefreshCw
-            size={13}
-            strokeWidth={1.5}
-            className={isLoading ? "spin-icon" : undefined}
-            aria-hidden="true"
-          />
-        </button>
-
-        <button
-          type="button"
-          className="ij-btn"
-          style={{ height: 26, fontSize: 11.5, padding: "0 8px" }}
-          disabled={isBusy}
-          onClick={() => void handleUpload()}
-        >
-          <Upload size={12} strokeWidth={1.5} aria-hidden="true" />
-          <span>{t.explorerUploadBtn}</span>
-        </button>
-
-        <button
-          type="button"
-          className="ij-btn"
-          style={{ height: 26, fontSize: 11.5, padding: "0 8px" }}
-          disabled={isBusy}
-          onClick={() => {
-            setShowMkdir((v) => !v);
-            setMkdirName("");
-          }}
-        >
-          <FolderPlus size={12} strokeWidth={1.5} aria-hidden="true" />
-          <span>{t.explorerMkdirBtn}</span>
-        </button>
-      </div>
-
-      {/* 面包屑 */}
-      <div className="adb-explorer-breadcrumbs mono">
-        <button
-          type="button"
-          className="adb-explorer-crumb"
-          onClick={() => handleNavigate("/")}
-        >
-          /
-        </button>
-        {breadcrumbs.map((b, idx) => (
-          <React.Fragment key={b.path}>
-            {idx > 0 && <span className="adb-explorer-crumb-sep">/</span>}
-            <button
-              type="button"
-              className="adb-explorer-crumb"
-              onClick={() => handleNavigate(b.path)}
-            >
-              {b.label}
-            </button>
-          </React.Fragment>
-        ))}
-      </div>
-
-      {/* 内联新建文件夹输入条 */}
-      {showMkdir && (
+      {/* 内联新建文件夹输入条（从右键菜单触发） */}
+      {mkdirParent && (
         <div className="adb-explorer-mkdir-bar">
+          <span className="mono adb-explorer-meta" style={{ flexShrink: 0 }}>
+            {mkdirParent === "/" ? "/" : `${mkdirParent}/`}
+          </span>
           <input
             type="text"
             autoFocus
@@ -554,7 +555,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                 void handleCreateDir();
               } else if (e.key === "Escape") {
                 e.stopPropagation();
-                setShowMkdir(false);
+                setMkdirParent(null);
               }
             }}
           />
@@ -571,156 +572,139 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
             type="button"
             className="ij-btn"
             style={{ height: 24, fontSize: 11, padding: "0 8px" }}
-            onClick={() => setShowMkdir(false)}
+            onClick={() => setMkdirParent(null)}
           >
             {t.cancel}
           </button>
         </div>
       )}
 
-      {/* 文件列表 */}
-      <div className="adb-explorer-table-wrap">
+      {/* 核心 TreeTable */}
+      <div
+        className="adb-tree-wrap"
+        tabIndex={0}
+        onKeyDown={handleTreeKeyDown}
+      >
         <table className="adb-explorer-table">
           <thead>
             <tr>
-              <th>
-                <button type="button" className="adb-explorer-th-btn" onClick={() => handleSort("name")}>
-                  {t.explorerColName}
-                  {sortKey === "name" ? (sortAsc ? " ↑" : " ↓") : ""}
-                </button>
-              </th>
+              <th>{t.explorerColName}</th>
               <th style={{ width: 92 }}>{t.explorerColPerms}</th>
-              <th style={{ width: 78, textAlign: "right" }}>
-                <button type="button" className="adb-explorer-th-btn" onClick={() => handleSort("size")}>
-                  {t.explorerColSize}
-                  {sortKey === "size" ? (sortAsc ? " ↑" : " ↓") : ""}
-                </button>
-              </th>
-              <th style={{ width: 120 }}>
-                <button type="button" className="adb-explorer-th-btn" onClick={() => handleSort("modified")}>
-                  {t.explorerColModified}
-                  {sortKey === "modified" ? (sortAsc ? " ↑" : " ↓") : ""}
-                </button>
-              </th>
-              <th style={{ width: 152 }} />
+              <th style={{ width: 122 }}>{t.explorerColModified}</th>
+              <th style={{ width: 78, textAlign: "right" }}>{t.explorerColSize}</th>
             </tr>
           </thead>
           <tbody>
-            {visibleEntries.length === 0 ? (
+            {flatRows.length === 0 ? (
               <tr>
-                <td colSpan={5} className="adb-tools-empty">
-                  {isLoading ? "..." : t.explorerEmptyDir}
+                <td colSpan={4} className="adb-tools-empty">
+                  {loadingPaths.has("/") ? t.explorerLoadingNode : t.explorerEmptyTree}
                 </td>
               </tr>
             ) : (
-              visibleEntries.map((entry) => (
-                <tr
-                  key={entry.path}
-                  className="adb-explorer-row"
-                  onDoubleClick={() => handleEntryDoubleClick(entry)}
-                >
-                  <td>
-                    <div className="adb-explorer-name-cell">
-                      {renderEntryIcon(entry)}
-                      <span
-                        className="mono adb-explorer-name"
-                        title={entry.linkTarget ? `${entry.path} -> ${entry.linkTarget}` : entry.path}
+              flatRows.map((row) => {
+                if (row.kind === "status") {
+                  return (
+                    <tr key={row.key} className="adb-tree-status-row">
+                      <td colSpan={4}>
+                        <div
+                          className={`adb-tree-status ${row.isError ? "error" : ""}`}
+                          style={{ paddingLeft: 10 + row.depth * 16 + 16 }}
+                        >
+                          {row.statusText}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                }
+                const entry = row.entry!;
+                const canExpand = isExpandable(entry);
+                const expanded = expandedPaths.has(entry.path);
+                const isLoadingNode = loadingPaths.has(entry.path);
+                const isSelected = selectedPath === entry.path;
+
+                return (
+                  <tr
+                    key={row.key}
+                    className={`adb-explorer-row ${isSelected ? "selected" : ""}`}
+                    onClick={() => setSelectedPath(entry.path)}
+                    onDoubleClick={() => {
+                      setSelectedPath(entry.path);
+                      if (canExpand) toggleExpand(entry);
+                      else void handlePreview(entry);
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setSelectedPath(entry.path);
+                      setCtxMenu({ x: e.clientX, y: e.clientY, entry });
+                    }}
+                  >
+                    <td>
+                      <div
+                        className="adb-tree-name-cell"
+                        style={{ paddingLeft: 4 + row.depth * 16 }}
                       >
-                        {entry.name}
-                        {entry.linkTarget && (
-                          <span className="adb-explorer-symlink"> → {entry.linkTarget}</span>
+                        {canExpand ? (
+                          <button
+                            type="button"
+                            className="adb-tree-chevron"
+                            tabIndex={-1}
+                            aria-label={entry.name}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedPath(entry.path);
+                              toggleExpand(entry);
+                            }}
+                          >
+                            {isLoadingNode ? (
+                              <Loader2 size={11} className="spin-icon" aria-hidden="true" />
+                            ) : expanded ? (
+                              <ChevronDown size={13} strokeWidth={1.6} aria-hidden="true" />
+                            ) : (
+                              <ChevronRight size={13} strokeWidth={1.6} aria-hidden="true" />
+                            )}
+                          </button>
+                        ) : (
+                          <span className="adb-tree-chevron-spacer" />
                         )}
-                      </span>
-                    </div>
-                  </td>
-                  <td className="mono adb-explorer-meta">{entry.permissions}</td>
-                  <td className="mono adb-explorer-meta" style={{ textAlign: "right" }}>
-                    {entry.isDir ? "-" : formatBytes(entry.size)}
-                  </td>
-                  <td className="mono adb-explorer-meta">{entry.modified}</td>
-                  <td>
-                    <div className="adb-explorer-row-actions">
-                      {!entry.isDir && (
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          style={{ width: 22, height: 22 }}
-                          title={t.explorerPreviewTip}
-                          aria-label={t.explorerPreviewTip}
-                          onClick={() => void handlePreview(entry)}
+                        {renderEntryIcon(entry)}
+                        <span
+                          className="mono adb-explorer-name"
+                          title={entry.linkTarget ? `${entry.path} → ${entry.linkTarget}` : entry.path}
                         >
-                          <Eye size={12} strokeWidth={1.5} aria-hidden="true" />
-                        </button>
-                      )}
-                      {!entry.isDir && isLogFile(entry.name) && (
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          style={{ width: 22, height: 22 }}
-                          title={t.explorerOpenLogTip}
-                          aria-label={t.explorerOpenLogTip}
-                          disabled={isBusy}
-                          onClick={() => void handleOpenInLogcat(entry)}
-                        >
-                          <ScrollText size={12} strokeWidth={1.5} aria-hidden="true" />
-                        </button>
-                      )}
-                      {!entry.isDir && isXlogFile(entry.name) && (
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          style={{ width: 22, height: 22 }}
-                          title={t.explorerOpenXlogTip}
-                          aria-label={t.explorerOpenXlogTip}
-                          disabled={isBusy}
-                          onClick={() => void handleOpenInXlog(entry)}
-                        >
-                          <KeyRound size={12} strokeWidth={1.5} aria-hidden="true" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        style={{ width: 22, height: 22 }}
-                        title={t.explorerDownloadTip}
-                        aria-label={t.explorerDownloadTip}
-                        disabled={isBusy || (Boolean(runAsPkg) && entry.isDir)}
-                        onClick={() => void handleDownload(entry)}
-                      >
-                        <Download size={12} strokeWidth={1.5} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        style={{ width: 22, height: 22 }}
-                        title={t.explorerCopyPathTip}
-                        aria-label={t.explorerCopyPathTip}
-                        onClick={() => {
-                          void copyText(entry.path);
-                          onFeedback(t.copiedBtn, false);
-                        }}
-                      >
-                        <Copy size={12} strokeWidth={1.5} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        style={{ width: 22, height: 22 }}
-                        title={t.explorerDeleteTip}
-                        aria-label={t.explorerDeleteTip}
-                        disabled={isBusy}
-                        onClick={() => setDeleteTarget(entry)}
-                      >
-                        <Trash2 size={12} strokeWidth={1.5} aria-hidden="true" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))
+                          {entry.name}
+                          {entry.linkTarget && (
+                            <span className="adb-explorer-symlink"> → {entry.linkTarget}</span>
+                          )}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="mono adb-explorer-meta">{entry.permissions}</td>
+                    <td className="mono adb-explorer-meta">{entry.modified || "-"}</td>
+                    <td className="mono adb-explorer-meta" style={{ textAlign: "right" }}>
+                      {entry.isDir || entry.isSymlink ? "" : formatBytes(entry.size)}
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
       </div>
+
+      {/* 底部当前选中路径条（点击即可复制） */}
+      <button
+        type="button"
+        className="adb-tree-path-bar mono"
+        title={t.explorerSelectedPathHint}
+        onClick={() => {
+          void copyText(selectedPath);
+          onFeedback(t.copiedBtn, false);
+        }}
+      >
+        <span className="adb-tree-path-text">{selectedPath}</span>
+        <Copy size={11} strokeWidth={1.5} aria-hidden="true" style={{ flexShrink: 0, opacity: 0.7 }} />
+      </button>
 
       {/* 内置受限文本预览区 */}
       {(preview || isPreviewLoading) && (
@@ -763,7 +747,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
             </div>
           </div>
           {isPreviewLoading ? (
-            <div className="adb-tools-empty">...</div>
+            <div className="adb-tools-empty">{t.explorerLoadingNode}</div>
           ) : preview?.isBinary ? (
             <div className="adb-tools-empty">{t.explorerPreviewBinary}</div>
           ) : (
@@ -771,6 +755,145 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
           )}
         </div>
       )}
+
+      {/* 右键上下文菜单（IDEA 风格） */}
+      {ctxMenu && (() => {
+        const entry = ctxMenu.entry;
+        const canExp = isExpandable(entry);
+        return (
+          <div
+            ref={ctxMenuRef}
+            role="menu"
+            tabIndex={-1}
+            className="popup-menu"
+            style={{
+              left: Math.min(ctxMenu.x, window.innerWidth - 210),
+              top: Math.min(ctxMenu.y, window.innerHeight - 250),
+              width: 200,
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            onKeyDown={handleCtxMenuKeyDown}
+          >
+            {canExp ? (
+              <>
+                <div
+                  role="menuitem"
+                  tabIndex={-1}
+                  className="popup-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    setExpandedPaths((prev) => new Set(prev).add(entry.path));
+                    void loadFolder(entry.path);
+                  }}
+                >
+                  {t.refresh}
+                </div>
+                <div
+                  role="menuitem"
+                  tabIndex={-1}
+                  className="popup-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    void handleUploadTo(entry.path);
+                  }}
+                >
+                  {t.explorerUploadHere}
+                </div>
+                <div
+                  role="menuitem"
+                  tabIndex={-1}
+                  className="popup-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    setMkdirParent(entry.path);
+                    setMkdirName("");
+                  }}
+                >
+                  {t.explorerNewFolderHere}
+                </div>
+                <div role="separator" className="popup-divider" />
+              </>
+            ) : (
+              <>
+                <div
+                  role="menuitem"
+                  tabIndex={-1}
+                  className="popup-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    void handlePreview(entry);
+                  }}
+                >
+                  {t.explorerPreviewTip}
+                </div>
+                {isLogFile(entry.name) && (
+                  <div
+                    role="menuitem"
+                    tabIndex={-1}
+                    className="popup-item"
+                    onClick={() => {
+                      setCtxMenu(null);
+                      void handleOpenInLogcat(entry);
+                    }}
+                  >
+                    {t.explorerOpenLogTip}
+                  </div>
+                )}
+                {isXlogFile(entry.name) && (
+                  <div
+                    role="menuitem"
+                    tabIndex={-1}
+                    className="popup-item"
+                    onClick={() => {
+                      setCtxMenu(null);
+                      void handleOpenInXlog(entry);
+                    }}
+                  >
+                    {t.explorerOpenXlogTip}
+                  </div>
+                )}
+                <div role="separator" className="popup-divider" />
+              </>
+            )}
+
+            <div
+              role="menuitem"
+              tabIndex={-1}
+              className="popup-item"
+              onClick={() => {
+                setCtxMenu(null);
+                void handleDownload(entry);
+              }}
+            >
+              {t.explorerDownloadTip}
+            </div>
+            <div
+              role="menuitem"
+              tabIndex={-1}
+              className="popup-item"
+              onClick={() => {
+                setCtxMenu(null);
+                void copyText(entry.path);
+                onFeedback(t.copiedBtn, false);
+              }}
+            >
+              {t.explorerCopyPathTip}
+            </div>
+            <div role="separator" className="popup-divider" />
+            <div
+              role="menuitem"
+              tabIndex={-1}
+              className="popup-item danger"
+              onClick={() => {
+                setCtxMenu(null);
+                setDeleteTarget(entry);
+              }}
+            >
+              {t.explorerDeleteTip}
+            </div>
+          </div>
+        );
+      })()}
 
       {deleteTarget && (
         <ConfirmModal
@@ -784,11 +907,11 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
             const target = deleteTarget;
             setDeleteTarget(null);
             setIsBusy(true);
-            adbFsDelete(serial, target.path, target.isDir, runAsPkg || null)
+            adbFsDelete(serial, target.path, target.isDir, null)
               .then(() => {
                 if (preview?.path === target.path) setPreview(null);
                 onFeedback(`${t.adbToolsDone}: ${target.name}`, false);
-                void loadDirectory(currentPath, runAsPkg);
+                void loadFolder(getParentPath(target.path));
               })
               .catch((e) => onFeedback(String(e), true))
               .finally(() => setIsBusy(false));

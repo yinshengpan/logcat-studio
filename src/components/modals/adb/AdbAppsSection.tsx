@@ -5,7 +5,21 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { Download, FolderOpen, RefreshCw, Search, Trash2, Upload } from "lucide-react";
+import {
+  Download,
+  ExternalLink,
+  Filter,
+  FolderOpen,
+  Play,
+  RefreshCw,
+  RotateCw,
+  Search,
+  ShieldCheck,
+  ShieldOff,
+  Square,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import {
   adbGetPackageInfo,
   adbInstallApk,
@@ -19,12 +33,14 @@ import {
 } from "../../../api/tauri";
 import type { AdbPackageInfo, PackageAliases } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
+import { copyText } from "../../../utils/clipboard";
 import { ConfirmModal } from "../ConfirmModal";
 
 export interface AdbAppsSectionProps {
   t: I18nMessages;
   serial: string;
   aliases: PackageAliases;
+  droppedApk?: { path: string; nonce: number } | null;
   onFeedback: (msg: string, isError?: boolean) => void;
   onFilterPackage: (pkg: string) => void;
 }
@@ -44,10 +60,17 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   t,
   serial,
   aliases,
+  droppedApk = null,
   onFeedback,
   onFilterPackage,
 }) => {
   const [apkPath, setApkPath] = useState("");
+
+  // 支持直接将本地 .apk 文件拖入窗口/弹窗自动填入安装输入框
+  useEffect(() => {
+    if (!droppedApk?.path) return;
+    setApkPath(droppedApk.path);
+  }, [droppedApk]);
   const [optReplace, setOptReplace] = useState(true);
   const [optDowngrade, setOptDowngrade] = useState(false);
   const [optGrant, setOptGrant] = useState(false);
@@ -231,7 +254,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
           </button>
         </div>
         <div className="adb-tools-inline-checks">
-          <label>
+          <label title={t.adbToolsOptReplaceTip}>
             <input
               type="checkbox"
               checked={optReplace}
@@ -239,7 +262,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
             />
             <span>{t.adbToolsOptReplace}</span>
           </label>
-          <label>
+          <label title={t.adbToolsOptDowngradeTip}>
             <input
               type="checkbox"
               checked={optDowngrade}
@@ -247,7 +270,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
             />
             <span>{t.adbToolsOptDowngrade}</span>
           </label>
-          <label>
+          <label title={t.adbToolsOptGrantTip}>
             <input
               type="checkbox"
               checked={optGrant}
@@ -362,13 +385,22 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
 
               <div className="adb-tools-kv-grid">
                 <span className="adb-tools-kv-label">{t.adbToolsPkgVersion}</span>
-                <span className="mono adb-tools-kv-val">
+                <button
+                  type="button"
+                  className="mono adb-tools-kv-copy"
+                  title={t.copyContent}
+                  onClick={() => {
+                    if (!pkgInfo) return;
+                    void copyText(`${pkgInfo.versionName || "-"} (${pkgInfo.versionCode || "-"})`);
+                    onFeedback(t.copiedBtn, false);
+                  }}
+                >
                   {isLoadingInfo
                     ? "..."
                     : pkgInfo
                     ? `${pkgInfo.versionName || "-"} (${pkgInfo.versionCode || "-"})`
                     : "-"}
-                </span>
+                </button>
                 <span className="adb-tools-kv-label">{t.adbToolsPkgSdk}</span>
                 <span className="mono adb-tools-kv-val">
                   {isLoadingInfo
@@ -378,136 +410,164 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
                     : "-"}
                 </span>
                 <span className="adb-tools-kv-label">{t.adbToolsPkgPath}</span>
-                <span
-                  className="mono adb-tools-kv-val"
+                <button
+                  type="button"
+                  className="mono adb-tools-kv-copy"
                   title={pkgInfo?.apkPath || undefined}
+                  onClick={() => {
+                    if (!pkgInfo?.apkPath) return;
+                    void copyText(pkgInfo.apkPath);
+                    onFeedback(t.copiedBtn, false);
+                  }}
                 >
                   {isLoadingInfo ? "..." : pkgInfo?.apkPath || "-"}
-                </span>
+                </button>
               </div>
 
-              <div className="adb-tools-action-grid">
-                <button
-                  type="button"
-                  className="ij-btn primary"
-                  disabled={busyAction !== null}
-                  onClick={() =>
-                    void runAppAction(t.adbToolsActLaunch, () =>
-                      adbQuickAction(serial, "launch_app", selectedPkg)
-                    )
-                  }
-                >
-                  {t.adbToolsActLaunch}
-                </button>
-                <button
-                  type="button"
-                  className="ij-btn"
-                  disabled={busyAction !== null}
-                  onClick={() =>
-                    void runAppAction(t.adbToolsActForceStop, () =>
-                      processDebugAction({
-                        serial,
-                        action: "force_stop",
-                        packageName: selectedPkg,
-                      })
-                    )
-                  }
-                >
-                  {t.adbToolsActForceStop}
-                </button>
-                <button
-                  type="button"
-                  className="ij-btn"
-                  disabled={busyAction !== null}
-                  onClick={() =>
-                    void runAppAction(t.adbToolsActRestart, () =>
-                      processDebugAction({
-                        serial,
-                        action: "restart",
-                        packageName: selectedPkg,
-                      })
-                    )
-                  }
-                >
-                  {t.adbToolsActRestart}
-                </button>
-                <button
-                  type="button"
-                  className="ij-btn"
-                  disabled={busyAction !== null}
-                  onClick={() => setConfirmState({ kind: "clear_data", pkg: selectedPkg })}
-                >
-                  {t.adbToolsActClearData}
-                </button>
-                <button
-                  type="button"
-                  className="ij-btn"
-                  disabled={busyAction !== null}
-                  onClick={() =>
-                    void runAppAction(t.adbToolsActGrantPerms, () =>
-                      processDebugAction({
-                        serial,
-                        action: "grant_permissions",
-                        packageName: selectedPkg,
-                      })
-                    )
-                  }
-                >
-                  {t.adbToolsActGrantPerms}
-                </button>
-                <button
-                  type="button"
-                  className="ij-btn"
-                  disabled={busyAction !== null}
-                  onClick={() =>
-                    void runAppAction(t.adbToolsActRevokePerms, () =>
-                      processDebugAction({
-                        serial,
-                        action: "revoke_permissions",
-                        packageName: selectedPkg,
-                      })
-                    )
-                  }
-                >
-                  {t.adbToolsActRevokePerms}
-                </button>
-                <button
-                  type="button"
-                  className="ij-btn"
-                  disabled={busyAction !== null}
-                  onClick={() =>
-                    void runAppAction(t.adbToolsActAppSettings, () =>
-                      adbOpenAppSettings(serial, selectedPkg)
-                    )
-                  }
-                >
-                  {t.adbToolsActAppSettings}
-                </button>
-                <button
-                  type="button"
-                  className="ij-btn"
-                  onClick={() => onFilterPackage(selectedPkg)}
-                >
-                  {t.adbToolsActFilterLogcat}
-                </button>
-                <button
-                  type="button"
-                  className="ij-btn"
-                  disabled={busyAction !== null}
-                  onClick={() => void handlePullApk()}
-                >
-                  <Download size={12} strokeWidth={1.5} aria-hidden="true" />
-                  <span>{t.adbToolsActPullApk}</span>
-                </button>
-                <button
-                  type="button"
-                  className="ij-btn danger"
-                  disabled={busyAction !== null}
-                  onClick={() => setConfirmState({ kind: "uninstall", pkg: selectedPkg })}
-                >
-                  <Trash2 size={12} strokeWidth={1.5} aria-hidden="true" />
-                  <span>{t.adbToolsActUninstall}</span>
-                </button>
+              <div className="adb-tools-action-group">
+                <span className="adb-tools-group-label">{t.adbToolsGroupRun}</span>
+                <div className="adb-tools-action-grid">
+                  <button
+                    type="button"
+                    className="ij-btn primary"
+                    disabled={busyAction !== null}
+                    onClick={() =>
+                      void runAppAction(t.adbToolsActLaunch, () =>
+                        adbQuickAction(serial, "launch_app", selectedPkg)
+                      )
+                    }
+                  >
+                    <Play size={12} strokeWidth={1.6} aria-hidden="true" />
+                    <span>{t.adbToolsActLaunch}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    disabled={busyAction !== null}
+                    onClick={() =>
+                      void runAppAction(t.adbToolsActRestart, () =>
+                        processDebugAction({
+                          serial,
+                          action: "restart",
+                          packageName: selectedPkg,
+                        })
+                      )
+                    }
+                  >
+                    <RotateCw size={12} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{t.adbToolsActRestart}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    disabled={busyAction !== null}
+                    onClick={() =>
+                      void runAppAction(t.adbToolsActForceStop, () =>
+                        processDebugAction({
+                          serial,
+                          action: "force_stop",
+                          packageName: selectedPkg,
+                        })
+                      )
+                    }
+                  >
+                    <Square size={11} strokeWidth={1.6} aria-hidden="true" />
+                    <span>{t.adbToolsActForceStop}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    onClick={() => onFilterPackage(selectedPkg)}
+                  >
+                    <Filter size={12} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{t.adbToolsActFilterLogcat}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="adb-tools-action-group">
+                <span className="adb-tools-group-label">{t.adbToolsGroupDebug}</span>
+                <div className="adb-tools-action-grid">
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    disabled={busyAction !== null}
+                    onClick={() =>
+                      void runAppAction(t.adbToolsActAppSettings, () =>
+                        adbOpenAppSettings(serial, selectedPkg)
+                      )
+                    }
+                  >
+                    <ExternalLink size={12} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{t.adbToolsActAppSettings}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    disabled={busyAction !== null}
+                    onClick={() => void handlePullApk()}
+                  >
+                    <Download size={12} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{t.adbToolsActPullApk}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    disabled={busyAction !== null}
+                    onClick={() =>
+                      void runAppAction(t.adbToolsActGrantPerms, () =>
+                        processDebugAction({
+                          serial,
+                          action: "grant_permissions",
+                          packageName: selectedPkg,
+                        })
+                      )
+                    }
+                  >
+                    <ShieldCheck size={12} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{t.adbToolsActGrantPerms}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    disabled={busyAction !== null}
+                    onClick={() =>
+                      void runAppAction(t.adbToolsActRevokePerms, () =>
+                        processDebugAction({
+                          serial,
+                          action: "revoke_permissions",
+                          packageName: selectedPkg,
+                        })
+                      )
+                    }
+                  >
+                    <ShieldOff size={12} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{t.adbToolsActRevokePerms}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="adb-tools-action-group adb-tools-danger-group">
+                <span className="adb-tools-group-label">{t.adbToolsGroupDanger}</span>
+                <div className="adb-tools-action-grid">
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    disabled={busyAction !== null}
+                    onClick={() => setConfirmState({ kind: "clear_data", pkg: selectedPkg })}
+                  >
+                    {t.adbToolsActClearData}
+                  </button>
+                  <button
+                    type="button"
+                    className="ij-btn danger"
+                    disabled={busyAction !== null}
+                    onClick={() => setConfirmState({ kind: "uninstall", pkg: selectedPkg })}
+                  >
+                    <Trash2 size={12} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{t.adbToolsActUninstall}</span>
+                  </button>
+                </div>
               </div>
             </>
           )}

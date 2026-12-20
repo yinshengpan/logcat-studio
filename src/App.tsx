@@ -165,6 +165,10 @@ export function App() {
   const [hasNewVersion, setHasNewVersion] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showAdbToolsModal, setShowAdbToolsModal] = useState(false);
+  const [adbToolsDroppedApk, setAdbToolsDroppedApk] = useState<{
+    path: string;
+    nonce: number;
+  } | null>(null);
   const [settingsInitialSection, setSettingsInitialSection] =
     useState<SettingsSectionId>("appearance");
   const [showWifiModal, setShowWifiModal] = useState(false);
@@ -625,6 +629,7 @@ export function App() {
     setShowGuideModal(false);
     setShowSettingsModal(false);
     setShowAdbToolsModal(false);
+    setAdbToolsDroppedApk(null);
     setShowWifiModal(false);
     setShowXlogModal(false);
     setXlogInitialTarget(null);
@@ -804,16 +809,23 @@ export function App() {
           setIsDraggingFile(false);
           const droppedPaths = ev.payload.paths;
           const xlogPaths: string[] = [];
+          const apkPaths: string[] = [];
           const logcatPaths: string[] = [];
           const unknownPaths: string[] = [];
           for (const p of droppedPaths) {
             if (/\.xlog$/i.test(p)) {
               xlogPaths.push(p);
+            } else if (/\.apk$/i.test(p)) {
+              apkPaths.push(p);
             } else if (/\.(logcat|json|txt|log)$/i.test(p)) {
               logcatPaths.push(p);
             } else {
               unknownPaths.push(p);
             }
+          }
+          if (apkPaths.length > 0) {
+            setAdbToolsDroppedApk({ path: apkPaths[0], nonce: Date.now() });
+            setShowAdbToolsModal(true);
           }
           let openedXlog = false;
           if (xlogPaths.length > 0) {
@@ -875,7 +887,10 @@ export function App() {
     setShowXlogModal(false);
     setXlogInitialTarget(null);
   }, []);
-  const handleCloseAdbTools = useCallback(() => setShowAdbToolsModal(false), []);
+  const handleCloseAdbTools = useCallback(() => {
+    setShowAdbToolsModal(false);
+    setAdbToolsDroppedApk(null);
+  }, []);
   const handleFilterPackageFromAdbTools = useCallback(
     (pkg: string) => {
       const pid = activePaneIdRef.current;
@@ -890,6 +905,7 @@ export function App() {
         });
       }
       setShowAdbToolsModal(false);
+      setAdbToolsDroppedApk(null);
     },
     [setPanes]
   );
@@ -912,6 +928,7 @@ export function App() {
         const [, serial, filterHint] = await importLogcatFile(localPath);
         createNewTab(serial, filterHint || "", undefined);
         setShowAdbToolsModal(false);
+        setAdbToolsDroppedApk(null);
       } catch (e) {
         showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
       }
@@ -920,6 +937,7 @@ export function App() {
   );
   const handleOpenDeviceXlogFile = useCallback((localPath: string) => {
     setShowAdbToolsModal(false);
+    setAdbToolsDroppedApk(null);
     setXlogInitialTarget({ path: localPath, nonce: Date.now() });
     setShowXlogModal(true);
   }, []);
@@ -1551,6 +1569,7 @@ export function App() {
             devices={devices}
             initialSerial={activePane?.deviceSerial || ""}
             aliases={aliases}
+            droppedApk={adbToolsDroppedApk}
             onFilterPackage={handleFilterPackageFromAdbTools}
             onOpenLogFile={handleOpenDeviceLogFile}
             onOpenXlogFile={handleOpenDeviceXlogFile}

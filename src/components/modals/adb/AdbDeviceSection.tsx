@@ -1,9 +1,10 @@
 /**
- * @file ADB 工具箱 - 设备概览、开发者开关与 HTTP 代理分区组件
+ * @file ADB 工具箱 - 调试开关、设备概览与 HTTP 代理分区组件
+ * 采用 IntelliJ IDEA 风格 Switch 拨动开关与清晰副标题，并在调试卡片右上角保留「开发者选项」快捷入口。
  */
 import React, { useCallback, useEffect, useState } from "react";
-import { Copy, RefreshCw } from "lucide-react";
-import { adbGetDeviceOverview, adbSetDevToggle } from "../../../api/tauri";
+import { Copy, RefreshCw, SlidersHorizontal } from "lucide-react";
+import { adbGetDeviceOverview, adbQuickAction, adbSetDevToggle } from "../../../api/tauri";
 import type { AdbDeviceOverview, AdbDevToggleKind } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 import { copyText } from "../../../utils/clipboard";
@@ -13,6 +14,32 @@ export interface AdbDeviceSectionProps {
   serial: string;
   onFeedback: (msg: string, isError?: boolean) => void;
 }
+
+interface SwitchRowProps {
+  label: string;
+  desc: string;
+  checked: boolean;
+  disabled: boolean;
+  onChange: (checked: boolean) => void;
+}
+
+const SwitchRow: React.FC<SwitchRowProps> = ({ label, desc, checked, disabled, onChange }) => (
+  <label className="adb-tools-toggle-row">
+    <div className="adb-tools-toggle-info">
+      <span className="adb-tools-toggle-label">{label}</span>
+      <span className="adb-tools-toggle-desc">{desc}</span>
+    </div>
+    <span className="ij-switch">
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span className="ij-switch-track" aria-hidden="true" />
+    </span>
+  </label>
+);
 
 export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
   t,
@@ -56,6 +83,19 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
     }
   };
 
+  const handleOpenDevSettings = async () => {
+    if (!serial) return;
+    setIsUpdating("dev_settings");
+    try {
+      await adbQuickAction(serial, "open_dev_settings");
+      onFeedback(t.adbToolsDone, false);
+    } catch (e) {
+      onFeedback(String(e), true);
+    } finally {
+      setIsUpdating(null);
+    }
+  };
+
   const handleCopyOverview = async () => {
     if (!overview) return;
     const battery =
@@ -81,11 +121,13 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
       : "-"
     : "-";
 
+  const activeProxy = overview?.httpProxy || "";
+
   return (
     <>
       <div className="settings-page-title">{t.adbToolsNavDevice}</div>
 
-      {/* 设备信息概览卡片 */}
+      {/* 设备信息紧凑概览卡片 */}
       <div className="adb-tools-card">
         <div className="adb-tools-card-header">
           <span className="adb-tools-card-title">{t.adbToolsOverviewTitle}</span>
@@ -117,80 +159,95 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
           </div>
         </div>
 
-        <div className="adb-tools-overview-grid">
-          <span className="adb-tools-kv-label">{t.adbToolsFieldModel}</span>
-          <span className="adb-tools-kv-val">
-            {overview ? `${overview.manufacturer ? `${overview.manufacturer} ` : ""}${overview.model || serial}` : "..."}
-          </span>
-          <span className="adb-tools-kv-label">{t.adbToolsFieldAndroid}</span>
-          <span className="mono adb-tools-kv-val">
-            {overview ? `${overview.androidVersion || "-"} (API ${overview.apiLevel || "-"})` : "..."}
-          </span>
-          <span className="adb-tools-kv-label">{t.adbToolsFieldAbi}</span>
-          <span className="mono adb-tools-kv-val">{overview?.abi || "-"}</span>
-          <span className="adb-tools-kv-label">{t.adbToolsFieldDisplay}</span>
-          <span className="mono adb-tools-kv-val">
-            {overview ? `${overview.resolution || "-"} / ${overview.density || "-"} dpi` : "..."}
-          </span>
-          <span className="adb-tools-kv-label">{t.adbToolsFieldIp}</span>
-          <span className="mono adb-tools-kv-val">{overview?.ipAddress || "-"}</span>
-          <span className="adb-tools-kv-label">{t.adbToolsFieldBattery}</span>
-          <span className="mono adb-tools-kv-val">{batteryText}</span>
-          <span className="adb-tools-kv-label">{t.adbToolsFieldStorage}</span>
-          <span className="mono adb-tools-kv-val">{overview?.storageSummary || "-"}</span>
+        <div className="adb-tools-overview-two-col">
+          <div className="adb-tools-kv-pair">
+            <span className="adb-tools-kv-label">{t.adbToolsFieldModel}</span>
+            <span className="adb-tools-kv-val">
+              {overview ? `${overview.manufacturer ? `${overview.manufacturer} ` : ""}${overview.model || serial}` : "..."}
+            </span>
+          </div>
+          <div className="adb-tools-kv-pair">
+            <span className="adb-tools-kv-label">{t.adbToolsFieldAndroid}</span>
+            <span className="mono adb-tools-kv-val">
+              {overview ? `${overview.androidVersion || "-"} (API ${overview.apiLevel || "-"})` : "..."}
+            </span>
+          </div>
+          <div className="adb-tools-kv-pair">
+            <span className="adb-tools-kv-label">{t.adbToolsFieldDisplay}</span>
+            <span className="mono adb-tools-kv-val">
+              {overview ? `${overview.resolution || "-"} / ${overview.density || "-"} dpi` : "..."}
+            </span>
+          </div>
+          <div className="adb-tools-kv-pair">
+            <span className="adb-tools-kv-label">{t.adbToolsFieldAbi}</span>
+            <span className="mono adb-tools-kv-val">{overview?.abi || "-"}</span>
+          </div>
+          <div className="adb-tools-kv-pair">
+            <span className="adb-tools-kv-label">{t.adbToolsFieldIp}</span>
+            <span className="mono adb-tools-kv-val">{overview?.ipAddress || "-"}</span>
+          </div>
+          <div className="adb-tools-kv-pair">
+            <span className="adb-tools-kv-label">{t.adbToolsFieldBattery}</span>
+            <span className="mono adb-tools-kv-val">{batteryText}</span>
+          </div>
+          <div className="adb-tools-kv-pair adb-tools-kv-span2">
+            <span className="adb-tools-kv-label">{t.adbToolsFieldStorage}</span>
+            <span className="mono adb-tools-kv-val">{overview?.storageSummary || "-"}</span>
+          </div>
         </div>
       </div>
 
-      {/* 高频开发者开关 */}
+      {/* 开发者调试开关（含右上角直达系统「开发者选项」快捷按钮） */}
       <div className="adb-tools-card">
-        <div className="adb-tools-card-title">{t.adbToolsTogglesTitle}</div>
+        <div className="adb-tools-card-header">
+          <span className="adb-tools-card-title">{t.adbToolsTogglesTitle}</span>
+          <button
+            type="button"
+            className="ij-btn"
+            style={{ height: 24, fontSize: 11, padding: "0 9px" }}
+            disabled={isUpdating !== null}
+            onClick={() => void handleOpenDevSettings()}
+          >
+            <SlidersHorizontal size={12} strokeWidth={1.6} aria-hidden="true" />
+            <span>{t.adbToolsKeyDevSettings}</span>
+          </button>
+        </div>
+
         <div className="adb-tools-toggle-list">
-          <label className="adb-tools-toggle-row">
-            <span>{t.adbToolsToggleLayout}</span>
-            <input
-              type="checkbox"
-              checked={Boolean(overview?.showLayoutBounds)}
-              disabled={isUpdating !== null || !overview}
-              onChange={(e) =>
-                void applyToggle("layout_bounds", e.target.checked ? "true" : "false")
-              }
-            />
-          </label>
-          <label className="adb-tools-toggle-row">
-            <span>{t.adbToolsToggleTouches}</span>
-            <input
-              type="checkbox"
-              checked={Boolean(overview?.showTouches)}
-              disabled={isUpdating !== null || !overview}
-              onChange={(e) =>
-                void applyToggle("show_touches", e.target.checked ? "1" : "0")
-              }
-            />
-          </label>
-          <label className="adb-tools-toggle-row">
-            <span>{t.adbToolsTogglePointer}</span>
-            <input
-              type="checkbox"
-              checked={Boolean(overview?.pointerLocation)}
-              disabled={isUpdating !== null || !overview}
-              onChange={(e) =>
-                void applyToggle("pointer_location", e.target.checked ? "1" : "0")
-              }
-            />
-          </label>
-          <label className="adb-tools-toggle-row">
-            <span>{t.adbToolsToggleStayAwake}</span>
-            <input
-              type="checkbox"
-              checked={Boolean(overview?.stayAwake)}
-              disabled={isUpdating !== null || !overview}
-              onChange={(e) =>
-                void applyToggle("stay_awake", e.target.checked ? "1" : "0")
-              }
-            />
-          </label>
+          <SwitchRow
+            label={t.adbToolsToggleLayout}
+            desc={t.adbToolsToggleLayoutDesc}
+            checked={Boolean(overview?.showLayoutBounds)}
+            disabled={isUpdating !== null || !overview}
+            onChange={(on) => void applyToggle("layout_bounds", on ? "true" : "false")}
+          />
+          <SwitchRow
+            label={t.adbToolsToggleTouches}
+            desc={t.adbToolsToggleTouchesDesc}
+            checked={Boolean(overview?.showTouches)}
+            disabled={isUpdating !== null || !overview}
+            onChange={(on) => void applyToggle("show_touches", on ? "1" : "0")}
+          />
+          <SwitchRow
+            label={t.adbToolsTogglePointer}
+            desc={t.adbToolsTogglePointerDesc}
+            checked={Boolean(overview?.pointerLocation)}
+            disabled={isUpdating !== null || !overview}
+            onChange={(on) => void applyToggle("pointer_location", on ? "1" : "0")}
+          />
+          <SwitchRow
+            label={t.adbToolsToggleStayAwake}
+            desc={t.adbToolsToggleStayAwakeDesc}
+            checked={Boolean(overview?.stayAwake)}
+            disabled={isUpdating !== null || !overview}
+            onChange={(on) => void applyToggle("stay_awake", on ? "1" : "0")}
+          />
+
           <div className="adb-tools-toggle-row">
-            <span>{t.adbToolsToggleOverdraw}</span>
+            <div className="adb-tools-toggle-info">
+              <span className="adb-tools-toggle-label">{t.adbToolsToggleOverdraw}</span>
+              <span className="adb-tools-toggle-desc">{t.adbToolsToggleOverdrawDesc}</span>
+            </div>
             <div className="ij-segmented" role="radiogroup" aria-label={t.adbToolsToggleOverdraw}>
               {(
                 [
@@ -217,8 +274,12 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
               })}
             </div>
           </div>
+
           <div className="adb-tools-toggle-row">
-            <span>{t.adbToolsToggleAnim}</span>
+            <div className="adb-tools-toggle-info">
+              <span className="adb-tools-toggle-label">{t.adbToolsToggleAnim}</span>
+              <span className="adb-tools-toggle-desc">{t.adbToolsToggleAnimDesc}</span>
+            </div>
             <div className="ij-segmented" role="radiogroup" aria-label={t.adbToolsToggleAnim}>
               {(["0", "0.5", "1"] as const).map((scale) => {
                 const cur = overview?.animatorScale || "1";
@@ -243,9 +304,14 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
         </div>
       </div>
 
-      {/* HTTP 代理设置 */}
+      {/* HTTP 抓包代理设置 */}
       <div className="adb-tools-card">
-        <div className="adb-tools-card-title">{t.adbToolsProxyTitle}</div>
+        <div className="adb-tools-card-header">
+          <span className="adb-tools-card-title">{t.adbToolsProxyTitle}</span>
+          <span className={`adb-tools-status-pill ${activeProxy ? "active" : ""}`}>
+            {activeProxy ? t.adbToolsProxyActive(activeProxy) : t.adbToolsProxyOff}
+          </span>
+        </div>
         <div style={{ display: "flex", gap: 6 }}>
           <input
             type="text"
@@ -274,7 +340,7 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
           <button
             type="button"
             className="ij-btn"
-            disabled={isUpdating !== null}
+            disabled={isUpdating !== null || !activeProxy}
             onClick={() => {
               setProxyInput("");
               void applyToggle("http_proxy", "", t.adbToolsProxyUpdated(""));
