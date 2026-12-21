@@ -410,7 +410,8 @@ pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
 /// 超出上限后继续排空至 EOF 以防管道阻塞导致死锁。
 pub async fn read_stream_capped<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> (Vec<u8>, bool) {
     let mut out = Vec::with_capacity(cap.min(64 * 1024));
-    let mut buf = [0u8; 16 * 1024];
+    // 改用堆缓冲，避免 async 状态机跨 .await 持有 16 KiB 栈数组导致 Windows 1 MB 默认线程栈溢出
+    let mut buf = vec![0u8; 16 * 1024];
     let mut truncated = false;
     loop {
         match reader.read(&mut buf).await {
@@ -1438,5 +1439,30 @@ wlan0: flags=4163<UP,BROADCAST,RUNNING> mtu 1500
     inet 10.12.34.56/24 scope global deprecated
 ";
         assert_eq!(parse_wlan_ip(only_vpn), None);
+    }
+
+    /// 确保关键 ADB 异步函数生成的 Future 保持小体积，防范 Windows 1 MB 主线程栈溢出。
+    #[test]
+    fn test_adb_async_futures_stay_small() {
+        let adb = Path::new("adb");
+        let args = ["devices"];
+        let f_raw = run_adb_raw_timeout(adb, &args, Duration::from_secs(1), 1024);
+        let f_bytes = run_adb_bytes_timeout(adb, &args, Duration::from_secs(1));
+        let f_props = fetch_device_props(adb, "emulator-5554");
+        assert!(
+            std::mem::size_of_val(&f_raw) < 8 * 1024,
+            "run_adb_raw_timeout future too large: {}",
+            std::mem::size_of_val(&f_raw)
+        );
+        assert!(
+            std::mem::size_of_val(&f_bytes) < 8 * 1024,
+            "run_adb_bytes_timeout future too large: {}",
+            std::mem::size_of_val(&f_bytes)
+        );
+        assert!(
+            std::mem::size_of_val(&f_props) < 8 * 1024,
+            "fetch_device_props future too large: {}",
+            std::mem::size_of_val(&f_props)
+        );
     }
 }

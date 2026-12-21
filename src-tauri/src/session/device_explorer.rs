@@ -841,7 +841,8 @@ async fn stream_preview_once(
 
     let read_res = tokio::time::timeout(Duration::from_secs(15), async {
         let mut buf = Vec::with_capacity(limit.min(64 * 1024));
-        let mut chunk = [0u8; 16 * 1024];
+        // 改用堆缓冲，避免 async 状态机跨 .await 持有 16 KiB 栈数组导致 Windows 1 MB 默认线程栈溢出
+        let mut chunk = vec![0u8; 16 * 1024];
         while buf.len() <= limit {
             let need = (limit + 1 - buf.len()).min(chunk.len());
             let n = stdout
@@ -1227,7 +1228,8 @@ async fn stream_pull_once(
 
     let copy_res = tokio::time::timeout(Duration::from_secs(120), async {
         let mut total = 0u64;
-        let mut buf = [0u8; 32 * 1024];
+        // 改用堆缓冲，避免 async 状态机跨 .await 持有 32 KiB 栈数组导致 Windows 1 MB 默认线程栈溢出
+        let mut buf = vec![0u8; 32 * 1024];
         loop {
             let n = stdout
                 .read(&mut buf)
@@ -1630,7 +1632,8 @@ pub async fn adb_fs_push(
         };
 
         let write_res = tokio::time::timeout(Duration::from_secs(120), async {
-            let mut buf = [0u8; 32 * 1024];
+            // 改用堆缓冲，避免 async 状态机跨 .await 持有 32 KiB 栈数组导致 Windows 1 MB 默认线程栈溢出
+            let mut buf = vec![0u8; 32 * 1024];
             loop {
                 let n = file
                     .read(&mut buf)

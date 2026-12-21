@@ -57,7 +57,8 @@ fn check_clipboard_binder_limit(text: &str, side: &str) -> Result<(), String> {
 /// 读取子进程管道并保留**末尾**最多 `cap` 字节（滑动窗口），避免 legacy PTY 回显占满头部缓冲挤掉尾部协议哨兵。
 async fn read_stream_tail_capped<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> Vec<u8> {
     let mut tail = Vec::with_capacity(cap.min(64 * 1024));
-    let mut buf = [0u8; 16 * 1024];
+    // 改用堆缓冲，避免 async 状态机跨 .await 持有 16 KiB 栈数组导致 Windows 1 MB 默认线程栈溢出
+    let mut buf = vec![0u8; 16 * 1024];
     loop {
         match reader.read(&mut buf).await {
             Ok(0) | Err(_) => break,

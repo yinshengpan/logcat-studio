@@ -179,10 +179,11 @@ pub async fn storage_list_app_files(
         let sem_c = Arc::clone(&sem);
         let serial_c = serial.clone();
         let pkg_c = pkg.clone();
-        async move {
+        // 装箱子 Future，避免 8 路 tokio::join! 将子状态机内联叠加到主命令 Future 栈帧
+        Box::pin(async move {
             let _permit = sem_c.acquire().await.ok();
             list_device_dir_internal(app_state, &serial_c, &dir, Some(pkg_c)).await
-        }
+        })
     };
 
     let ce_db_dir = format!("{ce_base}/databases");
@@ -879,5 +880,27 @@ pub async fn cleanup_storage_snapshots_async(state: &AppState) {
     };
     if !drained.is_empty() {
         let _ = tokio::task::spawn_blocking(move || drop(drained)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 确保存储检查器列目录 Future 保持小体积，防范 Windows 1 MB 默认线程栈溢出。
+    #[test]
+    fn test_storage_list_future_stays_small() {
+        let state = AppState::new();
+        let fut = list_device_dir_internal(
+            &state,
+            "emulator-5554",
+            "/data/data/com.example.app/databases",
+            Some("com.example.app".to_string()),
+        );
+        assert!(
+            std::mem::size_of_val(&fut) < 8 * 1024,
+            "list_device_dir_internal future too large: {}",
+            std::mem::size_of_val(&fut)
+        );
     }
 }
