@@ -829,9 +829,10 @@ pub async fn adb_fs_read_preview(
 fn build_atomic_part_path(target_path: &Path) -> PathBuf {
     let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
     parent.join(format!(
-        ".logcat_studio_pull_{}_{}.part",
+        ".logcat_studio_pull_{}_{}_{}.part",
         std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default(),
+        super::next_temp_seq()
     ))
 }
 
@@ -862,11 +863,42 @@ async fn probe_shell_t_binary_safe(adb: &Path, serial: &str) -> Option<bool> {
         adb,
         &["-s", serial, "shell", "-T", "printf 'A\\nB'"],
         Duration::from_secs(4),
-        64,
+        256,
     )
     .await
     {
-        Ok((status, out, _, _)) => Some(status.success() && out == b"A\nB"),
+        Ok((status, out, err, _)) => {
+            if status.success() && out == b"A\nB" {
+                return Some(true);
+            }
+            if out == b"A\r\nB" {
+                return Some(false);
+            }
+            let combined = format!(
+                "{} {}",
+                String::from_utf8_lossy(&out),
+                String::from_utf8_lossy(&err)
+            )
+            .to_ascii_lowercase();
+            // 仅在确认是 `-T` 不受支持或 legacy PTY 输出时缓存 `false`，避免离线/未授权等瞬态错误永久污染缓存
+            if combined.contains("device offline")
+                || combined.contains("device not found")
+                || combined.contains("no devices")
+                || combined.contains("unauthorized")
+                || combined.contains("still authorizing")
+                || combined.contains("closed")
+            {
+                return None;
+            }
+            if combined.contains("unknown option")
+                || combined.contains("invalid option")
+                || combined.contains("usage:")
+                || out.contains(&b'\r')
+            {
+                return Some(false);
+            }
+            None
+        }
         Err(_) => None,
     }
 }
@@ -898,10 +930,19 @@ async fn probe_readable_regular_file(
     run_as_target: Option<&RunAsTarget>,
 ) -> Result<(), String> {
     let quoted_path = shell_single_quote(norm_remote);
+    // 严格要求普通文件（`test -f`）且可读（`test -r`），拒绝 FIFO/socket/设备节点；
+    // `run-as` 下必须包裹 `sh -c '...'`，防止 `if` 作为可执行文件失败或被外层 shell 拆解。
     let probe_inner = format!(
-        "if test -r {quoted_path} && test ! -d {quoted_path}; then echo __LOGCAT_PULL_OK__; else echo __LOGCAT_PULL_ERR__; fi"
+        "if test -f {quoted_path} && test -r {quoted_path}; then echo __LOGCAT_PULL_OK__; else echo __LOGCAT_PULL_ERR__; fi"
     );
-    let probe_cmd = wrap_shell_cmd(probe_inner, run_as_target);
+    let probe_cmd = match run_as_target {
+        Some(target) => format!(
+            "{} sh -c {}",
+            run_as_prefix(target),
+            shell_single_quote(&probe_inner)
+        ),
+        None => probe_inner,
+    };
     let (st, out_bytes, err_bytes, _) = run_adb_raw_timeout(
         adb,
         &["-s", serial, "shell", &probe_cmd],
@@ -1170,16 +1211,15 @@ async fn direct_adb_pull(
                 seq
             ));
             let tmp_str = tmp_file.to_string_lossy().to_string();
-            if run_adb_capture_timeout(
+            if let Err(retry_err) = run_adb_capture_timeout(
                 adb,
                 &["-s", serial, "pull", norm_remote, &tmp_str],
                 Duration::from_secs(120),
             )
             .await
-            .is_err()
             {
                 let _ = tokio::fs::remove_file(&tmp_file).await;
-                return Err(first_err);
+                return Err(format!("{first_err} (ASCII fallback failed: {retry_err})"));
             }
             let dst = target_str.to_string();
             tokio::task::spawn_blocking(move || {

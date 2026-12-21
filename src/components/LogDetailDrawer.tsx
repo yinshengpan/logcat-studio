@@ -2,7 +2,7 @@
  * @file 单行日志详情检查器抽屉（LogDetailDrawer）
  * 展示选中日志条目的完整元信息与正文，支持原文 / 美化 JSON / R8 还原多视图切换与一键复制。
  */
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { isNoMappingError, retraceText } from "../api/tauri";
 import { Copy, Sparkles, X } from "lucide-react";
 import { LogEntry } from "../types";
@@ -48,6 +48,14 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
   const [tab, setTab] = useState<DetailTab>("raw");
   const [retracedText, setRetracedText] = useState<string | null>(null);
   const [retraceEntryId, setRetraceEntryId] = useState<number | null>(null);
+  const retraceSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const jsonPayload = useMemo(
     () => (entry ? extractFirstJsonPayload(entry.message) : null),
@@ -64,12 +72,16 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
 
   const handleRetrace = async () => {
     if (!entry) return;
+    const seq = ++retraceSeqRef.current;
+    const targetId = entry.id;
     try {
       const res = await retraceText(entry.message);
+      if (!mountedRef.current || retraceSeqRef.current !== seq) return;
       setRetracedText(res);
-      setRetraceEntryId(entry.id);
+      setRetraceEntryId(targetId);
       setTab("retrace");
     } catch (err) {
+      if (!mountedRef.current || retraceSeqRef.current !== seq) return;
       onShowToast(
         isNoMappingError(err)
           ? t.retraceNoMapping
@@ -147,18 +159,24 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
         <div className="crash-drawer-actions">
           {entry && (
             <button
+              type="button"
               className="icon-btn"
               title={t.ctxCopyMsg}
+              aria-label={t.ctxCopyMsg}
               onClick={async () => {
-                await copyText(displayContent).catch(() => {});
-                onShowToast(t.toastCopiedMsg);
+                try {
+                  await copyText(displayContent);
+                  onShowToast(t.toastCopiedMsg);
+                } catch (e) {
+                  onShowToast(t.toastActionFailed(String(e)));
+                }
               }}
             >
               <Copy size={13} />
             </button>
           )}
           {!embedded && (
-            <button className="icon-btn" title={t.close} onClick={onClose}>
+            <button type="button" className="icon-btn" title={t.close} aria-label={t.close} onClick={onClose}>
               <X size={14} strokeWidth={1.5} />
             </button>
           )}

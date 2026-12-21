@@ -47,7 +47,12 @@ pub(super) fn should_retry_ascii_temp_path(err: &str) -> bool {
         && !lower.contains("no devices")
         && !lower.contains("unauthorized")
         && !lower.contains("install_failed_")
+        && !lower.contains("install_parse_failed_")
         && !lower.contains("no space left")
+        && !lower.contains("no such file")
+        && !lower.contains("does not exist")
+        && !lower.contains("permission denied")
+        && !lower.contains("remote object")
         && !lower.contains("timed out")
 }
 

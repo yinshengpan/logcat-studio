@@ -282,6 +282,7 @@ pub fn run() {
                         }
                     })
                     .await;
+                    let mut aborted = Vec::new();
                     for mut h in handles {
                         let remaining =
                             deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -290,6 +291,20 @@ pub fn run() {
                         {
                             // 超时后显式终止仍在运行的 reader/tracker 任务，减少 Windows 退出残留孤儿 adb.exe 概率
                             h.abort();
+                            aborted.push(h);
+                        }
+                    }
+                    // 对已 abort 的任务给予极短收尾窗口（总计 50ms），让 kill_on_drop 尽量在进程退出前完成
+                    if !aborted.is_empty() {
+                        let abort_deadline =
+                            tokio::time::Instant::now() + std::time::Duration::from_millis(50);
+                        for mut h in aborted {
+                            let rem = abort_deadline
+                                .saturating_duration_since(tokio::time::Instant::now());
+                            if rem.is_zero() {
+                                break;
+                            }
+                            let _ = tokio::time::timeout(rem, &mut h).await;
                         }
                     }
                 });

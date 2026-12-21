@@ -264,7 +264,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
       setIsLoadingInfo(false);
       return;
     }
-    const cacheKey = `${serial}:${selectedPkg}`;
+    const cacheKey = `${serial}:${preferZh ? "zh" : "en"}:${selectedPkg}`;
     const cached = pkgInfoCacheRef.current.get(cacheKey);
     if (cached) {
       setPkgInfo(cached);
@@ -277,7 +277,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     setPkgInfo(null);
     adbGetPackageInfo(activeSerial, selectedPkg, preferZh)
       .then((info) => {
-        pkgInfoCacheRef.current.set(`${activeSerial}:${selectedPkg}`, info);
+        pkgInfoCacheRef.current.set(cacheKey, info);
         if (!cancelled && mountedRef.current && serialRef.current === activeSerial) {
           setPkgInfo(info);
         }

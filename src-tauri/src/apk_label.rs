@@ -312,8 +312,9 @@ fn score_arsc_config(config: &[u8], prefer_zh: bool) -> i32 {
     if imsi != 0 {
         score -= 5;
     }
+    // ResTable_config 偏移：orientation/touchscreen/density 在 [12..20]，screenLayout/uiMode/smallestScreenWidthDp 在 [28..32]
     let has_screen_or_ui_qualifier = (config.len() >= 20 && config[12..20].iter().any(|&b| b != 0))
-        || (config.len() >= 36 && (config[32] != 0 || config[34] != 0 || config[35] != 0));
+        || (config.len() >= 32 && config[28..32].iter().any(|&b| b != 0));
     if has_screen_or_ui_qualifier {
         score -= 15;
     }
@@ -706,7 +707,7 @@ mod tests {
         let mut zh_hans = build_type_chunk(0, *b"zh", [0, 0], 2, TYPE_STRING, false);
         zh_hans[56..60].copy_from_slice(b"Hans");
         let mut zh_cn_watch = build_type_chunk(0, *b"zh", *b"CN", 0x0104_0001, TYPE_REFERENCE, false);
-        zh_cn_watch[52] = 0x04; // UI_MODE_TYPE_WATCH
+        zh_cn_watch[49] = 0x04; // config[29] = uiMode = UI_MODE_TYPE_WATCH
         let arsc_script = build_arsc(&["Fallback", "繁體應用", "简体应用"], &[zh_hant, zh_hans, zh_cn_watch]);
         assert_eq!(
             resolve_arsc_string(&arsc_script, 0x7f01_0000, true).as_deref(),

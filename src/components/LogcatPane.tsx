@@ -7,7 +7,7 @@
  * 3. 状态横幅与查找：Cmd+F 页内查找栏、查询语法错误提示、USB 未授权/离线警告、流重连状态提示（`streamStatus`）；
  * 4. 查询同步与事件联动：采用单飞合并（single-flight coalescing）防抖/节流机制调用 `sync_pane_query`，并联动 `LogViewport` 与非模态 `CrashSummaryDrawer` 以及多窗格时间轴同步。
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   exportPaneLogs,
   findIndexByTimestamp,
@@ -466,40 +466,48 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     };
   }, [showFmtMenu, showIoMenu, showMappingMenu]);
 
-  // 菜单渲染后按真实 DOM 高度夹逼至视口范围内，防止最近记录较多时底部被裁切
+  // 菜单初次打开时基于整数 offsetWidth/offsetHeight 夹逼至视口（1px 容差防震荡），且仅聚焦一次
   const clampToolbarMenuToViewport = (
     el: HTMLDivElement | null,
     pos: { left: number; top: number } | null,
     setPos: React.Dispatch<React.SetStateAction<{ left: number; top: number } | null>>
   ) => {
     if (!el || !pos) return;
-    const rect = el.getBoundingClientRect();
     const pad = 8;
-    const nextLeft = Math.max(pad, Math.min(pos.left, window.innerWidth - rect.width - pad));
-    const nextTop = Math.max(pad, Math.min(pos.top, window.innerHeight - rect.height - pad));
-    if (nextLeft !== pos.left || nextTop !== pos.top) {
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    const nextLeft = Math.round(Math.max(pad, Math.min(pos.left, window.innerWidth - w - pad)));
+    const nextTop = Math.round(Math.max(pad, Math.min(pos.top, window.innerHeight - h - pad)));
+    if (Math.abs(nextLeft - pos.left) > 1 || Math.abs(nextTop - pos.top) > 1) {
       setPos({ left: nextLeft, top: nextTop });
     }
   };
 
+  useLayoutEffect(() => {
+    if (!showFmtMenu) return;
+    clampToolbarMenuToViewport(fmtMenuRef.current, fmtMenuPos, setFmtMenuPos);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showFmtMenu]);
+  useLayoutEffect(() => {
+    if (!showIoMenu) return;
+    clampToolbarMenuToViewport(ioMenuRef.current, ioMenuPos, setIoMenuPos);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showIoMenu]);
+  useLayoutEffect(() => {
+    if (!showMappingMenu) return;
+    clampToolbarMenuToViewport(mappingMenuRef.current, mappingMenuPos, setMappingMenuPos);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showMappingMenu]);
+
   useEffect(() => {
-    if (showFmtMenu && fmtMenuPos) {
-      clampToolbarMenuToViewport(fmtMenuRef.current, fmtMenuPos, setFmtMenuPos);
-      fmtMenuRef.current?.focus({ preventScroll: true });
-    }
-  }, [showFmtMenu, fmtMenuPos]);
+    if (showFmtMenu) fmtMenuRef.current?.focus({ preventScroll: true });
+  }, [showFmtMenu]);
   useEffect(() => {
-    if (showIoMenu && ioMenuPos) {
-      clampToolbarMenuToViewport(ioMenuRef.current, ioMenuPos, setIoMenuPos);
-      ioMenuRef.current?.focus({ preventScroll: true });
-    }
-  }, [showIoMenu, ioMenuPos]);
+    if (showIoMenu) ioMenuRef.current?.focus({ preventScroll: true });
+  }, [showIoMenu]);
   useEffect(() => {
-    if (showMappingMenu && mappingMenuPos) {
-      clampToolbarMenuToViewport(mappingMenuRef.current, mappingMenuPos, setMappingMenuPos);
-      mappingMenuRef.current?.focus({ preventScroll: true });
-    }
-  }, [showMappingMenu, mappingMenuPos]);
+    if (showMappingMenu) mappingMenuRef.current?.focus({ preventScroll: true });
+  }, [showMappingMenu]);
 
   const handleToolbarMenuKeyDown = (
     e: React.KeyboardEvent<HTMLDivElement>,

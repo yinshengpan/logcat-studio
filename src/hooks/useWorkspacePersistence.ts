@@ -184,11 +184,16 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
         // 忽略本地存储写入异常
       }
     };
-    const timer = window.setTimeout(persist, 400);
+    let flushed = false;
+    const timer = window.setTimeout(() => {
+      flushed = true;
+      persist();
+    }, 400);
     window.addEventListener("beforeunload", persist);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener("beforeunload", persist);
+      if (!flushed) persist();
     };
   }, [settings, aliases, history, foldRules, highlightRules, tabs, panes, activeTabId]);
 
@@ -242,8 +247,20 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
       if (parsed.favorites && parsed.favorites.length > 0) {
         setHistory((prev) => {
           const map = new Map(prev.map((h) => [h.query, h]));
+          const usedIds = new Set(prev.map((h) => h.id));
+          let seq = 0;
           for (const fav of parsed.favorites ?? []) {
-            map.set(fav.query, fav);
+            const existing = map.get(fav.query);
+            if (existing) {
+              map.set(fav.query, { ...existing, starred: fav.starred });
+              continue;
+            }
+            let safeId = fav.id;
+            while (!safeId || usedIds.has(safeId)) {
+              safeId = `fav_${Date.now()}_${seq++}`;
+            }
+            usedIds.add(safeId);
+            map.set(fav.query, { ...fav, id: safeId });
           }
           return Array.from(map.values()).slice(0, 60);
         });

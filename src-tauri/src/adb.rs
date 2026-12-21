@@ -480,12 +480,14 @@ pub async fn run_adb_raw_timeout(
     }
 }
 
-/// 异步执行带超时保护的 `adb` 子命令并捕获原始输出字节（超时自动终止子进程）。
+/// 异步执行带超时与输出上限保护的 `adb` 子命令并捕获原始输出字节（超时自动终止子进程）。
 pub async fn run_adb_bytes_timeout(
     adb_path: &Path,
     args: &[&str],
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
+    const MAX_STDOUT_BYTES: usize = 64 * 1024 * 1024;
+    const MAX_STDERR_BYTES: usize = 64 * 1024;
     let mut cmd = Command::new(adb_path);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -493,24 +495,50 @@ pub async fn run_adb_bytes_timeout(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     configure_background_command(&mut cmd);
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to run adb: {e}"))?;
-    let output = tokio::time::timeout(timeout, child.wait_with_output())
-        .await
-        .map_err(|_| format!("adb timed out after {}s", timeout.as_secs()))?
-        .map_err(|e| format!("Failed to run adb: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed to capture adb stdout".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "Failed to capture adb stderr".to_string())?;
+
+    let res = tokio::time::timeout(timeout, async {
+        let ((out_bytes, out_truncated), (err_bytes, _), wait_res) = tokio::join!(
+            read_stream_capped(stdout, MAX_STDOUT_BYTES),
+            read_stream_capped(stderr, MAX_STDERR_BYTES),
+            child.wait()
+        );
+        let status = wait_res.map_err(|e| format!("Failed to wait adb: {e}"))?;
+        Ok::<_, String>((status, out_bytes, err_bytes, out_truncated))
+    })
+    .await;
+
+    let (status, out_bytes, err_bytes, out_truncated) = match res {
+        Ok(inner) => inner?,
+        Err(_) => {
+            let _ = child.kill().await;
+            return Err(format!("adb timed out after {}s", timeout.as_secs()));
+        }
+    };
+    if out_truncated {
+        return Err("adb output exceeded maximum limit (64 MB)".to_string());
+    }
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&err_bytes).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out_bytes).trim().to_string();
         let detail = if stderr.is_empty() { stdout } else { stderr };
         return Err(if detail.is_empty() {
-            format!("adb exited with status {}", output.status)
+            format!("adb exited with status {}", status)
         } else {
             detail
         });
     }
-    Ok(output.stdout)
+    Ok(out_bytes)
 }
 
 /// 异步执行带超时保护的 `adb` 子命令并捕获标准输出文本。

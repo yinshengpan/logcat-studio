@@ -178,6 +178,13 @@ export const GlobalTooltip: React.FC = () => {
       }
     };
 
+    const observer = new MutationObserver(() => {
+      if (activeTarget && !document.body.contains(activeTarget)) {
+        hide();
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+
     document.addEventListener("pointerover", onPointerOver, true);
     document.addEventListener("pointerout", onPointerOut, true);
     document.addEventListener("pointerdown", hide, true);
@@ -188,6 +195,7 @@ export const GlobalTooltip: React.FC = () => {
 
     return () => {
       clearTimer();
+      observer.disconnect();
       restoreNativeTitle(activeTarget);
       document.removeEventListener("pointerover", onPointerOver, true);
       document.removeEventListener("pointerout", onPointerOut, true);

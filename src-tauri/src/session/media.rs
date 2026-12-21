@@ -20,6 +20,9 @@ pub async fn take_device_screenshot(
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
     let bytes = run_adb_bytes(&adb, &["-s", &serial, "exec-out", "screencap", "-p"]).await?;
+    if !bytes.starts_with(PNG_MAGIC) {
+        return Err("Screenshot capture failed (device returned non-PNG output, screen may be locked or protected)".to_string());
+    }
     Ok(format!("data:image/png;base64,{}", BASE64.encode(&bytes)))
 }
 

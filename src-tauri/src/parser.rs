@@ -315,23 +315,41 @@ impl LogcatStreamAssembler {
             return emitted;
         }
 
-        // 3. 普通正文行处理：空行先计数暂存，遇到后续非空行时再补回，确保消息内部的空行不丢失而末尾分隔空行被自然剔除
+        // 3. 普通正文行处理：空行先计数暂存，遇到后续非空行时再补回，确保消息内部的空行不丢失而末尾分隔空行被自然剔除；
+        // 对单条待提交消息体与连续空行施加 4 MiB 硬上限，防止异常输出击穿环形缓冲上限。
+        const MAX_PENDING_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
         if let Some(ref mut p) = self.pending {
             if line.is_empty() {
-                p.trailing_empty_lines += 1;
+                if p.message.len().saturating_add(p.trailing_empty_lines) < MAX_PENDING_MESSAGE_BYTES
+                {
+                    p.trailing_empty_lines += 1;
+                }
             } else {
-                for _ in 0..p.trailing_empty_lines {
+                let remaining = MAX_PENDING_MESSAGE_BYTES.saturating_sub(p.message.len());
+                let emit_newlines = p.trailing_empty_lines.min(remaining);
+                for _ in 0..emit_newlines {
                     if p.has_lines {
                         p.message.push('\n');
                     }
                     p.has_lines = true;
                 }
                 p.trailing_empty_lines = 0;
-                if p.has_lines {
-                    p.message.push('\n');
+                if p.message.len() < MAX_PENDING_MESSAGE_BYTES {
+                    if p.has_lines {
+                        p.message.push('\n');
+                    }
+                    let budget = MAX_PENDING_MESSAGE_BYTES.saturating_sub(p.message.len());
+                    if line.len() <= budget {
+                        p.message.push_str(line);
+                    } else {
+                        let mut end = budget;
+                        while end > 0 && !line.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        p.message.push_str(&line[..end]);
+                    }
+                    p.has_lines = true;
                 }
-                p.message.push_str(line);
-                p.has_lines = true;
             }
         }
         None

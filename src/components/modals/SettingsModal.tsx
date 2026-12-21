@@ -429,6 +429,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 t={t}
                 draft={draft}
                 setDraft={setDraft}
+                modalRef={cardRef}
                 onRecordingChange={handleKeymapRecordingChange}
               />
             )}

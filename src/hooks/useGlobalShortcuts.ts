@@ -63,7 +63,8 @@ export function useGlobalShortcuts({
         (meta && !e.altKey && keyLower === "g");
       if (isReloadOrPrint || isFindOrCaret) {
         e.preventDefault();
-        if (e.key === "F5") {
+        // 仅裸 F5 早退，保留带修饰键的 F5 自定义绑定与 isReservedShortcut 对称
+        if (e.key === "F5" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
           return;
         }
       }

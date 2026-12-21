@@ -61,6 +61,8 @@ pub async fn set_adb_path(
         *guard = path.filter(|s| !s.trim().is_empty());
     }
     state.invalidate_adb_cache().await;
+    // 无条件清空 shell -T 能力缓存，兼容同路径原地升级 adb 可执行文件
+    state.shell_t_cache.lock().await.clear();
     let new_info = state.get_adb_info().await;
     let new_resolved = new_info.as_ref().map(|r| r.path.clone());
 
@@ -132,9 +134,16 @@ pub async fn list_connected_devices(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<DeviceInfo>, String> {
     let mut devs = if let Some(adb) = state.get_adb_path().await {
-        list_devices_cached(&adb, &state.prop_cache)
+        let live = list_devices_cached(&adb, &state.prop_cache)
             .await
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let active_serials: HashSet<String> = live.iter().map(|d| d.serial.clone()).collect();
+        state
+            .shell_t_cache
+            .lock()
+            .await
+            .retain(|(_, s), _| active_serials.contains(s));
+        live
     } else {
         Vec::new()
     };
@@ -263,7 +272,9 @@ pub async fn clear_stream_buffer(
     };
     if let Some(pid) = pane_id {
         let mut caches = state.pane_caches.lock().await;
-        if let Some(cache) = caches.get_mut(&pid) {
+        if let Some(cache) = caches.get_mut(&pid)
+            && cache.stream_key == stream_key
+        {
             cache.min_entry_id = next_id;
             cache.max_entry_id = None;
             cache.matched_ids.clear();

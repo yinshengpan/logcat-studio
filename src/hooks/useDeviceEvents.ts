@@ -46,6 +46,15 @@ export function useDeviceEvents({
   devicesRef.current = devices;
   const panesRef = useRef(panes);
   panesRef.current = panes;
+  const mountedRef = useRef(true);
+  const pushSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // 同步自定义 ADB 路径并获取实际生效路径与来源
   useEffect(() => {
@@ -79,6 +88,7 @@ export function useDeviceEvents({
     const unlisten = onDevicesChanged((list) => {
       if (cancelled) return;
       receivedPush = true;
+      pushSeqRef.current += 1;
       setDevices(list);
       setDevicesLoaded(true);
     });
@@ -127,8 +137,13 @@ export function useDeviceEvents({
   }, [devices, devicesLoaded, setPanes, setPaneStats]);
 
   const handleRefreshDevices = useCallback(async () => {
+    const reqSeq = ++refreshSeqRef.current;
+    const seenPush = pushSeqRef.current;
     try {
       const list = await listConnectedDevices();
+      if (!mountedRef.current || reqSeq !== refreshSeqRef.current || pushSeqRef.current !== seenPush) {
+        return devicesRef.current;
+      }
       setDevices(list);
       setDevicesLoaded(true);
       return list;
@@ -139,13 +154,18 @@ export function useDeviceEvents({
 
   const handleSelectWifiDevice = useCallback(
     async (serial: string) => {
+      const reqSeq = ++refreshSeqRef.current;
+      const seenPush = pushSeqRef.current;
       try {
         const list = await listConnectedDevices();
-        setDevices(list);
-        setDevicesLoaded(true);
+        if (mountedRef.current && reqSeq === refreshSeqRef.current && pushSeqRef.current === seenPush) {
+          setDevices(list);
+          setDevicesLoaded(true);
+        }
       } catch {
         // 忽略刷新异常，仍尝试切换目标序列号
       }
+      if (!mountedRef.current) return;
       const pid = activePaneIdRef.current;
       if (pid) {
         updatePane(pid, {

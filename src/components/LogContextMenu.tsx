@@ -10,6 +10,7 @@ import type { I18nMessages } from "../i18n";
 import { formatLogEntryAsText } from "../utils/formatters";
 import { setPackageFilterQuery } from "../utils/querySyntax";
 import { copyText } from "../utils/clipboard";
+import { getModalStackSize } from "../hooks/useFocusTrap";
 
 /** 右键上下文菜单定位及关联日志行信息 */
 export interface ContextMenuState {
@@ -88,6 +89,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
     };
     const onWinKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
+      if (getModalStackSize() > 0) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -484,8 +486,9 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
         tabIndex={-1}
         className="popup-item"
         onClick={() => {
-          copyText(entry.message).catch(() => {});
-          onShowToast(t.toastCopiedMsg);
+          copyText(entry.message)
+            .then(() => onShowToast(t.toastCopiedMsg))
+            .catch((e) => onShowToast(t.toastActionFailed(String(e))));
           closeAndRestoreFocus();
         }}
       >
@@ -496,8 +499,9 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
         tabIndex={-1}
         className="popup-item"
         onClick={() => {
-          copyText(formatLogEntryAsText(entry, formatting)).catch(() => {});
-          onShowToast(t.toastCopiedLine);
+          copyText(formatLogEntryAsText(entry, formatting))
+            .then(() => onShowToast(t.toastCopiedLine))
+            .catch((e) => onShowToast(t.toastActionFailed(String(e))));
           closeAndRestoreFocus();
         }}
       >

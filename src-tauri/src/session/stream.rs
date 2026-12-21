@@ -109,13 +109,16 @@ pub async fn ensure_stream_started(
     let refresh_pids = store.refresh_pids.clone();
     let store_arc = Arc::new(Mutex::new(store));
 
-    // 严格保持 `streams -> StreamStore` 锁序：在持有 `streams` 锁期间完成非阻塞 spawn 并写回句柄，
-    // 防止并发 `restart_device_stream` / `set_adb_path` / `RunEvent::Exit` 读到 None 句柄而遗漏旧任务。
+    // 严格保持 `streams -> StreamStore` 锁序且不在持有 `streams` 锁期间执行 `.await`：
+    // 在 spawn 前先同步锁定新建且尚未共享的 `store_arc`，写入句柄释放锁后再插入 `streams`。
     let mut streams = state.streams.lock().await;
     // 二次检查：防止并发调用在释放首次锁期间重复创建同一路流。
     if streams.contains_key(&stream_key) {
         return Ok(stream_key);
     }
+    let mut guard = store_arc
+        .try_lock()
+        .map_err(|_| "Internal error: fresh stream store unexpectedly locked".to_string())?;
     let reader_handle = spawn_logcat_reader(
         app.clone(),
         adb_path.clone(),
@@ -134,11 +137,9 @@ pub async fn ensure_stream_started(
         refresh_pids,
         cancel_rx,
     );
-    {
-        let mut guard = store_arc.lock().await;
-        guard.reader_handle = Some(reader_handle);
-        guard.tracker_handle = Some(tracker_handle);
-    }
+    guard.reader_handle = Some(reader_handle);
+    guard.tracker_handle = Some(tracker_handle);
+    drop(guard);
     streams.insert(stream_key.clone(), store_arc);
 
     Ok(stream_key)

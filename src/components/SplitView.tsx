@@ -59,12 +59,14 @@ export const SplitView: React.FC<SplitViewProps> = ({
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("blur", onUp);
       dragCleanupRef.current = null;
     };
     dragCleanupRef.current = onUp;
 
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
+    window.addEventListener("blur", onUp);
   };
 
   return (

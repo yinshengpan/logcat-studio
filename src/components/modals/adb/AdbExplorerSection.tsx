@@ -172,6 +172,8 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   loadingPathsRef.current = loadingPaths;
   const expandedPathsRef = useRef(expandedPaths);
   expandedPathsRef.current = expandedPaths;
+  const onFeedbackRef = useRef(onFeedback);
+  onFeedbackRef.current = onFeedback;
 
   // 收起停靠面板时自动关闭 Portal 右键菜单与删除确认弹窗前的残留浮层
   useEffect(() => {
@@ -255,7 +257,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
             return next;
           });
         }
-        onFeedback(msg, true);
+        onFeedbackRef.current(msg, true);
       } finally {
         if (serialEpochRef.current === epoch && folderReqSeqRef.current.get(targetPath) === seq) {
           setLoadingPaths((prev) => {
@@ -266,7 +268,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
         }
       }
     },
-    [serial, onFeedback]
+    [serial]
   );
 
   // 切换设备时递增世代号、重置所有瞬态状态并自动展开根目录 `/`
@@ -1170,12 +1172,12 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                   next.add("/");
                   return next;
                 });
-                if (preview && matchesPathOrChild(preview.path, target.path)) {
-                  setPreview(null);
-                }
-                if (mkdirParent && matchesPathOrChild(mkdirParent, target.path)) {
-                  setMkdirParent(null);
-                }
+                setPreview((cur) =>
+                  cur && matchesPathOrChild(cur.path, target.path) ? null : cur
+                );
+                setMkdirParent((cur) =>
+                  cur && matchesPathOrChild(cur, target.path) ? null : cur
+                );
                 const parent = getParentPath(target.path);
                 setSelectedPath((cur) => (matchesPathOrChild(cur, target.path) ? parent : cur));
                 onFeedback(`${t.adbToolsDone}: ${target.name}`, false);

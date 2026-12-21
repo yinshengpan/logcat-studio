@@ -58,11 +58,13 @@ export const BottomToolWindow: React.FC<BottomToolWindowProps> = ({
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("blur", onUp);
       resizeCleanupRef.current = null;
     };
     resizeCleanupRef.current = onUp;
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
+    window.addEventListener("blur", onUp);
   };
 
   return (

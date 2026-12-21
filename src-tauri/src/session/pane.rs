@@ -160,7 +160,27 @@ pub async fn sync_pane_query(
         let should_prune = !cache.stream_key.is_empty()
             && !cache.stream_key.starts_with("offline://")
             && cache.stream_key != stream_key;
-        // 仅在预期触发大缓冲区全量重建时调用 `block_in_place`，高频小增量刷新保持零额外开销
+        // 仅在预期触发大缓冲区全量重建、折叠重分组或 `age:` 过期重算时调用 `block_in_place`
+        let fold_rules_changed = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            if let Some(ref rules) = fold_rules {
+                for r in rules {
+                    r.id.hash(&mut hasher);
+                    r.kind.hash(&mut hasher);
+                    r.pattern.hash(&mut hasher);
+                    r.enabled.hash(&mut hasher);
+                }
+            }
+            if let Some(ref exp) = expanded_fold_ids {
+                let mut sorted = exp.clone();
+                sorted.sort_unstable();
+                sorted.hash(&mut hasher);
+            }
+            !cache.folds_initialized || cache.fold_sig != hasher.finish()
+        };
+        let age_reeval_due = cache.last_age_eval_sec != now_sec
+            && cache.compiled.as_ref().is_some_and(|c| c.has_age_filter);
         let likely_full_rebuild = store.entries.len() >= HEAVY_SCAN_THRESHOLD
             && (cache.stream_key != stream_key
                 || cache.query_str != query
@@ -169,7 +189,8 @@ pub async fn sync_pane_query(
                 || cache.max_entry_id != max_entry_id
                 || cache.aliases_version != aliases_ver
                 || cache.backfill_version != store.backfill_version
-                || !cache.folds_initialized);
+                || fold_rules_changed
+                || age_reeval_due);
         let run_eval = || {
             evaluate_pane(
                 cache,

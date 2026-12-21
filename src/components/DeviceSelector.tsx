@@ -7,6 +7,7 @@ import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "reac
 import { createPortal } from "react-dom";
 import { ChevronDown, FileText, Monitor, Smartphone, Wifi, X } from "lucide-react";
 import { DeviceInfo } from "../types";
+import { getModalStackSize } from "../hooks/useFocusTrap";
 import { I18nMessages } from "../i18n";
 
 interface DeviceSelectorProps {
@@ -141,6 +142,7 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
+      if (getModalStackSize() > 0) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();

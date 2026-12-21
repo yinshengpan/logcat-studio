@@ -12,6 +12,7 @@ import {
   PackageAliases,
 } from "../types";
 import { I18nMessages } from "../i18n";
+import { getModalStackSize } from "../hooks/useFocusTrap";
 import { DEFAULT_KEYMAP, matchesShortcut } from "../utils/keymap";
 import {
   AutocompleteItem,
@@ -286,6 +287,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
     if (!showHistory) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || isComposingRef.current) return;
+      if (getModalStackSize() > 0) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();

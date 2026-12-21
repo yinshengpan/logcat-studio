@@ -135,5 +135,11 @@ describe("querySyntax: quick levels and Wi-Fi serial", () => {
     expect(setPackageFilterQuery("package:us level:warn", "com.demo.app")).toBe(
       "package:com.demo.app level:warn"
     );
+    // 紧邻括号 / 逻辑运算符时应正确替换并清理悬空运算符
+    expect(applyQuickLevelQuery("(level:error | tag:Foo)", "warn")).toBe("(tag:Foo) level:warn");
+    expect(applyQuickLevelQuery("tag:Foo&level:warn", "all")).toBe("tag:Foo");
+    expect(togglePackageAliasQuery("(package:mine)", "mine")).toBe("");
+    expect(togglePackageAliasQuery("package:a | level:error", "us")).toBe("package:us level:error");
+    expect(togglePackageAliasQuery("package:mine&tag:Foo", "mine")).toBe("tag:Foo");
   });
 });

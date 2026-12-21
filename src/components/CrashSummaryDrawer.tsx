@@ -119,24 +119,28 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
           {!embedded && <span className="crash-drawer-title">{t.crashSummaryTitle(counts.total)}</span>}
           <div className="crash-filter-tabs">
             <button
+              type="button"
               className={`crash-filter-tab ${filterKind === "all" ? "active" : ""}`}
               onClick={() => setFilterKind("all")}
             >
               {t.crashFilterAll} ({counts.total})
             </button>
             <button
+              type="button"
               className={`crash-filter-tab ${filterKind === "java_crash" ? "active" : ""}`}
               onClick={() => setFilterKind("java_crash")}
             >
               {t.crashKindJava} ({counts.java})
             </button>
             <button
+              type="button"
               className={`crash-filter-tab ${filterKind === "native_crash" ? "active" : ""}`}
               onClick={() => setFilterKind("native_crash")}
             >
               {t.crashKindNative} ({counts.native})
             </button>
             <button
+              type="button"
               className={`crash-filter-tab ${filterKind === "anr" ? "active" : ""}`}
               onClick={() => setFilterKind("anr")}
             >
@@ -147,6 +151,7 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
 
         <div className="crash-drawer-actions">
           <button
+            type="button"
             className="ij-btn"
             style={{ height: 22, fontSize: 11, padding: "0 8px" }}
             onClick={() => setNewestFirst((v) => !v)}
@@ -154,7 +159,7 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
             {newestFirst ? t.crashSortNewest : t.crashSortOldest}
           </button>
           {!embedded && (
-            <button className="icon-btn" title={t.close} onClick={onClose}>
+            <button type="button" className="icon-btn" title={t.close} aria-label={t.close} onClick={onClose}>
               <X size={14} strokeWidth={1.5} />
             </button>
           )}

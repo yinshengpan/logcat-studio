@@ -425,6 +425,27 @@ export function detectActiveQuickLevel(query: string): QuickLevelMode {
 }
 
 /**
+ * 清理移除查询条件后可能残留的空括号 `()`、重复或悬空的逻辑运算符（`&` / `|`）。
+ */
+function cleanupDanglingQuerySyntax(raw: string): string {
+  let prev = "";
+  let cur = raw;
+  while (cur !== prev) {
+    prev = cur;
+    cur = cur
+      .replace(/\(\s*\)/g, " ")
+      .replace(/\(\s*[&|]+\s*/g, "(")
+      .replace(/\s*[&|]+\s*\)/g, ")")
+      .replace(/[&|]\s*[&|]+/g, (m) => (m.includes("|") ? " | " : " & "))
+      .replace(/^\s*[&|]+\s*/g, "")
+      .replace(/\s*[&|]+\s*$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  return cur;
+}
+
+/**
  * 互斥切换查询表达式中的快捷级别/崩溃条件。
  * 当 `toggleOffIfActive` 为 `true` 且当前已处于目标模式时，移除该过滤条件恢复为 `all`。
  */
@@ -437,11 +458,10 @@ export function applyQuickLevelQuery(
     toggleOffIfActive && mode !== "all" && detectActiveQuickLevel(query) === mode
       ? "all"
       : mode;
-  const cleaned = query
-    .replace(/(^|\s)(?:level|lvl)[=~]?:[^\s()&|]+/gi, " ")
-    .replace(/(^|\s)is:crash(?=\s|$)/gi, " ")
-    .trim()
-    .replace(/\s+/g, " ");
+  const stripped = query
+    .replace(/(^|[\s(&|])(?:level|lvl)[=~]?:[^\s()&|]+/gi, "$1")
+    .replace(/(^|[\s(&|])is:crash(?=$|[\s)&|])/gi, "$1");
+  const cleaned = cleanupDanglingQuerySyntax(stripped);
   const token =
     effectiveMode === "warn"
       ? "level:warn"
@@ -467,14 +487,14 @@ function escapeRegExp(s: string): string {
 export function stripPositivePackageFilters(query: string): string {
   let prev = "";
   let cur = query;
-  // 循环直到稳定，避免相邻的正向 package token 因共享单个空格分隔符而漏删
+  // 循环直到稳定，避免相邻的正向 package token 因共享分隔符而漏删
   while (cur !== prev) {
     prev = cur;
     cur = cur
-      .replace(/(^|\s)(?:package|pkg)[=~]?:"[^"]*"(?=\s|$)/gi, "$1")
-      .replace(/(^|\s)(?:package|pkg)[=~]?:[^\s()&|]+(?=\s|$|[()&|])/gi, "$1");
+      .replace(/(^|[\s(&|])(?:package|pkg)[=~]?:"[^"]*"(?=$|[\s)&|])/gi, "$1")
+      .replace(/(^|[\s(&|])(?:package|pkg)[=~]?:[^\s()&|]+(?=$|[\s)&|])/gi, "$1");
   }
-  return cur.trim().replace(/\s+/g, " ");
+  return cleanupDanglingQuerySyntax(cur);
 }
 
 /**
@@ -492,10 +512,16 @@ export function setPackageFilterQuery(query: string, packageOrAlias: string): st
  * - 否则清除所有既有正向 `package:` / `pkg:`（含前台应用包名），并在开头填入 `package:<aliasKey>`。
  */
 export function togglePackageAliasQuery(query: string, aliasKey: string): string {
-  const exactRe = new RegExp(`(^|\\s)package:${escapeRegExp(aliasKey)}(\\s|$)`, "i");
+  const exactRe = new RegExp(
+    `(^|[\\s(&|])package:${escapeRegExp(aliasKey)}(?=$|[\\s)&|])`,
+    "i"
+  );
   if (exactRe.test(query)) {
-    const removeRe = new RegExp(`(^|\\s)package:${escapeRegExp(aliasKey)}(?=\\s|$)`, "ig");
-    return query.replace(removeRe, " ").trim().replace(/\s+/g, " ");
+    const removeRe = new RegExp(
+      `(^|[\\s(&|])package:${escapeRegExp(aliasKey)}(?=$|[\\s)&|])`,
+      "ig"
+    );
+    return cleanupDanglingQuerySyntax(query.replace(removeRe, "$1"));
   }
   return setPackageFilterQuery(query, aliasKey);
 }

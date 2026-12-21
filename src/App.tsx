@@ -1107,7 +1107,11 @@ export function App() {
       entry = {
         onFocus: () => {
           const tid = paneActionsRef.current.activeTabId;
-          setTabs((prev) => prev.map((t) => (t.id === tid ? { ...t, activePaneId: paneId } : t)));
+          setTabs((prev) => {
+            const cur = prev.find((t) => t.id === tid);
+            if (!cur || cur.activePaneId === paneId) return prev;
+            return prev.map((t) => (t.id === tid ? { ...t, activePaneId: paneId } : t));
+          });
         },
         onUpdatePane: (patch) => paneActionsRef.current.updatePane(paneId, patch),
         onSplit: (dir) => paneActionsRef.current.splitPane(paneActionsRef.current.activeTabId, paneId, dir),
@@ -1152,8 +1156,8 @@ export function App() {
         {IS_MAC && (
           <div className="tabbar-drag-region tabbar-traffic-spacer" data-tauri-drag-region="" />
         )}
-        <div className="tabs-scroll">
-          {tabs.map((tab) => {
+        <div className="tabs-scroll" role="tablist">
+          {tabs.map((tab, tabIdx) => {
             const isActive = tab.id === activeTab?.id;
             const label = getTabDisplayTitle(tab);
             return (
@@ -1177,6 +1181,22 @@ export function App() {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
                     setActiveTabId(tab.id);
+                    return;
+                  }
+                  let nextIdx = -1;
+                  if (e.key === "ArrowRight") nextIdx = (tabIdx + 1) % tabs.length;
+                  else if (e.key === "ArrowLeft") nextIdx = (tabIdx - 1 + tabs.length) % tabs.length;
+                  else if (e.key === "Home") nextIdx = 0;
+                  else if (e.key === "End") nextIdx = tabs.length - 1;
+                  if (nextIdx >= 0 && tabs[nextIdx]) {
+                    e.preventDefault();
+                    const nextTab = tabs[nextIdx];
+                    setActiveTabId(nextTab.id);
+                    const tablist = e.currentTarget.parentElement;
+                    window.requestAnimationFrame(() => {
+                      const nodes = tablist?.querySelectorAll<HTMLElement>('[role="tab"]');
+                      nodes?.[nextIdx]?.focus({ preventScroll: true });
+                    });
                   }
                 }}
                 onMouseDown={(e) => {
@@ -1802,8 +1822,8 @@ export function App() {
             aria-label={getTabDisplayTitle(targetTab)}
             className="popup-menu"
             style={{
-              left: Math.min(tabCtxMenu.x, window.innerWidth - 200),
-              top: Math.min(tabCtxMenu.y, window.innerHeight - 190),
+              left: Math.max(8, Math.min(tabCtxMenu.x, window.innerWidth - 200)),
+              top: Math.max(8, Math.min(tabCtxMenu.y, window.innerHeight - 190)),
               width: 190,
             }}
             onMouseDown={(e) => e.stopPropagation()}

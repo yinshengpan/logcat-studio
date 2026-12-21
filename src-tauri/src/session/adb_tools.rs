@@ -38,13 +38,17 @@ pub(super) fn is_valid_http_proxy(raw: &str) -> bool {
     let Some((host, port_str)) = trimmed.rsplit_once(':') else {
         return false;
     };
-    if host.is_empty()
-        || host.len() > 253
-        || host.starts_with('-')
-        || !host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    {
+    let host_ok = if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        inner.parse::<std::net::Ipv6Addr>().is_ok()
+    } else {
+        !host.is_empty()
+            && host.len() <= 253
+            && !host.starts_with('-')
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    if !host_ok {
         return false;
     }
     port_str

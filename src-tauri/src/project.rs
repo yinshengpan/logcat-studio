@@ -46,6 +46,9 @@ pub fn detect_application_ids(root: &str) -> Vec<String> {
         };
         for entry in entries.flatten() {
             visited += 1;
+            if visited > 20_000 {
+                break;
+            }
             let path = entry.path();
             let name = entry.file_name();
             let name_s = name.to_string_lossy();

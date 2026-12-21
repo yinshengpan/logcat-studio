@@ -18,11 +18,13 @@ import {
   type ShortcutGroupId,
 } from "../../../utils/keymap";
 import { IS_MAC } from "../../../utils/platform";
+import { isTopMostModal } from "../../../hooks/useFocusTrap";
 
 export interface SettingsKeymapSectionProps {
   t: I18nMessages;
   draft: AppSettings;
   setDraft: React.Dispatch<React.SetStateAction<AppSettings>>;
+  modalRef?: React.RefObject<HTMLElement | null>;
   onRecordingChange: (recording: boolean) => void;
 }
 
@@ -97,6 +99,7 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
   t,
   draft,
   setDraft,
+  modalRef,
   onRecordingChange,
 }) => {
   const [actionSearch, setActionSearch] = useState("");
@@ -181,6 +184,7 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
+      if (modalRef && !isTopMostModal(modalRef.current)) return;
       // 忽略 Windows 国际键盘 AltGr（避免把符号输入误录为 Ctrl+Alt+<Key>）
       if (typeof e.getModifierState === "function" && e.getModifierState("AltGraph")) return;
       if (e.key === "Escape" || e.code === "Escape") {

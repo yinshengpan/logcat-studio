@@ -194,7 +194,13 @@ fn decompress_raw_deflate(input: &[u8]) -> Result<Vec<u8>, String> {
         return Ok(Vec::new());
     }
     let mut decomp = Decompress::new(false);
-    let mut out = Vec::with_capacity(input.len().saturating_mul(4).max(1024));
+    // 限制初始预分配上限为 16 MiB，防止 64 MB 畸形块在解压前即申请 256 MB 连续内存
+    let mut out = Vec::with_capacity(
+        input
+            .len()
+            .saturating_mul(4)
+            .clamp(1024, 16 * 1024 * 1024),
+    );
     let mut scratch = vec![0u8; 32 * 1024];
     let mut in_pos = 0usize;
 
@@ -240,7 +246,13 @@ fn decompress_zstd(input: &[u8]) -> Result<Vec<u8>, String> {
     }
     let mut decoder =
         zstd::stream::read::Decoder::new(input).map_err(|e| format!("zstd init error: {e}"))?;
-    let mut out = Vec::with_capacity(input.len().saturating_mul(4).max(1024));
+    // 限制初始预分配上限为 16 MiB，避免单帧解压峰值叠加造成 OOM
+    let mut out = Vec::with_capacity(
+        input
+            .len()
+            .saturating_mul(4)
+            .clamp(1024, 16 * 1024 * 1024),
+    );
     let mut buf = [0u8; 16 * 1024];
     loop {
         match decoder.read(&mut buf) {
@@ -583,6 +595,11 @@ fn is_likely_xlog_file(path: &Path) -> bool {
         return false;
     };
     if n <= header_len {
+        return false;
+    }
+    let begin_hour = header[3];
+    let end_hour = header[4];
+    if begin_hour > 23 || end_hour > 23 {
         return false;
     }
     let length = u32::from_le_bytes([header[5], header[6], header[7], header[8]]) as u64;

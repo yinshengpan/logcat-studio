@@ -155,8 +155,11 @@ pub(super) fn is_blocked_editor_shell(program: &str) -> bool {
         .to_ascii_lowercase();
     matches!(
         base.as_str(),
-        "sh" | "bash"
+        "sh" | "sh.exe"
+            | "bash"
+            | "bash.exe"
             | "zsh"
+            | "zsh.exe"
             | "fish"
             | "dash"
             | "ksh"
@@ -177,14 +180,23 @@ pub(super) fn is_blocked_editor_shell(program: &str) -> bool {
             | "python"
             | "python3"
             | "python.exe"
+            | "python3.exe"
             | "pythonw.exe"
+            | "py"
+            | "py.exe"
             | "node"
             | "node.exe"
             | "perl"
+            | "perl.exe"
             | "ruby"
+            | "ruby.exe"
             | "env"
             | "open"
+            | "rundll32"
             | "rundll32.exe"
+            | "regsvr32"
+            | "regsvr32.exe"
+            | "explorer.exe"
             | "wsl.exe"
     )
 }
@@ -488,6 +500,9 @@ pub(super) fn find_file_under_root(
         };
         for entry in entries.flatten() {
             visited += 1;
+            if visited > 15_000 {
+                break;
+            }
             let path = entry.path();
             let name = entry.file_name();
             let name_s = name.to_string_lossy();

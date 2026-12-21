@@ -338,7 +338,8 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       onAutoScrollChange(false);
       virtualizer.scrollToIndex(clamped, { align: "center" });
     }
-  }, [scrollToIndexRequest]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrollToIndexRequest, filteredCount]);
 
   /** 复制当前选中的多行日志（优先命中前端缓存，未缓存区间按需向后端拉取最多 5000 行） */
   const copySelectedRows = useCallback(async () => {
@@ -665,11 +666,13 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("blur", onUp);
       colResizeCleanupRef.current = null;
     };
     colResizeCleanupRef.current = onUp;
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
+    window.addEventListener("blur", onUp);
   };
 
   const tsWidthChars = formatting.timestampFormat === "datetime" ? 23 : 12;

@@ -211,6 +211,10 @@ export function usePaneStreamSync({
     if (dev && dev.state !== "device") {
       return;
     }
+    // 切换在线设备或缓冲配置时先清空旧 streamKey，避免窗口期内清屏/暂停误操作上一路流
+    setStreamKey("");
+    setEvalRes(EMPTY_EVAL_RES);
+    setEvalVersion((v) => v + 1);
     let cancelled = false;
     startDeviceStream(pane.deviceSerial, settingsBuffers)
       .then((key) => {
@@ -424,11 +428,12 @@ export function usePaneStreamSync({
     }
   }, [onUpdatePane, pane.isPaused, evalRes.filteredCount, onScrollToIndex]);
 
-  // 3) handleClear 前置递增 syncSeqRef，丢弃清屏前的在途同步响应；校验设备未切换防串流覆盖
+  // 3) handleClear 前置递增 syncSeqRef，丢弃清屏前的在途同步响应；双校验设备与流代次防串流覆盖
   const handleClear = useCallback(async () => {
     if (!streamKey || !isLiveDeviceOnline) return;
     const capturedSerial = deviceSerialRef.current;
-    syncSeqRef.current += 1;
+    const capturedStreamKey = streamKey;
+    const capturedSeq = ++syncSeqRef.current;
     setUnreadCount(0);
     prevPausedTotalRef.current = null;
     setEvalRes((prev) => ({
@@ -451,10 +456,16 @@ export function usePaneStreamSync({
     try {
       const nextId = await clearStreamBuffer({
         paneId: pane.id,
-        streamKey,
+        streamKey: capturedStreamKey,
         clearDevice: clearDeviceOnClear,
       });
-      if (!mountedRef.current || deviceSerialRef.current !== capturedSerial) return;
+      if (
+        !mountedRef.current ||
+        deviceSerialRef.current !== capturedSerial ||
+        syncSeqRef.current !== capturedSeq
+      ) {
+        return;
+      }
       onUpdatePane({
         minEntryId: nextId,
         pausedMaxId: null,
@@ -462,8 +473,16 @@ export function usePaneStreamSync({
         autoScroll: true,
       });
     } catch (e) {
-      if (!mountedRef.current || deviceSerialRef.current !== capturedSerial) return;
+      if (
+        !mountedRef.current ||
+        deviceSerialRef.current !== capturedSerial ||
+        syncSeqRef.current !== capturedSeq
+      ) {
+        return;
+      }
       showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixClear}: ${e}`));
+      // 清屏失败时重新同步一次以恢复被乐观清空的视口内容
+      void runSyncRef.current();
     }
   }, [streamKey, isLiveDeviceOnline, pane.id, clearDeviceOnClear, onUpdatePane, t]);
 
@@ -482,12 +501,26 @@ export function usePaneStreamSync({
   const handleTogglePause = async () => {
     if (!pane.isPaused) {
       const capturedSerial = deviceSerialRef.current;
+      const capturedSeq = syncSeqRef.current;
+      const capturedStreamKey = streamKey;
       try {
-        const latest = streamKey ? await getLatestEntryId(streamKey) : 0;
-        if (!mountedRef.current || deviceSerialRef.current !== capturedSerial) return;
+        const latest = capturedStreamKey ? await getLatestEntryId(capturedStreamKey) : 0;
+        if (
+          !mountedRef.current ||
+          deviceSerialRef.current !== capturedSerial ||
+          syncSeqRef.current !== capturedSeq
+        ) {
+          return;
+        }
         onUpdatePane({ isPaused: true, pausedMaxId: latest, autoScroll: false });
       } catch (e) {
-        if (!mountedRef.current || deviceSerialRef.current !== capturedSerial) return;
+        if (
+          !mountedRef.current ||
+          deviceSerialRef.current !== capturedSerial ||
+          syncSeqRef.current !== capturedSeq
+        ) {
+          return;
+        }
         showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixPause}: ${e}`));
       }
     } else {
