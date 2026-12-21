@@ -113,9 +113,17 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
         return (
           <span
             key={idx}
+            role="link"
+            tabIndex={0}
             className="stack-link"
             title={t.clickCopySource}
             onClick={() => handleStackLink(p, packageHint)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                handleStackLink(p, packageHint);
+              }
+            }}
           >
             {p}
           </span>

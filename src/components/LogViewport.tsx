@@ -358,8 +358,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       rows.push(r);
     }
 
+    let truncated = false;
     if (!allCached) {
       try {
+        truncated = count > 5000;
         const fetched = await getPaneSlice({
           paneId,
           streamKey,
@@ -374,14 +376,18 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     }
 
     if (rows.length === 0) return;
-    const text = rows
-      .filter((r) => !r.foldedExpanded)
+    const visibleRows = rows.filter((r) => !r.foldedExpanded);
+    const text = visibleRows
       .map((r) => formatLogEntryAsText(r.entry, formatting))
       .join("\n");
     if (!text) return;
     try {
       await copyText(text);
-      showToast(t.toastCopiedLines(rows.filter((r) => !r.foldedExpanded).length));
+      showToast(
+        truncated
+          ? t.toastCopiedLinesTruncated(visibleRows.length, count)
+          : t.toastCopiedLines(visibleRows.length)
+      );
     } catch (e) {
       showToast(t.toastActionFailed(String(e)));
     }
@@ -606,11 +612,20 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           return (
             <span
               key={`${keyPrefix}-s-${idx}`}
+              role="link"
+              tabIndex={0}
               className="stack-link"
               title={t.clickCopySource}
               onClick={(e) => {
                 e.stopPropagation();
                 handleStackLinkClick(p, packageHint);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleStackLinkClick(p, packageHint);
+                }
               }}
             >
               {p}

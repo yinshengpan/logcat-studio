@@ -812,39 +812,46 @@ pub async fn list_installed_packages(adb_path: &Path, serial: &str) -> Result<Ve
     Ok(pkgs)
 }
 
-/// 从 `dumpsys window` 或 `dumpsys activity` 输出中提取当前前台焦点应用包名。
+/// 从 `dumpsys window` 或 `dumpsys activity` 输出中提取当前前台焦点应用包名（按关键字优先级选择最佳匹配）。
 pub fn parse_foreground_package(dump: &str) -> Option<String> {
-    let extract_pkg = |line: &str| -> Option<String> {
-        let marker = if line.contains("mCurrentFocus=") {
-            "mCurrentFocus="
-        } else if line.contains("mFocusedApp=") {
-            "mFocusedApp="
-        } else if line.contains("topResumedActivity=") {
-            "topResumedActivity="
-        } else if line.contains("mResumedActivity:") {
-            "mResumedActivity:"
-        } else {
-            return None;
+    const KEYS: [(&str, usize); 4] = [
+        ("topResumedActivity=", 0),
+        ("mCurrentFocus=", 1),
+        ("mResumedActivity:", 2),
+        ("mFocusedApp=", 3),
+    ];
+    let mut best: Option<(usize, String)> = None;
+    for line in dump.lines() {
+        let Some((marker, prio)) = KEYS.iter().find(|(k, _)| line.contains(k)) else {
+            continue;
         };
-        let rest = line.split_once(marker)?.1;
+        if let Some((best_prio, _)) = best
+            && *prio >= best_prio
+        {
+            continue;
+        }
+        let Some((_, rest)) = line.split_once(marker) else {
+            continue;
+        };
         // 寻找类似 `com.example.app/.MainActivity` 或 `com.example.app/com.example.Main` 的组件名
         for tok in rest.split([' ', '{', '}']) {
             if let Some((pkg, act)) = tok.split_once('/') {
                 let p = pkg.trim();
-                if p.contains('.') && !act.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
-                    return Some(p.to_string());
+                if p.contains('.')
+                    && !act.is_empty()
+                    && p.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+                {
+                    best = Some((*prio, p.to_string()));
+                    break;
                 }
             }
         }
-        None
-    };
-
-    for line in dump.lines() {
-        if let Some(pkg) = extract_pkg(line) {
-            return Some(pkg);
+        if matches!(best, Some((0, _))) {
+            break;
         }
     }
-    None
+    best.map(|(_, pkg)| pkg)
 }
 
 /// 查询设备当前处于前台焦点状态的 Android 应用包名。

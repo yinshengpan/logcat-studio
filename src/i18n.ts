@@ -257,6 +257,8 @@ export const I18N = {
     toastTimelineSynced: "Synced split panes to timestamp",
     toastCopied: (v: string) => `Copied ${v}`,
     toastCopiedLines: (n: number) => `Copied ${n} log lines`,
+    toastCopiedLinesTruncated: (copied: number, total: number) =>
+      `Copied first ${copied} of ${total} selected lines (limit 5000)`,
     toastOpenedEditor: (v: string) => `Opened ${v} in editor`,
     toastCopiedMsg: "Copied message",
     toastCopiedLine: "Copied full line",
@@ -898,6 +900,8 @@ export const I18N = {
     toastTimelineSynced: "已同步分屏至当前时间点",
     toastCopied: (v: string) => `已复制 ${v}`,
     toastCopiedLines: (n: number) => `已复制 ${n} 行日志`,
+    toastCopiedLinesTruncated: (copied: number, total: number) =>
+      `已复制前 ${copied} 行（共选中 ${total} 行，单次上限 5000 行）`,
     toastOpenedEditor: (v: string) => `已在编辑器打开 ${v}`,
     toastCopiedMsg: "已复制日志正文",
     toastCopiedLine: "已复制整行日志",
