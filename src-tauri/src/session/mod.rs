@@ -334,6 +334,8 @@ pub struct AppState {
     pub app_label_cache: Mutex<HashMap<(String, String, bool), String>>,
     /// 设备 `adb shell -T` 二进制无损通道探测缓存：`(adb_path, serial) -> is_binary_safe`（叶子锁，严禁跨 `.await` 持锁）
     pub shell_t_cache: Mutex<HashMap<(PathBuf, String), bool>>,
+    /// 已部署剪贴板 DEX 桥接器的设备集合：`(adb_path, serial)`（叶子锁，严禁跨 `.await` 持锁）
+    pub clip_bridge_deployed: Mutex<HashSet<(PathBuf, String)>>,
     pub streams: Mutex<HashMap<String, Arc<Mutex<StreamStore>>>>,
     pub offline_devices: Mutex<Vec<DeviceInfo>>,
     pub offline_counter: Mutex<u64>,
@@ -361,6 +363,7 @@ impl AppState {
             pkg_apk_cache: Mutex::new(HashMap::new()),
             app_label_cache: Mutex::new(HashMap::new()),
             shell_t_cache: Mutex::new(HashMap::new()),
+            clip_bridge_deployed: Mutex::new(HashSet::new()),
             streams: Mutex::new(HashMap::new()),
             offline_devices: Mutex::new(Vec::new()),
             offline_counter: Mutex::new(1),
@@ -423,6 +426,8 @@ mod adb_tools;
 pub use adb_tools::*;
 mod device_explorer;
 pub use device_explorer::*;
+mod clipboard;
+pub use clipboard::*;
 mod tools;
 pub use tools::*;
 

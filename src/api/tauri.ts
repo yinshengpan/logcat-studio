@@ -1,6 +1,6 @@
 /**
  * @file Tauri IPC 统一契约层
- * 集中封装所有 Rust `#[tauri::command]` 调用（65 个命令）及后端事件监听（4 个事件），
+ * 集中封装所有 Rust `#[tauri::command]` 调用（67 个命令）及后端事件监听（4 个事件），
  * 确保前后端命令名、参数键（camelCase）与返回类型保持单一事实来源。
  *
  * 注意：本模块不包含任何顶层副作用，以便在 Node Vitest 环境中安全导入引用它的工具模块。
@@ -662,6 +662,16 @@ export function adbFsDelete(
     isDir,
     runAsPkg: runAsPkg || null,
   });
+}
+
+/** 读取设备剪贴板文本并直接写入电脑系统剪贴板（空串表示设备剪贴板为空或非文本） */
+export function adbPullDeviceClipboard(serial: string): Promise<string> {
+  return invoke<string>("adb_pull_device_clipboard", { serial });
+}
+
+/** 读取电脑系统剪贴板文本并发送到设备剪贴板（空串表示电脑剪贴板为空或非文本） */
+export function adbPushDeviceClipboard(serial: string): Promise<string> {
+  return invoke<string>("adb_push_device_clipboard", { serial });
 }
 
 // ---------------------------------------------------------------------------

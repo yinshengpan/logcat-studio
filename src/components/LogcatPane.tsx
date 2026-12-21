@@ -9,6 +9,8 @@
  */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  adbPullDeviceClipboard,
+  adbPushDeviceClipboard,
   exportPaneLogs,
   findIndexByTimestamp,
   findNextStacktrace,
@@ -25,7 +27,7 @@ import { usePaneStreamSync } from "../hooks/usePaneStreamSync";
 import { usePaneRecording } from "../hooks/usePaneRecording";
 import { usePaneSearch } from "../hooks/usePaneSearch";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { Bookmark, BookmarkX, ChevronDown, ChevronUp, Crosshair, FileCode2, FileText, Loader2, SlidersHorizontal, Wifi, X } from "lucide-react";
+import { Bookmark, BookmarkX, ChevronDown, ChevronUp, ClipboardCopy, ClipboardPaste, Crosshair, FileCode2, FileText, Loader2, SlidersHorizontal, Wifi, X } from "lucide-react";
 import { formatMappingDisplayLabel } from "../utils/mappingHistory";
 import {
   applyQuickLevelQuery,
@@ -273,6 +275,15 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const ioMenuRef = useRef<HTMLDivElement>(null);
   const mappingMenuRef = useRef<HTMLDivElement>(null);
   const [isTakingScreenshot, setIsTakingScreenshot] = useState(false);
+  const [clipboardSyncing, setClipboardSyncing] = useState<"pull" | "push" | null>(null);
+  const clipSyncSeqRef = useRef(0);
+  const paneMountedRef = useRef(true);
+  useEffect(() => {
+    paneMountedRef.current = true;
+    return () => {
+      paneMountedRef.current = false;
+    };
+  }, []);
   const [bookmarkedIds, setBookmarkedIds] = useState<number[]>([]);
   const [bookmarkIndices, setBookmarkIndices] = useState<number[]>([]);
   const [bookmarkCursor, setBookmarkCursor] = useState(-1);
@@ -647,6 +658,84 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       showPaneToast(t.toastActionFailed(`${t.errPrefixScreenshot}: ${e}`));
     } finally {
       setIsTakingScreenshot(false);
+    }
+  };
+
+  /** 将剪贴板文本压缩为单行短预览（最多 40 字符）用于底部 Toast 反馈 */
+  const formatClipboardPreview = (text: string): string => {
+    const singleLine = text.replace(/\s+/g, " ").trim();
+    return singleLine.length > 40 ? `${singleLine.slice(0, 40)}…` : singleLine;
+  };
+
+  /** 从当前在线设备读取剪贴板文本并直接写入电脑系统剪贴板 */
+  const handlePullDeviceClipboard = async () => {
+    if (!isLiveDeviceOnline || !pane.deviceSerial || clipboardSyncing) return;
+    const capturedSerial = pane.deviceSerial;
+    const seq = ++clipSyncSeqRef.current;
+    setClipboardSyncing("pull");
+    try {
+      const text = await adbPullDeviceClipboard(capturedSerial);
+      if (
+        !paneMountedRef.current ||
+        clipSyncSeqRef.current !== seq ||
+        paneRef.current.deviceSerial !== capturedSerial
+      ) {
+        return;
+      }
+      if (!text) {
+        showPaneToast(t.toastClipDeviceEmpty);
+      } else {
+        showPaneToast(t.toastClipPulled(formatClipboardPreview(text)));
+      }
+    } catch (e) {
+      if (
+        !paneMountedRef.current ||
+        clipSyncSeqRef.current !== seq ||
+        paneRef.current.deviceSerial !== capturedSerial
+      ) {
+        return;
+      }
+      showPaneToast(t.toastActionFailed(`${t.errPrefixClipboard}: ${e}`));
+    } finally {
+      if (paneMountedRef.current && clipSyncSeqRef.current === seq) {
+        setClipboardSyncing(null);
+      }
+    }
+  };
+
+  /** 读取电脑系统剪贴板文本并发送到当前在线设备剪贴板 */
+  const handlePushDeviceClipboard = async () => {
+    if (!isLiveDeviceOnline || !pane.deviceSerial || clipboardSyncing) return;
+    const capturedSerial = pane.deviceSerial;
+    const seq = ++clipSyncSeqRef.current;
+    setClipboardSyncing("push");
+    try {
+      const text = await adbPushDeviceClipboard(capturedSerial);
+      if (
+        !paneMountedRef.current ||
+        clipSyncSeqRef.current !== seq ||
+        paneRef.current.deviceSerial !== capturedSerial
+      ) {
+        return;
+      }
+      if (!text) {
+        showPaneToast(t.toastClipHostEmpty);
+      } else {
+        showPaneToast(t.toastClipPushed(formatClipboardPreview(text)));
+      }
+    } catch (e) {
+      if (
+        !paneMountedRef.current ||
+        clipSyncSeqRef.current !== seq ||
+        paneRef.current.deviceSerial !== capturedSerial
+      ) {
+        return;
+      }
+      showPaneToast(t.toastActionFailed(`${t.errPrefixClipboard}: ${e}`));
+    } finally {
+      if (paneMountedRef.current && clipSyncSeqRef.current === seq) {
+        setClipboardSyncing(null);
+      }
     }
   };
 
@@ -1419,6 +1508,36 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             onClick={handleToggleRecord}
           >
             <RecordIcon recording={isRecording} />
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn"
+            title={clipboardSyncing === "pull" ? t.syncingClipboard : t.pullDeviceClipboard}
+            aria-label={clipboardSyncing === "pull" ? t.syncingClipboard : t.pullDeviceClipboard}
+            disabled={!isLiveDeviceOnline || clipboardSyncing !== null}
+            onClick={() => void handlePullDeviceClipboard()}
+          >
+            {clipboardSyncing === "pull" ? (
+              <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
+            ) : (
+              <ClipboardCopy size={14} strokeWidth={1.5} aria-hidden="true" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn"
+            title={clipboardSyncing === "push" ? t.syncingClipboard : t.pushDeviceClipboard}
+            aria-label={clipboardSyncing === "push" ? t.syncingClipboard : t.pushDeviceClipboard}
+            disabled={!isLiveDeviceOnline || clipboardSyncing !== null}
+            onClick={() => void handlePushDeviceClipboard()}
+          >
+            {clipboardSyncing === "push" ? (
+              <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
+            ) : (
+              <ClipboardPaste size={14} strokeWidth={1.5} aria-hidden="true" />
+            )}
           </button>
 
           <div ref={ioMenuWrapRef} style={{ position: "relative" }}>

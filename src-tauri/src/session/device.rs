@@ -61,8 +61,9 @@ pub async fn set_adb_path(
         *guard = path.filter(|s| !s.trim().is_empty());
     }
     state.invalidate_adb_cache().await;
-    // 无条件清空 shell -T 能力缓存，兼容同路径原地升级 adb 可执行文件
+    // 无条件清空 shell -T 与剪贴板 DEX 部署缓存，兼容同路径原地升级 adb 可执行文件
     state.shell_t_cache.lock().await.clear();
+    state.clip_bridge_deployed.lock().await.clear();
     let new_info = state.get_adb_info().await;
     let new_resolved = new_info.as_ref().map(|r| r.path.clone());
 
@@ -143,6 +144,11 @@ pub async fn list_connected_devices(
             .lock()
             .await
             .retain(|(_, s), _| active_serials.contains(s));
+        state
+            .clip_bridge_deployed
+            .lock()
+            .await
+            .retain(|(_, s)| active_serials.contains(s));
         live
     } else {
         Vec::new()
