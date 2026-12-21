@@ -116,18 +116,356 @@ pub async fn copy_base64_png_to_clipboard(data_url: String) -> Result<(), String
     .map_err(|e| format!("Clipboard task failed: {e}"))?
 }
 
-/// 向设备端 `screenrecord` 发送中断信号以保证 MP4 moov atom 正常封尾。
-/// 兼容不同 Android ROM 的 toybox/busybox 差异：依次尝试 `pkill -INT`、`pkill -2`、`killall -2`。
-async fn send_screenrecord_sigint(adb: &std::path::Path, serial: &str) {
-    for args in [
-        ["-s", serial, "shell", "pkill", "-INT", "screenrecord"],
-        ["-s", serial, "shell", "pkill", "-2", "screenrecord"],
-        ["-s", serial, "shell", "killall", "-2", "screenrecord"],
-    ] {
-        if run_adb_capture(adb, &args).await.is_ok() {
-            return;
+/// 远端 `screenrecord` PID 回传前缀与诊断输出缓冲上限。
+const REC_PID_PREFIX: &str = "__REC_PID__:";
+const MAX_REC_OUTPUT_BYTES: usize = 8 * 1024;
+/// 录屏启动健康检查窗口与轮询间隔（覆盖 MediaCodec 初始化典型耗时 200~350ms）。
+const REC_STARTUP_CHECK_MS: u64 = 350;
+const REC_STARTUP_POLL_MS: u64 = 25;
+/// 录屏停止封尾等待窗口（先 4s，未退再补发 SIGINT 等 4s，累计 8s）。
+const REC_FINALIZE_WAIT_STAGE: Duration = Duration::from_secs(4);
+/// MP4 顶层/子级 box 遍历步数上限，防止畸形文件导致死循环。
+const MAX_MP4_BOX_STEPS: usize = 2048;
+
+/// 解析 `echo __REC_PID__:$$` 输出行中的精确远端进程 PID。
+fn parse_rec_pid_line(line: &str) -> Option<u32> {
+    let rest = line.trim().strip_prefix(REC_PID_PREFIX)?;
+    let pid = rest.trim().parse::<u32>().ok()?;
+    (pid > 0).then_some(pid)
+}
+
+/// 将 `screenrecord` 输出行有界追加到内存诊断缓冲（仅保留末尾 `MAX_REC_OUTPUT_BYTES` 字节）。
+fn append_output_tail(buf: &Arc<std::sync::Mutex<String>>, text: &str) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Ok(mut g) = buf.lock() {
+        if !g.is_empty() {
+            g.push('\n');
+        }
+        g.push_str(trimmed);
+        if g.len() > MAX_REC_OUTPUT_BYTES {
+            let mut cut = g.len() - MAX_REC_OUTPUT_BYTES;
+            while !g.is_char_boundary(cut) {
+                cut += 1;
+            }
+            g.drain(..cut);
         }
     }
+}
+
+/// 读取当前捕获到的诊断输出文本（去除首尾空白）。
+fn read_output_tail(buf: &Arc<std::sync::Mutex<String>>) -> String {
+    buf.lock()
+        .map(|g| g.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// 异步排空录屏子进程的 `stdout`/`stderr` 管道：提取首个 `__REC_PID__:` 写入 `pid_slot`，其余诊断行写入 `tail`。
+fn spawn_record_output_drain<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
+    reader: R,
+    pid_slot: Option<Arc<std::sync::atomic::AtomicU32>>,
+    tail: Arc<std::sync::Mutex<String>>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let mut br = BufReader::new(reader);
+        let mut line_buf: Vec<u8> = Vec::with_capacity(256);
+        let mut pid_captured = false;
+        loop {
+            line_buf.clear();
+            let mut eof = false;
+            loop {
+                let Ok(available) = br.fill_buf().await else {
+                    eof = true;
+                    break;
+                };
+                if available.is_empty() {
+                    eof = true;
+                    break;
+                }
+                let (done, used) = match available.iter().position(|&b| b == b'\n') {
+                    Some(pos) => (true, pos + 1),
+                    None => (false, available.len()),
+                };
+                let remain = 1024usize.saturating_sub(line_buf.len());
+                if remain > 0 {
+                    let take = used.min(remain);
+                    line_buf.extend_from_slice(&available[..take]);
+                }
+                br.consume(used);
+                if done {
+                    break;
+                }
+            }
+            if !line_buf.is_empty() {
+                let decoded = String::from_utf8_lossy(&line_buf);
+                if !pid_captured
+                    && let Some(slot) = pid_slot.as_ref()
+                    && let Some(pid) = parse_rec_pid_line(&decoded)
+                {
+                    slot.store(pid, std::sync::atomic::Ordering::Release);
+                    pid_captured = true;
+                } else {
+                    append_output_tail(&tail, &decoded);
+                }
+            }
+            if eof {
+                break;
+            }
+        }
+    });
+}
+
+/// 构造设备端 `screenrecord` 启动命令：先回传精确 shell PID 再 `exec` 原地替换，确保信号精准送达。
+fn build_screenrecord_remote_cmd(
+    remote_path: &str,
+    size: Option<&str>,
+    bit_rate: Option<u32>,
+) -> String {
+    let mut parts = vec![format!("echo {REC_PID_PREFIX}$$ && exec screenrecord")];
+    if let Some(sz) = size.map(str::trim).filter(|s| !s.is_empty())
+        && let Some((w_s, h_s)) = sz.split_once(['x', 'X'])
+        && let (Ok(w), Ok(h)) = (w_s.parse::<u32>(), h_s.parse::<u32>())
+        && (128..=8192).contains(&w)
+        && (128..=8192).contains(&h)
+    {
+        parts.push(format!("--size {w}x{h}"));
+    }
+    if let Some(br) = bit_rate.filter(|b| (100_000..=50_000_000).contains(b)) {
+        parts.push(format!("--bit-rate {br}"));
+    }
+    parts.push(remote_path.to_string());
+    parts.join(" ")
+}
+
+/// 构造向设备端 `screenrecord` 发送 `SIGINT`（信号 2）的命令：优先精确 `kill -2 <pid>`，缺失时回退按进程名匹配。
+fn build_sigint_shell_cmd(remote_pid: u32) -> String {
+    if remote_pid > 0 {
+        format!(
+            "kill -2 {remote_pid} 2>/dev/null || pkill -2 screenrecord 2>/dev/null || pkill -INT screenrecord 2>/dev/null || killall -2 screenrecord 2>/dev/null || true"
+        )
+    } else {
+        "pkill -2 screenrecord 2>/dev/null || pkill -INT screenrecord 2>/dev/null || killall -2 screenrecord 2>/dev/null || true".to_string()
+    }
+}
+
+/// 判断 `/data/local/tmp/` 启动失败是否可能是路径权限/不可写所致（明确的参数或编解码错误不回退 `/sdcard/`）。
+fn is_likely_tmp_path_error(err_tail: &str) -> bool {
+    let lower = err_tail.to_ascii_lowercase();
+    if lower.contains("invalid")
+        || lower.contains("must be even")
+        || lower.contains("out of range")
+        || lower.contains("bitrate")
+        || lower.contains("bit-rate")
+        || lower.contains("resolution")
+        || lower.contains("codec")
+        || lower.contains("configure failed")
+    {
+        return false;
+    }
+    lower.is_empty()
+        || lower.contains("permission denied")
+        || lower.contains("read-only")
+        || lower.contains("unable to open")
+        || lower.contains("cannot create")
+        || lower.contains("failed to open")
+        || lower.contains("no such file")
+}
+
+/// MP4 容器完整性与时长检查结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Mp4Integrity {
+    Empty,
+    MissingMoov,
+    ZeroDuration,
+    Valid { duration_ms: u64 },
+}
+
+/// 读取 MP4 box 头部：返回 `(box_type, header_size, payload_size)`。
+fn read_mp4_box_header<R: std::io::Read + std::io::Seek>(
+    reader: &mut R,
+    container_end: u64,
+) -> std::io::Result<Option<([u8; 4], u64, u64)>> {
+    use std::io::SeekFrom;
+    let pos = reader.stream_position()?;
+    if pos + 8 > container_end {
+        return Ok(None);
+    }
+    let mut hdr = [0u8; 8];
+    reader.read_exact(&mut hdr)?;
+    let size32 = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as u64;
+    let box_type = [hdr[4], hdr[5], hdr[6], hdr[7]];
+    let (header_size, total_size) = if size32 == 0 {
+        (8, container_end - pos)
+    } else if size32 == 1 {
+        if pos + 16 > container_end {
+            return Ok(None);
+        }
+        let mut ext = [0u8; 8];
+        reader.read_exact(&mut ext)?;
+        let size64 = u64::from_be_bytes(ext);
+        if size64 < 16 {
+            return Ok(None);
+        }
+        (16, size64)
+    } else if size32 < 8 {
+        return Ok(None);
+    } else {
+        (8, size32)
+    };
+    if pos.saturating_add(total_size) > container_end {
+        return Ok(None);
+    }
+    reader.seek(SeekFrom::Start(pos + header_size))?;
+    Ok(Some((box_type, header_size, total_size - header_size)))
+}
+
+/// 解析 `mvhd` FullBox payload 并返回毫秒时长；`timescale == 0` 或 `duration == 0` 返回 `Some(0)`。
+fn parse_mvhd_duration_ms(payload: &[u8]) -> Option<u64> {
+    let version = *payload.first()?;
+    if version == 0 {
+        if payload.len() < 20 {
+            return None;
+        }
+        let timescale = u32::from_be_bytes([payload[12], payload[13], payload[14], payload[15]]) as u64;
+        let duration = u32::from_be_bytes([payload[16], payload[17], payload[18], payload[19]]) as u64;
+        if timescale == 0 || duration == 0 {
+            return Some(0);
+        }
+        Some((duration.saturating_mul(1000)).saturating_div(timescale).max(1))
+    } else if version == 1 {
+        if payload.len() < 32 {
+            return None;
+        }
+        let timescale = u32::from_be_bytes([payload[20], payload[21], payload[22], payload[23]]) as u64;
+        let duration = u64::from_be_bytes([
+            payload[24], payload[25], payload[26], payload[27],
+            payload[28], payload[29], payload[30], payload[31],
+        ]);
+        if timescale == 0 || duration == 0 {
+            return Some(0);
+        }
+        Some(
+            ((duration as u128).saturating_mul(1000) / (timescale as u128))
+                .min(u64::MAX as u128) as u64,
+        )
+    } else {
+        None
+    }
+}
+
+/// 纯 Rust 检查本地 MP4 文件完整性与时长（基于 `Seek` 跳过 `mdat`，不把大视频读入内存）。
+fn inspect_mp4_integrity(path: &std::path::Path) -> Result<Mp4Integrity, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("Failed to open recorded MP4: {e}"))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("Failed to stat recorded MP4: {e}"))?
+        .len();
+    if file_len == 0 {
+        return Ok(Mp4Integrity::Empty);
+    }
+
+    let mut has_moov = false;
+    let mut has_moof = false;
+    let mut duration_ms: Option<u64> = None;
+    let mut pos = 0u64;
+    let mut steps = 0usize;
+
+    while pos < file_len && steps < MAX_MP4_BOX_STEPS {
+        steps += 1;
+        file.seek(SeekFrom::Start(pos))
+            .map_err(|e| format!("Failed to seek MP4: {e}"))?;
+        let Some((box_type, header_size, payload_size)) = read_mp4_box_header(&mut file, file_len)
+            .map_err(|e| format!("Failed to read MP4 header: {e}"))?
+        else {
+            break;
+        };
+        let payload_start = pos + header_size;
+        let box_end = payload_start + payload_size;
+        if &box_type == b"moof" {
+            has_moof = true;
+        } else if &box_type == b"moov" {
+            has_moov = true;
+            let mut inner_pos = payload_start;
+            let mut inner_steps = 0usize;
+            while inner_pos < box_end && inner_steps < MAX_MP4_BOX_STEPS {
+                inner_steps += 1;
+                file.seek(SeekFrom::Start(inner_pos))
+                    .map_err(|e| format!("Failed to seek MP4 moov: {e}"))?;
+                let Some((inner_type, inner_hdr, inner_payload_size)) =
+                    read_mp4_box_header(&mut file, box_end)
+                        .map_err(|e| format!("Failed to read MP4 moov box: {e}"))?
+                else {
+                    break;
+                };
+                if &inner_type == b"mvhd" {
+                    let read_len = inner_payload_size.min(128) as usize;
+                    let mut mvhd_buf = vec![0u8; read_len];
+                    file.read_exact(&mut mvhd_buf)
+                        .map_err(|e| format!("Failed to read MP4 mvhd: {e}"))?;
+                    duration_ms = parse_mvhd_duration_ms(&mvhd_buf);
+                    break;
+                }
+                inner_pos = inner_pos + inner_hdr + inner_payload_size;
+            }
+        }
+        pos = box_end;
+    }
+
+    if has_moof {
+        return Ok(Mp4Integrity::Valid {
+            duration_ms: duration_ms.unwrap_or(0),
+        });
+    }
+    if !has_moov {
+        return Ok(Mp4Integrity::MissingMoov);
+    }
+    match duration_ms {
+        Some(0) => Ok(Mp4Integrity::ZeroDuration),
+        Some(ms) => Ok(Mp4Integrity::Valid { duration_ms: ms }),
+        None => Ok(Mp4Integrity::Valid { duration_ms: 0 }),
+    }
+}
+
+/// 将 MP4 校验失败结果结合诊断输出格式化为清晰中文错误文案。
+fn format_invalid_recording_error(
+    integrity: &Mp4Integrity,
+    output_tail: &str,
+    exited_early: bool,
+    timed_out_finalize: bool,
+) -> String {
+    let base = match integrity {
+        Mp4Integrity::Empty => "录制失败：生成的视频为空文件（0 字节）",
+        Mp4Integrity::MissingMoov => {
+            if timed_out_finalize {
+                "录制未完成封尾（等待 8 秒后仍未写入索引），请降低分辨率或缩短录制时长后重试"
+            } else if exited_early {
+                "录制途中被设备中断（如横竖屏切换、编码器被占用或分辨率不支持），视频未能写入索引"
+            } else {
+                "录制文件缺少 MP4 索引（moov atom），可能是停止封尾未完成或设备中断"
+            }
+        }
+        Mp4Integrity::ZeroDuration => {
+            "录制视频时长为 0 秒：可能是录制期间画面完全静止无新帧、横竖屏切换中断或编码器异常"
+        }
+        Mp4Integrity::Valid { .. } => "录制异常",
+    };
+    if !output_tail.is_empty() {
+        let short: String = output_tail.chars().take(240).collect();
+        format!("{base}（设备输出：{short}）")
+    } else {
+        base.to_string()
+    }
+}
+
+/// 向设备端 `screenrecord` 发送精确中断信号（`SIGINT`）以保证 MP4 `moov atom` 正常封尾。
+async fn send_screenrecord_sigint(adb: &std::path::Path, serial: &str, remote_pid: u32) {
+    let cmd = build_sigint_shell_cmd(remote_pid);
+    let _ = run_adb_capture_timeout(adb, &["-s", serial, "shell", &cmd], Duration::from_secs(4))
+        .await;
 }
 
 /// 终止设备端 `screenrecord` 子进程并还原录屏前临时修改的 `show_touches` 系统设置。
@@ -138,12 +476,33 @@ async fn finalize_device_recording(
     session: &mut ScreenRecordSession,
 ) {
     if let Some(mut child) = session.child.take() {
-        // 向设备端 screenrecord 发送 SIGINT，确保 MP4 的 moov atom 正常写入封尾后再结束子进程
-        send_screenrecord_sigint(adb, serial).await;
-        match tokio::time::timeout(Duration::from_millis(1500), child.wait()).await {
-            Ok(_) => tokio::time::sleep(Duration::from_millis(200)).await,
-            Err(_) => {
-                let _ = child.kill().await;
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            session.exited_early = true;
+        } else {
+            let remote_pid = session.remote_pid.load(std::sync::atomic::Ordering::Acquire);
+            send_screenrecord_sigint(adb, serial, remote_pid).await;
+            match tokio::time::timeout(REC_FINALIZE_WAIT_STAGE, child.wait()).await {
+                Ok(_) => {
+                    let settle_ms = if session.remote_path.starts_with("/data/local/tmp/") {
+                        100
+                    } else {
+                        300
+                    };
+                    tokio::time::sleep(Duration::from_millis(settle_ms)).await;
+                }
+                Err(_) => {
+                    // 部分高分辨率/高负载 ROM 封尾较慢，补发一次 SIGINT 再等待 4s（累计 8s）
+                    send_screenrecord_sigint(adb, serial, remote_pid).await;
+                    match tokio::time::timeout(REC_FINALIZE_WAIT_STAGE, child.wait()).await {
+                        Ok(_) => {
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                        }
+                        Err(_) => {
+                            session.timed_out_finalize = true;
+                            let _ = child.kill().await;
+                        }
+                    }
+                }
             }
         }
     }
@@ -305,15 +664,9 @@ pub fn cleanup_screen_records_on_exit(state: &AppState) {
         if let Some(mut child) = session.child.take() {
             had_active_child = true;
             if let Some(ref adb_path) = adb {
-                for args in [
-                    ["-s", &serial, "shell", "pkill", "-INT", "screenrecord"],
-                    ["-s", &serial, "shell", "pkill", "-2", "screenrecord"],
-                    ["-s", &serial, "shell", "killall", "-2", "screenrecord"],
-                ] {
-                    if run_adb_sync(adb_path, &args) {
-                        break;
-                    }
-                }
+                let pid = session.remote_pid.load(std::sync::atomic::Ordering::Acquire);
+                let sig_cmd = build_sigint_shell_cmd(pid);
+                let _ = run_adb_sync(adb_path, &["-s", &serial, "shell", &sig_cmd]);
             }
             let _ = child.start_kill();
         }
@@ -341,11 +694,74 @@ pub fn cleanup_screen_records_on_exit(state: &AppState) {
 /// 单调递增的录屏文件名序号，防止同一毫秒内重复启动撞名。
 static RECORD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// 启动单次 `adb shell [-T] "echo __REC_PID__:$$ && exec screenrecord ..."` 并在 350ms 内轮询健康状态。
+async fn spawn_and_check_screenrecord(
+    adb: &std::path::Path,
+    serial: &str,
+    remote_path: &str,
+    size: Option<&str>,
+    bit_rate: Option<u32>,
+    use_shell_t: bool,
+) -> Result<
+    (
+        tokio::process::Child,
+        Arc<std::sync::atomic::AtomicU32>,
+        Arc<std::sync::Mutex<String>>,
+    ),
+    (String, String),
+> {
+    let remote_cmd = build_screenrecord_remote_cmd(remote_path, size, bit_rate);
+    let mut cmd = Command::new(adb);
+    if use_shell_t {
+        cmd.args(["-s", serial, "shell", "-T", &remote_cmd]);
+    } else {
+        cmd.args(["-s", serial, "shell", &remote_cmd]);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    configure_background_command(&mut cmd);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| (format!("Failed to start screenrecord: {e}"), String::new()))?;
+
+    let remote_pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let output_tail = Arc::new(std::sync::Mutex::new(String::new()));
+    if let Some(stdout) = child.stdout.take() {
+        spawn_record_output_drain(stdout, Some(remote_pid.clone()), output_tail.clone());
+    }
+    if let Some(stderr) = child.stderr.take() {
+        spawn_record_output_drain(stderr, None, output_tail.clone());
+    }
+
+    // 350ms 分段健康检查：覆盖常见硬件编码器 MediaCodec 初始化失败
+    let mut elapsed_ms = 0u64;
+    while elapsed_ms < REC_STARTUP_CHECK_MS {
+        tokio::time::sleep(Duration::from_millis(REC_STARTUP_POLL_MS)).await;
+        elapsed_ms += REC_STARTUP_POLL_MS;
+        if let Ok(Some(status)) = child.try_wait() {
+            // 留短暂窗口让排空任务收齐最后一行 stderr 报错
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let tail = read_output_tail(&output_tail);
+            let msg = if tail.is_empty() {
+                format!("screenrecord exited immediately ({status})")
+            } else {
+                let short: String = tail.chars().take(240).collect();
+                format!("screenrecord exited immediately ({status}): {short}")
+            };
+            return Err((msg, tail));
+        }
+    }
+
+    Ok((child, remote_pid, output_tail))
+}
+
 /// 在指定设备上启动后台 `screenrecord` 录屏进程，支持可选分辨率、码率与显示触摸点。
 ///
-/// 通过原子占位机制拒绝同一设备的并发重复启动，并在 `show_touches` 修改与子进程健康检查期间
-/// 持有单设备会话锁，避免覆盖已有录屏或导致 `show_touches` 永久残留开启状态。
-/// 注意：部分设备系统对单次 `screenrecord` 存在约 3 分钟的默认时长限制；调用 `finish_screen_record` / `stop_screen_record` 结束并拉取文件。
+/// 优先写入 `/data/local/tmp/` 绕过 Android 11+ `/sdcard/` FUSE 刷盘延迟（不可写时自动回退 `/sdcard/`）；
+/// 通过 `echo __REC_PID__:$$ && exec screenrecord` 精准记录远端 PID 并有界捕获 `stderr` 报错。
 #[tauri::command]
 pub async fn start_screen_record(
     state: tauri::State<'_, AppState>,
@@ -361,19 +777,27 @@ pub async fn start_screen_record(
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
+    let use_shell_t = super::is_shell_t_binary_safe_cached(&state, &adb, &serial).await;
 
     // 每场录屏分配唯一设备端文件名，避免同毫秒启停撞名或误删新会话文件
     let seq = RECORD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let remote_path = format!(
-        "/sdcard/logcat_studio_rec_{}_{}_{}.mp4",
+    let file_name = format!(
+        "logcat_studio_rec_{}_{}_{}.mp4",
         std::process::id(),
         chrono::Utc::now().timestamp_millis(),
         seq
     );
+    let primary_path = format!("/data/local/tmp/{file_name}");
+    let fallback_path = format!("/sdcard/{file_name}");
+
     let session_arc = Arc::new(Mutex::new(ScreenRecordSession {
-        remote_path: remote_path.clone(),
+        remote_path: primary_path.clone(),
         restore_show_touches: None,
         child: None,
+        remote_pid: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        output_tail: Arc::new(std::sync::Mutex::new(String::new())),
+        exited_early: false,
+        timed_out_finalize: false,
     }));
     // 先取得单设备会话锁再占位写入 map，确保并发 finish/stop 会等待初始化完成后再执行
     let mut session_guard = session_arc.clone().lock_owned().await;
@@ -398,31 +822,44 @@ pub async fn start_screen_record(
         }
     }
 
-    let mut cmd = Command::new(&adb);
-    cmd.args(["-s", &serial, "shell", "screenrecord"]);
-    if let Some(sz) = size.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && let Some((w_s, h_s)) = sz.split_once(['x', 'X'])
-        && let (Ok(w), Ok(h)) = (w_s.parse::<u32>(), h_s.parse::<u32>())
-        && (128..=8192).contains(&w)
-        && (128..=8192).contains(&h)
+    let start_res = match spawn_and_check_screenrecord(
+        &adb,
+        &serial,
+        &primary_path,
+        size.as_deref(),
+        bit_rate,
+        use_shell_t,
+    )
+    .await
     {
-        cmd.args(["--size", &format!("{w}x{h}")]);
-    }
-    if let Some(br) = bit_rate.filter(|b| (100_000..=50_000_000).contains(b)) {
-        cmd.args(["--bit-rate", &br.to_string()]);
-    }
-    cmd.arg(&remote_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    configure_background_command(&mut cmd);
+        Ok(ok) => Ok((primary_path.clone(), ok)),
+        Err((first_msg, first_tail)) if is_likely_tmp_path_error(&first_tail) => {
+            let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &primary_path]).await;
+            match spawn_and_check_screenrecord(
+                &adb,
+                &serial,
+                &fallback_path,
+                size.as_deref(),
+                bit_rate,
+                use_shell_t,
+            )
+            .await
+            {
+                Ok(ok) => Ok((fallback_path.clone(), ok)),
+                Err((fb_msg, _)) => {
+                    let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &fallback_path]).await;
+                    Err(format!("{fb_msg} (tmp attempt: {first_msg})"))
+                }
+            }
+        }
+        Err((first_msg, _)) => {
+            let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &primary_path]).await;
+            Err(first_msg)
+        }
+    };
 
-    let spawn_res = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to start screenrecord: {e}"));
-    let mut child = match spawn_res {
-        Ok(c) => c,
+    let (chosen_path, (child, remote_pid, output_tail)) = match start_res {
+        Ok(v) => v,
         Err(err) => {
             if let Some(orig) = restore_show_touches.take() {
                 let _ = run_adb_capture(
@@ -440,26 +877,11 @@ pub async fn start_screen_record(
         }
     };
 
-    // 短暂检查子进程是否立即退出（如设备不支持该分辨率/码率）
-    tokio::time::sleep(Duration::from_millis(120)).await;
-    if let Ok(Some(status)) = child.try_wait() {
-        if let Some(orig) = restore_show_touches.take() {
-            let _ = run_adb_capture(
-                &adb,
-                &["-s", &serial, "shell", "settings", "put", "system", "show_touches", &orig],
-            )
-            .await;
-        }
-        drop(session_guard);
-        let mut recs = state.screen_records.lock().await;
-        if recs.get(&serial).is_some_and(|cur| Arc::ptr_eq(cur, &session_arc)) {
-            recs.remove(&serial);
-        }
-        return Err(format!("screenrecord exited immediately ({status})"));
-    }
-
+    session_guard.remote_path = chosen_path;
     session_guard.restore_show_touches = restore_show_touches;
     session_guard.child = Some(child);
+    session_guard.remote_pid = remote_pid;
+    session_guard.output_tail = output_tail;
     drop(session_guard);
     Ok(())
 }
@@ -501,6 +923,36 @@ pub async fn finish_screen_record(
     };
     let mut session = session_arc.lock().await;
     finalize_device_recording(&adb, &serial, &mut session).await;
+
+    // 在弹出本地保存对话框前校验远端 MP4 非空，提前拦截 0 字节或启动后异常中断的空录屏
+    let check_cmd = format!("test -s {} && echo __REC_OK__", session.remote_path);
+    let ok = crate::adb::run_adb_raw_timeout(
+        &adb,
+        &["-s", &serial, "shell", &check_cmd],
+        Duration::from_secs(4),
+        1024,
+    )
+    .await
+    .is_ok_and(|(_, out, _, _)| String::from_utf8_lossy(&out).contains("__REC_OK__"));
+    if !ok {
+        let remote_path = session.remote_path.clone();
+        let output_tail = read_output_tail(&session.output_tail);
+        let exited_early = session.exited_early;
+        let timed_out = session.timed_out_finalize;
+        drop(session);
+        let mut recs = state.screen_records.lock().await;
+        if recs.get(&serial).is_some_and(|cur| Arc::ptr_eq(cur, &session_arc)) {
+            recs.remove(&serial);
+        }
+        drop(recs);
+        let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &remote_path]).await;
+        return Err(format_invalid_recording_error(
+            &Mp4Integrity::Empty,
+            &output_tail,
+            exited_early,
+            timed_out,
+        ));
+    }
     Ok(())
 }
 
@@ -537,7 +989,7 @@ pub async fn stop_screen_record(
     let mut session = session_arc.lock().await;
     finalize_device_recording(&adb, &serial, &mut session).await;
 
-    let pull_res = if let Some(target) = target_opt {
+    let mut pull_res = if let Some(target) = target_opt {
         match run_adb_capture_timeout(
             &adb,
             &["-s", &serial, "pull", &session.remote_path, target],
@@ -592,6 +1044,32 @@ pub async fn stop_screen_record(
     } else {
         Ok(())
     };
+    if pull_res.is_ok()
+        && let Some(target) = target_opt
+    {
+        let target_path = PathBuf::from(target);
+        let inspect_res =
+            tokio::task::spawn_blocking(move || inspect_mp4_integrity(&target_path))
+                .await
+                .map_err(|e| format!("Inspect MP4 task failed: {e}"))?;
+        match inspect_res {
+            Ok(Mp4Integrity::Valid { .. }) => {}
+            Ok(invalid) => {
+                let _ = tokio::fs::remove_file(target).await;
+                let output_tail = read_output_tail(&session.output_tail);
+                pull_res = Err(format_invalid_recording_error(
+                    &invalid,
+                    &output_tail,
+                    session.exited_early,
+                    session.timed_out_finalize,
+                ));
+            }
+            Err(e) => {
+                let _ = tokio::fs::remove_file(target).await;
+                pull_res = Err(e);
+            }
+        }
+    }
     // 无论拉取是否成功或用户是否取消保存，均尝试删除设备端临时录屏文件，避免占用存储空间
     let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &session.remote_path]).await;
     pull_res
@@ -646,6 +1124,111 @@ mod tests {
         assert_eq!(fallback, non_ascii_default);
 
         let _ = std::fs::remove_dir_all(&writable);
+    }
+
+    #[test]
+    fn test_parse_rec_pid_and_commands() {
+        assert_eq!(parse_rec_pid_line("__REC_PID__:12345\r\n"), Some(12345));
+        assert_eq!(parse_rec_pid_line("  __REC_PID__:0  "), None);
+        assert_eq!(parse_rec_pid_line("WARNING: linker noise"), None);
+        let cmd = build_screenrecord_remote_cmd(
+            "/data/local/tmp/a.mp4",
+            Some("720x1280"),
+            Some(4_000_000),
+        );
+        assert!(cmd.starts_with("echo __REC_PID__:$$ && exec screenrecord"));
+        assert!(cmd.contains("--size 720x1280"));
+        assert!(cmd.contains("--bit-rate 4000000"));
+        assert!(cmd.ends_with("/data/local/tmp/a.mp4"));
+        assert!(build_sigint_shell_cmd(9876).starts_with("kill -2 9876"));
+        assert!(build_sigint_shell_cmd(0).starts_with("pkill -2 screenrecord"));
+        assert!(!is_likely_tmp_path_error("Invalid size: must be even"));
+        assert!(is_likely_tmp_path_error("Permission denied"));
+    }
+
+    #[test]
+    fn test_inspect_mp4_integrity() {
+        fn make_box(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(8 + payload.len());
+            out.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+            out.extend_from_slice(tag);
+            out.extend_from_slice(payload);
+            out
+        }
+
+        fn make_mvhd_v0(timescale: u32, duration: u32) -> Vec<u8> {
+            let mut p = vec![0u8; 20];
+            p[12..16].copy_from_slice(&timescale.to_be_bytes());
+            p[16..20].copy_from_slice(&duration.to_be_bytes());
+            make_box(b"mvhd", &p)
+        }
+
+        fn make_mvhd_v1(timescale: u32, duration: u64) -> Vec<u8> {
+            let mut p = vec![0u8; 32];
+            p[0] = 1;
+            p[20..24].copy_from_slice(&timescale.to_be_bytes());
+            p[24..32].copy_from_slice(&duration.to_be_bytes());
+            make_box(b"mvhd", &p)
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "logcat_studio_mp4_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let p_empty = dir.join("empty.mp4");
+        std::fs::write(&p_empty, b"").unwrap();
+        assert_eq!(inspect_mp4_integrity(&p_empty).unwrap(), Mp4Integrity::Empty);
+
+        let p_no_moov = dir.join("no_moov.mp4");
+        let mut no_moov = make_box(b"ftyp", b"isom");
+        no_moov.extend_from_slice(&make_box(b"mdat", &[0u8; 32]));
+        std::fs::write(&p_no_moov, &no_moov).unwrap();
+        assert_eq!(
+            inspect_mp4_integrity(&p_no_moov).unwrap(),
+            Mp4Integrity::MissingMoov
+        );
+
+        let p_zero = dir.join("zero.mp4");
+        let mut zero = make_box(b"ftyp", b"isom");
+        zero.extend_from_slice(&make_box(b"moov", &make_mvhd_v0(90_000, 0)));
+        std::fs::write(&p_zero, &zero).unwrap();
+        assert_eq!(
+            inspect_mp4_integrity(&p_zero).unwrap(),
+            Mp4Integrity::ZeroDuration
+        );
+
+        let p_v0 = dir.join("valid_v0.mp4");
+        let mut v0 = make_box(b"ftyp", b"isom");
+        v0.extend_from_slice(&make_box(b"mdat", &[1u8; 64]));
+        v0.extend_from_slice(&make_box(b"moov", &make_mvhd_v0(1000, 12_345)));
+        std::fs::write(&p_v0, &v0).unwrap();
+        assert_eq!(
+            inspect_mp4_integrity(&p_v0).unwrap(),
+            Mp4Integrity::Valid { duration_ms: 12_345 }
+        );
+
+        let p_v1 = dir.join("valid_v1.mp4");
+        let mut v1 = make_box(b"ftyp", b"isom");
+        v1.extend_from_slice(&make_box(b"moov", &make_mvhd_v1(90_000, 900_000)));
+        std::fs::write(&p_v1, &v1).unwrap();
+        assert_eq!(
+            inspect_mp4_integrity(&p_v1).unwrap(),
+            Mp4Integrity::Valid { duration_ms: 10_000 }
+        );
+
+        let p_frag = dir.join("frag.mp4");
+        let mut frag = make_box(b"ftyp", b"isom");
+        frag.extend_from_slice(&make_box(b"moof", &[0u8; 8]));
+        std::fs::write(&p_frag, &frag).unwrap();
+        assert_eq!(
+            inspect_mp4_integrity(&p_frag).unwrap(),
+            Mp4Integrity::Valid { duration_ms: 0 }
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

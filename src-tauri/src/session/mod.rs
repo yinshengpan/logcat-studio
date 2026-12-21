@@ -300,11 +300,19 @@ impl Default for PaneCache {
     }
 }
 
-/// 正在进行的设备录屏会话，记录设备端临时文件路径、原 `show_touches` 值与后台 `adb shell screenrecord` 子进程句柄。
+/// 正在进行的设备录屏会话，记录设备端临时文件路径、原 `show_touches` 值、精确远端 PID、诊断输出与子进程句柄。
 pub struct ScreenRecordSession {
     pub remote_path: String,
     pub restore_show_touches: Option<String>,
     pub child: Option<tokio::process::Child>,
+    /// 设备端 `screenrecord` 精确 PID（由 `echo __REC_PID__:$$; exec screenrecord ...` 捕获，0 表示尚未捕获）
+    pub remote_pid: Arc<std::sync::atomic::AtomicU32>,
+    /// 有界收集的 `screenrecord` stdout/stderr 诊断输出（上限 8 KiB）
+    pub output_tail: Arc<std::sync::Mutex<String>>,
+    /// 标记子进程是否在用户点击停止前已提前退出
+    pub exited_early: bool,
+    /// 标记封尾等待 8s 后仍超时被迫强杀
+    pub timed_out_finalize: bool,
 }
 
 /// 缓存的设备基础属性元组：`(model, android_version, api_level)`。
