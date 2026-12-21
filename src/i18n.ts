@@ -729,6 +729,8 @@ export const I18N = {
     storageSearchTip: "Apply filter",
     storageClearFilterTip: "Clear filter",
     storageRemoveDirectTip: "Remove from list",
+    storageDropOverlay: "Drop .db / .sqlite / .xml / .preferences_pb / .pb file to inspect",
+    storageUnsupportedDrop: "Unsupported file type. Supported: .db, .sqlite, .sqlite3, .db3, .xml, .preferences_pb, .pb",
   },
   zh: {
     // 顶部标签栏
@@ -1435,6 +1437,8 @@ export const I18N = {
     storageSearchTip: "执行筛选",
     storageClearFilterTip: "清空筛选",
     storageRemoveDirectTip: "从列表移除",
+    storageDropOverlay: "松开鼠标以检视 .db / .sqlite / .xml / .preferences_pb / .pb 文件",
+    storageUnsupportedDrop: "不支持的文件类型，仅支持 .db / .sqlite / .sqlite3 / .db3 / .xml / .preferences_pb / .pb",
   },
 };
 

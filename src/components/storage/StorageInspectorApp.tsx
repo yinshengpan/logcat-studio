@@ -31,12 +31,12 @@ import {
   onStorageOpenTarget,
   showMainWindow,
   storageExecSqliteSql,
+  storageExportFile,
   storageListAppFiles,
   storageOpenSqlite,
   storageQuerySqliteTable,
   storageReadKvFile,
   takePendingStorageLaunch,
-  writeTextFile,
 } from "../../api/tauri";
 import { I18N, resolveLanguage } from "../../i18n";
 import type {
@@ -57,6 +57,7 @@ import {
   findFirstJsonSlice,
   formatBytes,
   formatJsonSlice,
+  type JsonPayloadSlice,
   sanitizeDownloadFilename,
 } from "../../utils/formatters";
 import { IS_MAC } from "../../utils/platform";
@@ -114,6 +115,27 @@ function readWorkspacePrefs(): {
   } catch {
     return { themeMode: "system", language: "auto", aliasPackages: [] };
   }
+}
+
+function isSupportedStorageLocalPath(path: string): boolean {
+  return /\.(db|sqlite|sqlite3|db3|xml|preferences_pb|pb)$/i.test(path);
+}
+
+/** 预计算查询结果中每个文本单元格的首个 JSON 切片，避免筛选输入或弹出提示时重复扫描 */
+function computeResultJsonSlices(
+  result: SqliteQueryResult | null
+): (JsonPayloadSlice | null)[][] {
+  if (!result) return [];
+  return result.rows.map((row) =>
+    row.map((cell) => {
+      if (cell.kind !== "text") return null;
+      const text = cell.value.text;
+      if (text.length < 2 || !text.includes('"') || (!text.includes("{") && !text.includes("["))) {
+        return null;
+      }
+      return findFirstJsonSlice(text);
+    })
+  );
 }
 
 function inferKindFromPath(path: string): StorageKind {
@@ -278,6 +300,8 @@ export const StorageInspectorApp: React.FC = () => {
   const [packageName, setPackageName] = useState("");
   const [installedPackages, setInstalledPackages] = useState<string[]>([]);
   const [catalog, setCatalog] = useState<AppStorageCatalog | null>(null);
+  const [catalogSerial, setCatalogSerial] = useState("");
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [directFiles, setDirectFiles] = useState<DirectFileItem[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(false);
 
@@ -456,10 +480,12 @@ export const StorageInspectorApp: React.FC = () => {
         const cat = await storageListAppFiles(s, pkg);
         if (scanSeqRef.current !== seq) return;
         setCatalog(cat);
+        setCatalogSerial(s);
       } catch (e) {
         if (scanSeqRef.current !== seq) return;
         setErrorMsg(String(e));
         setCatalog(null);
+        setCatalogSerial("");
       } finally {
         if (scanSeqRef.current === seq) setLoadingCatalog(false);
       }
@@ -553,16 +579,37 @@ export const StorageInspectorApp: React.FC = () => {
     };
   }, []);
 
-  // 支持直接将本地 .db / .sqlite / .xml / .preferences_pb / .pb 拖入窗口
+  // 设备断开或自动热切换时清理不属于当前设备的旧存储清单
+  useEffect(() => {
+    if (catalogSerial && catalogSerial !== serial) {
+      scanSeqRef.current += 1;
+      setCatalog(null);
+      setCatalogSerial("");
+      setLoadingCatalog(false);
+    }
+  }, [serial, catalogSerial]);
+
+  // 支持直接将本地 .db / .sqlite / .xml / .preferences_pb / .pb 拖入窗口（带遮罩与扩展名校验）
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     getCurrentWebview()
       .onDragDropEvent((ev) => {
-        if (ev.payload.type === "drop" && ev.payload.paths.length > 0) {
-          const p = ev.payload.paths[0];
-          const kind = inferKindFromPath(p);
-          registerAndOpenDirect(extractFileName(p), kind, { kind: "local", localPath: p }, p);
+        if (ev.payload.type === "over") {
+          setIsDraggingFile(true);
+        } else if (ev.payload.type === "leave") {
+          setIsDraggingFile(false);
+        } else if (ev.payload.type === "drop") {
+          setIsDraggingFile(false);
+          if (ev.payload.paths.length > 0) {
+            const p = ev.payload.paths[0];
+            if (!isSupportedStorageLocalPath(p)) {
+              showToast(t.storageUnsupportedDrop);
+              return;
+            }
+            const kind = inferKindFromPath(p);
+            registerAndOpenDirect(extractFileName(p), kind, { kind: "local", localPath: p }, p);
+          }
         }
       })
       .then((fn) => {
@@ -574,7 +621,7 @@ export const StorageInspectorApp: React.FC = () => {
       disposed = true;
       unlisten?.();
     };
-  }, [registerAndOpenDirect]);
+  }, [registerAndOpenDirect, showToast, t.storageUnsupportedDrop]);
 
   // 自动加载当前选中表的数据页
   useEffect(() => {
@@ -651,7 +698,7 @@ export const StorageInspectorApp: React.FC = () => {
     if (!path) return;
     try {
       const text = format === "csv" ? buildCsv(result) : buildJsonRows(result);
-      await writeTextFile(path, text);
+      await storageExportFile(path, text);
       showToast(t.storageExportSaved(path));
     } catch (e) {
       setErrorMsg(String(e));
@@ -666,24 +713,39 @@ export const StorageInspectorApp: React.FC = () => {
     });
     if (!path) return;
     try {
-      await writeTextFile(path, JSON.stringify(kvContent.entries, null, 2));
+      await storageExportFile(path, JSON.stringify(kvContent.entries, null, 2));
       showToast(t.storageExportSaved(path));
     } catch (e) {
       setErrorMsg(String(e));
     }
   };
 
-  const filteredKvEntries = useMemo(() => {
+  const tableJsonSlices = useMemo(() => computeResultJsonSlices(tableResult), [tableResult]);
+  const sqlJsonSlices = useMemo(() => computeResultJsonSlices(sqlResult), [sqlResult]);
+
+  const kvEntriesWithJson = useMemo(() => {
     if (!kvContent) return [];
+    return kvContent.entries.map((item) => ({
+      ...item,
+      jsonSlice:
+        item.value.length >= 2 &&
+        item.value.includes('"') &&
+        (item.value.includes("{") || item.value.includes("["))
+          ? findFirstJsonSlice(item.value)
+          : null,
+    }));
+  }, [kvContent]);
+
+  const filteredKvEntries = useMemo(() => {
     const q = kvFilter.trim().toLowerCase();
-    if (!q) return kvContent.entries;
-    return kvContent.entries.filter(
+    if (!q) return kvEntriesWithJson;
+    return kvEntriesWithJson.filter(
       (item) =>
         item.key.toLowerCase().includes(q) ||
         item.valueType.toLowerCase().includes(q) ||
         item.value.toLowerCase().includes(q)
     );
-  }, [kvContent, kvFilter]);
+  }, [kvEntriesWithJson, kvFilter]);
 
   const activeTableMeta = useMemo(
     () => snapshot?.tables.find((tb) => tb.name === activeTable) ?? null,
@@ -696,7 +758,7 @@ export const StorageInspectorApp: React.FC = () => {
     return t.storageSchemaProtoWire;
   };
 
-  const renderCell = (cell: SqliteCellValue) => {
+  const renderCell = (cell: SqliteCellValue, jsonSlice: JsonPayloadSlice | null) => {
     if (cell.kind === "null") {
       return <span className="storage-cell-null">NULL</span>;
     }
@@ -711,10 +773,6 @@ export const StorageInspectorApp: React.FC = () => {
       );
     }
     const text = cell.value.text;
-    const jsonSlice =
-      text.length >= 2 && text.includes('"') && (text.includes("{") || text.includes("["))
-        ? findFirstJsonSlice(text)
-        : null;
     return (
       <>
         {jsonSlice && (
@@ -738,7 +796,11 @@ export const StorageInspectorApp: React.FC = () => {
     );
   };
 
-  const renderResultTable = (result: SqliteQueryResult, sortable: boolean) => {
+  const renderResultTable = (
+    result: SqliteQueryResult,
+    jsonSlices: (JsonPayloadSlice | null)[][],
+    sortable: boolean
+  ) => {
     if (result.columns.length === 0) {
       return <div className="storage-empty">{t.storageEmptyRows}</div>;
     }
@@ -800,7 +862,7 @@ export const StorageInspectorApp: React.FC = () => {
                         }
                       }}
                     >
-                      {renderCell(cell)}
+                      {renderCell(cell, jsonSlices[rIdx]?.[cIdx] ?? null)}
                     </td>
                   ))}
                 </tr>
@@ -1307,7 +1369,7 @@ export const StorageInspectorApp: React.FC = () => {
                   {snapshot.tables.length === 0 ? (
                     <div className="storage-empty">{t.storageTableNoTables}</div>
                   ) : tableResult ? (
-                    renderResultTable(tableResult, true)
+                    renderResultTable(tableResult, tableJsonSlices, true)
                   ) : (
                     <div className="storage-empty">{busyMsg ?? t.storageLoading}</div>
                   )}
@@ -1367,7 +1429,7 @@ export const StorageInspectorApp: React.FC = () => {
                     </div>
                   </div>
                   {sqlResult ? (
-                    renderResultTable(sqlResult, false)
+                    renderResultTable(sqlResult, sqlJsonSlices, false)
                   ) : (
                     <div className="storage-empty">{t.storageSqlPlaceholder}</div>
                   )}
@@ -1467,14 +1529,7 @@ export const StorageInspectorApp: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredKvEntries.map((item, idx) => {
-                        const jsonSlice =
-                          item.value.length >= 2 &&
-                          item.value.includes('"') &&
-                          (item.value.includes("{") || item.value.includes("["))
-                            ? findFirstJsonSlice(item.value)
-                            : null;
-                        return (
+                      {filteredKvEntries.map((item, idx) => (
                           <tr key={`${item.key}-${idx}`}>
                             <td
                               className="mono"
@@ -1501,14 +1556,14 @@ export const StorageInspectorApp: React.FC = () => {
                                 }
                               }}
                             >
-                              {jsonSlice && (
+                              {item.jsonSlice && (
                                 <button
                                   type="button"
                                   className="json-chip-btn"
                                   title={t.storageViewJsonTip}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    const formatted = formatJsonSlice(item.value, jsonSlice);
+                                    const formatted = formatJsonSlice(item.value, item.jsonSlice!);
                                     if (formatted) setJsonModalText(formatted);
                                   }}
                                 >
@@ -1518,8 +1573,7 @@ export const StorageInspectorApp: React.FC = () => {
                               <span className="mono">{item.value}</span>
                             </td>
                           </tr>
-                        );
-                      })}
+                        ))}
                     </tbody>
                   </table>
                 </div>
@@ -1578,6 +1632,13 @@ export const StorageInspectorApp: React.FC = () => {
           jsonText={jsonModalText}
           onClose={() => setJsonModalText(null)}
         />
+      )}
+
+      {isDraggingFile && (
+        <div className="storage-drop-overlay">
+          <Database size={28} strokeWidth={1.5} aria-hidden="true" />
+          <span>{t.storageDropOverlay}</span>
+        </div>
       )}
 
       <GlobalTooltip />

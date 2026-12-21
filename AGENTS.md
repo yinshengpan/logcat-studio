@@ -11,7 +11,7 @@
 
 ## 架构边界
 
-1. **单一 IPC 契约**：所有 `invoke` / `listen` 调用及 `@tauri-apps/api/(core|event)` 导入收敛在 `src/api/tauri.ts`（当前 67 个命令、4 个事件）；保持 `src/api/tauri.ts` **无顶层副作用**，以便 Node 环境下的 Vitest 安全导入依赖它的工具模块。
+1. **单一 IPC 契约**：所有 `invoke` / `listen` 调用及 `@tauri-apps/api/(core|event)` 导入收敛在 `src/api/tauri.ts`（当前 77 个命令、5 个事件）；保持 `src/api/tauri.ts` **无顶层副作用**，以便 Node 环境下的 Vitest 安全导入依赖它的工具模块。
 2. **职责内聚**：新增逻辑优先复用既有 Hook 与工具模块；文件出现多职责耦合时及时拆分到 `src/hooks/`、`src/components/modals/settings/` 或 `src-tauri/src/session/`，保持单文件职责清晰。
 3. **样式分层**：CSS 按域维护在 `src/styles/tokens.css`、`layout.css`、`viewport.css`、`modals.css`；新增颜色一律使用 `tokens.css` 中同时定义在 `dark` 与 `light` 主题的语义变量。
 

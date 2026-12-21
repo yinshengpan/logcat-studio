@@ -787,7 +787,47 @@ pub async fn storage_read_kv_file(
     })
 }
 
-/// 应用退出时清理所有 SQLite 快照临时目录。
+/// 存储检查器导出上限（20 MiB）。
+const MAX_STORAGE_EXPORT_BYTES: usize = 20 * 1024 * 1024;
+
+/// 导出存储检查器查询结果到 `.csv` 或 `.json` 文件（CSV 自动前置 UTF-8 BOM 方便 Excel 正确识别中文）。
+#[tauri::command]
+pub async fn storage_export_file(file_path: String, content: String) -> Result<(), String> {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return Err("Invalid export path".to_string());
+    }
+    if content.len() > MAX_STORAGE_EXPORT_BYTES {
+        return Err("Export content exceeds 20 MiB limit".to_string());
+    }
+    let path = PathBuf::from(trimmed);
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext != "csv" && ext != "json" {
+        return Err("Only .csv or .json export paths are allowed".to_string());
+    }
+    tokio::task::spawn_blocking(move || {
+        if ext == "json" {
+            let _: serde_json::Value = serde_json::from_str(&content)
+                .map_err(|e| format!("Invalid JSON export content: {e}"))?;
+            std::fs::write(&path, content).map_err(|e| format!("Failed to write file: {e}"))
+        } else {
+            let payload = if content.starts_with('\u{feff}') {
+                content
+            } else {
+                format!("\u{feff}{content}")
+            };
+            std::fs::write(&path, payload).map_err(|e| format!("Failed to write file: {e}"))
+        }
+    })
+    .await
+    .map_err(|e| format!("Export file task failed: {e}"))?
+}
+
+/// 应用退出或存储窗口关闭时清理所有 SQLite 快照临时目录。
 pub fn cleanup_storage_snapshots_on_exit(state: &AppState) {
     if let Ok(mut map) = state.storage_snapshots.try_lock() {
         for (_, entry) in map.drain() {

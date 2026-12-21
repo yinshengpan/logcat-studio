@@ -844,6 +844,7 @@ export function App() {
           const droppedPaths = ev.payload.paths;
           const xlogPaths: string[] = [];
           const apkPaths: string[] = [];
+          const storagePaths: string[] = [];
           const logcatPaths: string[] = [];
           const unknownPaths: string[] = [];
           for (const p of droppedPaths) {
@@ -851,11 +852,22 @@ export function App() {
               xlogPaths.push(p);
             } else if (/\.apk$/i.test(p)) {
               apkPaths.push(p);
+            } else if (/\.(db|sqlite|sqlite3|db3|preferences_pb)$/i.test(p)) {
+              storagePaths.push(p);
             } else if (/\.(logcat|json|txt|log)$/i.test(p)) {
               logcatPaths.push(p);
             } else {
               unknownPaths.push(p);
             }
+          }
+          if (storagePaths.length > 0) {
+            const first = storagePaths[0];
+            openStorageWindow({
+              localPath: first,
+              kind: /\.preferences_pb$/i.test(first) ? "datastore" : "sqlite",
+            }).catch((e) => {
+              showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+            });
           }
           let openedModalFromDrop = false;
           if (apkPaths.length > 0) {

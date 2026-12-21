@@ -1,6 +1,6 @@
 /**
  * @file Tauri IPC 统一契约层
- * 集中封装所有 Rust `#[tauri::command]` 调用（67 个命令）及后端事件监听（4 个事件），
+ * 集中封装所有 Rust `#[tauri::command]` 调用（77 个命令）及后端事件监听（5 个事件），
  * 确保前后端命令名、参数键（camelCase）与返回类型保持单一事实来源。
  *
  * 注意：本模块不包含任何顶层副作用，以便在 Node Vitest 环境中安全导入引用它的工具模块。
@@ -759,6 +759,11 @@ export function storageReadKvFile(
   format: StorageKind
 ): Promise<KvFileContent> {
   return invoke<KvFileContent>("storage_read_kv_file", { source, format });
+}
+
+/** 导出存储检查器查询结果到 `.csv`（自动加 UTF-8 BOM）或 `.json` 文件 */
+export function storageExportFile(filePath: string, content: string): Promise<void> {
+  return invoke<void>("storage_export_file", { filePath, content });
 }
 
 // ---------------------------------------------------------------------------

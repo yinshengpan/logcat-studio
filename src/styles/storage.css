@@ -447,3 +447,22 @@
   box-shadow: var(--shadow-popup);
   animation: balloon-in 0.14s ease;
 }
+
+.storage-drop-overlay {
+  position: fixed;
+  inset: 10px;
+  z-index: 1300;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 10px;
+  border: 2px dashed var(--accent);
+  background: var(--bg-elevated);
+  opacity: 0.94;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+}

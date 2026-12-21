@@ -29,8 +29,8 @@ use session::{
     open_in_external_editor, process_debug_action, read_text_file, remove_offline_device,
     resolve_entry_indices, restart_device_stream, retrace_text, save_base64_png, set_adb_path,
     set_max_buffer_mb, set_package_aliases, start_device_stream, start_device_watcher,
-    start_screen_record, stop_screen_record, storage_exec_sqlite_sql, storage_list_app_files,
-    storage_open_sqlite, storage_query_sqlite_table, storage_read_kv_file, switch_usb_to_wifi,
+    start_screen_record, stop_screen_record, storage_exec_sqlite_sql, storage_export_file,
+    storage_list_app_files, storage_open_sqlite, storage_query_sqlite_table, storage_read_kv_file, switch_usb_to_wifi,
     sync_pane_query, take_device_screenshot, wifi_adb_connect, wifi_adb_pair, write_text_file,
     AppState, StorageWindowLaunch,
 };
@@ -138,6 +138,18 @@ async fn open_storage_window(
         .build()
         .map_err(|e| format!("Failed to create storage inspector window: {e}"))?;
 
+    // 独立存储窗口关闭时立即回收临时 SQLite 快照与待消费启动载荷，避免长期驻留占盘
+    let app_for_close = app.clone();
+    win.on_window_event(move |ev| {
+        if matches!(ev, tauri::WindowEvent::Destroyed) {
+            let st = app_for_close.state::<AppState>();
+            if let Ok(mut pending) = st.pending_storage_launch.try_lock() {
+                *pending = None;
+            }
+            cleanup_storage_snapshots_on_exit(&st);
+        }
+    });
+
     let fallback_win = win.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
@@ -216,6 +228,19 @@ pub fn run() {
 
             let main_window = win_builder.build()?;
 
+            // 主窗口关闭时联动关闭独立「应用存储检查器」窗口，防止副窗口变为孤儿窗口导致应用无法退出
+            {
+                use tauri::Manager;
+                let app_handle_for_close = app.handle().clone();
+                main_window.on_window_event(move |ev| {
+                    if matches!(ev, tauri::WindowEvent::Destroyed)
+                        && let Some(storage_win) = app_handle_for_close.get_webview_window("storage")
+                    {
+                        let _ = storage_win.close();
+                    }
+                });
+            }
+
             // 兜底显示定时器：避免极端异常下前端未能触发 `show_main_window` 导致窗口永久隐藏
             let fallback_win = main_window.clone();
             tauri::async_runtime::spawn(async move {
@@ -282,6 +307,7 @@ pub fn run() {
             storage_open_sqlite,
             storage_query_sqlite_table,
             storage_exec_sqlite_sql,
+            storage_export_file,
             storage_read_kv_file,
             get_adb_status,
             set_adb_path,
