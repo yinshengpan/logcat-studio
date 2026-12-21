@@ -205,12 +205,33 @@ pub fn export_plain_text(path: &Path, entries: &[&LogEntry]) -> Result<usize, St
     Ok(entries.len())
 }
 
+/// 以有界方式读取本地普通文件，校验 `is_file()` 并使用 `Read::take` 防止命名管道挂起或并发暴涨导致 OOM。
+pub(crate) fn read_regular_file_bounded(
+    path: &Path,
+    max_bytes: u64,
+    too_large_msg: &str,
+) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| format!("Failed to open file: {e}"))?;
+    let meta = file.metadata().map_err(|e| format!("Failed to stat file: {e}"))?;
+    if !meta.is_file() {
+        return Err("Target path is not a regular file".to_string());
+    }
+    if meta.len() > max_bytes {
+        return Err(too_large_msg.to_string());
+    }
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(4 * 1024 * 1024));
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read file: {e}"))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(too_large_msg.to_string());
+    }
+    Ok(bytes)
+}
+
 /// 从磁盘读取并自动识别 `.logcat` JSON 或常见纯文本日志格式（`.txt`/`.log`）。
 pub fn import_logcat_auto(path: &Path) -> Result<(Option<LogcatFileMetadata>, Vec<LogEntry>), String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("Failed to stat file: {e}"))?;
-    if meta.len() > MAX_IMPORT_FILE_BYTES {
-        return Err("Log file is too large (> 256 MB)".to_string());
-    }
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -219,7 +240,11 @@ pub fn import_logcat_auto(path: &Path) -> Result<(Option<LogcatFileMetadata>, Ve
     if ext == "logcat" || ext == "json" {
         return import_logcat_json(path);
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("Failed to read file: {e}"))?;
+    let bytes = read_regular_file_bounded(
+        path,
+        MAX_IMPORT_FILE_BYTES,
+        "Log file is too large (> 256 MB)",
+    )?;
     let raw = String::from_utf8_lossy(&bytes);
     let trimmed = raw.trim_start_matches('\u{feff}').trim_start();
     if trimmed.starts_with('{')
@@ -548,10 +573,11 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
     entries
 }
 
-/// 将 JSON 字符串解析为 `.logcat` 元数据与 `LogEntry` 列表。
+/// 将 JSON 字符串解析为 `.logcat` 元数据与 `LogEntry` 列表（自动剥离 UTF-8 BOM）。
 fn parse_logcat_json_str(raw: &str) -> Result<(Option<LogcatFileMetadata>, Vec<LogEntry>), String> {
+    let clean = raw.trim_start_matches('\u{feff}');
     let doc: LogcatFileDocument =
-        serde_json::from_str(raw).map_err(|e| format!("Invalid .logcat JSON file: {e}"))?;
+        serde_json::from_str(clean).map_err(|e| format!("Invalid .logcat JSON file: {e}"))?;
 
     let mut entries = Vec::with_capacity(doc.logcat_messages.len());
     for (idx, item) in doc.logcat_messages.into_iter().enumerate() {
@@ -596,11 +622,12 @@ fn parse_logcat_json_str(raw: &str) -> Result<(Option<LogcatFileMetadata>, Vec<L
 /// 参数 `path` 为 `.logcat` 文件路径；返回 `(metadata, entries)` 元组。
 /// 注意点：导入时会重新执行崩溃与堆栈识别，并优先读取 `application_id` 再回退到 `package_name`。
 pub fn import_logcat_json(path: &Path) -> Result<(Option<LogcatFileMetadata>, Vec<LogEntry>), String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("Failed to stat file: {e}"))?;
-    if meta.len() > MAX_IMPORT_FILE_BYTES {
-        return Err("Logcat file is too large (> 256 MB)".to_string());
-    }
-    let raw = std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {e}"))?;
+    let bytes = read_regular_file_bounded(
+        path,
+        MAX_IMPORT_FILE_BYTES,
+        "Logcat file is too large (> 256 MB)",
+    )?;
+    let raw = String::from_utf8(bytes).map_err(|e| format!("Invalid UTF-8 logcat file: {e}"))?;
     parse_logcat_json_str(&raw)
 }
 
@@ -759,5 +786,13 @@ mod tests {
         assert_eq!(parsed[2].package_name, "com.demo.app");
         assert_eq!(parsed[2].level, LogLevel::Info);
         assert_eq!(parsed[2].message, "step  ok  E  done");
+    }
+
+    #[test]
+    fn test_import_logcat_json_strips_utf8_bom() {
+        let bom_json = "\u{feff}{\"logcatMessages\":[{\"header\":{\"logLevel\":\"INFO\",\"pid\":1,\"tid\":2,\"tag\":\"T\",\"timestamp\":{\"seconds\":1,\"nanos\":0}},\"message\":\"hi\"}]}";
+        let (_, entries) = parse_logcat_json_str(bom_json).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].message, "hi");
     }
 }

@@ -45,7 +45,7 @@ if ! pnpm tauri build; then
     echo "Initial build failed during bundling; retrying DMG step once after detaching stale mounts..."
     detach_stale_volumes
     sleep 1
-    pnpm tauri build -- --bundles dmg
+    pnpm tauri build --bundles dmg
   else
     exit 1
   fi

@@ -179,7 +179,12 @@ export const QueryBar: React.FC<QueryBarProps> = ({
   }, []);
 
   // 为 Portal 下拉面板计算相对视口定位，避免在窄/矮分屏裁切，并忽略无关日志区滚动
-  const [menuRect, setMenuRect] = useState<{ left: number; top: number; width: number } | null>(null);
+  const [menuRect, setMenuRect] = useState<{
+    left: number;
+    top: number;
+    bottom: number;
+    width: number;
+  } | null>(null);
   useLayoutEffect(() => {
     if (!showAuto && !showHistory) {
       setMenuRect(null);
@@ -188,9 +193,13 @@ export const QueryBar: React.FC<QueryBarProps> = ({
     const update = () => {
       const r = containerRef.current?.getBoundingClientRect();
       if (!r) return;
-      const next = { left: r.left, top: r.bottom + 4, width: r.width };
+      const next = { left: r.left, top: r.top, bottom: r.bottom, width: r.width };
       setMenuRect((prev) =>
-        prev && prev.left === next.left && prev.top === next.top && prev.width === next.width
+        prev &&
+        prev.left === next.left &&
+        prev.top === next.top &&
+        prev.bottom === next.bottom &&
+        prev.width === next.width
           ? prev
           : next
       );
@@ -396,6 +405,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
             setCursorPos(e.target.selectionStart ?? e.target.value.length);
             setShowAuto(true);
             setShowHistory(false);
+            window.requestAnimationFrame(syncScroll);
           }}
           onCompositionStart={() => {
             isComposingRef.current = true;
@@ -526,20 +536,32 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         </div>
       )}
 
-      {/* 自动补全候选弹出菜单（Portal 到 body 防窄/矮分屏裁切） */}
+      {/* 自动补全候选弹出菜单（Portal 到 body，底部空间不足时向上翻转防止遮挡输入框） */}
       {showAuto && autoItems.length > 0 && menuRect && createPortal(
-        <div
-          ref={autoMenuRef}
-          className="popup-menu"
-          style={{
-            position: "fixed",
-            top: Math.min(menuRect.top, window.innerHeight - 160),
-            left: Math.max(8, Math.min(menuRect.left + 26, window.innerWidth - 280)),
-            width: Math.max(260, Math.min(menuRect.width - 26, window.innerWidth - 16)),
-            maxHeight: Math.max(120, Math.min(280, window.innerHeight - menuRect.top - 12)),
-            zIndex: 1050,
-          }}
-        >
+        (() => {
+          const spaceBelow = window.innerHeight - menuRect.bottom;
+          const spaceAbove = menuRect.top;
+          const openUp = spaceBelow < 180 && spaceAbove > spaceBelow;
+          return (
+            <div
+              ref={autoMenuRef}
+              className="popup-menu"
+              style={{
+                position: "fixed",
+                ...(openUp
+                  ? {
+                      bottom: window.innerHeight - menuRect.top + 4,
+                      maxHeight: Math.max(120, Math.min(280, spaceAbove - 12)),
+                    }
+                  : {
+                      top: menuRect.bottom + 4,
+                      maxHeight: Math.max(120, Math.min(280, spaceBelow - 12)),
+                    }),
+                left: Math.max(8, Math.min(menuRect.left + 26, window.innerWidth - 280)),
+                width: Math.max(260, Math.min(menuRect.width - 26, window.innerWidth - 16)),
+                zIndex: 1050,
+              }}
+            >
           <div id={autoListId} role="listbox" aria-label={t.queryPlaceholder}>
           {autoItems.map((item, idx) => (
             <div
@@ -605,24 +627,38 @@ export const QueryBar: React.FC<QueryBarProps> = ({
               {t.configureAliasesMenu}
             </span>
           </div>
-        </div>,
+        </div>
+          );
+        })(),
         document.body
       )}
 
-      {/* 筛选历史与收藏下拉菜单（Portal 到 body 防窄/矮分屏裁切） */}
+      {/* 筛选历史与收藏下拉菜单（Portal 到 body，底部空间不足时向上翻转防止遮挡输入框） */}
       {showHistory && menuRect && createPortal(
-        <div
-          ref={historyMenuRef}
-          className="popup-menu"
-          style={{
-            position: "fixed",
-            top: Math.min(menuRect.top, window.innerHeight - 160),
-            left: Math.max(8, Math.min(menuRect.left, window.innerWidth - Math.min(440, window.innerWidth - 16) - 8)),
-            width: Math.min(440, window.innerWidth - 16),
-            maxHeight: Math.max(140, Math.min(340, window.innerHeight - menuRect.top - 12)),
-            zIndex: 1050,
-          }}
-        >
+        (() => {
+          const spaceBelow = window.innerHeight - menuRect.bottom;
+          const spaceAbove = menuRect.top;
+          const openUp = spaceBelow < 180 && spaceAbove > spaceBelow;
+          return (
+            <div
+              ref={historyMenuRef}
+              className="popup-menu"
+              style={{
+                position: "fixed",
+                ...(openUp
+                  ? {
+                      bottom: window.innerHeight - menuRect.top + 4,
+                      maxHeight: Math.max(140, Math.min(340, spaceAbove - 12)),
+                    }
+                  : {
+                      top: menuRect.bottom + 4,
+                      maxHeight: Math.max(140, Math.min(340, spaceBelow - 12)),
+                    }),
+                left: Math.max(8, Math.min(menuRect.left, window.innerWidth - Math.min(440, window.innerWidth - 16) - 8)),
+                width: Math.min(440, window.innerWidth - 16),
+                zIndex: 1050,
+              }}
+            >
           <div
             style={{
               padding: "4px 8px",
@@ -711,7 +747,9 @@ export const QueryBar: React.FC<QueryBarProps> = ({
             ))}
             </div>
           )}
-        </div>,
+        </div>
+          );
+        })(),
         document.body
       )}
     </div>

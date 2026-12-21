@@ -49,8 +49,6 @@ pub(super) fn should_retry_ascii_temp_path(err: &str) -> bool {
         && !lower.contains("install_failed_")
         && !lower.contains("install_parse_failed_")
         && !lower.contains("no space left")
-        && !lower.contains("no such file")
-        && !lower.contains("does not exist")
         && !lower.contains("permission denied")
         && !lower.contains("remote object")
         && !lower.contains("timed out")
@@ -588,5 +586,21 @@ mod tests {
         let q2 = compile_query("-age:5m", false).unwrap();
         assert!(q2.has_age_filter);
         assert!(q2.has_negated_age);
+    }
+
+    #[test]
+    fn test_should_retry_ascii_temp_path() {
+        assert!(should_retry_ascii_temp_path(
+            "adb: error: cannot stat 'C:\\Users\\张三\\app.apk': No such file or directory"
+        ));
+        assert!(should_retry_ascii_temp_path(
+            "adb: error: failed to create file 'C:\\中文\\out.txt': does not exist"
+        ));
+        assert!(!should_retry_ascii_temp_path(
+            "adb: error: remote object '/sdcard/missing.log' does not exist"
+        ));
+        assert!(!should_retry_ascii_temp_path("error: device offline"));
+        assert!(!should_retry_ascii_temp_path("Failure [INSTALL_FAILED_VERSION_DOWNGRADE]"));
+        assert!(!should_retry_ascii_temp_path("command timed out"));
     }
 }

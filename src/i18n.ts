@@ -651,7 +651,6 @@ export const I18N = {
     explorerMkdirPlaceholder: "Folder name",
     explorerMkdirCreate: "Create",
     explorerColName: "Name",
-    explorerColPerms: "Permissions",
     explorerColSize: "Size",
     explorerColModified: "Modified",
     explorerEmptyDir: "Empty directory",
@@ -672,6 +671,8 @@ export const I18N = {
     explorerPreviewBinary: "Binary file cannot be previewed as text. Use Save As to inspect locally.",
     explorerSelectedPathHint: "Click to copy path",
     explorerLoadingNode: "Loading...",
+    explorerInvalidFolderName: "Folder name cannot contain '/' or be '.' / '..'",
+    clipWhitespaceSummary: (count: number) => `(${count} whitespace chars)`,
   },
   zh: {
     // 顶部标签栏
@@ -1300,7 +1301,6 @@ export const I18N = {
     explorerMkdirPlaceholder: "输入文件夹名",
     explorerMkdirCreate: "创建",
     explorerColName: "名称",
-    explorerColPerms: "权限",
     explorerColSize: "大小",
     explorerColModified: "修改时间",
     explorerEmptyDir: "空目录",
@@ -1321,6 +1321,8 @@ export const I18N = {
     explorerPreviewBinary: "该文件为二进制内容，无法按文本预览；请另存到本地查看。",
     explorerSelectedPathHint: "点击复制完整路径",
     explorerLoadingNode: "正在加载...",
+    explorerInvalidFolderName: "文件夹名称不能包含 '/'，也不能为 '.' 或 '..'",
+    clipWhitespaceSummary: (count: number) => `(空白文本，${count} 字符)`,
   },
 };
 

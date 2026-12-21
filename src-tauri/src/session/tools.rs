@@ -33,12 +33,11 @@ pub async fn load_mapping_file(
         return Ok(MappingStats { classes: 0, methods: 0 });
     }
     let mapping = tokio::task::spawn_blocking(move || -> Result<Mapping, String> {
-        let meta = std::fs::metadata(&trimmed)
-            .map_err(|e| format!("Failed to stat mapping file: {e}"))?;
-        if meta.len() > MAX_MAPPING_FILE_BYTES {
-            return Err("Mapping file is too large (> 256 MB)".to_string());
-        }
-        let bytes = std::fs::read(&trimmed).map_err(|e| format!("Failed to read mapping file: {e}"))?;
+        let bytes = crate::logcat_io::read_regular_file_bounded(
+            std::path::Path::new(&trimmed),
+            MAX_MAPPING_FILE_BYTES,
+            "Mapping file is too large (> 256 MB)",
+        )?;
         Ok(parse_mapping(&String::from_utf8_lossy(&bytes)))
     })
     .await
@@ -434,7 +433,11 @@ pub async fn open_in_external_editor(
         let r_low = launch_prog.to_ascii_lowercase();
         let mut c = if r_low.ends_with(".cmd") || r_low.ends_with(".bat") {
             let raw_arg = build_windows_cmd_raw_arg(&launch_prog, &launch_args)?;
-            let mut cmd_proc = std::process::Command::new("cmd");
+            let cmd_exe = std::env::var_os("ComSpec")
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| PathBuf::from("cmd"));
+            let mut cmd_proc = std::process::Command::new(cmd_exe);
             cmd_proc.args(["/D", "/V:OFF", "/S", "/C"]).raw_arg(raw_arg);
             cmd_proc
         } else {
@@ -454,12 +457,13 @@ pub async fn open_in_external_editor(
     };
 
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let mut child = cmd
+    let mut async_cmd = Command::from(cmd);
+    let mut child = async_cmd
         .spawn()
         .map_err(|e| format!("Failed to launch {program}: {e}"))?;
-    // 后台回收已退出的子进程句柄，防止 Unix 平台长期累积 <defunct> 僵尸进程
-    std::thread::spawn(move || {
-        let _ = child.wait();
+    // 异步回收已退出的子进程句柄，防止 Unix 平台长期累积 <defunct> 僵尸进程且不额外占用 OS 线程
+    tauri::async_runtime::spawn(async move {
+        let _ = child.wait().await;
     });
 
     Ok(true)

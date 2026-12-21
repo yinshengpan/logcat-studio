@@ -165,35 +165,59 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
     };
   }, [settings.projectRoot]);
 
-  // 防抖 400ms 持久化工作区状态到 localStorage，并在窗口关闭前兜底刷盘
+  const latestPayloadRef = useRef<PersistedState>({
+    settings,
+    aliases,
+    history,
+    foldRules,
+    highlightRules,
+    tabs,
+    panes,
+    activeTabId,
+  });
+  latestPayloadRef.current = {
+    settings,
+    aliases,
+    history,
+    foldRules,
+    highlightRules,
+    tabs,
+    panes,
+    activeTabId,
+  };
+  const dirtyRef = useRef(false);
+
+  // 独立生命周期刷盘：仅在窗口关闭前或 Hook 卸载时兜底写入未落盘的脏快照
   useEffect(() => {
-    const persist = () => {
+    const flushIfDirty = () => {
+      if (!dirtyRef.current) return;
+      dirtyRef.current = false;
       try {
-        const payload: PersistedState = {
-          settings,
-          aliases,
-          history,
-          foldRules,
-          highlightRules,
-          tabs,
-          panes,
-          activeTabId,
-        };
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(latestPayloadRef.current));
       } catch {
         // 忽略本地存储写入异常
       }
     };
-    let flushed = false;
+    window.addEventListener("beforeunload", flushIfDirty);
+    return () => {
+      window.removeEventListener("beforeunload", flushIfDirty);
+      flushIfDirty();
+    };
+  }, []);
+
+  // 防抖 400ms 持久化工作区状态到 localStorage；变更 cleanup 仅取消定时器，避免击键/拖拽每帧同步序列化
+  useEffect(() => {
+    dirtyRef.current = true;
     const timer = window.setTimeout(() => {
-      flushed = true;
-      persist();
+      dirtyRef.current = false;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(latestPayloadRef.current));
+      } catch {
+        // 忽略本地存储写入异常
+      }
     }, 400);
-    window.addEventListener("beforeunload", persist);
     return () => {
       window.clearTimeout(timer);
-      window.removeEventListener("beforeunload", persist);
-      if (!flushed) persist();
     };
   }, [settings, aliases, history, foldRules, highlightRules, tabs, panes, activeTabId]);
 

@@ -298,6 +298,8 @@ body.resizing-explorer-dock * {
   background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;
   transition: box-shadow 0.14s ease, background-color 0.14s ease;
 }
 
@@ -305,7 +307,8 @@ body.resizing-explorer-dock * {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 96px;
 }
 
 .ij-select {
@@ -377,7 +380,7 @@ body.resizing-explorer-dock * {
 .query-bar-outer {
   position: relative;
   flex: 1;
-  min-width: 140px;
+  min-width: 110px;
   height: 26px;
   display: flex;
   align-items: center;
@@ -470,14 +473,14 @@ body.resizing-explorer-dock * {
   color: var(--text-muted);
 }
 
-.syn-key { color: var(--syn-key); font-weight: 500; }
-.syn-modifier { color: var(--syn-mod); font-weight: 600; }
-.syn-operator { color: var(--syn-op); font-weight: 600; }
+.syn-key { color: var(--syn-key); }
+.syn-modifier { color: var(--syn-mod); }
+.syn-operator { color: var(--syn-op); }
 .syn-value { color: var(--syn-val); }
-.syn-alias { color: var(--syn-alias); font-weight: 600; text-decoration: underline dotted; }
+.syn-alias { color: var(--syn-alias); text-decoration: underline dotted; }
 .syn-regex { color: var(--syn-regex); }
 .syn-string { color: var(--syn-str); }
-.syn-name { color: var(--syn-name); font-weight: 600; }
+.syn-name { color: var(--syn-name); }
 .syn-plain { color: var(--text-primary); }
 
 .query-count-badge {
@@ -862,12 +865,15 @@ body.resizing-explorer-dock * {
 .device-selector-wrap {
   position: relative;
   display: inline-flex;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 215px;
 }
 
 .ij-select-trigger {
   height: 26px;
-  max-width: 215px;
+  max-width: 100%;
+  min-width: 0;
   padding: 0 8px;
   border-radius: 5px;
   border: 1px solid var(--border-strong);
@@ -980,9 +986,43 @@ body.resizing-explorer-dock * {
   box-shadow: var(--shadow-popup);
   font-size: 12px;
   color: var(--text-primary);
-  max-width: 440px;
+  max-width: min(440px, 100%);
   word-break: break-word;
   animation: balloon-in 0.14s ease-out;
+}
+
+/* 全局居中吐司宿主容器：以全宽 Flex 居中替代 left:50% + translateX(-50%)，避免与 balloon-in 动画 transform 冲突及窗口拖动/缩放时的水平偏移 */
+.app-toast-host {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 34px;
+  z-index: 1500;
+  display: flex;
+  justify-content: center;
+  padding: 0 16px;
+  pointer-events: none;
+}
+
+.app-toast-host > .ij-balloon {
+  pointer-events: auto;
+}
+
+/* 窗格级居中吐司宿主：限定在当前日志窗格内部，避免遮挡右侧文件浏览器或与局部 Toast 叠盖 */
+.pane-toast-host {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 14px;
+  z-index: 60;
+  display: flex;
+  justify-content: center;
+  padding: 0 16px;
+  pointer-events: none;
+}
+
+.pane-toast-host > .ij-balloon {
+  pointer-events: auto;
 }
 
 .ij-tooltip {

@@ -588,35 +588,48 @@ pub async fn adb_list_packages(
     Ok(pairs.into_iter().map(|(pkg, _)| pkg).collect())
 }
 
-/// 执行二进制提取命令：优先走 `shell -T`（保留独立 stderr 与真实退出码），失败或解析器回调返回 `None`
-/// 时自动回退 `adb exec-out`，兼容 Android 5/6 或旧版 `adb` 无 `shell_v2` 导致的 `\n` → `\r\n` 损坏。
+/// APK 内部条目的提取参数（避免多参数函数触发 clippy 告警并保持语义清晰）。
+struct ApkEntryRequest<'a> {
+    remote_cmd: &'a str,
+    timeout: Duration,
+    max_bytes: usize,
+    use_shell_t: bool,
+    expected_magic: [u8; 2],
+}
+
+/// 执行二进制提取命令：依据 `use_shell_t` 优先走 `shell -T`（保留独立 stderr 与真实退出码），
+/// 失败或未命中预期二进制魔数时回退 `adb exec-out`；若已完整返回合法魔数但解析器返回 `None`（如系统框架引用或无 label），
+/// 直接短路返回避免重复拉取高达 64 MB 的 `resources.arsc`。
 async fn extract_apk_entry_parsed<T, F>(
     adb: &std::path::Path,
     serial: &str,
-    remote_cmd: &str,
-    timeout: Duration,
-    max_bytes: usize,
+    req: ApkEntryRequest<'_>,
     parse: F,
 ) -> Option<T>
 where
     F: Fn(&[u8]) -> Option<T>,
 {
-    for mode in [["shell", "-T"], ["exec-out", ""]] {
-        let mut args = vec!["-s", serial];
-        for part in mode {
-            if !part.is_empty() {
-                args.push(part);
-            }
-        }
-        args.push(remote_cmd);
-        match run_adb_raw_timeout(adb, &args, timeout, max_bytes).await {
+    let modes: &[&[&str]] = if req.use_shell_t {
+        &[&["shell", "-T"], &["exec-out"]]
+    } else {
+        &[&["exec-out"]]
+    };
+    for mode in modes {
+        let mut args = Vec::with_capacity(mode.len() + 3);
+        args.push("-s");
+        args.push(serial);
+        args.extend_from_slice(mode);
+        args.push(req.remote_cmd);
+        match run_adb_raw_timeout(adb, &args, req.timeout, req.max_bytes).await {
             Ok((status, bytes, _, truncated)) => {
-                if status.success()
-                    && !truncated
-                    && !bytes.is_empty()
-                    && let Some(parsed) = parse(&bytes)
-                {
-                    return Some(parsed);
+                if status.success() && !truncated && !bytes.is_empty() {
+                    if let Some(parsed) = parse(&bytes) {
+                        return Some(parsed);
+                    }
+                    // 字节流完整且头部魔数合法，说明传输未被 `\n`->`\r\n` 破坏，无需再走 exec-out 重拉
+                    if bytes.starts_with(&req.expected_magic) {
+                        return None;
+                    }
                 }
             }
             Err(err) => {
@@ -639,15 +652,20 @@ async fn extract_single_app_label(
     serial: &str,
     apk_path: &str,
     prefer_zh: bool,
+    use_shell_t: bool,
 ) -> Option<String> {
     let quoted_apk = shell_single_quote(apk_path);
     let manifest_cmd = format!("unzip -p {quoted_apk} AndroidManifest.xml");
     let axml_label = extract_apk_entry_parsed(
         adb,
         serial,
-        &manifest_cmd,
-        Duration::from_secs(6),
-        4 * 1024 * 1024,
+        ApkEntryRequest {
+            remote_cmd: &manifest_cmd,
+            timeout: Duration::from_secs(6),
+            max_bytes: 4 * 1024 * 1024,
+            use_shell_t,
+            expected_magic: [0x03, 0x00],
+        },
         parse_axml_app_label,
     )
     .await?;
@@ -658,9 +676,13 @@ async fn extract_single_app_label(
             extract_apk_entry_parsed(
                 adb,
                 serial,
-                &arsc_cmd,
-                Duration::from_secs(12),
-                64 * 1024 * 1024,
+                ApkEntryRequest {
+                    remote_cmd: &arsc_cmd,
+                    timeout: Duration::from_secs(12),
+                    max_bytes: 64 * 1024 * 1024,
+                    use_shell_t,
+                    expected_magic: [0x02, 0x00],
+                },
                 |bytes| resolve_arsc_string(bytes, res_id, prefer_zh),
             )
             .await
@@ -686,27 +708,34 @@ pub async fn adb_get_app_labels(
 
     let mut result: HashMap<String, String> = HashMap::new();
     let mut pending: Vec<(String, Option<String>)> = Vec::new();
+    let mut candidates: Vec<(String, Option<String>)> = Vec::new();
     {
+        // 先读取并释放 pkg_apk_cache 叶子锁，再按需获取 app_label_cache 锁
         let apk_cache = state.pkg_apk_cache.lock().await;
-        let label_cache = state.app_label_cache.lock().await;
         for raw_pkg in packages {
-            if pending.len() >= 32 {
+            if candidates.len() >= 32 {
                 break;
             }
             let pkg = raw_pkg.trim();
             if !is_valid_package_name(pkg) {
                 continue;
             }
-            let cached_apk = apk_cache.get(&(serial.clone(), pkg.to_string())).cloned();
+            if !candidates.iter().any(|(p, _)| p == pkg) {
+                let cached_apk = apk_cache.get(&(serial.clone(), pkg.to_string())).cloned();
+                candidates.push((pkg.to_string(), cached_apk));
+            }
+        }
+    }
+    {
+        let label_cache = state.app_label_cache.lock().await;
+        for (pkg, cached_apk) in candidates {
             if let Some(ref apk) = cached_apk
                 && let Some(label) = label_cache.get(&(serial.clone(), apk.clone(), prefer_zh))
             {
-                result.insert(pkg.to_string(), label.clone());
+                result.insert(pkg, label.clone());
                 continue;
             }
-            if !pending.iter().any(|(p, _)| p == pkg) {
-                pending.push((pkg.to_string(), cached_apk));
-            }
+            pending.push((pkg, cached_apk));
         }
     }
 
@@ -714,6 +743,7 @@ pub async fn adb_get_app_labels(
         return Ok(result);
     }
 
+    let use_shell_t = super::is_shell_t_binary_safe_cached(&state, &adb, &serial).await;
     let sem = Arc::new(tokio::sync::Semaphore::new(4));
     let mut join_set = tokio::task::JoinSet::new();
     for (pkg, cached_apk) in pending {
@@ -740,7 +770,8 @@ pub async fn adb_get_app_labels(
                     a
                 }
             };
-            let label = extract_single_app_label(&adb_c, &serial_c, &apk, prefer_zh).await;
+            let label =
+                extract_single_app_label(&adb_c, &serial_c, &apk, prefer_zh, use_shell_t).await;
             (pkg, Some(apk), label)
         });
     }
@@ -807,19 +838,22 @@ pub async fn adb_get_package_info(
         Duration::from_secs(10),
     )
     .await?;
-    let cached_app_name = {
-        let apk_cache = state.pkg_apk_cache.lock().await;
+    let cached_apk = state
+        .pkg_apk_cache
+        .lock()
+        .await
+        .get(&(serial.clone(), package_name.clone()))
+        .cloned();
+    let cached_app_name = if let Some(apk) = cached_apk {
         let label_cache = state.app_label_cache.lock().await;
         let key_zh = prefer_zh.unwrap_or(true);
-        apk_cache
-            .get(&(serial.clone(), package_name.clone()))
-            .and_then(|apk| {
-                label_cache
-                    .get(&(serial.clone(), apk.clone(), key_zh))
-                    .or_else(|| label_cache.get(&(serial.clone(), apk.clone(), !key_zh)))
-                    .cloned()
-            })
+        label_cache
+            .get(&(serial.clone(), apk.clone(), key_zh))
+            .or_else(|| label_cache.get(&(serial.clone(), apk, !key_zh)))
+            .cloned()
             .unwrap_or_default()
+    } else {
+        String::new()
     };
     Ok(parse_package_info(&package_name, &dump, &cached_app_name))
 }
@@ -904,7 +938,7 @@ pub async fn adb_install_apk(
             }
             let res = run_adb_capture_timeout(&adb, &retry_args, Duration::from_secs(120)).await;
             let _ = tokio::fs::remove_file(&tmp_file).await;
-            res.map_err(|_| first_err)?
+            res.map_err(|retry_err| format!("{first_err} (ASCII fallback failed: {retry_err})"))?
         }
     };
     if out.contains("Failure") {
@@ -1022,16 +1056,15 @@ pub async fn adb_pull_apk(
                 super::next_temp_seq()
             ));
             let tmp_str = tmp_file.to_string_lossy().to_string();
-            if run_adb_capture_timeout(
+            if let Err(retry_err) = run_adb_capture_timeout(
                 &adb,
                 &["-s", &serial, "pull", &remote_apk, &tmp_str],
                 Duration::from_secs(120),
             )
             .await
-            .is_err()
             {
                 let _ = tokio::fs::remove_file(&tmp_file).await;
-                return Err(first_err);
+                return Err(format!("{first_err} (ASCII fallback failed: {retry_err})"));
             }
             let dst = target.clone();
             tokio::task::spawn_blocking(move || {

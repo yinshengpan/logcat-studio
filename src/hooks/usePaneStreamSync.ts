@@ -157,6 +157,10 @@ export function usePaneStreamSync({
   const syncDirtyRef = useRef(false);
   const lastSyncAtRef = useRef(0);
   const syncSeqRef = useRef(0);
+  const streamEpochRef = useRef(0);
+  const clearSeqRef = useRef(0);
+  const pauseSeqRef = useRef(0);
+  const clearInflightRef = useRef(false);
   const syncRetryTimerRef = useRef<number | null>(null);
   const restartSyncTimerRef = useRef<number | null>(null);
   const deviceSerialRef = useRef(pane.deviceSerial);
@@ -168,6 +172,8 @@ export function usePaneStreamSync({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      streamEpochRef.current += 1;
+      clearInflightRef.current = false;
       if (syncRetryTimerRef.current !== null) {
         window.clearTimeout(syncRetryTimerRef.current);
         syncRetryTimerRef.current = null;
@@ -179,9 +185,11 @@ export function usePaneStreamSync({
     };
   }, []);
 
-  // 1) streamKey 变化时递增 syncSeqRef，丢弃切换前的在途响应
+  // 1) streamKey 变化时递增 streamEpochRef 与 syncSeqRef，丢弃切换前的在途响应并解除清屏锁
   useEffect(() => {
+    streamEpochRef.current += 1;
     syncSeqRef.current += 1;
+    clearInflightRef.current = false;
     syncDirtyRef.current = false;
     if (syncRetryTimerRef.current !== null) {
       window.clearTimeout(syncRetryTimerRef.current);
@@ -250,7 +258,7 @@ export function usePaneStreamSync({
   // 2) runSync 开始时递增 syncSeqRef
   const runSync = useCallback(async () => {
     if (!streamKey) return;
-    if (syncInflightRef.current) {
+    if (syncInflightRef.current || clearInflightRef.current) {
       syncDirtyRef.current = true;
       return;
     }
@@ -428,12 +436,15 @@ export function usePaneStreamSync({
     }
   }, [onUpdatePane, pane.isPaused, evalRes.filteredCount, onScrollToIndex]);
 
-  // 3) handleClear 前置递增 syncSeqRef，丢弃清屏前的在途同步响应；双校验设备与流代次防串流覆盖
+  // 3) handleClear 与高频 runSync 解耦：以 streamEpochRef + clearSeqRef 守卫跨流竞态，清屏期间暂缓后台 sync
   const handleClear = useCallback(async () => {
     if (!streamKey || !isLiveDeviceOnline) return;
     const capturedSerial = deviceSerialRef.current;
     const capturedStreamKey = streamKey;
-    const capturedSeq = ++syncSeqRef.current;
+    const capturedEpoch = streamEpochRef.current;
+    const capturedClearSeq = ++clearSeqRef.current;
+    syncSeqRef.current += 1;
+    clearInflightRef.current = true;
     setUnreadCount(0);
     prevPausedTotalRef.current = null;
     setEvalRes((prev) => ({
@@ -462,7 +473,8 @@ export function usePaneStreamSync({
       if (
         !mountedRef.current ||
         deviceSerialRef.current !== capturedSerial ||
-        syncSeqRef.current !== capturedSeq
+        streamEpochRef.current !== capturedEpoch ||
+        clearSeqRef.current !== capturedClearSeq
       ) {
         return;
       }
@@ -476,13 +488,26 @@ export function usePaneStreamSync({
       if (
         !mountedRef.current ||
         deviceSerialRef.current !== capturedSerial ||
-        syncSeqRef.current !== capturedSeq
+        streamEpochRef.current !== capturedEpoch ||
+        clearSeqRef.current !== capturedClearSeq
       ) {
         return;
       }
       showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixClear}: ${e}`));
       // 清屏失败时重新同步一次以恢复被乐观清空的视口内容
-      void runSyncRef.current();
+      syncDirtyRef.current = true;
+    } finally {
+      if (clearSeqRef.current === capturedClearSeq) {
+        clearInflightRef.current = false;
+        if (
+          syncDirtyRef.current &&
+          mountedRef.current &&
+          streamEpochRef.current === capturedEpoch
+        ) {
+          syncDirtyRef.current = false;
+          void runSyncRef.current();
+        }
+      }
     }
   }, [streamKey, isLiveDeviceOnline, pane.id, clearDeviceOnClear, onUpdatePane, t]);
 
@@ -501,14 +526,16 @@ export function usePaneStreamSync({
   const handleTogglePause = async () => {
     if (!pane.isPaused) {
       const capturedSerial = deviceSerialRef.current;
-      const capturedSeq = syncSeqRef.current;
+      const capturedEpoch = streamEpochRef.current;
+      const capturedPauseSeq = ++pauseSeqRef.current;
       const capturedStreamKey = streamKey;
       try {
         const latest = capturedStreamKey ? await getLatestEntryId(capturedStreamKey) : 0;
         if (
           !mountedRef.current ||
           deviceSerialRef.current !== capturedSerial ||
-          syncSeqRef.current !== capturedSeq
+          streamEpochRef.current !== capturedEpoch ||
+          pauseSeqRef.current !== capturedPauseSeq
         ) {
           return;
         }
@@ -517,22 +544,26 @@ export function usePaneStreamSync({
         if (
           !mountedRef.current ||
           deviceSerialRef.current !== capturedSerial ||
-          syncSeqRef.current !== capturedSeq
+          streamEpochRef.current !== capturedEpoch ||
+          pauseSeqRef.current !== capturedPauseSeq
         ) {
           return;
         }
         showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixPause}: ${e}`));
       }
     } else {
+      pauseSeqRef.current += 1;
       onUpdatePane({ isPaused: false, pausedMaxId: null });
     }
   };
 
-  // 4) handleRestart 前置递增 syncSeqRef + restartNonce，防止残留旧行；校验设备未切换防串流
+  // 4) handleRestart 前置递增 streamEpochRef + syncSeqRef + restartNonce，防止残留旧行；校验设备未切换防串流
   const handleRestart = async () => {
     if (!isLiveDeviceOnline || !pane.deviceSerial) return;
     const capturedSerial = pane.deviceSerial;
+    streamEpochRef.current += 1;
     syncSeqRef.current += 1;
+    clearInflightRef.current = false;
     setUnreadCount(0);
     prevPausedTotalRef.current = null;
     setEvalRes(EMPTY_EVAL_RES);

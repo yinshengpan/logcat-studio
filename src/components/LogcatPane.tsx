@@ -275,6 +275,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const ioMenuRef = useRef<HTMLDivElement>(null);
   const mappingMenuRef = useRef<HTMLDivElement>(null);
   const [isTakingScreenshot, setIsTakingScreenshot] = useState(false);
+  const screenshotSeqRef = useRef(0);
+  const fgPkgSeqRef = useRef(0);
   const [clipboardSyncing, setClipboardSyncing] = useState<"pull" | "push" | null>(null);
   const clipSyncSeqRef = useRef(0);
   const paneMountedRef = useRef(true);
@@ -330,6 +332,12 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     setBookmarkIndices([]);
     setBookmarkCursor(-1);
     setStackCursor(-1);
+    setScrollToReq(null);
+    clipSyncSeqRef.current += 1;
+    screenshotSeqRef.current += 1;
+    fgPkgSeqRef.current += 1;
+    setClipboardSyncing(null);
+    setIsTakingScreenshot(false);
   }, []);
 
   const {
@@ -367,6 +375,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
   const {
     isRecording,
+    isStartingRecord,
     isStoppingRecord,
     formattedRecordTimer,
     handleToggleRecord,
@@ -647,24 +656,45 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     };
   }, [timelineSyncTarget, pane.id, streamKey]);
 
-  /** 抓取当前在线设备屏幕截图并打开预览弹窗（带防连点加载态） */
+  /** 抓取当前在线设备屏幕截图并打开预览弹窗（带防连点加载态与跨设备竞态保护） */
   const handleScreenshot = async () => {
     if (!isLiveDeviceOnline || !pane.deviceSerial || isTakingScreenshot) return;
+    const capturedSerial = pane.deviceSerial;
+    const capturedModel = selectedDevice?.model || capturedSerial;
+    const seq = ++screenshotSeqRef.current;
     setIsTakingScreenshot(true);
     try {
-      const dataUrl = await takeDeviceScreenshot(pane.deviceSerial);
-      onOpenScreenshot(dataUrl, selectedDevice?.model || pane.deviceSerial);
+      const dataUrl = await takeDeviceScreenshot(capturedSerial);
+      if (
+        !paneMountedRef.current ||
+        screenshotSeqRef.current !== seq ||
+        paneRef.current.deviceSerial !== capturedSerial
+      ) {
+        return;
+      }
+      onOpenScreenshot(dataUrl, capturedModel);
     } catch (e) {
+      if (
+        !paneMountedRef.current ||
+        screenshotSeqRef.current !== seq ||
+        paneRef.current.deviceSerial !== capturedSerial
+      ) {
+        return;
+      }
       showPaneToast(t.toastActionFailed(`${t.errPrefixScreenshot}: ${e}`));
     } finally {
-      setIsTakingScreenshot(false);
+      if (paneMountedRef.current && screenshotSeqRef.current === seq) {
+        setIsTakingScreenshot(false);
+      }
     }
   };
 
-  /** 将剪贴板文本压缩为单行短预览（最多 40 字符）用于底部 Toast 反馈 */
+  /** 将剪贴板文本压缩为单行短预览（按 Unicode 码点最多 40 字符，避免截断 Emoji 代理对） */
   const formatClipboardPreview = (text: string): string => {
     const singleLine = text.replace(/\s+/g, " ").trim();
-    return singleLine.length > 40 ? `${singleLine.slice(0, 40)}…` : singleLine;
+    if (!singleLine) return t.clipWhitespaceSummary(text.length);
+    const chars = Array.from(singleLine);
+    return chars.length > 40 ? `${chars.slice(0, 40).join("")}…` : singleLine;
   };
 
   /** 从当前在线设备读取剪贴板文本并直接写入电脑系统剪贴板 */
@@ -819,11 +849,27 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   /** 一键拉取当前设备前台焦点应用包名并应用为 `package:<pkg>` 过滤 */
   const handleFilterForegroundApp = async () => {
     if (!isLiveDeviceOnline || !pane.deviceSerial) return;
+    const capturedSerial = pane.deviceSerial;
+    const seq = ++fgPkgSeqRef.current;
     try {
-      const pkg = await getForegroundPackage(pane.deviceSerial);
-      onUpdatePane({ query: setPackageFilterQuery(pane.query, pkg) });
+      const pkg = await getForegroundPackage(capturedSerial);
+      if (
+        !paneMountedRef.current ||
+        fgPkgSeqRef.current !== seq ||
+        paneRef.current.deviceSerial !== capturedSerial
+      ) {
+        return;
+      }
+      onUpdatePane({ query: setPackageFilterQuery(paneRef.current.query, pkg) });
       showPaneToast(t.foregroundAppSet(pkg));
     } catch (e) {
+      if (
+        !paneMountedRef.current ||
+        fgPkgSeqRef.current !== seq ||
+        paneRef.current.deviceSerial !== capturedSerial
+      ) {
+        return;
+      }
       showPaneToast(t.toastActionFailed(String(e)));
     }
   };
@@ -907,26 +953,19 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       onMouseDown={onFocus}
     >
       {paneToast && (
-        <div
-          role="status"
-          className="ij-balloon"
-          style={{
-            position: "fixed",
-            bottom: 36,
-            right: 22,
-            zIndex: 1000,
-          }}
-        >
-          <span>{paneToast}</span>
-          <button
-            type="button"
-            className="icon-btn"
-            style={{ width: 18, height: 18 }}
-            aria-label={t.close}
-            onClick={() => setPaneToast(null)}
-          >
-            <X size={12} strokeWidth={1.5} />
-          </button>
+        <div className="pane-toast-host">
+          <div role="status" className="ij-balloon">
+            <span>{paneToast}</span>
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ width: 18, height: 18 }}
+              aria-label={t.close}
+              onClick={() => setPaneToast(null)}
+            >
+              <X size={12} strokeWidth={1.5} />
+            </button>
+          </div>
         </div>
       )}
       {/* 窗格顶部栏：自绘设备选择器 + 快捷包名别名芯片 + 查询栏 + 关闭分屏 */}
@@ -1502,9 +1541,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           <button
             type="button"
             className={`icon-btn ${isRecording ? "active" : ""}`}
-            title={isRecording ? `${t.stopRecordScreen} (${formattedRecordTimer})` : t.recordScreen}
+            title={isRecording ? t.stopRecordScreen : t.recordScreen}
             aria-label={isRecording ? `${t.stopRecordScreen} (${formattedRecordTimer})` : t.recordScreen}
-            disabled={(!isLiveDeviceOnline && !isRecording) || isStoppingRecord}
+            disabled={(!isLiveDeviceOnline && !isRecording) || isStartingRecord || isStoppingRecord}
             onClick={handleToggleRecord}
           >
             <RecordIcon recording={isRecording} />

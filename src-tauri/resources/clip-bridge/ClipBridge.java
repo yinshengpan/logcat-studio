@@ -31,8 +31,10 @@ public final class ClipBridge {
             String mode = args[0];
             if ("get".equals(mode)) {
                 handleGet(clipboard, uid, userId);
+                System.exit(0);
             } else if ("set".equals(mode)) {
                 handleSet(clipboard, uid, userId);
+                System.exit(0);
             } else {
                 System.err.println("__CLIP_ERR__:Unknown mode: " + mode);
                 System.exit(2);

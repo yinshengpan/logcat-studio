@@ -197,14 +197,17 @@ pub async fn write_text_file(file_path: String, content: String) -> Result<(), S
 pub async fn read_text_file(file_path: String) -> Result<String, String> {
     let path = ensure_json_path(&file_path)?;
     tokio::task::spawn_blocking(move || {
-        let meta = std::fs::metadata(&path).map_err(|e| format!("Failed to stat file: {e}"))?;
-        if meta.len() > 10 * 1024 * 1024 {
-            return Err("Config file is too large (> 10 MB)".to_string());
-        }
-        let content = std::fs::read_to_string(&path).map_err(|e| format!("Failed to read file: {e}"))?;
-        let _: serde_json::Value = serde_json::from_str(&content)
+        let bytes = crate::logcat_io::read_regular_file_bounded(
+            &path,
+            10 * 1024 * 1024,
+            "Config file is too large (> 10 MB)",
+        )?;
+        let content =
+            String::from_utf8(bytes).map_err(|e| format!("Invalid UTF-8 config file: {e}"))?;
+        let clean = content.trim_start_matches('\u{feff}');
+        let _: serde_json::Value = serde_json::from_str(clean)
             .map_err(|e| format!("Invalid JSON config file: {e}"))?;
-        Ok(content)
+        Ok(clean.to_string())
     })
     .await
     .map_err(|e| format!("Read file task failed: {e}"))?

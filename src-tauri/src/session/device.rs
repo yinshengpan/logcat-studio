@@ -129,27 +129,45 @@ pub async fn set_adb_path(
     })
 }
 
+/// 清理已断开设备的各类进程内缓存（仅在 `adb devices` 成功返回在线快照时调用，分别独立加锁避免嵌套持锁）。
+pub(super) async fn prune_disconnected_device_caches(state: &AppState, live: &[DeviceInfo]) {
+    let active_serials: HashSet<String> = live.iter().map(|d| d.serial.clone()).collect();
+    state
+        .shell_t_cache
+        .lock()
+        .await
+        .retain(|(_, s), _| active_serials.contains(s));
+    state
+        .clip_bridge_deployed
+        .lock()
+        .await
+        .retain(|(_, s)| active_serials.contains(s));
+    state
+        .pkg_apk_cache
+        .lock()
+        .await
+        .retain(|(s, _), _| active_serials.contains(s));
+    state
+        .app_label_cache
+        .lock()
+        .await
+        .retain(|(s, _, _), _| active_serials.contains(s));
+}
+
 /// 获取当前全部可用设备列表（合并在线 ADB 设备与已导入的离线日志会话设备）。
 #[tauri::command]
 pub async fn list_connected_devices(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<DeviceInfo>, String> {
     let mut devs = if let Some(adb) = state.get_adb_path().await {
-        let live = list_devices_cached(&adb, &state.prop_cache)
-            .await
-            .unwrap_or_default();
-        let active_serials: HashSet<String> = live.iter().map(|d| d.serial.clone()).collect();
-        state
-            .shell_t_cache
-            .lock()
-            .await
-            .retain(|(_, s), _| active_serials.contains(s));
-        state
-            .clip_bridge_deployed
-            .lock()
-            .await
-            .retain(|(_, s)| active_serials.contains(s));
-        live
+        match list_devices_cached(&adb, &state.prop_cache).await {
+            Ok(live) => {
+                prune_disconnected_device_caches(&state, &live).await;
+                live
+            }
+            // 瞬态超时/失败时保留现有设备能力缓存，避免误清空全部在线设备的探测结果
+            Err(_) => Vec::new(),
+        }
     } else {
         Vec::new()
     };

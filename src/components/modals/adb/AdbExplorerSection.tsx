@@ -617,7 +617,11 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   const handleCreateDir = async () => {
     if (!mkdirParent) return;
     const name = mkdirName.trim();
-    if (!name || name.includes("/") || name === "." || name === "..") return;
+    if (!name) return;
+    if (name.includes("/") || name === "." || name === "..") {
+      onFeedback(t.explorerInvalidFolderName, true);
+      return;
+    }
     const epoch = serialEpochRef.current;
     const targetParent = mkdirParent;
     setIsBusy(true);
@@ -688,9 +692,8 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     }
   };
 
-  const showModifiedCol = tableWidth > 480;
-  const showPermsCol = tableWidth > 360;
-  const visibleColCount = 2 + (showPermsCol ? 1 : 0) + (showModifiedCol ? 1 : 0);
+  const showModifiedCol = tableWidth > 320;
+  const visibleColCount = 2 + (showModifiedCol ? 1 : 0);
 
   return (
     <div className="adb-explorer-root">
@@ -742,53 +745,58 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
         </div>
       </div>
 
-      {/* 内联新建文件夹输入条（从右键菜单触发） */}
+      {/* 内联新建文件夹输入条（两行布局避免深层路径撑爆停靠面板） */}
       {mkdirParent && (
         <div className="adb-explorer-mkdir-bar">
-          <span className="mono adb-explorer-meta" style={{ flexShrink: 0 }}>
+          <div
+            className="mono adb-explorer-meta adb-explorer-mkdir-path"
+            title={mkdirParent === "/" ? "/" : `${mkdirParent}/`}
+          >
             {mkdirParent === "/" ? "/" : `${mkdirParent}/`}
-          </span>
-          <input
-            type="text"
-            autoFocus
-            className="ij-input mono"
-            style={{ flex: 1, height: 24, fontSize: 11.5 }}
-            placeholder={t.explorerMkdirPlaceholder}
-            aria-label={t.explorerMkdirPlaceholder}
-            value={mkdirName}
-            onChange={(e) => setMkdirName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                e.preventDefault();
-                void handleCreateDir();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
+          </div>
+          <div className="adb-explorer-mkdir-row">
+            <input
+              type="text"
+              autoFocus
+              className="ij-input mono"
+              style={{ flex: 1, minWidth: 0, height: 24, fontSize: 11.5 }}
+              placeholder={t.explorerMkdirPlaceholder}
+              aria-label={t.explorerMkdirPlaceholder}
+              value={mkdirName}
+              onChange={(e) => setMkdirName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault();
+                  void handleCreateDir();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setMkdirParent(null);
+                  treeWrapRef.current?.focus({ preventScroll: true });
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="ij-btn primary"
+              style={{ height: 24, fontSize: 11, padding: "0 10px", flexShrink: 0 }}
+              disabled={!mkdirName.trim() || isBusy}
+              onClick={() => void handleCreateDir()}
+            >
+              {t.explorerMkdirCreate}
+            </button>
+            <button
+              type="button"
+              className="ij-btn"
+              style={{ height: 24, fontSize: 11, padding: "0 8px", flexShrink: 0 }}
+              onClick={() => {
                 setMkdirParent(null);
                 treeWrapRef.current?.focus({ preventScroll: true });
-              }
-            }}
-          />
-          <button
-            type="button"
-            className="ij-btn primary"
-            style={{ height: 24, fontSize: 11, padding: "0 10px" }}
-            disabled={!mkdirName.trim() || isBusy}
-            onClick={() => void handleCreateDir()}
-          >
-            {t.explorerMkdirCreate}
-          </button>
-          <button
-            type="button"
-            className="ij-btn"
-            style={{ height: 24, fontSize: 11, padding: "0 8px" }}
-            onClick={() => {
-              setMkdirParent(null);
-              treeWrapRef.current?.focus({ preventScroll: true });
-            }}
-          >
-            {t.cancel}
-          </button>
+              }}
+            >
+              {t.cancel}
+            </button>
+          </div>
         </div>
       )}
 
@@ -807,11 +815,8 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
           <thead>
             <tr>
               <th>{t.explorerColName}</th>
-              {showPermsCol && (
-                <th className="adb-explorer-col-perms" style={{ width: 88 }}>{t.explorerColPerms}</th>
-              )}
               {showModifiedCol && (
-                <th className="adb-explorer-col-modified" style={{ width: 118 }}>{t.explorerColModified}</th>
+                <th className="adb-explorer-col-modified" style={{ width: 124 }}>{t.explorerColModified}</th>
               )}
               <th style={{ width: 72, textAlign: "right" }}>{t.explorerColSize}</th>
             </tr>
@@ -915,11 +920,13 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                         </span>
                       </div>
                     </td>
-                    {showPermsCol && (
-                      <td className="mono adb-explorer-meta adb-explorer-col-perms">{entry.permissions}</td>
-                    )}
                     {showModifiedCol && (
-                      <td className="mono adb-explorer-meta adb-explorer-col-modified">{entry.modified || "-"}</td>
+                      <td
+                        className="mono adb-explorer-meta adb-explorer-col-modified"
+                        title={entry.modified || undefined}
+                      >
+                        {entry.modified || "-"}
+                      </td>
                     )}
                     <td className="mono adb-explorer-meta" style={{ textAlign: "right" }}>
                       {entry.isDir || entry.isSymlink ? "" : formatBytes(entry.size)}
@@ -974,7 +981,11 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                 style={{ width: 22, height: 22 }}
                 title={t.close}
                 aria-label={t.close}
-                onClick={() => setPreview(null)}
+                onClick={() => {
+                  previewSeqRef.current += 1;
+                  setIsPreviewLoading(false);
+                  setPreview(null);
+                }}
               >
                 <X size={12} strokeWidth={1.5} aria-hidden="true" />
               </button>

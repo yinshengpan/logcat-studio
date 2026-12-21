@@ -102,7 +102,7 @@ export const DeviceExplorerDock: React.FC<DeviceExplorerDockProps> = ({
             >
               {onlineDevices.map((d) => (
                 <option key={d.serial} value={d.serial}>
-                  {d.model || d.serial}
+                  {d.model ? `${d.model} (${d.serial})` : d.serial}
                 </option>
               ))}
             </select>

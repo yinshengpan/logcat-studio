@@ -25,6 +25,7 @@ async fn cancellable_sleep(cancel_rx: &mut watch::Receiver<bool>, dur: Duration)
 pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<bool>) {
     tauri::async_runtime::spawn(async move {
         let mut last_snapshot = String::new();
+        let mut last_online_serials: HashSet<String> = HashSet::new();
         loop {
             if *shutdown_rx.borrow() {
                 break;
@@ -36,6 +37,11 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
                     _ = shutdown_rx.changed() => break,
                 }
             {
+                let cur_serials: HashSet<String> = devs.iter().map(|d| d.serial.clone()).collect();
+                if cur_serials != last_online_serials {
+                    last_online_serials = cur_serials;
+                    super::prune_disconnected_device_caches(&state, &devs).await;
+                }
                 let offline = state.offline_devices.lock().await.clone();
                 devs.extend(offline);
                 if let Ok(json) = serde_json::to_string(&devs)
@@ -178,8 +184,8 @@ const MAX_LOG_LINE_BYTES: usize = 4 * 1024 * 1024;
 const STREAM_EMIT_MIN_INTERVAL: Duration = Duration::from_millis(33);
 
 /// 可取消安全的有界单行读取：超出 `max_bytes` 的字节直接丢弃不压入 `buf`，防止无换行巨行导致 OOM。
-async fn read_bounded_line(
-    reader: &mut BufReader<tokio::process::ChildStdout>,
+async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
     buf: &mut Vec<u8>,
     max_bytes: usize,
 ) -> std::io::Result<usize> {
@@ -361,13 +367,22 @@ pub(super) fn spawn_logcat_reader(
             if let Some(stderr) = child.stderr.take() {
                 let buf = stderr_last.clone();
                 tauri::async_runtime::spawn(async move {
-                    let mut lines = BufReader::new(stderr).lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        let t = line.trim();
-                        if !t.is_empty()
-                            && let Ok(mut g) = buf.lock() {
-                                *g = t.chars().take(300).collect();
+                    let mut reader = BufReader::new(stderr);
+                    let mut raw_line = Vec::with_capacity(256);
+                    loop {
+                        raw_line.clear();
+                        match read_bounded_line(&mut reader, &mut raw_line, 4096).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                let decoded = String::from_utf8_lossy(&raw_line);
+                                let t = decoded.trim();
+                                if !t.is_empty()
+                                    && let Ok(mut g) = buf.lock()
+                                {
+                                    *g = t.chars().take(300).collect();
+                                }
                             }
+                        }
                     }
                 });
             }

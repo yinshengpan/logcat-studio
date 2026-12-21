@@ -76,20 +76,19 @@ pub(super) fn trim_incomplete_utf8_tail(buf: &mut Vec<u8>) {
     }
 }
 
-/// 规范化并校验设备端绝对路径：要求 `/` 开头、拒绝控制字符及 `..` 目录段。
+/// 规范化并校验设备端绝对路径：要求 `/` 开头、拒绝控制字符及 `..` 目录段（保留合法首尾空格）。
 pub(super) fn normalize_and_validate_device_path(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if raw.is_empty() {
         return Err("Device path cannot be empty".to_string());
     }
-    if !trimmed.starts_with('/') {
+    if !raw.starts_with('/') {
         return Err("Device path must start with '/'".to_string());
     }
-    if trimmed.chars().any(|c| c.is_control()) {
+    if raw.chars().any(|c| c.is_control()) {
         return Err("Device path cannot contain control characters".to_string());
     }
     let mut segments = Vec::new();
-    for seg in trimmed.split('/') {
+    for seg in raw.split('/') {
         if seg.is_empty() || seg == "." {
             continue;
         }
@@ -382,7 +381,7 @@ fn wrap_shell_cmd(base_cmd: String, run_as_target: Option<&RunAsTarget>) -> Stri
     }
 }
 
-/// 从设备绝对路径中自动推导可选的 `run-as` 目标（支持 `/data/data/<pkg>...` 与 `/data/user/<uid>/<pkg>...`）。
+/// 从设备绝对路径中自动推导可选的 `run-as` 目标（支持 `/data/data/<pkg>...`、`/data/user/<uid>/<pkg>...` 与 `/data/user_de/<uid>/<pkg>...`）。
 pub(super) fn infer_run_as_target(normalized_path: &str) -> Option<RunAsTarget> {
     if let Some(rest) = normalized_path.strip_prefix("/data/data/") {
         let pkg = rest.split('/').next().unwrap_or("");
@@ -395,20 +394,23 @@ pub(super) fn infer_run_as_target(normalized_path: &str) -> Option<RunAsTarget> 
             None
         };
     }
-    if let Some(rest) = normalized_path.strip_prefix("/data/user/") {
-        let mut parts = rest.split('/');
-        let uid = parts.next().unwrap_or("");
-        let pkg = parts.next().unwrap_or("");
-        if !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit()) && is_valid_package_name(pkg)
-        {
-            return Some(RunAsTarget {
-                user_id: if uid == "0" {
-                    None
-                } else {
-                    Some(uid.to_string())
-                },
-                package: pkg.to_string(),
-            });
+    for prefix in ["/data/user/", "/data/user_de/"] {
+        if let Some(rest) = normalized_path.strip_prefix(prefix) {
+            let mut parts = rest.split('/');
+            let uid = parts.next().unwrap_or("");
+            let pkg = parts.next().unwrap_or("");
+            if !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit()) && is_valid_package_name(pkg)
+            {
+                return Some(RunAsTarget {
+                    user_id: if uid == "0" {
+                        None
+                    } else {
+                        Some(uid.to_string())
+                    },
+                    package: pkg.to_string(),
+                });
+            }
+            return None;
         }
     }
     None
@@ -904,7 +906,7 @@ async fn probe_shell_t_binary_safe(adb: &Path, serial: &str) -> Option<bool> {
 }
 
 /// 读取或探测并按 `(adb_path, serial)` 缓存 `shell -T` 二进制通道支持能力。
-async fn is_shell_t_binary_safe_cached(state: &AppState, adb: &Path, serial: &str) -> bool {
+pub(super) async fn is_shell_t_binary_safe_cached(state: &AppState, adb: &Path, serial: &str) -> bool {
     let key = (adb.to_path_buf(), serial.to_string());
     if let Some(cached) = state.shell_t_cache.lock().await.get(&key).copied() {
         return cached;
@@ -1172,16 +1174,15 @@ async fn direct_adb_pull(
                 }
                 let tmp_item = tmp_parent.join("item");
                 let tmp_str = tmp_item.to_string_lossy().to_string();
-                if run_adb_capture_timeout(
+                if let Err(retry_err) = run_adb_capture_timeout(
                     adb,
                     &["-s", serial, "pull", norm_remote, &tmp_str],
                     Duration::from_secs(120),
                 )
                 .await
-                .is_err()
                 {
                     let _ = tokio::fs::remove_dir_all(&tmp_parent).await;
-                    return Err(first_err);
+                    return Err(format!("{first_err} (ASCII fallback failed: {retry_err})"));
                 }
                 let dst = PathBuf::from(target_str);
                 let remote_base = norm_remote
@@ -1268,7 +1269,7 @@ pub async fn adb_fs_pull(
         None => {
             let base_name = norm_remote.rsplit('/').next().unwrap_or("device_file");
             let safe = sanitize_local_filename(base_name);
-            let dir = std::env::temp_dir().join("logcat-studio-explorer");
+            let dir = super::select_ascii_pull_temp_dir().join("logcat-studio-explorer");
             tokio::fs::create_dir_all(&dir)
                 .await
                 .map_err(|e| format!("Failed to create temp dir: {e}"))?;
@@ -1372,7 +1373,9 @@ async fn direct_adb_push(
             )
             .await;
             let _ = tokio::fs::remove_file(&tmp_file).await;
-            push_res.map(|_| ()).map_err(|_| first_err)
+            push_res
+                .map(|_| ())
+                .map_err(|retry_err| format!("{first_err} (ASCII fallback failed: {retry_err})"))
         }
     }
 }
@@ -1794,6 +1797,27 @@ crw-rw-rw-  1 root    root      1,   3 2026-12-20 12:30 null
         );
         assert_eq!(infer_run_as_target("/data/data"), None);
         assert_eq!(infer_run_as_target("/data/user/10"), None);
+        assert_eq!(
+            infer_run_as_target("/data/user_de/0/com.demo.app/databases"),
+            Some(RunAsTarget {
+                user_id: None,
+                package: "com.demo.app".to_string(),
+            })
+        );
+        assert_eq!(
+            infer_run_as_target("/data/user_de/11/com.demo.app/files"),
+            Some(RunAsTarget {
+                user_id: Some("11".to_string()),
+                package: "com.demo.app".to_string(),
+            })
+        );
+        assert_eq!(
+            normalize_and_validate_device_path("/data/data/com.demo.app/ lead and trail.xml ")
+                .unwrap(),
+            "/data/data/com.demo.app/ lead and trail.xml "
+        );
+        assert!(normalize_and_validate_device_path("relative/path").is_err());
+        assert!(normalize_and_validate_device_path("/data/a\nb").is_err());
         assert_eq!(infer_run_as_target("/sdcard/Download"), None);
         assert_eq!(infer_run_as_target("/data/data/123bad/files"), None);
     }

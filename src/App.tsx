@@ -1822,9 +1822,8 @@ export function App() {
             aria-label={getTabDisplayTitle(targetTab)}
             className="popup-menu"
             style={{
-              left: Math.max(8, Math.min(tabCtxMenu.x, window.innerWidth - 200)),
+              left: Math.max(8, Math.min(tabCtxMenu.x, window.innerWidth - 220)),
               top: Math.max(8, Math.min(tabCtxMenu.y, window.innerHeight - 190)),
-              width: 190,
             }}
             onMouseDown={(e) => e.stopPropagation()}
             onKeyDown={handleTabCtxMenuKeyDown}
@@ -1897,27 +1896,19 @@ export function App() {
       })()}
 
       {appToast && (
-        <div
-          role="status"
-          className="ij-balloon"
-          style={{
-            position: "fixed",
-            bottom: 34,
-            left: "50%",
-            transform: "translateX(-50%)",
-            zIndex: 1500,
-          }}
-        >
-          <span>{appToast}</span>
-          <button
-            type="button"
-            className="icon-btn"
-            style={{ width: 18, height: 18 }}
-            aria-label={t.close}
-            onClick={() => setAppToast(null)}
-          >
-            <X size={12} strokeWidth={1.5} />
-          </button>
+        <div className="app-toast-host">
+          <div role="status" className="ij-balloon">
+            <span>{appToast}</span>
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ width: 18, height: 18 }}
+              aria-label={t.close}
+              onClick={() => setAppToast(null)}
+            >
+              <X size={12} strokeWidth={1.5} />
+            </button>
+          </div>
         </div>
       )}
 

@@ -20,6 +20,7 @@ export interface UsePaneRecordingParams {
 
 export interface UsePaneRecordingResult {
   isRecording: boolean;
+  isStartingRecord: boolean;
   isStoppingRecord: boolean;
   recordElapsedSec: number;
   formattedRecordTimer: string;
@@ -38,7 +39,14 @@ export function usePaneRecording({
   onRecordingStatusChange,
 }: UsePaneRecordingParams): UsePaneRecordingResult {
   const [isRecording, setIsRecording] = useState(false);
+  const [isStartingRecord, setIsStartingRecord] = useState(false);
   const [isStoppingRecord, setIsStoppingRecord] = useState(false);
+  const startingRecordRef = useRef(false);
+  const mountedRef = useRef(true);
+  const deviceSerialRef = useRef(deviceSerial);
+  deviceSerialRef.current = deviceSerial;
+  const isLiveOnlineRef = useRef(isLiveDeviceOnline);
+  isLiveOnlineRef.current = isLiveDeviceOnline;
   const recordingSerialRef = useRef<string | null>(null);
   const [recordElapsedSec, setRecordElapsedSec] = useState(0);
   const [recordLimitWarned, setRecordLimitWarned] = useState(false);
@@ -76,7 +84,9 @@ export function usePaneRecording({
 
   // 窗格卸载时兜底清理
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       const recSerial = recordingSerialRef.current;
       if (recSerial) {
         recordingSerialRef.current = null;
@@ -118,20 +128,39 @@ export function usePaneRecording({
 
   /** 开始或停止设备屏幕录制：停止时先终止设备端 screenrecord 并还原触摸点，再弹保存对话框 */
   const handleToggleRecord = async () => {
-    if (isStoppingRecord) return;
+    if (isStoppingRecord || startingRecordRef.current) return;
     if (!isRecording) {
       if (!isLiveDeviceOnline || !deviceSerial) return;
+      const capturedSerial = deviceSerial;
+      startingRecordRef.current = true;
+      setIsStartingRecord(true);
       try {
         await startScreenRecord({
-          serial: deviceSerial,
+          serial: capturedSerial,
           size: settings.recordSize?.trim() || null,
           bitRate: settings.recordBitRateMb ? settings.recordBitRateMb * 1_000_000 : null,
           showTouches: Boolean(settings.recordShowTouches),
         });
-        recordingSerialRef.current = deviceSerial;
+        if (
+          !mountedRef.current ||
+          deviceSerialRef.current !== capturedSerial ||
+          !isLiveOnlineRef.current
+        ) {
+          // 启动期间窗格已卸载或设备已切换/离线，立即补停防止残留录屏与 show_touches=1
+          stopScreenRecord(capturedSerial, null).catch(() => {});
+          return;
+        }
+        recordingSerialRef.current = capturedSerial;
         setIsRecording(true);
       } catch (e) {
-        showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixScreenrecord}: ${e}`));
+        if (mountedRef.current && deviceSerialRef.current === capturedSerial) {
+          showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixScreenrecord}: ${e}`));
+        }
+      } finally {
+        startingRecordRef.current = false;
+        if (mountedRef.current) {
+          setIsStartingRecord(false);
+        }
       }
     } else {
       const serial = recordingSerialRef.current || deviceSerial;
@@ -160,6 +189,7 @@ export function usePaneRecording({
 
   return {
     isRecording,
+    isStartingRecord,
     isStoppingRecord,
     recordElapsedSec,
     formattedRecordTimer,

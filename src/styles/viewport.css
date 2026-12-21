@@ -96,8 +96,8 @@
 }
 
 .log-row.banner-row.banner-started {
-  color: #4caf50;
-  border-left: 3px solid #4caf50;
+  color: var(--status-ok);
+  border-left: 3px solid var(--status-ok);
 }
 
 .log-row.banner-row.banner-ended {
@@ -233,7 +233,7 @@
   top: 0;
   bottom: 0;
   width: 3px;
-  background: #38bdf8;
+  background: var(--marker-bookmark);
   pointer-events: none;
 }
 
@@ -553,7 +553,7 @@
 
 .crash-kind-badge.native_crash {
   background: rgba(207, 102, 121, 0.2);
-  color: #e06c75;
+  color: var(--marker-error);
 }
 
 .crash-kind-badge.anr {

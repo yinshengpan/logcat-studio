@@ -650,7 +650,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #e2a83b;
+  background: var(--marker-warn);
   display: inline-block;
   flex-shrink: 0;
 }
@@ -1459,12 +1459,27 @@
 
 .adb-explorer-mkdir-bar {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 6px;
   padding: 6px 8px;
   border-radius: 6px;
   border: 1px solid var(--accent);
   background: var(--bg-surface);
+  min-width: 0;
+}
+
+.adb-explorer-mkdir-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.adb-explorer-mkdir-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .adb-tree-wrap {
@@ -1580,6 +1595,11 @@
   color: var(--text-secondary);
   font-size: 11px;
   white-space: nowrap;
+}
+
+.adb-explorer-col-modified {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .adb-tree-path-bar {

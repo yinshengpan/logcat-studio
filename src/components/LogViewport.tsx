@@ -326,9 +326,17 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoScroll, filteredCount, evalVersion]);
 
+  // 记录上一次已消费的跳转请求引用，避免实时日志使 filteredCount 递增时重复触发旧跳转
+  const lastHandledScrollReqRef = useRef<typeof scrollToIndexRequest>(null);
+
   // 响应外部跳转请求（上/下堆栈、页内查找命中、崩溃抽屉点击、时间轴同步或一键回底等）
   useEffect(() => {
-    if (!scrollToIndexRequest || filteredCount === 0) return;
+    if (!scrollToIndexRequest) {
+      lastHandledScrollReqRef.current = null;
+      return;
+    }
+    if (filteredCount === 0 || lastHandledScrollReqRef.current === scrollToIndexRequest) return;
+    lastHandledScrollReqRef.current = scrollToIndexRequest;
     const clamped = Math.max(0, Math.min(filteredCount - 1, scrollToIndexRequest.index));
     // 跳转后 300ms 内抑制时间轴锚点广播，避免多窗格之间产生回弹循环
     suppressSyncUntilRef.current = Date.now() + 300;

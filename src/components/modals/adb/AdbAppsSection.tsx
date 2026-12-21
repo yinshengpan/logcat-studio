@@ -804,7 +804,10 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
             if (kind === "uninstall") {
               void runAppAction(t.adbToolsActUninstall, async () => {
                 await adbUninstallPackage(serial, pkg, false);
-                pkgInfoCacheRef.current.delete(`${serial}:${pkg}`);
+                pkgInfoCacheRef.current.delete(`${serial}:zh:${pkg}`);
+                pkgInfoCacheRef.current.delete(`${serial}:en:${pkg}`);
+                requestedLabelsRef.current.delete(`${serial}:true:${pkg}`);
+                requestedLabelsRef.current.delete(`${serial}:false:${pkg}`);
                 await loadApps();
               });
             } else {

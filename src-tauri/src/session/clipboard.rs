@@ -7,14 +7,16 @@
 use super::*;
 use crate::adb::{read_stream_capped, run_adb_raw_timeout};
 use std::path::Path;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 /// 内嵌的 `ClipBridge` DEX 字节码（由 `src-tauri/resources/clip-bridge/ClipBridge.java` 编译生成）。
 const CLIP_BRIDGE_DEX: &[u8] = include_bytes!("../../resources/clip-bridge/clip-bridge.dex");
 /// 设备端固定临时 DEX 路径。
 const REMOTE_DEX_PATH: &str = "/data/local/tmp/logcat_studio_clip_v1.dex";
-/// 单次双向同步允许的最大 UTF-8 剪贴板字节数（1 MiB）。
-const MAX_CLIPBOARD_UTF8_BYTES: usize = 1024 * 1024;
+/// 单次双向同步允许的最大 UTF-16 Binder 载荷估算字节数（900 KiB，低于 Android 同步 Binder 事务池 1 MiB - 8 KiB 上限）。
+const MAX_CLIPBOARD_UTF16_BYTES: usize = 900 * 1024;
+/// 单次双向同步允许的最大 UTF-8 字节数（900 KiB，与 UTF-16 上限取交集防止纯中文/多字节溢出）。
+const MAX_CLIPBOARD_RAW_UTF8_BYTES: usize = 900 * 1024;
 /// `get` 模式读取 `stdout` 的字节上限（2 MiB，容纳 Base64 膨胀与前后警告）。
 const MAX_CLIP_STDOUT_BYTES: usize = 2 * 1024 * 1024;
 /// `set` 模式排空 `stdout`/`stderr` 的字节上限（64 KiB）。
@@ -32,11 +34,52 @@ const CLIP_STDIN_CHUNK_LEN: usize = 2048;
 /// 剪贴板桥接错误输出前缀。
 const CLIP_ERR_PREFIX: &str = "__CLIP_ERR__:";
 
-/// 远端 `app_process` 调用命令（读取与写入）。
+/// 远端 `app_process` 调用命令（读取与写入；写入前关闭 PTY 回显防止大文本回显挤掉成功哨兵）。
 const REMOTE_CMD_GET: &str =
     "CLASSPATH=/data/local/tmp/logcat_studio_clip_v1.dex app_process / ClipBridge get";
 const REMOTE_CMD_SET: &str =
-    "CLASSPATH=/data/local/tmp/logcat_studio_clip_v1.dex app_process / ClipBridge set";
+    "stty -echo 2>/dev/null; CLASSPATH=/data/local/tmp/logcat_studio_clip_v1.dex app_process / ClipBridge set";
+
+/// 校验剪贴板文本是否处于 Android Binder 事务与 UTF-8 安全上限内。
+fn check_clipboard_binder_limit(text: &str, side: &str) -> Result<(), String> {
+    if text.len() > MAX_CLIPBOARD_RAW_UTF8_BYTES {
+        return Err(format!("{side} clipboard text exceeds 900 KB limit"));
+    }
+    let utf16_bytes = text.encode_utf16().count().saturating_mul(2);
+    if utf16_bytes > MAX_CLIPBOARD_UTF16_BYTES {
+        return Err(format!(
+            "{side} clipboard text exceeds Android Binder safe limit (~900 KB UTF-16)"
+        ));
+    }
+    Ok(())
+}
+
+/// 读取子进程管道并保留**末尾**最多 `cap` 字节（滑动窗口），避免 legacy PTY 回显占满头部缓冲挤掉尾部协议哨兵。
+async fn read_stream_tail_capped<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> Vec<u8> {
+    let mut tail = Vec::with_capacity(cap.min(64 * 1024));
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if cap == 0 {
+                    continue;
+                }
+                if n >= cap {
+                    tail.clear();
+                    tail.extend_from_slice(&buf[n - cap..n]);
+                } else {
+                    let overflow = (tail.len() + n).saturating_sub(cap);
+                    if overflow > 0 {
+                        tail.drain(..overflow);
+                    }
+                    tail.extend_from_slice(&buf[..n]);
+                }
+            }
+        }
+    }
+    tail
+}
 
 /// 将内嵌 DEX 桥接器推送到设备 `/data/local/tmp/` 并设置为只读（`chmod 444`）。
 ///
@@ -139,6 +182,9 @@ fn format_clip_bridge_error(out: &str, err: &str) -> String {
         }
     });
     let lower = detail.to_ascii_lowercase();
+    if lower.contains("transactiontoolargeexception") {
+        return "剪贴板文本过大，超出 Android Binder 传输上限，请缩短内容后重试".to_string();
+    }
     if lower.contains("securityexception")
         || lower.contains("read_clipboard")
         || lower.contains("write_clipboard")
@@ -198,7 +244,7 @@ fn format_chunked_clip_stdin(b64: &str) -> Vec<u8> {
 }
 
 /// 包装宿主系统剪贴板读写，针对 Windows `OpenClipboard` 瞬时占用（`ClipboardOccupied`）做最多 3 次短退避重试。
-fn with_host_clipboard_retry<T, F>(mut op: F) -> Result<T, arboard::Error>
+pub(super) fn with_host_clipboard_retry<T, F>(mut op: F) -> Result<T, arboard::Error>
 where
     F: FnMut() -> Result<T, arboard::Error>,
 {
@@ -219,9 +265,15 @@ async fn run_clip_set_once(
     adb: &Path,
     serial: &str,
     b64_payload: &str,
+    use_shell_t: bool,
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
     let mut cmd = Command::new(adb);
-    cmd.args(["-s", serial, "shell", "-T", REMOTE_CMD_SET])
+    let args: Vec<&str> = if use_shell_t {
+        vec!["-s", serial, "shell", "-T", REMOTE_CMD_SET]
+    } else {
+        vec!["-s", serial, "shell", REMOTE_CMD_SET]
+    };
+    cmd.args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -251,9 +303,9 @@ async fn run_clip_set_once(
             let _ = stdin.shutdown().await;
             drop(stdin);
         };
-        let (_, (out_bytes, _), (err_bytes, _), wait_res) = tokio::join!(
+        let (_, out_bytes, (err_bytes, _), wait_res) = tokio::join!(
             write_fut,
-            read_stream_capped(stdout, MAX_CLIP_CTRL_BYTES),
+            read_stream_tail_capped(stdout, MAX_CLIP_CTRL_BYTES),
             read_stream_capped(stderr, MAX_CLIP_CTRL_BYTES),
             child.wait()
         );
@@ -285,17 +337,24 @@ pub async fn adb_pull_device_clipboard(
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
 
+    let use_shell_t = super::is_shell_t_binary_safe_cached(&state, &adb, &serial).await;
+    let get_args: Vec<&str> = if use_shell_t {
+        vec!["-s", &serial, "shell", "-T", REMOTE_CMD_GET]
+    } else {
+        vec!["-s", &serial, "shell", REMOTE_CMD_GET]
+    };
+
     ensure_clip_bridge_deployed(&state, &adb, &serial, false).await?;
     let (_, mut out_bytes, mut err_bytes, truncated) = run_adb_raw_timeout(
         &adb,
-        &["-s", &serial, "shell", "-T", REMOTE_CMD_GET],
+        &get_args,
         Duration::from_secs(10),
         MAX_CLIP_STDOUT_BYTES,
     )
     .await?;
 
     if truncated {
-        return Err("Device clipboard text exceeds 1 MB limit".to_string());
+        return Err("Device clipboard text exceeds 900 KB limit".to_string());
     }
 
     let first_out = String::from_utf8_lossy(&out_bytes).to_string();
@@ -305,13 +364,13 @@ pub async fn adb_pull_device_clipboard(
         ensure_clip_bridge_deployed(&state, &adb, &serial, true).await?;
         let (_, retry_out, retry_err, retry_trunc) = run_adb_raw_timeout(
             &adb,
-            &["-s", &serial, "shell", "-T", REMOTE_CMD_GET],
+            &get_args,
             Duration::from_secs(10),
             MAX_CLIP_STDOUT_BYTES,
         )
         .await?;
         if retry_trunc {
-            return Err("Device clipboard text exceeds 1 MB limit".to_string());
+            return Err("Device clipboard text exceeds 900 KB limit".to_string());
         }
         out_bytes = retry_out;
         err_bytes = retry_err;
@@ -321,9 +380,7 @@ pub async fn adb_pull_device_clipboard(
     if text.is_empty() {
         return Ok(String::new());
     }
-    if text.len() > MAX_CLIPBOARD_UTF8_BYTES {
-        return Err("Device clipboard text exceeds 1 MB limit".to_string());
-    }
+    check_clipboard_binder_limit(&text, "Device")?;
 
     let text_for_host = text.clone();
     tokio::task::spawn_blocking(move || {
@@ -370,21 +427,26 @@ pub async fn adb_push_device_clipboard(
     if text.is_empty() {
         return Ok(String::new());
     }
+    // 粗略前置拦截超大剪贴板，避免 replace("\r\n", "\n") 先分配数十 MB 副本
+    if text.len() > MAX_CLIPBOARD_RAW_UTF8_BYTES * 2 {
+        return Err("PC clipboard text exceeds 900 KB limit".to_string());
+    }
     // 规范化 Windows CRLF 为 LF，避免粘贴到 Android 输入框出现多余 `\r`
     let text = text.replace("\r\n", "\n");
-    if text.len() > MAX_CLIPBOARD_UTF8_BYTES {
-        return Err("PC clipboard text exceeds 1 MB limit".to_string());
-    }
+    check_clipboard_binder_limit(&text, "PC")?;
 
+    let use_shell_t = super::is_shell_t_binary_safe_cached(&state, &adb, &serial).await;
     let b64 = BASE64.encode(text.as_bytes());
     ensure_clip_bridge_deployed(&state, &adb, &serial, false).await?;
-    let (mut out_bytes, mut err_bytes) = run_clip_set_once(&adb, &serial, &b64).await?;
+    let (mut out_bytes, mut err_bytes) =
+        run_clip_set_once(&adb, &serial, &b64, use_shell_t).await?;
 
     let first_out = String::from_utf8_lossy(&out_bytes).to_string();
     let first_err = String::from_utf8_lossy(&err_bytes).to_string();
     if !first_out.contains(CLIP_SET_OK) && is_missing_dex_error(&first_out, &first_err) {
         ensure_clip_bridge_deployed(&state, &adb, &serial, true).await?;
-        let (retry_out, retry_err) = run_clip_set_once(&adb, &serial, &b64).await?;
+        let (retry_out, retry_err) =
+            run_clip_set_once(&adb, &serial, &b64, use_shell_t).await?;
         out_bytes = retry_out;
         err_bytes = retry_err;
     }
@@ -449,5 +511,26 @@ mod tests {
             let joined: String = body.chars().filter(|c| !c.is_whitespace()).collect();
             assert_eq!(joined, raw);
         }
+    }
+
+    #[test]
+    fn enforces_binder_utf16_limit_and_friendly_error() {
+        let ascii_500k = "a".repeat(500 * 1024);
+        assert!(check_clipboard_binder_limit(&ascii_500k, "PC").is_err());
+        let ascii_400k = "a".repeat(400 * 1024);
+        assert!(check_clipboard_binder_limit(&ascii_400k, "PC").is_ok());
+        assert!(
+            format_clip_bridge_error("", "__CLIP_ERR__:TransactionTooLargeException: data parcel size")
+                .contains("Binder")
+        );
+    }
+
+    #[tokio::test]
+    async fn read_stream_tail_capped_keeps_end_marker_after_large_echo() {
+        let mut payload = vec![b'A'; 100 * 1024];
+        payload.extend_from_slice(format!("\n{CLIP_SET_OK}\n").as_bytes());
+        let tail = read_stream_tail_capped(std::io::Cursor::new(payload), MAX_CLIP_CTRL_BYTES).await;
+        assert_eq!(tail.len(), MAX_CLIP_CTRL_BYTES);
+        assert!(parse_clip_set_output(&tail, b"").is_ok());
     }
 }

@@ -71,20 +71,21 @@ pub async fn save_base64_png(data_url: String, file_path: String) -> Result<(), 
     .map_err(|e| format!("Save PNG task failed: {e}"))?
 }
 
-/// 将纯文本写入系统剪贴板（基于 `arboard`，作为前端 WebView 剪贴板 API 失败时的跨平台可靠兜底）。
+/// 将纯文本写入系统剪贴板（基于 `arboard`，复用 Windows `ClipboardOccupied` 短退避重试）。
 #[tauri::command]
 pub async fn copy_text_to_clipboard(text: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
-        let mut clipboard = arboard::Clipboard::new().map_err(|e| format!("Clipboard error: {e}"))?;
-        clipboard
-            .set_text(text)
-            .map_err(|e| format!("Failed to copy text: {e}"))
+        super::with_host_clipboard_retry(|| {
+            let mut clipboard = arboard::Clipboard::new()?;
+            clipboard.set_text(text.clone())
+        })
+        .map_err(|e| format!("Failed to copy text: {e}"))
     })
     .await
     .map_err(|e| format!("Clipboard task failed: {e}"))?
 }
 
-/// 将 Base64 PNG 图像解码为 RGBA 像素并写入系统剪贴板（预先校验尺寸以防 PNG 解压炸弹）。
+/// 将 Base64 PNG 图像解码为 RGBA 像素并写入系统剪贴板（预先校验尺寸以防 PNG 解压炸弹，并复用 Windows 重试）。
 #[tauri::command]
 pub async fn copy_base64_png_to_clipboard(data_url: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
@@ -100,14 +101,16 @@ pub async fn copy_base64_png_to_clipboard(data_url: String) -> Result<(), String
         let img = image::load_from_memory(&bytes)
             .map_err(|e| format!("Failed to decode PNG: {e}"))?
             .to_rgba8();
-        let mut clipboard = arboard::Clipboard::new().map_err(|e| format!("Clipboard error: {e}"))?;
-        clipboard
-            .set_image(arboard::ImageData {
+        let raw_bytes = img.into_raw();
+        super::with_host_clipboard_retry(|| {
+            let mut clipboard = arboard::Clipboard::new()?;
+            clipboard.set_image(arboard::ImageData {
                 width: w as usize,
                 height: h as usize,
-                bytes: img.into_raw().into(),
+                bytes: std::borrow::Cow::Borrowed(&raw_bytes),
             })
-            .map_err(|e| format!("Failed to copy image: {e}"))
+        })
+        .map_err(|e| format!("Failed to copy image: {e}"))
     })
     .await
     .map_err(|e| format!("Clipboard task failed: {e}"))?
@@ -239,24 +242,29 @@ fn select_ascii_pull_temp_dir_from(default_temp: PathBuf, candidates: &[PathBuf]
 /// 选择用于 `adb pull` 兜底的纯 ASCII 临时目录。
 ///
 /// 优先使用系统默认临时目录；当默认目录包含非 ASCII 字符（例如 Windows 中文用户名路径）时，
-/// 依次探测纯 ASCII 且可写的候选目录，避免部分 Windows `adb` 版本因路径编码导致 `pull` 失败。
+/// 依次探测纯 ASCII 且可写的候选目录并进程内缓存首次探测结果，避免异步路径重复做同步盘 IO。
 pub(super) fn select_ascii_pull_temp_dir() -> PathBuf {
-    let default_temp = std::env::temp_dir();
-    #[cfg(target_os = "windows")]
-    let candidates = {
-        let mut list = vec![PathBuf::from(r"C:\Windows\Temp")];
-        if let Some(public) = std::env::var_os("PUBLIC") {
-            let public_dir = PathBuf::from(public);
-            // Windows 10/11 标准用户通常仅对 `%PUBLIC%\Documents` 可写，`%PUBLIC%` 根目录可能为只读
-            list.push(public_dir.join("Documents"));
-            list.push(public_dir);
-        }
-        list.push(PathBuf::from(r"C:\Temp"));
-        list
-    };
-    #[cfg(not(target_os = "windows"))]
-    let candidates = [PathBuf::from("/tmp")];
-    select_ascii_pull_temp_dir_from(default_temp, &candidates)
+    static CACHED_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    CACHED_DIR
+        .get_or_init(|| {
+            let default_temp = std::env::temp_dir();
+            #[cfg(target_os = "windows")]
+            let candidates = {
+                let mut list = vec![PathBuf::from(r"C:\Windows\Temp")];
+                if let Some(public) = std::env::var_os("PUBLIC") {
+                    let public_dir = PathBuf::from(public);
+                    // Windows 10/11 标准用户通常仅对 `%PUBLIC%\Documents` 可写，`%PUBLIC%` 根目录可能为只读
+                    list.push(public_dir.join("Documents"));
+                    list.push(public_dir);
+                }
+                list.push(PathBuf::from(r"C:\Temp"));
+                list
+            };
+            #[cfg(not(target_os = "windows"))]
+            let candidates = [PathBuf::from("/tmp")];
+            select_ascii_pull_temp_dir_from(default_temp, &candidates)
+        })
+        .clone()
 }
 
 /// 在应用退出时同步清理所有活跃录屏会话：发送 SIGINT、杀子进程、还原 `show_touches` 并删除临时 MP4。
@@ -573,9 +581,9 @@ pub async fn stop_screen_record(
                             .await
                             .map_err(|e| format!("Save recording task failed: {e}"))?
                         }
-                        Err(_) => {
+                        Err(retry_err) => {
                             let _ = tokio::fs::remove_file(&tmp_file).await;
-                            Err(first_err)
+                            Err(format!("{first_err} (ASCII fallback failed: {retry_err})"))
                         }
                     }
                 }
