@@ -119,6 +119,11 @@ export function setWindowTheme(theme: ThemeMode): Promise<void> {
   return invoke<void>("set_window_theme", { theme });
 }
 
+/** 首帧绘制完成后显式展示主窗口（消除冷启动黑/白闪） */
+export function showMainWindow(): Promise<void> {
+  return invoke<void>("show_main_window");
+}
+
 // ---------------------------------------------------------------------------
 // B. ADB、设备与日志流控制（src-tauri/src/session/device.rs）
 // ---------------------------------------------------------------------------

@@ -143,52 +143,102 @@ function isMeaningfulJsonValue(parsed: unknown): boolean {
   return Object.keys(parsed).length > 0;
 }
 
+/** 日志正文中首个有效 JSON 载荷的起止字符偏移（左闭右开 `[start, end)`）。 */
+export interface JsonPayloadSlice {
+  start: number;
+  end: number;
+}
+
+const IDENT_CHAR_RE = /[A-Za-z0-9_$]/;
+const ARRAY_VALUE_START_CHARS = '"{[-0123456789tfn';
+
+function skipWhitespace(text: string, index: number, limit: number): number {
+  let i = index;
+  while (i < limit) {
+    const ch = text[i];
+    if (ch !== " " && ch !== "\t" && ch !== "\n" && ch !== "\r") break;
+    i++;
+  }
+  return i;
+}
+
 /**
- * 从日志消息尾部提取并美化格式化有意义的合法 JSON 对象或数组载荷。
- * 仅匹配位于行尾（允许单个末尾分号）且与前置标识符存在边界隔离的平衡 JSON，避免将 `libminijail[24207]` 等前缀误识别为 JSON。
- * @param text 原始日志正文字符串
- * @returns 缩进美化后的 JSON 字符串；若行尾不存在有意义的完整合法 JSON 则返回 null
+ * 轻量判断 `{` 是否像合法 JSON 对象开头（`{` -> 空白 -> `"key"` -> 空白 -> `:`），
+ * 仅扫描有界前缀以防止在被 logd 截断的超大外层 JSON 内部误提取子对象或退化为 O(N^2)。
  */
-export function extractFirstJsonPayload(text: string): string | null {
-  let trimmed = text.trimEnd();
-  if (trimmed.endsWith(";")) {
-    trimmed = trimmed.slice(0, -1).trimEnd();
-  }
-  if (trimmed.length < 2) return null;
-
-  const lastIdx = trimmed.length - 1;
-  const close = trimmed[lastIdx];
-  // O(1) 快速路径：绝大多数普通日志不以 `}` 或 `]` 结尾，直接返回
-  if (close !== "}" && close !== "]") return null;
-
-  const open = close === "}" ? "{" : "[";
-
-  // 收集满足标识符边界检查的起始候选位置；超长异常行限制候选数量，防止最坏 O(N^2) 退化
-  const allStarts: number[] = [];
-  for (
-    let pos = trimmed.indexOf(open);
-    pos !== -1 && pos < lastIdx;
-    pos = trimmed.indexOf(open, pos + 1)
-  ) {
-    if (pos === 0 || !/[A-Za-z0-9_$]/.test(trimmed[pos - 1])) {
-      allStarts.push(pos);
+function looksLikeJsonObjectStart(text: string, start: number): boolean {
+  const limit = Math.min(text.length, start + 256);
+  let i = skipWhitespace(text, start + 1, limit);
+  if (i >= limit || text[i] !== '"') return false;
+  i++;
+  let esc = false;
+  while (i < limit) {
+    const ch = text[i];
+    if (esc) {
+      esc = false;
+    } else if (ch === "\\") {
+      esc = true;
+    } else if (ch === '"') {
+      break;
     }
+    i++;
   }
-  if (allStarts.length === 0) return null;
+  if (i >= limit || text[i] !== '"') return false;
+  i = skipWhitespace(text, i + 1, limit);
+  return i < limit && text[i] === ":";
+}
 
-  const candidates =
-    allStarts.length <= 64
-      ? allStarts
-      : [...allStarts.slice(0, 32), ...allStarts.slice(-32)];
+/** 判断 `[` 是否像对象数组开头（`[` -> 空白 -> `{`），用于识别被截断的外层数组。 */
+function looksLikeJsonObjectArrayStart(text: string, start: number): boolean {
+  const limit = Math.min(text.length, start + 64);
+  const i = skipWhitespace(text, start + 1, limit);
+  return i < limit && text[i] === "{";
+}
 
-  for (const start of candidates) {
+/**
+ * 线性扫描日志正文，查找首个满足边界隔离且有实际结构意义的完整合法 JSON 对象或数组。
+ * 通过双引号前置剪枝、首字符前瞻及扫描/解析预算上限，保证最坏情况仍可控。
+ */
+function scanFirstJson(
+  text: string
+): { start: number; end: number; parsed: unknown } | null {
+  if (text.length < 2) return null;
+  // 所有通过 isMeaningfulJsonValue 的对象/数组都必然包含双引号，先做 O(N) 剪枝
+  if (!text.includes('"')) return null;
+
+  const hasObj = text.includes("{") && text.includes("}") && text.includes(":");
+  const hasArr = text.includes("[") && text.includes("]");
+  if (!hasObj && !hasArr) return null;
+
+  const MAX_PARSE_ATTEMPTS = 24;
+  const MAX_TOTAL_SCAN_CHARS = Math.max(text.length * 2, 16_384);
+  let parseAttempts = 0;
+  let totalVisited = 0;
+
+  for (let pos = 0; pos < text.length - 1; pos++) {
+    const open = text[pos];
+    if (!((hasObj && open === "{") || (hasArr && open === "["))) continue;
+
+    // 左边界隔离：排除 foo{"a":1}、libminijail[24207] 等紧贴标识符的括号
+    if (pos > 0 && IDENT_CHAR_RE.test(text[pos - 1])) continue;
+
+    const firstInnerIdx = skipWhitespace(text, pos + 1, text.length);
+    if (firstInnerIdx >= text.length) break;
+    const firstInner = text[firstInnerIdx];
+    if (open === "{" && firstInner !== '"') continue;
+    if (open === "[" && !ARRAY_VALUE_START_CHARS.includes(firstInner)) continue;
+
+    const close = open === "{" ? "}" : "]";
     let depth = 0;
     let inStr = false;
     let esc = false;
     let matchedEnd = -1;
 
-    for (let i = start; i <= lastIdx; i++) {
-      const ch = trimmed[i];
+    for (let i = pos; i < text.length; i++) {
+      if (++totalVisited > MAX_TOTAL_SCAN_CHARS) {
+        return null;
+      }
+      const ch = text[i];
       if (inStr) {
         if (esc) {
           esc = false;
@@ -214,20 +264,67 @@ export function extractFirstJsonPayload(text: string): string | null {
       }
     }
 
-    if (matchedEnd !== lastIdx) continue;
-
-    const candidate = trimmed.slice(start);
-    try {
-      const parsed: unknown = JSON.parse(candidate);
-      if (isMeaningfulJsonValue(parsed)) {
-        return JSON.stringify(parsed, null, 2);
+    if (matchedEnd === -1) {
+      // 外层已经是明确的 JSON 对象/对象数组开头但未闭合（例如被 logd 截断），停止向内误提取子对象
+      if (
+        (open === "{" && looksLikeJsonObjectStart(text, pos)) ||
+        (open === "[" && looksLikeJsonObjectArrayStart(text, pos))
+      ) {
+        return null;
       }
+      continue;
+    }
+
+    const end = matchedEnd + 1;
+    // 右边界隔离：排除 {"a":1}trailing 等紧贴标识符的闭合括号
+    if (end < text.length && IDENT_CHAR_RE.test(text[end])) continue;
+
+    if (++parseAttempts > MAX_PARSE_ATTEMPTS) return null;
+
+    try {
+      const parsed: unknown = JSON.parse(text.slice(pos, end));
+      if (isMeaningfulJsonValue(parsed)) {
+        return { start: pos, end, parsed };
+      }
+      // 合法但无结构意义（如 [0, 1] / ["ok"]），直接跳过该容器继续向后扫描
+      pos = matchedEnd;
     } catch {
-      // 当前候选不是合法 JSON，继续尝试更靠后的起始位置
+      // 当前候选不是合法 JSON，继续向后尝试
     }
   }
 
   return null;
+}
+
+/**
+ * 查找日志正文中首个有意义的合法 JSON 对象或数组的起止切片（不做缩进美化，供虚拟列表轻量缓存）。
+ */
+export function findFirstJsonSlice(text: string): JsonPayloadSlice | null {
+  const found = scanFirstJson(text);
+  return found ? { start: found.start, end: found.end } : null;
+}
+
+/**
+ * 按已知切片区间提取并缩进美化 JSON 文本（延迟到点击弹窗/右键菜单时执行）。
+ */
+export function formatJsonSlice(text: string, slice: JsonPayloadSlice): string | null {
+  try {
+    const parsed: unknown = JSON.parse(text.slice(slice.start, slice.end));
+    return JSON.stringify(parsed, null, 2);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 从日志正文任意位置（开头、中间或末尾）提取并美化格式化首个有意义的合法 JSON 对象或数组载荷。
+ * 保持前后标识符边界隔离与结构有效性过滤，避免将 `libminijail[24207]`、`[]`、`[1,2]`、`foo{"a":1}` 等误识别为 JSON。
+ * @param text 原始日志正文字符串
+ * @returns 缩进美化后的 JSON 字符串；若不存在有意义的完整合法 JSON 则返回 null
+ */
+export function extractFirstJsonPayload(text: string): string | null {
+  const found = scanFirstJson(text);
+  return found ? JSON.stringify(found.parsed, null, 2) : null;
 }
 
 /**

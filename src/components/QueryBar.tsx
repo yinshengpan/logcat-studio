@@ -19,7 +19,14 @@ import {
   computeAutocomplete,
   tokenizeQueryForHighlight,
 } from "../utils/querySyntax";
+import {
+  isRecordableFilterQuery,
+  MAX_RECENT_FILTER_HISTORY,
+} from "../utils/filterHistory";
 import { FilterFunnelIcon } from "./Icons";
+
+/** 用户停止输入筛选条件后自动写入历史记录的防抖间隔（毫秒） */
+const HISTORY_RECORD_DEBOUNCE_MS = 1000;
 
 /** QueryBar 组件的入参定义。 */
 interface QueryBarProps {
@@ -121,6 +128,49 @@ export const QueryBar: React.FC<QueryBarProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   // 自动补全列表容器引用，用于键盘上下键切换时自动 scrollIntoView
   const autoMenuRef = useRef<HTMLDivElement>(null);
+  // 仅在用户真实编辑后才允许防抖/失焦自动记入历史，避免挂载或切换标签页时误刷新时间戳
+  const pendingEditRef = useRef(false);
+  const recordTimerRef = useRef<number | null>(null);
+  const latestQueryRef = useRef(query);
+  latestQueryRef.current = query;
+  const latestQueryErrorRef = useRef(queryError);
+  latestQueryErrorRef.current = queryError;
+  const onSaveHistoryRef = useRef(onSaveHistory);
+  onSaveHistoryRef.current = onSaveHistory;
+
+  const cancelPendingRecord = () => {
+    if (recordTimerRef.current !== null) {
+      window.clearTimeout(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+  };
+
+  const commitPendingQuery = () => {
+    cancelPendingRecord();
+    if (!pendingEditRef.current) return;
+    // 拼词期间保留 pendingEditRef，等待 onCompositionEnd 后重新调度落盘
+    if (isComposingRef.current) return;
+    pendingEditRef.current = false;
+    if (isRecordableFilterQuery(latestQueryRef.current, latestQueryErrorRef.current)) {
+      onSaveHistoryRef.current(latestQueryRef.current.trim(), false);
+    }
+  };
+
+  const schedulePendingRecord = () => {
+    cancelPendingRecord();
+    recordTimerRef.current = window.setTimeout(() => {
+      recordTimerRef.current = null;
+      commitPendingQuery();
+    }, HISTORY_RECORD_DEBOUNCE_MS);
+  };
+
+  // 组件卸载时提交尚未落盘的用户编辑，避免快速切换标签页丢掉刚输入的筛选条件
+  useEffect(() => {
+    return () => {
+      commitPendingQuery();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // 将查询文本拆分为词法 Token 序列，驱动底层高亮层渲染不同颜色
   const tokens = useMemo(
@@ -237,6 +287,8 @@ export const QueryBar: React.FC<QueryBarProps> = ({
       (item.insertText.endsWith(":") ? 0 : 1);
     onChangeQuery(next);
     setCursorPos(nextCursor);
+    pendingEditRef.current = true;
+    schedulePendingRecord();
     // 等待 React 完成受控 input 的 value 更新后再恢复焦点、选区光标与横向滚动对齐
     requestAnimationFrame(() => {
       if (inputRef.current) {
@@ -266,6 +318,11 @@ export const QueryBar: React.FC<QueryBarProps> = ({
       return b.lastUsedAt - a.lastUsedAt;
     });
   }, [history]);
+  const starredCount = useMemo(
+    () => sortedHistory.reduce((acc, item) => acc + (item.starred ? 1 : 0), 0),
+    [sortedHistory]
+  );
+  const recentCount = sortedHistory.length - starredCount;
 
   // 打开历史下拉菜单时重置高亮游标到首项
   useEffect(() => {
@@ -330,7 +387,10 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         if (!picked) return;
         e.preventDefault();
         e.stopPropagation();
+        cancelPendingRecord();
+        pendingEditRef.current = false;
         onChangeQuery(picked.query);
+        onSaveHistoryRef.current(picked.query, false);
         setShowHistory(false);
         requestAnimationFrame(() => inputRef.current?.focus());
       }
@@ -405,6 +465,8 @@ export const QueryBar: React.FC<QueryBarProps> = ({
             setCursorPos(e.target.selectionStart ?? e.target.value.length);
             setShowAuto(true);
             setShowHistory(false);
+            pendingEditRef.current = true;
+            schedulePendingRecord();
             window.requestAnimationFrame(syncScroll);
           }}
           onCompositionStart={() => {
@@ -413,7 +475,13 @@ export const QueryBar: React.FC<QueryBarProps> = ({
           onCompositionEnd={() => {
             window.setTimeout(() => {
               isComposingRef.current = false;
+              if (pendingEditRef.current) {
+                schedulePendingRecord();
+              }
             }, 0);
+          }}
+          onBlur={() => {
+            commitPendingQuery();
           }}
           onScroll={syncScroll}
           onFocus={() => {
@@ -472,8 +540,12 @@ export const QueryBar: React.FC<QueryBarProps> = ({
                 return;
               }
             } else if (e.key === "Enter" && query.trim()) {
-              // 未打开补全时按 Enter 将当前有效查询记录到筛选历史
-              onSaveHistory(query.trim(), false);
+              // 未打开补全时按 Enter 立即将当前有效查询记录到筛选历史
+              cancelPendingRecord();
+              pendingEditRef.current = false;
+              if (isRecordableFilterQuery(query, queryError)) {
+                onSaveHistory(query.trim(), false);
+              }
             }
           }}
         />
@@ -518,6 +590,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
           title={t.clearFilterTip}
           aria-label={t.clearFilterTip}
           onClick={() => {
+            commitPendingQuery();
             onChangeQuery("");
             inputRef.current?.focus();
           }}
@@ -684,66 +757,99 @@ export const QueryBar: React.FC<QueryBarProps> = ({
               aria-label={t.historyHeaderTitle}
             >
             {sortedHistory.map((item, idx) => (
-              <div
-                key={item.id}
-                id={`${historyListId}-opt-${idx}`}
-                role="option"
-                aria-selected={idx === historyIndex}
-                className={`popup-item ${idx === historyIndex ? "highlighted" : ""}`}
-                onMouseEnter={() => setHistoryIndex(idx)}
-                onClick={() => {
-                  onChangeQuery(item.query);
-                  setShowHistory(false);
-                  requestAnimationFrame(() => inputRef.current?.focus());
-                }}
-              >
-                <div style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
-                  {item.name && (
-                    <span style={{ fontWeight: 600, color: "var(--syn-name)", fontSize: 12 }}>
-                      {item.name}
-                    </span>
-                  )}
-                  <span
-                    className="mono"
+              <React.Fragment key={item.id}>
+                {idx === 0 && starredCount > 0 && (
+                  <div
+                    role="presentation"
                     style={{
-                      fontSize: 11.5,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
+                      padding: "4px 8px 2px",
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      color: "var(--text-muted)",
                     }}
                   >
-                    {item.query}
-                  </span>
+                    {t.historyFavoritesSection(starredCount)}
+                  </div>
+                )}
+                {idx === starredCount && recentCount > 0 && (
+                  <>
+                    {starredCount > 0 && <div className="popup-divider" role="presentation" />}
+                    <div
+                      role="presentation"
+                      style={{
+                        padding: "4px 8px 2px",
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      {t.historyRecentSection(recentCount, MAX_RECENT_FILTER_HISTORY)}
+                    </div>
+                  </>
+                )}
+                <div
+                  id={`${historyListId}-opt-${idx}`}
+                  role="option"
+                  aria-selected={idx === historyIndex}
+                  className={`popup-item ${idx === historyIndex ? "highlighted" : ""}`}
+                  onMouseEnter={() => setHistoryIndex(idx)}
+                  onClick={() => {
+                    cancelPendingRecord();
+                    pendingEditRef.current = false;
+                    onChangeQuery(item.query);
+                    onSaveHistoryRef.current(item.query, false);
+                    setShowHistory(false);
+                    requestAnimationFrame(() => inputRef.current?.focus());
+                  }}
+                >
+                  <div style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
+                    {item.name && (
+                      <span style={{ fontWeight: 600, color: "var(--syn-name)", fontSize: 12 }}>
+                        {item.name}
+                      </span>
+                    )}
+                    <span
+                      className="mono"
+                      style={{
+                        fontSize: 11.5,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {item.query}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      className={`icon-btn ${item.starred ? "active" : ""}`}
+                      title={t.toggleFavTip}
+                      aria-label={t.toggleFavTip}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleStarHistory(item.id);
+                      }}
+                    >
+                      <Star size={12} aria-hidden="true" fill={item.starred ? "currentColor" : "none"} />
+                    </button>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      className="icon-btn"
+                      title={t.removeTip}
+                      aria-label={t.removeTip}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteHistory(item.id);
+                      }}
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    className={`icon-btn ${item.starred ? "active" : ""}`}
-                    title={t.toggleFavTip}
-                    aria-label={t.toggleFavTip}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onToggleStarHistory(item.id);
-                    }}
-                  >
-                    <Star size={12} aria-hidden="true" fill={item.starred ? "currentColor" : "none"} />
-                  </button>
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    className="icon-btn"
-                    title={t.removeTip}
-                    aria-label={t.removeTip}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteHistory(item.id);
-                    }}
-                  >
-                    <X size={12} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
+              </React.Fragment>
             ))}
             </div>
           )}

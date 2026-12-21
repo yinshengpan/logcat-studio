@@ -57,11 +57,22 @@ export function useGlobalShortcuts({
       const keyLower = e.key.toLowerCase();
       const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       const isReloadOrPrint =
-        e.key === "F5" || (meta && !e.altKey && (keyLower === "r" || keyLower === "p"));
+        e.key === "F5" ||
+        (meta && !e.altKey && (keyLower === "r" || keyLower === "p" || keyLower === "u"));
       const isFindOrCaret =
         (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "F3" || e.key === "F7")) ||
         (meta && !e.altKey && keyLower === "g");
-      if (isReloadOrPrint || isFindOrCaret) {
+      const isHistoryNav =
+        (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) ||
+        (IS_MAC && meta && !e.altKey && !e.shiftKey && (e.key === "[" || e.key === "]"));
+      const isProdDevtools =
+        import.meta.env.PROD &&
+        e.key === "F12" &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey;
+      if (isReloadOrPrint || isFindOrCaret || isHistoryNav || isProdDevtools) {
         e.preventDefault();
         // 仅裸 F5 早退，保留带修饰键的 F5 自定义绑定与 isReservedShortcut 对称
         if (e.key === "F5" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {

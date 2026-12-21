@@ -92,44 +92,6 @@ export const ScrollEndIcon: React.FC<IconProps> = ({ size = 16, className }) => 
 );
 
 /**
- * 跳转上一个堆栈图标（向上箭头加顶线）。
- * @param props 图标属性
- * @param props.size 图标尺寸，默认 16
- * @param props.className 附加样式类名
- */
-export const PrevStackIcon: React.FC<IconProps> = ({ size = 16, className }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
-    <path
-      d="M8 12.5V4M4.5 7.2L8 3.7l3.5 3.5"
-      stroke="currentColor"
-      strokeWidth="1.3"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-    <path d="M3 2h10" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" opacity="0.6" />
-  </svg>
-);
-
-/**
- * 跳转下一个堆栈图标（向下箭头加底线）。
- * @param props 图标属性
- * @param props.size 图标尺寸，默认 16
- * @param props.className 附加样式类名
- */
-export const NextStackIcon: React.FC<IconProps> = ({ size = 16, className }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
-    <path
-      d="M8 3.5V12M4.5 8.8L8 12.3l3.5-3.5"
-      stroke="currentColor"
-      strokeWidth="1.3"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-    <path d="M3 14h10" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" opacity="0.6" />
-  </svg>
-);
-
-/**
  * 自动换行开关图标（折返箭头与多行文本线）。
  * @param props 图标属性
  * @param props.size 图标尺寸，默认 16
@@ -162,32 +124,6 @@ export const FormattingIcon: React.FC<IconProps> = ({ size = 16, className }) =>
       strokeLinecap="round"
     />
     <circle cx="12" cy="11.5" r="2" stroke="currentColor" strokeWidth="1.2" />
-  </svg>
-);
-
-/**
- * 向右分屏图标（左右两栏窗口）。
- * @param props 图标属性
- * @param props.size 图标尺寸，默认 16
- * @param props.className 附加样式类名
- */
-export const SplitRightIcon: React.FC<IconProps> = ({ size = 16, className }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
-    <rect x="2.2" y="2.5" width="11.6" height="11" rx="1.5" stroke="currentColor" strokeWidth="1.2" />
-    <path d="M8 2.5v11" stroke="currentColor" strokeWidth="1.2" />
-  </svg>
-);
-
-/**
- * 向下分屏图标（上下两栏窗口）。
- * @param props 图标属性
- * @param props.size 图标尺寸，默认 16
- * @param props.className 附加样式类名
- */
-export const SplitDownIcon: React.FC<IconProps> = ({ size = 16, className }) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
-    <rect x="2.2" y="2.5" width="11.6" height="11" rx="1.5" stroke="currentColor" strokeWidth="1.2" />
-    <path d="M2.2 8h11.6" stroke="currentColor" strokeWidth="1.2" />
   </svg>
 );
 

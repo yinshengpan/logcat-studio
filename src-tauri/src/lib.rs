@@ -59,6 +59,14 @@ fn set_window_theme(window: tauri::Window, theme: String) -> Result<(), String> 
     window.set_theme(target).map_err(|e| e.to_string())
 }
 
+/// 首帧渲染完成后显式展示主窗口（配合构建期的 `.visible(false)` 消除启动黑屏/白闪）。
+#[tauri::command]
+fn show_main_window(window: tauri::Window) -> Result<(), String> {
+    window.show().map_err(|e| e.to_string())?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
 /// 接收前端上报的运行时错误信息并输出到标准错误流，便于本地调试定位。
 /// 参数 `message` 为前端传入的错误详情文本。
 #[tauri::command]
@@ -99,6 +107,7 @@ pub fn run() {
             .title("Logcat Studio")
             .inner_size(1360.0, 860.0)
             .min_inner_size(900.0, 560.0)
+            .visible(false)
             .background_color(tauri::window::Color(0x2b, 0x2d, 0x30, 0xff));
 
             #[cfg(target_os = "macos")]
@@ -116,7 +125,16 @@ pub fn run() {
                     win_builder = win_builder.data_directory(data_dir);
                 }
 
-            win_builder.build()?;
+            let main_window = win_builder.build()?;
+
+            // 兜底显示定时器：避免极端异常下前端未能触发 `show_main_window` 导致窗口永久隐藏
+            let fallback_win = main_window.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
+                if !fallback_win.is_visible().unwrap_or(true) {
+                    let _ = fallback_win.show();
+                }
+            });
 
             // macOS 需要显式注册包含 Edit/Window 的原生菜单，否则复制/粘贴等系统快捷键无法正常工作
             #[cfg(target_os = "macos")]
@@ -167,6 +185,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             report_frontend_error,
             set_window_theme,
+            show_main_window,
             get_adb_status,
             set_adb_path,
             list_connected_devices,

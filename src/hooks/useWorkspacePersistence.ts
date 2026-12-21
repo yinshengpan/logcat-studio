@@ -21,6 +21,7 @@ import {
 import { MINE_ROOT_STORAGE_KEY, mergeMineAlias, shouldDetectMine } from "../utils/aliases";
 import { sanitizeImportedConfig } from "../utils/configBackup";
 import { dedupeFoldRules } from "../utils/foldRules";
+import { mergeImportedFavorites, normalizeFilterHistory } from "../utils/filterHistory";
 import { makeLocalId as makeId } from "../utils/splitTree";
 
 /** 工作区持久化在 localStorage 中的存储键名 */
@@ -84,7 +85,7 @@ function createInitialWorkspace(): PersistedState {
           panes: migratedPanes,
           settings: migratedSettings,
           aliases: rawAliases,
-          history: parsed.history || [],
+          history: normalizeFilterHistory(parsed.history),
           foldRules: dedupeFoldRules(parsed.foldRules || []),
           highlightRules: parsed.highlightRules || [],
         };
@@ -269,25 +270,7 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
         setHighlightRules(parsed.highlightRules);
       }
       if (parsed.favorites && parsed.favorites.length > 0) {
-        setHistory((prev) => {
-          const map = new Map(prev.map((h) => [h.query, h]));
-          const usedIds = new Set(prev.map((h) => h.id));
-          let seq = 0;
-          for (const fav of parsed.favorites ?? []) {
-            const existing = map.get(fav.query);
-            if (existing) {
-              map.set(fav.query, { ...existing, starred: fav.starred });
-              continue;
-            }
-            let safeId = fav.id;
-            while (!safeId || usedIds.has(safeId)) {
-              safeId = `fav_${Date.now()}_${seq++}`;
-            }
-            usedIds.add(safeId);
-            map.set(fav.query, { ...fav, id: safeId });
-          }
-          return Array.from(map.values()).slice(0, 60);
-        });
+        setHistory((prev) => mergeImportedFavorites(prev, parsed.favorites ?? []));
       }
       setConfigImportRevision((v) => v + 1);
       const notice =

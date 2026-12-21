@@ -6,7 +6,9 @@
 import { describe, expect, it } from "vitest";
 import {
   extractFirstJsonPayload,
+  findFirstJsonSlice,
   formatBytes,
+  formatJsonSlice,
   formatLogEntryAsText,
   levelShort,
   matchesFoldRules,
@@ -58,11 +60,30 @@ describe("formatters", () => {
     expect(padOrTruncate("abcdef", 2)).toBe("ab");
   });
 
-  // 意图：验证行尾有意义 JSON 对象/数组提取（含末尾分号、前置方括号日志、多段候选跳过）与各类误报拦截
-  it("extracts and pretty-prints meaningful tail-anchored JSON payloads", () => {
+  // 意图：验证行内任意位置（开头、中间、末尾）的有意义 JSON 提取、前置非结构化容器跳过与各类误报拦截
+  it("extracts and pretty-prints meaningful JSON payloads anywhere in a log line", () => {
     expect(
       extractFirstJsonPayload('[OkHttp] <-- 200 {"code":200,"data":{"id":1}}')
     ).toBe(JSON.stringify({ code: 200, data: { id: 1 } }, null, 2));
+    expect(
+      extractFirstJsonPayload(
+        'mqtt_protocol deviceUpdate dataId: bfbdfb979ad38cbcbcfb4q payload: {"data":{"dps":{"106":"1"}},"protocol":4,"t":1797823346} fromCloud: true'
+      )
+    ).toBe(
+      JSON.stringify({ data: { dps: { "106": "1" } }, protocol: 4, t: 1797823346 }, null, 2)
+    );
+    expect(extractFirstJsonPayload('resp: {"a":1} trailing text')).toBe(
+      JSON.stringify({ a: 1 }, null, 2)
+    );
+    expect(extractFirstJsonPayload('tags: ["alpha", "beta"] count=2')).toBe(
+      JSON.stringify(["alpha", "beta"], null, 2)
+    );
+    expect(extractFirstJsonPayload('flags=[0, 1] payload={"a":1} done')).toBe(
+      JSON.stringify({ a: 1 }, null, 2)
+    );
+    expect(extractFirstJsonPayload('empty: {} data: {"k":"v"} end')).toBe(
+      JSON.stringify({ k: "v" }, null, 2)
+    );
     expect(extractFirstJsonPayload('resp: {"a":1,"b":[2]};')).toBe(
       JSON.stringify({ a: 1, b: [2] }, null, 2)
     );
@@ -81,24 +102,34 @@ describe("formatters", () => {
     expect(extractFirstJsonPayload('[OkHttp] <-- 200 [{"id":1},{"id":2}]')).toBe(
       JSON.stringify([{ id: 1 }, { id: 2 }], null, 2)
     );
+
+    const midLine = 'prefix {"x":1,"y":"z"} suffix';
+    const slice = findFirstJsonSlice(midLine);
+    expect(slice).toEqual({ start: 7, end: 22 });
+    expect(slice ? formatJsonSlice(midLine, slice) : null).toBe(
+      JSON.stringify({ x: 1, y: "z" }, null, 2)
+    );
   });
 
-  // 意图：验证拒绝非行尾 JSON、紧贴标识符的括号、空容器以及单元素/纯数字短数组误报
-  it("rejects non-tail, identifier-attached, empty, and non-meaningful JSON fragments", () => {
+  // 意图：验证拒绝紧贴标识符的括号、空容器、单元素/纯数字短数组以及被截断的外层 JSON
+  it("rejects identifier-attached, empty, non-meaningful, and truncated JSON fragments", () => {
     expect(
       extractFirstJsonPayload("libminijail[24207]: allowing syscall: fcntl")
     ).toBeNull();
     expect(extractFirstJsonPayload("libminijail[24207]")).toBeNull();
     expect(extractFirstJsonPayload('foo{"a":1}')).toBeNull();
+    expect(extractFirstJsonPayload('{"a":1}trailing')).toBeNull();
     expect(extractFirstJsonPayload("status: [24207]")).toBeNull();
     expect(extractFirstJsonPayload('status: ["ok"]')).toBeNull();
     expect(extractFirstJsonPayload("flags=[0, 1]")).toBeNull();
     expect(extractFirstJsonPayload("empty: {}")).toBeNull();
     expect(extractFirstJsonPayload("list: []")).toBeNull();
-    expect(extractFirstJsonPayload('resp: {"a":1} trailing text')).toBeNull();
     expect(extractFirstJsonPayload('braces in "{str}" only')).toBeNull();
     expect(extractFirstJsonPayload("no json here")).toBeNull();
     expect(extractFirstJsonPayload('{"broken": ')).toBeNull();
+    expect(
+      extractFirstJsonPayload('{"meta":{"code":200,"message":"ok"},"data":[{"panelId":"4fbd')
+    ).toBeNull();
   });
 
   // 意图：验证 JSON 字符串值内部包含闭合花括号与转义引号时不会提前截断括号匹配

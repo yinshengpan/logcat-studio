@@ -41,7 +41,9 @@ import { LogRulerCanvas } from "./LogRulerCanvas";
 import { LogContextMenu, type ContextMenuState } from "./LogContextMenu";
 import { ConfirmModal } from "./modals/ConfirmModal";
 import {
-  extractFirstJsonPayload,
+  findFirstJsonSlice,
+  formatJsonSlice,
+  type JsonPayloadSlice,
   formatLogEntryAsText,
   formatTimestamp,
   levelShort,
@@ -294,10 +296,22 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
 
   const virtualItems = virtualizer.getVirtualItems();
 
-  // 字号、换行模式或列宽变化时重新测量虚拟行高，防止缩放后行重叠或留白
+  // 字号、换行模式、显示列开关或列宽变化时重新测量虚拟行高，防止缩放或列宽改变后行重叠或留白
   useEffect(() => {
     virtualizer.measure();
-  }, [fontSize, formatting.softWrap, formatting.tagWidth, formatting.packageWidth, virtualizer]);
+  }, [
+    fontSize,
+    formatting.softWrap,
+    formatting.tagWidth,
+    formatting.packageWidth,
+    formatting.showTimestamp,
+    formatting.timestampFormat,
+    formatting.showPid,
+    formatting.showTid,
+    formatting.showTag,
+    formatting.showPackage,
+    virtualizer,
+  ]);
   const visKey =
     virtualItems.length > 0
       ? `${virtualItems[0].index}-${virtualItems[virtualItems.length - 1].index}`
@@ -580,10 +594,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     showToast(res.status === "opened" ? t.toastOpenedEditor(res.label) : t.toastCopied(res.label));
   };
 
-  /** 渲染日志消息正文：依次处理查找关键词高亮、堆栈源码可点击链接以及末尾 `{JSON}` 快捷按钮 */
+  /** 渲染日志消息正文：依次处理开头 `{JSON}` 快捷按钮、查找关键词高亮与堆栈源码可点击链接 */
   const renderMessageContent = (entry: LogEntry, isActiveHit: boolean) => {
     const text = entry.message;
-    const jsonPayload = getCachedJsonPayload(streamKey, entry);
+    const jsonSlice = getCachedJsonSlice(streamKey, entry);
 
     const renderParts = (segment: string, keyPrefix: string) => {
       if (!findRegexCompiled) {
@@ -646,19 +660,23 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
 
     return (
       <>
-        {renderParts(text, `e-${entry.id}`)}
-        {jsonPayload && (
+        {jsonSlice && (
           <button
+            type="button"
             className="json-chip-btn"
             title={t.inspectJsonBtn}
+            aria-label={t.inspectJsonBtn}
+            onDoubleClick={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
-              onOpenJsonModal(jsonPayload);
+              const formatted = formatJsonSlice(text, jsonSlice);
+              if (formatted) onOpenJsonModal(formatted);
             }}
           >
             {"{JSON}"}
           </button>
         )}
+        {renderParts(text, `e-${entry.id}`)}
       </>
     );
   };
@@ -1235,7 +1253,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
             isLiveDeviceOnline={isLiveDeviceOnline}
             isBookmarked={bookmarkSet.has(contextMenu.entry.id)}
             bookmarkCount={bookmarkedIds.length}
-            jsonPayload={getCachedJsonPayload(streamKey, contextMenu.entry)}
+            jsonPayload={(() => {
+              const slice = getCachedJsonSlice(streamKey, contextMenu.entry);
+              return slice ? formatJsonSlice(contextMenu.entry.message, slice) : null;
+            })()}
             canSyncTimeline={canSyncTimeline}
             returnFocusToRef={viewportWrapperRef}
             onClose={handleCloseContextMenu}
@@ -1259,25 +1280,26 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
 });
 
 /**
- * 按 `${streamKey}:${entry.id}` 对 JSON 提取结果做有界 LRU 缓存（上限 500 条），
- * 避免虚拟滚动与查询词变化时重复解析，同时防止多设备/多流之间同 entry.id 发生缓存碰撞。
+ * 按 `${streamKey}:${entry.id}` 对 JSON 切片区间做有界缓存（上限 500 条），
+ * 仅缓存轻量 `{ start, end }` 坐标并将 `JSON.stringify` 缩进美化延迟到点击弹窗或打开右键菜单时执行。
  */
-const jsonPayloadCache = new Map<string, string | null>();
+const jsonSliceCache = new Map<string, JsonPayloadSlice | null>();
 const MAX_JSON_CACHE = 500;
 
-function getCachedJsonPayload(streamKey: string, entry: LogEntry): string | null {
-  if (!entry.message.includes("{") && !entry.message.includes("[")) return null;
+function getCachedJsonSlice(streamKey: string, entry: LogEntry): JsonPayloadSlice | null {
+  const msg = entry.message;
+  if (!msg.includes('"') || (!msg.includes("{") && !msg.includes("["))) return null;
   const cacheKey = `${streamKey}:${entry.id}`;
-  if (jsonPayloadCache.has(cacheKey)) {
-    return jsonPayloadCache.get(cacheKey) ?? null;
+  if (jsonSliceCache.has(cacheKey)) {
+    return jsonSliceCache.get(cacheKey) ?? null;
   }
-  const parsed = extractFirstJsonPayload(entry.message);
-  jsonPayloadCache.set(cacheKey, parsed);
-  if (jsonPayloadCache.size > MAX_JSON_CACHE) {
-    const oldestKey = jsonPayloadCache.keys().next().value;
+  const slice = findFirstJsonSlice(msg);
+  jsonSliceCache.set(cacheKey, slice);
+  if (jsonSliceCache.size > MAX_JSON_CACHE) {
+    const oldestKey = jsonSliceCache.keys().next().value;
     if (oldestKey !== undefined) {
-      jsonPayloadCache.delete(oldestKey);
+      jsonSliceCache.delete(oldestKey);
     }
   }
-  return parsed;
+  return slice;
 }

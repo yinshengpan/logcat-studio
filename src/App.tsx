@@ -13,6 +13,7 @@ import {
   setMaxBufferMb,
   setPackageAliases,
   setWindowTheme,
+  showMainWindow,
 } from "./api/tauri";
 import { useWorkspacePersistence } from "./hooks/useWorkspacePersistence";
 import { useDeviceEvents } from "./hooks/useDeviceEvents";
@@ -35,6 +36,7 @@ import { SplitView } from "./components/SplitView";
 import { GlobalTooltip, parseTooltipContent } from "./components/GlobalTooltip";
 import { GitHubIcon } from "./components/Icons";
 import { upsertFoldRule } from "./utils/foldRules";
+import { toggleStarFilterHistory, upsertFilterHistory } from "./utils/filterHistory";
 import {
   formatMappingDisplayLabel,
   loadRecentMappingPaths,
@@ -453,6 +455,20 @@ export function App() {
     setWindowTheme(settings.themeMode).catch(() => {});
   }, [settings.themeMode]);
 
+  // 等待首帧主题变量应用并完成两次绘制后显式展示主窗口，消除冷启动黑/白闪
+  useEffect(() => {
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        showMainWindow().catch(() => {});
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, []);
+
   // 同步单设备环形缓冲区容量上限至后端
   useEffect(() => {
     setMaxBufferMb(settings.maxBufferMb).catch(() => {});
@@ -515,7 +531,6 @@ export function App() {
       {
         onFocus: () => void;
         onUpdatePane: (patch: Partial<PaneState>) => void;
-        onSplit: (dir: "horizontal" | "vertical") => void;
         onClosePane: () => void;
         onOpenModifyViews: () => void;
         onEmitTimelineAnchor: (timestampSec: number, timestampNanos: number) => void;
@@ -700,38 +715,15 @@ export function App() {
     onOpenSettings: handleOpenSettings,
   });
 
-  /** 将查询语句写入最近历史（最多保留 50 条），并支持从 `name:` 提取展示名称或切换收藏星标 */
+  /** 将查询语句写入最近历史（去重后最多保留 20 条，收藏项全量保留），并支持提取 `name:` 名称或切换收藏星标 */
   const handleSaveHistory = useCallback((query: string, toggleStar?: boolean) => {
-    const trimmed = query.trim();
-    if (!trimmed) return;
-    const nameMatch = trimmed.match(/name:(?:"([^"]+)"|(\S+))/i);
-    const extractedName = nameMatch ? nameMatch[1] || nameMatch[2] : undefined;
-
-    setHistory((prev) => {
-      const existing = prev.find((h) => h.query === trimmed);
-      if (existing) {
-        return prev.map((h) =>
-          h.id === existing.id
-            ? {
-                ...h,
-                name: extractedName || h.name,
-                starred: toggleStar ? !h.starred : h.starred,
-                lastUsedAt: Date.now(),
-              }
-            : h
-        );
-      }
-      return [
-        {
-          id: makeId("hist"),
-          query: trimmed,
-          name: extractedName,
-          starred: Boolean(toggleStar),
-          lastUsedAt: Date.now(),
-        },
-        ...prev.slice(0, 49),
-      ];
-    });
+    setHistory((prev) =>
+      upsertFilterHistory(prev, {
+        query,
+        toggleStar,
+        createId: () => makeId("hist"),
+      })
+    );
   }, []);
 
   /** 将指定包名去重追加到对应别名组下 */
@@ -744,7 +736,7 @@ export function App() {
   }, []);
 
   const handleToggleStarHistory = useCallback((id: string) => {
-    setHistory((prev) => prev.map((h) => (h.id === id ? { ...h, starred: !h.starred } : h)));
+    setHistory((prev) => toggleStarFilterHistory(prev, id));
   }, []);
   const handleDeleteHistory = useCallback((id: string) => {
     setHistory((prev) => prev.filter((h) => h.id !== id));
@@ -1096,11 +1088,10 @@ export function App() {
 
   const paneActionsRef = useRef<{
     activeTabId: string;
-    splitPane: typeof splitPane;
     closeSplitPane: typeof closeSplitPane;
     updatePane: typeof updatePane;
-  }>({ activeTabId: activeTab?.id || "", splitPane, closeSplitPane, updatePane });
-  paneActionsRef.current = { activeTabId: activeTab?.id || "", splitPane, closeSplitPane, updatePane };
+  }>({ activeTabId: activeTab?.id || "", closeSplitPane, updatePane });
+  paneActionsRef.current = { activeTabId: activeTab?.id || "", closeSplitPane, updatePane };
   const getPaneCallbacks = useCallback((paneId: string) => {
     let entry = paneCallbacksCacheRef.current.get(paneId);
     if (!entry) {
@@ -1114,7 +1105,6 @@ export function App() {
           });
         },
         onUpdatePane: (patch) => paneActionsRef.current.updatePane(paneId, patch),
-        onSplit: (dir) => paneActionsRef.current.splitPane(paneActionsRef.current.activeTabId, paneId, dir),
         onClosePane: () => paneActionsRef.current.closeSplitPane(paneActionsRef.current.activeTabId, paneId),
         onOpenModifyViews: () => setModifyViewsPaneId(paneId),
         onEmitTimelineAnchor: (timestampSec, timestampNanos) =>
@@ -1508,7 +1498,6 @@ export function App() {
                     onOpenSettings={handleOpenSettings}
                     onFocus={pcb.onFocus}
                     onUpdatePane={pcb.onUpdatePane}
-                    onSplit={pcb.onSplit}
                     onClosePane={pcb.onClosePane}
                     onOpenModifyViews={pcb.onOpenModifyViews}
                     onOpenAliasesModal={handleOpenAliasesModal}

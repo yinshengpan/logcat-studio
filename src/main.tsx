@@ -5,7 +5,7 @@
 
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { reportFrontendError } from "./api/tauri";
+import { reportFrontendError, showMainWindow } from "./api/tauri";
 import "./styles/intellij-new-ui.css";
 import App from "./App";
 
@@ -32,6 +32,42 @@ window.addEventListener("unhandledrejection", (ev) => {
   reportError(`unhandledrejection: ${String(ev.reason)}`);
 });
 
+// 全局屏蔽 WebView 原生右键菜单（Reload / Back / Forward），仅在编辑框或选中文本上放行原生复制/粘贴
+window.addEventListener("contextmenu", (ev) => {
+  if (ev.defaultPrevented) return;
+  const target = ev.target;
+  if (
+    target instanceof Element &&
+    target.closest('input, textarea, [contenteditable="true"], [contenteditable=""]')
+  ) {
+    return;
+  }
+  const sel = window.getSelection();
+  if (
+    sel &&
+    !sel.isCollapsed &&
+    sel.toString().length > 0 &&
+    target instanceof Node &&
+    sel.containsNode(target, true)
+  ) {
+    return;
+  }
+  ev.preventDefault();
+});
+
+// 冒泡阶段兜底拦截未消费的拖放事件，防止浏览器默认导航跳转（保留 Tab 拖拽排序与 Tauri 原生文件拖入）
+window.addEventListener("dragover", (ev) => {
+  if (ev.defaultPrevented) return;
+  ev.preventDefault();
+  if (ev.dataTransfer) {
+    ev.dataTransfer.dropEffect = "none";
+  }
+});
+window.addEventListener("drop", (ev) => {
+  if (ev.defaultPrevented) return;
+  ev.preventDefault();
+});
+
 /**
  * 根级 React 错误边界组件。
  * 当子组件树发生未捕获的渲染异常时展示可读的错误堆栈页面，避免整个窗口白屏。
@@ -53,6 +89,12 @@ class RootErrorBoundary extends React.Component<
   /** 捕获渲染异常详情并同步上报至后端日志文件 */
   componentDidCatch(error: Error, info: React.ErrorInfo) {
     reportError(`ReactError: ${error.message}\n${error.stack || ""}\n${info.componentStack || ""}`);
+    // 首帧渲染崩溃时立即展示窗口，确保错误兜底页可见
+    try {
+      showMainWindow().catch(() => {});
+    } catch {
+      // 非 Tauri 环境忽略
+    }
   }
 
   render() {

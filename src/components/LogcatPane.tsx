@@ -3,7 +3,7 @@
  *
  * 每个分屏窗格独立管理一条设备或离线日志流，核心职责包括：
  * 1. 顶部栏：设备选择器（支持在线 ADB 设备与离线 `.logcat`/`.json` 文件）、Wi-Fi ADB 入口、快捷包名别名芯片（mine 等）、查询过滤栏（`QueryBar`）与关闭分屏按钮；
- * 2. 左侧工具栏：清空、暂停/恢复、重启日志流、滚动到底部、上/下异常堆栈跳转、崩溃/ANR 汇总抽屉开关、软换行、列格式预设、向右/向下分屏、设备截图/录屏及导入导出；
+ * 2. 左侧工具栏：清空、暂停/恢复、重启日志流、滚动到底部、崩溃/ANR 汇总抽屉开关、软换行、列格式预设、设备截图/录屏及导入导出；
  * 3. 状态横幅与查找：Cmd+F 页内查找栏、查询语法错误提示、USB 未授权/离线警告、流重连状态提示（`streamStatus`）；
  * 4. 查询同步与事件联动：采用单飞合并（single-flight coalescing）防抖/节流机制调用 `sync_pane_query`，并联动 `LogViewport` 与非模态 `CrashSummaryDrawer` 以及多窗格时间轴同步。
  */
@@ -13,7 +13,6 @@ import {
   adbPushDeviceClipboard,
   exportPaneLogs,
   findIndexByTimestamp,
-  findNextStacktrace,
   getAutocompleteSuggestions,
   getForegroundPackage,
   getPaneCrashes,
@@ -29,6 +28,7 @@ import { usePaneSearch } from "../hooks/usePaneSearch";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Bookmark, BookmarkX, ChevronDown, ChevronUp, ClipboardCopy, ClipboardPaste, Crosshair, FileCode2, FileText, Loader2, SlidersHorizontal, Wifi, X } from "lucide-react";
 import { formatMappingDisplayLabel } from "../utils/mappingHistory";
+import { isRecordableFilterQuery } from "../utils/filterHistory";
 import {
   applyQuickLevelQuery,
   detectActiveQuickLevel,
@@ -59,17 +59,13 @@ import {
   CrashSummaryIcon,
   ExportImportIcon,
   FormattingIcon,
-  NextStackIcon,
   PauseIcon,
-  PrevStackIcon,
   RecordIcon,
   RestartIcon,
   ResumeIcon,
   ScreenshotIcon,
   ScrollEndIcon,
   SoftWrapIcon,
-  SplitDownIcon,
-  SplitRightIcon,
 } from "./Icons";
 import { LogViewport } from "./LogViewport";
 import { QueryBar } from "./QueryBar";
@@ -118,8 +114,6 @@ interface LogcatPaneProps {
   onFocus: () => void;
   /** 更新当前窗格部分状态的回调 */
   onUpdatePane: (patch: Partial<PaneState>) => void;
-  /** 向右（horizontal）或向下（vertical）拆分新窗格的回调 */
-  onSplit: (direction: "horizontal" | "vertical") => void;
   /** 关闭当前窗格回调 */
   onClosePane: () => void;
   /** 打开“自定义视图列显示”弹窗回调 */
@@ -198,7 +192,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   onOpenSettings,
   onFocus,
   onUpdatePane,
-  onSplit,
   onClosePane,
   onOpenModifyViews,
   onOpenAliasesModal,
@@ -229,14 +222,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const clearLogcatTooltip = useMemo(
     () => withShortcutTooltip(parseTooltipContent(t.clearLogcat).label, resolvedKeymap.clearLogcat),
     [t.clearLogcat, resolvedKeymap.clearLogcat]
-  );
-  const splitRightTooltip = useMemo(
-    () => withShortcutTooltip(parseTooltipContent(t.splitRight).label, resolvedKeymap.splitRight),
-    [t.splitRight, resolvedKeymap.splitRight]
-  );
-  const splitDownTooltip = useMemo(
-    () => withShortcutTooltip(parseTooltipContent(t.splitDown).label, resolvedKeymap.splitDown),
-    [t.splitDown, resolvedKeymap.splitDown]
   );
   const closeSplitTooltip = useMemo(
     () =>
@@ -304,8 +289,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     },
     []
   );
-  /** 上/下异常堆栈跳转的当前游标下标 */
-  const [stackCursor, setStackCursor] = useState(-1);
   /** 底部统一 Tool Window 当前激活 Tab（crash / detail / null）与可拖拽高度 */
   const [bottomTab, setBottomTab] = useState<BottomToolTab | null>(null);
   const [bottomHeight, setBottomHeight] = useState(230);
@@ -331,7 +314,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     setCrashItems([]);
     setBookmarkIndices([]);
     setBookmarkCursor(-1);
-    setStackCursor(-1);
     setScrollToReq(null);
     clipSyncSeqRef.current += 1;
     screenshotSeqRef.current += 1;
@@ -608,32 +590,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     };
   }, [crashRefreshKey]);
 
-  /** 在当前过滤结果中通过后端全量缓存循环跳转到上一条或下一条异常堆栈首行 */
-  const jumpStackTrace = async (delta: number) => {
-    if (!streamKey) return;
-    try {
-      const nextIdx = await findNextStacktrace({
-        paneId: pane.id,
-        fromIndex: stackCursor,
-        delta,
-      });
-      if (nextIdx !== null && nextIdx !== undefined) {
-        setStackCursor(nextIdx);
-        setScrollToReq({ index: nextIdx, nonce: Date.now() });
-      }
-    } catch {
-      // 回退到局部缓存的 stacktraceIndices
-      const list = evalRes.stacktraceIndices;
-      if (list.length === 0) return;
-      const idx =
-        delta >= 0
-          ? list.find((i) => i > stackCursor) ?? list[0]
-          : [...list].reverse().find((i) => i < stackCursor) ?? list[list.length - 1];
-      setStackCursor(idx);
-      setScrollToReq({ index: idx, nonce: Date.now() });
-    }
-  };
-
   // 监听来自其他分屏窗格的时间轴同步广播，查找最接近目标时间戳的日志行并滚动居中
   useEffect(() => {
     if (!timelineSyncTarget || !streamKey) return;
@@ -830,9 +786,20 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
         : [...prev, firstEntryId]
     );
   }, []);
+  /** 更新窗格查询表达式；当结果合法且非不完整草稿时自动记入筛选历史 */
+  const applyAndRecordQuery = useCallback(
+    (nextQuery: string) => {
+      onUpdatePane({ query: nextQuery });
+      if (isRecordableFilterQuery(nextQuery)) {
+        onSaveHistory(nextQuery, false);
+      }
+    },
+    [onUpdatePane, onSaveHistory]
+  );
+
   const handleViewportUpdateQuery = useCallback(
-    (fn: (prev: string) => string) => onUpdatePane({ query: fn(paneRef.current.query) }),
-    [onUpdatePane]
+    (fn: (prev: string) => string) => applyAndRecordQuery(fn(paneRef.current.query)),
+    [applyAndRecordQuery]
   );
   const handleViewportSelectionChange = useCallback(
     (entry: LogEntry | null, info: SelectionInfo | null) => {
@@ -860,7 +827,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       ) {
         return;
       }
-      onUpdatePane({ query: setPackageFilterQuery(paneRef.current.query, pkg) });
+      applyAndRecordQuery(setPackageFilterQuery(paneRef.current.query, pkg));
       showPaneToast(t.foregroundAppSet(pkg));
     } catch (e) {
       if (
@@ -921,7 +888,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
   /** 快捷级别筛选芯片互斥切换：All / W+ / E+ / Crash */
   const applyQuickLevel = (mode: "all" | "warn" | "error" | "crash") => {
-    onUpdatePane({ query: applyQuickLevelQuery(pane.query, mode) });
+    applyAndRecordQuery(applyQuickLevelQuery(pane.query, mode));
   };
 
   const activeQuickLevel = useMemo(() => detectActiveQuickLevel(pane.query), [pane.query]);
@@ -939,7 +906,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
   /** 点击快捷别名芯片：若已存在则移除；否则互斥替换掉所有既有正向 `package:` / `pkg:` 并在开头插入 `package:<alias>` */
   const toggleQuickAlias = (aliasKey: string) => {
-    onUpdatePane({ query: togglePackageAliasQuery(pane.query, aliasKey) });
+    applyAndRecordQuery(togglePackageAliasQuery(pane.query, aliasKey));
   };
 
   const setFormatting = (fmt: FormattingOptions) => {
@@ -1258,26 +1225,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             )}
           </div>
 
-          <button
-            type="button"
-            className="icon-btn"
-            title={splitRightTooltip}
-            aria-label={splitRightTooltip}
-            onClick={() => onSplit("horizontal")}
-          >
-            <SplitRightIcon />
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={splitDownTooltip}
-            aria-label={splitDownTooltip}
-            onClick={() => onSplit("vertical")}
-          >
-            <SplitDownIcon />
-          </button>
-
           <div className="toolbar-sep" />
 
           <button
@@ -1469,28 +1416,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
               )}
             </div>
           )}
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.prevStack}
-            aria-label={t.prevStack}
-            disabled={!hasActiveStream || evalRes.stacktraceIndices.length === 0}
-            onClick={() => jumpStackTrace(-1)}
-          >
-            <PrevStackIcon />
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.nextStack}
-            aria-label={t.nextStack}
-            disabled={!hasActiveStream || evalRes.stacktraceIndices.length === 0}
-            onClick={() => jumpStackTrace(1)}
-          >
-            <NextStackIcon />
-          </button>
 
           <button
             type="button"
