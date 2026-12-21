@@ -64,6 +64,7 @@ import {
 import { IS_MAC } from "../../utils/platform";
 import { GlobalTooltip } from "../GlobalTooltip";
 import { JsonViewerModal } from "../modals/JsonViewerModal";
+import { StoragePackageCombobox } from "./StoragePackageCombobox";
 
 const WORKSPACE_STORAGE_KEY = "logcat_studio_workspace_v1";
 
@@ -1012,24 +1013,17 @@ export const StorageInspectorApp: React.FC = () => {
           )}
         </select>
 
-        <input
-          className="ij-input mono"
-          style={{ flex: 1, minWidth: 200, maxWidth: 340 }}
-          list="storage-pkg-candidates"
-          placeholder={t.storagePkgPlaceholder}
+        <StoragePackageCombobox
           value={packageName}
-          onChange={(e) => setPackageName(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-              void handleScanPackage();
+          candidates={packageCandidates}
+          placeholder={t.storagePkgPlaceholder}
+          onChange={setPackageName}
+          onSubmit={(pkg) => {
+            if (serial && pkg.trim() && !loadingCatalog) {
+              void handleScanPackage(serial, pkg);
             }
           }}
         />
-        <datalist id="storage-pkg-candidates">
-          {packageCandidates.map((p) => (
-            <option key={p} value={p} />
-          ))}
-        </datalist>
 
         <button
           type="button"
