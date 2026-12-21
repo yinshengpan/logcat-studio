@@ -30,7 +30,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 
 | ⚡ 高性能 | 🔍 强大筛选 | 🧰 开箱即用 |
 | --- | --- | --- |
-| 虚拟滚动 + Rust 增量过滤，百万行日志依然流畅 | 兼容 Android Studio 查询语法，语义高亮与智能补全 | 内置 ADB、Wi-Fi 无线调试、Xlog 解密、Retrace 还原 |
+| 虚拟滚动 + Rust 增量过滤，百万行日志依然流畅 | 兼容 Android Studio 查询语法，语义高亮与智能补全 | 内置 ADB、Wi-Fi 无线调试、Xlog 解密、Retrace 还原、应用存储检查器 |
 
 ---
 
@@ -56,7 +56,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 
 ## 核心亮点
 
-- **IntelliJ IDEA New UI 体验与双栏设置**：支持跟随系统 / 深色 / 浅色主题、中/英双语切换，设置面板采用左侧分类导航 + 右侧表单的双栏结构（外观、工具与 ADB、日志配色、折叠与高亮规则、快捷键、媒体），并支持配置 JSON 导入/导出（自动剔除私钥等敏感字段）。
+- **IntelliJ IDEA New UI 体验与双栏设置**：支持跟随系统 / 深色 / 浅色主题、中/英双语切换，设置面板采用左侧分类导航 + 右侧表单的双栏结构（外观、工具与 ADB、日志配色、折叠与高亮规则、快捷键、媒体），并支持配置 JSON 导入/导出（导出与导入均自动剥离 ADB / 源码目录 / Mapping 等本机路径及外部编辑器命令模板，Xlog 私钥档案仅存本机）。
 - **1:1 Android Studio Logcat 查询语法**：双层语义高亮输入框 + `Ctrl+Space` 智能补全 + 收藏全量保留与最近 20 条去重筛选历史；完整支持 `package:`、`tag:`、`message:`、`line:`、`process:`、`level:`、`age:`、`from:` / `to:`、`is:`、`pid:`、`tid:`、`buffer:`、`name:"..."` 与逻辑运算 `&` / `|` / `()` / `-` / `=:` / `~:`；内置 `package:mine` 及自定义包名别名（支持通配符与从 `build.gradle(.kts)` 自动探测 `applicationId`），点击别名芯片或前台应用按钮自动互斥替换旧的正向 `package:` 条件并保留其他筛选。
 - **零配置内置 ADB（macOS & Windows）**：优先复用本机 Android SDK / `PATH` 中的 `adb`，未安装时自动回退至随包内置的官方精简 `platform-tools`，默认共享 `5037` 端口与 Android Studio 和平共存；同时支持 Wi-Fi ADB 无线配对（`adb pair` / `adb connect`）、mDNS 服务发现、顶栏一键呼出的右侧停靠式**设备文件浏览器**（可拖拽调宽、收起再开保留状态、展示修改时间与大小列并支持悬停查看权限、多用户 `run-as` 沙盒探测、右键菜单、预览、上传下载并一键在左侧打开 `.log`/解密 `.xlog`），以及内置 **ADB 工具箱**（应用管理直接展示应用名与拖入 `.apk` 安装；调试与代理含设备概览、开关与直达开发者选项入口、HTTP 代理实时状态；页面与输入含自动获取顶层 Activity 与 DeepLink 跳转）。
 - **多标签页、递归分屏与时间轴同步**：标签页支持中键关闭、双击空白处新建（Windows/Linux；macOS 保留原生顶栏双击缩放）、拖拽排序与双击重命名；支持横向/纵向无限递归分屏、拖拽调节比例及**分屏时间轴同步**，在多设备或多过滤视图之间联动对齐时间戳。
@@ -64,14 +64,14 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 - **崩溃 / ANR 汇总抽屉与自动去重**：底部工具窗口实时汇总当前过滤流中的 **Java Crash**、**Native Crash**（覆盖 tombstone、`Fatal signal`、Scudo ERROR、ART `Abort message` 等并自动合并同一次崩溃碎片）与 **ANR**（自动归并 `ActivityManager` / `AnrHelper` / `InputDispatcher` 重复上报），支持按类型筛选、正/倒序切换、堆栈展开、复制与一键定位。
 - **R8 / ProGuard Retrace 堆栈还原**：支持在左侧工具栏 **Mapping 图标**（含最近版本切换、重载与卸载）或设置中快速配置 `mapping.txt`，在日志右键菜单或崩溃汇总面板中直接还原混淆类、方法、行号区间与内联帧。
 - **轻量更新检查**：启动时（或点击顶部工具栏按钮）查询 GitHub 最新 Release，发现新版本时提示前往下载页，不会自动下载或安装。
-- **应用存储检查器（独立窗口）**：内置只读快照式 **SQLite**（`rusqlite` bundled，自动连带拉取 `-wal`/`-shm`、表/视图浏览、分页排序筛选、Schema DDL、只读 SQL 白名单 PRAGMA、导出 CSV/JSON）、**SharedPreferences XML** 与 **Jetpack DataStore**（`.preferences_pb` 精确解码 + 自定义 `.pb` 通用 Proto Wire 解码）检查器；支持顶栏一键打开、设备文件浏览器联动与拖入本地文件检视。
+- **应用存储检查器（独立窗口）**：内置只读快照式 **SQLite**（`rusqlite` bundled，自动连带 `-wal` 并在独立临时快照中重放且绝不修改原文件、表/视图浏览、分页排序筛选、Schema DDL、支持 `Cmd/Ctrl+Enter` 执行与 12s 超时中断保护的只读 SQL 及 PRAGMA 白名单、导出 UTF-8 BOM CSV / JSON）、**SharedPreferences XML** 与 **Jetpack DataStore**（`.preferences_pb` 精确解码 + 自定义 `.pb` 通用 Proto Wire 解码）检查器；支持顶栏一键打开、设备文件浏览器联动与拖入本地文件检视。
 - **高效日志阅读与调试交互**：
   - 高性能虚拟滚动、环形字节缓存（**默认 20 MB/设备**，可在设置中调整为 `1–256 MB`）、后端 `VecDeque` 增量过滤、降采样错误/警告标尺与 `Cmd/Ctrl+F` 视图内查找（大小写/正则）。
   - **智能 `{JSON}` 预览**：识别正文任意位置（开头、中间或末尾）具备实际结构的 JSON 对象/数组，`{JSON}` 标签固定在正文开头（不随长行滚出视野且不污染拖选复制），自动忽略 `[pid]`、空容器及纯标量噪声。
   - **悬浮「回到底部 / N 条新日志」药丸**：向上翻阅历史或暂停时自动出现，一键跳回最新日志。
   - 右键快捷操作：仅看 PID / Tag / 包名、按时间边界（之后/之前/±5s）筛选、绑定别名、规则折叠、关键字高亮、进程调试（强停/重启/清数据/权限管理）及点击堆栈蓝色 `(File.kt:42)` 跳转外部编辑器。
   - **进程生命周期分隔行**：自动插入 `▶ PROCESS STARTED` / `■ PROCESS ENDED` 分隔标识，且不受常规级别过滤隐藏。
-  - **双向剪贴板同步与媒体 / 离线文件**：侧栏一键**设备 ↔ 电脑双向剪贴板同步**（内嵌 `app_process` DEX 桥，免装辅助 APK，兼容 Android 10~17 与 macOS/Windows；小米/OPPO 等机型遇权限拦截可在开发者选项开启「USB 调试（安全设置）」）、一键截屏（支持复制剪贴板与保存 PNG）、加固版设备录屏（MP4，精确 PID `SIGINT` 封尾、优先写入 `/data/local/tmp/` 并回退 `/sdcard/`、内置 MP4 完整性与时长校验），支持导入/导出及拖拽打开 `.logcat`（兼容 Android Studio JSON）、`.json`、`.txt`、`.log`、`.xlog` 与 `.apk`（自动打开 ADB 工具箱应用管理并填入）。
+  - **双向剪贴板同步与媒体 / 离线文件**：侧栏一键**设备 ↔ 电脑双向剪贴板同步**（内嵌 `app_process` DEX 桥，免装辅助 APK，兼容 Android 10~17 与 macOS/Windows；小米/OPPO 等机型遇权限拦截可在开发者选项开启「USB 调试（安全设置）」）、一键截屏（支持复制剪贴板与保存 PNG）、加固版设备录屏（MP4，精确 PID `SIGINT` 封尾、优先写入 `/data/local/tmp/` 并回退 `/sdcard/`、内置 MP4 完整性与时长校验），支持导入/导出及拖拽打开 `.logcat`（兼容 Android Studio JSON）、`.json`、`.txt`、`.log`、`.xlog`、`.apk`（自动打开 ADB 工具箱应用管理并填入）以及 `.db` / `.sqlite` / `.sqlite3` / `.db3` / `.preferences_pb`（直接在应用存储检查器中打开）。
 
 ---
 
@@ -130,7 +130,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 | `⌘ B` | `Ctrl + B` | 切换当前行书签 |
 | `⌘ +` / `⌘ -` / `⌘ 0` | `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | 放大字号 / 缩小字号 / 重置默认字号 (12px) |
 | `⌘ ,` | `Ctrl + ,` | 打开设置弹窗 |
-| `⌘ Enter` | `Ctrl + Enter` | 设置保存 / 开始 Xlog 解密 |
+| `⌘ Enter` | `Ctrl + Enter` | 设置保存 / 开始 Xlog 解密 / 执行存储检查器只读 SQL |
 | `Esc` | `Esc` | 关闭弹窗、下拉菜单或右键菜单 |
 
 ---
@@ -143,7 +143,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 ```text
 ├── src/                                  # React 19 + TypeScript 前端源码
 │   ├── api/
-│   │   └── tauri.ts                      # 统一 Tauri IPC 契约层（77 个命令 + 5 个事件）
+│   │   └── tauri.ts                      # 统一 Tauri IPC 契约层（75 个命令 + 5 个事件）
 │   ├── hooks/                            # 抽离的核心 Hooks（useWorkspacePersistence、useDeviceEvents、
 │   │                                     # useGlobalShortcuts、usePaneStreamSync、usePaneRecording、
 │   │                                     # usePaneSearch、useViewportSlices、useFocusTrap 及单测）
