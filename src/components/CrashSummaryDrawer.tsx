@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { isNoMappingError, retraceText } from "../api/tauri";
 import { ChevronDown, ChevronRight, Copy, LocateFixed, Sparkles, X } from "lucide-react";
 import { CrashKind, CrashSummaryItem } from "../types";
@@ -59,6 +59,14 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
   const [filterKind, setFilterKind] = useState<FilterTab>("all");
   const [newestFirst, setNewestFirst] = useState(true);
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
+  const [retracingId, setRetracingId] = useState<number | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // 统计各类型数量，用于标签页角标展示
   const counts = useMemo(() => {
@@ -92,17 +100,23 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
     }
   };
 
-  const handleRetrace = async (e: React.MouseEvent, msg: string) => {
+  const handleRetrace = async (e: React.MouseEvent, entryId: number, msg: string) => {
     e.stopPropagation();
+    if (retracingId !== null) return;
+    setRetracingId(entryId);
     try {
       const res = await retraceText(msg);
+      if (!mountedRef.current) return;
       onOpenRetraceModal(res);
     } catch (err) {
+      if (!mountedRef.current) return;
       onShowToast(
         isNoMappingError(err)
           ? t.retraceNoMapping
           : t.toastActionFailed(String(err))
       );
+    } finally {
+      if (mountedRef.current) setRetracingId(null);
     }
   };
 
@@ -180,8 +194,10 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
               >
                 <div className="crash-item-top">
                   <button
+                    type="button"
                     className="icon-btn crash-expand-btn"
                     title={t.toggleExpandTip}
+                    aria-label={t.toggleExpandTip}
                     onClick={(e) => {
                       e.stopPropagation();
                       toggleExpand(item.entryId);
@@ -204,28 +220,35 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
                   </span>
                   <div className="crash-item-btns">
                     <button
+                      type="button"
                       className="icon-btn"
                       title={t.crashJumpTip}
+                      aria-label={t.crashJumpTip}
                       onClick={(e) => {
                         e.stopPropagation();
                         onJumpToIndex(item.filteredIndex);
                       }}
                     >
-                      <LocateFixed size={13} />
+                      <LocateFixed size={13} aria-hidden="true" />
                     </button>
                     <button
+                      type="button"
                       className="icon-btn"
                       title={t.ctxRetrace}
-                      onClick={(e) => handleRetrace(e, item.message)}
+                      aria-label={t.ctxRetrace}
+                      disabled={retracingId !== null}
+                      onClick={(e) => handleRetrace(e, item.entryId, item.message)}
                     >
-                      <Sparkles size={13} />
+                      <Sparkles size={13} aria-hidden="true" />
                     </button>
                     <button
+                      type="button"
                       className="icon-btn"
                       title={t.ctxCopyMsg}
+                      aria-label={t.ctxCopyMsg}
                       onClick={(e) => handleCopy(e, item.message)}
                     >
-                      <Copy size={13} />
+                      <Copy size={13} aria-hidden="true" />
                     </button>
                   </div>
                 </div>

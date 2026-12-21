@@ -112,8 +112,6 @@ export interface QueryEvalResult {
   bufferBytes: number;
   /** 错误与警告在时间轴上的位置刻度列表 */
   markers: MarkerTick[];
-  /** 包含堆栈的日志在过滤结果中的索引列表（用于上下堆栈跳转） */
-  stacktraceIndices: number[];
   /** 查询语法错误提示信息 */
   queryError?: string | null;
   /** 通过 name:xxx 指定的自定义查询显示名称 */
@@ -563,11 +561,11 @@ export type StorageKind = "sqlite" | "shared_prefs" | "datastore";
 
 /** 跨窗口启动/聚焦「应用存储检查器」时的目标载荷 */
 export interface StorageWindowLaunch {
-  serial?: string;
-  packageName?: string;
-  remotePath?: string;
-  localPath?: string;
-  kind?: StorageKind;
+  serial?: string | null;
+  packageName?: string | null;
+  remotePath?: string | null;
+  localPath?: string | null;
+  kind?: StorageKind | null;
 }
 
 /** 打开 SQLite 或 KV 文件的数据来源 */

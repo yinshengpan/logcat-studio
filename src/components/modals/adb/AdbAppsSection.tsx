@@ -76,10 +76,16 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   const mountedRef = useRef(true);
   const serialRef = useRef(serial);
   serialRef.current = serial;
+  const serialEpochRef = useRef(0);
+  const pickingDialogRef = useRef(false);
   const listSeqRef = useRef(0);
   const labelEpochRef = useRef(0);
   const requestedLabelsRef = useRef<Set<string>>(new Set());
   const pkgInfoCacheRef = useRef<Map<string, AdbPackageInfo>>(new Map());
+
+  useEffect(() => {
+    serialEpochRef.current += 1;
+  }, [serial]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -321,18 +327,27 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   }, [packages, appLabels, search, foregroundPkg, minePatterns]);
 
   const handleBrowseApk = async () => {
-    const picked = await openDialog({
-      multiple: false,
-      title: t.adbToolsInstallTitle,
-      filters: [{ name: "Android Package", extensions: ["apk"] }],
-    });
-    if (mountedRef.current && typeof picked === "string") setApkPath(picked);
+    if (pickingDialogRef.current) return;
+    pickingDialogRef.current = true;
+    try {
+      const picked = await openDialog({
+        multiple: false,
+        title: t.adbToolsInstallTitle,
+        filters: [{ name: "Android Package", extensions: ["apk"] }],
+      });
+      if (mountedRef.current && typeof picked === "string") setApkPath(picked);
+    } catch (e) {
+      if (mountedRef.current) onFeedback(String(e), true);
+    } finally {
+      pickingDialogRef.current = false;
+    }
   };
 
   const handleInstall = async () => {
     const target = apkPath.trim();
     if (!target || !serial || isInstalling) return;
     const activeSerial = serial;
+    const epoch = serialEpochRef.current;
     setIsInstalling(true);
     try {
       await adbInstallApk({
@@ -342,7 +357,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
         allowDowngrade: optDowngrade,
         grantPermissions: optGrant,
       });
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       // 安装新版本后使该设备详情与应用名缓存失效以便刷新
       for (const k of Array.from(pkgInfoCacheRef.current.keys())) {
         if (k.startsWith(`${activeSerial}:`)) pkgInfoCacheRef.current.delete(k);
@@ -353,47 +368,57 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
       onFeedback(t.adbToolsInstallOk(fileName), false);
       void loadApps();
     } catch (e) {
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);
     } finally {
-      if (mountedRef.current && serialRef.current === activeSerial) setIsInstalling(false);
+      if (mountedRef.current && serialEpochRef.current === epoch) setIsInstalling(false);
     }
   };
 
   const runAppAction = async (label: string, task: () => Promise<unknown>) => {
-    const activeSerial = serial;
+    const epoch = serialEpochRef.current;
     setBusyAction(label);
     try {
       await task();
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       onFeedback(`${t.adbToolsDone}: ${label}`, false);
     } catch (e) {
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);
     } finally {
-      if (mountedRef.current && serialRef.current === activeSerial) setBusyAction(null);
+      if (mountedRef.current && serialEpochRef.current === epoch) setBusyAction(null);
     }
   };
 
   const handlePullApk = async () => {
-    if (!selectedPkg || !serial) return;
+    if (!selectedPkg || !serial || pickingDialogRef.current) return;
     const activeSerial = serial;
-    const dst = await saveDialog({
-      title: t.adbToolsPullApkTitle,
-      defaultPath: `${selectedPkg}.apk`,
-      filters: [{ name: "Android Package", extensions: ["apk"] }],
-    });
-    if (!dst || !mountedRef.current || serialRef.current !== activeSerial) return;
+    const epoch = serialEpochRef.current;
+    pickingDialogRef.current = true;
+    let dst: string | null = null;
+    try {
+      dst = await saveDialog({
+        title: t.adbToolsPullApkTitle,
+        defaultPath: `${selectedPkg}.apk`,
+        filters: [{ name: "Android Package", extensions: ["apk"] }],
+      });
+    } catch (e) {
+      if (mountedRef.current && serialEpochRef.current === epoch) onFeedback(String(e), true);
+      return;
+    } finally {
+      pickingDialogRef.current = false;
+    }
+    if (!dst || !mountedRef.current || serialEpochRef.current !== epoch) return;
     setBusyAction("pull_apk");
     try {
       await adbPullApk(activeSerial, selectedPkg, dst);
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       onFeedback(t.adbToolsPullApkOk(dst), false);
     } catch (e) {
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);
     } finally {
-      if (mountedRef.current && serialRef.current === activeSerial) setBusyAction(null);
+      if (mountedRef.current && serialEpochRef.current === epoch) setBusyAction(null);
     }
   };
 

@@ -7,7 +7,7 @@
 use crate::adb::{
     configure_background_command, fetch_process_map, get_foreground_package as adb_get_foreground_package,
     list_devices_cached, list_installed_packages, parse_mdns_services, parse_wlan_ip,
-    resolve_adb_info_with_resource, resolve_adb_path_with_resource, run_adb_bytes,
+    resolve_adb_info_with_resource, run_adb_bytes,
     run_adb_capture, run_adb_capture_timeout, AdbSource, MdnsService, ResolvedAdb,
 };
 use crate::logcat_io::{export_logcat_json, export_plain_text, import_logcat_auto};
@@ -238,14 +238,15 @@ pub struct DisplaySlot {
     pub folded_expanded: bool,
 }
 
-/// 当前面板匹配日志的统计快照（时间轴标记、堆栈索引及各级别计数）。
+/// 当前面板匹配日志的统计快照（时间轴标记及各级别计数）。
 #[derive(Debug, Clone)]
 pub struct StatsSnapshot {
     pub markers: Vec<MarkerTick>,
-    pub stacktrace_indices: Vec<usize>,
     pub error_count: usize,
     pub warn_count: usize,
     pub crash_count: usize,
+    pub has_crash_in_window: bool,
+    pub last_markers_at: Option<std::time::Instant>,
 }
 
 /// 单个前端日志面板的增量过滤与折叠缓存。
@@ -349,8 +350,12 @@ pub struct AppState {
     pub screen_records: Mutex<HashMap<String, Arc<Mutex<ScreenRecordSession>>>>,
     /// 跨窗口打开「应用存储检查器」时暂存的首帧目标载荷（独立窗口挂载后原子消费）
     pub pending_storage_launch: Mutex<Option<StorageWindowLaunch>>,
+    /// 串行化创建/聚焦独立「应用存储检查器」窗口，避免双击入口并发触发同名窗口错误
+    pub storage_window_lock: Mutex<()>,
     /// 已打开的 SQLite 只读快照登记表（退出或超限时自动清理临时目录）
     pub storage_snapshots: Mutex<HashMap<String, StorageSnapshotEntry>>,
+    /// 记录最近一次由前端同步的原生窗口主题，供新建副窗口（如存储检查器）冷启时直接应用
+    pub current_window_theme: std::sync::RwLock<Option<tauri::Theme>>,
     pub mapping: RwLock<Option<Arc<Mapping>>>,
     pub shutdown_tx: watch::Sender<bool>,
 }
@@ -380,7 +385,9 @@ impl AppState {
             pane_caches: Mutex::new(HashMap::new()),
             screen_records: Mutex::new(HashMap::new()),
             pending_storage_launch: Mutex::new(None),
+            storage_window_lock: Mutex::new(()),
             storage_snapshots: Mutex::new(HashMap::new()),
+            current_window_theme: std::sync::RwLock::new(None),
             mapping: RwLock::new(None),
             shutdown_tx,
         }

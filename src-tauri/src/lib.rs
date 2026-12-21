@@ -19,11 +19,11 @@ use session::{
     adb_install_apk,
     adb_list_packages, adb_open_app_settings, adb_pull_apk, adb_pull_device_clipboard,
     adb_push_device_clipboard, adb_quick_action, adb_set_dev_toggle,
-    adb_uninstall_package, cleanup_screen_records_on_exit, cleanup_storage_snapshots_on_exit,
-    clear_stream_buffer,
+    adb_uninstall_package, cleanup_explorer_temp_dir_on_exit, cleanup_screen_records_async,
+    cleanup_storage_snapshots_async, clear_stream_buffer,
     copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_project_packages, dispose_panes,
-    export_pane_logs, find_in_pane, find_index_by_timestamp, find_next_stacktrace,
-    finish_screen_record, get_adb_status, get_autocomplete_suggestions, get_foreground_package,
+    export_pane_logs, find_in_pane, find_index_by_timestamp,
+    finish_screen_record, get_autocomplete_suggestions, get_foreground_package,
     get_installed_packages, get_latest_entry_id, get_pane_crashes, get_pane_slice,
     import_logcat_file, list_connected_devices, list_mdns_devices, load_mapping_file,
     open_in_external_editor, process_debug_action, read_text_file, remove_offline_device,
@@ -52,15 +52,22 @@ fn resolve_portable_data_dir(exe_dir: &std::path::Path) -> Option<std::path::Pat
     }
 }
 
-/// 同步原生窗口主题（对所有已打开窗口生效，保证主窗口与独立存储检查器窗口主题一致）。
+/// 同步原生窗口主题（对所有已打开窗口生效，并缓存供新建副窗口冷启复用）。
 #[tauri::command]
-fn set_window_theme(window: tauri::Window, theme: String) -> Result<(), String> {
+fn set_window_theme(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    theme: String,
+) -> Result<(), String> {
     use tauri::Manager;
     let target = match theme.to_ascii_lowercase().as_str() {
         "dark" => Some(tauri::Theme::Dark),
         "light" => Some(tauri::Theme::Light),
         _ => None,
     };
+    if let Ok(mut saved) = state.current_window_theme.write() {
+        *saved = target;
+    }
     for win in window.app_handle().webview_windows().values() {
         let _ = win.set_theme(target);
     }
@@ -92,6 +99,8 @@ async fn open_storage_window(
     launch: Option<StorageWindowLaunch>,
 ) -> Result<(), String> {
     use tauri::{Emitter, Manager};
+    // 串行化创建/聚焦流程，避免双击数据库入口并发构建同名 "storage" 窗口报错
+    let _guard = state.storage_window_lock.lock().await;
     if let Some(existing) = app.get_webview_window("storage") {
         let _ = existing.unminimize();
         let _ = existing.show();
@@ -107,6 +116,13 @@ async fn open_storage_window(
         *slot = launch;
     }
 
+    let saved_theme = state.current_window_theme.read().ok().and_then(|g| *g);
+    let bg_color = if saved_theme == Some(tauri::Theme::Light) {
+        tauri::window::Color(0xf2, 0xf3, 0xf5, 0xff)
+    } else {
+        tauri::window::Color(0x2b, 0x2d, 0x30, 0xff)
+    };
+
     let mut win_builder = tauri::WebviewWindowBuilder::new(
         &app,
         "storage",
@@ -116,7 +132,11 @@ async fn open_storage_window(
     .inner_size(1160.0, 740.0)
     .min_inner_size(820.0, 520.0)
     .visible(false)
-    .background_color(tauri::window::Color(0x2b, 0x2d, 0x30, 0xff));
+    .background_color(bg_color);
+
+    if let Some(t) = saved_theme {
+        win_builder = win_builder.theme(Some(t));
+    }
 
     #[cfg(target_os = "macos")]
     {
@@ -138,21 +158,23 @@ async fn open_storage_window(
         .build()
         .map_err(|e| format!("Failed to create storage inspector window: {e}"))?;
 
-    // 独立存储窗口关闭时立即回收临时 SQLite 快照与待消费启动载荷，避免长期驻留占盘
+    // 独立存储窗口关闭时异步回收临时 SQLite 快照与待消费启动载荷，避免在主 UI 线程同步 remove_dir_all 卡顿
     let app_for_close = app.clone();
     win.on_window_event(move |ev| {
         if matches!(ev, tauri::WindowEvent::Destroyed) {
-            let st = app_for_close.state::<AppState>();
-            if let Ok(mut pending) = st.pending_storage_launch.try_lock() {
-                *pending = None;
-            }
-            cleanup_storage_snapshots_on_exit(&st);
+            let app_c = app_for_close.clone();
+            tauri::async_runtime::spawn(async move {
+                let st = app_c.state::<AppState>();
+                *st.pending_storage_launch.lock().await = None;
+                cleanup_storage_snapshots_async(&st).await;
+            });
         }
     });
 
+    // 短兜底显示窗口，避免隐藏 WebView 节流导致入口卡顿数秒才出现
     let fallback_win = win.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
         if !fallback_win.is_visible().unwrap_or(true) {
             let _ = fallback_win.show();
         }
@@ -309,7 +331,6 @@ pub fn run() {
             storage_exec_sqlite_sql,
             storage_export_file,
             storage_read_kv_file,
-            get_adb_status,
             set_adb_path,
             list_connected_devices,
             list_mdns_devices,
@@ -327,7 +348,6 @@ pub fn run() {
             sync_pane_query,
             get_pane_slice,
             get_pane_crashes,
-            find_next_stacktrace,
             resolve_entry_indices,
             get_latest_entry_id,
             find_in_pane,
@@ -452,9 +472,16 @@ pub fn run() {
                             let _ = tokio::time::timeout(rem, &mut h).await;
                         }
                     }
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_millis(800),
+                        async {
+                            cleanup_screen_records_async(&state).await;
+                            cleanup_storage_snapshots_async(&state).await;
+                        },
+                    )
+                    .await;
                 });
-                cleanup_screen_records_on_exit(&state);
-                cleanup_storage_snapshots_on_exit(&state);
+                cleanup_explorer_temp_dir_on_exit();
             }
         });
 }

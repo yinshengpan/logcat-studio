@@ -48,6 +48,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
   const [tab, setTab] = useState<DetailTab>("raw");
   const [retracedText, setRetracedText] = useState<string | null>(null);
   const [retraceEntryId, setRetraceEntryId] = useState<number | null>(null);
+  const [isRetracing, setIsRetracing] = useState(false);
   const retraceSeqRef = useRef(0);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -56,6 +57,12 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
       mountedRef.current = false;
     };
   }, []);
+
+  // 切换日志条目时立即失效在途 Retrace 请求，防止过期响应抢跳 Tab 或弹错提示
+  useEffect(() => {
+    retraceSeqRef.current += 1;
+    setIsRetracing(false);
+  }, [entry?.id]);
 
   const jsonPayload = useMemo(
     () => (entry ? extractFirstJsonPayload(entry.message) : null),
@@ -71,9 +78,10 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
         : tab;
 
   const handleRetrace = async () => {
-    if (!entry) return;
+    if (!entry || isRetracing) return;
     const seq = ++retraceSeqRef.current;
     const targetId = entry.id;
+    setIsRetracing(true);
     try {
       const res = await retraceText(entry.message);
       if (!mountedRef.current || retraceSeqRef.current !== seq) return;
@@ -87,6 +95,10 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
           ? t.retraceNoMapping
           : t.toastActionFailed(String(err))
       );
+    } finally {
+      if (mountedRef.current && retraceSeqRef.current === seq) {
+        setIsRetracing(false);
+      }
     }
   };
 
@@ -141,6 +153,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
           {entry && (
             <div className="crash-filter-tabs">
               <button
+                type="button"
                 className={`crash-filter-tab ${activeTab === "raw" ? "active" : ""}`}
                 onClick={() => setTab("raw")}
               >
@@ -148,6 +161,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
               </button>
               {jsonPayload && (
                 <button
+                  type="button"
                   className={`crash-filter-tab ${activeTab === "json" ? "active" : ""}`}
                   onClick={() => setTab("json")}
                 >
@@ -155,7 +169,9 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
                 </button>
               )}
               <button
+                type="button"
                 className={`crash-filter-tab ${activeTab === "retrace" ? "active" : ""}`}
+                disabled={isRetracing}
                 onClick={handleRetrace}
               >
                 <Sparkles size={11} style={{ marginRight: 3, verticalAlign: "-1px" }} />

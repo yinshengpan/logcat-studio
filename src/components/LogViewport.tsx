@@ -37,6 +37,7 @@ import { DEFAULT_KEYMAP, matchesShortcut } from "../utils/keymap";
 import { splitHighlightMatches } from "../utils/findHighlight";
 import { extractPackageHint, openStackLocation, STACK_LINK_RE } from "../utils/stackLink";
 import { useViewportSlices } from "../hooks/useViewportSlices";
+import { getModalStackSize } from "../hooks/useFocusTrap";
 import { LogRulerCanvas } from "./LogRulerCanvas";
 import { LogContextMenu, type ContextMenuState } from "./LogContextMenu";
 import { ConfirmModal } from "./modals/ConfirmModal";
@@ -237,6 +238,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   const toastTimerRef = useRef<number | null>(null);
   /** 程序触发跳转滚动后的时间轴广播抑制截止时间戳，防止自身跳转再次反向触发同步循环 */
   const suppressSyncUntilRef = useRef<number>(0);
+  /** 程序贴底滚动抑制截止时间：防止动态测高撑大 scrollHeight 触发 scroll 被误判为用户上滚 */
+  const programmaticScrollUntilRef = useRef<number>(0);
+  /** 标记用户最近是否主动触发了上滚/拖动滚动条/按键滚屏意图 */
+  const userScrollIntentRef = useRef<boolean>(false);
   /** 上一次发出时间轴锚点广播的时间戳，用于 80ms 节流 */
   const lastSyncEmitRef = useRef<number>(0);
   /** 活跃列宽拖拽监听器清理函数（组件卸载时自动释放） */
@@ -335,6 +340,8 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   // 开启自动滚动时，随日志数量及每次新评估批次（环形缓冲区满后淘汰 1 条新增 1 条时 filteredCount 不变）自动贴底
   useEffect(() => {
     if (autoScroll && filteredCount > 0) {
+      programmaticScrollUntilRef.current = Date.now() + 260;
+      userScrollIntentRef.current = false;
       virtualizer.scrollToIndex(filteredCount - 1, { align: "end" });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -489,6 +496,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
 
   // 当用户未在浏览器中拖选原生文本时，按自定义 Keymap 拦截复制、书签及上下方向键移动选中行
   const handleContainerKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229 || getModalStackSize() > 0) return;
+    if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home") {
+      userScrollIntentRef.current = true;
+    }
     if (matchesShortcut(e.nativeEvent, keymap.copySelected)) {
       const nativeSel = window.getSelection()?.toString() || "";
       if (!nativeSel && selectedRange) {
@@ -550,9 +561,17 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       colHeaderRef.current.scrollLeft = el.scrollLeft;
     }
     const nearBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 28;
+    const inProgrammatic = Date.now() < programmaticScrollUntilRef.current;
     if (!nearBottom && autoScroll) {
-      onAutoScrollChange(false);
+      // 仅在非程序贴底抑制期，或检测到用户主动上滚意图时才关闭自动滚动，防止动态测高撑大误关
+      if (!inProgrammatic || userScrollIntentRef.current) {
+        userScrollIntentRef.current = false;
+        onAutoScrollChange(false);
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
     } else if (nearBottom && !autoScroll && !isPaused && filteredCount > 0) {
+      userScrollIntentRef.current = false;
       onAutoScrollChange(true);
     }
     if (onTimelineAnchor && Date.now() > suppressSyncUntilRef.current) {
@@ -625,6 +644,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     };
 
     const renderStackLinks = (str: string, keyPrefix: string) => {
+      if (!str.includes("(") || !str.includes(":")) return str;
       const parts = str.split(STACK_LINK_RE);
       if (parts.length === 1) return str;
       return parts.map((p, idx) => {
@@ -847,6 +867,15 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           className="log-scroll-container mono"
           style={{ fontSize }}
           onScroll={handleScroll}
+          onWheel={(e) => {
+            if (e.deltaY < 0) userScrollIntentRef.current = true;
+          }}
+          onPointerDown={() => {
+            userScrollIntentRef.current = true;
+          }}
+          onTouchStart={() => {
+            userScrollIntentRef.current = true;
+          }}
         >
           {filteredCount === 0 ? (
             <div className="empty-state-box">
@@ -1224,82 +1253,72 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
             <span>{toast}</span>
           </div>
         )}
-
-        {/* 主题化危险操作确认框（替代原生 window.confirm） */}
-        {confirmState && (
-          <ConfirmModal
-            title={t.confirmClearDataTitle}
-            message={t.confirmClearData(confirmState.pkg)}
-            confirmLabel={t.confirmBtn}
-            cancelLabel={t.cancel}
-            danger
-            onCancel={() => setConfirmState(null)}
-            onConfirm={() => {
-              const s = confirmState;
-              setConfirmState(null);
-              executeProcessAction(s.action, s.label, s.pkg);
-            }}
-          />
-        )}
-
-        {/* 右键上下文菜单（Portal + 无障碍键盘导航） */}
-        {contextMenu && (
-          <LogContextMenu
-            menu={contextMenu}
-            t={t}
-            formatting={formatting}
-            selectedCount={selectedRange ? selectedRange.end - selectedRange.start + 1 : 0}
-            aliases={aliases}
-            isLiveDeviceOnline={isLiveDeviceOnline}
-            isBookmarked={bookmarkSet.has(contextMenu.entry.id)}
-            bookmarkCount={bookmarkedIds.length}
-            jsonPayload={(() => {
-              const slice = getCachedJsonSlice(streamKey, contextMenu.entry);
-              return slice ? formatJsonSlice(contextMenu.entry.message, slice) : null;
-            })()}
-            canSyncTimeline={canSyncTimeline}
-            returnFocusToRef={viewportWrapperRef}
-            onClose={handleCloseContextMenu}
-            onCopySelected={copySelectedRows}
-            onRetrace={handleRetraceFromMenu}
-            onUpdateQuery={onUpdateQuery}
-            onBindPackageToAlias={onBindPackageToAlias}
-            onRunProcessAction={runProcessAction}
-            onAddFoldRule={onAddFoldRule}
-            onOpenJsonModal={onOpenJsonModal}
-            onToggleBookmark={onToggleBookmark}
-            onClearBookmarks={onClearBookmarks}
-            onClearView={onClearView}
-            onSyncAllToTimestamp={onSyncAllToTimestamp}
-            onShowToast={showToast}
-          />
-        )}
       </div>
+
+      {/* Portal 弹窗与右键菜单置于 viewportWrapperRef 外部，避免 React 合成事件沿 Fiber 树冒泡穿透操控背景视口 */}
+      {confirmState && (
+        <ConfirmModal
+          title={t.confirmClearDataTitle}
+          message={t.confirmClearData(confirmState.pkg)}
+          confirmLabel={t.confirmBtn}
+          cancelLabel={t.cancel}
+          danger
+          onCancel={() => setConfirmState(null)}
+          onConfirm={() => {
+            const s = confirmState;
+            setConfirmState(null);
+            executeProcessAction(s.action, s.label, s.pkg);
+          }}
+        />
+      )}
+
+      {contextMenu && (
+        <LogContextMenu
+          menu={contextMenu}
+          t={t}
+          formatting={formatting}
+          selectedCount={selectedRange ? selectedRange.end - selectedRange.start + 1 : 0}
+          aliases={aliases}
+          isLiveDeviceOnline={isLiveDeviceOnline}
+          isBookmarked={bookmarkSet.has(contextMenu.entry.id)}
+          bookmarkCount={bookmarkedIds.length}
+          jsonPayload={(() => {
+            const slice = getCachedJsonSlice(streamKey, contextMenu.entry);
+            return slice ? formatJsonSlice(contextMenu.entry.message, slice) : null;
+          })()}
+          canSyncTimeline={canSyncTimeline}
+          returnFocusToRef={viewportWrapperRef}
+          onClose={handleCloseContextMenu}
+          onCopySelected={copySelectedRows}
+          onRetrace={handleRetraceFromMenu}
+          onUpdateQuery={onUpdateQuery}
+          onBindPackageToAlias={onBindPackageToAlias}
+          onRunProcessAction={runProcessAction}
+          onAddFoldRule={onAddFoldRule}
+          onOpenJsonModal={onOpenJsonModal}
+          onToggleBookmark={onToggleBookmark}
+          onClearBookmarks={onClearBookmarks}
+          onClearView={onClearView}
+          onSyncAllToTimestamp={onSyncAllToTimestamp}
+          onShowToast={showToast}
+        />
+      )}
     </div>
   );
 });
 
 /**
- * 按 `${streamKey}:${entry.id}` 对 JSON 切片区间做有界缓存（上限 500 条），
- * 仅缓存轻量 `{ start, end }` 坐标并将 `JSON.stringify` 缩进美化延迟到点击弹窗或打开右键菜单时执行。
+ * 基于 `WeakMap<LogEntry, ...>` 缓存 JSON 切片区间：随条目对象自动回收，彻底避免重启流 `entry.id` 归零导致切片错配。
  */
-const jsonSliceCache = new Map<string, JsonPayloadSlice | null>();
-const MAX_JSON_CACHE = 500;
+const jsonSliceCache = new WeakMap<LogEntry, JsonPayloadSlice | null>();
 
-function getCachedJsonSlice(streamKey: string, entry: LogEntry): JsonPayloadSlice | null {
+function getCachedJsonSlice(_streamKey: string, entry: LogEntry): JsonPayloadSlice | null {
   const msg = entry.message;
   if (!msg.includes('"') || (!msg.includes("{") && !msg.includes("["))) return null;
-  const cacheKey = `${streamKey}:${entry.id}`;
-  if (jsonSliceCache.has(cacheKey)) {
-    return jsonSliceCache.get(cacheKey) ?? null;
+  if (jsonSliceCache.has(entry)) {
+    return jsonSliceCache.get(entry) ?? null;
   }
   const slice = findFirstJsonSlice(msg);
-  jsonSliceCache.set(cacheKey, slice);
-  if (jsonSliceCache.size > MAX_JSON_CACHE) {
-    const oldestKey = jsonSliceCache.keys().next().value;
-    if (oldestKey !== undefined) {
-      jsonSliceCache.delete(oldestKey);
-    }
-  }
+  jsonSliceCache.set(entry, slice);
   return slice;
 }

@@ -52,6 +52,8 @@ export function useGlobalShortcuts({
 }: UseGlobalShortcutsParams): void {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // 在拦截浏览器默认键之前先保存上游是否已 preventDefault，避免误吞已合法绑定的自定义快捷键
+      const alreadyPrevented = e.defaultPrevented;
       // 在弹窗/重命名早退守卫之前统一拦截 WebView2 / 浏览器默认刷新、打印、查找与光标浏览快捷键；
       // 主界面未打开弹窗/重命名时仅阻止默认行为而不提前 return，保持与 isReservedShortcut 的自定义绑定对称。
       const keyLower = e.key.toLowerCase();
@@ -92,7 +94,7 @@ export function useGlobalShortcuts({
       }
 
       if (editingTabId !== null) return;
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (alreadyPrevented || e.isComposing || e.keyCode === 229) return;
       // macOS 编辑框内跳过仅含 Alt 的快捷键，避免劫持 Option 符号输入；
       // Windows 国际键盘（DE/FR/PL/ES 等）输入 AltGr 符号（@ \ [ ] { }）时同样跳过
       if (

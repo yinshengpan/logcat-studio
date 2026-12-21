@@ -316,6 +316,8 @@ export const I18N = {
     noPkgBoundYet: "No package bound yet. Type above or pick from device packages below.",
     searchDevicePkgs: "Search installed / running device packages...",
     noMatchingPkgs: "No matching packages found.",
+    aliasesTruncatedHint: (shown: number, total: number) =>
+      `Showing first ${shown} of ${total} packages — refine search`,
     saveAliases: "Save Aliases",
 
     // 设置弹窗
@@ -420,6 +422,7 @@ export const I18N = {
 
     // 截屏与 JSON/堆栈还原弹窗
     screenshotTitle: (m: string) => `Screenshot — ${m}`,
+    screenshotAlt: "Device screenshot",
     copyClipboard: "Copy to Clipboard",
     savePng: "Save PNG",
     copiedImageNotice: "Copied image to clipboard",
@@ -704,6 +707,8 @@ export const I18N = {
     storageRowsCount: (n: number) => `${n} rows`,
     storageElapsedMs: (ms: number) => `${ms} ms`,
     storageTruncatedHint: "Result truncated",
+    storageYes: "YES",
+    storageNo: "NO",
     storageEmptyRows: "No rows matched.",
     storageKeyCol: "Key",
     storageTypeCol: "Type",
@@ -1026,6 +1031,8 @@ export const I18N = {
     noPkgBoundYet: "暂未绑定包名，可在上方手动输入或从下方设备列表中勾选。",
     searchDevicePkgs: "搜索设备已安装 / 运行中的包名...",
     noMatchingPkgs: "未找到匹配的包名。",
+    aliasesTruncatedHint: (shown: number, total: number) =>
+      `仅显示前 ${shown} / ${total} 项，请继续输入关键词筛选`,
     saveAliases: "保存别名",
 
     // 设置弹窗
@@ -1130,6 +1137,7 @@ export const I18N = {
 
     // 截屏与 JSON/堆栈还原弹窗
     screenshotTitle: (m: string) => `设备截屏 — ${m}`,
+    screenshotAlt: "设备截屏预览",
     copyClipboard: "复制到剪贴板",
     savePng: "保存图片",
     copiedImageNotice: "已复制图片到剪贴板",
@@ -1412,6 +1420,8 @@ export const I18N = {
     storageRowsCount: (n: number) => `${n} 行`,
     storageElapsedMs: (ms: number) => `${ms} ms`,
     storageTruncatedHint: "结果已截断",
+    storageYes: "是",
+    storageNo: "否",
     storageEmptyRows: "暂无匹配数据行。",
     storageKeyCol: "键名 (Key)",
     storageTypeCol: "类型",

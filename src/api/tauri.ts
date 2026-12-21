@@ -135,11 +135,6 @@ export function showMainWindow(): Promise<void> {
 // B. ADB、设备与日志流控制（src-tauri/src/session/device.rs）
 // ---------------------------------------------------------------------------
 
-/** 查询当前生效的 ADB 可执行文件路径与来源 */
-export function getAdbStatus(): Promise<AdbStatusPayload> {
-  return invoke<AdbStatusPayload>("get_adb_status");
-}
-
 /** 设置或清除自定义 ADB 路径（传 `null` 恢复自动探测） */
 export function setAdbPath(path: string | null): Promise<AdbStatusPayload> {
   return invoke<AdbStatusPayload>("set_adb_path", { path });
@@ -244,15 +239,6 @@ export function getPaneSlice(params: {
 /** 获取当前窗格匹配的崩溃/ANR 汇总列表 */
 export function getPaneCrashes(paneId: string, streamKey: string): Promise<CrashSummaryItem[]> {
   return invoke<CrashSummaryItem[]>("get_pane_crashes", { paneId, streamKey });
-}
-
-/** 查找上一条或下一条含堆栈日志的过滤行索引 */
-export function findNextStacktrace(params: {
-  paneId: string;
-  fromIndex: number;
-  delta: number;
-}): Promise<number | null> {
-  return invoke<number | null>("find_next_stacktrace", params);
 }
 
 /** 将一批条目 ID 映射为当前过滤结果中的 `[entryId, filteredIndex]` 索引对 */

@@ -97,8 +97,14 @@ export const BottomToolWindow: React.FC<BottomToolWindowProps> = ({
             <span>{t.detailInspectorTitle}</span>
           </button>
         </div>
-        <button className="icon-btn" title={t.close} onClick={onClose}>
-          <X size={14} strokeWidth={1.5} />
+        <button
+          type="button"
+          className="icon-btn"
+          title={t.close}
+          aria-label={t.close}
+          onClick={onClose}
+        >
+          <X size={14} strokeWidth={1.5} aria-hidden="true" />
         </button>
       </div>
       <div className="tool-window-content">{children}</div>

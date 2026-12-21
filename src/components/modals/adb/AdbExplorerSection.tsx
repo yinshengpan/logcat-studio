@@ -182,6 +182,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   const [selectedPath, setSelectedPath] = useState<string>("/");
   const [filterText, setFilterText] = useState("");
   const [isBusy, setIsBusy] = useState(false);
+  const pickingDialogRef = useRef(false);
 
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [ctxMenuPos, setCtxMenuPos] = useState<{ left: number; top: number } | null>(null);
@@ -547,12 +548,21 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   };
 
   const handleDownload = async (entry: DeviceFileEntry) => {
-    if (!serial) return;
+    if (!serial || pickingDialogRef.current) return;
     const epoch = serialEpochRef.current;
-    const dst = await saveDialog({
-      title: t.explorerDownloadTip,
-      defaultPath: sanitizeDownloadFilename(entry.name),
-    });
+    pickingDialogRef.current = true;
+    let dst: string | null = null;
+    try {
+      dst = await saveDialog({
+        title: t.explorerDownloadTip,
+        defaultPath: sanitizeDownloadFilename(entry.name),
+      });
+    } catch (e) {
+      if (serialEpochRef.current === epoch) onFeedback(String(e), true);
+      return;
+    } finally {
+      pickingDialogRef.current = false;
+    }
     if (!dst || serialEpochRef.current !== epoch) return;
     setIsBusy(true);
     try {
@@ -618,12 +628,21 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   };
 
   const handleUploadTo = async (targetDir: string) => {
-    if (!serial) return;
+    if (!serial || pickingDialogRef.current) return;
     const epoch = serialEpochRef.current;
-    const picked = await openDialog({
-      multiple: true,
-      title: t.explorerUploadHere,
-    });
+    pickingDialogRef.current = true;
+    let picked: string | string[] | null = null;
+    try {
+      picked = await openDialog({
+        multiple: true,
+        title: t.explorerUploadHere,
+      });
+    } catch (e) {
+      if (serialEpochRef.current === epoch) onFeedback(String(e), true);
+      return;
+    } finally {
+      pickingDialogRef.current = false;
+    }
     if (!picked || serialEpochRef.current !== epoch) return;
     const paths = Array.isArray(picked) ? picked : [picked];
     if (paths.length === 0) return;
@@ -650,7 +669,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   };
 
   const handleCreateDir = async () => {
-    if (!mkdirParent) return;
+    if (!mkdirParent || isBusy) return;
     const name = mkdirName.trim();
     if (!name) return;
     if (name.includes("/") || name === "." || name === "..") {
@@ -717,13 +736,30 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
         toggleExpand(entry);
       } else {
         const parent = getParentPath(entry.path);
-        if (parent) selectAndRevealPath(parent);
+        if (parent && parent !== "/") {
+          e.preventDefault();
+          selectAndRevealPath(parent);
+        }
       }
     } else if (e.key === "Enter" && curIdx >= 0) {
       e.preventDefault();
       const entry = entryRows[curIdx].entry!;
-      if (isExpandable(entry)) toggleExpand(entry);
-      else void handlePreview(entry);
+      if (isExpandable(entry)) {
+        toggleExpand(entry);
+      } else if (
+        onOpenStorageFile &&
+        serial &&
+        isStorageAutoOpenOnDblClick(entry.path, entry.name)
+      ) {
+        const kind = detectStorageFileKind(entry.path, entry.name);
+        if (kind) {
+          onOpenStorageFile(serial, entry.path, kind);
+          return;
+        }
+        void handlePreview(entry);
+      } else {
+        void handlePreview(entry);
+      }
     }
   };
 

@@ -595,6 +595,41 @@ pub(super) async fn list_device_dir_internal(
     run_ls_once(&adb, serial, &direct_cmd, &norm_path, use_shell_t).await
 }
 
+/// 直接拉取前先执行轻量远端 `stat -c %s` 检查体积上限，避免超大文件先完整落盘再被拒绝。
+async fn check_remote_file_size_limit(
+    adb: &Path,
+    serial: &str,
+    norm_remote: &str,
+    max_bytes: u64,
+) -> Result<(), String> {
+    let q_path = shell_single_quote(norm_remote);
+    let cmd = format!("stat -c %s -- {q_path} 2>/dev/null || wc -c < {q_path} 2>/dev/null");
+    if let Ok(out) = run_adb_capture_timeout(
+        adb,
+        &["-s", serial, "shell", &cmd],
+        Duration::from_secs(5),
+    )
+    .await
+        && let Ok(size) = out.trim().parse::<u64>()
+        && size > max_bytes
+    {
+        return Err(format!(
+            "File exceeds {:.0} MiB transfer limit ({:.1} MiB)",
+            max_bytes as f64 / (1024.0 * 1024.0),
+            size as f64 / (1024.0 * 1024.0)
+        ));
+    }
+    Ok(())
+}
+
+/// 应用退出时清理 Device Explorer 临时拉取目录 `<temp>/logcat-studio-explorer/`。
+pub fn cleanup_explorer_temp_dir_on_exit() {
+    let dir = super::select_ascii_pull_temp_dir().join("logcat-studio-explorer");
+    if dir.exists() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// 供 `storage_inspector` 复用的内部单文件拉取入口（复用 `run-as` / Root 透明回退与 `shell -T` 二进制无损传输，并强制流式上限）。
 pub(super) async fn pull_device_file_to_path_internal(
     state: &AppState,
@@ -637,6 +672,9 @@ pub(super) async fn pull_device_file_to_path_internal(
             Ok(()) => return Ok(()),
             Err(err) => {
                 if is_run_as_fallback_err(&err)
+                    && check_remote_file_size_limit(&adb, serial, &norm_remote, max_bytes)
+                        .await
+                        .is_ok()
                     && direct_adb_pull(&adb, serial, &norm_remote, &target_str, false)
                         .await
                         .is_ok()
@@ -659,6 +697,7 @@ pub(super) async fn pull_device_file_to_path_internal(
         }
     }
 
+    check_remote_file_size_limit(&adb, serial, &norm_remote, max_bytes).await?;
     direct_adb_pull(&adb, serial, &norm_remote, &target_str, false).await?;
     let pulled_len = tokio::fs::metadata(local_path)
         .await

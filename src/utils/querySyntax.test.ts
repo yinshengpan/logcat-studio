@@ -47,6 +47,23 @@ describe("querySyntax", () => {
     expect(items[0].label).toBe("eu");
     expect(items[0].detail).toContain("com.demo.app.eu");
   });
+  // 意图：验证否定普通词项、否定正则、否定未知键均保持无损拼接不变量
+  it("losslessly tokenizes negated plain terms and regexes without duplicating '-'", () => {
+    const q = "-foo -/err/ -unknown:1";
+    const tokens = tokenizeQueryForHighlight(q, {});
+    expect(tokens.map((t) => t.text).join("")).toBe(q);
+    expect(tokens.find((t) => t.text === "/err/")?.kind).toBe("regex");
+  });
+
+  it("extends replaceEnd to token boundary when autocompleting mid-token", () => {
+    const items = computeAutocomplete(
+      "tag:MainActivity",
+      8,
+      { tags: ["MainActivity", "MainFragment"], packages: [], processes: [] },
+      {}
+    );
+    expect(items[0]?.replaceEnd).toBe("tag:MainActivity".length);
+  });
 });
 
 // 测试新增过滤键 pid / tid / buffer（含缩写 buf）的高亮与补全逻辑

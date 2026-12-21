@@ -421,9 +421,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
                 })}
                 {filteredPackages.length > 120 && (
                   <div style={{ padding: "6px 8px", color: "var(--text-muted)", fontSize: 11 }}>
-                    {t.quickAll === "全部"
-                      ? `仅显示前 120 / ${filteredPackages.length} 项，请继续输入关键词筛选`
-                      : `Showing first 120 of ${filteredPackages.length} packages — refine search`}
+                    {t.aliasesTruncatedHint(120, filteredPackages.length)}
                   </div>
                 )}
                 {filteredPackages.length === 0 && (

@@ -173,11 +173,11 @@ export function tokenizeQueryForHighlight(
       }
     }
 
-    // 形如 `/pattern/` 的斜杠包裹正则简写语法
-    if (chunk.startsWith("/") && chunk.endsWith("/") && chunk.length > 2) {
-      tokens.push({ text: chunk, kind: "regex" });
-    } else {
-      tokens.push({ text: chunk, kind: "plain" });
+    // 形如 `/pattern/` 的斜杠包裹正则简写语法（必须检查剥离否定符后的 rest，避免重复输出 `-` 导致高亮层错位）
+    if (rest.startsWith("/") && rest.endsWith("/") && rest.length > 2) {
+      tokens.push({ text: rest, kind: "regex" });
+    } else if (rest.length > 0) {
+      tokens.push({ text: rest, kind: "plain" });
     }
     i = j;
   }
@@ -244,6 +244,11 @@ export function computeAutocomplete(
   ) {
     tokenStart--;
   }
+  // 向后扫描当前词项结束边界，避免在词项中间触发补全时残留后半段
+  let replaceEnd = cursor;
+  while (replaceEnd < query.length && !/[\s()&|]/.test(query[replaceEnd])) {
+    replaceEnd++;
+  }
   const currentToken = before.slice(tokenStart);
   // 剥离前置否定符 `-`，保证否定条件如 `-buffer:r` 也能正常触发补全并保留 `-`
   const cleanToken = currentToken.startsWith("-") ? currentToken.slice(1) : currentToken;
@@ -258,7 +263,6 @@ export function computeAutocomplete(
     const keyWithColon = `${negPrefix}${rawKeyPart}:`;
     const valPrefix = cleanToken.slice(colonIdx + 1).toLowerCase();
     const replaceStart = tokenStart + keyWithColon.length;
-    const replaceEnd = cursor;
 
     if (baseKey === "package" || baseKey === "pkg") {
       const items: AutocompleteItem[] = [];
@@ -406,7 +410,7 @@ export function computeAutocomplete(
       detail: t?.acKeyDesc?.[keyBase] || k.detail,
       kind: "key",
       replaceStart: tokenStart,
-      replaceEnd: cursor,
+      replaceEnd,
     };
   });
 }

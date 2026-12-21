@@ -25,6 +25,7 @@ import {
 import { usePaneStreamSync } from "../hooks/usePaneStreamSync";
 import { usePaneRecording } from "../hooks/usePaneRecording";
 import { usePaneSearch } from "../hooks/usePaneSearch";
+import { getModalStackSize } from "../hooks/useFocusTrap";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Bookmark, BookmarkX, ChevronDown, ChevronUp, ClipboardCopy, ClipboardPaste, Crosshair, FileCode2, FileText, Loader2, SlidersHorizontal, Wifi, X } from "lucide-react";
 import { formatMappingDisplayLabel } from "../utils/mappingHistory";
@@ -429,7 +430,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (e.isComposing || e.keyCode === 229 || getModalStackSize() > 0) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();

@@ -29,6 +29,7 @@ import {
   listConnectedDevices,
   onDevicesChanged,
   onStorageOpenTarget,
+  setWindowTheme,
   showMainWindow,
   storageExecSqliteSql,
   storageExportFile,
@@ -189,9 +190,16 @@ function buildCsv(result: SqliteQueryResult): string {
 }
 
 function buildJsonRows(result: SqliteQueryResult): string {
+  // 对 JOIN 等查询产生的同名列追加序号去重，防止后者静默覆盖丢失数据
+  const seen = new Map<string, number>();
+  const uniqueCols = result.columns.map((col) => {
+    const count = (seen.get(col) ?? 0) + 1;
+    seen.set(col, count);
+    return count === 1 ? col : `${col}_${count}`;
+  });
   const objs = result.rows.map((row) => {
     const obj: Record<string, unknown> = {};
-    result.columns.forEach((col, idx) => {
+    uniqueCols.forEach((col, idx) => {
       const cell = row[idx];
       if (!cell || cell.kind === "null") obj[col] = null;
       else if (cell.kind === "integer" || cell.kind === "real") obj[col] = cell.value;
@@ -201,6 +209,14 @@ function buildJsonRows(result: SqliteQueryResult): string {
     return obj;
   });
   return JSON.stringify(objs, null, 2);
+}
+
+/** 表格单元格文本预览最大字符数（点击复制与 JSON 弹窗仍保留完整值） */
+const MAX_CELL_PREVIEW_CHARS = 1000;
+
+function truncatePreviewText(text: string): { display: string; clipped: boolean } {
+  if (text.length <= MAX_CELL_PREVIEW_CHARS) return { display: text, clipped: false };
+  return { display: `${text.slice(0, MAX_CELL_PREVIEW_CHARS)}…`, clipped: true };
 }
 
 /**
@@ -240,17 +256,17 @@ export const StorageInspectorApp: React.FC = () => {
     document.title = `${t.storageWindowTitle} — Logcat Studio`;
   }, [resolvedTheme, resolvedLang, t.storageWindowTitle]);
 
-  // 等待首帧绘制完成后再显式展示窗口，消除冷启动黑/白闪
   useEffect(() => {
-    let raf2 = 0;
-    const raf1 = window.requestAnimationFrame(() => {
-      raf2 = window.requestAnimationFrame(() => {
-        showMainWindow().catch(() => {});
-      });
-    });
+    setWindowTheme(prefs.themeMode).catch(() => {});
+  }, [prefs.themeMode]);
+
+  // 立即在下一宏任务展示窗口（不依赖隐藏 WebView 容易被挂起的双 rAF），消除点击入口卡顿数秒问题
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      showMainWindow().catch(() => {});
+    }, 0);
     return () => {
-      window.cancelAnimationFrame(raf1);
-      if (raf2) window.cancelAnimationFrame(raf2);
+      window.clearTimeout(timer);
     };
   }, []);
 
@@ -300,7 +316,6 @@ export const StorageInspectorApp: React.FC = () => {
   const [packageName, setPackageName] = useState("");
   const [installedPackages, setInstalledPackages] = useState<string[]>([]);
   const [catalog, setCatalog] = useState<AppStorageCatalog | null>(null);
-  const [catalogSerial, setCatalogSerial] = useState("");
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [directFiles, setDirectFiles] = useState<DirectFileItem[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(false);
@@ -318,6 +333,7 @@ export const StorageInspectorApp: React.FC = () => {
   const [appliedTableFilter, setAppliedTableFilter] = useState("");
   const [sqlText, setSqlText] = useState("");
   const [sqlResult, setSqlResult] = useState<SqliteQueryResult | null>(null);
+  const [isRunningSql, setIsRunningSql] = useState(false);
 
   const [activeKvSource, setActiveKvSource] = useState<{
     source: StorageOpenSource;
@@ -335,8 +351,19 @@ export const StorageInspectorApp: React.FC = () => {
   const toastTimerRef = useRef<number | null>(null);
   const openSeqRef = useRef(0);
   const querySeqRef = useRef(0);
+  const sqlSeqRef = useRef(0);
   const scanSeqRef = useRef(0);
+  const prevSerialRef = useRef("");
+  const pickingDialogRef = useRef(false);
   const sqlCustomizedRef = useRef(false);
+  useEffect(() => {
+    return () => {
+      openSeqRef.current += 1;
+      querySeqRef.current += 1;
+      sqlSeqRef.current += 1;
+      scanSeqRef.current += 1;
+    };
+  }, []);
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
@@ -406,10 +433,14 @@ export const StorageInspectorApp: React.FC = () => {
   const openSqliteSource = useCallback(
     async (source: StorageOpenSource, keepTable?: string) => {
       const seq = ++openSeqRef.current;
+      querySeqRef.current += 1;
+      sqlSeqRef.current += 1;
+      setIsRunningSql(false);
       setErrorMsg(null);
       setBusyMsg(t.storageLoading);
       setActiveKvSource(null);
       setKvContent(null);
+      setTableResult(null);
       setViewMode("sqlite");
       setActiveSqliteSource(source);
       try {
@@ -445,6 +476,9 @@ export const StorageInspectorApp: React.FC = () => {
   const openKvSource = useCallback(
     async (source: StorageOpenSource, kind: StorageKind) => {
       const seq = ++openSeqRef.current;
+      querySeqRef.current += 1;
+      sqlSeqRef.current += 1;
+      setIsRunningSql(false);
       setErrorMsg(null);
       setBusyMsg(t.storageLoading);
       setActiveSqliteSource(null);
@@ -480,12 +514,10 @@ export const StorageInspectorApp: React.FC = () => {
         const cat = await storageListAppFiles(s, pkg);
         if (scanSeqRef.current !== seq) return;
         setCatalog(cat);
-        setCatalogSerial(s);
       } catch (e) {
         if (scanSeqRef.current !== seq) return;
         setErrorMsg(String(e));
         setCatalog(null);
-        setCatalogSerial("");
       } finally {
         if (scanSeqRef.current === seq) setLoadingCatalog(false);
       }
@@ -494,6 +526,8 @@ export const StorageInspectorApp: React.FC = () => {
   );
 
   const selectTable = useCallback((tableName: string) => {
+    querySeqRef.current += 1;
+    setTableResult(null);
     setActiveTable(tableName);
     setPageOffset(0);
     setOrderBy(null);
@@ -509,7 +543,9 @@ export const StorageInspectorApp: React.FC = () => {
 
   const registerAndOpenDirect = useCallback(
     (name: string, kind: StorageKind, source: StorageOpenSource, displayPath: string) => {
-      const id = `${kind}:${displayPath}`;
+      // 去重键包含来源设备序列号，防止多设备同路径打开时冲突覆盖
+      const originKey = source.kind === "device" ? source.serial : "local";
+      const id = `${kind}:${originKey}:${displayPath}`;
       setDirectFiles((prev) => {
         if (prev.some((f) => f.id === id)) return prev;
         return [{ id, name, kind, source, displayPath }, ...prev];
@@ -579,15 +615,15 @@ export const StorageInspectorApp: React.FC = () => {
     };
   }, []);
 
-  // 设备断开或自动热切换时清理不属于当前设备的旧存储清单
+  // 任意设备变更（包括首次扫描尚未成功时的断连热切换）均立即失效在途扫描并清理旧清单
   useEffect(() => {
-    if (catalogSerial && catalogSerial !== serial) {
+    if (prevSerialRef.current !== serial) {
+      prevSerialRef.current = serial;
       scanSeqRef.current += 1;
       setCatalog(null);
-      setCatalogSerial("");
       setLoadingCatalog(false);
     }
-  }, [serial, catalogSerial]);
+  }, [serial]);
 
   // 支持直接将本地 .db / .sqlite / .xml / .preferences_pb / .pb 拖入窗口（带遮罩与扩展名校验）
   useEffect(() => {
@@ -627,6 +663,7 @@ export const StorageInspectorApp: React.FC = () => {
   useEffect(() => {
     if (viewMode !== "sqlite" || !snapshot || !activeTable || sqliteTab !== "data") return;
     const seq = ++querySeqRef.current;
+    setTableResult(null);
     storageQuerySqliteTable({
       snapshotId: snapshot.snapshotId,
       tableName: activeTable,
@@ -645,28 +682,40 @@ export const StorageInspectorApp: React.FC = () => {
         if (querySeqRef.current !== seq) return;
         setErrorMsg(String(e));
       });
+    return () => {
+      querySeqRef.current += 1;
+    };
   }, [viewMode, snapshot, activeTable, sqliteTab, pageSize, pageOffset, orderBy, orderDir, appliedTableFilter]);
 
   const handleOpenLocalFile = async () => {
-    const picked = await openDialog({
-      multiple: false,
-      title: t.storageOpenLocalBtn,
-      filters: [
-        {
-          name: "App Storage",
-          extensions: ["db", "sqlite", "sqlite3", "db3", "xml", "preferences_pb", "pb"],
-        },
-      ],
-    });
-    if (typeof picked !== "string") return;
-    const kind = inferKindFromPath(picked);
-    registerAndOpenDirect(extractFileName(picked), kind, { kind: "local", localPath: picked }, picked);
+    if (pickingDialogRef.current) return;
+    pickingDialogRef.current = true;
+    try {
+      const picked = await openDialog({
+        multiple: false,
+        title: t.storageOpenLocalBtn,
+        filters: [
+          {
+            name: "App Storage",
+            extensions: ["db", "sqlite", "sqlite3", "db3", "xml", "preferences_pb", "pb"],
+          },
+        ],
+      });
+      if (typeof picked !== "string") return;
+      const kind = inferKindFromPath(picked);
+      registerAndOpenDirect(extractFileName(picked), kind, { kind: "local", localPath: picked }, picked);
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      pickingDialogRef.current = false;
+    }
   };
 
   const handlePickForegroundApp = async () => {
-    if (!serial) return;
+    if (!serial || loadingCatalog) return;
     const seq = ++scanSeqRef.current;
     const capturedSerial = serial;
+    setLoadingCatalog(true);
     try {
       const pkg = await getForegroundPackage(capturedSerial);
       if (scanSeqRef.current !== seq) return;
@@ -674,49 +723,64 @@ export const StorageInspectorApp: React.FC = () => {
       void handleScanPackage(capturedSerial, pkg);
     } catch (e) {
       if (scanSeqRef.current !== seq) return;
+      setLoadingCatalog(false);
       setErrorMsg(String(e));
     }
   };
 
   const handleRunSql = async () => {
-    if (!snapshot || !sqlText.trim()) return;
+    if (!snapshot || !sqlText.trim() || isRunningSql) return;
+    const seq = ++sqlSeqRef.current;
+    const targetSnapId = snapshot.snapshotId;
+    setIsRunningSql(true);
     setErrorMsg(null);
     try {
-      const res = await storageExecSqliteSql(snapshot.snapshotId, sqlText, 1000);
+      const res = await storageExecSqliteSql(targetSnapId, sqlText, 1000);
+      if (sqlSeqRef.current !== seq) return;
       setSqlResult(res);
     } catch (e) {
+      if (sqlSeqRef.current !== seq) return;
       setErrorMsg(String(e));
+    } finally {
+      if (sqlSeqRef.current === seq) setIsRunningSql(false);
     }
   };
 
   const handleExportSqliteResult = async (result: SqliteQueryResult, format: "csv" | "json") => {
-    const baseName = sanitizeDownloadFilename(`${snapshot?.displayName || "query"}_${activeTable || "result"}.${format}`);
-    const path = await saveDialog({
-      defaultPath: baseName,
-      filters: [{ name: format.toUpperCase(), extensions: [format] }],
-    });
-    if (!path) return;
+    if (pickingDialogRef.current) return;
+    pickingDialogRef.current = true;
     try {
+      const baseName = sanitizeDownloadFilename(`${snapshot?.displayName || "query"}_${activeTable || "result"}.${format}`);
+      const path = await saveDialog({
+        defaultPath: baseName,
+        filters: [{ name: format.toUpperCase(), extensions: [format] }],
+      });
+      if (!path) return;
       const text = format === "csv" ? buildCsv(result) : buildJsonRows(result);
       await storageExportFile(path, text);
       showToast(t.storageExportSaved(path));
     } catch (e) {
       setErrorMsg(String(e));
+    } finally {
+      pickingDialogRef.current = false;
     }
   };
 
   const handleExportKvJson = async () => {
-    if (!kvContent) return;
-    const path = await saveDialog({
-      defaultPath: sanitizeDownloadFilename(`${kvContent.displayName}.json`),
-      filters: [{ name: "JSON", extensions: ["json"] }],
-    });
-    if (!path) return;
+    if (!kvContent || pickingDialogRef.current) return;
+    pickingDialogRef.current = true;
     try {
+      const path = await saveDialog({
+        defaultPath: sanitizeDownloadFilename(`${kvContent.displayName}.json`),
+        filters: [{ name: "JSON", extensions: ["json"] }],
+      });
+      if (!path) return;
       await storageExportFile(path, JSON.stringify(kvContent.entries, null, 2));
       showToast(t.storageExportSaved(path));
     } catch (e) {
       setErrorMsg(String(e));
+    } finally {
+      pickingDialogRef.current = false;
     }
   };
 
@@ -773,6 +837,8 @@ export const StorageInspectorApp: React.FC = () => {
       );
     }
     const text = cell.value.text;
+    const preview = truncatePreviewText(text);
+    const isTruncated = cell.value.truncated || preview.clipped;
     return (
       <>
         {jsonSlice && (
@@ -790,8 +856,17 @@ export const StorageInspectorApp: React.FC = () => {
           </button>
         )}
         <span className="mono" title={text.length > 80 ? text.slice(0, 500) : undefined}>
-          {text}
+          {preview.display}
         </span>
+        {isTruncated && (
+          <span
+            className="storage-cell-null"
+            style={{ marginLeft: 4, fontSize: 10.5 }}
+            title={t.storageTruncatedHint}
+          >
+            [{t.storageTruncatedHint}]
+          </span>
+        )}
       </>
     );
   };
@@ -809,11 +884,11 @@ export const StorageInspectorApp: React.FC = () => {
         <table className="storage-table">
           <thead>
             <tr>
-              {result.columns.map((col) => {
+              {result.columns.map((col, colIdx) => {
                 const isSorted = sortable && orderBy === col;
                 return (
                   <th
-                    key={col}
+                    key={`${col}-${colIdx}`}
                     className={sortable ? "sortable" : undefined}
                     onClick={
                       sortable
@@ -945,7 +1020,9 @@ export const StorageInspectorApp: React.FC = () => {
           value={packageName}
           onChange={(e) => setPackageName(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") void handleScanPackage();
+            if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+              void handleScanPackage();
+            }
           }}
         />
         <datalist id="storage-pkg-candidates">
@@ -967,7 +1044,7 @@ export const StorageInspectorApp: React.FC = () => {
         <button
           type="button"
           className="ij-btn"
-          disabled={!serial}
+          disabled={!serial || loadingCatalog}
           title={t.storageForegroundBtn}
           onClick={() => void handlePickForegroundApp()}
         >
@@ -1048,6 +1125,9 @@ export const StorageInspectorApp: React.FC = () => {
                           setDirectFiles((prev) => prev.filter((f) => f.id !== item.id));
                           if (isActive) {
                             openSeqRef.current += 1;
+                            querySeqRef.current += 1;
+                            sqlSeqRef.current += 1;
+                            setIsRunningSql(false);
                             setViewMode("none");
                             setSnapshot(null);
                             setActiveSqliteSource(null);
@@ -1272,7 +1352,7 @@ export const StorageInspectorApp: React.FC = () => {
                         value={tableFilter}
                         onChange={(e) => setTableFilter(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === "Enter") {
+                          if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                             setPageOffset(0);
                             setAppliedTableFilter(tableFilter);
                           }
@@ -1420,10 +1500,11 @@ export const StorageInspectorApp: React.FC = () => {
                         <button
                           type="button"
                           className="ij-btn primary"
+                          disabled={isRunningSql || !sqlText.trim()}
                           onClick={() => void handleRunSql()}
                         >
                           <Play size={12} aria-hidden="true" />
-                          <span>{t.storageRunSqlBtn}</span>
+                          <span>{isRunningSql ? t.storageLoading : t.storageRunSqlBtn}</span>
                         </button>
                       </div>
                     </div>
@@ -1455,7 +1536,7 @@ export const StorageInspectorApp: React.FC = () => {
                             <tr key={c.name}>
                               <td className="mono">{c.name}</td>
                               <td className="mono">{c.colType || "-"}</td>
-                              <td>{c.notNull ? "YES" : "NO"}</td>
+                              <td>{c.notNull ? t.storageYes : t.storageNo}</td>
                               <td className="mono">{c.defaultValue ?? "-"}</td>
                               <td>{c.primaryKey ? "PK" : ""}</td>
                             </tr>
@@ -1570,7 +1651,7 @@ export const StorageInspectorApp: React.FC = () => {
                                   {"{JSON}"}
                                 </button>
                               )}
-                              <span className="mono">{item.value}</span>
+                              <span className="mono">{truncatePreviewText(item.value).display}</span>
                             </td>
                           </tr>
                         ))}
@@ -1604,8 +1685,11 @@ export const StorageInspectorApp: React.FC = () => {
                   ? t.storageRowsCount(activeSqlViewResult.rows.length)
                   : activeSqlViewResult.totalRows > 0
                     ? t.storagePageInfo(
-                        pageOffset + 1,
-                        pageOffset + activeSqlViewResult.rows.length,
+                        Math.min(pageOffset + 1, activeSqlViewResult.totalRows),
+                        Math.min(
+                          pageOffset + activeSqlViewResult.rows.length,
+                          activeSqlViewResult.totalRows
+                        ),
                         activeSqlViewResult.totalRows
                       )
                     : t.storageRowsCount(0)

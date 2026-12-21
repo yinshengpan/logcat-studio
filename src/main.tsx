@@ -7,8 +7,25 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { reportFrontendError, showMainWindow } from "./api/tauri";
 import "./styles/intellij-new-ui.css";
-import App from "./App";
 
+// 首帧挂载前同步读取本地主题偏好并写入 data-theme，消除冷启亮暗闪烁
+try {
+  const raw = localStorage.getItem("logcat_studio_workspace_v1");
+  const parsed = raw ? (JSON.parse(raw) as { settings?: { themeMode?: string } }) : null;
+  const mode = parsed?.settings?.themeMode;
+  const resolved =
+    mode === "dark" || mode === "light"
+      ? mode
+      : window.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
+  document.documentElement.setAttribute("data-theme", resolved);
+} catch {
+  // 忽略本地存储读取异常
+}
+
+// 主窗口与独立存储检查器窗口均按需懒加载，避免 storage 窗口下载/解析主界面模块树
+const App = React.lazy(() => import("./App"));
 const StorageInspectorApp = React.lazy(
   () => import("./components/storage/StorageInspectorApp")
 );
@@ -119,21 +136,45 @@ class RootErrorBoundary extends React.Component<
         >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
             <h3 style={{ margin: 0 }}>Logcat Studio Render Error</h3>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              style={{
-                padding: "4px 12px",
-                borderRadius: 5,
-                border: "1px solid #43454a",
-                background: "#2b2d30",
-                color: "#bcbec4",
-                cursor: "pointer",
-                fontSize: 12,
-              }}
-            >
-              重新加载 / Reload
-            </button>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    localStorage.removeItem("logcat_studio_workspace_v1");
+                  } catch {
+                    // ignore
+                  }
+                  window.location.reload();
+                }}
+                style={{
+                  padding: "4px 12px",
+                  borderRadius: 5,
+                  border: "1px solid #6b3438",
+                  background: "#3c2326",
+                  color: "#f75464",
+                  cursor: "pointer",
+                  fontSize: 12,
+                }}
+              >
+                重置工作区并重载 / Reset Workspace
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                style={{
+                  padding: "4px 12px",
+                  borderRadius: 5,
+                  border: "1px solid #43454a",
+                  background: "#2b2d30",
+                  color: "#bcbec4",
+                  cursor: "pointer",
+                  fontSize: 12,
+                }}
+              >
+                重新加载 / Reload
+              </button>
+            </div>
           </div>
           <pre style={{ whiteSpace: "pre-wrap" }}>
             {this.state.error.message}
@@ -147,17 +188,15 @@ class RootErrorBoundary extends React.Component<
   }
 }
 
-// 初始化 React 18 根节点并启用严格模式挂载应用
+// 初始化 React 19 根节点并启用严格模式挂载应用
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <RootErrorBoundary>
-      {isStorageWindow ? (
-        <React.Suspense fallback={<div style={{ width: "100%", height: "100%", background: "var(--bg-window)" }} />}>
-          <StorageInspectorApp />
-        </React.Suspense>
-      ) : (
-        <App />
-      )}
+      <React.Suspense
+        fallback={<div style={{ width: "100%", height: "100%", background: "var(--bg-window)" }} />}
+      >
+        {isStorageWindow ? <StorageInspectorApp /> : <App />}
+      </React.Suspense>
     </RootErrorBoundary>
   </React.StrictMode>
 );

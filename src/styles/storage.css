@@ -241,10 +241,10 @@
 }
 
 .storage-tab-btn.active {
-  background: var(--bg-active-tab);
+  background: var(--bg-nav-active);
   color: var(--text-primary);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
 }
 
 .storage-subbar {

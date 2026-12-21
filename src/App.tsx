@@ -457,17 +457,23 @@ export function App() {
     setWindowTheme(settings.themeMode).catch(() => {});
   }, [settings.themeMode]);
 
-  // 等待首帧主题变量应用并完成两次绘制后显式展示主窗口，消除冷启动黑/白闪
+  // 等待首帧主题变量应用并完成绘制后显式展示主窗口（120ms 兜底防隐藏窗口 rAF 挂起）
   useEffect(() => {
+    let shown = false;
+    const reveal = () => {
+      if (shown) return;
+      shown = true;
+      showMainWindow().catch(() => {});
+    };
     let raf2 = 0;
     const raf1 = window.requestAnimationFrame(() => {
-      raf2 = window.requestAnimationFrame(() => {
-        showMainWindow().catch(() => {});
-      });
+      raf2 = window.requestAnimationFrame(reveal);
     });
+    const fallbackTimer = window.setTimeout(reveal, 120);
     return () => {
       window.cancelAnimationFrame(raf1);
       if (raf2) window.cancelAnimationFrame(raf2);
+      window.clearTimeout(fallbackTimer);
     };
   }, []);
 

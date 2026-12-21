@@ -1,7 +1,7 @@
 /**
  * @file 全局设置 - ADB、源码路径与外部工具链分区组件
  */
-import React, { useMemo } from "react";
+import React, { useMemo, useRef } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { FolderOpen, HelpCircle } from "lucide-react";
 import { AppSettings } from "../../../types";
@@ -43,28 +43,54 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
     });
   };
 
+  const pickingDialogRef = useRef(false);
+
   const browseAdb = async () => {
-    const picked = await openDialog({ multiple: false, title: t.selectAdbDialogTitle });
-    if (typeof picked === "string") {
-      setDraft((prev) => ({ ...prev, adbPath: picked }));
+    if (pickingDialogRef.current) return;
+    pickingDialogRef.current = true;
+    try {
+      const picked = await openDialog({ multiple: false, title: t.selectAdbDialogTitle });
+      if (typeof picked === "string") {
+        setDraft((prev) => ({ ...prev, adbPath: picked }));
+      }
+    } catch {
+      // 忽略取消或对话框异常
+    } finally {
+      pickingDialogRef.current = false;
     }
   };
 
   const browseMapping = async () => {
-    const picked = await openDialog({ multiple: false, title: t.selectMappingDialogTitle });
-    if (typeof picked === "string") {
-      setDraft((prev) => ({ ...prev, mappingPath: picked }));
+    if (pickingDialogRef.current) return;
+    pickingDialogRef.current = true;
+    try {
+      const picked = await openDialog({ multiple: false, title: t.selectMappingDialogTitle });
+      if (typeof picked === "string") {
+        setDraft((prev) => ({ ...prev, mappingPath: picked }));
+      }
+    } catch {
+      // 忽略取消或对话框异常
+    } finally {
+      pickingDialogRef.current = false;
     }
   };
 
   const browseProjectRoot = async () => {
-    const picked = await openDialog({
-      directory: true,
-      multiple: false,
-      title: t.selectProjectRootDialogTitle,
-    });
-    if (typeof picked === "string") {
-      setDraft((prev) => ({ ...prev, projectRoot: picked }));
+    if (pickingDialogRef.current) return;
+    pickingDialogRef.current = true;
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: t.selectProjectRootDialogTitle,
+      });
+      if (typeof picked === "string") {
+        setDraft((prev) => ({ ...prev, projectRoot: picked }));
+      }
+    } catch {
+      // 忽略取消或对话框异常
+    } finally {
+      pickingDialogRef.current = false;
     }
   };
 

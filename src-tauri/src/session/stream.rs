@@ -561,6 +561,14 @@ pub(super) fn should_accept_after_reconnect(
     let fp = entry_fingerprint(entry);
     if *skipping_dups {
         if let Some(last) = *last_seen_epoch {
+            // 若检测到大幅时钟回拨（如设备重启未 NTP 同步或模拟器恢复早期快照 >1 小时），主动退出去重避免永久丢日志
+            if last.0.saturating_sub(ts.0) > 3600 {
+                *skipping_dups = false;
+                *last_seen_epoch = Some(ts);
+                last_seen_fps.clear();
+                last_seen_fps.insert(fp);
+                return true;
+            }
             if ts < last {
                 return false;
             }
@@ -971,5 +979,38 @@ mod tests {
                 .map(|e| (e.timestamp_sec, e.timestamp_nanos)),
         );
         assert_eq!(ts2, (946_684_801, 1));
+    }
+
+    #[test]
+    fn test_reconnect_clock_rollback_exits_dedup() {
+        let mut skipping = true;
+        let mut last_ts = Some((1_700_000_000, 0));
+        let mut fps = HashSet::new();
+        let rolled_back = LogEntry {
+            id: 1,
+            entry_type: EntryType::Log,
+            timestamp_sec: 1_699_990_000,
+            timestamp_nanos: 0,
+            pid: 1,
+            tid: 1,
+            uid: None,
+            level: LogLevel::Info,
+            tag: "T".to_string(),
+            package_name: String::new(),
+            process_name: String::new(),
+            message: "after reboot".to_string(),
+            is_crash: false,
+            is_stacktrace: false,
+            line_count: 1,
+            buffer: String::new(),
+        };
+        assert!(should_accept_after_reconnect(
+            &rolled_back,
+            &mut skipping,
+            &mut last_ts,
+            &mut fps
+        ));
+        assert!(!skipping);
+        assert_eq!(last_ts, Some((1_699_990_000, 0)));
     }
 }

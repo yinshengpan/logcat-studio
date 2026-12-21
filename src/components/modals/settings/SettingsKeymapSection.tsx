@@ -185,6 +185,19 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (modalRef && !isTopMostModal(modalRef.current)) return;
+      // 若焦点已进入文本输入框（如搜索设置/搜索快捷键），退出录制并放行正常输入
+      const activeEl = document.activeElement;
+      if (
+        activeEl instanceof HTMLElement &&
+        (activeEl.tagName === "INPUT" ||
+          activeEl.tagName === "TEXTAREA" ||
+          activeEl.isContentEditable)
+      ) {
+        setRecordingAction(null);
+        setFindByShortcut(false);
+        setErrorState(null);
+        return;
+      }
       // 忽略 Windows 国际键盘 AltGr（避免把符号输入误录为 Ctrl+Alt+<Key>）
       if (typeof e.getModifierState === "function" && e.getModifierState("AltGraph")) return;
       if (e.key === "Escape" || e.code === "Escape") {
@@ -252,8 +265,25 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
       setPendingConflict(null);
     };
 
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target;
+      if (
+        target instanceof Element &&
+        target.closest(".settings-keymap-key-btn, .settings-keymap-find-btn, .settings-keymap-recording")
+      ) {
+        return;
+      }
+      setRecordingAction(null);
+      setFindByShortcut(false);
+      setErrorState(null);
+    };
+
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    window.addEventListener("mousedown", onMouseDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("mousedown", onMouseDown, true);
+    };
   }, [recordingAction, findByShortcut, t.keymapErrModifier, t.keymapErrReserved, updateActionBinding]);
 
   const filteredGroups = useMemo(() => {

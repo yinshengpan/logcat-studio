@@ -241,7 +241,7 @@
 }
 
 .log-row.bookmarked:not(.selected) {
-  background: rgba(56, 189, 248, 0.06);
+  background: color-mix(in srgb, var(--marker-bookmark) 7%, transparent);
 }
 
 /* ==========================================================================
@@ -258,8 +258,8 @@
 }
 
 [data-theme="light"] .marker-track {
-  background: #f0f2f6;
-  border-left-color: #d5d9e2;
+  background: var(--bg-banner);
+  border-left-color: var(--border-subtle);
 }
 
 /* 悬浮「回到底部 / N 条新日志」快捷胶囊按钮（紧贴标尺轨道左侧） */
@@ -550,17 +550,17 @@
 }
 
 .crash-kind-badge.java_crash {
-  background: rgba(247, 84, 100, 0.16);
+  background: color-mix(in srgb, var(--marker-error) 16%, transparent);
   color: var(--marker-error);
 }
 
 .crash-kind-badge.native_crash {
-  background: rgba(207, 102, 121, 0.2);
+  background: color-mix(in srgb, var(--marker-error) 20%, transparent);
   color: var(--marker-error);
 }
 
 .crash-kind-badge.anr {
-  background: rgba(226, 168, 59, 0.18);
+  background: color-mix(in srgb, var(--marker-warn) 18%, transparent);
   color: var(--marker-warn);
 }
 

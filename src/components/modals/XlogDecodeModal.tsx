@@ -126,6 +126,13 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
     const [decodeError, setDecodeError] = useState<string | null>(null);
     const [result, setResult] = useState<XlogDecodeResult | null>(null);
     const activeJobIdRef = useRef<string | null>(null);
+    const mountedRef = useRef(true);
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+      };
+    }, []);
 
     // 下拉选项列表（已配置 App + 内置无密钥项）
     const appOptions = useMemo(
@@ -342,6 +349,8 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
           setResult(null);
           setDecodeError(null);
         }
+      } catch (e) {
+        if (mountedRef.current) setDecodeError(String(e));
       } finally {
         pickingDialogRef.current = false;
       }
@@ -362,15 +371,26 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
           setResult(null);
           setDecodeError(null);
         }
+      } catch (e) {
+        if (mountedRef.current) setDecodeError(String(e));
       } finally {
         pickingDialogRef.current = false;
       }
     };
 
-    const canDecrypt = Boolean(scan && scan.fileCount > 0 && !scanning && !decoding);
+    const canDecrypt = Boolean(
+      scan && scan.fileCount > 0 && scan.inputPath === sourcePath.trim() && !scanning && !decoding
+    );
 
     const handleDecrypt = useCallback(async () => {
-      if (!scan || scan.fileCount === 0 || decoding || pickingDialogRef.current) return;
+      if (
+        !scan ||
+        scan.fileCount === 0 ||
+        scan.inputPath !== sourcePath.trim() ||
+        decoding ||
+        pickingDialogRef.current
+      )
+        return;
       setDecodeError(null);
 
       let privateKeyHex: string | null = null;
@@ -399,10 +419,13 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
               title: t.xlogSaveFileTitle,
               filters: [{ name: "Log File", extensions: ["log", "txt"] }],
             });
+      } catch (e) {
+        if (mountedRef.current) setDecodeError(String(e));
+        return;
       } finally {
         pickingDialogRef.current = false;
       }
-      if (typeof targetOut !== "string" || !targetOut.trim()) return;
+      if (!mountedRef.current || typeof targetOut !== "string" || !targetOut.trim()) return;
 
       const jobId = `xlog-job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       activeJobIdRef.current = jobId;
@@ -425,7 +448,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
         setDecoding(false);
         setProgress(null);
       }
-    }, [scan, decoding, selectedAppId, profiles, t, recursive]);
+    }, [scan, sourcePath, decoding, selectedAppId, profiles, t, recursive]);
 
     const handleCancelDecode = () => {
       const jobId = activeJobIdRef.current;

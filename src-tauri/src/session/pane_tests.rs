@@ -106,7 +106,6 @@ fn incremental_display_slots_match_full_rebuild() {
                 assert_eq!(inc.error_count, full.error_count, "{ctx}");
                 assert_eq!(inc.warn_count, full.warn_count, "{ctx}");
                 assert_eq!(inc.first_entry_id, full.first_entry_id, "{ctx}");
-                assert_eq!(inc.stacktrace_indices, full.stacktrace_indices, "{ctx}");
                 let ids = |r: &QueryEvalResult| r.tail_entries.iter().map(|e| e.entry.id).collect::<Vec<_>>();
                 assert_eq!(ids(&inc), ids(&full), "tail differs: {ctx}");
             }

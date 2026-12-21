@@ -161,7 +161,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   ├── DeviceExplorerDock.tsx        # 右侧停靠式设备文件浏览器面板（收起保留状态）
 │   │   ├── GlobalTooltip.tsx             # 全局自定义 Tooltip（含单测）
 │   │   ├── storage/                      # 独立「应用存储检查器」窗口（StorageInspectorApp）
-│   │   └── modals/                       # Settings（含 settings/ 6 个分区子组件，含 Keymap）、AdbTools（含 adb/ 4 个分区）、
+│   │   └── modals/                       # Settings（含 settings/ 6 个分区子组件，含 Keymap）、AdbTools（含 adb/ 3 个分区）、
 │   │                                     # PackageAliases、ModifyViews、WifiAdb、XlogDecode、Screenshot、JsonViewer、Guide、Confirm
 │   ├── utils/                            # querySyntax、keymap、foldRules、filterHistory、mappingHistory、formatters、aliases、splitTree、findHighlight、
 │   │                                     # configBackup、xlogProfiles、updateCheck、clipboard、stackLink、platform
@@ -182,9 +182,12 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   │   ├── actions.rs                # 进程调试操作（强停/重启/清数据/权限）
 │   │   │   ├── adb_tools.rs              # ADB 工具箱命令（APK/应用管理、设备概览、调试开关、代理、DeepLink）
 │   │   │   ├── device_explorer.rs        # 设备文件浏览器（懒加载树、自动 run-as 沙盒浏览、预览、拉取/上传、新建/删除）
+│   │   │   ├── storage_inspector.rs      # 独立「应用存储检查器」会话编排（SQLite / SharedPrefs / DataStore）
 │   │   │   ├── tools.rs                  # R8 Retrace、Gradle 包名探测与外部编辑器跳转
 │   │   │   └── pane_tests.rs             # 增量一致性、重连与崩溃去重单元测试
 │   │   ├── adb.rs                        # 跨平台 6 级 ADB 探测、进程表、mDNS 与设备属性解析
+│   │   ├── apk_label.rs                  # 基于 AXML/ARSC 解析的设备端应用显示名称提取
+│   │   ├── storage.rs                    # SQLite、SharedPreferences XML 与 DataStore 只读编解码器
 │   │   ├── parser.rs                     # logcat -v epoch/-v long 行解析与 Crash/ANR 识别状态机
 │   │   ├── query.rs                      # 布尔查询语法编译器与求值器
 │   │   ├── xlog.rs                       # 纯 Rust Tencent Mars Xlog 扫描与 ECDH+TEA+zlib/zstd 解密

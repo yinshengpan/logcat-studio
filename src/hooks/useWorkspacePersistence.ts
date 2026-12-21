@@ -19,7 +19,7 @@ import {
   type PaneState,
 } from "../types";
 import { MINE_ROOT_STORAGE_KEY, mergeMineAlias, shouldDetectMine } from "../utils/aliases";
-import { sanitizeImportedConfig } from "../utils/configBackup";
+import { SENSITIVE_SETTING_KEYS, sanitizeImportedConfig } from "../utils/configBackup";
 import { dedupeFoldRules } from "../utils/foldRules";
 import { mergeImportedFavorites, normalizeFilterHistory } from "../utils/filterHistory";
 import { makeLocalId as makeId } from "../utils/splitTree";
@@ -67,27 +67,63 @@ function createInitialWorkspace(): PersistedState {
                 }
               : basePane;
         }
-        const prevVer = parsed.settings?.settingsVersion ?? 1;
+        const validTabs = parsed.tabs.filter(
+          (tb) =>
+            tb &&
+            typeof tb.id === "string" &&
+            tb.root &&
+            typeof tb.activePaneId === "string" &&
+            migratedPanes[tb.activePaneId]
+        );
+        if (validTabs.length === 0) {
+          throw new Error("No valid tabs in persisted workspace");
+        }
+        const rawSettings = parsed.settings ?? ({} as Partial<AppSettings>);
+        const prevVer = rawSettings.settingsVersion ?? 1;
+        const safeBuffers = Array.isArray(rawSettings.buffers)
+          ? rawSettings.buffers.filter((b): b is string => typeof b === "string" && b.length > 0)
+          : DEFAULT_SETTINGS.buffers;
         const migratedSettings: AppSettings = {
           ...DEFAULT_SETTINGS,
-          ...parsed.settings,
+          ...rawSettings,
+          buffers: safeBuffers.length > 0 ? safeBuffers : DEFAULT_SETTINGS.buffers,
+          darkColors: {
+            ...DEFAULT_SETTINGS.darkColors,
+            ...(rawSettings.darkColors && typeof rawSettings.darkColors === "object"
+              ? rawSettings.darkColors
+              : {}),
+          },
+          lightColors: {
+            ...DEFAULT_SETTINGS.lightColors,
+            ...(rawSettings.lightColors && typeof rawSettings.lightColors === "object"
+              ? rawSettings.lightColors
+              : {}),
+          },
           clearDeviceOnClear:
-            prevVer < 2 ? true : parsed.settings?.clearDeviceOnClear ?? true,
+            prevVer < 2 ? true : rawSettings.clearDeviceOnClear ?? true,
           settingsVersion: 3,
         };
-        const rawAliases: PackageAliases = { mine: [], ...parsed.aliases };
+        const rawAliases: PackageAliases = {
+          mine: [],
+          ...(parsed.aliases && typeof parsed.aliases === "object" ? parsed.aliases : {}),
+        };
         if (prevVer < 3) {
           if (rawAliases.eu && rawAliases.eu.length === 0) delete rawAliases.eu;
           if (rawAliases.us && rawAliases.us.length === 0) delete rawAliases.us;
         }
+        const activeTabId = validTabs.some((tb) => tb.id === parsed.activeTabId)
+          ? parsed.activeTabId
+          : validTabs[0].id;
         return {
           ...parsed,
+          tabs: validTabs,
+          activeTabId,
           panes: migratedPanes,
           settings: migratedSettings,
           aliases: rawAliases,
           history: normalizeFilterHistory(parsed.history),
-          foldRules: dedupeFoldRules(parsed.foldRules || []),
-          highlightRules: parsed.highlightRules || [],
+          foldRules: dedupeFoldRules(Array.isArray(parsed.foldRules) ? parsed.foldRules : []),
+          highlightRules: Array.isArray(parsed.highlightRules) ? parsed.highlightRules : [],
         };
       }
     }
@@ -150,7 +186,13 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
   // 根据配置的源码根目录自动识别项目 applicationId，并合入 package:mine 别名
   useEffect(() => {
     const root = settings.projectRoot;
-    if (!shouldDetectMine(root, localStorage.getItem(MINE_ROOT_STORAGE_KEY))) return;
+    let storedRoot: string | null = null;
+    try {
+      storedRoot = localStorage.getItem(MINE_ROOT_STORAGE_KEY);
+    } catch {
+      return;
+    }
+    if (!shouldDetectMine(root, storedRoot)) return;
     let cancelled = false;
     detectProjectPackages(root)
       .then((ids) => {
@@ -158,7 +200,11 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
         if (ids.length > 0) {
           setAliases((prev) => mergeMineAlias(prev, ids));
         }
-        localStorage.setItem(MINE_ROOT_STORAGE_KEY, root);
+        try {
+          localStorage.setItem(MINE_ROOT_STORAGE_KEY, root);
+        } catch {
+          // 忽略受限存储异常
+        }
       })
       .catch(() => {});
     return () => {
@@ -188,16 +234,29 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
   };
   const dirtyRef = useRef(false);
 
+  const writeWorkspaceToStorage = (payload: PersistedState) => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // 若触发 QuotaExceededError，保留全部收藏并裁剪非收藏历史后重试一次
+      try {
+        const trimmed = {
+          ...payload,
+          history: payload.history.filter((h) => h.starred),
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+      } catch {
+        // 忽略受限存储写入异常
+      }
+    }
+  };
+
   // 独立生命周期刷盘：仅在窗口关闭前或 Hook 卸载时兜底写入未落盘的脏快照
   useEffect(() => {
     const flushIfDirty = () => {
       if (!dirtyRef.current) return;
       dirtyRef.current = false;
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(latestPayloadRef.current));
-      } catch {
-        // 忽略本地存储写入异常
-      }
+      writeWorkspaceToStorage(latestPayloadRef.current);
     };
     window.addEventListener("beforeunload", flushIfDirty);
     return () => {
@@ -211,11 +270,7 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
     dirtyRef.current = true;
     const timer = window.setTimeout(() => {
       dirtyRef.current = false;
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(latestPayloadRef.current));
-      } catch {
-        // 忽略本地存储写入异常
-      }
+      writeWorkspaceToStorage(latestPayloadRef.current);
     }, 400);
     return () => {
       window.clearTimeout(timer);
@@ -223,16 +278,27 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
   }, [settings, aliases, history, foldRules, highlightRules, tabs, panes, activeTabId]);
 
   const handleExportConfig = async () => {
-    const path = await saveDialog({
-      defaultPath: `logcat-studio-config-${Date.now()}.json`,
-      filters: [{ name: "JSON Config", extensions: ["json"] }],
-    });
+    let path: string | null = null;
+    try {
+      path = await saveDialog({
+        defaultPath: `logcat-studio-config-${Date.now()}.json`,
+        filters: [{ name: "JSON Config", extensions: ["json"] }],
+      });
+    } catch (e) {
+      showAppToast(tRef.current.toastActionFailed(String(e)), 3000);
+      return;
+    }
     if (!path) return;
     try {
+      // 导出时同步剥离本机敏感路径与外部命令模板，与导入白名单保持对称
+      const exportSettings: Partial<AppSettings> = { ...settings };
+      for (const k of SENSITIVE_SETTING_KEYS) {
+        delete exportSettings[k];
+      }
       const content = JSON.stringify(
         {
           version: 1,
-          settings,
+          settings: exportSettings,
           aliases,
           foldRules,
           highlightRules,

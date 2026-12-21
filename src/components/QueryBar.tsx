@@ -131,6 +131,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
   // 仅在用户真实编辑后才允许防抖/失焦自动记入历史，避免挂载或切换标签页时误刷新时间戳
   const pendingEditRef = useRef(false);
   const recordTimerRef = useRef<number | null>(null);
+  const compositionEndTimerRef = useRef<number | null>(null);
   const latestQueryRef = useRef(query);
   latestQueryRef.current = query;
   const latestQueryErrorRef = useRef(queryError);
@@ -164,9 +165,13 @@ export const QueryBar: React.FC<QueryBarProps> = ({
     }, HISTORY_RECORD_DEBOUNCE_MS);
   };
 
-  // 组件卸载时提交尚未落盘的用户编辑，避免快速切换标签页丢掉刚输入的筛选条件
+  // 组件卸载时清理输入法定时器并提交尚未落盘的用户编辑，避免快速切换标签页丢掉刚输入的筛选条件
   useEffect(() => {
     return () => {
+      if (compositionEndTimerRef.current !== null) {
+        window.clearTimeout(compositionEndTimerRef.current);
+        compositionEndTimerRef.current = null;
+      }
       commitPendingQuery();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -276,15 +281,16 @@ export const QueryBar: React.FC<QueryBarProps> = ({
 
   // 应用选中的补全建议：替换当前词法片段、计算新光标位置，并在以冒号结尾的键名后继续保持补全菜单展开以提示键值
   const applyAutocomplete = (item: AutocompleteItem) => {
+    const needsSpace =
+      !item.insertText.endsWith(":") &&
+      (item.replaceEnd >= query.length || !/\s/.test(query[item.replaceEnd]));
+    const suffix = needsSpace ? " " : "";
     const next =
       query.slice(0, item.replaceStart) +
       item.insertText +
-      (item.insertText.endsWith(":") ? "" : " ") +
+      suffix +
       query.slice(item.replaceEnd);
-    const nextCursor =
-      item.replaceStart +
-      item.insertText.length +
-      (item.insertText.endsWith(":") ? 0 : 1);
+    const nextCursor = item.replaceStart + item.insertText.length + suffix.length;
     onChangeQuery(next);
     setCursorPos(nextCursor);
     pendingEditRef.current = true;
@@ -473,7 +479,11 @@ export const QueryBar: React.FC<QueryBarProps> = ({
             isComposingRef.current = true;
           }}
           onCompositionEnd={() => {
-            window.setTimeout(() => {
+            if (compositionEndTimerRef.current !== null) {
+              window.clearTimeout(compositionEndTimerRef.current);
+            }
+            compositionEndTimerRef.current = window.setTimeout(() => {
+              compositionEndTimerRef.current = null;
               isComposingRef.current = false;
               if (pendingEditRef.current) {
                 schedulePendingRecord();

@@ -55,6 +55,7 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
   const mountedRef = useRef(true);
   const serialRef = useRef(serial);
   serialRef.current = serial;
+  const serialEpochRef = useRef(0);
   const overviewSeqRef = useRef(0);
   const isProxyEditingRef = useRef(false);
 
@@ -93,8 +94,9 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
     }
   }, [serial, onFeedback]);
 
-  // 切换设备时清空旧概览与编辑态
+  // 切换设备时递增世代号并清空旧概览与编辑态（防 A→B→A ABA 竞态）
   useEffect(() => {
+    serialEpochRef.current += 1;
     overviewSeqRef.current += 1;
     isProxyEditingRef.current = false;
     setOverview(null);
@@ -110,18 +112,22 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
   const applyToggle = async (toggle: AdbDevToggleKind, value: string, successMsg?: string) => {
     if (!serial || isUpdating !== null) return;
     const activeSerial = serial;
+    const epoch = serialEpochRef.current;
     setIsUpdating(toggle);
     try {
       await adbSetDevToggle(activeSerial, toggle, value);
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
-      if (toggle === "http_proxy") isProxyEditingRef.current = false;
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
+      if (toggle === "http_proxy") {
+        isProxyEditingRef.current = false;
+        setProxyInput(value);
+      }
       onFeedback(successMsg ?? t.adbToolsDone, false);
       await loadOverview();
     } catch (e) {
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);
     } finally {
-      if (mountedRef.current && serialRef.current === activeSerial) setIsUpdating(null);
+      if (mountedRef.current && serialEpochRef.current === epoch) setIsUpdating(null);
     }
   };
 
@@ -419,7 +425,6 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
             className="ij-btn"
             disabled={isUpdating !== null || !activeProxy}
             onClick={() => {
-              setProxyInput("");
               void applyToggle("http_proxy", "", t.adbToolsProxyUpdated(""));
             }}
           >

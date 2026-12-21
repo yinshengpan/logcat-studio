@@ -626,69 +626,62 @@ pub(super) fn select_ascii_pull_temp_dir() -> PathBuf {
         .clone()
 }
 
-/// 在应用退出时同步清理所有活跃录屏会话：发送 SIGINT、杀子进程、还原 `show_touches` 并删除临时 MP4。
-pub fn cleanup_screen_records_on_exit(state: &AppState) {
-    let sessions: Vec<(String, Arc<Mutex<ScreenRecordSession>>)> = match state.screen_records.try_lock() {
-        Ok(mut recs) => recs.drain().collect(),
-        Err(_) => return,
+/// 在应用退出时异步清理所有活跃录屏会话：发送 SIGINT、杀子进程、还原 `show_touches` 并删除临时 MP4。
+pub async fn cleanup_screen_records_async(state: &AppState) {
+    let sessions: Vec<(String, Arc<Mutex<ScreenRecordSession>>)> = {
+        let mut recs = state.screen_records.lock().await;
+        recs.drain().collect()
     };
     if sessions.is_empty() {
         return;
     }
-    // 优先读取已解析缓存，避免退出路径重新扫描文件系统
     let adb = state
         .resolved_adb_cache
-        .try_read()
-        .ok()
-        .and_then(|g| g.as_ref().map(|r| r.path.clone()))
-        .or_else(|| {
-            let custom = state
-                .custom_adb_path
-                .try_read()
-                .ok()
-                .and_then(|g| g.clone());
-            let resource_dir = state
-                .resource_dir
-                .try_read()
-                .ok()
-                .and_then(|g| g.clone());
-            resolve_adb_path_with_resource(custom.as_deref(), resource_dir.as_deref())
-        });
-
-    let mut had_active_child = false;
-    let mut remote_cleanups: Vec<(String, String)> = Vec::new();
+        .read()
+        .await
+        .as_ref()
+        .map(|r| r.path.clone());
+    let mut locked = Vec::new();
     for (serial, session_arc) in sessions {
-        let Ok(mut session) = session_arc.try_lock() else {
-            continue;
-        };
-        if let Some(mut child) = session.child.take() {
-            had_active_child = true;
-            if let Some(ref adb_path) = adb {
-                let pid = session.remote_pid.load(std::sync::atomic::Ordering::Acquire);
-                let sig_cmd = build_sigint_shell_cmd(pid);
-                let _ = run_adb_sync(adb_path, &["-s", &serial, "shell", &sig_cmd]);
+        let mut session = session_arc.lock().await;
+        let child = session.child.take();
+        let pid = session.remote_pid.load(std::sync::atomic::Ordering::Acquire);
+        let orig = session.restore_show_touches.take();
+        let remote_path = session.remote_path.clone();
+        locked.push((serial, child, pid, orig, remote_path));
+    }
+    let _ = tokio::task::spawn_blocking(move || {
+        let mut had_active_child = false;
+        let mut remote_cleanups = Vec::new();
+        for (serial, child_opt, pid, orig_opt, remote_path) in locked {
+            if let Some(mut child) = child_opt {
+                had_active_child = true;
+                if let Some(ref adb_path) = adb {
+                    let sig_cmd = build_sigint_shell_cmd(pid);
+                    let _ = run_adb_sync(adb_path, &["-s", &serial, "shell", &sig_cmd]);
+                }
+                let _ = child.start_kill();
             }
-            let _ = child.start_kill();
+            if let Some(orig) = orig_opt
+                && let Some(ref adb_path) = adb
+            {
+                let _ = run_adb_sync(
+                    adb_path,
+                    &["-s", &serial, "shell", "settings", "put", "system", "show_touches", &orig],
+                );
+            }
+            remote_cleanups.push((serial, remote_path));
         }
-        if let Some(orig) = session.restore_show_touches.take()
-            && let Some(ref adb_path) = adb
-        {
-            let _ = run_adb_sync(
-                adb_path,
-                &["-s", &serial, "shell", "settings", "put", "system", "show_touches", &orig],
-            );
+        if let Some(ref adb_path) = adb {
+            if had_active_child {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            for (serial, remote_path) in remote_cleanups {
+                let _ = run_adb_sync(adb_path, &["-s", &serial, "shell", "rm", "-f", &remote_path]);
+            }
         }
-        remote_cleanups.push((serial, session.remote_path.clone()));
-    }
-
-    if let Some(ref adb_path) = adb {
-        if had_active_child {
-            std::thread::sleep(Duration::from_millis(300));
-        }
-        for (serial, remote_path) in remote_cleanups {
-            let _ = run_adb_sync(adb_path, &["-s", &serial, "shell", "rm", "-f", &remote_path]);
-        }
-    }
+    })
+    .await;
 }
 
 /// 单调递增的录屏文件名序号，防止同一毫秒内重复启动撞名。

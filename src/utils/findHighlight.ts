@@ -10,10 +10,12 @@ export interface HighlightSegment {
   matched: boolean;
 }
 
+const compiledHighlightRegexCache = new WeakMap<RegExp, RegExp>();
+
 /**
- * 按给定的全局正则切分文本为「普通 / 命中」片段序列。
+ * 按给定的全局正则切分文本为「普通 / 命中」片段序列（复用预编译全局正则并重置 `lastIndex = 0`）。
  * @param input 待切分的原文
- * @param regex 已编译的正则（会自动复制并确保包含 `g` 标志，不修改入参 `lastIndex`）
+ * @param regex 已编译的正则（不修改入参 `lastIndex`）
  * @param maxMatches 单行最大高亮匹配次数（默认 200，防止极端零宽/密集模式冻结渲染）
  */
 export function splitHighlightMatches(
@@ -24,8 +26,13 @@ export function splitHighlightMatches(
   if (!input || !regex) {
     return input ? [{ text: input, matched: false }] : [];
   }
-  const flags = regex.flags.includes("g") ? regex.flags : `${regex.flags}g`;
-  const re = new RegExp(regex.source, flags);
+  let re = compiledHighlightRegexCache.get(regex);
+  if (!re) {
+    const flags = regex.flags.includes("g") ? regex.flags : `${regex.flags}g`;
+    re = new RegExp(regex.source, flags);
+    compiledHighlightRegexCache.set(regex, re);
+  }
+  re.lastIndex = 0;
 
   const segments: HighlightSegment[] = [];
   let cursor = 0;

@@ -39,65 +39,177 @@ export function usePaneSearch({
   const [activeFindPos, setActiveFindPos] = useState(-1);
   const [findError, setFindError] = useState<string | null>(null);
   const lastFindSpecRef = useRef("");
+  const specSeqRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const pendingRerunRef = useRef(false);
+  const lastCompletedAtRef = useRef(0);
+  const specDebounceTimerRef = useRef<number | null>(null);
+  const throttleTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
   const findInputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (specDebounceTimerRef.current !== null) {
+        window.clearTimeout(specDebounceTimerRef.current);
+        specDebounceTimerRef.current = null;
+      }
+      if (throttleTimerRef.current !== null) {
+        window.clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
+      }
+      specSeqRef.current += 1;
+    };
+  }, []);
+
   const resetFindResults = useCallback(() => {
+    if (specDebounceTimerRef.current !== null) {
+      window.clearTimeout(specDebounceTimerRef.current);
+      specDebounceTimerRef.current = null;
+    }
+    if (throttleTimerRef.current !== null) {
+      window.clearTimeout(throttleTimerRef.current);
+      throttleTimerRef.current = null;
+    }
+    specSeqRef.current += 1;
+    inFlightRef.current = false;
+    pendingRerunRef.current = false;
     setFindHits([]);
     setActiveFindPos(-1);
     setFindError(null);
     lastFindSpecRef.current = "";
   }, []);
 
-  // 执行页内查找（Cmd/Ctrl+F）：仅在查找参数本身变化时重置光标并跳至首条匹配
-  useEffect(() => {
-    if (!findOpen || !findQuery || !streamKey) {
-      setFindHits([]);
-      setActiveFindPos(-1);
-      setFindError(null);
-      lastFindSpecRef.current = "";
+  const onScrollToIndexRef = useRef(onScrollToIndex);
+  onScrollToIndexRef.current = onScrollToIndex;
+  const latestParamsRef = useRef({
+    paneId,
+    streamKey,
+    findQuery,
+    findRegex,
+    findCaseSensitive,
+  });
+  latestParamsRef.current = {
+    paneId,
+    streamKey,
+    findQuery,
+    findRegex,
+    findCaseSensitive,
+  };
+
+  const runFindRef = useRef<(spec: string, isSpecChange: boolean) => void>(() => {});
+  runFindRef.current = (spec: string, isSpecChange: boolean) => {
+    if (!mountedRef.current) return;
+    if (inFlightRef.current && !isSpecChange) {
+      pendingRerunRef.current = true;
       return;
     }
-    let cancelled = false;
-    const spec = `${streamKey}|${findQuery}|${findRegex}|${findCaseSensitive}`;
-    const specChanged = spec !== lastFindSpecRef.current;
-    const timer = window.setTimeout(() => {
-      findInPane({
-        paneId,
-        streamKey,
-        pattern: findQuery,
-        isRegex: findRegex,
-        caseSensitive: findCaseSensitive,
-      })
-        .then((hits) => {
-          if (cancelled) return;
-          setFindError(null);
-          setFindHits(hits);
-          if (specChanged) {
-            lastFindSpecRef.current = spec;
-            setActiveFindPos(hits.length > 0 ? 0 : -1);
-            if (hits.length > 0) {
-              onScrollToIndex({ index: hits[0], nonce: Date.now() });
-            }
-          } else {
-            setActiveFindPos((pos) => {
-              if (hits.length === 0) return -1;
-              if (pos < 0) return 0;
-              return Math.min(pos, hits.length - 1);
-            });
+    const seq = isSpecChange ? ++specSeqRef.current : specSeqRef.current;
+    inFlightRef.current = true;
+    pendingRerunRef.current = false;
+    const p = latestParamsRef.current;
+    findInPane({
+      paneId: p.paneId,
+      streamKey: p.streamKey,
+      pattern: p.findQuery,
+      isRegex: p.findRegex,
+      caseSensitive: p.findCaseSensitive,
+    })
+      .then((hits) => {
+        if (!mountedRef.current || specSeqRef.current !== seq) return;
+        setFindError(null);
+        setFindHits(hits);
+        if (isSpecChange) {
+          lastFindSpecRef.current = spec;
+          setActiveFindPos(hits.length > 0 ? 0 : -1);
+          if (hits.length > 0) {
+            onScrollToIndexRef.current({ index: hits[0], nonce: Date.now() });
           }
-        })
-        .catch((err) => {
-          if (cancelled) return;
-          setFindHits([]);
-          setActiveFindPos(-1);
-          setFindError(String(err));
-        });
-    }, 100);
+        } else {
+          setActiveFindPos((pos) => {
+            if (hits.length === 0) return -1;
+            if (pos < 0) return 0;
+            return Math.min(pos, hits.length - 1);
+          });
+        }
+      })
+      .catch((err) => {
+        if (!mountedRef.current || specSeqRef.current !== seq) return;
+        setFindHits([]);
+        setActiveFindPos(-1);
+        setFindError(String(err));
+      })
+      .finally(() => {
+        if (!mountedRef.current || specSeqRef.current !== seq) return;
+        inFlightRef.current = false;
+        lastCompletedAtRef.current = Date.now();
+        if (pendingRerunRef.current) {
+          pendingRerunRef.current = false;
+          if (throttleTimerRef.current !== null) {
+            window.clearTimeout(throttleTimerRef.current);
+          }
+          throttleTimerRef.current = window.setTimeout(() => {
+            throttleTimerRef.current = null;
+            runFindRef.current(spec, false);
+          }, 150);
+        }
+      });
+  };
+
+  // 查找参数变化：短防抖 80ms 并递增代次取消旧条件请求
+  useEffect(() => {
+    if (!findOpen || !findQuery || !streamKey) {
+      resetFindResults();
+      return;
+    }
+    const spec = `${streamKey}|${findQuery}|${findRegex}|${findCaseSensitive}`;
+    if (specDebounceTimerRef.current !== null) {
+      window.clearTimeout(specDebounceTimerRef.current);
+      specDebounceTimerRef.current = null;
+    }
+    if (throttleTimerRef.current !== null) {
+      window.clearTimeout(throttleTimerRef.current);
+      throttleTimerRef.current = null;
+    }
+    // 条件变更立即递增代次，丢弃上一条件的在途响应
+    specSeqRef.current += 1;
+    inFlightRef.current = false;
+    pendingRerunRef.current = false;
+    specDebounceTimerRef.current = window.setTimeout(() => {
+      specDebounceTimerRef.current = null;
+      runFindRef.current(spec, true);
+    }, 80);
     return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
+      if (specDebounceTimerRef.current !== null) {
+        window.clearTimeout(specDebounceTimerRef.current);
+        specDebounceTimerRef.current = null;
+      }
     };
-  }, [paneId, findOpen, findQuery, findRegex, findCaseSensitive, evalVersion, streamKey, onScrollToIndex]);
+  }, [paneId, findOpen, findQuery, findRegex, findCaseSensitive, streamKey, resetFindResults]);
+
+  // 实时日志刷新：仅做单飞合并与 150ms 节流，不取消同条件的在途 findInPane 请求
+  useEffect(() => {
+    if (!findOpen || !findQuery || !streamKey) return;
+    const spec = `${streamKey}|${findQuery}|${findRegex}|${findCaseSensitive}`;
+    if (lastFindSpecRef.current !== spec) return;
+    if (inFlightRef.current) {
+      pendingRerunRef.current = true;
+      return;
+    }
+    const elapsed = Date.now() - lastCompletedAtRef.current;
+    if (elapsed >= 150) {
+      runFindRef.current(spec, false);
+    } else if (throttleTimerRef.current === null) {
+      throttleTimerRef.current = window.setTimeout(() => {
+        throttleTimerRef.current = null;
+        if (lastFindSpecRef.current === spec) {
+          runFindRef.current(spec, false);
+        }
+      }, 150 - elapsed);
+    }
+  }, [evalVersion, findOpen, findQuery, findRegex, findCaseSensitive, streamKey]);
 
   // 打开页内查找栏时自动将焦点移入输入框
   useEffect(() => {

@@ -1287,9 +1287,11 @@ pub async fn adb_set_dev_toggle(
                 }
                 Ok(())
             } else {
+                let quoted_proxy = shell_single_quote(trimmed);
+                let put_cmd = format!("settings put global http_proxy {quoted_proxy}");
                 run_adb_capture_timeout(
                     &adb,
-                    &["-s", &serial, "shell", "settings", "put", "global", "http_proxy", trimmed],
+                    &["-s", &serial, "shell", &put_cmd],
                     Duration::from_secs(10),
                 )
                 .await?;

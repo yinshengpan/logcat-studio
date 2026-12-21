@@ -410,10 +410,10 @@ body.resizing-explorer-dock * {
   gap: 6px;
   padding: 4px 10px;
   border-radius: 5px;
-  background: #362428;
+  background: var(--error-surface);
   border: 1px solid var(--border-error);
   box-shadow: var(--shadow-popup);
-  color: #ff808b;
+  color: var(--error-text);
   font-size: 11.5px;
   line-height: 1.35;
   pointer-events: none;
@@ -423,12 +423,6 @@ body.resizing-explorer-dock * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-[data-theme="light"] .query-error-banner {
-  background: #fff0f1;
-  border-color: var(--border-error);
-  color: #b91c2c;
 }
 
 .query-editor-wrap {
@@ -753,12 +747,12 @@ body.resizing-explorer-dock * {
   background: var(--accent-hover);
 }
 .ij-btn.danger {
-  background: #c93b48;
-  border-color: #c93b48;
+  background: var(--danger-bg);
+  border-color: var(--danger-bg);
   color: #ffffff;
 }
 .ij-btn.danger:hover {
-  background: #dc4654;
+  background: var(--danger-hover);
 }
 
 .ij-btn:disabled {

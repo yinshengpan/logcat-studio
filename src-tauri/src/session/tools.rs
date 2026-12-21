@@ -145,58 +145,69 @@ pub async fn dispose_panes(
     Ok(())
 }
 
-/// 判断程序名是否为禁止直接作为外部编辑器模板拉起的通用脚本/Shell 解释器。
+/// 判断程序名是否为禁止直接作为外部编辑器模板拉起的通用脚本/Shell 解释器或系统代理。
 pub(super) fn is_blocked_editor_shell(program: &str) -> bool {
     let base = std::path::Path::new(program)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or(program)
+        .trim_end_matches(['.', ' '])
         .to_ascii_lowercase();
+    let stem = base.strip_suffix(".exe").unwrap_or(&base);
+    // 拦截版本化脚本解释器（如 python3.12 / perl5.34 / ruby3.3 / php8.2）
+    if ["python", "perl", "ruby", "php"].iter().any(|prefix| {
+        if let Some(rest) = stem.strip_prefix(prefix) {
+            !rest.is_empty()
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b == b'.' || b == b'w')
+        } else {
+            false
+        }
+    }) {
+        return true;
+    }
     matches!(
-        base.as_str(),
-        "sh" | "sh.exe"
-            | "bash"
-            | "bash.exe"
+        stem,
+        "sh" | "bash"
             | "zsh"
-            | "zsh.exe"
             | "fish"
             | "dash"
             | "ksh"
             | "csh"
             | "cmd"
-            | "cmd.exe"
             | "powershell"
-            | "powershell.exe"
+            | "powershell_ise"
             | "pwsh"
-            | "pwsh.exe"
             | "osascript"
             | "wscript"
-            | "wscript.exe"
             | "cscript"
-            | "cscript.exe"
             | "mshta"
-            | "mshta.exe"
             | "python"
-            | "python3"
-            | "python.exe"
-            | "python3.exe"
-            | "pythonw.exe"
+            | "pythonw"
             | "py"
-            | "py.exe"
+            | "pyw"
             | "node"
-            | "node.exe"
+            | "deno"
+            | "bun"
             | "perl"
-            | "perl.exe"
             | "ruby"
-            | "ruby.exe"
+            | "php"
+            | "lua"
+            | "awk"
+            | "gawk"
             | "env"
+            | "nohup"
+            | "xargs"
             | "open"
+            | "xdg-open"
             | "rundll32"
-            | "rundll32.exe"
             | "regsvr32"
-            | "regsvr32.exe"
-            | "explorer.exe"
-            | "wsl.exe"
+            | "explorer"
+            | "wsl"
+            | "wt"
+            | "conhost"
+            | "forfiles"
     )
 }
 
@@ -424,6 +435,16 @@ pub async fn open_in_external_editor(
     let (launch_prog, launch_args) = resolve_editor_command(&program, &args);
     if is_blocked_editor_shell(&launch_prog) {
         return Err(format!("Refusing to launch shell interpreter as editor: {launch_prog}"));
+    }
+    // 拒绝直接执行工程根目录内的脚本或可执行文件，防止恶意工程配置借编辑器模板越权执行
+    if let Some(root_str) = project_root.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && let Ok(canon_root) = std::fs::canonicalize(root_str)
+        && let Ok(canon_prog) = std::fs::canonicalize(&launch_prog)
+        && canon_prog.starts_with(&canon_root)
+    {
+        return Err(format!(
+            "Refusing to execute file inside project root as editor: {launch_prog}"
+        ));
     }
 
     #[cfg(target_os = "windows")]
@@ -698,7 +719,14 @@ mod tests {
         assert!(build_windows_cmd_raw_arg("code.cmd", &["foo\nbar".to_string()]).is_err());
         assert!(is_blocked_editor_shell("sh"));
         assert!(is_blocked_editor_shell("powershell.exe"));
+        assert!(is_blocked_editor_shell("cmd.exe."));
+        assert!(is_blocked_editor_shell("cmd.exe "));
         assert!(is_blocked_editor_shell("python3"));
+        assert!(is_blocked_editor_shell("python3.12"));
+        assert!(is_blocked_editor_shell("perl5.34"));
+        assert!(is_blocked_editor_shell("xdg-open"));
+        assert!(is_blocked_editor_shell("deno"));
+        assert!(is_blocked_editor_shell("bun"));
         assert!(is_blocked_editor_shell("node"));
         assert!(is_blocked_editor_shell("open"));
         assert!(is_blocked_editor_shell("wsl.exe"));

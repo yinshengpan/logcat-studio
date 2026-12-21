@@ -13,21 +13,6 @@ pub struct AdbStatusPayload {
     pub source: Option<AdbSource>,
 }
 
-/// 查询当前解析到的 ADB 可执行文件路径与来源分类；未找到时字段均为 `null`。
-#[tauri::command]
-pub async fn get_adb_status(state: tauri::State<'_, AppState>) -> Result<AdbStatusPayload, String> {
-    match state.get_adb_info().await {
-        Some(info) => Ok(AdbStatusPayload {
-            path: Some(info.path.to_string_lossy().to_string()),
-            source: Some(info.source),
-        }),
-        None => Ok(AdbStatusPayload {
-            path: None,
-            source: None,
-        }),
-    }
-}
-
 /// 从 `live:<serial>:<b1,b2,...>` 格式的实时流键解析出设备序列号与缓冲区列表。
 ///
 /// 使用 `rsplit_once(':')` 分隔缓冲区后缀，以正确兼容含冒号的无线 ADB 序列号（如 `192.168.1.5:5555`）。

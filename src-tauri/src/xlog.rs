@@ -837,6 +837,9 @@ pub async fn decode_xlog_files(
                 },
             );
             let meta = fs::metadata(&src).map_err(|e| format!("Failed to stat source file: {e}"))?;
+            if !meta.is_file() {
+                return Err("Source xlog path is not a regular file".to_string());
+            }
             if meta.len() > MAX_XLOG_SOURCE_FILE_BYTES {
                 return Err("Source xlog file is too large (> 256 MB)".to_string());
             }
@@ -942,6 +945,9 @@ pub async fn decode_xlog_files(
 
             let res = (|| -> Result<(String, usize), String> {
                 let meta = fs::metadata(file_path).map_err(|e| format!("Stat failed: {e}"))?;
+                if !meta.is_file() {
+                    return Err("Not a regular file".to_string());
+                }
                 if meta.len() > MAX_XLOG_SOURCE_FILE_BYTES {
                     return Err("Source xlog file is too large (> 256 MB)".to_string());
                 }

@@ -38,21 +38,28 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
   useFocusTrap(cardRef, true, { onEscape: onClose });
-  // 操作结果提示文本（如“已复制图片”或异常报错信息）
-  const [notice, setNotice] = useState("");
+  // 操作结果提示文本与错误标识（区分强调色成功与错误色失败）
+  const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
 
   // 调用 Rust 后端将 Base64 PNG 解码并写入系统原生剪贴板，绕过 WebView 剪贴板权限与图片格式限制
   const copyImage = async () => {
+    if (busy) return;
+    setBusy(true);
     try {
       await copyBase64PngToClipboard(dataUrl);
-      setNotice(t.copiedImageNotice);
+      setNotice({ text: t.copiedImageNotice, isError: false });
     } catch (e) {
-      setNotice(String(e));
+      setNotice({ text: String(e), isError: true });
+    } finally {
+      setBusy(false);
     }
   };
 
   // 打开系统原生保存对话框并由后端写入 PNG 文件
   const savePng = async () => {
+    if (busy) return;
+    setBusy(true);
     try {
       const path = await saveDialog({
         defaultPath: `screenshot-${Date.now()}.png`,
@@ -60,10 +67,12 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
       });
       if (path) {
         await saveBase64Png(dataUrl, path);
-        setNotice(t.savedPngNotice);
+        setNotice({ text: t.savedPngNotice, isError: false });
       }
     } catch (e) {
-      setNotice(String(e));
+      setNotice({ text: String(e), isError: true });
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -96,7 +105,7 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
         <div className="modal-body" style={{ alignItems: "center" }}>
           <img
             src={dataUrl}
-            alt="Device Screenshot"
+            alt={t.screenshotAlt}
             style={{
               maxHeight: "62vh",
               maxWidth: "100%",
@@ -104,14 +113,24 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
               border: "1px solid var(--border-subtle)",
             }}
           />
-          {notice && <span style={{ color: "var(--accent)", fontSize: 12 }}>{notice}</span>}
+          {notice && (
+            <span
+              role={notice.isError ? "alert" : "status"}
+              style={{
+                color: notice.isError ? "var(--marker-error)" : "var(--accent)",
+                fontSize: 12,
+              }}
+            >
+              {notice.text}
+            </span>
+          )}
         </div>
         {/* 底部操作区：复制到剪贴板、保存 PNG */}
         <div className="modal-footer">
-          <button type="button" className="ij-btn" onClick={copyImage}>
+          <button type="button" className="ij-btn" disabled={busy} onClick={copyImage}>
             <Copy size={13} aria-hidden="true" /> {t.copyClipboard}
           </button>
-          <button type="button" className="ij-btn primary" onClick={savePng}>
+          <button type="button" className="ij-btn primary" disabled={busy} onClick={savePng}>
             <Download size={13} aria-hidden="true" /> {t.savePng}
           </button>
         </div>

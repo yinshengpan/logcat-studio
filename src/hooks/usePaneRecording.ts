@@ -42,11 +42,14 @@ export function usePaneRecording({
   const [isStartingRecord, setIsStartingRecord] = useState(false);
   const [isStoppingRecord, setIsStoppingRecord] = useState(false);
   const startingRecordRef = useRef(false);
+  const stoppingRecordRef = useRef(false);
   const mountedRef = useRef(true);
   const deviceSerialRef = useRef(deviceSerial);
   deviceSerialRef.current = deviceSerial;
   const isLiveOnlineRef = useRef(isLiveDeviceOnline);
   isLiveOnlineRef.current = isLiveDeviceOnline;
+  const onRecordingStatusChangeRef = useRef(onRecordingStatusChange);
+  onRecordingStatusChangeRef.current = onRecordingStatusChange;
   const recordingSerialRef = useRef<string | null>(null);
   const [recordElapsedSec, setRecordElapsedSec] = useState(0);
   const [recordLimitWarned, setRecordLimitWarned] = useState(false);
@@ -91,9 +94,10 @@ export function usePaneRecording({
       if (recSerial) {
         recordingSerialRef.current = null;
         stopScreenRecord(recSerial, null).catch(() => {});
+        onRecordingStatusChangeRef.current?.(paneId, null);
       }
     };
-  }, []);
+  }, [paneId]);
 
   // 录屏期间每秒更新计时器
   useEffect(() => {
@@ -128,7 +132,7 @@ export function usePaneRecording({
 
   /** 开始或停止设备屏幕录制：停止时先终止设备端 screenrecord 并还原触摸点，再弹保存对话框 */
   const handleToggleRecord = async () => {
-    if (isStoppingRecord || startingRecordRef.current) return;
+    if (isStoppingRecord || startingRecordRef.current || stoppingRecordRef.current) return;
     if (!isRecording) {
       if (!isLiveDeviceOnline || !deviceSerial) return;
       const capturedSerial = deviceSerial;
@@ -164,6 +168,8 @@ export function usePaneRecording({
       }
     } else {
       const serial = recordingSerialRef.current || deviceSerial;
+      if (!serial) return;
+      stoppingRecordRef.current = true;
       recordingSerialRef.current = null;
       setIsRecording(false);
       setIsStoppingRecord(true);
@@ -175,14 +181,19 @@ export function usePaneRecording({
           filters: [{ name: "MP4 Video", extensions: ["mp4"] }],
         });
         await stopScreenRecord(serial, savePath || null);
-        if (savePath) {
+        if (savePath && mountedRef.current) {
           showPaneToastRef.current(t.toastRecordingSaved);
         }
       } catch (e) {
         await stopScreenRecord(serial, null).catch(() => {});
-        showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixSaveRecording}: ${e}`));
+        if (mountedRef.current) {
+          showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixSaveRecording}: ${e}`));
+        }
       } finally {
-        setIsStoppingRecord(false);
+        stoppingRecordRef.current = false;
+        if (mountedRef.current) {
+          setIsStoppingRecord(false);
+        }
       }
     }
   };

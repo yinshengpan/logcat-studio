@@ -93,6 +93,16 @@ describe("sanitizeImportedConfig", () => {
     ]);
   });
 
+  it("rejects prototype pollution keys in aliases and validates color scheme hex values", () => {
+    const polluted = JSON.parse(
+      '{"aliases":{"__proto__":["com.evil"],"constructor":["com.evil"],"toString":["com.evil"],"safe":["com.ok"]},"settings":{"darkColors":{"VERBOSE":{"fg":"javascript:alert(1)","badgeBg":"#111","badgeFg":"#fff"},"DEBUG":{"fg":"#222","badgeBg":"#111","badgeFg":"#fff"},"INFO":{"fg":"#333","badgeBg":"#111","badgeFg":"#fff"},"WARN":{"fg":"#444","badgeBg":"#111","badgeFg":"#fff"},"ERROR":{"fg":"#555","badgeBg":"#111","badgeFg":"#fff"},"ASSERT":{"fg":"#666","badgeBg":"#111","badgeFg":"#fff"}}}}'
+    );
+    const out = sanitizeImportedConfig(polluted);
+    expect(out.aliases).toEqual({ safe: ["com.ok"] });
+    expect(Object.getPrototypeOf(out.aliases)).toBe(Object.prototype);
+    expect(out.settings?.darkColors).toBeUndefined();
+  });
+
   it("rejects non-object roots", () => {
     expect(() => sanitizeImportedConfig(null)).toThrow();
     expect(() => sanitizeImportedConfig([])).toThrow();

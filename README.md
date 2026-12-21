@@ -161,7 +161,7 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   ├── DeviceExplorerDock.tsx        # Docked right-side Device Explorer panel (keeps tree state across toggles)
 │   │   ├── GlobalTooltip.tsx             # Global custom tooltip (with tests)
 │   │   ├── storage/                      # Standalone App Storage Inspector window (StorageInspectorApp)
-│   │   └── modals/                       # Settings (+ settings/ 6 section components incl. Keymap), AdbTools (+ adb/ 4 sections),
+│   │   └── modals/                       # Settings (+ settings/ 6 section components incl. Keymap), AdbTools (+ adb/ 3 sections),
 │   │                                     # PackageAliases, ModifyViews, WifiAdb, XlogDecode, Screenshot, JsonViewer, Guide, Confirm
 │   ├── utils/                            # querySyntax, keymap, foldRules, filterHistory, mappingHistory, formatters, aliases, splitTree, findHighlight,
 │   │                                     # configBackup, xlogProfiles, updateCheck, clipboard, stackLink, platform
@@ -186,6 +186,8 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   │   ├── tools.rs                  # R8 Retrace, Gradle package detection, external editor jump
 │   │   │   └── pane_tests.rs             # Incremental consistency, reconnect and crash de-dup tests
 │   │   ├── adb.rs                        # Cross-platform 6-level ADB discovery, process table, mDNS, device props
+│   │   ├── apk_label.rs                  # On-device APK label extraction via AXML/ARSC parser
+│   │   ├── storage.rs                    # Read-only SQLite, SharedPreferences XML and DataStore codecs
 │   │   ├── parser.rs                     # logcat -v epoch/-v long parsing and Crash/ANR state machine
 │   │   ├── query.rs                      # Boolean query compiler and evaluator
 │   │   ├── xlog.rs                       # Pure-Rust Tencent Mars Xlog scanning and ECDH+TEA+zlib/zstd decryption

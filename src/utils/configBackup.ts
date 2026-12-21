@@ -19,6 +19,23 @@ import { normalizeShortcutString, SHORTCUT_ACTION_IDS } from "./keymap";
 const LOG_LEVELS: LogLevel[] = ["VERBOSE", "DEBUG", "INFO", "WARN", "ERROR", "ASSERT"];
 const VALID_BUFFERS = new Set(["main", "system", "crash", "events", "radio"]);
 const VALID_RULE_KINDS = new Set(["tag", "message_contains", "regex"]);
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+const FORBIDDEN_ALIAS_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  "toString",
+  "valueOf",
+  "hasOwnProperty",
+]);
+
+/** 涉及本机环境路径或可执行命令模板的敏感设置字段，导出与导入均统一剥离 */
+export const SENSITIVE_SETTING_KEYS = [
+  "adbPath",
+  "projectRoot",
+  "mappingPath",
+  "externalEditorCmd",
+] as const;
 
 export interface SanitizedConfigImport {
   settings?: Partial<AppSettings>;
@@ -33,17 +50,29 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-function isValidColorScheme(v: unknown): v is LogColorScheme {
-  if (!isRecord(v)) return false;
-  return LOG_LEVELS.every((lvl) => {
+function sanitizeColorScheme(v: unknown): LogColorScheme | null {
+  if (!isRecord(v)) return null;
+  const clean = {} as LogColorScheme;
+  for (const lvl of LOG_LEVELS) {
     const item = v[lvl];
-    return (
-      isRecord(item) &&
-      typeof item.fg === "string" &&
-      typeof item.badgeBg === "string" &&
-      typeof item.badgeFg === "string"
-    );
-  });
+    if (
+      !isRecord(item) ||
+      typeof item.fg !== "string" ||
+      !HEX_COLOR_RE.test(item.fg) ||
+      typeof item.badgeBg !== "string" ||
+      !HEX_COLOR_RE.test(item.badgeBg) ||
+      typeof item.badgeFg !== "string" ||
+      !HEX_COLOR_RE.test(item.badgeFg)
+    ) {
+      return null;
+    }
+    clean[lvl] = {
+      fg: item.fg,
+      badgeBg: item.badgeBg,
+      badgeFg: item.badgeFg,
+    };
+  }
+  return clean;
 }
 
 function sanitizeRuleBase(
@@ -76,7 +105,7 @@ export function sanitizeImportedConfig(raw: unknown): SanitizedConfigImport {
     const s = raw.settings;
     const clean: Partial<AppSettings> = {};
     // 显式剥离本机路径与可执行命令模板，防止导入不可信 JSON 触发任意命令执行或覆写本机环境
-    for (const sensitiveKey of ["adbPath", "projectRoot", "mappingPath", "externalEditorCmd"]) {
+    for (const sensitiveKey of SENSITIVE_SETTING_KEYS) {
       if (sensitiveKey in s && typeof s[sensitiveKey] === "string" && s[sensitiveKey].trim()) {
         result.skippedSensitiveKeys.push(sensitiveKey);
       }
@@ -117,8 +146,10 @@ export function sanitizeImportedConfig(raw: unknown): SanitizedConfigImport {
     if (typeof s.recordShowTouches === "boolean") {
       clean.recordShowTouches = s.recordShowTouches;
     }
-    if (isValidColorScheme(s.darkColors)) clean.darkColors = s.darkColors;
-    if (isValidColorScheme(s.lightColors)) clean.lightColors = s.lightColors;
+    const cleanDark = sanitizeColorScheme(s.darkColors);
+    if (cleanDark) clean.darkColors = cleanDark;
+    const cleanLight = sanitizeColorScheme(s.lightColors);
+    if (cleanLight) clean.lightColors = cleanLight;
     if (isRecord(s.keymap)) {
       const validIds = new Set<string>(SHORTCUT_ACTION_IDS);
       const cleanKeymap: KeymapOverrides = {};
@@ -142,7 +173,7 @@ export function sanitizeImportedConfig(raw: unknown): SanitizedConfigImport {
   if (isRecord(raw.aliases)) {
     const cleanAliases: PackageAliases = {};
     for (const [k, v] of Object.entries(raw.aliases)) {
-      if (!/^[a-zA-Z0-9_-]+$/.test(k) || !Array.isArray(v)) continue;
+      if (FORBIDDEN_ALIAS_KEYS.has(k) || !/^[a-zA-Z0-9_-]+$/.test(k) || !Array.isArray(v)) continue;
       cleanAliases[k] = v.filter((p): p is string => typeof p === "string" && p.trim().length > 0);
     }
     if (Object.keys(cleanAliases).length > 0) {

@@ -16,7 +16,7 @@ pub(super) fn is_valid_package_name(s: &str) -> bool {
 }
 
 /// 校验 ADB 设备序列号（如 `emulator-5554`、`192.168.1.5:5555`、`[fe80::1]:5555`），禁止以 `-` 开头以免被识别为选项参数。
-pub(super) fn is_valid_serial(s: &str) -> bool {
+pub(crate) fn is_valid_serial(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
         && !s.starts_with('-')

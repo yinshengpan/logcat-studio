@@ -392,6 +392,7 @@ pub fn resolve_adb_info_with_resource(
 }
 
 /// 仅返回生效的 `adb` 可执行文件路径（忽略来源分类）。
+#[cfg(test)]
 pub fn resolve_adb_path_with_resource(
     custom_path: Option<&str>,
     resource_dir: Option<&Path>,
@@ -583,8 +584,19 @@ fn classify_connection_type(serial: &str) -> &'static str {
 /// 缓存的设备系统属性三元组：`(model, android_version, api_level)`。
 pub type DevicePropTuple = (String, String, Option<u32>);
 
-/// 解析 `adb devices -l` 输出为 `(serial, state, model, product)` 列表（安全跳过 daemon 启动提示行与标题行）。
+/// 解析 `adb devices -l` 输出为 `(serial, state, model, product)` 列表（严格校验合法状态白名单，跳过 daemon 启动提示与告警行）。
 fn parse_adb_devices_output(stdout: &str) -> Vec<(String, String, String, String)> {
+    const VALID_STATES: &[&str] = &[
+        "device",
+        "offline",
+        "unauthorized",
+        "authorizing",
+        "recovery",
+        "sideload",
+        "bootloader",
+        "rescue",
+        "connecting",
+    ];
     let mut out = Vec::new();
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -598,7 +610,22 @@ fn parse_adb_devices_output(stdout: &str) -> Vec<(String, String, String, String
         let Some(serial) = parts.next() else {
             continue;
         };
-        let Some(state) = parts.next() else {
+        if serial.is_empty() || serial.starts_with('-') || !crate::session::is_valid_serial(serial)
+        {
+            continue;
+        }
+        let Some(raw_state) = parts.next() else {
+            continue;
+        };
+        let state = if raw_state == "no" {
+            if parts.next() == Some("permissions") {
+                "no permissions"
+            } else {
+                continue;
+            }
+        } else if VALID_STATES.contains(&raw_state) {
+            raw_state
+        } else {
             continue;
         };
         let mut model = String::new();
@@ -1194,6 +1221,30 @@ mod tests {
         assert_eq!(resolve_adb_near_dir(&tmp, bin), Some(direct_bin));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_parse_adb_devices_output_filters_non_device_warnings() {
+        let sample = "\
+List of devices attached
+* daemon not running; starting now at tcp:5037
+adb server version (41) doesn't match this client (40); killing...
+WARNING: linker: unsupported flags
+emulator-5554\tdevice product:sdk_gphone model:Pixel_8
+192.168.1.20:5555\toffline
+00123ABC\tno permissions (missing udev rules?)
+bad-line-only-one-token
+-flag\tdevice
+";
+        let parsed = parse_adb_devices_output(sample);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].0, "emulator-5554");
+        assert_eq!(parsed[0].1, "device");
+        assert_eq!(parsed[0].2, "Pixel 8");
+        assert_eq!(parsed[1].0, "192.168.1.20:5555");
+        assert_eq!(parsed[1].1, "offline");
+        assert_eq!(parsed[2].0, "00123ABC");
+        assert_eq!(parsed[2].1, "no permissions");
     }
 
     #[test]

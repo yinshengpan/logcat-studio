@@ -34,7 +34,6 @@ const EMPTY_EVAL_RES: QueryEvalResult = {
   crashCount: 0,
   bufferBytes: 0,
   markers: [],
-  stacktraceIndices: [],
 };
 
 export interface UsePaneStreamSyncParams {
@@ -160,7 +159,9 @@ export function usePaneStreamSync({
   const streamEpochRef = useRef(0);
   const clearSeqRef = useRef(0);
   const pauseSeqRef = useRef(0);
+  const restartSeqRef = useRef(0);
   const clearInflightRef = useRef(false);
+  const buffersKeyRef = useRef("");
   const syncRetryTimerRef = useRef<number | null>(null);
   const restartSyncTimerRef = useRef<number | null>(null);
   const deviceSerialRef = useRef(pane.deviceSerial);
@@ -203,22 +204,26 @@ export function usePaneStreamSync({
 
   /** 当选中设备或 ADB 日志缓冲区配置变化时，启动或复用对应设备的后端日志流并重置折叠展开态 */
   const buffersKey = settingsBuffers.join(",");
+  buffersKeyRef.current = buffersKey;
   useEffect(() => {
-    onStreamResetRef.current();
     if (!pane.deviceSerial) {
+      onStreamResetRef.current();
       setStreamKey("");
       setEvalRes(EMPTY_EVAL_RES);
       setEvalVersion((v) => v + 1);
       return;
     }
     if (pane.deviceSerial.startsWith("offline://")) {
+      onStreamResetRef.current();
       setStreamKey(pane.deviceSerial);
       return;
     }
     const dev = devices.find((d) => d.serial === pane.deviceSerial);
+    // 设备短暂掉线/未授权时保留当前屏幕日志、书签与详情抽屉，仅跳过重启流
     if (dev && dev.state !== "device") {
       return;
     }
+    onStreamResetRef.current();
     // 切换在线设备或缓冲配置时先清空旧 streamKey，避免窗口期内清屏/暂停误操作上一路流
     setStreamKey("");
     setEvalRes(EMPTY_EVAL_RES);
@@ -234,6 +239,31 @@ export function usePaneStreamSync({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pane.deviceSerial, buffersKey, selectedDevice?.state]);
+
+  // 监听兄弟窗格重启同一设备流事件：同步重置本窗格 minEntryId/paused 状态，避免 ID 归零后过滤掉所有新日志
+  useEffect(() => {
+    if (!streamKey || streamKey.startsWith("offline://")) return;
+    const onStreamRestarted = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ streamKey: string; sourcePaneId: string }>).detail;
+      if (!detail || detail.streamKey !== streamKey || detail.sourcePaneId === pane.id) return;
+      onStreamResetRef.current();
+      streamEpochRef.current += 1;
+      syncSeqRef.current += 1;
+      setUnreadCount(0);
+      prevPausedTotalRef.current = null;
+      setEvalRes(EMPTY_EVAL_RES);
+      setEvalVersion((v) => v + 1);
+      setRestartNonce((n) => n + 1);
+      onUpdatePane({
+        minEntryId: 0,
+        pausedMaxId: null,
+        isPaused: false,
+        autoScroll: true,
+      });
+    };
+    window.addEventListener("logcat-stream-restarted", onStreamRestarted);
+    return () => window.removeEventListener("logcat-stream-restarted", onStreamRestarted);
+  }, [streamKey, pane.id, onUpdatePane]);
 
   // 监听后端流读取器推送的 ADB 连接状态（如正在重连 / 异常报错）
   useEffect(() => {
@@ -447,8 +477,8 @@ export function usePaneStreamSync({
     clearInflightRef.current = true;
     setUnreadCount(0);
     prevPausedTotalRef.current = null;
-    setEvalRes((prev) => ({
-      totalBuffered: clearDeviceOnClear ? 0 : prev.totalBuffered,
+    const optimisticCleared: QueryEvalResult = {
+      totalBuffered: clearDeviceOnClear ? 0 : evalRes.totalBuffered,
       filteredCount: 0,
       firstEntryId: 0,
       frontEvicted: 0,
@@ -457,13 +487,15 @@ export function usePaneStreamSync({
       errorCount: 0,
       warnCount: 0,
       crashCount: 0,
-      bufferBytes: clearDeviceOnClear ? 0 : prev.bufferBytes,
+      bufferBytes: clearDeviceOnClear ? 0 : evalRes.bufferBytes,
       markers: [],
-      stacktraceIndices: [],
-      queryError: prev.queryError,
-      queryName: prev.queryName,
-    }));
+      queryError: evalRes.queryError,
+      queryName: evalRes.queryName,
+    };
+    setEvalRes(optimisticCleared);
     setEvalVersion((v) => v + 1);
+    onReportStats(pane.id, optimisticCleared, capturedStreamKey);
+    let didAdvanceMinId = false;
     try {
       const nextId = await clearStreamBuffer({
         paneId: pane.id,
@@ -478,6 +510,7 @@ export function usePaneStreamSync({
       ) {
         return;
       }
+      didAdvanceMinId = nextId !== pane.minEntryId;
       onUpdatePane({
         minEntryId: nextId,
         pausedMaxId: null,
@@ -499,8 +532,10 @@ export function usePaneStreamSync({
     } finally {
       if (clearSeqRef.current === capturedClearSeq) {
         clearInflightRef.current = false;
+        // 若本次推进了 minEntryId，交由新 props 触发的防抖 effect 同步，防止旧闭包 runSyncRef 将旧日志闪回
         if (
           syncDirtyRef.current &&
+          !didAdvanceMinId &&
           mountedRef.current &&
           streamEpochRef.current === capturedEpoch
         ) {
@@ -557,11 +592,13 @@ export function usePaneStreamSync({
     }
   };
 
-  // 4) handleRestart 前置递增 streamEpochRef + syncSeqRef + restartNonce，防止残留旧行；校验设备未切换防串流
+  // 4) handleRestart 前置递增 streamEpochRef + syncSeqRef + restartSeqRef + restartNonce，防止残留旧行与过期响应覆盖
   const handleRestart = async () => {
     if (!isLiveDeviceOnline || !pane.deviceSerial) return;
     const capturedSerial = pane.deviceSerial;
-    streamEpochRef.current += 1;
+    const capturedBuffersKey = buffersKeyRef.current;
+    const capturedEpoch = ++streamEpochRef.current;
+    const capturedRestartSeq = ++restartSeqRef.current;
     syncSeqRef.current += 1;
     clearInflightRef.current = false;
     setUnreadCount(0);
@@ -577,8 +614,22 @@ export function usePaneStreamSync({
     });
     try {
       const key = await restartDeviceStream(capturedSerial, settingsBuffers);
-      if (!mountedRef.current || deviceSerialRef.current !== capturedSerial) return;
+      if (
+        !mountedRef.current ||
+        deviceSerialRef.current !== capturedSerial ||
+        streamEpochRef.current !== capturedEpoch ||
+        restartSeqRef.current !== capturedRestartSeq ||
+        buffersKeyRef.current !== capturedBuffersKey
+      ) {
+        return;
+      }
       setStreamKey(key);
+      // 通知绑定同一设备流的兄弟窗格同步重置 minEntryId，防止 ID 归零后兄弟窗格永久过滤新日志
+      window.dispatchEvent(
+        new CustomEvent("logcat-stream-restarted", {
+          detail: { streamKey: key, sourcePaneId: pane.id },
+        })
+      );
       if (restartSyncTimerRef.current !== null) {
         window.clearTimeout(restartSyncTimerRef.current);
       }
@@ -587,7 +638,14 @@ export function usePaneStreamSync({
         runSyncRef.current();
       }, 60);
     } catch (e) {
-      if (!mountedRef.current || deviceSerialRef.current !== capturedSerial) return;
+      if (
+        !mountedRef.current ||
+        deviceSerialRef.current !== capturedSerial ||
+        streamEpochRef.current !== capturedEpoch ||
+        restartSeqRef.current !== capturedRestartSeq
+      ) {
+        return;
+      }
       showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixRestart}: ${e}`));
     }
   };

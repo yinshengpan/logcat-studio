@@ -108,6 +108,7 @@ pub enum SqliteCellValue {
     Integer(i64),
     Real(f64),
     Text { text: String, truncated: bool },
+    #[serde(rename_all = "camelCase")]
     Blob { size: usize, hex_preview: String },
 }
 
@@ -146,6 +147,9 @@ pub struct KvFileContent {
 /// 校验文件大小与 SQLite 3 标准魔数头，拦截加密库（SQLCipher/WCDB）与非 SQLite 文件。
 pub fn validate_sqlite_magic(path: &Path) -> Result<u64, String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("Failed to stat database file: {e}"))?;
+    if !meta.is_file() {
+        return Err("Database path is not a regular file".to_string());
+    }
     let len = meta.len();
     if len > MAX_SQLITE_FILE_BYTES {
         return Err(format!(
@@ -194,6 +198,8 @@ pub fn open_sqlite_readonly_conn(db_path: &Path, is_temp_snapshot: bool) -> Resu
 
     conn.execute_batch("PRAGMA busy_timeout = 2000; PRAGMA query_only = ON;")
         .map_err(|e| format!("Failed to configure read-only SQLite session: {e}"))?;
+    // 限制单个值/字符串/BLOB 分配上限为 16 MiB，防范 SELECT zeroblob(1000000000) 触发 OOM
+    let _ = conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024);
     Ok(conn)
 }
 
@@ -611,16 +617,21 @@ pub fn validate_readonly_sql(sql: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-/// 在只读 SQLite 会话上执行自定义查询 SQL（最多返回 `max_rows.clamp(1, 2000)` 行）。
-pub fn exec_readonly_sqlite_sql(
+/// 在只读 SQLite 会话上执行自定义查询 SQL（最多返回 `max_rows.clamp(1, 2000)` 行），支持通过中断句柄取消慢查询。
+pub fn exec_readonly_sqlite_sql_with_interrupt<F>(
     db_path: &Path,
     is_temp_snapshot: bool,
     sql: &str,
     max_rows: usize,
-) -> Result<SqliteQueryResult, String> {
+    on_interrupt_handle: F,
+) -> Result<SqliteQueryResult, String>
+where
+    F: FnOnce(rusqlite::InterruptHandle),
+{
     let cleaned = validate_readonly_sql(sql)?;
     let started = Instant::now();
     let conn = open_sqlite_readonly_conn(db_path, is_temp_snapshot)?;
+    on_interrupt_handle(conn.get_interrupt_handle());
     let cap = max_rows.clamp(1, 2000);
 
     let mut stmt = conn
@@ -1133,18 +1144,29 @@ fn decode_proto_wire_entries(data: &[u8]) -> Result<Vec<KvEntry>, String> {
                     ("bytes".to_string(), String::new())
                 } else if let Some(s) = looks_like_printable_utf8(slice) {
                     ("string".to_string(), s.to_string())
-                } else if let Some(nested) = decode_proto_wire_to_json(slice, 1, &mut budget)
-                    && !nested.is_empty()
-                {
-                    (
-                        "message".to_string(),
-                        serde_json::to_string_pretty(&nested).unwrap_or_default(),
-                    )
                 } else {
-                    (
-                        "bytes".to_string(),
-                        format!("<{} B> {}", slice.len(), BASE64.encode(slice)),
-                    )
+                    let mut sub_budget = budget;
+                    if let Some(nested) = decode_proto_wire_to_json(slice, 1, &mut sub_budget)
+                        && !nested.is_empty()
+                    {
+                        budget = sub_budget;
+                        (
+                            "message".to_string(),
+                            serde_json::to_string_pretty(&nested).unwrap_or_default(),
+                        )
+                    } else {
+                        let preview_len = slice.len().min(4096);
+                        let suffix = if slice.len() > preview_len { " …" } else { "" };
+                        (
+                            "bytes".to_string(),
+                            format!(
+                                "<{} B> {}{}",
+                                slice.len(),
+                                BASE64.encode(&slice[..preview_len]),
+                                suffix
+                            ),
+                        )
+                    }
                 }
             }
             other => {
@@ -1384,12 +1406,27 @@ mod tests {
         assert_eq!(page.rows.len(), 2);
         assert!(matches!(page.rows[0][0], SqliteCellValue::Integer(3)));
         assert!(matches!(page.rows[1][3], SqliteCellValue::Blob { size: 4, .. }));
+        // 验证 BLOB 变体序列化键名为 camelCase 的 hexPreview
+        let blob_json = serde_json::to_value(&page.rows[1][3]).unwrap();
+        assert_eq!(blob_json["kind"], "blob");
+        assert!(
+            blob_json["value"].get("hexPreview").is_some(),
+            "expected camelCase hexPreview field, got: {blob_json}"
+        );
+        assert!(blob_json["value"].get("hex_preview").is_none());
 
         // 只读 SQL 放行 SELECT / PRAGMA table_info / PRAGMA user_version，拒绝写语句与副作用 PRAGMA
-        let ok_res = exec_readonly_sqlite_sql(&db_path, false, "/* c */ SELECT name FROM users ORDER BY id;", 10).unwrap();
+        let ok_res = exec_readonly_sqlite_sql_with_interrupt(
+            &db_path,
+            false,
+            "/* c */ SELECT name FROM users ORDER BY id;",
+            10,
+            |_| {},
+        )
+        .unwrap();
         assert_eq!(ok_res.rows.len(), 3);
-        assert!(exec_readonly_sqlite_sql(&db_path, false, "PRAGMA table_info(users)", 10).is_ok());
-        assert!(exec_readonly_sqlite_sql(&db_path, false, "PRAGMA user_version", 10).is_ok());
+        assert!(exec_readonly_sqlite_sql_with_interrupt(&db_path, false, "PRAGMA table_info(users)", 10, |_| {}).is_ok());
+        assert!(exec_readonly_sqlite_sql_with_interrupt(&db_path, false, "PRAGMA user_version", 10, |_| {}).is_ok());
         assert!(validate_readonly_sql("DROP TABLE users").is_err());
         assert!(validate_readonly_sql("SELECT 1; DELETE FROM users").is_err());
         assert!(validate_readonly_sql("PRAGMA query_only = OFF").is_err());

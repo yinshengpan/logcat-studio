@@ -111,6 +111,12 @@ export const GlobalTooltip: React.FC = () => {
     let showTimer: number | null = null;
     let lastHiddenAt = 0;
 
+    const observer = new MutationObserver(() => {
+      if (activeTarget && !document.body.contains(activeTarget)) {
+        hide();
+      }
+    });
+
     const clearTimer = () => {
       if (showTimer !== null) {
         window.clearTimeout(showTimer);
@@ -120,6 +126,7 @@ export const GlobalTooltip: React.FC = () => {
 
     const hide = () => {
       clearTimer();
+      observer.disconnect();
       restoreNativeTitle(activeTarget);
       if (activeTarget) {
         lastHiddenAt = Date.now();
@@ -140,6 +147,7 @@ export const GlobalTooltip: React.FC = () => {
       clearTimer();
       restoreNativeTitle(activeTarget);
       activeTarget = target;
+      observer.observe(document.body, { childList: true, subtree: true });
 
       const text = suppressNativeTitle(target);
       if (!text) {
@@ -177,13 +185,6 @@ export const GlobalTooltip: React.FC = () => {
         hide();
       }
     };
-
-    const observer = new MutationObserver(() => {
-      if (activeTarget && !document.body.contains(activeTarget)) {
-        hide();
-      }
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
 
     document.addEventListener("pointerover", onPointerOver, true);
     document.addEventListener("pointerout", onPointerOut, true);

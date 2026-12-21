@@ -231,8 +231,6 @@ pub struct QueryEvalResult {
     pub buffer_bytes: usize,
     /// 异常日志标记刻度集合
     pub markers: Vec<MarkerTick>,
-    /// 包含堆栈信息的条目在过滤结果中的索引列表
-    pub stacktrace_indices: Vec<usize>,
     /// 查询语法解析失败时的错误提示
     pub query_error: Option<String>,
     /// 通过 `name:...` 语法提取出的标签页/查询名称

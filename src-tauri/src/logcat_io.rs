@@ -256,37 +256,37 @@ pub fn import_logcat_auto(path: &Path) -> Result<(Option<LogcatFileMetadata>, Ve
 
 /// 解析 Logcat Studio 导出格式：`YYYY-MM-DD HH:MM:SS.mmm  PID-TID  Tag  Pkg  L  Message`（列间隔严格双空格，Tag 仅允许单词间单空格）
 static STUDIO_TXT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s{2,}(\d+)-(\d+)\s{2,}(\S+(?: \S+)*)\s{2,}(\S+)\s{2,}([VDIWEAF])(?:\s{2,}(.*))?$")
+    Regex::new(r"^([0-9]{4}-[0-9]{2}-[0-9]{2})\s+([0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?)\s{2,}([0-9]+)-([0-9]+)\s{2,}(\S+(?: \S+)*)\s{2,}(\S+)\s{2,}([VDIWEAF])(?:\s{2,}(.*))?$")
         .expect("valid studio txt regex")
 });
 
 /// 兼容单空格分隔的 Android Studio / 旧版 `.txt` 导出格式（以及列宽收缩至单空格的行）
 static STUDIO_TXT_SINGLE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+(\d+)-(\d+)\s+(\S+)\s+(\S+)\s+([VDIWEAF])(?:\s+(.*))?$")
+    Regex::new(r"^([0-9]{4}-[0-9]{2}-[0-9]{2})\s+([0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?)\s+([0-9]+)-([0-9]+)\s+(\S+)\s+(\S+)\s+([VDIWEAF])(?:\s+(.*))?$")
         .expect("valid studio single txt regex")
 });
 
 /// 解析 `adb logcat -v threadtime`（可选带年份）：`[YYYY-]MM-DD HH:MM:SS.mmm PID TID L Tag: Message`
 static THREADTIME_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:(\d{4})-)?(\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+(\d+)\s+(\d+)\s+([VDIWEAF])\s+([^:]+):\s?(.*)$")
+    Regex::new(r"^(?:([0-9]{4})-)?([0-9]{2}-[0-9]{2})\s+([0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?)\s+([0-9]+)\s+([0-9]+)\s+([VDIWEAF])\s+([^:]+):\s?(.*)$")
         .expect("valid threadtime regex")
 });
 
 /// 解析 `adb logcat -v time`：`[YYYY-]MM-DD HH:MM:SS.mmm L/Tag(PID): Message`
 static TIME_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:(\d{4})-)?(\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+([VDIWEAF])/([^(]+)\(\s*(\d+)\):\s?(.*)$")
+    Regex::new(r"^(?:([0-9]{4})-)?([0-9]{2}-[0-9]{2})\s+([0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?)\s+([VDIWEAF])/([^(]+)\(\s*([0-9]+)\):\s?(.*)$")
         .expect("valid time regex")
 });
 
 /// 解析 `adb logcat -v brief`：`L/Tag(PID): Message`
 static BRIEF_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^([VDIWEAF])/([^(]+)\(\s*(\d+)\):\s?(.*)$").expect("valid brief regex")
+    Regex::new(r"^([VDIWEAF])/([^(]+)\(\s*([0-9]+)\):\s?(.*)$").expect("valid brief regex")
 });
 
 /// 解析 Tencent Mars Xlog 文本行：`[I][2026-12-19 +8.0 12:00:00.123][1234, 5678*][Tag][file, func, line][msg]`
 static MARS_XLOG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^\[([VDIWEAF])\]\[(\d{4}-\d{2}-\d{2})\s+(?:[+-]\d+(?:\.\d+)?\s+)?(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\]\[(\d+),\s*(\d+)\*?\]\[([^\]]*)\](?:\[[^\]]*\])?(.*)$",
+        r"^\[([VDIWEAF])\]\[([0-9]{4}-[0-9]{2}-[0-9]{2})\s+(?:[+-][0-9]+(?:\.[0-9]+)?\s+)?([0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?)\]\[([0-9]+),\s*([0-9]+)\*?\]\[([^\]]*)\](?:\[[^\]]*\])?(.*)$",
     )
     .expect("valid mars xlog regex")
 });
@@ -390,8 +390,7 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
 
         if let Some(c) = STUDIO_TXT_RE.captures(line).or_else(|| STUDIO_TXT_SINGLE_RE.captures(line)) {
             let date = &c[1];
-            let (year, mm_dd) = date.split_at(4);
-            let mm_dd = mm_dd.trim_start_matches('-');
+            let (year, mm_dd) = date.split_once('-').unwrap_or((date, ""));
             let (ts, nanos) = parse_local_datetime(Some(year), mm_dd, &c[2]).unwrap_or((0, 0));
             let pkg = if &c[6] == "?" { "" } else { &c[6] };
             push_parsed(
@@ -499,8 +498,7 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
 
         if let Some(c) = MARS_XLOG_RE.captures(line) {
             let date = &c[2];
-            let (year, mm_dd) = date.split_at(4);
-            let mm_dd = mm_dd.trim_start_matches('-');
+            let (year, mm_dd) = date.split_once('-').unwrap_or((date, ""));
             let (ts, nanos) = parse_local_datetime(Some(year), mm_dd, &c[3]).unwrap_or((0, 0));
             let msg_raw = c[7].trim_start();
             let message = if let Some(inner) = msg_raw.strip_prefix('[') {
@@ -786,6 +784,16 @@ mod tests {
         assert_eq!(parsed[2].package_name, "com.demo.app");
         assert_eq!(parsed[2].level, LogLevel::Info);
         assert_eq!(parsed[2].message, "step  ok  E  done");
+    }
+
+    #[test]
+    fn test_plain_text_unicode_fullwidth_digits_do_not_panic() {
+        let sample = "\
+２０２６-１２-１８ １４:２０:０５.１２８  １-２  Tag  com.app  I  msg
+[I][２０２６-１２-１９ 12:00:00][1, 2][Tag] msg
+";
+        let parsed = parse_plain_text_logcat(sample);
+        assert_eq!(parsed.len(), 2);
     }
 
     #[test]
