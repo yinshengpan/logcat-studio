@@ -31,7 +31,7 @@ import {
   adbFsPush,
   adbFsReadPreview,
 } from "../../../api/tauri";
-import type { DeviceFileEntry, DeviceFilePreview } from "../../../types";
+import type { DeviceFileEntry, DeviceFilePreview, StorageKind } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 import { copyText } from "../../../utils/clipboard";
 import { formatBytes, sanitizeDownloadFilename } from "../../../utils/formatters";
@@ -48,6 +48,7 @@ export interface AdbExplorerSectionProps {
   onFeedback: (msg: string, isError?: boolean) => void;
   onOpenLogFile: (localPath: string) => Promise<void> | void;
   onOpenXlogFile: (localPath: string) => void;
+  onOpenStorageFile?: (serial: string, remotePath: string, kind: StorageKind) => void;
 }
 
 interface FlatTreeRow {
@@ -95,6 +96,39 @@ function isXlogFile(name: string): boolean {
   return getFileExt(name) === "xlog";
 }
 
+function detectStorageFileKind(path: string, name: string): StorageKind | null {
+  const lowerName = name.toLowerCase();
+  const ext = getFileExt(name);
+  if (ext === "db" || ext === "sqlite" || ext === "sqlite3" || ext === "db3") {
+    return "sqlite";
+  }
+  // Android Room / SQLite 常见无后缀数据库文件（如 `/databases/app_database`）
+  if (
+    path.includes("/databases/") &&
+    !lowerName.endsWith("-wal") &&
+    !lowerName.endsWith("-shm") &&
+    !lowerName.endsWith("-journal") &&
+    !name.includes(".")
+  ) {
+    return "sqlite";
+  }
+  if (ext === "xml" && path.includes("/shared_prefs/")) {
+    return "shared_prefs";
+  }
+  if (lowerName.endsWith(".preferences_pb")) {
+    return "datastore";
+  }
+  if (ext === "pb" && path.includes("/datastore/")) {
+    return "datastore";
+  }
+  return null;
+}
+
+function isStorageAutoOpenOnDblClick(path: string, name: string): boolean {
+  const kind = detectStorageFileKind(path, name);
+  return kind === "sqlite" || name.toLowerCase().endsWith(".preferences_pb");
+}
+
 function isExpandable(entry: DeviceFileEntry): boolean {
   return entry.isDir || (entry.isSymlink && Boolean(entry.linkTarget));
 }
@@ -139,6 +173,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   onFeedback,
   onOpenLogFile,
   onOpenXlogFile,
+  onOpenStorageFile,
 }) => {
   const [childrenByPath, setChildrenByPath] = useState<Record<string, DeviceFileEntry[]>>({});
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set(["/"]));
@@ -862,8 +897,22 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                     onClick={() => setSelectedPath(entry.path)}
                     onDoubleClick={() => {
                       setSelectedPath(entry.path);
-                      if (canExpand) toggleExpand(entry);
-                      else void handlePreview(entry);
+                      if (canExpand) {
+                        toggleExpand(entry);
+                      } else if (
+                        onOpenStorageFile &&
+                        serial &&
+                        isStorageAutoOpenOnDblClick(entry.path, entry.name)
+                      ) {
+                        const kind = detectStorageFileKind(entry.path, entry.name);
+                        if (kind) {
+                          onOpenStorageFile(serial, entry.path, kind);
+                          return;
+                        }
+                        void handlePreview(entry);
+                      } else {
+                        void handlePreview(entry);
+                      }
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault();
@@ -1100,6 +1149,24 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                         {t.explorerOpenXlogTip}
                       </div>
                     )}
+                    {onOpenStorageFile &&
+                      (() => {
+                        const sKind = detectStorageFileKind(entry.path, entry.name);
+                        if (!sKind) return null;
+                        return (
+                          <div
+                            role="menuitem"
+                            tabIndex={-1}
+                            className="popup-item"
+                            onClick={() => {
+                              setCtxMenu(null);
+                              if (serial) onOpenStorageFile(serial, entry.path, sKind);
+                            }}
+                          >
+                            {t.explorerOpenStorageTip}
+                          </div>
+                        );
+                      })()}
                     <div role="separator" className="popup-divider" />
                   </>
                 )}

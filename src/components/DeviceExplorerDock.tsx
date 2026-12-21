@@ -6,7 +6,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { FolderTree, X } from "lucide-react";
-import type { DeviceInfo } from "../types";
+import type { DeviceInfo, StorageKind } from "../types";
 import type { I18nMessages } from "../i18n";
 import { AdbExplorerSection } from "./modals/adb/AdbExplorerSection";
 
@@ -21,6 +21,7 @@ export interface DeviceExplorerDockProps {
   width: number;
   onOpenLogFile: (localPath: string) => Promise<void> | void;
   onOpenXlogFile: (localPath: string) => void;
+  onOpenStorageFile?: (serial: string, remotePath: string, kind: StorageKind) => void;
   onClose: () => void;
 }
 
@@ -32,6 +33,7 @@ export const DeviceExplorerDock: React.FC<DeviceExplorerDockProps> = ({
   width,
   onOpenLogFile,
   onOpenXlogFile,
+  onOpenStorageFile,
   onClose,
 }) => {
   const onlineDevices = useMemo(
@@ -131,6 +133,7 @@ export const DeviceExplorerDock: React.FC<DeviceExplorerDockProps> = ({
             onFeedback={handleFeedback}
             onOpenLogFile={onOpenLogFile}
             onOpenXlogFile={onOpenXlogFile}
+            onOpenStorageFile={onOpenStorageFile}
           />
         )}
       </div>

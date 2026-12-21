@@ -551,6 +551,129 @@ async fn run_ls_once(
     })
 }
 
+/// 供 `storage_inspector` 复用的内部目录列举入口（复用完整 `run-as` / Root 回退 / `shell -T` 逻辑）。
+pub(super) async fn list_device_dir_internal(
+    state: &AppState,
+    serial: &str,
+    path: &str,
+    run_as_pkg: Option<String>,
+) -> Result<Vec<DeviceFileEntry>, String> {
+    if !is_valid_serial(serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
+    let norm_path = normalize_and_validate_device_path(path)?;
+    let effective_target = resolve_run_as_target(explicit_pkg, &norm_path);
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    let list_target = if norm_path == "/" {
+        "/".to_string()
+    } else {
+        format!("{norm_path}/")
+    };
+    let quoted = shell_single_quote(&list_target);
+    let direct_cmd = format!("ls -lan {quoted}");
+    let use_shell_t = is_shell_t_binary_safe_cached(state, &adb, serial).await;
+
+    if let Some(ref target) = effective_target {
+        let run_as_cmd = wrap_shell_cmd(direct_cmd.clone(), Some(target));
+        match run_ls_once(&adb, serial, &run_as_cmd, &norm_path, use_shell_t).await {
+            Ok(list) => return Ok(list),
+            Err(run_as_err) => {
+                if is_run_as_fallback_err(&run_as_err)
+                    && let Ok(direct_list) =
+                        run_ls_once(&adb, serial, &direct_cmd, &norm_path, use_shell_t).await
+                {
+                    return Ok(direct_list);
+                }
+                return Err(format_run_as_error(run_as_err, Some(&target.package)));
+            }
+        }
+    }
+    run_ls_once(&adb, serial, &direct_cmd, &norm_path, use_shell_t).await
+}
+
+/// 供 `storage_inspector` 复用的内部单文件拉取入口（复用 `run-as` / Root 透明回退与 `shell -T` 二进制无损传输，并强制流式上限）。
+pub(super) async fn pull_device_file_to_path_internal(
+    state: &AppState,
+    serial: &str,
+    remote_path: &str,
+    local_path: &Path,
+    run_as_pkg: Option<String>,
+    max_bytes: u64,
+) -> Result<(), String> {
+    if !is_valid_serial(serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
+    let norm_remote = normalize_and_validate_device_path(remote_path)?;
+    let target = resolve_run_as_target(explicit_pkg, &norm_remote);
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    let target_str = local_path.to_string_lossy().to_string();
+
+    if let Some(ref run_as_target) = target {
+        let remote_cmd = wrap_shell_cmd(
+            format!("cat -- {}", shell_single_quote(&norm_remote)),
+            Some(run_as_target),
+        );
+        let use_shell_t = is_shell_t_binary_safe_cached(state, &adb, serial).await;
+        match stream_pull_once(
+            &adb,
+            serial,
+            &norm_remote,
+            Some(run_as_target),
+            &remote_cmd,
+            local_path,
+            use_shell_t,
+            max_bytes,
+        )
+        .await
+        {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                if is_run_as_fallback_err(&err)
+                    && direct_adb_pull(&adb, serial, &norm_remote, &target_str, false)
+                        .await
+                        .is_ok()
+                {
+                    let pulled_len = tokio::fs::metadata(local_path)
+                        .await
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                    if pulled_len > max_bytes {
+                        let _ = tokio::fs::remove_file(local_path).await;
+                        return Err(format!(
+                            "File exceeds {:.0} MiB transfer limit",
+                            max_bytes as f64 / (1024.0 * 1024.0)
+                        ));
+                    }
+                    return Ok(());
+                }
+                return Err(format_run_as_error(err, Some(&run_as_target.package)));
+            }
+        }
+    }
+
+    direct_adb_pull(&adb, serial, &norm_remote, &target_str, false).await?;
+    let pulled_len = tokio::fs::metadata(local_path)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if pulled_len > max_bytes {
+        let _ = tokio::fs::remove_file(local_path).await;
+        return Err(format!(
+            "File exceeds {:.0} MiB transfer limit",
+            max_bytes as f64 / (1024.0 * 1024.0)
+        ));
+    }
+    Ok(())
+}
+
 /// 列出设备指定目录的文件与子目录（支持透明多用户 `run-as` 沙盒回退与非 Root 受限目录引导）。
 #[tauri::command]
 pub async fn adb_fs_list(
@@ -1016,6 +1139,7 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
 
 /// 通过 `adb shell -T`（或 legacy PTY 设备自动回退 `adb exec-out`）流式拉取单个文件到临时 `.part`，
 /// 确认远端退出码 `0` 后再原子替换目标文件。
+#[allow(clippy::too_many_arguments)]
 async fn stream_pull_once(
     adb: &Path,
     serial: &str,
@@ -1024,6 +1148,7 @@ async fn stream_pull_once(
     remote_cmd: &str,
     target_path: &Path,
     use_shell_t: bool,
+    max_bytes: u64,
 ) -> Result<(), String> {
     let use_exec_out = !use_shell_t;
     if use_exec_out {
@@ -1073,8 +1198,11 @@ async fn stream_pull_once(
                 break;
             }
             total = total.saturating_add(n as u64);
-            if total > MAX_RUN_AS_TRANSFER_BYTES {
-                return Err("File exceeds 512 MB transfer limit".to_string());
+            if total > max_bytes {
+                return Err(format!(
+                    "File exceeds {:.0} MiB transfer limit",
+                    max_bytes as f64 / (1024.0 * 1024.0)
+                ));
             }
             file.write_all(&buf[..n])
                 .await
@@ -1308,6 +1436,7 @@ pub async fn adb_fs_pull(
             &remote_cmd,
             &target_path,
             use_shell_t,
+            MAX_RUN_AS_TRANSFER_BYTES,
         )
         .await
         {

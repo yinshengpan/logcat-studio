@@ -1,0 +1,1588 @@
+/**
+ * @file 独立「应用存储检查器」窗口主组件。
+ * 提供只读快照模式的 SQLite 数据库（表/视图浏览、分页排序筛选、Schema DDL、自定义只读 SQL、CSV/JSON 导出）、
+ * Android `SharedPreferences` XML 以及 Jetpack DataStore（`.preferences_pb` / `.pb`）检视体验。
+ */
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Crosshair,
+  Database,
+  Download,
+  FileCode2,
+  FileJson,
+  FolderOpen,
+  Play,
+  RefreshCw,
+  Search,
+  Table2,
+  X,
+} from "lucide-react";
+import {
+  adbListPackages,
+  closeStorageWindow,
+  getForegroundPackage,
+  listConnectedDevices,
+  onDevicesChanged,
+  onStorageOpenTarget,
+  showMainWindow,
+  storageExecSqliteSql,
+  storageListAppFiles,
+  storageOpenSqlite,
+  storageQuerySqliteTable,
+  storageReadKvFile,
+  takePendingStorageLaunch,
+  writeTextFile,
+} from "../../api/tauri";
+import { I18N, resolveLanguage } from "../../i18n";
+import type {
+  AppStorageCatalog,
+  DeviceInfo,
+  KvFileContent,
+  LanguageMode,
+  SqliteCellValue,
+  SqliteQueryResult,
+  SqliteSnapshotInfo,
+  StorageKind,
+  StorageOpenSource,
+  StorageWindowLaunch,
+  ThemeMode,
+} from "../../types";
+import { copyText } from "../../utils/clipboard";
+import {
+  findFirstJsonSlice,
+  formatBytes,
+  formatJsonSlice,
+  sanitizeDownloadFilename,
+} from "../../utils/formatters";
+import { IS_MAC } from "../../utils/platform";
+import { GlobalTooltip } from "../GlobalTooltip";
+import { JsonViewerModal } from "../modals/JsonViewerModal";
+
+const WORKSPACE_STORAGE_KEY = "logcat_studio_workspace_v1";
+
+interface DirectFileItem {
+  id: string;
+  name: string;
+  kind: StorageKind;
+  source: StorageOpenSource;
+  displayPath: string;
+}
+
+type SqliteTab = "data" | "sql" | "schema";
+
+function readWorkspacePrefs(): {
+  themeMode: ThemeMode;
+  language: LanguageMode;
+  aliasPackages: string[];
+} {
+  try {
+    const raw = localStorage.getItem(WORKSPACE_STORAGE_KEY);
+    if (!raw) return { themeMode: "system", language: "auto", aliasPackages: [] };
+    const parsed = JSON.parse(raw) as {
+      settings?: { themeMode?: ThemeMode; language?: LanguageMode };
+      aliases?: Record<string, string[]>;
+    };
+    const themeMode =
+      parsed.settings?.themeMode === "dark" ||
+      parsed.settings?.themeMode === "light" ||
+      parsed.settings?.themeMode === "system"
+        ? parsed.settings.themeMode
+        : "system";
+    const language =
+      parsed.settings?.language === "zh" ||
+      parsed.settings?.language === "en" ||
+      parsed.settings?.language === "auto"
+        ? parsed.settings.language
+        : "auto";
+    const pkgs = new Set<string>();
+    if (parsed.aliases && typeof parsed.aliases === "object") {
+      for (const arr of Object.values(parsed.aliases)) {
+        if (!Array.isArray(arr)) continue;
+        for (const p of arr) {
+          if (typeof p === "string" && p.trim() && !p.includes("*")) {
+            pkgs.add(p.trim());
+          }
+        }
+      }
+    }
+    return { themeMode, language, aliasPackages: Array.from(pkgs).sort() };
+  } catch {
+    return { themeMode: "system", language: "auto", aliasPackages: [] };
+  }
+}
+
+function inferKindFromPath(path: string): StorageKind {
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".xml")) return "shared_prefs";
+  if (lower.endsWith(".preferences_pb") || lower.endsWith(".pb")) return "datastore";
+  return "sqlite";
+}
+
+function extractFileName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() || path;
+}
+
+/** 从 `/data/data/<pkg>/...`、`/data/user/<uid>/<pkg>/...`、`/data/user_de/<uid>/<pkg>/...` 中自动推导包名。 */
+function inferPackageFromDevicePath(path: string): string | null {
+  const m = path.match(/^\/data\/(?:data|user\/\d+|user_de\/\d+)\/([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)(?:\/|$)/);
+  return m ? m[1] : null;
+}
+
+function buildSelectAllSql(tableName: string): string {
+  return `SELECT * FROM "${tableName.replace(/"/g, '""')}" LIMIT 100;`;
+}
+
+function cellToPlainText(cell: SqliteCellValue): string {
+  switch (cell.kind) {
+    case "null":
+      return "";
+    case "integer":
+    case "real":
+      return String(cell.value);
+    case "text":
+      return cell.value.text;
+    case "blob":
+      return `<BLOB ${cell.value.size} B: ${cell.value.hexPreview}>`;
+  }
+}
+
+function escapeCsvCell(value: string): string {
+  if (/[",\r\n]/.test(value)) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+function buildCsv(result: SqliteQueryResult): string {
+  const header = result.columns.map(escapeCsvCell).join(",");
+  const lines = result.rows.map((row) =>
+    row.map((cell) => escapeCsvCell(cellToPlainText(cell))).join(",")
+  );
+  return [header, ...lines].join("\r\n");
+}
+
+function buildJsonRows(result: SqliteQueryResult): string {
+  const objs = result.rows.map((row) => {
+    const obj: Record<string, unknown> = {};
+    result.columns.forEach((col, idx) => {
+      const cell = row[idx];
+      if (!cell || cell.kind === "null") obj[col] = null;
+      else if (cell.kind === "integer" || cell.kind === "real") obj[col] = cell.value;
+      else if (cell.kind === "text") obj[col] = cell.value.text;
+      else obj[col] = `<BLOB ${cell.value.size} B>`;
+    });
+    return obj;
+  });
+  return JSON.stringify(objs, null, 2);
+}
+
+/**
+ * 独立「应用存储检查器」窗口根组件。
+ */
+export const StorageInspectorApp: React.FC = () => {
+  const [prefs, setPrefs] = useState(readWorkspacePrefs);
+  const [systemDark, setSystemDark] = useState(() =>
+    window.matchMedia("(prefers-color-scheme: dark)").matches
+  );
+
+  // 实时同步主窗口主题与语言设置变更
+  useEffect(() => {
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === WORKSPACE_STORAGE_KEY) {
+        setPrefs(readWorkspacePrefs());
+      }
+    };
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onMedia = (ev: MediaQueryListEvent) => setSystemDark(ev.matches);
+    window.addEventListener("storage", onStorage);
+    mq.addEventListener("change", onMedia);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      mq.removeEventListener("change", onMedia);
+    };
+  }, []);
+
+  const resolvedTheme: "dark" | "light" =
+    prefs.themeMode === "system" ? (systemDark ? "dark" : "light") : prefs.themeMode;
+  const resolvedLang = resolveLanguage(prefs.language);
+  const t = I18N[resolvedLang];
+
+  useLayoutEffect(() => {
+    document.documentElement.setAttribute("data-theme", resolvedTheme);
+    document.documentElement.lang = resolvedLang === "zh" ? "zh-CN" : "en";
+    document.title = `${t.storageWindowTitle} — Logcat Studio`;
+  }, [resolvedTheme, resolvedLang, t.storageWindowTitle]);
+
+  // 等待首帧绘制完成后再显式展示窗口，消除冷启动黑/白闪
+  useEffect(() => {
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        showMainWindow().catch(() => {});
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, []);
+
+  // 独立窗口快捷键守卫：拦截刷新/打印/导航/源码查看，支持 Cmd/Ctrl+W 关闭当前存储检查器窗口
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      const keyLower = e.key.toLowerCase();
+      const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      const isReloadOrPrint =
+        e.key === "F5" ||
+        (meta && !e.altKey && (keyLower === "r" || keyLower === "p" || keyLower === "u"));
+      const isFindOrCaret =
+        (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "F3" || e.key === "F7")) ||
+        (meta && !e.altKey && keyLower === "g");
+      const isHistoryNav =
+        (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) ||
+        (IS_MAC && meta && !e.altKey && !e.shiftKey && (e.key === "[" || e.key === "]"));
+      const isProdDevtools =
+        import.meta.env.PROD &&
+        e.key === "F12" &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey;
+      if (isReloadOrPrint || isFindOrCaret || isHistoryNav || isProdDevtools) {
+        e.preventDefault();
+        return;
+      }
+      if (
+        meta &&
+        !e.altKey &&
+        !e.shiftKey &&
+        keyLower === "w" &&
+        !document.querySelector('[aria-modal="true"]')
+      ) {
+        e.preventDefault();
+        closeStorageWindow().catch(() => {});
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const [devices, setDevices] = useState<DeviceInfo[]>([]);
+  const [serial, setSerial] = useState("");
+  const [packageName, setPackageName] = useState("");
+  const [installedPackages, setInstalledPackages] = useState<string[]>([]);
+  const [catalog, setCatalog] = useState<AppStorageCatalog | null>(null);
+  const [directFiles, setDirectFiles] = useState<DirectFileItem[]>([]);
+  const [loadingCatalog, setLoadingCatalog] = useState(false);
+
+  const [activeSqliteSource, setActiveSqliteSource] = useState<StorageOpenSource | null>(null);
+  const [snapshot, setSnapshot] = useState<SqliteSnapshotInfo | null>(null);
+  const [activeTable, setActiveTable] = useState<string>("");
+  const [sqliteTab, setSqliteTab] = useState<SqliteTab>("data");
+  const [tableResult, setTableResult] = useState<SqliteQueryResult | null>(null);
+  const [pageSize, setPageSize] = useState(100);
+  const [pageOffset, setPageOffset] = useState(0);
+  const [orderBy, setOrderBy] = useState<string | null>(null);
+  const [orderDir, setOrderDir] = useState<"ASC" | "DESC">("ASC");
+  const [tableFilter, setTableFilter] = useState("");
+  const [appliedTableFilter, setAppliedTableFilter] = useState("");
+  const [sqlText, setSqlText] = useState("");
+  const [sqlResult, setSqlResult] = useState<SqliteQueryResult | null>(null);
+
+  const [activeKvSource, setActiveKvSource] = useState<{
+    source: StorageOpenSource;
+    kind: StorageKind;
+  } | null>(null);
+  const [kvContent, setKvContent] = useState<KvFileContent | null>(null);
+  const [kvFilter, setKvFilter] = useState("");
+
+  const [viewMode, setViewMode] = useState<"none" | "sqlite" | "kv">("none");
+  const [busyMsg, setBusyMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [jsonModalText, setJsonModalText] = useState<string | null>(null);
+
+  const toastTimerRef = useRef<number | null>(null);
+  const openSeqRef = useRef(0);
+  const querySeqRef = useRef(0);
+  const scanSeqRef = useRef(0);
+  const sqlCustomizedRef = useRef(false);
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2200);
+  }, []);
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    },
+    []
+  );
+
+  const onlineDevices = useMemo(
+    () => devices.filter((d) => !d.isOfflineFile && d.state === "device"),
+    [devices]
+  );
+
+  // 初始化设备列表并订阅插拔变更
+  useEffect(() => {
+    let disposed = false;
+    listConnectedDevices()
+      .then((list) => {
+        if (disposed) return;
+        setDevices(list);
+        const first = list.find((d) => !d.isOfflineFile && d.state === "device");
+        if (first) setSerial((prev) => prev || first.serial);
+      })
+      .catch(() => {});
+    const unlistenP = onDevicesChanged((list) => {
+      if (disposed) return;
+      setDevices(list);
+      setSerial((prev) => {
+        if (list.some((d) => d.serial === prev && d.state === "device")) return prev;
+        return list.find((d) => !d.isOfflineFile && d.state === "device")?.serial ?? "";
+      });
+    });
+    return () => {
+      disposed = true;
+      unlistenP.then((fn) => fn()).catch(() => {});
+    };
+  }, []);
+
+  // 设备切换时拉取第三方包名列表用于 datalist 自动补全
+  useEffect(() => {
+    if (!serial) {
+      setInstalledPackages([]);
+      return;
+    }
+    let cancelled = false;
+    adbListPackages(serial, false)
+      .then((list) => {
+        if (!cancelled) setInstalledPackages(list);
+      })
+      .catch(() => {
+        if (!cancelled) setInstalledPackages([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [serial]);
+
+  const packageCandidates = useMemo(() => {
+    const set = new Set<string>([...prefs.aliasPackages, ...installedPackages]);
+    return Array.from(set).sort();
+  }, [prefs.aliasPackages, installedPackages]);
+
+  const openSqliteSource = useCallback(
+    async (source: StorageOpenSource, keepTable?: string) => {
+      const seq = ++openSeqRef.current;
+      setErrorMsg(null);
+      setBusyMsg(t.storageLoading);
+      setActiveKvSource(null);
+      setKvContent(null);
+      setViewMode("sqlite");
+      setActiveSqliteSource(source);
+      try {
+        const info = await storageOpenSqlite(source);
+        if (openSeqRef.current !== seq) return;
+        setSnapshot(info);
+        const nextTable =
+          keepTable && info.tables.some((tb) => tb.name === keepTable)
+            ? keepTable
+            : info.tables[0]?.name ?? "";
+        setActiveTable(nextTable);
+        setPageOffset(0);
+        setOrderBy(null);
+        setOrderDir("ASC");
+        setTableFilter("");
+        setAppliedTableFilter("");
+        setSqlResult(null);
+        sqlCustomizedRef.current = false;
+        setSqlText(nextTable ? buildSelectAllSql(nextTable) : "");
+        setSqliteTab("data");
+      } catch (e) {
+        if (openSeqRef.current !== seq) return;
+        setErrorMsg(String(e));
+        setSnapshot(null);
+        setTableResult(null);
+      } finally {
+        if (openSeqRef.current === seq) setBusyMsg(null);
+      }
+    },
+    [t.storageLoading]
+  );
+
+  const openKvSource = useCallback(
+    async (source: StorageOpenSource, kind: StorageKind) => {
+      const seq = ++openSeqRef.current;
+      setErrorMsg(null);
+      setBusyMsg(t.storageLoading);
+      setActiveSqliteSource(null);
+      setSnapshot(null);
+      setTableResult(null);
+      setViewMode("kv");
+      setActiveKvSource({ source, kind });
+      setKvFilter("");
+      try {
+        const data = await storageReadKvFile(source, kind);
+        if (openSeqRef.current !== seq) return;
+        setKvContent(data);
+      } catch (e) {
+        if (openSeqRef.current !== seq) return;
+        setErrorMsg(String(e));
+        setKvContent(null);
+      } finally {
+        if (openSeqRef.current === seq) setBusyMsg(null);
+      }
+    },
+    [t.storageLoading]
+  );
+
+  const handleScanPackage = useCallback(
+    async (targetSerial?: string, targetPkg?: string) => {
+      const s = (targetSerial ?? serial).trim();
+      const pkg = (targetPkg ?? packageName).trim();
+      if (!s || !pkg) return;
+      const seq = ++scanSeqRef.current;
+      setErrorMsg(null);
+      setLoadingCatalog(true);
+      try {
+        const cat = await storageListAppFiles(s, pkg);
+        if (scanSeqRef.current !== seq) return;
+        setCatalog(cat);
+      } catch (e) {
+        if (scanSeqRef.current !== seq) return;
+        setErrorMsg(String(e));
+        setCatalog(null);
+      } finally {
+        if (scanSeqRef.current === seq) setLoadingCatalog(false);
+      }
+    },
+    [serial, packageName]
+  );
+
+  const selectTable = useCallback((tableName: string) => {
+    setActiveTable(tableName);
+    setPageOffset(0);
+    setOrderBy(null);
+    setOrderDir("ASC");
+    setTableFilter("");
+    setAppliedTableFilter("");
+    if (!sqlCustomizedRef.current) {
+      setSqlText(buildSelectAllSql(tableName));
+      setSqlResult(null);
+    }
+    setSqliteTab("data");
+  }, []);
+
+  const registerAndOpenDirect = useCallback(
+    (name: string, kind: StorageKind, source: StorageOpenSource, displayPath: string) => {
+      const id = `${kind}:${displayPath}`;
+      setDirectFiles((prev) => {
+        if (prev.some((f) => f.id === id)) return prev;
+        return [{ id, name, kind, source, displayPath }, ...prev];
+      });
+      if (kind === "sqlite") {
+        void openSqliteSource(source);
+      } else {
+        void openKvSource(source, kind);
+      }
+    },
+    [openSqliteSource, openKvSource]
+  );
+
+  const handleLaunchPayload = useCallback(
+    (launch: StorageWindowLaunch) => {
+      if (launch.serial) setSerial(launch.serial);
+      if (launch.packageName) setPackageName(launch.packageName);
+      if (launch.localPath) {
+        const kind = launch.kind ?? inferKindFromPath(launch.localPath);
+        registerAndOpenDirect(
+          extractFileName(launch.localPath),
+          kind,
+          { kind: "local", localPath: launch.localPath },
+          launch.localPath
+        );
+        return;
+      }
+      if (launch.serial && launch.remotePath) {
+        const kind = launch.kind ?? inferKindFromPath(launch.remotePath);
+        const inferredPkg = launch.packageName || inferPackageFromDevicePath(launch.remotePath);
+        if (inferredPkg) {
+          setPackageName(inferredPkg);
+          void handleScanPackage(launch.serial, inferredPkg);
+        }
+        registerAndOpenDirect(
+          extractFileName(launch.remotePath),
+          kind,
+          { kind: "device", serial: launch.serial, remotePath: launch.remotePath },
+          launch.remotePath
+        );
+        return;
+      }
+      if (launch.serial && launch.packageName) {
+        void handleScanPackage(launch.serial, launch.packageName);
+      }
+    },
+    [handleScanPackage, registerAndOpenDirect]
+  );
+
+  const handleLaunchRef = useRef(handleLaunchPayload);
+  handleLaunchRef.current = handleLaunchPayload;
+
+  // 消费冷启动暂存目标并订阅热聚焦投递事件
+  useEffect(() => {
+    let disposed = false;
+    takePendingStorageLaunch()
+      .then((launch) => {
+        if (!disposed && launch) handleLaunchRef.current(launch);
+      })
+      .catch(() => {});
+    const unlistenP = onStorageOpenTarget((launch) => {
+      if (!disposed) handleLaunchRef.current(launch);
+    });
+    return () => {
+      disposed = true;
+      unlistenP.then((fn) => fn()).catch(() => {});
+    };
+  }, []);
+
+  // 支持直接将本地 .db / .sqlite / .xml / .preferences_pb / .pb 拖入窗口
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    getCurrentWebview()
+      .onDragDropEvent((ev) => {
+        if (ev.payload.type === "drop" && ev.payload.paths.length > 0) {
+          const p = ev.payload.paths[0];
+          const kind = inferKindFromPath(p);
+          registerAndOpenDirect(extractFileName(p), kind, { kind: "local", localPath: p }, p);
+        }
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [registerAndOpenDirect]);
+
+  // 自动加载当前选中表的数据页
+  useEffect(() => {
+    if (viewMode !== "sqlite" || !snapshot || !activeTable || sqliteTab !== "data") return;
+    const seq = ++querySeqRef.current;
+    storageQuerySqliteTable({
+      snapshotId: snapshot.snapshotId,
+      tableName: activeTable,
+      limit: pageSize,
+      offset: pageOffset,
+      orderBy,
+      orderDir,
+      filterText: appliedTableFilter || null,
+    })
+      .then((res) => {
+        if (querySeqRef.current !== seq) return;
+        setTableResult(res);
+        setErrorMsg(null);
+      })
+      .catch((e) => {
+        if (querySeqRef.current !== seq) return;
+        setErrorMsg(String(e));
+      });
+  }, [viewMode, snapshot, activeTable, sqliteTab, pageSize, pageOffset, orderBy, orderDir, appliedTableFilter]);
+
+  const handleOpenLocalFile = async () => {
+    const picked = await openDialog({
+      multiple: false,
+      title: t.storageOpenLocalBtn,
+      filters: [
+        {
+          name: "App Storage",
+          extensions: ["db", "sqlite", "sqlite3", "db3", "xml", "preferences_pb", "pb"],
+        },
+      ],
+    });
+    if (typeof picked !== "string") return;
+    const kind = inferKindFromPath(picked);
+    registerAndOpenDirect(extractFileName(picked), kind, { kind: "local", localPath: picked }, picked);
+  };
+
+  const handlePickForegroundApp = async () => {
+    if (!serial) return;
+    const seq = ++scanSeqRef.current;
+    const capturedSerial = serial;
+    try {
+      const pkg = await getForegroundPackage(capturedSerial);
+      if (scanSeqRef.current !== seq) return;
+      setPackageName(pkg);
+      void handleScanPackage(capturedSerial, pkg);
+    } catch (e) {
+      if (scanSeqRef.current !== seq) return;
+      setErrorMsg(String(e));
+    }
+  };
+
+  const handleRunSql = async () => {
+    if (!snapshot || !sqlText.trim()) return;
+    setErrorMsg(null);
+    try {
+      const res = await storageExecSqliteSql(snapshot.snapshotId, sqlText, 1000);
+      setSqlResult(res);
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  const handleExportSqliteResult = async (result: SqliteQueryResult, format: "csv" | "json") => {
+    const baseName = sanitizeDownloadFilename(`${snapshot?.displayName || "query"}_${activeTable || "result"}.${format}`);
+    const path = await saveDialog({
+      defaultPath: baseName,
+      filters: [{ name: format.toUpperCase(), extensions: [format] }],
+    });
+    if (!path) return;
+    try {
+      const text = format === "csv" ? buildCsv(result) : buildJsonRows(result);
+      await writeTextFile(path, text);
+      showToast(t.storageExportSaved(path));
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  const handleExportKvJson = async () => {
+    if (!kvContent) return;
+    const path = await saveDialog({
+      defaultPath: sanitizeDownloadFilename(`${kvContent.displayName}.json`),
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    });
+    if (!path) return;
+    try {
+      await writeTextFile(path, JSON.stringify(kvContent.entries, null, 2));
+      showToast(t.storageExportSaved(path));
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  const filteredKvEntries = useMemo(() => {
+    if (!kvContent) return [];
+    const q = kvFilter.trim().toLowerCase();
+    if (!q) return kvContent.entries;
+    return kvContent.entries.filter(
+      (item) =>
+        item.key.toLowerCase().includes(q) ||
+        item.valueType.toLowerCase().includes(q) ||
+        item.value.toLowerCase().includes(q)
+    );
+  }, [kvContent, kvFilter]);
+
+  const activeTableMeta = useMemo(
+    () => snapshot?.tables.find((tb) => tb.name === activeTable) ?? null,
+    [snapshot, activeTable]
+  );
+
+  const schemaLabel = (schema: string) => {
+    if (schema === "shared_prefs_xml") return t.storageSchemaPrefsXml;
+    if (schema === "preferences_datastore") return t.storageSchemaPrefsDs;
+    return t.storageSchemaProtoWire;
+  };
+
+  const renderCell = (cell: SqliteCellValue) => {
+    if (cell.kind === "null") {
+      return <span className="storage-cell-null">NULL</span>;
+    }
+    if (cell.kind === "integer" || cell.kind === "real") {
+      return <span className="mono storage-cell-num">{String(cell.value)}</span>;
+    }
+    if (cell.kind === "blob") {
+      return (
+        <span className="storage-cell-blob mono" title={cell.value.hexPreview}>
+          {t.storageBlobLabel(formatBytes(cell.value.size))}
+        </span>
+      );
+    }
+    const text = cell.value.text;
+    const jsonSlice =
+      text.length >= 2 && text.includes('"') && (text.includes("{") || text.includes("["))
+        ? findFirstJsonSlice(text)
+        : null;
+    return (
+      <>
+        {jsonSlice && (
+          <button
+            type="button"
+            className="json-chip-btn"
+            title={t.storageViewJsonTip}
+            onClick={(e) => {
+              e.stopPropagation();
+              const formatted = formatJsonSlice(text, jsonSlice);
+              if (formatted) setJsonModalText(formatted);
+            }}
+          >
+            {"{JSON}"}
+          </button>
+        )}
+        <span className="mono" title={text.length > 80 ? text.slice(0, 500) : undefined}>
+          {text}
+        </span>
+      </>
+    );
+  };
+
+  const renderResultTable = (result: SqliteQueryResult, sortable: boolean) => {
+    if (result.columns.length === 0) {
+      return <div className="storage-empty">{t.storageEmptyRows}</div>;
+    }
+    return (
+      <div className="storage-table-wrap">
+        <table className="storage-table">
+          <thead>
+            <tr>
+              {result.columns.map((col) => {
+                const isSorted = sortable && orderBy === col;
+                return (
+                  <th
+                    key={col}
+                    className={sortable ? "sortable" : undefined}
+                    onClick={
+                      sortable
+                        ? () => {
+                            if (orderBy === col) {
+                              setOrderDir((d) => (d === "ASC" ? "DESC" : "ASC"));
+                            } else {
+                              setOrderBy(col);
+                              setOrderDir("ASC");
+                            }
+                            setPageOffset(0);
+                          }
+                        : undefined
+                    }
+                  >
+                    <span className="mono">{col}</span>
+                    {isSorted ? (orderDir === "ASC" ? " ▲" : " ▼") : ""}
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {result.rows.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={result.columns.length}
+                  style={{ textAlign: "center", padding: 24, color: "var(--text-muted)" }}
+                >
+                  {t.storageEmptyRows}
+                </td>
+              </tr>
+            ) : (
+              result.rows.map((row, rIdx) => (
+                <tr key={rIdx}>
+                  {row.map((cell, cIdx) => (
+                    <td
+                      key={cIdx}
+                      onClick={() => {
+                        if (window.getSelection()?.toString()) return;
+                        const plain = cellToPlainText(cell);
+                        if (plain) {
+                          void copyText(plain)
+                            .then(() => showToast(t.storageCopiedCell))
+                            .catch(() => {});
+                        }
+                      }}
+                    >
+                      {renderCell(cell)}
+                    </td>
+                  ))}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+
+  const renderTableList = (tables: SqliteSnapshotInfo["tables"]) =>
+    tables.map((tb) => (
+      <button
+        key={tb.name}
+        type="button"
+        className={`storage-tree-item table-row ${activeTable === tb.name ? "active" : ""}`}
+        onClick={() => selectTable(tb.name)}
+      >
+        <Table2 size={12} aria-hidden="true" />
+        <span className="storage-tree-name mono">{tb.name}</span>
+        <span className="storage-tree-meta">{tb.rowCount}</span>
+      </button>
+    ));
+
+  const activeSqlViewResult = sqliteTab === "sql" ? sqlResult : tableResult;
+  const totalPagesCount = tableResult ? Math.max(1, Math.ceil(tableResult.totalRows / pageSize)) : 1;
+  const currentPageNum = Math.floor(pageOffset / pageSize) + 1;
+
+  return (
+    <div className="storage-window">
+      {/* 顶栏（macOS 留出交通灯安全边距并支持窗口拖拽） */}
+      <header
+        className={`storage-topbar ${IS_MAC ? "is-mac" : ""}`}
+        data-tauri-drag-region=""
+      >
+        <div className="storage-brand" data-tauri-drag-region="">
+          <Database size={15} strokeWidth={1.7} aria-hidden="true" />
+          <span>{t.storageWindowTitle}</span>
+        </div>
+        <span className="storage-readonly-badge">{t.storageReadOnlyBadge}</span>
+        <div style={{ flex: 1 }} data-tauri-drag-region="" />
+        <button type="button" className="ij-btn" onClick={() => void handleOpenLocalFile()}>
+          <FolderOpen size={13} strokeWidth={1.6} aria-hidden="true" />
+          <span>{t.storageOpenLocalBtn}</span>
+        </button>
+      </header>
+
+      {/* 设备与包名控制栏 */}
+      <div className="storage-toolbar">
+        <select
+          className="ij-select mono"
+          style={{ maxWidth: 260 }}
+          aria-label={t.adbToolsDeviceLabel}
+          value={serial}
+          onChange={(e) => {
+            scanSeqRef.current += 1;
+            setSerial(e.target.value);
+            setCatalog(null);
+            setLoadingCatalog(false);
+            setErrorMsg(null);
+          }}
+        >
+          {onlineDevices.length === 0 ? (
+            <option value="">{t.explorerNoOnlineDevice}</option>
+          ) : (
+            onlineDevices.map((d) => (
+              <option key={d.serial} value={d.serial}>
+                {d.model ? `${d.model} (${d.serial})` : d.serial}
+              </option>
+            ))
+          )}
+        </select>
+
+        <input
+          className="ij-input mono"
+          style={{ flex: 1, minWidth: 200, maxWidth: 340 }}
+          list="storage-pkg-candidates"
+          placeholder={t.storagePkgPlaceholder}
+          value={packageName}
+          onChange={(e) => setPackageName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void handleScanPackage();
+          }}
+        />
+        <datalist id="storage-pkg-candidates">
+          {packageCandidates.map((p) => (
+            <option key={p} value={p} />
+          ))}
+        </datalist>
+
+        <button
+          type="button"
+          className="ij-btn primary"
+          disabled={!serial || !packageName.trim() || loadingCatalog}
+          onClick={() => void handleScanPackage()}
+        >
+          <Search size={13} strokeWidth={1.6} aria-hidden="true" />
+          <span>{loadingCatalog ? t.storageLoading : t.storageLoadAppBtn}</span>
+        </button>
+
+        <button
+          type="button"
+          className="ij-btn"
+          disabled={!serial}
+          title={t.storageForegroundBtn}
+          onClick={() => void handlePickForegroundApp()}
+        >
+          <Crosshair size={13} strokeWidth={1.6} aria-hidden="true" />
+          <span>{t.storageForegroundBtn}</span>
+        </button>
+      </div>
+
+      {errorMsg && (
+        <div className="storage-error-banner" role="alert">
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{errorMsg}</span>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={t.close}
+            onClick={() => setErrorMsg(null)}
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {/* 主体两栏布局 */}
+      <div className="storage-body">
+        <aside className="storage-sidebar">
+          {directFiles.length > 0 && (
+            <div className="storage-section">
+              <div className="storage-section-title">
+                <span>{t.storageSectionDirect}</span>
+                <span>{directFiles.length}</span>
+              </div>
+              {directFiles.map((item) => {
+                const isActive =
+                  (item.kind === "sqlite" &&
+                    viewMode === "sqlite" &&
+                    snapshot?.sourcePath === item.displayPath) ||
+                  (item.kind !== "sqlite" &&
+                    viewMode === "kv" &&
+                    kvContent?.sourcePath === item.displayPath);
+                return (
+                  <React.Fragment key={item.id}>
+                    <div className={`storage-tree-row ${isActive ? "active" : ""}`}>
+                      <button
+                        type="button"
+                        className={`storage-tree-item ${isActive ? "active" : ""}`}
+                        title={item.displayPath}
+                        onClick={() =>
+                          item.kind === "sqlite"
+                            ? void openSqliteSource(item.source)
+                            : void openKvSource(item.source, item.kind)
+                        }
+                      >
+                        {item.kind === "sqlite" ? (
+                          isActive ? (
+                            <ChevronDown size={12} aria-hidden="true" />
+                          ) : (
+                            <Database size={13} aria-hidden="true" />
+                          )
+                        ) : (
+                          <FileCode2 size={13} aria-hidden="true" />
+                        )}
+                        <span className="storage-tree-name mono">{item.name}</span>
+                        {item.kind === "sqlite" && isActive && snapshot?.hasWal && (
+                          <span
+                            className="storage-wal-badge"
+                            title={t.storageWalTip(formatBytes(snapshot.walSize))}
+                          >
+                            {t.storageWalBadge}
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn storage-tree-remove"
+                        title={t.storageRemoveDirectTip}
+                        aria-label={t.storageRemoveDirectTip}
+                        onClick={() => {
+                          setDirectFiles((prev) => prev.filter((f) => f.id !== item.id));
+                          if (isActive) {
+                            openSeqRef.current += 1;
+                            setViewMode("none");
+                            setSnapshot(null);
+                            setActiveSqliteSource(null);
+                            setTableResult(null);
+                            setKvContent(null);
+                            setActiveKvSource(null);
+                          }
+                        }}
+                      >
+                        <X size={11} aria-hidden="true" />
+                      </button>
+                    </div>
+                    {item.kind === "sqlite" && isActive && snapshot && renderTableList(snapshot.tables)}
+                  </React.Fragment>
+                );
+              })}
+            </div>
+          )}
+
+          {catalog && (
+            <>
+              <div className="storage-section">
+                <div className="storage-section-title">
+                  <span>{t.storageSectionDatabases}</span>
+                  <span>{catalog.databases.length}</span>
+                </div>
+                {catalog.databases.map((db) => {
+                  const isOpen = viewMode === "sqlite" && snapshot?.sourcePath === db.remotePath;
+                  return (
+                    <React.Fragment key={db.remotePath}>
+                      <button
+                        type="button"
+                        className={`storage-tree-item ${isOpen ? "active" : ""}`}
+                        title={db.remotePath}
+                        onClick={() =>
+                          void openSqliteSource({
+                            kind: "device",
+                            serial,
+                            remotePath: db.remotePath,
+                            runAsPkg: catalog.packageName,
+                          })
+                        }
+                      >
+                        {isOpen ? <ChevronDown size={12} /> : <Database size={13} />}
+                        <span className="storage-tree-name mono">{db.name}</span>
+                        {db.hasWal && (
+                          <span
+                            className="storage-wal-badge"
+                            title={t.storageWalTip(formatBytes(db.walSize))}
+                          >
+                            {t.storageWalBadge}
+                          </span>
+                        )}
+                        <span className="storage-tree-meta">{formatBytes(db.size)}</span>
+                      </button>
+                      {isOpen && renderTableList(snapshot.tables)}
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+
+              <div className="storage-section">
+                <div className="storage-section-title">
+                  <span>{t.storageSectionSharedPrefs}</span>
+                  <span>{catalog.sharedPrefs.length}</span>
+                </div>
+                {catalog.sharedPrefs.map((pref) => {
+                  const isOpen = viewMode === "kv" && kvContent?.sourcePath === pref.remotePath;
+                  return (
+                    <button
+                      key={pref.remotePath}
+                      type="button"
+                      className={`storage-tree-item ${isOpen ? "active" : ""}`}
+                      title={pref.remotePath}
+                      onClick={() =>
+                        void openKvSource(
+                          {
+                            kind: "device",
+                            serial,
+                            remotePath: pref.remotePath,
+                            runAsPkg: catalog.packageName,
+                          },
+                          "shared_prefs"
+                        )
+                      }
+                    >
+                      <FileCode2 size={13} aria-hidden="true" />
+                      <span className="storage-tree-name mono">{pref.name}</span>
+                      <span className="storage-tree-meta">{formatBytes(pref.size)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="storage-section">
+                <div className="storage-section-title">
+                  <span>{t.storageSectionDataStore}</span>
+                  <span>{catalog.dataStores.length}</span>
+                </div>
+                {catalog.dataStores.map((ds) => {
+                  const isOpen = viewMode === "kv" && kvContent?.sourcePath === ds.remotePath;
+                  return (
+                    <button
+                      key={ds.remotePath}
+                      type="button"
+                      className={`storage-tree-item ${isOpen ? "active" : ""}`}
+                      title={ds.remotePath}
+                      onClick={() =>
+                        void openKvSource(
+                          {
+                            kind: "device",
+                            serial,
+                            remotePath: ds.remotePath,
+                            runAsPkg: catalog.packageName,
+                          },
+                          "datastore"
+                        )
+                      }
+                    >
+                      <FileJson size={13} aria-hidden="true" />
+                      <span className="storage-tree-name mono">{ds.name}</span>
+                      <span className="storage-tree-meta">{formatBytes(ds.size)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {catalog &&
+            catalog.databases.length === 0 &&
+            catalog.sharedPrefs.length === 0 &&
+            catalog.dataStores.length === 0 && (
+              <div className="storage-empty" style={{ padding: 16 }}>
+                {t.storageEmptyCatalog}
+              </div>
+            )}
+          {!catalog && directFiles.length === 0 && (
+            <div className="storage-empty" style={{ padding: 16 }}>
+              {serial ? t.storageSelectPrompt : t.storageNoOnlineDevice}
+            </div>
+          )}
+        </aside>
+
+        {/* 右侧内容工作区 */}
+        <main className="storage-main">
+          {viewMode === "sqlite" && snapshot ? (
+            <>
+              <div className="storage-main-header">
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                  <Database size={14} aria-hidden="true" />
+                  <span className="mono" style={{ fontWeight: 600 }}>
+                    {snapshot.displayName}
+                    {activeTable ? ` / ${activeTable}` : ""}
+                  </span>
+                  {snapshot.hasWal && (
+                    <span
+                      className="storage-wal-badge"
+                      title={t.storageWalTip(formatBytes(snapshot.walSize))}
+                    >
+                      {t.storageWalBadge}
+                    </span>
+                  )}
+                  <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                    SQLite {snapshot.sqliteVersion} · {formatBytes(snapshot.fileSize)}
+                  </span>
+                </div>
+
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <div className="storage-tabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sqliteTab === "data"}
+                      className={`storage-tab-btn ${sqliteTab === "data" ? "active" : ""}`}
+                      onClick={() => setSqliteTab("data")}
+                    >
+                      {t.storageTabData}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sqliteTab === "sql"}
+                      className={`storage-tab-btn ${sqliteTab === "sql" ? "active" : ""}`}
+                      onClick={() => setSqliteTab("sql")}
+                    >
+                      {t.storageTabSql}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sqliteTab === "schema"}
+                      className={`storage-tab-btn ${sqliteTab === "schema" ? "active" : ""}`}
+                      onClick={() => setSqliteTab("schema")}
+                    >
+                      {t.storageTabSchema}
+                    </button>
+                  </div>
+
+                  {activeSqliteSource && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={t.storageRefreshSnapshot}
+                      aria-label={t.storageRefreshSnapshot}
+                      onClick={() => void openSqliteSource(activeSqliteSource, activeTable)}
+                    >
+                      <RefreshCw size={13} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {sqliteTab === "data" && (
+                <>
+                  <div className="storage-subbar">
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <input
+                        className="ij-input"
+                        style={{ width: 220 }}
+                        placeholder={t.storageFilterPlaceholder}
+                        value={tableFilter}
+                        onChange={(e) => setTableFilter(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            setPageOffset(0);
+                            setAppliedTableFilter(tableFilter);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="ij-btn"
+                        title={t.storageSearchTip}
+                        aria-label={t.storageSearchTip}
+                        onClick={() => {
+                          setPageOffset(0);
+                          setAppliedTableFilter(tableFilter);
+                        }}
+                      >
+                        <Search size={12} aria-hidden="true" />
+                      </button>
+                      {(tableFilter || appliedTableFilter) && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={t.storageClearFilterTip}
+                          aria-label={t.storageClearFilterTip}
+                          onClick={() => {
+                            setTableFilter("");
+                            setAppliedTableFilter("");
+                            setPageOffset(0);
+                          }}
+                        >
+                          <X size={12} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      {tableResult && (
+                        <>
+                          <button
+                            type="button"
+                            className="ij-btn"
+                            onClick={() => void handleExportSqliteResult(tableResult, "csv")}
+                          >
+                            <Download size={12} aria-hidden="true" />
+                            <span>{t.storageExportCsv}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ij-btn"
+                            onClick={() => void handleExportSqliteResult(tableResult, "json")}
+                          >
+                            <Download size={12} aria-hidden="true" />
+                            <span>{t.storageExportJson}</span>
+                          </button>
+                        </>
+                      )}
+                      <select
+                        className="ij-select"
+                        style={{ width: 70 }}
+                        value={pageSize}
+                        onChange={(e) => {
+                          setPageSize(Number(e.target.value));
+                          setPageOffset(0);
+                        }}
+                      >
+                        <option value={50}>50</option>
+                        <option value={100}>100</option>
+                        <option value={200}>200</option>
+                      </select>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title={t.storagePrevPageTip}
+                        aria-label={t.storagePrevPageTip}
+                        disabled={pageOffset <= 0}
+                        onClick={() => setPageOffset((o) => Math.max(0, o - pageSize))}
+                      >
+                        <ChevronLeft size={14} aria-hidden="true" />
+                      </button>
+                      <span style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
+                        {currentPageNum} / {totalPagesCount}
+                      </span>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title={t.storageNextPageTip}
+                        aria-label={t.storageNextPageTip}
+                        disabled={!tableResult || pageOffset + pageSize >= tableResult.totalRows}
+                        onClick={() => setPageOffset((o) => o + pageSize)}
+                      >
+                        <ChevronRight size={14} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                  {snapshot.tables.length === 0 ? (
+                    <div className="storage-empty">{t.storageTableNoTables}</div>
+                  ) : tableResult ? (
+                    renderResultTable(tableResult, true)
+                  ) : (
+                    <div className="storage-empty">{busyMsg ?? t.storageLoading}</div>
+                  )}
+                </>
+              )}
+
+              {sqliteTab === "sql" && (
+                <>
+                  <div className="storage-sql-editor">
+                    <textarea
+                      className="storage-sql-textarea mono"
+                      value={sqlText}
+                      placeholder={t.storageSqlPlaceholder}
+                      onChange={(e) => {
+                        sqlCustomizedRef.current = true;
+                        setSqlText(e.target.value);
+                      }}
+                      onKeyDown={(e) => {
+                        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                          e.preventDefault();
+                          void handleRunSql();
+                        }
+                      }}
+                    />
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                      <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                        {t.storageSqlHint}
+                      </span>
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        {sqlResult && (
+                          <>
+                            <button
+                              type="button"
+                              className="ij-btn"
+                              onClick={() => void handleExportSqliteResult(sqlResult, "csv")}
+                            >
+                              {t.storageExportCsv}
+                            </button>
+                            <button
+                              type="button"
+                              className="ij-btn"
+                              onClick={() => void handleExportSqliteResult(sqlResult, "json")}
+                            >
+                              {t.storageExportJson}
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          className="ij-btn primary"
+                          onClick={() => void handleRunSql()}
+                        >
+                          <Play size={12} aria-hidden="true" />
+                          <span>{t.storageRunSqlBtn}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  {sqlResult ? (
+                    renderResultTable(sqlResult, false)
+                  ) : (
+                    <div className="storage-empty">{t.storageSqlPlaceholder}</div>
+                  )}
+                </>
+              )}
+
+              {sqliteTab === "schema" && (
+                <div style={{ padding: 12, overflow: "auto", display: "flex", flexDirection: "column", gap: 12 }}>
+                  {activeTableMeta ? (
+                    <>
+                      <table className="storage-table" style={{ width: "100%" }}>
+                        <thead>
+                          <tr>
+                            <th>{t.storageColumnName}</th>
+                            <th>{t.storageColumnType}</th>
+                            <th>{t.storageColumnNotNull}</th>
+                            <th>{t.storageColumnDefault}</th>
+                            <th>{t.storageColumnPk}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {activeTableMeta.columns.map((c) => (
+                            <tr key={c.name}>
+                              <td className="mono">{c.name}</td>
+                              <td className="mono">{c.colType || "-"}</td>
+                              <td>{c.notNull ? "YES" : "NO"}</td>
+                              <td className="mono">{c.defaultValue ?? "-"}</td>
+                              <td>{c.primaryKey ? "PK" : ""}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                      <div>
+                        <div style={{ fontSize: 11.5, fontWeight: 600, color: "var(--text-secondary)", marginBottom: 6 }}>
+                          {t.storageDdlTitle}
+                        </div>
+                        <pre className="storage-ddl-box mono">{activeTableMeta.sql || "-"}</pre>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="storage-empty">{t.storageTableNoTables}</div>
+                  )}
+                </div>
+              )}
+            </>
+          ) : viewMode === "kv" && kvContent ? (
+            <>
+              <div className="storage-main-header">
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                  <FileCode2 size={14} aria-hidden="true" />
+                  <span className="mono" style={{ fontWeight: 600 }}>
+                    {kvContent.displayName}
+                  </span>
+                  <span className="storage-readonly-badge">
+                    {schemaLabel(kvContent.detectedSchema)}
+                  </span>
+                  <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                    {formatBytes(kvContent.fileSize)}
+                  </span>
+                </div>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <input
+                    className="ij-input"
+                    style={{ width: 220 }}
+                    placeholder={t.storageKvFilterPlaceholder}
+                    value={kvFilter}
+                    onChange={(e) => setKvFilter(e.target.value)}
+                  />
+                  <button type="button" className="ij-btn" onClick={() => void handleExportKvJson()}>
+                    <Download size={12} aria-hidden="true" />
+                    <span>{t.storageExportJson}</span>
+                  </button>
+                  {activeKvSource && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={t.storageRefreshSnapshot}
+                      aria-label={t.storageRefreshSnapshot}
+                      onClick={() => void openKvSource(activeKvSource.source, activeKvSource.kind)}
+                    >
+                      <RefreshCw size={13} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {filteredKvEntries.length === 0 ? (
+                <div className="storage-empty">{t.storageEmptyRows}</div>
+              ) : (
+                <div className="storage-table-wrap">
+                  <table className="storage-table">
+                    <thead>
+                      <tr>
+                        <th>{t.storageKeyCol}</th>
+                        <th>{t.storageTypeCol}</th>
+                        <th style={{ width: "60%" }}>{t.storageValueCol}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredKvEntries.map((item, idx) => {
+                        const jsonSlice =
+                          item.value.length >= 2 &&
+                          item.value.includes('"') &&
+                          (item.value.includes("{") || item.value.includes("["))
+                            ? findFirstJsonSlice(item.value)
+                            : null;
+                        return (
+                          <tr key={`${item.key}-${idx}`}>
+                            <td
+                              className="mono"
+                              style={{ fontWeight: 500 }}
+                              onClick={() => {
+                                if (window.getSelection()?.toString()) return;
+                                void copyText(item.key)
+                                  .then(() => showToast(t.storageCopiedCell))
+                                  .catch(() => {});
+                              }}
+                            >
+                              {item.key}
+                            </td>
+                            <td>
+                              <span className="storage-type-pill mono">{item.valueType}</span>
+                            </td>
+                            <td
+                              onClick={() => {
+                                if (window.getSelection()?.toString()) return;
+                                if (item.value) {
+                                  void copyText(item.value)
+                                    .then(() => showToast(t.storageCopiedCell))
+                                    .catch(() => {});
+                                }
+                              }}
+                            >
+                              {jsonSlice && (
+                                <button
+                                  type="button"
+                                  className="json-chip-btn"
+                                  title={t.storageViewJsonTip}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    const formatted = formatJsonSlice(item.value, jsonSlice);
+                                    if (formatted) setJsonModalText(formatted);
+                                  }}
+                                >
+                                  {"{JSON}"}
+                                </button>
+                              )}
+                              <span className="mono">{item.value}</span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="storage-empty">
+              <Database size={28} strokeWidth={1.3} style={{ opacity: 0.45 }} aria-hidden="true" />
+              <span>{busyMsg ?? (serial ? t.storageSelectPrompt : t.storageNoOnlineDevice)}</span>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* 底部状态栏 */}
+      <footer className="storage-statusbar">
+        <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {viewMode === "sqlite"
+            ? snapshot?.sourcePath ?? ""
+            : viewMode === "kv"
+              ? kvContent?.sourcePath ?? ""
+              : ""}
+        </span>
+        <span style={{ whiteSpace: "nowrap" }}>
+          {viewMode === "sqlite" && activeSqlViewResult
+            ? `${
+                sqliteTab === "sql"
+                  ? t.storageRowsCount(activeSqlViewResult.rows.length)
+                  : activeSqlViewResult.totalRows > 0
+                    ? t.storagePageInfo(
+                        pageOffset + 1,
+                        pageOffset + activeSqlViewResult.rows.length,
+                        activeSqlViewResult.totalRows
+                      )
+                    : t.storageRowsCount(0)
+              } · ${t.storageElapsedMs(activeSqlViewResult.elapsedMs)}${
+                activeSqlViewResult.truncated && sqliteTab === "sql"
+                  ? ` · ${t.storageTruncatedHint}`
+                  : ""
+              }`
+            : viewMode === "kv" && kvContent
+              ? t.storageRowsCount(filteredKvEntries.length)
+              : ""}
+        </span>
+      </footer>
+
+      {toast && (
+        <div className="storage-toast" role="status">
+          {toast}
+        </div>
+      )}
+
+      {jsonModalText !== null && (
+        <JsonViewerModal
+          t={t}
+          jsonText={jsonModalText}
+          onClose={() => setJsonModalText(null)}
+        />
+      )}
+
+      <GlobalTooltip />
+    </div>
+  );
+};
+
+export default StorageInspectorApp;

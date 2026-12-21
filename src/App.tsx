@@ -9,6 +9,7 @@ import {
   disposePanes,
   importLogcatFile,
   loadMappingFile,
+  openStorageWindow,
   scanXlogTarget,
   setMaxBufferMb,
   setPackageAliases,
@@ -22,7 +23,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { BookOpen, CircleArrowUp, FolderTree, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, Wrench, X } from "lucide-react";
+import { BookOpen, CircleArrowUp, Database, FolderTree, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, Wrench, X } from "lucide-react";
 import {
   FoldRule,
   LogcatTab,
@@ -30,6 +31,7 @@ import {
   QueryEvalResult,
   SelectionInfo,
   STANDARD_FORMATTING,
+  type StorageKind,
 } from "./types";
 import { LogcatPane } from "./components/LogcatPane";
 import { SplitView } from "./components/SplitView";
@@ -1037,6 +1039,14 @@ export function App() {
     setXlogInitialTarget({ path: localPath, nonce: Date.now() });
     setShowXlogModal(true);
   }, []);
+  const handleOpenDeviceStorageFile = useCallback(
+    (serial: string, remotePath: string, kind: StorageKind) => {
+      openStorageWindow({ serial, remotePath, kind }).catch((e) => {
+        showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+      });
+    },
+    [showAppToast]
+  );
   const handleCloseModifyViews = useCallback(() => setModifyViewsPaneId(null), []);
   const handleApplyModifyViews = useCallback(
     (fmt: PaneState["formatting"]) => {
@@ -1356,6 +1366,23 @@ export function App() {
             <KeyRound size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
 
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.storageBtnTitle}
+            aria-label={t.storageBtnTitle}
+            onClick={() => {
+              const s = activePane?.deviceSerial;
+              openStorageWindow(
+                s && !s.startsWith("offline://") ? { serial: s } : undefined
+              ).catch((e) => {
+                showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+              });
+            }}
+          >
+            <Database size={14} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+
           <div className="tabbar-sep" aria-hidden="true" />
 
           <button
@@ -1549,6 +1576,7 @@ export function App() {
                 width={explorerDockWidth}
                 onOpenLogFile={handleOpenDeviceLogFile}
                 onOpenXlogFile={handleOpenDeviceXlogFile}
+                onOpenStorageFile={handleOpenDeviceStorageFile}
                 onClose={handleCloseExplorerDock}
               />
             </Suspense>

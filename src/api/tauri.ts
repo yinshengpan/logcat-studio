@@ -13,6 +13,7 @@ import type {
   AdbPackageInfo,
   AdbQuickActionKind,
   AdbTopActivity,
+  AppStorageCatalog,
   AutocompleteSuggestions,
   CrashSummaryItem,
   DeviceFileEntry,
@@ -20,8 +21,14 @@ import type {
   DeviceInfo,
   DisplayRow,
   FoldRule,
+  KvFileContent,
   PackageAliases,
   QueryEvalResult,
+  SqliteQueryResult,
+  SqliteSnapshotInfo,
+  StorageKind,
+  StorageOpenSource,
+  StorageWindowLaunch,
   ThemeMode,
   XlogDecodeProgress,
   XlogDecodeResult,
@@ -679,6 +686,81 @@ export function adbPushDeviceClipboard(serial: string): Promise<string> {
   return invoke<string>("adb_push_device_clipboard", { serial });
 }
 
+/** 打开或聚焦独立的「应用存储检查器」窗口 */
+export function openStorageWindow(launch?: StorageWindowLaunch): Promise<void> {
+  return invoke<void>("open_storage_window", { launch: launch ?? null });
+}
+
+/** 关闭独立「应用存储检查器」窗口 */
+export function closeStorageWindow(): Promise<void> {
+  return invoke<void>("close_storage_window");
+}
+
+/** 原子消费独立「应用存储检查器」窗口挂载时的初始启动目标 */
+export function takePendingStorageLaunch(): Promise<StorageWindowLaunch | null> {
+  return invoke<StorageWindowLaunch | null>("take_pending_storage_launch");
+}
+
+/** 扫描设备指定应用包名下的 SQLite、SharedPreferences 与 DataStore 文件清单 */
+export function storageListAppFiles(
+  serial: string,
+  packageName: string,
+  userId?: string | null
+): Promise<AppStorageCatalog> {
+  return invoke<AppStorageCatalog>("storage_list_app_files", {
+    serial,
+    packageName,
+    userId: userId || null,
+  });
+}
+
+/** 拉取或打开 SQLite 数据库只读快照（设备端自动连带 -wal / -shm） */
+export function storageOpenSqlite(source: StorageOpenSource): Promise<SqliteSnapshotInfo> {
+  return invoke<SqliteSnapshotInfo>("storage_open_sqlite", { source });
+}
+
+/** 分页查询 SQLite 快照中的表或视图 */
+export function storageQuerySqliteTable(params: {
+  snapshotId: string;
+  tableName: string;
+  limit: number;
+  offset: number;
+  orderBy?: string | null;
+  orderDir?: "ASC" | "DESC" | null;
+  filterText?: string | null;
+}): Promise<SqliteQueryResult> {
+  return invoke<SqliteQueryResult>("storage_query_sqlite_table", {
+    snapshotId: params.snapshotId,
+    tableName: params.tableName,
+    limit: params.limit,
+    offset: params.offset,
+    orderBy: params.orderBy || null,
+    orderDir: params.orderDir || null,
+    filterText: params.filterText || null,
+  });
+}
+
+/** 在 SQLite 只读快照上执行自定义 SELECT / WITH / PRAGMA / EXPLAIN SQL */
+export function storageExecSqliteSql(
+  snapshotId: string,
+  sql: string,
+  maxRows = 500
+): Promise<SqliteQueryResult> {
+  return invoke<SqliteQueryResult>("storage_exec_sqlite_sql", {
+    snapshotId,
+    sql,
+    maxRows,
+  });
+}
+
+/** 读取并解析 SharedPreferences XML 或 Jetpack DataStore 文件 */
+export function storageReadKvFile(
+  source: StorageOpenSource,
+  format: StorageKind
+): Promise<KvFileContent> {
+  return invoke<KvFileContent>("storage_read_kv_file", { source, format });
+}
+
 // ---------------------------------------------------------------------------
 // 后端推送事件监听封装
 // ---------------------------------------------------------------------------
@@ -707,4 +789,11 @@ export function onXlogDecodeProgress(
   handler: (progress: XlogDecodeProgress) => void
 ): Promise<UnlistenFn> {
   return listen<XlogDecodeProgress>("xlog-decode-progress", (ev) => handler(ev.payload));
+}
+
+/** 监听主窗口向独立「应用存储检查器」投递的新目标文件事件 */
+export function onStorageOpenTarget(
+  handler: (launch: StorageWindowLaunch) => void
+): Promise<UnlistenFn> {
+  return listen<StorageWindowLaunch>("storage-open-target", (ev) => handler(ev.payload));
 }

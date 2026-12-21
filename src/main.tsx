@@ -9,6 +9,12 @@ import { reportFrontendError, showMainWindow } from "./api/tauri";
 import "./styles/intellij-new-ui.css";
 import App from "./App";
 
+const StorageInspectorApp = React.lazy(
+  () => import("./components/storage/StorageInspectorApp")
+);
+const isStorageWindow =
+  new URLSearchParams(window.location.search).get("window") === "storage";
+
 /**
  * 将前端运行时错误信息上报给 Tauri Rust 后端记录日志。
  * @param msg 需要记录的错误描述信息
@@ -145,7 +151,13 @@ class RootErrorBoundary extends React.Component<
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <RootErrorBoundary>
-      <App />
+      {isStorageWindow ? (
+        <React.Suspense fallback={<div style={{ width: "100%", height: "100%", background: "var(--bg-window)" }} />}>
+          <StorageInspectorApp />
+        </React.Suspense>
+      ) : (
+        <App />
+      )}
     </RootErrorBoundary>
   </React.StrictMode>
 );

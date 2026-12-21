@@ -1,0 +1,799 @@
+//! 应用存储检查器会话编排模块。
+//!
+//! 复用 `device_explorer` 既有的多用户 `run-as` / Root 透明回退 / `shell -T` 二进制无损流式拉取通道，
+//! 提供只读快照管理、SQLite 分页/SQL 查询、SharedPreferences XML 与 Jetpack DataStore 解析命令。
+
+use super::device_explorer::{list_device_dir_internal, pull_device_file_to_path_internal};
+use super::*;
+use crate::storage::{
+    exec_readonly_sqlite_sql, inspect_sqlite_db, parse_datastore_bytes, parse_shared_prefs_xml,
+    query_sqlite_table, validate_sqlite_magic, AppStorageCatalog, KvFileContent, SqliteQueryResult,
+    SqliteSnapshotInfo, StorageFileEntry, StorageKind, MAX_KV_FILE_BYTES, MAX_SQLITE_FILE_BYTES,
+};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// 允许驻留的最大 SQLite 临时快照数量（超出时自动回收最旧目录）。
+const MAX_ACTIVE_SNAPSHOTS: usize = 12;
+
+/// 跨窗口启动/聚焦「应用存储检查器」时传递的目标载荷。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageWindowLaunch {
+    pub serial: Option<String>,
+    pub package_name: Option<String>,
+    pub remote_path: Option<String>,
+    pub local_path: Option<String>,
+    pub kind: Option<StorageKind>,
+}
+
+/// 打开 SQLite 或 KV 文件的来源描述（设备私有/公共路径或本地离线路径）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum StorageOpenSource {
+    Device {
+        serial: String,
+        #[serde(rename = "remotePath")]
+        remote_path: String,
+        #[serde(rename = "runAsPkg")]
+        run_as_pkg: Option<String>,
+    },
+    Local {
+        #[serde(rename = "localPath")]
+        local_path: String,
+    },
+}
+
+/// 内存中登记的 SQLite 只读快照句柄。
+pub struct StorageSnapshotEntry {
+    pub db_path: PathBuf,
+    pub temp_dir: Option<PathBuf>,
+    pub is_temp_snapshot: bool,
+    pub created_at: std::time::Instant,
+}
+
+/// 根据设备/文件名提取用于临时目录的 ASCII 安全文件名。
+fn sanitize_storage_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('.').trim();
+    if trimmed.is_empty() {
+        "storage_file".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// 从远端路径或本地路径提取展示文件名。
+fn extract_display_name(raw_path: &str) -> String {
+    raw_path
+        .rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(raw_path)
+        .to_string()
+}
+
+/// 判断 SQLite 目录条目是否为附属日志文件（`-wal` / `-shm` / `-journal`）。
+fn is_sqlite_companion(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with("-wal") || lower.ends_with("-shm") || lower.ends_with("-journal")
+}
+
+/// 判断错误文案是否属于「目录不存在」，扫描可选子目录时应视为空列表而非致命失败。
+fn is_missing_dir_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("no such file or directory") || lower.contains("does not exist")
+}
+
+/// 登记新快照并回收超出上限的最旧临时快照目录。
+async fn register_snapshot(
+    state: &AppState,
+    snapshot_id: String,
+    entry: StorageSnapshotEntry,
+) {
+    let dirs_to_remove = {
+        let mut map = state.storage_snapshots.lock().await;
+        map.insert(snapshot_id, entry);
+        let mut evicted = Vec::new();
+        while map.len() > MAX_ACTIVE_SNAPSHOTS {
+            let oldest_key = map
+                .iter()
+                .min_by_key(|(_, v)| v.created_at)
+                .map(|(k, _)| k.clone());
+            let Some(k) = oldest_key else { break };
+            if let Some(removed) = map.remove(&k)
+                && let Some(dir) = removed.temp_dir
+            {
+                evicted.push(dir);
+            }
+        }
+        evicted
+    };
+    for dir in dirs_to_remove {
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+}
+
+/// 扫描指定应用包名在设备上的 SQLite 数据库、`SharedPreferences` 与 `DataStore` 文件清单。
+#[tauri::command]
+pub async fn storage_list_app_files(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+    package_name: String,
+    user_id: Option<String>,
+) -> Result<AppStorageCatalog, String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let pkg = package_name.trim().to_string();
+    if !is_valid_package_name(&pkg) {
+        return Err(format!("Invalid package name: {pkg}"));
+    }
+    let clean_uid = user_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "0" && s.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::to_string);
+
+    let ce_base = match clean_uid.as_deref() {
+        Some(uid) => format!("/data/user/{uid}/{pkg}"),
+        None => format!("/data/data/{pkg}"),
+    };
+    let de_base = match clean_uid.as_deref() {
+        Some(uid) => format!("/data/user_de/{uid}/{pkg}"),
+        None => format!("/data/user_de/0/{pkg}"),
+    };
+
+    let mut databases = Vec::new();
+    let mut shared_prefs = Vec::new();
+    let mut data_stores = Vec::new();
+    let mut fatal_err: Option<String> = None;
+    let mut any_ok = false;
+
+    // 并发扫描 CE/DE 下 databases、shared_prefs、files/datastore 与 files，显著降低真机/无线 ADB 延迟
+    let app_state: &AppState = &state;
+    let ce_db_dir = format!("{ce_base}/databases");
+    let de_db_dir = format!("{de_base}/databases");
+    let ce_prefs_dir = format!("{ce_base}/shared_prefs");
+    let de_prefs_dir = format!("{de_base}/shared_prefs");
+    let ce_ds_dir = format!("{ce_base}/files/datastore");
+    let de_ds_dir = format!("{de_base}/files/datastore");
+    let ce_files_dir = format!("{ce_base}/files");
+    let de_files_dir = format!("{de_base}/files");
+
+    let (ce_db, de_db, ce_prefs, de_prefs, ce_ds, de_ds, ce_files, de_files) = tokio::join!(
+        list_device_dir_internal(app_state, &serial, &ce_db_dir, Some(pkg.clone())),
+        list_device_dir_internal(app_state, &serial, &de_db_dir, Some(pkg.clone())),
+        list_device_dir_internal(app_state, &serial, &ce_prefs_dir, Some(pkg.clone())),
+        list_device_dir_internal(app_state, &serial, &de_prefs_dir, Some(pkg.clone())),
+        list_device_dir_internal(app_state, &serial, &ce_ds_dir, Some(pkg.clone())),
+        list_device_dir_internal(app_state, &serial, &de_ds_dir, Some(pkg.clone())),
+        list_device_dir_internal(app_state, &serial, &ce_files_dir, Some(pkg.clone())),
+        list_device_dir_internal(app_state, &serial, &de_files_dir, Some(pkg.clone())),
+    );
+
+    // 1. 聚合 databases/（自动关联 -wal 大小与标记）
+    for res in [ce_db, de_db] {
+        match res {
+            Ok(list) => {
+                any_ok = true;
+                let wal_sizes: HashMap<String, u64> = list
+                    .iter()
+                    .filter(|e| !e.is_dir && e.name.to_ascii_lowercase().ends_with("-wal"))
+                    .map(|e| (e.name.clone(), e.size))
+                    .collect();
+                for e in list {
+                    if e.is_dir || is_sqlite_companion(&e.name) {
+                        continue;
+                    }
+                    let wal_name = format!("{}-wal", e.name);
+                    let wal_size = wal_sizes.get(&wal_name).copied().unwrap_or(0);
+                    let has_wal = wal_sizes.contains_key(&wal_name);
+                    if !databases
+                        .iter()
+                        .any(|d: &StorageFileEntry| d.remote_path == e.path)
+                    {
+                        databases.push(StorageFileEntry {
+                            name: e.name,
+                            remote_path: e.path,
+                            size: e.size,
+                            modified: e.modified,
+                            kind: StorageKind::Sqlite,
+                            has_wal,
+                            wal_size,
+                        });
+                    }
+                }
+            }
+            Err(err) => {
+                if !is_missing_dir_error(&err) && fatal_err.is_none() {
+                    fatal_err = Some(err);
+                }
+            }
+        }
+    }
+
+    // 2. 聚合 shared_prefs/*.xml
+    for res in [ce_prefs, de_prefs] {
+        match res {
+            Ok(list) => {
+                any_ok = true;
+                for e in list {
+                    if e.is_dir || !e.name.to_ascii_lowercase().ends_with(".xml") {
+                        continue;
+                    }
+                    if !shared_prefs
+                        .iter()
+                        .any(|d: &StorageFileEntry| d.remote_path == e.path)
+                    {
+                        shared_prefs.push(StorageFileEntry {
+                            name: e.name,
+                            remote_path: e.path,
+                            size: e.size,
+                            modified: e.modified,
+                            kind: StorageKind::SharedPrefs,
+                            has_wal: false,
+                            wal_size: 0,
+                        });
+                    }
+                }
+            }
+            Err(err) => {
+                if !is_missing_dir_error(&err) && fatal_err.is_none() {
+                    fatal_err = Some(err);
+                }
+            }
+        }
+    }
+
+    // 3. 聚合 files/datastore/* 与 files/*.preferences_pb
+    for res in [ce_ds, de_ds] {
+        match res {
+            Ok(list) => {
+                any_ok = true;
+                for e in list {
+                    if e.is_dir {
+                        continue;
+                    }
+                    let lower = e.name.to_ascii_lowercase();
+                    if (lower.ends_with(".preferences_pb") || lower.ends_with(".pb"))
+                        && !data_stores
+                            .iter()
+                            .any(|d: &StorageFileEntry| d.remote_path == e.path)
+                    {
+                        data_stores.push(StorageFileEntry {
+                            name: e.name,
+                            remote_path: e.path,
+                            size: e.size,
+                            modified: e.modified,
+                            kind: StorageKind::Datastore,
+                            has_wal: false,
+                            wal_size: 0,
+                        });
+                    }
+                }
+            }
+            Err(err) => {
+                if !is_missing_dir_error(&err) && fatal_err.is_none() {
+                    fatal_err = Some(err);
+                }
+            }
+        }
+    }
+    for list in [ce_files, de_files].into_iter().flatten() {
+        any_ok = true;
+        for e in list {
+            if e.is_dir {
+                continue;
+            }
+            if e.name.to_ascii_lowercase().ends_with(".preferences_pb")
+                && !data_stores
+                    .iter()
+                    .any(|d: &StorageFileEntry| d.remote_path == e.path)
+            {
+                data_stores.push(StorageFileEntry {
+                    name: e.name,
+                    remote_path: e.path,
+                    size: e.size,
+                    modified: e.modified,
+                    kind: StorageKind::Datastore,
+                    has_wal: false,
+                    wal_size: 0,
+                });
+            }
+        }
+    }
+
+    if !any_ok
+        && let Some(err) = fatal_err
+    {
+        return Err(err);
+    }
+
+    databases.sort_by_key(|a| a.name.to_ascii_lowercase());
+    shared_prefs.sort_by_key(|a| a.name.to_ascii_lowercase());
+    data_stores.sort_by_key(|a| a.name.to_ascii_lowercase());
+
+    Ok(AppStorageCatalog {
+        package_name: pkg,
+        user_id: clean_uid,
+        databases,
+        shared_prefs,
+        data_stores,
+    })
+}
+
+/// 将指定本地 SQLite 文件（含同目录 `-wal`/`-shm`）复制到独立临时目录作为只读重放快照。
+fn copy_local_sqlite_to_temp(
+    src_db: &Path,
+    temp_dir: &Path,
+) -> Result<(PathBuf, u64, bool, u64), String> {
+    std::fs::create_dir_all(temp_dir).map_err(|e| format!("Failed to create temp dir: {e}"))?;
+    let file_name = src_db
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("database.db");
+    let dst_db = temp_dir.join(sanitize_storage_filename(file_name));
+    std::fs::copy(src_db, &dst_db).map_err(|e| format!("Failed to copy database: {e}"))?;
+    let file_size = std::fs::metadata(&dst_db).map(|m| m.len()).unwrap_or(0);
+
+    let mut has_wal = false;
+    let mut wal_size = 0u64;
+    let base_os = src_db.as_os_str().to_string_lossy();
+    let src_wal = PathBuf::from(format!("{base_os}-wal"));
+    if src_wal.is_file() {
+        let dst_wal = PathBuf::from(format!("{}-wal", dst_db.to_string_lossy()));
+        if std::fs::copy(&src_wal, &dst_wal).is_ok() {
+            has_wal = true;
+            wal_size = std::fs::metadata(&dst_wal).map(|m| m.len()).unwrap_or(0);
+        }
+    }
+    let src_shm = PathBuf::from(format!("{base_os}-shm"));
+    if src_shm.is_file() {
+        let dst_shm = PathBuf::from(format!("{}-shm", dst_db.to_string_lossy()));
+        let _ = std::fs::copy(&src_shm, &dst_shm);
+    }
+    Ok((dst_db, file_size, has_wal, wal_size))
+}
+
+/// 拉取或打开 SQLite 数据库快照（设备端自动连带拉取 `-wal` / `-shm`，本地文件优先严格只读直开）。
+#[tauri::command]
+pub async fn storage_open_sqlite(
+    state: tauri::State<'_, AppState>,
+    source: StorageOpenSource,
+) -> Result<SqliteSnapshotInfo, String> {
+    let snapshot_id = format!(
+        "snap_{}_{}",
+        chrono::Utc::now().timestamp_millis(),
+        super::next_temp_seq()
+    );
+
+    match source {
+        StorageOpenSource::Device {
+            serial,
+            remote_path,
+            run_as_pkg,
+        } => {
+            if !is_valid_serial(&serial) {
+                return Err(format!("Invalid device serial: {serial}"));
+            }
+            let display_name = extract_display_name(&remote_path);
+            let safe_name = sanitize_storage_filename(&display_name);
+            let temp_dir = super::select_ascii_pull_temp_dir()
+                .join("logcat-studio-storage")
+                .join(&snapshot_id);
+            tokio::fs::create_dir_all(&temp_dir)
+                .await
+                .map_err(|e| format!("Failed to create snapshot dir: {e}"))?;
+            let local_db = temp_dir.join(&safe_name);
+            let local_wal = PathBuf::from(format!("{}-wal", local_db.to_string_lossy()));
+            let local_shm = PathBuf::from(format!("{}-shm", local_db.to_string_lossy()));
+            let remote_wal = format!("{remote_path}-wal");
+            let remote_shm = format!("{remote_path}-shm");
+
+            // 最多尝试 2 次：若初次拉取期间 App 正在高频写入导致 WAL 瞬间不一致，退避 120ms 自动重试
+            let mut last_err = String::new();
+            for attempt in 0..2 {
+                if attempt > 0 {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                }
+                let _ = tokio::fs::remove_file(&local_db).await;
+                let _ = tokio::fs::remove_file(&local_wal).await;
+                let _ = tokio::fs::remove_file(&local_shm).await;
+
+                if let Err(err) = pull_device_file_to_path_internal(
+                    &state,
+                    &serial,
+                    &remote_path,
+                    &local_db,
+                    run_as_pkg.clone(),
+                    MAX_SQLITE_FILE_BYTES,
+                )
+                .await
+                {
+                    let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+                    return Err(err);
+                }
+
+                // 伴随拉取 WAL / SHM（文件不存在时静默忽略）
+                let has_wal = pull_device_file_to_path_internal(
+                    &state,
+                    &serial,
+                    &remote_wal,
+                    &local_wal,
+                    run_as_pkg.clone(),
+                    MAX_SQLITE_FILE_BYTES,
+                )
+                .await
+                .is_ok();
+                let wal_size = if has_wal {
+                    tokio::fs::metadata(&local_wal)
+                        .await
+                        .map(|m| m.len())
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                if has_wal {
+                    let _ = pull_device_file_to_path_internal(
+                        &state,
+                        &serial,
+                        &remote_shm,
+                        &local_shm,
+                        run_as_pkg.clone(),
+                        MAX_SQLITE_FILE_BYTES,
+                    )
+                    .await;
+                }
+                let file_size = tokio::fs::metadata(&local_db)
+                    .await
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+
+                let db_clone = local_db.clone();
+                let sid = snapshot_id.clone();
+                let dname = display_name.clone();
+                let spath = remote_path.clone();
+                let inspect_res = tokio::task::spawn_blocking(move || {
+                    inspect_sqlite_db(
+                        &db_clone,
+                        true,
+                        sid,
+                        dname,
+                        spath,
+                        file_size,
+                        has_wal,
+                        wal_size,
+                    )
+                })
+                .await
+                .map_err(|e| format!("SQLite inspect task failed: {e}"))?;
+
+                match inspect_res {
+                    Ok(info) => {
+                        register_snapshot(
+                            &state,
+                            snapshot_id,
+                            StorageSnapshotEntry {
+                                db_path: local_db,
+                                temp_dir: Some(temp_dir),
+                                is_temp_snapshot: true,
+                                created_at: std::time::Instant::now(),
+                            },
+                        )
+                        .await;
+                        return Ok(info);
+                    }
+                    Err(err) => {
+                        let lower = err.to_ascii_lowercase();
+                        let retryable = attempt == 0
+                            && has_wal
+                            && (lower.contains("malformed") || lower.contains("corrupt"));
+                        last_err = err;
+                        if !retryable {
+                            let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+                            return Err(last_err);
+                        }
+                    }
+                }
+            }
+            let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+            Err(last_err)
+        }
+        StorageOpenSource::Local { local_path } => {
+            let trimmed = local_path.trim();
+            if trimmed.is_empty() || trimmed.starts_with('-') {
+                return Err("Invalid local database path".to_string());
+            }
+            let path = PathBuf::from(trimmed);
+            let display_name = extract_display_name(trimmed);
+            let file_size = tokio::task::spawn_blocking({
+                let p = path.clone();
+                move || validate_sqlite_magic(&p)
+            })
+            .await
+            .map_err(|e| format!("SQLite check task failed: {e}"))??;
+
+            let wal_sibling = PathBuf::from(format!("{trimmed}-wal"));
+            let (has_wal, wal_size) = match tokio::fs::metadata(&wal_sibling).await {
+                Ok(meta) if meta.is_file() => (true, meta.len()),
+                _ => (false, 0),
+            };
+
+            let direct_res = tokio::task::spawn_blocking({
+                let p = path.clone();
+                let sid = snapshot_id.clone();
+                let dname = display_name.clone();
+                let spath = trimmed.to_string();
+                move || {
+                    inspect_sqlite_db(&p, false, sid, dname, spath, file_size, has_wal, wal_size)
+                }
+            })
+            .await
+            .map_err(|e| format!("SQLite inspect task failed: {e}"))?;
+
+            match direct_res {
+                Ok(info) => {
+                    register_snapshot(
+                        &state,
+                        snapshot_id,
+                        StorageSnapshotEntry {
+                            db_path: path,
+                            temp_dir: None,
+                            is_temp_snapshot: false,
+                            created_at: std::time::Instant::now(),
+                        },
+                    )
+                    .await;
+                    Ok(info)
+                }
+                Err(first_err) => {
+                    // 若本地数据库启用了 WAL 且严格只读直开因无法创建 -shm 失败，复制副本到临时目录重放（绝不改用户原文件）
+                    let lower = first_err.to_ascii_lowercase();
+                    let needs_temp_copy = has_wal
+                        || lower.contains("readonly")
+                        || lower.contains("unable to open database file");
+                    if !needs_temp_copy {
+                        return Err(first_err);
+                    }
+                    let temp_dir = super::select_ascii_pull_temp_dir()
+                        .join("logcat-studio-storage")
+                        .join(&snapshot_id);
+                    let src_clone = path.clone();
+                    let td_clone = temp_dir.clone();
+                    let (copy_db, copy_size, copy_has_wal, copy_wal_size) =
+                        tokio::task::spawn_blocking(move || {
+                            copy_local_sqlite_to_temp(&src_clone, &td_clone)
+                        })
+                        .await
+                        .map_err(|e| format!("Copy local database failed: {e}"))??;
+
+                    let retry_res = tokio::task::spawn_blocking({
+                        let p = copy_db.clone();
+                        let sid = snapshot_id.clone();
+                        let dname = display_name.clone();
+                        let spath = trimmed.to_string();
+                        move || {
+                            inspect_sqlite_db(
+                                &p,
+                                true,
+                                sid,
+                                dname,
+                                spath,
+                                copy_size,
+                                copy_has_wal,
+                                copy_wal_size,
+                            )
+                        }
+                    })
+                    .await
+                    .map_err(|e| format!("SQLite inspect task failed: {e}"))?;
+
+                    match retry_res {
+                        Ok(info) => {
+                            register_snapshot(
+                                &state,
+                                snapshot_id,
+                                StorageSnapshotEntry {
+                                    db_path: copy_db,
+                                    temp_dir: Some(temp_dir),
+                                    is_temp_snapshot: true,
+                                    created_at: std::time::Instant::now(),
+                                },
+                            )
+                            .await;
+                            Ok(info)
+                        }
+                        Err(err) => {
+                            let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+                            Err(err)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 分页查询指定快照中的表/视图数据（释放全局锁后再进入 `spawn_blocking`）。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn storage_query_sqlite_table(
+    state: tauri::State<'_, AppState>,
+    snapshot_id: String,
+    table_name: String,
+    limit: u32,
+    offset: u64,
+    order_by: Option<String>,
+    order_dir: Option<String>,
+    filter_text: Option<String>,
+) -> Result<SqliteQueryResult, String> {
+    let (db_path, is_temp) = {
+        let map = state.storage_snapshots.lock().await;
+        let entry = map
+            .get(&snapshot_id)
+            .ok_or_else(|| "SQLite snapshot expired or not found, please refresh".to_string())?;
+        (entry.db_path.clone(), entry.is_temp_snapshot)
+    };
+    tokio::task::spawn_blocking(move || {
+        query_sqlite_table(
+            &db_path,
+            is_temp,
+            &table_name,
+            limit,
+            offset,
+            order_by.as_deref(),
+            order_dir.as_deref(),
+            filter_text.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("SQLite query task failed: {e}"))?
+}
+
+/// 在指定 SQLite 快照上执行自定义只读 SQL 语句（`SELECT`/`WITH`/`PRAGMA`/`EXPLAIN`）。
+#[tauri::command]
+pub async fn storage_exec_sqlite_sql(
+    state: tauri::State<'_, AppState>,
+    snapshot_id: String,
+    sql: String,
+    max_rows: Option<u32>,
+) -> Result<SqliteQueryResult, String> {
+    let (db_path, is_temp) = {
+        let map = state.storage_snapshots.lock().await;
+        let entry = map
+            .get(&snapshot_id)
+            .ok_or_else(|| "SQLite snapshot expired or not found, please refresh".to_string())?;
+        (entry.db_path.clone(), entry.is_temp_snapshot)
+    };
+    let cap = max_rows.unwrap_or(500) as usize;
+    tokio::task::spawn_blocking(move || exec_readonly_sqlite_sql(&db_path, is_temp, &sql, cap))
+        .await
+        .map_err(|e| format!("SQLite query task failed: {e}"))?
+}
+
+/// 读取并解析设备端或本地的 `SharedPreferences` XML / Jetpack DataStore 文件。
+#[tauri::command]
+pub async fn storage_read_kv_file(
+    state: tauri::State<'_, AppState>,
+    source: StorageOpenSource,
+    format: StorageKind,
+) -> Result<KvFileContent, String> {
+    let (display_name, source_path, bytes) = match source {
+        StorageOpenSource::Device {
+            serial,
+            remote_path,
+            run_as_pkg,
+        } => {
+            if !is_valid_serial(&serial) {
+                return Err(format!("Invalid device serial: {serial}"));
+            }
+            let display_name = extract_display_name(&remote_path);
+            let tmp_dir = super::select_ascii_pull_temp_dir().join("logcat-studio-storage");
+            tokio::fs::create_dir_all(&tmp_dir)
+                .await
+                .map_err(|e| format!("Failed to create temp dir: {e}"))?;
+            let tmp_file = tmp_dir.join(format!(
+                "kv_{}_{}_{}",
+                chrono::Utc::now().timestamp_millis(),
+                super::next_temp_seq(),
+                sanitize_storage_filename(&display_name)
+            ));
+            pull_device_file_to_path_internal(
+                &state,
+                &serial,
+                &remote_path,
+                &tmp_file,
+                run_as_pkg,
+                MAX_KV_FILE_BYTES,
+            )
+            .await?;
+            let len = tokio::fs::metadata(&tmp_file)
+                .await
+                .map(|m| m.len())
+                .unwrap_or(0);
+            if len > MAX_KV_FILE_BYTES {
+                let _ = tokio::fs::remove_file(&tmp_file).await;
+                return Err(format!(
+                    "File exceeds 8 MiB limit ({:.1} MiB)",
+                    len as f64 / (1024.0 * 1024.0)
+                ));
+            }
+            let data = tokio::fs::read(&tmp_file).await;
+            let _ = tokio::fs::remove_file(&tmp_file).await;
+            let bytes = data.map_err(|e| format!("Failed to read temp file: {e}"))?;
+            (display_name, remote_path, bytes)
+        }
+        StorageOpenSource::Local { local_path } => {
+            let trimmed = local_path.trim();
+            if trimmed.is_empty() || trimmed.starts_with('-') {
+                return Err("Invalid local file path".to_string());
+            }
+            let path = PathBuf::from(trimmed);
+            let display_name = extract_display_name(trimmed);
+            let len = tokio::fs::metadata(&path)
+                .await
+                .map_err(|e| format!("Failed to stat file: {e}"))?
+                .len();
+            if len > MAX_KV_FILE_BYTES {
+                return Err(format!(
+                    "File exceeds 8 MiB limit ({:.1} MiB)",
+                    len as f64 / (1024.0 * 1024.0)
+                ));
+            }
+            let bytes = tokio::fs::read(&path)
+                .await
+                .map_err(|e| format!("Failed to read file: {e}"))?;
+            (display_name, trimmed.to_string(), bytes)
+        }
+    };
+
+    let file_size = bytes.len() as u64;
+    let dname_for_parse = display_name.clone();
+    let (format_str, detected_schema, entries) =
+        tokio::task::spawn_blocking(move || match format {
+            StorageKind::SharedPrefs => {
+                let items = parse_shared_prefs_xml(&bytes)?;
+                Ok::<_, String>((
+                    "shared_prefs".to_string(),
+                    "shared_prefs_xml".to_string(),
+                    items,
+                ))
+            }
+            StorageKind::Datastore => {
+                let (schema, items) = parse_datastore_bytes(&bytes, &dname_for_parse)?;
+                Ok(("datastore".to_string(), schema, items))
+            }
+            StorageKind::Sqlite => Err("Use storage_open_sqlite for SQLite files".to_string()),
+        })
+        .await
+        .map_err(|e| format!("KV parse task failed: {e}"))??;
+
+    Ok(KvFileContent {
+        display_name,
+        source_path,
+        file_size,
+        format: format_str,
+        detected_schema,
+        entries,
+    })
+}
+
+/// 应用退出时清理所有 SQLite 快照临时目录。
+pub fn cleanup_storage_snapshots_on_exit(state: &AppState) {
+    if let Ok(mut map) = state.storage_snapshots.try_lock() {
+        for (_, entry) in map.drain() {
+            if let Some(dir) = entry.temp_dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+}

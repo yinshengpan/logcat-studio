@@ -9,6 +9,7 @@ mod project;
 mod query;
 mod retrace;
 mod session;
+mod storage;
 mod update;
 mod xlog;
 
@@ -18,7 +19,8 @@ use session::{
     adb_install_apk,
     adb_list_packages, adb_open_app_settings, adb_pull_apk, adb_pull_device_clipboard,
     adb_push_device_clipboard, adb_quick_action, adb_set_dev_toggle,
-    adb_uninstall_package, cleanup_screen_records_on_exit, clear_stream_buffer,
+    adb_uninstall_package, cleanup_screen_records_on_exit, cleanup_storage_snapshots_on_exit,
+    clear_stream_buffer,
     copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_project_packages, dispose_panes,
     export_pane_logs, find_in_pane, find_index_by_timestamp, find_next_stacktrace,
     finish_screen_record, get_adb_status, get_autocomplete_suggestions, get_foreground_package,
@@ -27,8 +29,10 @@ use session::{
     open_in_external_editor, process_debug_action, read_text_file, remove_offline_device,
     resolve_entry_indices, restart_device_stream, retrace_text, save_base64_png, set_adb_path,
     set_max_buffer_mb, set_package_aliases, start_device_stream, start_device_watcher,
-    start_screen_record, stop_screen_record, switch_usb_to_wifi, sync_pane_query,
-    take_device_screenshot, wifi_adb_connect, wifi_adb_pair, write_text_file, AppState,
+    start_screen_record, stop_screen_record, storage_exec_sqlite_sql, storage_list_app_files,
+    storage_open_sqlite, storage_query_sqlite_table, storage_read_kv_file, switch_usb_to_wifi,
+    sync_pane_query, take_device_screenshot, wifi_adb_connect, wifi_adb_pair, write_text_file,
+    AppState, StorageWindowLaunch,
 };
 #[cfg(target_os = "macos")]
 use tauri::menu::{MenuBuilder, SubmenuBuilder};
@@ -48,15 +52,100 @@ fn resolve_portable_data_dir(exe_dir: &std::path::Path) -> Option<std::path::Pat
     }
 }
 
-/// 同步原生窗口主题（Windows 原生标题栏与边框可随应用深/浅色自动切换）。
+/// 同步原生窗口主题（对所有已打开窗口生效，保证主窗口与独立存储检查器窗口主题一致）。
 #[tauri::command]
 fn set_window_theme(window: tauri::Window, theme: String) -> Result<(), String> {
+    use tauri::Manager;
     let target = match theme.to_ascii_lowercase().as_str() {
         "dark" => Some(tauri::Theme::Dark),
         "light" => Some(tauri::Theme::Light),
         _ => None,
     };
-    window.set_theme(target).map_err(|e| e.to_string())
+    for win in window.app_handle().webview_windows().values() {
+        let _ = win.set_theme(target);
+    }
+    Ok(())
+}
+
+/// 关闭独立「应用存储检查器」窗口（仅允许关闭 `storage` 标签窗口）。
+#[tauri::command]
+fn close_storage_window(window: tauri::Window) -> Result<(), String> {
+    if window.label() == "storage" {
+        window.close().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// 原子消费独立「应用存储检查器」窗口创建时暂存的初始目标载荷。
+#[tauri::command]
+async fn take_pending_storage_launch(
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<StorageWindowLaunch>, String> {
+    Ok(state.pending_storage_launch.lock().await.take())
+}
+
+/// 打开或聚焦独立的「应用存储检查器」操作系统窗口，并可选投递目标设备/文件载荷。
+#[tauri::command]
+async fn open_storage_window(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    launch: Option<StorageWindowLaunch>,
+) -> Result<(), String> {
+    use tauri::{Emitter, Manager};
+    if let Some(existing) = app.get_webview_window("storage") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        if let Some(payload) = launch {
+            let _ = existing.emit("storage-open-target", payload);
+        }
+        return Ok(());
+    }
+
+    {
+        let mut slot = state.pending_storage_launch.lock().await;
+        *slot = launch;
+    }
+
+    let mut win_builder = tauri::WebviewWindowBuilder::new(
+        &app,
+        "storage",
+        tauri::WebviewUrl::App("index.html?window=storage".into()),
+    )
+    .title("App Storage Inspector — Logcat Studio")
+    .inner_size(1160.0, 740.0)
+    .min_inner_size(820.0, 520.0)
+    .visible(false)
+    .background_color(tauri::window::Color(0x2b, 0x2d, 0x30, 0xff));
+
+    #[cfg(target_os = "macos")]
+    {
+        win_builder = win_builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
+
+    if let Some(data_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+        .and_then(|dir| resolve_portable_data_dir(&dir))
+        && std::fs::create_dir_all(&data_dir).is_ok()
+    {
+        win_builder = win_builder.data_directory(data_dir);
+    }
+
+    let win = win_builder
+        .build()
+        .map_err(|e| format!("Failed to create storage inspector window: {e}"))?;
+
+    let fallback_win = win.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
+        if !fallback_win.is_visible().unwrap_or(true) {
+            let _ = fallback_win.show();
+        }
+    });
+    Ok(())
 }
 
 /// 首帧渲染完成后显式展示主窗口（配合构建期的 `.visible(false)` 消除启动黑屏/白闪）。
@@ -186,6 +275,14 @@ pub fn run() {
             report_frontend_error,
             set_window_theme,
             show_main_window,
+            open_storage_window,
+            close_storage_window,
+            take_pending_storage_launch,
+            storage_list_app_files,
+            storage_open_sqlite,
+            storage_query_sqlite_table,
+            storage_exec_sqlite_sql,
+            storage_read_kv_file,
             get_adb_status,
             set_adb_path,
             list_connected_devices,
@@ -331,6 +428,7 @@ pub fn run() {
                     }
                 });
                 cleanup_screen_records_on_exit(&state);
+                cleanup_storage_snapshots_on_exit(&state);
             }
         });
 }

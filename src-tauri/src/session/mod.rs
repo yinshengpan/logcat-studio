@@ -347,6 +347,10 @@ pub struct AppState {
     pub offline_counter: Mutex<u64>,
     pub pane_caches: Mutex<HashMap<String, PaneCache>>,
     pub screen_records: Mutex<HashMap<String, Arc<Mutex<ScreenRecordSession>>>>,
+    /// 跨窗口打开「应用存储检查器」时暂存的首帧目标载荷（独立窗口挂载后原子消费）
+    pub pending_storage_launch: Mutex<Option<StorageWindowLaunch>>,
+    /// 已打开的 SQLite 只读快照登记表（退出或超限时自动清理临时目录）
+    pub storage_snapshots: Mutex<HashMap<String, StorageSnapshotEntry>>,
     pub mapping: RwLock<Option<Arc<Mapping>>>,
     pub shutdown_tx: watch::Sender<bool>,
 }
@@ -375,6 +379,8 @@ impl AppState {
             offline_counter: Mutex::new(1),
             pane_caches: Mutex::new(HashMap::new()),
             screen_records: Mutex::new(HashMap::new()),
+            pending_storage_launch: Mutex::new(None),
+            storage_snapshots: Mutex::new(HashMap::new()),
             mapping: RwLock::new(None),
             shutdown_tx,
         }
@@ -434,6 +440,8 @@ mod device_explorer;
 pub use device_explorer::*;
 mod clipboard;
 pub use clipboard::*;
+mod storage_inspector;
+pub use storage_inspector::*;
 mod tools;
 pub use tools::*;
 
