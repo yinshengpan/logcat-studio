@@ -58,7 +58,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 
 - **IntelliJ IDEA New UI 体验与双栏设置**：支持跟随系统 / 深色 / 浅色主题、中/英双语切换，设置面板采用左侧分类导航 + 右侧表单的双栏结构（外观、工具与 ADB、日志配色、折叠与高亮规则、快捷键、媒体），并支持配置 JSON 导入/导出（自动剔除私钥等敏感字段）。
 - **1:1 Android Studio Logcat 查询语法**：双层语义高亮输入框 + `Ctrl+Space` 智能补全 + 收藏与历史记录；完整支持 `package:`、`tag:`、`message:`、`line:`、`process:`、`level:`、`age:`、`from:` / `to:`、`is:`、`pid:`、`tid:`、`buffer:`、`name:"..."` 与逻辑运算 `&` / `|` / `()` / `-` / `=:` / `~:`；内置 `package:mine` 及自定义包名别名（支持通配符与从 `build.gradle(.kts)` 自动探测 `applicationId`），点击别名芯片或前台应用按钮自动互斥替换旧的正向 `package:` 条件并保留其他筛选。
-- **零配置内置 ADB（macOS & Windows）**：优先复用本机 Android SDK / `PATH` 中的 `adb`，未安装时自动回退至随包内置的官方精简 `platform-tools`，默认共享 `5037` 端口与 Android Studio 和平共存；同时支持 Wi-Fi ADB 无线配对（`adb pair` / `adb connect`）、mDNS 服务发现、顶栏一键呼出的右侧停靠式**设备文件浏览器**（可拖拽调宽、收起再开保留状态、自动 `run-as` 沙盒探测、右键菜单、预览、上传下载并一键在左侧打开 `.log`/解密 `.xlog`），以及内置 **ADB 工具箱**（应用管理直接展示应用名与拖入 `.apk` 安装；调试与代理含设备概览、开关与直达开发者选项入口、HTTP 代理实时状态；页面与输入含自动获取顶层 Activity 与 DeepLink 跳转）。
+- **零配置内置 ADB（macOS & Windows）**：优先复用本机 Android SDK / `PATH` 中的 `adb`，未安装时自动回退至随包内置的官方精简 `platform-tools`，默认共享 `5037` 端口与 Android Studio 和平共存；同时支持 Wi-Fi ADB 无线配对（`adb pair` / `adb connect`）、mDNS 服务发现、顶栏一键呼出的右侧停靠式**设备文件浏览器**（可拖拽调宽、收起再开保留状态、展示修改时间与大小列并支持悬停查看权限、多用户 `run-as` 沙盒探测、右键菜单、预览、上传下载并一键在左侧打开 `.log`/解密 `.xlog`），以及内置 **ADB 工具箱**（应用管理直接展示应用名与拖入 `.apk` 安装；调试与代理含设备概览、开关与直达开发者选项入口、HTTP 代理实时状态；页面与输入含自动获取顶层 Activity 与 DeepLink 跳转）。
 - **多标签页、递归分屏与时间轴同步**：标签页支持中键关闭、双击空白处新建（Windows/Linux；macOS 保留原生顶栏双击缩放）、拖拽排序与双击重命名；支持横向/纵向无限递归分屏、拖拽调节比例及**分屏时间轴同步**，在多设备或多过滤视图之间联动对齐时间戳。
 - **纯 Rust Mars Xlog 解密引擎**：原生实现 `secp256k1` ECDH + 16 轮 TEA 解密及 `zlib`（raw deflate）/ `zstd` 双解压，支持单文件或目录批量解密、按 App 管理本地私钥档案（仅存本机，不随配置导出）、损坏块滑窗恢复、实时进度取消及直接拖拽 `.xlog` 文件/目录打开。
 - **崩溃 / ANR 汇总抽屉与自动去重**：底部工具窗口实时汇总当前过滤流中的 **Java Crash**、**Native Crash**（覆盖 tombstone、`Fatal signal`、Scudo ERROR、ART `Abort message` 等并自动合并同一次崩溃碎片）与 **ANR**（自动归并 `ActivityManager` / `AnrHelper` / `InputDispatcher` 重复上报），支持按类型筛选、正/倒序切换、堆栈展开、复制与一键定位。
@@ -70,7 +70,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
   - **悬浮「回到底部 / N 条新日志」药丸**：向上翻阅历史或暂停时自动出现，一键跳回最新日志。
   - 右键快捷操作：仅看 PID / Tag / 包名、按时间边界（之后/之前/±5s）筛选、绑定别名、规则折叠、关键字高亮、进程调试（强停/重启/清数据/权限管理）及点击堆栈蓝色 `(File.kt:42)` 跳转外部编辑器。
   - **进程生命周期分隔行**：自动插入 `▶ PROCESS STARTED` / `■ PROCESS ENDED` 分隔标识，且不受常规级别过滤隐藏。
-  - **媒体与离线文件**：一键截屏（支持复制剪贴板与保存 PNG）、设备录屏（MP4），支持导入/导出及拖拽打开 `.logcat`（兼容 Android Studio JSON）、`.json`、`.txt`、`.log`、`.xlog` 与 `.apk`（自动打开 ADB 工具箱应用管理并填入）。
+  - **双向剪贴板同步与媒体 / 离线文件**：侧栏一键**设备 ↔ 电脑双向剪贴板同步**（内嵌 `app_process` DEX 桥，免装辅助 APK，兼容 Android 10~17 与 macOS/Windows；小米/OPPO 等机型遇权限拦截可在开发者选项开启「USB 调试（安全设置）」）、一键截屏（支持复制剪贴板与保存 PNG）、加固版设备录屏（MP4，精确 PID `SIGINT` 封尾、优先写入 `/data/local/tmp/` 并回退 `/sdcard/`、内置 MP4 完整性与时长校验），支持导入/导出及拖拽打开 `.logcat`（兼容 Android Studio JSON）、`.json`、`.txt`、`.log`、`.xlog` 与 `.apk`（自动打开 ADB 工具箱应用管理并填入）。
 
 ---
 
@@ -142,7 +142,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 ```text
 ├── src/                                  # React 19 + TypeScript 前端源码
 │   ├── api/
-│   │   └── tauri.ts                      # 统一 Tauri IPC 契约层（48 个命令 + 4 个事件）
+│   │   └── tauri.ts                      # 统一 Tauri IPC 契约层（67 个命令 + 4 个事件）
 │   ├── hooks/                            # 抽离的核心 Hooks（useWorkspacePersistence、useDeviceEvents、
 │   │                                     # useGlobalShortcuts、usePaneStreamSync、usePaneRecording、
 │   │                                     # usePaneSearch、useViewportSlices、useFocusTrap 及单测）
@@ -157,6 +157,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   ├── CrashSummaryDrawer.tsx        # Java / Native / ANR 崩溃汇总面板（含单测）
 │   │   ├── LogDetailDrawer.tsx           # 单行日志详情与 JSON 检视面板
 │   │   ├── DeviceSelector.tsx            # 设备与离线文件选择器（支持键盘导航）
+│   │   ├── DeviceExplorerDock.tsx        # 右侧停靠式设备文件浏览器面板（收起保留状态）
 │   │   ├── GlobalTooltip.tsx             # 全局自定义 Tooltip（含单测）
 │   │   └── modals/                       # Settings（含 settings/ 6 个分区子组件，含 Keymap）、AdbTools（含 adb/ 4 个分区）、
 │   │                                     # PackageAliases、ModifyViews、WifiAdb、XlogDecode、Screenshot、JsonViewer、Guide、Confirm
@@ -174,7 +175,8 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   │   ├── pane.rs                   # 增量查询评估、折叠、标尺统计与崩溃/ANR 去重汇总
 │   │   │   ├── device.rs                 # 设备监听、Wi-Fi ADB、ADB 路径切换与别名配置命令
 │   │   │   ├── io.rs                     # 日志导出与离线文件导入命令
-│   │   │   ├── media.rs                  # 截屏、剪贴板写入与 MP4 录屏会话管理
+│   │   │   ├── media.rs                  # 截屏、剪贴板写入与加固版 MP4 录屏会话（精确 PID 封尾与 box 校验）
+│   │   │   ├── clipboard.rs              # 设备 ↔ 电脑双向剪贴板同步（内嵌 ClipBridge DEX）
 │   │   │   ├── actions.rs                # 进程调试操作（强停/重启/清数据/权限）
 │   │   │   ├── adb_tools.rs              # ADB 工具箱命令（APK/应用管理、设备概览、调试开关、代理、DeepLink）
 │   │   │   ├── device_explorer.rs        # 设备文件浏览器（懒加载树、自动 run-as 沙盒浏览、预览、拉取/上传、新建/删除）
@@ -190,7 +192,9 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   ├── update.rs                     # 轻量 GitHub Releases 更新检查（reqwest）
 │   │   ├── models.rs                     # 前后端序列化数据结构
 │   │   └── lib.rs                        # Tauri 命令注册、窗口创建与菜单初始化
-│   ├── resources/platform-tools/         # 随包内置官方精简 adb（macos/ 与 windows/）
+│   ├── resources/
+│   │   ├── clip-bridge/                  # 内嵌 ClipBridge.java 与 clip-bridge.dex（免装 APK 剪贴板桥）
+│   │   └── platform-tools/               # 随包内置官方精简 adb（macos/ 与 windows/）
 │   ├── tauri.conf.json                   # Tauri 公共构建与打包配置
 │   ├── tauri.macos.conf.json             # macOS 专属资源覆盖配置（打包 macos platform-tools）
 │   └── tauri.windows.conf.json           # Windows 专属资源覆盖配置（打包 windows platform-tools）
@@ -249,19 +253,19 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings
 
 ```bash
 # 仅打包并归档 DMG 到 releases/
-npm run package:mac
+pnpm package:mac
 
 # 打包、归档并覆盖安装到 /Applications/Logcat Studio.app（自动验证内置 adb）
-npm run package:mac:install
+pnpm package:mac:install
 ```
 
 如需手动指定架构：
 
 ```bash
 pnpm install
-npm run tauri build -- --target aarch64-apple-darwin   # Apple Silicon
-npm run tauri build -- --target x86_64-apple-darwin    # Intel
-npm run tauri build -- --target universal-apple-darwin # Universal Binary（需先安装双目标）
+pnpm tauri build --target aarch64-apple-darwin   # Apple Silicon
+pnpm tauri build --target x86_64-apple-darwin    # Intel
+pnpm tauri build --target universal-apple-darwin # Universal Binary（需先安装双目标）
 ```
 
 - 产物默认位于 `src-tauri/target/release/bundle/`（或 `src-tauri/target/<target>/release/bundle/`）：
@@ -273,10 +277,12 @@ npm run tauri build -- --target universal-apple-darwin # Universal Binary（需�
 
 ```bash
 pnpm install
-npm run tauri build
+pnpm package:win      # 一键打包脚本（scripts/package-windows.ps1）
+# 或直接构建：
+pnpm tauri build
 ```
 
-- 仅生成免管理员提权的 NSIS 安装包：`npm run tauri build -- --bundles nsis`（`tauri.conf.json` 已显式配置 `installMode: "currentUser"`，默认安装至 `%LOCALAPPDATA%\Logcat Studio\`，无需 UAC 提权）。
+- 仅生成免管理员提权的 NSIS 安装包：`pnpm tauri build --bundles nsis`（`tauri.conf.json` 已显式配置 `installMode: "currentUser"`，默认安装至 `%LOCALAPPDATA%\Logcat Studio\`，无需 UAC 提权）。
 - 产物默认位于 `src-tauri/target/release/bundle/`：
   - `nsis/Logcat Studio_<version>_x64-setup.exe`
   - `msi/Logcat Studio_<version>_x64_en-US.msi`
@@ -308,10 +314,10 @@ npm run tauri build
 
 ### 发版前检查
 
-1. 同步确认 `package.json`、`src-tauri/tauri.conf.json` 与 `src-tauri/Cargo.toml` 中的 `version` 一致。
+1. 同步确认 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock` 中的 `version` 一致。
 2. 确认以下检查全部零错误、零告警通过：
-   - `npm run build`
-   - `npx vitest run`
+   - `pnpm build`
+   - `pnpm test`
    - `cd src-tauri && cargo test --lib`
    - `cd src-tauri && cargo clippy --all-targets -- -D warnings`
 

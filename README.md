@@ -58,7 +58,7 @@ Download the latest installer from the [**Releases**](https://github.com/yinshen
 
 - **IntelliJ IDEA New UI & two-column settings**: follows system / dark / light themes, Chinese / English UI, and a left-nav + right-form settings dialog (Appearance, Tools & ADB, Log Colors, Folding & Highlight Rules, Keymap, Media). Config can be imported / exported as JSON (secrets such as private keys are stripped automatically).
 - **1:1 Android Studio Logcat query syntax**: a two-layer semantic-highlighting input, `Ctrl+Space` smart completion, favorites and history. Supports `package:`, `tag:`, `message:`, `line:`, `process:`, `level:`, `age:`, `from:` / `to:`, `is:`, `pid:`, `tid:`, `buffer:`, `name:"..."` and the operators `&` / `|` / `()` / `-` / `=:` / `~:`. Includes the built-in `package:mine` and custom package aliases (wildcards supported, `applicationId` auto-detected from `build.gradle(.kts)`). Clicking an alias chip or the foreground-app button replaces the previous positive `package:` condition and keeps your other filters.
-- **Zero-config bundled ADB (macOS & Windows)**: reuses the `adb` from your Android SDK / `PATH` first, and falls back to the bundled official trimmed `platform-tools`. Shares port `5037` with Android Studio so they coexist. Also supports Wi-Fi ADB pairing (`adb pair` / `adb connect`), mDNS discovery, a docked right-side **Device Explorer** panel (toggle from the top bar, resizable, keeps tree state across open/close, transparent `run-as` sandbox browsing, right-click context menu, preview, upload/download, and 1-click `.log`/`.xlog` open alongside live logs), and **ADB Tools** (App Manager showing localized app names with drag-and-drop `.apk` install; Debug & Proxy with device overview, developer toggles, Developer Options shortcut, and live HTTP proxy status; Activity & Input with auto-inspected top Activity and DeepLink launcher).
+- **Zero-config bundled ADB (macOS & Windows)**: reuses the `adb` from your Android SDK / `PATH` first, and falls back to the bundled official trimmed `platform-tools`. Shares port `5037` with Android Studio so they coexist. Also supports Wi-Fi ADB pairing (`adb pair` / `adb connect`), mDNS discovery, a docked right-side **Device Explorer** panel (toggle from the top bar, resizable, keeps tree state across open/close, shows Modified time & Size with permissions on hover, multi-user `run-as` sandbox browsing, right-click context menu, preview, upload/download, and 1-click `.log`/`.xlog` open alongside live logs), and **ADB Tools** (App Manager showing localized app names with drag-and-drop `.apk` install; Debug & Proxy with device overview, developer toggles, Developer Options shortcut, and live HTTP proxy status; Activity & Input with auto-inspected top Activity and DeepLink launcher).
 - **Tabs, recursive split panes & timeline sync**: middle-click to close tabs, double-click empty space to create one (Windows/Linux; macOS preserves native title-bar zoom), drag to reorder, double-click to rename. Unlimited horizontal / vertical recursive splits with draggable ratios and **split timeline sync** to align timestamps across devices or filtered views.
 - **Pure-Rust Mars Xlog decryption**: native `secp256k1` ECDH + 16-round TEA decryption and `zlib` (raw deflate) / `zstd` decompression. Single-file or directory batch decryption, per-app local private-key profiles (stored locally, never exported), sliding-window recovery of corrupted blocks, cancelable progress, and drag-and-drop of `.xlog` files / folders.
 - **Crash / ANR summary drawer with auto de-duplication**: a bottom tool window summarizes **Java Crash**, **Native Crash** (tombstone, `Fatal signal`, Scudo ERROR, ART `Abort message`, … with fragments of the same crash merged) and **ANR** (duplicate `ActivityManager` / `AnrHelper` / `InputDispatcher` reports merged) from the current filtered stream. Filter by type, toggle sort order, expand stacks, copy and jump to the source line.
@@ -70,7 +70,7 @@ Download the latest installer from the [**Releases**](https://github.com/yinshen
   - **Floating "Back to bottom / N new logs" pill** appears when you scroll up or pause, jumping back to the latest log in one click.
   - Context menu actions: only this PID / Tag / package, time-boundary filters (after / before / ±5s), bind alias, folding rules, keyword highlight, process debugging (force stop / restart / clear data / permissions), and click blue `(File.kt:42)` stack frames to open your external editor.
   - **Process lifecycle dividers**: `▶ PROCESS STARTED` / `■ PROCESS ENDED` rows are inserted automatically and are never hidden by level filters.
-  - **Media & offline files**: one-click screenshot (copy to clipboard or save PNG), screen recording (MP4), and import / export / drag-and-drop of `.logcat` (Android Studio JSON compatible), `.json`, `.txt`, `.log`, `.xlog`, and `.apk` (opens ADB Tools App Manager).
+  - **Bidirectional clipboard sync & media / offline files**: one-click **Device ↔ PC clipboard sync** via an embedded `app_process` DEX bridge (no helper APK, supports Android 10–17 and macOS/Windows; enable *USB debugging (Security settings)* on Xiaomi/OPPO ROMs if blocked), one-click screenshot (copy to clipboard or save PNG), hardened MP4 screen recording (exact PID `SIGINT` finalize, `/data/local/tmp/` primary with `/sdcard/` fallback, built-in MP4 integrity & duration validation), and import / export / drag-and-drop of `.logcat` (Android Studio JSON compatible), `.json`, `.txt`, `.log`, `.xlog`, and `.apk` (opens ADB Tools App Manager).
 
 ---
 
@@ -142,7 +142,7 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 ```text
 ├── src/                                  # React 19 + TypeScript frontend
 │   ├── api/
-│   │   └── tauri.ts                      # Unified typed Tauri IPC layer (48 commands & 4 events)
+│   │   └── tauri.ts                      # Unified typed Tauri IPC layer (67 commands & 4 events)
 │   ├── hooks/                            # Extracted core hooks (useWorkspacePersistence, useDeviceEvents,
 │   │                                     # useGlobalShortcuts, usePaneStreamSync, usePaneRecording,
 │   │                                     # usePaneSearch, useViewportSlices, useFocusTrap + tests)
@@ -157,6 +157,7 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   ├── CrashSummaryDrawer.tsx        # Java / Native / ANR crash summary panel (with tests)
 │   │   ├── LogDetailDrawer.tsx           # Single-line details and JSON inspector
 │   │   ├── DeviceSelector.tsx            # Device and offline-file selector with keyboard navigation
+│   │   ├── DeviceExplorerDock.tsx        # Docked right-side Device Explorer panel (keeps tree state across toggles)
 │   │   ├── GlobalTooltip.tsx             # Global custom tooltip (with tests)
 │   │   └── modals/                       # Settings (+ settings/ 6 section components incl. Keymap), AdbTools (+ adb/ 4 sections),
 │   │                                     # PackageAliases, ModifyViews, WifiAdb, XlogDecode, Screenshot, JsonViewer, Guide, Confirm
@@ -174,7 +175,8 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   │   ├── pane.rs                   # Incremental query evaluation, folding, ruler stats, crash/ANR de-dup
 │   │   │   ├── device.rs                 # Device watching, Wi-Fi ADB, ADB path switching, alias commands
 │   │   │   ├── io.rs                     # Log export and offline file import
-│   │   │   ├── media.rs                  # Screenshot, clipboard, MP4 screen recording sessions
+│   │   │   ├── media.rs                  # Screenshot, clipboard, hardened MP4 screen recording (PID finalize & box validation)
+│   │   │   ├── clipboard.rs              # Bidirectional Device ↔ PC clipboard sync via embedded ClipBridge DEX
 │   │   │   ├── actions.rs                # Process debugging (force stop / restart / clear data / permissions)
 │   │   │   ├── adb_tools.rs              # ADB Tools commands (APK/app manager, device overview, toggles, proxy, DeepLink)
 │   │   │   ├── device_explorer.rs        # Device Explorer (lazy tree, transparent run-as sandbox browse, preview, pull/push, mkdir/rm)
@@ -190,7 +192,9 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   ├── update.rs                     # Lightweight GitHub Releases update check (reqwest)
 │   │   ├── models.rs                     # Serialized data structures shared with the frontend
 │   │   └── lib.rs                        # Tauri command registration, window creation, menu setup
-│   ├── resources/platform-tools/         # Bundled trimmed official adb (macos/ and windows/)
+│   ├── resources/
+│   │   ├── clip-bridge/                  # Embedded ClipBridge.java & clip-bridge.dex (no-APK clipboard sync)
+│   │   └── platform-tools/               # Bundled trimmed official adb (macos/ and windows/)
 │   ├── tauri.conf.json                   # Shared Tauri build and bundle config
 │   ├── tauri.macos.conf.json             # macOS resource override (bundles macos platform-tools)
 │   └── tauri.windows.conf.json           # Windows resource override (bundles windows platform-tools)
@@ -249,19 +253,19 @@ Use the one-click packaging script (cleans stale temporary DMG mounts, retries o
 
 ```bash
 # Build and archive the DMG into releases/
-npm run package:mac
+pnpm package:mac
 
 # Build, archive and install over /Applications/Logcat Studio.app (verifies the bundled adb)
-npm run package:mac:install
+pnpm package:mac:install
 ```
 
 To pick an architecture manually:
 
 ```bash
 pnpm install
-npm run tauri build -- --target aarch64-apple-darwin   # Apple Silicon
-npm run tauri build -- --target x86_64-apple-darwin    # Intel
-npm run tauri build -- --target universal-apple-darwin # Universal Binary (install both targets first)
+pnpm tauri build --target aarch64-apple-darwin   # Apple Silicon
+pnpm tauri build --target x86_64-apple-darwin    # Intel
+pnpm tauri build --target universal-apple-darwin # Universal Binary (install both targets first)
 ```
 
 - Artifacts are located in `src-tauri/target/release/bundle/` (or `src-tauri/target/<target>/release/bundle/`):
@@ -273,10 +277,12 @@ npm run tauri build -- --target universal-apple-darwin # Universal Binary (insta
 
 ```bash
 pnpm install
-npm run tauri build
+pnpm package:win      # One-click script (scripts/package-windows.ps1)
+# or build directly:
+pnpm tauri build
 ```
 
-- Build only the per-user NSIS installer (no admin rights): `npm run tauri build -- --bundles nsis` (`tauri.conf.json` sets `installMode: "currentUser"`, installing to `%LOCALAPPDATA%\Logcat Studio\` with no UAC prompt).
+- Build only the per-user NSIS installer (no admin rights): `pnpm tauri build --bundles nsis` (`tauri.conf.json` sets `installMode: "currentUser"`, installing to `%LOCALAPPDATA%\Logcat Studio\` with no UAC prompt).
 - Artifacts are located in `src-tauri/target/release/bundle/`:
   - `nsis/Logcat Studio_<version>_x64-setup.exe`
   - `msi/Logcat Studio_<version>_x64_en-US.msi`
@@ -308,10 +314,10 @@ Without Apple Developer ID notarization or Windows code signing, the OS may bloc
 
 ### Pre-release checklist
 
-1. Make sure `version` matches in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`.
+1. Make sure `version` matches in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `src-tauri/Cargo.lock`.
 2. Make sure all of these pass with zero errors and zero warnings:
-   - `npm run build`
-   - `npx vitest run`
+   - `pnpm build`
+   - `pnpm test`
    - `cd src-tauri && cargo test --lib`
    - `cd src-tauri && cargo clippy --all-targets -- -D warnings`
 
