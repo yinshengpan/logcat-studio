@@ -473,7 +473,7 @@ fn sanitize_local_filename(name: &str) -> String {
     }
 }
 
-/// 执行单次 `ls -lan`（无 PTY `shell -T` + 截断裁行 + 瞬态超时自动重试一次）。
+/// 执行单次 `ls -lan`（支持 `shell -T` / 旧版 `shell` 回退 + 截断裁行 + 瞬态超时自动重试一次）。
 ///
 /// 改用 `-lan` 跳过逐条目 UID/GID 名称解析以显著降低高负载真机卡顿；首次超时 8s 后自动退避 150ms 重试一次（15s）。
 async fn run_ls_once(
@@ -481,20 +481,19 @@ async fn run_ls_once(
     serial: &str,
     remote_cmd: &str,
     base_dir: &str,
+    use_shell_t: bool,
 ) -> Result<Vec<DeviceFileEntry>, String> {
     let timeouts = [Duration::from_secs(8), Duration::from_secs(15)];
     let mut last_err = String::new();
+    let args: Vec<&str> = if use_shell_t {
+        vec!["-s", serial, "shell", "-T", remote_cmd]
+    } else {
+        vec!["-s", serial, "shell", remote_cmd]
+    };
     let (status, mut stdout_bytes, stderr_bytes, stdout_truncated) = {
         let mut outcome = None;
         for (attempt, timeout) in timeouts.iter().enumerate() {
-            match run_adb_raw_timeout(
-                adb,
-                &["-s", serial, "shell", "-T", remote_cmd],
-                *timeout,
-                MAX_LIST_STDOUT_BYTES,
-            )
-            .await
-            {
+            match run_adb_raw_timeout(adb, &args, *timeout, MAX_LIST_STDOUT_BYTES).await {
                 Ok(ok) => {
                     outcome = Some(ok);
                     break;
@@ -579,16 +578,17 @@ pub async fn adb_fs_list(
     let quoted = shell_single_quote(&list_target);
     let direct_cmd = format!("ls -lan {quoted}");
 
+    let use_shell_t = is_shell_t_binary_safe_cached(&state, &adb, &serial).await;
     if let Some(ref target) = effective_target {
         let run_as_cmd = wrap_shell_cmd(direct_cmd.clone(), Some(target));
-        match run_ls_once(&adb, &serial, &run_as_cmd, &norm_path).await {
+        match run_ls_once(&adb, &serial, &run_as_cmd, &norm_path, use_shell_t).await {
             Ok(list) => return Ok(list),
             Err(run_as_err) => {
                 // 仅在自动推断 `run-as` 且命中权限/未开启调试类错误时直连重试，避免超时双重等待或绕过显式包名
                 if !has_explicit
                     && is_run_as_fallback_err(&run_as_err)
                     && let Ok(direct_list) =
-                        run_ls_once(&adb, &serial, &direct_cmd, &norm_path).await
+                        run_ls_once(&adb, &serial, &direct_cmd, &norm_path, use_shell_t).await
                 {
                     return Ok(direct_list);
                 }
@@ -597,7 +597,7 @@ pub async fn adb_fs_list(
         }
     }
 
-    let direct_res = run_ls_once(&adb, &serial, &direct_cmd, &norm_path).await;
+    let direct_res = run_ls_once(&adb, &serial, &direct_cmd, &norm_path, use_shell_t).await;
     if let Ok(ref list) = direct_res
         && !list.is_empty()
     {
@@ -647,11 +647,20 @@ async fn stream_preview_once(
     serial: &str,
     remote_cmd: &str,
     norm_path: &str,
+    run_as_target: Option<&RunAsTarget>,
     limit: usize,
+    use_shell_t: bool,
 ) -> Result<DeviceFilePreview, String> {
+    if !use_shell_t {
+        probe_readable_regular_file(adb, serial, norm_path, run_as_target).await?;
+    }
     let mut cmd = Command::new(adb);
-    cmd.args(["-s", serial, "shell", "-T", remote_cmd])
-        .stdin(Stdio::null())
+    if use_shell_t {
+        cmd.args(["-s", serial, "shell", "-T", remote_cmd]);
+    } else {
+        cmd.args(["-s", serial, "exec-out", remote_cmd]);
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -768,15 +777,34 @@ pub async fn adb_fs_read_preview(
         .ok_or_else(|| "ADB not found".to_string())?;
 
     let direct_cmd = format!("cat -- {}", shell_single_quote(&norm_path));
+    let use_shell_t = is_shell_t_binary_safe_cached(&state, &adb, &serial).await;
     if let Some(ref run_as_target) = target {
         let run_as_cmd = wrap_shell_cmd(direct_cmd.clone(), Some(run_as_target));
-        match stream_preview_once(&adb, &serial, &run_as_cmd, &norm_path, limit).await {
+        match stream_preview_once(
+            &adb,
+            &serial,
+            &run_as_cmd,
+            &norm_path,
+            Some(run_as_target),
+            limit,
+            use_shell_t,
+        )
+        .await
+        {
             Ok(preview) => Ok(preview),
             Err(err) => {
                 if !has_explicit
                     && is_run_as_fallback_err(&err)
-                    && let Ok(direct_preview) =
-                        stream_preview_once(&adb, &serial, &direct_cmd, &norm_path, limit).await
+                    && let Ok(direct_preview) = stream_preview_once(
+                        &adb,
+                        &serial,
+                        &direct_cmd,
+                        &norm_path,
+                        None,
+                        limit,
+                        use_shell_t,
+                    )
+                    .await
                 {
                     return Ok(direct_preview);
                 }
@@ -784,7 +812,16 @@ pub async fn adb_fs_read_preview(
             }
         }
     } else {
-        stream_preview_once(&adb, &serial, &direct_cmd, &norm_path, limit).await
+        stream_preview_once(
+            &adb,
+            &serial,
+            &direct_cmd,
+            &norm_path,
+            None,
+            limit,
+            use_shell_t,
+        )
+        .await
     }
 }
 
@@ -818,9 +855,9 @@ async fn commit_atomic_part_file(part_path: &Path, target_path: &Path) -> Result
 
 /// 探测当前设备与 `adb` 的 `shell -T` 是否保持二进制无损（不将 `\n` 改写为 `\r\n`）。
 ///
-/// Android 7+ 与内置新版 `adb` 走 `shell_v2` 协议返回 `A\nB`；Android 5/6 或旧版 `adb`
-/// 会退回 legacy PTY 并输出 `A\r\nB`（或不支持 `-T`），此时拉取二进制流需改走 `exec-out`。
-async fn shell_t_is_binary_safe(adb: &Path, serial: &str) -> bool {
+/// 返回 `Some(true)` 表示支持 `shell_v2` 无损通道，`Some(false)` 表示确认回退 legacy PTY，
+/// `None` 表示瞬态超时/拉起失败（不应写入缓存，避免污染后续请求）。
+async fn probe_shell_t_binary_safe(adb: &Path, serial: &str) -> Option<bool> {
     match run_adb_raw_timeout(
         adb,
         &["-s", serial, "shell", "-T", "printf 'A\\nB'"],
@@ -829,9 +866,66 @@ async fn shell_t_is_binary_safe(adb: &Path, serial: &str) -> bool {
     )
     .await
     {
-        Ok((status, out, _, _)) => status.success() && out == b"A\nB",
-        Err(_) => false,
+        Ok((status, out, _, _)) => Some(status.success() && out == b"A\nB"),
+        Err(_) => None,
     }
+}
+
+/// 读取或探测并按 `(adb_path, serial)` 缓存 `shell -T` 二进制通道支持能力。
+async fn is_shell_t_binary_safe_cached(state: &AppState, adb: &Path, serial: &str) -> bool {
+    let key = (adb.to_path_buf(), serial.to_string());
+    if let Some(cached) = state.shell_t_cache.lock().await.get(&key).copied() {
+        return cached;
+    }
+    let probed = probe_shell_t_binary_safe(adb, serial).await;
+    if let Some(val) = probed {
+        let mut cache = state.shell_t_cache.lock().await;
+        if cache.len() > 128 {
+            cache.clear();
+        }
+        cache.insert(key, val);
+        return val;
+    }
+    false
+}
+
+/// 在旧版 `adb shell` / legacy PTY 路径上执行 O(1) 可读普通文件探测，
+/// 避免 `cat >/dev/null` 全量读盘超时或把合并到 `stdout` 的 `run-as` 错误文本当作文件内容。
+async fn probe_readable_regular_file(
+    adb: &Path,
+    serial: &str,
+    norm_remote: &str,
+    run_as_target: Option<&RunAsTarget>,
+) -> Result<(), String> {
+    let quoted_path = shell_single_quote(norm_remote);
+    let probe_inner = format!(
+        "if test -r {quoted_path} && test ! -d {quoted_path}; then echo __LOGCAT_PULL_OK__; else echo __LOGCAT_PULL_ERR__; fi"
+    );
+    let probe_cmd = wrap_shell_cmd(probe_inner, run_as_target);
+    let (st, out_bytes, err_bytes, _) = run_adb_raw_timeout(
+        adb,
+        &["-s", serial, "shell", &probe_cmd],
+        Duration::from_secs(10),
+        8 * 1024,
+    )
+    .await?;
+    let out_str = String::from_utf8_lossy(&out_bytes);
+    let err_str = String::from_utf8_lossy(&err_bytes);
+    if !st.success() || !out_str.contains("__LOGCAT_PULL_OK__") {
+        let combined = format!(
+            "{}\n{}",
+            err_str.trim(),
+            out_str.replace("__LOGCAT_PULL_ERR__", "").trim()
+        )
+        .trim()
+        .to_string();
+        return Err(if combined.is_empty() {
+            format!("File access failed ({st})")
+        } else {
+            combined
+        });
+    }
+    Ok(())
 }
 
 /// 生成保留 Unicode 名称的 Windows 目录名清洗结果（仅替换 NTFS 非法字符、控制字符与尾部点/空格）。
@@ -886,35 +980,11 @@ async fn stream_pull_once(
     run_as_target: Option<&RunAsTarget>,
     remote_cmd: &str,
     target_path: &Path,
+    use_shell_t: bool,
 ) -> Result<(), String> {
-    let use_exec_out = !shell_t_is_binary_safe(adb, serial).await;
+    let use_exec_out = !use_shell_t;
     if use_exec_out {
-        // 旧版 `adb shell` 会将 stderr 合并到 stdout 且常返回 0：使用 O(1) 可读性探测并显式输出哨兵，
-        // 避免 `cat >/dev/null` 全量读盘超时或把 `run-as` 错误文本当作文件内容落盘。
-        let quoted_path = shell_single_quote(norm_remote);
-        let probe_inner = format!(
-            "if test -r {quoted_path} && test ! -d {quoted_path}; then echo __LOGCAT_PULL_OK__; else echo __LOGCAT_PULL_ERR__; fi"
-        );
-        let probe_cmd = wrap_shell_cmd(probe_inner, run_as_target);
-        let (st, out_bytes, err_bytes, _) = run_adb_raw_timeout(
-            adb,
-            &["-s", serial, "shell", &probe_cmd],
-            Duration::from_secs(10),
-            8 * 1024,
-        )
-        .await?;
-        let out_str = String::from_utf8_lossy(&out_bytes);
-        let err_str = String::from_utf8_lossy(&err_bytes);
-        if !st.success() || !out_str.contains("__LOGCAT_PULL_OK__") {
-            let combined = format!("{}\n{}", err_str.trim(), out_str.replace("__LOGCAT_PULL_ERR__", "").trim())
-                .trim()
-                .to_string();
-            return Err(if combined.is_empty() {
-                format!("Pull failed ({st})")
-            } else {
-                combined
-            });
-        }
+        probe_readable_regular_file(adb, serial, norm_remote, run_as_target).await?;
     }
 
     let part_path = build_atomic_part_path(target_path);
@@ -1188,6 +1258,7 @@ pub async fn adb_fs_pull(
             format!("cat -- {}", shell_single_quote(&norm_remote)),
             Some(run_as_target),
         );
+        let use_shell_t = is_shell_t_binary_safe_cached(&state, &adb, &serial).await;
         match stream_pull_once(
             &adb,
             &serial,
@@ -1195,6 +1266,7 @@ pub async fn adb_fs_pull(
             Some(run_as_target),
             &remote_cmd,
             &target_path,
+            use_shell_t,
         )
         .await
         {
@@ -1307,6 +1379,18 @@ pub async fn adb_fs_push(
     if let Some(ref run_as_target) = target {
         if meta.len() > MAX_RUN_AS_TRANSFER_BYTES {
             return Err("File exceeds 512 MB transfer limit".to_string());
+        }
+        if !is_shell_t_binary_safe_cached(&state, &adb, &serial).await {
+            if !has_explicit
+                && direct_adb_push(&adb, &serial, &src_path, &src_trimmed, &remote_target)
+                    .await
+                    .is_ok()
+            {
+                return Ok(remote_target);
+            }
+            return Err(
+                "当前设备/ADB 不支持 shell -T 二进制通道，无法安全上传到应用沙盒 (run-as) 目录".to_string(),
+            );
         }
         let remote_cmd = build_run_as_write_cmd(run_as_target, &remote_target);
         let mut cmd = Command::new(&adb);

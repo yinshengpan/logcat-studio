@@ -95,6 +95,21 @@ pub(super) fn match_fold_rule<'a>(entry: &LogEntry, compiled: &'a [CompiledFoldR
     None
 }
 
+/// 在多线程 Tokio 运行时上将高耗时纯 CPU 扫描让出 async worker（`block_in_place`），
+/// 在 `current_thread` 运行时或无运行时上下文下直接同步执行，避免测试环境 panic。
+fn run_cpu_bound<R, F: FnOnce() -> R>(f: F) -> R {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        tokio::task::block_in_place(f)
+    } else {
+        f()
+    }
+}
+
+/// 大缓冲区阈值：超过该槽位/条目数且触发全量重算或崩溃聚合时迁出 async worker。
+const HEAVY_SCAN_THRESHOLD: usize = 2_000;
+
 /// 同步并求值指定窗格的查询过滤结果，返回总览统计、降采样滚动条标记及尾部最新条目。
 ///
 /// - `pane_id`: 窗格唯一标识，对应 `AppState::pane_caches` 中的独立增量缓存。
@@ -145,20 +160,37 @@ pub async fn sync_pane_query(
         let should_prune = !cache.stream_key.is_empty()
             && !cache.stream_key.starts_with("offline://")
             && cache.stream_key != stream_key;
-        let res = evaluate_pane(
-            cache,
-            &store,
-            &aliases,
-            aliases_ver,
-            now_sec,
-            stream_key,
-            query,
-            case_sensitive,
-            min_entry_id,
-            max_entry_id,
-            fold_rules,
-            expanded_fold_ids,
-        );
+        // 仅在预期触发大缓冲区全量重建时调用 `block_in_place`，高频小增量刷新保持零额外开销
+        let likely_full_rebuild = store.entries.len() >= HEAVY_SCAN_THRESHOLD
+            && (cache.stream_key != stream_key
+                || cache.query_str != query
+                || cache.case_sensitive != case_sensitive
+                || cache.min_entry_id != min_entry_id
+                || cache.max_entry_id != max_entry_id
+                || cache.aliases_version != aliases_ver
+                || cache.backfill_version != store.backfill_version
+                || !cache.folds_initialized);
+        let run_eval = || {
+            evaluate_pane(
+                cache,
+                &store,
+                &aliases,
+                aliases_ver,
+                now_sec,
+                stream_key,
+                query,
+                case_sensitive,
+                min_entry_id,
+                max_entry_id,
+                fold_rules,
+                expanded_fold_ids,
+            )
+        };
+        let res = if likely_full_rebuild {
+            run_cpu_bound(run_eval)
+        } else {
+            run_eval()
+        };
         (res, should_prune)
     };
 
@@ -765,29 +797,37 @@ pub async fn find_in_pane(
     };
     let pat_lower = pattern.to_ascii_lowercase();
 
-    let store = store_arc.lock().await;
-    let mut hits = Vec::new();
-    for (idx, (eid, is_expanded_header)) in ids.iter().enumerate() {
-        if *is_expanded_header {
-            continue;
-        }
-        if let Some(entry) = store.get_by_id(*eid) {
-            let matched = if let Some(ref r) = re {
-                r.is_match(&entry.message) || r.is_match(&entry.tag) || r.is_match(&entry.package_name)
-            } else if case_sensitive {
-                entry.message.contains(&pattern)
-                    || entry.tag.contains(&pattern)
-                    || entry.package_name.contains(&pattern)
-            } else {
-                crate::query::contains_ignore_case(&entry.message, &pat_lower)
-                    || crate::query::contains_ignore_case(&entry.tag, &pat_lower)
-                    || crate::query::contains_ignore_case(&entry.package_name, &pat_lower)
-            };
-            if matched {
-                hits.push(idx);
+    // 将全量文本/正则检索移入独立阻塞线程池，防止 256 MB 级大缓冲扫描阻塞 Tokio async worker
+    let hits = tokio::task::spawn_blocking(move || {
+        let store = store_arc.blocking_lock();
+        let mut hits = Vec::new();
+        for (idx, (eid, is_expanded_header)) in ids.iter().enumerate() {
+            if *is_expanded_header {
+                continue;
+            }
+            if let Some(entry) = store.get_by_id(*eid) {
+                let matched = if let Some(ref r) = re {
+                    r.is_match(&entry.message)
+                        || r.is_match(&entry.tag)
+                        || r.is_match(&entry.package_name)
+                } else if case_sensitive {
+                    entry.message.contains(&pattern)
+                        || entry.tag.contains(&pattern)
+                        || entry.package_name.contains(&pattern)
+                } else {
+                    crate::query::contains_ignore_case(&entry.message, &pat_lower)
+                        || crate::query::contains_ignore_case(&entry.tag, &pat_lower)
+                        || crate::query::contains_ignore_case(&entry.package_name, &pat_lower)
+                };
+                if matched {
+                    hits.push(idx);
+                }
             }
         }
-    }
+        hits
+    })
+    .await
+    .map_err(|e| format!("Find task failed: {e}"))?;
     Ok(hits)
 }
 
@@ -1146,7 +1186,11 @@ pub async fn get_pane_crashes(
     if cache.stream_key != stream_key {
         return Ok(Vec::new());
     }
-    Ok(collect_pane_crashes(cache, &store))
+    if cache.display_slots.len() >= HEAVY_SCAN_THRESHOLD {
+        Ok(run_cpu_bound(|| collect_pane_crashes(cache, &store)))
+    } else {
+        Ok(collect_pane_crashes(cache, &store))
+    }
 }
 
 #[cfg(test)]

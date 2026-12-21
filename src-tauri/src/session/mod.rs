@@ -327,6 +327,8 @@ pub struct AppState {
     pub pkg_apk_cache: Mutex<HashMap<(String, String), String>>,
     /// 设备应用显示名称缓存：`(serial, apk_path, prefer_zh) -> app_name`（叶子锁，严禁跨 `.await` 持锁）
     pub app_label_cache: Mutex<HashMap<(String, String, bool), String>>,
+    /// 设备 `adb shell -T` 二进制无损通道探测缓存：`(adb_path, serial) -> is_binary_safe`（叶子锁，严禁跨 `.await` 持锁）
+    pub shell_t_cache: Mutex<HashMap<(PathBuf, String), bool>>,
     pub streams: Mutex<HashMap<String, Arc<Mutex<StreamStore>>>>,
     pub offline_devices: Mutex<Vec<DeviceInfo>>,
     pub offline_counter: Mutex<u64>,
@@ -353,6 +355,7 @@ impl AppState {
             prop_cache: Mutex::new(HashMap::new()),
             pkg_apk_cache: Mutex::new(HashMap::new()),
             app_label_cache: Mutex::new(HashMap::new()),
+            shell_t_cache: Mutex::new(HashMap::new()),
             streams: Mutex::new(HashMap::new()),
             offline_devices: Mutex::new(Vec::new()),
             offline_counter: Mutex::new(1),
