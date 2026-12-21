@@ -1469,7 +1469,7 @@
 
 .adb-tree-wrap {
   flex: 1 1 auto;
-  min-height: 280px;
+  min-height: 120px;
   overflow-y: auto;
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
@@ -1651,22 +1651,9 @@
   word-break: break-all;
 }
 
-/* Portal 渲染的设备文件浏览器右键菜单（层级须高于 .modal-backdrop 的 1100） */
+/* Portal 渲染的设备文件浏览器右键菜单（层级低于 .modal-backdrop 的 1100，避免遮挡模态弹窗） */
 .adb-explorer-ctx-menu {
-  z-index: 2500;
+  z-index: 900;
   min-width: 196px;
   width: auto;
-}
-
-/* 右侧停靠面板宽度自适应：窄面板下自动隐藏修改时间与权限列，优先保障文件名可读性 */
-@container explorer-dock (max-width: 500px) {
-  .adb-explorer-col-modified {
-    display: none;
-  }
-}
-
-@container explorer-dock (max-width: 380px) {
-  .adb-explorer-col-perms {
-    display: none;
-  }
 }

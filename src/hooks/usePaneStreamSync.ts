@@ -227,8 +227,9 @@ export function usePaneStreamSync({
   useEffect(() => {
     setStreamStatus(null);
     if (!streamKey || streamKey.startsWith("offline://")) return;
+    let disposed = false;
     const unlistenPromise = onStreamStatus((payload) => {
-      if (payload.streamKey !== streamKey) return;
+      if (disposed || payload.streamKey !== streamKey) return;
       const { state, message, attempt } = payload;
       if (state === "streaming" || state === "connecting") {
         setStreamStatus(null);
@@ -237,6 +238,7 @@ export function usePaneStreamSync({
       }
     });
     return () => {
+      disposed = true;
       unlistenPromise.then((fn) => fn()).catch(() => {});
     };
   }, [streamKey]);
@@ -422,9 +424,10 @@ export function usePaneStreamSync({
     }
   }, [onUpdatePane, pane.isPaused, evalRes.filteredCount, onScrollToIndex]);
 
-  // 3) handleClear 前置递增 syncSeqRef，丢弃清屏前的在途同步响应
+  // 3) handleClear 前置递增 syncSeqRef，丢弃清屏前的在途同步响应；校验设备未切换防串流覆盖
   const handleClear = useCallback(async () => {
     if (!streamKey || !isLiveDeviceOnline) return;
+    const capturedSerial = deviceSerialRef.current;
     syncSeqRef.current += 1;
     setUnreadCount(0);
     prevPausedTotalRef.current = null;
@@ -451,6 +454,7 @@ export function usePaneStreamSync({
         streamKey,
         clearDevice: clearDeviceOnClear,
       });
+      if (!mountedRef.current || deviceSerialRef.current !== capturedSerial) return;
       onUpdatePane({
         minEntryId: nextId,
         pausedMaxId: null,
@@ -458,6 +462,7 @@ export function usePaneStreamSync({
         autoScroll: true,
       });
     } catch (e) {
+      if (!mountedRef.current || deviceSerialRef.current !== capturedSerial) return;
       showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixClear}: ${e}`));
     }
   }, [streamKey, isLiveDeviceOnline, pane.id, clearDeviceOnClear, onUpdatePane, t]);
@@ -476,10 +481,13 @@ export function usePaneStreamSync({
 
   const handleTogglePause = async () => {
     if (!pane.isPaused) {
+      const capturedSerial = deviceSerialRef.current;
       try {
         const latest = streamKey ? await getLatestEntryId(streamKey) : 0;
+        if (!mountedRef.current || deviceSerialRef.current !== capturedSerial) return;
         onUpdatePane({ isPaused: true, pausedMaxId: latest, autoScroll: false });
       } catch (e) {
+        if (!mountedRef.current || deviceSerialRef.current !== capturedSerial) return;
         showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixPause}: ${e}`));
       }
     } else {

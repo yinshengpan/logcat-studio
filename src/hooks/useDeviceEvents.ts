@@ -49,29 +49,41 @@ export function useDeviceEvents({
 
   // 同步自定义 ADB 路径并获取实际生效路径与来源
   useEffect(() => {
+    let cancelled = false;
     setAdbPath(adbPath || null)
       .then((res) => {
+        if (cancelled) return;
         setAdbPathResolved(res.path);
         setAdbSourceResolved(res.source);
       })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [adbPath]);
 
-  // 启动时主动拉取一次已连接设备，并监听后端推送的 devices-changed 事件
+  // 启动时主动拉取一次已连接设备，并监听后端推送的 devices-changed 事件；
+  // 若推送先于初始拉取返回，丢弃过期的初始拉取结果，避免覆盖最新设备列表。
   useEffect(() => {
+    let cancelled = false;
+    let receivedPush = false;
     listConnectedDevices()
       .then((list) => {
+        if (cancelled || receivedPush) return;
         setDevices(list);
         setDevicesLoaded(true);
       })
       .catch(() => {
-        setDevicesLoaded(true);
+        if (!cancelled) setDevicesLoaded(true);
       });
     const unlisten = onDevicesChanged((list) => {
+      if (cancelled) return;
+      receivedPush = true;
       setDevices(list);
       setDevicesLoaded(true);
     });
     return () => {
+      cancelled = true;
       unlisten.then((fn) => fn()).catch(() => {});
     };
   }, []);

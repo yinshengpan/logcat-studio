@@ -55,7 +55,7 @@
   --marker-find: #56a8f5;
   --marker-bookmark: #38bdf8;
   --status-ok: #59a869;
-  --font-mono: "JetBrains Mono", "SF Mono", "Menlo", "Monaco", "Consolas", monospace;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", "Menlo", "Monaco", "Consolas", monospace;
   --shadow-popup: 0 10px 28px rgba(0, 0, 0, 0.55);
 }
 

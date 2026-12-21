@@ -38,10 +38,22 @@ New-Item -ItemType Directory -Path $PortableStage -Force | Out-Null
 Copy-Item (Join-Path $ReleaseOut "logcat-studio.exe") -Destination $PortableStage -Force
 New-Item -ItemType File -Path (Join-Path $PortableStage "portable.flag") -Force | Out-Null
 $WinPt = Join-Path $RootDir "src-tauri/resources/platform-tools/windows"
-if (Test-Path $WinPt) {
-  Copy-Item $WinPt -Destination (Join-Path $PortableStage "platform-tools") -Recurse -Force
+if (-not (Test-Path $WinPt)) {
+  throw "Missing bundled platform-tools directory: $WinPt"
 }
-$PortableZip = Join-Path $ReleasesDir "Logcat Studio_${Version}_x64_portable.zip"
+foreach ($RequiredFile in @("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll")) {
+  if (-not (Test-Path (Join-Path $WinPt $RequiredFile))) {
+    throw "Missing required platform-tools file: $(Join-Path $WinPt $RequiredFile)"
+  }
+}
+Copy-Item $WinPt -Destination (Join-Path $PortableStage "platform-tools") -Recurse -Force
+$Arch = "x64"
+if ($NsisInstallers[0].Name -match "_([^_]+)-setup\.exe$") {
+  $Arch = $Matches[1]
+} elseif ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") {
+  $Arch = "arm64"
+}
+$PortableZip = Join-Path $ReleasesDir "Logcat Studio_${Version}_${Arch}_portable.zip"
 if (Test-Path $PortableZip) {
   Remove-Item $PortableZip -Force
 }

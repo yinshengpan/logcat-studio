@@ -206,8 +206,10 @@ pub(super) fn build_windows_cmd_raw_arg(program: &str, args: &[String]) -> Resul
     reject_dangerous(program)?;
     let quote_one = |s: &str| -> String {
         let needs_quote = s.is_empty()
-            || s.chars()
-                .any(|c| c.is_whitespace() || matches!(c, '&' | '|' | '<' | '>' | '^' | '(' | ')'));
+            || s.chars().any(|c| {
+                c.is_whitespace()
+                    || matches!(c, '&' | '|' | '<' | '>' | '^' | '(' | ')' | ',' | ';' | '=')
+            });
         if needs_quote {
             format!("\"{s}\"")
         } else {
@@ -223,27 +225,96 @@ pub(super) fn build_windows_cmd_raw_arg(program: &str, args: &[String]) -> Resul
     Ok(format!("\"{}\"", parts.join(" ")))
 }
 
-/// 在不同操作系统上解析外部编辑器可执行文件路径（macOS GUI 进程不继承终端 PATH，Windows 需识别 .cmd/.bat）。
+/// 判断路径字符串是否已携带 Windows 可执行文件扩展名。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn has_windows_exec_ext(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".exe") || lower.ends_with(".cmd") || lower.ends_with(".bat")
+}
+
+/// 生成 Windows 常见编辑器（Android Studio / VS Code / Cursor）未加入 PATH 时的兜底安装路径候选。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_editor_fallback_candidates(
+    program: &str,
+    program_files: Option<&str>,
+    local_app_data: Option<&str>,
+) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let lower = program.to_ascii_lowercase();
+    let push_pf = |out: &mut Vec<std::path::PathBuf>, rel: &str| {
+        if let Some(pf) = program_files.filter(|s| !s.trim().is_empty()) {
+            out.push(std::path::Path::new(pf).join(rel));
+        }
+    };
+    let push_local = |out: &mut Vec<std::path::PathBuf>, rel: &str| {
+        if let Some(la) = local_app_data.filter(|s| !s.trim().is_empty()) {
+            out.push(std::path::Path::new(la).join(rel));
+        }
+    };
+    match lower.as_str() {
+        "studio" | "studio64" => {
+            push_pf(&mut out, r"Android\Android Studio\bin\studio64.exe");
+            push_pf(&mut out, r"Android\Android Studio\bin\studio.exe");
+            push_local(&mut out, r"Programs\Android Studio\bin\studio64.exe");
+            push_local(&mut out, r"Programs\Android Studio\bin\studio.exe");
+        }
+        "code" => {
+            push_local(&mut out, r"Programs\Microsoft VS Code\bin\code.cmd");
+            push_pf(&mut out, r"Microsoft VS Code\bin\code.cmd");
+        }
+        "cursor" => {
+            push_local(&mut out, r"Programs\cursor\resources\app\bin\cursor.cmd");
+            push_pf(&mut out, r"cursor\resources\app\bin\cursor.cmd");
+        }
+        _ => {}
+    }
+    out
+}
+
+/// 在不同操作系统上解析外部编辑器可执行文件路径（macOS GUI 进程不继承终端 PATH，Windows 需识别 .cmd/.bat 与默认安装目录）。
 fn resolve_editor_command(program: &str, args: &[String]) -> (String, Vec<String>) {
     #[cfg(target_os = "windows")]
     {
-        let lower = program.to_ascii_lowercase();
         let has_path = program.contains('\\') || program.contains('/');
-        let mut resolved = program.to_string();
-        if !has_path && !lower.ends_with(".exe") && !lower.ends_with(".cmd") && !lower.ends_with(".bat") {
-            if let Ok(path_var) = std::env::var("PATH") {
-                'search: for dir in std::env::split_paths(&path_var) {
-                    for ext in [".exe", ".cmd", ".bat"] {
-                        let cand = dir.join(format!("{program}{ext}"));
-                        if cand.is_file() {
-                            resolved = cand.to_string_lossy().to_string();
-                            break 'search;
+        if !has_windows_exec_ext(program) {
+            if has_path {
+                for ext in [".exe", ".cmd", ".bat"] {
+                    let cand = std::path::PathBuf::from(format!("{program}{ext}"));
+                    if cand.is_file() {
+                        return (cand.to_string_lossy().to_string(), args.to_vec());
+                    }
+                }
+            } else {
+                let mut names: Vec<String> = vec![program.to_string()];
+                if program.eq_ignore_ascii_case("studio") {
+                    names.insert(0, "studio64".to_string());
+                }
+                if let Ok(path_var) = std::env::var("PATH") {
+                    for dir in std::env::split_paths(&path_var) {
+                        for name in &names {
+                            for ext in [".exe", ".cmd", ".bat"] {
+                                let cand = dir.join(format!("{name}{ext}"));
+                                if cand.is_file() {
+                                    return (cand.to_string_lossy().to_string(), args.to_vec());
+                                }
+                            }
                         }
+                    }
+                }
+                let pf = std::env::var("ProgramFiles").ok();
+                let local = std::env::var("LOCALAPPDATA").ok();
+                for cand in windows_editor_fallback_candidates(
+                    program,
+                    pf.as_deref(),
+                    local.as_deref(),
+                ) {
+                    if cand.is_file() {
+                        return (cand.to_string_lossy().to_string(), args.to_vec());
                     }
                 }
             }
         }
-        return (resolved, args.to_vec());
+        return (program.to_string(), args.to_vec());
     }
 
     #[cfg(target_os = "macos")]
@@ -352,7 +423,7 @@ pub async fn open_in_external_editor(
         let mut c = if r_low.ends_with(".cmd") || r_low.ends_with(".bat") {
             let raw_arg = build_windows_cmd_raw_arg(&launch_prog, &launch_args)?;
             let mut cmd_proc = std::process::Command::new("cmd");
-            cmd_proc.args(["/D", "/S", "/C"]).raw_arg(raw_arg);
+            cmd_proc.args(["/D", "/V:OFF", "/S", "/C"]).raw_arg(raw_arg);
             cmd_proc
         } else {
             let mut proc_cmd = std::process::Command::new(&launch_prog);
@@ -370,7 +441,7 @@ pub async fn open_in_external_editor(
         c
     };
 
-    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to launch {program}: {e}"))?;
@@ -577,6 +648,32 @@ mod tests {
             raw,
             r#"""C:\Program Files\Microsoft VS Code\bin\code.cmd" -g "C:\Users\My Name\App\MainActivity.kt:42"""#
         );
+        // cmd.exe 批处理参数分隔符 `,`、`;`、`=` 必须加引号以防被拆分
+        let sep_raw = build_windows_cmd_raw_arg(
+            "code.cmd",
+            &[
+                r"C:\src\a,b.kt:1".to_string(),
+                r"C:\src\c;d.kt:2".to_string(),
+                r"C:\src\e=f.kt:3".to_string(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            sep_raw,
+            r#""code.cmd "C:\src\a,b.kt:1" "C:\src\c;d.kt:2" "C:\src\e=f.kt:3"""#
+        );
+        let studio_cands = windows_editor_fallback_candidates(
+            "studio",
+            Some(r"C:\Program Files"),
+            Some(r"C:\Users\Demo\AppData\Local"),
+        );
+        assert!(studio_cands.iter().any(|p| p.to_string_lossy().contains("studio64.exe")));
+        let code_cands = windows_editor_fallback_candidates(
+            "code",
+            Some(r"C:\Program Files"),
+            Some(r"C:\Users\Demo\AppData\Local"),
+        );
+        assert!(code_cands.iter().any(|p| p.to_string_lossy().contains("code.cmd")));
         assert!(build_windows_cmd_raw_arg("code.cmd", &["a\"&calc&".to_string()]).is_err());
         assert!(build_windows_cmd_raw_arg("code.cmd", &["%COMSPEC%".to_string()]).is_err());
         assert!(build_windows_cmd_raw_arg("code.cmd", &["foo\nbar".to_string()]).is_err());

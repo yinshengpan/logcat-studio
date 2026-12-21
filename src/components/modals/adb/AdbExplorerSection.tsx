@@ -34,7 +34,8 @@ import {
 import type { DeviceFileEntry, DeviceFilePreview } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 import { copyText } from "../../../utils/clipboard";
-import { formatBytes } from "../../../utils/formatters";
+import { formatBytes, sanitizeDownloadFilename } from "../../../utils/formatters";
+import { getModalStackSize } from "../../../hooks/useFocusTrap";
 import { ConfirmModal } from "../ConfirmModal";
 
 export interface AdbExplorerSectionProps {
@@ -153,9 +154,9 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   const treeWrapRef = useRef<HTMLDivElement | null>(null);
 
   const [mkdirParent, setMkdirParent] = useState<string | null>(null);
-  const mkdirParentRef = useRef<string | null>(null);
-  mkdirParentRef.current = mkdirParent;
   const [mkdirName, setMkdirName] = useState("");
+  // 动态测量表格容器宽度以条件渲染列与匹配 colSpan，避免 table-layout: fixed 下 CSS display:none 生成幽灵列
+  const [tableWidth, setTableWidth] = useState<number>(() => (hideHeader ? 384 : 600));
 
   const [preview, setPreview] = useState<DeviceFilePreview | null>(null);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
@@ -172,15 +173,28 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   const expandedPathsRef = useRef(expandedPaths);
   expandedPathsRef.current = expandedPaths;
 
-  const setMenuRef = useCallback((node: HTMLDivElement | null) => {
-    ctxMenuRef.current = node;
-  }, []);
-
   // 收起停靠面板时自动关闭 Portal 右键菜单与删除确认弹窗前的残留浮层
   useEffect(() => {
     if (!visible) {
       setCtxMenu(null);
     }
+  }, [visible]);
+
+  // 监听表格容器实际宽度（忽略隐藏态 0 宽），与列显示断点及 colSpan 保持严格同步
+  useLayoutEffect(() => {
+    const el = treeWrapRef.current;
+    if (!el || !visible) return;
+    const sync = (w: number) => {
+      if (w > 0) setTableWidth(w);
+    };
+    sync(el.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const nextW = entries[0]?.contentRect.width ?? el.clientWidth;
+      sync(nextW);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [visible]);
 
   // 组件卸载时递增世代号，阻断关闭后的在途 IPC 回调（含 onOpenLogFile/onOpenXlogFile）
@@ -265,6 +279,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     setLoadingPaths(new Set());
     setErrorByPath({});
     setSelectedPath("/");
+    setFilterText("");
     setPreview(null);
     setIsPreviewLoading(false);
     setIsBusy(false);
@@ -310,6 +325,8 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
+      // 存在模态弹窗时让渡 Escape 给顶层弹窗，避免菜单抢占焦点
+      if (getModalStackSize() > 0) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -327,6 +344,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   }, [ctxMenu]);
 
   const handleCtxMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "Tab") {
       e.preventDefault();
       setCtxMenu(null);
@@ -496,7 +514,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     const epoch = serialEpochRef.current;
     const dst = await saveDialog({
       title: t.explorerDownloadTip,
-      defaultPath: entry.name,
+      defaultPath: sanitizeDownloadFilename(entry.name),
     });
     if (!dst || serialEpochRef.current !== epoch) return;
     setIsBusy(true);
@@ -633,6 +651,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   }, []);
 
   const handleTreeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const entryRows = flatRows.filter((r) => r.kind === "entry" && r.entry);
     if (entryRows.length === 0) return;
     const curIdx = entryRows.findIndex((r) => r.entry!.path === selectedPath);
@@ -666,6 +685,10 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       else void handlePreview(entry);
     }
   };
+
+  const showModifiedCol = tableWidth > 480;
+  const showPermsCol = tableWidth > 360;
+  const visibleColCount = 2 + (showPermsCol ? 1 : 0) + (showModifiedCol ? 1 : 0);
 
   return (
     <div className="adb-explorer-root">
@@ -782,15 +805,19 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
           <thead>
             <tr>
               <th>{t.explorerColName}</th>
-              <th className="adb-explorer-col-perms" style={{ width: 88 }}>{t.explorerColPerms}</th>
-              <th className="adb-explorer-col-modified" style={{ width: 118 }}>{t.explorerColModified}</th>
+              {showPermsCol && (
+                <th className="adb-explorer-col-perms" style={{ width: 88 }}>{t.explorerColPerms}</th>
+              )}
+              {showModifiedCol && (
+                <th className="adb-explorer-col-modified" style={{ width: 118 }}>{t.explorerColModified}</th>
+              )}
               <th style={{ width: 72, textAlign: "right" }}>{t.explorerColSize}</th>
             </tr>
           </thead>
           <tbody>
             {flatRows.length === 0 ? (
               <tr>
-                <td colSpan={4} className="adb-tools-empty">
+                <td colSpan={visibleColCount} className="adb-tools-empty">
                   {loadingPaths.has("/") ? t.explorerLoadingNode : t.explorerEmptyTree}
                 </td>
               </tr>
@@ -799,7 +826,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                 if (row.kind === "status") {
                   return (
                     <tr key={row.key} className="adb-tree-status-row">
-                      <td colSpan={4}>
+                      <td colSpan={visibleColCount}>
                         <div
                           className={`adb-tree-status ${row.isError ? "error" : ""}`}
                           style={{ paddingLeft: 10 + row.depth * 16 + 16 }}
@@ -886,8 +913,12 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                         </span>
                       </div>
                     </td>
-                    <td className="mono adb-explorer-meta adb-explorer-col-perms">{entry.permissions}</td>
-                    <td className="mono adb-explorer-meta adb-explorer-col-modified">{entry.modified || "-"}</td>
+                    {showPermsCol && (
+                      <td className="mono adb-explorer-meta adb-explorer-col-perms">{entry.permissions}</td>
+                    )}
+                    {showModifiedCol && (
+                      <td className="mono adb-explorer-meta adb-explorer-col-modified">{entry.modified || "-"}</td>
+                    )}
                     <td className="mono adb-explorer-meta" style={{ textAlign: "right" }}>
                       {entry.isDir || entry.isSymlink ? "" : formatBytes(entry.size)}
                     </td>
@@ -968,7 +999,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
             const top = ctxMenuPos?.top ?? Math.max(8, Math.min(ctxMenu.y, window.innerHeight - 280));
             return (
               <div
-                ref={setMenuRef}
+                ref={ctxMenuRef}
                 role="menu"
                 tabIndex={-1}
                 className="popup-menu adb-explorer-ctx-menu"

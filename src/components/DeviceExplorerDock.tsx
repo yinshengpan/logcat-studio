@@ -46,10 +46,14 @@ export const DeviceExplorerDock: React.FC<DeviceExplorerDockProps> = ({
   const [hasManualPick, setHasManualPick] = useState(false);
   const [feedback, setFeedback] = useState<{ msg: string; isError: boolean } | null>(null);
 
-  // 未手动切换设备时跟随当前聚焦窗格；手动锁定的设备离线时自动回退至首个在线设备
+  // 仅在面板可见时跟随聚焦窗格或处理设备离线回退，避免收起期间后台刷新并清空已展开的目录树
   useEffect(() => {
+    if (!visible) return;
     if (onlineDevices.length === 0) {
-      setSelectedSerial("");
+      if (selectedSerial !== "") {
+        setSelectedSerial("");
+        setFeedback(null);
+      }
       setHasManualPick(false);
       return;
     }
@@ -57,11 +61,13 @@ export const DeviceExplorerDock: React.FC<DeviceExplorerDockProps> = ({
     const currentOnline = onlineDevices.some((d) => d.serial === selectedSerial);
     if (!hasManualPick && preferredOnline && preferredSerial !== selectedSerial) {
       setSelectedSerial(preferredSerial);
+      setFeedback(null);
     } else if (!currentOnline) {
       setSelectedSerial(preferredOnline ? preferredSerial : onlineDevices[0].serial);
       setHasManualPick(false);
+      setFeedback(null);
     }
-  }, [onlineDevices, preferredSerial, selectedSerial, hasManualPick]);
+  }, [visible, onlineDevices, preferredSerial, selectedSerial, hasManualPick]);
 
   const handleFeedback = useCallback((msg: string, isError = false) => {
     setFeedback({ msg, isError });
@@ -115,7 +121,7 @@ export const DeviceExplorerDock: React.FC<DeviceExplorerDockProps> = ({
 
       <div className="device-explorer-dock-body">
         {onlineDevices.length === 0 || !selectedSerial ? (
-          <div className="adb-tools-empty-state">{t.adbToolsNoOnlineDevice}</div>
+          <div className="adb-tools-empty-state">{t.explorerNoOnlineDevice}</div>
         ) : (
           <AdbExplorerSection
             t={t}

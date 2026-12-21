@@ -9,6 +9,7 @@ describe("sanitizeImportedConfig", () => {
         fontSize: 99,
         maxBufferMb: 0,
         buffers: ["main", "invalid_buf", "crash"],
+        recordSize: "bad;size",
         adbPath: "/evil/adb",
         projectRoot: "/someone/else/repo",
         mappingPath: "/tmp/mapping.txt",
@@ -20,6 +21,7 @@ describe("sanitizeImportedConfig", () => {
     expect(out.settings?.fontSize).toBe(22);
     expect(out.settings?.maxBufferMb).toBe(1);
     expect(out.settings?.buffers).toEqual(["main", "crash"]);
+    expect(out.settings?.recordSize).toBeUndefined();
     expect(out.settings?.darkColors).toBeUndefined();
     expect("adbPath" in (out.settings ?? {})).toBe(false);
     expect("externalEditorCmd" in (out.settings ?? {})).toBe(false);

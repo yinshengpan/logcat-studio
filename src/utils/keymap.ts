@@ -234,19 +234,26 @@ function serializeBinding(mods: Set<ModifierToken>, key: string): string {
 }
 
 /**
- * 判断快捷键是否为跨平台系统保留键（禁止绑定以免破坏退出/隐藏/最小化/刷新拦截等核心语义）。
+ * 判断快捷键是否为当前平台的系统保留键（禁止绑定以免破坏退出/隐藏/最小化/关闭或刷新拦截等核心语义）。
  *
  * `eventToShortcutBinding` 与 `normalizeShortcutString` 共用同一对称判定，
  * 避免某一平台可录制但保存/解析时被静默回退并残留无效覆写。
  */
-export function isReservedShortcut(binding: string): boolean {
+export function isReservedShortcut(binding: string, isMac: boolean = IS_MAC): boolean {
   const parsed = parseBindingInternal(binding);
   if (!parsed) return false;
   const { mods, key } = parsed;
   if (key === "F5" && mods.size === 0) return true;
   const hasSinglePrimary = mods.size === 1 && (mods.has("Mod") || mods.has("Ctrl"));
   if (hasSinglePrimary && key === "Q") return true;
-  if (mods.size === 1 && mods.has("Mod") && (key === "H" || key === "M")) {
+  if (isMac) {
+    if (mods.size === 1 && mods.has("Mod") && (key === "H" || key === "M")) {
+      return true;
+    }
+    if (mods.size === 2 && mods.has("Mod") && mods.has("Alt") && key === "H") {
+      return true;
+    }
+  } else if (mods.size === 1 && mods.has("Alt") && key === "F4") {
     return true;
   }
   return false;
@@ -263,32 +270,41 @@ function hasAllowedModifier(mods: Set<ModifierToken>, key: string): boolean {
  * - 合法组合返回标准 `Mod+Shift+D` 形式（非 F1~F12 须包含 `Mod`/`Ctrl`/`Alt` 之一，禁止纯 `Shift+<字符>` 劫持输入）；
  * - 非法键名、缺少主修饰键或系统保留键返回 `null`。
  */
-export function normalizeShortcutString(raw: string): string | null {
+export function normalizeShortcutString(
+  raw: string,
+  isMac: boolean = IS_MAC
+): string | null {
   if (typeof raw !== "string") return null;
   if (raw.trim() === "") return "";
   const parsed = parseBindingInternal(raw);
   if (!parsed) return null;
   if (!hasAllowedModifier(parsed.mods, parsed.key)) return null;
   const serialized = serializeBinding(parsed.mods, parsed.key);
-  if (isReservedShortcut(serialized)) {
+  if (isReservedShortcut(serialized, isMac)) {
     return null;
   }
   return serialized;
 }
 
 /** 校验快捷键绑定是否合法（允许空字符串表示已禁用）。 */
-export function isValidShortcutBinding(binding: string): boolean {
-  return normalizeShortcutString(binding) !== null;
+export function isValidShortcutBinding(
+  binding: string,
+  isMac: boolean = IS_MAC
+): boolean {
+  return normalizeShortcutString(binding, isMac) !== null;
 }
 
 /** 将默认快捷键与用户覆写表合并为完整可用映射表。 */
-export function resolveKeymap(overrides?: KeymapOverrides): Record<ShortcutActionId, string> {
+export function resolveKeymap(
+  overrides?: KeymapOverrides,
+  isMac: boolean = IS_MAC
+): Record<ShortcutActionId, string> {
   const resolved: Record<ShortcutActionId, string> = { ...DEFAULT_KEYMAP };
   if (!overrides) return resolved;
   for (const id of SHORTCUT_ACTION_IDS) {
     const raw = overrides[id];
     if (typeof raw !== "string") continue;
-    const normalized = normalizeShortcutString(raw);
+    const normalized = normalizeShortcutString(raw, isMac);
     if (normalized !== null) {
       resolved[id] = normalized;
     }
@@ -342,7 +358,7 @@ export function eventToShortcutBinding(
   }
 
   const serialized = serializeBinding(mods, keyToken);
-  if (isReservedShortcut(serialized)) {
+  if (isReservedShortcut(serialized, isMac)) {
     return { binding: null, reason: "reserved" };
   }
   return { binding: serialized };

@@ -181,6 +181,8 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
+      // 忽略 Windows 国际键盘 AltGr（避免把符号输入误录为 Ctrl+Alt+<Key>）
+      if (typeof e.getModifierState === "function" && e.getModifierState("AltGraph")) return;
       if (e.key === "Escape" || e.code === "Escape") {
         e.preventDefault();
         e.stopPropagation();

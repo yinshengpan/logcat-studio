@@ -328,13 +328,14 @@ pub(super) fn evaluate_pane(
         expanded_sorted.hash(&mut hasher);
         hasher.finish()
     };
-    let folds_changed = cache.fold_sig != fold_sig;
-    if folds_changed || (cache.compiled_folds.is_empty() && !fold_sig_parts.is_empty()) {
-        // 仅在折叠规则或展开集合变化时重新编译正则，避免高频流刷新反复编译
+    let folds_changed = !cache.folds_initialized || cache.fold_sig != fold_sig;
+    if folds_changed {
+        // 仅在首次或折叠规则/展开集合变化时重新编译正则，避免含无效正则的规则在每帧反复重编
         cache.compiled_folds = fold_rules
             .as_deref()
             .map(compile_fold_rules)
             .unwrap_or_default();
+        cache.folds_initialized = true;
     }
     cache.fold_sig = fold_sig;
     let compiled_folds = &cache.compiled_folds;

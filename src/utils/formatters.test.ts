@@ -11,6 +11,7 @@ import {
   levelShort,
   matchesFoldRules,
   padOrTruncate,
+  sanitizeDownloadFilename,
 } from "./formatters";
 import { FoldRule, LogEntry, STANDARD_FORMATTING } from "../types";
 
@@ -125,6 +126,16 @@ describe("formatters", () => {
   // 意图：验证非普通日志条目（如分隔行/系统提示）直接原样返回 message
   it("returns non-log entries verbatim", () => {
     expect(formatLogEntryAsText(entry({ entryType: "marker" as LogEntry["entryType"], message: "--- x ---" }), STANDARD_FORMATTING)).toBe("--- x ---");
+  });
+
+  // 意图：验证下载文件名清洗 Windows NTFS 非法字符、尾部点空格与系统保留设备名
+  it("sanitizes Android filenames for Windows save dialogs", () => {
+    expect(sanitizeDownloadFilename("log_12:30:00.txt")).toBe("log_12_30_00.txt");
+    expect(sanitizeDownloadFilename('a*b?c"d<e>f|g.log')).toBe("a_b_c_d_e_f_g.log");
+    expect(sanitizeDownloadFilename("trailing. .")).toBe("trailing");
+    expect(sanitizeDownloadFilename("CON.txt")).toBe("_CON.txt");
+    expect(sanitizeDownloadFilename("nul")).toBe("_nul");
+    expect(sanitizeDownloadFilename("...")).toBe("device_file");
   });
 });
 

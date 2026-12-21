@@ -244,3 +244,54 @@ export function padOrTruncate(text: string, width: number): string {
   }
   return text.padEnd(width, " ");
 }
+
+const WINDOWS_RESERVED_BASENAMES = new Set([
+  "CON",
+  "PRN",
+  "AUX",
+  "NUL",
+  "COM1",
+  "COM2",
+  "COM3",
+  "COM4",
+  "COM5",
+  "COM6",
+  "COM7",
+  "COM8",
+  "COM9",
+  "LPT1",
+  "LPT2",
+  "LPT3",
+  "LPT4",
+  "LPT5",
+  "LPT6",
+  "LPT7",
+  "LPT8",
+  "LPT9",
+]);
+
+/**
+ * 清洗从 Android 设备另存到本地的默认文件名，避免包含 Windows NTFS 非法字符（`: * ? " < > | / \`）、
+ * 控制字符、尾部点/空格或系统保留设备名导致保存对话框拒绝或截断。
+ */
+export function sanitizeDownloadFilename(name: string): string {
+  let cleaned = "";
+  for (const ch of name) {
+    const code = ch.charCodeAt(0);
+    if (code < 0x20 || '<>:"/\\|?*'.includes(ch)) {
+      cleaned += "_";
+    } else {
+      cleaned += ch;
+    }
+  }
+  cleaned = cleaned.replace(/[. ]+$/, "");
+  if (!cleaned || cleaned === "." || cleaned === "..") {
+    return "device_file";
+  }
+  const dotIdx = cleaned.indexOf(".");
+  const baseName = (dotIdx === -1 ? cleaned : cleaned.slice(0, dotIdx)).toUpperCase();
+  if (WINDOWS_RESERVED_BASENAMES.has(baseName)) {
+    return `_${cleaned}`;
+  }
+  return cleaned;
+}

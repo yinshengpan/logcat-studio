@@ -88,6 +88,7 @@ pub fn run() {
             }
 
             // 显式创建主窗口，以便在绿色便携模式下于 WebView 初始化前注入同级 `data/` 数据目录，
+            // 预设与默认暗色主题一致的背景色以降低 Windows WebView2 冷启动白闪，
             // 且仅在 macOS 上启用 Overlay 一体化标题栏（避免 Windows 出现顶栏行为差异）。
             let mut win_builder = tauri::WebviewWindowBuilder::new(
                 app,
@@ -96,7 +97,8 @@ pub fn run() {
             )
             .title("Logcat Studio")
             .inner_size(1360.0, 860.0)
-            .min_inner_size(900.0, 560.0);
+            .min_inner_size(900.0, 560.0)
+            .background_color(tauri::window::Color(0x2b, 0x2d, 0x30, 0xff));
 
             #[cfg(target_os = "macos")]
             {
@@ -140,11 +142,11 @@ pub fn run() {
                     .select_all()
                     .build()?;
 
+                // 注意：刻意不注册 `.close_window()`，避免 macOS 原生菜单在进入 WebView 前劫持 Cmd+W，
+                // 让 Cmd+W 透传给前端 `useGlobalShortcuts`（仅关闭当前分屏/标签页，不关闭主窗口）。
                 let window_menu = SubmenuBuilder::new(app, "Window")
                     .minimize()
                     .maximize()
-                    .separator()
-                    .close_window()
                     .build()?;
 
                 let menu = MenuBuilder::new(app)
@@ -239,13 +241,34 @@ pub fn run() {
                 // 必须放进 `block_on` 的 async 块内创建，否则在主线程调用会 panic（panic=abort 导致“意外退出”）
                 tauri::async_runtime::block_on(async {
                     let _ = state.shutdown_tx.send(true);
-                    let _ = tokio::time::timeout(std::time::Duration::from_millis(450), async {
-                        let drained: Vec<_> = {
-                            let mut streams = state.streams.lock().await;
-                            streams.drain().map(|(_, s)| s).collect()
-                        };
-                        let mut handles = Vec::new();
-                        for store_arc in drained {
+                    let deadline =
+                        tokio::time::Instant::now() + std::time::Duration::from_millis(450);
+                    let drained: Vec<_> = tokio::time::timeout_at(deadline, async {
+                        let mut streams = state.streams.lock().await;
+                        streams.drain().map(|(_, s)| s).collect::<Vec<_>>()
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let mut handles = Vec::new();
+                    let mut pending_stores = Vec::new();
+                    // 先对全部流做非阻塞 try_lock，避免单条卡住的流饿死后续流的 cancel_tx 与 abort
+                    for store_arc in drained {
+                        if let Ok(mut guard) = store_arc.try_lock() {
+                            if let Some(tx) = guard.cancel_tx.take() {
+                                let _ = tx.send(true);
+                            }
+                            if let Some(h) = guard.reader_handle.take() {
+                                handles.push(h);
+                            }
+                            if let Some(h) = guard.tracker_handle.take() {
+                                handles.push(h);
+                            }
+                        } else {
+                            pending_stores.push(store_arc);
+                        }
+                    }
+                    let _ = tokio::time::timeout_at(deadline, async {
+                        for store_arc in pending_stores {
                             let mut guard = store_arc.lock().await;
                             if let Some(tx) = guard.cancel_tx.take() {
                                 let _ = tx.send(true);
@@ -257,11 +280,18 @@ pub fn run() {
                                 handles.push(h);
                             }
                         }
-                        for h in handles {
-                            let _ = h.await;
-                        }
                     })
                     .await;
+                    for mut h in handles {
+                        let remaining =
+                            deadline.saturating_duration_since(tokio::time::Instant::now());
+                        if remaining.is_zero()
+                            || tokio::time::timeout(remaining, &mut h).await.is_err()
+                        {
+                            // 超时后显式终止仍在运行的 reader/tracker 任务，减少 Windows 退出残留孤儿 adb.exe 概率
+                            h.abort();
+                        }
+                    }
                 });
                 cleanup_screen_records_on_exit(&state);
             }

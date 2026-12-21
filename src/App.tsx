@@ -171,16 +171,31 @@ export function App() {
   const [showExplorerDock, setShowExplorerDock] = useState(false);
   // 首次打开后保持右侧设备文件面板挂载，收起再打开完整保留目录树/过滤/预览状态
   const [hasOpenedExplorerDock, setHasOpenedExplorerDock] = useState(false);
+  const EXPLORER_DOCK_MIN_WIDTH = 280;
+  const EXPLORER_DOCK_MAIN_MIN_WIDTH = 320;
+  const clampExplorerDockWidth = (width: number, viewportWidth: number) => {
+    const maxW = Math.max(
+      EXPLORER_DOCK_MIN_WIDTH,
+      Math.min(
+        Math.floor(viewportWidth * 0.65),
+        Math.floor(viewportWidth - EXPLORER_DOCK_MAIN_MIN_WIDTH)
+      )
+    );
+    return Math.max(EXPLORER_DOCK_MIN_WIDTH, Math.min(maxW, width));
+  };
   const [explorerDockWidth, setExplorerDockWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem("logcat_studio_explorer_width_v1"));
-      if (Number.isFinite(saved) && saved >= 280 && saved <= 960) return saved;
+      if (Number.isFinite(saved) && saved >= EXPLORER_DOCK_MIN_WIDTH) {
+        return clampExplorerDockWidth(saved, window.innerWidth);
+      }
     } catch {
       // 忽略受限存储异常
     }
-    return 400;
+    return clampExplorerDockWidth(400, typeof window !== "undefined" ? window.innerWidth : 1360);
   });
   const [isDraggingExplorerDock, setIsDraggingExplorerDock] = useState(false);
+  const explorerDragCleanupRef = useRef<(() => void) | null>(null);
   const [adbToolsDroppedApk, setAdbToolsDroppedApk] = useState<{
     path: string;
     nonce: number;
@@ -336,6 +351,7 @@ export function App() {
     });
     const close = () => setTabCtxMenu(null);
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
         setTabCtxMenu(null);
@@ -351,6 +367,7 @@ export function App() {
   }, [tabCtxMenu]);
 
   const handleTabCtxMenuKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "Tab") {
       e.preventDefault();
       setTabCtxMenu(null);
@@ -965,30 +982,51 @@ export function App() {
   const handleCloseExplorerDock = useCallback(() => {
     setShowExplorerDock(false);
   }, []);
+  // 视口缩窄时将停靠面板宽度夹紧到合法范围，确保主日志区至少保留 320px；卸载时清理可能进行中的拖拽监听
+  useEffect(() => {
+    const onResize = () => {
+      setExplorerDockWidth((prev) => clampExplorerDockWidth(prev, window.innerWidth));
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      explorerDragCleanupRef.current?.();
+    };
+  }, []);
   const handleStartResizeExplorerDock = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       e.preventDefault();
+      explorerDragCleanupRef.current?.();
       const startX = e.clientX;
       const startWidth = explorerDockWidth;
       let latestWidth = startWidth;
       setIsDraggingExplorerDock(true);
+      document.body.classList.add("resizing-explorer-dock");
       const onMove = (ev: MouseEvent) => {
-        const maxW = Math.max(320, Math.floor(window.innerWidth * 0.65));
-        latestWidth = Math.max(280, Math.min(maxW, startWidth + (startX - ev.clientX)));
+        latestWidth = clampExplorerDockWidth(startWidth + (startX - ev.clientX), window.innerWidth);
         setExplorerDockWidth(latestWidth);
       };
-      const onUp = () => {
+      const finish = (persist: boolean) => {
+        explorerDragCleanupRef.current = null;
         setIsDraggingExplorerDock(false);
+        document.body.classList.remove("resizing-explorer-dock");
         window.removeEventListener("mousemove", onMove);
         window.removeEventListener("mouseup", onUp);
-        try {
-          localStorage.setItem("logcat_studio_explorer_width_v1", String(Math.round(latestWidth)));
-        } catch {
-          // 忽略受限存储异常
+        window.removeEventListener("blur", onBlur);
+        if (persist) {
+          try {
+            localStorage.setItem("logcat_studio_explorer_width_v1", String(Math.round(latestWidth)));
+          } catch {
+            // 忽略受限存储异常
+          }
         }
       };
+      const onUp = () => finish(true);
+      const onBlur = () => finish(true);
+      explorerDragCleanupRef.current = () => finish(false);
       window.addEventListener("mousemove", onMove);
       window.addEventListener("mouseup", onUp);
+      window.addEventListener("blur", onBlur);
     },
     [explorerDockWidth]
   );
@@ -1121,6 +1159,9 @@ export function App() {
             return (
               <div
                 key={tab.id}
+                role="tab"
+                aria-selected={isActive}
+                tabIndex={isActive ? 0 : -1}
                 className={`tab-item ${isActive ? "active" : ""}`}
                 draggable={editingTabId !== tab.id}
                 style={
@@ -1131,6 +1172,13 @@ export function App() {
                       : undefined
                 }
                 onClick={() => setActiveTabId(tab.id)}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setActiveTabId(tab.id);
+                  }
+                }}
                 onMouseDown={(e) => {
                   if (e.button === 1) e.preventDefault();
                 }}
@@ -1196,6 +1244,7 @@ export function App() {
                   <input
                     className="ij-input"
                     style={{ height: 20, width: 120, padding: "0 4px" }}
+                    aria-label={t.tabCtxRename}
                     autoFocus
                     value={editingTabTitle}
                     onChange={(e) => setEditingTabTitle(e.target.value)}
@@ -1212,6 +1261,7 @@ export function App() {
                       setEditingTabId(null);
                     }}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === "Enter") (e.target as HTMLInputElement).blur();
                       if (e.key === "Escape") setEditingTabId(null);
                     }}
@@ -1221,8 +1271,10 @@ export function App() {
                 )}
                 {tabs.length > 1 && (
                   <button
+                    type="button"
                     className="tab-close"
                     title={closeTabTooltip}
+                    aria-label={closeTabTooltip}
                     onClick={(e) => {
                       e.stopPropagation();
                       closeTab(tab.id);
@@ -1261,6 +1313,7 @@ export function App() {
           {/* 仅当前标签页存在多个分屏窗格时展示时间轴同步开关 */}
           {activeTab && collectPaneIds(activeTab.root).length > 1 && (
             <button
+              type="button"
               className={`ij-btn ${timelineSyncEnabled ? "primary" : ""}`}
               style={{ height: 24, fontSize: 11, padding: "0 8px", display: "inline-flex", alignItems: "center", gap: 4 }}
               title={t.timelineSyncTitle}
@@ -1270,17 +1323,6 @@ export function App() {
               <span>{t.timelineSyncLabel}</span>
             </button>
           )}
-          <button
-            type="button"
-            className={`icon-btn ${showExplorerDock ? "active" : ""}`}
-            title={t.explorerBtnTitle}
-            aria-label={t.explorerBtnTitle}
-            aria-pressed={showExplorerDock}
-            onClick={handleToggleExplorerDock}
-          >
-            <FolderTree size={14} strokeWidth={1.5} aria-hidden="true" />
-          </button>
-
           <button
             type="button"
             className="icon-btn"
@@ -1304,35 +1346,7 @@ export function App() {
             <KeyRound size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
 
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.updateBtnTitle}
-            aria-label={t.updateBtnTitle}
-            onClick={() => void runUpdateCheck(false)}
-          >
-            <CircleArrowUp size={14} aria-hidden="true" style={hasNewVersion ? { color: "var(--accent)" } : undefined} />
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.githubBtnTitle}
-            aria-label={t.githubBtnTitle}
-            onClick={() => void openUrl(GITHUB_REPO_URL).catch(() => {})}
-          >
-            <GitHubIcon size={14} />
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.guideBtnTitle}
-            aria-label={t.guideBtnTitle}
-            onClick={() => setShowGuideModal(true)}
-          >
-            <BookOpen size={14} aria-hidden="true" />
-          </button>
+          <div className="tabbar-sep" aria-hidden="true" />
 
           <button
             type="button"
@@ -1381,6 +1395,51 @@ export function App() {
             onClick={handleOpenSettings}
           >
             <Settings size={14} aria-hidden="true" />
+          </button>
+
+          <div className="tabbar-sep" aria-hidden="true" />
+
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.guideBtnTitle}
+            aria-label={t.guideBtnTitle}
+            onClick={() => setShowGuideModal(true)}
+          >
+            <BookOpen size={14} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.updateBtnTitle}
+            aria-label={t.updateBtnTitle}
+            onClick={() => void runUpdateCheck(false)}
+          >
+            <CircleArrowUp size={14} aria-hidden="true" style={hasNewVersion ? { color: "var(--accent)" } : undefined} />
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.githubBtnTitle}
+            aria-label={t.githubBtnTitle}
+            onClick={() => void openUrl(GITHUB_REPO_URL).catch(() => {})}
+          >
+            <GitHubIcon size={14} />
+          </button>
+
+          <div className="tabbar-sep" aria-hidden="true" />
+
+          <button
+            type="button"
+            className={`icon-btn ${showExplorerDock ? "active" : ""}`}
+            title={t.explorerBtnTitle}
+            aria-label={t.explorerBtnTitle}
+            aria-pressed={showExplorerDock}
+            onClick={handleToggleExplorerDock}
+          >
+            <FolderTree size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
         {IS_MAC && (
@@ -1466,6 +1525,8 @@ export function App() {
           <>
             {showExplorerDock && (
               <div
+                role="separator"
+                aria-orientation="vertical"
                 className={`split-divider horizontal ${isDraggingExplorerDock ? "dragging" : ""}`}
                 onMouseDown={handleStartResizeExplorerDock}
               />
@@ -1829,8 +1890,10 @@ export function App() {
         >
           <span>{appToast}</span>
           <button
+            type="button"
             className="icon-btn"
             style={{ width: 18, height: 18 }}
+            aria-label={t.close}
             onClick={() => setAppToast(null)}
           >
             <X size={12} strokeWidth={1.5} />

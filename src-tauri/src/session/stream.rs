@@ -109,15 +109,13 @@ pub async fn ensure_stream_started(
     let refresh_pids = store.refresh_pids.clone();
     let store_arc = Arc::new(Mutex::new(store));
 
-    {
-        let mut streams = state.streams.lock().await;
-        // 二次检查：防止并发调用在释放首次锁期间重复创建同一路流。
-        if streams.contains_key(&stream_key) {
-            return Ok(stream_key);
-        }
-        streams.insert(stream_key.clone(), store_arc.clone());
+    // 严格保持 `streams -> StreamStore` 锁序：在持有 `streams` 锁期间完成非阻塞 spawn 并写回句柄，
+    // 防止并发 `restart_device_stream` / `set_adb_path` / `RunEvent::Exit` 读到 None 句柄而遗漏旧任务。
+    let mut streams = state.streams.lock().await;
+    // 二次检查：防止并发调用在释放首次锁期间重复创建同一路流。
+    if streams.contains_key(&stream_key) {
+        return Ok(stream_key);
     }
-
     let reader_handle = spawn_logcat_reader(
         app.clone(),
         adb_path.clone(),
@@ -127,7 +125,6 @@ pub async fn ensure_stream_started(
         store_arc.clone(),
         cancel_rx.clone(),
     );
-
     let tracker_handle = spawn_process_tracker(
         app.clone(),
         adb_path,
@@ -137,12 +134,12 @@ pub async fn ensure_stream_started(
         refresh_pids,
         cancel_rx,
     );
-
     {
         let mut guard = store_arc.lock().await;
         guard.reader_handle = Some(reader_handle);
         guard.tracker_handle = Some(tracker_handle);
     }
+    streams.insert(stream_key.clone(), store_arc);
 
     Ok(stream_key)
 }

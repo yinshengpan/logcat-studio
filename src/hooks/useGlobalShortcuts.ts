@@ -52,10 +52,20 @@ export function useGlobalShortcuts({
 }: UseGlobalShortcutsParams): void {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      // 拦截 WebView2 / 浏览器默认 F5 刷新，避免误触丢失日志流与运行状态
-      if (e.key === "F5") {
+      // 在弹窗/重命名早退守卫之前统一拦截 WebView2 / 浏览器默认刷新、打印、查找与光标浏览快捷键；
+      // 主界面未打开弹窗/重命名时仅阻止默认行为而不提前 return，保持与 isReservedShortcut 的自定义绑定对称。
+      const keyLower = e.key.toLowerCase();
+      const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      const isReloadOrPrint =
+        e.key === "F5" || (meta && !e.altKey && (keyLower === "r" || keyLower === "p"));
+      const isFindOrCaret =
+        (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "F3" || e.key === "F7")) ||
+        (meta && !e.altKey && keyLower === "g");
+      if (isReloadOrPrint || isFindOrCaret) {
         e.preventDefault();
-        return;
+        if (e.key === "F5") {
+          return;
+        }
       }
 
       if (hasOpenModal) {
@@ -71,8 +81,15 @@ export function useGlobalShortcuts({
 
       if (editingTabId !== null) return;
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-      // macOS 编辑框内跳过仅含 Alt 的快捷键，避免劫持 Option 符号输入；Win/Linux 保留 Alt 全局绑定
-      if (IS_MAC && isEditableTarget(e.target) && e.altKey && !e.metaKey && !e.ctrlKey) return;
+      // macOS 编辑框内跳过仅含 Alt 的快捷键，避免劫持 Option 符号输入；
+      // Windows 国际键盘（DE/FR/PL/ES 等）输入 AltGr 符号（@ \ [ ] { }）时同样跳过
+      if (
+        isEditableTarget(e.target) &&
+        ((IS_MAC && e.altKey && !e.metaKey && !e.ctrlKey) ||
+          (typeof e.getModifierState === "function" && e.getModifierState("AltGraph")))
+      ) {
+        return;
+      }
 
       // 先匹配可自定义全局快捷键（支持 macOS Ctrl/Option 等非 Mod 绑定）
       if (matchesShortcut(e, keymap.newTab)) {
@@ -160,17 +177,11 @@ export function useGlobalShortcuts({
         return;
       }
 
-      // macOS 使用 Cmd；Windows/Linux 使用 Ctrl 保留固定的标签页切换与浏览器刷新/打印拦截
-      const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      // macOS 使用 Cmd；Windows/Linux 使用 Ctrl 保留固定的标签页切换快捷键
       if (!meta) return;
 
-      const key = e.key.toLowerCase();
-      if ((key === "r" || key === "p") && !e.shiftKey && !e.altKey) {
-        e.preventDefault();
-        return;
-      }
-      if (/^[1-9]$/.test(key) && !e.shiftKey && !e.altKey) {
-        const idx = parseInt(key, 10) - 1;
+      if (/^[1-9]$/.test(keyLower) && !e.shiftKey && !e.altKey) {
+        const idx = parseInt(keyLower, 10) - 1;
         if (idx < tabs.length) {
           e.preventDefault();
           setActiveTabId(tabs[idx].id);

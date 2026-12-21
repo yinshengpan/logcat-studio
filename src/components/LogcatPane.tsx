@@ -315,10 +315,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     setExpandedFoldIds([]);
     setBookmarkedIds([]);
     setSelectedEntry(null);
-    if (!paneRef.current.deviceSerial) {
-      setCrashItems([]);
-      setBookmarkIndices([]);
-    }
+    setCrashItems([]);
+    setBookmarkIndices([]);
+    setBookmarkCursor(-1);
+    setStackCursor(-1);
   }, []);
 
   const {
@@ -446,22 +446,59 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
         setShowMappingMenu(false);
       }
     };
+    const closeAllMenus = () => {
+      setShowFmtMenu(false);
+      setShowIoMenu(false);
+      setShowMappingMenu(false);
+    };
+    const onResize = () => closeAllMenus();
+    const toolbarEl = fmtMenuWrapRef.current?.closest(".left-toolbar");
+    const onToolbarScroll = () => closeAllMenus();
     document.addEventListener("mousedown", onDocDown);
     window.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", onResize);
+    toolbarEl?.addEventListener("scroll", onToolbarScroll, { passive: true });
     return () => {
       document.removeEventListener("mousedown", onDocDown);
       window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", onResize);
+      toolbarEl?.removeEventListener("scroll", onToolbarScroll);
     };
   }, [showFmtMenu, showIoMenu, showMappingMenu]);
 
+  // 菜单渲染后按真实 DOM 高度夹逼至视口范围内，防止最近记录较多时底部被裁切
+  const clampToolbarMenuToViewport = (
+    el: HTMLDivElement | null,
+    pos: { left: number; top: number } | null,
+    setPos: React.Dispatch<React.SetStateAction<{ left: number; top: number } | null>>
+  ) => {
+    if (!el || !pos) return;
+    const rect = el.getBoundingClientRect();
+    const pad = 8;
+    const nextLeft = Math.max(pad, Math.min(pos.left, window.innerWidth - rect.width - pad));
+    const nextTop = Math.max(pad, Math.min(pos.top, window.innerHeight - rect.height - pad));
+    if (nextLeft !== pos.left || nextTop !== pos.top) {
+      setPos({ left: nextLeft, top: nextTop });
+    }
+  };
+
   useEffect(() => {
-    if (showFmtMenu && fmtMenuPos) fmtMenuRef.current?.focus({ preventScroll: true });
+    if (showFmtMenu && fmtMenuPos) {
+      clampToolbarMenuToViewport(fmtMenuRef.current, fmtMenuPos, setFmtMenuPos);
+      fmtMenuRef.current?.focus({ preventScroll: true });
+    }
   }, [showFmtMenu, fmtMenuPos]);
   useEffect(() => {
-    if (showIoMenu && ioMenuPos) ioMenuRef.current?.focus({ preventScroll: true });
+    if (showIoMenu && ioMenuPos) {
+      clampToolbarMenuToViewport(ioMenuRef.current, ioMenuPos, setIoMenuPos);
+      ioMenuRef.current?.focus({ preventScroll: true });
+    }
   }, [showIoMenu, ioMenuPos]);
   useEffect(() => {
-    if (showMappingMenu && mappingMenuPos) mappingMenuRef.current?.focus({ preventScroll: true });
+    if (showMappingMenu && mappingMenuPos) {
+      clampToolbarMenuToViewport(mappingMenuRef.current, mappingMenuPos, setMappingMenuPos);
+      mappingMenuRef.current?.focus({ preventScroll: true });
+    }
   }, [showMappingMenu, mappingMenuPos]);
 
   const handleToolbarMenuKeyDown = (
@@ -844,6 +881,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             return (
               <button
                 key={aliasKey}
+                type="button"
                 className={`alias-chip ${isActive ? "active" : ""}`}
                 title={
                   configured
@@ -864,9 +902,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             );
           })}
           <button
+            type="button"
             className="icon-btn"
             style={{ width: 20, height: 20 }}
             title={t.foregroundAppTip}
+            aria-label={t.foregroundAppTip}
             disabled={!isLiveDeviceOnline}
             onClick={handleFilterForegroundApp}
           >
@@ -874,9 +914,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           </button>
 
           <button
+            type="button"
             className="icon-btn"
             style={{ width: 20, height: 20 }}
             title={t.configureAliasesTip}
+            aria-label={t.configureAliasesTip}
             onClick={onOpenAliasesModal}
           >
             <SlidersHorizontal size={12} strokeWidth={1.5} />
@@ -895,6 +937,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           ).map((lv) => (
             <button
               key={lv.id}
+              type="button"
               className={`alias-chip ${activeQuickLevel === lv.id ? "active" : ""}`}
               style={{ padding: "0 5px", fontSize: 11 }}
               title={lv.tip}
@@ -983,86 +1026,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           >
             <ScrollEndIcon />
           </button>
-
-          <div className="toolbar-sep" />
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.prevStack}
-            aria-label={t.prevStack}
-            disabled={!hasActiveStream || evalRes.stacktraceIndices.length === 0}
-            onClick={() => jumpStackTrace(-1)}
-          >
-            <PrevStackIcon />
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.nextStack}
-            aria-label={t.nextStack}
-            disabled={!hasActiveStream || evalRes.stacktraceIndices.length === 0}
-            onClick={() => jumpStackTrace(1)}
-          >
-            <NextStackIcon />
-          </button>
-
-          <button
-            type="button"
-            className={`icon-btn ${bottomTab === "crash" ? "active" : ""}`}
-            style={{ position: "relative" }}
-            title={t.crashSummaryBtn}
-            aria-label={t.crashSummaryBtn}
-            disabled={!hasActiveStream}
-            onClick={() => setBottomTab((cur) => (cur === "crash" ? null : "crash"))}
-          >
-            <CrashSummaryIcon />
-            {evalRes.crashCount > 0 && (
-              <span className="toolbar-badge">
-                {evalRes.crashCount > 99 ? "99+" : evalRes.crashCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            className={`icon-btn ${bottomTab === "detail" ? "active" : ""}`}
-            title={t.detailInspectorBtn}
-            aria-label={t.detailInspectorBtn}
-            onClick={() => setBottomTab((cur) => (cur === "detail" ? null : "detail"))}
-          >
-            <FileText size={14} strokeWidth={1.5} aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            style={{ position: "relative" }}
-            title={t.nextBookmarkTip}
-            aria-label={t.nextBookmarkTip}
-            disabled={bookmarkedIds.length === 0}
-            onClick={() => jumpBookmark(1)}
-          >
-            <Bookmark size={14} strokeWidth={1.5} aria-hidden="true" />
-            {bookmarkedIds.length > 0 && (
-              <span className="toolbar-badge" style={{ background: "#0284c7" }}>
-                {bookmarkedIds.length > 99 ? "99+" : bookmarkedIds.length}
-              </span>
-            )}
-          </button>
-
-          {bookmarkedIds.length > 0 && (
-            <button
-              type="button"
-              className="icon-btn"
-              title={t.clearBookmarksTip}
-              aria-label={t.clearBookmarksTip}
-              onClick={handleClearBookmarks}
-            >
-              <BookmarkX size={14} strokeWidth={1.5} aria-hidden="true" />
-            </button>
-          )}
 
           <div className="toolbar-sep" />
 
@@ -1159,8 +1122,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             )}
           </div>
 
-          <div className="toolbar-sep" />
-
           <button
             type="button"
             className="icon-btn"
@@ -1185,95 +1146,30 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
           <button
             type="button"
-            className="icon-btn"
-            title={isTakingScreenshot ? t.takingScreenshot : t.takeScreenshot}
-            aria-label={isTakingScreenshot ? t.takingScreenshot : t.takeScreenshot}
-            disabled={!isLiveDeviceOnline || isTakingScreenshot}
-            onClick={handleScreenshot}
+            className={`icon-btn ${bottomTab === "crash" ? "active" : ""}`}
+            style={{ position: "relative" }}
+            title={t.crashSummaryBtn}
+            aria-label={t.crashSummaryBtn}
+            disabled={!hasActiveStream}
+            onClick={() => setBottomTab((cur) => (cur === "crash" ? null : "crash"))}
           >
-            {isTakingScreenshot ? (
-              <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
-            ) : (
-              <ScreenshotIcon />
+            <CrashSummaryIcon />
+            {evalRes.crashCount > 0 && (
+              <span className="toolbar-badge">
+                {evalRes.crashCount > 99 ? "99+" : evalRes.crashCount}
+              </span>
             )}
           </button>
 
           <button
             type="button"
-            className={`icon-btn ${isRecording ? "active" : ""}`}
-            title={isRecording ? `${t.stopRecordScreen} (${formattedRecordTimer})` : t.recordScreen}
-            aria-label={isRecording ? `${t.stopRecordScreen} (${formattedRecordTimer})` : t.recordScreen}
-            disabled={(!isLiveDeviceOnline && !isRecording) || isStoppingRecord}
-            onClick={handleToggleRecord}
+            className={`icon-btn ${bottomTab === "detail" ? "active" : ""}`}
+            title={t.detailInspectorBtn}
+            aria-label={t.detailInspectorBtn}
+            onClick={() => setBottomTab((cur) => (cur === "detail" ? null : "detail"))}
           >
-            <RecordIcon recording={isRecording} />
+            <FileText size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
-
-          <div ref={ioMenuWrapRef} style={{ position: "relative" }}>
-            <button
-              ref={ioBtnRef}
-              type="button"
-              className={`icon-btn ${showIoMenu ? "active" : ""}`}
-              title={t.exportImport}
-              aria-label={t.exportImport}
-              aria-haspopup="menu"
-              aria-expanded={showIoMenu}
-              onClick={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                setIoMenuPos({
-                  left: Math.min(rect.right + 4, window.innerWidth - 250),
-                  top: Math.min(rect.top, window.innerHeight - 140),
-                });
-                setShowIoMenu((v) => !v);
-                setShowFmtMenu(false);
-                setShowMappingMenu(false);
-              }}
-            >
-              <ExportImportIcon />
-            </button>
-            {showIoMenu && ioMenuPos && (
-              <div
-                ref={ioMenuRef}
-                role="menu"
-                tabIndex={-1}
-                aria-label={t.exportImport}
-                className="popup-menu"
-                style={{ position: "fixed", left: ioMenuPos.left, top: ioMenuPos.top, width: 240 }}
-                onKeyDown={(e) => handleToolbarMenuKeyDown(e, ioMenuRef.current)}
-              >
-                <div
-                  role="menuitem"
-                  tabIndex={-1}
-                  aria-disabled={!hasActiveStream || evalRes.filteredCount === 0}
-                  className={`popup-item ${
-                    !hasActiveStream || evalRes.filteredCount === 0 ? "disabled" : ""
-                  }`}
-                  onClick={() =>
-                    hasActiveStream && evalRes.filteredCount > 0 && handleExport("logcat")
-                  }
-                >
-                  {t.exportLogcat}
-                </div>
-                <div
-                  role="menuitem"
-                  tabIndex={-1}
-                  aria-disabled={!hasActiveStream || evalRes.filteredCount === 0}
-                  className={`popup-item ${
-                    !hasActiveStream || evalRes.filteredCount === 0 ? "disabled" : ""
-                  }`}
-                  onClick={() =>
-                    hasActiveStream && evalRes.filteredCount > 0 && handleExport("txt")
-                  }
-                >
-                  {t.exportTxt}
-                </div>
-                <div role="separator" className="popup-divider" />
-                <div role="menuitem" tabIndex={-1} className="popup-item" onClick={handleImport}>
-                  {t.importLogcat}
-                </div>
-              </div>
-            )}
-          </div>
 
           {onChangeMappingPath && (
             <div ref={mappingMenuWrapRef} style={{ position: "relative" }}>
@@ -1437,6 +1333,151 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
               )}
             </div>
           )}
+
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.prevStack}
+            aria-label={t.prevStack}
+            disabled={!hasActiveStream || evalRes.stacktraceIndices.length === 0}
+            onClick={() => jumpStackTrace(-1)}
+          >
+            <PrevStackIcon />
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.nextStack}
+            aria-label={t.nextStack}
+            disabled={!hasActiveStream || evalRes.stacktraceIndices.length === 0}
+            onClick={() => jumpStackTrace(1)}
+          >
+            <NextStackIcon />
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ position: "relative" }}
+            title={t.nextBookmarkTip}
+            aria-label={t.nextBookmarkTip}
+            disabled={bookmarkedIds.length === 0}
+            onClick={() => jumpBookmark(1)}
+          >
+            <Bookmark size={14} strokeWidth={1.5} aria-hidden="true" />
+            {bookmarkedIds.length > 0 && (
+              <span className="toolbar-badge" style={{ background: "var(--marker-bookmark)" }}>
+                {bookmarkedIds.length > 99 ? "99+" : bookmarkedIds.length}
+              </span>
+            )}
+          </button>
+
+          {bookmarkedIds.length > 0 && (
+            <button
+              type="button"
+              className="icon-btn"
+              title={t.clearBookmarksTip}
+              aria-label={t.clearBookmarksTip}
+              onClick={handleClearBookmarks}
+            >
+              <BookmarkX size={14} strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          )}
+
+          <div className="toolbar-sep" />
+
+          <button
+            type="button"
+            className="icon-btn"
+            title={isTakingScreenshot ? t.takingScreenshot : t.takeScreenshot}
+            aria-label={isTakingScreenshot ? t.takingScreenshot : t.takeScreenshot}
+            disabled={!isLiveDeviceOnline || isTakingScreenshot}
+            onClick={handleScreenshot}
+          >
+            {isTakingScreenshot ? (
+              <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
+            ) : (
+              <ScreenshotIcon />
+            )}
+          </button>
+
+          <button
+            type="button"
+            className={`icon-btn ${isRecording ? "active" : ""}`}
+            title={isRecording ? `${t.stopRecordScreen} (${formattedRecordTimer})` : t.recordScreen}
+            aria-label={isRecording ? `${t.stopRecordScreen} (${formattedRecordTimer})` : t.recordScreen}
+            disabled={(!isLiveDeviceOnline && !isRecording) || isStoppingRecord}
+            onClick={handleToggleRecord}
+          >
+            <RecordIcon recording={isRecording} />
+          </button>
+
+          <div ref={ioMenuWrapRef} style={{ position: "relative" }}>
+            <button
+              ref={ioBtnRef}
+              type="button"
+              className={`icon-btn ${showIoMenu ? "active" : ""}`}
+              title={t.exportImport}
+              aria-label={t.exportImport}
+              aria-haspopup="menu"
+              aria-expanded={showIoMenu}
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                setIoMenuPos({
+                  left: Math.min(rect.right + 4, window.innerWidth - 250),
+                  top: Math.min(rect.top, window.innerHeight - 140),
+                });
+                setShowIoMenu((v) => !v);
+                setShowFmtMenu(false);
+                setShowMappingMenu(false);
+              }}
+            >
+              <ExportImportIcon />
+            </button>
+            {showIoMenu && ioMenuPos && (
+              <div
+                ref={ioMenuRef}
+                role="menu"
+                tabIndex={-1}
+                aria-label={t.exportImport}
+                className="popup-menu"
+                style={{ position: "fixed", left: ioMenuPos.left, top: ioMenuPos.top, width: 240 }}
+                onKeyDown={(e) => handleToolbarMenuKeyDown(e, ioMenuRef.current)}
+              >
+                <div
+                  role="menuitem"
+                  tabIndex={-1}
+                  aria-disabled={!hasActiveStream || evalRes.filteredCount === 0}
+                  className={`popup-item ${
+                    !hasActiveStream || evalRes.filteredCount === 0 ? "disabled" : ""
+                  }`}
+                  onClick={() =>
+                    hasActiveStream && evalRes.filteredCount > 0 && handleExport("logcat")
+                  }
+                >
+                  {t.exportLogcat}
+                </div>
+                <div
+                  role="menuitem"
+                  tabIndex={-1}
+                  aria-disabled={!hasActiveStream || evalRes.filteredCount === 0}
+                  className={`popup-item ${
+                    !hasActiveStream || evalRes.filteredCount === 0 ? "disabled" : ""
+                  }`}
+                  onClick={() =>
+                    hasActiveStream && evalRes.filteredCount > 0 && handleExport("txt")
+                  }
+                >
+                  {t.exportTxt}
+                </div>
+                <div role="separator" className="popup-divider" />
+                <div role="menuitem" tabIndex={-1} className="popup-item" onClick={handleImport}>
+                  {t.importLogcat}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="log-area-col">
@@ -1448,9 +1489,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                 className={`find-input mono ${findError ? "has-error" : ""}`}
                 title={findError || undefined}
                 placeholder={t.findPlaceholder}
+                aria-label={t.findPlaceholder}
                 value={pane.findQuery}
                 onChange={(e) => onUpdatePane({ findQuery: e.target.value })}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     jumpFindHit(e.shiftKey ? -1 : 1);
@@ -1528,6 +1571,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                     : t.deviceOfflineBanner}
                 </span>
                 <button
+                  type="button"
                   className="ij-btn"
                   style={{ height: 22, fontSize: 11 }}
                   onClick={() => {

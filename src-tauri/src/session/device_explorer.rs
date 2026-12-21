@@ -816,17 +816,115 @@ async fn commit_atomic_part_file(part_path: &Path, target_path: &Path) -> Result
     Err(format!("Failed to finalize file: {last_err}"))
 }
 
-/// 通过 `adb shell -T` 流式拉取单个文件到临时 `.part`，确认远端退出码 `0` 后再原子替换目标文件。
+/// 探测当前设备与 `adb` 的 `shell -T` 是否保持二进制无损（不将 `\n` 改写为 `\r\n`）。
+///
+/// Android 7+ 与内置新版 `adb` 走 `shell_v2` 协议返回 `A\nB`；Android 5/6 或旧版 `adb`
+/// 会退回 legacy PTY 并输出 `A\r\nB`（或不支持 `-T`），此时拉取二进制流需改走 `exec-out`。
+async fn shell_t_is_binary_safe(adb: &Path, serial: &str) -> bool {
+    match run_adb_raw_timeout(
+        adb,
+        &["-s", serial, "shell", "-T", "printf 'A\\nB'"],
+        Duration::from_secs(4),
+        64,
+    )
+    .await
+    {
+        Ok((status, out, _, _)) => status.success() && out == b"A\nB",
+        Err(_) => false,
+    }
+}
+
+/// 生成保留 Unicode 名称的 Windows 目录名清洗结果（仅替换 NTFS 非法字符、控制字符与尾部点/空格）。
+fn sanitize_windows_dirname(name: &str) -> String {
+    let mut cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    cleaned = cleaned.trim_end_matches(['.', ' ']).to_string();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        "item".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// 递归复制目录树到目标位置（用于 Windows 中文路径下 `adb pull` 目录的 ASCII 临时目录兜底）。
+fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst).map_err(|e| format!("Failed to create target dir: {e}"))?;
+    let entries = std::fs::read_dir(src).map_err(|e| format!("Failed to read temp dir: {e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Failed to read temp dir entry: {e}"))?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("Failed to inspect temp entry: {e}"))?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            copy_dir_all(&from, &to)?;
+        } else {
+            std::fs::copy(&from, &to).map_err(|e| format!("Failed to copy pulled file: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// 通过 `adb shell -T`（或 legacy PTY 设备自动回退 `adb exec-out`）流式拉取单个文件到临时 `.part`，
+/// 确认远端退出码 `0` 后再原子替换目标文件。
 async fn stream_pull_once(
     adb: &Path,
     serial: &str,
+    norm_remote: &str,
+    run_as_target: Option<&RunAsTarget>,
     remote_cmd: &str,
     target_path: &Path,
 ) -> Result<(), String> {
+    let use_exec_out = !shell_t_is_binary_safe(adb, serial).await;
+    if use_exec_out {
+        // 旧版 `adb shell` 会将 stderr 合并到 stdout 且常返回 0：使用 O(1) 可读性探测并显式输出哨兵，
+        // 避免 `cat >/dev/null` 全量读盘超时或把 `run-as` 错误文本当作文件内容落盘。
+        let quoted_path = shell_single_quote(norm_remote);
+        let probe_inner = format!(
+            "if test -r {quoted_path} && test ! -d {quoted_path}; then echo __LOGCAT_PULL_OK__; else echo __LOGCAT_PULL_ERR__; fi"
+        );
+        let probe_cmd = wrap_shell_cmd(probe_inner, run_as_target);
+        let (st, out_bytes, err_bytes, _) = run_adb_raw_timeout(
+            adb,
+            &["-s", serial, "shell", &probe_cmd],
+            Duration::from_secs(10),
+            8 * 1024,
+        )
+        .await?;
+        let out_str = String::from_utf8_lossy(&out_bytes);
+        let err_str = String::from_utf8_lossy(&err_bytes);
+        if !st.success() || !out_str.contains("__LOGCAT_PULL_OK__") {
+            let combined = format!("{}\n{}", err_str.trim(), out_str.replace("__LOGCAT_PULL_ERR__", "").trim())
+                .trim()
+                .to_string();
+            return Err(if combined.is_empty() {
+                format!("Pull failed ({st})")
+            } else {
+                combined
+            });
+        }
+    }
+
     let part_path = build_atomic_part_path(target_path);
     let mut cmd = Command::new(adb);
-    cmd.args(["-s", serial, "shell", "-T", remote_cmd])
-        .stdin(Stdio::null())
+    if use_exec_out {
+        cmd.args(["-s", serial, "exec-out", remote_cmd]);
+    } else {
+        cmd.args(["-s", serial, "shell", "-T", remote_cmd]);
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -925,7 +1023,7 @@ async fn stream_pull_once(
     Ok(())
 }
 
-/// 直接执行 `adb pull`，仅在 Windows 非 ASCII 本地文件目标路径下启用 ASCII 临时目录兜底。
+/// 直接执行 `adb pull`，在 Windows 非 ASCII 本地目标路径（单文件或目录）下自动启用 ASCII 临时目录兜底。
 async fn direct_adb_pull(
     adb: &Path,
     serial: &str,
@@ -933,6 +1031,8 @@ async fn direct_adb_pull(
     target_str: &str,
     is_dir: bool,
 ) -> Result<(), String> {
+    // 必须在首次 `adb pull` 前记录目标目录是否已存在，避免失败创建的空目录误改变兜底落盘层级
+    let dst_existed_as_dir = is_dir && Path::new(target_str).is_dir();
     match run_adb_capture_timeout(
         adb,
         &["-s", serial, "pull", norm_remote, target_str],
@@ -942,13 +1042,62 @@ async fn direct_adb_pull(
     {
         Ok(_) => Ok(()),
         Err(first_err) => {
-            if is_dir || !cfg!(target_os = "windows") || target_str.is_ascii() {
+            if !cfg!(target_os = "windows")
+                || target_str.is_ascii()
+                || !super::should_retry_ascii_temp_path(&first_err)
+            {
                 return Err(first_err);
             }
+            let seq = super::next_temp_seq();
+            if is_dir {
+                let tmp_parent = super::select_ascii_pull_temp_dir().join(format!(
+                    "logcat_studio_fs_dir_{}_{}_{}",
+                    std::process::id(),
+                    chrono::Utc::now().timestamp_millis(),
+                    seq
+                ));
+                if tokio::fs::create_dir_all(&tmp_parent).await.is_err() {
+                    return Err(first_err);
+                }
+                let tmp_item = tmp_parent.join("item");
+                let tmp_str = tmp_item.to_string_lossy().to_string();
+                if run_adb_capture_timeout(
+                    adb,
+                    &["-s", serial, "pull", norm_remote, &tmp_str],
+                    Duration::from_secs(120),
+                )
+                .await
+                .is_err()
+                {
+                    let _ = tokio::fs::remove_dir_all(&tmp_parent).await;
+                    return Err(first_err);
+                }
+                let dst = PathBuf::from(target_str);
+                let remote_base = norm_remote
+                    .rsplit('/')
+                    .find(|s| !s.is_empty())
+                    .unwrap_or("item")
+                    .to_string();
+                tokio::task::spawn_blocking(move || {
+                    // 对齐 `adb pull` 语义：目标目录已存在时拉入其子目录（保留 Unicode 名称），否则写入目标目录本身
+                    let effective_dst = if dst_existed_as_dir {
+                        dst.join(sanitize_windows_dirname(&remote_base))
+                    } else {
+                        dst
+                    };
+                    let res = copy_dir_all(&tmp_item, &effective_dst);
+                    let _ = std::fs::remove_dir_all(&tmp_parent);
+                    res
+                })
+                .await
+                .map_err(|e| format!("Save dir task failed: {e}"))??;
+                return Ok(());
+            }
             let tmp_file = super::select_ascii_pull_temp_dir().join(format!(
-                "logcat_studio_fs_{}_{}.tmp",
+                "logcat_studio_fs_{}_{}_{}.tmp",
                 std::process::id(),
-                chrono::Utc::now().timestamp_millis()
+                chrono::Utc::now().timestamp_millis(),
+                seq
             ));
             let tmp_str = tmp_file.to_string_lossy().to_string();
             if run_adb_capture_timeout(
@@ -1013,7 +1162,11 @@ pub async fn adb_fs_pull(
             tokio::fs::create_dir_all(&dir)
                 .await
                 .map_err(|e| format!("Failed to create temp dir: {e}"))?;
-            dir.join(format!("{}_{safe}", chrono::Utc::now().timestamp_millis()))
+            dir.join(format!(
+                "{}_{}_{safe}",
+                chrono::Utc::now().timestamp_millis(),
+                super::next_temp_seq()
+            ))
         }
     };
     let target_str = target_path.to_string_lossy().to_string();
@@ -1035,7 +1188,16 @@ pub async fn adb_fs_pull(
             format!("cat -- {}", shell_single_quote(&norm_remote)),
             Some(run_as_target),
         );
-        match stream_pull_once(&adb, &serial, &remote_cmd, &target_path).await {
+        match stream_pull_once(
+            &adb,
+            &serial,
+            &norm_remote,
+            Some(run_as_target),
+            &remote_cmd,
+            &target_path,
+        )
+        .await
+        {
             Ok(()) => return Ok(target_str),
             Err(err) => {
                 if !has_explicit
@@ -1072,13 +1234,17 @@ async fn direct_adb_push(
     {
         Ok(_) => Ok(()),
         Err(first_err) => {
-            if !cfg!(target_os = "windows") || src_trimmed.is_ascii() {
+            if !cfg!(target_os = "windows")
+                || src_trimmed.is_ascii()
+                || !super::should_retry_ascii_temp_path(&first_err)
+            {
                 return Err(first_err);
             }
             let tmp_file = super::select_ascii_pull_temp_dir().join(format!(
-                "logcat_studio_push_{}_{}.tmp",
+                "logcat_studio_push_{}_{}_{}.tmp",
                 std::process::id(),
-                chrono::Utc::now().timestamp_millis()
+                chrono::Utc::now().timestamp_millis(),
+                super::next_temp_seq()
             ));
             let tmp_str = tmp_file.to_string_lossy().to_string();
             let src_clone = src_path.to_path_buf();
@@ -1506,5 +1672,27 @@ crw-rw-rw-  1 root    root      1,   3 2026-12-20 12:30 null
         assert_eq!(infer_run_as_target("/data/user/10"), None);
         assert_eq!(infer_run_as_target("/sdcard/Download"), None);
         assert_eq!(infer_run_as_target("/data/data/123bad/files"), None);
+    }
+
+    #[test]
+    fn copy_dir_all_preserves_nested_tree() {
+        let base = std::env::temp_dir().join(format!(
+            "logcat_studio_copy_dir_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        let dst = base.join("中文目标目录");
+        std::fs::create_dir_all(src.join("nested")).unwrap();
+        std::fs::write(src.join("a.txt"), b"hello").unwrap();
+        std::fs::write(src.join("nested").join("b.log"), b"world").unwrap();
+
+        copy_dir_all(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(dst.join("a.txt")).unwrap(), b"hello");
+        assert_eq!(
+            std::fs::read(dst.join("nested").join("b.log")).unwrap(),
+            b"world"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -26,7 +26,7 @@ echo __PROXY__=$(settings get global http_proxy);\
 echo __WMSIZE__; wm size 2>/dev/null;\
 echo __WMDENS__; wm density 2>/dev/null;\
 echo __BATT__; dumpsys battery 2>/dev/null;\
-echo __DF__; df -kP /data 2>/dev/null;\
+echo __DF__; (df -kP /data 2>/dev/null || df /data 2>/dev/null);\
 echo __IP__; ip -f inet addr 2>/dev/null; ip route show table all 2>/dev/null | grep -E 'dev (wlan|swlan|eth|ap)' | head -n 10; ifconfig wlan0 2>/dev/null; cmd wifi status 2>/dev/null | head -n 30; getprop dhcp.wlan0.ipaddress 2>/dev/null";
 
 /// 校验 HTTP 代理设置值：允许空字符串或 `:0`（清除代理），否则须为 `host:port`。
@@ -165,7 +165,8 @@ pub(super) fn parse_pm_list_packages_with_paths(raw: &str) -> Vec<(String, Strin
             let pkg_clean = pkg.trim();
             let apk_clean = apk.trim();
             if is_valid_package_name(pkg_clean)
-                && !apk_clean.is_empty()
+                && apk_clean.starts_with('/')
+                && !apk_clean.starts_with('-')
                 && !out.iter().any(|(p, _)| p == pkg_clean)
             {
                 out.push((pkg_clean.to_string(), apk_clean.to_string()));
@@ -243,7 +244,7 @@ pub(super) fn parse_package_info(package_name: &str, dump: &str, app_name: &str)
     }
 }
 
-/// 将字节数格式化为易读的 TB / GB / MB / KB 文本（保留合适小数位）。
+/// 将字节数格式化为易读的 TB / GB / MB / KB 文本（保留合适小数位，并处理临界舍入进位如 `1048575 KiB -> 1.0 GB`）。
 fn format_storage_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = KIB * 1024.0;
@@ -253,34 +254,56 @@ fn format_storage_bytes(bytes: u64) -> String {
     if b >= TIB {
         format!("{:.1} TB", b / TIB)
     } else if b >= GIB {
-        format!("{:.1} GB", b / GIB)
+        let g = (b / GIB * 10.0).round() / 10.0;
+        if g >= 1024.0 {
+            format!("{:.1} TB", b / TIB)
+        } else {
+            format!("{g:.1} GB")
+        }
     } else if b >= MIB {
-        format!("{:.1} MB", b / MIB)
+        let m = (b / MIB * 10.0).round() / 10.0;
+        if m >= 1024.0 {
+            format!("{:.1} GB", b / GIB)
+        } else {
+            format!("{m:.1} MB")
+        }
     } else {
-        format!("{:.0} KB", (b / KIB).max(0.0))
+        let k = (b / KIB).round().max(0.0);
+        if k >= 1024.0 {
+            format!("{:.1} MB", b / MIB)
+        } else {
+            format!("{k:.0} KB")
+        }
     }
 }
 
-/// 将 `df` 列值格式化为统一单位：纯数字按 `block_bytes` 换算，已带单位后缀则规范化为 `GB`/`MB`/`KB`/`TB`。
+/// 将 `df` 列值格式化为统一单位：纯数字按 `block_bytes` 换算，已带单位后缀（`K`/`M`/`G`/`T`、`Ki`/`Mi`/`Gi`/`Ti`、`B`）则规范化。
 fn format_df_token(tok: &str, block_bytes: u64) -> String {
     let trimmed = tok.trim();
     if let Ok(blocks) = trimmed.parse::<u64>() {
         return format_storage_bytes(blocks.saturating_mul(block_bytes));
     }
-    if let Some(last) = trimmed.chars().last()
-        && let Some(num_part) = trimmed.strip_suffix(last)
-        && !num_part.is_empty()
-        && num_part.chars().all(|c| c.is_ascii_digit() || c == '.')
+    let split_idx = trimmed.find(|c: char| !(c.is_ascii_digit() || c == '.'));
+    if let Some(idx) = split_idx
+        && idx > 0
     {
-        let unit = match last.to_ascii_uppercase() {
-            'T' => Some("TB"),
-            'G' => Some("GB"),
-            'M' => Some("MB"),
-            'K' => Some("KB"),
-            _ => None,
-        };
-        if let Some(u) = unit {
-            return format!("{num_part} {u}");
+        let num_part = &trimmed[..idx];
+        let unit_part = trimmed[idx..].to_ascii_lowercase();
+        if let Ok(val) = num_part.parse::<f64>()
+            && val.is_finite()
+            && val >= 0.0
+        {
+            let norm = match unit_part.as_str() {
+                "t" | "ti" | "tb" | "tib" => Some("TB"),
+                "g" | "gi" | "gb" | "gib" => Some("GB"),
+                "m" | "mi" | "mb" | "mib" => Some("MB"),
+                "k" | "ki" | "kb" | "kib" => Some("KB"),
+                "b" => return format_storage_bytes(val.round() as u64),
+                _ => None,
+            };
+            if let Some(u) = norm {
+                return format!("{num_part} {u}");
+            }
         }
     }
     trimmed.to_string()
@@ -561,6 +584,51 @@ pub async fn adb_list_packages(
     Ok(pairs.into_iter().map(|(pkg, _)| pkg).collect())
 }
 
+/// 执行二进制提取命令：优先走 `shell -T`（保留独立 stderr 与真实退出码），失败或解析器回调返回 `None`
+/// 时自动回退 `adb exec-out`，兼容 Android 5/6 或旧版 `adb` 无 `shell_v2` 导致的 `\n` → `\r\n` 损坏。
+async fn extract_apk_entry_parsed<T, F>(
+    adb: &std::path::Path,
+    serial: &str,
+    remote_cmd: &str,
+    timeout: Duration,
+    max_bytes: usize,
+    parse: F,
+) -> Option<T>
+where
+    F: Fn(&[u8]) -> Option<T>,
+{
+    for mode in [["shell", "-T"], ["exec-out", ""]] {
+        let mut args = vec!["-s", serial];
+        for part in mode {
+            if !part.is_empty() {
+                args.push(part);
+            }
+        }
+        args.push(remote_cmd);
+        match run_adb_raw_timeout(adb, &args, timeout, max_bytes).await {
+            Ok((status, bytes, _, truncated)) => {
+                if status.success()
+                    && !truncated
+                    && !bytes.is_empty()
+                    && let Some(parsed) = parse(&bytes)
+                {
+                    return Some(parsed);
+                }
+            }
+            Err(err) => {
+                let lower = err.to_ascii_lowercase();
+                if lower.contains("timed out")
+                    || lower.contains("offline")
+                    || lower.contains("not found")
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
 /// 从设备 APK 读取并解析单个应用的显示名称（先读 AXML，若为资源引用再读 `resources.arsc`）。
 async fn extract_single_app_label(
     adb: &std::path::Path,
@@ -570,33 +638,28 @@ async fn extract_single_app_label(
 ) -> Option<String> {
     let quoted_apk = shell_single_quote(apk_path);
     let manifest_cmd = format!("unzip -p {quoted_apk} AndroidManifest.xml");
-    let (status, axml_bytes, _, truncated) = run_adb_raw_timeout(
+    let axml_label = extract_apk_entry_parsed(
         adb,
-        &["-s", serial, "shell", "-T", &manifest_cmd],
+        serial,
+        &manifest_cmd,
         Duration::from_secs(6),
         4 * 1024 * 1024,
+        parse_axml_app_label,
     )
-    .await
-    .ok()?;
-    if !status.success() || truncated || axml_bytes.is_empty() {
-        return None;
-    }
-    match parse_axml_app_label(&axml_bytes)? {
+    .await?;
+    match axml_label {
         AxmlLabel::Literal(text) => Some(text),
         AxmlLabel::ResId(res_id) => {
             let arsc_cmd = format!("unzip -p {quoted_apk} resources.arsc");
-            let (st, arsc_bytes, _, arsc_trunc) = run_adb_raw_timeout(
+            extract_apk_entry_parsed(
                 adb,
-                &["-s", serial, "shell", "-T", &arsc_cmd],
+                serial,
+                &arsc_cmd,
                 Duration::from_secs(12),
                 64 * 1024 * 1024,
+                |bytes| resolve_arsc_string(bytes, res_id, prefer_zh),
             )
             .await
-            .ok()?;
-            if !st.success() || arsc_trunc || arsc_bytes.is_empty() {
-                return None;
-            }
-            resolve_arsc_string(&arsc_bytes, res_id, prefer_zh)
         }
     }
 }
@@ -812,13 +875,17 @@ pub async fn adb_install_apk(
     let out = match run_adb_capture_timeout(&adb, &args, Duration::from_secs(120)).await {
         Ok(o) => o,
         Err(first_err) => {
-            if !cfg!(target_os = "windows") || trimmed.is_ascii() {
+            if !cfg!(target_os = "windows")
+                || trimmed.is_ascii()
+                || !super::should_retry_ascii_temp_path(&first_err)
+            {
                 return Err(first_err);
             }
             let tmp_file = super::select_ascii_pull_temp_dir().join(format!(
-                "logcat_studio_inst_{}_{}.apk",
+                "logcat_studio_inst_{}_{}_{}.apk",
                 std::process::id(),
-                chrono::Utc::now().timestamp_millis()
+                chrono::Utc::now().timestamp_millis(),
+                super::next_temp_seq()
             ));
             let tmp_str = tmp_file.to_string_lossy().to_string();
             let src_clone = PathBuf::from(&trimmed);
@@ -938,13 +1005,17 @@ pub async fn adb_pull_apk(
     {
         Ok(_) => Ok(target),
         Err(first_err) => {
-            if !cfg!(target_os = "windows") || target.is_ascii() {
+            if !cfg!(target_os = "windows")
+                || target.is_ascii()
+                || !super::should_retry_ascii_temp_path(&first_err)
+            {
                 return Err(first_err);
             }
             let tmp_file = super::select_ascii_pull_temp_dir().join(format!(
-                "logcat_studio_apk_{}_{}.apk",
+                "logcat_studio_apk_{}_{}_{}.apk",
                 std::process::id(),
-                chrono::Utc::now().timestamp_millis()
+                chrono::Utc::now().timestamp_millis(),
+                super::next_temp_seq()
             ));
             let tmp_str = tmp_file.to_string_lossy().to_string();
             if run_adb_capture_timeout(
@@ -1454,5 +1525,18 @@ Filesystem       512-blocks     Used Available Capacity Mounted on
             parse_device_overview(df_512).storage_summary,
             "512.0 MB / 1.0 GB (512.0 MB free)"
         );
+    }
+
+    #[test]
+    fn test_format_storage_bytes_and_df_tokens() {
+        assert_eq!(format_storage_bytes(1048575 * 1024), "1.0 GB");
+        assert_eq!(format_storage_bytes(1024 * 1024 - 1), "1.0 MB");
+        assert_eq!(format_df_token("12Gi", 1024), "12 GB");
+        assert_eq!(format_df_token("512MiB", 1024), "512 MB");
+        assert_eq!(format_df_token("2048Ki", 1024), "2048 KB");
+        assert_eq!(format_df_token("2Ti", 1024), "2 TB");
+        assert_eq!(format_df_token("2048B", 1024), "2 KB");
+        assert_eq!(format_df_token(".G", 1024), ".G");
+        assert_eq!(format_df_token("1.2.3M", 1024), "1.2.3M");
     }
 }

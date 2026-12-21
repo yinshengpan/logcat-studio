@@ -633,6 +633,7 @@ export const I18N = {
 
     // 设备文件浏览器（Device Explorer）
     adbToolsNavExplorer: "Device Explorer",
+    explorerNoOnlineDevice: "Connect an online Android device to browse device files.",
     explorerCollapseAllTip: "Collapse all",
     explorerFilterTreePlaceholder: "Filter visible items...",
     explorerUploadHere: "Upload file here...",
@@ -1271,6 +1272,7 @@ export const I18N = {
 
     // 设备文件浏览器（Device Explorer）
     adbToolsNavExplorer: "设备文件",
+    explorerNoOnlineDevice: "请先连接一台在线的 Android 设备以浏览设备文件。",
     explorerCollapseAllTip: "全部折叠",
     explorerFilterTreePlaceholder: "过滤已展开项...",
     explorerUploadHere: "上传文件到此目录…",

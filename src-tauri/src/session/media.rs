@@ -243,7 +243,10 @@ pub(super) fn select_ascii_pull_temp_dir() -> PathBuf {
     let candidates = {
         let mut list = vec![PathBuf::from(r"C:\Windows\Temp")];
         if let Some(public) = std::env::var_os("PUBLIC") {
-            list.push(PathBuf::from(public));
+            let public_dir = PathBuf::from(public);
+            // Windows 10/11 标准用户通常仅对 `%PUBLIC%\Documents` 可写，`%PUBLIC%` 根目录可能为只读
+            list.push(public_dir.join("Documents"));
+            list.push(public_dir);
         }
         list.push(PathBuf::from(r"C:\Temp"));
         list
@@ -533,38 +536,44 @@ pub async fn stop_screen_record(
         {
             Ok(_) => Ok(()),
             Err(first_err) => {
-                // 仅在 Windows 且目标路径包含非 ASCII 字符时走纯 ASCII 临时目录兜底
-                if !cfg!(target_os = "windows") || target.is_ascii() {
-                    return Err(first_err);
-                }
-                let tmp_file = select_ascii_pull_temp_dir().join(format!(
-                    "logcat_studio_rec_{}_{}.mp4",
-                    std::process::id(),
-                    chrono::Utc::now().timestamp_millis()
-                ));
-                let tmp_str = tmp_file.to_string_lossy().to_string();
-                match run_adb_capture_timeout(
-                    &adb,
-                    &["-s", &serial, "pull", &session.remote_path, &tmp_str],
-                    Duration::from_secs(60),
-                )
-                .await
+                // 仅在 Windows 且目标路径包含非 ASCII 字符且非明显设备/超时错误时走纯 ASCII 临时目录兜底；
+                // 此处绝不能提前 `return`，以确保下方始终执行 `rm -f` 清理设备端临时 `.mp4`。
+                if !cfg!(target_os = "windows")
+                    || target.is_ascii()
+                    || !super::should_retry_ascii_temp_path(&first_err)
                 {
-                    Ok(_) => {
-                        let dst = target.to_string();
-                        tokio::task::spawn_blocking(move || {
-                            let copy_res = std::fs::copy(&tmp_file, &dst)
-                                .map(|_| ())
-                                .map_err(|e| format!("Failed to save recording: {e}"));
-                            let _ = std::fs::remove_file(&tmp_file);
-                            copy_res
-                        })
-                        .await
-                        .map_err(|e| format!("Save recording task failed: {e}"))?
-                    }
-                    Err(_) => {
-                        let _ = tokio::fs::remove_file(&tmp_file).await;
-                        Err(first_err)
+                    Err(first_err)
+                } else {
+                    let tmp_file = select_ascii_pull_temp_dir().join(format!(
+                        "logcat_studio_rec_{}_{}_{}.mp4",
+                        std::process::id(),
+                        chrono::Utc::now().timestamp_millis(),
+                        super::next_temp_seq()
+                    ));
+                    let tmp_str = tmp_file.to_string_lossy().to_string();
+                    match run_adb_capture_timeout(
+                        &adb,
+                        &["-s", &serial, "pull", &session.remote_path, &tmp_str],
+                        Duration::from_secs(60),
+                    )
+                    .await
+                    {
+                        Ok(_) => {
+                            let dst = target.to_string();
+                            tokio::task::spawn_blocking(move || {
+                                let copy_res = std::fs::copy(&tmp_file, &dst)
+                                    .map(|_| ())
+                                    .map_err(|e| format!("Failed to save recording: {e}"));
+                                let _ = std::fs::remove_file(&tmp_file);
+                                copy_res
+                            })
+                            .await
+                            .map_err(|e| format!("Save recording task failed: {e}"))?
+                        }
+                        Err(_) => {
+                            let _ = tokio::fs::remove_file(&tmp_file).await;
+                            Err(first_err)
+                        }
                     }
                 }
             }

@@ -106,7 +106,10 @@ export function sanitizeImportedConfig(raw: unknown): SanitizedConfigImport {
       clean.clearDeviceOnClear = s.clearDeviceOnClear;
     }
     if (typeof s.recordSize === "string") {
-      clean.recordSize = s.recordSize.trim();
+      const size = s.recordSize.trim();
+      if (size === "" || /^\d{2,5}x\d{2,5}$/.test(size)) {
+        clean.recordSize = size;
+      }
     }
     if (typeof s.recordBitRateMb === "number" && Number.isFinite(s.recordBitRateMb)) {
       clean.recordBitRateMb = Math.max(1, Math.min(24, Math.round(s.recordBitRateMb)));

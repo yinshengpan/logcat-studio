@@ -123,10 +123,16 @@ pub async fn import_logcat_file(
 
     // 离线文件为一次性静态加载，缓冲区上限至少保证 64 MB，防止默认实时流配额过小导致导入即被淘汰
     let max_bytes = (*state.max_buffer_bytes.read().await).max(64 * 1024 * 1024);
-    let mut store = StreamStore::new(serial.clone(), true, max_bytes);
-    for e in entries {
-        store.push_entry(e);
-    }
+    let serial_for_store = serial.clone();
+    let store = tokio::task::spawn_blocking(move || {
+        let mut s = StreamStore::new(serial_for_store, true, max_bytes);
+        for e in entries {
+            s.push_entry(e);
+        }
+        s
+    })
+    .await
+    .map_err(|e| format!("Import buffer task failed: {e}"))?;
 
     state
         .streams
@@ -170,10 +176,13 @@ fn ensure_json_path(file_path: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// 将 JSON 文本内容写入指定本地 `.json` 文件（用于导出配置备份）。
+/// 将 JSON 文本内容写入指定本地 `.json` 文件（用于导出配置备份，上限 10 MB 与读取对称）。
 #[tauri::command]
 pub async fn write_text_file(file_path: String, content: String) -> Result<(), String> {
     let path = ensure_json_path(&file_path)?;
+    if content.len() > 10 * 1024 * 1024 {
+        return Err("Config file is too large (> 10 MB)".to_string());
+    }
     tokio::task::spawn_blocking(move || {
         let _: serde_json::Value = serde_json::from_str(&content)
             .map_err(|e| format!("Invalid JSON config content: {e}"))?;

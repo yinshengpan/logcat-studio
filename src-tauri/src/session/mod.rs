@@ -31,6 +31,26 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{watch, Mutex, Notify, RwLock};
 
+/// 生成进程内唯一临时序号，避免同毫秒并发拉取/推送/安装临时文件撞名。
+pub(super) fn next_temp_seq() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+/// 判断 `adb` 错误是否值得在 Windows 非 ASCII 路径下拷贝到 ASCII 临时目录重试。
+/// 对明确的设备离线、未授权、超时、空间不足或安装业务错误直接快速失败，避免无意义拷贝大文件。
+pub(super) fn should_retry_ascii_temp_path(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    !lower.contains("device offline")
+        && !lower.contains("device not found")
+        && !lower.contains("no devices")
+        && !lower.contains("unauthorized")
+        && !lower.contains("install_failed_")
+        && !lower.contains("no space left")
+        && !lower.contains("timed out")
+}
+
 /// 有界最近最少使用（LRU）字符串集合，用于维护 Tag、包名与进程名的自动补全候选集。
 ///
 /// 通过单调递增序号 `seq` 结合惰性淘汰队列 `order` 实现均摊 O(1) 的插入与容量控制，
@@ -244,6 +264,7 @@ pub struct PaneCache {
     pub matched_ids: VecDeque<u64>,
     pub display_slots: VecDeque<DisplaySlot>,
     pub fold_sig: u64,
+    pub folds_initialized: bool,
     pub(super) compiled_folds: Vec<CompiledFoldRule>,
     pub stats: Option<StatsSnapshot>,
     pub error_count: usize,
@@ -267,6 +288,7 @@ impl Default for PaneCache {
             matched_ids: VecDeque::new(),
             display_slots: VecDeque::new(),
             fold_sig: 0,
+            folds_initialized: false,
             compiled_folds: Vec::new(),
             stats: None,
             error_count: 0,

@@ -27,10 +27,16 @@ describe("keymap engine", () => {
     expect(normalizeShortcutString("Shift+Enter")).toBeNull();
     expect(normalizeShortcutString("Escape")).toBeNull();
     expect(normalizeShortcutString("F5")).toBeNull();
-    expect(normalizeShortcutString("Mod+Q")).toBeNull();
-    expect(normalizeShortcutString("Ctrl+Q")).toBeNull();
-    expect(normalizeShortcutString("Mod+H")).toBeNull();
-    expect(normalizeShortcutString("Mod+M")).toBeNull();
+    expect(normalizeShortcutString("Mod+Q", true)).toBeNull();
+    expect(normalizeShortcutString("Ctrl+Q", true)).toBeNull();
+    expect(normalizeShortcutString("Mod+H", true)).toBeNull();
+    expect(normalizeShortcutString("Mod+M", true)).toBeNull();
+    expect(normalizeShortcutString("Mod+Alt+H", true)).toBeNull();
+    expect(normalizeShortcutString("Alt+F4", true)).toBe("Alt+F4");
+    // Windows 下不误封 Ctrl+H / Ctrl+M，仅保留系统不可拦截的 Alt+F4
+    expect(normalizeShortcutString("Mod+H", false)).toBe("Mod+H");
+    expect(normalizeShortcutString("Mod+M", false)).toBe("Mod+M");
+    expect(normalizeShortcutString("Alt+F4", false)).toBeNull();
     expect(isValidShortcutBinding("Mod+K")).toBe(true);
     expect(isValidShortcutBinding("")).toBe(true);
     expect(isValidShortcutBinding("K")).toBe(false);
@@ -143,11 +149,23 @@ describe("keymap engine", () => {
       )
     ).toEqual({ binding: null, reason: "modifier" });
 
-    // 保留键跨平台对称拒绝（避免 Windows 录 Ctrl+H/M 或 macOS 录 Ctrl+Q 后静默回退）
+    // 保留键按平台对称判定：Windows 允许 Ctrl+H/M 但拒绝 Alt+F4；macOS 拒绝 Mod+H/M/Alt+H 与 Ctrl+Q
     expect(
       eventToShortcutBinding(
         { key: "h", code: "KeyH", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false },
         false
+      )
+    ).toEqual({ binding: "Mod+H" });
+    expect(
+      eventToShortcutBinding(
+        { key: "F4", code: "F4", metaKey: false, ctrlKey: false, altKey: true, shiftKey: false },
+        false
+      )
+    ).toEqual({ binding: null, reason: "reserved" });
+    expect(
+      eventToShortcutBinding(
+        { key: "h", code: "KeyH", metaKey: true, ctrlKey: false, altKey: true, shiftKey: false },
+        true
       )
     ).toEqual({ binding: null, reason: "reserved" });
     expect(

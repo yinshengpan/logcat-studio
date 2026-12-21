@@ -290,9 +290,9 @@ fn expand_and_collapse_fold_group_slots() {
     assert_eq!(cache.display_slots[0].folded_count, 3);
     assert!(cache.display_slots[0].folded_label.is_some());
     assert!(cache.display_slots[0].folded_expanded);
-    for k in 1..4 {
-        assert!(cache.display_slots[k].folded_label.is_none());
-        assert!(!cache.display_slots[k].folded_expanded);
+    for slot in cache.display_slots.iter().take(4).skip(1) {
+        assert!(slot.folded_label.is_none());
+        assert!(!slot.folded_expanded);
     }
 
     // 再次收起后应恢复为 1 个折叠槽位
