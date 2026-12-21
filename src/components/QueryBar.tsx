@@ -5,7 +5,7 @@
  */
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertCircle, Star, X } from "lucide-react";
+import { AlertCircle, ChevronDown, ChevronRight, Star, X } from "lucide-react";
 import {
   AutocompleteSuggestions,
   FilterHistoryItem,
@@ -27,6 +27,37 @@ import { FilterFunnelIcon } from "./Icons";
 
 /** 用户停止输入筛选条件后自动写入历史记录的防抖间隔（毫秒） */
 const HISTORY_RECORD_DEBOUNCE_MS = 1000;
+/** 本地持久化筛选历史面板分组（收藏 / 最近筛选）展开收起状态的存储键 */
+const FILTER_SECTIONS_STORAGE_KEY = "logcat_studio_filter_sections_v1";
+
+interface FilterSectionsCollapsed {
+  favorites: boolean;
+  recent: boolean;
+}
+
+/** 安全读取筛选历史分组展开/收起偏好（兼容 Node 测试与存储受限环境） */
+function loadFilterSectionsCollapsed(): FilterSectionsCollapsed {
+  try {
+    const raw = localStorage.getItem(FILTER_SECTIONS_STORAGE_KEY);
+    if (!raw) return { favorites: false, recent: false };
+    const parsed = JSON.parse(raw) as Partial<FilterSectionsCollapsed>;
+    return {
+      favorites: Boolean(parsed.favorites),
+      recent: Boolean(parsed.recent),
+    };
+  } catch {
+    return { favorites: false, recent: false };
+  }
+}
+
+/** 安全持久化筛选历史分组展开/收起偏好 */
+function saveFilterSectionsCollapsed(next: FilterSectionsCollapsed): void {
+  try {
+    localStorage.setItem(FILTER_SECTIONS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // 忽略本地存储写入异常
+  }
+}
 
 /** QueryBar 组件的入参定义。 */
 interface QueryBarProps {
@@ -116,6 +147,24 @@ export const QueryBar: React.FC<QueryBarProps> = ({
   const [autoIndex, setAutoIndex] = useState(0);
   // 是否显示筛选历史与收藏下拉列表
   const [showHistory, setShowHistory] = useState(false);
+  // 筛选历史下拉内「收藏」与「最近筛选」分组的展开/收起状态（持久化至 localStorage）
+  const [sectionsCollapsed, setSectionsCollapsed] = useState<FilterSectionsCollapsed>(
+    loadFilterSectionsCollapsed
+  );
+  const toggleFavoritesCollapsed = () => {
+    setSectionsCollapsed((prev) => {
+      const next = { ...prev, favorites: !prev.favorites };
+      saveFilterSectionsCollapsed(next);
+      return next;
+    });
+  };
+  const toggleRecentCollapsed = () => {
+    setSectionsCollapsed((prev) => {
+      const next = { ...prev, recent: !prev.recent };
+      saveFilterSectionsCollapsed(next);
+      return next;
+    });
+  };
   // 当前键盘高亮选中的历史记录下标
   const [historyIndex, setHistoryIndex] = useState(0);
   const historyIndexRef = useRef(0);
@@ -317,18 +366,23 @@ export const QueryBar: React.FC<QueryBarProps> = ({
     }
   };
 
-  // 历史记录排序规则：已收藏项置顶，同组内按最近使用时间倒序排列
-  const sortedHistory = useMemo(() => {
-    return [...history].sort((a, b) => {
-      if (a.starred !== b.starred) return a.starred ? -1 : 1;
-      return b.lastUsedAt - a.lastUsedAt;
-    });
-  }, [history]);
-  const starredCount = useMemo(
-    () => sortedHistory.reduce((acc, item) => acc + (item.starred ? 1 : 0), 0),
-    [sortedHistory]
+  // 历史记录拆分为「收藏」与「最近筛选」两组，组内按最近使用时间倒序排列
+  const favoriteItems = useMemo(
+    () => history.filter((item) => item.starred).sort((a, b) => b.lastUsedAt - a.lastUsedAt),
+    [history]
   );
-  const recentCount = sortedHistory.length - starredCount;
+  const recentItems = useMemo(
+    () => history.filter((item) => !item.starred).sort((a, b) => b.lastUsedAt - a.lastUsedAt),
+    [history]
+  );
+  const totalHistoryCount = favoriteItems.length + recentItems.length;
+  // 键盘导航与 aria-activedescendant 仅绑定当前展开分组内的可见条目，避免盲选隐藏项
+  const visibleHistory = useMemo(() => {
+    const out: FilterHistoryItem[] = [];
+    if (!sectionsCollapsed.favorites) out.push(...favoriteItems);
+    if (!sectionsCollapsed.recent) out.push(...recentItems);
+    return out;
+  }, [favoriteItems, recentItems, sectionsCollapsed.favorites, sectionsCollapsed.recent]);
 
   // 打开历史下拉菜单时重置高亮游标到首项
   useEffect(() => {
@@ -337,14 +391,14 @@ export const QueryBar: React.FC<QueryBarProps> = ({
     }
   }, [showHistory]);
 
-  // 历史列表长度缩减时钳制高亮索引，防止越界
+  // 可见历史列表长度缩减时钳制高亮索引，防止越界
   useEffect(() => {
     if (!showHistory) return;
     setHistoryIndex((i) => {
-      if (sortedHistory.length === 0) return 0;
-      return Math.min(i, sortedHistory.length - 1);
+      if (visibleHistory.length === 0) return 0;
+      return Math.min(i, visibleHistory.length - 1);
     });
-  }, [sortedHistory.length, showHistory]);
+  }, [visibleHistory.length, showHistory]);
 
   // 键盘上下导航历史列表时自动滚动使高亮项保持在可视区域内
   useEffect(() => {
@@ -371,15 +425,15 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         setShowHistory(false);
         return;
       }
-      if (sortedHistory.length === 0) return;
+      if (visibleHistory.length === 0) return;
       if (e.key === "ArrowDown") {
         e.preventDefault();
         e.stopPropagation();
-        setHistoryIndex((i) => (i + 1) % sortedHistory.length);
+        setHistoryIndex((i) => (i + 1) % visibleHistory.length);
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         e.stopPropagation();
-        setHistoryIndex((i) => (i - 1 + sortedHistory.length) % sortedHistory.length);
+        setHistoryIndex((i) => (i - 1 + visibleHistory.length) % visibleHistory.length);
       } else if (e.key === "Home") {
         e.preventDefault();
         e.stopPropagation();
@@ -387,9 +441,9 @@ export const QueryBar: React.FC<QueryBarProps> = ({
       } else if (e.key === "End") {
         e.preventDefault();
         e.stopPropagation();
-        setHistoryIndex(sortedHistory.length - 1);
+        setHistoryIndex(visibleHistory.length - 1);
       } else if (e.key === "Enter") {
-        const picked = sortedHistory[historyIndexRef.current];
+        const picked = visibleHistory[historyIndexRef.current];
         if (!picked) return;
         e.preventDefault();
         e.stopPropagation();
@@ -403,7 +457,73 @@ export const QueryBar: React.FC<QueryBarProps> = ({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [showHistory, sortedHistory, onChangeQuery]);
+  }, [showHistory, visibleHistory, onChangeQuery]);
+
+  const renderHistoryItem = (item: FilterHistoryItem, visibleIdx: number) => (
+    <div
+      key={item.id}
+      id={`${historyListId}-opt-${visibleIdx}`}
+      role="option"
+      aria-selected={visibleIdx === historyIndex}
+      className={`popup-item ${visibleIdx === historyIndex ? "highlighted" : ""}`}
+      onMouseEnter={() => setHistoryIndex(visibleIdx)}
+      onClick={() => {
+        cancelPendingRecord();
+        pendingEditRef.current = false;
+        onChangeQuery(item.query);
+        onSaveHistoryRef.current(item.query, false);
+        setShowHistory(false);
+        requestAnimationFrame(() => inputRef.current?.focus());
+      }}
+    >
+      <div style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
+        {item.name && (
+          <span style={{ fontWeight: 600, color: "var(--syn-name)", fontSize: 12 }}>
+            {item.name}
+          </span>
+        )}
+        <span
+          className="mono"
+          style={{
+            fontSize: 11.5,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {item.query}
+        </span>
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+        <button
+          type="button"
+          tabIndex={-1}
+          className={`icon-btn ${item.starred ? "active" : ""}`}
+          title={t.toggleFavTip}
+          aria-label={t.toggleFavTip}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleStarHistory(item.id);
+          }}
+        >
+          <Star size={12} aria-hidden="true" fill={item.starred ? "currentColor" : "none"} />
+        </button>
+        <button
+          type="button"
+          tabIndex={-1}
+          className="icon-btn"
+          title={t.removeTip}
+          aria-label={t.removeTip}
+          onClick={(e) => {
+            e.stopPropagation();
+            onDeleteHistory(item.id);
+          }}
+        >
+          <X size={12} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
 
   return (
     <div
@@ -419,9 +539,9 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         aria-label={t.filterHistoryTitle}
         aria-haspopup="listbox"
         aria-expanded={showHistory}
-        aria-controls={showHistory && sortedHistory.length > 0 ? historyListId : undefined}
+        aria-controls={showHistory && totalHistoryCount > 0 ? historyListId : undefined}
         aria-activedescendant={
-          showHistory && sortedHistory[historyIndex]
+          showHistory && visibleHistory[historyIndex]
             ? `${historyListId}-opt-${historyIndex}`
             : undefined
         }
@@ -756,7 +876,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
             <span>{t.historyClickHint}</span>
           </div>
           <div className="popup-divider" />
-          {sortedHistory.length === 0 ? (
+          {totalHistoryCount === 0 ? (
             <div style={{ padding: "10px 8px", color: "var(--text-muted)", fontSize: 12 }}>
               {t.historyEmpty}
             </div>
@@ -766,101 +886,58 @@ export const QueryBar: React.FC<QueryBarProps> = ({
               role="listbox"
               aria-label={t.historyHeaderTitle}
             >
-            {sortedHistory.map((item, idx) => (
-              <React.Fragment key={item.id}>
-                {idx === 0 && starredCount > 0 && (
-                  <div
-                    role="presentation"
-                    style={{
-                      padding: "4px 8px 2px",
-                      fontSize: 10.5,
-                      fontWeight: 600,
-                      color: "var(--text-muted)",
-                    }}
+              {favoriteItems.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    className="popup-section-toggle"
+                    aria-expanded={!sectionsCollapsed.favorites}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={toggleFavoritesCollapsed}
                   >
-                    {t.historyFavoritesSection(starredCount)}
-                  </div>
-                )}
-                {idx === starredCount && recentCount > 0 && (
-                  <>
-                    {starredCount > 0 && <div className="popup-divider" role="presentation" />}
-                    <div
-                      role="presentation"
-                      style={{
-                        padding: "4px 8px 2px",
-                        fontSize: 10.5,
-                        fontWeight: 600,
-                        color: "var(--text-muted)",
-                      }}
-                    >
-                      {t.historyRecentSection(recentCount, MAX_RECENT_FILTER_HISTORY)}
-                    </div>
-                  </>
-                )}
-                <div
-                  id={`${historyListId}-opt-${idx}`}
-                  role="option"
-                  aria-selected={idx === historyIndex}
-                  className={`popup-item ${idx === historyIndex ? "highlighted" : ""}`}
-                  onMouseEnter={() => setHistoryIndex(idx)}
-                  onClick={() => {
-                    cancelPendingRecord();
-                    pendingEditRef.current = false;
-                    onChangeQuery(item.query);
-                    onSaveHistoryRef.current(item.query, false);
-                    setShowHistory(false);
-                    requestAnimationFrame(() => inputRef.current?.focus());
-                  }}
-                >
-                  <div style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
-                    {item.name && (
-                      <span style={{ fontWeight: 600, color: "var(--syn-name)", fontSize: 12 }}>
-                        {item.name}
-                      </span>
+                    {sectionsCollapsed.favorites ? (
+                      <ChevronRight size={12} strokeWidth={1.8} aria-hidden="true" />
+                    ) : (
+                      <ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" />
                     )}
-                    <span
-                      className="mono"
-                      style={{
-                        fontSize: 11.5,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {item.query}
+                    <span>{t.historyFavoritesSection(favoriteItems.length)}</span>
+                  </button>
+                  {!sectionsCollapsed.favorites &&
+                    favoriteItems.map((item, idx) => renderHistoryItem(item, idx))}
+                </>
+              )}
+              {favoriteItems.length > 0 && recentItems.length > 0 && (
+                <div className="popup-divider" role="presentation" />
+              )}
+              {recentItems.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    className="popup-section-toggle"
+                    aria-expanded={!sectionsCollapsed.recent}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={toggleRecentCollapsed}
+                  >
+                    {sectionsCollapsed.recent ? (
+                      <ChevronRight size={12} strokeWidth={1.8} aria-hidden="true" />
+                    ) : (
+                      <ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" />
+                    )}
+                    <span>
+                      {t.historyRecentSection(recentItems.length, MAX_RECENT_FILTER_HISTORY)}
                     </span>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      className={`icon-btn ${item.starred ? "active" : ""}`}
-                      title={t.toggleFavTip}
-                      aria-label={t.toggleFavTip}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleStarHistory(item.id);
-                      }}
-                    >
-                      <Star size={12} aria-hidden="true" fill={item.starred ? "currentColor" : "none"} />
-                    </button>
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      className="icon-btn"
-                      title={t.removeTip}
-                      aria-label={t.removeTip}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteHistory(item.id);
-                      }}
-                    >
-                      <X size={12} aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
-              </React.Fragment>
-            ))}
+                  </button>
+                  {!sectionsCollapsed.recent &&
+                    recentItems.map((item, idx) =>
+                      renderHistoryItem(
+                        item,
+                        (sectionsCollapsed.favorites ? 0 : favoriteItems.length) + idx
+                      )
+                    )}
+                </>
+              )}
             </div>
           )}
         </div>
