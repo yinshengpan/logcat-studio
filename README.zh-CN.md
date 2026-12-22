@@ -20,7 +20,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 
 <br />
 
-<img src="docs/images/screenshot.png" alt="Logcat Studio 界面截图" width="900" />
+<img src="docs/images/screenshot.png" alt="Logcat Studio 显示已连接 Pixel 5 的实时 Android 日志" width="900" />
 
 </div>
 
@@ -57,12 +57,12 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 ## 核心亮点
 
 - **IntelliJ IDEA New UI 体验与双栏设置**：支持跟随系统 / 深色 / 浅色主题、中/英双语切换，设置面板采用左侧分类导航 + 右侧表单的双栏结构（外观、工具与 ADB、日志配色、折叠与高亮规则、快捷键、媒体），并支持配置 JSON 导入/导出（导出与导入均自动剥离 ADB / 源码目录 / Mapping 等本机路径及外部编辑器命令模板，Xlog 私钥档案仅存本机）。
-- **1:1 Android Studio Logcat 查询语法**：双层语义高亮输入框 + `Ctrl+Space` 智能补全 + 收藏全量保留与最近 20 条去重筛选历史；完整支持 `package:`、`tag:`、`message:`、`line:`、`process:`、`level:`、`age:`、`from:` / `to:`、`is:`、`pid:`、`tid:`、`buffer:`、`name:"..."` 与逻辑运算 `&` / `|` / `()` / `-` / `=:` / `~:`；内置 `package:mine` 及自定义包名别名（支持通配符与从 `build.gradle(.kts)` 自动探测 `applicationId`），点击别名芯片或前台应用按钮自动互斥替换旧的正向 `package:` 条件并保留其他筛选。
+- **1:1 Android Studio Logcat 查询语法**：双层语义高亮输入框 + `Ctrl+Space` 智能补全 + 收藏全量保留与最近 20 条去重筛选历史（支持「收藏」与「最近筛选」分组展开/收起，状态持久化并跨分屏同步）；完整支持 `package:`、`tag:`、`message:`、`line:`、`process:`、`level:`、`age:`、`from:` / `to:`、`is:`、`pid:`、`tid:`、`buffer:`、`name:"..."` 与逻辑运算 `&` / `|` / `()` / `-` / `=:` / `~:`；内置 `package:mine` 及自定义包名别名（支持通配符与从 `build.gradle(.kts)` 自动探测 `applicationId`），点击别名芯片或前台应用按钮自动互斥替换旧的正向 `package:` 条件并保留其他筛选。
 - **零配置内置 ADB（macOS & Windows）**：优先复用本机 Android SDK / `PATH` 中的 `adb`，未安装时自动回退至随包内置的官方精简 `platform-tools`，默认共享 `5037` 端口与 Android Studio 和平共存；同时支持 Wi-Fi ADB 无线配对（`adb pair` / `adb connect`）、mDNS 服务发现、顶栏一键呼出的右侧停靠式**设备文件浏览器**（可拖拽调宽、收起再开保留状态、展示修改时间与大小列并支持悬停查看权限、多用户 `run-as` 沙盒探测、右键菜单、预览、上传下载并一键在左侧打开 `.log`/解密 `.xlog`），以及内置 **ADB 工具箱**（应用管理直接展示应用名与拖入 `.apk` 安装；调试与代理含设备概览、开关与直达开发者选项入口、HTTP 代理实时状态；页面与输入含自动获取顶层 Activity 与 DeepLink 跳转）。
 - **多标签页、递归分屏与时间轴同步**：标签页支持中键关闭、双击空白处新建（Windows/Linux；macOS 保留原生顶栏双击缩放）、拖拽排序与双击重命名；支持横向/纵向无限递归分屏、拖拽调节比例及**分屏时间轴同步**，在多设备或多过滤视图之间联动对齐时间戳。
 - **纯 Rust Mars Xlog 解密引擎**：原生实现 `secp256k1` ECDH + 16 轮 TEA 解密及 `zlib`（raw deflate）/ `zstd` 双解压，支持单文件或目录批量解密、按 App 管理本地私钥档案（仅存本机，不随配置导出）、损坏块滑窗恢复、实时进度取消及直接拖拽 `.xlog` 文件/目录打开。
 - **崩溃 / ANR 汇总抽屉与自动去重**：底部工具窗口实时汇总当前过滤流中的 **Java Crash**、**Native Crash**（覆盖 tombstone、`Fatal signal`、Scudo ERROR、ART `Abort message` 等并自动合并同一次崩溃碎片）与 **ANR**（自动归并 `ActivityManager` / `AnrHelper` / `InputDispatcher` 重复上报），支持按类型筛选、正/倒序切换、堆栈展开、复制与一键定位。
-- **R8 / ProGuard Retrace 堆栈还原**：支持在左侧工具栏 **Mapping 图标**（含最近版本切换、重载与卸载）或设置中快速配置 `mapping.txt`，在日志右键菜单或崩溃汇总面板中直接还原混淆类、方法、行号区间与内联帧。
+- **R8 / ProGuard Retrace 堆栈还原**：支持在左侧工具栏 **Mapping 图标**（含最近版本切换、重载与卸载）或设置中快速配置 `mapping.txt`，在日志右键菜单或崩溃汇总面板中直接还原混淆类、方法、行号区间与内联帧；采用流式类偏移索引与按需单类解析，最高支持 **2 GiB** 超大 `mapping.txt`（低内存占用、秒级建索引，自动检测文件外部变更）。
 - **轻量更新检查**：启动时（或点击顶部工具栏按钮）查询 GitHub 最新 Release，发现新版本时提示前往下载页，不会自动下载或安装。
 - **应用存储检查器（独立窗口）**：内置只读快照式 **SQLite**（`rusqlite` bundled，自动连带 `-wal` 并在独立临时快照中重放且绝不修改原文件、表/视图浏览、分页排序筛选、Schema DDL、支持 `Cmd/Ctrl+Enter` 执行与 12s 超时中断保护的只读 SQL 及 PRAGMA 白名单、导出 UTF-8 BOM CSV / JSON）、**SharedPreferences XML** 与 **Jetpack DataStore**（`.preferences_pb` 精确解码 + 自定义 `.pb` 通用 Proto Wire 解码）检查器；支持顶栏一键打开、设备文件浏览器联动与拖入本地文件检视。
 - **高效日志阅读与调试交互**：
@@ -71,7 +71,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
   - **悬浮「回到底部 / N 条新日志」药丸**：向上翻阅历史或暂停时自动出现，一键跳回最新日志。
   - 右键快捷操作：仅看 PID / Tag / 包名、按时间边界（之后/之前/±5s）筛选、绑定别名、规则折叠、关键字高亮、进程调试（强停/重启/清数据/权限管理）及点击堆栈蓝色 `(File.kt:42)` 跳转外部编辑器。
   - **进程生命周期分隔行**：自动插入 `▶ PROCESS STARTED` / `■ PROCESS ENDED` 分隔标识，且不受常规级别过滤隐藏。
-  - **双向剪贴板同步与媒体 / 离线文件**：侧栏一键**设备 ↔ 电脑双向剪贴板同步**（内嵌 `app_process` DEX 桥，免装辅助 APK，兼容 Android 10~17 与 macOS/Windows；小米/OPPO 等机型遇权限拦截可在开发者选项开启「USB 调试（安全设置）」）、一键截屏（支持复制剪贴板与保存 PNG）、加固版设备录屏（MP4，精确 PID `SIGINT` 封尾、优先写入 `/data/local/tmp/` 并回退 `/sdcard/`、内置 MP4 完整性与时长校验），支持导入/导出及拖拽打开 `.logcat`（兼容 Android Studio JSON）、`.json`、`.txt`、`.log`、`.xlog`、`.apk`（自动打开 ADB 工具箱应用管理并填入）以及 `.db` / `.sqlite` / `.sqlite3` / `.db3` / `.preferences_pb`（直接在应用存储检查器中打开）。
+  - **双向剪贴板同步与媒体 / 离线文件**：侧栏一键**设备 ↔ 电脑双向剪贴板同步**（内嵌 `app_process` DEX 桥，免装辅助 APK，兼容 Android 10~17 与 macOS/Windows；小米/OPPO 等机型遇权限拦截可在开发者选项开启「USB 调试（安全设置）」）、一键截屏（支持复制剪贴板与保存 PNG）、加固版设备录屏（MP4，精确 PID `SIGINT` 封尾、优先写入 `/data/local/tmp/` 并回退 `/sdcard/`、内置 MP4 完整性与时长校验），支持导入/导出及拖拽打开 `.logcat`（兼容 Android Studio JSON）、`.json`、`.txt`、`.log`、`.xlog`、`.apk`（自动打开 ADB 工具箱应用管理并填入）以及 `.db` / `.sqlite` / `.sqlite3` / `.db3` / `.xml` / `.preferences_pb` / `.pb`（直接在应用存储检查器中打开）。
 
 ---
 
@@ -160,7 +160,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   ├── DeviceSelector.tsx            # 设备与离线文件选择器（支持键盘导航）
 │   │   ├── DeviceExplorerDock.tsx        # 右侧停靠式设备文件浏览器面板（收起保留状态）
 │   │   ├── GlobalTooltip.tsx             # 全局自定义 Tooltip（含单测）
-│   │   ├── storage/                      # 独立「应用存储检查器」窗口（StorageInspectorApp）
+│   │   ├── storage/                      # 独立「应用存储检查器」窗口（StorageInspectorApp、StoragePackageCombobox）
 │   │   └── modals/                       # Settings（含 settings/ 6 个分区子组件，含 Keymap）、AdbTools（含 adb/ 3 个分区）、
 │   │                                     # PackageAliases、ModifyViews、WifiAdb、XlogDecode、Screenshot、JsonViewer、Guide、Confirm
 │   ├── utils/                            # querySyntax、keymap、foldRules、filterHistory、mappingHistory、formatters、aliases、splitTree、findHighlight、
@@ -191,7 +191,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   ├── parser.rs                     # logcat -v epoch/-v long 行解析与 Crash/ANR 识别状态机
 │   │   ├── query.rs                      # 布尔查询语法编译器与求值器
 │   │   ├── xlog.rs                       # 纯 Rust Tencent Mars Xlog 扫描与 ECDH+TEA+zlib/zstd 解密
-│   │   ├── retrace.rs                    # R8/ProGuard mapping.txt 解析与堆栈还原
+│   │   ├── retrace.rs                    # R8/ProGuard mapping.txt 流式类偏移索引与按需堆栈还原
 │   │   ├── project.rs                    # Gradle applicationId 自动探测
 │   │   ├── logcat_io.rs                  # Android Studio .logcat JSON 与纯文本编解码
 │   │   ├── update.rs                     # 轻量 GitHub Releases 更新检查（reqwest）

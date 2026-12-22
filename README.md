@@ -20,7 +20,7 @@ IntelliJ IDEA New UI look & feel · 1:1 Android Studio query syntax · Zero-conf
 
 <br />
 
-<img src="docs/images/screenshot.png" alt="Logcat Studio screenshot" width="900" />
+<img src="docs/images/screenshot.png" alt="Logcat Studio showing live Android logs from a connected Pixel 5" width="900" />
 
 </div>
 
@@ -57,12 +57,12 @@ Download the latest installer from the [**Releases**](https://github.com/yinshen
 ## Features
 
 - **IntelliJ IDEA New UI & two-column settings**: follows system / dark / light themes, Chinese / English UI, and a left-nav + right-form settings dialog (Appearance, Tools & ADB, Log Colors, Folding & Highlight Rules, Keymap, Media). Config can be imported / exported as JSON (local paths such as ADB / Source Root / Mapping and external editor command templates are stripped automatically on both export and import; Xlog private keys are stored locally only).
-- **1:1 Android Studio Logcat query syntax**: a two-layer semantic-highlighting input, `Ctrl+Space` smart completion, full favorites retention, and automatic 20-item deduplicated recent filter history. Supports `package:`, `tag:`, `message:`, `line:`, `process:`, `level:`, `age:`, `from:` / `to:`, `is:`, `pid:`, `tid:`, `buffer:`, `name:"..."` and the operators `&` / `|` / `()` / `-` / `=:` / `~:`. Includes the built-in `package:mine` and custom package aliases (wildcards supported, `applicationId` auto-detected from `build.gradle(.kts)`). Clicking an alias chip or the foreground-app button replaces the previous positive `package:` condition and keeps your other filters.
+- **1:1 Android Studio Logcat query syntax**: a two-layer semantic-highlighting input, `Ctrl+Space` smart completion, full favorites retention, and automatic 20-item deduplicated recent filter history (with collapsible Favorites / Recent sections persisted and synced across split panes). Supports `package:`, `tag:`, `message:`, `line:`, `process:`, `level:`, `age:`, `from:` / `to:`, `is:`, `pid:`, `tid:`, `buffer:`, `name:"..."` and the operators `&` / `|` / `()` / `-` / `=:` / `~:`. Includes the built-in `package:mine` and custom package aliases (wildcards supported, `applicationId` auto-detected from `build.gradle(.kts)`). Clicking an alias chip or the foreground-app button replaces the previous positive `package:` condition and keeps your other filters.
 - **Zero-config bundled ADB (macOS & Windows)**: reuses the `adb` from your Android SDK / `PATH` first, and falls back to the bundled official trimmed `platform-tools`. Shares port `5037` with Android Studio so they coexist. Also supports Wi-Fi ADB pairing (`adb pair` / `adb connect`), mDNS discovery, a docked right-side **Device Explorer** panel (toggle from the top bar, resizable, keeps tree state across open/close, shows Modified time & Size with permissions on hover, multi-user `run-as` sandbox browsing, right-click context menu, preview, upload/download, and 1-click `.log`/`.xlog` open alongside live logs), and **ADB Tools** (App Manager showing localized app names with drag-and-drop `.apk` install; Debug & Proxy with device overview, developer toggles, Developer Options shortcut, and live HTTP proxy status; Activity & Input with auto-inspected top Activity and DeepLink launcher).
 - **Tabs, recursive split panes & timeline sync**: middle-click to close tabs, double-click empty space to create one (Windows/Linux; macOS preserves native title-bar zoom), drag to reorder, double-click to rename. Unlimited horizontal / vertical recursive splits with draggable ratios and **split timeline sync** to align timestamps across devices or filtered views.
 - **Pure-Rust Mars Xlog decryption**: native `secp256k1` ECDH + 16-round TEA decryption and `zlib` (raw deflate) / `zstd` decompression. Single-file or directory batch decryption, per-app local private-key profiles (stored locally, never exported), sliding-window recovery of corrupted blocks, cancelable progress, and drag-and-drop of `.xlog` files / folders.
 - **Crash / ANR summary drawer with auto de-duplication**: a bottom tool window summarizes **Java Crash**, **Native Crash** (tombstone, `Fatal signal`, Scudo ERROR, ART `Abort message`, … with fragments of the same crash merged) and **ANR** (duplicate `ActivityManager` / `AnrHelper` / `InputDispatcher` reports merged) from the current filtered stream. Filter by type, toggle sort order, expand stacks, copy and jump to the source line.
-- **R8 / ProGuard Retrace**: switch `mapping.txt` directly from the left-sidebar Mapping button (with recent version history, reload, and unload) or Settings to restore obfuscated classes, methods, line ranges and inlined frames from the context menu or crash summary panel.
+- **R8 / ProGuard Retrace**: switch `mapping.txt` directly from the left-sidebar Mapping button (with recent version history, reload, and unload) or Settings to restore obfuscated classes, methods, line ranges and inlined frames from the context menu or crash summary panel. Uses a streaming class-offset index with on-demand per-class parsing (up to **2 GiB** `mapping.txt`, low memory footprint, fast indexing, automatic stale-file detection).
 - **Lightweight update check**: on startup (or via the toolbar button) the app queries the latest GitHub Release and, if a newer version exists, offers to open the download page. Nothing is downloaded or installed automatically.
 - **App Storage Inspector (standalone window)**: read-only snapshot inspector for **SQLite** (bundled `rusqlite`, automatically pulls sibling `-wal` and replays in an isolated temp snapshot without touching the original file, pagination/sorting/filtering, Schema DDL, read-only SQL with `Cmd/Ctrl+Enter`, 12s timeout interrupt & PRAGMA allowlist, UTF-8 BOM CSV / JSON export), **SharedPreferences XML**, and **Jetpack DataStore** (typed `.preferences_pb` decoding + generic Protobuf wire fallback for `.pb`). Accessible from the top bar, Device Explorer, or local drag-and-drop.
 - **Efficient reading & debugging**:
@@ -71,7 +71,7 @@ Download the latest installer from the [**Releases**](https://github.com/yinshen
   - **Floating "Back to bottom / N new logs" pill** appears when you scroll up or pause, jumping back to the latest log in one click.
   - Context menu actions: only this PID / Tag / package, time-boundary filters (after / before / ±5s), bind alias, folding rules, keyword highlight, process debugging (force stop / restart / clear data / permissions), and click blue `(File.kt:42)` stack frames to open your external editor.
   - **Process lifecycle dividers**: `▶ PROCESS STARTED` / `■ PROCESS ENDED` rows are inserted automatically and are never hidden by level filters.
-  - **Bidirectional clipboard sync & media / offline files**: one-click **Device ↔ PC clipboard sync** via an embedded `app_process` DEX bridge (no helper APK, supports Android 10–17 and macOS/Windows; enable *USB debugging (Security settings)* on Xiaomi/OPPO ROMs if blocked), one-click screenshot (copy to clipboard or save PNG), hardened MP4 screen recording (exact PID `SIGINT` finalize, `/data/local/tmp/` primary with `/sdcard/` fallback, built-in MP4 integrity & duration validation), and import / export / drag-and-drop of `.logcat` (Android Studio JSON compatible), `.json`, `.txt`, `.log`, `.xlog`, `.apk` (opens ADB Tools App Manager), and `.db` / `.sqlite` / `.sqlite3` / `.db3` / `.preferences_pb` (opens in App Storage Inspector).
+  - **Bidirectional clipboard sync & media / offline files**: one-click **Device ↔ PC clipboard sync** via an embedded `app_process` DEX bridge (no helper APK, supports Android 10–17 and macOS/Windows; enable *USB debugging (Security settings)* on Xiaomi/OPPO ROMs if blocked), one-click screenshot (copy to clipboard or save PNG), hardened MP4 screen recording (exact PID `SIGINT` finalize, `/data/local/tmp/` primary with `/sdcard/` fallback, built-in MP4 integrity & duration validation), and import / export / drag-and-drop of `.logcat` (Android Studio JSON compatible), `.json`, `.txt`, `.log`, `.xlog`, `.apk` (opens ADB Tools App Manager), and `.db` / `.sqlite` / `.sqlite3` / `.db3` / `.xml` / `.preferences_pb` / `.pb` (opens in App Storage Inspector).
 
 ---
 
@@ -160,7 +160,7 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   ├── DeviceSelector.tsx            # Device and offline-file selector with keyboard navigation
 │   │   ├── DeviceExplorerDock.tsx        # Docked right-side Device Explorer panel (keeps tree state across toggles)
 │   │   ├── GlobalTooltip.tsx             # Global custom tooltip (with tests)
-│   │   ├── storage/                      # Standalone App Storage Inspector window (StorageInspectorApp)
+│   │   ├── storage/                      # Standalone App Storage Inspector window (StorageInspectorApp, StoragePackageCombobox)
 │   │   └── modals/                       # Settings (+ settings/ 6 section components incl. Keymap), AdbTools (+ adb/ 3 sections),
 │   │                                     # PackageAliases, ModifyViews, WifiAdb, XlogDecode, Screenshot, JsonViewer, Guide, Confirm
 │   ├── utils/                            # querySyntax, keymap, foldRules, filterHistory, mappingHistory, formatters, aliases, splitTree, findHighlight,
@@ -191,7 +191,7 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   ├── parser.rs                     # logcat -v epoch/-v long parsing and Crash/ANR state machine
 │   │   ├── query.rs                      # Boolean query compiler and evaluator
 │   │   ├── xlog.rs                       # Pure-Rust Tencent Mars Xlog scanning and ECDH+TEA+zlib/zstd decryption
-│   │   ├── retrace.rs                    # R8/ProGuard mapping.txt parsing and stack restoration
+│   │   ├── retrace.rs                    # Streaming class-offset R8/ProGuard mapping.txt index and on-demand stack restoration
 │   │   ├── project.rs                    # Gradle applicationId detection
 │   │   ├── logcat_io.rs                  # Android Studio .logcat JSON and plain-text codecs
 │   │   ├── update.rs                     # Lightweight GitHub Releases update check (reqwest)
