@@ -17,7 +17,7 @@ use crate::models::{
     StreamUpdateEvent,
 };
 use crate::parser::{now_epoch, LogcatStreamAssembler};
-use crate::retrace::{parse_mapping, Mapping};
+use crate::retrace::{index_mapping_file, Mapping};
 use crate::query::{compile_query, CompiledQuery};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use regex::RegexBuilder;

@@ -1,8 +1,24 @@
 //! R8 / ProGuard `mapping.txt` 映射文件解析与混淆堆栈还原（Retrace）模块。
+//!
+//! 同时支持两种后端：
+//! - 内存后端（`parse_mapping`）：适合小文本与单元测试；
+//! - 流式索引后端（`index_mapping_file`）：仅扫描顶层类声明记录字节偏移区间，
+//!   Retrace 时按需 `seek` 读取单个类的成员区块并有界缓存（512 类），轻松支持 363 MB～2 GiB 大文件。
 
 use regex::Regex;
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::SystemTime;
+
+/// 按需解析索引后端的内存类缓存上限（超出时清空，避免长期驻留膨胀）。
+const MAX_CACHED_CLASSES: usize = 512;
+/// 单个类成员区块读取字节上限（32 MiB），防止畸形文件触发 OOM。
+const MAX_SINGLE_CLASS_SECTION_BYTES: u64 = 32 * 1024 * 1024;
+/// 流式建索引时的 `BufReader` 缓冲大小（256 KiB）。
+const INDEX_READ_BUF_BYTES: usize = 256 * 1024;
 
 /// 匹配 Java/Kotlin 标准堆栈帧行（如 `\tat a.a.b(SourceFile:2)`）的正则，捕获缩进前缀、类名、方法名、括号内位置及行尾后缀。
 static FRAME_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -37,21 +53,64 @@ struct ClassMapping {
     methods: HashMap<String, Vec<MethodMapping>>,
 }
 
-/// 已解析的完整 R8 / ProGuard 符号映射表。
-#[derive(Debug, Default)]
+/// 流式索引记录的单个顶层类元数据与成员区块字节范围。
+#[derive(Debug, Clone)]
+struct ClassIndexEntry {
+    original: String,
+    body_offset: u64,
+    body_len: u64,
+}
+
+/// 基于磁盘字节偏移索引的懒加载映射后端。
+#[derive(Debug)]
+struct IndexedMapping {
+    path: PathBuf,
+    file_len: u64,
+    modified: Option<SystemTime>,
+    entries: Vec<ClassIndexEntry>,
+    by_obf: HashMap<String, usize>,
+    by_original: HashMap<String, usize>,
+    /// 有界单类解析缓存（叶子锁：严禁在持锁期间执行任何磁盘 I/O）
+    cache: Mutex<HashMap<usize, Arc<ClassMapping>>>,
+}
+
+/// 映射表内部存储后端。
+#[derive(Debug)]
+enum MappingBackend {
+    InMemory {
+        classes: HashMap<String, Arc<ClassMapping>>,
+        by_original: HashMap<String, String>,
+    },
+    Indexed(IndexedMapping),
+}
+
+/// 已解析或已建索引的 R8 / ProGuard 符号映射表。
+#[derive(Debug)]
 pub struct Mapping {
-    /// 混淆类名 -> 类映射详情
-    classes: HashMap<String, ClassMapping>,
-    /// 原始类名 -> 混淆类名反向索引（用于回查内联帧所在类的 `sourceFile` 元数据）
-    by_original: HashMap<String, String>,
+    backend: MappingBackend,
     /// 解析到的方法映射总条数
     method_count: usize,
+}
+
+impl Default for Mapping {
+    fn default() -> Self {
+        Self {
+            backend: MappingBackend::InMemory {
+                classes: HashMap::new(),
+                by_original: HashMap::new(),
+            },
+            method_count: 0,
+        }
+    }
 }
 
 impl Mapping {
     /// 返回映射表中包含的类数量。
     pub fn class_count(&self) -> usize {
-        self.classes.len()
+        match &self.backend {
+            MappingBackend::InMemory { classes, .. } => classes.len(),
+            MappingBackend::Indexed(idx) => idx.entries.len(),
+        }
     }
 
     /// 返回映射表中解析到的方法映射条目总数。
@@ -59,21 +118,43 @@ impl Mapping {
         self.method_count
     }
 
+    /// 逐行还原 `text` 中的混淆堆栈与类名（失败时回退保留原文本，供同步内存单测使用）。
+    #[cfg(test)]
+    pub fn retrace(&self, text: &str) -> String {
+        self.retrace_checked(text).unwrap_or_else(|_| text.to_string())
+    }
+
     /// 逐行还原 `text` 中的混淆堆栈与类名：标准堆栈帧会还原为原始类名、方法名与源码行号（支持内联帧展开），
     /// 其余普通文本行则替换其中出现的已映射混淆类名。
-    pub fn retrace(&self, text: &str) -> String {
+    ///
+    /// 若使用流式索引后端且磁盘文件已被修改或删除，返回明确错误提示重新加载。
+    pub fn retrace_checked(&self, text: &str) -> Result<String, String> {
+        if let MappingBackend::Indexed(indexed) = &self.backend {
+            let meta = std::fs::metadata(&indexed.path).map_err(|_| {
+                "Mapping file changed or is no longer accessible; please reload it".to_string()
+            })?;
+            if meta.len() != indexed.file_len
+                || (indexed.modified.is_some() && meta.modified().ok() != indexed.modified)
+            {
+                return Err(
+                    "Mapping file changed or is no longer accessible; please reload it".to_string(),
+                );
+            }
+        }
+
+        let mut file_handle: Option<File> = None;
         let mut out = String::with_capacity(text.len() + 256);
         for (i, line) in text.split('\n').enumerate() {
             if i > 0 {
                 out.push('\n');
             }
-            out.push_str(&self.retrace_line(line));
+            out.push_str(&self.retrace_line(line, &mut file_handle)?);
         }
-        out
+        Ok(out)
     }
 
     /// 还原单行文本：若匹配堆栈帧格式且所属类存在映射，则展开还原所有对应堆栈帧；否则仅替换行内混淆类名。
-    fn retrace_line(&self, line: &str) -> String {
+    fn retrace_line(&self, line: &str, file_handle: &mut Option<File>) -> Result<String, String> {
         let trimmed_end = line.trim_end_matches('\r');
         if let Some(caps) = FRAME_RE.captures(trimmed_end) {
             let prefix = &caps[1];
@@ -81,26 +162,42 @@ impl Mapping {
             let method = &caps[3];
             let location = &caps[4];
             let suffix = &caps[5];
-            if let Some(cm) = self.classes.get(class) {
+            if let Some(cm) = self.get_class_mapping(class, file_handle)? {
                 let line_no = location
                     .rsplit_once(':')
                     .and_then(|(_, n)| n.trim().parse::<u32>().ok());
-                let frames = self.resolve_frames(cm, method, line_no);
-                let rendered: Vec<String> = frames
-                    .into_iter()
-                    .map(|(cls, name, ln)| {
-                        let file = self.source_file_for(&cls);
-                        match ln {
-                            Some(n) => format!("{prefix}{cls}.{name}({file}:{n}){suffix}"),
-                            None => format!("{prefix}{cls}.{name}({file}){suffix}"),
-                        }
-                    })
-                    .collect();
-                return rendered.join("\n");
+                let frames = self.resolve_frames(&cm, method, line_no);
+                let mut rendered = Vec::with_capacity(frames.len());
+                for (cls, name, ln) in frames {
+                    let file = self.source_file_for(&cls, file_handle)?;
+                    let formatted = match ln {
+                        Some(n) => format!("{prefix}{cls}.{name}({file}:{n}){suffix}"),
+                        None => format!("{prefix}{cls}.{name}({file}){suffix}"),
+                    };
+                    rendered.push(formatted);
+                }
+                return Ok(rendered.join("\n"));
             }
-            return self.replace_class_tokens(trimmed_end);
+            return Ok(self.replace_class_tokens(trimmed_end));
         }
-        self.replace_class_tokens(trimmed_end)
+        Ok(self.replace_class_tokens(trimmed_end))
+    }
+
+    /// 获取混淆类对应的完整成员映射（索引后端优先命中缓存，否则按偏移从磁盘惰性读取）。
+    fn get_class_mapping(
+        &self,
+        obf_class: &str,
+        file_handle: &mut Option<File>,
+    ) -> Result<Option<Arc<ClassMapping>>, String> {
+        match &self.backend {
+            MappingBackend::InMemory { classes, .. } => Ok(classes.get(obf_class).cloned()),
+            MappingBackend::Indexed(indexed) => {
+                let Some(&idx) = indexed.by_obf.get(obf_class) else {
+                    return Ok(None);
+                };
+                load_indexed_class(indexed, idx, file_handle).map(Some)
+            }
+        }
     }
 
     /// 根据混淆类映射、混淆方法名及可选行号解析还原后的 `(原始类名, 原始方法名, 原始行号)` 帧列表。
@@ -131,7 +228,10 @@ impl Mapping {
             if let Some(first) = methods.first() {
                 // 行号未知或超出范围：回退采用首条候选的方法名但不强行改写行号，避免误导定位
                 return vec![(
-                    first.orig_class.clone().unwrap_or_else(|| cm.original.clone()),
+                    first
+                        .orig_class
+                        .clone()
+                        .unwrap_or_else(|| cm.original.clone()),
                     first.orig_name.clone(),
                     line_no,
                 )];
@@ -146,7 +246,9 @@ impl Mapping {
                 // 根据混淆行号相对起点的偏移量推算原始源码行号；若映射仅提供单点行号 orig_start（无 orig_end）则直接固定到 orig_start
                 let mapped_line = match (line_no, m.start, m.orig_start, m.orig_end) {
                     (Some(_), _, Some(os), Some(oe)) if os == oe => Some(os),
-                    (Some(l), Some(s), Some(os), Some(oe)) => Some(os.saturating_add(l.saturating_sub(s)).min(oe)),
+                    (Some(l), Some(s), Some(os), Some(oe)) => {
+                        Some(os.saturating_add(l.saturating_sub(s)).min(oe))
+                    }
                     (_, _, Some(os), None) => Some(os),
                     (l, _, _, _) => l,
                 };
@@ -157,11 +259,31 @@ impl Mapping {
 
     /// 查找原始类对应的源文件名：优先读取 R8 mapping 注释中的 `sourceFile`（兼容 `.kt` 等文件），
     /// 缺失时按外部类名推导 `{OuterClass}.java`。
-    fn source_file_for(&self, original_class: &str) -> String {
-        if let Some(obf) = self.by_original.get(original_class)
-            && let Some(file) = self.classes.get(obf).and_then(|c| c.source_file.clone()) {
-                return file;
+    fn source_file_for(
+        &self,
+        original_class: &str,
+        file_handle: &mut Option<File>,
+    ) -> Result<String, String> {
+        match &self.backend {
+            MappingBackend::InMemory {
+                classes,
+                by_original,
+            } => {
+                if let Some(obf) = by_original.get(original_class)
+                    && let Some(file) = classes.get(obf).and_then(|c| c.source_file.clone())
+                {
+                    return Ok(file);
+                }
             }
+            MappingBackend::Indexed(indexed) => {
+                if let Some(&idx) = indexed.by_original.get(original_class) {
+                    let cm = load_indexed_class(indexed, idx, file_handle)?;
+                    if let Some(file) = cm.source_file.clone() {
+                        return Ok(file);
+                    }
+                }
+            }
+        }
         // 内部类（Foo$Bar）与外部类位于同一源文件，剥离 `$` 后缀取外部类简单名
         let outer = original_class
             .rsplit('.')
@@ -170,34 +292,234 @@ impl Mapping {
             .split('$')
             .next()
             .unwrap_or(original_class);
-        format!("{outer}.java")
+        Ok(format!("{outer}.java"))
     }
 
-    /// 扫描普通文本行中的全限定标识符，将已知的混淆类名替换为原始类名。
+    /// 扫描普通文本行中的全限定标识符，将已知的混淆类名替换为原始类名（索引后端零磁盘 I/O）。
     fn replace_class_tokens(&self, line: &str) -> String {
         TOKEN_RE
             .replace_all(line, |caps: &regex::Captures| {
                 let tok = &caps[0];
-                match self.classes.get(tok) {
-                    Some(cm) => cm.original.clone(),
-                    None => tok.to_string(),
+                match &self.backend {
+                    MappingBackend::InMemory { classes, .. } => match classes.get(tok) {
+                        Some(cm) => cm.original.clone(),
+                        None => tok.to_string(),
+                    },
+                    MappingBackend::Indexed(indexed) => match indexed.by_obf.get(tok) {
+                        Some(&idx) => indexed.entries[idx].original.clone(),
+                        None => tok.to_string(),
+                    },
                 }
             })
             .into_owned()
     }
 }
 
-/// 解析 R8 / ProGuard `mapping.txt` 完整文本内容，构建可查询的 `Mapping` 索引结构。
-/// 参数 `text` 为 mapping 文件全文本；返回构建完成的 `Mapping` 实例。
+/// 按偏移量从磁盘惰性加载并解析单个类的成员区块，结果写入有界内存缓存（不在持锁期间做磁盘 I/O）。
+fn load_indexed_class(
+    indexed: &IndexedMapping,
+    idx: usize,
+    file_handle: &mut Option<File>,
+) -> Result<Arc<ClassMapping>, String> {
+    {
+        let cache = indexed.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.get(&idx) {
+            return Ok(Arc::clone(hit));
+        }
+    }
+
+    let entry = &indexed.entries[idx];
+    let parsed = if entry.body_len == 0 {
+        Arc::new(ClassMapping {
+            original: entry.original.clone(),
+            ..Default::default()
+        })
+    } else {
+        if entry.body_len > MAX_SINGLE_CLASS_SECTION_BYTES {
+            return Err(format!(
+                "Mapping section for '{}' exceeds 32 MiB limit",
+                entry.original
+            ));
+        }
+        if file_handle.is_none() {
+            *file_handle = Some(
+                File::open(&indexed.path)
+                    .map_err(|e| format!("Failed to open mapping file: {e}"))?,
+            );
+        }
+        let f = file_handle
+            .as_mut()
+            .expect("file_handle initialized right above");
+        f.seek(SeekFrom::Start(entry.body_offset))
+            .map_err(|e| format!("Failed to seek mapping file: {e}"))?;
+        let mut buf = vec![0u8; entry.body_len as usize];
+        f.read_exact(&mut buf)
+            .map_err(|e| format!("Failed to read mapping section: {e}"))?;
+        Arc::new(parse_class_body(&entry.original, &buf))
+    };
+
+    {
+        let mut cache = indexed.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= MAX_CACHED_CLASSES {
+            cache.clear();
+        }
+        cache.insert(idx, Arc::clone(&parsed));
+    }
+    Ok(parsed)
+}
+
+/// 解析单个类的成员区块字节流，提取 `sourceFile` 与全部方法映射。
+fn parse_class_body(original_class: &str, section_bytes: &[u8]) -> ClassMapping {
+    let mut cm = ClassMapping {
+        original: original_class.to_string(),
+        ..Default::default()
+    };
+    let text = String::from_utf8_lossy(section_bytes);
+    for raw in text.lines() {
+        let line = raw.trim_end();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('#') {
+            if let Some(f) = extract_source_file(line) {
+                cm.source_file = Some(f);
+            }
+            continue;
+        }
+        if line.starts_with(char::is_whitespace)
+            && let Some((obf_name, mm)) = parse_method_line(line.trim())
+        {
+            cm.methods.entry(obf_name).or_default().push(mm);
+        }
+    }
+    cm
+}
+
+/// 流式扫描 R8 / ProGuard `mapping.txt` 文件，仅构建顶层类偏移索引而不将全文加载进内存。
+///
+/// 在读取前先校验文件类型与 `max_bytes` 体积上限，并记录文件长度与修改时间用于 Retrace 时检测外部变更。
+pub fn index_mapping_file(path: &Path, max_bytes: u64) -> Result<Mapping, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("Failed to stat mapping file: {e}"))?;
+    if !meta.is_file() {
+        return Err("Mapping path is not a regular file".to_string());
+    }
+    let file_len = meta.len();
+    if file_len > max_bytes {
+        return Err(format!(
+            "Mapping file is too large (> {} MB)",
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    let modified = meta.modified().ok();
+    let file = File::open(path).map_err(|e| format!("Failed to open mapping file: {e}"))?;
+    let mut reader = BufReader::with_capacity(INDEX_READ_BUF_BYTES, file);
+    let mut line_buf = Vec::with_capacity(512);
+
+    let mut entries: Vec<ClassIndexEntry> = Vec::new();
+    let mut by_obf: HashMap<String, usize> = HashMap::new();
+    let mut by_original: HashMap<String, usize> = HashMap::new();
+    let mut method_count = 0usize;
+    let mut active_class: Option<usize> = None;
+    let mut offset = 0u64;
+
+    loop {
+        line_buf.clear();
+        let n = reader
+            .read_until(b'\n', &mut line_buf)
+            .map_err(|e| format!("Failed to read mapping file: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        let next_offset = offset.saturating_add(n as u64);
+
+        let mut slice = line_buf.as_slice();
+        if offset == 0
+            && let Some(stripped) = slice.strip_prefix(&[0xEF, 0xBB, 0xBF])
+        {
+            slice = stripped;
+        }
+        while let Some(&b) = slice.last() {
+            if b == b'\n' || b == b'\r' || b == b' ' || b == b'\t' {
+                slice = &slice[..slice.len() - 1];
+            } else {
+                break;
+            }
+        }
+
+        if !slice.is_empty() && slice[0] != b'#' {
+            if !slice[0].is_ascii_whitespace() {
+                // 非空白开头的顶层行：先收口前一个类的成员字节长度
+                if let Some(prev_idx) = active_class.take() {
+                    entries[prev_idx].body_len =
+                        offset.saturating_sub(entries[prev_idx].body_offset);
+                }
+                if let Ok(line_str) = std::str::from_utf8(slice)
+                    && let Some(body) = line_str.strip_suffix(':')
+                    && let Some((orig, obf)) = body.split_once(" -> ")
+                {
+                    let orig_name = orig.trim().to_string();
+                    let obf_name = obf.trim().to_string();
+                    let idx = entries.len();
+                    entries.push(ClassIndexEntry {
+                        original: orig_name.clone(),
+                        body_offset: next_offset,
+                        body_len: 0,
+                    });
+                    by_original.insert(orig_name, idx);
+                    by_obf.insert(obf_name, idx);
+                    active_class = Some(idx);
+                }
+            } else if active_class.is_some() && is_method_line_bytes(slice) {
+                method_count += 1;
+            }
+        }
+
+        offset = next_offset;
+    }
+
+    if let Some(last_idx) = active_class {
+        entries[last_idx].body_len = offset.saturating_sub(entries[last_idx].body_offset);
+    }
+
+    Ok(Mapping {
+        backend: MappingBackend::Indexed(IndexedMapping {
+            path: path.to_path_buf(),
+            file_len,
+            modified,
+            entries,
+            by_obf,
+            by_original,
+            cache: Mutex::new(HashMap::new()),
+        }),
+        method_count,
+    })
+}
+
+/// 零分配快速判断缩进行字节流是否为方法映射行（含 `" -> "` 且左侧包含 `'('`）。
+fn is_method_line_bytes(line: &[u8]) -> bool {
+    const SEP: &[u8] = b" -> ";
+    if let Some(pos) = line.windows(SEP.len()).position(|w| w == SEP) {
+        line[..pos].contains(&b'(')
+    } else {
+        false
+    }
+}
+
+/// 解析 R8 / ProGuard `mapping.txt` 完整文本内容，构建内存版 `Mapping` 索引结构（用于测试与小文本场景）。
+#[cfg(test)]
 pub fn parse_mapping(text: &str) -> Mapping {
-    let mut mapping = Mapping::default();
+    let mut classes: HashMap<String, Arc<ClassMapping>> = HashMap::new();
+    let mut by_original: HashMap<String, String> = HashMap::new();
+    let mut method_count = 0usize;
     let mut current: Option<(String, ClassMapping)> = None;
 
     // 遇到新类定义或文件结束时，将正在累积的当前类提交到总映射表及反向索引中
-    let flush = |mapping: &mut Mapping, cur: Option<(String, ClassMapping)>| {
+    let flush = |classes: &mut HashMap<String, Arc<ClassMapping>>,
+                 by_original: &mut HashMap<String, String>,
+                 cur: Option<(String, ClassMapping)>| {
         if let Some((obf, cm)) = cur {
-            mapping.by_original.insert(cm.original.clone(), obf.clone());
-            mapping.classes.insert(obf, cm);
+            by_original.insert(cm.original.clone(), obf.clone());
+            classes.insert(obf, Arc::new(cm));
         }
     };
 
@@ -209,35 +531,44 @@ pub fn parse_mapping(text: &str) -> Mapping {
         if line.starts_with('#') {
             // R8 会在类声明下方用 `# {"id":"sourceFile","fileName":"..."}` 附带真实源文件名
             if let Some((_, cm)) = current.as_mut()
-                && let Some(f) = extract_source_file(line) {
-                    cm.source_file = Some(f);
-                }
+                && let Some(f) = extract_source_file(line)
+            {
+                cm.source_file = Some(f);
+            }
             continue;
         }
         // 非空白缩进行表示顶层类映射声明：`original.Class -> obf.a:`
         if !line.starts_with(char::is_whitespace) {
-            flush(&mut mapping, current.take());
+            flush(&mut classes, &mut by_original, current.take());
             if let Some(body) = line.strip_suffix(':')
-                && let Some((orig, obf)) = body.split_once(" -> ") {
-                    current = Some((
-                        obf.trim().to_string(),
-                        ClassMapping {
-                            original: orig.trim().to_string(),
-                            ..Default::default()
-                        },
-                    ));
-                }
+                && let Some((orig, obf)) = body.split_once(" -> ")
+            {
+                current = Some((
+                    obf.trim().to_string(),
+                    ClassMapping {
+                        original: orig.trim().to_string(),
+                        ..Default::default()
+                    },
+                ));
+            }
             continue;
         }
         // 缩进行属于当前类的成员（字段或方法）映射
         if let Some((_, cm)) = current.as_mut()
-            && let Some((obf_name, mm)) = parse_method_line(line.trim()) {
-                mapping.method_count += 1;
-                cm.methods.entry(obf_name).or_default().push(mm);
-            }
+            && let Some((obf_name, mm)) = parse_method_line(line.trim())
+        {
+            method_count += 1;
+            cm.methods.entry(obf_name).or_default().push(mm);
+        }
     }
-    flush(&mut mapping, current.take());
-    mapping
+    flush(&mut classes, &mut by_original, current.take());
+    Mapping {
+        backend: MappingBackend::InMemory {
+            classes,
+            by_original,
+        },
+        method_count,
+    }
 }
 
 /// 从 R8 元数据注释行 `# {"id":"sourceFile","fileName":"Foo.kt"}` 中轻量提取 `fileName` 值。
@@ -375,6 +706,65 @@ com.example.Inline -> a.b:
     1:5:void run():42:42 -> c
 ";
         let m = parse_mapping(mapping);
-        assert_eq!(m.retrace("\tat a.b.c(SourceFile:4)"), "\tat com.example.Inline.run(Inline.java:42)");
+        assert_eq!(
+            m.retrace("\tat a.b.c(SourceFile:4)"),
+            "\tat com.example.Inline.run(Inline.java:42)"
+        );
+    }
+
+    /// 验证流式索引后端在 UTF-8 BOM + CRLF 文件上与全内存解析结果完全一致。
+    #[test]
+    fn test_indexed_mapping_matches_in_memory_retrace() {
+        let tmp = std::env::temp_dir().join(format!(
+            "logcat_studio_retrace_idx_{}.txt",
+            std::process::id()
+        ));
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(SAMPLE.replace('\n', "\r\n").as_bytes());
+        std::fs::write(&tmp, &bytes).unwrap();
+
+        let mem = parse_mapping(SAMPLE);
+        let idx = index_mapping_file(&tmp, 1024 * 1024).unwrap();
+        assert_eq!(idx.class_count(), mem.class_count());
+        assert_eq!(idx.method_count(), mem.method_count());
+
+        let stack = "\
+Caused by: a.a: boom
+\tat a.a.b(SourceFile:2)
+\tat a.a.b(SourceFile:4)
+    at a.a.b(SourceFile:5)
+untouched line";
+        assert_eq!(idx.retrace_checked(stack).unwrap(), mem.retrace(stack));
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// 验证流式索引后端拒绝超限文件，并在源文件变更或删除后返回明确过期错误。
+    #[test]
+    fn test_indexed_mapping_size_limit_and_stale_file_detection() {
+        let tmp = std::env::temp_dir().join(format!(
+            "logcat_studio_retrace_stale_{}.txt",
+            std::process::id()
+        ));
+        std::fs::write(&tmp, SAMPLE.as_bytes()).unwrap();
+
+        assert!(index_mapping_file(&tmp, 10).is_err());
+
+        let idx = index_mapping_file(&tmp, 1024 * 1024).unwrap();
+        assert!(idx.retrace_checked("\tat a.a.b(SourceFile:2)").is_ok());
+
+        // 模拟外部修改文件长度后 Retrace 报错提示重新加载
+        std::fs::write(&tmp, format!("{SAMPLE}\n# changed\n")).unwrap();
+        let err = idx
+            .retrace_checked("\tat a.a.b(SourceFile:2)")
+            .expect_err("should detect modified mapping file");
+        assert!(err.contains("reload"));
+
+        // 删除文件后同样报错
+        std::fs::remove_file(&tmp).unwrap();
+        let err2 = idx
+            .retrace_checked("\tat a.a.b(SourceFile:2)")
+            .expect_err("should detect deleted mapping file");
+        assert!(err2.contains("reload"));
     }
 }

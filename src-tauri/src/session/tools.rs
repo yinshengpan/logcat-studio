@@ -15,13 +15,13 @@ pub struct MappingStats {
     pub methods: usize,
 }
 
-/// 最大允许加载的 R8/ProGuard `mapping.txt` 文件体积（256 MB）。
-const MAX_MAPPING_FILE_BYTES: u64 = 256 * 1024 * 1024;
+/// 最大允许加载的 R8/ProGuard `mapping.txt` 文件体积（2 GiB，采用流式类偏移索引避免全文驻留内存）。
+const MAX_MAPPING_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// 加载（或当 `path` 为空时清空）用于反混淆的 R8/ProGuard `mapping.txt` 文件。
 ///
-/// 文件读取与解析放在阻塞线程池中执行，避免大体积 mapping 文件阻塞 Tokio 异步调度器；
-/// 若解析后类映射数量为 0，则返回错误以避免静默覆盖已有映射。
+/// 采用流式单遍扫描构建顶层类字节偏移索引（常驻内存数十 MB，Retrace 时按需 `seek` 读取），
+/// 避免 300 MB+ 大文件触发上限或 OOM；若解析后类映射数量为 0，则返回错误以避免静默覆盖已有映射。
 #[tauri::command]
 pub async fn load_mapping_file(
     state: tauri::State<'_, AppState>,
@@ -33,12 +33,7 @@ pub async fn load_mapping_file(
         return Ok(MappingStats { classes: 0, methods: 0 });
     }
     let mapping = tokio::task::spawn_blocking(move || -> Result<Mapping, String> {
-        let bytes = crate::logcat_io::read_regular_file_bounded(
-            std::path::Path::new(&trimmed),
-            MAX_MAPPING_FILE_BYTES,
-            "Mapping file is too large (> 256 MB)",
-        )?;
-        Ok(parse_mapping(&String::from_utf8_lossy(&bytes)))
+        index_mapping_file(std::path::Path::new(&trimmed), MAX_MAPPING_FILE_BYTES)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -64,9 +59,9 @@ pub async fn retrace_text(state: tauri::State<'_, AppState>, text: String) -> Re
         .await
         .clone()
         .ok_or_else(|| "NO_MAPPING".to_string())?;
-    tokio::task::spawn_blocking(move || mapping.retrace(&text))
+    tokio::task::spawn_blocking(move || mapping.retrace_checked(&text))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?
 }
 
 /// 扫描工程目录中的 Gradle 构建脚本以提取 `applicationId` 列表（用于自动填充 `mine` 过滤别名）。
