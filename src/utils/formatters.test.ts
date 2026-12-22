@@ -8,6 +8,7 @@ import {
   extractFirstJsonPayload,
   extractJsonFromChunks,
   findFirstJsonSlice,
+  findLargestJsonInChunks,
   formatBytes,
   formatJsonSlice,
   formatLogEntryAsText,
@@ -322,6 +323,27 @@ describe("chunked JSON helpers", () => {
         JSON.stringify(lateBig),
       ])
     ).toBe(JSON.stringify(lateBig, null, 2));
+  });
+
+  it("losslessly joins leading spaces and mid-word splits and reuses prejoined text", () => {
+    const rawLines = [
+      "[#10 1/3] rawData={a=1,",
+      "[#10 2/3]  b=2, na",
+      "[#10 3/3] me=ok}",
+    ];
+    const bodies = rawLines.map((line) => parseChunkHeader(line)!.body);
+    const merged = bodies.join("");
+    expect(merged).toBe("rawData={a=1, b=2, name=ok}");
+    expect(findLargestJsonInChunks(bodies, merged)).toBeNull();
+
+    const gluedChunks = [
+      'meta={"uid":1} ResponseBody',
+      JSON.stringify({ payload: "x".repeat(40), ok: true }),
+    ];
+    const gluedJoined = gluedChunks.join("");
+    expect(findLargestJsonInChunks(gluedChunks, gluedJoined)).toEqual(
+      findLargestJsonInChunks(gluedChunks)
+    );
   });
 
   it("compresses missing chunk indices into readable ranges", () => {

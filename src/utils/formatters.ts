@@ -596,9 +596,9 @@ function getGluingBoundarySpan(chunks: string[]): { first: number; last: number 
  * 按 JSON 容器与字符串态追踪，仅在字符串外部且命中边界粘连风险处补回 `\n`。
  * 仅在进入左边界隔离的 JSON 对象/对象数组开头后才开启 `inStr` 追踪，防止非 JSON 前缀里的未闭合双引号误翻转状态。
  */
-function joinChunksStringAware(chunks: string[]): string {
+function joinChunksStringAware(chunks: string[], prejoined?: string): string {
   if (chunks.length === 0) return "";
-  const raw = chunks.join("");
+  const raw = prejoined ?? chunks.join("");
   let out = chunks[0];
   let offset = 0;
   let inJson = false;
@@ -673,14 +673,20 @@ function joinChunksStringAware(chunks: string[]): string {
 /**
  * 从已按 `1..N` 排序的分片正文数组中查找并解析跨度最大的合法 JSON（不做缩进美化）。
  * 三级策略同时兼容 `splitForLogcat` 的硬切与吞换行符分支，并在无边界粘连风险时短路避免重复扫描大文本。
+ * @param chunks 按 `1..N` 顺序排列的分片正文数组
+ * @param prejoined 可选的 `chunks.join("")` 结果，供调用方已持有合并全文时复用并避免重复拼接大字符串
  */
-export function findLargestJsonInChunks(chunks: string[]): { parsed: unknown } | null {
+export function findLargestJsonInChunks(
+  chunks: string[],
+  prejoined?: string
+): { parsed: unknown } | null {
   if (chunks.length === 0) return null;
 
   const glueSpan = getGluingBoundarySpan(chunks);
+  const joined = prejoined ?? chunks.join("");
 
   // 1. 直接拼接：覆盖单行紧凑硬切与纯结构空白处的 \n/\r\n 断行
-  const direct = findLargestJsonInText(chunks.join(""));
+  const direct = findLargestJsonInText(joined);
   // 无粘连边界，或已完整覆盖全部粘连边界时直接返回
   if (
     !glueSpan ||
@@ -700,7 +706,7 @@ export function findLargestJsonInChunks(chunks: string[]): { parsed: unknown } |
   pickBetter(findLargestJsonInText(chunks.join("\n")));
 
   // 3. 字符串态感知混合拼接：前缀在 \n 处断开 + 后续分片在字符串字面量中间硬切
-  pickBetter(findLargestJsonInText(joinChunksStringAware(chunks)));
+  pickBetter(findLargestJsonInText(joinChunksStringAware(chunks, joined)));
 
   return best ? { parsed: best.parsed } : null;
 }

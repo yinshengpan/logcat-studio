@@ -1,6 +1,7 @@
 /**
  * @file 单行日志详情检查器抽屉（LogDetailDrawer）
- * 展示选中日志条目的完整元信息与正文，支持原文 / 美化 JSON / R8 还原多视图切换与一键复制。
+ * 展示选中日志条目的完整元信息与正文，支持分片日志默认无损合并全文预览、
+ * 单片切换、美化 JSON / R8 还原多视图、大文本渲染保护与一键复制。
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -14,6 +15,7 @@ import { LogEntry } from "../types";
 import {
   extractFirstJsonPayload,
   findLargestJsonInChunks,
+  formatBytes,
   formatMissingChunkIndices,
   formatTimestamp,
   parseChunkHeader,
@@ -43,18 +45,51 @@ interface LogDetailDrawerProps {
   embedded?: boolean;
 }
 
-type DetailTab = "raw" | "json" | "retrace";
+type DetailTab = "auto" | "merged" | "raw" | "json" | "retrace";
+type ActiveDetailTab = "merged" | "raw" | "json" | "retrace";
 
 type ChunkedGroupStatus = (
-  | { status: "ready"; seq: number; total: number; parsed: unknown }
-  | { status: "incomplete"; seq: number; total: number; foundCount: number; missingText: string }
-  | { status: "too_large"; seq: number; total: number }
-  | { status: "not_json"; seq: number; total: number }
-  | { status: "evicted"; seq: number; total: number }
+  | {
+      status: "assembled";
+      seq: number;
+      total: number;
+      mergedText: string;
+      totalBytes: number;
+      parsedJson: unknown | null;
+      hasJson: boolean;
+    }
+  | {
+      status: "incomplete";
+      seq: number;
+      total: number;
+      foundCount: number;
+      missingText: string;
+      totalBytes: number;
+    }
+  | { status: "too_large"; seq: number; total: number; totalBytes: number }
+  | { status: "evicted"; seq: number; total: number; totalBytes: number }
 ) & { anchorTs: number };
 
 const MAX_CHUNK_CACHE_GROUPS = 4;
+const MAX_CHUNK_CACHE_TOTAL_BYTES = 4 * 1024 * 1024;
 const CHUNK_CACHE_MAX_TS_GAP_SECS = 10;
+/** 超过此长度跳过堆栈链接正则拆分，防止生成大量 React span 节点阻塞主线程 */
+const MAX_STACK_LINK_SCAN_CHARS = 128 * 1024;
+/** 超过此长度默认截断预览，避免超长无换行 `<pre>` 触发布局卡顿（复制按钮始终复制全文） */
+const MAX_PREVIEW_CHARS = 256 * 1024;
+
+/** 仅统计实际持有合并正文的缓存字节数，避免 `too_large` 等元数据项误挤占预算 */
+function getCachedPayloadBytes(item: ChunkedGroupStatus): number {
+  return item.status === "assembled" ? item.totalBytes : 0;
+}
+
+/** 按 UTF-16 码元上限安全截断文本，避免在增补平面代理对（如 Emoji）中间切断产生乱码 */
+function sliceUtf16Safe(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const lastCode = text.charCodeAt(maxChars - 1);
+  const cut = lastCode >= 0xd800 && lastCode <= 0xdbff ? maxChars - 1 : maxChars;
+  return text.slice(0, cut);
+}
 
 /**
  * 非模态单行日志详情检查器组件。
@@ -70,7 +105,8 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
   onClose,
   embedded = false,
 }) => {
-  const [tab, setTab] = useState<DetailTab>("raw");
+  const [tab, setTab] = useState<DetailTab>("auto");
+  const [expandedContentKey, setExpandedContentKey] = useState<string | null>(null);
   const [retracedText, setRetracedText] = useState<string | null>(null);
   const [retraceEntryId, setRetraceEntryId] = useState<number | null>(null);
   const [isRetracing, setIsRetracing] = useState(false);
@@ -82,6 +118,10 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
   const chunkReqSeqRef = useRef(0);
   const chunkTimerRef = useRef<number | null>(null);
   const chunkCacheRef = useRef<Map<string, ChunkedGroupStatus>>(new Map());
+  const prevChunkGroupRef = useRef<{ key: string | null; anchorTs: number | null }>({
+    key: null,
+    anchorTs: null,
+  });
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -130,6 +170,9 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
 
     const cached = chunkCacheRef.current.get(chunkGroupKey);
     if (cached && Math.abs(entry.timestampSec - cached.anchorTs) <= CHUNK_CACHE_MAX_TS_GAP_SECS) {
+      // 命中缓存时移至 Map 尾部以维护真 LRU 顺序
+      chunkCacheRef.current.delete(chunkGroupKey);
+      chunkCacheRef.current.set(chunkGroupKey, cached);
       setChunkState((prev) =>
         prev?.groupKey === chunkGroupKey && prev.info === cached
           ? prev
@@ -151,9 +194,19 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
       const cache = chunkCacheRef.current;
       if (cache.has(targetGroupKey)) cache.delete(targetGroupKey);
       cache.set(targetGroupKey, info);
-      while (cache.size > MAX_CHUNK_CACHE_GROUPS) {
+      let totalCacheBytes = 0;
+      for (const item of cache.values()) {
+        totalCacheBytes += getCachedPayloadBytes(item);
+      }
+      // 同时按组数与总字节预算淘汰最旧条目，单组接近 2 MiB 时仍保留当前 1 组
+      while (
+        cache.size > 1 &&
+        (cache.size > MAX_CHUNK_CACHE_GROUPS || totalCacheBytes > MAX_CHUNK_CACHE_TOTAL_BYTES)
+      ) {
         const oldestKey = cache.keys().next().value;
         if (oldestKey === undefined) break;
+        const oldestVal = cache.get(oldestKey);
+        totalCacheBytes -= oldestVal ? getCachedPayloadBytes(oldestVal) : 0;
         cache.delete(oldestKey);
       }
     };
@@ -165,7 +218,13 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
         if (!mountedRef.current || chunkReqSeqRef.current !== reqSeq) return;
         let info: ChunkedGroupStatus;
         if (res.tooLarge) {
-          info = { status: "too_large", seq: res.seq, total: res.total, anchorTs: targetAnchorTs };
+          info = {
+            status: "too_large",
+            seq: res.seq,
+            total: res.total,
+            totalBytes: res.totalBytes,
+            anchorTs: targetAnchorTs,
+          };
         } else if (!res.complete) {
           info = {
             status: "incomplete",
@@ -173,13 +232,22 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
             total: res.total,
             foundCount: res.foundIndices.length,
             missingText: formatMissingChunkIndices(res.total, res.foundIndices),
+            totalBytes: res.totalBytes,
             anchorTs: targetAnchorTs,
           };
         } else {
-          const found = findLargestJsonInChunks(res.chunks);
-          info = found
-            ? { status: "ready", seq: res.seq, total: res.total, parsed: found.parsed, anchorTs: targetAnchorTs }
-            : { status: "not_json", seq: res.seq, total: res.total, anchorTs: targetAnchorTs };
+          const mergedText = res.chunks.join("");
+          const found = findLargestJsonInChunks(res.chunks, mergedText);
+          info = {
+            status: "assembled",
+            seq: res.seq,
+            total: res.total,
+            mergedText,
+            totalBytes: res.totalBytes,
+            parsedJson: found ? found.parsed : null,
+            hasJson: Boolean(found),
+            anchorTs: targetAnchorTs,
+          };
         }
         // 仅缓存终态结果，incomplete 可能随新分片到达而补齐
         if (info.status !== "incomplete") {
@@ -191,7 +259,13 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
         if (isChunkedEntryEvictedError(err)) {
           setChunkState({
             groupKey: targetGroupKey,
-            info: { status: "evicted", seq: targetSeq, total: targetTotal, anchorTs: targetAnchorTs },
+            info: {
+              status: "evicted",
+              seq: targetSeq,
+              total: targetTotal,
+              totalBytes: 0,
+              anchorTs: targetAnchorTs,
+            },
           });
         }
       }
@@ -213,28 +287,65 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
       ? chunkState.info
       : null;
 
+  const activeChunkAnchorTs = activeChunkInfo?.anchorTs ?? null;
+  // 切换分片组、切出分片日志或热重 plant 复号（同 key 不同 anchorTs）时重置单片/合并手动选择
+  useEffect(() => {
+    const prev = prevChunkGroupRef.current;
+    const keyChanged = prev.key !== chunkGroupKey;
+    const replanted =
+      !keyChanged &&
+      prev.anchorTs !== null &&
+      activeChunkAnchorTs !== null &&
+      prev.anchorTs !== activeChunkAnchorTs;
+    prevChunkGroupRef.current = {
+      key: chunkGroupKey,
+      anchorTs: keyChanged ? activeChunkAnchorTs : (activeChunkAnchorTs ?? prev.anchorTs),
+    };
+    if (keyChanged || replanted) {
+      setTab((current) => (current === "raw" || current === "merged" ? "auto" : current));
+    }
+  }, [chunkGroupKey, activeChunkAnchorTs]);
+
   const singleJsonPayload = useMemo(
     () => (entry && !chunkHeader ? extractFirstJsonPayload(entry.message) : null),
     [entry?.id, entry?.message, chunkHeader]
   );
 
+  const hasMergedView = activeChunkInfo?.status === "assembled";
   const hasJsonView = Boolean(
-    singleJsonPayload || activeChunkInfo?.status === "ready"
+    singleJsonPayload || (activeChunkInfo?.status === "assembled" && activeChunkInfo.hasJson)
   );
+  const defaultTab: ActiveDetailTab = hasMergedView ? "merged" : "raw";
 
-  // 切换日志行时自动重置 Retrace 结果缓存与失效的 JSON Tab
-  const activeTab: DetailTab =
-    tab === "json" && !hasJsonView
-      ? "raw"
-      : tab === "retrace" && (!entry || retraceEntryId !== entry.id)
-        ? "raw"
-        : tab;
+  // 切换日志行时自动回退失效的 JSON/Retrace Tab；未显式切单片时对已拼齐分片默认展示合并全文
+  const activeTab: ActiveDetailTab =
+    tab === "auto"
+      ? defaultTab
+      : tab === "merged"
+        ? hasMergedView
+          ? "merged"
+          : "raw"
+        : tab === "json"
+          ? hasJsonView
+            ? "json"
+            : defaultTab
+          : tab === "retrace"
+            ? entry && retraceEntryId === entry.id
+              ? "retrace"
+              : defaultTab
+            : "raw";
 
   // 仅在真正切换到 JSON Tab 时才对分片大对象执行缩进序列化
   const formattedChunkJson = useMemo(() => {
-    if (activeTab !== "json" || activeChunkInfo?.status !== "ready") return null;
+    if (
+      activeTab !== "json" ||
+      activeChunkInfo?.status !== "assembled" ||
+      !activeChunkInfo.hasJson
+    ) {
+      return null;
+    }
     try {
-      return JSON.stringify(activeChunkInfo.parsed, null, 2);
+      return JSON.stringify(activeChunkInfo.parsedJson, null, 2);
     } catch {
       return null;
     }
@@ -246,9 +357,13 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
     if (!entry || isRetracing) return;
     const seq = ++retraceSeqRef.current;
     const targetId = entry.id;
+    const sourceText =
+      activeTab !== "raw" && activeChunkInfo?.status === "assembled"
+        ? activeChunkInfo.mergedText
+        : entry.message;
     setIsRetracing(true);
     try {
-      const res = await retraceText(entry.message);
+      const res = await retraceText(sourceText);
       if (!mountedRef.current || retraceSeqRef.current !== seq) return;
       setRetracedText(res);
       setRetraceEntryId(targetId);
@@ -270,11 +385,22 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
   const displayContent =
     !entry
       ? ""
-      : activeTab === "json" && jsonPayload
-        ? jsonPayload
-        : activeTab === "retrace" && retraceEntryId === entry.id && retracedText !== null
-          ? retracedText
-          : entry.message;
+      : activeTab === "merged" && activeChunkInfo?.status === "assembled"
+        ? activeChunkInfo.mergedText
+        : activeTab === "json" && jsonPayload
+          ? jsonPayload
+          : activeTab === "retrace" && retraceEntryId === entry.id && retracedText !== null
+            ? retracedText
+            : entry.message;
+
+  const contentKey = entry
+    ? `${streamKey}:${entry.id}:${activeTab}:${chunkGroupKey ?? ""}`
+    : null;
+  const isTruncated =
+    displayContent.length > MAX_PREVIEW_CHARS && expandedContentKey !== contentKey;
+  const renderedContent = isTruncated
+    ? sliceUtf16Safe(displayContent, MAX_PREVIEW_CHARS)
+    : displayContent;
 
   const handleStackLink = async (rawParen: string, pkgHint?: string) => {
     const res = await openStackLocation(rawParen, externalEditorCmd, projectRoot, pkgHint);
@@ -317,13 +443,34 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
           {!embedded && <span className="crash-drawer-title">{t.detailInspectorTitle}</span>}
           {entry && (
             <div className="crash-filter-tabs">
-              <button
-                type="button"
-                className={`crash-filter-tab ${activeTab === "raw" ? "active" : ""}`}
-                onClick={() => setTab("raw")}
-              >
-                {t.detailTabRaw}
-              </button>
+              {hasMergedView && activeChunkInfo?.status === "assembled" ? (
+                <>
+                  <button
+                    type="button"
+                    className={`crash-filter-tab ${activeTab === "merged" ? "active" : ""}`}
+                    onClick={() => setTab("merged")}
+                  >
+                    {t.detailTabMerged(activeChunkInfo.total)}
+                  </button>
+                  <button
+                    type="button"
+                    className={`crash-filter-tab ${activeTab === "raw" ? "active" : ""}`}
+                    onClick={() => setTab("raw")}
+                  >
+                    {chunkHeader
+                      ? t.detailTabSingleChunk(chunkHeader.index, chunkHeader.total)
+                      : t.detailTabRaw}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className={`crash-filter-tab ${activeTab === "raw" ? "active" : ""}`}
+                  onClick={() => setTab("raw")}
+                >
+                  {t.detailTabRaw}
+                </button>
+              )}
               {hasJsonView && (
                 <button
                   type="button"
@@ -385,9 +532,10 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
             {(entry.packageName || entry.processName) && (
               <span>{t.detailMetaPkg}: {entry.packageName || entry.processName}</span>
             )}
-            {activeChunkInfo?.status === "ready" && (
+            {activeChunkInfo?.status === "assembled" && (
               <span style={{ color: "var(--accent)" }}>
-                {t.detailChunkedBadge(activeChunkInfo.seq, activeChunkInfo.total)}
+                {t.detailChunkedBadge(activeChunkInfo.seq, activeChunkInfo.total)} ·{" "}
+                {formatBytes(activeChunkInfo.totalBytes)}
               </span>
             )}
             {activeChunkInfo?.status === "incomplete" && (
@@ -410,9 +558,28 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
               </span>
             )}
           </div>
-          {/* JSON Tab 跳过堆栈正则链接扫描，避免大 JSON 阻塞主线程 */}
+          {isTruncated && (
+            <div className="detail-truncate-banner">
+              <span>
+                {t.detailTruncatedBanner(
+                  renderedContent.length.toLocaleString(),
+                  displayContent.length.toLocaleString()
+                )}
+              </span>
+              <button
+                type="button"
+                className="detail-truncate-btn"
+                onClick={() => setExpandedContentKey(contentKey)}
+              >
+                {t.detailShowFull}
+              </button>
+            </div>
+          )}
+          {/* JSON Tab 及超大文本跳过堆栈正则链接扫描，避免阻塞主线程 */}
           <pre className="detail-content mono">
-            {activeTab === "json" ? displayContent : renderWithStackLinks(displayContent)}
+            {activeTab === "json" || renderedContent.length > MAX_STACK_LINK_SCAN_CHARS
+              ? renderedContent
+              : renderWithStackLinks(renderedContent)}
           </pre>
         </div>
       )}

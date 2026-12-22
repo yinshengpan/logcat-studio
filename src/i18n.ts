@@ -146,11 +146,16 @@ export const I18N = {
     detailMetaLevel: "Level",
     detailMetaPkg: "Package",
     detailTabRaw: "Raw",
+    detailTabMerged: (total: number) => `Merged (${total})`,
+    detailTabSingleChunk: (index: number, total: number) => `Chunk ${index}/${total}`,
     detailTabRetrace: "Retrace",
     detailChunkedBadge: (seq: number, total: number) => `Reassembled #${seq} (${total} chunks)`,
     detailChunkedIncomplete: (found: number, total: number, missing: string) =>
       `Incomplete chunks (${found}/${total}, missing: ${missing})`,
     detailChunkedTooLarge: "Reassembled payload exceeds 2 MB preview limit",
+    detailTruncatedBanner: (shown: string, total: string) =>
+      `Showing first ${shown} of ${total} chars for smooth preview (Copy copies full text)`,
+    detailShowFull: "Show All",
     detailEmpty: "Select or double-click a log line to inspect full details.",
     prevBookmarkTip: "Previous Bookmark",
     nextBookmarkTip: "Next Bookmark",
@@ -900,11 +905,16 @@ export const I18N = {
     detailMetaLevel: "级别",
     detailMetaPkg: "包名",
     detailTabRaw: "原文",
+    detailTabMerged: (total: number) => `合并 (${total}片)`,
+    detailTabSingleChunk: (index: number, total: number) => `单片 ${index}/${total}`,
     detailTabRetrace: "R8 还原",
     detailChunkedBadge: (seq: number, total: number) => `已拼接 #${seq}（${total} 片）`,
     detailChunkedIncomplete: (found: number, total: number, missing: string) =>
       `分片不完整（已找到 ${found}/${total} 片，缺少：${missing}）`,
     detailChunkedTooLarge: "拼接内容超过 2 MB 预览上限",
+    detailTruncatedBanner: (shown: string, total: string) =>
+      `为保证流畅仅预览前 ${shown} / 共 ${total} 字符（复制按钮将复制全文）`,
+    detailShowFull: "展开全部",
     detailEmpty: "点击或双击任意日志行查看完整详情。",
     prevBookmarkTip: "上一个书签",
     nextBookmarkTip: "下一个书签",
