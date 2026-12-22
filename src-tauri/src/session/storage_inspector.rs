@@ -357,6 +357,30 @@ pub async fn storage_list_app_files(
     })
 }
 
+/// 确保临时快照副本对当前所有者可写（防止 Windows NTFS 只读源文件拷贝后无法重放 `-wal` 或删除目录）。
+fn ensure_owner_writable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mode = meta.permissions().mode();
+            if mode & 0o200 == 0 {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o200));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(path, perms);
+            }
+        }
+    }
+}
+
 /// 将指定本地 SQLite 文件（含同目录 `-wal`/`-shm`）复制到独立临时目录作为只读重放快照。
 fn copy_local_sqlite_to_temp(
     src_db: &Path,
@@ -369,6 +393,7 @@ fn copy_local_sqlite_to_temp(
         .unwrap_or("database.db");
     let dst_db = temp_dir.join(sanitize_storage_filename(file_name));
     std::fs::copy(src_db, &dst_db).map_err(|e| format!("Failed to copy database: {e}"))?;
+    ensure_owner_writable(&dst_db);
     let file_size = std::fs::metadata(&dst_db).map(|m| m.len()).unwrap_or(0);
 
     let mut has_wal = false;
@@ -387,6 +412,7 @@ fn copy_local_sqlite_to_temp(
         }
         let dst_wal = PathBuf::from(format!("{}-wal", dst_db.to_string_lossy()));
         if std::fs::copy(&src_wal, &dst_wal).is_ok() {
+            ensure_owner_writable(&dst_wal);
             has_wal = true;
             wal_size = std::fs::metadata(&dst_wal).map(|m| m.len()).unwrap_or(0);
         }
@@ -883,6 +909,14 @@ pub async fn cleanup_storage_snapshots_async(state: &AppState) {
     }
 }
 
+/// 应用退出时清理应用存储检查器临时根目录 `<ascii_temp>/logcat-studio-storage/`。
+pub fn cleanup_storage_temp_dir_on_exit() {
+    let dir = super::select_ascii_pull_temp_dir().join("logcat-studio-storage");
+    if dir.exists() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -902,5 +936,42 @@ mod tests {
             "list_device_dir_internal future too large: {}",
             std::mem::size_of_val(&fut)
         );
+    }
+
+    /// 验证只读源 `.db` 与 `-wal` 拷贝到临时快照目录后会清除只读属性且可正常删除。
+    #[test]
+    fn test_copy_local_sqlite_clears_readonly() {
+        let root = std::env::temp_dir().join(format!(
+            "logcat_studio_ro_copy_{}_{}",
+            std::process::id(),
+            super::next_temp_seq()
+        ));
+        let src_dir = root.join("src");
+        let dst_dir = root.join("dst");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&src_dir).unwrap();
+
+        let src_db = src_dir.join("test.db");
+        let src_wal = src_dir.join("test.db-wal");
+        std::fs::write(&src_db, b"SQLite format 3\0").unwrap();
+        std::fs::write(&src_wal, b"wal-bytes").unwrap();
+
+        for p in [&src_db, &src_wal] {
+            let mut perms = std::fs::metadata(p).unwrap().permissions();
+            perms.set_readonly(true);
+            std::fs::set_permissions(p, perms).unwrap();
+        }
+
+        let (dst_db, _, has_wal, _) = copy_local_sqlite_to_temp(&src_db, &dst_dir).unwrap();
+        let dst_wal = PathBuf::from(format!("{}-wal", dst_db.to_string_lossy()));
+        assert!(has_wal);
+        assert!(!std::fs::metadata(&dst_db).unwrap().permissions().readonly());
+        assert!(!std::fs::metadata(&dst_wal).unwrap().permissions().readonly());
+
+        // 清理临时目录（Unix/Windows 均先恢复源文件可写位以便完整回收测试目录）
+        ensure_owner_writable(&src_db);
+        ensure_owner_writable(&src_wal);
+        std::fs::remove_dir_all(&dst_dir).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

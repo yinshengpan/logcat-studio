@@ -20,7 +20,7 @@ use session::{
     adb_list_packages, adb_open_app_settings, adb_pull_apk, adb_pull_device_clipboard,
     adb_push_device_clipboard, adb_quick_action, adb_set_dev_toggle,
     adb_uninstall_package, cleanup_explorer_temp_dir_on_exit, cleanup_screen_records_async,
-    cleanup_storage_snapshots_async, clear_stream_buffer,
+    cleanup_storage_snapshots_async, cleanup_storage_temp_dir_on_exit, clear_stream_buffer,
     copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_project_packages, dispose_panes,
     export_pane_logs, find_in_pane, find_index_by_timestamp,
     finish_screen_record, get_autocomplete_suggestions, get_foreground_package,
@@ -158,15 +158,19 @@ async fn open_storage_window(
         .build()
         .map_err(|e| format!("Failed to create storage inspector window: {e}"))?;
 
-    // 独立存储窗口关闭时异步回收临时 SQLite 快照与待消费启动载荷，避免在主 UI 线程同步 remove_dir_all 卡顿
+    // 独立存储窗口关闭时串行化检查并异步回收临时 SQLite 快照与待消费启动载荷，
+    // 防止关闭后瞬间重开窗口时旧销毁回调误清新建窗口的载荷与快照。
     let app_for_close = app.clone();
     win.on_window_event(move |ev| {
         if matches!(ev, tauri::WindowEvent::Destroyed) {
             let app_c = app_for_close.clone();
             tauri::async_runtime::spawn(async move {
                 let st = app_c.state::<AppState>();
-                *st.pending_storage_launch.lock().await = None;
-                cleanup_storage_snapshots_async(&st).await;
+                let _guard = st.storage_window_lock.lock().await;
+                if app_c.get_webview_window("storage").is_none() {
+                    *st.pending_storage_launch.lock().await = None;
+                    cleanup_storage_snapshots_async(&st).await;
+                }
             });
         }
     });
@@ -482,6 +486,7 @@ pub fn run() {
                     .await;
                 });
                 cleanup_explorer_temp_dir_on_exit();
+                cleanup_storage_temp_dir_on_exit();
             }
         });
 }
