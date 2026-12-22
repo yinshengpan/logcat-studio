@@ -113,7 +113,7 @@ interface QueryBarProps {
  * @param props.onDeleteHistory 删除历史回调
  * @param props.onOpenAliasesModal 打开别名配置弹窗回调
  */
-export const QueryBar: React.FC<QueryBarProps> = ({
+export const QueryBar: React.FC<QueryBarProps> = React.memo(({
   paneId,
   t,
   query,
@@ -498,7 +498,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
       <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
         <button
           type="button"
-          tabIndex={-1}
+          tabIndex={0}
           className={`icon-btn ${item.starred ? "active" : ""}`}
           title={t.toggleFavTip}
           aria-label={t.toggleFavTip}
@@ -511,7 +511,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
         </button>
         <button
           type="button"
-          tabIndex={-1}
+          tabIndex={0}
           className="icon-btn"
           title={t.removeTip}
           aria-label={t.removeTip}
@@ -796,19 +796,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
                     textTransform: "uppercase",
                   }}
                 >
-                  {t.quickAll === "全部"
-                    ? {
-                        alias: "别名",
-                        package: "包名",
-                        tag: "TAG",
-                        process: "进程",
-                        level: "级别",
-                        is: "特征",
-                        buffer: "缓冲",
-                        age: "时间",
-                        key: "键",
-                      }[item.kind] ?? item.kind
-                    : item.kind}
+                  {t.acKindLabels[item.kind] ?? item.kind}
                 </span>
                 <span className="mono" style={{ fontSize: 12 }}>
                   {item.label}
@@ -891,7 +879,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
                 <>
                   <button
                     type="button"
-                    tabIndex={-1}
+                    tabIndex={0}
                     className="popup-section-toggle"
                     aria-expanded={!sectionsCollapsed.favorites}
                     onMouseDown={(e) => e.preventDefault()}
@@ -915,7 +903,7 @@ export const QueryBar: React.FC<QueryBarProps> = ({
                 <>
                   <button
                     type="button"
-                    tabIndex={-1}
+                    tabIndex={0}
                     className="popup-section-toggle"
                     aria-expanded={!sectionsCollapsed.recent}
                     onMouseDown={(e) => e.preventDefault()}
@@ -948,4 +936,6 @@ export const QueryBar: React.FC<QueryBarProps> = ({
       )}
     </div>
   );
-};
+});
+
+QueryBar.displayName = "QueryBar";

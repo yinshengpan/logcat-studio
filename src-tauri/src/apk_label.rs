@@ -7,6 +7,11 @@
 //!
 //! 所有切片访问均做严格边界检查，面对畸形/截断输入绝不 panic。
 
+use std::collections::{HashMap, HashSet};
+
+/// 单次 ARSC 资源解析允许的最大类型块遍历步数，防范畸形或环形引用触发指数级递归放大 DoS。
+const MAX_ARSC_RESOLVE_STEPS: usize = 100_000;
+
 /// 从二进制 `AndroidManifest.xml` 提取到的 `<application android:label>`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AxmlLabel {
@@ -437,18 +442,40 @@ pub fn resolve_arsc_string(arsc: &[u8], res_id: u32, prefer_zh: bool) -> Option<
     }
 
     let sp = global_pool?;
-    resolve_arsc_with_index(sp, &packages, res_id, prefer_zh, 0)
+    let mut steps_budget = MAX_ARSC_RESOLVE_STEPS;
+    let mut visited = HashSet::new();
+    let mut cache = HashMap::new();
+    resolve_arsc_with_index(
+        sp,
+        &packages,
+        res_id,
+        prefer_zh,
+        0,
+        &mut steps_budget,
+        &mut visited,
+        &mut cache,
+    )
 }
 
-/// 递归解析 ARSC 字符串或引用（`depth` 上限为 2，防止循环引用）。
+/// 递归解析 ARSC 字符串或引用（`depth` 上限为 2，叠加 `visited` 防环、`steps_budget` 与缓存防指数放大）。
+#[allow(clippy::too_many_arguments)]
 fn resolve_arsc_with_index(
     sp: StringPool<'_>,
     packages: &[&[u8]],
     res_id: u32,
     prefer_zh: bool,
     depth: u8,
+    steps_budget: &mut usize,
+    visited: &mut HashSet<u32>,
+    cache: &mut HashMap<u32, Option<String>>,
 ) -> Option<String> {
-    if depth > 2 {
+    if depth > 2 || *steps_budget == 0 {
+        return None;
+    }
+    if let Some(cached) = cache.get(&res_id) {
+        return cached.clone();
+    }
+    if !visited.insert(res_id) {
         return None;
     }
     let target_pkg_id = res_id >> 24;
@@ -457,7 +484,7 @@ fn resolve_arsc_with_index(
 
     let mut best: Option<(i32, String)> = None;
 
-    for pkg_chunk in packages {
+    'outer: for pkg_chunk in packages {
         let Some(pkg_header) = read_u16(pkg_chunk, 2).map(|v| v as usize) else {
             continue;
         };
@@ -469,6 +496,10 @@ fn resolve_arsc_with_index(
         }
         let mut off = pkg_header;
         while off + 8 <= pkg_chunk.len() {
+            if *steps_budget == 0 {
+                break 'outer;
+            }
+            *steps_budget = steps_budget.saturating_sub(1);
             let Some(ct) = read_u16(pkg_chunk, off) else {
                 break;
             };
@@ -498,9 +529,16 @@ fn resolve_arsc_with_index(
                         // 先完整解析候选字符串（含跨条目引用），避免不可解析的框架引用盖掉可用文本
                         let resolved = match data_type {
                             TYPE_STRING => sp.get(data).filter(|s| !s.trim().is_empty()),
-                            TYPE_REFERENCE => {
-                                resolve_arsc_with_index(sp, packages, data, prefer_zh, depth + 1)
-                            }
+                            TYPE_REFERENCE => resolve_arsc_with_index(
+                                sp,
+                                packages,
+                                data,
+                                prefer_zh,
+                                depth + 1,
+                                steps_budget,
+                                visited,
+                                cache,
+                            ),
                             _ => None,
                         };
                         if let Some(text) = resolved {
@@ -513,7 +551,13 @@ fn resolve_arsc_with_index(
         }
     }
 
-    best.map(|(_, text)| text)
+    visited.remove(&res_id);
+    let result = best.map(|(_, text)| text);
+    // 仅在预算尚未耗尽时缓存结果，避免因预算截断把有效资源误缓存为 None
+    if *steps_budget > 0 {
+        cache.insert(res_id, result.clone());
+    }
+    result
 }
 
 #[cfg(test)]
@@ -713,5 +757,59 @@ mod tests {
             resolve_arsc_string(&arsc_script, 0x7f01_0000, true).as_deref(),
             Some("简体应用")
         );
+    }
+
+    fn build_utf16_pool(strings: &[&str]) -> Vec<u8> {
+        let mut str_bytes = Vec::new();
+        let mut offsets = Vec::new();
+        for s in strings {
+            offsets.push(str_bytes.len() as u32);
+            let units: Vec<u16> = s.encode_utf16().collect();
+            str_bytes.extend_from_slice(&(units.len() as u16).to_le_bytes());
+            for u in units {
+                str_bytes.extend_from_slice(&u.to_le_bytes());
+            }
+            str_bytes.extend_from_slice(&0u16.to_le_bytes());
+        }
+        let header_size = 28usize;
+        let strings_start = header_size + offsets.len() * 4;
+        let total = strings_start + str_bytes.len();
+        let mut out = vec![0u8; header_size];
+        out[0..2].copy_from_slice(&RES_STRING_POOL_TYPE.to_le_bytes());
+        out[2..4].copy_from_slice(&(header_size as u16).to_le_bytes());
+        out[4..8].copy_from_slice(&(total as u32).to_le_bytes());
+        out[8..12].copy_from_slice(&(strings.len() as u32).to_le_bytes());
+        out[16..20].copy_from_slice(&0u32.to_le_bytes()); // UTF-16LE（不设 UTF8 flag）
+        out[20..24].copy_from_slice(&(strings_start as u32).to_le_bytes());
+        for off in offsets {
+            out.extend_from_slice(&off.to_le_bytes());
+        }
+        out.extend_from_slice(&str_bytes);
+        out
+    }
+
+    #[test]
+    fn decodes_utf16_string_pool_and_guards_reference_amplification() {
+        let pool_bytes = build_utf16_pool(&["Logcat Studio 中文"]);
+        let sp = StringPool::parse(&pool_bytes).expect("utf16 pool should parse");
+        assert_eq!(sp.get(0).as_deref(), Some("Logcat Studio 中文"));
+
+        // 构造 400 个全部指向不可解析引用 0x7f01_0000 的自环类型块，验证防环与步数预算迅速收敛
+        let chunks: Vec<Vec<u8>> = (0..400)
+            .map(|_| build_type_chunk(0, [0, 0], [0, 0], 0x7f01_0000, TYPE_REFERENCE, false))
+            .collect();
+        let arsc = build_arsc(&["unused"], &chunks);
+        let pool = StringPool::parse(&arsc[12..]).expect("pool inside arsc");
+        let pkg_off = 12 + read_u32(&arsc, 16).unwrap() as usize;
+        let pkg = &arsc[pkg_off..];
+        let mut budget = MAX_ARSC_RESOLVE_STEPS;
+        let mut visited = HashSet::new();
+        let mut cache = HashMap::new();
+        assert_eq!(
+            resolve_arsc_with_index(pool, &[pkg], 0x7f01_0000, true, 0, &mut budget, &mut visited, &mut cache),
+            None
+        );
+        // 借助 visited 防环，遍历应仅消耗单层 400 步左右而非 400^3
+        assert!(MAX_ARSC_RESOLVE_STEPS - budget <= 500);
     }
 }

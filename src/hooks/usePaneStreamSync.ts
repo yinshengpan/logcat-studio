@@ -107,6 +107,12 @@ export function usePaneStreamSync({
   onStreamResetRef.current = onStreamReset;
   const showPaneToastRef = useRef(showPaneToast);
   showPaneToastRef.current = showPaneToast;
+  const evalResRef = useRef(evalRes);
+  evalResRef.current = evalRes;
+  const paneMinEntryIdRef = useRef(pane.minEntryId);
+  paneMinEntryIdRef.current = pane.minEntryId;
+  const onReportStatsRef = useRef(onReportStats);
+  onReportStatsRef.current = onReportStats;
 
   /** 与 LogViewport 共享的缓存失效键：任一影响行集合或映射关系的条件变化时重置未读计数与前端缓存 */
   const cacheResetKey = useMemo(
@@ -233,7 +239,11 @@ export function usePaneStreamSync({
       .then((key) => {
         if (!cancelled) setStreamKey(key);
       })
-      .catch(() => {});
+      .catch((e) => {
+        if (!cancelled && mountedRef.current) {
+          showPaneToastRef.current(t.toastActionFailed(String(e)));
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -477,8 +487,9 @@ export function usePaneStreamSync({
     clearInflightRef.current = true;
     setUnreadCount(0);
     prevPausedTotalRef.current = null;
+    const latestEval = evalResRef.current;
     const optimisticCleared: QueryEvalResult = {
-      totalBuffered: clearDeviceOnClear ? 0 : evalRes.totalBuffered,
+      totalBuffered: clearDeviceOnClear ? 0 : latestEval.totalBuffered,
       filteredCount: 0,
       firstEntryId: 0,
       frontEvicted: 0,
@@ -487,14 +498,14 @@ export function usePaneStreamSync({
       errorCount: 0,
       warnCount: 0,
       crashCount: 0,
-      bufferBytes: clearDeviceOnClear ? 0 : evalRes.bufferBytes,
+      bufferBytes: clearDeviceOnClear ? 0 : latestEval.bufferBytes,
       markers: [],
-      queryError: evalRes.queryError,
-      queryName: evalRes.queryName,
+      queryError: latestEval.queryError,
+      queryName: latestEval.queryName,
     };
     setEvalRes(optimisticCleared);
     setEvalVersion((v) => v + 1);
-    onReportStats(pane.id, optimisticCleared, capturedStreamKey);
+    onReportStatsRef.current(pane.id, optimisticCleared, capturedStreamKey);
     let didAdvanceMinId = false;
     try {
       const nextId = await clearStreamBuffer({
@@ -510,7 +521,7 @@ export function usePaneStreamSync({
       ) {
         return;
       }
-      didAdvanceMinId = nextId !== pane.minEntryId;
+      didAdvanceMinId = nextId !== paneMinEntryIdRef.current;
       onUpdatePane({
         minEntryId: nextId,
         pausedMaxId: null,

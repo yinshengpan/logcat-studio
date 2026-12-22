@@ -1,8 +1,25 @@
-# Windows 打包脚本：构建 NSIS 安装包并归档绿色便携版 ZIP（含 portable.flag 与内置 platform-tools）
+# Windows packaging script: builds NSIS installer and archives portable ZIP with portable.flag and bundled platform-tools.
+# Kept ASCII-only so Windows PowerShell 5.1 parses cleanly without a UTF-8 BOM.
 $ErrorActionPreference = "Stop"
 
 $RootDir = Resolve-Path (Join-Path $PSScriptRoot "..")
 Set-Location $RootDir
+
+# Fail-fast: validate manifest version alignment and bundled platform-tools before building.
+pnpm version:check
+if ($LASTEXITCODE -ne 0) {
+  throw "pnpm version:check failed with exit code $LASTEXITCODE"
+}
+
+$WinPt = Join-Path $RootDir "src-tauri/resources/platform-tools/windows"
+if (-not (Test-Path $WinPt)) {
+  throw "Missing bundled platform-tools directory: $WinPt"
+}
+foreach ($RequiredFile in @("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll")) {
+  if (-not (Test-Path (Join-Path $WinPt $RequiredFile))) {
+    throw "Missing required platform-tools file: $(Join-Path $WinPt $RequiredFile)"
+  }
+}
 
 $ReleasesDir = Join-Path $RootDir "releases"
 $ReleaseOut = Join-Path $RootDir "src-tauri/target/release"
@@ -30,23 +47,15 @@ $NsisInstallers | ForEach-Object {
   Write-Host "Archived NSIS: $(Join-Path $ReleasesDir $_.Name)"
 }
 
-# 生成绿色便携版 ZIP
+# Build portable ZIP archive.
 if (Test-Path $PortableStage) {
   Remove-Item $PortableStage -Recurse -Force
 }
 New-Item -ItemType Directory -Path $PortableStage -Force | Out-Null
 Copy-Item (Join-Path $ReleaseOut "logcat-studio.exe") -Destination $PortableStage -Force
 New-Item -ItemType File -Path (Join-Path $PortableStage "portable.flag") -Force | Out-Null
-$WinPt = Join-Path $RootDir "src-tauri/resources/platform-tools/windows"
-if (-not (Test-Path $WinPt)) {
-  throw "Missing bundled platform-tools directory: $WinPt"
-}
-foreach ($RequiredFile in @("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll")) {
-  if (-not (Test-Path (Join-Path $WinPt $RequiredFile))) {
-    throw "Missing required platform-tools file: $(Join-Path $WinPt $RequiredFile)"
-  }
-}
 Copy-Item $WinPt -Destination (Join-Path $PortableStage "platform-tools") -Recurse -Force
+
 $Arch = "x64"
 if ($NsisInstallers[0].Name -match "_([^_]+)-setup\.exe$") {
   $Arch = $Matches[1]

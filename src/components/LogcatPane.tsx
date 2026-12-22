@@ -545,21 +545,29 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     }
   };
 
-  // 实时流定时（每 3.5 秒）拉取当前流的 Tag/包名/进程名自动补全候选词；静态离线文件仅拉取一次
+  // 实时流定时（每 3.5 秒）拉取当前流的 Tag/包名/进程名自动补全候选词；暂停或离线时停止轮询且做浅比较防无效重渲染
   useEffect(() => {
     if (!streamKey) return;
     let cancelled = false;
+    const eqArr = (a: string[], b: string[]) =>
+      a.length === b.length && a.every((v, i) => v === b[i]);
     const fetchSug = () => {
       getAutocompleteSuggestions(streamKey)
         .then((sug) => {
           if (cancelled) return;
-          setSuggestions(sug);
+          setSuggestions((prev) =>
+            eqArr(prev.tags, sug.tags) &&
+            eqArr(prev.packages, sug.packages) &&
+            eqArr(prev.processes, sug.processes)
+              ? prev
+              : sug
+          );
           onSuggestionsUpdated(sug.packages);
         })
         .catch(() => {});
     };
     fetchSug();
-    if (streamKey.startsWith("offline://")) {
+    if (streamKey.startsWith("offline://") || pane.isPaused || !isLiveDeviceOnline) {
       return () => {
         cancelled = true;
       };
@@ -569,7 +577,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [streamKey]);
+  }, [streamKey, pane.isPaused, isLiveDeviceOnline]);
 
   // 汇总面板打开时仅在崩溃数量、过滤条件或淘汰发生（evictTick）时刷新崩溃/ANR 列表
   const crashRefreshKey = `${bottomTab}|${streamKey}|${pane.id}|${cacheResetKey}|${evalRes.crashCount}|${evictTick}`;
@@ -731,15 +739,21 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     setShowIoMenu(false);
     if (!streamKey) return;
     const ext = format === "logcat" ? "logcat" : "txt";
-    const filePath = await saveDialog({
-      defaultPath: `logcat-${Date.now()}.${ext}`,
-      filters: [
-        {
-          name: format === "logcat" ? "Android Studio Logcat" : "Plain Text",
-          extensions: [ext],
-        },
-      ],
-    });
+    let filePath: string | null;
+    try {
+      filePath = await saveDialog({
+        defaultPath: `logcat-${Date.now()}.${ext}`,
+        filters: [
+          {
+            name: format === "logcat" ? "Android Studio Logcat" : "Plain Text",
+            extensions: [ext],
+          },
+        ],
+      });
+    } catch (e) {
+      showPaneToast(t.toastActionFailed(`${t.errPrefixExport}: ${e}`));
+      return;
+    }
     if (!filePath) return;
     try {
       const count = await exportPaneLogs({
@@ -758,10 +772,16 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   /** 导入外部 `.logcat` / `.json` / `.txt` / `.log` 日志文件作为离线设备流并切换当前窗格 */
   const handleImport = useCallback(async () => {
     setShowIoMenu(false);
-    const picked = await openDialog({
-      multiple: false,
-      filters: [{ name: "Logcat Files", extensions: ["logcat", "json", "txt", "log"] }],
-    });
+    let picked: string | string[] | null;
+    try {
+      picked = await openDialog({
+        multiple: false,
+        filters: [{ name: "Logcat Files", extensions: ["logcat", "json", "txt", "log"] }],
+      });
+    } catch (e) {
+      showPaneToast(t.toastActionFailed(`${t.errPrefixImport}: ${e}`));
+      return;
+    }
     if (typeof picked !== "string") return;
     try {
       const [, serial, filterHint] = await importLogcatFile(picked);
@@ -1319,13 +1339,17 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                     className="popup-item"
                     onClick={async () => {
                       setShowMappingMenu(false);
-                      const picked = await openDialog({
-                        multiple: false,
-                        title: t.selectMappingDialogTitle,
-                        filters: [{ name: "Mapping", extensions: ["txt", "map"] }],
-                      });
-                      if (typeof picked === "string") {
-                        onChangeMappingPath(picked);
+                      try {
+                        const picked = await openDialog({
+                          multiple: false,
+                          title: t.selectMappingDialogTitle,
+                          filters: [{ name: "Mapping", extensions: ["txt", "map"] }],
+                        });
+                        if (typeof picked === "string") {
+                          onChangeMappingPath(picked);
+                        }
+                      } catch (e) {
+                        showPaneToast(t.toastActionFailed(String(e)));
                       }
                     }}
                   >

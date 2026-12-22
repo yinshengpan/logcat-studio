@@ -8,8 +8,8 @@
 
 use flate2::{Decompress, FlushDecompress, Status};
 use k256::ecdh::diffie_hellman;
-use k256::elliptic_curve::zeroize::Zeroizing;
 use k256::{PublicKey, SecretKey};
+use zeroize::Zeroizing;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -189,7 +189,7 @@ fn tea_decrypt(data: &[u8], key: &[u32; 4]) -> Vec<u8> {
 }
 
 /// 使用 `FlushDecompress::Sync` 流式解压 Mars raw deflate 数据，兼容不含 `BFINAL=1` 终止块的 `Z_SYNC_FLUSH` 流。
-fn decompress_raw_deflate(input: &[u8]) -> Result<Vec<u8>, String> {
+fn decompress_raw_deflate(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
     if input.is_empty() {
         return Ok(Vec::new());
     }
@@ -199,7 +199,8 @@ fn decompress_raw_deflate(input: &[u8]) -> Result<Vec<u8>, String> {
         input
             .len()
             .saturating_mul(4)
-            .clamp(1024, 16 * 1024 * 1024),
+            .clamp(1024, 16 * 1024 * 1024)
+            .min(max_bytes.max(1)),
     );
     let mut scratch = vec![0u8; 32 * 1024];
     let mut in_pos = 0usize;
@@ -214,7 +215,7 @@ fn decompress_raw_deflate(input: &[u8]) -> Result<Vec<u8>, String> {
         let produced = (decomp.total_out() - prev_out) as usize;
         in_pos += consumed;
         if produced > 0 {
-            if out.len().saturating_add(produced) > MAX_DECODED_BYTES_PER_FILE {
+            if out.len().saturating_add(produced) > max_bytes {
                 return Err("Decoded block exceeded maximum allowed size (256 MB)".to_string());
             }
             out.extend_from_slice(&scratch[..produced]);
@@ -240,7 +241,7 @@ fn decompress_raw_deflate(input: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// 解压 Zstandard 帧；若已成功输出部分明文但尾帧未封闭（常见于异步截断块），允许宽容返回已解出数据。
-fn decompress_zstd(input: &[u8]) -> Result<Vec<u8>, String> {
+fn decompress_zstd(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
     if input.is_empty() {
         return Ok(Vec::new());
     }
@@ -251,14 +252,15 @@ fn decompress_zstd(input: &[u8]) -> Result<Vec<u8>, String> {
         input
             .len()
             .saturating_mul(4)
-            .clamp(1024, 16 * 1024 * 1024),
+            .clamp(1024, 16 * 1024 * 1024)
+            .min(max_bytes.max(1)),
     );
     let mut buf = [0u8; 16 * 1024];
     loop {
         match decoder.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                if out.len().saturating_add(n) > MAX_DECODED_BYTES_PER_FILE {
+                if out.len().saturating_add(n) > max_bytes {
                     return Err("Decoded zstd block exceeded maximum allowed size (256 MB)".to_string());
                 }
                 out.extend_from_slice(&buf[..n]);
@@ -271,7 +273,7 @@ fn decompress_zstd(input: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// 解码 `MAGIC_COMPRESS_START1`（0x05）分块长度前缀的 raw deflate 负载。
-fn decompress_chunked_raw_deflate(payload: &[u8]) -> Result<Vec<u8>, String> {
+fn decompress_chunked_raw_deflate(payload: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
     let mut combined = Vec::with_capacity(payload.len());
     let mut pos = 0usize;
     while pos + 2 <= payload.len() {
@@ -283,7 +285,7 @@ fn decompress_chunked_raw_deflate(payload: &[u8]) -> Result<Vec<u8>, String> {
         combined.extend_from_slice(&payload[pos..pos + chunk_len]);
         pos += chunk_len;
     }
-    decompress_raw_deflate(&combined)
+    decompress_raw_deflate(&combined, max_bytes)
 }
 
 /// 递归校验 `buf[offset..]` 是否满足连续 `count` 个合法 Mars Xlog 日志块结构。
@@ -443,15 +445,19 @@ pub fn decode_xlog_bytes_cancellable(
             last_seq = seq;
         }
 
-        let decoded_res: Result<Vec<u8>, String> = match magic {
+        let remaining_budget = MAX_DECODED_BYTES_PER_FILE.saturating_sub(out.len());
+        // 使用局部闭包隔离单块内的 `?`，确保单块公钥头损坏或解压失败仅计入 failed_blocks 并继续恢复后续块
+        let decoded_res: Result<Vec<u8>, String> = (|| match magic {
             MAGIC_NO_COMPRESS_START
             | MAGIC_NO_COMPRESS_START1
             | MAGIC_NO_COMPRESS_NO_CRYPT_START
             | MAGIC_SYNC_ZSTD_START
             | MAGIC_SYNC_NO_CRYPT_ZSTD_START => Ok(payload.to_vec()),
-            MAGIC_COMPRESS_START | MAGIC_COMPRESS_NO_CRYPT_START => decompress_raw_deflate(payload),
-            MAGIC_COMPRESS_START1 => decompress_chunked_raw_deflate(payload),
-            MAGIC_ASYNC_NO_CRYPT_ZSTD_START => decompress_zstd(payload),
+            MAGIC_COMPRESS_START | MAGIC_COMPRESS_NO_CRYPT_START => {
+                decompress_raw_deflate(payload, remaining_budget)
+            }
+            MAGIC_COMPRESS_START1 => decompress_chunked_raw_deflate(payload, remaining_budget),
+            MAGIC_ASYNC_NO_CRYPT_ZSTD_START => decompress_zstd(payload, remaining_budget),
             MAGIC_COMPRESS_START2 => {
                 let sk = secret_key.ok_or_else(|| {
                     "Encrypted xlog block detected (0x07). Please select an App profile with a valid private key."
@@ -459,7 +465,7 @@ pub fn decode_xlog_bytes_cancellable(
                 })?;
                 let tea_key = ecdh_tea_key(sk, &buf[offset + 9..offset + 73])?;
                 let decrypted = tea_decrypt(payload, &tea_key);
-                decompress_raw_deflate(&decrypted)
+                decompress_raw_deflate(&decrypted, remaining_budget)
             }
             MAGIC_ASYNC_ZSTD_START => {
                 let sk = secret_key.ok_or_else(|| {
@@ -468,10 +474,10 @@ pub fn decode_xlog_bytes_cancellable(
                 })?;
                 let tea_key = ecdh_tea_key(sk, &buf[offset + 9..offset + 73])?;
                 let decrypted = tea_decrypt(payload, &tea_key);
-                decompress_zstd(&decrypted)
+                decompress_zstd(&decrypted, remaining_budget)
             }
             _ => Ok(Vec::new()),
-        };
+        })();
 
         match decoded_res {
             Ok(bytes) => {
@@ -836,14 +842,12 @@ pub async fn decode_xlog_files(
                     file_name,
                 },
             );
-            let meta = fs::metadata(&src).map_err(|e| format!("Failed to stat source file: {e}"))?;
-            if !meta.is_file() {
-                return Err("Source xlog path is not a regular file".to_string());
-            }
-            if meta.len() > MAX_XLOG_SOURCE_FILE_BYTES {
-                return Err("Source xlog file is too large (> 256 MB)".to_string());
-            }
-            let raw = fs::read(&src).map_err(|e| format!("Failed to read source file: {e}"))?;
+            let raw = crate::logcat_io::read_regular_file_bounded(
+                &src,
+                MAX_XLOG_SOURCE_FILE_BYTES,
+                "Source xlog file is too large (> 256 MB)",
+            )
+            .map_err(|e| format!("Failed to read source file: {e}"))?;
             let decoded = match decode_xlog_bytes_cancellable(
                 &raw,
                 secret_key.as_ref(),
@@ -944,14 +948,12 @@ pub async fn decode_xlog_files(
             };
 
             let res = (|| -> Result<(String, usize), String> {
-                let meta = fs::metadata(file_path).map_err(|e| format!("Stat failed: {e}"))?;
-                if !meta.is_file() {
-                    return Err("Not a regular file".to_string());
-                }
-                if meta.len() > MAX_XLOG_SOURCE_FILE_BYTES {
-                    return Err("Source xlog file is too large (> 256 MB)".to_string());
-                }
-                let raw = fs::read(file_path).map_err(|e| format!("Read failed: {e}"))?;
+                let raw = crate::logcat_io::read_regular_file_bounded(
+                    file_path,
+                    MAX_XLOG_SOURCE_FILE_BYTES,
+                    "Source xlog file is too large (> 256 MB)",
+                )
+                .map_err(|e| format!("Read failed: {e}"))?;
                 let decoded = decode_xlog_bytes_cancellable(
                     &raw,
                     secret_key.as_ref(),
@@ -1392,5 +1394,30 @@ mod tests {
         assert!(push_diagnostic_line(&mut out, format_args!("hello"), 16).is_ok());
         assert!(push_diagnostic_line(&mut out, format_args!("123456789012"), 16).is_err());
         assert!(push_diagnostic_line(&mut out, format_args!("x"), 16).is_err());
+    }
+
+    /// 回归测试：单个加密块公钥头损坏时应记录 failed_blocks 并继续恢复后续正常日志块；无私钥仍早退报错。
+    #[test]
+    fn test_corrupt_ecdh_pubkey_recovers_subsequent_block() {
+        let server_sk = SecretKey::from_slice(&[7u8; 32]).unwrap();
+        let bad_pub64 = [0xFFu8; 64]; // 非法 secp256k1 点
+        let mut stream = wrap_block(MAGIC_COMPRESS_START2, 1, &bad_pub64, b"12345678");
+        stream.extend_from_slice(&wrap_block(
+            MAGIC_NO_COMPRESS_START1,
+            2,
+            &[0u8; 64],
+            b"recovered line\n",
+        ));
+
+        // 无私钥时遇到加密块仍需明确报错早退
+        let err = decode_xlog_bytes(&stream, None).unwrap_err();
+        assert!(err.contains("private key"));
+
+        // 有私钥时第 1 块容错计入 failed_blocks，第 2 块正常恢复
+        let decoded = decode_xlog_bytes_cancellable(&stream, Some(&server_sk), None).unwrap();
+        assert_eq!(decoded.failed_blocks, 1);
+        let text = String::from_utf8_lossy(&decoded.bytes);
+        assert!(text.contains("decode error at seq 1"));
+        assert!(text.contains("recovered line"));
     }
 }

@@ -37,6 +37,8 @@
   --accent: #3574f0;
   --accent-hover: #4682fa;
   --accent-soft: rgba(53, 116, 240, 0.18);
+  --accent-border-soft: rgba(53, 116, 240, 0.45);
+  --warn-soft: rgba(226, 168, 59, 0.16);
 
   --syn-key: #cf8e6d;
   --syn-mod: #cc7832;
@@ -95,6 +97,8 @@
   --accent: #3574f0;
   --accent-hover: #2963d9;
   --accent-soft: rgba(53, 116, 240, 0.12);
+  --accent-border-soft: rgba(53, 116, 240, 0.4);
+  --warn-soft: rgba(178, 107, 0, 0.12);
 
   --syn-key: #9c4a1a;
   --syn-mod: #b35c00;

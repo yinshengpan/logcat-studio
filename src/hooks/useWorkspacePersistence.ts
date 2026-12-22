@@ -290,8 +290,11 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
     }
     if (!path) return;
     try {
-      // 导出时同步剥离本机敏感路径与外部命令模板，与导入白名单保持对称
-      const exportSettings: Partial<AppSettings> = { ...settings };
+      // 导出时同步剥离本机敏感路径与外部命令模板，与导入白名单保持对称；显式导出 keymap 以便还原全默认状态
+      const exportSettings: Partial<AppSettings> = {
+        ...settings,
+        keymap: settings.keymap ?? {},
+      };
       for (const k of SENSITIVE_SETTING_KEYS) {
         delete exportSettings[k];
       }
@@ -315,16 +318,32 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
   };
 
   const handleImportConfig = async () => {
-    const picked = await openDialog({
-      multiple: false,
-      filters: [{ name: "JSON Config", extensions: ["json"] }],
-    });
+    let picked: string | string[] | null;
+    try {
+      picked = await openDialog({
+        multiple: false,
+        filters: [{ name: "JSON Config", extensions: ["json"] }],
+      });
+    } catch (e) {
+      showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+      return;
+    }
     if (typeof picked !== "string") return;
     try {
       const raw = await readTextFile(picked);
       const parsed = sanitizeImportedConfig(JSON.parse(raw));
       if (parsed.settings) {
-        setSettings((prev) => ({ ...prev, ...parsed.settings }));
+        const importedSettings = parsed.settings;
+        setSettings((prev) => {
+          const next: AppSettings = { ...prev, ...importedSettings };
+          if (
+            "keymap" in importedSettings &&
+            Object.keys(importedSettings.keymap ?? {}).length === 0
+          ) {
+            delete next.keymap;
+          }
+          return next;
+        });
       }
       if (parsed.aliases) {
         setAliases((prev) => ({ ...prev, ...parsed.aliases }));

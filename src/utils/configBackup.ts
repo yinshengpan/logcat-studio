@@ -13,21 +13,19 @@ import {
   PackageAliases,
   ShortcutActionId,
 } from "../types";
+import { isValidAliasName } from "./aliases";
 import { dedupeFoldRules } from "./foldRules";
-import { normalizeShortcutString, SHORTCUT_ACTION_IDS } from "./keymap";
+import {
+  DEFAULT_KEYMAP,
+  findShortcutConflict,
+  normalizeShortcutString,
+  SHORTCUT_ACTION_IDS,
+} from "./keymap";
 
 const LOG_LEVELS: LogLevel[] = ["VERBOSE", "DEBUG", "INFO", "WARN", "ERROR", "ASSERT"];
 const VALID_BUFFERS = new Set(["main", "system", "crash", "events", "radio"]);
 const VALID_RULE_KINDS = new Set(["tag", "message_contains", "regex"]);
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
-const FORBIDDEN_ALIAS_KEYS = new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-  "toString",
-  "valueOf",
-  "hasOwnProperty",
-]);
 
 /** 涉及本机环境路径或可执行命令模板的敏感设置字段，导出与导入均统一剥离 */
 export const SENSITIVE_SETTING_KEYS = [
@@ -153,16 +151,23 @@ export function sanitizeImportedConfig(raw: unknown): SanitizedConfigImport {
     if (isRecord(s.keymap)) {
       const validIds = new Set<string>(SHORTCUT_ACTION_IDS);
       const cleanKeymap: KeymapOverrides = {};
+      const effective: Record<ShortcutActionId, string> = { ...DEFAULT_KEYMAP };
       for (const [k, v] of Object.entries(s.keymap)) {
         if (!validIds.has(k) || typeof v !== "string") continue;
+        const actionId = k as ShortcutActionId;
         const normalized = normalizeShortcutString(v);
-        if (normalized !== null) {
-          cleanKeymap[k as ShortcutActionId] = normalized;
+        if (normalized === null) continue;
+        // 仅接纳与当前已生效键位（含默认值及前序导入项）不冲突的快捷键绑定
+        if (normalized !== "" && findShortcutConflict(effective, actionId, normalized, false)) {
+          continue;
+        }
+        effective[actionId] = normalized;
+        if (normalized !== DEFAULT_KEYMAP[actionId]) {
+          cleanKeymap[actionId] = normalized;
         }
       }
-      if (Object.keys(cleanKeymap).length > 0) {
-        clean.keymap = cleanKeymap;
-      }
+      // 显式保留 keymap 字段（含空对象 {}），确保导入全默认配置时能清除本机旧自定义覆写
+      clean.keymap = cleanKeymap;
     }
 
     if (Object.keys(clean).length > 0) {
@@ -173,7 +178,7 @@ export function sanitizeImportedConfig(raw: unknown): SanitizedConfigImport {
   if (isRecord(raw.aliases)) {
     const cleanAliases: PackageAliases = {};
     for (const [k, v] of Object.entries(raw.aliases)) {
-      if (FORBIDDEN_ALIAS_KEYS.has(k) || !/^[a-zA-Z0-9_-]+$/.test(k) || !Array.isArray(v)) continue;
+      if (!isValidAliasName(k) || !Array.isArray(v)) continue;
       cleanAliases[k] = v.filter((p): p is string => typeof p === "string" && p.trim().length > 0);
     }
     if (Object.keys(cleanAliases).length > 0) {

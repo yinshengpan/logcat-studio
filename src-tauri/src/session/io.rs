@@ -27,12 +27,12 @@ pub async fn export_pane_logs(
     let Some(store_arc) = store_opt else {
         return Err("Stream not active".to_string());
     };
-    // 先从窗格缓存拷贝 ID 列表与查询字符串后立即释放锁，避免与 stream 锁形成嵌套锁定
+    // 先从窗格独立缓存拷贝 ID 列表与查询字符串后立即释放锁，避免与 stream 锁形成嵌套锁定
     let (ids, query_str) = {
-        let caches = state.pane_caches.lock().await;
-        let Some(c) = caches.get(&pane_id) else {
+        let Some(cache_arc) = state.get_pane_cache(&pane_id).await else {
             return Err("Pane cache not ready".to_string());
         };
+        let c = cache_arc.lock().await;
         if c.stream_key != stream_key {
             return Err("Pane stream mismatch".to_string());
         }
@@ -226,8 +226,19 @@ pub async fn remove_offline_device(
     state.streams.lock().await.remove(&serial);
     state.offline_devices.lock().await.retain(|d| d.serial != serial);
     {
-        let mut caches = state.pane_caches.lock().await;
-        caches.retain(|_, c| c.stream_key != serial);
+        let snapshot = state.snapshot_all_pane_caches().await;
+        let mut remove_ids = Vec::new();
+        for (pid, cache_arc) in snapshot {
+            if cache_arc.lock().await.stream_key == serial {
+                remove_ids.push(pid);
+            }
+        }
+        if !remove_ids.is_empty() {
+            let mut caches = state.pane_caches.lock().await;
+            for pid in remove_ids {
+                caches.remove(&pid);
+            }
+        }
     }
     let devs = list_connected_devices_inner(&state).await;
     let _ = app.emit("devices-changed", &devs);

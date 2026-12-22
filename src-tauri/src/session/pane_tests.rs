@@ -328,3 +328,56 @@ fn compile_fold_rules_deduplicates_matching_entries_and_preserves_regex_case() {
     let compiled = compile_fold_rules(&rules);
     assert_eq!(compiled.len(), 4);
 }
+
+#[test]
+fn age_filter_rebuilds_when_window_expires_and_timestamp_search_handles_disorder() {
+    let mut store = StreamStore::new("s".into(), false, 1024 * 1024);
+    let mut e1 = entry(1);
+    e1.tag = "T1".into();
+    e1.message = "old".into();
+    e1.timestamp_sec = 1000;
+    let mut e2 = entry(2);
+    e2.tag = "T2".into();
+    e2.message = "recent".into();
+    e2.timestamp_sec = 1050;
+    store.push_entry(e1);
+    store.push_entry(e2);
+
+    let mut cache = PaneCache::default();
+    let r1 = evaluate_pane(
+        &mut cache,
+        &store,
+        &PackageAliasMap::new(),
+        0,
+        1060,
+        "s".into(),
+        "age:30s".into(),
+        false,
+        0,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(r1.filtered_count, 1);
+    // 推进当前时间至 1090s，原 recent 条目也过期，纯正向 `age:` 走前缀淘汰增量路径（front_evicted == 1）
+    let r2 = evaluate_pane(
+        &mut cache,
+        &store,
+        &PackageAliasMap::new(),
+        0,
+        1090,
+        "s".into(),
+        "age:30s".into(),
+        false,
+        0,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(r2.filtered_count, 0);
+    assert_eq!(r2.front_evicted, 1);
+
+    // 验证乱序时间戳（如混入旧 crash 缓冲区或 NTP 回拨）仍能精确定位最近邻
+    let disordered = [500i128, 600, 100, 520, 700];
+    assert_eq!(find_closest_slot_index(disordered.len(), 105, |i| disordered[i]), 2);
+}

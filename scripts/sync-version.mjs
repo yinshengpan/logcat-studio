@@ -60,8 +60,8 @@ export function replaceCargoTomlVersion(content, nextVersion) {
       inPackage = trimmed === "[package]";
       continue;
     }
-    if (inPackage && /^version\s*=\s*"[^"]+"/.test(lines[i])) {
-      lines[i] = lines[i].replace(/^(version\s*=\s*")[^"]+(")/, `$1${nextVersion}$2`);
+    if (inPackage && /^version\s*=\s*"[^"]+"/.test(trimmed)) {
+      lines[i] = lines[i].replace(/^(\s*version\s*=\s*")[^"]+(")/, `$1${nextVersion}$2`);
       replaced = true;
       break;
     }
@@ -169,21 +169,6 @@ export function extractVersionsFromRepo(rootDir = REPO_ROOT) {
 }
 
 /**
- * 幂等写入单个文件版本：内容未变化时不触碰磁盘。
- * @param {string} filePath 文件绝对路径
- * @param {(content: string, nextVersion: string) => string} replacer 文本替换函数
- * @param {string} nextVersion 目标版本号
- * @returns {boolean} 是否实际写入了文件
- */
-function writeIfChanged(filePath, replacer, nextVersion) {
-  const before = fs.readFileSync(filePath, "utf8");
-  const after = replacer(before, nextVersion);
-  if (before === after) return false;
-  fs.writeFileSync(filePath, after, "utf8");
-  return true;
-}
-
-/**
  * 命令行入口。
  */
 function main() {
@@ -238,11 +223,19 @@ function main() {
     { rel: "src-tauri/Cargo.lock", replacer: replaceCargoLockVersion },
   ];
 
-  const changed = [];
-  for (const t of targets) {
+  // 先在内存中完成全部 4 个文件的替换校验，避免中途抛错导致部分清单已改写
+  const planned = targets.map((t) => {
     const full = path.join(REPO_ROOT, t.rel);
-    if (writeIfChanged(full, t.replacer, targetVersion)) {
-      changed.push(t.rel);
+    const before = fs.readFileSync(full, "utf8");
+    const after = t.replacer(before, targetVersion);
+    return { rel: t.rel, full, before, after };
+  });
+
+  const changed = [];
+  for (const item of planned) {
+    if (item.before !== item.after) {
+      fs.writeFileSync(item.full, item.after, "utf8");
+      changed.push(item.rel);
     }
   }
 

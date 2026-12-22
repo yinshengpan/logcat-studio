@@ -515,7 +515,7 @@ async fn finalize_device_recording(
     }
 }
 
-const ADB_SYNC_TIMEOUT: Duration = Duration::from_millis(800);
+const ADB_SYNC_TIMEOUT: Duration = Duration::from_millis(400);
 const ADB_SYNC_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// 同步执行无输出的 ADB 命令（仅用于应用退出清理阶段，避免依赖异步运行时），超时后强制终止子进程。
@@ -1238,8 +1238,8 @@ mod tests {
             let elapsed = start.elapsed();
             assert!(!ok);
             assert!(
-                elapsed >= Duration::from_millis(750) && elapsed < Duration::from_secs(3),
-                "expected ~800ms timeout, got {elapsed:?}"
+                elapsed >= Duration::from_millis(350) && elapsed < Duration::from_secs(3),
+                "expected ~400ms timeout, got {elapsed:?}"
             );
         }
 
@@ -1253,8 +1253,8 @@ mod tests {
             let elapsed = start.elapsed();
             assert!(!ok);
             assert!(
-                elapsed >= Duration::from_millis(750) && elapsed < Duration::from_secs(3),
-                "expected ~800ms timeout, got {elapsed:?}"
+                elapsed >= Duration::from_millis(350) && elapsed < Duration::from_secs(3),
+                "expected ~400ms timeout, got {elapsed:?}"
             );
         }
     }

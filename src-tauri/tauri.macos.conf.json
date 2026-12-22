@@ -1,5 +1,6 @@
 {
   "bundle": {
+    "targets": ["app", "dmg"],
     "resources": {
       "resources/platform-tools/macos/": "platform-tools/"
     }

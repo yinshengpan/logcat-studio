@@ -8,10 +8,10 @@ use super::device_explorer::{
 };
 use super::*;
 use crate::storage::{
-    exec_readonly_sqlite_sql_with_interrupt, inspect_sqlite_db, parse_datastore_bytes,
-    parse_shared_prefs_xml, query_sqlite_table, validate_sqlite_magic, AppStorageCatalog,
-    KvFileContent, SqliteQueryResult, SqliteSnapshotInfo, StorageFileEntry, StorageKind,
-    MAX_KV_FILE_BYTES, MAX_SQLITE_FILE_BYTES,
+    exec_readonly_sqlite_sql_with_interrupt, inspect_sqlite_db_with_interrupt,
+    parse_datastore_bytes, parse_shared_prefs_xml, query_sqlite_table_with_interrupt,
+    validate_sqlite_magic, AppStorageCatalog, KvFileContent, SqliteQueryResult,
+    SqliteSnapshotInfo, StorageFileEntry, StorageKind, MAX_KV_FILE_BYTES, MAX_SQLITE_FILE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -422,6 +422,58 @@ fn copy_local_sqlite_to_temp(
 }
 
 /// 拉取或打开 SQLite 数据库快照（设备端自动连带拉取 `-wal` / `-shm`，本地文件优先严格只读直开）。
+/// 返回当前进程专属的应用存储检查器临时根目录，避免多实例退出互删与公共目录竞态。
+fn storage_temp_root() -> PathBuf {
+    super::select_ascii_pull_temp_dir().join(format!("logcat-studio-storage-{}", std::process::id()))
+}
+
+/// 在 Unix 平台上收紧临时目录权限为 `0o700`，保护包含敏感登录态的 SQLite / KV 副本。
+fn create_private_dir_sync(path: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|e| format!("Failed to create temp dir: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+/// 判断远端错误文案是否明确表示目标文件不存在（用于区分缺失 `-wal` 与真实传输/超限故障）。
+fn is_remote_missing_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("no such file")
+        || lower.contains("does not exist")
+        || lower.contains("not found")
+        || lower.contains("cannot stat")
+}
+
+/// 在阻塞线程池执行带 `InterruptHandle` 的 SQLite 操作，并在超时（12s）后可靠发送中断信号。
+async fn run_sqlite_with_interrupt<T, F>(
+    timeout_label: &'static str,
+    task: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(Box<dyn FnOnce(rusqlite::InterruptHandle) + Send>) -> Result<T, String> + Send + 'static,
+{
+    let (tx, mut rx) = tokio::sync::oneshot::channel::<rusqlite::InterruptHandle>();
+    let mut handle = tokio::task::spawn_blocking(move || {
+        task(Box::new(move |ih| {
+            let _ = tx.send(ih);
+        }))
+    });
+    match tokio::time::timeout(Duration::from_secs(12), &mut handle).await {
+        Ok(join_res) => join_res.map_err(|e| format!("SQLite task failed: {e}"))?,
+        Err(_) => {
+            if let Ok(ih) = rx.try_recv() {
+                ih.interrupt();
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(500), handle).await;
+            Err(format!("{timeout_label} timed out after 12s and was interrupted"))
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn storage_open_sqlite(
     state: tauri::State<'_, AppState>,
@@ -444,12 +496,11 @@ pub async fn storage_open_sqlite(
             }
             let display_name = extract_display_name(&remote_path);
             let safe_name = sanitize_storage_filename(&display_name);
-            let temp_dir = super::select_ascii_pull_temp_dir()
-                .join("logcat-studio-storage")
-                .join(&snapshot_id);
-            tokio::fs::create_dir_all(&temp_dir)
+            let temp_dir = storage_temp_root().join(&snapshot_id);
+            let td_mk = temp_dir.clone();
+            tokio::task::spawn_blocking(move || create_private_dir_sync(&td_mk))
                 .await
-                .map_err(|e| format!("Failed to create snapshot dir: {e}"))?;
+                .map_err(|e| format!("Failed to create snapshot dir: {e}"))??;
             let local_db = temp_dir.join(&safe_name);
             let local_wal = PathBuf::from(format!("{}-wal", local_db.to_string_lossy()));
             let remote_wal = format!("{remote_path}-wal");
@@ -478,7 +529,8 @@ pub async fn storage_open_sqlite(
                 }
 
                 // 伴随拉取 WAL（省略 -shm，避免与先拉取的 -wal 不一致，让本机 SQLite 自动重建）
-                let has_wal = pull_device_file_to_path_internal(
+                // 仅在远端确实不存在 -wal 时视为无 WAL；超时/超限/权限拒绝等真实错误直接上报以免展示陈旧数据
+                let has_wal = match pull_device_file_to_path_internal(
                     &state,
                     &serial,
                     &remote_wal,
@@ -487,7 +539,19 @@ pub async fn storage_open_sqlite(
                     MAX_SQLITE_FILE_BYTES,
                 )
                 .await
-                .is_ok();
+                {
+                    Ok(()) => true,
+                    Err(wal_err) if is_remote_missing_error(&wal_err) => {
+                        let _ = tokio::fs::remove_file(&local_wal).await;
+                        false
+                    }
+                    Err(wal_err) => {
+                        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+                        return Err(format!(
+                            "Failed to pull companion WAL file ({remote_wal}): {wal_err}"
+                        ));
+                    }
+                };
                 let wal_size = if has_wal {
                     tokio::fs::metadata(&local_wal)
                         .await
@@ -505,8 +569,8 @@ pub async fn storage_open_sqlite(
                 let sid = snapshot_id.clone();
                 let dname = display_name.clone();
                 let spath = remote_path.clone();
-                let inspect_res = tokio::task::spawn_blocking(move || {
-                    inspect_sqlite_db(
+                let inspect_res = run_sqlite_with_interrupt("SQLite inspect", move |on_ih| {
+                    inspect_sqlite_db_with_interrupt(
                         &db_clone,
                         true,
                         sid,
@@ -515,10 +579,10 @@ pub async fn storage_open_sqlite(
                         file_size,
                         has_wal,
                         wal_size,
+                        on_ih,
                     )
                 })
-                .await
-                .map_err(|e| format!("SQLite inspect task failed: {e}"))?;
+                .await;
 
                 match inspect_res {
                     Ok(info) => {
@@ -575,17 +639,18 @@ pub async fn storage_open_sqlite(
             let direct_res = if has_wal {
                 Err("LOCAL_WAL_NEEDS_TEMP_COPY".to_string())
             } else {
-                tokio::task::spawn_blocking({
+                run_sqlite_with_interrupt("SQLite inspect", {
                     let p = path.clone();
                     let sid = snapshot_id.clone();
                     let dname = display_name.clone();
                     let spath = trimmed.to_string();
-                    move || {
-                        inspect_sqlite_db(&p, false, sid, dname, spath, file_size, false, 0)
+                    move |on_ih| {
+                        inspect_sqlite_db_with_interrupt(
+                            &p, false, sid, dname, spath, file_size, false, 0, on_ih,
+                        )
                     }
                 })
                 .await
-                .map_err(|e| format!("SQLite inspect task failed: {e}"))?
             };
 
             match direct_res {
@@ -611,25 +676,24 @@ pub async fn storage_open_sqlite(
                     if !needs_temp_copy {
                         return Err(first_err);
                     }
-                    let temp_dir = super::select_ascii_pull_temp_dir()
-                        .join("logcat-studio-storage")
-                        .join(&snapshot_id);
+                    let temp_dir = storage_temp_root().join(&snapshot_id);
                     let src_clone = path.clone();
                     let td_clone = temp_dir.clone();
                     let (copy_db, copy_size, copy_has_wal, copy_wal_size) =
                         tokio::task::spawn_blocking(move || {
+                            create_private_dir_sync(&td_clone)?;
                             copy_local_sqlite_to_temp(&src_clone, &td_clone)
                         })
                         .await
                         .map_err(|e| format!("Copy local database failed: {e}"))??;
 
-                    let retry_res = tokio::task::spawn_blocking({
+                    let retry_res = run_sqlite_with_interrupt("SQLite inspect", {
                         let p = copy_db.clone();
                         let sid = snapshot_id.clone();
                         let dname = display_name.clone();
                         let spath = trimmed.to_string();
-                        move || {
-                            inspect_sqlite_db(
+                        move |on_ih| {
+                            inspect_sqlite_db_with_interrupt(
                                 &p,
                                 true,
                                 sid,
@@ -638,11 +702,11 @@ pub async fn storage_open_sqlite(
                                 copy_size,
                                 copy_has_wal,
                                 copy_wal_size,
+                                on_ih,
                             )
                         }
                     })
-                    .await
-                    .map_err(|e| format!("SQLite inspect task failed: {e}"))?;
+                    .await;
 
                     match retry_res {
                         Ok(info) => {
@@ -694,9 +758,9 @@ pub async fn storage_query_sqlite_table(
             entry.temp_guard.clone(),
         )
     };
-    tokio::task::spawn_blocking(move || {
+    run_sqlite_with_interrupt("SQLite table query", move |on_ih| {
         let _keep_alive = _lease;
-        query_sqlite_table(
+        query_sqlite_table_with_interrupt(
             &db_path,
             is_temp,
             &table_name,
@@ -705,10 +769,10 @@ pub async fn storage_query_sqlite_table(
             order_by.as_deref(),
             order_dir.as_deref(),
             filter_text.as_deref(),
+            on_ih,
         )
     })
     .await
-    .map_err(|e| format!("SQLite query task failed: {e}"))?
 }
 
 /// 在指定 SQLite 快照上执行自定义只读 SQL 语句（`SELECT`/`WITH`/`PRAGMA`/`EXPLAIN`），12s 超时自动中断防无限递归 CTE 卡死。
@@ -731,24 +795,11 @@ pub async fn storage_exec_sqlite_sql(
         )
     };
     let cap = max_rows.unwrap_or(500) as usize;
-    let (tx, mut rx) = tokio::sync::oneshot::channel::<rusqlite::InterruptHandle>();
-    let mut handle = tokio::task::spawn_blocking(move || {
+    run_sqlite_with_interrupt("SQL query", move |on_ih| {
         let _keep_alive = _lease;
-        exec_readonly_sqlite_sql_with_interrupt(&db_path, is_temp, &sql, cap, move |ih| {
-            let _ = tx.send(ih);
-        })
-    });
-    match tokio::time::timeout(Duration::from_secs(12), &mut handle).await {
-        Ok(join_res) => join_res.map_err(|e| format!("SQLite query task failed: {e}"))?,
-        Err(_) => {
-            if let Ok(ih) = rx.try_recv() {
-                ih.interrupt();
-            }
-            // 短暂等待中断生效
-            let _ = tokio::time::timeout(Duration::from_millis(500), handle).await;
-            Err("SQL query timed out after 12s and was interrupted".to_string())
-        }
-    }
+        exec_readonly_sqlite_sql_with_interrupt(&db_path, is_temp, &sql, cap, on_ih)
+    })
+    .await
 }
 
 /// 读取并解析设备端或本地的 `SharedPreferences` XML / Jetpack DataStore 文件。
@@ -768,10 +819,11 @@ pub async fn storage_read_kv_file(
                 return Err(format!("Invalid device serial: {serial}"));
             }
             let display_name = extract_display_name(&remote_path);
-            let tmp_dir = super::select_ascii_pull_temp_dir().join("logcat-studio-storage");
-            tokio::fs::create_dir_all(&tmp_dir)
+            let tmp_dir = storage_temp_root();
+            let td_mk = tmp_dir.clone();
+            tokio::task::spawn_blocking(move || create_private_dir_sync(&td_mk))
                 .await
-                .map_err(|e| format!("Failed to create temp dir: {e}"))?;
+                .map_err(|e| format!("Failed to create temp dir: {e}"))??;
             let tmp_file = tmp_dir.join(format!(
                 "kv_{}_{}_{}",
                 chrono::Utc::now().timestamp_millis(),
@@ -909,9 +961,9 @@ pub async fn cleanup_storage_snapshots_async(state: &AppState) {
     }
 }
 
-/// 应用退出时清理应用存储检查器临时根目录 `<ascii_temp>/logcat-studio-storage/`。
+/// 应用退出时清理当前进程专属的应用存储检查器临时根目录 `<ascii_temp>/logcat-studio-storage-<pid>/`。
 pub fn cleanup_storage_temp_dir_on_exit() {
-    let dir = super::select_ascii_pull_temp_dir().join("logcat-studio-storage");
+    let dir = storage_temp_root();
     if dir.exists() {
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -51,7 +51,7 @@ export const PauseIcon: React.FC<IconProps> = ({ size = 16, className }) => (
  */
 export const ResumeIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
-    <path d="M4.5 3.2L12.5 8L4.5 12.8V3.2Z" fill="#59A869" stroke="#59A869" strokeLinejoin="round" />
+    <path d="M4.5 3.2L12.5 8L4.5 12.8V3.2Z" fill="var(--status-ok)" stroke="var(--status-ok)" strokeLinejoin="round" />
   </svg>
 );
 
@@ -163,16 +163,16 @@ export const RecordIcon: React.FC<IconProps & { /** 是否正在录屏中，为 
       width="8.5"
       height="8"
       rx="1.3"
-      stroke={recording ? "#F75464" : "currentColor"}
+      stroke={recording ? "var(--marker-error)" : "currentColor"}
       strokeWidth="1.2"
     />
     <path
       d="M10.5 6.8l3.5-2v6.4l-3.5-2V6.8Z"
-      stroke={recording ? "#F75464" : "currentColor"}
+      stroke={recording ? "var(--marker-error)" : "currentColor"}
       strokeWidth="1.2"
       strokeLinejoin="round"
     />
-    {recording && <circle cx="6.2" cy="8" r="2" fill="#F75464" />}
+    {recording && <circle cx="6.2" cy="8" r="2" fill="var(--marker-error)" />}
   </svg>
 );
 

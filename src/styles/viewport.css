@@ -43,7 +43,7 @@
 
 .device-warning-banner {
   padding: 5px 10px;
-  background: rgba(226, 168, 59, 0.14);
+  background: var(--warn-soft);
   border-bottom: 1px solid var(--marker-warn);
   color: var(--text-primary);
   font-size: 12px;

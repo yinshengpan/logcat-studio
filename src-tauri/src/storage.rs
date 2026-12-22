@@ -196,10 +196,16 @@ pub fn open_sqlite_readonly_conn(db_path: &Path, is_temp_snapshot: bool) -> Resu
     }
     .map_err(|e| format!("Failed to open SQLite database: {e}"))?;
 
-    conn.execute_batch("PRAGMA busy_timeout = 2000; PRAGMA query_only = ON;")
-        .map_err(|e| format!("Failed to configure read-only SQLite session: {e}"))?;
+    conn.execute_batch(
+        "PRAGMA busy_timeout = 2000; PRAGMA query_only = ON; PRAGMA trusted_schema = OFF; PRAGMA cell_size_check = ON;",
+    )
+    .map_err(|e| format!("Failed to configure read-only SQLite session: {e}"))?;
+    let _ = conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
     // 限制单个值/字符串/BLOB 分配上限为 16 MiB，防范 SELECT zeroblob(1000000000) 触发 OOM
     let _ = conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024);
+    // 禁止 ATTACH 附加其他本地文件，并收敛表达式嵌套深度防范递归 DoS
+    let _ = conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0);
+    let _ = conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_EXPR_DEPTH, 200);
     Ok(conn)
 }
 
@@ -248,9 +254,9 @@ fn convert_value_ref(val: ValueRef<'_>) -> SqliteCellValue {
     }
 }
 
-/// 读取 SQLite 数据库元信息（版本、表与视图、字段定义与行数统计）。
+/// 读取 SQLite 数据库元信息（版本、表与视图、字段定义与行数统计），支持注入 `InterruptHandle` 供超时中断。
 #[allow(clippy::too_many_arguments)]
-pub fn inspect_sqlite_db(
+pub fn inspect_sqlite_db_with_interrupt<F>(
     db_path: &Path,
     is_temp_snapshot: bool,
     snapshot_id: String,
@@ -259,9 +265,14 @@ pub fn inspect_sqlite_db(
     file_size: u64,
     has_wal: bool,
     wal_size: u64,
-) -> Result<SqliteSnapshotInfo, String> {
+    on_interrupt: F,
+) -> Result<SqliteSnapshotInfo, String>
+where
+    F: FnOnce(rusqlite::InterruptHandle),
+{
     validate_sqlite_magic(db_path)?;
     let conn = open_sqlite_readonly_conn(db_path, is_temp_snapshot)?;
+    on_interrupt(conn.get_interrupt_handle());
 
     let sqlite_version: String = conn
         .query_row("SELECT sqlite_version()", [], |r| r.get(0))
@@ -302,12 +313,16 @@ pub fn inspect_sqlite_db(
             Err(_) => Vec::new(),
         };
 
-        let count_sql = format!("SELECT COUNT(*) FROM {quoted}");
-        let row_count: u64 = conn
-            .query_row(&count_sql, [], |r| r.get::<_, i64>(0))
-            .ok()
-            .and_then(|c| u64::try_from(c).ok())
-            .unwrap_or(0);
+        // 跳过视图的自动 SELECT COUNT(*)，防止打开含递归 CTE 视图的第三方数据库卡死
+        let row_count: u64 = if table_type == "view" {
+            0
+        } else {
+            let count_sql = format!("SELECT COUNT(*) FROM {quoted}");
+            conn.query_row(&count_sql, [], |r| r.get::<_, i64>(0))
+                .ok()
+                .and_then(|c| u64::try_from(c).ok())
+                .unwrap_or(0)
+        };
 
         tables.push(SqliteTableMeta {
             name,
@@ -328,6 +343,32 @@ pub fn inspect_sqlite_db(
         sqlite_version,
         tables,
     })
+}
+
+/// 读取 SQLite 数据库元信息（无超时回调的便捷封装）。
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub fn inspect_sqlite_db(
+    db_path: &Path,
+    is_temp_snapshot: bool,
+    snapshot_id: String,
+    display_name: String,
+    source_path: String,
+    file_size: u64,
+    has_wal: bool,
+    wal_size: u64,
+) -> Result<SqliteSnapshotInfo, String> {
+    inspect_sqlite_db_with_interrupt(
+        db_path,
+        is_temp_snapshot,
+        snapshot_id,
+        display_name,
+        source_path,
+        file_size,
+        has_wal,
+        wal_size,
+        |_| {},
+    )
 }
 
 /// 获取指定表/视图的列名并验证其存在于 `sqlite_master`。
@@ -368,7 +409,8 @@ fn escape_like_pattern(input: &str) -> String {
     out
 }
 
-/// 分页查询指定 SQLite 表或视图（支持列名校验后的排序与全列关键字过滤）。
+/// 分页查询指定 SQLite 表或视图（无超时回调的便捷封装，供单元测试调用）。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn query_sqlite_table(
     db_path: &Path,
@@ -380,8 +422,38 @@ pub fn query_sqlite_table(
     order_dir: Option<&str>,
     filter_text: Option<&str>,
 ) -> Result<SqliteQueryResult, String> {
+    query_sqlite_table_with_interrupt(
+        db_path,
+        is_temp_snapshot,
+        table_name,
+        limit,
+        offset,
+        order_by,
+        order_dir,
+        filter_text,
+        |_| {},
+    )
+}
+
+/// 分页查询指定 SQLite 表或视图，并注入 `InterruptHandle` 供异步超时中断。
+#[allow(clippy::too_many_arguments)]
+pub fn query_sqlite_table_with_interrupt<F>(
+    db_path: &Path,
+    is_temp_snapshot: bool,
+    table_name: &str,
+    limit: u32,
+    offset: u64,
+    order_by: Option<&str>,
+    order_dir: Option<&str>,
+    filter_text: Option<&str>,
+    on_interrupt: F,
+) -> Result<SqliteQueryResult, String>
+where
+    F: FnOnce(rusqlite::InterruptHandle),
+{
     let started = Instant::now();
     let conn = open_sqlite_readonly_conn(db_path, is_temp_snapshot)?;
+    on_interrupt(conn.get_interrupt_handle());
     let columns = load_table_columns(&conn, table_name)?;
     let quoted_table = quote_sqlite_ident(table_name);
     let safe_limit = limit.clamp(1, 500) as i64;
@@ -776,12 +848,14 @@ pub fn parse_shared_prefs_xml(bytes: &[u8]) -> Result<Vec<KvEntry>, String> {
                 }
             }
             Ok(Event::Text(e)) => {
-                if let Ok(text) = e.unescape() {
-                    if in_set_item {
-                        cur_set_item.push_str(&text);
-                    } else if cur_string_key.is_some() {
-                        cur_string_val.push_str(&text);
-                    }
+                let text = e
+                    .unescape()
+                    .map(|v| v.into_owned())
+                    .unwrap_or_else(|_| String::from_utf8_lossy(e.as_ref()).into_owned());
+                if in_set_item {
+                    cur_set_item.push_str(&text);
+                } else if cur_string_key.is_some() {
+                    cur_string_val.push_str(&text);
                 }
             }
             Ok(Event::CData(e)) => {
@@ -1146,10 +1220,12 @@ fn decode_proto_wire_entries(data: &[u8]) -> Result<Vec<KvEntry>, String> {
                     ("string".to_string(), s.to_string())
                 } else {
                     let mut sub_budget = budget;
-                    if let Some(nested) = decode_proto_wire_to_json(slice, 1, &mut sub_budget)
+                    let nested_opt = decode_proto_wire_to_json(slice, 1, &mut sub_budget);
+                    // 无论嵌套探测成功或失败，都将已消耗预算同步扣回外层，防止畸形输入反复白嫖预算放大
+                    budget = sub_budget;
+                    if let Some(nested) = nested_opt
                         && !nested.is_empty()
                     {
-                        budget = sub_budget;
                         (
                             "message".to_string(),
                             serde_json::to_string_pretty(&nested).unwrap_or_default(),
@@ -1439,6 +1515,53 @@ mod tests {
         assert!(validate_sqlite_magic(&bad_path)
             .unwrap_err()
             .contains("ENCRYPTED_OR_INVALID_SQLITE"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn sqlite_hardening_skips_view_count_and_blocks_attach() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "logcat_studio_storage_hard_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("h.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE t(id INTEGER); INSERT INTO t VALUES (1),(2); CREATE VIEW v AS SELECT id FROM t;",
+            )
+            .unwrap();
+        }
+        let info = inspect_sqlite_db(
+            &db_path,
+            false,
+            "s".into(),
+            "h.db".into(),
+            "".into(),
+            0,
+            false,
+            0,
+        )
+        .unwrap();
+        let table_t = info.tables.iter().find(|t| t.name == "t").unwrap();
+        let view_v = info.tables.iter().find(|t| t.name == "v").unwrap();
+        assert_eq!(table_t.row_count, 2);
+        assert_eq!(view_v.row_count, 0);
+
+        let conn = open_sqlite_readonly_conn(&db_path, false).unwrap();
+        let trusted: i64 = conn
+            .query_row("PRAGMA trusted_schema", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(trusted, 0);
+        assert!(conn.execute_batch("ATTACH DATABASE ':memory:' AS other;").is_err());
+
+        let xml = b"<map><string name=\"bad\">a&unknown;b</string></map>";
+        let parsed = parse_shared_prefs_xml(xml).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed[0].value.contains("a&unknown;b"));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

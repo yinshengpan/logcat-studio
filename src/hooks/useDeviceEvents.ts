@@ -147,10 +147,13 @@ export function useDeviceEvents({
       setDevices(list);
       setDevicesLoaded(true);
       return list;
-    } catch {
+    } catch (e) {
+      if (mountedRef.current) {
+        showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+      }
       return devicesRef.current;
     }
-  }, []);
+  }, [showAppToast, tRef]);
 
   const handleSelectWifiDevice = useCallback(
     async (serial: string) => {

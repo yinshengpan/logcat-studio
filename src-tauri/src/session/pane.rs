@@ -152,10 +152,11 @@ pub async fn sync_pane_query(
     let aliases_ver = *state.aliases_version.read().await;
     let now_sec = now_epoch().0;
 
+    let cache_arc = state.get_or_create_pane_cache(&pane_id).await;
     let (result, should_prune) = {
         let store = store_arc.lock().await;
-        let mut caches = state.pane_caches.lock().await;
-        let cache = caches.entry(pane_id).or_default();
+        let mut cache_guard = cache_arc.lock().await;
+        let cache = &mut *cache_guard;
         let should_prune = !cache.stream_key.is_empty()
             && !cache.stream_key.starts_with("offline://")
             && cache.stream_key != stream_key;
@@ -765,12 +766,12 @@ pub async fn get_pane_slice(
     let Some(store_arc) = store_opt else {
         return Ok(Vec::new());
     };
-    // 先拷贝目标槽位并立即释放 pane_caches 锁，再锁定 store_arc，严格避免与 sync_pane_query 发生 AB-BA 死锁。
+    // 先拷贝目标槽位并立即释放独立 PaneCache 锁，再锁定 store_arc，严格避免与 sync_pane_query 发生 AB-BA 死锁。
     let slots: Vec<DisplaySlot> = {
-        let caches = state.pane_caches.lock().await;
-        let Some(cache) = caches.get(&pane_id) else {
+        let Some(cache_arc) = state.get_pane_cache(&pane_id).await else {
             return Ok(Vec::new());
         };
+        let cache = cache_arc.lock().await;
         if cache.stream_key != stream_key || offset >= cache.display_slots.len() {
             return Ok(Vec::new());
         }
@@ -808,11 +809,11 @@ pub async fn find_index_by_timestamp(
     let Some(store_arc) = store_opt else {
         return Ok(None);
     };
-    let store = store_arc.lock().await;
-    let caches = state.pane_caches.lock().await;
-    let Some(cache) = caches.get(&pane_id) else {
+    let Some(cache_arc) = state.get_pane_cache(&pane_id).await else {
         return Ok(None);
     };
+    let store = store_arc.lock().await;
+    let cache = cache_arc.lock().await;
     if cache.stream_key != stream_key {
         return Ok(None);
     }
@@ -821,7 +822,7 @@ pub async fn find_index_by_timestamp(
         return Ok(None);
     }
 
-    // 统一换算为 i128 纳秒时间戳做单调比较，避免秒与纳秒跨进位时的边界判断复杂度
+    // 统一换算为 i128 纳秒时间戳做比较，避免秒与纳秒跨进位时的边界判断复杂度
     let target = (target_sec as i128) * 1_000_000_000 + (target_nanos as i128);
     let slot_ts = |idx: usize| -> i128 {
         store
@@ -829,25 +830,66 @@ pub async fn find_index_by_timestamp(
             .map(|e| (e.timestamp_sec as i128) * 1_000_000_000 + (e.timestamp_nanos as i128))
             .unwrap_or(0)
     };
+    Ok(Some(find_closest_slot_index(slots.len(), target, slot_ts)))
+}
 
-    let idx = slots.partition_point(|slot| {
-        let ts = store
-            .get_by_id(slot.entry_id)
-            .map(|e| (e.timestamp_sec as i128) * 1_000_000_000 + (e.timestamp_nanos as i128))
-            .unwrap_or(0);
-        ts < target
-    });
+/// 在展示槽位中查找最接近目标纳秒时间戳的索引：
+/// 正常单调递增场景走 O(log N) 二分查找；若抽样检测到多缓冲区交错或 NTP 时钟回拨导致的乱序，退化为 O(N) 最近邻扫描。
+pub(super) fn find_closest_slot_index<F>(len: usize, target: i128, slot_ts: F) -> usize
+where
+    F: Fn(usize) -> i128,
+{
+    if len <= 1 {
+        return 0;
+    }
+    // 对首尾及若干均匀采样点检查单调性（几乎零开销，可捕获多缓冲区混排或时钟回拨）
+    let mut disordered = slot_ts(0) > slot_ts(len - 1);
+    if !disordered && len > 4 {
+        let step = (len - 1).div_ceil(8).max(1);
+        let mut prev = slot_ts(0);
+        let mut probe = step;
+        while probe < len {
+            let cur = slot_ts(probe);
+            if cur < prev {
+                disordered = true;
+                break;
+            }
+            prev = cur;
+            probe = probe.saturating_add(step);
+        }
+    }
+    if disordered {
+        let mut best_idx = 0usize;
+        let mut best_diff = (target - slot_ts(0)).abs();
+        for i in 1..len {
+            let diff = (target - slot_ts(i)).abs();
+            if diff < best_diff {
+                best_diff = diff;
+                best_idx = i;
+            }
+        }
+        return best_idx;
+    }
 
-    if idx == 0 {
-        return Ok(Some(0));
+    let mut lo = 0usize;
+    let mut hi = len;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if slot_ts(mid) < target {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
     }
-    if idx >= slots.len() {
-        return Ok(Some(slots.len() - 1));
+    if lo == 0 {
+        return 0;
     }
-    // 比较二分插入点前后两个邻近槽位，返回距离目标时间更近的索引
-    let diff_prev = (target - slot_ts(idx - 1)).abs();
-    let diff_curr = (slot_ts(idx) - target).abs();
-    Ok(Some(if diff_prev <= diff_curr { idx - 1 } else { idx }))
+    if lo >= len {
+        return len - 1;
+    }
+    let diff_prev = (target - slot_ts(lo - 1)).abs();
+    let diff_curr = (slot_ts(lo) - target).abs();
+    if diff_prev <= diff_curr { lo - 1 } else { lo }
 }
 
 /// 获取指定日志流当前已分配的最新条目 ID（即 `next_id - 1`）；流不存在时返回 `0`。
@@ -883,19 +925,22 @@ pub async fn find_in_pane(
     let Some(store_arc) = store_opt else {
         return Ok(Vec::new());
     };
-    // 拷贝当前展示槽位 ID 及展开标题标记后立即释放 pane_caches 锁，避免正则编译或扫描期间长期占用缓存锁
+    // 拷贝当前展示槽位 ID 及展开标题标记后立即释放独立 PaneCache 锁，避免正则编译或扫描期间长期占用缓存锁
     let ids: Vec<(u64, bool)> = {
-        let caches = state.pane_caches.lock().await;
-        caches
-            .get(&pane_id)
-            .filter(|c| c.stream_key == stream_key)
-            .map(|c| {
-                c.display_slots
-                    .iter()
-                    .map(|s| (s.entry_id, s.folded_expanded))
-                    .collect()
-            })
-            .unwrap_or_default()
+        match state.get_pane_cache(&pane_id).await {
+            Some(cache_arc) => {
+                let c = cache_arc.lock().await;
+                if c.stream_key == stream_key {
+                    c.display_slots
+                        .iter()
+                        .map(|s| (s.entry_id, s.folded_expanded))
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }
+            None => Vec::new(),
+        }
     };
     let re = if is_regex {
         Some(
@@ -1223,10 +1268,10 @@ pub async fn resolve_entry_indices(
         return Ok(Vec::new());
     }
     let targets: HashSet<u64> = entry_ids.into_iter().collect();
-    let caches = state.pane_caches.lock().await;
-    let Some(cache) = caches.get(&pane_id) else {
+    let Some(cache_arc) = state.get_pane_cache(&pane_id).await else {
         return Ok(Vec::new());
     };
+    let cache = cache_arc.lock().await;
     let mut out = Vec::with_capacity(targets.len());
     for (idx, slot) in cache.display_slots.iter().enumerate() {
         if slot.folded_expanded {
@@ -1253,19 +1298,19 @@ pub async fn get_pane_crashes(
     let Some(store_arc) = store_opt else {
         return Ok(Vec::new());
     };
-    // 与 sync_pane_query 保持统一锁序（store_arc -> pane_caches），防止并发死锁。
-    let store = store_arc.lock().await;
-    let caches = state.pane_caches.lock().await;
-    let Some(cache) = caches.get(&pane_id) else {
+    let Some(cache_arc) = state.get_pane_cache(&pane_id).await else {
         return Ok(Vec::new());
     };
+    // 与 sync_pane_query 保持统一锁序（store_arc -> PaneCache），防止并发死锁。
+    let store = store_arc.lock().await;
+    let cache = cache_arc.lock().await;
     if cache.stream_key != stream_key {
         return Ok(Vec::new());
     }
     if cache.display_slots.len() >= HEAVY_SCAN_THRESHOLD {
-        Ok(run_cpu_bound(|| collect_pane_crashes(cache, &store)))
+        Ok(run_cpu_bound(|| collect_pane_crashes(&cache, &store)))
     } else {
-        Ok(collect_pane_crashes(cache, &store))
+        Ok(collect_pane_crashes(&cache, &store))
     }
 }
 

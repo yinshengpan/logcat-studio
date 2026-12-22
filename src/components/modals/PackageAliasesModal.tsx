@@ -9,6 +9,7 @@ import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { DeviceInfo, PackageAliases } from "../../types";
 import { I18nMessages } from "../../i18n";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
+import { isValidAliasName } from "../../utils/aliases";
 
 /** PackageAliasesModal 组件的入参定义。 */
 interface PackageAliasesModalProps {
@@ -62,6 +63,8 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
   );
   // 新增别名输入框文本
   const [newAliasName, setNewAliasName] = useState("");
+  // 新增别名保留键/非法名提示
+  const [aliasError, setAliasError] = useState<string | null>(null);
   // 手动添加包名/通配符输入框文本
   const [manualPkgInput, setManualPkgInput] = useState("");
   // 通过 ADB 从在线设备获取的已安装包名列表
@@ -112,12 +115,20 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
     p.toLowerCase().includes(pkgSearch.trim().toLowerCase())
   );
 
-  const currentTargets = draft[selectedAlias] || [];
+  const currentTargets =
+    Object.prototype.hasOwnProperty.call(draft, selectedAlias) &&
+    Array.isArray(draft[selectedAlias])
+      ? draft[selectedAlias]
+      : [];
 
   // 在当前选中别名的目标列表中添加或移除指定包名
   const togglePackageInSelected = (pkg: string) => {
     setDraft((prev) => {
-      const list = prev[selectedAlias] || [];
+      const list =
+        Object.prototype.hasOwnProperty.call(prev, selectedAlias) &&
+        Array.isArray(prev[selectedAlias])
+          ? prev[selectedAlias]
+          : [];
       const exists = list.includes(pkg);
       return {
         ...prev,
@@ -126,11 +137,16 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
     });
   };
 
-  // 清洗别名标识（仅允许字母、数字、下划线和连字符）以避免破坏查询语法解析
+  // 清洗别名标识并拒绝原型保留键（避免 `draft["toString"]` 命中函数对象导致渲染崩溃）
   const addNewAlias = () => {
     const clean = newAliasName.trim().replace(/[^a-zA-Z0-9_-]/g, "");
     if (!clean) return;
-    if (!draft[clean]) {
+    if (!isValidAliasName(clean)) {
+      setAliasError(t.aliasErrReserved(clean));
+      return;
+    }
+    setAliasError(null);
+    if (!Object.prototype.hasOwnProperty.call(draft, clean)) {
       setDraft((prev) => ({ ...prev, [clean]: [] }));
     }
     setSelectedAlias(clean);
@@ -191,7 +207,10 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
                   style={{ flex: 1, minWidth: 0, height: 24 }}
                   placeholder={t.newAliasPlaceholder}
                   value={newAliasName}
-                  onChange={(e) => setNewAliasName(e.target.value)}
+                  onChange={(e) => {
+                    setNewAliasName(e.target.value);
+                    if (aliasError) setAliasError(null);
+                  }}
                   onKeyDown={(e) => {
                     if (
                       e.key === "Enter" &&
@@ -202,26 +221,63 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
                     }
                   }}
                 />
-                <button className="ij-btn" style={{ height: 24, padding: "0 8px" }} onClick={addNewAlias}>
+                <button
+                  type="button"
+                  className="ij-btn"
+                  style={{ height: 24, padding: "0 8px" }}
+                  aria-label={t.add}
+                  onClick={addNewAlias}
+                >
                   <Plus size={13} />
                 </button>
               </div>
+              {aliasError && (
+                <div
+                  role="alert"
+                  style={{
+                    padding: "4px 8px",
+                    fontSize: 11,
+                    color: "var(--marker-error)",
+                    borderBottom: "1px solid var(--border-subtle)",
+                  }}
+                >
+                  {aliasError}
+                </div>
+              )}
 
-              <div style={{ flex: 1, overflowY: "auto", padding: 4 }}>
+              <div role="listbox" style={{ flex: 1, overflowY: "auto", padding: 4 }}>
                 {Object.entries(draft).map(([key, targets]) => (
                   <div
                     key={key}
                     className={`popup-item ${selectedAlias === key ? "highlighted" : ""}`}
-                    onClick={() => setSelectedAlias(key)}
+                    style={{ padding: 0 }}
                   >
-                    <div style={{ display: "flex", flexDirection: "column" }}>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={selectedAlias === key}
+                      onClick={() => setSelectedAlias(key)}
+                      style={{
+                        flex: 1,
+                        display: "flex",
+                        flexDirection: "column",
+                        alignItems: "flex-start",
+                        background: "transparent",
+                        border: "none",
+                        color: "inherit",
+                        padding: "5px 8px",
+                        cursor: "pointer",
+                        textAlign: "left",
+                        font: "inherit",
+                      }}
+                    >
                       <span className="mono" style={{ fontWeight: 600 }}>
                         package:{key}
                       </span>
                       <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>
                         {targets.length === 0 ? t.unbound : t.pkgCount(targets.length)}
                       </span>
-                    </div>
+                    </button>
                     {key !== "mine" && (
                       <button
                         type="button"
@@ -264,6 +320,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
                   {t.mappedPkgsFor} <code className="mono">package:{selectedAlias}</code>
                 </span>
                 <button
+                  type="button"
                   className="ij-btn"
                   style={{ height: 24, fontSize: 11.5 }}
                   onClick={() => {
@@ -299,6 +356,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
                   }}
                 />
                 <button
+                  type="button"
                   className="ij-btn"
                   onClick={() => {
                     const val = manualPkgInput.trim();
@@ -435,10 +493,11 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
         </div>
 
         <div className="modal-footer">
-          <button className="ij-btn" onClick={onClose}>
+          <button type="button" className="ij-btn" onClick={onClose}>
             {t.cancel}
           </button>
           <button
+            type="button"
             className="ij-btn primary"
             onClick={() => {
               onSave(draft);

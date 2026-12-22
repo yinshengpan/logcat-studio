@@ -13,12 +13,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
 
-/// 按需解析索引后端的内存类缓存上限（超出时清空，避免长期驻留膨胀）。
+/// 按需解析索引后端的内存类缓存上限（超出时按 LRU 淘汰最久未用条目，避免反复整表抖动）。
 const MAX_CACHED_CLASSES: usize = 512;
 /// 单个类成员区块读取字节上限（32 MiB），防止畸形文件触发 OOM。
 const MAX_SINGLE_CLASS_SECTION_BYTES: u64 = 32 * 1024 * 1024;
 /// 流式建索引时的 `BufReader` 缓冲大小（256 KiB）。
 const INDEX_READ_BUF_BYTES: usize = 256 * 1024;
+/// 流式建索引单行字节上限（1 MiB），防止 2 GiB 无换行二进制文件触发 OOM。
+const MAX_MAPPING_LINE_BYTES: usize = 1024 * 1024;
 
 /// 匹配 Java/Kotlin 标准堆栈帧行（如 `\tat a.a.b(SourceFile:2)`）的正则，捕获缩进前缀、类名、方法名、括号内位置及行尾后缀。
 static FRAME_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -57,8 +59,44 @@ struct ClassMapping {
 #[derive(Debug, Clone)]
 struct ClassIndexEntry {
     original: String,
+    source_file: Option<String>,
     body_offset: u64,
     body_len: u64,
+}
+
+/// 简易 LRU 缓存：以单调递增 `clock` 记录每个已加载类的最近访问序。
+#[derive(Debug, Default)]
+struct LruClassCache {
+    clock: u64,
+    entries: HashMap<usize, (u64, Arc<ClassMapping>)>,
+}
+
+impl LruClassCache {
+    fn get(&mut self, idx: usize) -> Option<Arc<ClassMapping>> {
+        if let Some((last_used, cm)) = self.entries.get_mut(&idx) {
+            self.clock = self.clock.wrapping_add(1);
+            *last_used = self.clock;
+            return Some(Arc::clone(cm));
+        }
+        None
+    }
+
+    fn insert(&mut self, idx: usize, cm: Arc<ClassMapping>, max_entries: usize) {
+        self.clock = self.clock.wrapping_add(1);
+        let stamp = self.clock;
+        if self.entries.len() >= max_entries && !self.entries.contains_key(&idx) {
+            // 淘汰最久未用的一条（512 条以内 O(N) 扫描仅微秒级，且无额外链表维护开销）
+            if let Some(evict_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(k, _)| *k)
+            {
+                self.entries.remove(&evict_key);
+            }
+        }
+        self.entries.insert(idx, (stamp, cm));
+    }
 }
 
 /// 基于磁盘字节偏移索引的懒加载映射后端。
@@ -70,8 +108,8 @@ struct IndexedMapping {
     entries: Vec<ClassIndexEntry>,
     by_obf: HashMap<String, usize>,
     by_original: HashMap<String, usize>,
-    /// 有界单类解析缓存（叶子锁：严禁在持锁期间执行任何磁盘 I/O）
-    cache: Mutex<HashMap<usize, Arc<ClassMapping>>>,
+    /// 有界单类解析 LRU 缓存（叶子锁：严禁在持锁期间执行任何磁盘 I/O）
+    cache: Mutex<LruClassCache>,
 }
 
 /// 映射表内部存储后端。
@@ -277,6 +315,10 @@ impl Mapping {
             }
             MappingBackend::Indexed(indexed) => {
                 if let Some(&idx) = indexed.by_original.get(original_class) {
+                    // 优先直接命中建索引阶段采集的 sourceFile，避免为单个文件名整类读取 32 MiB 方法区块
+                    if let Some(file) = indexed.entries[idx].source_file.clone() {
+                        return Ok(file);
+                    }
                     let cm = load_indexed_class(indexed, idx, file_handle)?;
                     if let Some(file) = cm.source_file.clone() {
                         return Ok(file);
@@ -322,9 +364,9 @@ fn load_indexed_class(
     file_handle: &mut Option<File>,
 ) -> Result<Arc<ClassMapping>, String> {
     {
-        let cache = indexed.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(hit) = cache.get(&idx) {
-            return Ok(Arc::clone(hit));
+        let mut cache = indexed.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.get(idx) {
+            return Ok(hit);
         }
     }
 
@@ -332,6 +374,7 @@ fn load_indexed_class(
     let parsed = if entry.body_len == 0 {
         Arc::new(ClassMapping {
             original: entry.original.clone(),
+            source_file: entry.source_file.clone(),
             ..Default::default()
         })
     } else {
@@ -341,15 +384,13 @@ fn load_indexed_class(
                 entry.original
             ));
         }
-        if file_handle.is_none() {
-            *file_handle = Some(
+        let f = match file_handle {
+            Some(f) => f,
+            None => file_handle.insert(
                 File::open(&indexed.path)
                     .map_err(|e| format!("Failed to open mapping file: {e}"))?,
-            );
-        }
-        let f = file_handle
-            .as_mut()
-            .expect("file_handle initialized right above");
+            ),
+        };
         f.seek(SeekFrom::Start(entry.body_offset))
             .map_err(|e| format!("Failed to seek mapping file: {e}"))?;
         let mut buf = vec![0u8; entry.body_len as usize];
@@ -360,10 +401,7 @@ fn load_indexed_class(
 
     {
         let mut cache = indexed.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.len() >= MAX_CACHED_CLASSES {
-            cache.clear();
-        }
-        cache.insert(idx, Arc::clone(&parsed));
+        cache.insert(idx, Arc::clone(&parsed), MAX_CACHED_CLASSES);
     }
     Ok(parsed)
 }
@@ -395,7 +433,46 @@ fn parse_class_body(original_class: &str, section_bytes: &[u8]) -> ClassMapping 
     cm
 }
 
-/// 流式扫描 R8 / ProGuard `mapping.txt` 文件，仅构建顶层类偏移索引而不将全文加载进内存。
+/// 有界读取一行字节，返回 `(实际消费字节数, 是否超出上限被截断)`。
+/// 当单行超过 `max_bytes` 时继续流式丢弃该行剩余字节直到 `\n` 或 EOF，确保调用方文件偏移始终精确。
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<(usize, bool)> {
+    buf.clear();
+    let mut consumed = 0usize;
+    let mut truncated = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            break;
+        }
+        let (chunk_len, hit_nl) = match available.iter().position(|&b| b == b'\n') {
+            Some(pos) => (pos + 1, true),
+            None => (available.len(), false),
+        };
+        if !truncated {
+            let remaining = max_bytes.saturating_sub(buf.len());
+            if chunk_len <= remaining {
+                buf.extend_from_slice(&available[..chunk_len]);
+            } else {
+                buf.extend_from_slice(&available[..remaining]);
+                truncated = true;
+            }
+        }
+        reader.consume(chunk_len);
+        consumed = consumed.saturating_add(chunk_len);
+        if hit_nl {
+            break;
+        }
+    }
+    if truncated && buf.capacity() > 64 * 1024 {
+        buf.clear();
+        buf.shrink_to(64 * 1024);
+    }
+    Ok((consumed, truncated))
+}
 ///
 /// 在读取前先校验文件类型与 `max_bytes` 体积上限，并记录文件长度与修改时间用于 Retrace 时检测外部变更。
 pub fn index_mapping_file(path: &Path, max_bytes: u64) -> Result<Mapping, String> {
@@ -423,14 +500,18 @@ pub fn index_mapping_file(path: &Path, max_bytes: u64) -> Result<Mapping, String
     let mut offset = 0u64;
 
     loop {
-        line_buf.clear();
-        let n = reader
-            .read_until(b'\n', &mut line_buf)
+        let (n, truncated) = read_bounded_line(&mut reader, &mut line_buf, MAX_MAPPING_LINE_BYTES)
             .map_err(|e| format!("Failed to read mapping file: {e}"))?;
         if n == 0 {
             break;
         }
         let next_offset = offset.saturating_add(n as u64);
+
+        // 超长行（如误选无换行二进制文件）跳过解析，同时严格保留准确字节偏移
+        if truncated {
+            offset = next_offset;
+            continue;
+        }
 
         let mut slice = line_buf.as_slice();
         if offset == 0
@@ -446,8 +527,16 @@ pub fn index_mapping_file(path: &Path, max_bytes: u64) -> Result<Mapping, String
             }
         }
 
-        if !slice.is_empty() && slice[0] != b'#' {
-            if !slice[0].is_ascii_whitespace() {
+        if !slice.is_empty() {
+            if slice[0] == b'#' {
+                if let Some(curr_idx) = active_class
+                    && entries[curr_idx].source_file.is_none()
+                    && let Ok(comment) = std::str::from_utf8(slice)
+                    && let Some(sf) = extract_source_file(comment)
+                {
+                    entries[curr_idx].source_file = Some(sf);
+                }
+            } else if !slice[0].is_ascii_whitespace() {
                 // 非空白开头的顶层行：先收口前一个类的成员字节长度
                 if let Some(prev_idx) = active_class.take() {
                     entries[prev_idx].body_len =
@@ -462,6 +551,7 @@ pub fn index_mapping_file(path: &Path, max_bytes: u64) -> Result<Mapping, String
                     let idx = entries.len();
                     entries.push(ClassIndexEntry {
                         original: orig_name.clone(),
+                        source_file: None,
                         body_offset: next_offset,
                         body_len: 0,
                     });
@@ -489,7 +579,7 @@ pub fn index_mapping_file(path: &Path, max_bytes: u64) -> Result<Mapping, String
             entries,
             by_obf,
             by_original,
-            cache: Mutex::new(HashMap::new()),
+            cache: Mutex::new(LruClassCache::default()),
         }),
         method_count,
     })
@@ -766,5 +856,33 @@ untouched line";
             .retrace_checked("\tat a.a.b(SourceFile:2)")
             .expect_err("should detect deleted mapping file");
         assert!(err2.contains("reload"));
+    }
+
+    #[test]
+    fn test_read_bounded_line_tracks_offset_and_lru_preserves_hot_class() {
+        let data = format!("{}\ncom.example.After -> x.y:\n", "A".repeat(128));
+        let mut cursor = std::io::Cursor::new(data.as_bytes());
+        let mut buf = Vec::new();
+        let (n1, trunc1) = read_bounded_line(&mut cursor, &mut buf, 32).unwrap();
+        assert!(trunc1);
+        assert_eq!(n1, 129);
+        let (n2, trunc2) = read_bounded_line(&mut cursor, &mut buf, 32).unwrap();
+        assert!(!trunc2);
+        assert_eq!(String::from_utf8_lossy(&buf[..n2]), "com.example.After -> x.y:\n");
+
+        let mut cache = LruClassCache::default();
+        let mk = |name: &str| {
+            Arc::new(ClassMapping {
+                original: name.to_string(),
+                ..Default::default()
+            })
+        };
+        cache.insert(1, mk("A"), 2);
+        cache.insert(2, mk("B"), 2);
+        assert!(cache.get(1).is_some()); // 刷新 1 为热条目，2 变为最久未用
+        cache.insert(3, mk("C"), 2);
+        assert!(cache.get(1).is_some());
+        assert!(cache.get(2).is_none());
+        assert!(cache.get(3).is_some());
     }
 }

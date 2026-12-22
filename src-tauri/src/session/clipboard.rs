@@ -2,7 +2,7 @@
 //!
 //! 通过内嵌的极简 DEX 桥接器（`clip-bridge.dex`）借助 `adb shell app_process` 以 shell 身份
 //! 反射调用系统 `IClipboard`，无需在手机端安装任何辅助 APK，不抢占前台 Activity 焦点，
-//! 兼容 Android 6~16 及中文/多行/Emoji 文本；并在 Android 14+ 上显式 `chmod 444` 满足只读 DEX 约束。
+//! 兼容 Android 6~17 及中文/多行/Emoji 文本；并在 Android 14+ 上显式 `chmod 444` 满足只读 DEX 约束。
 
 use super::*;
 use crate::adb::{read_stream_capped, run_adb_raw_timeout};
@@ -100,16 +100,35 @@ async fn ensure_clip_bridge_deployed(
     }
 
     let seq = super::next_temp_seq();
-    let tmp_dex = super::select_ascii_pull_temp_dir().join(format!(
-        "logcat_studio_clip_{}_{}.dex",
-        std::process::id(),
-        seq
-    ));
-    let tmp_write = tmp_dex.clone();
-    tokio::task::spawn_blocking(move || std::fs::write(&tmp_write, CLIP_BRIDGE_DEX))
-        .await
-        .map_err(|e| format!("Write temp clip bridge task failed: {e}"))?
-        .map_err(|e| format!("Failed to write temp clip bridge: {e}"))?;
+    let write_res = tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let base_dir = super::select_ascii_pull_temp_dir();
+        for retry in 0..4u32 {
+            let candidate = base_dir.join(format!(
+                "logcat_studio_clip_{}_{}_{}.dex",
+                std::process::id(),
+                seq,
+                retry
+            ));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(mut f) => {
+                    f.write_all(CLIP_BRIDGE_DEX)
+                        .map_err(|e| format!("Failed to write temp clip bridge: {e}"))?;
+                    return Ok(candidate);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("Failed to write temp clip bridge: {e}")),
+            }
+        }
+        Err("Failed to allocate unique temp clip bridge file".to_string())
+    })
+    .await
+    .map_err(|e| format!("Write temp clip bridge task failed: {e}"))??;
+    let tmp_dex = write_res;
 
     // 推送至唯一临时路径后再原子 `chmod 444 && mv -f`，消除同设备并发同步删改竞态
     let remote_tmp = format!("{REMOTE_DEX_PATH}.{}.{}.tmp", std::process::id(), seq);
@@ -249,16 +268,17 @@ pub(super) fn with_host_clipboard_retry<T, F>(mut op: F) -> Result<T, arboard::E
 where
     F: FnMut() -> Result<T, arboard::Error>,
 {
-    for attempt in 0..4 {
+    let mut attempt = 0;
+    loop {
         match op() {
             Ok(v) => return Ok(v),
             Err(arboard::Error::ClipboardOccupied) if attempt < 3 => {
+                attempt += 1;
                 std::thread::sleep(Duration::from_millis(40));
             }
             Err(e) => return Err(e),
         }
     }
-    unreachable!()
 }
 
 /// 执行一次 `ClipBridge set`，并发向 `stdin` 写入分块 Base64 载荷并排空 `stdout`/`stderr`。

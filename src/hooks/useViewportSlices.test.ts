@@ -1,0 +1,70 @@
+/**
+ * @file 视口切片纯状态转移与只读查找 helper 单元测试。
+ * 验证全量失效哨兵、前部淘汰偏移、tail overlay 优先级以及未同步首帧的渲染安全语义。
+ */
+import { describe, expect, it } from "vitest";
+import type { DisplayRow } from "../types";
+import {
+  computeViewportCacheAction,
+  FULL_INVALIDATE_SENTINEL,
+  lookupViewportRow,
+} from "./useViewportSlices";
+
+function makeRow(id: number): DisplayRow {
+  return {
+    entry: {
+      id,
+      entryType: "log",
+      timestampSec: 1700000000 + id,
+      timestampNanos: 0,
+      pid: 100,
+      tid: 100,
+      level: "INFO",
+      tag: "Test",
+      packageName: "com.demo",
+      processName: "com.demo",
+      message: `msg-${id}`,
+      isCrash: false,
+      isStacktrace: false,
+      lineCount: 1,
+    },
+    foldedCount: 1,
+    foldedExpanded: false,
+  };
+}
+
+describe("computeViewportCacheAction", () => {
+  it("resets on cacheResetKey change or full-invalidation sentinel", () => {
+    expect(computeViewportCacheAction("a", "b", 0)).toEqual({ kind: "reset" });
+    expect(computeViewportCacheAction("a", "a", FULL_INVALIDATE_SENTINEL + 1)).toEqual({
+      kind: "reset",
+    });
+  });
+
+  it("returns evict for positive eviction counts and noop otherwise", () => {
+    expect(computeViewportCacheAction("a", "a", 12)).toEqual({ kind: "evict", count: 12 });
+    expect(computeViewportCacheAction("a", "a", 0)).toEqual({ kind: "noop" });
+  });
+});
+
+describe("lookupViewportRow", () => {
+  it("prefers tail entries and shifts stale cache reads before layout effect commits", () => {
+    const cache = new Map<number, DisplayRow>([
+      [0, makeRow(1)],
+      [1, makeRow(2)],
+      [2, makeRow(3)],
+    ]);
+    const tail = [makeRow(10), makeRow(11)];
+
+    // 未同步且发生 reset 时，非尾部行屏蔽返回 undefined，尾部直接命中最新数据
+    expect(lookupViewportRow(0, cache, 5, tail, false, { kind: "reset" })).toBeUndefined();
+    expect(lookupViewportRow(5, cache, 5, tail, false, { kind: "reset" })?.entry.id).toBe(10);
+
+    // 未同步且发生前部淘汰 1 行时，只读索引偏移 +1 对齐旧缓存，不产生一帧错位
+    expect(lookupViewportRow(0, cache, 5, tail, false, { kind: "evict", count: 1 })?.entry.id).toBe(2);
+    expect(lookupViewportRow(6, cache, 5, tail, false, { kind: "evict", count: 1 })?.entry.id).toBe(11);
+
+    // 同步完成后直接读 cacheRef
+    expect(lookupViewportRow(1, cache, 5, tail, true, { kind: "noop" })?.entry.id).toBe(2);
+  });
+});

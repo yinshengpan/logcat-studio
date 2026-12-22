@@ -1,6 +1,6 @@
 /**
  * @file Tauri IPC 统一契约层
- * 集中封装所有 Rust `#[tauri::command]` 调用（77 个命令）及后端事件监听（5 个事件），
+ * 集中封装所有 Rust `#[tauri::command]` 调用（75 个命令）及后端事件监听（5 个事件），
  * 确保前后端命令名、参数键（camelCase）与返回类型保持单一事实来源。
  *
  * 注意：本模块不包含任何顶层副作用，以便在 Node Vitest 环境中安全导入引用它的工具模块。
@@ -42,7 +42,7 @@ import type {
 /** ADB 可执行文件来源分类 */
 export type AdbSource = "custom" | "system" | "bundled";
 
-/** `get_adb_status` / `set_adb_path` 返回的 ADB 生效状态 */
+/** `set_adb_path` 返回的 ADB 生效状态 */
 export interface AdbStatusPayload {
   path: string | null;
   source: AdbSource | null;

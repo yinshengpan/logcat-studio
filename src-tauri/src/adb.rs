@@ -489,44 +489,8 @@ pub async fn run_adb_bytes_timeout(
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
     const MAX_STDOUT_BYTES: usize = 64 * 1024 * 1024;
-    const MAX_STDERR_BYTES: usize = 64 * 1024;
-    let mut cmd = Command::new(adb_path);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    configure_background_command(&mut cmd);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to run adb: {e}"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "Failed to capture adb stdout".to_string())?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| "Failed to capture adb stderr".to_string())?;
-
-    let res = tokio::time::timeout(timeout, async {
-        let ((out_bytes, out_truncated), (err_bytes, _), wait_res) = tokio::join!(
-            read_stream_capped(stdout, MAX_STDOUT_BYTES),
-            read_stream_capped(stderr, MAX_STDERR_BYTES),
-            child.wait()
-        );
-        let status = wait_res.map_err(|e| format!("Failed to wait adb: {e}"))?;
-        Ok::<_, String>((status, out_bytes, err_bytes, out_truncated))
-    })
-    .await;
-
-    let (status, out_bytes, err_bytes, out_truncated) = match res {
-        Ok(inner) => inner?,
-        Err(_) => {
-            let _ = child.kill().await;
-            return Err(format!("adb timed out after {}s", timeout.as_secs()));
-        }
-    };
+    let (status, out_bytes, err_bytes, out_truncated) =
+        run_adb_raw_timeout(adb_path, args, timeout, MAX_STDOUT_BYTES).await?;
     if out_truncated {
         return Err("adb output exceeded maximum limit (64 MB)".to_string());
     }

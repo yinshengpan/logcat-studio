@@ -145,17 +145,28 @@ pub(super) fn is_protected_device_path(normalized: &str, run_as_pkg: Option<&str
         "/data/data",
         "/data/user",
         "/data/user/0",
+        "/data/user_de",
         "/data/local",
         "/data/local/tmp",
+        "/storage/self",
+        "/cache",
         "/system",
+        "/system_ext",
         "/vendor",
         "/product",
+        "/odm",
+        "/oem",
+        "/metadata",
+        "/efs",
+        "/persist",
         "/apex",
         "/proc",
         "/sys",
         "/dev",
         "/etc",
         "/mnt",
+        "/mnt/user",
+        "/mnt/pass_through",
     ];
     if PROTECTED.contains(&normalized) {
         return true;
@@ -595,7 +606,7 @@ pub(super) async fn list_device_dir_internal(
     run_ls_once(&adb, serial, &direct_cmd, &norm_path, use_shell_t).await
 }
 
-/// 直接拉取前先执行轻量远端 `stat -c %s` 检查体积上限，避免超大文件先完整落盘再被拒绝。
+/// 直接拉取前先执行轻量远端 `stat -L -c %s`（跟随软链）检查体积上限，避免超大软链目标文件先完整落盘再被拒绝。
 async fn check_remote_file_size_limit(
     adb: &Path,
     serial: &str,
@@ -603,7 +614,9 @@ async fn check_remote_file_size_limit(
     max_bytes: u64,
 ) -> Result<(), String> {
     let q_path = shell_single_quote(norm_remote);
-    let cmd = format!("stat -c %s -- {q_path} 2>/dev/null || wc -c < {q_path} 2>/dev/null");
+    let cmd = format!(
+        "stat -L -c %s -- {q_path} 2>/dev/null || stat -c %s -- {q_path} 2>/dev/null || wc -c < {q_path} 2>/dev/null"
+    );
     if let Ok(out) = run_adb_capture_timeout(
         adb,
         &["-s", serial, "shell", &cmd],
@@ -622,9 +635,25 @@ async fn check_remote_file_size_limit(
     Ok(())
 }
 
-/// 应用退出时清理 Device Explorer 临时拉取目录 `<temp>/logcat-studio-explorer/`。
+/// 返回当前进程专属的 Device Explorer 临时拉取目录，防止多实例退出互删与公共目录竞态。
+fn explorer_temp_root() -> PathBuf {
+    super::select_ascii_pull_temp_dir().join(format!("logcat-studio-explorer-{}", std::process::id()))
+}
+
+/// 在 Unix 上收紧临时目录权限为 `0o700`。
+fn create_explorer_temp_dir_sync(path: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|e| format!("Failed to create temp dir: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+/// 应用退出时清理当前进程专属的 Device Explorer 临时拉取目录 `<temp>/logcat-studio-explorer-<pid>/`。
 pub fn cleanup_explorer_temp_dir_on_exit() {
-    let dir = super::select_ascii_pull_temp_dir().join("logcat-studio-explorer");
+    let dir = explorer_temp_root();
     if dir.exists() {
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1438,10 +1467,11 @@ pub async fn adb_fs_pull(
         None => {
             let base_name = norm_remote.rsplit('/').next().unwrap_or("device_file");
             let safe = sanitize_local_filename(base_name);
-            let dir = super::select_ascii_pull_temp_dir().join("logcat-studio-explorer");
-            tokio::fs::create_dir_all(&dir)
+            let dir = explorer_temp_root();
+            let dir_mk = dir.clone();
+            tokio::task::spawn_blocking(move || create_explorer_temp_dir_sync(&dir_mk))
                 .await
-                .map_err(|e| format!("Failed to create temp dir: {e}"))?;
+                .map_err(|e| format!("Failed to create temp dir: {e}"))??;
             dir.join(format!(
                 "{}_{}_{safe}",
                 chrono::Utc::now().timestamp_millis(),
@@ -1724,6 +1754,48 @@ pub async fn adb_fs_push(
     Ok(remote_target)
 }
 
+const LEGACY_OK_MARKER: &str = "__LC_OK__";
+const LEGACY_ERR_MARKER: &str = "__LC_ERR__";
+
+/// 解析旧版 legacy `adb shell` 附带退出哨兵的输出，避免非 `shell_v2` 环境吞掉失败退出码。
+fn parse_legacy_mutation_output(output: &str) -> Result<(), String> {
+    let trimmed = output.trim_end();
+    if trimmed.ends_with(LEGACY_OK_MARKER) {
+        return Ok(());
+    }
+    let clean = trimmed
+        .strip_suffix(LEGACY_ERR_MARKER)
+        .unwrap_or(trimmed)
+        .trim();
+    if clean.is_empty() {
+        Err("Remote command failed".to_string())
+    } else {
+        Err(clean.to_string())
+    }
+}
+
+/// 执行设备端变更命令（`mkdir`/`rm`）：支持 `shell -T` 时直接校验真实退出码，
+/// 旧版 legacy shell 则附加哨兵标记准确识别失败，确保 `run-as` 回退链路可靠生效。
+async fn run_shell_mutation(
+    state: &AppState,
+    adb: &Path,
+    serial: &str,
+    cmd: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let use_shell_t = is_shell_t_binary_safe_cached(state, adb, serial).await;
+    if use_shell_t {
+        run_adb_capture_timeout(adb, &["-s", serial, "shell", "-T", cmd], timeout).await?;
+        Ok(())
+    } else {
+        let wrapped = format!(
+            "({cmd}) && printf '\\n{LEGACY_OK_MARKER}' || printf '\\n{LEGACY_ERR_MARKER}'"
+        );
+        let out = run_adb_capture_timeout(adb, &["-s", serial, "shell", &wrapped], timeout).await?;
+        parse_legacy_mutation_output(&out)
+    }
+}
+
 /// 在设备端创建目录（`mkdir -p --`；自动推断 `run-as` 失败时支持直连回退）。
 #[tauri::command]
 pub async fn adb_fs_mkdir(
@@ -1747,24 +1819,14 @@ pub async fn adb_fs_mkdir(
     let direct_cmd = format!("mkdir -p -- {}", shell_single_quote(&norm_path));
     if let Some(ref run_as_target) = target {
         let cmd = wrap_shell_cmd(direct_cmd.clone(), Some(run_as_target));
-        match run_adb_capture_timeout(
-            &adb,
-            &["-s", &serial, "shell", &cmd],
-            Duration::from_secs(10),
-        )
-        .await
-        {
-            Ok(_) => Ok(()),
+        match run_shell_mutation(&state, &adb, &serial, &cmd, Duration::from_secs(10)).await {
+            Ok(()) => Ok(()),
             Err(err) => {
                 if !has_explicit
                     && is_run_as_fallback_err(&err)
-                    && run_adb_capture_timeout(
-                        &adb,
-                        &["-s", &serial, "shell", &direct_cmd],
-                        Duration::from_secs(10),
-                    )
-                    .await
-                    .is_ok()
+                    && run_shell_mutation(&state, &adb, &serial, &direct_cmd, Duration::from_secs(10))
+                        .await
+                        .is_ok()
                 {
                     return Ok(());
                 }
@@ -1772,13 +1834,7 @@ pub async fn adb_fs_mkdir(
             }
         }
     } else {
-        run_adb_capture_timeout(
-            &adb,
-            &["-s", &serial, "shell", &direct_cmd],
-            Duration::from_secs(10),
-        )
-        .await?;
-        Ok(())
+        run_shell_mutation(&state, &adb, &serial, &direct_cmd, Duration::from_secs(10)).await
     }
 }
 
@@ -1810,24 +1866,14 @@ pub async fn adb_fs_delete(
     let direct_cmd = format!("rm {rm_flag} -- {}", shell_single_quote(&norm_path));
     if let Some(ref run_as_target) = target {
         let cmd = wrap_shell_cmd(direct_cmd.clone(), Some(run_as_target));
-        match run_adb_capture_timeout(
-            &adb,
-            &["-s", &serial, "shell", &cmd],
-            Duration::from_secs(15),
-        )
-        .await
-        {
-            Ok(_) => Ok(()),
+        match run_shell_mutation(&state, &adb, &serial, &cmd, Duration::from_secs(15)).await {
+            Ok(()) => Ok(()),
             Err(err) => {
                 if !has_explicit
                     && is_run_as_fallback_err(&err)
-                    && run_adb_capture_timeout(
-                        &adb,
-                        &["-s", &serial, "shell", &direct_cmd],
-                        Duration::from_secs(15),
-                    )
-                    .await
-                    .is_ok()
+                    && run_shell_mutation(&state, &adb, &serial, &direct_cmd, Duration::from_secs(15))
+                        .await
+                        .is_ok()
                 {
                     return Ok(());
                 }
@@ -1835,13 +1881,7 @@ pub async fn adb_fs_delete(
             }
         }
     } else {
-        run_adb_capture_timeout(
-            &adb,
-            &["-s", &serial, "shell", &direct_cmd],
-            Duration::from_secs(15),
-        )
-        .await?;
-        Ok(())
+        run_shell_mutation(&state, &adb, &serial, &direct_cmd, Duration::from_secs(15)).await
     }
 }
 
@@ -1869,6 +1909,17 @@ mod tests {
         assert!(is_protected_device_path("/storage/self/primary", None));
         assert!(is_protected_device_path("/data/local/tmp", None));
         assert!(is_protected_device_path("/data/data/com.demo.app", None));
+        assert!(is_protected_device_path("/data/user_de", None));
+        assert!(is_protected_device_path("/storage/self", None));
+        assert!(is_protected_device_path("/cache", None));
+        assert!(is_protected_device_path("/metadata", None));
+        assert!(is_protected_device_path("/persist", None));
+        assert!(is_protected_device_path("/system_ext", None));
+        assert!(is_protected_device_path("/odm", None));
+        assert!(is_protected_device_path("/oem", None));
+        assert!(is_protected_device_path("/efs", None));
+        assert!(is_protected_device_path("/mnt/user", None));
+        assert!(is_protected_device_path("/mnt/pass_through", None));
         assert!(is_protected_device_path("/data/user/10", None));
         assert!(is_protected_device_path("/data/user/10/com.demo.app", None));
         assert!(is_protected_device_path("/data/user_de/0/com.demo.app", None));
@@ -1885,6 +1936,13 @@ mod tests {
             None
         ));
         assert!(!is_protected_device_path("/sdcard/Download/a.log", None));
+
+        assert!(parse_legacy_mutation_output(&format!("\n{LEGACY_OK_MARKER}\n")).is_ok());
+        assert_eq!(
+            parse_legacy_mutation_output(&format!("rm: Permission denied\n{LEGACY_ERR_MARKER}")).unwrap_err(),
+            "rm: Permission denied"
+        );
+        assert!(parse_legacy_mutation_output("").is_err());
     }
 
     #[test]

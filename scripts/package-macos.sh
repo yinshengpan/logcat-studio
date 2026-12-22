@@ -23,6 +23,15 @@ for arg in "$@"; do
   esac
 done
 
+# 构建前先校对四端版本号与内置 adb 可执行性（fail-fast）
+pnpm version:check
+
+BUNDLED_ADB="$ROOT_DIR/src-tauri/resources/platform-tools/macos/adb"
+if [[ ! -x "$BUNDLED_ADB" ]]; then
+  echo "Error: Bundled macOS adb is missing or not executable: $BUNDLED_ADB" >&2
+  exit 1
+fi
+
 detach_stale_volumes() {
   for vol in "/Volumes/Logcat Studio"*; do
     if [[ -d "$vol" ]]; then
@@ -38,6 +47,8 @@ APP_BUNDLE="$ROOT_DIR/src-tauri/target/release/bundle/macos/Logcat Studio.app"
 DMG_DIR="$ROOT_DIR/src-tauri/target/release/bundle/dmg"
 RELEASES_DIR="$ROOT_DIR/releases"
 
+# 清理旧 .app 与 DMG，防止前端/Rust 编译失败时误判为 DMG 阶段失败而触发重复重试
+rm -rf "$APP_BUNDLE"
 rm -f "$DMG_DIR"/Logcat\ Studio_*.dmg
 
 if ! pnpm tauri build; then
@@ -73,11 +84,36 @@ if [[ "$INSTALL_APP" -eq 1 ]]; then
       fi
       sleep 0.5
     done
+    if pgrep -x "logcat-studio" >/dev/null 2>&1; then
+      echo "Error: Logcat Studio did not exit in time; aborting install to avoid corrupting the running app." >&2
+      exit 1
+    fi
   fi
-  rm -rf "/Applications/Logcat Studio.app"
-  ditto "$APP_BUNDLE" "/Applications/Logcat Studio.app"
-  echo "Installed: /Applications/Logcat Studio.app"
-  if [[ -x "/Applications/Logcat Studio.app/Contents/Resources/platform-tools/adb" ]]; then
-    "/Applications/Logcat Studio.app/Contents/Resources/platform-tools/adb" version | head -n 2
+
+  DEST_APP="/Applications/Logcat Studio.app"
+  STAGE_APP="/Applications/Logcat Studio.app.new"
+  BACKUP_APP="/Applications/Logcat Studio.app.old"
+  rm -rf "$STAGE_APP" "$BACKUP_APP"
+  ditto "$APP_BUNDLE" "$STAGE_APP"
+  if [[ -d "$DEST_APP" ]]; then
+    mv "$DEST_APP" "$BACKUP_APP"
+  fi
+  if mv "$STAGE_APP" "$DEST_APP"; then
+    rm -rf "$BACKUP_APP"
+  else
+    if [[ -d "$BACKUP_APP" ]]; then
+      mv "$BACKUP_APP" "$DEST_APP"
+    fi
+    rm -rf "$STAGE_APP"
+    echo "Error: Failed to replace $DEST_APP" >&2
+    exit 1
+  fi
+
+  echo "Installed: $DEST_APP"
+  if [[ -x "$DEST_APP/Contents/Resources/platform-tools/adb" ]]; then
+    "$DEST_APP/Contents/Resources/platform-tools/adb" version | head -n 2
+  else
+    echo "Error: Installed app is missing executable platform-tools/adb" >&2
+    exit 1
   fi
 fi

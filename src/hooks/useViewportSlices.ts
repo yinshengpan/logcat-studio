@@ -3,7 +3,7 @@
  * 维护有界行缓存 `cacheRef`、单调递增代次 `cacheGenerationRef`、前部淘汰偏移 `evictionEpochRef`，
  * 保证 `React.StrictMode` 双执行幂等以及并发切换/淘汰场景下不产生脏写或无限重试循环。
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import { getPaneSlice } from "../api/tauri";
 import type { DisplayRow } from "../types";
@@ -12,6 +12,58 @@ import type { DisplayRow } from "../types";
 export const SLICE_BATCH = 80;
 /** 前端行缓存最大条数上限，避免长时间滚动大日志时内存无限增长 */
 export const MAX_CACHE_ENTRIES = 2400;
+
+/** 视口切片缓存全量失效哨兵（与后端 `u32::MAX` 对应） */
+export const FULL_INVALIDATE_SENTINEL = 1_000_000_000;
+
+export type ViewportCacheAction =
+  | { kind: "noop" }
+  | { kind: "reset" }
+  | { kind: "evict"; count: number };
+
+/** 纯函数：判定新评估结果对既有行缓存应执行的操作（无副作用，便于单测与 StrictMode 幂等）。 */
+export function computeViewportCacheAction(
+  prevResetKey: string,
+  nextResetKey: string,
+  frontEvicted: number
+): ViewportCacheAction {
+  if (prevResetKey !== nextResetKey || frontEvicted > FULL_INVALIDATE_SENTINEL) {
+    return { kind: "reset" };
+  }
+  if (frontEvicted > 0) {
+    return { kind: "evict", count: frontEvicted };
+  }
+  return { kind: "noop" };
+}
+
+/**
+ * 纯函数：在 render 阶段只读查询指定逻辑行（严禁修改 cacheRef）。
+ * 当 `useLayoutEffect` 尚未完成本轮同步时，先命中 `tailEntries`，再按 `pendingAction` 对旧缓存做只读偏移或屏蔽，
+ * 避免新帧渲染出现短暂行错位或闪烁。
+ */
+export function lookupViewportRow(
+  index: number,
+  cache: ReadonlyMap<number, DisplayRow>,
+  tailStartIndex: number,
+  tailEntries: readonly DisplayRow[],
+  synced: boolean,
+  pendingAction: ViewportCacheAction
+): DisplayRow | undefined {
+  if (index < 0) return undefined;
+  const tailOffset = index - tailStartIndex;
+  if (tailOffset >= 0 && tailOffset < tailEntries.length) {
+    return tailEntries[tailOffset];
+  }
+  if (!synced) {
+    if (pendingAction.kind === "reset") {
+      return undefined;
+    }
+    if (pendingAction.kind === "evict") {
+      return cache.get(index + pendingAction.count);
+    }
+  }
+  return cache.get(index);
+}
 
 export interface UseViewportSlicesParams {
   paneId: string;
@@ -30,6 +82,7 @@ export interface UseViewportSlicesParams {
 
 export interface UseViewportSlicesResult {
   cacheRef: React.MutableRefObject<Map<number, DisplayRow>>;
+  getRow: (index: number) => DisplayRow | undefined;
   renderTick: number;
 }
 
@@ -66,64 +119,67 @@ export function useViewportSlices({
     evalVersion: -1,
     resetKey: "",
   });
-  /** 待在 effect 中同步应用的缓存复位/选区前移指令，避免在 useMemo 渲染阶段调用 setState */
-  const pendingSelShiftRef = useRef<{ reset: boolean; evict: number }>({ reset: false, evict: 0 });
   const onSelectionShiftRef = useRef(onSelectionShift);
   onSelectionShiftRef.current = onSelectionShift;
 
-  // 在虚拟列表渲染之前，幂等完成缓存重置/前部淘汰索引偏移以及尾部热数据直填（避免 StrictMode 双执行错位）
-  useMemo(() => {
+  const isSynced =
+    lastAppliedSyncRef.current.evalVersion === evalVersion &&
+    lastAppliedSyncRef.current.resetKey === cacheResetKey;
+  const pendingAction: ViewportCacheAction = isSynced
+    ? { kind: "noop" }
+    : computeViewportCacheAction(prevResetKeyRef.current, cacheResetKey, frontEvicted);
+
+  // 所有 ref 变更与选区前移回调均放在 useLayoutEffect 中，严格遵守 React 19 render 纯度规范
+  useLayoutEffect(() => {
     const alreadyApplied =
       lastAppliedSyncRef.current.evalVersion === evalVersion &&
       lastAppliedSyncRef.current.resetKey === cacheResetKey;
     if (!alreadyApplied) {
+      const action = computeViewportCacheAction(
+        prevResetKeyRef.current,
+        cacheResetKey,
+        frontEvicted
+      );
       lastAppliedSyncRef.current = { evalVersion, resetKey: cacheResetKey };
-      if (prevResetKeyRef.current !== cacheResetKey) {
-        prevResetKeyRef.current = cacheResetKey;
+      prevResetKeyRef.current = cacheResetKey;
+      if (action.kind === "reset") {
         evictionEpochRef.current = 0;
         cacheGenerationRef.current += 1;
         cacheRef.current.clear();
         inflightRef.current.clear();
-        pendingSelShiftRef.current = { reset: true, evict: 0 };
-      } else if (frontEvicted > 1_000_000_000) {
-        // 超大值哨兵代表全量失效（如折叠态淘汰 / age 重建 / 缓冲区重建），递增单调代次使在途切片全部作废
-        evictionEpochRef.current = 0;
-        cacheGenerationRef.current += 1;
-        cacheRef.current.clear();
-        inflightRef.current.clear();
-        pendingSelShiftRef.current = { reset: true, evict: 0 };
-      } else if (frontEvicted > 0 && cacheRef.current.size > 0) {
-        // 环形缓冲区头部淘汰了 frontEvicted 行，将现有缓存键同步前移对齐
-        evictionEpochRef.current += frontEvicted;
-        const shifted = new Map<number, DisplayRow>();
-        cacheRef.current.forEach((val, idx) => {
-          if (idx >= frontEvicted) {
-            shifted.set(idx - frontEvicted, val);
-          }
-        });
-        cacheRef.current = shifted;
-        pendingSelShiftRef.current = { reset: false, evict: frontEvicted };
-      } else if (frontEvicted > 0) {
-        evictionEpochRef.current += frontEvicted;
-        pendingSelShiftRef.current = { reset: false, evict: frontEvicted };
-      } else {
-        pendingSelShiftRef.current = { reset: false, evict: 0 };
+        onSelectionShiftRef.current({ reset: true, evict: 0 });
+      } else if (action.kind === "evict") {
+        evictionEpochRef.current += action.count;
+        if (cacheRef.current.size > 0) {
+          const shifted = new Map<number, DisplayRow>();
+          cacheRef.current.forEach((val, idx) => {
+            if (idx >= action.count) {
+              shifted.set(idx - action.count, val);
+            }
+          });
+          cacheRef.current = shifted;
+        }
+        onSelectionShiftRef.current({ reset: false, evict: action.count });
       }
     }
     for (let i = 0; i < tailEntries.length; i++) {
       cacheRef.current.set(tailStartIndex + i, tailEntries[i]);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [evalVersion, cacheResetKey]);
+  }, [evalVersion, cacheResetKey, frontEvicted, tailStartIndex, tailEntries]);
 
-  // 将选区复位/前移移入 effect，严格遵循 React 渲染纯度约束
-  useEffect(() => {
-    const pending = pendingSelShiftRef.current;
-    if (pending.reset || pending.evict > 0) {
-      pendingSelShiftRef.current = { reset: false, evict: 0 };
-      onSelectionShiftRef.current(pending);
-    }
-  }, [evalVersion, cacheResetKey]);
+  const getRow = useCallback(
+    (index: number): DisplayRow | undefined =>
+      lookupViewportRow(
+        index,
+        cacheRef.current,
+        tailStartIndex,
+        tailEntries,
+        isSynced,
+        pendingAction
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tailStartIndex, tailEntries, isSynced, pendingAction.kind, pendingAction.kind === "evict" ? pendingAction.count : 0, renderTick]
+  );
 
   // 当浏览大量历史日志导致 cacheRef 超过 MAX_CACHE_ENTRIES 时，保留当前可见窗口前后 900 行并裁剪其余缓存
   useEffect(() => {
@@ -217,5 +273,5 @@ export function useViewportSlices({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visKey, filteredCount, streamKey, paneId, cacheResetKey, evalVersion, renderTick]);
 
-  return { cacheRef, renderTick };
+  return { cacheRef, getRow, renderTick };
 }

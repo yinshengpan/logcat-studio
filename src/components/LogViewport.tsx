@@ -246,7 +246,16 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   const lastSyncEmitRef = useRef<number>(0);
   /** 活跃列宽拖拽监听器清理函数（组件卸载时自动释放） */
   const colResizeCleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => colResizeCleanupRef.current?.(), []);
+  const mountedRef = useRef(true);
+  const deviceSerialRef = useRef(deviceSerial);
+  deviceSerialRef.current = deviceSerial;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      colResizeCleanupRef.current?.();
+    };
+  }, []);
 
   /** 规范化后的当前选中行闭区间 [start, end] */
   const selectedRange = useMemo(() => {
@@ -322,8 +331,8 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       ? `${virtualItems[0].index}-${virtualItems[virtualItems.length - 1].index}`
       : "";
 
-  // 必须在 useVirtualizer 之后、JSX 读取 cacheRef 之前调用，保证同步 useMemo 先完成重置/淘汰/尾填
-  const { cacheRef, renderTick } = useViewportSlices({
+  // 在 useLayoutEffect 中同步重置/淘汰/尾填，render 阶段通过只读 getRow 避免一帧闪烁
+  const { cacheRef, getRow, renderTick } = useViewportSlices({
     paneId,
     streamKey,
     filteredCount,
@@ -379,7 +388,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
 
     let allCached = true;
     for (let idx = start; idx <= end; idx++) {
-      const r = cacheRef.current.get(idx);
+      const r = getRow(idx) ?? cacheRef.current.get(idx);
       if (!r) {
         allCached = false;
         break;
@@ -399,7 +408,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         });
         rows.length = 0;
         rows.push(...fetched);
-      } catch {
+      } catch (e) {
+        if (mountedRef.current) {
+          showToast(t.toastActionFailed(String(e)));
+        }
         return;
       }
     }
@@ -481,9 +493,9 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       onSelectionChange(null, null);
       return;
     }
-    const anchorRow = cacheRef.current.get(selEnd ?? selAnchor ?? selectedRange.start);
-    const startRow = cacheRef.current.get(selectedRange.start);
-    const endRow = cacheRef.current.get(selectedRange.end);
+    const anchorRow = getRow(selEnd ?? selAnchor ?? selectedRange.start);
+    const startRow = getRow(selectedRange.start);
+    const endRow = getRow(selectedRange.end);
     const count = selectedRange.end - selectedRange.start + 1;
     let deltaMs = 0;
     if (count >= 2 && startRow && endRow) {
@@ -492,7 +504,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       deltaMs = Math.abs(t2 - t1);
     }
     onSelectionChange(anchorRow?.entry ?? startRow?.entry ?? null, { count, deltaMs });
-  }, [selectedRange, selAnchor, selEnd, evalVersion, renderTick, onSelectionChange]);
+  }, [selectedRange, selAnchor, selEnd, evalVersion, renderTick, getRow, onSelectionChange]);
 
   // 当用户未在浏览器中拖选原生文本时，按自定义 Keymap 拦截复制、书签及上下方向键移动选中行
   const handleContainerKeyDown = (e: React.KeyboardEvent) => {
@@ -511,7 +523,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     }
     if (matchesShortcut(e.nativeEvent, keymap.toggleBookmark)) {
       if (onToggleBookmark && selAnchor !== null) {
-        const row = cacheRef.current.get(selEnd ?? selAnchor);
+        const row = getRow(selEnd ?? selAnchor);
         if (row) {
           e.preventDefault();
           e.stopPropagation();
@@ -580,7 +592,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         const items = virtualizer.getVirtualItems();
         // 取视口中部的日志时间戳作为同步锚点，比首行更贴合用户当前阅读焦点
         const midItem = items[Math.floor(items.length / 2)] || items[0];
-        const row = midItem ? cacheRef.current.get(midItem.index) : undefined;
+        const row = midItem ? getRow(midItem.index) : undefined;
         if (row) {
           lastSyncEmitRef.current = now;
           onTimelineAnchor(row.entry.timestampSec, row.entry.timestampNanos);
@@ -711,8 +723,11 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     e.stopPropagation();
     const startX = e.clientX;
     const charWidthPx = fontSize * 0.6;
-    const onMove = (ev: MouseEvent) => {
-      const deltaChars = Math.round((ev.clientX - startX) / charWidthPx);
+    let rafId = 0;
+    let pendingClientX = startX;
+    const flushResize = () => {
+      rafId = 0;
+      const deltaChars = Math.round((pendingClientX - startX) / charWidthPx);
       if (col === "tag") {
         onUpdateFormatting({
           tagWidth: Math.max(8, Math.min(60, initialChars + deltaChars)),
@@ -723,8 +738,18 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         });
       }
     };
+    const onMove = (ev: MouseEvent) => {
+      pendingClientX = ev.clientX;
+      if (rafId === 0) {
+        rafId = window.requestAnimationFrame(flushResize);
+      }
+    };
     colResizeCleanupRef.current?.();
     const onUp = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
       window.removeEventListener("blur", onUp);
@@ -746,18 +771,21 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     pkg: string
   ) => {
     if (!isLiveDeviceOnline || !deviceSerial) return;
+    const capturedSerial = deviceSerial;
     try {
       const res = await processDebugAction({
-        serial: deviceSerial,
+        serial: capturedSerial,
         action,
         packageName: pkg || null,
       });
+      if (!mountedRef.current || deviceSerialRef.current !== capturedSerial) return;
       if (action.endsWith("_permissions") || action.startsWith("revoke_permissions")) {
         showToast(t.toastPermsDone(label, res));
       } else {
         showToast(t.toastProcDone(label, pkg));
       }
     } catch (err) {
+      if (!mountedRef.current || deviceSerialRef.current !== capturedSerial) return;
       showToast(t.toastActionFailed(String(err)));
     }
   };
@@ -884,11 +912,11 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                   <div>{t.emptyNoAdb}</div>
                   {onOpenSettings && (
                     <div className="empty-state-actions">
-                      <button className="ij-btn primary" onClick={onOpenSettings}>
+                      <button type="button" className="ij-btn primary" onClick={onOpenSettings}>
                         {t.emptyActionSettings}
                       </button>
                       {onImportFile && (
-                        <button className="ij-btn" onClick={onImportFile}>
+                        <button type="button" className="ij-btn" onClick={onImportFile}>
                           {t.emptyActionImport}
                         </button>
                       )}
@@ -900,12 +928,12 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                   <div>{t.emptyNoDevices}</div>
                   <div className="empty-state-actions">
                     {onOpenWifi && (
-                      <button className="ij-btn primary" onClick={onOpenWifi}>
+                      <button type="button" className="ij-btn primary" onClick={onOpenWifi}>
                         {t.emptyActionWifi}
                       </button>
                     )}
                     {onImportFile && (
-                      <button className="ij-btn" onClick={onImportFile}>
+                      <button type="button" className="ij-btn" onClick={onImportFile}>
                         {t.emptyActionImport}
                       </button>
                     )}
@@ -916,7 +944,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                   <div>{t.noMatchingLogs}</div>
                   {hasQuery && (
                     <div className="empty-state-actions">
-                      <button className="ij-btn" onClick={() => onUpdateQuery(() => "")}>
+                      <button type="button" className="ij-btn" onClick={() => onUpdateQuery(() => "")}>
                         {t.emptyActionClearFilter}
                       </button>
                     </div>
@@ -934,8 +962,8 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
               }}
             >
               {virtualItems.map((vItem) => {
-                const displayRow = cacheRef.current.get(vItem.index);
-                const prevRow = cacheRef.current.get(vItem.index - 1);
+                const displayRow = getRow(vItem.index);
+                const prevRow = getRow(vItem.index - 1);
 
                 if (!displayRow) {
                   // 切片尚在异步加载中，先渲染等高的不间断空格占位行，维持虚拟滚动布局稳定
@@ -970,6 +998,9 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                       key={vItem.key}
                       data-index={vItem.index}
                       ref={virtualizer.measureElement}
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isExpandedHeader}
                       className={`log-row folded-row ${isExpandedHeader ? "expanded" : ""}`}
                       style={{
                         position: "absolute",
@@ -979,6 +1010,13 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                         transform: `translateY(${vItem.start}px)`,
                       }}
                       onClick={() => onToggleFoldGroup(entry.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onToggleFoldGroup(entry.id);
+                        }
+                      }}
                     >
                       {isExpandedHeader
                         ? t.expandedGroupText(displayRow.foldedLabel, displayRow.foldedCount)

@@ -526,7 +526,7 @@
 .ij-segmented-btn.active {
   background: var(--bg-nav-active);
   color: var(--text-primary);
-  border-color: rgba(53, 116, 240, 0.45);
+  border-color: var(--accent-border-soft);
   font-weight: 600;
 }
 

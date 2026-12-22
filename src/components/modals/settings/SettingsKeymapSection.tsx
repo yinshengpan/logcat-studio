@@ -269,7 +269,7 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
       const target = e.target;
       if (
         target instanceof Element &&
-        target.closest(".settings-keymap-key-btn, .settings-keymap-find-btn, .settings-keymap-recording")
+        target.closest("[data-keymap-interactive='true']")
       ) {
         return;
       }
@@ -350,6 +350,7 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
 
         <button
           type="button"
+          data-keymap-interactive="true"
           className={`ij-btn ${findByShortcut ? "primary" : ""}`}
           title={t.keymapFindByKeyTip}
           aria-pressed={findByShortcut}
@@ -425,7 +426,7 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
 
                     <div className="settings-keymap-right">
                       {isRecording ? (
-                        <span className="settings-keymap-recorder">
+                        <span className="settings-keymap-recorder" data-keymap-interactive="true">
                           <span>{t.keymapRecordingHint}</span>
                           <button
                             type="button"
@@ -444,6 +445,7 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
                       ) : (
                         <button
                           type="button"
+                          data-keymap-interactive="true"
                           className="settings-keymap-trigger"
                           title={t.keymapEditTip}
                           onClick={() => {

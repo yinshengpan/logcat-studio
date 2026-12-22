@@ -73,12 +73,14 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
           {/* 预设模式快速切换（切换时保留用户当前的 softWrap 自动换行设置） */}
           <div style={{ display: "flex", gap: 8 }}>
             <button
+              type="button"
               className={`ij-btn ${draft.preset === "standard" ? "primary" : ""}`}
               onClick={() => setDraft({ ...STANDARD_FORMATTING, softWrap: draft.softWrap })}
             >
               {t.standardView}
             </button>
             <button
+              type="button"
               className={`ij-btn ${draft.preset === "compact" ? "primary" : ""}`}
               onClick={() => setDraft({ ...COMPACT_FORMATTING, softWrap: draft.softWrap })}
             >
@@ -267,10 +269,11 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
         </div>
 
         <div className="modal-footer">
-          <button className="ij-btn" onClick={onClose}>
+          <button type="button" className="ij-btn" onClick={onClose}>
             {t.cancel}
           </button>
           <button
+            type="button"
             className="ij-btn primary"
             onClick={() => {
               onApply({

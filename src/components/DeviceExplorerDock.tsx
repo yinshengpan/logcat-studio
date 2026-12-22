@@ -25,7 +25,7 @@ export interface DeviceExplorerDockProps {
   onClose: () => void;
 }
 
-export const DeviceExplorerDock: React.FC<DeviceExplorerDockProps> = ({
+export const DeviceExplorerDock: React.FC<DeviceExplorerDockProps> = React.memo(({
   t,
   devices,
   preferredSerial,
@@ -155,4 +155,6 @@ export const DeviceExplorerDock: React.FC<DeviceExplorerDockProps> = ({
       )}
     </aside>
   );
-};
+});
+
+DeviceExplorerDock.displayName = "DeviceExplorerDock";

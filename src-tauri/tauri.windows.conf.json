@@ -1,5 +1,6 @@
 {
   "bundle": {
+    "targets": ["nsis"],
     "resources": {
       "resources/platform-tools/windows/": "platform-tools/"
     }

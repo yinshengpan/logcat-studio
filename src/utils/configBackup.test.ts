@@ -107,4 +107,27 @@ describe("sanitizeImportedConfig", () => {
     expect(() => sanitizeImportedConfig(null)).toThrow();
     expect(() => sanitizeImportedConfig([])).toThrow();
   });
+
+  it("filters conflicting keymap overrides and preserves explicit empty keymap", () => {
+    // 尝试将两个不同动作绑定到同一快捷键，冲突项应被剔除
+    const conflictOut = sanitizeImportedConfig({
+      settings: {
+        keymap: {
+          clearLogcat: "Mod+Shift+Y",
+          findInPane: "Mod+Shift+Y",
+        },
+      },
+    });
+    expect(conflictOut.settings?.keymap).toEqual({
+      clearLogcat: "Mod+Shift+Y",
+    });
+
+    // 显式导入空 keymap 应保留空对象 `{}`，以便调用方清空本机旧自定义快捷键
+    const resetOut = sanitizeImportedConfig({
+      settings: {
+        keymap: {},
+      },
+    });
+    expect(resetOut.settings?.keymap).toEqual({});
+  });
 });

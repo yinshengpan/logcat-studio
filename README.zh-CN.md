@@ -71,7 +71,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
   - **悬浮「回到底部 / N 条新日志」药丸**：向上翻阅历史或暂停时自动出现，一键跳回最新日志。
   - 右键快捷操作：仅看 PID / Tag / 包名、按时间边界（之后/之前/±5s）筛选、绑定别名、规则折叠、关键字高亮、进程调试（强停/重启/清数据/权限管理）及点击堆栈蓝色 `(File.kt:42)` 跳转外部编辑器。
   - **进程生命周期分隔行**：自动插入 `▶ PROCESS STARTED` / `■ PROCESS ENDED` 分隔标识，且不受常规级别过滤隐藏。
-  - **双向剪贴板同步与媒体 / 离线文件**：侧栏一键**设备 ↔ 电脑双向剪贴板同步**（内嵌 `app_process` DEX 桥，免装辅助 APK，兼容 Android 10~17 与 macOS/Windows；小米/OPPO 等机型遇权限拦截可在开发者选项开启「USB 调试（安全设置）」）、一键截屏（支持复制剪贴板与保存 PNG）、加固版设备录屏（MP4，精确 PID `SIGINT` 封尾、优先写入 `/data/local/tmp/` 并回退 `/sdcard/`、内置 MP4 完整性与时长校验），支持导入/导出及拖拽打开 `.logcat`（兼容 Android Studio JSON）、`.json`、`.txt`、`.log`、`.xlog`、`.apk`（自动打开 ADB 工具箱应用管理并填入）以及 `.db` / `.sqlite` / `.sqlite3` / `.db3` / `.xml` / `.preferences_pb` / `.pb`（直接在应用存储检查器中打开）。
+  - **双向剪贴板同步与媒体 / 离线文件**：侧栏一键**设备 ↔ 电脑双向剪贴板同步**（内嵌 `app_process` DEX 桥，免装辅助 APK，兼容 Android 6~17 与 macOS/Windows；小米/OPPO 等机型遇权限拦截可在开发者选项开启「USB 调试（安全设置）」）、一键截屏（支持复制剪贴板与保存 PNG）、加固版设备录屏（MP4，精确 PID `SIGINT` 封尾、优先写入 `/data/local/tmp/` 并回退 `/sdcard/`、内置 MP4 完整性与时长校验），支持导入/导出及拖拽打开 `.logcat`（兼容 Android Studio JSON）、`.json`、`.txt`、`.log`、`.xlog`、`.apk`（自动打开 ADB 工具箱应用管理并填入）以及 `.db` / `.sqlite` / `.sqlite3` / `.db3` / `.xml` / `.preferences_pb` / `.pb`（直接在应用存储检查器中打开）。
 
 ---
 
@@ -138,7 +138,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 ## 技术架构与目录结构
 
 - **前端 (`src/`)**：React 19 + TypeScript + Vite 8 + `@tanstack/react-virtual` + `lucide-react`
-- **后端 (`src-tauri/`)**：Tauri v2 + Rust（Edition 2024），依赖 `tokio`、`regex`、`chrono`、`rusqlite`、`quick-xml`、`k256`、`flate2`、`zstd`、`arboard`、`image`
+- **后端 (`src-tauri/`)**：Tauri v2 + Rust（Edition 2024），依赖 `tokio`、`regex`、`chrono`、`rusqlite`、`quick-xml`、`k256`、`flate2`、`zstd`、`arboard`、`image`、`reqwest`
 
 ```text
 ├── src/                                  # React 19 + TypeScript 前端源码
@@ -161,7 +161,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   ├── DeviceExplorerDock.tsx        # 右侧停靠式设备文件浏览器面板（收起保留状态）
 │   │   ├── GlobalTooltip.tsx             # 全局自定义 Tooltip（含单测）
 │   │   ├── storage/                      # 独立「应用存储检查器」窗口（StorageInspectorApp、StoragePackageCombobox）
-│   │   └── modals/                       # Settings（含 settings/ 6 个分区子组件，含 Keymap）、AdbTools（含 adb/ 3 个分区）、
+│   │   └── modals/                       # Settings（含 settings/ 6 个分区子组件，含 Keymap）、AdbTools（含 adb/ 4 个分区，其中 AdbExplorerSection 复用于 DeviceExplorerDock）、
 │   │                                     # PackageAliases、ModifyViews、WifiAdb、XlogDecode、Screenshot、JsonViewer、Guide、Confirm
 │   ├── utils/                            # querySyntax、keymap、foldRules、filterHistory、mappingHistory、formatters、aliases、splitTree、findHighlight、
 │   │                                     # configBackup、xlogProfiles、updateCheck、clipboard、stackLink、platform
@@ -239,7 +239,7 @@ pnpm build
 pnpm test
 
 # 5. 运行 Rust 后端库单元测试
-cd src-tauri && cargo test --lib
+cargo test --manifest-path src-tauri/Cargo.toml
 
 # 6. 运行 Rust Clippy 静态检查（零告警）
 cd src-tauri && cargo clippy --all-targets -- -D warnings
@@ -323,7 +323,7 @@ pnpm tauri build
 2. 确认以下检查全部零错误、零告警通过：
    - `pnpm build`
    - `pnpm test`
-   - `cd src-tauri && cargo test --lib`
+   - `cargo test --manifest-path src-tauri/Cargo.toml`
    - `cd src-tauri && cargo clippy --all-targets -- -D warnings`
 
 ---

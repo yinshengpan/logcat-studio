@@ -4,7 +4,9 @@
  * Rust 后端配置与设备列表同步、分屏时间轴联动以及各类全局弹窗编排。
  */
 
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { getModalStackSize } from "./hooks/useFocusTrap";
 import {
   disposePanes,
   importLogcatFile,
@@ -94,6 +96,25 @@ const ScreenshotModal = lazy(() =>
 const JsonViewerModal = lazy(() =>
   import("./components/modals/JsonViewerModal").then((m) => ({ default: m.JsonViewerModal }))
 );
+
+/** 懒加载弹窗局部错误边界：任一弹窗 chunk 异常或渲染错误时安全收起并提示，避免击穿整站 */
+class ModalErrorBoundary extends Component<
+  { children: ReactNode; onError: (msg: string) => void },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  componentDidCatch(error: Error) {
+    this.props.onError(error.message || String(error));
+    // 下一拍自动复位，确保用户下次仍可重新打开弹窗
+    window.setTimeout(() => this.setState({ hasError: false }), 0);
+  }
+  render() {
+    return this.state.hasError ? null : this.props.children;
+  }
+}
 
 /**
  * Logcat Studio 根应用组件。
@@ -356,6 +377,7 @@ export function App() {
     const close = () => setTabCtxMenu(null);
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
+      if (getModalStackSize() > 0) return;
       if (e.key === "Escape") {
         e.preventDefault();
         setTabCtxMenu(null);
@@ -369,6 +391,13 @@ export function App() {
       window.removeEventListener("keydown", onKey);
     };
   }, [tabCtxMenu]);
+
+  // 任一顶层模态框打开时自动收起可能残留的标签页右键菜单
+  useEffect(() => {
+    if (hasOpenModal) {
+      setTabCtxMenu(null);
+    }
+  }, [hasOpenModal]);
 
   const handleTabCtxMenuKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -484,9 +513,17 @@ export function App() {
 
   // 同步包名别名至后端，并在成功后递增 aliasesSyncedTick 触发各窗格重新执行过滤
   useEffect(() => {
+    let cancelled = false;
     setPackageAliases(aliases)
-      .then(() => setAliasesSyncedTick((v) => v + 1))
-      .catch(() => {});
+      .then(() => {
+        if (!cancelled) setAliasesSyncedTick((v) => v + 1);
+      })
+      .catch((e) => {
+        if (!cancelled) showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [aliases]);
 
   /** 新建标签页并自动继承当前活动窗格设备/格式或回退至首台在线设备 */
@@ -774,15 +811,35 @@ export function App() {
     saveRecentMappingPaths([]);
   }, []);
   const handlePickMappingFile = useCallback(async () => {
-    const picked = await openDialog({
-      multiple: false,
-      title: tRef.current.selectMappingDialogTitle,
-      filters: [{ name: "Mapping", extensions: ["txt", "map"] }],
-    });
-    if (typeof picked === "string") {
-      handleChangeMappingPath(picked);
+    try {
+      const picked = await openDialog({
+        multiple: false,
+        title: tRef.current.selectMappingDialogTitle,
+        filters: [{ name: "Mapping", extensions: ["txt", "map"] }],
+      });
+      if (typeof picked === "string") {
+        handleChangeMappingPath(picked);
+      }
+    } catch (e) {
+      showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
     }
   }, [handleChangeMappingPath]);
+  const handleUpdateSplitRatio = useCallback(
+    (splitId: string, ratio: number) => {
+      setTabs((prev) =>
+        prev.map((tab) =>
+          tab.id === activeTabId
+            ? { ...tab, root: splitTreeUpdateRatio(tab.root, splitId, ratio) }
+            : tab
+        )
+      );
+    },
+    [activeTabId, setTabs]
+  );
+  const handleModalBoundaryError = useCallback((msg: string) => {
+    closeAllModalsRef.current();
+    showAppToastRef.current(tRef.current.toastActionFailed(msg), 4000);
+  }, []);
   const handleOpenKeymapFromGuide = useCallback(() => {
     setShowGuideModal(false);
     setSettingsInitialSection("keymap");
@@ -905,8 +962,10 @@ export function App() {
           // 探测未知拖入项（支持直接拖入含 .xlog 的目录或无后缀/自定义后缀 xlog 文件）
           let hasUnsupported = false;
           for (const p of unknownPaths) {
+            if (disposed) return;
             try {
               const probe = await scanXlogTarget(p, true);
+              if (disposed) return;
               if ((probe.isDir && probe.fileCount > 0) || (!probe.isDir && probe.isLikelyXlog)) {
                 if (!openedXlog) {
                   closeAllModalsRef.current();
@@ -921,15 +980,20 @@ export function App() {
               hasUnsupported = true;
             }
           }
+          if (disposed) return;
           if (hasUnsupported) {
             showAppToastRef.current(tRef.current.toastUnsupportedDropFile, 3500);
           }
           for (const p of logcatPaths) {
+            if (disposed) return;
             try {
               const [, serial, filterHint] = await importLogcatFile(p);
+              if (disposed) return;
               createNewTabRef.current(serial, filterHint || "", undefined);
             } catch (e) {
-              showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+              if (!disposed) {
+                showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+              }
             }
           }
         }
@@ -1513,15 +1577,7 @@ export function App() {
           {activeTab && (
             <SplitView
               node={activeTab.root}
-              onUpdateRatio={(splitId, ratio) =>
-                setTabs((prev) =>
-                  prev.map((t) =>
-                    t.id === activeTab.id
-                      ? { ...t, root: splitTreeUpdateRatio(t.root, splitId, ratio) }
-                      : t
-                  )
-                )
-              }
+              onUpdateRatio={handleUpdateSplitRatio}
               renderPane={(paneId) => {
                 const p = panes[paneId];
                 if (!p) return null;
@@ -1590,19 +1646,21 @@ export function App() {
                 onMouseDown={handleStartResizeExplorerDock}
               />
             )}
-            <Suspense fallback={null}>
-              <DeviceExplorerDock
-                t={t}
-                devices={devices}
-                preferredSerial={activePane?.deviceSerial || ""}
-                visible={showExplorerDock}
-                width={explorerDockWidth}
-                onOpenLogFile={handleOpenDeviceLogFile}
-                onOpenXlogFile={handleOpenDeviceXlogFile}
-                onOpenStorageFile={handleOpenDeviceStorageFile}
-                onClose={handleCloseExplorerDock}
-              />
-            </Suspense>
+            <ModalErrorBoundary onError={handleModalBoundaryError}>
+              <Suspense fallback={null}>
+                <DeviceExplorerDock
+                  t={t}
+                  devices={devices}
+                  preferredSerial={activePane?.deviceSerial || ""}
+                  visible={showExplorerDock}
+                  width={explorerDockWidth}
+                  onOpenLogFile={handleOpenDeviceLogFile}
+                  onOpenXlogFile={handleOpenDeviceXlogFile}
+                  onOpenStorageFile={handleOpenDeviceStorageFile}
+                  onClose={handleCloseExplorerDock}
+                />
+              </Suspense>
+            </ModalErrorBoundary>
           </>
         )}
       </div>
@@ -1726,6 +1784,7 @@ export function App() {
       </div>
 
       {/* 全局业务弹窗（视图格式、包名别名、应用设置、Wi-Fi ADB、截屏、JSON/R8 堆栈还原、使用指南） */}
+      <ModalErrorBoundary onError={handleModalBoundaryError}>
       <Suspense fallback={null}>
         {modifyViewsPaneId && panes[modifyViewsPaneId] && (
           <ModifyViewsModal
@@ -1831,6 +1890,7 @@ export function App() {
           />
         )}
       </Suspense>
+      </ModalErrorBoundary>
 
       {updateInfo && (
         <ConfirmModal

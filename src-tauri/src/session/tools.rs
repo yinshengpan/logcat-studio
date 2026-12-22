@@ -83,12 +83,16 @@ pub(super) async fn prune_orphan_live_streams(state: &AppState) {
 /// 按指定宽限期 `grace` 回收未被任何活跃窗格引用的孤立实时流。
 ///
 /// # 锁顺序
-/// 先短持有 `pane_caches` 收集活跃 `stream_key` 并释放，再锁定 `streams` 移除孤立流并释放，
+/// 先瞬时快照全部窗格缓存句柄收集活跃 `stream_key` 并释放，再锁定 `streams` 移除孤立流并释放，
 /// 最后逐个锁定已移除的 [`StreamStore`] 发送取消信号，避免锁嵌套或死锁。
 pub(super) async fn prune_orphan_live_streams_with_grace(state: &AppState, grace: Duration) {
     let referenced_keys: HashSet<String> = {
-        let caches = state.pane_caches.lock().await;
-        caches.values().map(|c| c.stream_key.clone()).collect()
+        let caches = state.snapshot_all_pane_caches().await;
+        let mut keys = HashSet::with_capacity(caches.len());
+        for (_, cache_arc) in caches {
+            keys.insert(cache_arc.lock().await.stream_key.clone());
+        }
+        keys
     };
 
     let now = std::time::Instant::now();
@@ -148,7 +152,15 @@ pub(super) fn is_blocked_editor_shell(program: &str) -> bool {
         .unwrap_or(program)
         .trim_end_matches(['.', ' '])
         .to_ascii_lowercase();
-    let stem = base.strip_suffix(".exe").unwrap_or(&base);
+    let mut stem = base.as_str();
+    while let Some(stripped) = stem
+        .strip_suffix(".exe")
+        .or_else(|| stem.strip_suffix(".cmd"))
+        .or_else(|| stem.strip_suffix(".bat"))
+        .or_else(|| stem.strip_suffix(".com"))
+    {
+        stem = stripped;
+    }
     // 拦截版本化脚本解释器（如 python3.12 / perl5.34 / ruby3.3 / php8.2）
     if ["python", "perl", "ruby", "php"].iter().any(|prefix| {
         if let Some(rest) = stem.strip_prefix(prefix) {
@@ -203,6 +215,10 @@ pub(super) fn is_blocked_editor_shell(program: &str) -> bool {
             | "wt"
             | "conhost"
             | "forfiles"
+            | "sudo"
+            | "ssh"
+            | "timeout"
+            | "git"
     )
 }
 
@@ -427,20 +443,46 @@ pub async fn open_in_external_editor(
     if is_blocked_editor_shell(&program) {
         return Err(format!("Refusing to launch shell interpreter as editor: {program}"));
     }
-    let (launch_prog, launch_args) = resolve_editor_command(&program, &args);
-    if is_blocked_editor_shell(&launch_prog) {
-        return Err(format!("Refusing to launch shell interpreter as editor: {launch_prog}"));
-    }
-    // 拒绝直接执行工程根目录内的脚本或可执行文件，防止恶意工程配置借编辑器模板越权执行
-    if let Some(root_str) = project_root.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && let Ok(canon_root) = std::fs::canonicalize(root_str)
-        && let Ok(canon_prog) = std::fs::canonicalize(&launch_prog)
-        && canon_prog.starts_with(&canon_root)
-    {
-        return Err(format!(
-            "Refusing to execute file inside project root as editor: {launch_prog}"
-        ));
-    }
+    // 将 PATH 遍历、canonicalize 及工程根目录逃逸校验整体移入阻塞线程池，避免慢盘阻塞 Tokio worker
+    let program_for_task = program.clone();
+    let args_for_task = args.clone();
+    let root_for_task = project_root.clone();
+    let (launch_prog, launch_args) = tokio::task::spawn_blocking(move || {
+        let (launch_prog, launch_args) = resolve_editor_command(&program_for_task, &args_for_task);
+        if is_blocked_editor_shell(&launch_prog) {
+            return Err(format!(
+                "Refusing to launch shell interpreter as editor: {launch_prog}"
+            ));
+        }
+        // 拒绝直接执行工程根目录内的脚本或可执行文件，防止恶意工程配置借编辑器模板越权执行
+        if let Some(root_str) = root_for_task
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && let Ok(canon_root) = std::fs::canonicalize(root_str)
+        {
+            if let Ok(canon_prog) = std::fs::canonicalize(&launch_prog)
+                && canon_prog.starts_with(&canon_root)
+            {
+                return Err(format!(
+                    "Refusing to execute file inside project root as editor: {launch_prog}"
+                ));
+            }
+            // 对裸名/相对路径补充检查工程根目录下同名文件，防范 Windows CreateProcess 优先搜索当前目录绕过
+            let prog_path = std::path::Path::new(&launch_prog);
+            if !prog_path.is_absolute()
+                && let Ok(canon_in_root) = std::fs::canonicalize(canon_root.join(prog_path))
+                && canon_in_root.starts_with(&canon_root)
+            {
+                return Err(format!(
+                    "Refusing to execute file inside project root as editor: {launch_prog}"
+                ));
+            }
+        }
+        Ok((launch_prog, launch_args))
+    })
+    .await
+    .map_err(|e| format!("Editor resolution task failed: {e}"))??;
 
     #[cfg(target_os = "windows")]
     let mut cmd = {
@@ -640,7 +682,7 @@ mod tests {
                 stream_key: "live:dev-a:main".to_string(),
                 ..PaneCache::default()
             };
-            caches.insert("pane-1".to_string(), cache);
+            caches.insert("pane-1".to_string(), Arc::new(Mutex::new(cache)));
         }
 
         prune_orphan_live_streams_with_grace(&state, Duration::ZERO).await;

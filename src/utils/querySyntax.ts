@@ -254,7 +254,6 @@ export function computeAutocomplete(
   const cleanToken = currentToken.startsWith("-") ? currentToken.slice(1) : currentToken;
   const negPrefix = currentToken.startsWith("-") ? "-" : "";
 
-  const isZh = t?.quickAll === "全部";
   const colonIdx = cleanToken.indexOf(":");
   if (colonIdx !== -1) {
     // 已输入冒号：进入 `key:value` 的值补全模式，仅替换冒号后的值片段
@@ -280,9 +279,7 @@ export function computeAutocomplete(
           label: aliasName,
           detail:
             targets.length > 0
-              ? isZh
-                ? `别名 → ${targets.join(", ")}`
-                : `Alias → ${targets.join(", ")}`
+              ? t?.acAliasArrow(targets.join(", ")) ?? `Alias → ${targets.join(", ")}`
               : t?.acAliasUnconfigured || "Alias (unconfigured — click to bind)",
           kind: "alias",
           replaceStart,
@@ -340,7 +337,7 @@ export function computeAutocomplete(
         .map((l) => ({
           insertText: l,
           label: l,
-          detail: isZh ? `级别 >= ${l.toUpperCase()}` : `Level >= ${l.toUpperCase()}`,
+          detail: t?.acLevelGte(l.toUpperCase()) ?? `Level >= ${l.toUpperCase()}`,
           kind: "level",
           replaceStart,
           replaceEnd,
@@ -348,17 +345,11 @@ export function computeAutocomplete(
     }
 
     if (baseKey === "is") {
-      const kinds = isZh
-        ? [
-            { k: "crash", d: "应用崩溃与 Native Tombstone" },
-            { k: "stacktrace", d: "Java/Kotlin 异常堆栈" },
-            { k: "firebase", d: "Firebase 与 Crashlytics 日志" },
-          ]
-        : [
-            { k: "crash", d: "Application crashes & native tombstones" },
-            { k: "stacktrace", d: "Java/Kotlin stack traces" },
-            { k: "firebase", d: "Firebase & Crashlytics logs" },
-          ];
+      const kinds = [
+        { k: "crash", d: t?.acIsCrashDesc ?? "Application crashes & native tombstones" },
+        { k: "stacktrace", d: t?.acIsStacktraceDesc ?? "Java/Kotlin stack traces" },
+        { k: "firebase", d: t?.acIsFirebaseDesc ?? "Firebase & Crashlytics logs" },
+      ];
       return kinds
         .filter((x) => x.k.startsWith(valPrefix))
         .map((x) => ({
@@ -377,7 +368,7 @@ export function computeAutocomplete(
         .map((b) => ({
           insertText: b,
           label: b,
-          detail: isZh ? `日志缓冲区：${b}` : `Log buffer: ${b}`,
+          detail: t?.acBufferDesc(b) ?? `Log buffer: ${b}`,
           kind: "buffer" as const,
           replaceStart,
           replaceEnd,
@@ -390,7 +381,7 @@ export function computeAutocomplete(
         .map((a) => ({
           insertText: a,
           label: a,
-          detail: isZh ? `最近 ${a} 内的日志` : `Logs within last ${a}`,
+          detail: t?.acAgeDesc(a) ?? `Logs within last ${a}`,
           kind: "age",
           replaceStart,
           replaceEnd,

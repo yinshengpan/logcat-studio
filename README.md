@@ -71,7 +71,7 @@ Download the latest installer from the [**Releases**](https://github.com/yinshen
   - **Floating "Back to bottom / N new logs" pill** appears when you scroll up or pause, jumping back to the latest log in one click.
   - Context menu actions: only this PID / Tag / package, time-boundary filters (after / before / ±5s), bind alias, folding rules, keyword highlight, process debugging (force stop / restart / clear data / permissions), and click blue `(File.kt:42)` stack frames to open your external editor.
   - **Process lifecycle dividers**: `▶ PROCESS STARTED` / `■ PROCESS ENDED` rows are inserted automatically and are never hidden by level filters.
-  - **Bidirectional clipboard sync & media / offline files**: one-click **Device ↔ PC clipboard sync** via an embedded `app_process` DEX bridge (no helper APK, supports Android 10–17 and macOS/Windows; enable *USB debugging (Security settings)* on Xiaomi/OPPO ROMs if blocked), one-click screenshot (copy to clipboard or save PNG), hardened MP4 screen recording (exact PID `SIGINT` finalize, `/data/local/tmp/` primary with `/sdcard/` fallback, built-in MP4 integrity & duration validation), and import / export / drag-and-drop of `.logcat` (Android Studio JSON compatible), `.json`, `.txt`, `.log`, `.xlog`, `.apk` (opens ADB Tools App Manager), and `.db` / `.sqlite` / `.sqlite3` / `.db3` / `.xml` / `.preferences_pb` / `.pb` (opens in App Storage Inspector).
+  - **Bidirectional clipboard sync & media / offline files**: one-click **Device ↔ PC clipboard sync** via an embedded `app_process` DEX bridge (no helper APK, supports Android 6–17 and macOS/Windows; enable *USB debugging (Security settings)* on Xiaomi/OPPO ROMs if blocked), one-click screenshot (copy to clipboard or save PNG), hardened MP4 screen recording (exact PID `SIGINT` finalize, `/data/local/tmp/` primary with `/sdcard/` fallback, built-in MP4 integrity & duration validation), and import / export / drag-and-drop of `.logcat` (Android Studio JSON compatible), `.json`, `.txt`, `.log`, `.xlog`, `.apk` (opens ADB Tools App Manager), and `.db` / `.sqlite` / `.sqlite3` / `.db3` / `.xml` / `.preferences_pb` / `.pb` (opens in App Storage Inspector).
 
 ---
 
@@ -138,7 +138,7 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 ## Architecture & Project Layout
 
 - **Frontend (`src/`)**: React 19 + TypeScript + Vite 8 + `@tanstack/react-virtual` + `lucide-react`
-- **Backend (`src-tauri/`)**: Tauri v2 + Rust (Edition 2024), built on `tokio`, `regex`, `chrono`, `rusqlite`, `quick-xml`, `k256`, `flate2`, `zstd`, `arboard`, `image`
+- **Backend (`src-tauri/`)**: Tauri v2 + Rust (Edition 2024), built on `tokio`, `regex`, `chrono`, `rusqlite`, `quick-xml`, `k256`, `flate2`, `zstd`, `arboard`, `image`, `reqwest`
 
 ```text
 ├── src/                                  # React 19 + TypeScript frontend
@@ -161,7 +161,7 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   ├── DeviceExplorerDock.tsx        # Docked right-side Device Explorer panel (keeps tree state across toggles)
 │   │   ├── GlobalTooltip.tsx             # Global custom tooltip (with tests)
 │   │   ├── storage/                      # Standalone App Storage Inspector window (StorageInspectorApp, StoragePackageCombobox)
-│   │   └── modals/                       # Settings (+ settings/ 6 section components incl. Keymap), AdbTools (+ adb/ 3 sections),
+│   │   └── modals/                       # Settings (+ settings/ 6 section components incl. Keymap), AdbTools (+ adb/ 4 sections, incl. shared AdbExplorerSection),
 │   │                                     # PackageAliases, ModifyViews, WifiAdb, XlogDecode, Screenshot, JsonViewer, Guide, Confirm
 │   ├── utils/                            # querySyntax, keymap, foldRules, filterHistory, mappingHistory, formatters, aliases, splitTree, findHighlight,
 │   │                                     # configBackup, xlogProfiles, updateCheck, clipboard, stackLink, platform
@@ -239,7 +239,7 @@ pnpm build
 pnpm test
 
 # 5. Run Rust backend unit tests
-cd src-tauri && cargo test --lib
+cargo test --manifest-path src-tauri/Cargo.toml
 
 # 6. Run Rust Clippy (zero warnings)
 cd src-tauri && cargo clippy --all-targets -- -D warnings
@@ -323,7 +323,7 @@ Without Apple Developer ID notarization or Windows code signing, the OS may bloc
 2. Make sure all of these pass with zero errors and zero warnings:
    - `pnpm build`
    - `pnpm test`
-   - `cd src-tauri && cargo test --lib`
+   - `cargo test --manifest-path src-tauri/Cargo.toml`
    - `cd src-tauri && cargo clippy --all-targets -- -D warnings`
 
 ---

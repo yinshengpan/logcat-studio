@@ -56,9 +56,16 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
   const [mdnsList, setMdnsList] = useState<MdnsService[]>([]);
   const [scanningMdns, setScanningMdns] = useState(false);
   const connectInputRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
+  const mdnsSeqRef = useRef(0);
 
   useEffect(() => {
+    mountedRef.current = true;
     connectInputRef.current?.focus();
+    return () => {
+      mountedRef.current = false;
+      mdnsSeqRef.current += 1;
+    };
   }, []);
 
   const usbDevices = devices.filter(
@@ -66,14 +73,21 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
   );
 
   const scanMdns = async () => {
+    const seq = ++mdnsSeqRef.current;
     setScanningMdns(true);
     try {
       const list = await listMdnsDevices();
-      setMdnsList(list);
+      if (mountedRef.current && seq === mdnsSeqRef.current) {
+        setMdnsList(list);
+      }
     } catch {
-      setMdnsList([]);
+      if (mountedRef.current && seq === mdnsSeqRef.current) {
+        setMdnsList([]);
+      }
     } finally {
-      setScanningMdns(false);
+      if (mountedRef.current && seq === mdnsSeqRef.current) {
+        setScanningMdns(false);
+      }
     }
   };
 
@@ -87,6 +101,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
     setConnectedSerial(null);
     try {
       const res = await switchUsbToWifi(serial);
+      if (!mountedRef.current) return;
       setStatus(res || t.wifiStatusSwitched);
       const matched = extractConnectedWifiSerial(res);
       if (matched) {
@@ -94,9 +109,9 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
         await onRefreshDevices?.();
       }
     } catch (e) {
-      setStatus(String(e));
+      if (mountedRef.current) setStatus(String(e));
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -107,6 +122,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
     setConnectedSerial(null);
     try {
       const res = await wifiAdbConnect(connectAddr);
+      if (!mountedRef.current) return;
       setStatus(res.trim() || t.wifiStatusConnected);
       const matched = extractConnectedWifiSerial(res);
       if (matched) {
@@ -114,9 +130,9 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
         await onRefreshDevices?.();
       }
     } catch (e) {
-      setStatus(String(e));
+      if (mountedRef.current) setStatus(String(e));
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -126,11 +142,12 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
     setStatus("");
     try {
       const res = await wifiAdbPair(pairAddr, pairCode);
+      if (!mountedRef.current) return;
       setStatus(res.trim() || t.wifiStatusPaired);
     } catch (e) {
-      setStatus(String(e));
+      if (mountedRef.current) setStatus(String(e));
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -187,6 +204,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
                 }}
               />
               <button
+                type="button"
                 className="ij-btn primary"
                 disabled={busy || !connectAddr.trim()}
                 onClick={handleConnect}
@@ -248,6 +266,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
                 }}
               />
               <button
+                type="button"
                 className="ij-btn"
                 disabled={busy || !pairAddr.trim() || !pairCode.trim()}
                 onClick={handlePair}
@@ -263,7 +282,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
           <div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
               <span style={{ fontSize: 12, fontWeight: 600 }}>{t.mdnsSectionLabel}</span>
-              <button className="ij-btn" style={{ height: 22, fontSize: 11, padding: "0 8px" }} disabled={scanningMdns} onClick={scanMdns}>
+              <button type="button" className="ij-btn" style={{ height: 22, fontSize: 11, padding: "0 8px" }} disabled={scanningMdns} onClick={scanMdns}>
                 <RefreshCw size={11} /> {scanningMdns ? t.loading : t.refresh}
               </button>
             </div>
@@ -291,6 +310,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
                         {svc.address} ({mdnsTag})
                       </span>
                       <button
+                        type="button"
                         className="ij-btn"
                         style={{ height: 20, fontSize: 11, padding: "0 6px", flexShrink: 0, whiteSpace: "nowrap" }}
                         onClick={() => (isPair ? setPairAddr(svc.address) : setConnectAddr(svc.address))}
@@ -327,6 +347,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
                         {d.model} <span className="mono" style={{ color: "var(--text-secondary)" }}>({d.serial})</span>
                       </span>
                       <button
+                        type="button"
                         className="ij-btn"
                         style={{ height: 22, fontSize: 11, padding: "0 8px", flexShrink: 0, whiteSpace: "nowrap" }}
                         disabled={busy}
@@ -360,6 +381,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
               {connectedSerial && onSelectDevice && (
                 <div>
                   <button
+                    type="button"
                     className="ij-btn primary"
                     style={{ height: 24, fontSize: 11.5 }}
                     onClick={() => onSelectDevice(connectedSerial)}
@@ -372,7 +394,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
           )}
         </div>
         <div className="modal-footer">
-          <button className="ij-btn" onClick={onClose}>
+          <button type="button" className="ij-btn" onClick={onClose}>
             {t.close}
           </button>
         </div>

@@ -343,7 +343,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
           multiple: false,
           title: t.xlogPickFile,
         });
-        if (typeof picked === "string") {
+        if (mountedRef.current && typeof picked === "string") {
           immediateScanRef.current = true;
           setSourcePath(picked);
           setResult(null);
@@ -365,7 +365,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
           multiple: false,
           title: t.xlogPickFolder,
         });
-        if (typeof picked === "string") {
+        if (mountedRef.current && typeof picked === "string") {
           immediateScanRef.current = true;
           setSourcePath(picked);
           setResult(null);
@@ -440,13 +440,15 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
           privateKeyHex,
           recursive,
         });
-        setResult(res);
+        if (mountedRef.current) setResult(res);
       } catch (e) {
-        setDecodeError(String(e));
+        if (mountedRef.current) setDecodeError(String(e));
       } finally {
         activeJobIdRef.current = null;
-        setDecoding(false);
-        setProgress(null);
+        if (mountedRef.current) {
+          setDecoding(false);
+          setProgress(null);
+        }
       }
     }, [scan, sourcePath, decoding, selectedAppId, profiles, t, recursive]);
 
@@ -531,7 +533,9 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
     }, [appMenuOpen, appOptions, editingId, showManage, decoding, canDecrypt, resetForm, onClose, handleDecrypt]);
 
     const handleReveal = (target: string) => {
-      revealInFileManager(target).catch(() => {});
+      revealInFileManager(target).catch((e) => {
+        if (mountedRef.current) setDecodeError(String(e));
+      });
     };
 
     const trimmedKeyLen = draftKey.trim().length;
@@ -606,11 +610,11 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                     setDecodeError(null);
                   }}
                 />
-                <button className="ij-btn" disabled={decoding} onClick={handlePickFile}>
+                <button type="button" className="ij-btn" disabled={decoding} onClick={handlePickFile}>
                   <FolderOpen size={13} strokeWidth={1.5} />
                   {t.xlogPickFile}
                 </button>
-                <button className="ij-btn" disabled={decoding} onClick={handlePickFolder}>
+                <button type="button" className="ij-btn" disabled={decoding} onClick={handlePickFolder}>
                   <Folder size={13} strokeWidth={1.5} />
                   {t.xlogPickFolder}
                 </button>
@@ -817,8 +821,16 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                       })}
                       </div>
                       <div className="popup-divider" />
-                      <div
+                      <button
+                        type="button"
                         className="popup-item"
+                        style={{
+                          width: "100%",
+                          border: "none",
+                          background: "transparent",
+                          textAlign: "left",
+                          font: "inherit",
+                        }}
                         onClick={() => {
                           setAppMenuOpen(false);
                           setShowManage(true);
@@ -838,7 +850,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                           <Plus size={13} strokeWidth={1.5} />
                           {t.xlogManageAppsBtn}
                         </span>
-                      </div>
+                      </button>
                     </div>,
                     document.body
                   )}
@@ -1187,15 +1199,16 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
 
           <div className="modal-footer">
             {decoding ? (
-              <button className="ij-btn danger" onClick={handleCancelDecode}>
+              <button type="button" className="ij-btn danger" onClick={handleCancelDecode}>
                 {t.xlogCancelDecodeBtn}
               </button>
             ) : (
               <>
-                <button className="ij-btn" onClick={onClose}>
+                <button type="button" className="ij-btn" onClick={onClose}>
                   {t.close}
                 </button>
                 <button
+                  type="button"
                   className="ij-btn primary"
                   disabled={!canDecrypt}
                   onClick={handleDecrypt}

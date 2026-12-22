@@ -4,6 +4,7 @@
  * Android `SharedPreferences` XML 以及 Jetpack DataStore（`.preferences_pb` / `.pb`）检视体验。
  */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
@@ -326,6 +327,10 @@ export const StorageInspectorApp: React.FC = () => {
   const [activeTable, setActiveTable] = useState<string>("");
   const [sqliteTab, setSqliteTab] = useState<SqliteTab>("data");
   const [tableResult, setTableResult] = useState<SqliteQueryResult | null>(null);
+  const [tableLoading, setTableLoading] = useState(false);
+  const [tableError, setTableError] = useState<string | null>(null);
+  const [tableReloadNonce, setTableReloadNonce] = useState(0);
+  const kvScrollRef = useRef<HTMLDivElement>(null);
   const [pageSize, setPageSize] = useState(100);
   const [pageOffset, setPageOffset] = useState(0);
   const [orderBy, setOrderBy] = useState<string | null>(null);
@@ -660,11 +665,13 @@ export const StorageInspectorApp: React.FC = () => {
     };
   }, [registerAndOpenDirect, showToast, t.storageUnsupportedDrop]);
 
-  // 自动加载当前选中表的数据页
+  // 自动加载当前选中表的数据页（独立维护 tableLoading/tableError 防止失败后永久停在加载态）
   useEffect(() => {
     if (viewMode !== "sqlite" || !snapshot || !activeTable || sqliteTab !== "data") return;
     const seq = ++querySeqRef.current;
     setTableResult(null);
+    setTableError(null);
+    setTableLoading(true);
     storageQuerySqliteTable({
       snapshotId: snapshot.snapshotId,
       tableName: activeTable,
@@ -677,16 +684,21 @@ export const StorageInspectorApp: React.FC = () => {
       .then((res) => {
         if (querySeqRef.current !== seq) return;
         setTableResult(res);
+        setTableError(null);
+        setTableLoading(false);
         setErrorMsg(null);
       })
       .catch((e) => {
         if (querySeqRef.current !== seq) return;
-        setErrorMsg(String(e));
+        const msg = String(e);
+        setTableError(msg);
+        setTableLoading(false);
+        setErrorMsg(msg);
       });
     return () => {
       querySeqRef.current += 1;
     };
-  }, [viewMode, snapshot, activeTable, sqliteTab, pageSize, pageOffset, orderBy, orderDir, appliedTableFilter]);
+  }, [viewMode, snapshot, activeTable, sqliteTab, pageSize, pageOffset, orderBy, orderDir, appliedTableFilter, tableReloadNonce]);
 
   const handleOpenLocalFile = async () => {
     if (pickingDialogRef.current) return;
@@ -812,6 +824,13 @@ export const StorageInspectorApp: React.FC = () => {
     );
   }, [kvEntriesWithJson, kvFilter]);
 
+  const kvVirtualizer = useVirtualizer({
+    count: viewMode === "kv" ? filteredKvEntries.length : 0,
+    getScrollElement: () => kvScrollRef.current,
+    estimateSize: () => 28,
+    overscan: 20,
+  });
+
   const activeTableMeta = useMemo(
     () => snapshot?.tables.find((tb) => tb.name === activeTable) ?? null,
     [snapshot, activeTable]
@@ -887,20 +906,37 @@ export const StorageInspectorApp: React.FC = () => {
             <tr>
               {result.columns.map((col, colIdx) => {
                 const isSorted = sortable && orderBy === col;
+                const toggleSort = () => {
+                  if (orderBy === col) {
+                    setOrderDir((d) => (d === "ASC" ? "DESC" : "ASC"));
+                  } else {
+                    setOrderBy(col);
+                    setOrderDir("ASC");
+                  }
+                  setPageOffset(0);
+                };
                 return (
                   <th
                     key={`${col}-${colIdx}`}
                     className={sortable ? "sortable" : undefined}
-                    onClick={
+                    tabIndex={sortable ? 0 : undefined}
+                    aria-sort={
                       sortable
-                        ? () => {
-                            if (orderBy === col) {
-                              setOrderDir((d) => (d === "ASC" ? "DESC" : "ASC"));
-                            } else {
-                              setOrderBy(col);
-                              setOrderDir("ASC");
+                        ? isSorted
+                          ? orderDir === "ASC"
+                            ? "ascending"
+                            : "descending"
+                          : "none"
+                        : undefined
+                    }
+                    onClick={sortable ? toggleSort : undefined}
+                    onKeyDown={
+                      sortable
+                        ? (e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              toggleSort();
                             }
-                            setPageOffset(0);
                           }
                         : undefined
                     }
@@ -1342,6 +1378,7 @@ export const StorageInspectorApp: React.FC = () => {
                       <input
                         className="ij-input"
                         style={{ width: 220 }}
+                        aria-label={t.storageFilterAriaLabel}
                         placeholder={t.storageFilterPlaceholder}
                         value={tableFilter}
                         onChange={(e) => setTableFilter(e.target.value)}
@@ -1405,6 +1442,7 @@ export const StorageInspectorApp: React.FC = () => {
                       <select
                         className="ij-select"
                         style={{ width: 70 }}
+                        aria-label={t.storagePageSizeAriaLabel}
                         value={pageSize}
                         onChange={(e) => {
                           setPageSize(Number(e.target.value));
@@ -1442,10 +1480,22 @@ export const StorageInspectorApp: React.FC = () => {
                   </div>
                   {snapshot.tables.length === 0 ? (
                     <div className="storage-empty">{t.storageTableNoTables}</div>
-                  ) : tableResult ? (
-                    renderResultTable(tableResult, tableJsonSlices, true)
-                  ) : (
+                  ) : tableError ? (
+                    <div className="storage-empty" role="alert" style={{ gap: 10 }}>
+                      <span style={{ color: "var(--marker-error)" }}>{tableError}</span>
+                      <button
+                        type="button"
+                        className="ij-btn"
+                        onClick={() => setTableReloadNonce((n) => n + 1)}
+                      >
+                        <RefreshCw size={12} aria-hidden="true" />
+                        <span>{t.storageRetryBtn}</span>
+                      </button>
+                    </div>
+                  ) : tableLoading || !tableResult ? (
                     <div className="storage-empty">{busyMsg ?? t.storageLoading}</div>
+                  ) : (
+                    renderResultTable(tableResult, tableJsonSlices, true)
                   )}
                 </>
               )}
@@ -1455,6 +1505,7 @@ export const StorageInspectorApp: React.FC = () => {
                   <div className="storage-sql-editor">
                     <textarea
                       className="storage-sql-textarea mono"
+                      aria-label={t.storageSqlAriaLabel}
                       value={sqlText}
                       placeholder={t.storageSqlPlaceholder}
                       onChange={(e) => {
@@ -1569,6 +1620,7 @@ export const StorageInspectorApp: React.FC = () => {
                   <input
                     className="ij-input"
                     style={{ width: 220 }}
+                    aria-label={t.storageFilterAriaLabel}
                     placeholder={t.storageKvFilterPlaceholder}
                     value={kvFilter}
                     onChange={(e) => setKvFilter(e.target.value)}
@@ -1594,7 +1646,7 @@ export const StorageInspectorApp: React.FC = () => {
               {filteredKvEntries.length === 0 ? (
                 <div className="storage-empty">{t.storageEmptyRows}</div>
               ) : (
-                <div className="storage-table-wrap">
+                <div ref={kvScrollRef} className="storage-table-wrap">
                   <table className="storage-table">
                     <thead>
                       <tr>
@@ -1604,51 +1656,84 @@ export const StorageInspectorApp: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredKvEntries.map((item, idx) => (
-                          <tr key={`${item.key}-${idx}`}>
-                            <td
-                              className="mono"
-                              style={{ fontWeight: 500 }}
-                              onClick={() => {
-                                if (window.getSelection()?.toString()) return;
-                                void copyText(item.key)
-                                  .then(() => showToast(t.storageCopiedCell))
-                                  .catch(() => {});
-                              }}
-                            >
-                              {item.key}
-                            </td>
-                            <td>
-                              <span className="storage-type-pill mono">{item.valueType}</span>
-                            </td>
-                            <td
-                              onClick={() => {
-                                if (window.getSelection()?.toString()) return;
-                                if (item.value) {
-                                  void copyText(item.value)
-                                    .then(() => showToast(t.storageCopiedCell))
-                                    .catch(() => {});
-                                }
-                              }}
-                            >
-                              {item.jsonSlice && (
-                                <button
-                                  type="button"
-                                  className="json-chip-btn"
-                                  title={t.storageViewJsonTip}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    const formatted = formatJsonSlice(item.value, item.jsonSlice!);
-                                    if (formatted) setJsonModalText(formatted);
-                                  }}
+                      {(() => {
+                        const vItems = kvVirtualizer.getVirtualItems();
+                        const topPad = vItems.length > 0 ? vItems[0].start : 0;
+                        const bottomPad =
+                          vItems.length > 0
+                            ? Math.max(
+                                0,
+                                kvVirtualizer.getTotalSize() - vItems[vItems.length - 1].end
+                              )
+                            : 0;
+                        return (
+                          <>
+                            {topPad > 0 && (
+                              <tr aria-hidden="true">
+                                <td colSpan={3} style={{ height: topPad, padding: 0, border: "none" }} />
+                              </tr>
+                            )}
+                            {vItems.map((vItem) => {
+                              const item = filteredKvEntries[vItem.index];
+                              if (!item) return null;
+                              return (
+                                <tr
+                                  key={`${item.key}-${vItem.index}`}
+                                  data-index={vItem.index}
+                                  ref={kvVirtualizer.measureElement}
                                 >
-                                  {"{JSON}"}
-                                </button>
-                              )}
-                              <span className="mono">{truncatePreviewText(item.value).display}</span>
-                            </td>
-                          </tr>
-                        ))}
+                                  <td
+                                    className="mono"
+                                    style={{ fontWeight: 500 }}
+                                    onClick={() => {
+                                      if (window.getSelection()?.toString()) return;
+                                      void copyText(item.key)
+                                        .then(() => showToast(t.storageCopiedCell))
+                                        .catch(() => {});
+                                    }}
+                                  >
+                                    {item.key}
+                                  </td>
+                                  <td>
+                                    <span className="storage-type-pill mono">{item.valueType}</span>
+                                  </td>
+                                  <td
+                                    onClick={() => {
+                                      if (window.getSelection()?.toString()) return;
+                                      if (item.value) {
+                                        void copyText(item.value)
+                                          .then(() => showToast(t.storageCopiedCell))
+                                          .catch(() => {});
+                                      }
+                                    }}
+                                  >
+                                    {item.jsonSlice && (
+                                      <button
+                                        type="button"
+                                        className="json-chip-btn"
+                                        title={t.storageViewJsonTip}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          const formatted = formatJsonSlice(item.value, item.jsonSlice!);
+                                          if (formatted) setJsonModalText(formatted);
+                                        }}
+                                      >
+                                        {"{JSON}"}
+                                      </button>
+                                    )}
+                                    <span className="mono">{truncatePreviewText(item.value).display}</span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                            {bottomPad > 0 && (
+                              <tr aria-hidden="true">
+                                <td colSpan={3} style={{ height: bottomPad, padding: 0, border: "none" }} />
+                              </tr>
+                            )}
+                          </>
+                        );
+                      })()}
                     </tbody>
                   </table>
                 </div>

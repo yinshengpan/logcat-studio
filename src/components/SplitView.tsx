@@ -89,11 +89,31 @@ export const SplitView: React.FC<SplitViewProps> = ({
         <SplitView node={node.first} renderPane={renderPane} onUpdateRatio={onUpdateRatio} />
       </div>
 
-      {/* 可拖拽分隔条（双击恢复 50/50 均分） */}
+      {/* 可拖拽分隔条（支持键盘方向键微调，双击恢复 50/50 均分） */}
       <div
+        role="separator"
+        aria-orientation={isHorizontal ? "vertical" : "horizontal"}
+        aria-valuemin={18}
+        aria-valuemax={82}
+        aria-valuenow={Math.round(node.ratio * 100)}
+        tabIndex={0}
         className={`split-divider ${node.direction}`}
         onMouseDown={handleMouseDown}
         onDoubleClick={() => onUpdateRatio(node.id, 0.5)}
+        onKeyDown={(e) => {
+          const decKey = isHorizontal ? "ArrowLeft" : "ArrowUp";
+          const incKey = isHorizontal ? "ArrowRight" : "ArrowDown";
+          if (e.key === decKey) {
+            e.preventDefault();
+            onUpdateRatio(node.id, Math.max(0.18, Number((node.ratio - 0.04).toFixed(2))));
+          } else if (e.key === incKey) {
+            e.preventDefault();
+            onUpdateRatio(node.id, Math.min(0.82, Number((node.ratio + 0.04).toFixed(2))));
+          } else if (e.key === "Enter" || e.key === "Home") {
+            e.preventDefault();
+            onUpdateRatio(node.id, 0.5);
+          }
+        }}
       />
 
       {/* 第二子窗格：使用 flex: 1 自动占满剩余空间 */}

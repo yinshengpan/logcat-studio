@@ -5,6 +5,21 @@
 
 import { PackageAliases } from "../types";
 
+/** 禁止作为包名别名键的 JS 原型保留名，防止原型污染或访问到函数对象导致运行时崩溃 */
+export const FORBIDDEN_ALIAS_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  "toString",
+  "valueOf",
+  "hasOwnProperty",
+]);
+
+/** 校验别名键名是否合法（仅允许字母、数字、下划线、连字符且非原型保留键） */
+export function isValidAliasName(name: string): boolean {
+  return /^[a-zA-Z0-9_-]+$/.test(name) && !FORBIDDEN_ALIAS_KEYS.has(name);
+}
+
 /** 在 localStorage 中记录上次已执行过自动探测的项目根目录路径 */
 export const MINE_ROOT_STORAGE_KEY = "logcat_studio_mine_root";
 

@@ -80,8 +80,9 @@ pub async fn set_adb_path(
         stream::stop_stream_stores(to_stop).await;
 
         if !affected_keys.is_empty() {
-            let mut caches = state.pane_caches.lock().await;
-            for cache in caches.values_mut() {
+            let pane_caches = state.snapshot_all_pane_caches().await;
+            for (_, cache_arc) in pane_caches {
+                let mut cache = cache_arc.lock().await;
                 if affected_keys.contains(&cache.stream_key) {
                     cache.min_entry_id = 0;
                     cache.max_entry_id = None;
@@ -231,8 +232,9 @@ pub async fn restart_device_stream(
         stream::stop_stream_stores(vec![old]).await;
     }
     {
-        let mut caches = state.pane_caches.lock().await;
-        for cache in caches.values_mut() {
+        let pane_caches = state.snapshot_all_pane_caches().await;
+        for (_, cache_arc) in pane_caches {
+            let mut cache = cache_arc.lock().await;
             if cache.stream_key == stream_key {
                 cache.min_entry_id = 0;
                 cache.max_entry_id = None;
@@ -279,11 +281,11 @@ pub async fn clear_stream_buffer(
         }
         (guard.serial.clone(), guard.next_id)
     };
-    if let Some(pid) = pane_id {
-        let mut caches = state.pane_caches.lock().await;
-        if let Some(cache) = caches.get_mut(&pid)
-            && cache.stream_key == stream_key
-        {
+    if let Some(pid) = pane_id
+        && let Some(cache_arc) = state.get_pane_cache(&pid).await
+    {
+        let mut cache = cache_arc.lock().await;
+        if cache.stream_key == stream_key {
             cache.min_entry_id = next_id;
             cache.max_entry_id = None;
             cache.matched_ids.clear();

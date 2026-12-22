@@ -5,6 +5,7 @@ description = "IntelliJ IDEA New UI desktop Android Logcat & Mars Xlog viewer bu
 authors = ["Logcat Studio Contributors"]
 license = "MIT"
 edition = "2024"
+rust-version = "1.88"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -30,7 +31,8 @@ base64 = "0.23.1"
 arboard = "3.7.0"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 tauri-plugin-dialog = "2.9.0"
-k256 = { version = "0.13", features = ["ecdh"] }
+k256 = { version = "0.13", default-features = false, features = ["ecdh", "std"] }
+zeroize = { version = "1", features = ["alloc"] }
 flate2 = "1"
 zstd = "0.13"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "system-proxy"] }

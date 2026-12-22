@@ -607,8 +607,11 @@ async fn extract_apk_entry_parsed<T, F>(
     parse: F,
 ) -> Option<T>
 where
-    F: Fn(&[u8]) -> Option<T>,
+    T: Send + 'static,
+    F: Fn(&[u8]) -> Option<T> + Send + Sync + 'static,
 {
+    let parse = std::sync::Arc::new(parse);
+    let expected_magic = req.expected_magic;
     let modes: &[&[&str]] = if req.use_shell_t {
         &[&["shell", "-T"], &["exec-out"]]
     } else {
@@ -623,11 +626,19 @@ where
         match run_adb_raw_timeout(adb, &args, req.timeout, req.max_bytes).await {
             Ok((status, bytes, _, truncated)) => {
                 if status.success() && !truncated && !bytes.is_empty() {
-                    if let Some(parsed) = parse(&bytes) {
+                    // 将最大可达 64 MiB 的 AXML/ARSC 二进制解析移至阻塞线程池，避免占满 Tokio async worker
+                    let parse_fn = std::sync::Arc::clone(&parse);
+                    let (parsed_opt, magic_ok) = tokio::task::spawn_blocking(move || {
+                        let ok = bytes.starts_with(&expected_magic);
+                        (parse_fn(&bytes), ok)
+                    })
+                    .await
+                    .ok()?;
+                    if let Some(parsed) = parsed_opt {
                         return Some(parsed);
                     }
                     // 字节流完整且头部魔数合法，说明传输未被 `\n`->`\r\n` 破坏，无需再走 exec-out 重拉
-                    if bytes.starts_with(&req.expected_magic) {
+                    if magic_ok {
                         return None;
                     }
                 }
@@ -683,7 +694,7 @@ async fn extract_single_app_label(
                     use_shell_t,
                     expected_magic: [0x02, 0x00],
                 },
-                |bytes| resolve_arsc_string(bytes, res_id, prefer_zh),
+                move |bytes| resolve_arsc_string(bytes, res_id, prefer_zh),
             )
             .await
         }

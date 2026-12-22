@@ -323,7 +323,8 @@ pub type DevicePropTuple = (String, String, Option<u32>);
 ///
 /// # 锁顺序与并发注意点
 /// - 同时持有 `streams` 与某个 [`StreamStore`] 锁时，必须严格先获取 `streams` 再获取 `StreamStore`（禁止反向加锁）。
-/// - 同时持有 [`StreamStore`] 与 `pane_caches` 锁时，必须严格先获取 `StreamStore` 再获取 `pane_caches`（或先拷贝所需槽位释放 `pane_caches` 后再锁 `StreamStore`，禁止 `pane_caches -> StreamStore` 反向加锁）。
+/// - 同时持有 [`StreamStore`] 与某个窗格的 [`PaneCache`] 锁时，必须严格先获取 `StreamStore` 再获取 `PaneCache`（或先拷贝所需槽位释放 `PaneCache` 后再锁 `StreamStore`，禁止 `PaneCache -> StreamStore` 反向加锁）。
+/// - 外层 `pane_caches` Map 锁仅用于瞬时读取/插入/删除 `Arc<Mutex<PaneCache>>` 后立即释放，严禁在持有 Map 锁期间等待任何内层锁或执行扫描。
 /// - 获取 `prop_cache` 与 `offline_devices` 时应先释放其中一个再获取另一个，避免跨表嵌套加锁。
 /// - `StreamStore` 锁覆盖日志高频写入路径，调用外部 `adb` 子进程等阻塞 I/O 前应先释放该锁。
 pub struct AppState {
@@ -346,7 +347,7 @@ pub struct AppState {
     pub streams: Mutex<HashMap<String, Arc<Mutex<StreamStore>>>>,
     pub offline_devices: Mutex<Vec<DeviceInfo>>,
     pub offline_counter: Mutex<u64>,
-    pub pane_caches: Mutex<HashMap<String, PaneCache>>,
+    pub pane_caches: Mutex<HashMap<String, Arc<Mutex<PaneCache>>>>,
     pub screen_records: Mutex<HashMap<String, Arc<Mutex<ScreenRecordSession>>>>,
     /// 跨窗口打开「应用存储检查器」时暂存的首帧目标载荷（独立窗口挂载后原子消费）
     pub pending_storage_launch: Mutex<Option<StorageWindowLaunch>>,
@@ -391,6 +392,29 @@ impl AppState {
             mapping: RwLock::new(None),
             shutdown_tx,
         }
+    }
+
+    /// 瞬时获取指定窗格的独立缓存锁句柄（不长期持有外层 Map 锁）。
+    pub(crate) async fn get_pane_cache(&self, pane_id: &str) -> Option<Arc<Mutex<PaneCache>>> {
+        self.pane_caches.lock().await.get(pane_id).cloned()
+    }
+
+    /// 瞬时获取或创建指定窗格的独立缓存锁句柄（不长期持有外层 Map 锁）。
+    pub(crate) async fn get_or_create_pane_cache(&self, pane_id: &str) -> Arc<Mutex<PaneCache>> {
+        let mut map = self.pane_caches.lock().await;
+        map.entry(pane_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(PaneCache::default())))
+            .clone()
+    }
+
+    /// 瞬时快照所有活跃窗格的缓存句柄列表，避免遍历期间长时间锁住外层 Map。
+    pub(crate) async fn snapshot_all_pane_caches(&self) -> Vec<(String, Arc<Mutex<PaneCache>>)> {
+        self.pane_caches
+            .lock()
+            .await
+            .iter()
+            .map(|(k, v)| (k.clone(), Arc::clone(v)))
+            .collect()
     }
 
     /// 清除已缓存的 ADB 解析结果（在持有写锁期间递增代次并清空，消除并发 TOCTOU 竞态）。

@@ -122,20 +122,23 @@ class RootErrorBoundary extends React.Component<
 
   render() {
     if (this.state.error) {
+      const isZh = (navigator.language || "").toLowerCase().startsWith("zh");
       return (
         <div
           style={{
             padding: 24,
-            background: "#1e1f22",
-            color: "#f75464",
-            fontFamily: "monospace",
+            background: "var(--bg-editor, #1e1f22)",
+            color: "var(--marker-error, #f75464)",
+            fontFamily: "var(--font-mono, monospace)",
             height: "100vh",
             overflow: "auto",
             userSelect: "text",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-            <h3 style={{ margin: 0 }}>Logcat Studio Render Error</h3>
+            <h3 style={{ margin: 0 }}>
+              {isZh ? "Logcat Studio 渲染错误" : "Logcat Studio Render Error"}
+            </h3>
             <div style={{ display: "flex", gap: 8 }}>
               <button
                 type="button"
@@ -150,14 +153,14 @@ class RootErrorBoundary extends React.Component<
                 style={{
                   padding: "4px 12px",
                   borderRadius: 5,
-                  border: "1px solid #6b3438",
-                  background: "#3c2326",
-                  color: "#f75464",
+                  border: "1px solid var(--border-error, #6b3438)",
+                  background: "var(--error-surface, #3c2326)",
+                  color: "var(--error-text, #f75464)",
                   cursor: "pointer",
                   fontSize: 12,
                 }}
               >
-                重置工作区并重载 / Reset Workspace
+                {isZh ? "重置工作区并重载" : "Reset Workspace & Reload"}
               </button>
               <button
                 type="button"
@@ -165,14 +168,14 @@ class RootErrorBoundary extends React.Component<
                 style={{
                   padding: "4px 12px",
                   borderRadius: 5,
-                  border: "1px solid #43454a",
-                  background: "#2b2d30",
-                  color: "#bcbec4",
+                  border: "1px solid var(--border-strong, #43454a)",
+                  background: "var(--bg-elevated, #2b2d30)",
+                  color: "var(--text-primary, #bcbec4)",
                   cursor: "pointer",
                   fontSize: 12,
                 }}
               >
-                重新加载 / Reload
+                {isZh ? "重新加载" : "Reload"}
               </button>
             </div>
           </div>

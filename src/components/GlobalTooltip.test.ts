@@ -30,34 +30,34 @@ describe("parseTooltipContent", () => {
   });
 
   it("extracts explicit standalone keyboard shortcuts", () => {
-    expect(parseTooltipContent("Close Find (Esc)")).toEqual({
-      label: "Close Find",
-      shortcut: "Esc",
-    });
-    expect(parseTooltipContent("Close Find (Escape)")).toEqual({
-      label: "Close Find",
-      shortcut: "Escape",
-    });
-    expect(parseTooltipContent("Next Match (Enter)")).toEqual({
-      label: "Next Match",
-      shortcut: "Enter",
-    });
-    expect(parseTooltipContent("Focus Next (Tab)")).toEqual({
-      label: "Focus Next",
-      shortcut: "Tab",
-    });
-    expect(parseTooltipContent("Pause (Space)")).toEqual({
-      label: "Pause",
-      shortcut: "Space",
-    });
-    expect(parseTooltipContent("Refresh (F5)")).toEqual({
-      label: "Refresh",
-      shortcut: "F5",
-    });
-    expect(parseTooltipContent("DevTools (F12)")).toEqual({
-      label: "DevTools",
-      shortcut: "F12",
-    });
+    for (const key of [
+      "Esc",
+      "Escape",
+      "Enter",
+      "Tab",
+      "Space",
+      "Backspace",
+      "Delete",
+      "Home",
+      "End",
+      "PageUp",
+      "PageDown",
+      "ArrowUp",
+      "ArrowDown",
+      "ArrowLeft",
+      "ArrowRight",
+      "F5",
+      "F12",
+    ]) {
+      expect(parseTooltipContent(`Action (${key})`)).toEqual({
+        label: "Action",
+        shortcut: key,
+      });
+      expect(parseTooltipContent(`Action (Cmd+${key})`)).toEqual({
+        label: "Action",
+        shortcut: `Cmd+${key}`,
+      });
+    }
   });
 
   it("does not misclassify non-shortcut parenthetical suffixes", () => {

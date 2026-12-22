@@ -203,8 +203,6 @@ fn report_frontend_error(message: String) {
 
 /// 初始化并启动 Tauri 应用运行时。
 /// 负责挂载系统插件、注册全局会话状态 `AppState`、配置 macOS 原生菜单、启动设备连接监听，并暴露所有 Tauri IPC 命令。
-/// 注意点：移动端目标平台会通过 `mobile_entry_point` 属性接入。
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -477,7 +475,7 @@ pub fn run() {
                         }
                     }
                     let _ = tokio::time::timeout(
-                        std::time::Duration::from_millis(800),
+                        std::time::Duration::from_millis(1200),
                         async {
                             cleanup_screen_records_async(&state).await;
                             cleanup_storage_snapshots_async(&state).await;

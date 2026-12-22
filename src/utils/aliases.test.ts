@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { mergeMineAlias, shouldDetectMine } from "./aliases";
+import { FORBIDDEN_ALIAS_KEYS, isValidAliasName, mergeMineAlias, shouldDetectMine } from "./aliases";
 
 // 测试 mine 别名合并逻辑：空集合写入、保留用户配置并去重、空结果透传及原对象不可变
 describe("mergeMineAlias", () => {
@@ -48,5 +48,21 @@ describe("shouldDetectMine", () => {
   it("runs for a new or changed root", () => {
     expect(shouldDetectMine("/p", null)).toBe(true);
     expect(shouldDetectMine("/q", "/p")).toBe(true);
+  });
+});
+
+describe("isValidAliasName", () => {
+  it("rejects all prototype-reserved keys and invalid characters", () => {
+    for (const bad of FORBIDDEN_ALIAS_KEYS) {
+      expect(isValidAliasName(bad)).toBe(false);
+    }
+    expect(isValidAliasName("")).toBe(false);
+    expect(isValidAliasName("bad alias")).toBe(false);
+    expect(isValidAliasName("a.b")).toBe(false);
+  });
+
+  it("accepts normal alias identifiers", () => {
+    expect(isValidAliasName("mine")).toBe(true);
+    expect(isValidAliasName("dev_team-2")).toBe(true);
   });
 });

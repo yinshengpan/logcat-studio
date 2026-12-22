@@ -3,11 +3,16 @@
   "private": true,
   "version": "0.5.0",
   "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:scripts": "vitest run scripts/sync-version.test.mjs",
+    "check": "pnpm version:check && pnpm test:scripts && pnpm test && pnpm build && cargo test --manifest-path src-tauri/Cargo.toml && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets",
     "tauri": "tauri",
     "package:mac": "bash scripts/package-macos.sh",
     "package:mac:install": "bash scripts/package-macos.sh --install",
