@@ -384,10 +384,11 @@ export const QueryBar: React.FC<QueryBarProps> = ({
     return out;
   }, [favoriteItems, recentItems, sectionsCollapsed.favorites, sectionsCollapsed.recent]);
 
-  // 打开历史下拉菜单时重置高亮游标到首项
+  // 打开历史下拉菜单时重置高亮游标到首项，并同步其他分屏可能更新的分组折叠状态
   useEffect(() => {
     if (showHistory) {
       setHistoryIndex(0);
+      setSectionsCollapsed(loadFilterSectionsCollapsed());
     }
   }, [showHistory]);
 

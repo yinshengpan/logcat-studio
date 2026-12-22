@@ -329,6 +329,12 @@ body.resizing-explorer-dock * {
   box-shadow: var(--focus-ring);
 }
 
+.ij-select option,
+.ij-select optgroup {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
 .alias-pill-group {
   display: inline-flex;
   align-items: center;
