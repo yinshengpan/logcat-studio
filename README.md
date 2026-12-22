@@ -319,7 +319,7 @@ Without Apple Developer ID notarization or Windows code signing, the OS may bloc
 
 ### Pre-release checklist
 
-1. Make sure `version` matches in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `src-tauri/Cargo.lock`.
+1. Bump the version in one step with `pnpm version:bump <x.y.z>` (or edit `package.json` and run `pnpm version:sync`) so `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and the `logcat-studio` entry in `src-tauri/Cargo.lock` stay aligned, then verify with `pnpm version:check`.
 2. Make sure all of these pass with zero errors and zero warnings:
    - `pnpm build`
    - `pnpm test`

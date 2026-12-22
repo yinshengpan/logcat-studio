@@ -319,7 +319,7 @@ pnpm tauri build
 
 ### 发版前检查
 
-1. 同步确认 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock` 中的 `version` 一致。
+1. 运行 `pnpm version:bump <x.y.z>`（或修改 `package.json` 后运行 `pnpm version:sync`）一键同步 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock` 中的 `logcat-studio` 版本，并可用 `pnpm version:check` 校验一致性。
 2. 确认以下检查全部零错误、零告警通过：
    - `pnpm build`
    - `pnpm test`
