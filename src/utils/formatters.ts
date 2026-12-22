@@ -578,11 +578,18 @@ function isGluingBoundary(prev: string, next: string): boolean {
   );
 }
 
-function hasBoundaryGluingRisk(chunks: string[]): boolean {
+function getGluingBoundarySpan(chunks: string[]): { first: number; last: number } | null {
+  let offset = 0;
+  let first = -1;
+  let last = -1;
   for (let i = 0; i < chunks.length - 1; i++) {
-    if (isGluingBoundary(chunks[i], chunks[i + 1])) return true;
+    offset += chunks[i].length;
+    if (isGluingBoundary(chunks[i], chunks[i + 1])) {
+      if (first === -1) first = offset;
+      last = offset;
+    }
   }
-  return false;
+  return first === -1 ? null : { first, last };
 }
 
 /**
@@ -601,13 +608,15 @@ function joinChunksStringAware(chunks: string[]): string {
   let inStr = false;
   let esc = false;
 
-  const advance = (seg: string) => {
+  const advance = (seg: string, ungluedStart = false) => {
     for (let i = 0; i < seg.length; i++) {
       const ch = seg[i];
       const absPos = offset + i;
       if (!inJson) {
         if (ch !== "{" && ch !== "[") continue;
-        if (absPos > 0 && IDENT_CHAR_RE.test(raw[absPos - 1])) continue;
+        if (!(i === 0 && ungluedStart) && absPos > 0 && IDENT_CHAR_RE.test(raw[absPos - 1])) {
+          continue;
+        }
         const startsObj = ch === "{" && looksLikeJsonObjectStart(raw, absPos);
         const startsArr = ch === "[" && looksLikeJsonObjectArrayStart(raw, absPos);
         if (!startsObj && !startsArr) continue;
@@ -651,11 +660,12 @@ function joinChunksStringAware(chunks: string[]): string {
   for (let i = 1; i < chunks.length; i++) {
     const prev = chunks[i - 1];
     const next = chunks[i];
-    if (!inStr && isGluingBoundary(prev, next)) {
+    const insertedNewline = !inStr && isGluingBoundary(prev, next);
+    if (insertedNewline) {
       out += "\n";
     }
     out += next;
-    advance(next);
+    advance(next, insertedNewline);
   }
   return out;
 }
@@ -667,12 +677,15 @@ function joinChunksStringAware(chunks: string[]): string {
 export function findLargestJsonInChunks(chunks: string[]): { parsed: unknown } | null {
   if (chunks.length === 0) return null;
 
-  const hasRisk = hasBoundaryGluingRisk(chunks);
+  const glueSpan = getGluingBoundarySpan(chunks);
 
   // 1. 直接拼接：覆盖单行紧凑硬切与纯结构空白处的 \n/\r\n 断行
   const direct = findLargestJsonInText(chunks.join(""));
-  // 无粘连风险，或已跨过首片边界命中完整跨片 JSON 时直接返回
-  if (!hasRisk || (direct && direct.end > chunks[0].length)) {
+  // 无粘连边界，或已完整覆盖全部粘连边界时直接返回
+  if (
+    !glueSpan ||
+    (direct && direct.start <= glueSpan.first && direct.end > glueSpan.last)
+  ) {
     return direct ? { parsed: direct.parsed } : null;
   }
 

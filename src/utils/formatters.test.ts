@@ -303,6 +303,25 @@ describe("chunked JSON helpers", () => {
         'world"}',
       ])
     ).toBe(JSON.stringify({ text: "hello world" }, null, 2));
+
+    // 9. 前缀粘连解粘后，字符串内 `foo` + `{bar` 不能被误插换行符
+    expect(
+      extractJsonFromChunks([
+        'note="raw\nResponseBody',
+        '{"text":"foo',
+        '{bar"}',
+      ])
+    ).toBe(JSON.stringify({ text: "foo{bar" }, null, 2));
+
+    // 10. 粘连发生在第 2、3 片边界时，不能被第 2 片前置小 JSON 提前短路
+    const lateBig = { payload: "z".repeat(40), ok: true };
+    expect(
+      extractJsonFromChunks([
+        "prefix ",
+        'meta={"a":1} Body',
+        JSON.stringify(lateBig),
+      ])
+    ).toBe(JSON.stringify(lateBig, null, 2));
   });
 
   it("compresses missing chunk indices into readable ranges", () => {
