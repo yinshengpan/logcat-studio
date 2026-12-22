@@ -459,6 +459,8 @@ mod device;
 pub use device::*;
 mod pane;
 pub use pane::*;
+mod chunked;
+pub use chunked::*;
 mod io;
 pub use io::*;
 mod media;

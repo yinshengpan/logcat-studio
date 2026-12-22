@@ -327,6 +327,411 @@ export function extractFirstJsonPayload(text: string): string | null {
   return found ? JSON.stringify(found.parsed, null, 2) : null;
 }
 
+/** 单个分片组允许的最大分片数（与 Rust 后端 `MAX_CHUNKS` 保持一致）。 */
+const MAX_CHUNKS = 1_500;
+
+/** Android `ChunkedDebugTree` 分片头解析结果（`[#<seq> <index>/<total>] <body?>`）。 */
+export interface ChunkHeaderInfo {
+  seq: number;
+  index: number;
+  total: number;
+  body: string;
+}
+
+/**
+ * 零正则手写解析 Android `ChunkedDebugTree` 分片前缀 `[#<seq> <index>/<total>]`。
+ * 与后端 `parse_chunk_prefix` 完全同构，兼容空正文分片（末尾带空格或已裁剪空格）。
+ */
+export function parseChunkHeader(message: string): ChunkHeaderInfo | null {
+  if (message.length < 8 || !message.startsWith("[#")) return null;
+
+  let pos = 2;
+  const seqStart = pos;
+  let seq = 0;
+  while (pos < message.length) {
+    const code = message.charCodeAt(pos);
+    if (code < 48 || code > 57) break;
+    seq = seq * 10 + (code - 48);
+    if (!Number.isSafeInteger(seq)) return null;
+    pos++;
+  }
+  if (pos === seqStart || pos >= message.length || message[pos] !== " ") return null;
+  pos++;
+
+  const idxStart = pos;
+  let index = 0;
+  while (pos < message.length) {
+    const code = message.charCodeAt(pos);
+    if (code < 48 || code > 57) break;
+    index = index * 10 + (code - 48);
+    if (index > MAX_CHUNKS) return null;
+    pos++;
+  }
+  if (pos === idxStart || pos >= message.length || message[pos] !== "/") return null;
+  pos++;
+
+  const totStart = pos;
+  let total = 0;
+  while (pos < message.length) {
+    const code = message.charCodeAt(pos);
+    if (code < 48 || code > 57) break;
+    total = total * 10 + (code - 48);
+    if (total > MAX_CHUNKS) return null;
+    pos++;
+  }
+  if (pos === totStart || pos >= message.length || message[pos] !== "]") return null;
+  if (total < 2 || total > MAX_CHUNKS || index < 1 || index > total) return null;
+  pos++;
+
+  let body: string;
+  if (pos === message.length) {
+    body = "";
+  } else if (message[pos] === " ") {
+    body = message.slice(pos + 1);
+  } else {
+    return null;
+  }
+
+  return { seq, index, total, body };
+}
+
+/**
+ * 轻量判断分片首片正文末尾是否存在未闭合的合法 JSON 对象或对象数组开头。
+ * 会跳过前置已闭合的小 JSON 容器（如 `meta={"uid":1} body={"items":[...`），仅用于列表热路径零 IPC 预判。
+ */
+export function hasUnclosedJsonStart(text: string): boolean {
+  if (text.length < 2 || !text.includes('"')) return false;
+  if (!text.includes("{") && !text.includes("[")) return false;
+
+  const maxVisited = Math.max(text.length * 2, 16_384);
+  let totalVisited = 0;
+
+  for (let pos = 0; pos < text.length; pos++) {
+    const open = text[pos];
+    if (open !== "{" && open !== "[") continue;
+    if (pos > 0 && IDENT_CHAR_RE.test(text[pos - 1])) continue;
+
+    const looksLikeStart =
+      (open === "{" && looksLikeJsonObjectStart(text, pos)) ||
+      (open === "[" && looksLikeJsonObjectArrayStart(text, pos));
+    if (!looksLikeStart) continue;
+
+    const close = open === "{" ? "}" : "]";
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    let matchedEnd = -1;
+
+    for (let i = pos; i < text.length; i++) {
+      if (++totalVisited > maxVisited) return false;
+      const ch = text[i];
+      if (inStr) {
+        if (esc) {
+          esc = false;
+        } else if (ch === "\\") {
+          esc = true;
+        } else if (ch === '"') {
+          inStr = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+        continue;
+      }
+      if (ch === open) {
+        depth++;
+      } else if (ch === close) {
+        depth--;
+        if (depth === 0) {
+          matchedEnd = i;
+          break;
+        }
+      }
+    }
+
+    if (matchedEnd === -1) {
+      return true;
+    }
+    // 当前容器已在首片内闭合，跳过后继续向后扫描是否存在后续未闭合的大 JSON
+    pos = matchedEnd;
+  }
+
+  return false;
+}
+
+/**
+ * 扫描文本中全部有意义的顶层合法 JSON 对象或数组，并返回跨度最长的一个。
+ * 用于分片拼接场景，避免首片前置小对象（如 `meta={"uid":1}`）截胡后续跨多片的大载荷 JSON。
+ */
+export function findLargestJsonInText(
+  text: string
+): { start: number; end: number; parsed: unknown } | null {
+  if (text.length < 2 || !text.includes('"')) return null;
+
+  const hasObj = text.includes("{") && text.includes("}") && text.includes(":");
+  const hasArr = text.includes("[") && text.includes("]");
+  if (!hasObj && !hasArr) return null;
+
+  const MAX_PARSE_ATTEMPTS = 64;
+  const MAX_TOTAL_SCAN_CHARS = Math.max(text.length * 3, 32_768);
+  let parseAttempts = 0;
+  let totalVisited = 0;
+  let best: { start: number; end: number; parsed: unknown } | null = null;
+
+  for (let pos = 0; pos < text.length - 1; pos++) {
+    const open = text[pos];
+    if (!((hasObj && open === "{") || (hasArr && open === "["))) continue;
+    const gluedLeft = pos > 0 && IDENT_CHAR_RE.test(text[pos - 1]);
+
+    const firstInnerIdx = skipWhitespace(text, pos + 1, text.length);
+    if (firstInnerIdx >= text.length) break;
+    const firstInner = text[firstInnerIdx];
+    if (open === "{" && firstInner !== '"') continue;
+    if (open === "[" && !ARRAY_VALUE_START_CHARS.includes(firstInner)) continue;
+
+    const close = open === "{" ? "}" : "]";
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    let matchedEnd = -1;
+
+    for (let i = pos; i < text.length; i++) {
+      if (++totalVisited > MAX_TOTAL_SCAN_CHARS) {
+        return best;
+      }
+      const ch = text[i];
+      if (inStr) {
+        if (esc) {
+          esc = false;
+        } else if (ch === "\\") {
+          esc = true;
+        } else if (ch === '"') {
+          inStr = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+        continue;
+      }
+      if (ch === open) {
+        depth++;
+      } else if (ch === close) {
+        depth--;
+        if (depth === 0) {
+          matchedEnd = i;
+          break;
+        }
+      }
+    }
+
+    if (matchedEnd === -1) {
+      if (
+        (open === "{" && looksLikeJsonObjectStart(text, pos)) ||
+        (open === "[" && looksLikeJsonObjectArrayStart(text, pos))
+      ) {
+        break;
+      }
+      continue;
+    }
+
+    const end = matchedEnd + 1;
+    const gluedRight = end < text.length && IDENT_CHAR_RE.test(text[end]);
+    if (gluedLeft || gluedRight) {
+      // 若被标识符粘连的外层容器本身是合法 JSON（如 `ResponseBody{"code":200,"data":{"id":1}}`），
+      // 跳过其内部避免误提取子对象 `{"id":1}`，以便上层回退到按换行符/混合策略重新拼接。
+      if (
+        (open === "{" && looksLikeJsonObjectStart(text, pos)) ||
+        (open === "[" && looksLikeJsonObjectArrayStart(text, pos))
+      ) {
+        pos = matchedEnd;
+      }
+      continue;
+    }
+    if (++parseAttempts > MAX_PARSE_ATTEMPTS) return best;
+
+    try {
+      const parsed: unknown = JSON.parse(text.slice(pos, end));
+      if (isMeaningfulJsonValue(parsed)) {
+        if (!best || end - pos > best.end - best.start) {
+          best = { start: pos, end, parsed };
+        }
+      }
+      pos = matchedEnd;
+    } catch {
+      // 非合法 JSON 候选，继续向后扫描
+    }
+  }
+
+  return best;
+}
+
+/** 判断两段相邻分片之间是否可能因 `splitForLogcat` 吞掉 `\n` 而导致标识符与 JSON 边界粘连。 */
+function isGluingBoundary(prev: string, next: string): boolean {
+  if (!prev || !next) return false;
+  const last = prev[prev.length - 1];
+  const first = next[0];
+  return (
+    (IDENT_CHAR_RE.test(last) && (first === "{" || first === "[")) ||
+    ((last === "}" || last === "]") && IDENT_CHAR_RE.test(first))
+  );
+}
+
+function hasBoundaryGluingRisk(chunks: string[]): boolean {
+  for (let i = 0; i < chunks.length - 1; i++) {
+    if (isGluingBoundary(chunks[i], chunks[i + 1])) return true;
+  }
+  return false;
+}
+
+/**
+ * 按 JSON 容器与字符串态追踪，仅在字符串外部且命中边界粘连风险处补回 `\n`。
+ * 仅在进入左边界隔离的 JSON 对象/对象数组开头后才开启 `inStr` 追踪，防止非 JSON 前缀里的未闭合双引号误翻转状态。
+ */
+function joinChunksStringAware(chunks: string[]): string {
+  if (chunks.length === 0) return "";
+  const raw = chunks.join("");
+  let out = chunks[0];
+  let offset = 0;
+  let inJson = false;
+  let openChar: "{" | "[" | "" = "";
+  let closeChar: "}" | "]" | "" = "";
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+
+  const advance = (seg: string) => {
+    for (let i = 0; i < seg.length; i++) {
+      const ch = seg[i];
+      const absPos = offset + i;
+      if (!inJson) {
+        if (ch !== "{" && ch !== "[") continue;
+        if (absPos > 0 && IDENT_CHAR_RE.test(raw[absPos - 1])) continue;
+        const startsObj = ch === "{" && looksLikeJsonObjectStart(raw, absPos);
+        const startsArr = ch === "[" && looksLikeJsonObjectArrayStart(raw, absPos);
+        if (!startsObj && !startsArr) continue;
+        inJson = true;
+        openChar = ch;
+        closeChar = ch === "{" ? "}" : "]";
+        depth = 1;
+        inStr = false;
+        esc = false;
+        continue;
+      }
+
+      if (inStr) {
+        if (esc) {
+          esc = false;
+        } else if (ch === "\\") {
+          esc = true;
+        } else if (ch === '"') {
+          inStr = false;
+        }
+        continue;
+      }
+
+      if (ch === '"') {
+        inStr = true;
+      } else if (ch === openChar) {
+        depth++;
+      } else if (ch === closeChar) {
+        depth--;
+        if (depth === 0) {
+          inJson = false;
+          openChar = "";
+          closeChar = "";
+        }
+      }
+    }
+    offset += seg.length;
+  };
+
+  advance(chunks[0]);
+  for (let i = 1; i < chunks.length; i++) {
+    const prev = chunks[i - 1];
+    const next = chunks[i];
+    if (!inStr && isGluingBoundary(prev, next)) {
+      out += "\n";
+    }
+    out += next;
+    advance(next);
+  }
+  return out;
+}
+
+/**
+ * 从已按 `1..N` 排序的分片正文数组中查找并解析跨度最大的合法 JSON（不做缩进美化）。
+ * 三级策略同时兼容 `splitForLogcat` 的硬切与吞换行符分支，并在无边界粘连风险时短路避免重复扫描大文本。
+ */
+export function findLargestJsonInChunks(chunks: string[]): { parsed: unknown } | null {
+  if (chunks.length === 0) return null;
+
+  const hasRisk = hasBoundaryGluingRisk(chunks);
+
+  // 1. 直接拼接：覆盖单行紧凑硬切与纯结构空白处的 \n/\r\n 断行
+  const direct = findLargestJsonInText(chunks.join(""));
+  // 无粘连风险，或已跨过首片边界命中完整跨片 JSON 时直接返回
+  if (!hasRisk || (direct && direct.end > chunks[0].length)) {
+    return direct ? { parsed: direct.parsed } : null;
+  }
+
+  let best = direct;
+  const pickBetter = (cand: { start: number; end: number; parsed: unknown } | null) => {
+    if (cand && (!best || cand.end - cand.start > best.end - best.start)) {
+      best = cand;
+    }
+  };
+
+  // 2. 按换行符拼接：覆盖日志前缀在 \n 处断开导致的 `ResponseBody{...}` 粘连
+  pickBetter(findLargestJsonInText(chunks.join("\n")));
+
+  // 3. 字符串态感知混合拼接：前缀在 \n 处断开 + 后续分片在字符串字面量中间硬切
+  pickBetter(findLargestJsonInText(joinChunksStringAware(chunks)));
+
+  return best ? { parsed: best.parsed } : null;
+}
+
+/**
+ * 从已按 `1..N` 排序的分片正文数组中提取并缩进美化最大的合法 JSON 载荷。
+ */
+export function extractJsonFromChunks(chunks: string[]): string | null {
+  const found = findLargestJsonInChunks(chunks);
+  return found ? JSON.stringify(found.parsed, null, 2) : null;
+}
+
+/**
+ * 将分片缺失序号压缩为紧凑区间文本（如 `"3, 5-7"`），最多展示前 6 段避免提示过长。
+ */
+export function formatMissingChunkIndices(total: number, foundIndices: number[]): string {
+  const found = new Set(foundIndices);
+  const ranges: string[] = [];
+  let start = -1;
+  let end = -1;
+
+  for (let i = 1; i <= total; i++) {
+    if (!found.has(i)) {
+      if (start === -1) {
+        start = i;
+        end = i;
+      } else {
+        end = i;
+      }
+    } else if (start !== -1) {
+      ranges.push(start === end ? `${start}` : `${start}-${end}`);
+      start = -1;
+    }
+  }
+  if (start !== -1) {
+    ranges.push(start === end ? `${start}` : `${start}-${end}`);
+  }
+
+  if (ranges.length <= 6) {
+    return ranges.join(", ");
+  }
+  return `${ranges.slice(0, 6).join(", ")}…`;
+}
+
 /**
  * 将字符串填充空格或截断至指定固定字符宽度（用于对齐固定宽度的 Tag/包名列）。
  * @param text 原始字符串

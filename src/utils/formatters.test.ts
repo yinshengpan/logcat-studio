@@ -6,13 +6,17 @@
 import { describe, expect, it } from "vitest";
 import {
   extractFirstJsonPayload,
+  extractJsonFromChunks,
   findFirstJsonSlice,
   formatBytes,
   formatJsonSlice,
   formatLogEntryAsText,
+  formatMissingChunkIndices,
+  hasUnclosedJsonStart,
   levelShort,
   matchesFoldRules,
   padOrTruncate,
+  parseChunkHeader,
   sanitizeDownloadFilename,
 } from "./formatters";
 import { FoldRule, LogEntry, STANDARD_FORMATTING } from "../types";
@@ -192,5 +196,120 @@ describe("matchesFoldRules", () => {
     expect(matchesFoldRules(entry(), [rule({ pattern: "Net", enabled: false })])).toBeNull();
     expect(matchesFoldRules(entry(), [rule({ pattern: "  " })])).toBeNull();
     expect(matchesFoldRules(entry(), [rule({ kind: "regex", pattern: "(" })])).toBeNull();
+  });
+});
+
+// 测试 Android ChunkedDebugTree 分片头解析与多策略 JSON 拼接还原
+describe("chunked JSON helpers", () => {
+  it("parses valid and empty chunk headers and rejects invalid ones", () => {
+    expect(parseChunkHeader('[#1 1/3] {"a":1')).toEqual({
+      seq: 1,
+      index: 1,
+      total: 3,
+      body: '{"a":1',
+    });
+    expect(parseChunkHeader("[#42 12/1500] ")).toEqual({
+      seq: 42,
+      index: 12,
+      total: 1500,
+      body: "",
+    });
+    expect(parseChunkHeader("[#7 2/2]")).toEqual({
+      seq: 7,
+      index: 2,
+      total: 2,
+      body: "",
+    });
+
+    expect(parseChunkHeader("[1/2] no seq")).toBeNull();
+    expect(parseChunkHeader("[#1 1/1] single")).toBeNull();
+    expect(parseChunkHeader("[#1 3/2] overflow")).toBeNull();
+    expect(parseChunkHeader("[#1 0/2] zero")).toBeNull();
+    expect(parseChunkHeader("[#1 1/1501] too many")).toBeNull();
+    expect(parseChunkHeader("[#1 1/2]nospace")).toBeNull();
+    expect(parseChunkHeader("prefix [#1 1/2] x")).toBeNull();
+  });
+
+  it("detects unclosed JSON starts including mixed prefix with closed small JSON", () => {
+    expect(hasUnclosedJsonStart('{"code":200,"data":{"name":"alice')).toBe(true);
+    expect(hasUnclosedJsonStart('resp: [{"id":1},{"id":2')).toBe(true);
+    expect(hasUnclosedJsonStart('meta={"uid":1} body={"items":[{"id":1')).toBe(true);
+    expect(hasUnclosedJsonStart('{"code":200,"ok":true}')).toBe(false);
+    expect(hasUnclosedJsonStart("at com.demo.App.onCreate(App.kt:10)")).toBe(false);
+    expect(hasUnclosedJsonStart("plain text without json")).toBe(false);
+  });
+
+  it("reassembles hard-split, newline-split, glued-prefix, and mixed chunked JSON", () => {
+    // 1. 单行压缩 JSON 在中文/Emoji/字符串/数字中间硬切
+    const obj = { msg: "设备同步完成😀🚀", count: 123456, nested: { ok: true } };
+    const compact = JSON.stringify(obj);
+    const hardChunks = [
+      `resp: ${compact.slice(0, 12)}`,
+      compact.slice(12, 24),
+      compact.slice(24),
+    ];
+    expect(extractJsonFromChunks(hardChunks)).toBe(JSON.stringify(obj, null, 2));
+
+    // 2. 多行美化 JSON 在 \n / \r\n 边界断开（换行被吞）
+    const prettyLines = JSON.stringify(obj, null, 2).split("\n");
+    const nlChunks = [
+      prettyLines.slice(0, 3).join("\n"),
+      prettyLines.slice(3).join("\n"),
+    ];
+    expect(extractJsonFromChunks(nlChunks)).toBe(JSON.stringify(obj, null, 2));
+
+    // 3. 日志前缀在 \n 处断开导致的 `ResponseBody{...}` 粘连
+    expect(extractJsonFromChunks(["ResponseBody", '{"code":200,"data":{"id":1}}'])).toBe(
+      JSON.stringify({ code: 200, data: { id: 1 } }, null, 2)
+    );
+
+    // 4. 混合场景：前缀在 \n 断开 + 后片在字符串中间硬切
+    const mixedChunks = [
+      "ResponseBody",
+      '{"text":"hello ',
+      'world","items":[1,2,3]}',
+    ];
+    expect(extractJsonFromChunks(mixedChunks)).toBe(
+      JSON.stringify({ text: "hello world", items: [1, 2, 3] }, null, 2)
+    );
+
+    // 5. 首片含前置小 JSON + 跨片大 JSON 时优先返回最长 JSON
+    const big = { items: [{ id: 1, name: "alpha" }, { id: 2, name: "beta" }] };
+    const bigStr = JSON.stringify(big);
+    expect(
+      extractJsonFromChunks([
+        `meta={"uid":1} body=${bigStr.slice(0, 20)}`,
+        bigStr.slice(20),
+      ])
+    ).toBe(JSON.stringify(big, null, 2));
+
+    // 6. 非 JSON 多片文本快速返回 null
+    expect(extractJsonFromChunks(["Error stack line 1", "at foo.Bar.baz(Bar.kt:12)"])).toBeNull();
+
+    // 7. 前置小 JSON + 粘连大 JSON：不能被第 1 级的 {"uid":1} 截胡
+    const gluedBig = { payload: "x".repeat(60), ok: true };
+    expect(
+      extractJsonFromChunks([
+        'meta={"uid":1} ResponseBody',
+        JSON.stringify(gluedBig),
+      ])
+    ).toBe(JSON.stringify(gluedBig, null, 2));
+
+    // 8. 非 JSON 前缀含奇数个双引号 + 粘连 + 字符串中间硬切
+    expect(
+      extractJsonFromChunks([
+        'note="raw\nResponseBody',
+        '{"text":"hello ',
+        'world"}',
+      ])
+    ).toBe(JSON.stringify({ text: "hello world" }, null, 2));
+  });
+
+  it("compresses missing chunk indices into readable ranges", () => {
+    expect(formatMissingChunkIndices(8, [1, 2, 4, 8])).toBe("3, 5-7");
+    expect(formatMissingChunkIndices(20, [1])).toBe("2-20");
+    expect(formatMissingChunkIndices(20, [2, 4, 6, 8, 10, 12, 14, 16, 18, 20])).toBe(
+      "1, 3, 5, 7, 9, 11…"
+    );
   });
 });

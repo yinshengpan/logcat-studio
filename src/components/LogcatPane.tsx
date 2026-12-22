@@ -126,7 +126,7 @@ interface LogcatPaneProps {
   /** 打开设备截图预览弹窗回调 */
   onOpenScreenshot: (dataUrl: string, model: string) => void;
   /** 打开 JSON 负载格式化预览弹窗回调 */
-  onOpenJsonModal: (jsonText: string) => void;
+  onOpenJsonModal: (jsonText: string, title?: string) => void;
   /** 打开 R8/ProGuard Retrace 反混淆弹窗回调 */
   onOpenRetraceModal: (text: string) => void;
   /** 保存查询到历史或切换收藏状态回调 */
@@ -1805,6 +1805,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
               ) : (
                 <LogDetailDrawer
                   t={t}
+                  streamKey={streamKey}
                   entry={selectedEntry}
                   timestampFormat={pane.formatting.timestampFormat}
                   externalEditorCmd={settings.externalEditorCmd}

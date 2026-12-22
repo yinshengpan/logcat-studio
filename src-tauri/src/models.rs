@@ -414,3 +414,23 @@ pub struct DeviceFilePreview {
     /// 实际读取的字节数
     pub bytes_read: usize,
 }
+
+/// 分片日志（Android `ChunkedDebugTree`：`[#<seq> <index>/<total>] <body?>`）按需拼装结果。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChunkedJsonResult {
+    /// 分片组短编号（来自 `[#<seq> <index>/<total>]`）
+    pub seq: u64,
+    /// 分片总数 `N`
+    pub total: usize,
+    /// 实际在缓冲中找到的分片序号列表（1-based，升序）
+    pub found_indices: Vec<usize>,
+    /// 是否在未超体积上限的前提下集齐了 `1..=total` 全部分片
+    pub complete: bool,
+    /// 拼装后的总字节数是否超过 2 MiB 安全上限
+    pub too_large: bool,
+    /// 已收集分片正文的字节总和
+    pub total_bytes: usize,
+    /// 按 `1..=total` 排序并剥离前缀后的分片正文（仅在 `complete == true` 时填充）
+    pub chunks: Vec<String>,
+}

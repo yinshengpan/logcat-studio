@@ -11,8 +11,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getPaneSlice,
+  isChunkedEntryEvictedError,
   isNoMappingError,
   processDebugAction,
+  resolveChunkedJson,
   retraceText,
   type ProcessDebugAction,
 } from "../api/tauri";
@@ -42,13 +44,18 @@ import { LogRulerCanvas } from "./LogRulerCanvas";
 import { LogContextMenu, type ContextMenuState } from "./LogContextMenu";
 import { ConfirmModal } from "./modals/ConfirmModal";
 import {
+  extractJsonFromChunks,
   findFirstJsonSlice,
   formatJsonSlice,
+  type ChunkHeaderInfo,
   type JsonPayloadSlice,
   formatLogEntryAsText,
+  formatMissingChunkIndices,
   formatTimestamp,
+  hasUnclosedJsonStart,
   levelShort,
   padOrTruncate,
+  parseChunkHeader,
 } from "../utils/formatters";
 
 /** LogViewport 组件属性 */
@@ -124,7 +131,7 @@ interface LogViewportProps {
   /** 清空当前日志视图回调 */
   onClearView: () => void;
   /** 打开 JSON 格式化弹窗回调 */
-  onOpenJsonModal: (jsonText: string) => void;
+  onOpenJsonModal: (jsonText: string, title?: string) => void;
   /** 打开 R8/ProGuard Retrace 反混淆弹窗回调 */
   onOpenRetraceModal: (text: string) => void;
   /** 当前是否允许通过右键菜单同步所有分屏时间轴（多窗格时启用） */
@@ -247,6 +254,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   /** 活跃列宽拖拽监听器清理函数（组件卸载时自动释放） */
   const colResizeCleanupRef = useRef<(() => void) | null>(null);
   const mountedRef = useRef(true);
+  const chunkReqSeqRef = useRef(0);
   const deviceSerialRef = useRef(deviceSerial);
   deviceSerialRef.current = deviceSerial;
   useEffect(() => {
@@ -293,6 +301,41 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 1700);
   }, []);
+
+  /** 按需向后端收集 `ChunkedDebugTree` 同源分片并还原格式化 JSON（带请求序号防并发错乱） */
+  const handleInspectChunkedJson = useCallback(
+    async (entry: LogEntry) => {
+      if (!streamKey) return;
+      const reqSeq = ++chunkReqSeqRef.current;
+      try {
+        const res = await resolveChunkedJson(streamKey, entry.id);
+        if (!mountedRef.current || chunkReqSeqRef.current !== reqSeq) return;
+        if (res.tooLarge) {
+          showToast(t.chunkedJsonTooLargeToast);
+          return;
+        }
+        if (!res.complete) {
+          const missing = formatMissingChunkIndices(res.total, res.foundIndices);
+          showToast(t.chunkedJsonMissingToast(res.foundIndices.length, res.total, missing));
+          return;
+        }
+        const formatted = extractJsonFromChunks(res.chunks);
+        if (!formatted) {
+          showToast(t.chunkedJsonNotFoundToast);
+          return;
+        }
+        onOpenJsonModal(formatted, t.chunkedJsonModalTitle(res.seq, res.total));
+      } catch (err) {
+        if (!mountedRef.current || chunkReqSeqRef.current !== reqSeq) return;
+        if (isChunkedEntryEvictedError(err)) {
+          showToast(t.chunkedJsonEvictedToast);
+        } else {
+          showToast(t.toastActionFailed(String(err)));
+        }
+      }
+    },
+    [streamKey, onOpenJsonModal, showToast, t]
+  );
   useEffect(
     () => () => {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
@@ -625,10 +668,13 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     showToast(res.status === "opened" ? t.toastOpenedEditor(res.label) : t.toastCopied(res.label));
   };
 
-  /** 渲染日志消息正文：依次处理开头 `{JSON}` 快捷按钮、查找关键词高亮与堆栈源码可点击链接 */
+  /** 渲染日志消息正文：依次处理分片 `{JSON · N片}` / 单行 `{JSON}` 快捷按钮、查找关键词高亮与堆栈源码可点击链接 */
   const renderMessageContent = (entry: LogEntry, isActiveHit: boolean) => {
     const text = entry.message;
-    const jsonSlice = getCachedJsonSlice(streamKey, entry);
+    const chunkHeader = getCachedChunkHeader(entry);
+    const chunkStart = chunkHeader ? getCachedChunkJsonStart(entry) : null;
+    // 分片行（含 2/N..N/N 中间片）不再回退到单行 JSON 检测，避免误亮碎片子对象按钮
+    const jsonSlice = chunkHeader ? null : getCachedJsonSlice(streamKey, entry);
 
     const renderParts = (segment: string, keyPrefix: string) => {
       if (!findRegexCompiled) {
@@ -692,21 +738,37 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
 
     return (
       <>
-        {jsonSlice && (
+        {chunkStart ? (
           <button
             type="button"
             className="json-chip-btn"
-            title={t.inspectJsonBtn}
-            aria-label={t.inspectJsonBtn}
+            title={t.chunkedJsonBtnTip(chunkStart.seq, chunkStart.total)}
+            aria-label={t.chunkedJsonBtnTip(chunkStart.seq, chunkStart.total)}
             onDoubleClick={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
-              const formatted = formatJsonSlice(text, jsonSlice);
-              if (formatted) onOpenJsonModal(formatted);
+              void handleInspectChunkedJson(entry);
             }}
           >
-            {"{JSON}"}
+            {`{JSON · ${t.chunkedJsonChip(chunkStart.total)}}`}
           </button>
+        ) : (
+          jsonSlice && (
+            <button
+              type="button"
+              className="json-chip-btn"
+              title={t.inspectJsonBtn}
+              aria-label={t.inspectJsonBtn}
+              onDoubleClick={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                const formatted = formatJsonSlice(text, jsonSlice);
+                if (formatted) onOpenJsonModal(formatted);
+              }}
+            >
+              {"{JSON}"}
+            </button>
+          )
         )}
         {renderParts(text, `e-${entry.id}`)}
       </>
@@ -1321,9 +1383,11 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           isBookmarked={bookmarkSet.has(contextMenu.entry.id)}
           bookmarkCount={bookmarkedIds.length}
           jsonPayload={(() => {
+            if (getCachedChunkHeader(contextMenu.entry)) return null;
             const slice = getCachedJsonSlice(streamKey, contextMenu.entry);
             return slice ? formatJsonSlice(contextMenu.entry.message, slice) : null;
           })()}
+          chunkHeader={getCachedChunkHeader(contextMenu.entry)}
           canSyncTimeline={canSyncTimeline}
           returnFocusToRef={viewportWrapperRef}
           onClose={handleCloseContextMenu}
@@ -1334,6 +1398,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           onRunProcessAction={runProcessAction}
           onAddFoldRule={onAddFoldRule}
           onOpenJsonModal={onOpenJsonModal}
+          onInspectChunkedJson={handleInspectChunkedJson}
           onToggleBookmark={onToggleBookmark}
           onClearBookmarks={onClearBookmarks}
           onClearView={onClearView}
@@ -1346,9 +1411,33 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
 });
 
 /**
- * 基于 `WeakMap<LogEntry, ...>` 缓存 JSON 切片区间：随条目对象自动回收，彻底避免重启流 `entry.id` 归零导致切片错配。
+ * 基于 `WeakMap<LogEntry, ...>` 缓存 JSON 切片区间与分片头判定：随条目对象自动回收，
+ * 彻底避免重启流 `entry.id` 归零导致缓存错配。
  */
 const jsonSliceCache = new WeakMap<LogEntry, JsonPayloadSlice | null>();
+const chunkHeaderCache = new WeakMap<LogEntry, ChunkHeaderInfo | null>();
+const chunkJsonStartCache = new WeakMap<LogEntry, ChunkHeaderInfo | null>();
+
+function getCachedChunkHeader(entry: LogEntry): ChunkHeaderInfo | null {
+  if (entry.entryType !== "log" || !entry.message.startsWith("[#")) return null;
+  if (chunkHeaderCache.has(entry)) {
+    return chunkHeaderCache.get(entry) ?? null;
+  }
+  const header = parseChunkHeader(entry.message);
+  chunkHeaderCache.set(entry, header);
+  return header;
+}
+
+function getCachedChunkJsonStart(entry: LogEntry): ChunkHeaderInfo | null {
+  const header = getCachedChunkHeader(entry);
+  if (!header || header.index !== 1) return null;
+  if (chunkJsonStartCache.has(entry)) {
+    return chunkJsonStartCache.get(entry) ?? null;
+  }
+  const matched = hasUnclosedJsonStart(header.body) ? header : null;
+  chunkJsonStartCache.set(entry, matched);
+  return matched;
+}
 
 function getCachedJsonSlice(_streamKey: string, entry: LogEntry): JsonPayloadSlice | null {
   const msg = entry.message;

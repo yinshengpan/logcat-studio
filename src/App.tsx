@@ -234,7 +234,7 @@ export function App() {
     dataUrl: string;
     model: string;
   } | null>(null);
-  const [jsonModalText, setJsonModalText] = useState<string | null>(null);
+  const [jsonModal, setJsonModal] = useState<{ text: string; title?: string } | null>(null);
   const [retraceModalText, setRetraceModalText] = useState<string | null>(null);
   const [mappingInfo, setMappingInfo] = useState<{ classes: number; methods: number } | null>(
     null
@@ -362,7 +362,7 @@ export function App() {
     showXlogModal ||
     Boolean(updateInfo) ||
     Boolean(screenshotData) ||
-    Boolean(jsonModalText) ||
+    Boolean(jsonModal) ||
     retraceModalText !== null;
 
   // 点击外部或按 Esc 关闭标签页右键菜单，打开时自动聚焦首个可用菜单项
@@ -733,7 +733,7 @@ export function App() {
     setXlogInitialTarget(null);
     setUpdateInfo(null);
     setScreenshotData(null);
-    setJsonModalText(null);
+    setJsonModal(null);
     setRetraceModalText(null);
   }, []);
 
@@ -850,10 +850,13 @@ export function App() {
   const handleOpenScreenshot = useCallback((dataUrl: string, model: string) => {
     setScreenshotData({ dataUrl, model });
   }, []);
-  const handleOpenJsonModal = useCallback((jsonText: string) => setJsonModalText(jsonText), []);
+  const handleOpenJsonModal = useCallback(
+    (jsonText: string, title?: string) => setJsonModal({ text: jsonText, title }),
+    []
+  );
   const handleOpenRetraceModal = useCallback((text: string) => setRetraceModalText(text), []);
   const handleCloseScreenshot = useCallback(() => setScreenshotData(null), []);
-  const handleCloseJson = useCallback(() => setJsonModalText(null), []);
+  const handleCloseJson = useCallback(() => setJsonModal(null), []);
   const handleCloseRetrace = useCallback(() => setRetraceModalText(null), []);
   const handleCloseGuide = useCallback(() => setShowGuideModal(false), []);
   const handleSelectionInfoChange = useCallback((pid: string, info: SelectionInfo | null) => {
@@ -1867,8 +1870,13 @@ export function App() {
           />
         )}
 
-        {jsonModalText && (
-          <JsonViewerModal t={t} jsonText={jsonModalText} onClose={handleCloseJson} />
+        {jsonModal && (
+          <JsonViewerModal
+            t={t}
+            jsonText={jsonModal.text}
+            title={jsonModal.title}
+            onClose={handleCloseJson}
+          />
         )}
 
         {retraceModalText !== null && (

@@ -556,6 +556,24 @@ export interface DeviceFilePreview {
   bytesRead: number;
 }
 
+/** 分片日志（Android `ChunkedDebugTree`：`[#<seq> <index>/<total>] <body?>`）按需拼装结果 */
+export interface ChunkedJsonResult {
+  /** 分片组短编号 */
+  seq: number;
+  /** 分片总数 N */
+  total: number;
+  /** 缓冲中实际命中的 1-based 分片序号（升序） */
+  foundIndices: number[];
+  /** 是否在未超上限的前提下集齐全部分片 */
+  complete: boolean;
+  /** 拼装正文是否超过 2 MiB 安全上限 */
+  tooLarge: boolean;
+  /** 已收集分片正文的字节总和 */
+  totalBytes: number;
+  /** 按 1..N 排序、已剥离前缀的正文列表（仅 `complete === true` 时非空） */
+  chunks: string[];
+}
+
 /** 应用存储检查器 - 存储文件类型 */
 export type StorageKind = "sqlite" | "shared_prefs" | "datastore";
 

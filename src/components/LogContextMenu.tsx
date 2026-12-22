@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import type { ProcessDebugAction } from "../api/tauri";
 import type { FoldRule, FormattingOptions, LogEntry, PackageAliases } from "../types";
 import type { I18nMessages } from "../i18n";
-import { formatLogEntryAsText } from "../utils/formatters";
+import { formatLogEntryAsText, type ChunkHeaderInfo } from "../utils/formatters";
 import { setPackageFilterQuery } from "../utils/querySyntax";
 import { copyText } from "../utils/clipboard";
 import { getModalStackSize } from "../hooks/useFocusTrap";
@@ -30,6 +30,7 @@ export interface LogContextMenuProps {
   isBookmarked: boolean;
   bookmarkCount: number;
   jsonPayload: string | null;
+  chunkHeader?: ChunkHeaderInfo | null;
   canSyncTimeline: boolean;
   returnFocusToRef: React.RefObject<HTMLElement | null>;
   onClose: () => void;
@@ -39,7 +40,8 @@ export interface LogContextMenuProps {
   onBindPackageToAlias: (alias: string, pkg: string) => void;
   onRunProcessAction: (action: ProcessDebugAction, label: string, pkg: string) => void;
   onAddFoldRule: (rule: FoldRule) => void;
-  onOpenJsonModal: (payload: string) => void;
+  onOpenJsonModal: (payload: string, title?: string) => void;
+  onInspectChunkedJson?: (entry: LogEntry) => void;
   onToggleBookmark?: (entryId: number) => void;
   onClearBookmarks?: () => void;
   onClearView: () => void;
@@ -57,6 +59,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
   isBookmarked,
   bookmarkCount,
   jsonPayload,
+  chunkHeader = null,
   canSyncTimeline,
   returnFocusToRef,
   onClose,
@@ -67,6 +70,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
   onRunProcessAction,
   onAddFoldRule,
   onOpenJsonModal,
+  onInspectChunkedJson,
   onToggleBookmark,
   onClearBookmarks,
   onClearView,
@@ -396,19 +400,33 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
         </div>
       )}
 
-      {jsonPayload && (
+      {chunkHeader && onInspectChunkedJson ? (
         <div
           role="menuitem"
           tabIndex={-1}
           className="popup-item"
           onClick={() => {
-            // 打开 JsonViewerModal，不抢回焦点
-            onOpenJsonModal(jsonPayload);
             onClose();
+            onInspectChunkedJson(entry);
           }}
         >
-          {t.ctxInspectJson}
+          {t.ctxInspectChunkedJson(chunkHeader.seq, chunkHeader.total)}
         </div>
+      ) : (
+        jsonPayload && (
+          <div
+            role="menuitem"
+            tabIndex={-1}
+            className="popup-item"
+            onClick={() => {
+              // 打开 JsonViewerModal，不抢回焦点
+              onOpenJsonModal(jsonPayload);
+              onClose();
+            }}
+          >
+            {t.ctxInspectJson}
+          </div>
+        )
       )}
 
       <div role="separator" className="popup-divider" />

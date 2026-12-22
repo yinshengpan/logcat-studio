@@ -147,6 +147,10 @@ export const I18N = {
     detailMetaPkg: "Package",
     detailTabRaw: "Raw",
     detailTabRetrace: "Retrace",
+    detailChunkedBadge: (seq: number, total: number) => `Reassembled #${seq} (${total} chunks)`,
+    detailChunkedIncomplete: (found: number, total: number, missing: string) =>
+      `Incomplete chunks (${found}/${total}, missing: ${missing})`,
+    detailChunkedTooLarge: "Reassembled payload exceeds 2 MB preview limit",
     detailEmpty: "Select or double-click a log line to inspect full details.",
     prevBookmarkTip: "Previous Bookmark",
     nextBookmarkTip: "Next Bookmark",
@@ -429,6 +433,18 @@ export const I18N = {
     copiedImageNotice: "Copied image to clipboard",
     savedPngNotice: "Image saved",
     jsonModalTitle: "JSON Viewer",
+    chunkedJsonChip: (total: number) => `${total} chunks`,
+    chunkedJsonBtnTip: (seq: number, total: number) =>
+      `Reassemble #${seq} (${total} chunks) and inspect formatted JSON`,
+    chunkedJsonModalTitle: (seq: number, total: number) =>
+      `JSON Viewer — #${seq} (${total} chunks)`,
+    ctxInspectChunkedJson: (seq: number, total: number) =>
+      `Reassemble & Inspect JSON (#${seq}, ${total} chunks)`,
+    chunkedJsonMissingToast: (found: number, total: number, missing: string) =>
+      `Incomplete chunks (${found}/${total}), missing: ${missing}`,
+    chunkedJsonTooLargeToast: "Reassembled payload exceeds 2 MB limit",
+    chunkedJsonNotFoundToast: "No complete JSON payload found after reassembly",
+    chunkedJsonEvictedToast: "This log entry is no longer in buffer",
     mappingPathLabel: "Mapping File",
     mappingPathPlaceholder: "Select mapping.txt",
     mappingPathHint: "Retraces obfuscated R8 / ProGuard stack traces (also switchable from the left sidebar)",
@@ -885,6 +901,10 @@ export const I18N = {
     detailMetaPkg: "包名",
     detailTabRaw: "原文",
     detailTabRetrace: "R8 还原",
+    detailChunkedBadge: (seq: number, total: number) => `已拼接 #${seq}（${total} 片）`,
+    detailChunkedIncomplete: (found: number, total: number, missing: string) =>
+      `分片不完整（已找到 ${found}/${total} 片，缺少：${missing}）`,
+    detailChunkedTooLarge: "拼接内容超过 2 MB 预览上限",
     detailEmpty: "点击或双击任意日志行查看完整详情。",
     prevBookmarkTip: "上一个书签",
     nextBookmarkTip: "下一个书签",
@@ -1167,6 +1187,18 @@ export const I18N = {
     copiedImageNotice: "已复制图片到剪贴板",
     savedPngNotice: "图片已保存",
     jsonModalTitle: "JSON 预览",
+    chunkedJsonChip: (total: number) => `${total}片`,
+    chunkedJsonBtnTip: (seq: number, total: number) =>
+      `拼接 #${seq}（共 ${total} 片）并格式化查看 JSON`,
+    chunkedJsonModalTitle: (seq: number, total: number) =>
+      `JSON 预览 — #${seq}（已拼接 ${total} 片）`,
+    ctxInspectChunkedJson: (seq: number, total: number) =>
+      `拼接查看 JSON（#${seq}，共 ${total} 片）`,
+    chunkedJsonMissingToast: (found: number, total: number, missing: string) =>
+      `分片不完整（${found}/${total}），缺少第 ${missing} 片`,
+    chunkedJsonTooLargeToast: "拼装内容超过 2 MB 上限",
+    chunkedJsonNotFoundToast: "拼接完成后未检测到完整合法的 JSON",
+    chunkedJsonEvictedToast: "该日志条目已被缓冲区淘汰",
     mappingPathLabel: "Mapping 文件",
     mappingPathPlaceholder: "选择 mapping.txt",
     mappingPathHint: "用于还原 R8 / ProGuard 混淆堆栈（也可在左侧工具栏一键切换）",
