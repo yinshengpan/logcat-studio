@@ -389,7 +389,15 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     onSelectionShift: handleSelectionShift,
   });
 
-  // 开启自动滚动时，随日志数量及每次新评估批次（环形缓冲区满后淘汰 1 条新增 1 条时 filteredCount 不变）自动贴底
+  // 末尾行签名（含 id 与折叠组计数）：既覆盖环形缓冲满后「淘汰 N 条 + 新增 N 条」使 filteredCount 不变或末尾折叠组递增的场景，
+  // 又避免非匹配日志刷屏触发 evalVersion 递增时无意义反复调用 scrollToIndex 并重置 userScrollIntentRef。
+  const lastTailRow =
+    tailEntries.length > 0 ? tailEntries[tailEntries.length - 1] : undefined;
+  const tailSignature = lastTailRow
+    ? `${lastTailRow.entry.id}:${lastTailRow.foldedCount}`
+    : "";
+
+  // 开启自动滚动时，仅在可见行数、末尾行签名或缓存重置键变化时自动贴底
   useEffect(() => {
     if (autoScroll && filteredCount > 0) {
       programmaticScrollUntilRef.current = Date.now() + 260;
@@ -397,7 +405,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       virtualizer.scrollToIndex(filteredCount - 1, { align: "end" });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoScroll, filteredCount, evalVersion]);
+  }, [autoScroll, filteredCount, tailSignature, cacheResetKey]);
 
   // 记录上一次已消费的跳转请求引用，避免实时日志使 filteredCount 递增时重复触发旧跳转
   const lastHandledScrollReqRef = useRef<typeof scrollToIndexRequest>(null);
@@ -954,7 +962,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       >
         <div
           ref={scrollParentRef}
-          className="log-scroll-container mono"
+          className={`log-scroll-container mono${formatting.softWrap ? "" : " nowrap-scroll"}`}
           style={{ fontSize }}
           onScroll={handleScroll}
           onWheel={(e) => {

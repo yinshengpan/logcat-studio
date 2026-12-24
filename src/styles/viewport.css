@@ -69,6 +69,13 @@
   user-select: text;
 }
 
+/* 非软换行模式下固定预留横向滚动条轨道（未溢出时因 track 透明无视觉干扰），
+ * 避免顶部 overscan 边界超宽行挂载/卸载引起水平滚动条反复显隐，导致 clientHeight 9px 跳变与视口震荡。 */
+.log-scroll-container.nowrap-scroll {
+  overflow-x: scroll;
+  overflow-y: auto;
+}
+
 .log-row {
   position: relative;
   display: flex;
