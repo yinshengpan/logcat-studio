@@ -14,6 +14,7 @@ import {
   syncPaneQuery,
 } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
+import { isEvalResultEquivalent } from "../utils/evalResult";
 import type {
   DeviceInfo,
   FoldRule,
@@ -317,8 +318,15 @@ export function usePaneStreamSync({
         expandedFoldIds,
       });
       if (!mountedRef.current || seq !== syncSeqRef.current) return;
-      setEvalRes(res);
-      setEvalVersion((v) => v + 1);
+      const unchanged = isEvalResultEquivalent(evalResRef.current, res);
+      // 视口可见内容无变化（仅被过滤掉的日志在增长）时不递增 evalVersion，避免贴底/查找/预取被无意义点火；
+      // 缓冲区总量仍同步到 ref 供暂停未读计数使用，状态栏统计经 onReportStats 照常刷新。
+      if (unchanged) {
+        evalTotalBufferedRef.current = res.totalBuffered;
+      } else {
+        setEvalRes(res);
+        setEvalVersion((v) => v + 1);
+      }
       onReportStats(pane.id, res, streamKey);
       const evicted = res.frontEvicted ?? 0;
       const prev = prevFilteredRef.current;
