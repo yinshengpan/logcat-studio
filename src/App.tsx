@@ -295,6 +295,9 @@ export function App() {
     devices,
     adbPathResolved,
     adbSourceResolved,
+    scrcpyStatus,
+    activeScrcpySerials,
+    refreshScrcpy,
     handleRefreshDevices,
     handleSelectWifiDevice,
     handleRemoveOfflineDevice,
@@ -1617,6 +1620,9 @@ export function App() {
                     onSelectionInfoChange={handleSelectionInfoChange}
                     onRecordingStatusChange={handleRecordingStatusChange}
                     onStreamStatusChange={handleStreamStatusChange}
+                    scrcpyStatus={scrcpyStatus}
+                    activeScrcpySerials={activeScrcpySerials}
+                    onRefreshScrcpy={refreshScrcpy}
                     adbReady={Boolean(adbPathResolved)}
                     onOpenSettings={handleOpenSettings}
                     onFocus={pcb.onFocus}

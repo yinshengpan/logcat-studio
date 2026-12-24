@@ -1,6 +1,6 @@
 /**
  * @file Tauri IPC 统一契约层
- * 集中封装所有 Rust `#[tauri::command]` 调用（76 个命令）及后端事件监听（5 个事件），
+ * 集中封装所有 Rust `#[tauri::command]` 调用（78 个命令）及后端事件监听（7 个事件），
  * 确保前后端命令名、参数键（camelCase）与返回类型保持单一事实来源。
  *
  * 注意：本模块不包含任何顶层副作用，以便在 Node Vitest 环境中安全导入引用它的工具模块。
@@ -47,6 +47,19 @@ export type AdbSource = "custom" | "system" | "bundled";
 export interface AdbStatusPayload {
   path: string | null;
   source: AdbSource | null;
+}
+
+/** `detect_scrcpy` 返回的本机 scrcpy 探测状态（未安装时 path 与 version 均为 null） */
+export interface ScrcpyStatus {
+  path: string | null;
+  version: string | null;
+  activeSerials: string[];
+}
+
+/** `scrcpy-error` 晚退异常事件载荷 */
+export interface ScrcpyErrorEvent {
+  serial: string;
+  message: string;
 }
 
 /** 局域网 mDNS 无线调试服务信息 */
@@ -139,6 +152,24 @@ export function showMainWindow(): Promise<void> {
 /** 设置或清除自定义 ADB 路径（传 `null` 恢复自动探测） */
 export function setAdbPath(path: string | null): Promise<AdbStatusPayload> {
   return invoke<AdbStatusPayload>("set_adb_path", { path });
+}
+
+/** 探测本机是否已安装 scrcpy（系统 PATH 与常见安装目录，不随包捆绑） */
+export function detectScrcpy(): Promise<ScrcpyStatus> {
+  return invoke<ScrcpyStatus>("detect_scrcpy");
+}
+
+/** 使用本机已安装的 scrcpy 启动指定在线设备投屏（自动复用当前生效 ADB 并兼容降级） */
+export function launchScrcpy(
+  serial: string,
+  deviceLabel?: string | null,
+  apiLevel?: number | null
+): Promise<void> {
+  return invoke<void>("launch_scrcpy", {
+    serial,
+    deviceLabel: deviceLabel ?? null,
+    apiLevel: apiLevel ?? null,
+  });
 }
 
 /** 获取所有已连接 ADB 设备与离线虚拟日志设备列表 */
@@ -801,4 +832,18 @@ export function onStorageOpenTarget(
   handler: (launch: StorageWindowLaunch) => void
 ): Promise<UnlistenFn> {
   return listen<StorageWindowLaunch>("storage-open-target", (ev) => handler(ev.payload));
+}
+
+/** 监听正在投屏中的 scrcpy 设备序列号列表变更事件 */
+export function onScrcpySessionsChanged(
+  handler: (serials: string[]) => void
+): Promise<UnlistenFn> {
+  return listen<string[]>("scrcpy-sessions", (ev) => handler(ev.payload));
+}
+
+/** 监听 scrcpy 在探针通过后短时间内异常退出的错误事件 */
+export function onScrcpyError(
+  handler: (event: ScrcpyErrorEvent) => void
+): Promise<UnlistenFn> {
+  return listen<ScrcpyErrorEvent>("scrcpy-error", (ev) => handler(ev.payload));
 }

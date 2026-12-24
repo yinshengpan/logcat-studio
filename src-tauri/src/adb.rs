@@ -62,7 +62,7 @@ pub fn resolve_adb_near_dir(base_dir: &Path, adb_bin: &str) -> Option<PathBuf> {
 }
 
 /// 去除 Windows 扩展长度路径前缀 `\\?\`（保留 `\\?\UNC\`），避免部分子进程 DLL 搜索或界面展示异常。
-fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+pub(crate) fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
     let raw = path.to_string_lossy();
     if let Some(rest) = raw.strip_prefix(r"\\?\")
         && !rest.starts_with(r"UNC\")

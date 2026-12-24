@@ -72,6 +72,7 @@ Download the latest installer from the [**Releases**](https://github.com/yinshen
   - Context menu actions: only this PID / Tag / package, time-boundary filters (after / before / ±5s), bind alias, folding rules, keyword highlight, process debugging (force stop / restart / clear data / permissions), and click blue `(File.kt:42)` stack frames to open your external editor.
   - **Process lifecycle dividers**: `▶ PROCESS STARTED` / `■ PROCESS ENDED` rows are inserted automatically and are never hidden by level filters.
   - **Bidirectional clipboard sync & media / offline files**: one-click **Device ↔ PC clipboard sync** via an embedded `app_process` DEX bridge (no helper APK, supports Android 6–17 and macOS/Windows; enable *USB debugging (Security settings)* on Xiaomi/OPPO ROMs if blocked), one-click screenshot (copy to clipboard or save PNG), hardened MP4 screen recording (exact PID `SIGINT` finalize, `/data/local/tmp/` primary with `/sdcard/` fallback, built-in MP4 integrity & duration validation), and import / export / drag-and-drop of `.logcat` (Android Studio JSON compatible), `.json`, `.txt`, `.log`, `.xlog`, `.apk` (opens ADB Tools App Manager), and `.db` / `.sqlite` / `.sqlite3` / `.db3` / `.xml` / `.preferences_pb` / `.pb` (opens in App Storage Inspector).
+  - **scrcpy screen mirror (auto-detected, not bundled)**: installs are detected automatically from `PATH` and common package-manager directories (Homebrew / Scoop / WinGet / Chocolatey, preferring real directories over shims on Windows). Once installed, a mirror button appears in the left toolbar (next to Screenshot / Record) and launches scrcpy reusing the active `adb` with bidirectional clipboard copy/paste enabled by default, multi-device concurrent mirroring with per-device deduplication, automatic close on app exit, emulator/UHID silent-failure detection, and targeted fallback retries (`--no-audio`, `-m 1920`, or without UHID).
 
 ---
 
@@ -179,6 +180,7 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   │   ├── io.rs                     # Log export and offline file import
 │   │   │   ├── media.rs                  # Screenshot, clipboard, hardened MP4 screen recording (PID finalize & box validation)
 │   │   │   ├── clipboard.rs              # Bidirectional Device ↔ PC clipboard sync via embedded ClipBridge DEX
+│   │   │   ├── scrcpy.rs                 # System scrcpy auto-detection & compatible launch with fallback retries
 │   │   │   ├── actions.rs                # Process debugging (force stop / restart / clear data / permissions)
 │   │   │   ├── adb_tools.rs              # ADB Tools commands (APK/app manager, device overview, toggles, proxy, DeepLink)
 │   │   │   ├── device_explorer.rs        # Device Explorer (lazy tree, transparent run-as sandbox browse, preview, pull/push, mkdir/rm)

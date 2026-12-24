@@ -242,6 +242,16 @@ export const I18N = {
     streamRestartBtn: "Restart Stream",
     streamReconnectingBadge: (n: number) => `Reconnecting (${n})`,
     streamErrorBadge: (n: number) => `Stream error (${n})`,
+    scrcpyBtnTitle: "scrcpy Screen Mirror",
+    scrcpyBtnTitleWithDevice: (device: string, version: string) =>
+      version
+        ? `Mirror ${device} with scrcpy (v${version})`
+        : `Mirror ${device} with scrcpy`,
+    scrcpyLaunching: "Starting scrcpy…",
+    scrcpyRunningTip: (device: string) =>
+      `scrcpy is running for ${device} (close its window to relaunch)`,
+    scrcpyLaunchedToast: (device: string) => `Started scrcpy for ${device}`,
+    scrcpyLaunchFailed: (err: string) => `Failed to start scrcpy: ${err}`,
     emptyActionSettings: "Configure ADB Path",
     emptyActionWifi: "Connect Wi-Fi ADB",
     emptyActionImport: "Import Offline Log",
@@ -570,6 +580,11 @@ export const I18N = {
     keymapActZoomReset: "Reset font size (12px)",
     keymapActOpenSettings: "Open Settings",
     guideCustomizeShortcuts: "Customize Shortcuts",
+    guideCopyCmd: "Copy",
+    guideCopiedCmd: "Copied",
+    guideCopyCmdAria: (cmd: string) => `Copy command: ${cmd}`,
+    guideCopySyntaxAria: (expr: string) => `Copy query example: ${expr}`,
+    guideCopiedAnnounce: (text: string) => `Copied to clipboard: ${text}`,
 
     // ADB 工具箱
     adbToolsBtnTitle: "ADB Tools (Apps, Debug & Proxy, Activity & Input)",
@@ -1011,6 +1026,16 @@ export const I18N = {
     streamRestartBtn: "重启日志流",
     streamReconnectingBadge: (n: number) => `重连中（${n}）`,
     streamErrorBadge: (n: number) => `日志流异常（${n}）`,
+    scrcpyBtnTitle: "scrcpy 投屏",
+    scrcpyBtnTitleWithDevice: (device: string, version: string) =>
+      version
+        ? `使用 scrcpy 投屏 ${device} (v${version})`
+        : `使用 scrcpy 投屏 ${device}`,
+    scrcpyLaunching: "正在启动 scrcpy…",
+    scrcpyRunningTip: (device: string) =>
+      `${device} 正在投屏中（关闭投屏窗口后可重新启动）`,
+    scrcpyLaunchedToast: (device: string) => `已为 ${device} 启动 scrcpy 投屏`,
+    scrcpyLaunchFailed: (err: string) => `启动 scrcpy 失败：${err}`,
     emptyActionSettings: "配置 ADB 路径",
     emptyActionWifi: "连接 Wi-Fi ADB",
     emptyActionImport: "导入离线日志",
@@ -1339,6 +1364,11 @@ export const I18N = {
     keymapActZoomReset: "重置默认字号 (12px)",
     keymapActOpenSettings: "打开全局设置",
     guideCustomizeShortcuts: "自定义快捷键",
+    guideCopyCmd: "复制",
+    guideCopiedCmd: "已复制",
+    guideCopyCmdAria: (cmd: string) => `复制命令：${cmd}`,
+    guideCopySyntaxAria: (expr: string) => `复制筛选示例：${expr}`,
+    guideCopiedAnnounce: (text: string) => `已复制到剪贴板：${text}`,
 
     // ADB 工具箱
     adbToolsBtnTitle: "ADB 工具箱（应用管理、调试与代理、页面与输入）",

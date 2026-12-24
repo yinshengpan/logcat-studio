@@ -72,6 +72,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
   - 右键快捷操作：仅看 PID / Tag / 包名、按时间边界（之后/之前/±5s）筛选、绑定别名、规则折叠、关键字高亮、进程调试（强停/重启/清数据/权限管理）及点击堆栈蓝色 `(File.kt:42)` 跳转外部编辑器。
   - **进程生命周期分隔行**：自动插入 `▶ PROCESS STARTED` / `■ PROCESS ENDED` 分隔标识，且不受常规级别过滤隐藏。
   - **双向剪贴板同步与媒体 / 离线文件**：侧栏一键**设备 ↔ 电脑双向剪贴板同步**（内嵌 `app_process` DEX 桥，免装辅助 APK，兼容 Android 6~17 与 macOS/Windows；小米/OPPO 等机型遇权限拦截可在开发者选项开启「USB 调试（安全设置）」）、一键截屏（支持复制剪贴板与保存 PNG）、加固版设备录屏（MP4，精确 PID `SIGINT` 封尾、优先写入 `/data/local/tmp/` 并回退 `/sdcard/`、内置 MP4 完整性与时长校验），支持导入/导出及拖拽打开 `.logcat`（兼容 Android Studio JSON）、`.json`、`.txt`、`.log`、`.xlog`、`.apk`（自动打开 ADB 工具箱应用管理并填入）以及 `.db` / `.sqlite` / `.sqlite3` / `.db3` / `.xml` / `.preferences_pb` / `.pb`（直接在应用存储检查器中打开）。
+  - **scrcpy 实时投屏（系统自动探测，不随包捆绑）**：自动扫描 `PATH` 及常见包管理器目录（Homebrew / Scoop / WinGet / Chocolatey，Windows 优先真实安装目录而非 shims），检测到后在左侧工具栏（截屏 / 录屏旁）显示投屏图标，点击复用当前生效 `adb` 启动投屏；默认保留双向剪贴板文本复制粘贴，支持多台设备并发投屏与单设备防重、随主应用退出自动关闭、模拟器跳过 UHID、`/dev/uhid` 静默失效检测及定向降级重试（`--no-audio`、`-m 1920`、关闭 UHID）。
 
 ---
 
@@ -179,6 +180,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   │   ├── io.rs                     # 日志导出与离线文件导入命令
 │   │   │   ├── media.rs                  # 截屏、剪贴板写入与加固版 MP4 录屏会话（精确 PID 封尾与 box 校验）
 │   │   │   ├── clipboard.rs              # 设备 ↔ 电脑双向剪贴板同步（内嵌 ClipBridge DEX）
+│   │   │   ├── scrcpy.rs                 # 本机 scrcpy 自动探测与兼容启动（含降级重试）
 │   │   │   ├── actions.rs                # 进程调试操作（强停/重启/清数据/权限）
 │   │   │   ├── adb_tools.rs              # ADB 工具箱命令（APK/应用管理、设备概览、调试开关、代理、DeepLink）
 │   │   │   ├── device_explorer.rs        # 设备文件浏览器（懒加载树、自动 run-as 沙盒浏览、预览、拉取/上传、新建/删除）

@@ -17,17 +17,19 @@ import {
   getForegroundPackage,
   getPaneCrashes,
   importLogcatFile,
+  launchScrcpy,
   listConnectedDevices,
   removeOfflineDevice,
   resolveEntryIndices,
   takeDeviceScreenshot,
+  type ScrcpyStatus,
 } from "../api/tauri";
 import { usePaneStreamSync } from "../hooks/usePaneStreamSync";
 import { usePaneRecording } from "../hooks/usePaneRecording";
 import { usePaneSearch } from "../hooks/usePaneSearch";
 import { getModalStackSize } from "../hooks/useFocusTrap";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { Bookmark, BookmarkX, ChevronDown, ChevronUp, ClipboardCopy, ClipboardPaste, Crosshair, FileCode2, FileText, Loader2, SlidersHorizontal, Wifi, X } from "lucide-react";
+import { Bookmark, BookmarkX, ChevronDown, ChevronUp, ClipboardCopy, ClipboardPaste, Crosshair, FileCode2, FileText, Loader2, MonitorSmartphone, SlidersHorizontal, Wifi, X } from "lucide-react";
 import { formatMappingDisplayLabel } from "../utils/mappingHistory";
 import { isRecordableFilterQuery } from "../utils/filterHistory";
 import {
@@ -112,6 +114,12 @@ interface LogcatPaneProps {
     paneId: string,
     status: { state: string; attempt: number } | null
   ) => void;
+  /** 本机 scrcpy 探测状态（未安装或未探测到时不渲染投屏按钮） */
+  scrcpyStatus?: ScrcpyStatus | null;
+  /** 当前正在运行 scrcpy 投屏的设备序列号列表 */
+  activeScrcpySerials?: string[];
+  /** 重新探测本机 scrcpy（如启动时发现已卸载） */
+  onRefreshScrcpy?: (force?: boolean) => void;
   /** 当前 ADB 是否已探测就绪 */
   adbReady?: boolean;
   /** 打开全局设置弹窗回调 */
@@ -195,6 +203,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   onSelectionInfoChange,
   onRecordingStatusChange,
   onStreamStatusChange,
+  scrcpyStatus = null,
+  activeScrcpySerials = [],
+  onRefreshScrcpy,
   adbReady = true,
   onOpenSettings,
   onFocus,
@@ -268,6 +279,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const mappingMenuRef = useRef<HTMLDivElement>(null);
   const [isTakingScreenshot, setIsTakingScreenshot] = useState(false);
   const screenshotSeqRef = useRef(0);
+  const [isLaunchingScrcpy, setIsLaunchingScrcpy] = useState(false);
+  const launchingScrcpyRef = useRef(false);
+  const scrcpySeqRef = useRef(0);
   const fgPkgSeqRef = useRef(0);
   const [clipboardSyncing, setClipboardSyncing] = useState<"pull" | "push" | null>(null);
   const clipSyncSeqRef = useRef(0);
@@ -324,9 +338,12 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     setScrollToReq(null);
     clipSyncSeqRef.current += 1;
     screenshotSeqRef.current += 1;
+    scrcpySeqRef.current += 1;
+    launchingScrcpyRef.current = false;
     fgPkgSeqRef.current += 1;
     setClipboardSyncing(null);
     setIsTakingScreenshot(false);
+    setIsLaunchingScrcpy(false);
   }, []);
 
   const {
@@ -655,6 +672,60 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       cancelled = true;
     };
   }, [timelineSyncTarget, pane.id, streamKey]);
+
+  const isScrcpyRunning = Boolean(
+    isLiveDeviceOnline && pane.deviceSerial && activeScrcpySerials.includes(pane.deviceSerial)
+  );
+
+  /** 启动当前窗格在线设备的 scrcpy 投屏（支持多设备并发、单设备运行中自动防重与跨设备切换竞态保护） */
+  const handleLaunchScrcpy = async () => {
+    if (
+      !isLiveDeviceOnline ||
+      !pane.deviceSerial ||
+      launchingScrcpyRef.current ||
+      isLaunchingScrcpy ||
+      isScrcpyRunning
+    ) {
+      return;
+    }
+    const capturedSerial = pane.deviceSerial;
+    const capturedModel = selectedDevice?.model || capturedSerial;
+    const capturedApi = selectedDevice?.apiLevel ?? null;
+    const seq = ++scrcpySeqRef.current;
+    launchingScrcpyRef.current = true;
+    setIsLaunchingScrcpy(true);
+    try {
+      await launchScrcpy(capturedSerial, capturedModel, capturedApi);
+      if (
+        !paneMountedRef.current ||
+        scrcpySeqRef.current !== seq ||
+        paneRef.current.deviceSerial !== capturedSerial
+      ) {
+        return;
+      }
+      showPaneToast(t.scrcpyLaunchedToast(capturedModel));
+    } catch (e) {
+      if (
+        !paneMountedRef.current ||
+        scrcpySeqRef.current !== seq ||
+        paneRef.current.deviceSerial !== capturedSerial
+      ) {
+        return;
+      }
+      const msg = String(e);
+      showPaneToast(t.scrcpyLaunchFailed(msg));
+      if (msg.toLowerCase().includes("scrcpy not found")) {
+        onRefreshScrcpy?.(true);
+      }
+    } finally {
+      if (scrcpySeqRef.current === seq) {
+        launchingScrcpyRef.current = false;
+        if (paneMountedRef.current) {
+          setIsLaunchingScrcpy(false);
+        }
+      }
+    }
+  };
 
   /** 抓取当前在线设备屏幕截图并打开预览弹窗（带防连点加载态与跨设备竞态保护） */
   const handleScreenshot = async () => {
@@ -1533,6 +1604,33 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           >
             <RecordIcon recording={isRecording} />
           </button>
+
+          {scrcpyStatus?.path && (() => {
+            const devModel = selectedDevice?.model || pane.deviceSerial;
+            const scrcpyTitle = isLaunchingScrcpy
+              ? t.scrcpyLaunching
+              : isScrcpyRunning
+                ? t.scrcpyRunningTip(devModel)
+                : !isLiveDeviceOnline
+                  ? needOnline(t.scrcpyBtnTitle)
+                  : t.scrcpyBtnTitleWithDevice(devModel, scrcpyStatus.version ?? "");
+            return (
+              <button
+                type="button"
+                className={`icon-btn ${isScrcpyRunning ? "active" : ""}`}
+                title={scrcpyTitle}
+                aria-label={scrcpyTitle}
+                disabled={!isLiveDeviceOnline || isLaunchingScrcpy || isScrcpyRunning}
+                onClick={() => void handleLaunchScrcpy()}
+              >
+                {isLaunchingScrcpy ? (
+                  <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
+                ) : (
+                  <MonitorSmartphone size={14} strokeWidth={1.5} aria-hidden="true" />
+                )}
+              </button>
+            );
+          })()}
 
           <button
             type="button"

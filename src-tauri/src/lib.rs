@@ -20,12 +20,12 @@ use session::{
     adb_list_packages, adb_open_app_settings, adb_pull_apk, adb_pull_device_clipboard,
     adb_push_device_clipboard, adb_quick_action, adb_set_dev_toggle,
     adb_uninstall_package, cleanup_explorer_temp_dir_on_exit, cleanup_screen_records_async,
-    cleanup_storage_snapshots_async, cleanup_storage_temp_dir_on_exit, clear_stream_buffer,
-    copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_project_packages, dispose_panes,
+    cleanup_scrcpy_sessions_async, cleanup_storage_snapshots_async, cleanup_storage_temp_dir_on_exit, clear_stream_buffer,
+    copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_project_packages, detect_scrcpy, dispose_panes,
     export_pane_logs, find_in_pane, find_index_by_timestamp,
     finish_screen_record, get_autocomplete_suggestions, get_foreground_package,
     get_installed_packages, get_latest_entry_id, get_pane_crashes, get_pane_slice,
-    import_logcat_file, list_connected_devices, list_mdns_devices, load_mapping_file,
+    import_logcat_file, launch_scrcpy, list_connected_devices, list_mdns_devices, load_mapping_file,
     open_in_external_editor, process_debug_action, read_text_file, remove_offline_device,
     resolve_chunked_json, resolve_entry_indices, restart_device_stream, retrace_text, save_base64_png, set_adb_path,
     set_max_buffer_mb, set_package_aliases, start_device_stream, start_device_watcher,
@@ -334,6 +334,8 @@ pub fn run() {
             storage_export_file,
             storage_read_kv_file,
             set_adb_path,
+            detect_scrcpy,
+            launch_scrcpy,
             list_connected_devices,
             list_mdns_devices,
             switch_usb_to_wifi,
@@ -478,8 +480,11 @@ pub fn run() {
                     let _ = tokio::time::timeout(
                         std::time::Duration::from_millis(1200),
                         async {
-                            cleanup_screen_records_async(&state).await;
-                            cleanup_storage_snapshots_async(&state).await;
+                            tokio::join!(
+                                cleanup_screen_records_async(&state),
+                                cleanup_scrcpy_sessions_async(&state),
+                                cleanup_storage_snapshots_async(&state),
+                            );
                         },
                     )
                     .await;

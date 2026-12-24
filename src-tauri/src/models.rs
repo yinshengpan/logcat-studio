@@ -287,6 +287,28 @@ pub struct StreamUpdateEvent {
     pub buffer_bytes: usize,
 }
 
+/// scrcpy 探测结果（未安装时 `path` 与 `version` 均为空）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrcpyStatus {
+    /// scrcpy 可执行文件的绝对路径
+    pub path: Option<String>,
+    /// `scrcpy --version` 解析出的版本号（如 `3.1`），探测失败时为空
+    pub version: Option<String>,
+    /// 当前正在投屏中的设备序列号列表（已排序）
+    pub active_serials: Vec<String>,
+}
+
+/// scrcpy 在启动探针通过后短时间内异常退出时推送给前端的错误事件载荷。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrcpyErrorEvent {
+    /// 对应设备序列号
+    pub serial: String,
+    /// 提取后的错误摘要
+    pub message: String,
+}
+
 /// 推送给前端的日志流连接状态变更事件载荷。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

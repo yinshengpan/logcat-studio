@@ -3,11 +3,15 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  detectScrcpy,
   listConnectedDevices,
   onDevicesChanged,
+  onScrcpyError,
+  onScrcpySessionsChanged,
   removeOfflineDevice,
   setAdbPath,
   type AdbSource,
+  type ScrcpyStatus,
 } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
 import type { DeviceInfo, PaneState, QueryEvalResult } from "../types";
@@ -41,6 +45,10 @@ export function useDeviceEvents({
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [adbPathResolved, setAdbPathResolved] = useState<string | null>(null);
   const [adbSourceResolved, setAdbSourceResolved] = useState<AdbSource | null>(null);
+  const [scrcpyStatus, setScrcpyStatus] = useState<ScrcpyStatus | null>(null);
+  const [activeScrcpySerials, setActiveScrcpySerials] = useState<string[]>([]);
+  const scrcpyInflightRef = useRef(false);
+  const lastScrcpyProbeAtRef = useRef(0);
 
   const devicesRef = useRef(devices);
   devicesRef.current = devices;
@@ -70,6 +78,67 @@ export function useDeviceEvents({
       cancelled = true;
     };
   }, [adbPath]);
+
+  /** 重新探测本机 scrcpy（带单飞保护与 1.5s 节流，避免窗口频繁切回时重复拉起探测子进程） */
+  const refreshScrcpy = useCallback(async (force = false) => {
+    if (scrcpyInflightRef.current) return;
+    const now = Date.now();
+    if (!force && now - lastScrcpyProbeAtRef.current < 1500) return;
+    scrcpyInflightRef.current = true;
+    lastScrcpyProbeAtRef.current = now;
+    try {
+      const res = await detectScrcpy();
+      if (mountedRef.current) {
+        setScrcpyStatus(res);
+        setActiveScrcpySerials(res.activeSerials ?? []);
+      }
+    } catch {
+      if (mountedRef.current) {
+        setScrcpyStatus({ path: null, version: null, activeSerials: [] });
+      }
+    } finally {
+      scrcpyInflightRef.current = false;
+    }
+  }, []);
+
+  // 启动时自动探测一次 scrcpy，并订阅活跃投屏会话列表与晚退异常事件
+  useEffect(() => {
+    void refreshScrcpy(true);
+    let cancelled = false;
+    const unlistenSessions = onScrcpySessionsChanged((serials) => {
+      if (!cancelled) setActiveScrcpySerials(serials);
+    });
+    const unlistenError = onScrcpyError((ev) => {
+      if (!cancelled) {
+        showAppToast(tRef.current.scrcpyLaunchFailed(ev.message), 5000);
+      }
+    });
+    return () => {
+      cancelled = true;
+      unlistenSessions.then((fn) => fn()).catch(() => {});
+      unlistenError.then((fn) => fn()).catch(() => {});
+    };
+  }, [refreshScrcpy, showAppToast, tRef]);
+
+  // 尚未探测到 scrcpy 时，窗口重新聚焦或变为可见时自动复检，用户安装后切回即可自动显示图标；
+  // 一旦命中有效路径立即解绑监听，避免日常切换窗口反复创建子进程。
+  useEffect(() => {
+    if (scrcpyStatus?.path) return;
+    const onFocus = () => {
+      void refreshScrcpy(false);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void refreshScrcpy(false);
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [scrcpyStatus?.path, refreshScrcpy]);
 
   // 启动时主动拉取一次已连接设备，并监听后端推送的 devices-changed 事件；
   // 若推送先于初始拉取返回，丢弃过期的初始拉取结果，避免覆盖最新设备列表。
@@ -231,6 +300,9 @@ export function useDeviceEvents({
     devicesLoaded,
     adbPathResolved,
     adbSourceResolved,
+    scrcpyStatus,
+    activeScrcpySerials,
+    refreshScrcpy,
     devicesRef,
     handleRefreshDevices,
     handleSelectWifiDevice,

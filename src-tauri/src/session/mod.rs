@@ -349,6 +349,8 @@ pub struct AppState {
     pub offline_counter: Mutex<u64>,
     pub pane_caches: Mutex<HashMap<String, Arc<Mutex<PaneCache>>>>,
     pub screen_records: Mutex<HashMap<String, Arc<Mutex<ScreenRecordSession>>>>,
+    /// 当前正在启动或运行中的 scrcpy 投屏会话表（叶子同步锁，严禁跨 `.await` 持锁；用于按设备防重、运行态广播与退出关闭）
+    pub active_scrcpy: Arc<std::sync::Mutex<HashMap<String, ScrcpySessionEntry>>>,
     /// 跨窗口打开「应用存储检查器」时暂存的首帧目标载荷（独立窗口挂载后原子消费）
     pub pending_storage_launch: Mutex<Option<StorageWindowLaunch>>,
     /// 串行化创建/聚焦独立「应用存储检查器」窗口，避免双击入口并发触发同名窗口错误
@@ -385,6 +387,7 @@ impl AppState {
             offline_counter: Mutex::new(1),
             pane_caches: Mutex::new(HashMap::new()),
             screen_records: Mutex::new(HashMap::new()),
+            active_scrcpy: Arc::new(std::sync::Mutex::new(HashMap::new())),
             pending_storage_launch: Mutex::new(None),
             storage_window_lock: Mutex::new(()),
             storage_snapshots: Mutex::new(HashMap::new()),
@@ -477,6 +480,8 @@ mod storage_inspector;
 pub use storage_inspector::*;
 mod tools;
 pub use tools::*;
+mod scrcpy;
+pub use scrcpy::*;
 
 /// 校验允许传入 `adb logcat -b` 的缓冲区名称白名单，防止 `-` 参数注入。
 pub(super) fn is_valid_buffer_name(name: &str) -> bool {
