@@ -163,6 +163,9 @@ export function App() {
 
   const [paneSelections, setPaneSelections] = useState<Record<string, SelectionInfo | null>>({});
   const [paneRecordings, setPaneRecordings] = useState<Record<string, number | null>>({});
+  const [paneStreamIssues, setPaneStreamIssues] = useState<
+    Record<string, { state: string; attempt: number } | null>
+  >({});
   const [tabCtxMenu, setTabCtxMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
   const tabCtxMenuRef = useRef<HTMLDivElement>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -869,6 +872,16 @@ export function App() {
   const handleRecordingStatusChange = useCallback((pid: string, sec: number | null) => {
     setPaneRecordings((prev) => (prev[pid] === sec ? prev : { ...prev, [pid]: sec }));
   }, []);
+  const handleStreamStatusChange = useCallback(
+    (pid: string, status: { state: string; attempt: number } | null) => {
+      setPaneStreamIssues((prev) => {
+        const cur = prev[pid] ?? null;
+        if (cur?.state === status?.state && cur?.attempt === status?.attempt) return prev;
+        return { ...prev, [pid]: status };
+      });
+    },
+    []
+  );
   const handleSuggestionsUpdated = useCallback((pkgs: string[]) => {
     setSeenPackages((prev) => {
       let hasNew = false;
@@ -1603,6 +1616,7 @@ export function App() {
                     highlightRules={highlightRules}
                     onSelectionInfoChange={handleSelectionInfoChange}
                     onRecordingStatusChange={handleRecordingStatusChange}
+                    onStreamStatusChange={handleStreamStatusChange}
                     adbReady={Boolean(adbPathResolved)}
                     onOpenSettings={handleOpenSettings}
                     onFocus={pcb.onFocus}
@@ -1698,6 +1712,23 @@ export function App() {
           {activePane?.isPaused && (
             <span style={{ color: "var(--syn-name)", fontWeight: 600 }}>{t.pausedBadge}</span>
           )}
+          {(() => {
+            const issue = activePane ? paneStreamIssues[activePane.id] : null;
+            if (!issue) return null;
+            const isError = issue.state === "error";
+            return (
+              <span
+                style={{
+                  color: isError ? "var(--marker-error)" : "var(--marker-warn)",
+                  fontWeight: 600,
+                }}
+              >
+                {isError
+                  ? t.streamErrorBadge(issue.attempt)
+                  : t.streamReconnectingBadge(issue.attempt)}
+              </span>
+            );
+          })()}
           {(() => {
             const recSec = activePane ? paneRecordings[activePane.id] : null;
             if (recSec === null || recSec === undefined) return null;

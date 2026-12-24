@@ -107,6 +107,11 @@ interface LogcatPaneProps {
   onSelectionInfoChange?: (paneId: string, info: SelectionInfo | null) => void;
   /** 向父组件上报当前窗格录屏秒数（未录制时为 null） */
   onRecordingStatusChange?: (paneId: string, elapsedSec: number | null) => void;
+  /** 向父组件上报当前窗格日志流异常状态（重连/出错，正常时为 null），供状态栏展示 */
+  onStreamStatusChange?: (
+    paneId: string,
+    status: { state: string; attempt: number } | null
+  ) => void;
   /** 当前 ADB 是否已探测就绪 */
   adbReady?: boolean;
   /** 打开全局设置弹窗回调 */
@@ -189,6 +194,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   highlightRules = [],
   onSelectionInfoChange,
   onRecordingStatusChange,
+  onStreamStatusChange,
   adbReady = true,
   onOpenSettings,
   onFocus,
@@ -355,6 +361,35 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   });
 
   const hasActiveStream = isLiveDeviceOnline || (isOfflineFile && Boolean(streamKey));
+
+  /** 需要在线设备才能使用的工具栏按钮：置灰时在提示中说明原因 */
+  const needOnline = (label: string) =>
+    isLiveDeviceOnline ? label : `${label}${t.requiresOnlineDevice}`;
+  const clearBtnTooltip = isLiveDeviceOnline
+    ? clearLogcatTooltip
+    : withShortcutTooltip(
+        `${parseTooltipContent(t.clearLogcat).label}${t.requiresOnlineDevice}`,
+        resolvedKeymap.clearLogcat
+      );
+
+  /** 空列表原因：设备未授权/离线，或设备在线但日志流尚在启动 */
+  const deviceNotReady = Boolean(
+    selectedDevice && !selectedDevice.isOfflineFile && selectedDevice.state !== "device"
+  );
+  const emptyKind: "connecting" | "deviceNotReady" | "offlineEmpty" | undefined = deviceNotReady
+    ? "deviceNotReady"
+    : pane.deviceSerial && !streamKey
+      ? "connecting"
+      : isOfflineFile && pane.query.trim() === ""
+        ? "offlineEmpty"
+        : undefined;
+
+  useEffect(() => {
+    onStreamStatusChange?.(
+      pane.id,
+      streamStatus ? { state: streamStatus.state, attempt: streamStatus.attempt } : null
+    );
+  }, [pane.id, streamStatus, onStreamStatusChange]);
 
   const {
     isRecording,
@@ -1110,8 +1145,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           <button
             type="button"
             className="icon-btn"
-            title={clearLogcatTooltip}
-            aria-label={clearLogcatTooltip}
+            title={clearBtnTooltip}
+            aria-label={clearBtnTooltip}
             disabled={!isLiveDeviceOnline}
             onClick={handleClear}
           >
@@ -1121,8 +1156,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           <button
             type="button"
             className={`icon-btn ${pane.isPaused ? "active" : ""}`}
-            title={pane.isPaused ? t.resumeLogcat : t.pauseLogcat}
-            aria-label={pane.isPaused ? t.resumeLogcat : t.pauseLogcat}
+            title={needOnline(pane.isPaused ? t.resumeLogcat : t.pauseLogcat)}
+            aria-label={needOnline(pane.isPaused ? t.resumeLogcat : t.pauseLogcat)}
             disabled={!isLiveDeviceOnline}
             onClick={handleTogglePause}
           >
@@ -1132,8 +1167,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           <button
             type="button"
             className="icon-btn"
-            title={t.restartLogcat}
-            aria-label={t.restartLogcat}
+            title={needOnline(t.restartLogcat)}
+            aria-label={needOnline(t.restartLogcat)}
             disabled={!isLiveDeviceOnline}
             onClick={handleRestart}
           >
@@ -1143,8 +1178,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           <button
             type="button"
             className={`icon-btn ${pane.autoScroll ? "active" : ""}`}
-            title={t.scrollToEnd}
-            aria-label={t.scrollToEnd}
+            title={pane.autoScroll ? t.scrollToEndAutoOn : t.scrollToEndAutoOff}
+            aria-label={pane.autoScroll ? t.scrollToEndAutoOn : t.scrollToEndAutoOff}
             disabled={!hasActiveStream || evalRes.filteredCount === 0}
             onClick={handleJumpToLatest}
           >
@@ -1476,8 +1511,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           <button
             type="button"
             className="icon-btn"
-            title={isTakingScreenshot ? t.takingScreenshot : t.takeScreenshot}
-            aria-label={isTakingScreenshot ? t.takingScreenshot : t.takeScreenshot}
+            title={isTakingScreenshot ? t.takingScreenshot : needOnline(t.takeScreenshot)}
+            aria-label={isTakingScreenshot ? t.takingScreenshot : needOnline(t.takeScreenshot)}
             disabled={!isLiveDeviceOnline || isTakingScreenshot}
             onClick={handleScreenshot}
           >
@@ -1491,8 +1526,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           <button
             type="button"
             className={`icon-btn ${isRecording ? "active" : ""}`}
-            title={isRecording ? t.stopRecordScreen : t.recordScreen}
-            aria-label={isRecording ? `${t.stopRecordScreen} (${formattedRecordTimer})` : t.recordScreen}
+            title={isRecording ? t.stopRecordScreen : needOnline(t.recordScreen)}
+            aria-label={isRecording ? `${t.stopRecordScreen} (${formattedRecordTimer})` : needOnline(t.recordScreen)}
             disabled={(!isLiveDeviceOnline && !isRecording) || isStartingRecord || isStoppingRecord}
             onClick={handleToggleRecord}
           >
@@ -1502,8 +1537,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           <button
             type="button"
             className="icon-btn"
-            title={clipboardSyncing === "pull" ? t.syncingClipboard : t.pullDeviceClipboard}
-            aria-label={clipboardSyncing === "pull" ? t.syncingClipboard : t.pullDeviceClipboard}
+            title={clipboardSyncing === "pull" ? t.syncingClipboard : needOnline(t.pullDeviceClipboard)}
+            aria-label={clipboardSyncing === "pull" ? t.syncingClipboard : needOnline(t.pullDeviceClipboard)}
             disabled={!isLiveDeviceOnline || clipboardSyncing !== null}
             onClick={() => void handlePullDeviceClipboard()}
           >
@@ -1517,8 +1552,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           <button
             type="button"
             className="icon-btn"
-            title={clipboardSyncing === "push" ? t.syncingClipboard : t.pushDeviceClipboard}
-            aria-label={clipboardSyncing === "push" ? t.syncingClipboard : t.pushDeviceClipboard}
+            title={clipboardSyncing === "push" ? t.syncingClipboard : needOnline(t.pushDeviceClipboard)}
+            aria-label={clipboardSyncing === "push" ? t.syncingClipboard : needOnline(t.pushDeviceClipboard)}
             disabled={!isLiveDeviceOnline || clipboardSyncing !== null}
             onClick={() => void handlePushDeviceClipboard()}
           >
@@ -1712,6 +1747,16 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                   : t.streamReconnectingBanner(streamStatus.attempt)}
                 {streamStatus.message ? ` — ${streamStatus.message}` : ""}
               </span>
+              {isLiveDeviceOnline && (
+                <button
+                  type="button"
+                  className="ij-btn"
+                  style={{ height: 22, fontSize: 11 }}
+                  onClick={() => void handleRestart()}
+                >
+                  {t.streamRestartBtn}
+                </button>
+              )}
             </div>
           )}
 
@@ -1772,6 +1817,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             adbReady={adbReady}
             hasDevices={devices.length > 0}
             hasQuery={pane.query.trim().length > 0}
+            emptyKind={emptyKind}
             onOpenSettings={onOpenSettings}
             onOpenWifi={onOpenWifiModal}
             onImportFile={handleImport}

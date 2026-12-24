@@ -166,6 +166,8 @@ interface LogViewportProps {
   onImportFile?: () => void;
   /** 当前是否激活了过滤查询 */
   hasQuery?: boolean;
+  /** 空列表时的原因：日志流启动中、设备未就绪（未授权/离线）或离线文件本身为空，用于替代误导性的「暂无匹配」或「等待日志」 */
+  emptyKind?: "connecting" | "deviceNotReady" | "offlineEmpty";
   /** 动态解析后的快捷键映射表（缺省使用默认方案） */
   keymap?: Record<ShortcutActionId, string>;
 }
@@ -225,6 +227,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   onOpenWifi,
   onImportFile,
   hasQuery = false,
+  emptyKind,
   keymap = DEFAULT_KEYMAP,
 }) => {
   const viewportWrapperRef = useRef<HTMLDivElement>(null);
@@ -1009,6 +1012,16 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                     )}
                   </div>
                 </>
+              ) : emptyKind ? (
+                <div>
+                  {emptyKind === "connecting"
+                    ? t.emptyConnecting
+                    : emptyKind === "offlineEmpty"
+                      ? t.emptyOfflineNoLogs
+                      : t.emptyDeviceNotReady}
+                </div>
+              ) : !hasQuery ? (
+                <div>{t.emptyWaitingLogs}</div>
               ) : (
                 <>
                   <div>{t.noMatchingLogs}</div>
