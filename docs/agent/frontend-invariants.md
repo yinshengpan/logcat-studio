@@ -29,7 +29,7 @@
 ## 4. 无障碍（A11y）与 `useFocusTrap`
 
 - 每个模态弹窗必须使用 `useFocusTrap(cardRef, true, ...)`，并在弹窗容器上设置 `tabIndex={-1}`、`role="dialog" | "alertdialog"`、`aria-modal="true"`（`useGlobalShortcuts` 依赖该属性隔离背景快捷键）与 `aria-labelledby`。
-- 弹窗内部通过 `createPortal(..., document.body)` 渲染的下拉浮层，必须将浮层 ref 传入 `allowOutsideRefs`（独立窗口内同类 Portal 菜单需同步维护 `Escape`/`Tab` 键盘收起，参考 `XlogDecodeModal.tsx`）。
+- 弹窗内部通过 `createPortal(..., document.body)` 渲染的下拉浮层，必须将浮层 ref 传入 `allowOutsideRefs`（独立窗口内同类 Portal 菜单需同步维护 `Escape`/`Tab` 键盘收起）。
 - `prevFocused` 在渲染阶段捕获以兼容 React StrictMode 与 `autoFocus`，不要移入仅在 commit 后运行的 `useEffect`。
 - `useFocusTrap` 仅拦截纯 `Tab` / `Shift+Tab`，忽略携带 `Ctrl` / `Meta` / `Alt` 的组合键，避免录制期间抢走焦点。
 - 可点击工具栏图标与状态栏操作优先使用 `<button type="button">` 并提供 `aria-label`；自定义右键/工具栏弹出菜单补齐 `role="menu"` / `menuitem` 与方向键、`Escape`、`Tab` 键盘导航。

@@ -148,7 +148,7 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   └── tauri.ts                      # Unified typed Tauri IPC layer (90 commands & 13 events)
 │   ├── hooks/                            # Extracted core hooks (useWorkspacePersistence, useDeviceEvents,
 │   │                                     # useGlobalShortcuts, usePaneStreamSync, usePaneRecording,
-│   │                                     # usePaneSearch, useViewportSlices, useFocusTrap + tests)
+│   │                                     # usePaneSearch, useViewportSlices, useFocusTrap, useToolWindowEnv + tests)
 │   ├── components/
 │   │   ├── LogcatPane.tsx                # Pane toolbar, device binding, import/export, crash/bookmark coordination
 │   │   ├── LogViewport.tsx               # Virtualized log viewport, selection, "new logs" pill, column resize
@@ -162,6 +162,7 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   ├── DeviceSelector.tsx            # Device and offline-file selector with keyboard navigation
 │   │   ├── DeviceExplorerDock.tsx        # Docked right-side Device Explorer panel (keeps tree state across toggles)
 │   │   ├── GlobalTooltip.tsx             # Global custom tooltip (with tests)
+│   │   ├── window/                       # Shared standalone tool window shell (ToolWindowShell)
 │   │   ├── storage/                      # Standalone App Storage Inspector window (StorageInspectorApp, StoragePackageCombobox)
 │   │   └── modals/                       # Settings (+ settings/ 6 section components incl. Keymap), adb/ (standalone AdbToolsApp + 5 sections incl. Bugreport & shared AdbExplorerSection),
 │   │                                     # PackageAliases, ModifyViews, WifiAdb, XlogDecode (standalone XlogDecodeApp), Screenshot, JsonViewer, Guide, Confirm

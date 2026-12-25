@@ -148,7 +148,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   └── tauri.ts                      # 统一 Tauri IPC 契约层（90 个命令 + 13 个事件）
 │   ├── hooks/                            # 抽离的核心 Hooks（useWorkspacePersistence、useDeviceEvents、
 │   │                                     # useGlobalShortcuts、usePaneStreamSync、usePaneRecording、
-│   │                                     # usePaneSearch、useViewportSlices、useFocusTrap 及单测）
+│   │                                     # usePaneSearch、useViewportSlices、useFocusTrap、useToolWindowEnv 及单测）
 │   ├── components/
 │   │   ├── LogcatPane.tsx                # 单窗格工具栏、设备绑定、导入导出与崩溃/书签联动
 │   │   ├── LogViewport.tsx               # 虚拟滚动日志视口、选区、悬浮最新药丸与列拖拽
@@ -162,6 +162,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   ├── DeviceSelector.tsx            # 设备与离线文件选择器（支持键盘导航）
 │   │   ├── DeviceExplorerDock.tsx        # 右侧停靠式设备文件浏览器面板（收起保留状态）
 │   │   ├── GlobalTooltip.tsx             # 全局自定义 Tooltip（含单测）
+│   │   ├── window/                       # 独立工具窗口统一外壳（ToolWindowShell）
 │   │   ├── storage/                      # 独立「应用存储检查器」窗口（StorageInspectorApp、StoragePackageCombobox）
 │   │   └── modals/                       # Settings（含 settings/ 6 个分区子组件，含 Keymap）、adb/（独立 AdbToolsApp 窗口与 5 个分区，含 Bugreport 及复用 AdbExplorerSection）、
 │   │                                     # PackageAliases、ModifyViews、WifiAdb、XlogDecode（独立 XlogDecodeApp 窗口）、Screenshot、JsonViewer、Guide、Confirm
