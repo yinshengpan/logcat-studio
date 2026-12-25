@@ -31,6 +31,11 @@ if [[ ! -x "$BUNDLED_ADB" ]]; then
   echo "Error: Bundled macOS adb is missing or not executable: $BUNDLED_ADB" >&2
   exit 1
 fi
+BUNDLED_NOTICE="$ROOT_DIR/src-tauri/resources/platform-tools/macos/NOTICE.txt"
+if [[ ! -f "$BUNDLED_NOTICE" ]]; then
+  echo "Error: Bundled macOS platform-tools NOTICE.txt is missing: $BUNDLED_NOTICE" >&2
+  exit 1
+fi
 
 detach_stale_volumes() {
   for vol in "/Volumes/Logcat Studio"*; do

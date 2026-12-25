@@ -47,3 +47,10 @@
 - 新增 `AppSettings` 字段时同步检查 `configBackup.ts` 白名单与 `settingsVersion` 迁移逻辑；导入配置成功后必须递增 `configImportRevision`，使已打开的 `SettingsModal` 同步刷新草稿而不冲掉普通重渲染中的编辑。
 - `src/i18n.ts` 的 `en` 与 `zh` 严格 1:1 对齐（由 `src/i18n.test.ts` 校验）。
 - 编写样式时先核对 `src/styles/tokens.css` 确认变量已在 dark 与 light 两套主题中同时定义（例如错误色 `--border-error` / `--marker-error`、警告色 `--marker-warn`），避免使用未定义的 CSS 变量或硬编码主题色。
+
+## 7. 独立工具窗口（ADB 工具箱 / Xlog 解密 / 应用存储检查器）
+
+- 三个独立窗口统一复用 `src/components/window/ToolWindowShell.tsx` 与 `src/hooks/useToolWindowEnv.ts`，保持顶栏、工具栏、侧栏、错误横幅、状态栏与 Toast 的一致体验。
+- 独立窗口不要调用 `setWindowTheme`（主题统一由主窗口/系统偏好下发并通过 `useToolWindowEnv` 响应变化）。
+- 窗口冷启动首帧展示遵循后端 `setTimeout(..., 0)` / reveal 延迟策略，避免白屏闪现；冷启动暂存载荷（`takePending*Launch`）统一通过模块级单飞 Promise 消费，兼容 React 19 StrictMode 双挂载。
+- 在独立窗口内按 `Cmd/Ctrl+W` 关闭当前工具窗口（不误关主窗口）。

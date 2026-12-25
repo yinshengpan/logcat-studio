@@ -48,3 +48,10 @@
 - 解压/解密等输出缓冲（如 `xlog.rs`）必须在**正常输出与错误/占位行分支**同时受上限保护，防止畸形输入触发内存放大。
 - `set_adb_path` 与外部编辑器命令执行路径须收紧可执行名与首个参数检查（禁止直接执行项目文件或脚本解释器逃逸）。
 - Xlog 私钥与衍生密钥使用 `Zeroizing` 包装，错误信息中严禁回显密钥内容；导出任务注册表（`XlogJobRegistry`）需在任务 panic 或提前返回时也能可靠清理。
+
+## 7. 独立工具窗口、便携目录与托盘生命周期
+
+- 独立工具窗口（`storage` / `adb-tools` / `xlog`）的并发打开与暂存载荷消费统一收敛在 `ToolWindowSlot<T>`（`lock` + `state: Mutex<(bool, Option<T>)>`），由 `open_tool_window_impl` 与 `take_pending_tool_launch` 原子化读写，避免热聚焦与冷启动竞态丢载荷。
+- 便携版数据目录探测通过 `cached_portable_data_dir()`（`OnceLock`）缓存，避免多窗口重复探测文件系统。
+- Linux 便携版需在启动早期初始化并隔离 XDG 数据/配置目录，在外部拉起子进程或结束时保持/恢复原环境语义，避免污染用户宿主目录。
+- 托盘与隐藏 Dock 状态集中在 `TrayState` 中维护：拦截窗口关闭事件隐藏到托盘前必须检查 `is_quitting` 标志，确保应用退出时可靠释放窗口与子进程而非卡在后台。

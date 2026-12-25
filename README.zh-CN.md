@@ -118,7 +118,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 
 | macOS | Windows / Linux | 功能 |
 | --- | --- | --- |
-| `⌘ T` / `⌘ W` | `Ctrl + T` / `Ctrl + W` | 新建标签页 / 关闭当前分屏或标签页 |
+| `⌘ T` / `⌘ W` | `Ctrl + T` / `Ctrl + W` | 新建标签页 / 关闭当前分屏、标签页或独立工具窗口 |
 | `⌘ D` / `⌘ ⇧ D` | `Ctrl + D` / `Ctrl + Shift + D` | 向右分屏 / 向下分屏 |
 | `⌘ 1–9` | `Ctrl + 1–9` | 快速切换第 1~9 个标签页 |
 | `⌘ L` | `Ctrl + L` | 聚焦筛选输入框 |
@@ -156,7 +156,8 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   ├── LogContextMenu.tsx            # Portal 右键菜单（完整键盘导航与无障碍支持）
 │   │   ├── QueryBar.tsx                  # 双层语义高亮查询栏、校验提示、补全与收藏历史
 │   │   ├── SplitView.tsx                 # 递归二叉树分屏布局与拖拽分割条
-│   │   ├── BottomToolWindow.tsx          # 底部工具窗口容器（崩溃汇总 / 日志详情切换）
+│   │   ├── BottomToolWindow.tsx          # 底部工具窗口容器（崩溃汇总 / 日志详情 / 书签切换）
+│   │   ├── BookmarksDrawer.tsx           # 书签列表抽屉（相邻 Δ 时间差、隐藏数量提示与快速跳转）
 │   │   ├── CrashSummaryDrawer.tsx        # Java / Native / ANR 崩溃汇总面板（含单测）
 │   │   ├── LogDetailDrawer.tsx           # 单行日志详情与 JSON 检视面板
 │   │   ├── DeviceSelector.tsx            # 设备与离线文件选择器（支持键盘导航）
@@ -164,7 +165,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   ├── GlobalTooltip.tsx             # 全局自定义 Tooltip（含单测）
 │   │   ├── window/                       # 独立工具窗口统一外壳（ToolWindowShell）
 │   │   ├── storage/                      # 独立「应用存储检查器」窗口（StorageInspectorApp、StoragePackageCombobox）
-│   │   └── modals/                       # Settings（含 settings/ 6 个分区子组件，含 Keymap）、adb/（独立 AdbToolsApp 窗口与 5 个分区，含 Bugreport 及复用 AdbExplorerSection）、
+│   │   └── modals/                       # Settings（含 settings/ 6 个分区子组件，含 Keymap）、adb/（独立 AdbToolsApp 窗口与 4 个分区，含 Bugreport 及共享 AdbExplorerSection）、
 │   │                                     # PackageAliases、ModifyViews、WifiAdb、XlogDecode（独立 XlogDecodeApp 窗口）、Screenshot、JsonViewer、Guide、Confirm
 │   ├── utils/                            # querySyntax、keymap、foldRules、filterHistory、mappingHistory、formatters、aliases、splitTree、findHighlight、
 │   │                                     # configBackup、xlogProfiles、updateCheck、clipboard、stackLink、evalResult、platform
@@ -221,7 +222,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 ### 通用依赖
 
 - **Node.js**（建议 22.12+）与 **pnpm**（仓库使用 `pnpm-lock.yaml` 锁定依赖）
-- **Rust 工具链**（支持 Rust Edition 2024，包含 `rustc`、`cargo`、`clippy`）
+- **Rust 工具链**（MSRV **1.94**，支持 Rust Edition 2024，包含 `rustc`、`cargo`、`clippy`）
 - **Android Platform Tools (`adb`)**：可选；未安装时应用会自动回退至随包内置的 `adb`
 
 ### 平台系统依赖
@@ -258,6 +259,9 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 # 6. 运行 Rust Clippy 静态检查（零告警）
 cd src-tauri && cargo clippy --all-targets -- -D warnings
+
+# 或一键串联全部检查（版本校验 + 单测 + 构建 + cargo test + clippy）
+pnpm check
 ```
 
 ---
@@ -306,7 +310,7 @@ pnpm tauri build
 - 产物默认位于 `src-tauri/target/release/bundle/`：
   - `nsis/Logcat Studio_<version>_x64-setup.exe`
   - `msi/Logcat Studio_<version>_x64_en-US.msi`（使用 `--bundles msi` / `nsis,msi` 时生成）
-- **绿色便携模式**：将 `src-tauri/target/release/logcat-studio.exe` 与 `platform-tools/` 放入同一目录并放置空文件 `portable.flag`（或预先创建 `data/` 目录），应用会将配置与 WebView 数据保存在 `<exe_dir>/data/` 中随身携带。
+- **绿色便携模式**：`pnpm package:win` 会额外产出带顶层目录封装的便携版 `.zip`（`Logcat-Studio-<version>-windows-<arch>-portable.zip`，内含 `logcat-studio.exe`、`platform-tools/` 与空文件 `portable.flag`；也可预先创建 `data/` 目录），应用会将配置与 WebView 数据保存在 `<exe_dir>/data/` 中随身携带。
 
 ### Linux 打包
 

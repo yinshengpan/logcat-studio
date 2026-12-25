@@ -15,7 +15,7 @@ $WinPt = Join-Path $RootDir "src-tauri/resources/platform-tools/windows"
 if (-not (Test-Path $WinPt)) {
   throw "Missing bundled platform-tools directory: $WinPt"
 }
-foreach ($RequiredFile in @("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll")) {
+foreach ($RequiredFile in @("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "NOTICE.txt")) {
   if (-not (Test-Path (Join-Path $WinPt $RequiredFile))) {
     throw "Missing required platform-tools file: $(Join-Path $WinPt $RequiredFile)"
   }
@@ -47,25 +47,27 @@ $NsisInstallers | ForEach-Object {
   Write-Host "Archived NSIS: $(Join-Path $ReleasesDir $_.Name)"
 }
 
-# Build portable ZIP archive.
-if (Test-Path $PortableStage) {
-  Remove-Item $PortableStage -Recurse -Force
-}
-New-Item -ItemType Directory -Path $PortableStage -Force | Out-Null
-Copy-Item (Join-Path $ReleaseOut "logcat-studio.exe") -Destination $PortableStage -Force
-New-Item -ItemType File -Path (Join-Path $PortableStage "portable.flag") -Force | Out-Null
-Copy-Item $WinPt -Destination (Join-Path $PortableStage "platform-tools") -Recurse -Force
-
+# Build portable ZIP archive wrapped in a top-level folder.
 $Arch = "x64"
 if ($NsisInstallers[0].Name -match "_([^_]+)-setup\.exe$") {
   $Arch = $Matches[1]
 } elseif ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") {
   $Arch = "arm64"
 }
-$PortableZip = Join-Path $ReleasesDir "Logcat Studio_${Version}_${Arch}_portable.zip"
+$PortableFolderName = "Logcat-Studio-${Version}-windows-${Arch}-portable"
+$PortableRootDir = Join-Path $PortableStage $PortableFolderName
+if (Test-Path $PortableStage) {
+  Remove-Item $PortableStage -Recurse -Force
+}
+New-Item -ItemType Directory -Path $PortableRootDir -Force | Out-Null
+Copy-Item (Join-Path $ReleaseOut "logcat-studio.exe") -Destination $PortableRootDir -Force
+New-Item -ItemType File -Path (Join-Path $PortableRootDir "portable.flag") -Force | Out-Null
+Copy-Item $WinPt -Destination (Join-Path $PortableRootDir "platform-tools") -Recurse -Force
+
+$PortableZip = Join-Path $ReleasesDir "${PortableFolderName}.zip"
 if (Test-Path $PortableZip) {
   Remove-Item $PortableZip -Force
 }
-Compress-Archive -Path (Join-Path $PortableStage "*") -DestinationPath $PortableZip -CompressionLevel Optimal
+Compress-Archive -Path $PortableRootDir -DestinationPath $PortableZip -CompressionLevel Optimal
 Remove-Item $PortableStage -Recurse -Force
 Write-Host "Archived Portable ZIP: $PortableZip"

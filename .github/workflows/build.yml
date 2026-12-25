@@ -61,6 +61,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Verify manifest version alignment
         run: node scripts/sync-version.mjs --check
 
@@ -121,11 +126,41 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Ensure bundled macOS adb is executable
-        run: chmod +x src-tauri/resources/platform-tools/macos/adb
+      - name: Ensure bundled macOS adb is executable and NOTICE.txt exists
+        run: |
+          set -euo pipefail
+          chmod +x src-tauri/resources/platform-tools/macos/adb
+          if [[ ! -f src-tauri/resources/platform-tools/macos/NOTICE.txt ]]; then
+            echo "::error::Missing src-tauri/resources/platform-tools/macos/NOTICE.txt"
+            exit 1
+          fi
 
       - name: Build macOS DMG (${{ matrix.arch }})
-        run: pnpm tauri build --bundles dmg --target ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          detach_stale() {
+            for vol in "/Volumes/Logcat Studio"*; do
+              if [[ -d "$vol" ]]; then
+                echo "Detaching stale volume: $vol"
+                hdiutil detach -force "$vol" >/dev/null 2>&1 || true
+              fi
+            done
+          }
+          detach_stale
+          app_bundle="src-tauri/target/${TARGET}/release/bundle/macos/Logcat Studio.app"
+          if ! pnpm tauri build --bundles dmg --target "${TARGET}"; then
+            if [[ -d "$app_bundle" ]]; then
+              echo "DMG bundling failed after .app was built; detaching stale volumes and retrying once..."
+              detach_stale
+              sleep 1
+              pnpm tauri build --bundles dmg --target "${TARGET}"
+            else
+              exit 1
+            fi
+          fi
 
       - name: Stage DMG artifact
         env:
@@ -133,13 +168,15 @@ jobs:
           ARCH: ${{ matrix.arch }}
           TARGET: ${{ matrix.target }}
         run: |
+          set -euo pipefail
+          shopt -s nullglob
           mkdir -p dist-out
-          dmg=$(ls "src-tauri/target/${TARGET}/release/bundle/dmg/"*.dmg | head -n 1)
-          if [ -z "$dmg" ]; then
+          dmgs=("src-tauri/target/${TARGET}/release/bundle/dmg/"*.dmg)
+          if [[ ${#dmgs[@]} -eq 0 ]]; then
             echo "::error::No DMG produced for ${TARGET}"
             exit 1
           fi
-          cp -f "$dmg" "dist-out/Logcat-Studio-${VERSION}-macos-${ARCH}.dmg"
+          cp -f "${dmgs[0]}" "dist-out/Logcat-Studio-${VERSION}-macos-${ARCH}.dmg"
           ls -lh dist-out/
 
       - name: Upload macOS DMG artifact
@@ -187,6 +224,12 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
+          $winPt = "src-tauri/resources/platform-tools/windows"
+          foreach ($req in @("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "NOTICE.txt")) {
+            if (-not (Test-Path (Join-Path $winPt $req))) {
+              throw "Missing required Windows platform-tools file: $(Join-Path $winPt $req)"
+            }
+          }
           $bundles = @()
           if ($env:BUILD_EXE -eq "true") { $bundles += "nsis" }
           if ($env:BUILD_MSI -eq "true") { $bundles += "msi" }

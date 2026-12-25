@@ -118,7 +118,7 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 
 | macOS | Windows / Linux | Action |
 | --- | --- | --- |
-| `⌘ T` / `⌘ W` | `Ctrl + T` / `Ctrl + W` | New tab / close current split or tab |
+| `⌘ T` / `⌘ W` | `Ctrl + T` / `Ctrl + W` | New tab / close current split, tab, or standalone tool window |
 | `⌘ D` / `⌘ ⇧ D` | `Ctrl + D` / `Ctrl + Shift + D` | Split right / split down |
 | `⌘ 1–9` | `Ctrl + 1–9` | Switch to tab N |
 | `⌘ L` | `Ctrl + L` | Focus filter bar |
@@ -156,7 +156,8 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   ├── LogContextMenu.tsx            # Portal context menu with full keyboard navigation & A11y
 │   │   ├── QueryBar.tsx                  # Semantic-highlighting query bar, validation, completion, favorites/history
 │   │   ├── SplitView.tsx                 # Recursive binary-tree split layout with draggable dividers
-│   │   ├── BottomToolWindow.tsx          # Bottom tool window (crash summary / log details)
+│   │   ├── BottomToolWindow.tsx          # Bottom tool window (crash summary / log details / bookmarks)
+│   │   ├── BookmarksDrawer.tsx           # Bookmarks list with Δ time intervals, filter-hidden count & jump
 │   │   ├── CrashSummaryDrawer.tsx        # Java / Native / ANR crash summary panel (with tests)
 │   │   ├── LogDetailDrawer.tsx           # Single-line details and JSON inspector
 │   │   ├── DeviceSelector.tsx            # Device and offline-file selector with keyboard navigation
@@ -164,7 +165,7 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   ├── GlobalTooltip.tsx             # Global custom tooltip (with tests)
 │   │   ├── window/                       # Shared standalone tool window shell (ToolWindowShell)
 │   │   ├── storage/                      # Standalone App Storage Inspector window (StorageInspectorApp, StoragePackageCombobox)
-│   │   └── modals/                       # Settings (+ settings/ 6 section components incl. Keymap), adb/ (standalone AdbToolsApp + 5 sections incl. Bugreport & shared AdbExplorerSection),
+│   │   └── modals/                       # Settings (+ settings/ 6 section components incl. Keymap), adb/ (standalone AdbToolsApp + 4 sections incl. Bugreport & shared AdbExplorerSection),
 │   │                                     # PackageAliases, ModifyViews, WifiAdb, XlogDecode (standalone XlogDecodeApp), Screenshot, JsonViewer, Guide, Confirm
 │   ├── utils/                            # querySyntax, keymap, foldRules, filterHistory, mappingHistory, formatters, aliases, splitTree, findHighlight,
 │   │                                     # configBackup, xlogProfiles, updateCheck, clipboard, stackLink, evalResult, platform
@@ -221,7 +222,7 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 ### Common
 
 - **Node.js** (22.12+ recommended) and **pnpm** (dependencies are locked via `pnpm-lock.yaml`)
-- **Rust toolchain** (Edition 2024 support, including `rustc`, `cargo`, `clippy`)
+- **Rust toolchain** (MSRV **1.94**, Edition 2024, including `rustc`, `cargo`, `clippy`)
 - **Android Platform Tools (`adb`)**: optional; the app falls back to the bundled `adb` when it is not installed
 
 ### Platform prerequisites
@@ -258,6 +259,9 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 # 6. Run Rust Clippy (zero warnings)
 cd src-tauri && cargo clippy --all-targets -- -D warnings
+
+# Or run all checks in one command (version check + tests + build + cargo test + clippy)
+pnpm check
 ```
 
 ---
@@ -306,7 +310,7 @@ pnpm tauri build
 - Artifacts are located in `src-tauri/target/release/bundle/`:
   - `nsis/Logcat Studio_<version>_x64-setup.exe`
   - `msi/Logcat Studio_<version>_x64_en-US.msi` (when built with `--bundles msi` / `nsis,msi`)
-- **Portable mode**: put `src-tauri/target/release/logcat-studio.exe` and `platform-tools/` in one folder together with an empty `portable.flag` file (or create a `data/` directory beforehand). The app then keeps its config and WebView data in `<exe_dir>/data/`.
+- **Portable mode**: `pnpm package:win` also archives a portable `.zip` (`Logcat-Studio-<version>-windows-<arch>-portable.zip`) wrapped in a top-level folder containing `logcat-studio.exe`, `platform-tools/`, and an empty `portable.flag` (or create a `data/` directory beforehand). The app then keeps its config and WebView data in `<exe_dir>/data/`.
 
 ### Linux
 

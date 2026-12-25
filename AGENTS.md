@@ -44,7 +44,8 @@
 
 ## 完成定义（交付前必跑）
 
-- **前端改动**：`pnpm build`（`tsc && vite build`，严格模式 0 错误）与 `pnpm test`（`vitest run` 全部通过）。
-- **Rust 改动**：`cargo test --manifest-path src-tauri/Cargo.toml` 与 `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets`（0 警告）。
+- **前端改动**：`pnpm version:check`、`pnpm build`（`tsc && vite build`，严格模式 0 错误）与 `pnpm test`（`vitest run` 全部通过）。
+- **Rust 改动**：`cargo test --manifest-path src-tauri/Cargo.toml` 与 `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`（0 警告）。
+- **全量自检**：`pnpm check`（串联 `version:check`、`test`、`build`、`cargo test` 与 `cargo clippy -- -D warnings`）。
 - **打包安装（仅按需）**：`pnpm package:mac:install`（macOS）/ `pnpm package:win`（Windows）/ `pnpm package:linux`（Linux）。
 - **Linux 构建与运行备注**：Ubuntu/Debian 需安装 `build-essential curl wget file libxdo-dev libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf pkg-config`；真机 USB 权限需 `android-sdk-platform-tools-common`（或 `udev` 规则），NVIDIA + Wayland 渲染异常可设置 `WEBKIT_DISABLE_DMABUF_RENDERER=1`。

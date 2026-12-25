@@ -104,5 +104,6 @@
   - [ ] 无系统 `adb` 时内置 `adb` 自动生效（AppImage 只读挂载回退 `$XDG_CACHE_HOME` 赋权验证）。
   - [ ] 文本与 PNG 截图复制粘贴到系统剪贴板正常（重点测 Wayland）。
   - [ ] `scrcpy` 自动探测、启动（含 `--window-width 360`）、双向剪贴板复制、退出主应用自动关闭投屏窗口。
-  - [ ] 独立「应用存储检查器」窗口冷启动、`Cmd/Ctrl+W` 关闭、主窗口退出联动关闭正常。
+  - [ ] 独立工具窗口（`storage` / `adb-tools` / `xlog`）冷启动、`Cmd/Ctrl+W` 关闭、主窗口退出联动关闭正常。
   - [ ] Xlog 解密后「在文件管理器中定位」正常打开目录。
+  - [ ] GitHub Actions 手动构建（`build_deb` / `build_appimage` / `build_linux_portable`）在 `ubuntu-22.04` 产出 Linux 安装包并完成资源隔离校验。
