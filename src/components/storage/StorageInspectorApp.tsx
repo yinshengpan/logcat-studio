@@ -34,7 +34,9 @@ import {
   getForegroundPackage,
   listConnectedDevices,
   onDevicesChanged,
+  onStorageCloseRequested,
   onStorageOpenTarget,
+  setStorageWindowDirty,
   storageExecSqliteSql,
   storageExportFile,
   storageListAppFiles,
@@ -940,6 +942,31 @@ export const StorageInspectorApp: React.FC = () => {
     return diff;
   }, [kvDraftEntries, kvContent]);
   kvPendingChangeCountRef.current = kvPendingChangeCount;
+
+  // 将 KV 未保存草稿状态同步至 Rust 后端，拦截系统标题栏关闭按钮 / Alt+F4 弹出二次确认
+  useEffect(() => {
+    const dirty = kvPendingChangeCount > 0;
+    setStorageWindowDirty(dirty).catch(() => {});
+  }, [kvPendingChangeCount]);
+
+  useEffect(() => {
+    let active = true;
+    const unlistenPromise = onStorageCloseRequested(() => {
+      if (!active) return;
+      if (kvPendingChangeCountRef.current > 0) {
+        setPendingDiscardAction(() => () => {
+          void closeStorageWindow();
+        });
+      } else {
+        void closeStorageWindow();
+      }
+    });
+    return () => {
+      active = false;
+      setStorageWindowDirty(false).catch(() => {});
+      void unlistenPromise.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, []);
 
   const kvEntriesWithJson = useMemo(() => {
     return effectiveKvEntries.map((item) => ({

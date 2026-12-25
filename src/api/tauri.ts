@@ -832,6 +832,11 @@ export function closeStorageWindow(): Promise<void> {
   return invoke<void>("close_storage_window");
 }
 
+/** 同步独立「应用存储检查器」窗口是否存在未保存的 KV 草稿（供原生关窗拦截确认） */
+export function setStorageWindowDirty(dirty: boolean): Promise<void> {
+  return invoke<void>("set_storage_window_dirty", { dirty });
+}
+
 /** 原子消费独立「应用存储检查器」窗口挂载时的初始启动目标 */
 export function takePendingStorageLaunch(): Promise<StorageWindowLaunch | null> {
   return invoke<StorageWindowLaunch | null>("take_pending_storage_launch");
@@ -966,6 +971,11 @@ export function onStorageOpenTarget(
   handler: (launch: StorageWindowLaunch) => void
 ): Promise<UnlistenFn> {
   return listen<StorageWindowLaunch>("storage-open-target", (ev) => handler(ev.payload));
+}
+
+/** 监听操作系统关闭按钮触发的独立「应用存储检查器」未保存草稿关闭确认请求 */
+export function onStorageCloseRequested(handler: () => void): Promise<UnlistenFn> {
+  return listen("storage-close-requested", () => handler());
 }
 
 /** 监听正在投屏中的 scrcpy 设备序列号列表变更事件 */

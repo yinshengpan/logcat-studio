@@ -354,9 +354,19 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     },
     [streamKey, onOpenJsonModal, showToast, t]
   );
+  const bottomAlignRafRef = useRef<number | null>(null);
+  const autoScrollRef = useRef(autoScroll);
+  autoScrollRef.current = autoScroll;
+  const filteredCountRef = useRef(filteredCount);
+  filteredCountRef.current = filteredCount;
+
   useEffect(
     () => () => {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      if (bottomAlignRafRef.current !== null) {
+        window.cancelAnimationFrame(bottomAlignRafRef.current);
+        bottomAlignRafRef.current = null;
+      }
     },
     []
   );
@@ -370,10 +380,40 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   });
 
   const virtualItems = virtualizer.getVirtualItems();
+  const virtualizerTotalSize = virtualizer.getTotalSize();
 
-  // 字号、换行模式、显示列开关或列宽变化时重新测量虚拟行高，防止缩放或列宽改变后行重叠或留白
+  /** 统一安全贴底：在程序贴底抑制窗内先触发虚拟列表滚至末项，下一帧再补齐动态测高后的剩余偏移 */
+  const scrollToBottomSafely = useCallback(() => {
+    const count = filteredCountRef.current;
+    if (count <= 0) return;
+    programmaticScrollUntilRef.current = Date.now() + 320;
+    userScrollIntentRef.current = false;
+    virtualizer.scrollToIndex(count - 1, { align: "end" });
+    if (bottomAlignRafRef.current !== null) {
+      window.cancelAnimationFrame(bottomAlignRafRef.current);
+    }
+    bottomAlignRafRef.current = window.requestAnimationFrame(() => {
+      bottomAlignRafRef.current = null;
+      const el = scrollParentRef.current;
+      if (!el || !autoScrollRef.current || userScrollIntentRef.current) return;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight > 2) {
+        programmaticScrollUntilRef.current = Date.now() + 320;
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+  }, [virtualizer]);
+
+  // 字号、换行模式、显示列开关或列宽变化时重新测量虚拟行高，防止缩放或列宽改变后行重叠、留白或误关 autoScroll
   useEffect(() => {
+    const shouldStick = autoScrollRef.current && filteredCountRef.current > 0;
+    if (shouldStick) {
+      programmaticScrollUntilRef.current = Date.now() + 320;
+      userScrollIntentRef.current = false;
+    }
     virtualizer.measure();
+    if (shouldStick) {
+      scrollToBottomSafely();
+    }
   }, [
     fontSize,
     formatting.softWrap,
@@ -386,6 +426,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     formatting.showTag,
     formatting.showPackage,
     virtualizer,
+    scrollToBottomSafely,
   ]);
   const visKey =
     virtualItems.length > 0
@@ -419,12 +460,21 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   // 开启自动滚动时，仅在可见行数、末尾行签名或缓存重置键变化时自动贴底
   useEffect(() => {
     if (autoScroll && filteredCount > 0) {
-      programmaticScrollUntilRef.current = Date.now() + 260;
-      userScrollIntentRef.current = false;
-      virtualizer.scrollToIndex(filteredCount - 1, { align: "end" });
+      scrollToBottomSafely();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoScroll, filteredCount, tailSignature, cacheResetKey]);
+
+  // 动态测高（如 softWrap 长崩溃堆栈展开）撑大总高度后，在未检测到用户主动上滚意图时补齐贴底偏移
+  useEffect(() => {
+    if (!autoScroll || filteredCount <= 0 || userScrollIntentRef.current) return;
+    const el = scrollParentRef.current;
+    if (!el) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight > 2) {
+      programmaticScrollUntilRef.current = Date.now() + 320;
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [autoScroll, filteredCount, virtualizerTotalSize]);
 
   // 记录上一次已消费的跳转请求引用，避免实时日志使 filteredCount 递增时重复触发旧跳转
   const lastHandledScrollReqRef = useRef<typeof scrollToIndexRequest>(null);
@@ -958,26 +1008,37 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
-      {/* 可拖拽调节列宽的吸顶列表头（与正文保持相同 fontSize 与字符宽度，确保任意缩放下严格对齐） */}
+      {/* 可拖拽调节列宽的吸顶列表头（使用显式 ch 宽度与正文列严格对齐，兼容中文全角表头与任意字号缩放） */}
       {(formatting.showTag || formatting.showPackage) && (
         <div
           ref={colHeaderRef}
           className="log-col-header mono"
-          style={{ fontSize, fontWeight: 600 }}
+          style={{ fontSize }}
         >
           {formatting.showTimestamp && (
-            <span className="log-col-header-cell">
-              {padOrTruncate(t.colTime, tsWidthChars)}
+            <span
+              className="log-col-header-cell"
+              style={{ width: `${tsWidthChars}ch` }}
+            >
+              <span className="log-col-header-text">{t.colTime}</span>
             </span>
           )}
           {formatting.showPid && (
-            <span className="log-col-header-cell">
-              {padOrTruncate(t.colPid, pidWidthChars)}
+            <span
+              className="log-col-header-cell"
+              style={{ width: `${pidWidthChars}ch` }}
+            >
+              <span className="log-col-header-text">
+                {formatting.showTid ? t.colPid : "PID"}
+              </span>
             </span>
           )}
           {formatting.showTag && (
-            <span className="log-col-header-cell">
-              {padOrTruncate(t.colTag, formatting.tagWidth)}
+            <span
+              className="log-col-header-cell"
+              style={{ width: `${formatting.tagWidth}ch` }}
+            >
+              <span className="log-col-header-text">{t.colTag}</span>
               <span
                 className="col-resizer"
                 title={t.doubleClickResetColWidth}
@@ -990,8 +1051,11 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
             </span>
           )}
           {formatting.showPackage && (
-            <span className="log-col-header-cell">
-              {padOrTruncate(t.colPackage, formatting.packageWidth)}
+            <span
+              className="log-col-header-cell"
+              style={{ width: `${formatting.packageWidth}ch` }}
+            >
+              <span className="log-col-header-text">{t.colPackage}</span>
               <span
                 className="col-resizer"
                 title={t.doubleClickResetColWidth}
@@ -1006,7 +1070,9 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           <span className="log-col-header-cell" style={{ width: 17, marginRight: 8 }}>
             {" "}
           </span>
-          <span className="log-col-header-cell">{t.colMessage}</span>
+          <span className="log-col-header-cell" style={{ flex: 1, minWidth: 0 }}>
+            <span className="log-col-header-text">{t.colMessage}</span>
+          </span>
         </div>
       )}
 
@@ -1322,7 +1388,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                     {isBookmarked && <span className="bookmark-dot" title={t.bookmarkLabel} />}
 
                     {formatting.showTimestamp && (
-                      <span className="log-col log-col-ts">
+                      <span
+                        className="log-col log-col-ts"
+                        style={{ width: `${tsWidthChars}ch` }}
+                      >
                         {formatTimestamp(
                           entry.timestampSec,
                           entry.timestampNanos,
@@ -1332,13 +1401,19 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                     )}
 
                     {formatting.showPid && (
-                      <span className="log-col log-col-pid">{pidText}</span>
+                      <span
+                        className="log-col log-col-pid"
+                        style={{ width: `${pidWidthChars}ch` }}
+                      >
+                        {pidText}
+                      </span>
                     )}
 
                     {formatting.showTag && (
                       <span
                         className="log-col log-col-tag"
                         style={{
+                          width: `${formatting.tagWidth}ch`,
                           color: lvlStyle.fg,
                           opacity: isRepeatedTag ? 0.52 : 1,
                         }}
@@ -1351,7 +1426,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                     {formatting.showPackage && (
                       <span
                         className="log-col log-col-pkg"
-                        style={{ opacity: isRepeatedPkg ? 0.52 : 1 }}
+                        style={{
+                          width: `${formatting.packageWidth}ch`,
+                          opacity: isRepeatedPkg ? 0.52 : 1,
+                        }}
                         title={entry.packageName || entry.processName}
                       >
                         {pkgText}

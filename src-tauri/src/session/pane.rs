@@ -158,6 +158,34 @@ impl<'a> LogSource<'a> {
 /// 大缓冲区阈值：超过该槽位/条目数且触发全量重算或崩溃聚合时迁出 async worker。
 const HEAVY_SCAN_THRESHOLD: usize = 2_000;
 
+/// 当窗格切向尚未就绪的目标流时，解除该窗格缓存对旧流的引用并释放旧暂停快照；
+/// 返回 `true` 表示旧流为实时流，调用方应在放锁后触发孤儿流回收。
+///
+/// 注意：将 `cache.stream_key` 清为空串而非写入未就绪的 `target_stream_key`，
+/// 确保目标流就绪后下次 `sync_pane_query` 仍满足 `cache.stream_key != stream_key` 并触发完整初始化。
+pub(super) async fn detach_pane_cache_on_missing_stream(
+    state: &AppState,
+    pane_id: &str,
+    target_stream_key: &str,
+) -> bool {
+    let Some(cache_arc) = state.get_pane_cache(pane_id).await else {
+        return false;
+    };
+    let mut cache = cache_arc.lock().await;
+    let should_prune = !cache.stream_key.is_empty()
+        && !cache.stream_key.starts_with("offline://")
+        && cache.stream_key != target_stream_key;
+    if !cache.stream_key.is_empty() && cache.stream_key != target_stream_key {
+        cache.stream_key.clear();
+        cache.paused_snapshot = None;
+        cache.matched_ids.clear();
+        cache.display_slots.clear();
+        cache.stats = None;
+        cache.last_scanned_id = 0;
+    }
+    should_prune
+}
+
 /// 同步并求值指定窗格的查询过滤结果，返回总览统计、降采样滚动条标记及尾部最新条目。
 ///
 /// - `pane_id`: 窗格唯一标识，对应 `AppState::pane_caches` 中的独立增量缓存。
@@ -179,6 +207,9 @@ pub async fn sync_pane_query(
 ) -> Result<QueryEvalResult, String> {
     let store_opt = state.streams.lock().await.get(&stream_key).cloned();
     let Some(store_arc) = store_opt else {
+        if detach_pane_cache_on_missing_stream(&state, &pane_id, &stream_key).await {
+            prune_orphan_live_streams(&state).await;
+        }
         return Ok(QueryEvalResult {
             total_buffered: 0,
             filtered_count: 0,

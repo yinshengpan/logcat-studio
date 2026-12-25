@@ -93,6 +93,11 @@ impl TrayState {
         self.is_quitting.store(true, Ordering::SeqCst);
     }
 
+    /// 查询当前应用是否正处于退出流程中。
+    pub fn is_quitting(&self) -> bool {
+        self.is_quitting.load(Ordering::SeqCst)
+    }
+
     /// 标记主窗口已完成首次显窗（或已被用户主动隐藏到托盘），避免启动兜底定时器误弹窗。
     pub fn mark_main_window_revealed(&self) {
         #[cfg(target_os = "linux")]

@@ -263,6 +263,23 @@ where
         _ => WindowSlotKind::Xlog,
     };
     win.on_window_event(move |ev| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = ev
+            && matches!(get_slot, WindowSlotKind::Storage)
+        {
+            let st = app_for_close.state::<AppState>();
+            let dirty = st.storage_kv_dirty.load(std::sync::atomic::Ordering::SeqCst);
+            let quitting = app_for_close.state::<tray::TrayState>().is_quitting();
+            let has_main = app_for_close.get_webview_window("main").is_some();
+            if dirty && !quitting && has_main {
+                api.prevent_close();
+                if let Some(storage_win) = app_for_close.get_webview_window("storage") {
+                    let _ = storage_win.emit("storage-close-requested", ());
+                    let _ = storage_win.unminimize();
+                    let _ = storage_win.set_focus();
+                }
+                return;
+            }
+        }
         if matches!(ev, tauri::WindowEvent::Destroyed) {
             let app_c = app_for_close.clone();
             let extra_fut = on_destroyed_extra(app_for_close.clone());
@@ -270,6 +287,8 @@ where
                 let st = app_c.state::<AppState>();
                 match get_slot {
                     WindowSlotKind::Storage => {
+                        st.storage_kv_dirty
+                            .store(false, std::sync::atomic::Ordering::SeqCst);
                         let _guard = st.storage_window.lock.lock().await;
                         if app_c.get_webview_window(label).is_none() {
                             let mut s = st.storage_window.state.lock().await;
@@ -319,10 +338,24 @@ enum WindowSlotKind {
     Xlog,
 }
 
+/// 同步独立「应用存储检查器」窗口是否存在未保存的 KV 草稿，用于拦截系统关窗按钮。
+#[tauri::command]
+fn set_storage_window_dirty(state: tauri::State<'_, AppState>, dirty: bool) {
+    state
+        .storage_kv_dirty
+        .store(dirty, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// 关闭独立「应用存储检查器」窗口（仅允许关闭 `storage` 标签窗口）。
 #[tauri::command]
-fn close_storage_window(window: tauri::Window) -> Result<(), String> {
+fn close_storage_window(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
     if window.label() == "storage" {
+        state
+            .storage_kv_dirty
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         window.close().map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -633,6 +666,10 @@ pub fn run() {
                     }
                     tauri::WindowEvent::Destroyed => {
                         splash::cleanup_splash_on_destroy(&app_handle_for_close);
+                        app_handle_for_close
+                            .state::<AppState>()
+                            .storage_kv_dirty
+                            .store(false, std::sync::atomic::Ordering::SeqCst);
                         for label in ["storage", "adb-tools", "xlog"] {
                             if let Some(sub_win) = app_handle_for_close.get_webview_window(label) {
                                 let _ = sub_win.close();
@@ -735,6 +772,7 @@ pub fn run() {
             splash::dismiss_startup_splash,
             open_storage_window,
             close_storage_window,
+            set_storage_window_dirty,
             take_pending_storage_launch,
             open_adb_tools_window,
             close_adb_tools_window,

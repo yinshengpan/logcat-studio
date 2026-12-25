@@ -80,41 +80,68 @@ pub(super) async fn prune_orphan_live_streams(state: &AppState) {
     prune_orphan_live_streams_with_grace(state, ORPHAN_STREAM_GRACE).await;
 }
 
+/// 收集当前所有窗格缓存引用的非空 `stream_key` 集合（先快照句柄再逐个短锁读取，避免锁嵌套）。
+async fn collect_referenced_stream_keys(state: &AppState) -> HashSet<String> {
+    let caches = state.snapshot_all_pane_caches().await;
+    let mut keys = HashSet::with_capacity(caches.len());
+    for (_, cache_arc) in caches {
+        let key = cache_arc.lock().await.stream_key.clone();
+        if !key.is_empty() {
+            keys.insert(key);
+        }
+    }
+    keys
+}
+
 /// 按指定宽限期 `grace` 回收未被任何活跃窗格引用的孤立实时流。
 ///
 /// # 锁顺序
-/// 先瞬时快照全部窗格缓存句柄收集活跃 `stream_key` 并释放，再锁定 `streams` 移除孤立流并释放，
-/// 最后逐个锁定已移除的 [`StreamStore`] 发送取消信号，避免锁嵌套或死锁。
+/// 先瞬时快照全部窗格缓存句柄收集活跃 `stream_key` 并释放；再短锁 `streams` 筛选候选后立即释放；
+/// 无 `streams` 锁状态下限时等待单个 [`StreamStore`] 锁判断宽限期（避免 `try_lock()` 冲突漏回收）；
+/// 最后重新校验最新活跃 `stream_key` 并二次锁 `streams` 移除后，在无锁态停止流任务。
 pub(super) async fn prune_orphan_live_streams_with_grace(state: &AppState, grace: Duration) {
-    let referenced_keys: HashSet<String> = {
-        let caches = state.snapshot_all_pane_caches().await;
-        let mut keys = HashSet::with_capacity(caches.len());
-        for (_, cache_arc) in caches {
-            keys.insert(cache_arc.lock().await.stream_key.clone());
-        }
-        keys
-    };
+    let referenced_keys = collect_referenced_stream_keys(state).await;
 
-    let now = std::time::Instant::now();
-    let mut to_stop = Vec::new();
-    {
-        let mut streams = state.streams.lock().await;
-        // 仅清理非离线、无任何窗格引用且已过创建宽限期的实时流
-        let candidate_keys: Vec<(String, Arc<Mutex<StreamStore>>)> = streams
+    let candidates: Vec<(String, Arc<Mutex<StreamStore>>)> = {
+        let streams = state.streams.lock().await;
+        streams
             .iter()
             .filter(|(k, _)| !k.starts_with("offline://") && !referenced_keys.contains(*k))
             .map(|(k, s)| (k.clone(), Arc::clone(s)))
-            .collect();
-        for (k, store_arc) in candidate_keys {
-            let expired = if grace.is_zero() {
-                true
-            } else {
-                store_arc
-                    .try_lock()
-                    .map(|g| now.duration_since(g.created_at) >= grace)
-                    .unwrap_or(false)
-            };
-            if expired
+            .collect()
+    };
+
+    if candidates.is_empty() {
+        return;
+    }
+
+    let now = std::time::Instant::now();
+    let mut expired_keys = Vec::new();
+    for (k, store_arc) in candidates {
+        let expired = if grace.is_zero() {
+            true
+        } else {
+            tokio::time::timeout(Duration::from_millis(50), store_arc.lock())
+                .await
+                .ok()
+                .is_some_and(|g| now.duration_since(g.created_at) >= grace)
+        };
+        if expired {
+            expired_keys.push(k);
+        }
+    }
+
+    if expired_keys.is_empty() {
+        return;
+    }
+
+    // 二次确认：先按锁序重新收集最新活跃引用，再锁定 `streams` 仅移除仍未被重新绑定的孤儿流
+    let latest_referenced = collect_referenced_stream_keys(state).await;
+    let mut to_stop = Vec::new();
+    {
+        let mut streams = state.streams.lock().await;
+        for k in expired_keys {
+            if !latest_referenced.contains(&k)
                 && let Some(s) = streams.remove(&k)
             {
                 to_stop.push(s);

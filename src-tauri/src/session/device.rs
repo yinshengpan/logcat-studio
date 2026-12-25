@@ -257,6 +257,45 @@ pub async fn restart_device_stream(
 
 /// 清空日志显示或同时清理设备端环形缓冲区。
 ///
+/// 清屏后按模式重置窗格缓存：
+/// - `reset_all_stream_panes == true`（在线硬清屏）：重置所有绑定同一 `stream_key` 的窗格缓存（含暂停快照）；
+/// - `reset_all_stream_panes == false`（软清屏或离线流局部清屏）：仅重置指定 `pane_id` 的缓存。
+pub(super) async fn reset_caches_after_clear(
+    state: &AppState,
+    pane_id: Option<&str>,
+    stream_key: &str,
+    next_id: u64,
+    reset_all_stream_panes: bool,
+) {
+    let reset_one = |cache: &mut PaneCache| {
+        cache.min_entry_id = next_id;
+        cache.max_entry_id = None;
+        cache.paused_snapshot = None;
+        cache.matched_ids.clear();
+        cache.display_slots.clear();
+        cache.stats = None;
+        // 将增量扫描游标对齐到清屏水位前一条，避免下次增量过滤重复扫描旧日志。
+        cache.last_scanned_id = next_id.saturating_sub(1);
+    };
+
+    if reset_all_stream_panes {
+        let caches = state.snapshot_all_pane_caches().await;
+        for (_, cache_arc) in caches {
+            let mut cache = cache_arc.lock().await;
+            if cache.stream_key == stream_key {
+                reset_one(&mut cache);
+            }
+        }
+    } else if let Some(pid) = pane_id
+        && let Some(cache_arc) = state.get_pane_cache(pid).await
+    {
+        let mut cache = cache_arc.lock().await;
+        if cache.stream_key == stream_key {
+            reset_one(&mut cache);
+        }
+    }
+}
+
 /// # 参数
 /// - `pane_id`: 可选面板 ID；传入时将该面板的起始可见游标 `min_entry_id` 推进到当前 `next_id`
 /// - `stream_key`: 目标流标识
@@ -267,9 +306,11 @@ pub async fn restart_device_stream(
 /// 返回清屏时的流 `next_id` 水位线（若流不存在则返回 `0`）。
 ///
 /// # 锁顺序
-/// 先查询并释放 `streams` 锁，再锁定目标 [`StreamStore`] 并在释放后锁定 `pane_caches`，最后执行外部 `adb` 命令。
+/// 先查询并释放 `streams` 锁，短读 `(serial, is_offline)` 后放锁执行 `adb logcat -c` 并等待管道排空，
+/// 再加锁清空 [`StreamStore`] 并释放，最后重置相关 `pane_caches` 并广播 `stream-updated`。
 #[tauri::command]
 pub async fn clear_stream_buffer(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
     pane_id: Option<String>,
     stream_key: String,
@@ -279,32 +320,44 @@ pub async fn clear_stream_buffer(
     let Some(store_arc) = store_opt else {
         return Ok(0);
     };
-    let (serial, next_id) = {
+    let (serial, is_offline) = {
+        let guard = store_arc.lock().await;
+        (guard.serial.clone(), guard.is_offline)
+    };
+    // 仅针对非离线实时流执行硬件清屏与跨分屏广播，避免误清离线导入文件共享缓冲
+    let is_hard_live_clear = clear_device && !is_offline && !serial.starts_with("offline://");
+    if is_hard_live_clear && let Some(adb) = state.get_adb_path().await {
+        let _ = run_adb_capture(&adb, &["-s", &serial, "logcat", "-c"]).await;
+        // 短暂让步，待 `spawn_logcat_reader` 管道与 BufReader 中在途旧日志落库后再一次性清内存
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    let next_id = {
         let mut guard = store_arc.lock().await;
-        if clear_device && !guard.is_offline {
+        if is_hard_live_clear && !guard.is_offline {
             guard.clear();
         }
-        (guard.serial.clone(), guard.next_id)
+        guard.next_id
     };
-    if let Some(pid) = pane_id
-        && let Some(cache_arc) = state.get_pane_cache(&pid).await
-    {
-        let mut cache = cache_arc.lock().await;
-        if cache.stream_key == stream_key {
-            cache.min_entry_id = next_id;
-            cache.max_entry_id = None;
-            cache.paused_snapshot = None;
-            cache.matched_ids.clear();
-            cache.display_slots.clear();
-            cache.stats = None;
-            // 将增量扫描游标对齐到清屏水位前一条，避免下次增量过滤重复扫描旧日志。
-            cache.last_scanned_id = next_id.saturating_sub(1);
-        }
+    reset_caches_after_clear(
+        &state,
+        pane_id.as_deref(),
+        &stream_key,
+        next_id,
+        is_hard_live_clear,
+    )
+    .await;
+    if is_hard_live_clear {
+        let _ = app.emit(
+            "stream-updated",
+            StreamUpdateEvent {
+                stream_key: stream_key.clone(),
+                total_buffered: 0,
+                buffer_bytes: 0,
+                latest_entry_id: next_id.saturating_sub(1),
+                first_entry_id: 0,
+            },
+        );
     }
-    if clear_device && !serial.starts_with("offline://")
-        && let Some(adb) = state.get_adb_path().await {
-            let _ = run_adb_capture(&adb, &["-s", &serial, "logcat", "-c"]).await;
-        }
     Ok(next_id)
 }
 

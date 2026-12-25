@@ -309,11 +309,32 @@ export function usePaneStreamSync({
     const onAdbRestarted = () => {
       resetStreamView();
     };
+    const onStreamCleared = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{ streamKey: string; sourcePaneId: string; nextId: number }>
+      ).detail;
+      if (!detail || detail.streamKey !== streamKey || detail.sourcePaneId === pane.id) return;
+      onStreamResetRef.current();
+      syncSeqRef.current += 1;
+      setUnreadCount(0);
+      prevPausedTotalRef.current = null;
+      setEvalRes(EMPTY_EVAL_RES);
+      setEvalVersion((v) => v + 1);
+      onReportStatsRef.current(pane.id, EMPTY_EVAL_RES, streamKey);
+      onUpdatePane({
+        minEntryId: detail.nextId,
+        pausedMaxId: null,
+        isPaused: false,
+        autoScroll: true,
+      });
+    };
     window.addEventListener("logcat-stream-restarted", onStreamRestarted);
     window.addEventListener("logcat-adb-restarted", onAdbRestarted);
+    window.addEventListener("logcat-stream-cleared", onStreamCleared);
     return () => {
       window.removeEventListener("logcat-stream-restarted", onStreamRestarted);
       window.removeEventListener("logcat-adb-restarted", onAdbRestarted);
+      window.removeEventListener("logcat-stream-cleared", onStreamCleared);
     };
   }, [streamKey, pane.id, onUpdatePane]);
 
@@ -591,6 +612,14 @@ export function usePaneStreamSync({
         return;
       }
       didAdvanceMinId = nextId !== paneMinEntryIdRef.current;
+      if (shouldClearDevice && !capturedStreamKey.startsWith("offline://")) {
+        onStreamResetRef.current();
+        window.dispatchEvent(
+          new CustomEvent("logcat-stream-cleared", {
+            detail: { streamKey: capturedStreamKey, sourcePaneId: pane.id, nextId },
+          })
+        );
+      }
       onUpdatePane({
         minEntryId: nextId,
         pausedMaxId: null,

@@ -26,6 +26,7 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
     tauri::async_runtime::spawn(async move {
         let mut last_snapshot = String::new();
         let mut last_online_serials: HashSet<String> = HashSet::new();
+        let mut last_orphan_prune = std::time::Instant::now();
         loop {
             if *shutdown_rx.borrow() {
                 break;
@@ -50,6 +51,11 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
                     last_snapshot = json;
                     let _ = app.emit("devices-changed", &devs);
                 }
+            }
+            // 每 10 秒执行一次兜底孤儿实时流回收，清理宽限期内切流/关窗后遗留的僵尸流
+            if last_orphan_prune.elapsed() >= Duration::from_secs(10) {
+                last_orphan_prune = std::time::Instant::now();
+                super::prune_orphan_live_streams(&state).await;
             }
             if cancellable_sleep(&mut shutdown_rx, Duration::from_millis(1500)).await {
                 break;

@@ -620,6 +620,8 @@ pub struct AppState {
     pub active_scrcpy: Arc<std::sync::Mutex<HashMap<String, ScrcpySessionEntry>>>,
     /// 独立「应用存储检查器」窗口串行锁与原子启动状态
     pub storage_window: ToolWindowSlot<StorageWindowLaunch>,
+    /// 独立「应用存储检查器」当前是否存在未保存的 KV 草稿（供原生关窗事件拦截确认）
+    pub storage_kv_dirty: std::sync::atomic::AtomicBool,
     /// 独立「ADB 工具箱」窗口串行锁与原子启动状态
     pub adb_tools_window: ToolWindowSlot<crate::models::AdbToolsWindowLaunch>,
     /// 独立「Xlog 解密」窗口串行锁与原子启动状态
@@ -659,6 +661,7 @@ impl AppState {
             bugreport_jobs: Mutex::new(HashMap::new()),
             active_scrcpy: Arc::new(std::sync::Mutex::new(HashMap::new())),
             storage_window: ToolWindowSlot::default(),
+            storage_kv_dirty: std::sync::atomic::AtomicBool::new(false),
             adb_tools_window: ToolWindowSlot::default(),
             xlog_window: ToolWindowSlot::default(),
             storage_snapshots: Mutex::new(HashMap::new()),

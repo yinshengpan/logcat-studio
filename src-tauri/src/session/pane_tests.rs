@@ -634,3 +634,153 @@ fn incremental_folded_eviction_matches_full_rebuild() {
         assert_eq!(a.level_flags, b.level_flags);
     }
 }
+
+/// 回归测试（R1）：当后台写入短暂持有 `StreamStore` 锁时，孤儿流回收应等待短超时后可靠清理，
+/// 且绝不误杀 `offline://` 离线流或仍被窗格引用的实时流。
+#[tokio::test]
+async fn test_prune_orphan_live_streams_waits_brief_lock_and_keeps_offline() {
+    let state = AppState::new();
+    let live_orphan = Arc::new(Mutex::new(StreamStore::new("dev1".into(), false, 1024 * 1024)));
+    let live_active = Arc::new(Mutex::new(StreamStore::new("dev2".into(), false, 1024 * 1024)));
+    let offline_store = Arc::new(Mutex::new(StreamStore::new("offline://1".into(), true, 1024 * 1024)));
+    {
+        let mut s = live_orphan.lock().await;
+        s.created_at = std::time::Instant::now() - Duration::from_secs(12);
+    }
+    {
+        let mut s = live_active.lock().await;
+        s.created_at = std::time::Instant::now() - Duration::from_secs(12);
+    }
+    {
+        let mut streams = state.streams.lock().await;
+        streams.insert("live:dev1:main".into(), Arc::clone(&live_orphan));
+        streams.insert("live:dev2:main".into(), Arc::clone(&live_active));
+        streams.insert("offline://1".into(), Arc::clone(&offline_store));
+    }
+    let pane_arc = state.get_or_create_pane_cache("p1").await;
+    pane_arc.lock().await.stream_key = "live:dev2:main".into();
+
+    // 模拟后台 commit_batch 在回收开始时短暂持锁 15ms 后释放
+    let holder = Arc::clone(&live_orphan);
+    let hold_guard = holder.lock_owned().await;
+    let release_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        drop(hold_guard);
+    });
+
+    prune_orphan_live_streams_with_grace(&state, Duration::from_secs(8)).await;
+    release_task.await.unwrap();
+
+    let streams = state.streams.lock().await;
+    assert!(!streams.contains_key("live:dev1:main"), "孤儿实时流应被可靠回收");
+    assert!(streams.contains_key("live:dev2:main"), "被窗格引用的实时流应保留");
+    assert!(streams.contains_key("offline://1"), "离线流不应被按孤儿流回收");
+}
+
+/// 回归测试（R1）：当窗格切向尚未就绪的目标流时，应清空旧 `stream_key` 与 `paused_snapshot`
+/// 以便旧实时流可被回收，且不提前写入未就绪流名导致后续跳过全量重建。
+#[tokio::test]
+async fn test_detach_pane_cache_on_missing_stream_releases_old_ref() {
+    let state = AppState::new();
+    let mut store = StreamStore::new("dev1".into(), false, 1024 * 1024);
+    store.push_entry(LogEntry {
+        id: 0,
+        entry_type: EntryType::Log,
+        timestamp_sec: 1_700_000_000,
+        timestamp_nanos: 0,
+        pid: 1,
+        tid: 1,
+        uid: None,
+        level: LogLevel::Info,
+        tag: "T".into(),
+        package_name: String::new(),
+        process_name: String::new(),
+        message: "m".into(),
+        is_crash: false,
+        is_stacktrace: false,
+        line_count: 1,
+        buffer: "main".into(),
+    });
+    let snap = Arc::new(store.snapshot_range("live:dev1:main", 0, 10, 1_700_000_001));
+    let pane_arc = state.get_or_create_pane_cache("p1").await;
+    {
+        let mut cache = pane_arc.lock().await;
+        cache.stream_key = "live:dev1:main".into();
+        cache.paused_snapshot = Some(snap);
+        cache.matched_ids.push_back(1);
+        cache.last_scanned_id = 1;
+    }
+
+    let should_prune =
+        detach_pane_cache_on_missing_stream(&state, "p1", "live:dev2:main").await;
+    assert!(should_prune);
+    let cache = pane_arc.lock().await;
+    assert!(cache.stream_key.is_empty(), "stream_key 应归为空串以保证后续完整重建");
+    assert!(cache.paused_snapshot.is_none(), "旧暂停快照应被释放");
+    assert!(cache.matched_ids.is_empty());
+    assert_eq!(cache.last_scanned_id, 0);
+}
+
+/// 回归测试（R3）：硬清屏须同步重置同一 `stream_key` 下的所有兄弟窗格缓存（含暂停态快照），
+/// 而软清屏/离线流清屏仅重置目标窗格且不影响兄弟分屏。
+#[tokio::test]
+async fn test_reset_caches_after_clear_hard_vs_soft() {
+    let state = AppState::new();
+    let mut store = StreamStore::new("dev1".into(), false, 1024 * 1024);
+    store.push_entry(LogEntry {
+        id: 0,
+        entry_type: EntryType::Log,
+        timestamp_sec: 1_700_000_000,
+        timestamp_nanos: 0,
+        pid: 1,
+        tid: 1,
+        uid: None,
+        level: LogLevel::Info,
+        tag: "T".into(),
+        package_name: String::new(),
+        process_name: String::new(),
+        message: "m".into(),
+        is_crash: false,
+        is_stacktrace: false,
+        line_count: 1,
+        buffer: "main".into(),
+    });
+    let snap = Arc::new(store.snapshot_range("live:dev1:main", 0, 10, 1_700_000_001));
+
+    let p1 = state.get_or_create_pane_cache("p1").await;
+    let p2 = state.get_or_create_pane_cache("p2").await;
+    let p_other = state.get_or_create_pane_cache("p_other").await;
+    for p in [&p1, &p2] {
+        let mut c = p.lock().await;
+        c.stream_key = "live:dev1:main".into();
+        c.paused_snapshot = Some(Arc::clone(&snap));
+        c.matched_ids.push_back(1);
+        c.min_entry_id = 0;
+        c.max_entry_id = Some(1);
+    }
+    {
+        let mut c = p_other.lock().await;
+        c.stream_key = "live:dev2:main".into();
+        c.matched_ids.push_back(1);
+    }
+
+    // 软清屏仅影响 p1，不波及 p2
+    reset_caches_after_clear(&state, Some("p1"), "live:dev1:main", 5, false).await;
+    assert_eq!(p1.lock().await.min_entry_id, 5);
+    assert!(p1.lock().await.matched_ids.is_empty());
+    assert_eq!(p2.lock().await.min_entry_id, 0);
+    assert_eq!(p2.lock().await.matched_ids.len(), 1);
+    assert!(p2.lock().await.paused_snapshot.is_some());
+
+    // 硬清屏同时清空 p1 与暂停态兄弟 p2，且不影响其他流 p_other
+    reset_caches_after_clear(&state, Some("p1"), "live:dev1:main", 10, true).await;
+    for p in [&p1, &p2] {
+        let c = p.lock().await;
+        assert_eq!(c.min_entry_id, 10);
+        assert!(c.max_entry_id.is_none());
+        assert!(c.paused_snapshot.is_none());
+        assert!(c.matched_ids.is_empty());
+        assert_eq!(c.last_scanned_id, 9);
+    }
+    assert_eq!(p_other.lock().await.matched_ids.len(), 1);
+}

@@ -182,17 +182,32 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
   useEffect(() => {
     if (!recordingAction && !findByShortcut) return;
 
+    const isEditableElement = (el: EventTarget | null): boolean =>
+      el instanceof HTMLElement &&
+      (el.tagName === "INPUT" ||
+        el.tagName === "TEXTAREA" ||
+        el.tagName === "SELECT" ||
+        el.isContentEditable);
+
+    // 焦点经 Tab 切入可编辑输入框时立即取消录制态，避免视觉与事件状态分裂
+    const onFocusIn = (e: FocusEvent) => {
+      if (isEditableElement(e.target)) {
+        setRecordingAction(null);
+        setFindByShortcut(false);
+        setErrorState(null);
+      }
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (modalRef && !isTopMostModal(modalRef.current)) return;
-      // 若焦点已进入文本输入框（如搜索设置/搜索快捷键），退出录制并放行正常输入
-      const activeEl = document.activeElement;
-      if (
-        activeEl instanceof HTMLElement &&
-        (activeEl.tagName === "INPUT" ||
-          activeEl.tagName === "TEXTAREA" ||
-          activeEl.isContentEditable)
-      ) {
+      // 若焦点已进入文本输入框（如搜索设置/搜索快捷键），退出录制；
+      // 按 Escape 时必须阻断冒泡，防止穿透至 useGlobalShortcuts 误关整个 SettingsModal 丢失草稿
+      if (isEditableElement(document.activeElement)) {
+        if (e.key === "Escape" || e.code === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+        }
         setRecordingAction(null);
         setFindByShortcut(false);
         setErrorState(null);
@@ -278,9 +293,11 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
       setErrorState(null);
     };
 
+    window.addEventListener("focusin", onFocusIn, true);
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("mousedown", onMouseDown, true);
     return () => {
+      window.removeEventListener("focusin", onFocusIn, true);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("mousedown", onMouseDown, true);
     };

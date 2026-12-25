@@ -25,6 +25,16 @@
   align-items: center;
   flex-shrink: 0;
   margin-right: 6px;
+  box-sizing: border-box;
+  overflow: visible;
+}
+
+.log-col-header-text {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .col-resizer {
