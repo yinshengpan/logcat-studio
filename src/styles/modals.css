@@ -1724,6 +1724,41 @@
   min-width: 0;
 }
 
+.adb-explorer-quick-jumps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.adb-quick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.adb-quick-chip:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.adb-quick-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .adb-explorer-filter-wrap {
   position: relative;
   display: flex;

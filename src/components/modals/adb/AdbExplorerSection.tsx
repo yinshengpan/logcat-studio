@@ -11,6 +11,7 @@ import {
   ChevronRight,
   ChevronsDownUp,
   Copy,
+  Crosshair,
   Database,
   File,
   FileCode2,
@@ -30,6 +31,7 @@ import {
   adbFsPull,
   adbFsPush,
   adbFsReadPreview,
+  getForegroundPackage,
 } from "../../../api/tauri";
 import type { DeviceFileEntry, DeviceFilePreview, StorageKind } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
@@ -179,6 +181,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set(["/"]));
   const [loadingPaths, setLoadingPaths] = useState<Set<string>>(() => new Set());
   const [errorByPath, setErrorByPath] = useState<Record<string, string>>({});
+  const [pinnedRoots, setPinnedRoots] = useState<string[]>([]);
   const [selectedPath, setSelectedPath] = useState<string>("/");
   const [filterText, setFilterText] = useState("");
   const [isBusy, setIsBusy] = useState(false);
@@ -208,6 +211,8 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   loadingPathsRef.current = loadingPaths;
   const expandedPathsRef = useRef(expandedPaths);
   expandedPathsRef.current = expandedPaths;
+  const entryByPathRef = useRef<Map<string, DeviceFileEntry>>(new Map());
+  const handlePreviewRef = useRef<(entry: DeviceFileEntry) => Promise<void>>(async () => {});
   const onFeedbackRef = useRef(onFeedback);
   onFeedbackRef.current = onFeedback;
 
@@ -255,8 +260,9 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   );
 
   const loadFolder = useCallback(
-    async (targetPath: string) => {
-      if (!serial) return;
+    async (targetPath: string, opts?: { silentError?: boolean }): Promise<boolean> => {
+      if (!serial) return false;
+      const silentError = Boolean(opts?.silentError);
       const epoch = serialEpochRef.current;
       const seq = (folderReqSeqRef.current.get(targetPath) ?? 0) + 1;
       folderReqSeqRef.current.set(targetPath, seq);
@@ -276,15 +282,16 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
         // 后端根据 `/data/data/<pkg>` 或 `/data/user/<uid>/<pkg>` 自动透明启用 `run-as`
         const list = await adbFsList(serial, targetPath, null);
         if (serialEpochRef.current !== epoch || folderReqSeqRef.current.get(targetPath) !== seq) {
-          return;
+          return false;
         }
+        childrenByPathRef.current = { ...childrenByPathRef.current, [targetPath]: list };
         setChildrenByPath((prev) => ({ ...prev, [targetPath]: list }));
+        return true;
       } catch (e) {
         if (serialEpochRef.current !== epoch || folderReqSeqRef.current.get(targetPath) !== seq) {
-          return;
+          return false;
         }
         const msg = String(e);
-        setErrorByPath((prev) => ({ ...prev, [targetPath]: msg }));
         if (/not a directory/i.test(msg)) {
           setExpandedPaths((prev) => {
             if (!prev.has(targetPath)) return prev;
@@ -292,8 +299,23 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
             next.delete(targetPath);
             return next;
           });
+          const fallbackEntry = entryByPathRef.current.get(targetPath);
+          if (fallbackEntry?.isSymlink) {
+            setErrorByPath((prev) => {
+              if (!(targetPath in prev)) return prev;
+              const copy = { ...prev };
+              delete copy[targetPath];
+              return copy;
+            });
+            void handlePreviewRef.current(fallbackEntry);
+            return false;
+          }
         }
-        onFeedbackRef.current(msg, true);
+        if (!silentError) {
+          setErrorByPath((prev) => ({ ...prev, [targetPath]: msg }));
+          onFeedbackRef.current(msg, true);
+        }
+        return false;
       } finally {
         if (serialEpochRef.current === epoch && folderReqSeqRef.current.get(targetPath) === seq) {
           setLoadingPaths((prev) => {
@@ -312,10 +334,12 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     serialEpochRef.current += 1;
     folderReqSeqRef.current.clear();
     previewSeqRef.current += 1;
+    childrenByPathRef.current = {};
     setChildrenByPath({});
     setExpandedPaths(new Set(["/"]));
     setLoadingPaths(new Set());
     setErrorByPath({});
+    setPinnedRoots([]);
     setSelectedPath("/");
     setFilterText("");
     setPreview(null);
@@ -442,10 +466,17 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     }
     return map;
   }, [childrenByPath]);
+  entryByPathRef.current = entryByPath;
 
   const flatRows = useMemo(() => {
     const q = filterText.trim().toLowerCase();
     const out: FlatTreeRow[] = [];
+
+    const renderedPaths = new Set<string>();
+    const pushEntry = (entry: DeviceFileEntry, depth: number) => {
+      renderedPaths.add(entry.path);
+      out.push({ kind: "entry", key: entry.path, depth, entry });
+    };
 
     const visit = (parentPath: string, depth: number) => {
       if (loadingPaths.has(parentPath)) {
@@ -494,26 +525,60 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
         if (q) {
           // 过滤态下仅展示命中节点或已展开且含命中后代条目行的目录
           if (matches) {
-            out.push({ kind: "entry", key: entry.path, depth, entry });
+            pushEntry(entry, depth);
             if (expanded) visit(entry.path, depth + 1);
           } else if (expanded) {
             const prevLen = out.length;
             visit(entry.path, depth + 1);
             if (out.length > prevLen) {
               const sub = out.splice(prevLen);
-              out.push({ kind: "entry", key: entry.path, depth, entry }, ...sub);
+              pushEntry(entry, depth);
+              out.push(...sub);
             }
           }
           continue;
         }
-        out.push({ kind: "entry", key: entry.path, depth, entry });
+        pushEntry(entry, depth);
         if (expanded) visit(entry.path, depth + 1);
       }
     };
 
     visit("/", 0);
+    // 非 root 真机上 `/data/data` 等祖先目录不可列举时，将直达成功的快捷目录作为顶层虚拟节点挂载
+    for (const rootPath of pinnedRoots) {
+      if (renderedPaths.has(rootPath)) continue;
+      const synthetic: DeviceFileEntry = {
+        name: rootPath,
+        path: rootPath,
+        isDir: true,
+        isSymlink: false,
+        linkTarget: null,
+        size: 0,
+        modified: "",
+        permissions: "",
+      };
+      const expanded = expandedPaths.has(rootPath);
+      const matches = !q || rootPath.toLowerCase().includes(q);
+      if (q) {
+        if (matches) {
+          pushEntry(synthetic, 0);
+          if (expanded) visit(rootPath, 1);
+        } else if (expanded) {
+          const prevLen = out.length;
+          visit(rootPath, 1);
+          if (out.length > prevLen) {
+            const sub = out.splice(prevLen);
+            pushEntry(synthetic, 0);
+            out.push(...sub);
+          }
+        }
+        continue;
+      }
+      pushEntry(synthetic, 0);
+      if (expanded) visit(rootPath, 1);
+    }
     return out;
-  }, [childrenByPath, expandedPaths, loadingPaths, errorByPath, filterText, t.explorerEmptyDir, t.explorerLoadingNode]);
+  }, [childrenByPath, expandedPaths, loadingPaths, errorByPath, pinnedRoots, filterText, t.explorerEmptyDir, t.explorerLoadingNode]);
 
   const refreshTarget = useMemo(() => {
     if (!selectedPath || selectedPath === "/") return "/";
@@ -546,6 +611,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       }
     }
   };
+  handlePreviewRef.current = handlePreview;
 
   const handleDownload = async (entry: DeviceFileEntry) => {
     if (!serial || pickingDialogRef.current) return;
@@ -710,6 +776,80 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     });
   }, []);
 
+  /** 跳转至指定路径：优先直达加载目标目录，祖先目录静默探查；非 root 不可列举时自动挂载为顶层虚拟节点 */
+  const jumpToPath = useCallback(
+    async (rawTarget: string) => {
+      if (!serial) return;
+      const cleaned = rawTarget.replace(/\/+$/, "") || "/";
+      const epoch = serialEpochRef.current;
+      const ok = await loadFolder(cleaned);
+      if (!ok || serialEpochRef.current !== epoch) return;
+
+      const parts = cleaned.split("/").filter(Boolean);
+      const prefixes: string[] = ["/"];
+      let acc = "";
+      for (const part of parts) {
+        acc += `/${part}`;
+        prefixes.push(acc);
+      }
+
+      // 静默补齐未缓存的祖先目录（避免非 root 设备上 /data/data 弹出误导性 Permission denied）
+      const ancestors = prefixes.slice(0, -1);
+      const uncachedAncestors = ancestors.filter(
+        (p) => !(p in childrenByPathRef.current) && !loadingPathsRef.current.has(p)
+      );
+      if (uncachedAncestors.length > 0) {
+        await Promise.all(uncachedAncestors.map((p) => loadFolder(p, { silentError: true })));
+      }
+      if (serialEpochRef.current !== epoch) return;
+
+      // 判断目标路径是否可从 "/" 树路径自然到达
+      let reachable = cleaned === "/";
+      if (!reachable) {
+        reachable = true;
+        for (let i = 0; i < ancestors.length; i += 1) {
+          const parent = ancestors[i];
+          const child = prefixes[i + 1];
+          const list = childrenByPathRef.current[parent];
+          if (!list || !list.some((e) => e.path === child)) {
+            reachable = false;
+            break;
+          }
+        }
+      }
+
+      if (reachable) {
+        setExpandedPaths((prev) => {
+          const next = new Set(prev);
+          for (const p of prefixes) next.add(p);
+          return next;
+        });
+      } else {
+        setPinnedRoots((prev) => (prev.includes(cleaned) ? prev : [...prev, cleaned]));
+        setExpandedPaths((prev) => {
+          const next = new Set(prev);
+          next.add(cleaned);
+          return next;
+        });
+      }
+      selectAndRevealPath(cleaned);
+    },
+    [serial, loadFolder, selectAndRevealPath]
+  );
+
+  const handleJumpForegroundApp = useCallback(async () => {
+    if (!serial) return;
+    const epoch = serialEpochRef.current;
+    try {
+      const pkg = await getForegroundPackage(serial);
+      if (serialEpochRef.current !== epoch) return;
+      await jumpToPath(`/data/data/${pkg}`);
+    } catch (e) {
+      if (serialEpochRef.current !== epoch) return;
+      onFeedbackRef.current(String(e), true);
+    }
+  }, [serial, jumpToPath]);
+
   const handleTreeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const entryRows = flatRows.filter((r) => r.kind === "entry" && r.entry);
@@ -795,7 +935,12 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
             title={t.refresh}
             aria-label={t.refresh}
             disabled={loadingPaths.has(refreshTarget)}
-            onClick={() => void loadFolder(refreshTarget)}
+            onClick={() => {
+              if (refreshTarget !== "/" && !expandedPaths.has(refreshTarget)) {
+                setExpandedPaths((prev) => new Set(prev).add(refreshTarget));
+              }
+              void loadFolder(refreshTarget);
+            }}
           >
             <RefreshCw
               size={13}
@@ -809,11 +954,38 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
             className="icon-btn"
             title={t.explorerCollapseAllTip}
             aria-label={t.explorerCollapseAllTip}
-            onClick={() => setExpandedPaths(new Set(["/"]))}
+            onClick={() => {
+              setExpandedPaths(new Set(["/"]));
+              setPinnedRoots([]);
+            }}
           >
             <ChevronsDownUp size={13} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
+      </div>
+
+      {/* 快捷路径跳转芯片 */}
+      <div className="adb-explorer-quick-jumps" aria-label={t.explorerQuickJumpLabel}>
+        {["/sdcard", "/sdcard/Download", "/data/local/tmp"].map((quickPath) => (
+          <button
+            key={quickPath}
+            type="button"
+            className="adb-quick-chip mono"
+            disabled={!serial}
+            onClick={() => void jumpToPath(quickPath)}
+          >
+            {quickPath}
+          </button>
+        ))}
+        <button
+          type="button"
+          className="adb-quick-chip"
+          disabled={!serial}
+          onClick={() => void handleJumpForegroundApp()}
+        >
+          <Crosshair size={10} strokeWidth={1.6} aria-hidden="true" />
+          <span>{t.explorerQuickFgApp}</span>
+        </button>
       </div>
 
       {/* 内联新建文件夹输入条（两行布局避免深层路径撑爆停靠面板） */}
@@ -1263,7 +1435,12 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
             adbFsDelete(serial, target.path, target.isDir, null)
               .then(() => {
                 if (serialEpochRef.current !== epoch) return;
-                // 清理被删节点及其全部子孙的缓存、展开态、错误、预览与新建栏状态
+                // 清理被删节点及其全部子孙的缓存、展开态、错误、固定根目录、预览与新建栏状态
+                const prunedChildren: Record<string, DeviceFileEntry[]> = {};
+                for (const [k, v] of Object.entries(childrenByPathRef.current)) {
+                  if (!matchesPathOrChild(k, target.path)) prunedChildren[k] = v;
+                }
+                childrenByPathRef.current = prunedChildren;
                 setChildrenByPath((prev) => {
                   const next: Record<string, DeviceFileEntry[]> = {};
                   for (const [k, v] of Object.entries(prev)) {
@@ -1271,6 +1448,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                   }
                   return next;
                 });
+                setPinnedRoots((prev) => prev.filter((p) => !matchesPathOrChild(p, target.path)));
                 setErrorByPath((prev) => {
                   const next: Record<string, string> = {};
                   for (const [k, v] of Object.entries(prev)) {

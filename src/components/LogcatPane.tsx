@@ -74,6 +74,7 @@ import { LogViewport } from "./LogViewport";
 import { QueryBar } from "./QueryBar";
 import { parseTooltipContent } from "./GlobalTooltip";
 import { resolveKeymap, withShortcutTooltip } from "../utils/keymap";
+import { BookmarksDrawer } from "./BookmarksDrawer";
 import { CrashSummaryDrawer } from "./CrashSummaryDrawer";
 import { LogDetailDrawer } from "./LogDetailDrawer";
 import { BottomToolTab, BottomToolWindow } from "./BottomToolWindow";
@@ -455,10 +456,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       }
       return;
     }
-    const stillExists =
-      pane.deviceSerial && devices.some((d) => d.serial === pane.deviceSerial);
-    if (!stillExists) {
-      const preferred = devices.find((d) => d.state === "device") || devices[0];
+    // 仅当窗格尚未绑定设备时自动挑选首选在线设备；
+    // 若已绑定设备因重启/拔插暂时消失，保留原 deviceSerial 以便 usePaneStreamSync 留存历史日志、书签与详情现场
+    if (!pane.deviceSerial) {
+      const preferred = devices.find((d) => !d.isOfflineFile && d.state === "device") || devices[0];
       onUpdatePane({
         deviceSerial: preferred.serial,
         minEntryId: 0,
@@ -1560,22 +1561,42 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             </div>
           )}
 
-          <button
-            type="button"
-            className="icon-btn"
-            style={{ position: "relative" }}
-            title={t.nextBookmarkTip}
-            aria-label={t.nextBookmarkTip}
-            disabled={bookmarkedIds.length === 0}
-            onClick={() => jumpBookmark(1)}
-          >
-            <Bookmark size={14} strokeWidth={1.5} aria-hidden="true" />
-            {bookmarkedIds.length > 0 && (
-              <span className="toolbar-badge" style={{ background: "var(--marker-bookmark)" }}>
-                {bookmarkedIds.length > 99 ? "99+" : bookmarkedIds.length}
-              </span>
-            )}
-          </button>
+          {(() => {
+            const hasHidden =
+              bookmarkedIds.length > 0 && bookmarkIndices.length < bookmarkedIds.length;
+            const tip = hasHidden
+              ? t.bookmarkBtnHiddenTip(bookmarkIndices.length, bookmarkedIds.length)
+              : t.bookmarksTabTitle;
+            const badgeText = hasHidden
+              ? `${bookmarkIndices.length}/${bookmarkedIds.length}`
+              : bookmarkedIds.length > 99
+                ? "99+"
+                : String(bookmarkedIds.length);
+            return (
+              <button
+                type="button"
+                className={`icon-btn ${bottomTab === "bookmarks" ? "active" : ""}`}
+                style={{ position: "relative" }}
+                title={tip}
+                aria-label={tip}
+                onClick={() =>
+                  setBottomTab((cur) => (cur === "bookmarks" ? null : "bookmarks"))
+                }
+              >
+                <Bookmark size={14} strokeWidth={1.5} aria-hidden="true" />
+                {bookmarkedIds.length > 0 && (
+                  <span
+                    className="toolbar-badge"
+                    style={{
+                      background: hasHidden ? "var(--marker-warn)" : "var(--marker-bookmark)",
+                    }}
+                  >
+                    {badgeText}
+                  </span>
+                )}
+              </button>
+            );
+          })()}
 
           {bookmarkedIds.length > 0 && (
             <button
@@ -1930,13 +1951,14 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             onImportFile={handleImport}
           />
 
-          {/* 统一可拖拽调高的底部 Tool Window（Crash / ANR 与 Log Detail 切换） */}
+          {/* 统一可拖拽调高的底部 Tool Window（Crash / ANR、Log Detail 与 Bookmarks 切换） */}
           {bottomTab && (
             <BottomToolWindow
               t={t}
               activeTab={bottomTab}
               height={bottomHeight}
               crashCount={evalRes.crashCount}
+              bookmarkCount={bookmarkedIds.length}
               onChangeTab={setBottomTab}
               onChangeHeight={setBottomHeight}
               onClose={() => setBottomTab(null)}
@@ -1953,6 +1975,27 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                   onOpenRetraceModal={onOpenRetraceModal}
                   onShowToast={showPaneToast}
                   onClose={() => setBottomTab(null)}
+                  embedded
+                />
+              ) : bottomTab === "bookmarks" ? (
+                <BookmarksDrawer
+                  t={t}
+                  paneId={pane.id}
+                  streamKey={streamKey}
+                  cacheResetKey={cacheResetKey}
+                  bookmarkedIds={bookmarkedIds}
+                  bookmarkIndices={bookmarkIndices}
+                  timestampFormat={pane.formatting.timestampFormat}
+                  onJumpToIndex={(idx) => {
+                    onUpdatePane({ autoScroll: false });
+                    setScrollToReq({ index: idx, nonce: Date.now() });
+                  }}
+                  onJumpStep={(delta) => {
+                    onUpdatePane({ autoScroll: false });
+                    jumpBookmark(delta);
+                  }}
+                  onRemoveBookmark={handleToggleBookmark}
+                  onClearBookmarks={handleClearBookmarks}
                   embedded
                 />
               ) : (

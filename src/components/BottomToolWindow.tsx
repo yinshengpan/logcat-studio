@@ -1,15 +1,15 @@
 /**
  * @file 底部统一 Tool Window 容器组件（BottomToolWindow）
  * 对标 IntelliJ / Android Studio 底部面板设计：
- * - 单一容器内通过 Tab 切换 `Crash / ANR` 与 `Log Detail`，避免双抽屉叠加挤压日志区；
+ * - 单一容器内通过 Tab 切换 `Crash / ANR`、`Log Detail` 与 `Bookmarks`，避免多抽屉叠加挤压日志区；
  * - 顶部提供 4px 可拖拽调高分隔把手（130px ~ 520px）。
  */
 import React, { useEffect, useRef } from "react";
-import { FileText, X } from "lucide-react";
+import { Bookmark, FileText, X } from "lucide-react";
 import { CrashSummaryIcon } from "./Icons";
 import { I18nMessages } from "../i18n";
 
-export type BottomToolTab = "crash" | "detail";
+export type BottomToolTab = "crash" | "detail" | "bookmarks";
 
 interface BottomToolWindowProps {
   /** 国际化文案 */
@@ -20,6 +20,8 @@ interface BottomToolWindowProps {
   height: number;
   /** 崩溃/ANR 数量（用于 Tab 角标） */
   crashCount: number;
+  /** 书签数量（用于 Tab 角标） */
+  bookmarkCount: number;
   /** 切换 Tab 回调 */
   onChangeTab: (tab: BottomToolTab) => void;
   /** 拖拽调整高度回调 */
@@ -35,6 +37,7 @@ export const BottomToolWindow: React.FC<BottomToolWindowProps> = ({
   activeTab,
   height,
   crashCount,
+  bookmarkCount,
   onChangeTab,
   onChangeHeight,
   onClose,
@@ -95,6 +98,15 @@ export const BottomToolWindow: React.FC<BottomToolWindowProps> = ({
           >
             <FileText size={13} strokeWidth={1.5} />
             <span>{t.detailInspectorTitle}</span>
+          </button>
+          <button
+            type="button"
+            className={`tool-window-tab ${activeTab === "bookmarks" ? "active" : ""}`}
+            onClick={() => onChangeTab("bookmarks")}
+          >
+            <Bookmark size={13} strokeWidth={1.5} />
+            <span>{t.bookmarksTabTitle}</span>
+            {bookmarkCount > 0 && <span className="tool-window-count">{bookmarkCount}</span>}
           </button>
         </div>
         <button

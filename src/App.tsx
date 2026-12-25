@@ -739,22 +739,67 @@ export function App() {
     });
   }, []);
 
-  /** 关闭指定标签页（至少保留一个标签页），并通知后端释放其关联的所有窗格资源 */
+  /** 最近关闭的标签页快照栈（最多保留 10 个，支持 Cmd/Ctrl+Shift+T 撤销关闭） */
+  const closedTabsRef = useRef<
+    Array<{ tab: LogcatTab; panes: Record<string, PaneState>; index: number }>
+  >([]);
+
+  /** 关闭指定标签页（至少保留一个标签页），激活相邻标签页，并通知后端释放其关联的所有窗格资源 */
   const closeTab = useCallback(
     (tabId: string) => {
       if (tabs.length <= 1) return;
-      const target = tabs.find((t) => t.id === tabId);
+      const closedIdx = tabs.findIndex((t) => t.id === tabId);
+      if (closedIdx < 0) return;
+      const target = tabs[closedIdx];
+      const paneIds = collectPaneIds(target.root);
+      const savedPanes: Record<string, PaneState> = {};
+      for (const pid of paneIds) {
+        if (panes[pid]) savedPanes[pid] = { ...panes[pid] };
+      }
+      closedTabsRef.current = [
+        ...closedTabsRef.current.slice(-9),
+        { tab: target, panes: savedPanes, index: closedIdx },
+      ];
       const nextTabs = tabs.filter((t) => t.id !== tabId);
       setTabs(nextTabs);
-      if (target) {
-        cleanupRemovedPanes(collectPaneIds(target.root));
-      }
+      cleanupRemovedPanes(paneIds);
       if (activeTabId === tabId) {
-        setActiveTabId(nextTabs[nextTabs.length - 1].id);
+        const nextActive = nextTabs[Math.min(closedIdx, nextTabs.length - 1)];
+        setActiveTabId(nextActive.id);
       }
     },
-    [tabs, activeTabId, cleanupRemovedPanes]
+    [tabs, panes, activeTabId, cleanupRemovedPanes]
   );
+
+  /** 恢复最近关闭的标签页（Cmd/Ctrl+Shift+T） */
+  const reopenClosedTab = useCallback(() => {
+    const entry = closedTabsRef.current.pop();
+    if (!entry) return;
+    setPanes((prev) => ({ ...prev, ...entry.panes }));
+    setTabs((prev) => {
+      const next = [...prev];
+      const insertAt = Math.max(0, Math.min(entry.index, next.length));
+      next.splice(insertAt, 0, entry.tab);
+      return next;
+    });
+    setActiveTabId(entry.tab.id);
+    showAppToast(tRef.current.toastTabRestored(entry.tab.title), 2200);
+  }, [setPanes, setTabs, setActiveTabId, showAppToast]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (hasOpenModal || editingTabId !== null) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === "t") {
+        e.preventDefault();
+        reopenClosedTab();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [hasOpenModal, editingTabId, reopenClosedTab]);
 
   /** 沿指定方向拆分目标窗格，复制源窗格配置并将焦点切换至新窗格 */
   const splitPane = useCallback(
@@ -1077,6 +1122,13 @@ export function App() {
             }).catch((e) => {
               showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
             });
+            if (storagePaths.length > 1) {
+              const firstName = first.split(/[\\/]/).pop() || first;
+              showAppToastRef.current(
+                tRef.current.toastMultiStorageDropped(firstName, storagePaths.length),
+                3500
+              );
+            }
           }
           if (apkPaths.length > 0) {
             const curSerial = activePaneSerialRef.current;
@@ -1100,6 +1152,13 @@ export function App() {
             openXlogWindow({ path: xlogPaths[0] }).catch((e) => {
               showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
             });
+            if (xlogPaths.length > 1) {
+              const firstName = xlogPaths[0].split(/[\\/]/).pop() || xlogPaths[0];
+              showAppToastRef.current(
+                tRef.current.toastMultiXlogDropped(firstName, xlogPaths.length),
+                3500
+              );
+            }
             openedXlog = true;
           }
           // 探测未知拖入项（支持直接拖入含 .xlog 的目录或无后缀/自定义后缀 xlog 文件）
@@ -1862,7 +1921,9 @@ export function App() {
         <div className="status-group">
           {activeSelInfo && activeSelInfo.count >= 2 && (
             <span style={{ color: "var(--accent)", fontWeight: 600 }}>
-              {t.selectionDeltaStats(activeSelInfo.count, formatDeltaTime(activeSelInfo.deltaMs))}
+              {activeSelInfo.deltaMs !== null
+                ? t.selectionDeltaStats(activeSelInfo.count, formatDeltaTime(activeSelInfo.deltaMs))
+                : t.selectionCountOnly(activeSelInfo.count)}
             </span>
           )}
           {activeStats && (

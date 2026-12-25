@@ -294,6 +294,21 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
         </div>
       )}
 
+      {entry.tid > 0 && (
+        <div
+          role="menuitem"
+          tabIndex={-1}
+          className="popup-item"
+          onClick={() => {
+            const tid = entry.tid;
+            onUpdateQuery((q) => (q.trim() ? `${q.trim()} tid:${tid}` : `tid:${tid}`));
+            closeAndRestoreFocus();
+          }}
+        >
+          {t.ctxFilterTid(entry.tid)}
+        </div>
+      )}
+
       {(entry.packageName || entry.processName) && (
         <>
           <div

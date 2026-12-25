@@ -856,6 +856,31 @@ export const I18N = {
     storageRemoveDirectTip: "Remove from list",
     storageDropOverlay: "Drop .db / .sqlite / .xml / .preferences_pb / .pb file to inspect",
     storageUnsupportedDrop: "Unsupported file type. Supported: .db, .sqlite, .sqlite3, .db3, .xml, .preferences_pb, .pb",
+    selectionCountOnly: (n: number) => `Selected: ${n}`,
+    toastMultiStorageDropped: (fileName: string, count: number) =>
+      `Opened "${fileName}" (${count} storage files dropped; only the first is loaded)`,
+    toastMultiXlogDropped: (fileName: string, count: number) =>
+      `Opened "${fileName}" (${count} xlog files dropped; only the first is loaded)`,
+    toastTabRestored: (title: string) => `Restored tab: ${title}`,
+    bookmarksTabTitle: "Bookmarks",
+    bookmarksEmpty: "No bookmarks yet. Right-click any log line to add a bookmark.",
+    bookmarksHiddenNotice: (hidden: number, total: number) =>
+      `${hidden} of ${total} bookmark(s) hidden by current filter`,
+    bookmarkRemoveTip: "Remove bookmark",
+    bookmarkJumpTip: "Jump to bookmark",
+    bookmarkBtnHiddenTip: (visible: number, total: number) =>
+      `Next Bookmark (${visible}/${total} visible)`,
+    ctxFilterTid: (tid: number) => `Filter by TID: ${tid}`,
+    explorerQuickJumpLabel: "Quick jump",
+    explorerQuickFgApp: "Foreground App",
+    jsonSearchPlaceholder: "Search in JSON...",
+    jsonCopyPretty: "Copy Pretty",
+    jsonCopyMinified: "Copy Minified",
+    jsonSearchHits: (cur: number, total: number) => `${cur} / ${total}`,
+    storageSqlHistoryLabel: "History",
+    storageSqlHistoryClear: "Clear",
+    storageCellDetailTitle: "Cell Detail",
+    storageCellDetailTruncatedTip: "Backend capped preview at max size.",
   },
   zh: {
     // 顶部标签栏
@@ -1688,6 +1713,31 @@ export const I18N = {
     storageRemoveDirectTip: "从列表移除",
     storageDropOverlay: "松开鼠标以检视 .db / .sqlite / .xml / .preferences_pb / .pb 文件",
     storageUnsupportedDrop: "不支持的文件类型，仅支持 .db / .sqlite / .sqlite3 / .db3 / .xml / .preferences_pb / .pb",
+    selectionCountOnly: (n: number) => `已选 ${n} 行`,
+    toastMultiStorageDropped: (fileName: string, count: number) =>
+      `已打开「${fileName}」（共拖入 ${count} 个存储文件，仅载入首个）`,
+    toastMultiXlogDropped: (fileName: string, count: number) =>
+      `已打开「${fileName}」（共拖入 ${count} 个 xlog 文件，仅载入首个）`,
+    toastTabRestored: (title: string) => `已恢复标签页：${title}`,
+    bookmarksTabTitle: "书签",
+    bookmarksEmpty: "暂无书签，右键任意日志行可添加书签。",
+    bookmarksHiddenNotice: (hidden: number, total: number) =>
+      `当前过滤条件下有 ${hidden}/${total} 条书签被隐藏`,
+    bookmarkRemoveTip: "移除书签",
+    bookmarkJumpTip: "跳转到书签",
+    bookmarkBtnHiddenTip: (visible: number, total: number) =>
+      `下一个书签（当前可见 ${visible}/${total}）`,
+    ctxFilterTid: (tid: number) => `仅看此线程 (tid:${tid})`,
+    explorerQuickJumpLabel: "快捷路径",
+    explorerQuickFgApp: "前台应用",
+    jsonSearchPlaceholder: "在内容中查找...",
+    jsonCopyPretty: "复制格式化",
+    jsonCopyMinified: "复制压缩",
+    jsonSearchHits: (cur: number, total: number) => `${cur} / ${total}`,
+    storageSqlHistoryLabel: "历史",
+    storageSqlHistoryClear: "清空",
+    storageCellDetailTitle: "单元格详情",
+    storageCellDetailTruncatedTip: "提示：后端已按上限截断预览内容。",
   },
 };
 

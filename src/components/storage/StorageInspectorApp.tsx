@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Crosshair,
   Database,
   Download,
@@ -168,6 +169,41 @@ function buildJsonRows(result: SqliteQueryResult): string {
 
 /** 表格单元格文本预览最大字符数（点击复制与 JSON 弹窗仍保留完整值） */
 const MAX_CELL_PREVIEW_CHARS = 1000;
+const SQL_HISTORY_STORAGE_KEY = "logcat_studio_storage_sql_history_v1";
+const MAX_SQL_HISTORY_PER_DB = 8;
+
+function getStorageSourceKey(source: StorageOpenSource | null): string {
+  if (!source) return "";
+  return source.kind === "local"
+    ? `local:${source.localPath}`
+    : `device:${source.serial}:${source.remotePath}`;
+}
+
+function loadSqlHistoryMap(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(SQL_HISTORY_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(v)) {
+        out[k] = v.filter((item): item is string => typeof item === "string" && item.trim().length > 0).slice(0, MAX_SQL_HISTORY_PER_DB);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveSqlHistoryMap(map: Record<string, string[]>): void {
+  try {
+    localStorage.setItem(SQL_HISTORY_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // 忽略受限存储异常
+  }
+}
 
 function truncatePreviewText(text: string): { display: string; clipped: boolean } {
   if (text.length <= MAX_CELL_PREVIEW_CHARS) return { display: text, clipped: false };
@@ -231,6 +267,14 @@ export const StorageInspectorApp: React.FC = () => {
   const [sqlText, setSqlText] = useState("");
   const [sqlResult, setSqlResult] = useState<SqliteQueryResult | null>(null);
   const [isRunningSql, setIsRunningSql] = useState(false);
+  const [sqlHistoryMap, setSqlHistoryMap] = useState<Record<string, string[]>>(() =>
+    loadSqlHistoryMap()
+  );
+  const [cellDetail, setCellDetail] = useState<{
+    label: string;
+    value: string;
+    truncated?: boolean;
+  } | null>(null);
 
   const [activeKvSource, setActiveKvSource] = useState<{
     source: StorageOpenSource;
@@ -252,6 +296,10 @@ export const StorageInspectorApp: React.FC = () => {
   const scanSeqRef = useRef(0);
   const prevSerialRef = useRef("");
   const pickingDialogRef = useRef(false);
+  const sqlTextRef = useRef(sqlText);
+  sqlTextRef.current = sqlText;
+  const sqliteTabRef = useRef(sqliteTab);
+  sqliteTabRef.current = sqliteTab;
   const sqlCustomizedRef = useRef(false);
   useEffect(() => {
     return () => {
@@ -261,30 +309,6 @@ export const StorageInspectorApp: React.FC = () => {
       scanSeqRef.current += 1;
     };
   }, []);
-
-  // 支持 `Cmd/Ctrl+F` 快捷聚焦当前表格/KV 筛选输入框
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (document.querySelector('[aria-modal="true"]')) return;
-      const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      if (meta && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
-        const target =
-          viewMode === "sqlite" && sqliteTab === "data"
-            ? tableFilterInputRef.current
-            : viewMode === "kv"
-              ? kvFilterInputRef.current
-              : null;
-        if (target) {
-          e.preventDefault();
-          target.focus();
-          target.select();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [viewMode, sqliteTab]);
 
   const handleCopyError = useCallback(
     (msg: string) => {
@@ -350,7 +374,7 @@ export const StorageInspectorApp: React.FC = () => {
   }, [prefs.aliasPackages, installedPackages]);
 
   const openSqliteSource = useCallback(
-    async (source: StorageOpenSource, keepTable?: string) => {
+    async (source: StorageOpenSource, keepTable?: string, preserveView = false) => {
       const seq = ++openSeqRef.current;
       querySeqRef.current += 1;
       sqlSeqRef.current += 1;
@@ -360,6 +384,7 @@ export const StorageInspectorApp: React.FC = () => {
       setActiveKvSource(null);
       setKvContent(null);
       setTableResult(null);
+      if (!preserveView) setCellDetail(null);
       setViewMode("sqlite");
       setActiveSqliteSource(source);
       try {
@@ -370,16 +395,43 @@ export const StorageInspectorApp: React.FC = () => {
           keepTable && info.tables.some((tb) => tb.name === keepTable)
             ? keepTable
             : info.tables[0]?.name ?? "";
+        const keptSameTable = Boolean(keepTable && nextTable === keepTable);
         setActiveTable(nextTable);
-        setPageOffset(0);
-        setOrderBy(null);
-        setOrderDir("ASC");
-        setTableFilter("");
-        setAppliedTableFilter("");
-        setSqlResult(null);
-        sqlCustomizedRef.current = false;
-        setSqlText(nextTable ? buildSelectAllSql(nextTable) : "");
-        setSqliteTab("data");
+        if (preserveView) {
+          // 刷新快照时保留自定义 SQL 与当前 Tab；若原表已被删除则重置排序/分页/筛选避免 no such column
+          if (!keptSameTable) {
+            setPageOffset(0);
+            setOrderBy(null);
+            setOrderDir("ASC");
+            setTableFilter("");
+            setAppliedTableFilter("");
+            setCellDetail(null);
+          }
+          if (sqliteTabRef.current === "sql" && sqlTextRef.current.trim()) {
+            const sqlSeq = ++sqlSeqRef.current;
+            setIsRunningSql(true);
+            storageExecSqliteSql(info.snapshotId, sqlTextRef.current, 1000)
+              .then((res) => {
+                if (sqlSeqRef.current === sqlSeq) setSqlResult(res);
+              })
+              .catch((err) => {
+                if (sqlSeqRef.current === sqlSeq) setErrorMsg(String(err));
+              })
+              .finally(() => {
+                if (sqlSeqRef.current === sqlSeq) setIsRunningSql(false);
+              });
+          }
+        } else {
+          setPageOffset(0);
+          setOrderBy(null);
+          setOrderDir("ASC");
+          setTableFilter("");
+          setAppliedTableFilter("");
+          setSqlResult(null);
+          sqlCustomizedRef.current = false;
+          setSqlText(nextTable ? buildSelectAllSql(nextTable) : "");
+          setSqliteTab("data");
+        }
       } catch (e) {
         if (openSeqRef.current !== seq) return;
         setErrorMsg(String(e));
@@ -403,6 +455,7 @@ export const StorageInspectorApp: React.FC = () => {
       setActiveSqliteSource(null);
       setSnapshot(null);
       setTableResult(null);
+      setCellDetail(null);
       setViewMode("kv");
       setActiveKvSource({ source, kind });
       setKvFilter("");
@@ -420,6 +473,40 @@ export const StorageInspectorApp: React.FC = () => {
     },
     [t.storageLoading]
   );
+
+  // 支持 `Cmd/Ctrl+F` 聚焦筛选框、`Cmd/Ctrl+Shift+R` 刷新当前快照
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (meta && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+        const target =
+          viewMode === "sqlite" && sqliteTab === "data"
+            ? tableFilterInputRef.current
+            : viewMode === "kv"
+              ? kvFilterInputRef.current
+              : null;
+        if (target) {
+          e.preventDefault();
+          target.focus();
+          target.select();
+        }
+        return;
+      }
+      if (meta && !e.altKey && e.shiftKey && e.key.toLowerCase() === "r") {
+        if (viewMode === "sqlite" && activeSqliteSource) {
+          e.preventDefault();
+          void openSqliteSource(activeSqliteSource, activeTable, true);
+        } else if (viewMode === "kv" && activeKvSource) {
+          e.preventDefault();
+          void openKvSource(activeKvSource.source, activeKvSource.kind);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [viewMode, sqliteTab, activeSqliteSource, activeTable, activeKvSource, openSqliteSource, openKvSource]);
 
   const handleScanPackage = useCallback(
     async (targetSerial?: string, targetPkg?: string) => {
@@ -447,6 +534,7 @@ export const StorageInspectorApp: React.FC = () => {
   const selectTable = useCallback((tableName: string) => {
     querySeqRef.current += 1;
     setTableResult(null);
+    setCellDetail(null);
     setActiveTable(tableName);
     setPageOffset(0);
     setOrderBy(null);
@@ -665,15 +753,29 @@ export const StorageInspectorApp: React.FC = () => {
   };
 
   const handleRunSql = async () => {
-    if (!snapshot || !sqlText.trim() || isRunningSql) return;
+    const trimmed = sqlText.trim();
+    if (!snapshot || !trimmed || isRunningSql) return;
     const seq = ++sqlSeqRef.current;
     const targetSnapId = snapshot.snapshotId;
+    const historyKey = getStorageSourceKey(activeSqliteSource);
     setIsRunningSql(true);
     setErrorMsg(null);
     try {
-      const res = await storageExecSqliteSql(targetSnapId, sqlText, 1000);
+      const res = await storageExecSqliteSql(targetSnapId, trimmed, 1000);
       if (sqlSeqRef.current !== seq) return;
       setSqlResult(res);
+      if (historyKey) {
+        setSqlHistoryMap((prev) => {
+          const existing = prev[historyKey] ?? [];
+          const nextList = [trimmed, ...existing.filter((q) => q !== trimmed)].slice(
+            0,
+            MAX_SQL_HISTORY_PER_DB
+          );
+          const next = { ...prev, [historyKey]: nextList };
+          saveSqlHistoryMap(next);
+          return next;
+        });
+      }
     } catch (e) {
       if (sqlSeqRef.current !== seq) return;
       setErrorMsg(String(e));
@@ -890,6 +992,16 @@ export const StorageInspectorApp: React.FC = () => {
                       onClick={() => {
                         if (window.getSelection()?.toString()) return;
                         const plain = cellToPlainText(cell);
+                        if (
+                          cell.kind === "text" &&
+                          (cell.value.truncated || cell.value.text.length > MAX_CELL_PREVIEW_CHARS)
+                        ) {
+                          setCellDetail({
+                            label: `${result.columns[cIdx] ?? `Col ${cIdx + 1}`} · #${rIdx + 1}`,
+                            value: cell.value.text,
+                            truncated: cell.value.truncated,
+                          });
+                        }
                         if (plain) {
                           void copyText(plain)
                             .then(() => showToast(t.storageCopiedCell))
@@ -1088,13 +1200,26 @@ export const StorageInspectorApp: React.FC = () => {
                             setTableResult(null);
                             setKvContent(null);
                             setActiveKvSource(null);
+                            setCellDetail(null);
                           }
                         }}
                       >
                         <X size={11} aria-hidden="true" />
                       </button>
                     </div>
-                    {item.kind === "sqlite" && isActive && snapshot && renderTableList(snapshot.tables)}
+                    {item.kind === "sqlite" &&
+                      isActive &&
+                      snapshot &&
+                      !(
+                        item.source.kind === "device" &&
+                        catalog?.databases.some(
+                          (db) =>
+                            item.source.kind === "device" &&
+                            db.remotePath === item.source.remotePath &&
+                            item.source.serial === serial
+                        )
+                      ) &&
+                      renderTableList(snapshot.tables)}
                   </React.Fragment>
                 );
               })}
@@ -1335,7 +1460,7 @@ export const StorageInspectorApp: React.FC = () => {
                       className="icon-btn"
                       title={t.storageRefreshSnapshot}
                       aria-label={t.storageRefreshSnapshot}
-                      onClick={() => void openSqliteSource(activeSqliteSource, activeTable)}
+                      onClick={() => void openSqliteSource(activeSqliteSource, activeTable, true)}
                     >
                       <RefreshCw size={13} aria-hidden="true" />
                     </button>
@@ -1535,6 +1660,47 @@ export const StorageInspectorApp: React.FC = () => {
                         </button>
                       </div>
                     </div>
+                    {(() => {
+                      const historyKey = getStorageSourceKey(activeSqliteSource);
+                      const items = historyKey ? sqlHistoryMap[historyKey] ?? [] : [];
+                      if (items.length === 0) return null;
+                      return (
+                        <div className="storage-sql-history">
+                          <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                            {t.storageSqlHistoryLabel}:
+                          </span>
+                          {items.map((q, idx) => (
+                            <button
+                              key={`${idx}-${q.slice(0, 24)}`}
+                              type="button"
+                              className="storage-sql-history-chip mono"
+                              title={q}
+                              onClick={() => {
+                                sqlCustomizedRef.current = true;
+                                setSqlText(q);
+                              }}
+                            >
+                              {q.replace(/\s+/g, " ")}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            className="ij-btn"
+                            style={{ height: 20, fontSize: 10.5, padding: "0 6px" }}
+                            onClick={() => {
+                              setSqlHistoryMap((prev) => {
+                                const next = { ...prev };
+                                delete next[historyKey];
+                                saveSqlHistoryMap(next);
+                                return next;
+                              });
+                            }}
+                          >
+                            {t.storageSqlHistoryClear}
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </div>
                   {sqlResult ? (
                     renderResultTable(sqlResult, sqlJsonSlices, false)
@@ -1706,6 +1872,12 @@ export const StorageInspectorApp: React.FC = () => {
                                   <td
                                     onClick={() => {
                                       if (window.getSelection()?.toString()) return;
+                                      if (item.value.length > MAX_CELL_PREVIEW_CHARS) {
+                                        setCellDetail({
+                                          label: item.key,
+                                          value: item.value,
+                                        });
+                                      }
                                       if (item.value) {
                                         void copyText(item.value)
                                           .then(() => showToast(t.storageCopiedCell))
@@ -1749,6 +1921,48 @@ export const StorageInspectorApp: React.FC = () => {
             <div className="storage-empty">
               <Database size={28} strokeWidth={1.3} style={{ opacity: 0.45 }} aria-hidden="true" />
               <span>{busyMsg ?? (serial ? t.storageSelectPrompt : t.storageNoOnlineDevice)}</span>
+            </div>
+          )}
+
+          {cellDetail && (
+            <div className="storage-cell-detail">
+              <div className="storage-cell-detail-header">
+                <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {t.storageCellDetailTitle}: {cellDetail.label}
+                  {cellDetail.truncated && (
+                    <span style={{ marginLeft: 8, color: "var(--marker-warn)" }}>
+                      ({t.storageCellDetailTruncatedTip})
+                    </span>
+                  )}
+                </span>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: 22, height: 22 }}
+                    title={t.copyContent}
+                    aria-label={t.copyContent}
+                    onClick={() => {
+                      void copyText(cellDetail.value)
+                        .then(() => showToast(t.storageCopiedCell))
+                        .catch(() => {});
+                    }}
+                  >
+                    <Copy size={12} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: 22, height: 22 }}
+                    title={t.close}
+                    aria-label={t.close}
+                    onClick={() => setCellDetail(null)}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+              <pre className="storage-cell-detail-body mono">{cellDetail.value}</pre>
             </div>
           )}
         </main>
