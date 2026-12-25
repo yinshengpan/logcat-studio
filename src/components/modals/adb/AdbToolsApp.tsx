@@ -1,11 +1,11 @@
 /**
  * @file 独立「ADB 工具箱」窗口根组件
- * 与「应用存储检查器」保持一致的独立操作系统窗口体验，支持主题/语言/别名跨窗口实时同步、
- * 本地 `.apk` 直接拖入安装、Bugreport 后台采集状态重开恢复、以及一键回传包名到主窗口筛选。
+ * 复用统一 `ToolWindowShell` 与 `useToolWindowEnv`，与「Xlog 解密」「应用存储检查器」保持一致的
+ * IntelliJ IDEA New UI 骨架、拖放高亮遮罩、可关闭错误横幅、右下 Toast 与 24px 底部状态栏体验。
  */
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { AppWindow, Cpu, FileArchive, TerminalSquare, Wrench } from "lucide-react";
+import { AppWindow, Cpu, FileArchive, TerminalSquare, Upload, Wrench } from "lucide-react";
 import {
   adbGetActiveBugreports,
   closeAdbToolsWindow,
@@ -14,27 +14,24 @@ import {
   onAdbToolsOpenTarget,
   onBugreportProgress,
   onDevicesChanged,
-  showMainWindow,
   takePendingAdbToolsLaunch,
 } from "../../../api/tauri";
-import { I18N, resolveLanguage } from "../../../i18n";
+import { useToolWindowEnv } from "../../../hooks/useToolWindowEnv";
 import type {
+  AdbDeviceOverview,
   AdbToolsTabId,
   AdbToolsWindowLaunch,
   BugreportProgressEvent,
   DeviceInfo,
-  LanguageMode,
-  PackageAliases,
-  ThemeMode,
 } from "../../../types";
-import { IS_MAC } from "../../../utils/platform";
-import { GlobalTooltip } from "../../GlobalTooltip";
+import { copyText } from "../../../utils/clipboard";
+import { ToolWindowShell } from "../../window/ToolWindowShell";
 import { AdbAppsSection } from "./AdbAppsSection";
 import { AdbDeviceSection } from "./AdbDeviceSection";
 import { AdbActionsSection } from "./AdbActionsSection";
-import { AdbBugreportSection } from "./AdbBugreportSection";
+import { AdbBugreportSection, type BugreportHistoryItem } from "./AdbBugreportSection";
 
-const WORKSPACE_STORAGE_KEY = "logcat_studio_workspace_v1";
+const MAX_BUGREPORT_HISTORY = 5;
 
 /** 模块级单飞缓存，确保 React 19 StrictMode 双挂载共享同一次冷启动载荷拉取结果 */
 let initialAdbToolsLaunchPromise: ReturnType<typeof takePendingAdbToolsLaunch> | null = null;
@@ -45,40 +42,6 @@ function getInitialAdbToolsLaunch() {
   return initialAdbToolsLaunchPromise;
 }
 
-function readWorkspacePrefs(): {
-  themeMode: ThemeMode;
-  language: LanguageMode;
-  aliases: PackageAliases;
-} {
-  try {
-    const raw = localStorage.getItem(WORKSPACE_STORAGE_KEY);
-    if (!raw) return { themeMode: "system", language: "auto", aliases: { mine: [] } };
-    const parsed = JSON.parse(raw) as {
-      settings?: { themeMode?: ThemeMode; language?: LanguageMode };
-      aliases?: PackageAliases;
-    };
-    const themeMode =
-      parsed.settings?.themeMode === "dark" ||
-      parsed.settings?.themeMode === "light" ||
-      parsed.settings?.themeMode === "system"
-        ? parsed.settings.themeMode
-        : "system";
-    const language =
-      parsed.settings?.language === "zh" ||
-      parsed.settings?.language === "en" ||
-      parsed.settings?.language === "auto"
-        ? parsed.settings.language
-        : "auto";
-    const aliases =
-      parsed.aliases && typeof parsed.aliases === "object"
-        ? parsed.aliases
-        : { mine: [] };
-    return { themeMode, language, aliases };
-  } catch {
-    return { themeMode: "system", language: "auto", aliases: { mine: [] } };
-  }
-}
-
 function isValidTabId(v: unknown): v is AdbToolsTabId {
   return v === "apps" || v === "device" || v === "actions" || v === "bugreport";
 }
@@ -87,103 +50,35 @@ function isValidTabId(v: unknown): v is AdbToolsTabId {
  * 独立「ADB 工具箱」窗口主组件。
  */
 export const AdbToolsApp: React.FC = () => {
-  const [prefs, setPrefs] = useState(readWorkspacePrefs);
-  const [systemDark, setSystemDark] = useState(() =>
-    window.matchMedia("(prefers-color-scheme: dark)").matches
-  );
-
-  // 实时同步主窗口主题、语言与包名别名变更
-  useEffect(() => {
-    const onStorage = (ev: StorageEvent) => {
-      if (ev.key === WORKSPACE_STORAGE_KEY) {
-        setPrefs(readWorkspacePrefs());
-      }
-    };
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const onMedia = (ev: MediaQueryListEvent) => setSystemDark(ev.matches);
-    window.addEventListener("storage", onStorage);
-    mq.addEventListener("change", onMedia);
-    return () => {
-      window.removeEventListener("storage", onStorage);
-      mq.removeEventListener("change", onMedia);
-    };
-  }, []);
-
-  const resolvedTheme: "dark" | "light" =
-    prefs.themeMode === "system" ? (systemDark ? "dark" : "light") : prefs.themeMode;
-  const resolvedLang = resolveLanguage(prefs.language);
-  const t = I18N[resolvedLang];
+  const { prefs, resolvedLang, t, toast, showToast } = useToolWindowEnv({
+    getWindowTitle: (msg) => msg.adbToolsModalTitle,
+    onCloseWindow: closeAdbToolsWindow,
+  });
   const tRef = useRef(t);
   tRef.current = t;
-
-  useLayoutEffect(() => {
-    document.documentElement.setAttribute("data-theme", resolvedTheme);
-    document.documentElement.lang = resolvedLang === "zh" ? "zh-CN" : "en";
-    document.title = `${t.adbToolsModalTitle} — Logcat Studio`;
-  }, [resolvedTheme, resolvedLang, t.adbToolsModalTitle]);
-
-  // 下一宏任务立即显窗（不依赖隐藏 WebView 容易被节流的双 rAF）
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      showMainWindow().catch(() => {});
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, []);
-
-  // 独立窗口快捷键守卫：拦截刷新/打印/导航/生产 DevTools，支持 Cmd/Ctrl+W 关闭当前窗口
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      const keyLower = e.key.toLowerCase();
-      const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      const isReloadOrPrint =
-        e.key === "F5" ||
-        (meta && !e.altKey && (keyLower === "r" || keyLower === "p" || keyLower === "u"));
-      const isFindOrCaret =
-        (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "F3" || e.key === "F7")) ||
-        (meta && !e.altKey && keyLower === "g");
-      const isHistoryNav =
-        (e.altKey &&
-          !e.ctrlKey &&
-          !e.metaKey &&
-          (e.key === "ArrowLeft" || e.key === "ArrowRight")) ||
-        (IS_MAC && meta && !e.altKey && !e.shiftKey && (e.key === "[" || e.key === "]"));
-      const isProdDevtools =
-        import.meta.env.PROD &&
-        e.key === "F12" &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        !e.shiftKey;
-      if (isReloadOrPrint || isFindOrCaret || isHistoryNav || isProdDevtools) {
-        e.preventDefault();
-        return;
-      }
-      if (
-        meta &&
-        !e.altKey &&
-        !e.shiftKey &&
-        keyLower === "w" &&
-        !document.querySelector('[aria-modal="true"]')
-      ) {
-        e.preventDefault();
-        closeAdbToolsWindow().catch(() => {});
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
 
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [selectedSerial, setSelectedSerial] = useState("");
   const [activeTab, setActiveTab] = useState<AdbToolsTabId>("apps");
-  const [feedback, setFeedback] = useState<{ msg: string; isError: boolean } | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lastStatus, setLastStatus] = useState<string>("");
+  const [isDraggingApk, setIsDraggingApk] = useState(false);
   const [pendingDroppedApk, setPendingDroppedApk] = useState<{
     path: string;
     nonce: number;
   } | null>(null);
+  const [pkgCount, setPkgCount] = useState<number | null>(null);
+  const [deviceQuickInfo, setDeviceQuickInfo] = useState<{
+    androidVersion?: string;
+    apiLevel?: string;
+    httpProxy?: string;
+  } | null>(null);
   const [bugreportJobs, setBugreportJobs] = useState<Record<string, BugreportProgressEvent>>({});
   const [bugreportStartedAt, setBugreportStartedAt] = useState<Record<string, number>>({});
+  const [bugreportHistory, setBugreportHistory] = useState<BugreportHistoryItem[]>([]);
+
+  const devicesRef = useRef<DeviceInfo[]>([]);
+  devicesRef.current = devices;
 
   const onlineDevices = useMemo(
     () => devices.filter((d) => !d.isOfflineFile && d.state === "device"),
@@ -266,6 +161,13 @@ export const AdbToolsApp: React.FC = () => {
     }
   }, [onlineDevices, selectedSerial]);
 
+  // 切换设备时清理旧设备摘要与错误横幅
+  useEffect(() => {
+    setErrorMsg(null);
+    setPkgCount(null);
+    setDeviceQuickInfo(null);
+  }, [selectedSerial]);
+
   // 恢复正在进行的 Bugreport 后台任务并订阅实时进度
   useEffect(() => {
     let disposed = false;
@@ -305,9 +207,26 @@ export const AdbToolsApp: React.FC = () => {
         });
         if (ev.status === "done") {
           const name = ev.outputPath.split(/[\\/]/).pop() || ev.outputPath;
-          setFeedback({ msg: tRef.current.adbToolsBugreportDoneToast(name), isError: false });
+          const model =
+            devicesRef.current.find((d) => d.serial === ev.serial)?.model || ev.serial;
+          const msg = tRef.current.adbToolsBugreportDoneToast(name);
+          setLastStatus(msg);
+          showToast(msg);
+          setBugreportHistory((prev) => {
+            const item: BugreportHistoryItem = {
+              serial: ev.serial,
+              deviceModel: model,
+              outputPath: ev.outputPath,
+              fileSizeBytes: ev.fileSizeBytes ?? null,
+              finishedAt: Date.now(),
+            };
+            return [item, ...prev.filter((x) => x.outputPath !== ev.outputPath)].slice(
+              0,
+              MAX_BUGREPORT_HISTORY
+            );
+          });
         } else if (ev.status === "error" && ev.error) {
-          setFeedback({ msg: ev.error, isError: true });
+          setErrorMsg(ev.error);
         }
       }
     });
@@ -316,19 +235,29 @@ export const AdbToolsApp: React.FC = () => {
       disposed = true;
       unlistenP.then((fn) => fn()).catch(() => {});
     };
-  }, []);
+  }, [showToast]);
 
-  // 支持直接将本地 .apk 拖入独立 ADB 工具箱窗口自动填入安装输入框
+  // 支持直接将本地 .apk 拖入独立 ADB 工具箱窗口并展示全窗虚线高亮遮罩
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     getCurrentWebview()
       .onDragDropEvent((ev) => {
-        if (ev.payload.type !== "drop") return;
-        const apk = ev.payload.paths.find((p) => /\.apk$/i.test(p));
-        if (!apk || disposed) return;
-        setActiveTab("apps");
-        setPendingDroppedApk({ path: apk, nonce: Date.now() });
+        if (disposed) return;
+        if (ev.payload.type === "over") {
+          setIsDraggingApk(true);
+        } else if (ev.payload.type === "leave") {
+          setIsDraggingApk(false);
+        } else if (ev.payload.type === "drop") {
+          setIsDraggingApk(false);
+          const apk = ev.payload.paths.find((p) => /\.apk$/i.test(p));
+          if (!apk) {
+            showToast(tRef.current.adbToolsDropUnsupportedApk);
+            return;
+          }
+          setActiveTab("apps");
+          setPendingDroppedApk({ path: apk, nonce: Date.now() });
+        }
       })
       .then((fn) => {
         if (disposed) fn();
@@ -339,11 +268,19 @@ export const AdbToolsApp: React.FC = () => {
       disposed = true;
       if (unlisten) unlisten();
     };
-  }, []);
+  }, [showToast]);
 
-  const handleFeedback = useCallback((msg: string, isError = false) => {
-    setFeedback({ msg, isError });
-  }, []);
+  const handleFeedback = useCallback(
+    (msg: string, isError = false) => {
+      if (isError) {
+        setErrorMsg(msg);
+      } else {
+        setLastStatus(msg);
+        showToast(msg);
+      }
+    },
+    [showToast]
+  );
 
   const handleConsumeDroppedApk = useCallback(() => {
     setPendingDroppedApk(null);
@@ -351,156 +288,242 @@ export const AdbToolsApp: React.FC = () => {
 
   const handleFilterPackage = useCallback((pkg: string) => {
     filterPackageInMain(pkg).catch((e) => {
-      setFeedback({ msg: String(e), isError: true });
+      setErrorMsg(String(e));
     });
   }, []);
 
-  const navItems = useMemo(
-    () =>
-      [
-        { id: "apps" as const, label: t.adbToolsNavApps, icon: AppWindow },
-        { id: "device" as const, label: t.adbToolsNavDevice, icon: Cpu },
-        { id: "actions" as const, label: t.adbToolsNavActions, icon: TerminalSquare },
-        { id: "bugreport" as const, label: t.adbToolsNavBugreport, icon: FileArchive },
-      ] as const,
-    [t.adbToolsNavApps, t.adbToolsNavDevice, t.adbToolsNavActions, t.adbToolsNavBugreport]
+  const handleOverviewChange = useCallback((overview: AdbDeviceOverview | null) => {
+    if (!overview) {
+      setDeviceQuickInfo(null);
+      return;
+    }
+    setDeviceQuickInfo({
+      androidVersion: overview.androidVersion,
+      apiLevel: overview.apiLevel,
+      httpProxy: overview.httpProxy,
+    });
+  }, []);
+
+  const handleCopyError = useCallback(
+    (msg: string) => {
+      void copyText(msg)
+        .then(() => showToast(tRef.current.copiedBtn))
+        .catch(() => {});
+    },
+    [showToast]
   );
 
-  const selectedDeviceModel = useMemo(
-    () => onlineDevices.find((d) => d.serial === selectedSerial)?.model || selectedSerial,
+  const selectedDevice = useMemo(
+    () => onlineDevices.find((d) => d.serial === selectedSerial) ?? null,
     [onlineDevices, selectedSerial]
   );
+  const selectedDeviceModel = selectedDevice?.model || selectedSerial;
   const selectedBugreportJob = selectedSerial ? bugreportJobs[selectedSerial] ?? null : null;
   const selectedBugreportStartedAt = selectedSerial
     ? bugreportStartedAt[selectedSerial] ?? null
     : null;
   const hasRunningBugreportForSelected = selectedBugreportJob?.status === "running";
+  const hasActiveProxy = Boolean(deviceQuickInfo?.httpProxy);
 
-  return (
-    <div className="adb-tools-window">
-      <GlobalTooltip />
+  const topbarBadge = selectedDevice ? (
+    <span className="tw-badge ok mono">
+      {deviceQuickInfo?.androidVersion || deviceQuickInfo?.apiLevel
+        ? `Android ${deviceQuickInfo.androidVersion || "?"} · API ${deviceQuickInfo.apiLevel || "?"}`
+        : selectedDeviceModel}
+    </span>
+  ) : (
+    <span className="tw-badge muted">{t.adbToolsDeviceDisconnectedBadge}</span>
+  );
 
-      <header
-        className={`adb-tools-topbar ${IS_MAC ? "is-mac" : ""}`}
-        data-tauri-drag-region
-      >
-        <div className="adb-tools-brand" data-tauri-drag-region>
-          <Wrench size={15} strokeWidth={1.6} aria-hidden="true" />
-          <span>{t.adbToolsModalTitle}</span>
+  const topbarRight = (
+    <select
+      className="ij-select mono"
+      style={{ height: 24, maxWidth: 280, fontSize: 11.5 }}
+      aria-label={t.adbToolsDeviceLabel}
+      disabled={onlineDevices.length === 0}
+      value={onlineDevices.length === 0 ? "" : selectedSerial}
+      onChange={(e) => {
+        setSelectedSerial(e.target.value);
+        setErrorMsg(null);
+      }}
+    >
+      {onlineDevices.length === 0 ? (
+        <option value="">{t.explorerNoOnlineDevice}</option>
+      ) : (
+        onlineDevices.map((d) => (
+          <option key={d.serial} value={d.serial}>
+            {d.model ? `${d.model} (${d.serial})` : d.serial}
+          </option>
+        ))
+      )}
+    </select>
+  );
+
+  const sidebar = (
+    <aside className="tw-sidebar adb-sidebar">
+      <div className="tw-sidebar-group">
+        <div className="tw-sidebar-group-title">
+          <span>{t.adbToolsNavGroupTools}</span>
         </div>
+        <button
+          type="button"
+          className={`tw-nav-item ${activeTab === "apps" ? "active" : ""}`}
+          aria-current={activeTab === "apps" ? "page" : undefined}
+          onClick={() => setActiveTab("apps")}
+        >
+          <AppWindow size={14} strokeWidth={1.5} style={{ flexShrink: 0 }} aria-hidden="true" />
+          <span className="tw-nav-label">{t.adbToolsNavApps}</span>
+          {pkgCount !== null && <span className="tw-nav-meta">{pkgCount}</span>}
+        </button>
 
-        <div style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 8 }}>
-          {onlineDevices.length > 0 && (
-            <select
-              className="ij-select mono"
-              style={{ height: 24, maxWidth: 280, fontSize: 11.5 }}
-              aria-label={t.adbToolsDeviceLabel}
-              value={selectedSerial}
-              onChange={(e) => {
-                setSelectedSerial(e.target.value);
-                setFeedback(null);
-              }}
-            >
-              {onlineDevices.map((d) => (
-                <option key={d.serial} value={d.serial}>
-                  {d.model || d.serial} ({d.serial})
-                </option>
-              ))}
-            </select>
+        <button
+          type="button"
+          className={`tw-nav-item ${activeTab === "device" ? "active" : ""}`}
+          aria-current={activeTab === "device" ? "page" : undefined}
+          onClick={() => setActiveTab("device")}
+        >
+          <Cpu size={14} strokeWidth={1.5} style={{ flexShrink: 0 }} aria-hidden="true" />
+          <span className="tw-nav-label">{t.adbToolsNavDevice}</span>
+          {hasActiveProxy && (
+            <span className="tw-nav-pill ok">{t.adbToolsProxyBadgeOn}</span>
           )}
-        </div>
-      </header>
+        </button>
 
-      <div className="adb-tools-body">
-        <aside className="settings-sidebar adb-tools-sidebar">
-          <nav className="settings-nav-list" aria-label={t.adbToolsModalTitle}>
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`settings-nav-item ${active ? "active" : ""}`}
-                  aria-current={active ? "page" : undefined}
-                  onClick={() => setActiveTab(item.id)}
-                >
-                  <Icon size={14} strokeWidth={1.5} style={{ flexShrink: 0 }} aria-hidden="true" />
-                  <span>{item.label}</span>
-                  {item.id === "bugreport" && hasRunningBugreportForSelected && (
-                    <span className="adb-tools-nav-dot" aria-hidden="true" />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        </aside>
-
-        <main className="settings-content">
-          {onlineDevices.length === 0 || !selectedSerial ? (
-            <div className="adb-tools-empty-state">{t.adbToolsNoOnlineDevice}</div>
-          ) : (
-            <>
-              {activeTab === "apps" && (
-                <AdbAppsSection
-                  t={t}
-                  preferZh={resolvedLang === "zh"}
-                  serial={selectedSerial}
-                  aliases={prefs.aliases}
-                  droppedApk={pendingDroppedApk}
-                  onConsumeDroppedApk={handleConsumeDroppedApk}
-                  onFeedback={handleFeedback}
-                  onFilterPackage={handleFilterPackage}
-                />
-              )}
-              {activeTab === "device" && (
-                <AdbDeviceSection
-                  t={t}
-                  serial={selectedSerial}
-                  onFeedback={handleFeedback}
-                />
-              )}
-              {activeTab === "actions" && (
-                <AdbActionsSection
-                  t={t}
-                  serial={selectedSerial}
-                  onFeedback={handleFeedback}
-                  onFilterPackage={handleFilterPackage}
-                />
-              )}
-              {activeTab === "bugreport" && (
-                <AdbBugreportSection
-                  t={t}
-                  serial={selectedSerial}
-                  deviceModel={selectedDeviceModel}
-                  job={selectedBugreportJob}
-                  startedAt={selectedBugreportStartedAt}
-                  onFeedback={handleFeedback}
-                />
-              )}
-            </>
-          )}
-        </main>
+        <button
+          type="button"
+          className={`tw-nav-item ${activeTab === "actions" ? "active" : ""}`}
+          aria-current={activeTab === "actions" ? "page" : undefined}
+          onClick={() => setActiveTab("actions")}
+        >
+          <TerminalSquare
+            size={14}
+            strokeWidth={1.5}
+            style={{ flexShrink: 0 }}
+            aria-hidden="true"
+          />
+          <span className="tw-nav-label">{t.adbToolsNavActions}</span>
+        </button>
       </div>
 
-      <footer className="adb-tools-footer">
-        {feedback ? (
-          <span
-            role={feedback.isError ? "alert" : "status"}
-            className={`adb-tools-feedback ${feedback.isError ? "error" : "ok"}`}
-            title={feedback.msg}
-          >
-            <span
-              className={`adb-tools-feedback-dot ${feedback.isError ? "error" : "ok"}`}
-              aria-hidden="true"
+      <div className="tw-sidebar-group">
+        <div className="tw-sidebar-group-title">
+          <span>{t.adbToolsNavGroupDiagnostics}</span>
+        </div>
+        <button
+          type="button"
+          className={`tw-nav-item ${activeTab === "bugreport" ? "active" : ""}`}
+          aria-current={activeTab === "bugreport" ? "page" : undefined}
+          onClick={() => setActiveTab("bugreport")}
+        >
+          <FileArchive size={14} strokeWidth={1.5} style={{ flexShrink: 0 }} aria-hidden="true" />
+          <span className="tw-nav-label">{t.adbToolsNavBugreport}</span>
+          {hasRunningBugreportForSelected &&
+            (selectedBugreportJob?.percent !== null &&
+            selectedBugreportJob?.percent !== undefined ? (
+              <span className="tw-nav-pill accent">{selectedBugreportJob.percent}%</span>
+            ) : (
+              <span className="tw-nav-dot accent" aria-hidden="true" />
+            ))}
+        </button>
+      </div>
+    </aside>
+  );
+
+  const statusLeft = selectedDevice ? (
+    <>
+      <span className="mono">
+        {selectedDevice.model
+          ? `${selectedDevice.model} (${selectedDevice.serial})`
+          : selectedDevice.serial}
+      </span>
+      {lastStatus && (
+        <>
+          <span aria-hidden="true">·</span>
+          <span>{lastStatus}</span>
+        </>
+      )}
+    </>
+  ) : (
+    <span>{t.adbToolsDeviceDisconnectedBadge}</span>
+  );
+
+  const statusRight = hasRunningBugreportForSelected
+    ? t.adbToolsBugreportRunningBadge
+    : t.adbToolsStatusDropHint;
+
+  return (
+    <ToolWindowShell
+      icon={<Wrench size={15} strokeWidth={1.6} aria-hidden="true" />}
+      title={t.adbToolsModalTitle}
+      badge={topbarBadge}
+      topbarRight={topbarRight}
+      errorMsg={errorMsg}
+      onDismissError={() => setErrorMsg(null)}
+      onCopyError={handleCopyError}
+      closeLabel={t.close}
+      copyLabel={t.copyContent}
+      sidebar={sidebar}
+      statusLeft={statusLeft}
+      statusRight={statusRight}
+      toast={toast}
+      dropOverlay={{
+        visible: isDraggingApk,
+        icon: <Upload size={28} strokeWidth={1.5} aria-hidden="true" />,
+        label: t.adbToolsDropApkOverlay,
+      }}
+    >
+      {onlineDevices.length === 0 || !selectedSerial ? (
+        <main className="tw-main">
+          <div className="storage-empty">
+            <Wrench size={28} strokeWidth={1.3} style={{ opacity: 0.45 }} aria-hidden="true" />
+            <span>{t.adbToolsNoOnlineDevice}</span>
+          </div>
+        </main>
+      ) : (
+        <>
+          {activeTab === "apps" && (
+            <AdbAppsSection
+              t={t}
+              preferZh={resolvedLang === "zh"}
+              serial={selectedSerial}
+              aliases={prefs.aliases}
+              droppedApk={pendingDroppedApk}
+              onConsumeDroppedApk={handleConsumeDroppedApk}
+              onPackageCountChange={setPkgCount}
+              onFeedback={handleFeedback}
+              onFilterPackage={handleFilterPackage}
             />
-            <span className="adb-tools-feedback-text">{feedback.msg}</span>
-          </span>
-        ) : (
-          <span />
-        )}
-      </footer>
-    </div>
+          )}
+          {activeTab === "device" && (
+            <AdbDeviceSection
+              t={t}
+              serial={selectedSerial}
+              onOverviewChange={handleOverviewChange}
+              onFeedback={handleFeedback}
+            />
+          )}
+          {activeTab === "actions" && (
+            <AdbActionsSection
+              t={t}
+              serial={selectedSerial}
+              onFeedback={handleFeedback}
+              onFilterPackage={handleFilterPackage}
+            />
+          )}
+          {activeTab === "bugreport" && (
+            <AdbBugreportSection
+              t={t}
+              serial={selectedSerial}
+              deviceModel={selectedDeviceModel}
+              job={selectedBugreportJob}
+              startedAt={selectedBugreportStartedAt}
+              history={bugreportHistory}
+              onFeedback={handleFeedback}
+            />
+          )}
+        </>
+      )}
+    </ToolWindowShell>
   );
 };
 

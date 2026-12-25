@@ -75,7 +75,7 @@ function containsElement(roots: HTMLElement[], target: EventTarget | null): bool
 export interface UseFocusTrapOptions {
   /** 显式指定的初始聚焦目标（若弹窗内部已有焦点则不覆盖） */
   initialFocusRef?: React.RefObject<HTMLElement | null>;
-  /** 允许视为“弹窗内部”的额外 Portal DOM 容器（如 XlogDecodeModal 的 App 下拉菜单） */
+  /** 允许视为“弹窗内部”的额外 Portal DOM 容器（如下拉菜单浮层） */
   allowOutsideRefs?: Array<React.RefObject<HTMLElement | null>>;
   /** 关闭/卸载时是否把焦点归还给打开弹窗前的元素或下层栈顶弹窗（默认 true） */
   restoreFocus?: boolean;

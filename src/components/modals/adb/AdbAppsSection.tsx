@@ -1,11 +1,12 @@
 /**
  * @file ADB 工具箱 - 应用管理分区组件
- * 支持本地 APK 安装（-r/-d/-g）、列表默认秒显包名（零后台批量扫描）、
- * 选中后并行查询应用详情（dumpsys grep 秒返）与单包应用名称解析（带前端内存缓存）、分组操作及卸载确认。
+ * 采用统一吸顶头部 + 紧凑 APK 安装条 + Master-Detail 左右分栏布局，
+ * 支持 `Cmd/Ctrl+F` 聚焦包名搜索、`↑/↓` 切换选中应用、列表秒显包名与按需解析应用名称。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
+  AppWindow,
   Download,
   ExternalLink,
   Filter,
@@ -19,6 +20,7 @@ import {
   Square,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import {
   adbGetAppLabels,
@@ -35,6 +37,7 @@ import {
 import type { AdbPackageInfo, PackageAliases } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 import { copyText } from "../../../utils/clipboard";
+import { IS_MAC } from "../../../utils/platform";
 import { ConfirmModal } from "../ConfirmModal";
 
 export interface AdbAppsSectionProps {
@@ -44,6 +47,7 @@ export interface AdbAppsSectionProps {
   aliases: PackageAliases;
   droppedApk?: { path: string; nonce: number } | null;
   onConsumeDroppedApk?: () => void;
+  onPackageCountChange?: (count: number | null) => void;
   onFeedback: (msg: string, isError?: boolean) => void;
   onFilterPackage: (pkg: string) => void;
 }
@@ -66,6 +70,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   aliases,
   droppedApk = null,
   onConsumeDroppedApk,
+  onPackageCountChange,
   onFeedback,
   onFilterPackage,
 }) => {
@@ -78,6 +83,8 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   const listSeqRef = useRef(0);
   const labelCacheRef = useRef<Map<string, string | null>>(new Map());
   const pkgInfoCacheRef = useRef<Map<string, AdbPackageInfo>>(new Map());
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const listScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     serialEpochRef.current += 1;
@@ -91,7 +98,23 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     };
   }, []);
 
-  // 支持直接将本地 .apk 文件拖入窗口/弹窗自动填入安装输入框，并消费掉以防切 Tab 重复覆盖
+  // 支持 `Cmd/Ctrl+F` 快捷聚焦应用搜索框（忽略 IME 拼词与存在模态框时）
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (meta && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // 支持直接将本地 .apk 文件拖入窗口自动填入安装输入框，并消费掉以防切 Tab 重复覆盖
   useEffect(() => {
     if (!droppedApk?.path) return;
     setApkPath(droppedApk.path);
@@ -152,6 +175,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
         return;
       }
       setPackages(list);
+      onPackageCountChange?.(list.length);
       setForegroundPkg(fg);
       setSelectedPkg((prev) =>
         prev && list.includes(prev) ? prev : fg && list.includes(fg) ? fg : list[0] ?? ""
@@ -166,9 +190,9 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
         setIsLoadingList(false);
       }
     }
-  }, [serial, includeSystem, onFeedback]);
+  }, [serial, includeSystem, onFeedback, onPackageCountChange]);
 
-  // 切换设备时立即清空旧设备瞬态状态（刻意保留 apkPath 与安装选项），避免确认弹窗误指向新设备或按钮永久锁死
+  // 切换设备时立即清空旧设备瞬态状态（刻意保留 apkPath 与安装选项，不在此处清空父级计数以避免切 Tab 闪烁）
   useEffect(() => {
     listSeqRef.current += 1;
     setPackages([]);
@@ -189,7 +213,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     void loadApps();
   }, [loadApps]);
 
-  // 选中包名后并行加载应用详情（dumpsys grep 秒返）与单包应用名称（不触发全量后台扫描）
+  // 选中包名后并行加载应用详情与单包应用名称（不触发全量后台扫描）
   useEffect(() => {
     if (!serial || !selectedPkg) {
       setPkgInfo(null);
@@ -292,6 +316,25 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     });
   }, [packages, appLabels, search, foregroundPkg, minePatterns]);
 
+  // 键盘上下方向键快速切换选中包名并滚入可视区域
+  const stepSelection = useCallback(
+    (delta: number) => {
+      if (sortedFilteredPackages.length === 0) return;
+      const idx = sortedFilteredPackages.indexOf(selectedPkg);
+      const nextIdx =
+        idx < 0
+          ? 0
+          : Math.min(sortedFilteredPackages.length - 1, Math.max(0, idx + delta));
+      const nextPkg = sortedFilteredPackages[nextIdx];
+      setSelectedPkg(nextPkg);
+      requestAnimationFrame(() => {
+        const el = listScrollRef.current?.querySelector(`[data-pkg="${CSS.escape(nextPkg)}"]`);
+        el?.scrollIntoView({ block: "nearest" });
+      });
+    },
+    [sortedFilteredPackages, selectedPkg]
+  );
+
   const handleBrowseApk = async () => {
     if (pickingDialogRef.current) return;
     pickingDialogRef.current = true;
@@ -324,7 +367,6 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
         grantPermissions: optGrant,
       });
       if (!mountedRef.current || serialEpochRef.current !== epoch) return;
-      // 安装新版本后使该设备详情与应用名缓存失效以便刷新
       for (const k of Array.from(pkgInfoCacheRef.current.keys())) {
         if (k.startsWith(`${activeSerial}:`)) pkgInfoCacheRef.current.delete(k);
       }
@@ -395,13 +437,70 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     selectedAppName || pkgInfo?.appName || (selectedPkg ? appLabels[selectedPkg] || "" : "");
 
   return (
-    <>
-      <div className="settings-page-title">{t.adbToolsNavApps}</div>
+    <main className="tw-main">
+      {/* 吸顶主头部 */}
+      <div className="tw-main-header">
+        <div className="tw-main-title">
+          <AppWindow size={14} strokeWidth={1.6} aria-hidden="true" />
+          <span className="tw-main-title-text">{t.adbToolsAppsTitle}</span>
+          <span className="tw-main-subtitle">
+            {sortedFilteredPackages.length} / {packages.length}
+          </span>
+        </div>
+        <div className="tw-main-actions">
+          <div className="ij-segmented" role="radiogroup" aria-label={t.adbToolsAppsTitle}>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!includeSystem}
+              className={`ij-segmented-btn ${!includeSystem ? "active" : ""}`}
+              style={{ height: 22, fontSize: 11, padding: "0 8px" }}
+              onClick={() => setIncludeSystem(false)}
+            >
+              {t.adbToolsAppsThirdParty}
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={includeSystem}
+              className={`ij-segmented-btn ${includeSystem ? "active" : ""}`}
+              style={{ height: 22, fontSize: 11, padding: "0 8px" }}
+              onClick={() => setIncludeSystem(true)}
+            >
+              {t.adbToolsAppsAll}
+            </button>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.refresh}
+            aria-label={t.refresh}
+            disabled={isLoadingList}
+            onClick={() => {
+              for (const k of Array.from(pkgInfoCacheRef.current.keys())) {
+                if (k.startsWith(`${serial}:`)) pkgInfoCacheRef.current.delete(k);
+              }
+              for (const k of Array.from(labelCacheRef.current.keys())) {
+                if (k.startsWith(`${serial}:`)) labelCacheRef.current.delete(k);
+              }
+              setAppLabels({});
+              setInfoReloadTick((n) => n + 1);
+              void loadApps();
+            }}
+          >
+            <RefreshCw
+              size={13}
+              strokeWidth={1.5}
+              className={isLoadingList ? "spin-icon" : undefined}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+      </div>
 
-      {/* APK 安装卡片 */}
-      <div className="adb-tools-card">
-        <div className="adb-tools-card-title">{t.adbToolsInstallTitle}</div>
-        <div style={{ display: "flex", gap: 6 }}>
+      {/* 紧凑单行 APK 安装条 */}
+      <div className="adb-install-bar">
+        <div className="adb-install-row">
           <input
             type="text"
             className="ij-input mono"
@@ -417,11 +516,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
               }
             }}
           />
-          <button
-            type="button"
-            className="ij-btn"
-            onClick={() => void handleBrowseApk()}
-          >
+          <button type="button" className="ij-btn" onClick={() => void handleBrowseApk()}>
             <FolderOpen size={13} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.adbToolsApkBrowse}</span>
           </button>
@@ -463,77 +558,66 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
         </div>
       </div>
 
-      {/* 已安装应用列表（默认展示包名，点击后按需解析应用名称） + 选中详情 */}
-      <div className="adb-tools-apps-layout">
-        <div className="adb-tools-card adb-tools-apps-left">
-          <div className="adb-tools-card-header">
-            <span className="adb-tools-card-title">
-              {t.adbToolsAppsTitle} ({sortedFilteredPackages.length})
-            </span>
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <div className="ij-segmented" role="radiogroup" aria-label={t.adbToolsAppsTitle}>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={!includeSystem}
-                  className={`ij-segmented-btn ${!includeSystem ? "active" : ""}`}
-                  style={{ height: 22, fontSize: 11, padding: "0 8px" }}
-                  onClick={() => setIncludeSystem(false)}
-                >
-                  {t.adbToolsAppsThirdParty}
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={includeSystem}
-                  className={`ij-segmented-btn ${includeSystem ? "active" : ""}`}
-                  style={{ height: 22, fontSize: 11, padding: "0 8px" }}
-                  onClick={() => setIncludeSystem(true)}
-                >
-                  {t.adbToolsAppsAll}
-                </button>
-              </div>
-              <button
-                type="button"
-                className="icon-btn"
-                title={t.refresh}
-                aria-label={t.refresh}
-                disabled={isLoadingList}
-                onClick={() => {
-                  for (const k of Array.from(pkgInfoCacheRef.current.keys())) {
-                    if (k.startsWith(`${serial}:`)) pkgInfoCacheRef.current.delete(k);
+      {/* Master-Detail 左右分栏 */}
+      <div className="adb-apps-split">
+        {/* 左侧：包名搜索与列表 */}
+        <section className="adb-apps-list-pane">
+          <div className="adb-apps-list-toolbar">
+            <div className="tw-search-wrap">
+              <Search size={13} strokeWidth={1.5} className="tw-search-icon" aria-hidden="true" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                className="ij-input tw-search-input"
+                placeholder={t.adbToolsAppsSearch}
+                aria-label={t.adbToolsAppsSearch}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    stepSelection(1);
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    stepSelection(-1);
+                  } else if (e.key === "Escape" && search) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setSearch("");
                   }
-                  for (const k of Array.from(labelCacheRef.current.keys())) {
-                    if (k.startsWith(`${serial}:`)) labelCacheRef.current.delete(k);
-                  }
-                  setAppLabels({});
-                  setInfoReloadTick((n) => n + 1);
-                  void loadApps();
                 }}
-              >
-                <RefreshCw
-                  size={13}
-                  strokeWidth={1.5}
-                  className={isLoadingList ? "spin-icon" : undefined}
-                  aria-hidden="true"
-                />
-              </button>
+              />
+              {search && (
+                <button
+                  type="button"
+                  className="tw-search-clear"
+                  title={t.clearSearchTip}
+                  aria-label={t.clearSearchTip}
+                  onClick={() => {
+                    setSearch("");
+                    searchInputRef.current?.focus();
+                  }}
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="settings-search-wrap">
-            <Search size={13} strokeWidth={1.5} className="settings-search-icon" aria-hidden="true" />
-            <input
-              type="text"
-              className="ij-input settings-search-input"
-              placeholder={t.adbToolsAppsSearch}
-              aria-label={t.adbToolsAppsSearch}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-
-          <div className="adb-tools-app-list">
+          <div
+            ref={listScrollRef}
+            className="adb-apps-list-scroll"
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                stepSelection(1);
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                stepSelection(-1);
+              }
+            }}
+          >
             {sortedFilteredPackages.length === 0 ? (
               <div className="adb-tools-empty">{t.adbToolsAppsEmpty}</div>
             ) : (
@@ -544,6 +628,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
                 return (
                   <button
                     key={pkg}
+                    data-pkg={pkg}
                     type="button"
                     aria-current={selectedPkg === pkg ? "true" : undefined}
                     className={`adb-tools-app-item ${selectedPkg === pkg ? "active" : ""}`}
@@ -556,7 +641,9 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
                       {pkg}
                     </span>
                     <span className="adb-tools-app-badges">
-                      {isFg && <span className="adb-tools-badge accent">{t.adbToolsBadgeForeground}</span>}
+                      {isFg && (
+                        <span className="adb-tools-badge accent">{t.adbToolsBadgeForeground}</span>
+                      )}
                       {isMine && <span className="adb-tools-badge">{t.adbToolsBadgeMine}</span>}
                     </span>
                   </button>
@@ -564,74 +651,88 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
               })
             )}
           </div>
-        </div>
+        </section>
 
-        <div className="adb-tools-card adb-tools-apps-right">
+        {/* 右侧：应用名称、元信息与分组操作 */}
+        <section className="adb-apps-detail-pane">
           {!selectedPkg ? (
             <div className="adb-tools-empty">{t.adbToolsAppsSelectHint}</div>
           ) : (
             <>
-              <div className="adb-tools-card-header">
-                <button
-                  type="button"
-                  className="mono adb-tools-kv-copy adb-tools-selected-pkg"
-                  style={{ fontWeight: 600 }}
-                  title={selectedPkg}
-                  onClick={() => void handleCopy(selectedPkg)}
-                >
-                  {selectedPkg}
-                </button>
-                {pkgInfo?.isSystem && (
-                  <span className="adb-tools-badge">{t.adbToolsBadgeSystem}</span>
+              <div className="adb-app-detail-head">
+                {resolvedSelectedName || isLoadingLabel ? (
+                  <>
+                    <div className="adb-app-detail-title-row">
+                      <button
+                        type="button"
+                        className="adb-app-detail-name"
+                        title={resolvedSelectedName || undefined}
+                        disabled={!resolvedSelectedName}
+                        onClick={() => {
+                          if (resolvedSelectedName) void handleCopy(resolvedSelectedName);
+                        }}
+                      >
+                        {isLoadingLabel && !resolvedSelectedName ? "..." : resolvedSelectedName}
+                      </button>
+                      {pkgInfo?.isSystem && (
+                        <span className="adb-tools-badge">{t.adbToolsBadgeSystem}</span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="mono adb-tools-kv-copy"
+                      style={{ fontSize: 11.5, color: "var(--text-secondary)" }}
+                      title={selectedPkg}
+                      onClick={() => void handleCopy(selectedPkg)}
+                    >
+                      {selectedPkg}
+                    </button>
+                  </>
+                ) : (
+                  <div className="adb-app-detail-title-row">
+                    <button
+                      type="button"
+                      className="adb-app-detail-name mono"
+                      title={selectedPkg}
+                      onClick={() => void handleCopy(selectedPkg)}
+                    >
+                      {selectedPkg}
+                    </button>
+                    {pkgInfo?.isSystem && (
+                      <span className="adb-tools-badge">{t.adbToolsBadgeSystem}</span>
+                    )}
+                  </div>
                 )}
-              </div>
-
-              <div className="adb-tools-kv-grid">
-                <span className="adb-tools-kv-label">{t.adbToolsPkgAppName}</span>
-                <button
-                  type="button"
-                  className="adb-tools-kv-copy"
-                  title={resolvedSelectedName || undefined}
-                  disabled={!resolvedSelectedName}
-                  onClick={() => {
-                    if (resolvedSelectedName) void handleCopy(resolvedSelectedName);
-                  }}
-                >
-                  {isLoadingLabel && !resolvedSelectedName ? "..." : resolvedSelectedName || "-"}
-                </button>
-                <span className="adb-tools-kv-label">{t.adbToolsPkgPackageName}</span>
-                <button
-                  type="button"
-                  className="mono adb-tools-kv-copy"
-                  title={selectedPkg}
-                  onClick={() => void handleCopy(selectedPkg)}
-                >
-                  {selectedPkg}
-                </button>
-                <span className="adb-tools-kv-label">{t.adbToolsPkgVersion}</span>
-                <button
-                  type="button"
-                  className="mono adb-tools-kv-copy"
-                  title={t.copyContent}
-                  onClick={() => {
-                    if (!pkgInfo) return;
-                    void handleCopy(`${pkgInfo.versionName || "-"} (${pkgInfo.versionCode || "-"})`);
-                  }}
-                >
-                  {isLoadingInfo
-                    ? "..."
-                    : pkgInfo
-                    ? `${pkgInfo.versionName || "-"} (${pkgInfo.versionCode || "-"})`
-                    : "-"}
-                </button>
-                <span className="adb-tools-kv-label">{t.adbToolsPkgSdk}</span>
-                <span className="mono adb-tools-kv-val">
-                  {isLoadingInfo
-                    ? "..."
-                    : pkgInfo
-                    ? `${pkgInfo.minSdk || "-"} / ${pkgInfo.targetSdk || "-"}`
-                    : "-"}
-                </span>
+                <div className="adb-app-meta-pills">
+                  <button
+                    type="button"
+                    className="tw-badge mono"
+                    style={{ cursor: pkgInfo ? "pointer" : "default" }}
+                    disabled={!pkgInfo}
+                    title={t.copyContent}
+                    onClick={() => {
+                      if (!pkgInfo) return;
+                      void handleCopy(
+                        `${pkgInfo.versionName || "-"} (${pkgInfo.versionCode || "-"})`
+                      );
+                    }}
+                  >
+                    {t.adbToolsPkgVersion}:{" "}
+                    {isLoadingInfo
+                      ? "..."
+                      : pkgInfo
+                        ? `${pkgInfo.versionName || "-"} (${pkgInfo.versionCode || "-"})`
+                        : "-"}
+                  </button>
+                  <span className="tw-badge mono">
+                    SDK:{" "}
+                    {isLoadingInfo
+                      ? "..."
+                      : pkgInfo
+                        ? `${pkgInfo.minSdk || "-"} / ${pkgInfo.targetSdk || "-"}`
+                        : "-"}
+                  </span>
+                </div>
               </div>
 
               <div className="adb-tools-action-group">
@@ -781,7 +882,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
               </div>
             </>
           )}
-        </div>
+        </section>
       </div>
 
       {confirmState && (
@@ -837,6 +938,6 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
           }}
         />
       )}
-    </>
+    </main>
   );
 };

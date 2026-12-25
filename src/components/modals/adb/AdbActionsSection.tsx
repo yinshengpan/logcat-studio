@@ -1,9 +1,9 @@
 /**
  * @file ADB 工具箱 - 当前前台页面、DeepLink 跳转与焦点输入文本分区组件
- * 切换到本页时自动抓取前台 Activity；已按要求精简移除系统导航与硬件按键按钮。
+ * 采用统一吸顶主头部；切换到本页时自动抓取前台 Activity，文本输入支持全字符推送。
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Copy, ExternalLink, Filter, RefreshCw, Send, X } from "lucide-react";
+import { Copy, ExternalLink, Filter, RefreshCw, Send, TerminalSquare, X } from "lucide-react";
 import { adbGetTopActivity, adbQuickAction } from "../../../api/tauri";
 import type { AdbTopActivity } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
@@ -18,7 +18,9 @@ function loadRecentDeeplinks(): string[] {
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     return Array.isArray(parsed)
-      ? parsed.filter((x): x is string => typeof x === "string" && x.trim().length > 0).slice(0, MAX_RECENT_DEEPLINKS)
+      ? parsed
+          .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+          .slice(0, MAX_RECENT_DEEPLINKS)
       : [];
   } catch {
     return [];
@@ -162,13 +164,14 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
   };
 
   return (
-    <>
-      <div className="settings-page-title">{t.adbToolsNavActions}</div>
-
-      {/* 当前前台页面（自动抓取） */}
-      <div className="adb-tools-card">
-        <div className="adb-tools-card-header">
-          <span className="adb-tools-card-title">{t.adbToolsTopActTitle}</span>
+    <main className="tw-main">
+      {/* 吸顶主头部 */}
+      <div className="tw-main-header">
+        <div className="tw-main-title">
+          <TerminalSquare size={14} strokeWidth={1.6} aria-hidden="true" />
+          <span className="tw-main-title-text">{t.adbToolsNavActions}</span>
+        </div>
+        <div className="tw-main-actions">
           <button
             type="button"
             className="ij-btn"
@@ -185,154 +188,168 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
             <span>{t.adbToolsTopActInspect}</span>
           </button>
         </div>
-
-        {!topActivity ? (
-          <div className="adb-tools-empty">
-            {isInspecting ? "..." : t.adbToolsTopActEmpty}
-          </div>
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div className="adb-tools-kv-grid">
-              <span className="adb-tools-kv-label">{t.adbToolsTopActPkg}</span>
-              <span className="mono adb-tools-kv-val">{topActivity.packageName}</span>
-              <span className="adb-tools-kv-label">{t.adbToolsTopActClass}</span>
-              <button
-                type="button"
-                className="mono adb-tools-kv-copy"
-                title={topActivity.activityName}
-                onClick={() => void handleCopy(topActivity.activityName)}
-              >
-                {topActivity.activityName}
-              </button>
-            </div>
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className="ij-btn"
-                onClick={() => void handleCopy(topActivity.activityName)}
-              >
-                <Copy size={12} strokeWidth={1.5} aria-hidden="true" />
-                <span>{t.copyContent}</span>
-              </button>
-              <button
-                type="button"
-                className="ij-btn"
-                onClick={() => onFilterPackage(topActivity.packageName)}
-              >
-                <Filter size={12} strokeWidth={1.5} aria-hidden="true" />
-                <span>{t.adbToolsActFilterLogcat}</span>
-              </button>
-            </div>
-          </div>
-        )}
       </div>
 
-      {/* 打开 DeepLink / 网页链接 */}
-      <div className="adb-tools-card">
-        <div className="adb-tools-card-title">{t.adbToolsDeeplinkTitle}</div>
-        <div style={{ display: "flex", gap: 6 }}>
-          <input
-            type="text"
-            className="ij-input mono"
-            style={{ flex: 1, minWidth: 0 }}
-            placeholder={t.adbToolsDeeplinkPlaceholder}
-            value={deeplink}
-            onChange={(e) => setDeeplink(e.target.value)}
+      <div className="tw-main-scroll">
+        {/* 当前前台页面（自动抓取） */}
+        <div className="adb-tools-card">
+          <div className="adb-tools-card-title">{t.adbToolsTopActTitle}</div>
+
+          {!topActivity ? (
+            <div className="adb-tools-empty">
+              {isInspecting ? "..." : t.adbToolsTopActEmpty}
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div className="adb-tools-kv-grid">
+                <span className="adb-tools-kv-label">{t.adbToolsTopActPkg}</span>
+                <button
+                  type="button"
+                  className="mono adb-tools-kv-copy"
+                  title={topActivity.packageName}
+                  onClick={() => void handleCopy(topActivity.packageName)}
+                >
+                  {topActivity.packageName}
+                </button>
+                <span className="adb-tools-kv-label">{t.adbToolsTopActClass}</span>
+                <button
+                  type="button"
+                  className="mono adb-tools-kv-copy"
+                  title={topActivity.activityName}
+                  onClick={() => void handleCopy(topActivity.activityName)}
+                >
+                  {topActivity.activityName}
+                </button>
+              </div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="ij-btn"
+                  onClick={() => void handleCopy(topActivity.activityName)}
+                >
+                  <Copy size={12} strokeWidth={1.5} aria-hidden="true" />
+                  <span>{t.copyContent}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ij-btn"
+                  onClick={() => onFilterPackage(topActivity.packageName)}
+                >
+                  <Filter size={12} strokeWidth={1.5} aria-hidden="true" />
+                  <span>{t.adbToolsActFilterLogcat}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 打开 DeepLink / 网页链接 */}
+        <div className="adb-tools-card">
+          <div className="adb-tools-card-title">{t.adbToolsDeeplinkTitle}</div>
+          <div style={{ display: "flex", gap: 6 }}>
+            <input
+              type="text"
+              className="ij-input mono"
+              style={{ flex: 1, minWidth: 0 }}
+              placeholder={t.adbToolsDeeplinkPlaceholder}
+              value={deeplink}
+              onChange={(e) => setDeeplink(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault();
+                  if (!isBusy) void handleOpenDeeplink(deeplink);
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="ij-btn primary"
+              disabled={!deeplink.trim() || isBusy}
+              onClick={() => void handleOpenDeeplink(deeplink)}
+            >
+              <ExternalLink size={12} strokeWidth={1.5} aria-hidden="true" />
+              <span>{t.adbToolsDeeplinkOpen}</span>
+            </button>
+          </div>
+
+          {recentUris.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span className="mapping-menu-section-label" style={{ padding: 0 }}>
+                {t.adbToolsDeeplinkRecent}
+              </span>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                {recentUris.map((u) => (
+                  <span key={u} className="adb-tools-recent-chip mono">
+                    <button
+                      type="button"
+                      className="adb-tools-recent-main"
+                      title={u}
+                      disabled={isBusy}
+                      onClick={() => {
+                        setDeeplink(u);
+                        void handleOpenDeeplink(u);
+                      }}
+                    >
+                      {u}
+                    </button>
+                    <button
+                      type="button"
+                      className="adb-tools-recent-del"
+                      aria-label={t.close}
+                      onClick={() => handleRemoveRecentUri(u)}
+                    >
+                      <X size={10} aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 发送文本到焦点输入框（纯 ASCII 直输，中文/Emoji/多行自动走剪贴板粘贴） */}
+        <div className="adb-tools-card">
+          <div className="adb-tools-card-title">{t.adbToolsInputTitle}</div>
+          <textarea
+            rows={2}
+            className="ij-input adb-tools-textarea"
+            placeholder={t.adbToolsInputPlaceholder}
+            value={textInput}
+            onChange={(e) => setTextInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+              if (
+                e.key === "Enter" &&
+                !e.shiftKey &&
+                !e.nativeEvent.isComposing &&
+                e.keyCode !== 229
+              ) {
                 e.preventDefault();
-                if (!isBusy) void handleOpenDeeplink(deeplink);
+                if (!isBusy) void handleSendText();
               }
             }}
           />
-          <button
-            type="button"
-            className="ij-btn primary"
-            disabled={!deeplink.trim() || isBusy}
-            onClick={() => void handleOpenDeeplink(deeplink)}
-          >
-            <ExternalLink size={12} strokeWidth={1.5} aria-hidden="true" />
-            <span>{t.adbToolsDeeplinkOpen}</span>
-          </button>
-        </div>
-
-        {recentUris.length > 0 && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <span className="mapping-menu-section-label" style={{ padding: 0 }}>
-              {t.adbToolsDeeplinkRecent}
-            </span>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-              {recentUris.map((u) => (
-                <span key={u} className="adb-tools-recent-chip mono">
-                  <button
-                    type="button"
-                    className="adb-tools-recent-main"
-                    title={u}
-                    disabled={isBusy}
-                    onClick={() => {
-                      setDeeplink(u);
-                      void handleOpenDeeplink(u);
-                    }}
-                  >
-                    {u}
-                  </button>
-                  <button
-                    type="button"
-                    className="adb-tools-recent-del"
-                    aria-label={t.close}
-                    onClick={() => handleRemoveRecentUri(u)}
-                  >
-                    <X size={10} aria-hidden="true" />
-                  </button>
-                </span>
-              ))}
-            </div>
+          <div className="adb-tools-input-actions">
+            <label className="adb-tools-input-check">
+              <input
+                type="checkbox"
+                checked={pressEnterAfterSend}
+                onChange={(e) => setPressEnterAfterSend(e.target.checked)}
+              />
+              <span>{t.adbToolsInputPressEnter}</span>
+            </label>
+            <button
+              type="button"
+              className="ij-btn primary"
+              disabled={!textInput || isBusy}
+              onClick={() => void handleSendText()}
+            >
+              <Send size={12} strokeWidth={1.5} aria-hidden="true" />
+              <span>{t.adbToolsInputSend}</span>
+            </button>
           </div>
-        )}
-      </div>
-
-      {/* 发送文本到焦点输入框（纯 ASCII 直输，中文/Emoji/多行自动走剪贴板粘贴） */}
-      <div className="adb-tools-card">
-        <div className="adb-tools-card-title">{t.adbToolsInputTitle}</div>
-        <textarea
-          rows={2}
-          className="ij-input adb-tools-textarea"
-          placeholder={t.adbToolsInputPlaceholder}
-          value={textInput}
-          onChange={(e) => setTextInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (
-              e.key === "Enter" &&
-              !e.shiftKey &&
-              !e.nativeEvent.isComposing &&
-              e.keyCode !== 229
-            ) {
-              e.preventDefault();
-              if (!isBusy) void handleSendText();
-            }
-          }}
-        />
-        <div className="adb-tools-input-actions">
-          <label className="adb-tools-input-check">
-            <input
-              type="checkbox"
-              checked={pressEnterAfterSend}
-              onChange={(e) => setPressEnterAfterSend(e.target.checked)}
-            />
-            <span>{t.adbToolsInputPressEnter}</span>
-          </label>
-          <button
-            type="button"
-            className="ij-btn primary"
-            disabled={!textInput || isBusy}
-            onClick={() => void handleSendText()}
-          >
-            <Send size={12} strokeWidth={1.5} aria-hidden="true" />
-            <span>{t.adbToolsInputSend}</span>
-          </button>
+          <div className="settings-field-hint">{t.adbToolsInputHint}</div>
         </div>
-        <div className="settings-field-hint">{t.adbToolsInputHint}</div>
       </div>
-    </>
+    </main>
   );
 };

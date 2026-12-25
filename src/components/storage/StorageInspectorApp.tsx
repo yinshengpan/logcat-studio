@@ -3,7 +3,7 @@
  * 提供只读快照模式的 SQLite 数据库（表/视图浏览、分页排序筛选、Schema DDL、自定义只读 SQL、CSV/JSON 导出）、
  * Android `SharedPreferences` XML 以及 Jetpack DataStore（`.preferences_pb` / `.pb`）检视体验。
  */
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -30,7 +30,6 @@ import {
   listConnectedDevices,
   onDevicesChanged,
   onStorageOpenTarget,
-  showMainWindow,
   storageExecSqliteSql,
   storageExportFile,
   storageListAppFiles,
@@ -39,19 +38,17 @@ import {
   storageReadKvFile,
   takePendingStorageLaunch,
 } from "../../api/tauri";
-import { I18N, resolveLanguage } from "../../i18n";
+import { useToolWindowEnv } from "../../hooks/useToolWindowEnv";
 import type {
   AppStorageCatalog,
   DeviceInfo,
   KvFileContent,
-  LanguageMode,
   SqliteCellValue,
   SqliteQueryResult,
   SqliteSnapshotInfo,
   StorageKind,
   StorageOpenSource,
   StorageWindowLaunch,
-  ThemeMode,
 } from "../../types";
 import { copyText } from "../../utils/clipboard";
 import {
@@ -62,11 +59,9 @@ import {
   sanitizeDownloadFilename,
 } from "../../utils/formatters";
 import { IS_MAC } from "../../utils/platform";
-import { GlobalTooltip } from "../GlobalTooltip";
+import { ToolWindowShell } from "../window/ToolWindowShell";
 import { JsonViewerModal } from "../modals/JsonViewerModal";
 import { StoragePackageCombobox } from "./StoragePackageCombobox";
-
-const WORKSPACE_STORAGE_KEY = "logcat_studio_workspace_v1";
 
 interface DirectFileItem {
   id: string;
@@ -77,47 +72,6 @@ interface DirectFileItem {
 }
 
 type SqliteTab = "data" | "sql" | "schema";
-
-function readWorkspacePrefs(): {
-  themeMode: ThemeMode;
-  language: LanguageMode;
-  aliasPackages: string[];
-} {
-  try {
-    const raw = localStorage.getItem(WORKSPACE_STORAGE_KEY);
-    if (!raw) return { themeMode: "system", language: "auto", aliasPackages: [] };
-    const parsed = JSON.parse(raw) as {
-      settings?: { themeMode?: ThemeMode; language?: LanguageMode };
-      aliases?: Record<string, string[]>;
-    };
-    const themeMode =
-      parsed.settings?.themeMode === "dark" ||
-      parsed.settings?.themeMode === "light" ||
-      parsed.settings?.themeMode === "system"
-        ? parsed.settings.themeMode
-        : "system";
-    const language =
-      parsed.settings?.language === "zh" ||
-      parsed.settings?.language === "en" ||
-      parsed.settings?.language === "auto"
-        ? parsed.settings.language
-        : "auto";
-    const pkgs = new Set<string>();
-    if (parsed.aliases && typeof parsed.aliases === "object") {
-      for (const arr of Object.values(parsed.aliases)) {
-        if (!Array.isArray(arr)) continue;
-        for (const p of arr) {
-          if (typeof p === "string" && p.trim() && !p.includes("*")) {
-            pkgs.add(p.trim());
-          }
-        }
-      }
-    }
-    return { themeMode, language, aliasPackages: Array.from(pkgs).sort() };
-  } catch {
-    return { themeMode: "system", language: "auto", aliasPackages: [] };
-  }
-}
 
 function isSupportedStorageLocalPath(path: string): boolean {
   return /\.(db|sqlite|sqlite3|db3|xml|preferences_pb|pb)$/i.test(path);
@@ -245,89 +199,10 @@ function isSameStorageSource(a: StorageOpenSource | null | undefined, b: Storage
 }
 
 export const StorageInspectorApp: React.FC = () => {
-  const [prefs, setPrefs] = useState(readWorkspacePrefs);
-  const [systemDark, setSystemDark] = useState(() =>
-    window.matchMedia("(prefers-color-scheme: dark)").matches
-  );
-
-  // 实时同步主窗口主题与语言设置变更
-  useEffect(() => {
-    const onStorage = (ev: StorageEvent) => {
-      if (ev.key === WORKSPACE_STORAGE_KEY) {
-        setPrefs(readWorkspacePrefs());
-      }
-    };
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const onMedia = (ev: MediaQueryListEvent) => setSystemDark(ev.matches);
-    window.addEventListener("storage", onStorage);
-    mq.addEventListener("change", onMedia);
-    return () => {
-      window.removeEventListener("storage", onStorage);
-      mq.removeEventListener("change", onMedia);
-    };
-  }, []);
-
-  const resolvedTheme: "dark" | "light" =
-    prefs.themeMode === "system" ? (systemDark ? "dark" : "light") : prefs.themeMode;
-  const resolvedLang = resolveLanguage(prefs.language);
-  const t = I18N[resolvedLang];
-
-  useLayoutEffect(() => {
-    document.documentElement.setAttribute("data-theme", resolvedTheme);
-    document.documentElement.lang = resolvedLang === "zh" ? "zh-CN" : "en";
-    document.title = `${t.storageWindowTitle} — Logcat Studio`;
-  }, [resolvedTheme, resolvedLang, t.storageWindowTitle]);
-
-  // 立即在下一宏任务展示窗口（不依赖隐藏 WebView 容易被挂起的双 rAF），消除点击入口卡顿数秒问题
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      showMainWindow().catch(() => {});
-    }, 0);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, []);
-
-  // 独立窗口快捷键守卫：拦截刷新/打印/导航/源码查看，支持 Cmd/Ctrl+W 关闭当前存储检查器窗口
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      const keyLower = e.key.toLowerCase();
-      const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      const isReloadOrPrint =
-        e.key === "F5" ||
-        (meta && !e.altKey && (keyLower === "r" || keyLower === "p" || keyLower === "u"));
-      const isFindOrCaret =
-        (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "F3" || e.key === "F7")) ||
-        (meta && !e.altKey && keyLower === "g");
-      const isHistoryNav =
-        (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) ||
-        (IS_MAC && meta && !e.altKey && !e.shiftKey && (e.key === "[" || e.key === "]"));
-      const isProdDevtools =
-        import.meta.env.PROD &&
-        e.key === "F12" &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        !e.shiftKey;
-      if (isReloadOrPrint || isFindOrCaret || isHistoryNav || isProdDevtools) {
-        e.preventDefault();
-        return;
-      }
-      if (
-        meta &&
-        !e.altKey &&
-        !e.shiftKey &&
-        keyLower === "w" &&
-        !document.querySelector('[aria-modal="true"]')
-      ) {
-        e.preventDefault();
-        closeStorageWindow().catch(() => {});
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  const { prefs, t, toast, showToast } = useToolWindowEnv({
+    getWindowTitle: (msg) => msg.storageWindowTitle,
+    onCloseWindow: closeStorageWindow,
+  });
 
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [serial, setSerial] = useState("");
@@ -367,10 +242,10 @@ export const StorageInspectorApp: React.FC = () => {
   const [viewMode, setViewMode] = useState<"none" | "sqlite" | "kv">("none");
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
   const [jsonModalText, setJsonModalText] = useState<string | null>(null);
 
-  const toastTimerRef = useRef<number | null>(null);
+  const tableFilterInputRef = useRef<HTMLInputElement>(null);
+  const kvFilterInputRef = useRef<HTMLInputElement>(null);
   const openSeqRef = useRef(0);
   const querySeqRef = useRef(0);
   const sqlSeqRef = useRef(0);
@@ -386,16 +261,38 @@ export const StorageInspectorApp: React.FC = () => {
       scanSeqRef.current += 1;
     };
   }, []);
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2200);
-  }, []);
-  useEffect(
-    () => () => {
-      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+
+  // 支持 `Cmd/Ctrl+F` 快捷聚焦当前表格/KV 筛选输入框
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (meta && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+        const target =
+          viewMode === "sqlite" && sqliteTab === "data"
+            ? tableFilterInputRef.current
+            : viewMode === "kv"
+              ? kvFilterInputRef.current
+              : null;
+        if (target) {
+          e.preventDefault();
+          target.focus();
+          target.select();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [viewMode, sqliteTab]);
+
+  const handleCopyError = useCallback(
+    (msg: string) => {
+      void copyText(msg)
+        .then(() => showToast(t.copiedBtn))
+        .catch(() => {});
     },
-    []
+    [showToast, t.copiedBtn]
   );
 
   const onlineDevices = useMemo(
@@ -1030,101 +927,102 @@ export const StorageInspectorApp: React.FC = () => {
   const totalPagesCount = tableResult ? Math.max(1, Math.ceil(tableResult.totalRows / pageSize)) : 1;
   const currentPageNum = Math.floor(pageOffset / pageSize) + 1;
 
-  return (
-    <div className="storage-window">
-      {/* 顶栏（macOS 留出交通灯安全边距并支持窗口拖拽） */}
-      <header
-        className={`storage-topbar ${IS_MAC ? "is-mac" : ""}`}
-        data-tauri-drag-region=""
+  const toolbar = (
+    <>
+      <select
+        className="ij-select mono"
+        style={{ maxWidth: 260 }}
+        aria-label={t.adbToolsDeviceLabel}
+        value={serial}
+        onChange={(e) => {
+          scanSeqRef.current += 1;
+          setSerial(e.target.value);
+          setCatalog(null);
+          setLoadingCatalog(false);
+          setErrorMsg(null);
+        }}
       >
-        <div className="storage-brand" data-tauri-drag-region="">
-          <Database size={15} strokeWidth={1.7} aria-hidden="true" />
-          <span>{t.storageWindowTitle}</span>
-        </div>
-        <span className="storage-readonly-badge">{t.storageReadOnlyBadge}</span>
-        <div style={{ flex: 1 }} data-tauri-drag-region="" />
-        <button type="button" className="ij-btn" onClick={() => void handleOpenLocalFile()}>
-          <FolderOpen size={13} strokeWidth={1.6} aria-hidden="true" />
-          <span>{t.storageOpenLocalBtn}</span>
-        </button>
-      </header>
+        {onlineDevices.length === 0 ? (
+          <option value="">{t.explorerNoOnlineDevice}</option>
+        ) : (
+          onlineDevices.map((d) => (
+            <option key={d.serial} value={d.serial}>
+              {d.model ? `${d.model} (${d.serial})` : d.serial}
+            </option>
+          ))
+        )}
+      </select>
 
-      {/* 设备与包名控制栏 */}
-      <div className="storage-toolbar">
-        <select
-          className="ij-select mono"
-          style={{ maxWidth: 260 }}
-          aria-label={t.adbToolsDeviceLabel}
-          value={serial}
-          onChange={(e) => {
-            scanSeqRef.current += 1;
-            setSerial(e.target.value);
-            setCatalog(null);
-            setLoadingCatalog(false);
-            setErrorMsg(null);
-          }}
-        >
-          {onlineDevices.length === 0 ? (
-            <option value="">{t.explorerNoOnlineDevice}</option>
-          ) : (
-            onlineDevices.map((d) => (
-              <option key={d.serial} value={d.serial}>
-                {d.model ? `${d.model} (${d.serial})` : d.serial}
-              </option>
-            ))
-          )}
-        </select>
+      <StoragePackageCombobox
+        value={packageName}
+        candidates={packageCandidates}
+        placeholder={t.storagePkgPlaceholder}
+        onChange={setPackageName}
+        onSubmit={(pkg) => {
+          if (serial && pkg.trim() && !loadingCatalog) {
+            void handleScanPackage(serial, pkg);
+          }
+        }}
+      />
 
-        <StoragePackageCombobox
-          value={packageName}
-          candidates={packageCandidates}
-          placeholder={t.storagePkgPlaceholder}
-          onChange={setPackageName}
-          onSubmit={(pkg) => {
-            if (serial && pkg.trim() && !loadingCatalog) {
-              void handleScanPackage(serial, pkg);
-            }
-          }}
-        />
+      <button
+        type="button"
+        className="ij-btn primary"
+        disabled={!serial || !packageName.trim() || loadingCatalog}
+        onClick={() => void handleScanPackage()}
+      >
+        <Search size={13} strokeWidth={1.6} aria-hidden="true" />
+        <span>{loadingCatalog ? t.storageLoading : t.storageLoadAppBtn}</span>
+      </button>
 
-        <button
-          type="button"
-          className="ij-btn primary"
-          disabled={!serial || !packageName.trim() || loadingCatalog}
-          onClick={() => void handleScanPackage()}
-        >
-          <Search size={13} strokeWidth={1.6} aria-hidden="true" />
-          <span>{loadingCatalog ? t.storageLoading : t.storageLoadAppBtn}</span>
-        </button>
+      <button
+        type="button"
+        className="ij-btn"
+        disabled={!serial || loadingCatalog}
+        title={t.storageForegroundBtn}
+        onClick={() => void handlePickForegroundApp()}
+      >
+        <Crosshair size={13} strokeWidth={1.6} aria-hidden="true" />
+        <span>{t.storageForegroundBtn}</span>
+      </button>
+    </>
+  );
 
-        <button
-          type="button"
-          className="ij-btn"
-          disabled={!serial || loadingCatalog}
-          title={t.storageForegroundBtn}
-          onClick={() => void handlePickForegroundApp()}
-        >
-          <Crosshair size={13} strokeWidth={1.6} aria-hidden="true" />
-          <span>{t.storageForegroundBtn}</span>
-        </button>
-      </div>
+  const statusLeft = (
+    <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+      {viewMode === "sqlite"
+        ? snapshot?.sourcePath ?? ""
+        : viewMode === "kv"
+          ? kvContent?.sourcePath ?? ""
+          : ""}
+    </span>
+  );
 
-      {errorMsg && (
-        <div className="storage-error-banner" role="alert">
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{errorMsg}</span>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={t.close}
-            onClick={() => setErrorMsg(null)}
-          >
-            <X size={13} aria-hidden="true" />
-          </button>
-        </div>
-      )}
+  const statusRight =
+    viewMode === "sqlite" && activeSqlViewResult
+      ? `${
+          sqliteTab === "sql"
+            ? t.storageRowsCount(activeSqlViewResult.rows.length)
+            : activeSqlViewResult.totalRows > 0
+              ? t.storagePageInfo(
+                  Math.min(pageOffset + 1, activeSqlViewResult.totalRows),
+                  Math.min(
+                    pageOffset + activeSqlViewResult.rows.length,
+                    activeSqlViewResult.totalRows
+                  ),
+                  activeSqlViewResult.totalRows
+                )
+              : t.storageRowsCount(0)
+        } · ${t.storageElapsedMs(activeSqlViewResult.elapsedMs)}${
+          activeSqlViewResult.truncated && sqliteTab === "sql"
+            ? ` · ${t.storageTruncatedHint}`
+            : ""
+        }`
+      : viewMode === "kv" && kvContent
+        ? t.storageRowsCount(filteredKvEntries.length)
+        : "";
 
-      {/* 主体两栏布局 */}
-      <div className="storage-body">
+  const sidebar = (
         <aside className="storage-sidebar">
           {directFiles.length > 0 && (
             <div className="storage-section">
@@ -1346,7 +1244,36 @@ export const StorageInspectorApp: React.FC = () => {
             </div>
           )}
         </aside>
+  );
 
+  return (
+    <>
+      <ToolWindowShell
+        icon={<Database size={15} strokeWidth={1.7} aria-hidden="true" />}
+        title={t.storageWindowTitle}
+        badge={<span className="storage-readonly-badge">{t.storageReadOnlyBadge}</span>}
+        topbarRight={
+          <button type="button" className="ij-btn" onClick={() => void handleOpenLocalFile()}>
+            <FolderOpen size={13} strokeWidth={1.6} aria-hidden="true" />
+            <span>{t.storageOpenLocalBtn}</span>
+          </button>
+        }
+        toolbar={toolbar}
+        errorMsg={errorMsg}
+        onDismissError={() => setErrorMsg(null)}
+        onCopyError={handleCopyError}
+        closeLabel={t.close}
+        copyLabel={t.copyContent}
+        sidebar={sidebar}
+        statusLeft={statusLeft}
+        statusRight={statusRight}
+        toast={toast}
+        dropOverlay={{
+          visible: isDraggingFile,
+          icon: <Database size={28} strokeWidth={1.5} aria-hidden="true" />,
+          label: t.storageDropOverlay,
+        }}
+      >
         {/* 右侧内容工作区 */}
         <main className="storage-main">
           {viewMode === "sqlite" && snapshot ? (
@@ -1420,20 +1347,45 @@ export const StorageInspectorApp: React.FC = () => {
                 <>
                   <div className="storage-subbar">
                     <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                      <input
-                        className="ij-input"
-                        style={{ width: 220 }}
-                        aria-label={t.storageFilterAriaLabel}
-                        placeholder={t.storageFilterPlaceholder}
-                        value={tableFilter}
-                        onChange={(e) => setTableFilter(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                            setPageOffset(0);
-                            setAppliedTableFilter(tableFilter);
-                          }
-                        }}
-                      />
+                      <div className="tw-search-wrap" style={{ width: 230 }}>
+                        <Search size={13} strokeWidth={1.5} className="tw-search-icon" aria-hidden="true" />
+                        <input
+                          ref={tableFilterInputRef}
+                          className="ij-input tw-search-input"
+                          aria-label={t.storageFilterAriaLabel}
+                          placeholder={t.storageFilterPlaceholder}
+                          value={tableFilter}
+                          onChange={(e) => setTableFilter(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                              setPageOffset(0);
+                              setAppliedTableFilter(tableFilter);
+                            } else if (e.key === "Escape" && (tableFilter || appliedTableFilter)) {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setTableFilter("");
+                              setAppliedTableFilter("");
+                              setPageOffset(0);
+                            }
+                          }}
+                        />
+                        {(tableFilter || appliedTableFilter) && (
+                          <button
+                            type="button"
+                            className="tw-search-clear"
+                            title={t.storageClearFilterTip}
+                            aria-label={t.storageClearFilterTip}
+                            onClick={() => {
+                              setTableFilter("");
+                              setAppliedTableFilter("");
+                              setPageOffset(0);
+                              tableFilterInputRef.current?.focus();
+                            }}
+                          >
+                            <X size={12} aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
                       <button
                         type="button"
                         className="ij-btn"
@@ -1446,21 +1398,6 @@ export const StorageInspectorApp: React.FC = () => {
                       >
                         <Search size={12} aria-hidden="true" />
                       </button>
-                      {(tableFilter || appliedTableFilter) && (
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          title={t.storageClearFilterTip}
-                          aria-label={t.storageClearFilterTip}
-                          onClick={() => {
-                            setTableFilter("");
-                            setAppliedTableFilter("");
-                            setPageOffset(0);
-                          }}
-                        >
-                          <X size={12} aria-hidden="true" />
-                        </button>
-                      )}
                     </div>
 
                     <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
@@ -1662,14 +1599,38 @@ export const StorageInspectorApp: React.FC = () => {
                   </span>
                 </div>
                 <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  <input
-                    className="ij-input"
-                    style={{ width: 220 }}
-                    aria-label={t.storageFilterAriaLabel}
-                    placeholder={t.storageKvFilterPlaceholder}
-                    value={kvFilter}
-                    onChange={(e) => setKvFilter(e.target.value)}
-                  />
+                  <div className="tw-search-wrap" style={{ width: 230 }}>
+                    <Search size={13} strokeWidth={1.5} className="tw-search-icon" aria-hidden="true" />
+                    <input
+                      ref={kvFilterInputRef}
+                      className="ij-input tw-search-input"
+                      aria-label={t.storageFilterAriaLabel}
+                      placeholder={t.storageKvFilterPlaceholder}
+                      value={kvFilter}
+                      onChange={(e) => setKvFilter(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape" && kvFilter) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setKvFilter("");
+                        }
+                      }}
+                    />
+                    {kvFilter && (
+                      <button
+                        type="button"
+                        className="tw-search-clear"
+                        title={t.storageClearFilterTip}
+                        aria-label={t.storageClearFilterTip}
+                        onClick={() => {
+                          setKvFilter("");
+                          kvFilterInputRef.current?.focus();
+                        }}
+                      >
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                   <button type="button" className="ij-btn" onClick={() => void handleExportKvJson()}>
                     <Download size={12} aria-hidden="true" />
                     <span>{t.storageExportJson}</span>
@@ -1791,48 +1752,7 @@ export const StorageInspectorApp: React.FC = () => {
             </div>
           )}
         </main>
-      </div>
-
-      {/* 底部状态栏 */}
-      <footer className="storage-statusbar">
-        <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {viewMode === "sqlite"
-            ? snapshot?.sourcePath ?? ""
-            : viewMode === "kv"
-              ? kvContent?.sourcePath ?? ""
-              : ""}
-        </span>
-        <span style={{ whiteSpace: "nowrap" }}>
-          {viewMode === "sqlite" && activeSqlViewResult
-            ? `${
-                sqliteTab === "sql"
-                  ? t.storageRowsCount(activeSqlViewResult.rows.length)
-                  : activeSqlViewResult.totalRows > 0
-                    ? t.storagePageInfo(
-                        Math.min(pageOffset + 1, activeSqlViewResult.totalRows),
-                        Math.min(
-                          pageOffset + activeSqlViewResult.rows.length,
-                          activeSqlViewResult.totalRows
-                        ),
-                        activeSqlViewResult.totalRows
-                      )
-                    : t.storageRowsCount(0)
-              } · ${t.storageElapsedMs(activeSqlViewResult.elapsedMs)}${
-                activeSqlViewResult.truncated && sqliteTab === "sql"
-                  ? ` · ${t.storageTruncatedHint}`
-                  : ""
-              }`
-            : viewMode === "kv" && kvContent
-              ? t.storageRowsCount(filteredKvEntries.length)
-              : ""}
-        </span>
-      </footer>
-
-      {toast && (
-        <div className="storage-toast" role="status">
-          {toast}
-        </div>
-      )}
+      </ToolWindowShell>
 
       {jsonModalText !== null && (
         <JsonViewerModal
@@ -1841,16 +1761,7 @@ export const StorageInspectorApp: React.FC = () => {
           onClose={() => setJsonModalText(null)}
         />
       )}
-
-      {isDraggingFile && (
-        <div className="storage-drop-overlay">
-          <Database size={28} strokeWidth={1.5} aria-hidden="true" />
-          <span>{t.storageDropOverlay}</span>
-        </div>
-      )}
-
-      <GlobalTooltip />
-    </div>
+    </>
   );
 };
 

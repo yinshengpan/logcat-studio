@@ -482,8 +482,8 @@ pub(crate) async fn open_xlog_window_impl(
         tauri::WebviewUrl::App("index.html?window=xlog".into()),
     )
     .title("Decrypt Xlog — Logcat Studio")
-    .inner_size(680.0, 620.0)
-    .min_inner_size(560.0, 480.0)
+    .inner_size(860.0, 600.0)
+    .min_inner_size(680.0, 480.0)
     .visible(false)
     .background_color(bg_color);
 
