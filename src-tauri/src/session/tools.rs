@@ -516,6 +516,7 @@ pub async fn open_in_external_editor(
 
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut async_cmd = Command::from(cmd);
+    crate::restore_host_xdg_env(&mut async_cmd);
     let mut child = async_cmd
         .spawn()
         .map_err(|e| format!("Failed to launch {program}: {e}"))?;

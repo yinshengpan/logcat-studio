@@ -473,6 +473,7 @@ async fn spawn_and_probe(
         cmd.current_dir(dir);
     }
     configure_background_command(&mut cmd);
+    crate::restore_host_xdg_env(&mut cmd);
     let started_at = std::time::Instant::now();
     let mut child = cmd
         .spawn()

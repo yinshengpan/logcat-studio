@@ -191,12 +191,21 @@ pub fn resolve_bundled_adb(resource_dir: Option<&Path>) -> Option<PathBuf> {
         }
     }
 
-    #[cfg(all(debug_assertions, any(target_os = "windows", target_os = "macos")))]
+    #[cfg(all(
+        debug_assertions,
+        any(
+            target_os = "windows",
+            target_os = "macos",
+            all(target_os = "linux", target_arch = "x86_64")
+        )
+    ))]
     {
         let platform_subdir = if cfg!(target_os = "windows") {
             "windows"
-        } else {
+        } else if cfg!(target_os = "macos") {
             "macos"
+        } else {
+            "linux"
         };
         let dev_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("resources")

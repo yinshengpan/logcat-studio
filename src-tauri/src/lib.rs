@@ -52,6 +52,63 @@ fn resolve_portable_data_dir(exe_dir: &std::path::Path) -> Option<std::path::Pat
     }
 }
 
+/// Linux 便携模式启用前保存的原始 `XDG_*` 环境变量快照，供启动外部编辑器 / `scrcpy` 等子进程前还原。
+#[cfg(target_os = "linux")]
+static ORIGINAL_LINUX_XDG_ENV: std::sync::OnceLock<[(&'static str, Option<std::ffi::OsString>); 3]> =
+    std::sync::OnceLock::new();
+
+/// Linux 便携模式环境初始化：Tauri v2 / WebKitGTK 会忽略 `WebviewWindowBuilder::data_directory`，
+/// 因此必须在 `run()` 入口、任何 Tauri/Tokio/GTK 线程启动前的单线程阶段重定向 XDG 数据、配置与缓存目录。
+#[cfg(target_os = "linux")]
+fn init_linux_portable_xdg_dirs() {
+    let Some(data_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+        .and_then(|dir| resolve_portable_data_dir(&dir))
+    else {
+        return;
+    };
+    let share_dir = data_dir.join("share");
+    let config_dir = data_dir.join("config");
+    let cache_dir = data_dir.join("cache");
+    if std::fs::create_dir_all(&share_dir).is_ok()
+        && std::fs::create_dir_all(&config_dir).is_ok()
+        && std::fs::create_dir_all(&cache_dir).is_ok()
+    {
+        let _ = ORIGINAL_LINUX_XDG_ENV.set([
+            ("XDG_DATA_HOME", std::env::var_os("XDG_DATA_HOME")),
+            ("XDG_CONFIG_HOME", std::env::var_os("XDG_CONFIG_HOME")),
+            ("XDG_CACHE_HOME", std::env::var_os("XDG_CACHE_HOME")),
+        ]);
+        // SAFETY: 仅在 `run()` 最开始、任何工作线程与 GTK/GLib 初始化前的单线程阶段调用。
+        unsafe {
+            std::env::set_var("XDG_DATA_HOME", &share_dir);
+            std::env::set_var("XDG_CONFIG_HOME", &config_dir);
+            std::env::set_var("XDG_CACHE_HOME", &cache_dir);
+        }
+    }
+}
+
+/// 在启动外部用户进程（如外部编辑器、`scrcpy`）前还原 Linux 便携模式改写的 `XDG_*` 环境变量。
+/// 非 Linux 或非便携模式下为空操作。
+pub(crate) fn restore_host_xdg_env(cmd: &mut tokio::process::Command) {
+    #[cfg(target_os = "linux")]
+    if let Some(orig) = ORIGINAL_LINUX_XDG_ENV.get() {
+        for (key, val) in orig {
+            match val {
+                Some(v) => {
+                    cmd.env(key, v);
+                }
+                None => {
+                    cmd.env_remove(key);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
+}
+
 /// 同步原生窗口主题（对所有已打开窗口生效，并缓存供新建副窗口冷启复用）。
 #[tauri::command]
 fn set_window_theme(
@@ -145,6 +202,7 @@ async fn open_storage_window(
             .hidden_title(true);
     }
 
+    #[cfg(not(target_os = "linux"))]
     if let Some(data_dir) = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
@@ -204,6 +262,9 @@ fn report_frontend_error(message: String) {
 /// 初始化并启动 Tauri 应用运行时。
 /// 负责挂载系统插件、注册全局会话状态 `AppState`、配置 macOS 原生菜单、启动设备连接监听，并暴露所有 Tauri IPC 命令。
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    init_linux_portable_xdg_dirs();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -242,6 +303,7 @@ pub fn run() {
                     .hidden_title(true);
             }
 
+            #[cfg(not(target_os = "linux"))]
             if let Some(data_dir) = std::env::current_exe()
                 .ok()
                 .and_then(|p| p.parent().map(std::path::Path::to_path_buf))

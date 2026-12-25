@@ -71,15 +71,12 @@ pub async fn save_base64_png(data_url: String, file_path: String) -> Result<(), 
     .map_err(|e| format!("Save PNG task failed: {e}"))?
 }
 
-/// 将纯文本写入系统剪贴板（基于 `arboard`，复用 Windows `ClipboardOccupied` 短退避重试）。
+/// 将纯文本写入系统剪贴板（基于 `arboard`，Linux 复用长生命周期连接，Windows 支持 `ClipboardOccupied` 短退避重试）。
 #[tauri::command]
 pub async fn copy_text_to_clipboard(text: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
-        super::with_host_clipboard_retry(|| {
-            let mut clipboard = arboard::Clipboard::new()?;
-            clipboard.set_text(text.clone())
-        })
-        .map_err(|e| format!("Failed to copy text: {e}"))
+        super::with_host_clipboard(|clipboard| clipboard.set_text(text.clone()))
+            .map_err(|e| format!("Failed to copy text: {e}"))
     })
     .await
     .map_err(|e| format!("Clipboard task failed: {e}"))?
@@ -102,8 +99,7 @@ pub async fn copy_base64_png_to_clipboard(data_url: String) -> Result<(), String
             .map_err(|e| format!("Failed to decode PNG: {e}"))?
             .to_rgba8();
         let raw_bytes = img.into_raw();
-        super::with_host_clipboard_retry(|| {
-            let mut clipboard = arboard::Clipboard::new()?;
+        super::with_host_clipboard(|clipboard| {
             clipboard.set_image(arboard::ImageData {
                 width: w as usize,
                 height: h as usize,

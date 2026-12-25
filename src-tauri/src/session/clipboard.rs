@@ -263,20 +263,64 @@ fn format_chunked_clip_stdin(b64: &str) -> Vec<u8> {
     out
 }
 
-/// 包装宿主系统剪贴板读写，针对 Windows `OpenClipboard` 瞬时占用（`ClipboardOccupied`）做最多 3 次短退避重试。
-pub(super) fn with_host_clipboard_retry<T, F>(mut op: F) -> Result<T, arboard::Error>
+/// 在宿主系统剪贴板上执行读写操作：
+/// - Linux（X11 / Wayland）复用进程级 `arboard::Clipboard` 实例，避免每次写入后立即 `Drop`
+///   导致 selection owner 断开、刚复制的文本或截图瞬间被清空；遇到非内容缺失错误时自动重建连接重试一次。
+/// - Windows / macOS 按次创建并在 Windows `OpenClipboard` 瞬时占用（`ClipboardOccupied`）时做最多 3 次短退避重试。
+pub(super) fn with_host_clipboard<T, F>(mut op: F) -> Result<T, arboard::Error>
 where
-    F: FnMut() -> Result<T, arboard::Error>,
+    F: FnMut(&mut arboard::Clipboard) -> Result<T, arboard::Error>,
 {
-    let mut attempt = 0;
-    loop {
-        match op() {
-            Ok(v) => return Ok(v),
-            Err(arboard::Error::ClipboardOccupied) if attempt < 3 => {
-                attempt += 1;
-                std::thread::sleep(Duration::from_millis(40));
+    #[cfg(target_os = "linux")]
+    {
+        static LINUX_CLIPBOARD: std::sync::LazyLock<
+            std::sync::Mutex<Option<arboard::Clipboard>>,
+        > = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+        let mut guard = LINUX_CLIPBOARD
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cb = match guard.as_mut() {
+            Some(cb) => cb,
+            None => guard.insert(arboard::Clipboard::new()?),
+        };
+        match op(cb) {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                if !matches!(
+                    e,
+                    arboard::Error::ContentNotAvailable | arboard::Error::ClipboardOccupied
+                ) {
+                    // 显示服务重启或连接异常时丢弃旧实例，并立即尝试重建一次
+                    *guard = None;
+                    if let Ok(mut fresh) = arboard::Clipboard::new() {
+                        let retry = op(&mut fresh);
+                        if retry.is_ok()
+                            || matches!(retry, Err(arboard::Error::ContentNotAvailable))
+                        {
+                            *guard = Some(fresh);
+                        }
+                        return retry;
+                    }
+                }
+                Err(e)
             }
-            Err(e) => return Err(e),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut attempt = 0;
+        loop {
+            let res = arboard::Clipboard::new().and_then(|mut cb| op(&mut cb));
+            match res {
+                Ok(v) => return Ok(v),
+                Err(arboard::Error::ClipboardOccupied) if attempt < 3 => {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                Err(e) => return Err(e),
+            }
         }
     }
 }
@@ -405,10 +449,7 @@ pub async fn adb_pull_device_clipboard(
 
     let text_for_host = text.clone();
     tokio::task::spawn_blocking(move || {
-        with_host_clipboard_retry(|| {
-            let mut clipboard = arboard::Clipboard::new()?;
-            clipboard.set_text(text_for_host.clone())
-        })
+        with_host_clipboard(|clipboard| clipboard.set_text(text_for_host.clone()))
         .map_err(|e| format!("Failed to copy text: {e}"))
     })
     .await
@@ -432,10 +473,7 @@ pub async fn adb_push_device_clipboard(
         .ok_or_else(|| "ADB not found".to_string())?;
 
     let text = tokio::task::spawn_blocking(|| {
-        let res = with_host_clipboard_retry(|| {
-            let mut clipboard = arboard::Clipboard::new()?;
-            clipboard.get_text()
-        });
+        let res = with_host_clipboard(|clipboard| clipboard.get_text());
         match res {
             Ok(t) => Ok(t),
             Err(arboard::Error::ContentNotAvailable) => Ok(String::new()),
