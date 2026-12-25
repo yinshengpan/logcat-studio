@@ -63,6 +63,8 @@ export interface DeviceInfo {
   connectionType: string;
   /** 是否为导入的离线 .logcat 文件 */
   isOfflineFile: boolean;
+  /** 离线文件导入时因超出缓冲上限被淘汰的开头行数（未截断时为 undefined） */
+  offlineTruncatedCount?: number;
 }
 
 /** 包名别名映射表（如 mine -> ["com.example.app"]） */
@@ -540,7 +542,14 @@ export type AdbQuickActionKind =
   | "input_text"
   | "input_text_enter"
   | "open_dev_settings"
-  | "launch_app";
+  | "launch_app"
+  | "keyevent";
+
+/** `adb reverse --list` 解析后的单条端口映射规则 */
+export interface AdbReverseRule {
+  remote: string;
+  local: string;
+}
 
 /** ADB 工具箱 - 独立窗口侧边栏分区标识 */
 export type AdbToolsTabId = "apps" | "device" | "actions" | "bugreport";
@@ -719,6 +728,10 @@ export interface KvFileContent {
   format: string;
   detectedSchema: string;
   entries: KvEntry[];
+  /** 是否允许编辑写回（仅明文 SharedPreferences XML 与 Preferences DataStore 为 true） */
+  editable: boolean;
+  /** 只读原因标识（如 `encrypted_shared_prefs` / `proto_wire_readonly`） */
+  readOnlyReason?: string | null;
 }
 
 /** 应用初始默认设置 */

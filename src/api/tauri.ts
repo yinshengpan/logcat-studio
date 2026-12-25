@@ -12,6 +12,7 @@ import type {
   AdbDevToggleKind,
   AdbPackageInfo,
   AdbQuickActionKind,
+  AdbReverseRule,
   AdbToolsWindowLaunch,
   AdbTopActivity,
   AppStorageCatalog,
@@ -24,6 +25,7 @@ import type {
   DeviceInfo,
   DisplayRow,
   FoldRule,
+  KvEntry,
   KvFileContent,
   PackageAliases,
   QueryEvalResult,
@@ -659,6 +661,25 @@ export function adbQuickAction(
   return invoke<string>("adb_quick_action", { serial, kind, value });
 }
 
+/** 查询指定设备当前的 `adb reverse` 端口转发规则列表 */
+export function adbListReverse(serial: string): Promise<AdbReverseRule[]> {
+  return invoke<AdbReverseRule[]>("adb_list_reverse", { serial });
+}
+
+/** 添加 `adb reverse tcp:<remotePort> tcp:<localPort>` 映射并返回最新列表 */
+export function adbAddReverse(
+  serial: string,
+  remotePort: number,
+  localPort: number
+): Promise<AdbReverseRule[]> {
+  return invoke<AdbReverseRule[]>("adb_add_reverse", { serial, remotePort, localPort });
+}
+
+/** 移除单条 `adb reverse` 映射（不传 `remote` 时清空全部），并返回最新列表 */
+export function adbRemoveReverse(serial: string, remote?: string | null): Promise<AdbReverseRule[]> {
+  return invoke<AdbReverseRule[]>("adb_remove_reverse", { serial, remote: remote ?? null });
+}
+
 /** 启动后台 `adb bugreport` 采集任务（返回任务 ID，进度经 `bugreport-progress` 推送） */
 export function adbStartBugreport(serial: string, savePath: string): Promise<string> {
   return invoke<string>("adb_start_bugreport", { serial, savePath });
@@ -869,6 +890,16 @@ export function storageReadKvFile(
   format: StorageKind
 ): Promise<KvFileContent> {
   return invoke<KvFileContent>("storage_read_kv_file", { source, format });
+}
+
+/** 将编辑后的 SharedPreferences XML 或 Preferences DataStore 写回目标文件（设备端自动强停应用） */
+export function storageWriteKvFile(params: {
+  source: StorageOpenSource;
+  format: StorageKind;
+  entries: KvEntry[];
+  restartApp: boolean;
+}): Promise<KvFileContent> {
+  return invoke<KvFileContent>("storage_write_kv_file", params);
 }
 
 /** 导出存储检查器查询结果到 `.csv`（自动加 UTF-8 BOM）或 `.json` 文件 */
