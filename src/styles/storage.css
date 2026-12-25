@@ -403,6 +403,10 @@
   border-left-color: var(--border-error);
 }
 
+.tw-result-card .mono {
+  font-size: var(--tool-mono-font-size, 12px);
+}
+
 .tw-result-title {
   display: inline-flex;
   align-items: center;
@@ -953,7 +957,7 @@
   width: max-content;
   min-width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--tool-mono-font-size, 12px);
 }
 
 .storage-table thead th {
@@ -1050,7 +1054,7 @@
   border: 1px solid var(--border-strong);
   background: var(--bg-input);
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: var(--tool-mono-font-size, 12.5px);
   line-height: 1.5;
   outline: none;
   user-select: text;
@@ -1068,7 +1072,7 @@
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: var(--tool-mono-font-size, 12px);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
@@ -1142,7 +1146,7 @@
   margin: 0;
   padding: 8px 10px;
   overflow: auto;
-  font-size: 12px;
+  font-size: var(--tool-mono-font-size, 12px);
   line-height: 1.5;
   color: var(--text-primary);
   white-space: pre-wrap;

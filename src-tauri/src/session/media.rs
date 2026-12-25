@@ -517,10 +517,11 @@ async fn finalize_device_recording(
 }
 
 const ADB_SYNC_TIMEOUT: Duration = Duration::from_millis(400);
+const ADB_EXIT_CLEANUP_TIMEOUT: Duration = Duration::from_millis(750);
 const ADB_SYNC_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-/// 同步执行无输出的 ADB 命令（仅用于应用退出清理阶段，避免依赖异步运行时），超时后强制终止子进程。
-fn run_adb_sync(adb: &std::path::Path, args: &[&str]) -> bool {
+/// 同步执行无输出的 ADB 命令（带可配置超时，仅用于应用退出清理阶段），超时后强制终止子进程。
+fn run_adb_sync_timeout(adb: &std::path::Path, args: &[&str], timeout: Duration) -> bool {
     let mut cmd = std::process::Command::new(adb);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -535,7 +536,7 @@ fn run_adb_sync(adb: &std::path::Path, args: &[&str]) -> bool {
     let Ok(mut child) = cmd.spawn() else {
         return false;
     };
-    let deadline = std::time::Instant::now() + ADB_SYNC_TIMEOUT;
+    let deadline = std::time::Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
@@ -556,6 +557,12 @@ fn run_adb_sync(adb: &std::path::Path, args: &[&str]) -> bool {
             }
         }
     }
+}
+
+/// 同步执行无输出的 ADB 命令（使用默认 400ms 超时）。
+#[allow(dead_code)]
+fn run_adb_sync(adb: &std::path::Path, args: &[&str]) -> bool {
+    run_adb_sync_timeout(adb, args, ADB_SYNC_TIMEOUT)
 }
 
 fn is_ascii_path(path: &std::path::Path) -> bool {
@@ -674,7 +681,8 @@ pub async fn cleanup_screen_records_async(state: &AppState) {
             locked.push((serial, child, pid, orig, remote_path));
         }
     }
-    // 多台设备并发执行录屏终止、show_touches 还原与远端临时文件清理，适配 RunEvent::Exit 1200ms 退出预算
+    // 多台设备并发执行单次合并 `adb shell` 清理（SIGINT + 还原 show_touches + 短暂等待 + rm -f），
+    // 将单台设备最坏耗时控制在 750ms 内，稳定匹配 RunEvent::Exit 的 1200ms 退出预算。
     let mut join_set = tokio::task::JoinSet::new();
     for (serial, child_opt, pid, orig_opt, remote_path) in locked {
         let adb_clone = adb.clone();
@@ -682,34 +690,32 @@ pub async fn cleanup_screen_records_async(state: &AppState) {
             let mut had_active_child = false;
             if let Some(mut child) = child_opt {
                 had_active_child = true;
-                if let Some(ref adb_path) = adb_clone {
-                    let sig_cmd = build_sigint_shell_cmd(pid);
-                    let _ = run_adb_sync(adb_path, &["-s", &serial, "shell", &sig_cmd]);
-                }
                 let _ = child.start_kill();
             }
-            if let Some(orig) = orig_opt
-                && let Some(ref adb_path) = adb_clone
-            {
-                let _ = run_adb_sync(
-                    adb_path,
-                    &[
-                        "-s",
-                        &serial,
-                        "shell",
-                        "settings",
-                        "put",
-                        "system",
-                        "show_touches",
-                        &orig,
-                    ],
-                );
-            }
             if let Some(ref adb_path) = adb_clone {
+                let mut cmds: Vec<String> = Vec::with_capacity(4);
                 if had_active_child {
-                    std::thread::sleep(Duration::from_millis(300));
+                    cmds.push(format!("({})", build_sigint_shell_cmd(pid)));
                 }
-                let _ = run_adb_sync(adb_path, &["-s", &serial, "shell", "rm", "-f", &remote_path]);
+                if let Some(orig) = orig_opt {
+                    let q_orig = shell_single_quote(&orig);
+                    cmds.push(format!(
+                        "settings put system show_touches {q_orig} 2>/dev/null || true"
+                    ));
+                }
+                if had_active_child {
+                    cmds.push(
+                        "(sleep 0.2 2>/dev/null || usleep 200000 2>/dev/null || true)".to_string(),
+                    );
+                }
+                let q_path = shell_single_quote(&remote_path);
+                cmds.push(format!("rm -f {q_path} 2>/dev/null || true"));
+                let combined = cmds.join("; ");
+                let _ = run_adb_sync_timeout(
+                    adb_path,
+                    &["-s", &serial, "shell", &combined],
+                    ADB_EXIT_CLEANUP_TIMEOUT,
+                );
             }
         });
     }

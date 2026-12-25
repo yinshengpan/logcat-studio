@@ -148,8 +148,12 @@ export const LogRulerCanvas: React.FC<LogRulerCanvasProps> = React.memo(({
       onClick={(e) => {
         if (filteredCount <= 0) return;
         const rect = e.currentTarget.getBoundingClientRect();
+        if (rect.height <= 0) return;
         const ratio = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-        const targetIdx = Math.floor(ratio * filteredCount);
+        const targetIdx = Math.max(
+          0,
+          Math.min(filteredCount - 1, Math.floor(ratio * filteredCount))
+        );
         onJumpToIndex(targetIdx);
       }}
     />

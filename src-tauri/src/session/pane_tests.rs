@@ -892,3 +892,239 @@ fn test_incremental_fold_with_expanded_groups_matches_full_rebuild() {
     let res = assert_matches_full(&mut inc_cache, &store);
     assert_eq!(res.front_evicted, u32::MAX as usize);
 }
+
+/// 回归测试：孤儿实时流回收在面对同键 ABA 替换或存在在途 `begin_stream_bind` 守卫时不得误杀新流。
+#[tokio::test]
+async fn test_prune_orphan_streams_protects_aba_and_inflight_bind() {
+    let state = AppState::new();
+    let key = "live:dev-aba:main".to_string();
+    let store_s1 = Arc::new(Mutex::new(StreamStore::new("dev-aba".into(), false, 1024 * 1024)));
+    state.streams.lock().await.insert(key.clone(), Arc::clone(&store_s1));
+
+    // 1) 存在在途绑定守卫时，即便 pane_caches 尚未写入 stream_key，也不得回收该流
+    {
+        let _guard = state.begin_stream_bind(&key);
+        tools::prune_orphan_live_streams_with_grace(&state, Duration::ZERO).await;
+        assert!(
+            state.streams.lock().await.contains_key(&key),
+            "in-flight binding must protect stream from premature pruning"
+        );
+    }
+
+    // 2) 释放守卫且无窗格引用时，应正常回收 S1
+    tools::prune_orphan_live_streams_with_grace(&state, Duration::ZERO).await;
+    assert!(!state.streams.lock().await.contains_key(&key));
+
+    // 3) 模拟 ABA：将同键换为 S2 并绑定到窗格，验证回收不会误杀 S2
+    let store_s2 = Arc::new(Mutex::new(StreamStore::new("dev-aba".into(), false, 1024 * 1024)));
+    state.streams.lock().await.insert(key.clone(), Arc::clone(&store_s2));
+    let pane = state.get_or_create_pane_cache("p-aba").await;
+    pane.lock().await.stream_key = key.clone();
+    tools::prune_orphan_live_streams_with_grace(&state, Duration::ZERO).await;
+    let remaining = state.streams.lock().await.get(&key).cloned();
+    assert!(remaining.is_some_and(|cur| Arc::ptr_eq(&cur, &store_s2)));
+}
+
+/// 回归测试：`from:HH:MM:SS` / `to:HH:MM:SS` 查询在流中出现次日日志导致本地锚定日期变化时，
+/// 必须触发全量重建并与冷启动全量结果完全一致。
+#[test]
+fn test_time_of_day_anchor_date_change_triggers_rebuild() {
+    let aliases = PackageAliasMap::new();
+    let mut store = StreamStore::new("dev-tod".into(), false, 10 * 1024 * 1024);
+    let mk_at = |ts: i64, msg: &str| LogEntry {
+        id: 0,
+        entry_type: EntryType::Log,
+        timestamp_sec: ts,
+        timestamp_nanos: 0,
+        pid: 1,
+        tid: 1,
+        uid: None,
+        level: LogLevel::Info,
+        tag: "Clock".into(),
+        package_name: "com.demo".into(),
+        process_name: "com.demo".into(),
+        message: msg.into(),
+        is_crash: false,
+        is_stacktrace: false,
+        line_count: 1,
+        buffer: "main".into(),
+    };
+    // 构造本地时间 Day 1 12:00:00 与 Day 2 12:00:00（严格跨 1 天）
+    let day1 = chrono::NaiveDate::from_ymd_opt(2026, 6, 1)
+        .unwrap()
+        .and_hms_opt(12, 0, 0)
+        .unwrap();
+    let day2 = chrono::NaiveDate::from_ymd_opt(2026, 6, 2)
+        .unwrap()
+        .and_hms_opt(12, 0, 0)
+        .unwrap();
+    let ts1 = day1
+        .and_local_timezone(chrono::Local)
+        .earliest()
+        .unwrap()
+        .timestamp();
+    let ts2 = day2
+        .and_local_timezone(chrono::Local)
+        .earliest()
+        .unwrap()
+        .timestamp();
+
+    store.push_entry(mk_at(ts1, "day1 noon"));
+    let mut inc_cache = PaneCache::default();
+    let r1 = evaluate_pane(
+        &mut inc_cache,
+        &store,
+        &aliases,
+        1,
+        ts1 + 10,
+        "s-tod".into(),
+        "from:11:00:00".into(),
+        false,
+        0,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(r1.filtered_count, 1);
+
+    // 追加 Day 2 12:00:00 日志，锚定日期变为 Day 2，Day 1 条目应不再命中 `from:11:00:00`
+    store.push_entry(mk_at(ts2, "day2 noon"));
+    let r2 = evaluate_pane(
+        &mut inc_cache,
+        &store,
+        &aliases,
+        1,
+        ts2 + 10,
+        "s-tod".into(),
+        "from:11:00:00".into(),
+        false,
+        0,
+        None,
+        None,
+        None,
+    );
+    let mut fresh = PaneCache::default();
+    let r_fresh = evaluate_pane(
+        &mut fresh,
+        &store,
+        &aliases,
+        1,
+        ts2 + 10,
+        "s-tod".into(),
+        "from:11:00:00".into(),
+        false,
+        0,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(r2.filtered_count, r_fresh.filtered_count);
+    assert_eq!(r2.filtered_count, 1);
+    assert_eq!(r2.front_evicted, u32::MAX as usize);
+}
+
+/// 回归测试：
+/// 1) 末尾已展开折叠组长度超过 100 行继续追加时，标题行位于 tail 窗口之前，须返回 `u32::MAX` 通知前端刷新标题计数；
+/// 2) 进入暂停快照同帧若叠加 `backfill_version` 变化，不得被 `!entered_snapshot` 吞掉，须返回 `u32::MAX`。
+#[test]
+fn test_expanded_fold_header_before_tail_and_pause_with_backfill_invalidate() {
+    let aliases = PackageAliasMap::new();
+    let mut store = StreamStore::new("dev-edge".into(), false, 10 * 1024 * 1024);
+    let mk = |tag: &str, msg: &str| LogEntry {
+        id: 0,
+        entry_type: EntryType::Log,
+        timestamp_sec: 1_700_000_000,
+        timestamp_nanos: 0,
+        pid: 1,
+        tid: 1,
+        uid: None,
+        level: LogLevel::Info,
+        tag: tag.into(),
+        package_name: "com.demo".into(),
+        process_name: "com.demo".into(),
+        message: msg.into(),
+        is_crash: false,
+        is_stacktrace: false,
+        line_count: 1,
+        buffer: "main".into(),
+    };
+    let rules = vec![FoldRuleInput {
+        id: "f-noise".into(),
+        kind: "tag".into(),
+        pattern: "Noise".into(),
+        enabled: true,
+    }];
+
+    for i in 0..105 {
+        store.push_entry(mk("Noise", &format!("m{i}")));
+    }
+    let mut cache = PaneCache::default();
+    let _ = evaluate_pane(
+        &mut cache,
+        &store,
+        &aliases,
+        1,
+        1_700_000_010,
+        "s-fold".into(),
+        "".into(),
+        false,
+        0,
+        None,
+        Some(rules.clone()),
+        Some(vec![1]),
+    );
+    // 再追加 1 条 Noise：已展开标题行位于 idx 0（< 107 - 100 = 7），超出 tail_entries 覆盖范围
+    store.push_entry(mk("Noise", "m105"));
+    let r_tail = evaluate_pane(
+        &mut cache,
+        &store,
+        &aliases,
+        1,
+        1_700_000_011,
+        "s-fold".into(),
+        "".into(),
+        false,
+        0,
+        None,
+        Some(rules),
+        Some(vec![1]),
+    );
+    assert_eq!(r_tail.front_evicted, u32::MAX as usize);
+    assert_eq!(cache.display_slots[0].folded_count, 106);
+
+    // 进入暂停快照的同时叠加 backfill_version 变化（条数与首行 ID 均不变），仍须返回全量失效哨兵
+    let mut store2 = StreamStore::new("dev-pause".into(), false, 10 * 1024 * 1024);
+    store2.push_entry(mk("App", "a1"));
+    store2.push_entry(mk("App", "a2"));
+    let mut cache2 = PaneCache::default();
+    let _ = evaluate_pane(
+        &mut cache2,
+        &store2,
+        &aliases,
+        1,
+        1_700_000_010,
+        "s-pause".into(),
+        "".into(),
+        false,
+        0,
+        None,
+        None,
+        None,
+    );
+    store2.backfill_version += 1;
+    let r_pause = evaluate_pane(
+        &mut cache2,
+        &store2,
+        &aliases,
+        1,
+        1_700_000_011,
+        "s-pause".into(),
+        "".into(),
+        false,
+        0,
+        Some(2),
+        None,
+        None,
+    );
+    assert_eq!(r_pause.front_evicted, u32::MAX as usize);
+}

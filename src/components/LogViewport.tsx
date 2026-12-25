@@ -251,7 +251,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
 }) => {
   const viewportWrapperRef = useRef<HTMLDivElement>(null);
   const scrollParentRef = useRef<HTMLDivElement>(null);
-  const colHeaderRef = useRef<HTMLDivElement>(null);
+  const colHeaderInnerRef = useRef<HTMLDivElement>(null);
   /** 多行选区的起始锚点行索引与结束行索引（同步维护 ref 以支持高速 Shift+↑/↓ 连按） */
   const [selAnchor, setSelAnchor] = useState<number | null>(null);
   const [selEnd, setSelEnd] = useState<number | null>(null);
@@ -764,12 +764,20 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     }
   };
 
-  // 处理滚动事件：同步表头横向滚动、检测用户上滑暂停/回底恢复自动滚动，并节流广播时间轴锚点
+  // 切换回软换行模式时清空表头横向平移，避免残留旧偏移
+  useEffect(() => {
+    if (formatting.softWrap && colHeaderInnerRef.current) {
+      colHeaderInnerRef.current.style.transform = "";
+    }
+  }, [formatting.softWrap]);
+
+  // 处理滚动事件：使用 translate3d 同步表头横向滚动（突破容器 scrollLeft 上限限制）、检测用户上滑暂停/回底恢复自动滚动，并节流广播时间轴锚点
   const handleScroll = useCallback(() => {
     const el = scrollParentRef.current;
     if (!el) return;
-    if (colHeaderRef.current) {
-      colHeaderRef.current.scrollLeft = el.scrollLeft;
+    if (colHeaderInnerRef.current) {
+      colHeaderInnerRef.current.style.transform =
+        el.scrollLeft > 0 ? `translate3d(${-el.scrollLeft}px, 0, 0)` : "";
     }
     const nearBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 28;
     const inProgrammatic = Date.now() < programmaticScrollUntilRef.current;
@@ -1071,10 +1079,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       {/* 可拖拽调节列宽的吸顶列表头（使用显式 ch 宽度与正文列严格对齐，兼容中文全角表头与任意字号缩放） */}
       {(formatting.showTag || formatting.showPackage) && (
         <div
-          ref={colHeaderRef}
           className="log-col-header mono"
           style={{ fontSize }}
         >
+          <div ref={colHeaderInnerRef} className="log-col-header-inner">
           {formatting.showTimestamp && (
             <span
               className="log-col-header-cell"
@@ -1133,6 +1141,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           <span className="log-col-header-cell" style={{ flex: 1, minWidth: 0 }}>
             <span className="log-col-header-text">{t.colMessage}</span>
           </span>
+          </div>
         </div>
       )}
 
@@ -1326,11 +1335,21 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                         width: "100%",
                         transform: `translateY(${vItem.start}px)`,
                       }}
-                      onClick={() => {
-                        anchorIdxRef.current = vItem.index;
-                        activeIdxRef.current = vItem.index;
-                        setSelAnchor(vItem.index);
-                        setSelEnd(vItem.index);
+                      onClick={(e) => {
+                        const tsMs =
+                          entry.timestampSec * 1000 + entry.timestampNanos / 1_000_000;
+                        if (e.shiftKey && anchorIdxRef.current !== null) {
+                          activeIdxRef.current = vItem.index;
+                          activeTimestampMsRef.current = tsMs;
+                          setSelEnd(vItem.index);
+                        } else {
+                          anchorIdxRef.current = vItem.index;
+                          activeIdxRef.current = vItem.index;
+                          anchorTimestampMsRef.current = tsMs;
+                          activeTimestampMsRef.current = tsMs;
+                          setSelAnchor(vItem.index);
+                          setSelEnd(vItem.index);
+                        }
                         viewportWrapperRef.current?.focus({ preventScroll: true });
                       }}
                     >

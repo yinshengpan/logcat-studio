@@ -36,6 +36,7 @@ import { isRecordableFilterQuery } from "../utils/filterHistory";
 import {
   applyQuickLevelQuery,
   detectActiveQuickLevel,
+  isPackageAliasActive,
   quoteQueryValue,
   setPackageFilterQuery,
   togglePackageAliasQuery,
@@ -471,14 +472,24 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     onScrollToIndex: setScrollToReq,
   });
 
+  const paneRootRef = useRef<HTMLDivElement>(null);
+
   // 消除焦点盲区（R17）：当前窗格处于焦点激活态时，即使焦点已移至底部详情/书签抽屉或顶栏芯片，
-  // 按 toggleBookmark / copySelected 仍响应当前选中日志行（但绝不劫持输入框或原生文本拖选复制）
+  // 按 toggleBookmark / copySelected 仍响应当前选中日志行（但绝不劫持输入框、弹出菜单、其他停靠面板或原生文本拖选复制）
   useEffect(() => {
     if (!isFocused) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-      if (document.querySelector('[aria-modal="true"]')) return;
+      if (document.querySelector('[aria-modal="true"], [role="menu"], [role="listbox"]')) return;
       const target = e.target;
+      if (
+        target instanceof Node &&
+        target !== document.body &&
+        target !== document.documentElement &&
+        !paneRootRef.current?.contains(target)
+      ) {
+        return;
+      }
       if (
         target instanceof HTMLElement &&
         (target.tagName === "INPUT" ||
@@ -1130,16 +1141,23 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
   const activeQuickLevel = useMemo(() => detectActiveQuickLevel(pane.query), [pane.query]);
 
-  // 检测当前查询语句中激活的包名别名，用于高亮顶部快捷别名芯片（转义正则特殊字符防崩溃）
+  // 检测当前查询语句中激活的包名别名，用于高亮顶部快捷别名芯片（复用引号与括号边界感知的词法匹配）
   const activeAliasInQuery = useMemo(() => {
     for (const key of Object.keys(aliases)) {
-      const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      if (new RegExp(`(^|\\s)package:${escaped}(\\s|$)`, "i").test(pane.query)) {
+      if (isPackageAliasActive(pane.query, key)) {
         return key;
       }
     }
     return null;
   }, [pane.query, aliases]);
+
+  const handleClearViewOnly = useCallback(() => {
+    void handleClear(false);
+  }, [handleClear]);
+
+  const handleClearDeviceBuffer = useCallback(() => {
+    void handleClear(true);
+  }, [handleClear]);
 
   /** 点击快捷别名芯片：若已存在则移除；否则互斥替换掉所有既有正向 `package:` / `pkg:` 并在开头插入 `package:<alias>` */
   const toggleQuickAlias = (aliasKey: string) => {
@@ -1153,6 +1171,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
   return (
     <div
+      ref={paneRootRef}
       className={`logcat-pane ${canCloseSplit ? "split-pane" : ""} ${isFocused ? "focused-pane" : ""}`}
       onMouseDown={onFocus}
     >
@@ -2149,8 +2168,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             onUpdateQuery={handleViewportUpdateQuery}
             onBindPackageToAlias={onBindPackageToAlias}
             onAddFoldRule={onAddFoldRule}
-            onClearViewOnly={() => void handleClear(false)}
-            onClearDeviceBuffer={() => void handleClear(true)}
+            onClearViewOnly={handleClearViewOnly}
+            onClearDeviceBuffer={handleClearDeviceBuffer}
             onOpenStorageForPackage={handleOpenStorageForPackage}
             actionsRef={viewportActionsRef}
             onOpenJsonModal={onOpenJsonModal}

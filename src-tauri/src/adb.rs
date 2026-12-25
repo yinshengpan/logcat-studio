@@ -831,26 +831,28 @@ async fn fetch_device_props(adb_path: &Path, serial: &str) -> (String, String, O
     (model, release, sdk)
 }
 
-/// 解析 `ps -A -o PID,NAME` 或无参 `ps` 输出为 `PID -> 进程名` 映射。
+/// 解析 `ps -A -o PID,NAME` 或无参 `ps`（含 Android < API 26 的 8/9 列 `toolbox ps`）输出为 `PID -> 进程名` 映射。
 fn parse_process_map_output(out: &str) -> HashMap<u32, String> {
     let mut map = HashMap::new();
     for line in out.lines() {
         let cols: Vec<&str> = line.split_whitespace().collect();
-        // 优先识别标准 9 列 `ps` 格式（USER PID PPID ... NAME），避免纯数字 UID 被误判为 PID
-        if cols.len() >= 9
-            && let Ok(pid) = cols[1].parse::<u32>()
+        // 精确识别 `ps -A -o PID,NAME` 的 2 列输出
+        if cols.len() == 2
+            && let Ok(pid) = cols[0].parse::<u32>()
         {
-            let name = normalize_proc_name(cols.last().copied().unwrap_or(""));
+            let name = normalize_proc_name(cols[1]);
             if !name.is_empty() {
                 map.insert(pid, name);
             }
             continue;
         }
-        if cols.len() >= 2
-            && cols.len() < 9
-            && let Ok(pid) = cols[0].parse::<u32>()
+        // 兼容 8/9+ 列经典 `ps`（`USER PID PPID VSIZE RSS WCHAN [PC] [S] NAME`）：
+        // 校验 `cols[1]`（PID）与 `cols[2]`（PPID）均为无符号整数，避免将纯数字 UID（cols[0]）误判为 PID
+        if cols.len() >= 7
+            && let Ok(pid) = cols[1].parse::<u32>()
+            && cols[2].parse::<u32>().is_ok()
         {
-            let name = normalize_proc_name(cols[1]);
+            let name = normalize_proc_name(cols.last().copied().unwrap_or(""));
             if !name.is_empty() {
                 map.insert(pid, name);
             }
@@ -1541,5 +1543,16 @@ u0_a45    5678   890 123456 45678  0        0 S        com.other.app
         let modern = "  PID NAME\n 1234 com.modern.app\n";
         let map2 = parse_process_map_output(modern);
         assert_eq!(map2.get(&1234).map(String::as_str), Some("com.modern.app"));
+
+        // Android < API 26 8 列 toolbox ps（无 PC 列），同时包含 u0_a45 与纯数字 UID
+        let toolbox8 = "\
+USER     PID   PPID  VSIZE  RSS     WCHAN    PC         NAME
+u0_a45   3210  880   123456 45678   00000000 S          com.legacy.app
+10123    3211  880   123456 45678   00000000 S          com.numeric.uid
+";
+        let map3 = parse_process_map_output(toolbox8);
+        assert_eq!(map3.get(&3210).map(String::as_str), Some("com.legacy.app"));
+        assert_eq!(map3.get(&3211).map(String::as_str), Some("com.numeric.uid"));
+        assert!(!map3.contains_key(&10123));
     }
 }

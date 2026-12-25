@@ -516,6 +516,8 @@ pub struct PaneCache {
     pub compiled: Option<CompiledQuery>,
     pub query_error: Option<String>,
     pub last_age_eval_sec: i64,
+    /// `TimeBound::TimeOfDay`（`from:HH:MM:SS` / `to:HH:MM:SS`）求值时使用的本地锚定日期，跨午夜或设备日期变化时触发全量重建。
+    pub time_anchor_date: Option<chrono::NaiveDate>,
     pub matched_ids: VecDeque<u64>,
     pub display_slots: VecDeque<DisplaySlot>,
     pub fold_sig: u64,
@@ -539,6 +541,7 @@ impl Default for PaneCache {
             compiled: None,
             query_error: None,
             last_age_eval_sec: 0,
+            time_anchor_date: None,
             matched_ids: VecDeque::new(),
             display_slots: VecDeque::new(),
             fold_sig: 0,
@@ -610,6 +613,10 @@ pub struct AppState {
     /// 已部署剪贴板 DEX 桥接器的设备集合：`(adb_path, serial)`（叶子锁，严禁跨 `.await` 持锁）
     pub clip_bridge_deployed: Mutex<HashSet<(PathBuf, String)>>,
     pub streams: Mutex<HashMap<String, Arc<Mutex<StreamStore>>>>,
+    /// 正在 `sync_pane_query` 中绑定至窗格的在途流引用计数（叶子同步锁，严禁跨 `.await` 持锁；防绑定与孤儿流回收 TOCTOU）。
+    pub in_flight_stream_bindings: std::sync::Mutex<HashMap<String, usize>>,
+    /// 单调递增的流绑定完成代次：每次窗格完成流绑定释放守卫前递增，供孤儿流回收二次校验是否并发落盘。
+    pub stream_bind_epoch: std::sync::atomic::AtomicU64,
     pub offline_devices: Mutex<Vec<DeviceInfo>>,
     pub offline_counter: Mutex<u64>,
     pub pane_caches: Mutex<HashMap<String, Arc<Mutex<PaneCache>>>>,
@@ -634,6 +641,33 @@ pub struct AppState {
     pub shutdown_tx: watch::Sender<bool>,
 }
 
+/// 在途窗格流绑定 RAII 守卫：离开作用域时先递增 `stream_bind_epoch` 再递减在途计数，
+/// 确保孤儿流回收既能拦住在途绑定，又能在绑定落盘后通过代次变化重试确认而不误杀新绑定流。
+pub(super) struct StreamBindGuard<'a> {
+    state: &'a AppState,
+    stream_key: String,
+}
+
+impl Drop for StreamBindGuard<'_> {
+    fn drop(&mut self) {
+        self.state
+            .stream_bind_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        let mut map = self
+            .state
+            .in_flight_stream_bindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(cnt) = map.get_mut(&self.stream_key) {
+            if *cnt <= 1 {
+                map.remove(&self.stream_key);
+            } else {
+                *cnt -= 1;
+            }
+        }
+    }
+}
+
 impl AppState {
     /// 初始化默认全局应用状态（默认缓冲上限 20 MB，预置空的 `mine` 包别名）。
     pub fn new() -> Self {
@@ -654,6 +688,8 @@ impl AppState {
             shell_t_cache: Mutex::new(HashMap::new()),
             clip_bridge_deployed: Mutex::new(HashSet::new()),
             streams: Mutex::new(HashMap::new()),
+            in_flight_stream_bindings: std::sync::Mutex::new(HashMap::new()),
+            stream_bind_epoch: std::sync::atomic::AtomicU64::new(0),
             offline_devices: Mutex::new(Vec::new()),
             offline_counter: Mutex::new(1),
             pane_caches: Mutex::new(HashMap::new()),
@@ -692,6 +728,21 @@ impl AppState {
             .iter()
             .map(|(k, v)| (k.clone(), Arc::clone(v)))
             .collect()
+    }
+
+    /// 登记一次在途窗格流绑定，返回 RAII 守卫；在守卫释放前孤儿流回收不会误杀对应 `stream_key`。
+    pub(super) fn begin_stream_bind(&self, stream_key: &str) -> StreamBindGuard<'_> {
+        {
+            let mut map = self
+                .in_flight_stream_bindings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *map.entry(stream_key.to_string()).or_insert(0) += 1;
+        }
+        StreamBindGuard {
+            state: self,
+            stream_key: stream_key.to_string(),
+        }
     }
 
     /// 清除已缓存的 ADB 解析结果与设备属性退避缓存（在持有写锁期间递增代次并清空，消除并发 TOCTOU 竞态）。

@@ -432,40 +432,76 @@ fn copy_local_sqlite_to_temp(
     Ok((dst_db, file_size, has_wal, wal_size))
 }
 
-/// 轻量探测远端 `.db` 与 `-wal` 的 `(size, mtime)` 指纹，用于检测高频写入/checkpoint 引起的跨命令撕裂拉取；
+/// 轻量探测远端 `.db`、`-wal` 与 `-journal` 的 `(size, mtime)` 指纹，用于检测高频写入/checkpoint 引起的跨命令撕裂拉取；
+/// 支持多用户 `run-as --user <uid> <pkg>`，且当 `run-as` 在 Root 设备或非 debuggable 包上失败时自动回退直接 `stat`；
 /// 若设备端 `stat` 不可用或执行超时，静默返回 `None` 不阻断主流程。
 async fn probe_remote_sqlite_fingerprint(
     state: &AppState,
     serial: &str,
     remote_db: &str,
     remote_wal: &str,
+    remote_journal: &str,
     run_as_pkg: Option<&str>,
 ) -> Option<String> {
     let adb = state.get_adb_path().await?;
     let q_db = shell_single_quote(remote_db);
     let q_wal = shell_single_quote(remote_wal);
+    let q_journal = shell_single_quote(remote_journal);
     let inner = format!(
-        "stat -c '%s:%Y' {q_db} 2>/dev/null || echo -; stat -c '%s:%Y' {q_wal} 2>/dev/null || echo -"
+        "stat -c '%s:%Y' {q_db} 2>/dev/null || echo -; stat -c '%s:%Y' {q_wal} 2>/dev/null || echo -; stat -c '%s:%Y' {q_journal} 2>/dev/null || echo -"
     );
-    let shell_cmd = match run_as_pkg {
-        Some(pkg) if is_valid_package_name(pkg) => {
-            format!("run-as {pkg} sh -c {}", shell_single_quote(&inner))
+    let inferred = super::device_explorer::infer_run_as_target(remote_db);
+    let run_as_prefix = match run_as_pkg.filter(|p| is_valid_package_name(p)) {
+        Some(pkg) => {
+            let uid = inferred
+                .as_ref()
+                .filter(|t| t.package == pkg)
+                .and_then(|t| t.user_id.as_deref());
+            Some(match uid {
+                Some(u) => format!("run-as --user {u} {pkg}"),
+                None => format!("run-as {pkg}"),
+            })
         }
-        _ => inner,
+        None => inferred.map(|t| match t.user_id.as_deref() {
+            Some(u) => format!("run-as --user {u} {}", t.package),
+            None => format!("run-as {}", t.package),
+        }),
     };
-    let out = run_adb_capture_timeout(
-        &adb,
-        &["-s", serial, "shell", &shell_cmd],
-        Duration::from_secs(3),
-    )
-    .await
-    .ok()?;
-    let trimmed = out.trim();
-    if trimmed.is_empty() || trimmed.contains("stat: not found") || trimmed.contains("inaccessible") {
-        None
-    } else {
+    let is_valid_fp = |out: &str| -> Option<String> {
+        let trimmed = out.trim();
+        if trimmed.is_empty()
+            || trimmed.contains("stat: not found")
+            || trimmed.contains("inaccessible")
+            || trimmed.contains("not debuggable")
+            || trimmed.contains("is unknown")
+            || trimmed.contains("Permission denied")
+        {
+            return None;
+        }
+        let lines: Vec<&str> = trimmed.lines().map(str::trim).collect();
+        // 至少主库首行须给出有效 `<size>:<mtime>`，否则说明 stat 不可用或无权限
+        if lines.first().copied().is_none_or(|l| l.is_empty() || l == "-" || !l.contains(':')) {
+            return None;
+        }
         Some(trimmed.to_string())
+    };
+    if let Some(prefix) = run_as_prefix {
+        let shell_cmd = format!("{prefix} sh -c {}", shell_single_quote(&inner));
+        if let Ok(out) = run_adb_capture_timeout(
+            &adb,
+            &["-s", serial, "shell", &shell_cmd],
+            Duration::from_secs(3),
+        )
+        .await
+            && let Some(fp) = is_valid_fp(&out)
+        {
+            return Some(fp);
+        }
     }
+    let out = run_adb_capture_timeout(&adb, &["-s", serial, "shell", &inner], Duration::from_secs(3))
+        .await
+        .ok()?;
+    is_valid_fp(&out)
 }
 
 /// 返回当前进程专属的应用存储检查器临时根目录（纯本地快照走系统私有临时目录，不落入 Windows 公共 ASCII 目录）。
@@ -581,6 +617,7 @@ pub async fn storage_open_sqlite(
                         &serial,
                         &remote_path,
                         &remote_wal,
+                        &remote_journal,
                         run_as_pkg.as_deref(),
                     )
                     .await
@@ -649,7 +686,7 @@ pub async fn storage_open_sqlite(
                         ));
                     }
                 };
-                // 活跃写入检测：若拉取前后 `.db` / `-wal` 大小或修改时间发生变化，主动重试一次防范 WAL salt 撕裂读
+                // 活跃写入检测：若拉取前后 `.db` / `-wal` / `-journal` 大小或修改时间发生变化，主动重试一次防范撕裂读
                 if attempt == 0
                     && let Some(ref fp_before) = before_fp
                     && let Some(fp_after) = probe_remote_sqlite_fingerprint(
@@ -657,6 +694,7 @@ pub async fn storage_open_sqlite(
                         &serial,
                         &remote_path,
                         &remote_wal,
+                        &remote_journal,
                         run_as_pkg.as_deref(),
                     )
                     .await
@@ -1174,15 +1212,24 @@ pub async fn storage_write_kv_file(
             .await
             .map_err(|e| format!("KV precheck task failed: {e}"))??;
 
-            // 2. 写入前强停目标应用（失败必须阻断写入，防止内存缓存立刻刷盘覆盖结果）
+            // 2. 写入前强停目标应用（失败必须阻断写入，防止内存缓存立刻刷盘覆盖结果；多用户/工作资料精确携带 `--user`）
             if let Some(ref p) = pkg {
-                run_adb_capture_timeout(
-                    &adb,
-                    &["-s", &serial, "shell", "am", "force-stop", p],
-                    Duration::from_secs(10),
-                )
-                .await
-                .map_err(|e| format!("Failed to force-stop {p} before saving: {e}"))?;
+                let stop_res = if let Some(ref uid) = non_default_user {
+                    run_adb_capture_timeout(
+                        &adb,
+                        &["-s", &serial, "shell", "am", "force-stop", "--user", uid, p],
+                        Duration::from_secs(10),
+                    )
+                    .await
+                } else {
+                    run_adb_capture_timeout(
+                        &adb,
+                        &["-s", &serial, "shell", "am", "force-stop", p],
+                        Duration::from_secs(10),
+                    )
+                    .await
+                };
+                stop_res.map_err(|e| format!("Failed to force-stop {p} before saving: {e}"))?;
             }
 
             // 3. 强停后再次拉取最新原文件，确保拿取退出刷盘后的最终加密态与 DataStore 原始 `bytes`

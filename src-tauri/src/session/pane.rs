@@ -107,24 +107,43 @@ fn run_cpu_bound<R, F: FnOnce() -> R>(f: F) -> R {
     }
 }
 
-/// 供高耗时全量求值脱离 `StreamStore` 互斥锁使用的轻量化只读快照（仅克隆 `Arc<LogEntry>` 指针）。
+/// 供高耗时全量求值脱离 `StreamStore` 互斥锁使用的轻量化只读快照（仅克隆 `Arc<LogEntry>` 指针；
+/// 暂停态复用既有 `PauseSnapshot` 时仅采集轻量元信息，避免无谓克隆整段条目队列）。
 struct EvalStoreSnapshot {
     entries: Vec<Arc<LogEntry>>,
+    total_buffered_meta: usize,
+    first_id_meta: Option<u64>,
     total_bytes: usize,
     backfill_version: u64,
 }
 
 impl EvalStoreSnapshot {
     fn from_store(store: &StreamStore) -> Self {
+        let entries: Vec<Arc<LogEntry>> = store.entries.iter().map(Arc::clone).collect();
+        let total_buffered_meta = entries.len();
+        let first_id_meta = entries.first().map(|e| e.id);
         Self {
-            entries: store.entries.iter().map(Arc::clone).collect(),
+            entries,
+            total_buffered_meta,
+            first_id_meta,
+            total_bytes: store.total_bytes,
+            backfill_version: store.backfill_version,
+        }
+    }
+
+    /// 仅复制缓冲统计元数据（供已处于暂停快照且可复用的重算路径，零条目克隆）。
+    fn metadata_only(store: &StreamStore) -> Self {
+        Self {
+            entries: Vec::new(),
+            total_buffered_meta: store.entries.len(),
+            first_id_meta: store.entries.front().map(|e| e.id),
             total_bytes: store.total_bytes,
             backfill_version: store.backfill_version,
         }
     }
 
     fn front_id(&self) -> Option<u64> {
-        self.entries.first().map(|e| e.id)
+        self.entries.first().map(|e| e.id).or(self.first_id_meta)
     }
 
     fn get_by_id(&self, id: u64) -> Option<&LogEntry> {
@@ -209,7 +228,7 @@ impl<'a> LogSource<'a> {
         match self {
             Self::Live(s) => s.entries.len(),
             Self::Snapshot(s) => s.entries.len(),
-            Self::EvalSnapshot(s) => s.entries.len(),
+            Self::EvalSnapshot(s) => s.total_buffered_meta,
         }
     }
 
@@ -348,8 +367,10 @@ pub async fn sync_pane_query(
     fold_rules: Option<Vec<FoldRuleInput>>,
     expanded_fold_ids: Option<Vec<u64>>,
 ) -> Result<QueryEvalResult, String> {
+    let _bind_guard = state.begin_stream_bind(&stream_key);
     let store_opt = state.streams.lock().await.get(&stream_key).cloned();
     let Some(store_arc) = store_opt else {
+        drop(_bind_guard);
         if detach_pane_cache_on_missing_stream(&state, &pane_id, &stream_key).await {
             prune_orphan_live_streams(&state).await;
         }
@@ -388,12 +409,40 @@ pub async fn sync_pane_query(
         // 仅计算一次折叠签名并传入 evaluate_pane_with_sig，避免重复克隆、排序与哈希
         let fold_sig = compute_fold_sig(fold_rules.as_deref(), expanded_fold_ids.as_deref());
         let fold_rules_changed = !cache.folds_initialized || cache.fold_sig != fold_sig;
-        let age_reeval_due = cache.last_age_eval_sec != now_sec
+        let can_reuse_paused = max_entry_id.is_some_and(|max_id| {
+            cache.paused_snapshot.as_ref().is_some_and(|s| {
+                s.stream_key == stream_key
+                    && s.max_entry_id == max_id
+                    && s.min_entry_id <= min_entry_id
+            })
+        });
+        // 暂停态 `age:` 基准时间锚定在快照抓取时刻，不应随实时钟每秒触发重算或全量克隆
+        let age_reeval_due = max_entry_id.is_none()
+            && cache.last_age_eval_sec != now_sec
             && cache.compiled.as_ref().is_some_and(|c| c.has_age_filter);
-        let scan_len = cache
-            .paused_snapshot
+        let time_anchor_changed = cache
+            .compiled
             .as_ref()
-            .map_or(store.entries.len(), |s| s.entries.len());
+            .is_some_and(|c| c.has_time_of_day_filter)
+            && {
+                let latest_date = if can_reuse_paused {
+                    cache
+                        .paused_snapshot
+                        .as_deref()
+                        .and_then(|s| LogSource::Snapshot(s).latest_valid_local_date())
+                } else {
+                    LogSource::Live(&store).latest_valid_local_date()
+                };
+                cache.time_anchor_date != latest_date
+            };
+        let scan_len = if can_reuse_paused {
+            cache
+                .paused_snapshot
+                .as_ref()
+                .map_or(0, |s| s.entries.len())
+        } else {
+            store.entries.len()
+        };
         let likely_full_rebuild = scan_len >= HEAVY_SCAN_THRESHOLD
             && (cache.stream_key != stream_key
                 || cache.query_str != query
@@ -401,13 +450,18 @@ pub async fn sync_pane_query(
                 || cache.min_entry_id != min_entry_id
                 || cache.max_entry_id != max_entry_id
                 || cache.aliases_version != aliases_ver
-                || (max_entry_id.is_none() && cache.backfill_version != store.backfill_version)
+                || (!can_reuse_paused && cache.backfill_version != store.backfill_version)
                 || fold_rules_changed
-                || age_reeval_due);
+                || age_reeval_due
+                || time_anchor_changed);
         let res = if likely_full_rebuild {
-            // 大缓冲全量重算前先做廉价 `Arc` 指针快照并立即释放 `StreamStore` 锁，
+            // 大缓冲全量重算前先做廉价 `Arc` 指针快照（暂停态复用快照时仅采集元信息）并立即释放 `StreamStore` 锁，
             // 避免阻塞后台实时日志入队（commit_batch）与同流其他分屏读取。
-            let eval_snap = EvalStoreSnapshot::from_store(&store);
+            let eval_snap = if can_reuse_paused {
+                EvalStoreSnapshot::metadata_only(&store)
+            } else {
+                EvalStoreSnapshot::from_store(&store)
+            };
             drop(store);
             run_cpu_bound(|| {
                 evaluate_pane_with_source(
@@ -445,6 +499,7 @@ pub async fn sync_pane_query(
         };
         (res, should_prune)
     };
+    drop(_bind_guard);
 
     if should_prune {
         prune_orphan_live_streams(&state).await;
@@ -561,21 +616,37 @@ fn evaluate_pane_with_source(
         Some(s) => LogSource::Snapshot(s),
         None => base_source,
     };
-    // 暂停期间忽略实时流的 PID 回填版本号变化，避免无谓重建冻结快照
-    let effective_backfill = if active_snapshot.is_some() {
+    // 已处于暂停快照期间忽略实时流后续 PID 回填版本号变化，避免无谓重建冻结快照；
+    // 刚进入暂停快照的当帧仍核对一次回填版本号，确保进入暂停瞬间携带并发回填变化时触发前端清缓存。
+    let effective_backfill = if active_snapshot.is_some() && !entered_snapshot {
         cache.backfill_version
     } else {
         base_source.backfill_version()
     };
 
-    // 任一影响过滤语义或底层数据的版本/参数发生变化时，必须清空缓存执行全量重建
-    let needs_full_rebuild = cache.stream_key != stream_key
+    // 若已编译查询包含纯当日时间（`from:HH:MM:SS` / `to:HH:MM:SS`），检测最新日志本地日期是否变化（跨午夜或设备改时），
+    // 锚定日期变化时必须触发全量重算以保证增量结果与冷启动全量结果一致。
+    let existing_has_tod = cache
+        .compiled
+        .as_ref()
+        .is_some_and(|c| c.has_time_of_day_filter);
+    let pre_time_anchor = if existing_has_tod {
+        source.latest_valid_local_date()
+    } else {
+        None
+    };
+    let time_anchor_changed = existing_has_tod && cache.time_anchor_date != pre_time_anchor;
+
+    // 区分“内容语义变化触发的重建”与“仅进入暂停快照（max_entry_id 变化）”：
+    // 若进入暂停快照的同时叠加了查询/别名/回填/时间锚点变化，仍须向前端返回全量失效哨兵。
+    let content_rebuilt = cache.stream_key != stream_key
         || cache.query_str != query
         || cache.case_sensitive != case_sensitive
         || cache.min_entry_id != min_entry_id
-        || cache.max_entry_id != max_entry_id
         || cache.aliases_version != aliases_ver
-        || cache.backfill_version != effective_backfill;
+        || cache.backfill_version != effective_backfill
+        || time_anchor_changed;
+    let needs_full_rebuild = content_rebuilt || cache.max_entry_id != max_entry_id;
 
     if needs_full_rebuild {
         cache.stream_key = stream_key;
@@ -628,6 +699,9 @@ fn evaluate_pane_with_source(
         .as_ref()
         .filter(|c| c.has_time_of_day_filter)
         .and_then(|_| source.latest_valid_local_date());
+    if needs_full_rebuild {
+        cache.time_anchor_date = time_anchor_date;
+    }
 
     // 对含 `age:` 的查询每秒最多执行一次增量重算，避免同一秒内重复全量或重编译查询
     let mut age_full_invalidate = false;
@@ -728,6 +802,7 @@ fn evaluate_pane_with_source(
     };
 
     let mut fallback_full_slots = false;
+    let mut mutated_expanded_header_idx: Option<usize> = None;
     if compiled_folds.is_empty() {
         // 未启用折叠规则时，display_slots 与 matched_ids 保持 1:1 映射，可直接走头部裁剪 + 尾部追加的增量路径
         let can_incremental = !slots_dirty
@@ -853,6 +928,10 @@ fn evaluate_pane_with_source(
                         && hdr.folded_label.as_deref() == Some(label)
                     {
                         hdr.folded_count += 1;
+                        mutated_expanded_header_idx = Some(
+                            mutated_expanded_header_idx
+                                .map_or(hdr_idx, |prev| prev.min(hdr_idx)),
+                        );
                         cache.display_slots.push_back(DisplaySlot {
                             entry_id: eid,
                             folded_count: 1,
@@ -894,6 +973,10 @@ fn evaluate_pane_with_source(
                                     && slot.folded_count == members_after
                                 {
                                     cache.display_slots[idx].folded_count += 1;
+                                    mutated_expanded_header_idx = Some(
+                                        mutated_expanded_header_idx
+                                            .map_or(idx, |prev| prev.min(idx)),
+                                    );
                                     cache.display_slots.push_back(DisplaySlot {
                                         entry_id: eid,
                                         folded_count: 1,
@@ -1023,11 +1106,15 @@ fn evaluate_pane_with_source(
     let new_first_slot_id = cache.display_slots.front().map(|s| s.entry_id);
     let entered_snapshot_changed = entered_snapshot
         && (prev_first_slot_id != new_first_slot_id || prev_slots_len != cache.display_slots.len());
+    // 若增量路径修改了位于末尾 100 行随路窗口之前的已展开折叠组标题计数，前端无法靠 tail_entries 自动覆盖，须全量失效
+    let mutated_header_before_tail = mutated_expanded_header_idx
+        .is_some_and(|hdr_idx| hdr_idx < cache.display_slots.len().saturating_sub(100));
     let front_evicted = if age_full_invalidate
         || fallback_full_slots
         || exited_snapshot
         || entered_snapshot_changed
-        || (needs_full_rebuild && !entered_snapshot && prev_slots_len > 0)
+        || mutated_header_before_tail
+        || ((content_rebuilt || (needs_full_rebuild && !entered_snapshot)) && prev_slots_len > 0)
     {
         u32::MAX as usize
     } else if compiled_folds.is_empty() {
@@ -1682,7 +1769,7 @@ fn count_pane_crashes(cache: &PaneCache, source: LogSource<'_>) -> usize {
     let mut last_pkg: &str = "";
 
     for slot in &cache.display_slots {
-        if slot.folded_label.is_some() {
+        if slot.folded_label.is_some() || slot.level_flags & SLOT_FLAG_CRASH == 0 {
             continue;
         }
         if let Some(entry) = source.get_by_id(slot.entry_id)

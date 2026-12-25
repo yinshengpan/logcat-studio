@@ -327,7 +327,18 @@ pub async fn clear_stream_buffer(
     // 仅针对非离线实时流执行硬件清屏与跨分屏广播，避免误清离线导入文件共享缓冲
     let is_hard_live_clear = clear_device && !is_offline && !serial.starts_with("offline://");
     if is_hard_live_clear && let Some(adb) = state.get_adb_path().await {
-        let _ = run_adb_capture(&adb, &["-s", &serial, "logcat", "-c"]).await;
+        // 显式携带该流订阅的全部 `-b <buffer>`（如 radio / events），避免仅清默认缓冲遗漏扩展缓冲
+        let buffers = parse_live_stream_key(&stream_key)
+            .map(|(_, b)| b)
+            .unwrap_or_default();
+        let mut clear_args: Vec<&str> = Vec::with_capacity(4 + buffers.len() * 2);
+        clear_args.extend_from_slice(&["-s", &serial, "logcat"]);
+        for b in &buffers {
+            clear_args.push("-b");
+            clear_args.push(b.as_str());
+        }
+        clear_args.push("-c");
+        let _ = run_adb_capture(&adb, &clear_args).await;
         // 短暂让步，待 `spawn_logcat_reader` 管道与 BufReader 中在途旧日志落库后再一次性清内存
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
@@ -347,14 +358,24 @@ pub async fn clear_stream_buffer(
     )
     .await;
     if is_hard_live_clear {
+        // 回读最新缓冲状态再广播 `stream-updated`，避免并发 `commit_batch` 已写入新日志时被陈旧的 `0` 覆盖
+        let (total_buffered, buffer_bytes, latest_entry_id, first_entry_id) = {
+            let guard = store_arc.lock().await;
+            (
+                guard.entries.len(),
+                guard.total_bytes,
+                guard.next_id.saturating_sub(1),
+                guard.entries.front().map(|e| e.id).unwrap_or(0),
+            )
+        };
         let _ = app.emit(
             "stream-updated",
             StreamUpdateEvent {
                 stream_key: stream_key.clone(),
-                total_buffered: 0,
-                buffer_bytes: 0,
-                latest_entry_id: next_id.saturating_sub(1),
-                first_entry_id: 0,
+                total_buffered,
+                buffer_bytes,
+                latest_entry_id,
+                first_entry_id,
             },
         );
     }

@@ -46,6 +46,7 @@ export function usePaneSearch({
   activeFindPosRef.current = activeFindPos;
   const anchoredHitIndexRef = useRef<number | null>(null);
   const lastEvictEvalVerRef = useRef(evalVersion);
+  const evictGenRef = useRef(0);
   const lastFindSpecRef = useRef("");
   const specSeqRef = useRef(0);
   const inFlightRef = useRef(false);
@@ -89,6 +90,7 @@ export function usePaneSearch({
     setFindHits([]);
     setActiveFindPos(-1);
     setFindError(null);
+    anchoredHitIndexRef.current = null;
     lastFindSpecRef.current = "";
   }, []);
 
@@ -117,6 +119,7 @@ export function usePaneSearch({
       return;
     }
     const seq = isSpecChange ? ++specSeqRef.current : specSeqRef.current;
+    const startEvictGen = evictGenRef.current;
     inFlightRef.current = true;
     inflightSpecRef.current = spec;
     pendingRerunRef.current = false;
@@ -130,6 +133,11 @@ export function usePaneSearch({
     })
       .then((hits) => {
         if (!mountedRef.current || specSeqRef.current !== seq) return;
+        // 若请求在途期间本地已按 frontEvicted 同步前移了命中下标，切勿用过期未偏移结果覆盖，交由 finally 触发重搜
+        if (!isSpecChange && evictGenRef.current !== startEvictGen) {
+          pendingRerunRef.current = true;
+          return;
+        }
         setFindError(null);
         setFindHits(hits);
         if (isSpecChange) {
@@ -138,6 +146,9 @@ export function usePaneSearch({
           setActiveFindPos(hits.length > 0 ? 0 : -1);
           if (hits.length > 0) {
             onScrollToIndexRef.current({ index: hits[0], nonce: Date.now() });
+          }
+          if (evictGenRef.current !== startEvictGen) {
+            pendingRerunRef.current = true;
           }
         } else {
           const anchor = anchoredHitIndexRef.current;
@@ -201,6 +212,7 @@ export function usePaneSearch({
     const prevPos = activeFindPosRef.current;
     const nextPos =
       shifted.length === 0 ? -1 : Math.max(0, Math.min(prevPos - evictedHits, shifted.length - 1));
+    evictGenRef.current += 1;
     anchoredHitIndexRef.current = nextPos >= 0 ? shifted[nextPos] : null;
     setFindHits(shifted);
     setActiveFindPos(nextPos);
@@ -294,6 +306,7 @@ export function usePaneSearch({
     (delta: number) => {
       if (findHits.length === 0) return;
       const nextPos = (activeFindPos + delta + findHits.length) % findHits.length;
+      anchoredHitIndexRef.current = findHits[nextPos];
       setActiveFindPos(nextPos);
       onScrollToIndex({ index: findHits[nextPos], nonce: Date.now() });
     },

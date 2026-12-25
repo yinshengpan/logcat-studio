@@ -116,7 +116,7 @@ pub(super) async fn prune_orphan_live_streams_with_grace(state: &AppState, grace
     }
 
     let now = std::time::Instant::now();
-    let mut expired_keys = Vec::new();
+    let mut expired_entries: Vec<(String, Arc<Mutex<StreamStore>>)> = Vec::new();
     for (k, store_arc) in candidates {
         let expired = if grace.is_zero() {
             true
@@ -127,26 +127,43 @@ pub(super) async fn prune_orphan_live_streams_with_grace(state: &AppState, grace
                 .is_some_and(|g| now.duration_since(g.created_at) >= grace)
         };
         if expired {
-            expired_keys.push(k);
+            expired_entries.push((k, store_arc));
         }
     }
 
-    if expired_keys.is_empty() {
+    if expired_entries.is_empty() {
         return;
     }
 
-    // 二次确认：先按锁序重新收集最新活跃引用，再锁定 `streams` 仅移除仍未被重新绑定的孤儿流
-    let latest_referenced = collect_referenced_stream_keys(state).await;
+    // 二次确认：读取绑定代次 → 收集最新窗格引用 → 锁定 `streams` 校验代次未变、无在途绑定且仍为同一 Arc 实例（防 ABA 与 TOCTOU）
     let mut to_stop = Vec::new();
-    {
+    for _attempt in 0..2 {
+        let epoch_before = state
+            .stream_bind_epoch
+            .load(std::sync::atomic::Ordering::Acquire);
+        let latest_referenced = collect_referenced_stream_keys(state).await;
         let mut streams = state.streams.lock().await;
-        for k in expired_keys {
+        let epoch_after = state
+            .stream_bind_epoch
+            .load(std::sync::atomic::Ordering::Acquire);
+        if epoch_after != epoch_before {
+            drop(streams);
+            continue;
+        }
+        let in_flight = state
+            .in_flight_stream_bindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for (k, cand) in expired_entries {
             if !latest_referenced.contains(&k)
+                && !in_flight.contains_key(&k)
+                && streams.get(&k).is_some_and(|cur| Arc::ptr_eq(cur, &cand))
                 && let Some(s) = streams.remove(&k)
             {
                 to_stop.push(s);
             }
         }
+        break;
     }
 
     // 释放 streams 锁后再触发取消并等待旧句柄退出，避免持锁阻塞或产生过期事件

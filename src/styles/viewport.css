@@ -19,6 +19,13 @@
   white-space: pre;
 }
 
+.log-col-header-inner {
+  display: flex;
+  align-items: center;
+  min-width: 100%;
+  will-change: transform;
+}
+
 .log-col-header-cell {
   position: relative;
   display: inline-flex;
@@ -100,10 +107,6 @@
   background: var(--bg-hover);
 }
 
-.log-row.selected {
-  background: var(--bg-selected-row);
-}
-
 .log-row.banner-row {
   background: var(--bg-banner);
   color: var(--text-secondary);
@@ -136,6 +139,14 @@
   color: var(--text-primary);
   border-top: 1px solid var(--border-focus);
   border-bottom: 1px dashed var(--border-subtle);
+}
+
+/* 选区高亮放在 banner-row / folded-row 之后并显式提高特异性，确保任意特殊行选中态均清晰可见 */
+.log-row.selected,
+.log-row.banner-row.selected,
+.log-row.folded-row.selected,
+.log-row.folded-row.expanded.selected {
+  background: var(--bg-selected-row);
 }
 
 .log-col {

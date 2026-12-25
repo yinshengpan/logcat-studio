@@ -249,10 +249,13 @@ function isSameStorageSource(a: StorageOpenSource | null | undefined, b: Storage
 }
 
 export const StorageInspectorApp: React.FC = () => {
-  const kvPendingChangeCountRef = useRef(0);
+  const hasDirtyKvRef = useRef(false);
+  const isSavingKvRef = useRef(false);
   const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void) | null>(null);
   const guardKvDraftDiscard = useCallback((action: () => void) => {
-    if (kvPendingChangeCountRef.current > 0) {
+    // 正在执行强停写回磁盘期间禁止切换文件或丢弃草稿，防止并发竞态
+    if (isSavingKvRef.current) return;
+    if (hasDirtyKvRef.current) {
       setPendingDiscardAction(() => action);
       return;
     }
@@ -263,7 +266,8 @@ export const StorageInspectorApp: React.FC = () => {
     getWindowTitle: (msg) => msg.storageWindowTitle,
     onCloseWindow: closeStorageWindow,
     onBeforeCloseWindow: () => {
-      if (kvPendingChangeCountRef.current > 0) {
+      if (isSavingKvRef.current) return false;
+      if (hasDirtyKvRef.current) {
         setPendingDiscardAction(() => () => {
           void closeStorageWindow();
         });
@@ -337,7 +341,6 @@ export const StorageInspectorApp: React.FC = () => {
   const openSeqRef = useRef(0);
   const querySeqRef = useRef(0);
   const sqlSeqRef = useRef(0);
-  const isSavingKvRef = useRef(false);
   isSavingKvRef.current = isSavingKv;
   const scanSeqRef = useRef(0);
   const prevSerialRef = useRef("");
@@ -1025,19 +1028,37 @@ export const StorageInspectorApp: React.FC = () => {
     }
     return diff;
   }, [kvDraftEntries, kvContent]);
-  kvPendingChangeCountRef.current = kvPendingChangeCount;
+  const hasUncommittedInlineEdit = useMemo(() => {
+    if (editingKvKey !== null) {
+      const base = kvDraftEntries ?? kvContent?.entries ?? [];
+      const orig = base.find((e) => e.key === editingKvKey);
+      if (orig) {
+        const normalized =
+          orig.valueType === "string" || orig.valueType === "string_set"
+            ? editKvValue
+            : editKvValue.trim();
+        if (normalized !== orig.value) return true;
+      }
+    }
+    if (addingKv && (newKvKey.trim().length > 0 || newKvValue.length > 0)) {
+      return true;
+    }
+    return false;
+  }, [editingKvKey, editKvValue, addingKv, newKvKey, newKvValue, kvDraftEntries, kvContent]);
 
-  // 将 KV 未保存草稿状态同步至 Rust 后端，拦截系统标题栏关闭按钮 / Alt+F4 弹出二次确认
+  const hasDirtyKv = kvPendingChangeCount > 0 || hasUncommittedInlineEdit;
+  hasDirtyKvRef.current = hasDirtyKv;
+
+  // 将 KV 未保存草稿（含尚未点击 ✓ 的行内编辑/新增内容）状态同步至 Rust 后端，拦截系统标题栏关闭按钮 / Alt+F4 弹出二次确认
   useEffect(() => {
-    const dirty = kvPendingChangeCount > 0;
-    setStorageWindowDirty(dirty).catch(() => {});
-  }, [kvPendingChangeCount]);
+    setStorageWindowDirty(hasDirtyKv).catch(() => {});
+  }, [hasDirtyKv]);
 
   useEffect(() => {
     let active = true;
     const unlistenPromise = onStorageCloseRequested(() => {
-      if (!active) return;
-      if (kvPendingChangeCountRef.current > 0) {
+      if (!active || isSavingKvRef.current) return;
+      if (hasDirtyKvRef.current) {
         setPendingDiscardAction(() => () => {
           void closeStorageWindow();
         });
@@ -1431,7 +1452,7 @@ export const StorageInspectorApp: React.FC = () => {
         <RefreshCw
           size={13}
           strokeWidth={1.6}
-          className={isRefreshingPackages ? "spin" : undefined}
+          className={isRefreshingPackages ? "spin-icon" : undefined}
           aria-hidden="true"
         />
       </button>
@@ -2612,7 +2633,7 @@ export const StorageInspectorApp: React.FC = () => {
       {pendingDiscardAction !== null && (
         <ConfirmModal
           title={t.storageKvDiscardTitle}
-          message={t.storageKvDiscardMessage(kvPendingChangeCount)}
+          message={t.storageKvDiscardMessage(Math.max(1, kvPendingChangeCount))}
           confirmLabel={t.storageKvDiscardConfirm}
           cancelLabel={t.cancel}
           danger
@@ -2620,8 +2641,10 @@ export const StorageInspectorApp: React.FC = () => {
           onConfirm={() => {
             const action = pendingDiscardAction;
             setPendingDiscardAction(null);
-            kvPendingChangeCountRef.current = 0;
+            hasDirtyKvRef.current = false;
             setKvDraftEntries(null);
+            setEditingKvKey(null);
+            setAddingKv(false);
             action();
           }}
         />

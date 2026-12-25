@@ -141,6 +141,14 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
     }
   };
 
+  const stackLinkConfig = useMemo(
+    () =>
+      enableStackLinks && !jsonInfo.isValidJson && onToast
+        ? { externalEditorCmd, projectRoot, t, onToast }
+        : undefined,
+    [enableStackLinks, jsonInfo.isValidJson, onToast, externalEditorCmd, projectRoot, t]
+  );
+
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div
@@ -283,11 +291,7 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
               isJson={jsonInfo.isValidJson}
               matches={matches}
               activeHit={activeHit}
-              stackLinkConfig={
-                enableStackLinks && !jsonInfo.isValidJson && onToast
-                  ? { externalEditorCmd, projectRoot, t, onToast }
-                  : undefined
-              }
+              stackLinkConfig={stackLinkConfig}
             />
           </pre>
         </div>

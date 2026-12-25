@@ -51,9 +51,20 @@ pub(crate) fn resolve_app_base_dir() -> Option<std::path::PathBuf> {
     if let Some(appimage) = std::env::var_os("APPIMAGE")
         && !appimage.is_empty()
     {
-        let p = std::path::PathBuf::from(appimage);
-        if p.exists()
-            && let Some(parent) = p.parent()
+        let raw = std::path::PathBuf::from(appimage);
+        // 规范化为绝对路径，避免相对 `APPIMAGE` 路径导致后续 `XDG_*_HOME` 变成相对路径被 freedesktop 忽略
+        let abs = std::fs::canonicalize(&raw).unwrap_or_else(|_| {
+            if raw.is_relative() {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(&raw))
+                    .unwrap_or(raw)
+            } else {
+                raw
+            }
+        });
+        if abs.exists()
+            && let Some(parent) = abs.parent()
+            && !parent.as_os_str().is_empty()
         {
             return Some(parent.to_path_buf());
         }

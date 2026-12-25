@@ -1215,20 +1215,29 @@ fn normalize_reveal_path(raw: &str) -> String {
 #[tauri::command]
 pub async fn reveal_in_file_manager(app: AppHandle, path: String) -> Result<(), String> {
     let normalized = normalize_reveal_path(&path);
-    if normalized.is_empty() {
-        return Err("Path cannot be empty".to_string());
+    if normalized.is_empty() || normalized.starts_with('-') {
+        return Err("Invalid reveal path".to_string());
     }
     #[cfg(target_os = "linux")]
     if crate::is_linux_portable_xdg_active() {
-        let target = std::path::PathBuf::from(&normalized);
-        let dir_to_open = if target.is_dir() {
-            target
-        } else {
-            target
-                .parent()
-                .map(std::path::Path::to_path_buf)
-                .unwrap_or(target)
-        };
+        let normalized_for_fs = normalized.clone();
+        let dir_to_open = tokio::task::spawn_blocking(move || {
+            let raw = std::path::PathBuf::from(&normalized_for_fs);
+            let target = std::fs::canonicalize(&raw).unwrap_or(raw);
+            if target.is_dir() {
+                target
+            } else {
+                target
+                    .parent()
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or(target)
+            }
+        })
+        .await
+        .map_err(|e| format!("Reveal path resolution failed: {e}"))?;
+        if dir_to_open.to_string_lossy().starts_with('-') {
+            return Err("Invalid reveal directory".to_string());
+        }
         let mut cmd = tokio::process::Command::new("xdg-open");
         cmd.arg(&dir_to_open)
             .stdin(std::process::Stdio::null())

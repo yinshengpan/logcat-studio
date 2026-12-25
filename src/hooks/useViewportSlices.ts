@@ -220,17 +220,32 @@ export function useViewportSlices({
   }, [evalVersion, cacheResetKey, frontEvicted, tailStartIndex, tailEntries]);
 
   const getRow = useCallback(
-    (index: number): DisplayRow | undefined =>
-      lookupViewportRow(
+    (index: number): DisplayRow | undefined => {
+      // 调用时实时核对 useLayoutEffect 是否已完成本轮 cacheRef 迁移，
+      // 防止 render 后事件回调沿用过期 isSynced/pendingAction 触发二次偏移或误判 reset
+      const syncedNow =
+        lastAppliedSyncRef.current.evalVersion === evalVersion &&
+        lastAppliedSyncRef.current.resetKey === cacheResetKey;
+      const actionNow: ViewportCacheAction = syncedNow ? { kind: "noop" } : pendingAction;
+      return lookupViewportRow(
         index,
         cacheRef.current,
         tailStartIndex,
         tailEntries,
-        isSynced,
-        pendingAction
-      ),
+        syncedNow,
+        actionNow
+      );
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [tailStartIndex, tailEntries, isSynced, pendingAction.kind, pendingAction.kind === "evict" ? pendingAction.count : 0, renderTick]
+    [
+      evalVersion,
+      cacheResetKey,
+      tailStartIndex,
+      tailEntries,
+      pendingAction.kind,
+      pendingAction.kind === "evict" ? pendingAction.count : 0,
+      renderTick,
+    ]
   );
 
   // 当浏览大量历史日志导致 cacheRef 超过 MAX_CACHE_ENTRIES 时，保留当前可见窗口前后 900 行并裁剪其余缓存

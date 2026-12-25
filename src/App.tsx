@@ -241,6 +241,8 @@ export function App() {
     null
   );
   const [mappingReloadTick, setMappingReloadTick] = useState(0);
+  /** 后端实际完成 Mapping 加载或卸载后递增，确保 LogDetailDrawer 在新映射落盘后立即刷新 Retrace 缓存 */
+  const [mappingAppliedTick, setMappingAppliedTick] = useState(0);
   const [recentMappings, setRecentMappings] = useState<string[]>(() =>
     loadRecentMappingPaths()
   );
@@ -317,20 +319,29 @@ export function App() {
   // 当配置了 R8/ProGuard mapping.txt 路径时通知后端加载映射表；清空时同步清除后端已加载映射
   useEffect(() => {
     const path = settings.mappingPath;
+    let cancelled = false;
     if (!path) {
       setMappingInfo(null);
-      loadMappingFile("").catch(() => {});
+      loadMappingFile("")
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) {
+            setMappingAppliedTick((n) => n + 1);
+          }
+        });
       if (mappingActionToastRef.current) {
         mappingActionToastRef.current = false;
         showAppToast(tRef.current.mappingUnloadedToast, 2200);
       }
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
-    let cancelled = false;
     loadMappingFile(path)
       .then((info) => {
         if (cancelled) return;
         setMappingInfo(info);
+        setMappingAppliedTick((n) => n + 1);
         setRecentMappings((prev) => {
           const next = recordRecentMappingPath(prev, path);
           saveRecentMappingPaths(next);
@@ -346,6 +357,7 @@ export function App() {
         if (!cancelled) {
           mappingActionToastRef.current = false;
           setMappingInfo(null);
+          setMappingAppliedTick((n) => n + 1);
           showAppToast(tRef.current.toastActionFailed(`mapping.txt: ${String(e)}`), 4000);
         }
       });
@@ -1855,7 +1867,7 @@ export function App() {
                     onBindPackageToAlias={handleBindPackageToAlias}
                     onAddFoldRule={handleAddFoldRule}
                     mappingInfo={mappingInfo}
-                    mappingReloadTick={mappingReloadTick}
+                    mappingReloadTick={mappingAppliedTick}
                     recentMappings={recentMappings}
                     onChangeMappingPath={handleChangeMappingPath}
                     onReloadMapping={handleReloadMapping}

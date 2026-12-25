@@ -203,7 +203,10 @@ export function useToolWindowEnv({
       const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (isBrowserDefaultShortcut(e, import.meta.env.PROD)) {
         e.preventDefault();
-        return;
+        // 仅对裸 F5 提前返回，允许绑定在 Mod+R / F3 等组合上的自定义关闭快捷键继续命中
+        if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === "F5") {
+          return;
+        }
       }
       const isDefaultClose = meta && !e.altKey && !e.shiftKey && keyLower === "w";
       const isCustomClose = matchesShortcut(e, prefsRef.current.keymap.closePaneOrTab);

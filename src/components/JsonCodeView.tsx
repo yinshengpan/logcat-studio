@@ -115,9 +115,10 @@ export const JsonCodeView: React.FC<JsonCodeViewProps> = ({
     [text, isJson]
   );
 
-  // 非 JSON 且启用堆栈跳转时，预先提取所有 `(File.kt:42)` 偏移区间，避免切换搜索高亮时重跑正则
+  // 非 JSON 且启用堆栈跳转时，预先提取所有 `(File.kt:42)` 偏移区间，避免切换搜索高亮或父组件重渲染时重跑正则
+  const hasStackLinks = Boolean(stackLinkConfig);
   const stackRanges = useMemo(() => {
-    if (isJson || !stackLinkConfig || text.length > MAX_SYNTAX_HIGHLIGHT_CHARS) {
+    if (isJson || !hasStackLinks || text.length > MAX_SYNTAX_HIGHLIGHT_CHARS) {
       return null;
     }
     const re = new RegExp(STACK_LINK_RE.source, "g");
@@ -136,7 +137,7 @@ export const JsonCodeView: React.FC<JsonCodeViewProps> = ({
       });
     }
     return ranges.length > 0 ? ranges : null;
-  }, [text, isJson, stackLinkConfig]);
+  }, [text, isJson, hasStackLinks]);
 
   const nodes = useMemo(() => {
     if (!tokens) {

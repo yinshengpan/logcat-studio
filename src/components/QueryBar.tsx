@@ -174,6 +174,7 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
   // 记录输入法（IME）拼词状态，兼容 WKWebView / WebView2 下 Enter 上屏误触问题
   const isComposingRef = useRef(false);
   const justPastedRef = useRef(false);
+  const justPastedRafRef = useRef<number | null>(null);
   // 整个查询栏容器引用，用于检测点击外部区域时关闭弹出菜单
   const containerRef = useRef<HTMLDivElement>(null);
   // 自动补全列表容器引用，用于键盘上下键切换时自动 scrollIntoView
@@ -221,6 +222,10 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
       if (compositionEndTimerRef.current !== null) {
         window.clearTimeout(compositionEndTimerRef.current);
         compositionEndTimerRef.current = null;
+      }
+      if (justPastedRafRef.current !== null) {
+        window.cancelAnimationFrame(justPastedRafRef.current);
+        justPastedRafRef.current = null;
       }
       commitPendingQuery();
     };
@@ -615,10 +620,22 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
           placeholder={t.queryPlaceholder}
           onPaste={() => {
             justPastedRef.current = true;
+            if (justPastedRafRef.current !== null) {
+              window.cancelAnimationFrame(justPastedRafRef.current);
+            }
+            // 若粘贴为空或被拦截未触发 onChange，下一帧自动复位标记避免吞掉后续首次键入的补全
+            justPastedRafRef.current = window.requestAnimationFrame(() => {
+              justPastedRafRef.current = null;
+              justPastedRef.current = false;
+            });
           }}
           onChange={(e) => {
             const fromPaste = justPastedRef.current;
             justPastedRef.current = false;
+            if (justPastedRafRef.current !== null) {
+              window.cancelAnimationFrame(justPastedRafRef.current);
+              justPastedRafRef.current = null;
+            }
             onChangeQuery(e.target.value);
             setCursorPos(e.target.selectionStart ?? e.target.value.length);
             setShowAuto(!fromPaste);

@@ -233,4 +233,29 @@ describe("querySyntax: quick levels and Wi-Fi serial", () => {
     );
     expect(extractSinglePackageFromQuery("package:mine", { mine: ["com.a", "com.b"] })).toBeNull();
   });
+
+  it("preserves quoted literals during query rewrites, handles case-insensitive/wildcard aliases, and quotes spaced process names", () => {
+    // 引号内部的 pid: / from: / package: / level: 字面量不得被误删或误提取
+    expect(setPidFilterQuery('message:"pid:123" pid:456', 789)).toBe(
+      'message:"pid:123" pid:789'
+    );
+    expect(
+      setTimeBoundsQuery("message:\"from:10:00:00\" from:'11:00:00' to:'11:05:00'", {
+        from: "12:00:00",
+      })
+    ).toBe("message:\"from:10:00:00\" to:'11:05:00' from:12:00:00");
+    expect(setPackageFilterQuery('message:"package:com.fake.app" tag:Net', "my proc")).toBe(
+      'package:"my proc" message:"package:com.fake.app" tag:Net'
+    );
+    expect(
+      extractSinglePackageFromQuery('message:"package:com.fake.app" tag:Net', { mine: [] })
+    ).toBeNull();
+    // 别名大小写不敏感，且混合通配符的多目标别名必须拒绝提取
+    expect(extractSinglePackageFromQuery("package:myapp", { MyApp: ["com.acme.one"] })).toBe(
+      "com.acme.one"
+    );
+    expect(
+      extractSinglePackageFromQuery("package:mine", { mine: ["com.acme.one", "com.acme.*"] })
+    ).toBeNull();
+  });
 });

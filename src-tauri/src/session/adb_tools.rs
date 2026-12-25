@@ -622,15 +622,29 @@ struct ApkEntryRequest<'a> {
     expected_magic: [u8; 2],
 }
 
+/// APK 内部条目的拉取与解析结果：严格区分“确认无此标签（可负缓存）”与“瞬态 ADB/传输故障（严禁写负缓存）”。
+enum ApkEntryFetch<T> {
+    Found(T),
+    DefinitiveNone,
+    TransientError,
+}
+
+/// 单个应用显示名称的提取结果，供上层决定是否写入正/负缓存。
+enum LabelFetchResult {
+    Found(String),
+    DefinitiveNone,
+    TransientError,
+}
+
 /// 执行二进制提取命令：依据 `use_shell_t` 优先走 `shell -T`（保留独立 stderr 与真实退出码），
 /// 失败或未命中预期二进制魔数时回退 `adb exec-out`；若已完整返回合法魔数但解析器返回 `None`（如系统框架引用或无 label），
-/// 直接短路返回避免重复拉取高达 64 MB 的 `resources.arsc`。
+/// 直接短路返回 `DefinitiveNone` 避免重复拉取高达 64 MB 的 `resources.arsc`。
 async fn extract_apk_entry_parsed<T, F>(
     adb: &std::path::Path,
     serial: &str,
     req: ApkEntryRequest<'_>,
     parse: F,
-) -> Option<T>
+) -> ApkEntryFetch<T>
 where
     T: Send + 'static,
     F: Fn(&[u8]) -> Option<T> + Send + Sync + 'static,
@@ -653,18 +667,20 @@ where
                 if status.success() && !truncated && !bytes.is_empty() {
                     // 将最大可达 64 MiB 的 AXML/ARSC 二进制解析移至阻塞线程池，避免占满 Tokio async worker
                     let parse_fn = std::sync::Arc::clone(&parse);
-                    let (parsed_opt, magic_ok) = tokio::task::spawn_blocking(move || {
+                    let Ok((parsed_opt, magic_ok)) = tokio::task::spawn_blocking(move || {
                         let ok = bytes.starts_with(&expected_magic);
                         (parse_fn(&bytes), ok)
                     })
                     .await
-                    .ok()?;
+                    else {
+                        return ApkEntryFetch::TransientError;
+                    };
                     if let Some(parsed) = parsed_opt {
-                        return Some(parsed);
+                        return ApkEntryFetch::Found(parsed);
                     }
                     // 字节流完整且头部魔数合法，说明传输未被 `\n`->`\r\n` 破坏，无需再走 exec-out 重拉
                     if magic_ok {
-                        return None;
+                        return ApkEntryFetch::DefinitiveNone;
                     }
                 }
             }
@@ -674,12 +690,12 @@ where
                     || lower.contains("offline")
                     || lower.contains("not found")
                 {
-                    return None;
+                    return ApkEntryFetch::TransientError;
                 }
             }
         }
     }
-    None
+    ApkEntryFetch::TransientError
 }
 
 /// 判断资源 ID 是否归属 Android 系统框架包（`0x01xxxxxx`）：此类资源不在应用自身 `resources.arsc` 中，应直接短路跳过解压。
@@ -694,10 +710,10 @@ async fn extract_single_app_label(
     apk_path: &str,
     prefer_zh: bool,
     use_shell_t: bool,
-) -> Option<String> {
+) -> LabelFetchResult {
     let quoted_apk = shell_single_quote(apk_path);
     let manifest_cmd = format!("unzip -p {quoted_apk} AndroidManifest.xml");
-    let axml_label = extract_apk_entry_parsed(
+    let axml_label = match extract_apk_entry_parsed(
         adb,
         serial,
         ApkEntryRequest {
@@ -709,15 +725,20 @@ async fn extract_single_app_label(
         },
         parse_axml_app_label,
     )
-    .await?;
+    .await
+    {
+        ApkEntryFetch::Found(v) => v,
+        ApkEntryFetch::DefinitiveNone => return LabelFetchResult::DefinitiveNone,
+        ApkEntryFetch::TransientError => return LabelFetchResult::TransientError,
+    };
     match axml_label {
-        AxmlLabel::Literal(text) => Some(text),
+        AxmlLabel::Literal(text) => LabelFetchResult::Found(text),
         AxmlLabel::ResId(res_id) => {
             if is_framework_android_res_id(res_id) {
-                return None;
+                return LabelFetchResult::DefinitiveNone;
             }
             let arsc_cmd = format!("unzip -p {quoted_apk} resources.arsc");
-            extract_apk_entry_parsed(
+            match extract_apk_entry_parsed(
                 adb,
                 serial,
                 ApkEntryRequest {
@@ -730,6 +751,11 @@ async fn extract_single_app_label(
                 move |bytes| resolve_arsc_string(bytes, res_id, prefer_zh),
             )
             .await
+            {
+                ApkEntryFetch::Found(text) => LabelFetchResult::Found(text),
+                ApkEntryFetch::DefinitiveNone => LabelFetchResult::DefinitiveNone,
+                ApkEntryFetch::TransientError => LabelFetchResult::TransientError,
+            }
         }
     }
 }
@@ -799,7 +825,7 @@ pub async fn adb_get_app_labels(
         let sem_c = sem.clone();
         join_set.spawn(async move {
             let Ok(_permit) = sem_c.acquire_owned().await else {
-                return (pkg, None, None);
+                return (pkg, None, LabelFetchResult::TransientError);
             };
             let apk = match cached_apk {
                 Some(a) => a,
@@ -812,7 +838,7 @@ pub async fn adb_get_app_labels(
                     .await
                     .unwrap_or_default();
                     let Some(a) = pick_base_apk_path(&out) else {
-                        return (pkg, None, None);
+                        return (pkg, None, LabelFetchResult::TransientError);
                     };
                     a
                 }
@@ -825,14 +851,20 @@ pub async fn adb_get_app_labels(
 
     let mut fresh_apks: Vec<(String, String)> = Vec::new();
     let mut fresh_labels: Vec<(String, Option<String>)> = Vec::new();
-    while let Some(Ok((pkg, apk_opt, label_opt))) = join_set.join_next().await {
+    while let Some(Ok((pkg, apk_opt, label_res))) = join_set.join_next().await {
         if let Some(apk) = apk_opt {
             fresh_apks.push((pkg.clone(), apk.clone()));
-            if let Some(ref label) = label_opt {
-                result.insert(pkg, label.clone());
+            match label_res {
+                LabelFetchResult::Found(label) => {
+                    result.insert(pkg, label.clone());
+                    fresh_labels.push((apk, Some(label)));
+                }
+                LabelFetchResult::DefinitiveNone => {
+                    // 仅对确认无 label 或系统框架资源的包写入负缓存；瞬态 ADB/传输失败不写负缓存，便于后续重试恢复
+                    fresh_labels.push((apk, None));
+                }
+                LabelFetchResult::TransientError => {}
             }
-            // 正/负结果均落入缓存，避免无应用名或框架资源系统包在列表滚动时反复拉取 resources.arsc
-            fresh_labels.push((apk, label_opt));
         }
     }
 

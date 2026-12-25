@@ -442,38 +442,161 @@ export function computeAutocomplete(
 export type QuickLevelMode = "all" | "warn" | "error" | "crash";
 
 /**
- * 识别查询表达式当前激活的快捷级别筛选模式。
+/** 查询顶层词法片段（严格感知单/双引号与反斜杠转义，避免误改引号内的字面量文本） */
+interface QueryLexToken {
+  kind: "token" | "op" | "paren";
+  raw: string;
+}
+
+/**
+ * 将查询字符串拆分为带引号感知的词法片段序列（跳过顶层空白）。
+ * 单/双引号内部的空白、括号、运算符与 `key:value` 字面量会被完整保留为单个 token。
+ */
+function scanQueryTokens(query: string): QueryLexToken[] {
+  const out: QueryLexToken[] = [];
+  let i = 0;
+  const len = query.length;
+  while (i < len) {
+    const ch = query[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === "(" || ch === ")") {
+      out.push({ kind: "paren", raw: ch });
+      i += 1;
+      continue;
+    }
+    if (ch === "&" || ch === "|") {
+      out.push({ kind: "op", raw: ch });
+      i += 1;
+      continue;
+    }
+    const start = i;
+    let quote: string | null = null;
+    while (i < len) {
+      const c = query[i];
+      if (quote) {
+        if (c === "\\" && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (c === quote) quote = null;
+        i += 1;
+        continue;
+      }
+      if (c === '"' || c === "'") {
+        quote = c;
+        i += 1;
+        continue;
+      }
+      if (/\s/.test(c) || c === "(" || c === ")" || c === "&" || c === "|") {
+        break;
+      }
+      i += 1;
+    }
+    out.push({ kind: "token", raw: query.slice(start, i) });
+  }
+  return out;
+}
+
+/**
+ * 按词法移除命中 `predicate` 的顶层 token，并在 token 级清理空括号 `()` 与悬空/连续逻辑运算符，
+ * 全程不触碰引号内部文本（例如 `message:"pid:123 | ()"` 完整保留）。
+ */
+function stripQueryTokens(query: string, predicate: (tokenRaw: string) => boolean): string {
+  const tokens = scanQueryTokens(query).filter(
+    (tok) => !(tok.kind === "token" && predicate(tok.raw))
+  );
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let i = 0; i < tokens.length; i++) {
+      const cur = tokens[i];
+      // 移除空括号 `()`
+      if (cur.kind === "paren" && cur.raw === "(" && tokens[i + 1]?.kind === "paren" && tokens[i + 1].raw === ")") {
+        tokens.splice(i, 2);
+        changed = true;
+        break;
+      }
+      // 移除首尾悬空运算符
+      if (cur.kind === "op" && (i === 0 || i === tokens.length - 1)) {
+        tokens.splice(i, 1);
+        changed = true;
+        break;
+      }
+      // 移除紧邻括号内侧的悬空运算符：`(|` / `|)`
+      if (cur.kind === "op") {
+        const prev = tokens[i - 1];
+        const next = tokens[i + 1];
+        if (
+          (prev?.kind === "paren" && prev.raw === "(") ||
+          (next?.kind === "paren" && next.raw === ")")
+        ) {
+          tokens.splice(i, 1);
+          changed = true;
+          break;
+        }
+        // 合并连续运算符（含 `|` 时优先保留 `|`）
+        if (next?.kind === "op") {
+          const merged = cur.raw === "|" || next.raw === "|" ? "|" : "&";
+          tokens.splice(i, 2, { kind: "op", raw: merged });
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+  if (tokens.length === 0) return "";
+  let result = "";
+  for (let i = 0; i < tokens.length; i++) {
+    const cur = tokens[i];
+    const prev = i > 0 ? tokens[i - 1] : null;
+    if (
+      prev &&
+      !(prev.kind === "paren" && prev.raw === "(") &&
+      !(cur.kind === "paren" && cur.raw === ")")
+    ) {
+      result += " ";
+    }
+    result += cur.raw;
+  }
+  return result;
+}
+
+/** 剥离单个 token 值的外层单/双引号并还原 `\"` / `\'` / `\\` 转义。 */
+function unquoteQueryTokenValue(val: string): string {
+  if (val.length >= 2 && ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))) {
+    const q = val[0];
+    return val
+      .slice(1, -1)
+      .replace(new RegExp(`\\\\([${q}\\\\])`, "g"), "$1");
+  }
+  return val;
+}
+
+/**
+ * 识别查询表达式当前激活的快捷级别筛选模式（仅扫描引号外的顶层 token）。
  */
 export function detectActiveQuickLevel(query: string): QuickLevelMode {
-  if (/(?:^|\s)is:crash(?:\s|$)/i.test(query)) return "crash";
-  if (/(?:^|\s)(?:level|lvl):(?:e|error)(?:\s|$)/i.test(query)) return "error";
-  if (/(?:^|\s)(?:level|lvl):(?:w|warn|warning)(?:\s|$)/i.test(query)) return "warn";
+  const tokens = scanQueryTokens(query);
+  for (const tok of tokens) {
+    if (tok.kind !== "token") continue;
+    if (/^is:crash$/i.test(tok.raw)) return "crash";
+  }
+  for (const tok of tokens) {
+    if (tok.kind !== "token") continue;
+    if (/^(?:level|lvl):(?:e|error)$/i.test(tok.raw)) return "error";
+  }
+  for (const tok of tokens) {
+    if (tok.kind !== "token") continue;
+    if (/^(?:level|lvl):(?:w|warn|warning)$/i.test(tok.raw)) return "warn";
+  }
   return "all";
 }
 
 /**
- * 清理移除查询条件后可能残留的空括号 `()`、重复或悬空的逻辑运算符（`&` / `|`）。
- */
-function cleanupDanglingQuerySyntax(raw: string): string {
-  let prev = "";
-  let cur = raw;
-  while (cur !== prev) {
-    prev = cur;
-    cur = cur
-      .replace(/\(\s*\)/g, " ")
-      .replace(/\(\s*[&|]+\s*/g, "(")
-      .replace(/\s*[&|]+\s*\)/g, ")")
-      .replace(/[&|]\s*[&|]+/g, (m) => (m.includes("|") ? " | " : " & "))
-      .replace(/^\s*[&|]+\s*/g, "")
-      .replace(/\s*[&|]+\s*$/g, "")
-      .replace(/\s+/g, " ")
-      .trim();
-  }
-  return cur;
-}
-
-/**
- * 互斥切换查询表达式中的快捷级别/崩溃条件。
+ * 互斥切换查询表达式中的快捷级别/崩溃条件（严格感知引号，不误删引号字面量）。
  * 当 `toggleOffIfActive` 为 `true` 且当前已处于目标模式时，移除该过滤条件恢复为 `all`。
  */
 export function applyQuickLevelQuery(
@@ -485,10 +608,10 @@ export function applyQuickLevelQuery(
     toggleOffIfActive && mode !== "all" && detectActiveQuickLevel(query) === mode
       ? "all"
       : mode;
-  const stripped = query
-    .replace(/(^|[\s(&|])(?:level|lvl)[=~]?:[^\s()&|]+/gi, "$1")
-    .replace(/(^|[\s(&|])is:crash(?=$|[\s)&|])/gi, "$1");
-  const cleaned = cleanupDanglingQuerySyntax(stripped);
+  const cleaned = stripQueryTokens(
+    query,
+    (raw) => /^(?:level|lvl)[=~]?:/i.test(raw) || /^is:crash$/i.test(raw)
+  );
   const token =
     effectiveMode === "warn"
       ? "level:warn"
@@ -501,36 +624,36 @@ export function applyQuickLevelQuery(
 }
 
 /**
- * 转义正则表达式元字符，便于将动态别名安全嵌入 RegExp。
- */
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/**
  * 移除查询字符串中所有正向（非取反）的 `package:` / `pkg:` 过滤项，
- * 同时保留取反排除项（`-package:` / `-pkg:`）与其他过滤条件（如 `level:`、`tag:`、`is:`）。
+ * 同时保留取反排除项（`-package:` / `-pkg:`）、引号内文本与其他过滤条件（如 `level:`、`tag:`、`is:`）。
  */
 export function stripPositivePackageFilters(query: string): string {
-  let prev = "";
-  let cur = query;
-  // 循环直到稳定，避免相邻的正向 package token 因共享分隔符而漏删
-  while (cur !== prev) {
-    prev = cur;
-    cur = cur
-      .replace(/(^|[\s(&|])(?:package|pkg)[=~]?:"[^"]*"(?=$|[\s)&|])/gi, "$1")
-      .replace(/(^|[\s(&|])(?:package|pkg)[=~]?:[^\s()&|]+(?=$|[\s)&|])/gi, "$1");
-  }
-  return cleanupDanglingQuerySyntax(cur);
+  return stripQueryTokens(query, (raw) => /^(?:package|pkg)[=~]?:/i.test(raw));
 }
 
 /**
- * 将查询中的正向包名过滤项互斥替换为 `package:<packageOrAlias>`，保留其他过滤条件与取反排除项。
+ * 将查询中的正向包名过滤项互斥替换为 `package:<packageOrAlias>`，保留其他过滤条件与取反排除项；
+ * 若值包含空格或查询特殊字符，自动做安全引号转义。
  */
 export function setPackageFilterQuery(query: string, packageOrAlias: string): string {
   const rest = stripPositivePackageFilters(query);
-  const token = `package:${packageOrAlias}`;
+  const token = `package:${quoteQueryValue(packageOrAlias)}`;
   return rest ? `${token} ${rest}` : token;
+}
+
+/**
+ * 判断查询顶层是否精确激活了正向 `package:<aliasKey>`（忽略大小写，感知引号与括号/运算符边界）。
+ */
+export function isPackageAliasActive(query: string, aliasKey: string): boolean {
+  const target = aliasKey.toLowerCase();
+  for (const tok of scanQueryTokens(query)) {
+    if (tok.kind !== "token") continue;
+    const m = tok.raw.match(/^package:(.+)$/i);
+    if (m && unquoteQueryTokenValue(m[1]).toLowerCase() === target) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -539,16 +662,12 @@ export function setPackageFilterQuery(query: string, packageOrAlias: string): st
  * - 否则清除所有既有正向 `package:` / `pkg:`（含前台应用包名），并在开头填入 `package:<aliasKey>`。
  */
 export function togglePackageAliasQuery(query: string, aliasKey: string): string {
-  const exactRe = new RegExp(
-    `(^|[\\s(&|])package:${escapeRegExp(aliasKey)}(?=$|[\\s)&|])`,
-    "i"
-  );
-  if (exactRe.test(query)) {
-    const removeRe = new RegExp(
-      `(^|[\\s(&|])package:${escapeRegExp(aliasKey)}(?=$|[\\s)&|])`,
-      "ig"
-    );
-    return cleanupDanglingQuerySyntax(query.replace(removeRe, "$1"));
+  if (isPackageAliasActive(query, aliasKey)) {
+    const target = aliasKey.toLowerCase();
+    return stripQueryTokens(query, (raw) => {
+      const m = raw.match(/^package:(.+)$/i);
+      return Boolean(m && unquoteQueryTokenValue(m[1]).toLowerCase() === target);
+    });
   }
   return setPackageFilterQuery(query, aliasKey);
 }
@@ -609,40 +728,27 @@ export function appendAndCondition(prevQuery: string, clause: string): string {
 }
 
 /**
- * 互斥替换或清除查询中的顶层正向 `pid:` 过滤项，避免叠加两个互斥 PID 导致结果恒为空。
+ * 互斥替换或清除查询中的顶层正向 `pid:` 过滤项，避免叠加两个互斥 PID 导致结果恒为空；
+ * 严格跳过引号内部文本（如 `message:"pid:123"`）。
  */
 export function setPidFilterQuery(prevQuery: string, pid: number | null): string {
-  let cur = prevQuery;
-  let prev = "";
-  while (cur !== prev) {
-    prev = cur;
-    cur = cur.replace(/(^|[\s(&|])pid:\d+(?=$|[\s)&|])/gi, "$1");
-  }
-  const cleaned = cleanupDanglingQuerySyntax(cur);
+  const cleaned = stripQueryTokens(prevQuery, (raw) => /^pid:\d+$/i.test(raw));
   if (pid === null) return cleaned;
   return appendAndCondition(cleaned, `pid:${pid}`);
 }
 
 /**
- * 按词法互斥替换查询中的 `from:` / `to:` 时间边界（保留其他过滤条件并保护顶层 `|` 优先级）。
+ * 按词法互斥替换查询中的 `from:` / `to:` 时间边界（兼容单/双引号与裸值，不误伤引号内文本，并保护顶层 `|` 优先级）。
  */
 export function setTimeBoundsQuery(
   prevQuery: string,
   bounds: { from?: string; to?: string }
 ): string {
-  let cur = prevQuery;
-  const stripKey = (key: "from" | "to") => {
-    const reQuoted = new RegExp(`(^|[\\s(&|])${key}:"[^"]*"(?=$|[\\s)&|])`, "gi");
-    const reBare = new RegExp(`(^|[\\s(&|])${key}:[^\\s()&|]+(?=$|[\\s)&|])`, "gi");
-    let prev = "";
-    while (cur !== prev) {
-      prev = cur;
-      cur = cur.replace(reQuoted, "$1").replace(reBare, "$1");
-    }
-  };
-  if (bounds.from !== undefined) stripKey("from");
-  if (bounds.to !== undefined) stripKey("to");
-  let next = cleanupDanglingQuerySyntax(cur);
+  let next = stripQueryTokens(prevQuery, (raw) => {
+    if (bounds.from !== undefined && /^from:/i.test(raw)) return true;
+    if (bounds.to !== undefined && /^to:/i.test(raw)) return true;
+    return false;
+  });
   const clauses: string[] = [];
   if (bounds.from) clauses.push(`from:${quoteQueryValue(bounds.from)}`);
   if (bounds.to) clauses.push(`to:${quoteQueryValue(bounds.to)}`);
@@ -653,26 +759,35 @@ export function setTimeBoundsQuery(
 }
 
 /**
- * 尝试从查询字符串中提取唯一明确的正向 Android 包名（排除别名与含通配符/正则值），
+ * 尝试从查询字符串中提取唯一明确的正向 Android 包名（忽略引号内字面量，大小写不敏感解析别名，
+ * 且别名展开目标必须严格唯一且为确定包名，排除混合通配符与多目标别名），
  * 供顶栏点击「应用存储检查器」时自动带入包名。
  */
 export function extractSinglePackageFromQuery(
   query: string,
   aliases: PackageAliases
 ): string | null {
-  const aliasKeys = new Set(Object.keys(aliases).map((k) => k.toLowerCase()));
+  const aliasMapLower = new Map<string, string[]>();
+  for (const [k, v] of Object.entries(aliases)) {
+    aliasMapLower.set(k.toLowerCase(), v);
+  }
+  const concretePkgRe = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/;
   const found = new Set<string>();
-  const re = /(^|[\s(&|])(?:package|pkg)=?:(?:"([^"]+)"|([^\s()&|]+))/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(query)) !== null) {
-    const raw = (m[2] ?? m[3] ?? "").trim();
+  for (const tok of scanQueryTokens(query)) {
+    if (tok.kind !== "token") continue;
+    const m = tok.raw.match(/^(?:package|pkg)=?:(.+)$/i);
+    if (!m) continue;
+    const raw = unquoteQueryTokenValue(m[1]).trim();
     if (!raw || raw.includes("*")) continue;
-    if (aliasKeys.has(raw.toLowerCase())) {
-      const targets = aliases[raw] ?? aliases[raw.toLowerCase()] ?? [];
-      const concrete = targets.filter((t) => t && !t.includes("*") && t.includes("."));
-      if (concrete.length === 1) found.add(concrete[0]);
-      else return null;
-    } else if (/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/.test(raw)) {
+    const aliasTargets = aliasMapLower.get(raw.toLowerCase());
+    if (aliasTargets !== undefined) {
+      const nonEmpty = aliasTargets.map((t) => t.trim()).filter(Boolean);
+      if (nonEmpty.length === 1 && !nonEmpty[0].includes("*") && concretePkgRe.test(nonEmpty[0])) {
+        found.add(nonEmpty[0]);
+      } else {
+        return null;
+      }
+    } else if (concretePkgRe.test(raw)) {
       found.add(raw);
     }
   }

@@ -366,10 +366,11 @@ static BRIEF_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// 解析 Tencent Mars Xlog 文本行：`[I][2026-12-19 +8.0 12:00:00.123][1234, 5678*][Tag][file, func, line][msg`
-/// 捕获组索引：`[1]=level, [2]=date, [3]=tz_opt, [4]=time, [5]=pid, [6]=tid, [7]=tag, [8]=msg`。
+/// 捕获组索引：`[1]=level, [2]=date, [3]=tz_opt, [4]=time, [5]=pid, [6]=tid, [7]=tag, [8]=tail`。
+/// 注意：不在正则中贪婪吞掉 `[Tag]` 后的首个 `[...]`，改由 [`strip_xlog_optional_loc_and_brackets`] 仅在紧跟 `[` 时剥离可选 `[file, func, line]`。
 static MARS_XLOG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^\[([VDIWEAF])\]\[([0-9]{4}-[0-9]{2}-[0-9]{2})\s+(?:([+-][0-9]+(?:\.[0-9]+)?)\s+)?([0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?)\]\[([0-9]+),\s*([0-9]+)\*?\]\[([^\]]*)\](?:\[[^\]]*\])?(.*)$",
+        r"^\[([VDIWEAF])\]\[([0-9]{4}-[0-9]{2}-[0-9]{2})\s+(?:([+-][0-9]+(?:\.[0-9]+)?)\s+)?([0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?)\]\[([0-9]+),\s*([0-9]+)\*?\]\[([^\]]*)\](.*)$",
     )
     .expect("valid mars xlog regex")
 });
@@ -418,6 +419,22 @@ fn parse_xlog_datetime(
     let ndt = NaiveDateTime::new(date, time);
     let dt = ndt.and_local_timezone(offset).single()?;
     Some((dt.timestamp(), nanos))
+}
+
+/// 先按需剥离 Mars Xlog 可选的 `[file, func, line]` 定位段（仅当其内部不含 `[` 且紧随下一个 `[` 时视为定位段），
+/// 再调用 [`strip_xlog_message_brackets`] 剥离正文外框括号；避免无定位段的 `[Tag][hello world]` 被误吞为空串。
+fn strip_xlog_optional_loc_and_brackets(raw: &str) -> &str {
+    let trimmed = raw.trim_start();
+    let msg_raw = if let Some(after_open) = trimmed.strip_prefix('[')
+        && let Some(close_idx) = after_open.find(']')
+        && !after_open[..close_idx].contains('[')
+        && after_open[close_idx + 1..].starts_with('[')
+    {
+        &after_open[close_idx + 1..]
+    } else {
+        trimmed
+    };
+    strip_xlog_message_brackets(msg_raw)
 }
 
 /// 剥离 Mars Xlog 正文外框括号：
@@ -555,19 +572,64 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
                           total_read: &mut u64,
                           is_first_line: &mut bool|
      -> Result<Option<String>, String> {
-        line_buf.clear();
-        let n = reader
-            .read_until(b'\n', line_buf)
-            .map_err(|e| format!("Failed to read log line: {e}"))?;
-        if n == 0 {
+        // 单行超限时及时回收过大缓冲区，避免某条巨型单行后长期占用高水位堆内存
+        if line_buf.capacity() > 64 * 1024 {
+            line_buf.clear();
+            line_buf.shrink_to(4096);
+        } else {
+            line_buf.clear();
+        }
+        let mut saw_any = false;
+        let mut truncated = false;
+        let cap_limit = MAX_OFFLINE_ENTRY_MESSAGE_BYTES
+            .saturating_sub(OFFLINE_TRUNCATED_SUFFIX.len());
+        loop {
+            let available = reader
+                .fill_buf()
+                .map_err(|e| format!("Failed to read log line: {e}"))?;
+            if available.is_empty() {
+                break;
+            }
+            saw_any = true;
+            let (found_nl, consume_len, content_len) = match available.iter().position(|&b| b == b'\n')
+            {
+                Some(pos) => (true, pos + 1, pos),
+                None => (false, available.len(), available.len()),
+            };
+            *total_read = total_read.saturating_add(consume_len as u64);
+            if *total_read > max_bytes {
+                return Err("Log file is too large (> 256 MB)".to_string());
+            }
+            if !truncated {
+                let remaining = cap_limit.saturating_sub(line_buf.len());
+                if content_len <= remaining {
+                    line_buf.extend_from_slice(&available[..content_len]);
+                } else {
+                    if remaining > 0 {
+                        line_buf.extend_from_slice(&available[..remaining]);
+                    }
+                    truncated = true;
+                }
+            }
+            reader.consume(consume_len);
+            if found_nl {
+                break;
+            }
+        }
+        if !saw_any {
             return Ok(None);
         }
-        *total_read = total_read.saturating_add(n as u64);
-        if *total_read > max_bytes {
-            return Err("Log file is too large (> 256 MB)".to_string());
-        }
-        while matches!(line_buf.last(), Some(b'\n' | b'\r')) {
+        while !truncated && matches!(line_buf.last(), Some(b'\n' | b'\r')) {
             line_buf.pop();
+        }
+        if truncated {
+            // 丢弃截断点末尾可能残缺的 UTF-8 多字节尾序列（最多 3 字节）
+            if let Err(err) = std::str::from_utf8(line_buf)
+                && err.error_len().is_none()
+                && line_buf.len() - err.valid_up_to() <= 3
+            {
+                line_buf.truncate(err.valid_up_to());
+            }
         }
         let mut s = String::from_utf8_lossy(line_buf).into_owned();
         if *is_first_line {
@@ -575,6 +637,9 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
             if let Some(stripped) = s.strip_prefix('\u{feff}') {
                 s = stripped.to_string();
             }
+        }
+        if truncated {
+            s.push_str(OFFLINE_TRUNCATED_SUFFIX);
         }
         Ok(Some(s))
     };
@@ -620,7 +685,34 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
         e.line_count = e.message.lines().count().max(1);
     };
 
-    let push_parsed = |entries: &mut Vec<LogEntry>, mut entry: LogEntry| {
+    let push_parsed = |entries: &mut Vec<LogEntry>,
+                       fallback_lines: &mut Vec<String>,
+                       mut entry: LogEntry| {
+        // 若文件开头存在未被头行规则匹配的备注/Banner 行，在首个正式头行到达前保留为 INFO 条目，避免静默丢弃
+        if entries.is_empty() && !fallback_lines.is_empty() {
+            for line in fallback_lines.drain(..) {
+                let mut fb = LogEntry {
+                    id: (entries.len() + 1) as u64,
+                    entry_type: EntryType::Log,
+                    timestamp_sec: 0,
+                    timestamp_nanos: 0,
+                    pid: 0,
+                    tid: 0,
+                    uid: None,
+                    level: LogLevel::Info,
+                    tag: String::new(),
+                    package_name: String::new(),
+                    process_name: String::new(),
+                    message: line,
+                    is_crash: false,
+                    is_stacktrace: false,
+                    line_count: 1,
+                    buffer: String::new(),
+                };
+                finalize(&mut fb);
+                entries.push(fb);
+            }
+        }
         if let Some(prev) = entries.last_mut() {
             finalize(prev);
         }
@@ -640,6 +732,7 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
             let pkg = if &c[6] == "?" { "" } else { &c[6] };
             push_parsed(
                 &mut entries,
+                &mut fallback_lines,
                 LogEntry {
                     id: 0,
                     entry_type: EntryType::Log,
@@ -666,6 +759,7 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
             let (ts, nanos) = parse_local_datetime(c.get(1).map(|m| m.as_str()), &c[2], &c[3]).unwrap_or((0, 0));
             push_parsed(
                 &mut entries,
+                &mut fallback_lines,
                 LogEntry {
                     id: 0,
                     entry_type: EntryType::Log,
@@ -693,6 +787,7 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
             let pid: u32 = c[6].parse().unwrap_or(0);
             push_parsed(
                 &mut entries,
+                &mut fallback_lines,
                 LogEntry {
                     id: 0,
                     entry_type: EntryType::Log,
@@ -719,6 +814,7 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
             let pid: u32 = c[3].parse().unwrap_or(0);
             push_parsed(
                 &mut entries,
+                &mut fallback_lines,
                 LogEntry {
                     id: 0,
                     entry_type: EntryType::Log,
@@ -746,10 +842,10 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
             let (year, mm_dd) = date.split_once('-').unwrap_or((date, ""));
             let tz_opt = c.get(3).map(|m| m.as_str());
             let (ts, nanos) = parse_xlog_datetime(year, mm_dd, tz_opt, &c[4]).unwrap_or((0, 0));
-            let msg_raw = c[8].trim_start();
-            let message = strip_xlog_message_brackets(msg_raw);
+            let message = strip_xlog_optional_loc_and_brackets(&c[8]);
             push_parsed(
                 &mut entries,
+                &mut fallback_lines,
                 LogEntry {
                     id: 0,
                     entry_type: EntryType::Log,
@@ -1109,5 +1205,35 @@ mod tests {
         assert_eq!(entries[0].tag, "TagA");
         assert_eq!(entries[0].message, "first");
         assert_eq!(entries[1].tag, "TagB");
+    }
+
+    /// 回归测试：无换行符的超长单行按 4 MiB 有界截断、无定位段的 Mars Xlog 正文不被误吞、
+    /// 且首个正式头行之前的非标准前导行得以保留而不静默丢失。
+    #[test]
+    fn test_plain_text_bounded_long_line_xlog_no_loc_and_leading_fallback() {
+        // 1) 无换行符超长单行（含多字节 UTF-8），应按 4 MiB 截断且保持合法 UTF-8
+        let huge_single_line = format!("I/HugeTag(7): {}", "中".repeat(1_600_000));
+        let parsed_huge = parse_plain_text_logcat(&huge_single_line);
+        assert_eq!(parsed_huge.len(), 1);
+        assert!(parsed_huge[0].message.len() <= MAX_OFFLINE_ENTRY_MESSAGE_BYTES);
+        assert!(parsed_huge[0].message.ends_with(OFFLINE_TRUNCATED_SUFFIX));
+
+        // 2) 无 `[file, func, line]` 定位段的 Mars Xlog 正文不应被误吞为空串
+        let xlog_no_loc = "[I][2026-12-19 +8.0 12:00:00.000][1, 2][Tag][hello world]\n\
+[I][2026-12-19 +8.0 12:00:01.000][1, 2][Tag][{\"k\":1}]\n\
+[I][2026-12-19 +8.0 12:00:02.000][1, 2][Tag][[{\"id\":1}]\n";
+        let parsed_xlog = parse_plain_text_logcat(xlog_no_loc);
+        assert_eq!(parsed_xlog.len(), 3);
+        assert_eq!(parsed_xlog[0].message, "hello world");
+        assert_eq!(parsed_xlog[1].message, r#"{"k":1}"#);
+        assert_eq!(parsed_xlog[2].message, r#"[{"id":1}]"#);
+
+        // 3) 首个正式头行之前的前导自由文本应保留在最前面而非静默丢弃
+        let with_preamble = "Session header note\nI/App(10): ready\n";
+        let parsed_pre = parse_plain_text_logcat(with_preamble);
+        assert_eq!(parsed_pre.len(), 2);
+        assert_eq!(parsed_pre[0].message, "Session header note");
+        assert_eq!(parsed_pre[1].tag, "App");
+        assert_eq!(parsed_pre[1].message, "ready");
     }
 }
