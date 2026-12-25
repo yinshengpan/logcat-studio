@@ -9,7 +9,7 @@ use super::*;
 use crate::adb::strip_windows_verbatim_prefix;
 use crate::models::{ScrcpyErrorEvent, ScrcpyStatus};
 use tokio::io::AsyncReadExt;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 /// 启动后观察子进程的时长：覆盖 Wi-Fi ADB 与老旧设备常见冷启动耗时，期间同时检测 UHID 静默失效。
 const LAUNCH_PROBE: Duration = Duration::from_millis(2200);
@@ -40,8 +40,10 @@ pub struct ScrcpySessionEntry {
     pub stop_tx: Option<oneshot::Sender<()>>,
     /// 后台等待子进程退出的任务句柄，供退出清理阶段等待子进程收尾
     pub task: Option<tauri::async_runtime::JoinHandle<()>>,
-    /// 启动探测阶段（最多 2.2s）用于通知退出清理等待探测子进程安全终止
-    pub probe_done: Option<Arc<tokio::sync::Notify>>,
+    /// 启动探测阶段（最多 2.2s）用于通知退出清理等待探测子进程安全终止（使用 `watch` 避免 `Notify::notify_waiters` 丢失唤醒）
+    pub probe_done_rx: Option<watch::Receiver<bool>>,
+    /// 配对的发送端，在 `ScrcpySessionGuard::drop` 时发送 `true`
+    pub probe_done_tx: Option<watch::Sender<bool>>,
 }
 
 /// scrcpy 单次启动的可降级参数组合。
@@ -432,17 +434,17 @@ struct ScrcpySessionGuard {
 
 impl Drop for ScrcpySessionGuard {
     fn drop(&mut self) {
-        let (should_emit, probe_done) = {
+        let (should_emit, probe_done_tx) = {
             let Ok(mut g) = self.active.lock() else {
                 return;
             };
             match g.remove(&self.serial) {
-                Some(e) => (e.running, e.probe_done),
+                Some(e) => (e.running, e.probe_done_tx),
                 None => (false, None),
             }
         };
-        if let Some(n) = probe_done {
-            n.notify_waiters();
+        if let Some(tx) = probe_done_tx {
+            let _ = tx.send(true);
         }
         if should_emit {
             emit_running_sessions(&self.active, &self.app);
@@ -563,8 +565,8 @@ pub async fn cleanup_scrcpy_sessions_async(state: &AppState) {
             }
             if let Some(task) = entry.task.take() {
                 tasks.push(task);
-            } else if let Some(notify) = entry.probe_done.clone() {
-                probe_waits.push(notify);
+            } else if let Some(rx) = entry.probe_done_rx.clone() {
+                probe_waits.push(rx);
             }
         }
     }
@@ -574,8 +576,8 @@ pub async fn cleanup_scrcpy_sessions_async(state: &AppState) {
     for task in tasks {
         let _ = task.await;
     }
-    for notify in probe_waits {
-        notify.notified().await;
+    for mut rx in probe_waits {
+        let _ = rx.wait_for(|&done| done).await;
     }
 }
 
@@ -642,13 +644,15 @@ pub async fn launch_scrcpy(
         if active.contains_key(&serial) {
             return Err("scrcpy is already running for this device".to_string());
         }
+        let (probe_done_tx, probe_done_rx) = watch::channel(false);
         active.insert(
             serial.clone(),
             ScrcpySessionEntry {
                 running: false,
                 stop_tx: None,
                 task: None,
-                probe_done: Some(Arc::new(tokio::sync::Notify::new())),
+                probe_done_rx: Some(probe_done_rx),
+                probe_done_tx: Some(probe_done_tx),
             },
         );
     }
@@ -760,6 +764,10 @@ pub async fn launch_scrcpy(
                             entry.running = true;
                             entry.stop_tx = Some(stop_tx);
                             entry.task = Some(task);
+                            entry.probe_done_rx = None;
+                            if let Some(tx) = entry.probe_done_tx.take() {
+                                let _ = tx.send(true);
+                            }
                         }
                         None
                     }

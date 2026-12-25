@@ -204,9 +204,14 @@ pub(super) fn detect_binary_bytes(buf: &[u8]) -> bool {
     bad * 10 > sample.len()
 }
 
-/// 构造安全的 `run-as [--user <uid>] <pkg> sh -c 'cat > ...'` 远端命令字符串。
+/// 构造安全的原子上传 `run-as [--user <uid>] <pkg> sh -c '...'` 远端命令：先写入同级 `.part` 再 `mv -f` 覆盖，避免中途断开留下损坏文件。
 pub(super) fn build_run_as_write_cmd(target: &RunAsTarget, remote_target: &str) -> String {
-    let inner = format!("cat > {}", shell_single_quote(remote_target));
+    let part = format!("{remote_target}.lc_push_{}.part", std::process::id());
+    let q_part = shell_single_quote(&part);
+    let q_dst = shell_single_quote(remote_target);
+    let inner = format!(
+        "cat > {q_part} && mv -f -- {q_part} {q_dst} || {{ rm -f -- {q_part}; exit 1; }}"
+    );
     format!("{} sh -c {}", run_as_prefix(target), shell_single_quote(&inner))
 }
 
@@ -601,7 +606,7 @@ async fn check_remote_file_size_limit(
 ) -> Result<(), String> {
     let q_path = shell_single_quote(norm_remote);
     let cmd = format!(
-        "stat -L -c %s -- {q_path} 2>/dev/null || stat -c %s -- {q_path} 2>/dev/null || wc -c < {q_path} 2>/dev/null"
+        "stat -L -c %s -- {q_path} 2>/dev/null || stat -c %s -- {q_path} 2>/dev/null"
     );
     if let Ok(out) = run_adb_capture_timeout(
         adb,
@@ -1443,7 +1448,9 @@ pub async fn adb_fs_pull(
         None => {
             let base_name = norm_remote.rsplit('/').next().unwrap_or("device_file");
             let safe = sanitize_local_filename(base_name);
-            let dir = explorer_temp_root();
+            let dir = super::select_ascii_pull_temp_dir_async()
+                .await
+                .join(format!("logcat-studio-explorer-{}", std::process::id()));
             let dir_mk = dir.clone();
             tokio::task::spawn_blocking(move || create_explorer_temp_dir_sync(&dir_mk))
                 .await
@@ -1737,7 +1744,7 @@ async fn run_shell_mutation(
         Ok(())
     } else {
         let wrapped = format!(
-            "({cmd}) && printf '\\n{LEGACY_OK_MARKER}' || printf '\\n{LEGACY_ERR_MARKER}'"
+            "({cmd}) && echo '{LEGACY_OK_MARKER}' || echo '{LEGACY_ERR_MARKER}'"
         );
         let out = run_adb_capture_timeout(adb, &["-s", serial, "shell", &wrapped], timeout).await?;
         parse_legacy_mutation_output(&out)

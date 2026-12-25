@@ -650,13 +650,29 @@ pub async fn cleanup_screen_records_async(state: &AppState) {
         .as_ref()
         .map(|r| r.path.clone());
     let mut locked = Vec::new();
+    let mut busy = Vec::new();
+    // 先对全部录屏会话做非阻塞 try_lock，避免单台设备阻塞饿死其他设备的收尾与 show_touches 还原
     for (serial, session_arc) in sessions {
-        let mut session = session_arc.lock().await;
-        let child = session.child.take();
-        let pid = session.remote_pid.load(std::sync::atomic::Ordering::Acquire);
-        let orig = session.restore_show_touches.take();
-        let remote_path = session.remote_path.clone();
-        locked.push((serial, child, pid, orig, remote_path));
+        if let Ok(mut session) = session_arc.try_lock() {
+            let child = session.child.take();
+            let pid = session.remote_pid.load(std::sync::atomic::Ordering::Acquire);
+            let orig = session.restore_show_touches.take();
+            let remote_path = session.remote_path.clone();
+            locked.push((serial, child, pid, orig, remote_path));
+        } else {
+            busy.push((serial, session_arc));
+        }
+    }
+    for (serial, session_arc) in busy {
+        if let Ok(mut session) =
+            tokio::time::timeout(Duration::from_millis(300), session_arc.lock()).await
+        {
+            let child = session.child.take();
+            let pid = session.remote_pid.load(std::sync::atomic::Ordering::Acquire);
+            let orig = session.restore_show_touches.take();
+            let remote_path = session.remote_path.clone();
+            locked.push((serial, child, pid, orig, remote_path));
+        }
     }
     let _ = tokio::task::spawn_blocking(move || {
         let mut had_active_child = false;

@@ -133,7 +133,15 @@ fn move_temp_bugreport(work_zip: &Path, dst: &Path) -> Result<u64, String> {
     }
 
     if std::fs::rename(&src, dst).is_err() {
-        std::fs::copy(&src, dst).map_err(|e| format!("Failed to save bugreport zip: {e}"))?;
+        let part_dst = dst.with_extension(format!("zip.part.{}", std::process::id()));
+        if let Err(e) = std::fs::copy(&src, &part_dst) {
+            let _ = std::fs::remove_file(&part_dst);
+            return Err(format!("Failed to save bugreport zip: {e}"));
+        }
+        if let Err(e) = std::fs::rename(&part_dst, dst) {
+            let _ = std::fs::remove_file(&part_dst);
+            return Err(format!("Failed to finalize bugreport zip: {e}"));
+        }
         let _ = std::fs::remove_file(&src);
     }
 
@@ -638,5 +646,25 @@ mod tests {
         assert_eq!(parse_bugreport_progress_line("   \t  "), None);
         assert_eq!(parse_bugreport_progress_line("[abc%] invalid"), None);
         assert_eq!(parse_bugreport_progress_line("random noise line"), None);
+    }
+
+    #[test]
+    fn moves_legacy_zip_zip_output_atomically() {
+        let dir = std::env::temp_dir().join(format!(
+            "logcat_studio_bugreport_move_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let work = dir.join("work.zip");
+        let alt = dir.join("work.zip.zip");
+        let dst = dir.join("out/final.zip");
+        std::fs::write(&alt, b"PK\x03\x04demo").unwrap();
+
+        let size = move_temp_bugreport(&work, &dst).unwrap();
+        assert_eq!(size, 8);
+        assert!(dst.is_file());
+        assert!(!alt.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

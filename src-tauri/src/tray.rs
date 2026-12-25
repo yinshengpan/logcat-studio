@@ -168,7 +168,7 @@ pub fn load_persisted_tray_config(app: &tauri::AppHandle) -> TrayModeConfig {
         .unwrap_or_default()
 }
 
-/// 将规范化后的托盘模式配置写入本地 `window-mode.json` 供下次冷启动无闪现读取。
+/// 将规范化后的托盘模式配置原子写入本地 `window-mode.json` 供下次冷启动无闪现读取。
 /// 回到默认普通模式时清理已有文件，避免默认用户目录平白生成配置文件。
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn save_persisted_tray_config(app: &tauri::AppHandle, cfg: &TrayModeConfig) {
@@ -180,7 +180,10 @@ fn save_persisted_tray_config(app: &tauri::AppHandle, cfg: &TrayModeConfig) {
             && std::fs::remove_file(&path).is_err()
             && let Ok(json) = serde_json::to_vec_pretty(cfg)
         {
-            let _ = std::fs::write(&path, json);
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
         return;
     }
@@ -188,7 +191,10 @@ fn save_persisted_tray_config(app: &tauri::AppHandle, cfg: &TrayModeConfig) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(json) = serde_json::to_vec_pretty(cfg) {
-        let _ = std::fs::write(&path, json);
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 }
 
@@ -487,5 +493,19 @@ mod tests {
             assert!(!en.hide_dock_icon);
             assert!(!en.close_to_tray);
         }
+    }
+
+    #[test]
+    fn tray_state_should_hide_on_close_respects_quitting_flag() {
+        let state = TrayState::default();
+        assert!(!state.should_hide_on_close());
+        {
+            let mut cfg = state.config.lock().unwrap();
+            cfg.show_tray_icon = true;
+            cfg.close_to_tray = true;
+        }
+        assert!(state.should_hide_on_close());
+        state.mark_quitting();
+        assert!(!state.should_hide_on_close());
     }
 }

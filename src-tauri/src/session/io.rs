@@ -64,7 +64,11 @@ pub async fn export_pane_logs(
             })
             .collect()
     };
-    let path = PathBuf::from(&file_path);
+    let clean_path = file_path.trim();
+    if clean_path.is_empty() || clean_path.starts_with('-') {
+        return Err("Invalid export file path".to_string());
+    }
+    let path = PathBuf::from(clean_path);
     let ext_ok = path
         .extension()
         .and_then(|s| s.to_str())
@@ -97,7 +101,11 @@ pub async fn import_logcat_file(
     state: tauri::State<'_, AppState>,
     file_path: String,
 ) -> Result<(DeviceInfo, String, Option<String>), String> {
-    let path = PathBuf::from(&file_path);
+    let clean_path = file_path.trim();
+    if clean_path.is_empty() || clean_path.starts_with('-') {
+        return Err("Invalid import file path".to_string());
+    }
+    let path = PathBuf::from(clean_path);
     let path_for_read = path.clone();
     let (meta, entries) = tokio::task::spawn_blocking(move || import_logcat_auto(&path_for_read))
         .await
@@ -183,9 +191,13 @@ pub(super) async fn list_connected_devices_inner(state: &AppState) -> Vec<Device
     devs
 }
 
-/// 校验配置备份文件路径必须为 `.json` 扩展名，收紧通用文件读写 IPC 的攻击面。
+/// 校验配置备份文件路径必须为 `.json` 扩展名且非空/非选项前缀，收紧通用文件读写 IPC 的攻击面。
 fn ensure_json_path(file_path: &str) -> Result<PathBuf, String> {
-    let path = PathBuf::from(file_path);
+    let clean = file_path.trim();
+    if clean.is_empty() || clean.starts_with('-') {
+        return Err("Invalid JSON config file path".to_string());
+    }
+    let path = PathBuf::from(clean);
     let is_json = path
         .extension()
         .and_then(|s| s.to_str())

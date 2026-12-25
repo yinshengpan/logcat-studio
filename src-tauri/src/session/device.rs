@@ -41,6 +41,7 @@ pub async fn set_adb_path(
     state: tauri::State<'_, AppState>,
     path: Option<String>,
 ) -> Result<AdbStatusPayload, String> {
+    let _path_guard = state.adb_path_lock.lock().await;
     let old_resolved = state.get_adb_path().await;
     {
         let mut guard = state.custom_adb_path.write().await;

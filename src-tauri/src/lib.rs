@@ -134,57 +134,88 @@ fn set_window_theme(
     Ok(())
 }
 
-/// 关闭独立「应用存储检查器」窗口（仅允许关闭 `storage` 标签窗口）。
-#[tauri::command]
-fn close_storage_window(window: tauri::Window) -> Result<(), String> {
-    if window.label() == "storage" {
-        window.close().map_err(|e| e.to_string())?;
-    }
-    Ok(())
+/// 进程内缓存的绿色便携数据目录探测结果（仅在首次调用时访问磁盘，避免在 Tokio worker / UI 线程重复 stat）。
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn cached_portable_data_dir() -> Option<std::path::PathBuf> {
+    static CACHED: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+                .and_then(|exe_dir| resolve_portable_data_dir(&exe_dir))?;
+            if std::fs::create_dir_all(&dir).is_ok() {
+                Some(dir)
+            } else {
+                None
+            }
+        })
+        .clone()
 }
 
-/// 原子消费独立「应用存储检查器」窗口创建时暂存的初始目标载荷。
-#[tauri::command]
-async fn take_pending_storage_launch(
-    state: tauri::State<'_, AppState>,
-) -> Result<Option<StorageWindowLaunch>, String> {
-    state
-        .storage_window_ready
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    Ok(state.pending_storage_launch.lock().await.take())
+/// 独立工具窗口静态配置描述符，供泛型 `open_tool_window_impl` 统一复用。
+struct ToolWindowSpec {
+    label: &'static str,
+    url: &'static str,
+    title: &'static str,
+    event_name: &'static str,
+    init_size: (f64, f64),
+    min_size: (f64, f64),
+    create_err_label: &'static str,
 }
 
-/// 打开或聚焦独立的「应用存储检查器」操作系统窗口，并可选投递目标设备/文件载荷（供 IPC 命令与托盘菜单复用）。
-pub(crate) async fn open_storage_window_impl(
+/// 原子消费指定独立工具窗口槽位的初始启动载荷，并同步将 `ready` 置为 `true`。
+async fn take_pending_tool_launch<T>(slot: &session::ToolWindowSlot<T>) -> Option<T> {
+    let mut guard = slot.state.lock().await;
+    guard.0 = true;
+    guard.1.take()
+}
+
+/// 打开或聚焦指定独立工具窗口，并原子处理启动载荷：
+/// - 窗口已存在且前端已就绪（`ready == true`）：直接发射热投递事件；
+/// - 窗口已存在但前端尚未拉取冷启动载荷（`ready == false`）：仅写入 `pending` 槽位，避免重复或丢消息；
+/// - 窗口不存在：写入 `pending`、创建新窗口、挂载 `Destroyed` 清理回调并启动短兜底显窗定时器。
+async fn open_tool_window_impl<T, F, C>(
     app: tauri::AppHandle,
-    launch: Option<StorageWindowLaunch>,
-) -> Result<(), String> {
+    slot: &session::ToolWindowSlot<T>,
+    spec: ToolWindowSpec,
+    launch: Option<T>,
+    on_destroyed_extra: C,
+) -> Result<(), String>
+where
+    T: Clone + serde::Serialize + Send + 'static,
+    F: std::future::Future<Output = ()> + Send + 'static,
+    C: Fn(tauri::AppHandle) -> F + Send + Sync + 'static,
+{
     use tauri::{Emitter, Manager};
     let state = app.state::<AppState>();
-    // 串行化创建/聚焦流程，避免双击数据库入口并发构建同名 "storage" 窗口报错
-    let _guard = state.storage_window_lock.lock().await;
-    if let Some(existing) = app.get_webview_window("storage") {
+    // 串行化创建/聚焦流程，避免双击入口并发构建同名窗口报错
+    let _guard = slot.lock.lock().await;
+    if let Some(existing) = app.get_webview_window(spec.label) {
         let _ = existing.unminimize();
         let _ = existing.show();
         let _ = existing.set_focus();
         if let Some(payload) = launch {
-            if !state
-                .storage_window_ready
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
-                *state.pending_storage_launch.lock().await = Some(payload.clone());
+            let to_emit = {
+                let mut st = slot.state.lock().await;
+                if st.0 {
+                    Some(payload)
+                } else {
+                    st.1 = Some(payload);
+                    None
+                }
+            };
+            if let Some(payload) = to_emit {
+                let _ = existing.emit(spec.event_name, payload);
             }
-            let _ = existing.emit("storage-open-target", payload);
         }
         return Ok(());
     }
 
-    state
-        .storage_window_ready
-        .store(false, std::sync::atomic::Ordering::SeqCst);
     {
-        let mut slot = state.pending_storage_launch.lock().await;
-        *slot = launch;
+        let mut st = slot.state.lock().await;
+        st.0 = false;
+        st.1 = launch;
     }
 
     let saved_theme = state.current_window_theme.read().ok().and_then(|g| *g);
@@ -194,16 +225,13 @@ pub(crate) async fn open_storage_window_impl(
         tauri::window::Color(0x2b, 0x2d, 0x30, 0xff)
     };
 
-    let mut win_builder = tauri::WebviewWindowBuilder::new(
-        &app,
-        "storage",
-        tauri::WebviewUrl::App("index.html?window=storage".into()),
-    )
-    .title("App Storage Inspector — Logcat Studio")
-    .inner_size(1160.0, 740.0)
-    .min_inner_size(820.0, 520.0)
-    .visible(false)
-    .background_color(bg_color);
+    let mut win_builder =
+        tauri::WebviewWindowBuilder::new(&app, spec.label, tauri::WebviewUrl::App(spec.url.into()))
+            .title(spec.title)
+            .inner_size(spec.init_size.0, spec.init_size.1)
+            .min_inner_size(spec.min_size.0, spec.min_size.1)
+            .visible(false)
+            .background_color(bg_color);
 
     if let Some(t) = saved_theme {
         win_builder = win_builder.theme(Some(t));
@@ -217,33 +245,55 @@ pub(crate) async fn open_storage_window_impl(
     }
 
     #[cfg(not(target_os = "linux"))]
-    if let Some(data_dir) = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-        .and_then(|dir| resolve_portable_data_dir(&dir))
-        && std::fs::create_dir_all(&data_dir).is_ok()
-    {
+    if let Some(data_dir) = cached_portable_data_dir() {
         win_builder = win_builder.data_directory(data_dir);
     }
 
     let win = win_builder
         .build()
-        .map_err(|e| format!("Failed to create storage inspector window: {e}"))?;
+        .map_err(|e| format!("Failed to create {} window: {e}", spec.create_err_label))?;
 
-    // 独立存储窗口关闭时串行化检查并异步回收临时 SQLite 快照与待消费启动载荷，
-    // 防止关闭后瞬间重开窗口时旧销毁回调误清新建窗口的载荷与快照。
     let app_for_close = app.clone();
+    let label = spec.label;
+    let get_slot = match label {
+        "storage" => WindowSlotKind::Storage,
+        "adb-tools" => WindowSlotKind::AdbTools,
+        _ => WindowSlotKind::Xlog,
+    };
     win.on_window_event(move |ev| {
         if matches!(ev, tauri::WindowEvent::Destroyed) {
             let app_c = app_for_close.clone();
+            let extra_fut = on_destroyed_extra(app_for_close.clone());
             tauri::async_runtime::spawn(async move {
                 let st = app_c.state::<AppState>();
-                let _guard = st.storage_window_lock.lock().await;
-                if app_c.get_webview_window("storage").is_none() {
-                    st.storage_window_ready
-                        .store(false, std::sync::atomic::Ordering::SeqCst);
-                    *st.pending_storage_launch.lock().await = None;
-                    cleanup_storage_snapshots_async(&st).await;
+                match get_slot {
+                    WindowSlotKind::Storage => {
+                        let _guard = st.storage_window.lock.lock().await;
+                        if app_c.get_webview_window(label).is_none() {
+                            let mut s = st.storage_window.state.lock().await;
+                            *s = (false, None);
+                            drop(s);
+                            extra_fut.await;
+                        }
+                    }
+                    WindowSlotKind::AdbTools => {
+                        let _guard = st.adb_tools_window.lock.lock().await;
+                        if app_c.get_webview_window(label).is_none() {
+                            let mut s = st.adb_tools_window.state.lock().await;
+                            *s = (false, None);
+                            drop(s);
+                            extra_fut.await;
+                        }
+                    }
+                    WindowSlotKind::Xlog => {
+                        let _guard = st.xlog_window.lock.lock().await;
+                        if app_c.get_webview_window(label).is_none() {
+                            let mut s = st.xlog_window.state.lock().await;
+                            *s = (false, None);
+                            drop(s);
+                            extra_fut.await;
+                        }
+                    }
                 }
             });
         }
@@ -258,6 +308,58 @@ pub(crate) async fn open_storage_window_impl(
         }
     });
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum WindowSlotKind {
+    Storage,
+    AdbTools,
+    Xlog,
+}
+
+/// 关闭独立「应用存储检查器」窗口（仅允许关闭 `storage` 标签窗口）。
+#[tauri::command]
+fn close_storage_window(window: tauri::Window) -> Result<(), String> {
+    if window.label() == "storage" {
+        window.close().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// 原子消费独立「应用存储检查器」窗口创建时暂存的初始目标载荷。
+#[tauri::command]
+async fn take_pending_storage_launch(
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<StorageWindowLaunch>, String> {
+    Ok(take_pending_tool_launch(&state.storage_window).await)
+}
+
+/// 打开或聚焦独立的「应用存储检查器」操作系统窗口，并可选投递目标设备/文件载荷（供 IPC 命令与托盘菜单复用）。
+pub(crate) async fn open_storage_window_impl(
+    app: tauri::AppHandle,
+    launch: Option<StorageWindowLaunch>,
+) -> Result<(), String> {
+    use tauri::Manager;
+    let state = app.state::<AppState>();
+    open_tool_window_impl(
+        app.clone(),
+        &state.storage_window,
+        ToolWindowSpec {
+            label: "storage",
+            url: "index.html?window=storage",
+            title: "App Storage Inspector — Logcat Studio",
+            event_name: "storage-open-target",
+            init_size: (1160.0, 740.0),
+            min_size: (820.0, 520.0),
+            create_err_label: "storage inspector",
+        },
+        launch,
+        |app_c| async move {
+            let st = app_c.state::<AppState>();
+            cleanup_storage_snapshots_async(&st).await;
+        },
+    )
+    .await
 }
 
 /// 打开或聚焦独立的「应用存储检查器」操作系统窗口，并可选投递目标设备/文件载荷。
@@ -283,10 +385,7 @@ fn close_adb_tools_window(window: tauri::Window) -> Result<(), String> {
 async fn take_pending_adb_tools_launch(
     state: tauri::State<'_, AppState>,
 ) -> Result<Option<AdbToolsWindowLaunch>, String> {
-    state
-        .adb_tools_window_ready
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    Ok(state.pending_adb_tools_launch.lock().await.take())
+    Ok(take_pending_tool_launch(&state.adb_tools_window).await)
 }
 
 /// 打开或聚焦独立的「ADB 工具箱」操作系统窗口，并可选投递目标设备/APK/分区载荷（供 IPC 命令与托盘菜单复用）。
@@ -294,100 +393,24 @@ pub(crate) async fn open_adb_tools_window_impl(
     app: tauri::AppHandle,
     launch: Option<AdbToolsWindowLaunch>,
 ) -> Result<(), String> {
-    use tauri::{Emitter, Manager};
+    use tauri::Manager;
     let state = app.state::<AppState>();
-    let _guard = state.adb_tools_window_lock.lock().await;
-    if let Some(existing) = app.get_webview_window("adb-tools") {
-        let _ = existing.unminimize();
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        if let Some(payload) = launch {
-            if !state
-                .adb_tools_window_ready
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
-                *state.pending_adb_tools_launch.lock().await = Some(payload.clone());
-            }
-            let _ = existing.emit("adb-tools-open-target", payload);
-        }
-        return Ok(());
-    }
-
-    state
-        .adb_tools_window_ready
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    {
-        let mut slot = state.pending_adb_tools_launch.lock().await;
-        *slot = launch;
-    }
-
-    let saved_theme = state.current_window_theme.read().ok().and_then(|g| *g);
-    let bg_color = if saved_theme == Some(tauri::Theme::Light) {
-        tauri::window::Color(0xf2, 0xf3, 0xf5, 0xff)
-    } else {
-        tauri::window::Color(0x2b, 0x2d, 0x30, 0xff)
-    };
-
-    let mut win_builder = tauri::WebviewWindowBuilder::new(
-        &app,
-        "adb-tools",
-        tauri::WebviewUrl::App("index.html?window=adb-tools".into()),
+    open_tool_window_impl(
+        app.clone(),
+        &state.adb_tools_window,
+        ToolWindowSpec {
+            label: "adb-tools",
+            url: "index.html?window=adb-tools",
+            title: "ADB Tools — Logcat Studio",
+            event_name: "adb-tools-open-target",
+            init_size: (980.0, 680.0),
+            min_size: (760.0, 500.0),
+            create_err_label: "ADB Tools",
+        },
+        launch,
+        |_| async {},
     )
-    .title("ADB Tools — Logcat Studio")
-    .inner_size(980.0, 680.0)
-    .min_inner_size(760.0, 500.0)
-    .visible(false)
-    .background_color(bg_color);
-
-    if let Some(t) = saved_theme {
-        win_builder = win_builder.theme(Some(t));
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        win_builder = win_builder
-            .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true);
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    if let Some(data_dir) = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-        .and_then(|dir| resolve_portable_data_dir(&dir))
-        && std::fs::create_dir_all(&data_dir).is_ok()
-    {
-        win_builder = win_builder.data_directory(data_dir);
-    }
-
-    let win = win_builder
-        .build()
-        .map_err(|e| format!("Failed to create ADB Tools window: {e}"))?;
-
-    let app_for_close = app.clone();
-    win.on_window_event(move |ev| {
-        if matches!(ev, tauri::WindowEvent::Destroyed) {
-            let app_c = app_for_close.clone();
-            tauri::async_runtime::spawn(async move {
-                let st = app_c.state::<AppState>();
-                let _guard = st.adb_tools_window_lock.lock().await;
-                if app_c.get_webview_window("adb-tools").is_none() {
-                    st.adb_tools_window_ready
-                        .store(false, std::sync::atomic::Ordering::SeqCst);
-                    *st.pending_adb_tools_launch.lock().await = None;
-                }
-            });
-        }
-    });
-
-    let fallback_win = win.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
-        if !fallback_win.is_visible().unwrap_or(true) {
-            let _ = fallback_win.show();
-        }
-    });
-    Ok(())
+    .await
 }
 
 /// 打开或聚焦独立的「ADB 工具箱」操作系统窗口，并可选投递目标设备/APK/分区载荷。
@@ -431,10 +454,7 @@ fn close_xlog_window(window: tauri::Window) -> Result<(), String> {
 async fn take_pending_xlog_launch(
     state: tauri::State<'_, AppState>,
 ) -> Result<Option<XlogWindowLaunch>, String> {
-    state
-        .xlog_window_ready
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    Ok(state.pending_xlog_launch.lock().await.take())
+    Ok(take_pending_tool_launch(&state.xlog_window).await)
 }
 
 /// 打开或聚焦独立的「Xlog 解密」操作系统窗口，并可选投递目标 `.xlog` 文件或目录路径（供 IPC 命令与托盘菜单复用）。
@@ -442,101 +462,26 @@ pub(crate) async fn open_xlog_window_impl(
     app: tauri::AppHandle,
     launch: Option<XlogWindowLaunch>,
 ) -> Result<(), String> {
-    use tauri::{Emitter, Manager};
+    use tauri::Manager;
     let state = app.state::<AppState>();
-    let _guard = state.xlog_window_lock.lock().await;
-    if let Some(existing) = app.get_webview_window("xlog") {
-        let _ = existing.unminimize();
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        if let Some(payload) = launch {
-            if !state
-                .xlog_window_ready
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
-                *state.pending_xlog_launch.lock().await = Some(payload.clone());
-            }
-            let _ = existing.emit("xlog-open-target", payload);
-        }
-        return Ok(());
-    }
-
-    state
-        .xlog_window_ready
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    {
-        let mut slot = state.pending_xlog_launch.lock().await;
-        *slot = launch;
-    }
-
-    let saved_theme = state.current_window_theme.read().ok().and_then(|g| *g);
-    let bg_color = if saved_theme == Some(tauri::Theme::Light) {
-        tauri::window::Color(0xf2, 0xf3, 0xf5, 0xff)
-    } else {
-        tauri::window::Color(0x2b, 0x2d, 0x30, 0xff)
-    };
-
-    let mut win_builder = tauri::WebviewWindowBuilder::new(
-        &app,
-        "xlog",
-        tauri::WebviewUrl::App("index.html?window=xlog".into()),
+    open_tool_window_impl(
+        app.clone(),
+        &state.xlog_window,
+        ToolWindowSpec {
+            label: "xlog",
+            url: "index.html?window=xlog",
+            title: "Decrypt Xlog — Logcat Studio",
+            event_name: "xlog-open-target",
+            init_size: (680.0, 620.0),
+            min_size: (560.0, 480.0),
+            create_err_label: "Xlog decrypt",
+        },
+        launch,
+        |app_c| async move {
+            app_c.state::<xlog::XlogJobRegistry>().cancel_all();
+        },
     )
-    .title("Decrypt Xlog — Logcat Studio")
-    .inner_size(680.0, 620.0)
-    .min_inner_size(560.0, 480.0)
-    .visible(false)
-    .background_color(bg_color);
-
-    if let Some(t) = saved_theme {
-        win_builder = win_builder.theme(Some(t));
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        win_builder = win_builder
-            .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true);
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    if let Some(data_dir) = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-        .and_then(|dir| resolve_portable_data_dir(&dir))
-        && std::fs::create_dir_all(&data_dir).is_ok()
-    {
-        win_builder = win_builder.data_directory(data_dir);
-    }
-
-    let win = win_builder
-        .build()
-        .map_err(|e| format!("Failed to create Xlog decrypt window: {e}"))?;
-
-    let app_for_close = app.clone();
-    win.on_window_event(move |ev| {
-        if matches!(ev, tauri::WindowEvent::Destroyed) {
-            let app_c = app_for_close.clone();
-            tauri::async_runtime::spawn(async move {
-                let st = app_c.state::<AppState>();
-                let _guard = st.xlog_window_lock.lock().await;
-                if app_c.get_webview_window("xlog").is_none() {
-                    st.xlog_window_ready
-                        .store(false, std::sync::atomic::Ordering::SeqCst);
-                    *st.pending_xlog_launch.lock().await = None;
-                    app_c.state::<xlog::XlogJobRegistry>().cancel_all();
-                }
-            });
-        }
-    });
-
-    let fallback_win = win.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
-        if !fallback_win.is_visible().unwrap_or(true) {
-            let _ = fallback_win.show();
-        }
-    });
-    Ok(())
+    .await
 }
 
 /// 打开或聚焦独立的「Xlog 解密」操作系统窗口，并可选投递目标路径。
@@ -657,17 +602,13 @@ pub fn run() {
             }
 
             #[cfg(not(target_os = "linux"))]
-            if let Some(data_dir) = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-                .and_then(|dir| resolve_portable_data_dir(&dir))
-                && std::fs::create_dir_all(&data_dir).is_ok() {
-                    win_builder = win_builder.data_directory(data_dir);
-                }
+            if let Some(data_dir) = cached_portable_data_dir() {
+                win_builder = win_builder.data_directory(data_dir);
+            }
 
             let main_window = win_builder.build()?;
 
-            // 主窗口关闭请求按托盘模式决定隐藏驻留或真正退出；真正销毁时联动关闭独立「应用存储检查器」窗口
+            // 主窗口关闭请求按托盘模式决定隐藏驻留或真正退出；真正销毁时联动关闭全部三个独立工具窗口（storage / adb-tools / xlog）
             {
                 use tauri::Manager;
                 let app_handle_for_close = app.handle().clone();
@@ -869,6 +810,7 @@ pub fn run() {
             // 应用退出时有界等待并清理所有实时日志流与录屏子进程，防止 Windows 平台残留孤儿 adb.exe
             if matches!(event, tauri::RunEvent::Exit) {
                 use tauri::Manager;
+                app_handle.state::<xlog::XlogJobRegistry>().cancel_all();
                 let state = app_handle.state::<AppState>();
                 // 注意：`tokio::time::timeout` 在构造时即需要处于 Tokio 运行时上下文，
                 // 必须放进 `block_on` 的 async 块内创建，否则在主线程调用会 panic（panic=abort 导致“意外退出”）

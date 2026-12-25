@@ -552,6 +552,21 @@ pub struct ScreenRecordSession {
 /// 缓存的设备基础属性元组：`(model, android_version, api_level)`。
 pub type DevicePropTuple = (String, String, Option<u32>);
 
+/// 独立工具窗口的串行创建锁与原子启动状态（`(ready, pending_launch)` 合入同一把锁，消除双投递或丢失竞态）。
+pub struct ToolWindowSlot<T> {
+    pub lock: Mutex<()>,
+    pub state: Mutex<(bool, Option<T>)>,
+}
+
+impl<T> Default for ToolWindowSlot<T> {
+    fn default() -> Self {
+        Self {
+            lock: Mutex::new(()),
+            state: Mutex::new((false, None)),
+        }
+    }
+}
+
 /// Tauri 后端全局应用状态，在所有命令和后台任务之间共享。
 ///
 /// # 锁顺序与并发注意点
@@ -562,6 +577,8 @@ pub type DevicePropTuple = (String, String, Option<u32>);
 /// - `StreamStore` 锁覆盖日志高频写入路径，调用外部 `adb` 子进程等阻塞 I/O 前应先释放该锁。
 pub struct AppState {
     pub custom_adb_path: RwLock<Option<String>>,
+    /// 串行化 `set_adb_path` 切换流程，避免并发变更导致实时日志流被误清空丢弃
+    pub adb_path_lock: Mutex<()>,
     pub resource_dir: RwLock<Option<PathBuf>>,
     pub resolved_adb_cache: RwLock<Option<ResolvedAdb>>,
     pub adb_cache_gen: std::sync::atomic::AtomicU64,
@@ -586,24 +603,12 @@ pub struct AppState {
     pub bugreport_jobs: Mutex<HashMap<String, BugreportJobHandle>>,
     /// 当前正在启动或运行中的 scrcpy 投屏会话表（叶子同步锁，严禁跨 `.await` 持锁；用于按设备防重、运行态广播与退出关闭）
     pub active_scrcpy: Arc<std::sync::Mutex<HashMap<String, ScrcpySessionEntry>>>,
-    /// 跨窗口打开「应用存储检查器」时暂存的首帧目标载荷（独立窗口挂载后原子消费）
-    pub pending_storage_launch: Mutex<Option<StorageWindowLaunch>>,
-    /// 标记独立「应用存储检查器」前端是否已挂载并完成冷启动载荷拉取
-    pub storage_window_ready: std::sync::atomic::AtomicBool,
-    /// 串行化创建/聚焦独立「应用存储检查器」窗口，避免双击入口并发触发同名窗口错误
-    pub storage_window_lock: Mutex<()>,
-    /// 跨窗口打开「ADB 工具箱」时暂存的首帧目标载荷（独立窗口挂载后原子消费）
-    pub pending_adb_tools_launch: Mutex<Option<crate::models::AdbToolsWindowLaunch>>,
-    /// 标记独立「ADB 工具箱」前端是否已挂载并完成冷启动载荷拉取
-    pub adb_tools_window_ready: std::sync::atomic::AtomicBool,
-    /// 串行化创建/聚焦独立「ADB 工具箱」窗口，避免双击入口并发触发同名窗口错误
-    pub adb_tools_window_lock: Mutex<()>,
-    /// 跨窗口打开「Xlog 解密」时暂存的首帧目标载荷（独立窗口挂载后原子消费）
-    pub pending_xlog_launch: Mutex<Option<crate::models::XlogWindowLaunch>>,
-    /// 标记独立「Xlog 解密」前端是否已挂载并完成冷启动载荷拉取
-    pub xlog_window_ready: std::sync::atomic::AtomicBool,
-    /// 串行化创建/聚焦独立「Xlog 解密」窗口，避免双击入口并发触发同名窗口错误
-    pub xlog_window_lock: Mutex<()>,
+    /// 独立「应用存储检查器」窗口串行锁与原子启动状态
+    pub storage_window: ToolWindowSlot<StorageWindowLaunch>,
+    /// 独立「ADB 工具箱」窗口串行锁与原子启动状态
+    pub adb_tools_window: ToolWindowSlot<crate::models::AdbToolsWindowLaunch>,
+    /// 独立「Xlog 解密」窗口串行锁与原子启动状态
+    pub xlog_window: ToolWindowSlot<crate::models::XlogWindowLaunch>,
     /// 已打开的 SQLite 只读快照登记表（退出或超限时自动清理临时目录）
     pub storage_snapshots: Mutex<HashMap<String, StorageSnapshotEntry>>,
     /// 记录最近一次由前端同步的原生窗口主题，供新建副窗口（如存储检查器）冷启时直接应用
@@ -620,6 +625,7 @@ impl AppState {
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
         Self {
             custom_adb_path: RwLock::new(None),
+            adb_path_lock: Mutex::new(()),
             resource_dir: RwLock::new(None),
             resolved_adb_cache: RwLock::new(None),
             adb_cache_gen: std::sync::atomic::AtomicU64::new(0),
@@ -637,15 +643,9 @@ impl AppState {
             screen_records: Mutex::new(HashMap::new()),
             bugreport_jobs: Mutex::new(HashMap::new()),
             active_scrcpy: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            pending_storage_launch: Mutex::new(None),
-            storage_window_ready: std::sync::atomic::AtomicBool::new(false),
-            storage_window_lock: Mutex::new(()),
-            pending_adb_tools_launch: Mutex::new(None),
-            adb_tools_window_ready: std::sync::atomic::AtomicBool::new(false),
-            adb_tools_window_lock: Mutex::new(()),
-            pending_xlog_launch: Mutex::new(None),
-            xlog_window_ready: std::sync::atomic::AtomicBool::new(false),
-            xlog_window_lock: Mutex::new(()),
+            storage_window: ToolWindowSlot::default(),
+            adb_tools_window: ToolWindowSlot::default(),
+            xlog_window: ToolWindowSlot::default(),
             storage_snapshots: Mutex::new(HashMap::new()),
             current_window_theme: std::sync::RwLock::new(None),
             mapping: RwLock::new(None),

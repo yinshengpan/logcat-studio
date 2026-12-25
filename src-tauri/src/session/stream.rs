@@ -370,10 +370,10 @@ pub(super) fn spawn_logcat_reader(
                 continue;
             };
 
-            // 持续排空 stderr 以防止子进程管道写满阻塞，同时记录最后一行错误文本（如设备离线、未授权）供断线提示使用。
+            // 持续排空 stderr 以防止子进程管道写满阻塞，同时记录最后一行错误文本（如设备离线、未授权）供断线提示与 -T 回退使用。
             let stderr_last: Arc<std::sync::Mutex<String>> =
                 Arc::new(std::sync::Mutex::new(String::new()));
-            if let Some(stderr) = child.stderr.take() {
+            let mut stderr_handle = child.stderr.take().map(|stderr| {
                 let buf = stderr_last.clone();
                 tauri::async_runtime::spawn(async move {
                     let mut reader = BufReader::new(stderr);
@@ -393,16 +393,16 @@ pub(super) fn spawn_logcat_reader(
                             }
                         }
                     }
-                });
-            }
+                })
+            });
 
             let mut skipping_dups = !first_connect && last_seen_epoch.is_some();
             let mut skipped_any_dup = false;
             let mut allow_clock_rollback_exit = false;
             let mut last_dup_at: Option<std::time::Instant> = None;
             if first_connect {
-                first_connect = false;
-                // 在推送首批日志前先拉取一次初始进程表，避免初期日志缺失包名和进程名。
+                // 在推送首批日志前先拉取一次初始进程表；仅在成功拿到非空映射或流真正连上后才置为 false，
+                // 避免首连设备处于 offline/unauthorized 时永久错过启动期全量 PID 回填。
                 let initial_map = tokio::select! {
                     m = fetch_process_map(&adb_path, &serial) => m,
                     _ = cancel_rx.changed() => {
@@ -410,8 +410,11 @@ pub(super) fn spawn_logcat_reader(
                         break;
                     }
                 };
-                let mut guard = store.lock().await;
-                guard.pid_map = initial_map;
+                if !initial_map.is_empty() {
+                    first_connect = false;
+                    let mut guard = store.lock().await;
+                    guard.pid_map = initial_map;
+                }
             }
 
             let mut reader = BufReader::with_capacity(64 * 1024, stdout);
@@ -489,6 +492,14 @@ pub(super) fn spawn_logcat_reader(
                                         pending_batch.push(last);
                                     }
                                 if using_since_t && !announced {
+                                    // 先有界等待 stderr 排空任务结束，防止旧版 Android `logcat -T` 立刻 EOF 时漏抓 usage 错误
+                                    if let Some(sh) = stderr_handle.take() {
+                                        let _ = tokio::time::timeout(
+                                            Duration::from_millis(150),
+                                            sh,
+                                        )
+                                        .await;
+                                    }
                                     let err_lower = stderr_last
                                         .lock()
                                         .map(|g| g.to_ascii_lowercase())
@@ -513,6 +524,7 @@ pub(super) fn spawn_logcat_reader(
                             Ok(_) => {
                                 if !announced {
                                     announced = true;
+                                    first_connect = false;
                                     attempt = 0;
                                     emit_stream_status(&app, &stream_key, "streaming", None, 0);
                                 }
@@ -555,8 +567,17 @@ pub(super) fn spawn_logcat_reader(
             if *cancel_rx.borrow() {
                 break;
             }
-            // 短暂等待 stderr 读取协程收尾，确保在读取错误信息前已捕获子进程退出前的最后一行输出。
-            if cancellable_sleep(&mut cancel_rx, Duration::from_millis(60)).await {
+            // 有界等待 stderr 读取任务收尾（最多 150ms），同时响应取消信号避免退出拖慢。
+            if let Some(sh) = stderr_handle.take() {
+                tokio::select! {
+                    _ = tokio::time::timeout(Duration::from_millis(150), sh) => {}
+                    _ = cancel_rx.changed() => {
+                        if *cancel_rx.borrow() {
+                            break;
+                        }
+                    }
+                }
+            } else if cancellable_sleep(&mut cancel_rx, Duration::from_millis(60)).await {
                 break;
             }
             let err_msg = stderr_last
@@ -1073,5 +1094,29 @@ mod tests {
         ));
         assert!(!skipping);
         assert_eq!(last_ts, Some((1_699_990_000, 0)));
+    }
+
+    #[test]
+    fn test_read_bounded_line_caps_and_handles_no_newline() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let input = b"first line\n0123456789abcdef\ntail".to_vec();
+            let mut reader = tokio::io::BufReader::new(std::io::Cursor::new(input));
+            let mut buf = Vec::new();
+
+            assert_eq!(read_bounded_line(&mut reader, &mut buf, 64).await.unwrap(), 11);
+            assert_eq!(&buf, b"first line\n");
+
+            buf.clear();
+            let n = read_bounded_line(&mut reader, &mut buf, 8).await.unwrap();
+            assert!(n > 8);
+            assert_eq!(buf.len(), 8);
+
+            buf.clear();
+            assert_eq!(read_bounded_line(&mut reader, &mut buf, 64).await.unwrap(), 4);
+            assert_eq!(&buf, b"tail");
+        });
     }
 }
