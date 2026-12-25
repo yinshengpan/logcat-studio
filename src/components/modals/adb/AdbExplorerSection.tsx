@@ -203,6 +203,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
 
   // 竞态防护：设备切换世代号、按目录请求序号与预览请求序号
   const serialEpochRef = useRef(0);
+  const jumpSeqRef = useRef(0);
   const folderReqSeqRef = useRef<Map<string, number>>(new Map());
   const previewSeqRef = useRef(0);
   const childrenByPathRef = useRef(childrenByPath);
@@ -782,8 +783,9 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       if (!serial) return;
       const cleaned = rawTarget.replace(/\/+$/, "") || "/";
       const epoch = serialEpochRef.current;
+      const jumpSeq = ++jumpSeqRef.current;
       const ok = await loadFolder(cleaned);
-      if (!ok || serialEpochRef.current !== epoch) return;
+      if (!ok || serialEpochRef.current !== epoch || jumpSeqRef.current !== jumpSeq) return;
 
       const parts = cleaned.split("/").filter(Boolean);
       const prefixes: string[] = ["/"];
@@ -801,7 +803,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       if (uncachedAncestors.length > 0) {
         await Promise.all(uncachedAncestors.map((p) => loadFolder(p, { silentError: true })));
       }
-      if (serialEpochRef.current !== epoch) return;
+      if (serialEpochRef.current !== epoch || jumpSeqRef.current !== jumpSeq) return;
 
       // 判断目标路径是否可从 "/" 树路径自然到达
       let reachable = cleaned === "/";
@@ -876,7 +878,8 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
         toggleExpand(entry);
       } else {
         const parent = getParentPath(entry.path);
-        if (parent && parent !== "/") {
+        // 仅当父节点存在于当前展开树中时才上移选区，避免 pinnedRoots 顶层节点按 ArrowLeft 丢失高亮
+        if (parent && parent !== "/" && entryRows.some((r) => r.entry?.path === parent)) {
           e.preventDefault();
           selectAndRevealPath(parent);
         }
@@ -1473,7 +1476,9 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                 const parent = getParentPath(target.path);
                 setSelectedPath((cur) => (matchesPathOrChild(cur, target.path) ? parent : cur));
                 onFeedback(`${t.adbToolsDone}: ${target.name}`, false);
-                void loadFolder(parent);
+                // 若父目录不在已缓存树内（如 non-root 沙盒节点），静默刷新避免弹出误导性 Permission denied
+                const parentCached = parent in childrenByPathRef.current;
+                void loadFolder(parent, parentCached ? undefined : { silentError: true });
               })
               .catch((e) => {
                 if (serialEpochRef.current !== epoch) return;

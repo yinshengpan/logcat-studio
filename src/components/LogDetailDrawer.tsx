@@ -21,7 +21,7 @@ import {
   parseChunkHeader,
 } from "../utils/formatters";
 import { copyText } from "../utils/clipboard";
-import { findSearchMatches, parseJsonView } from "../utils/jsonHighlight";
+import { findSearchMatches } from "../utils/jsonHighlight";
 import { extractPackageHint, openStackLocation, STACK_LINK_RE } from "../utils/stackLink";
 import { I18nMessages } from "../i18n";
 import { JsonCodeView } from "./JsonCodeView";
@@ -415,10 +415,8 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
     ? sliceUtf16Safe(displayContent, MAX_PREVIEW_CHARS)
     : displayContent;
 
-  const jsonInfo = useMemo(
-    () => (activeTab === "json" ? parseJsonView(displayContent) : null),
-    [activeTab, displayContent]
-  );
+  // jsonPayload 由 extractFormattedJson 生成且已是合法 JSON，仅在复制压缩版本时按需重新序列化
+  const isValidJsonView = activeTab === "json" && Boolean(jsonPayload);
   const searchMatches = useMemo(
     () => findSearchMatches(renderedContent, searchQuery),
     [renderedContent, searchQuery]
@@ -600,7 +598,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
                   </button>
                 </>
               )}
-              {activeTab === "json" && jsonInfo?.isValidJson && jsonInfo.minified !== null && (
+              {isValidJsonView && (
                 <button
                   type="button"
                   className="icon-btn"
@@ -608,7 +606,8 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
                   aria-label={t.jsonCopyMinified}
                   onClick={async () => {
                     try {
-                      await copyText(jsonInfo.minified!);
+                      const minified = JSON.stringify(JSON.parse(displayContent));
+                      await copyText(minified);
                       onShowToast(t.toastCopiedMsg);
                     } catch (e) {
                       onShowToast(t.toastActionFailed(String(e)));
@@ -621,8 +620,8 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
               <button
                 type="button"
                 className="icon-btn"
-                title={activeTab === "json" && jsonInfo?.isValidJson ? t.jsonCopyPretty : t.ctxCopyMsg}
-                aria-label={activeTab === "json" && jsonInfo?.isValidJson ? t.jsonCopyPretty : t.ctxCopyMsg}
+                title={isValidJsonView ? t.jsonCopyPretty : t.ctxCopyMsg}
+                aria-label={isValidJsonView ? t.jsonCopyPretty : t.ctxCopyMsg}
                 onClick={async () => {
                   try {
                     await copyText(displayContent);
@@ -702,7 +701,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
           )}
           {/* JSON Tab 使用共享语法高亮与搜索标记；普通文本有搜索词时高亮命中，否则保留堆栈链接 */}
           <pre ref={contentPreRef} className="detail-content mono">
-            {activeTab === "json" && jsonInfo?.isValidJson ? (
+            {isValidJsonView ? (
               <JsonCodeView
                 text={renderedContent}
                 isJson

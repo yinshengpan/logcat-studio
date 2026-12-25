@@ -771,11 +771,28 @@ export function App() {
     [tabs, panes, activeTabId, cleanupRemovedPanes]
   );
 
-  /** 恢复最近关闭的标签页（Cmd/Ctrl+Shift+T） */
+  /** 恢复最近关闭的标签页（Cmd/Ctrl+Shift+T）：重置瞬态游标并清理已失效的离线文件引用 */
   const reopenClosedTab = useCallback(() => {
     const entry = closedTabsRef.current.pop();
     if (!entry) return;
-    setPanes((prev) => ({ ...prev, ...entry.panes }));
+    const offlineSet = new Set(
+      devices.filter((d) => d.isOfflineFile).map((d) => d.serial)
+    );
+    const fallbackSerial = devices.find((d) => !d.isOfflineFile)?.serial ?? "";
+    const restoredPanes: Record<string, PaneState> = {};
+    for (const [id, p] of Object.entries(entry.panes)) {
+      const staleOffline =
+        p.deviceSerial.startsWith("offline://") && !offlineSet.has(p.deviceSerial);
+      restoredPanes[id] = {
+        ...p,
+        deviceSerial: staleOffline ? fallbackSerial : p.deviceSerial,
+        minEntryId: 0,
+        pausedMaxId: null,
+        isPaused: false,
+        autoScroll: true,
+      };
+    }
+    setPanes((prev) => ({ ...prev, ...restoredPanes }));
     setTabs((prev) => {
       const next = [...prev];
       const insertAt = Math.max(0, Math.min(entry.index, next.length));
@@ -784,11 +801,11 @@ export function App() {
     });
     setActiveTabId(entry.tab.id);
     showAppToast(tRef.current.toastTabRestored(entry.tab.title), 2200);
-  }, [setPanes, setTabs, setActiveTabId, showAppToast]);
+  }, [devices, setPanes, setTabs, setActiveTabId, showAppToast]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (hasOpenModal || editingTabId !== null) return;
       if (document.querySelector('[aria-modal="true"]')) return;
       const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;

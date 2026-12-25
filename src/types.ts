@@ -96,8 +96,10 @@ export interface QueryEvalResult {
   totalBuffered: number;
   /** 满足当前筛选条件的日志总条数 */
   filteredCount: number;
-  /** 缓冲区第一条日志的 ID（用于检测环形队列是否发生淘汰） */
+  /** 当前可见过滤结果中第一条日志的 ID（无匹配行时为 0） */
   firstEntryId?: number;
+  /** 底层流缓冲区中实际保留的首条日志 ID（空流时为 0，用于判断软清屏历史是否仍在缓存内） */
+  bufferFirstEntryId?: number;
   /** 相对于上次查询在队列头部被淘汰的条目数 */
   frontEvicted?: number;
   /** 随结果返回的尾部切片起始索引 */

@@ -1016,11 +1016,18 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     resolveEntryIndices(pane.id, bookmarkedIds)
       .then((pairs) => {
         if (!cancelled) {
-          setBookmarkIndices(pairs.map(([, idx]) => idx));
+          const next = pairs.map(([, idx]) => idx);
+          setBookmarkIndices((prev) =>
+            prev.length === next.length && prev.every((v, i) => v === next[i])
+              ? prev
+              : next
+          );
         }
       })
       .catch(() => {
-        if (!cancelled) setBookmarkIndices([]);
+        if (!cancelled) {
+          setBookmarkIndices((prev) => (prev.length === 0 ? prev : []));
+        }
       });
     return () => {
       cancelled = true;
@@ -1242,7 +1249,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             className="icon-btn"
             title={clearBtnTooltip}
             aria-label={clearBtnTooltip}
-            disabled={!isLiveDeviceOnline}
+            disabled={!hasActiveStream || (settings.clearDeviceOnClear && !isLiveDeviceOnline)}
             onClick={() => void handleClear()}
           >
             <ClearIcon />
@@ -1840,9 +1847,37 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                   const term = pane.findRegex
                     ? `line~:${quoteQueryValue(q)}`
                     : `line:${quoteQueryValue(q)}`;
-                  const next = pane.query.trim() ? `${pane.query.trim()} ${term}` : term;
+                  const existing = pane.query.trim();
+                  // 若原查询含顶层 `|`，外包括号防止追加条件改变布尔优先级
+                  const hasOr = (() => {
+                    let depth = 0;
+                    let inQuote: string | null = null;
+                    for (let i = 0; i < existing.length; i += 1) {
+                      const ch = existing[i];
+                      if (inQuote) {
+                        if (ch === "\\" && i + 1 < existing.length) i += 1;
+                        else if (ch === inQuote) inQuote = null;
+                      } else if (ch === '"' || ch === "'") {
+                        inQuote = ch;
+                      } else if (ch === "(") {
+                        depth += 1;
+                      } else if (ch === ")") {
+                        depth = Math.max(0, depth - 1);
+                      } else if (ch === "|" && depth === 0) {
+                        return true;
+                      }
+                    }
+                    return false;
+                  })();
+                  const next = existing
+                    ? `${hasOr ? `(${existing})` : existing} ${term}`
+                    : term;
+                  if (pane.findCaseSensitive && !pane.caseSensitive) {
+                    onUpdatePane({ caseSensitive: true, findOpen: false });
+                  } else {
+                    onUpdatePane({ findOpen: false });
+                  }
                   applyAndRecordQuery(next);
-                  onUpdatePane({ findOpen: false });
                 }}
               >
                 <Filter size={13} strokeWidth={1.5} aria-hidden="true" />
@@ -1911,8 +1946,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
               </div>
             )}
 
-          {/* 仅清屏当前视图后显示的一键恢复历史提示条 */}
-          {pane.minEntryId > 0 && evalRes.totalBuffered > 0 && (
+          {/* 仅当缓冲区确实仍保留早于软清屏水位线的条目时才显示一键恢复历史提示条 */}
+          {pane.minEntryId > 0 &&
+            (evalRes.bufferFirstEntryId ?? 0) > 0 &&
+            (evalRes.bufferFirstEntryId ?? 0) < pane.minEntryId && (
             <div
               className="device-warning-banner"
               style={{

@@ -80,6 +80,8 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
   const mountedRef = useRef(true);
   const serialRef = useRef(serial);
   serialRef.current = serial;
+  // 每次切换设备递增代次，防范 A -> B -> A 切回时旧请求回写或提前复位 isBusy
+  const serialEpochRef = useRef(0);
   const inspectSeqRef = useRef(0);
   const reverseSeqRef = useRef(0);
 
@@ -87,6 +89,7 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      serialEpochRef.current += 1;
       inspectSeqRef.current += 1;
       reverseSeqRef.current += 1;
     };
@@ -107,23 +110,39 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
   const handleInspectTopActivity = useCallback(async () => {
     if (!serial) return;
     const activeSerial = serial;
+    const epoch = serialEpochRef.current;
     const seq = inspectSeqRef.current + 1;
     inspectSeqRef.current = seq;
     setIsInspecting(true);
     try {
       const res = await adbGetTopActivity(activeSerial);
-      if (!mountedRef.current || serialRef.current !== activeSerial || inspectSeqRef.current !== seq) {
+      if (
+        !mountedRef.current ||
+        serialEpochRef.current !== epoch ||
+        serialRef.current !== activeSerial ||
+        inspectSeqRef.current !== seq
+      ) {
         return;
       }
       setTopActivity(res);
     } catch (e) {
-      if (!mountedRef.current || serialRef.current !== activeSerial || inspectSeqRef.current !== seq) {
+      if (
+        !mountedRef.current ||
+        serialEpochRef.current !== epoch ||
+        serialRef.current !== activeSerial ||
+        inspectSeqRef.current !== seq
+      ) {
         return;
       }
       setTopActivity(null);
       onFeedback(String(e), true);
     } finally {
-      if (mountedRef.current && serialRef.current === activeSerial && inspectSeqRef.current === seq) {
+      if (
+        mountedRef.current &&
+        serialEpochRef.current === epoch &&
+        serialRef.current === activeSerial &&
+        inspectSeqRef.current === seq
+      ) {
         setIsInspecting(false);
       }
     }
@@ -132,29 +151,46 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
   const loadReverseRules = useCallback(async () => {
     if (!serial) return;
     const activeSerial = serial;
+    const epoch = serialEpochRef.current;
     const seq = reverseSeqRef.current + 1;
     reverseSeqRef.current = seq;
     setIsLoadingReverse(true);
     try {
       const list = await adbListReverse(activeSerial);
-      if (!mountedRef.current || serialRef.current !== activeSerial || reverseSeqRef.current !== seq) {
+      if (
+        !mountedRef.current ||
+        serialEpochRef.current !== epoch ||
+        serialRef.current !== activeSerial ||
+        reverseSeqRef.current !== seq
+      ) {
         return;
       }
       setReverseRules(list);
     } catch (e) {
-      if (!mountedRef.current || serialRef.current !== activeSerial || reverseSeqRef.current !== seq) {
+      if (
+        !mountedRef.current ||
+        serialEpochRef.current !== epoch ||
+        serialRef.current !== activeSerial ||
+        reverseSeqRef.current !== seq
+      ) {
         return;
       }
       onFeedback(String(e), true);
     } finally {
-      if (mountedRef.current && serialRef.current === activeSerial && reverseSeqRef.current === seq) {
+      if (
+        mountedRef.current &&
+        serialEpochRef.current === epoch &&
+        serialRef.current === activeSerial &&
+        reverseSeqRef.current === seq
+      ) {
         setIsLoadingReverse(false);
       }
     }
   }, [serial, onFeedback]);
 
-  // 切换设备时立即清空旧 Activity 与端口映射并重新抓取
+  // 切换设备时递增代次并清空旧 Activity 与端口映射后重新抓取
   useEffect(() => {
+    serialEpochRef.current += 1;
     inspectSeqRef.current += 1;
     reverseSeqRef.current += 1;
     setTopActivity(null);
@@ -166,19 +202,20 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
     void loadReverseRules();
   }, [handleInspectTopActivity, loadReverseRules]);
 
-  const handleKeyEvent = async (key: string) => {
+  const handleKeyEvent = async (key: string, label: string) => {
     if (!serial || isBusy) return;
     const activeSerial = serial;
+    const epoch = serialEpochRef.current;
     setIsBusy(true);
     try {
       await adbQuickAction(activeSerial, "keyevent", key);
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
-      onFeedback(`${t.adbToolsDone}: ${key}`, false);
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
+      onFeedback(`${t.adbToolsDone}: ${label}`, false);
     } catch (e) {
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);
     } finally {
-      if (mountedRef.current && serialRef.current === activeSerial) setIsBusy(false);
+      if (mountedRef.current && serialEpochRef.current === epoch) setIsBusy(false);
     }
   };
 
@@ -198,34 +235,44 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
       return;
     }
     const activeSerial = serial;
+    const epoch = serialEpochRef.current;
+    const seq = reverseSeqRef.current + 1;
+    reverseSeqRef.current = seq;
     setIsBusy(true);
     try {
       const updated = await adbAddReverse(activeSerial, remotePort, localPort);
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
-      setReverseRules(updated);
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
+      if (reverseSeqRef.current === seq) {
+        setReverseRules(updated);
+      }
       onFeedback(t.adbReverseAdded(remotePort, localPort), false);
     } catch (e) {
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);
     } finally {
-      if (mountedRef.current && serialRef.current === activeSerial) setIsBusy(false);
+      if (mountedRef.current && serialEpochRef.current === epoch) setIsBusy(false);
     }
   };
 
   const handleRemoveReverse = async (remote?: string) => {
     if (!serial || isBusy) return;
     const activeSerial = serial;
+    const epoch = serialEpochRef.current;
+    const seq = reverseSeqRef.current + 1;
+    reverseSeqRef.current = seq;
     setIsBusy(true);
     try {
       const updated = await adbRemoveReverse(activeSerial, remote);
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
-      setReverseRules(updated);
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
+      if (reverseSeqRef.current === seq) {
+        setReverseRules(updated);
+      }
       onFeedback(t.adbReverseRemoved, false);
     } catch (e) {
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);
     } finally {
-      if (mountedRef.current && serialRef.current === activeSerial) setIsBusy(false);
+      if (mountedRef.current && serialEpochRef.current === epoch) setIsBusy(false);
     }
   };
 
@@ -233,10 +280,11 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
     const uri = rawUri.trim();
     if (!uri || !serial || isBusy) return;
     const activeSerial = serial;
+    const epoch = serialEpochRef.current;
     setIsBusy(true);
     try {
       await adbQuickAction(activeSerial, "deeplink", uri);
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       setRecentUris((prev) => {
         const next = [uri, ...prev.filter((u) => u !== uri)].slice(0, MAX_RECENT_DEEPLINKS);
         saveRecentDeeplinks(next);
@@ -244,10 +292,10 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
       });
       onFeedback(`${t.adbToolsDone}: ${uri}`, false);
     } catch (e) {
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);
     } finally {
-      if (mountedRef.current && serialRef.current === activeSerial) setIsBusy(false);
+      if (mountedRef.current && serialEpochRef.current === epoch) setIsBusy(false);
     }
   };
 
@@ -262,18 +310,19 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
   const handleSendText = async () => {
     if (!textInput || !serial || isBusy) return;
     const activeSerial = serial;
+    const epoch = serialEpochRef.current;
     const actionKind = pressEnterAfterSend ? "input_text_enter" : "input_text";
     setIsBusy(true);
     try {
       const mode = await adbQuickAction(activeSerial, actionKind, textInput);
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       setTextInput("");
       onFeedback(mode === "clipboard" ? t.adbToolsInputPastedOk : t.adbToolsDone, false);
     } catch (e) {
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);
     } finally {
-      if (mountedRef.current && serialRef.current === activeSerial) setIsBusy(false);
+      if (mountedRef.current && serialEpochRef.current === epoch) setIsBusy(false);
     }
   };
 
@@ -483,7 +532,7 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
                 type="button"
                 className="ij-btn"
                 disabled={!serial || isBusy}
-                onClick={() => void handleKeyEvent(key)}
+                onClick={() => void handleKeyEvent(key, label)}
               >
                 {label}
               </button>
@@ -543,6 +592,12 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
               aria-label={t.adbReverseDevicePort}
               value={reverseRemotePort}
               onChange={(e) => setReverseRemotePort(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault();
+                  void handleAddReverse(reverseRemotePort, reverseLocalPort);
+                }
+              }}
             />
             <span style={{ fontSize: 12, color: "var(--text-muted)" }}>→</span>
             <input
@@ -555,6 +610,12 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
               aria-label={t.adbReverseLocalPort}
               value={reverseLocalPort}
               onChange={(e) => setReverseLocalPort(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault();
+                  void handleAddReverse(reverseRemotePort, reverseLocalPort);
+                }
+              }}
             />
             <button
               type="button"
@@ -597,8 +658,8 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
                     type="button"
                     className="icon-btn"
                     style={{ width: 22, height: 22 }}
-                    title={t.close}
-                    aria-label={t.close}
+                    title={t.adbReverseRemoveTip}
+                    aria-label={t.adbReverseRemoveTip}
                     disabled={isBusy}
                     onClick={() => void handleRemoveReverse(rule.remote)}
                   >

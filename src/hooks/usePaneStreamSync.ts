@@ -27,6 +27,7 @@ const EMPTY_EVAL_RES: QueryEvalResult = {
   totalBuffered: 0,
   filteredCount: 0,
   firstEntryId: 0,
+  bufferFirstEntryId: 0,
   frontEvicted: 0,
   tailStartIndex: 0,
   tailEntries: [],

@@ -869,7 +869,7 @@ export const I18N = {
     bookmarkRemoveTip: "Remove bookmark",
     bookmarkJumpTip: "Jump to bookmark",
     bookmarkBtnHiddenTip: (visible: number, total: number) =>
-      `Next Bookmark (${visible}/${total} visible)`,
+      `Bookmarks (${visible}/${total} visible)`,
     ctxFilterTid: (tid: number) => `Filter by TID: ${tid}`,
     explorerQuickJumpLabel: "Quick jump",
     explorerQuickFgApp: "Foreground App",
@@ -901,6 +901,7 @@ export const I18N = {
     adbReverseInvalidPort: "Port must be between 1 and 65535.",
     adbReverseAdded: (remote: number, local: number) => `Mapped tcp:${remote} → tcp:${local}`,
     adbReverseRemoved: "Removed reverse mapping.",
+    adbReverseRemoveTip: "Remove mapping",
     storageKvEditableBadge: "Editable (Force-stop on save)",
     storageKvEncryptedReason: "EncryptedSharedPreferences is read-only.",
     storageKvProtoWireReason: "Custom Proto DataStore (.pb) is read-only.",
@@ -1769,7 +1770,7 @@ export const I18N = {
     bookmarkRemoveTip: "移除书签",
     bookmarkJumpTip: "跳转到书签",
     bookmarkBtnHiddenTip: (visible: number, total: number) =>
-      `下一个书签（当前可见 ${visible}/${total}）`,
+      `书签（当前可见 ${visible}/${total}）`,
     ctxFilterTid: (tid: number) => `仅看此线程 (tid:${tid})`,
     explorerQuickJumpLabel: "快捷路径",
     explorerQuickFgApp: "前台应用",
@@ -1801,6 +1802,7 @@ export const I18N = {
     adbReverseInvalidPort: "端口号须在 1~65535 之间。",
     adbReverseAdded: (remote: number, local: number) => `已映射 tcp:${remote} → tcp:${local}`,
     adbReverseRemoved: "已移除端口映射。",
+    adbReverseRemoveTip: "移除该映射",
     storageKvEditableBadge: "可编辑（保存时强停应用）",
     storageKvEncryptedReason: "EncryptedSharedPreferences 为加密文件，保持只读。",
     storageKvProtoWireReason: "自定义 Proto DataStore (.pb) 保持只读。",

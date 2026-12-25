@@ -204,13 +204,18 @@ pub(super) fn detect_binary_bytes(buf: &[u8]) -> bool {
     bad * 10 > sample.len()
 }
 
-/// 构造安全的原子上传 `run-as [--user <uid>] <pkg> sh -c '...'` 远端命令：先写入同级 `.part` 再 `mv -f` 覆盖，避免中途断开留下损坏文件。
+/// 构造安全的原子上传 `run-as [--user <uid>] <pkg> sh -c '...'` 远端命令：
+/// 先写入同级唯一 `.part` 文件并保留原文件权限，再 `mv -f` 原子覆盖，避免中途断开留下损坏文件或改变权限位。
 pub(super) fn build_run_as_write_cmd(target: &RunAsTarget, remote_target: &str) -> String {
-    let part = format!("{remote_target}.lc_push_{}.part", std::process::id());
+    let part = format!(
+        "{remote_target}.lc_push_{}_{}.part",
+        std::process::id(),
+        super::next_temp_seq()
+    );
     let q_part = shell_single_quote(&part);
     let q_dst = shell_single_quote(remote_target);
     let inner = format!(
-        "cat > {q_part} && mv -f -- {q_part} {q_dst} || {{ rm -f -- {q_part}; exit 1; }}"
+        "cat > {q_part} && {{ if [ -e {q_dst} ]; then chmod --reference={q_dst} {q_part} 2>/dev/null || chmod 0660 {q_part} 2>/dev/null || true; fi; mv -f -- {q_part} {q_dst}; }} || {{ rm -f -- {q_part}; exit 1; }}"
     );
     format!("{} sh -c {}", run_as_prefix(target), shell_single_quote(&inner))
 }
@@ -1709,7 +1714,85 @@ pub async fn adb_fs_push(
     Ok(remote_target)
 }
 
-/// 将内存字节原子写入设备指定文件路径（沙盒路径通过 `run-as` + `shell -T` 写 `.part` 后 `mv -f`，否则经临时文件 `adb push`）。
+/// 判断远端规范化路径是否位于应用沙盒目录（`/data/data/`、`/data/user/`、`/data/user_de/`）。
+fn is_app_sandbox_path(norm_path: &str) -> bool {
+    norm_path.starts_with("/data/data/")
+        || norm_path.starts_with("/data/user/")
+        || norm_path.starts_with("/data/user_de/")
+}
+
+/// 经 `/data/local/tmp` 中转并尽量保留目标（或父目录）属主、权限与 SELinux 上下文后原子 `mv -f` 替换。
+/// 专用于 Root 设备非 debuggable 应用或不支持 `shell -T` 的沙盒写入，避免直接 `adb push` 破坏应用沙盒权限。
+async fn push_bytes_via_root_staging(
+    state: &AppState,
+    adb: &Path,
+    serial: &str,
+    norm_path: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let seq = super::next_temp_seq();
+    let pid = std::process::id();
+    let tmp_dir = super::select_ascii_pull_temp_dir_async()
+        .await
+        .join(format!("logcat-studio-explorer-{pid}"));
+    let tmp_file = tmp_dir.join(format!("kv_push_{seq}.tmp"));
+    let td_mk = tmp_dir.clone();
+    let tf_w = tmp_file.clone();
+    let data = bytes.to_vec();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        create_explorer_temp_dir_sync(&td_mk)?;
+        std::fs::write(&tf_w, &data).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let remote_stage = format!("/data/local/tmp/.lc_push_{pid}_{seq}.part");
+    let remote_part = format!("{norm_path}.lc_push_{pid}_{seq}.part");
+    let tmp_str = tmp_file.to_string_lossy().into_owned();
+    let push_res = direct_adb_push(adb, serial, &tmp_file, &tmp_str, &remote_stage).await;
+    let _ = tokio::fs::remove_file(&tmp_file).await;
+    push_res?;
+
+    let q_stage = shell_single_quote(&remote_stage);
+    let q_part = shell_single_quote(&remote_part);
+    let q_dst = shell_single_quote(norm_path);
+    let parent = norm_path
+        .rsplit_once('/')
+        .map(|(p, _)| if p.is_empty() { "/" } else { p })
+        .unwrap_or("/");
+    let q_parent = shell_single_quote(parent);
+    let install_cmd = format!(
+        "cp -- {q_stage} {q_part} \
+         && {{ ref={q_dst}; [ -e \"$ref\" ] || ref={q_parent}; \
+         ug=$(stat -c '%u:%g' \"$ref\" 2>/dev/null || true); \
+         [ -n \"$ug\" ] && chown \"$ug\" {q_part} 2>/dev/null || true; \
+         if [ -e {q_dst} ]; then \
+           md=$(stat -c '%a' {q_dst} 2>/dev/null || true); \
+           [ -n \"$md\" ] && chmod \"$md\" {q_part} 2>/dev/null || chmod 0660 {q_part} 2>/dev/null || true; \
+           chcon --reference={q_dst} {q_part} 2>/dev/null || restorecon {q_part} 2>/dev/null || true; \
+         else \
+           chmod 0660 {q_part} 2>/dev/null || true; \
+           restorecon {q_part} 2>/dev/null || true; \
+         fi; }} \
+         && mv -f -- {q_part} {q_dst} \
+         && rm -f -- {q_stage} \
+         || {{ rc=$?; rm -f -- {q_part} {q_stage}; exit $rc; }}"
+    );
+    let install_res = run_shell_mutation(state, adb, serial, &install_cmd, Duration::from_secs(15)).await;
+    if install_res.is_err() {
+        let cleanup_cmd = format!("rm -f -- {q_part} {q_stage}");
+        let _ = run_adb_capture_timeout(
+            adb,
+            &["-s", serial, "shell", &cleanup_cmd],
+            Duration::from_secs(5),
+        )
+        .await;
+    }
+    install_res
+}
+
+/// 将内存字节原子写入设备指定文件路径（沙盒路径优先通过 `run-as` + `shell -T` 写 `.part` 保留权限后 `mv -f`，
+/// `run-as` 不可用时与读取接口对齐透明回退至 Root `/data/local/tmp` 中转并尽量保持属主/权限/SELinux）。
 pub(super) async fn push_bytes_to_device_file_internal(
     state: &AppState,
     serial: &str,
@@ -1721,9 +1804,9 @@ pub(super) async fn push_bytes_to_device_file_internal(
         return Err(format!("Invalid device serial: {serial}"));
     }
     let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
-    let has_explicit = explicit_pkg.is_some();
     let norm_path = normalize_and_validate_device_path(remote_path)?;
     let target = resolve_run_as_target(explicit_pkg, &norm_path);
+    let is_sandbox = target.is_some() || is_app_sandbox_path(&norm_path);
     let adb = state
         .get_adb_path()
         .await
@@ -1763,39 +1846,33 @@ pub(super) async fn push_bytes_to_device_file_internal(
         .await;
         drop(stdin);
         let status = match write_res {
-            Ok(Ok(())) => tokio::time::timeout(Duration::from_secs(10), child.wait())
-                .await
-                .map_err(|_| {
-                    let _ = child.start_kill();
-                    "Push finish timed out".to_string()
-                })?
-                .map_err(|e| format!("Failed to wait push process: {e}"))?,
+            Ok(Ok(())) => match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
+                Ok(Ok(st)) => st,
+                Ok(Err(e)) => {
+                    let _ = finish_stderr_drain(stderr_task).await;
+                    return Err(format!("Failed to wait push process: {e}"));
+                }
+                Err(_) => {
+                    let _ = child.kill().await;
+                    let _ = finish_stderr_drain(stderr_task).await;
+                    return Err("Push finish timed out".to_string());
+                }
+            },
             Ok(Err(write_err)) => {
-                let _ = child.kill().await;
+                // 如遇 BrokenPipe，优先等待子进程自然退出以取回真实 run-as stderr
+                let exited = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                if exited.is_err() {
+                    let _ = child.kill().await;
+                }
                 let err_buf = finish_stderr_drain(stderr_task).await;
                 let err_str = String::from_utf8_lossy(&err_buf).trim().to_string();
                 let combined = if err_str.is_empty() { write_err } else { err_str };
-                if has_explicit || !is_run_as_fallback_err(&combined) {
-                    return Err(format_run_as_error(combined, Some(&run_as_target.package)));
+                if is_run_as_fallback_err(&combined) {
+                    return push_bytes_via_root_staging(state, &adb, serial, &norm_path, bytes)
+                        .await
+                        .map_err(|_| format_run_as_error(combined, Some(&run_as_target.package)));
                 }
-                // 回退 direct adb push
-                let tmp_dir = super::select_ascii_pull_temp_dir_async()
-                    .await
-                    .join(format!("logcat-studio-explorer-{}", std::process::id()));
-                let tmp_file = tmp_dir.join(format!("kv_push_{}.tmp", super::next_temp_seq()));
-                let td_mk = tmp_dir.clone();
-                let tf_w = tmp_file.clone();
-                let data = bytes.to_vec();
-                tokio::task::spawn_blocking(move || -> Result<(), String> {
-                    create_explorer_temp_dir_sync(&td_mk)?;
-                    std::fs::write(&tf_w, &data).map_err(|e| e.to_string())
-                })
-                .await
-                .map_err(|e| e.to_string())??;
-                let tmp_str = tmp_file.to_string_lossy().into_owned();
-                let res = direct_adb_push(&adb, serial, &tmp_file, &tmp_str, &norm_path).await;
-                let _ = tokio::fs::remove_file(&tmp_file).await;
-                return res;
+                return Err(format_run_as_error(combined, Some(&run_as_target.package)));
             }
             Err(_) => {
                 let _ = child.kill().await;
@@ -1813,9 +1890,16 @@ pub(super) async fn push_bytes_to_device_file_internal(
         } else {
             err_str
         };
-        if has_explicit || !is_run_as_fallback_err(&detail) {
+        if !is_run_as_fallback_err(&detail) {
             return Err(format_run_as_error(detail, Some(&run_as_target.package)));
         }
+        return push_bytes_via_root_staging(state, &adb, serial, &norm_path, bytes)
+            .await
+            .map_err(|_| format_run_as_error(detail, Some(&run_as_target.package)));
+    }
+
+    if is_sandbox {
+        return push_bytes_via_root_staging(state, &adb, serial, &norm_path, bytes).await;
     }
 
     let tmp_dir = super::select_ascii_pull_temp_dir_async()
@@ -1837,32 +1921,42 @@ pub(super) async fn push_bytes_to_device_file_internal(
     res
 }
 
-/// 尽力删除设备端可选辅助文件（如 `SharedPreferences` 的 `.xml.bak` 备份），失败不中断主写入流程。
+/// 删除设备端存在的可选辅助文件（如 `SharedPreferences` 的 `.xml.bak` 备份）；
+/// 支持与读写一致的 Root 回退链路，避免 `.bak` 残留导致 Android 启动时静默回滚旧配置。
 pub(super) async fn remove_device_file_if_exists_internal(
     state: &AppState,
     serial: &str,
     remote_path: &str,
     run_as_pkg: Option<String>,
-) {
+) -> Result<(), String> {
     if !is_valid_serial(serial) {
-        return;
+        return Err(format!("Invalid device serial: {serial}"));
     }
-    let Ok(explicit_pkg) = validate_optional_run_as(run_as_pkg) else {
-        return;
-    };
-    let Ok(norm_path) = normalize_and_validate_device_path(remote_path) else {
-        return;
-    };
-    let Some(adb) = state.get_adb_path().await else {
-        return;
-    };
+    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
+    let norm_path = normalize_and_validate_device_path(remote_path)?;
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
     let q_path = shell_single_quote(&norm_path);
-    let inner = format!("rm -f -- {q_path}");
-    let cmd = match resolve_run_as_target(explicit_pkg, &norm_path) {
-        Some(ref t) => format!("{} sh -c {}", run_as_prefix(t), shell_single_quote(&inner)),
-        None => inner,
-    };
-    let _ = run_adb_capture_timeout(&adb, &["-s", serial, "shell", &cmd], Duration::from_secs(8)).await;
+    let direct_cmd = format!("if [ -e {q_path} ]; then rm -f -- {q_path}; fi");
+    if let Some(ref run_as_target) = resolve_run_as_target(explicit_pkg, &norm_path) {
+        let cmd = wrap_shell_cmd(direct_cmd.clone(), Some(run_as_target));
+        match run_shell_mutation(state, &adb, serial, &cmd, Duration::from_secs(8)).await {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                if is_run_as_fallback_err(&err) {
+                    run_shell_mutation(state, &adb, serial, &direct_cmd, Duration::from_secs(8))
+                        .await
+                        .map_err(|_| format_run_as_error(err, Some(&run_as_target.package)))
+                } else {
+                    Err(format_run_as_error(err, Some(&run_as_target.package)))
+                }
+            }
+        }
+    } else {
+        run_shell_mutation(state, &adb, serial, &direct_cmd, Duration::from_secs(8)).await
+    }
 }
 
 const LEGACY_OK_MARKER: &str = "__LC_OK__";

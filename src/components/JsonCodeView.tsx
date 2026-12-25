@@ -87,17 +87,25 @@ function renderWithSearchMarks(
   return { nodes, nextMatchIdx: mIdx };
 }
 
+/** 超过此长度自动降级为纯文本 + 搜索命中高亮，防止生成数万 span 阻塞 WebView 主线程 */
+const MAX_SYNTAX_HIGHLIGHT_CHARS = 256 * 1024;
+
 export const JsonCodeView: React.FC<JsonCodeViewProps> = ({
   text,
   isJson,
   matches,
   activeHit,
 }) => {
+  // 独立缓存词法分词结果，切换搜索命中 activeHit 时不重跑正则分词
+  const tokens = useMemo(
+    () => (isJson && text.length <= MAX_SYNTAX_HIGHLIGHT_CHARS ? tokenizeJson(text) : null),
+    [text, isJson]
+  );
+
   const nodes = useMemo(() => {
-    if (!isJson) {
+    if (!tokens) {
       return renderWithSearchMarks(text, 0, matches, 0, activeHit, "plain").nodes;
     }
-    const tokens = tokenizeJson(text);
     const out: React.ReactNode[] = [];
     let lastIndex = 0;
     let mIdx = 0;
@@ -122,7 +130,7 @@ export const JsonCodeView: React.FC<JsonCodeViewProps> = ({
       out.push(...renderWithSearchMarks(tail, lastIndex, matches, mIdx, activeHit, `tail-${lastIndex}`).nodes);
     }
     return out;
-  }, [text, isJson, matches, activeHit]);
+  }, [text, tokens, matches, activeHit]);
 
   return <>{nodes}</>;
 };

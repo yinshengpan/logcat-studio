@@ -261,8 +261,8 @@ impl Mapping {
         // 2. 若未命中行号区间（或堆栈本身无行号），回退到无行号限定的通用方法映射
         if picked.is_empty() {
             picked = methods.iter().filter(|m| m.start.is_none()).collect();
-            // 当原始堆栈无行号且存在多个同名无行号重载时，仅保留首条候选，避免将歧义重载误展开成虚假内联栈
-            if line_no.is_none() && picked.len() > 1 {
+            // 无行号条目本身不会构成内联栈；存在多个同名无行号重载时仅保留首条候选，避免展开虚假内联栈
+            if picked.len() > 1 {
                 picked.truncate(1);
             }
         }
@@ -927,5 +927,9 @@ com.example.Box -> x.b:
         // 无行号且存在多个同名无行号重载时，不应展开成伪内联多层栈帧
         let out_amb = mem.retrace_checked("\tat x.b.ov(Unknown Source)").unwrap();
         assert_eq!(out_amb.lines().count(), 1, "got: {out_amb}");
+
+        // 即便堆栈带行号但未命中任何区间而回退到无行号重载，也不应展开为多层伪内联栈
+        let out_amb_line = mem.retrace_checked("\tat x.b.ov(SourceFile:99)").unwrap();
+        assert_eq!(out_amb_line.lines().count(), 1, "got: {out_amb_line}");
     }
 }

@@ -575,6 +575,15 @@ fn detect_requires_key(path: &Path) -> bool {
                 continue;
             };
             if i + header_len + 1 > n {
+                // 若当前位于合法块边界且文件后续仍够容纳完整头部与尾标记，重新以该边界为起点 seek 读取下一窗口
+                let abs_pos = file_off.saturating_add(i as u64);
+                if at_block_boundary
+                    && i > 0
+                    && abs_pos.saturating_add(header_len as u64).saturating_add(1) <= file_len
+                {
+                    file_off = abs_pos;
+                    jumped = true;
+                }
                 break;
             }
             if sample[i + 3] <= 23 && sample[i + 4] <= 23 {
@@ -882,7 +891,25 @@ pub async fn decode_xlog_files(
 
     let clean_job_id = job_id.trim().to_string();
     let cancel_flag = state.register(&clean_job_id);
+    let cancel_flag_bg = Arc::clone(&cancel_flag);
     let progress_job_id = clean_job_id.clone();
+
+    /// 确保即使 Future 被取消或提前返回也能可靠清理对应取消令牌（仅当注册表仍指向本令牌）。
+    struct JobCleanupGuard<'a> {
+        registry: &'a XlogJobRegistry,
+        job_id: String,
+        flag: Arc<AtomicBool>,
+    }
+    impl Drop for JobCleanupGuard<'_> {
+        fn drop(&mut self) {
+            self.registry.remove(&self.job_id, &self.flag);
+        }
+    }
+    let _job_guard = JobCleanupGuard {
+        registry: &state,
+        job_id: clean_job_id.clone(),
+        flag: Arc::clone(&cancel_flag),
+    };
 
     let join_res = tokio::task::spawn_blocking(move || {
         let start = Instant::now();
@@ -922,7 +949,7 @@ pub async fn decode_xlog_files(
             let decoded = match decode_xlog_bytes_cancellable(
                 &raw,
                 secret_key.as_ref(),
-                Some(&cancel_flag),
+                Some(&cancel_flag_bg),
             ) {
                 Ok(d) => d,
                 Err(e) if e == "CANCELLED" => {
@@ -989,7 +1016,7 @@ pub async fn decode_xlog_files(
         let mut errors = Vec::new();
 
         for (idx, file_path) in files.iter().enumerate() {
-            if cancel_flag.load(Ordering::Relaxed) {
+            if cancel_flag_bg.load(Ordering::Relaxed) {
                 cancelled = true;
                 break;
             }
@@ -1028,7 +1055,7 @@ pub async fn decode_xlog_files(
                 let decoded = decode_xlog_bytes_cancellable(
                     &raw,
                     secret_key.as_ref(),
-                    Some(&cancel_flag),
+                    Some(&cancel_flag_bg),
                 )?;
                 if let Some(p) = out_file.parent() {
                     fs::create_dir_all(p)
@@ -1073,8 +1100,6 @@ pub async fn decode_xlog_files(
     })
     .await;
 
-    // 仅当注册表内仍是本次任务持有的令牌时才移除，防止同 job_id 并发覆盖后误删新任务取消令牌
-    state.remove(&clean_job_id, &cancel_flag);
     join_res.map_err(|e| format!("Decode task failed: {e}"))?
 }
 
@@ -1541,6 +1566,19 @@ mod tests {
         let mut truncated = wrap_block(MAGIC_COMPRESS_START2, 1, &[0u8; 64], b"12345678");
         truncated.pop();
         fs::write(&tmp, &truncated).unwrap();
+        assert!(detect_requires_key(&tmp));
+
+        // 73B 加密块头恰好跨越 128 KB 窗口边界时仍必须判定为需要私钥
+        let plain_header_len = 73usize;
+        let payload_len = (128 * 1024 - 30) - plain_header_len - 1;
+        let mut boundary = wrap_block(
+            MAGIC_NO_COMPRESS_START1,
+            1,
+            &[0u8; 64],
+            &vec![b'B'; payload_len],
+        );
+        boundary.extend_from_slice(&wrap_block(MAGIC_COMPRESS_START2, 2, &[0u8; 64], b"12345678"));
+        fs::write(&tmp, &boundary).unwrap();
         assert!(detect_requires_key(&tmp));
 
         let _ = fs::remove_file(&tmp);

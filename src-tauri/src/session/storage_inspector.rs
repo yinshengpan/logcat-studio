@@ -454,16 +454,21 @@ where
             return Err(format!("{timeout_label} cancelled before execution"));
         }
         task(Box::new(move |ih| {
+            // 利用 oneshot 通道内部状态机确保关闭与发送严格线性化，杜绝超时 TOCTOU 漏中断
             if cancelled_bg.load(std::sync::atomic::Ordering::Acquire) {
                 ih.interrupt();
+                return;
             }
-            let _ = tx.send(ih);
+            if let Err(ih) = tx.send(ih) {
+                ih.interrupt();
+            }
         }))
     });
     match tokio::time::timeout(Duration::from_secs(12), &mut handle).await {
         Ok(join_res) => join_res.map_err(|e| format!("SQLite task failed: {e}"))?,
         Err(_) => {
             cancelled.store(true, std::sync::atomic::Ordering::Release);
+            rx.close();
             if let Ok(ih) = rx.try_recv() {
                 ih.interrupt();
             }
@@ -931,29 +936,73 @@ pub async fn storage_read_kv_file(
     })
 }
 
-/// 从设备沙盒路径推导所属应用包名（用于写入前 `force-stop` 与可选重启）。
-fn infer_package_from_device_path(remote_path: &str) -> Option<String> {
-    let rest = if let Some(r) = remote_path.strip_prefix("/data/data/") {
-        r
-    } else if let Some(r) = remote_path
-        .strip_prefix("/data/user/")
-        .or_else(|| remote_path.strip_prefix("/data/user_de/"))
-    {
-        let (_uid, after) = r.split_once('/')?;
-        after
+/// 从规范化设备沙盒路径推导所属应用包名及可选非 0 用户 ID（用于写入前 `force-stop` 与安全重启）。
+fn infer_package_and_user_from_device_path(remote_path: &str) -> Option<(String, Option<String>)> {
+    let (user_id, rest) = if let Some(r) = remote_path.strip_prefix("/data/data/") {
+        (None, r)
     } else {
-        return None;
+        let r = remote_path
+            .strip_prefix("/data/user/")
+            .or_else(|| remote_path.strip_prefix("/data/user_de/"))?;
+        let (uid, after) = r.split_once('/')?;
+        if uid.is_empty() || !uid.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let non_default = if uid == "0" { None } else { Some(uid.to_string()) };
+        (non_default, after)
     };
     let pkg = rest.split('/').next()?;
     if is_valid_package_name(pkg) {
-        Some(pkg.to_string())
+        Some((pkg.to_string(), user_id))
     } else {
         None
     }
 }
 
+/// 从设备端拉取 KV 文件原始字节，失败或本地读取失败时显式返回错误（绝不回退空字节绕过加密保护）。
+async fn pull_kv_bytes_checked(
+    state: &AppState,
+    serial: &str,
+    norm_remote: &str,
+    display_name: &str,
+    run_as_pkg: Option<String>,
+) -> Result<Vec<u8>, String> {
+    let tmp_dir = storage_adb_temp_root_async().await;
+    let td_mk = tmp_dir.clone();
+    tokio::task::spawn_blocking(move || create_private_dir_sync(&td_mk))
+        .await
+        .map_err(|e| format!("Failed to create temp dir: {e}"))??;
+    let tmp_file = tmp_dir.join(format!(
+        "kv_cur_{}_{}_{}",
+        chrono::Utc::now().timestamp_millis(),
+        super::next_temp_seq(),
+        sanitize_storage_filename(display_name)
+    ));
+    let pull_res = pull_device_file_to_path_internal(
+        state,
+        serial,
+        norm_remote,
+        &tmp_file,
+        run_as_pkg,
+        MAX_KV_FILE_BYTES,
+    )
+    .await;
+    match pull_res {
+        Ok(()) => {
+            let read_res = tokio::fs::read(&tmp_file).await;
+            let _ = tokio::fs::remove_file(&tmp_file).await;
+            read_res.map_err(|e| format!("Failed to read pulled KV file: {e}"))
+        }
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&tmp_file).await;
+            Err(err)
+        }
+    }
+}
+
 /// 将编辑后的 `SharedPreferences` XML 或 `Preferences DataStore`（`.preferences_pb`）原子写回目标文件。
-/// 设备端沙盒文件写入前会先执行 `am force-stop <pkg>` 消除进程内存缓存覆盖风险，并在写入 `SharedPreferences` 后清理 `.bak`。
+/// 设备端沙盒文件会先预校验加密锁定与用户输入，再执行 `am force-stop <pkg>` 并重新拉取最终状态序列化写回，
+/// 写入 `SharedPreferences` 后强制清理 `.bak` 防止重启回滚。
 #[tauri::command]
 pub async fn storage_write_kv_file(
     state: tauri::State<'_, AppState>,
@@ -975,55 +1024,88 @@ pub async fn storage_write_kv_file(
             if !is_valid_serial(&serial) {
                 return Err(format!("Invalid device serial: {serial}"));
             }
+            let norm_remote =
+                super::device_explorer::normalize_and_validate_device_path(&remote_path)?;
+            let lower = norm_remote.to_ascii_lowercase();
+            match format {
+                StorageKind::SharedPrefs if !lower.ends_with(".xml") => {
+                    return Err("SharedPreferences file must end with .xml".to_string());
+                }
+                StorageKind::Datastore if !lower.ends_with(".preferences_pb") => {
+                    return Err("Only .preferences_pb DataStore files are editable".to_string());
+                }
+                _ => {}
+            }
             let adb = state
                 .get_adb_path()
                 .await
                 .ok_or_else(|| "ADB not found".to_string())?;
-            let display_name = extract_display_name(&remote_path);
-            let pkg = run_as_pkg
+            let display_name = extract_display_name(&norm_remote);
+            let clean_run_as = run_as_pkg
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| is_valid_package_name(p))
+                .map(str::to_string);
+            let inferred = infer_package_and_user_from_device_path(&norm_remote);
+            let non_default_user = inferred.as_ref().and_then(|(_, uid)| uid.clone());
+            let pkg = clean_run_as
                 .clone()
-                .filter(|p| is_valid_package_name(p.trim()))
-                .or_else(|| infer_package_from_device_path(&remote_path));
+                .or_else(|| inferred.map(|(p, _)| p));
 
-            // 1. 写入前强停目标应用，防止内存中的 SharedPreferencesImpl / DataStore 单例覆盖写回结果
+            // 1. 强停前先做只读预校验，避免用户输入非法值或编辑加密文件时无端强杀应用
+            let precheck_bytes = pull_kv_bytes_checked(
+                &state,
+                &serial,
+                &norm_remote,
+                &display_name,
+                clean_run_as.clone(),
+            )
+            .await?;
+            let dname_pre = display_name.clone();
+            let entries_pre = entries.clone();
+            tokio::task::spawn_blocking(move || match format {
+                StorageKind::SharedPrefs => {
+                    let existing = parse_shared_prefs_xml(&precheck_bytes)?;
+                    if is_encrypted_shared_prefs(&existing) {
+                        return Err("EncryptedSharedPreferences cannot be edited".to_string());
+                    }
+                    let _ = serialize_shared_prefs_xml(&entries_pre)?;
+                    Ok::<_, String>(())
+                }
+                StorageKind::Datastore => {
+                    let (schema, _) = parse_datastore_bytes(&precheck_bytes, &dname_pre)?;
+                    if schema != "preferences_datastore" {
+                        return Err("Custom Proto DataStore (.pb) is read-only".to_string());
+                    }
+                    let preserved = extract_datastore_raw_bytes(&precheck_bytes);
+                    let _ = serialize_preferences_datastore(&entries_pre, &preserved)?;
+                    Ok(())
+                }
+                StorageKind::Sqlite => Err("SQLite databases are read-only".to_string()),
+            })
+            .await
+            .map_err(|e| format!("KV precheck task failed: {e}"))??;
+
+            // 2. 写入前强停目标应用（失败必须阻断写入，防止内存缓存立刻刷盘覆盖结果）
             if let Some(ref p) = pkg {
-                let _ = run_adb_capture_timeout(
+                run_adb_capture_timeout(
                     &adb,
                     &["-s", &serial, "shell", "am", "force-stop", p],
                     Duration::from_secs(10),
                 )
-                .await;
+                .await
+                .map_err(|e| format!("Failed to force-stop {p} before saving: {e}"))?;
             }
 
-            // 2. 拉取现有原文件校验加密/格式并提取需原样保留的 DataStore `bytes` 项
-            let tmp_dir = storage_adb_temp_root_async().await;
-            let td_mk = tmp_dir.clone();
-            tokio::task::spawn_blocking(move || create_private_dir_sync(&td_mk))
-                .await
-                .map_err(|e| format!("Failed to create temp dir: {e}"))??;
-            let tmp_file = tmp_dir.join(format!(
-                "kv_cur_{}_{}_{}",
-                chrono::Utc::now().timestamp_millis(),
-                super::next_temp_seq(),
-                sanitize_storage_filename(&display_name)
-            ));
-            let pull_res = pull_device_file_to_path_internal(
+            // 3. 强停后再次拉取最新原文件，确保拿取退出刷盘后的最终加密态与 DataStore 原始 `bytes`
+            let current_bytes = pull_kv_bytes_checked(
                 &state,
                 &serial,
-                &remote_path,
-                &tmp_file,
-                run_as_pkg.clone(),
-                MAX_KV_FILE_BYTES,
+                &norm_remote,
+                &display_name,
+                clean_run_as.clone(),
             )
-            .await;
-            let current_bytes = if pull_res.is_ok() {
-                let data = tokio::fs::read(&tmp_file).await.ok();
-                let _ = tokio::fs::remove_file(&tmp_file).await;
-                data.unwrap_or_default()
-            } else {
-                let _ = tokio::fs::remove_file(&tmp_file).await;
-                return Err(pull_res.unwrap_err());
-            };
+            .await?;
 
             let dname_for_ser = display_name.clone();
             let serialized = tokio::task::spawn_blocking(move || match format {
@@ -1047,29 +1129,31 @@ pub async fn storage_write_kv_file(
             .await
             .map_err(|e| format!("KV serialize task failed: {e}"))??;
 
-            // 3. 原子写回设备文件
+            // 4. 原子写回设备文件
             push_bytes_to_device_file_internal(
                 &state,
                 &serial,
-                &remote_path,
-                run_as_pkg.clone(),
+                &norm_remote,
+                clean_run_as.clone(),
                 &serialized,
             )
             .await?;
 
-            // 4. 清理 SharedPreferences `.bak` 备份文件，避免系统重启应用时回滚到旧内容
+            // 5. 清理 SharedPreferences `.bak` 备份文件，失败时显式报错以免重启静默回滚
             if matches!(format, StorageKind::SharedPrefs) {
                 remove_device_file_if_exists_internal(
                     &state,
                     &serial,
-                    &format!("{remote_path}.bak"),
-                    run_as_pkg,
+                    &format!("{norm_remote}.bak"),
+                    clean_run_as,
                 )
-                .await;
+                .await
+                .map_err(|e| format!("Saved file, but failed to remove .bak backup: {e}"))?;
             }
 
-            // 5. 按用户选项尝试重新拉起应用（无桌面 Launcher Activity 时不阻断已成功的写入）
+            // 6. 仅在默认用户（user 0）下按选项尝试重启应用，避免在工作资料路径下误启 user 0
             if restart_app
+                && non_default_user.is_none()
                 && let Some(ref p) = pkg
             {
                 let _ = super::actions::launch_app(&adb, &serial, p).await;
@@ -1094,7 +1178,7 @@ pub async fn storage_write_kv_file(
 
             Ok(KvFileContent {
                 display_name,
-                source_path: remote_path,
+                source_path: norm_remote,
                 file_size,
                 format: format_str,
                 detected_schema,
@@ -1149,12 +1233,37 @@ pub async fn storage_write_kv_file(
                             return Err("SQLite databases are read-only".to_string());
                         }
                     };
-                    let tmp_path = path.with_extension(format!("lc_tmp.{}", std::process::id()));
+                    // 同目录保留原文件名加唯一后缀，避免同名不同扩展名 KV 并发写入冲突
+                    let file_name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "kv".to_string());
+                    let tmp_path = path.with_file_name(format!(
+                        ".{file_name}.lc_tmp.{}.{}",
+                        std::process::id(),
+                        super::next_temp_seq()
+                    ));
                     if let Err(e) = std::fs::write(&tmp_path, &serialized) {
                         let _ = std::fs::remove_file(&tmp_path);
                         return Err(format!("Failed to write temp file: {e}"));
                     }
-                    if let Err(e) = std::fs::rename(&tmp_path, &path) {
+                    // 针对 Windows 杀软或索引器短暂占用文件做最多 3 次短退避重试
+                    let mut rename_err = None;
+                    for attempt in 0..3 {
+                        match std::fs::rename(&tmp_path, &path) {
+                            Ok(()) => {
+                                rename_err = None;
+                                break;
+                            }
+                            Err(e) => {
+                                rename_err = Some(e);
+                                if attempt < 2 {
+                                    std::thread::sleep(Duration::from_millis(50 * (attempt as u64 + 1)));
+                                }
+                            }
+                        }
+                    }
+                    if let Some(e) = rename_err {
                         let _ = std::fs::remove_file(&tmp_path);
                         return Err(format!("Failed to replace file: {e}"));
                     }

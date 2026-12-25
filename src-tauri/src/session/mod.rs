@@ -676,11 +676,12 @@ impl AppState {
             .collect()
     }
 
-    /// 清除已缓存的 ADB 解析结果（在持有写锁期间递增代次并清空，消除并发 TOCTOU 竞态）。
+    /// 清除已缓存的 ADB 解析结果与设备属性退避缓存（在持有写锁期间递增代次并清空，消除并发 TOCTOU 竞态）。
     pub async fn invalidate_adb_cache(&self) {
         let mut cache_guard = self.resolved_adb_cache.write().await;
         self.adb_cache_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *cache_guard = None;
+        crate::adb::clear_prop_fail_backoff();
     }
 
     /// 解析当前生效的 ADB 可执行文件路径与来源分类（带锁内代次校验缓存，防并发探测覆盖最新 `set_adb_path`）。

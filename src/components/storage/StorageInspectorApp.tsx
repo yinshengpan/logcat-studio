@@ -308,6 +308,8 @@ export const StorageInspectorApp: React.FC = () => {
   const openSeqRef = useRef(0);
   const querySeqRef = useRef(0);
   const sqlSeqRef = useRef(0);
+  const isSavingKvRef = useRef(false);
+  isSavingKvRef.current = isSavingKv;
   const scanSeqRef = useRef(0);
   const prevSerialRef = useRef("");
   const pickingDialogRef = useRef(false);
@@ -390,6 +392,7 @@ export const StorageInspectorApp: React.FC = () => {
 
   const openSqliteSource = useCallback(
     async (source: StorageOpenSource, keepTable?: string, preserveView = false) => {
+      if (isSavingKvRef.current) return;
       const seq = ++openSeqRef.current;
       querySeqRef.current += 1;
       sqlSeqRef.current += 1;
@@ -464,6 +467,7 @@ export const StorageInspectorApp: React.FC = () => {
 
   const openKvSource = useCallback(
     async (source: StorageOpenSource, kind: StorageKind) => {
+      if (isSavingKvRef.current) return;
       const seq = ++openSeqRef.current;
       querySeqRef.current += 1;
       sqlSeqRef.current += 1;
@@ -480,6 +484,9 @@ export const StorageInspectorApp: React.FC = () => {
       setKvDraftEntries(null);
       setEditingKvKey(null);
       setAddingKv(false);
+      setNewKvKey("");
+      setNewKvType("string");
+      setNewKvValue("");
       try {
         const data = await storageReadKvFile(source, kind);
         if (openSeqRef.current !== seq) return;
@@ -864,7 +871,12 @@ export const StorageInspectorApp: React.FC = () => {
           } catch {
             return false;
           }
-        case "float":
+        case "float": {
+          if (!trimmed) return false;
+          const n = Number(trimmed);
+          // Rust f32::parse 会把超过 ±3.4e38 的 JS 有限数解析为 inf，须按 f32 精度校验
+          return Number.isFinite(n) && Number.isFinite(Math.fround(n));
+        }
         case "double": {
           if (!trimmed) return false;
           const n = Number(trimmed);
@@ -912,22 +924,41 @@ export const StorageInspectorApp: React.FC = () => {
     }));
   }, [effectiveKvEntries]);
 
+  const applyKvDraft = (next: KvEntry[]) => {
+    if (!kvContent) {
+      setKvDraftEntries(next);
+      return;
+    }
+    const orig = new Map(kvContent.entries.map((e) => [e.key, `${e.valueType}:${e.value}`]));
+    const draft = new Map(next.map((e) => [e.key, `${e.valueType}:${e.value}`]));
+    let same = orig.size === draft.size;
+    if (same) {
+      for (const [k, v] of draft) {
+        if (orig.get(k) !== v) {
+          same = false;
+          break;
+        }
+      }
+    }
+    setKvDraftEntries(same ? null : next);
+  };
+
   const handleCommitKvEdit = (targetKey: string, valueType: string) => {
     if (!validateKvValue(valueType, editKvValue)) {
       setErrorMsg(t.storageKvInvalidValue);
       return;
     }
     setErrorMsg(null);
+    const normalized =
+      valueType === "string" || valueType === "string_set" ? editKvValue : editKvValue.trim();
     const base = kvDraftEntries ?? kvContent?.entries ?? [];
-    setKvDraftEntries(
-      base.map((e) => (e.key === targetKey ? { ...e, value: editKvValue } : e))
-    );
+    applyKvDraft(base.map((e) => (e.key === targetKey ? { ...e, value: normalized } : e)));
     setEditingKvKey(null);
   };
 
   const handleDeleteKvKey = (targetKey: string) => {
     const base = kvDraftEntries ?? kvContent?.entries ?? [];
-    setKvDraftEntries(base.filter((e) => e.key !== targetKey));
+    applyKvDraft(base.filter((e) => e.key !== targetKey));
     if (editingKvKey === targetKey) setEditingKvKey(null);
   };
 
@@ -947,7 +978,9 @@ export const StorageInspectorApp: React.FC = () => {
       return;
     }
     setErrorMsg(null);
-    setKvDraftEntries([...base, { key, valueType: newKvType, value: newKvValue }]);
+    const normalized =
+      newKvType === "string" || newKvType === "string_set" ? newKvValue : newKvValue.trim();
+    applyKvDraft([...base, { key, valueType: newKvType, value: normalized }]);
     setNewKvKey("");
     setNewKvValue("");
     setAddingKv(false);
@@ -955,24 +988,51 @@ export const StorageInspectorApp: React.FC = () => {
 
   const handleSaveKvDraft = async () => {
     if (!activeKvSource || !kvDraftEntries || isSavingKv) return;
+    let entriesToSave = kvDraftEntries;
+    // 若存在未确认的行内编辑，保存前先校验并合入，防止静默丢弃用户正在编辑的值
+    if (editingKvKey !== null) {
+      const target = kvDraftEntries.find((e) => e.key === editingKvKey);
+      if (target) {
+        if (!validateKvValue(target.valueType, editKvValue)) {
+          setErrorMsg(t.storageKvInvalidValue);
+          return;
+        }
+        const normalized =
+          target.valueType === "string" || target.valueType === "string_set"
+            ? editKvValue
+            : editKvValue.trim();
+        entriesToSave = kvDraftEntries.map((e) =>
+          e.key === editingKvKey ? { ...e, value: normalized } : e
+        );
+        setKvDraftEntries(entriesToSave);
+        setEditingKvKey(null);
+      }
+    }
+    const seq = openSeqRef.current;
     setIsSavingKv(true);
+    isSavingKvRef.current = true;
     setErrorMsg(null);
     try {
       const updated = await storageWriteKvFile({
         source: activeKvSource.source,
         format: activeKvSource.kind,
-        entries: kvDraftEntries,
+        entries: entriesToSave,
         restartApp: activeKvSource.source.kind === "device" && kvRestartAfterSave,
       });
+      if (openSeqRef.current !== seq) return;
       setKvContent(updated);
       setKvDraftEntries(null);
       setEditingKvKey(null);
       setAddingKv(false);
       showToast(t.storageKvSavedOk);
     } catch (e) {
+      if (openSeqRef.current !== seq) return;
       setErrorMsg(String(e));
     } finally {
-      setIsSavingKv(false);
+      if (openSeqRef.current === seq) {
+        setIsSavingKv(false);
+        isSavingKvRef.current = false;
+      }
     }
   };
 
@@ -1330,7 +1390,9 @@ export const StorageInspectorApp: React.FC = () => {
                         className="icon-btn storage-tree-remove"
                         title={t.storageRemoveDirectTip}
                         aria-label={t.storageRemoveDirectTip}
+                        disabled={isSavingKv}
                         onClick={() => {
+                          if (isSavingKvRef.current) return;
                           setDirectFiles((prev) => prev.filter((f) => f.id !== item.id));
                           if (isActive) {
                             openSeqRef.current += 1;
@@ -1343,6 +1405,12 @@ export const StorageInspectorApp: React.FC = () => {
                             setTableResult(null);
                             setKvContent(null);
                             setActiveKvSource(null);
+                            setKvDraftEntries(null);
+                            setEditingKvKey(null);
+                            setAddingKv(false);
+                            setNewKvKey("");
+                            setNewKvType("string");
+                            setNewKvValue("");
                             setCellDetail(null);
                           }
                         }}
@@ -2041,18 +2109,29 @@ export const StorageInspectorApp: React.FC = () => {
               )}
 
               {addingKv && kvContent.editable && (
-                <div className="storage-kv-add-bar">
+                <div
+                  className="storage-kv-add-bar"
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                      e.preventDefault();
+                      setAddingKv(false);
+                    }
+                  }}
+                >
                   <input
                     type="text"
+                    autoFocus
                     className="ij-input mono"
                     style={{ width: 180 }}
                     placeholder={t.storageKvKeyPlaceholder}
+                    aria-label={t.storageKvKeyPlaceholder}
                     value={newKvKey}
                     onChange={(e) => setNewKvKey(e.target.value)}
                   />
                   <select
                     className="ij-select mono"
                     style={{ width: 116 }}
+                    aria-label={t.storageTypeCol}
                     value={newKvType}
                     onChange={(e) => {
                       const nextType = e.target.value;
@@ -2072,6 +2151,11 @@ export const StorageInspectorApp: React.FC = () => {
                     className="ij-input mono"
                     style={{ flex: 1, minWidth: 160 }}
                     placeholder={
+                      newKvType === "string_set"
+                        ? t.storageKvStringSetHint
+                        : t.storageKvValuePlaceholder
+                    }
+                    aria-label={
                       newKvType === "string_set"
                         ? t.storageKvStringSetHint
                         : t.storageKvValuePlaceholder

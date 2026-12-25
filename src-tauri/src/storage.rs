@@ -309,8 +309,8 @@ where
         let quoted = quote_sqlite_ident(&name);
         let pragma_sql = format!("PRAGMA table_info({quoted})");
         let columns = match conn.prepare(&pragma_sql) {
-            Ok(mut cstmt) => cstmt
-                .query_map([], |r| {
+            Ok(mut cstmt) => {
+                let rows = cstmt.query_map([], |r| {
                     Ok(SqliteColumnInfo {
                         name: r.get(1)?,
                         col_type: r.get::<_, String>(2).unwrap_or_default(),
@@ -318,10 +318,27 @@ where
                         default_value: r.get::<_, Option<String>>(4).unwrap_or(None),
                         primary_key: r.get::<_, i64>(5).unwrap_or(0) != 0,
                     })
-                })
-                .ok()
-                .map(|it| it.filter_map(Result::ok).collect())
-                .unwrap_or_default(),
+                });
+                match rows {
+                    Ok(it) => {
+                        let mut cols = Vec::new();
+                        for row_res in it {
+                            match row_res {
+                                Ok(col) => cols.push(col),
+                                Err(e) if is_sqlite_interrupted(&e) => {
+                                    return Err("SQLite inspect interrupted".to_string());
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                        cols
+                    }
+                    Err(e) if is_sqlite_interrupted(&e) => {
+                        return Err("SQLite inspect interrupted".to_string());
+                    }
+                    Err(_) => Vec::new(),
+                }
+            }
             Err(e) if is_sqlite_interrupted(&e) => {
                 return Err("SQLite inspect interrupted".to_string());
             }
@@ -956,6 +973,13 @@ pub fn parse_shared_prefs_xml(bytes: &[u8]) -> Result<Vec<KvEntry>, String> {
         buf.clear();
     }
 
+    // 按 last-wins 语义对重复键去重，保留最后出现的项，避免原文件含重复键时后续编辑保存报 Duplicate key
+    let mut dedup: std::collections::HashMap<String, KvEntry> =
+        std::collections::HashMap::with_capacity(entries.len());
+    for entry in entries {
+        dedup.insert(entry.key.clone(), entry);
+    }
+    let mut entries: Vec<KvEntry> = dedup.into_values().collect();
     entries.sort_by_key(|a| a.key.to_ascii_lowercase());
     Ok(entries)
 }
@@ -965,6 +989,40 @@ pub fn is_encrypted_shared_prefs(entries: &[KvEntry]) -> bool {
     entries
         .iter()
         .any(|e| e.key.starts_with("__androidx_security_crypto_encrypted_prefs_"))
+}
+
+/// 校验字符串仅包含 XML 1.0 合法字符（拒绝会导致 Android `XmlPullParser` 解析崩溃的控制字符与非字符）。
+fn validate_xml10_str(input: &str, label: &str) -> Result<(), String> {
+    for ch in input.chars() {
+        let code = ch as u32;
+        let illegal = code <= 0x08
+            || code == 0x0B
+            || code == 0x0C
+            || (0x0E..=0x1F).contains(&code)
+            || code == 0xFFFE
+            || code == 0xFFFF;
+        if illegal {
+            return Err(format!(
+                "{label} contains illegal XML 1.0 character (U+{code:04X})"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 按 Android `SharedPreferences` / Java 规范格式化 `f32`（支持有限值与 `NaN` / `Infinity` / `-Infinity`）。
+fn format_java_float(v: f32) -> String {
+    if v.is_nan() {
+        "NaN".to_string()
+    } else if v.is_infinite() {
+        if v.is_sign_positive() {
+            "Infinity".to_string()
+        } else {
+            "-Infinity".to_string()
+        }
+    } else {
+        v.to_string()
+    }
 }
 
 fn escape_xml_attr(input: &str) -> String {
@@ -992,6 +1050,7 @@ fn escape_xml_text(input: &str) -> String {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
+            '\r' => out.push_str("&#13;"),
             _ => out.push(ch),
         }
     }
@@ -1019,9 +1078,11 @@ pub fn serialize_shared_prefs_xml(entries: &[KvEntry]) -> Result<Vec<u8>, String
     } else {
         xml.push_str("<map>\n");
         for e in sorted {
+            validate_xml10_str(&e.key, "Key")?;
             let name = escape_xml_attr(&e.key);
             match e.value_type.as_str() {
                 "string" => {
+                    validate_xml10_str(&e.value, &format!("Value for key '{}'", e.key))?;
                     xml.push_str(&format!(
                         "    <string name=\"{name}\">{}</string>\n",
                         escape_xml_text(&e.value)
@@ -1044,15 +1105,17 @@ pub fn serialize_shared_prefs_xml(entries: &[KvEntry]) -> Result<Vec<u8>, String
                     xml.push_str(&format!("    <long name=\"{name}\" value=\"{v}\" />\n"));
                 }
                 "float" => {
-                    let v: f32 = e
-                        .value
-                        .trim()
-                        .parse()
-                        .map_err(|_| format!("Invalid float value for key '{}': {}", e.key, e.value))?;
-                    if !v.is_finite() {
-                        return Err(format!("Float value for key '{}' must be finite", e.key));
-                    }
-                    xml.push_str(&format!("    <float name=\"{name}\" value=\"{v}\" />\n"));
+                    let raw = e.value.trim();
+                    let v: f32 = match raw {
+                        "NaN" => f32::NAN,
+                        "Infinity" | "+Infinity" => f32::INFINITY,
+                        "-Infinity" => f32::NEG_INFINITY,
+                        _ => raw
+                            .parse()
+                            .map_err(|_| format!("Invalid float value for key '{}': {}", e.key, e.value))?,
+                    };
+                    let formatted = format_java_float(v);
+                    xml.push_str(&format!("    <float name=\"{name}\" value=\"{formatted}\" />\n"));
                 }
                 "boolean" => {
                     let v = match e.value.trim() {
@@ -1079,6 +1142,10 @@ pub fn serialize_shared_prefs_xml(entries: &[KvEntry]) -> Result<Vec<u8>, String
                     } else {
                         xml.push_str(&format!("    <set name=\"{name}\">\n"));
                         for item in items {
+                            validate_xml10_str(
+                                &item,
+                                &format!("StringSet item for key '{}'", e.key),
+                            )?;
                             xml.push_str(&format!(
                                 "        <string>{}</string>\n",
                                 escape_xml_text(&item)
@@ -1134,7 +1201,10 @@ pub fn extract_datastore_raw_bytes(data: &[u8]) -> std::collections::HashMap<Str
             break;
         };
         if field_num != 1 || wire_type != 2 {
-            break;
+            if skip_proto_field(data, &mut pos, wire_type).is_none() {
+                break;
+            }
+            continue;
         }
         let Some(entry_bytes) = read_len_delimited(data, &mut pos) else {
             break;
@@ -1219,14 +1289,15 @@ pub fn serialize_preferences_datastore(
                 encode_varint(flag, &mut val_buf);
             }
             "float" => {
-                let v: f32 = e
-                    .value
-                    .trim()
-                    .parse()
-                    .map_err(|_| format!("Invalid float value for key '{}': {}", e.key, e.value))?;
-                if !v.is_finite() {
-                    return Err(format!("Float value for key '{}' must be finite", e.key));
-                }
+                let raw = e.value.trim();
+                let v: f32 = match raw {
+                    "NaN" => f32::NAN,
+                    "Infinity" | "+Infinity" => f32::INFINITY,
+                    "-Infinity" => f32::NEG_INFINITY,
+                    _ => raw
+                        .parse()
+                        .map_err(|_| format!("Invalid float value for key '{}': {}", e.key, e.value))?,
+                };
                 encode_varint((2 << 3) | 5, &mut val_buf);
                 val_buf.extend_from_slice(&v.to_le_bytes());
             }
@@ -1266,14 +1337,15 @@ pub fn serialize_preferences_datastore(
                 encode_len_delimited(6, &set_buf, &mut val_buf);
             }
             "double" => {
-                let v: f64 = e
-                    .value
-                    .trim()
-                    .parse()
-                    .map_err(|_| format!("Invalid double value for key '{}': {}", e.key, e.value))?;
-                if !v.is_finite() {
-                    return Err(format!("Double value for key '{}' must be finite", e.key));
-                }
+                let raw = e.value.trim();
+                let v: f64 = match raw {
+                    "NaN" => f64::NAN,
+                    "Infinity" | "+Infinity" => f64::INFINITY,
+                    "-Infinity" => f64::NEG_INFINITY,
+                    _ => raw
+                        .parse()
+                        .map_err(|_| format!("Invalid double value for key '{}': {}", e.key, e.value))?,
+                };
                 encode_varint((7 << 3) | 1, &mut val_buf);
                 val_buf.extend_from_slice(&v.to_le_bytes());
             }
@@ -1319,6 +1391,10 @@ fn read_varint(data: &[u8], pos: &mut usize) -> Option<u64> {
         let b = *data.get(*pos)?;
         *pos += 1;
         if shift >= 64 {
+            return None;
+        }
+        // 第 10 字节（shift == 63）仅允许最低位为 1（b <= 0x01），否则发生 u64 溢出
+        if shift == 63 && b > 0x01 {
             return None;
         }
         result |= u64::from(b & 0x7f) << shift;
@@ -1488,6 +1564,13 @@ fn try_decode_preferences_datastore(data: &[u8]) -> Option<Vec<KvEntry>> {
     if pos != data.len() {
         return None;
     }
+    // 按 Protobuf map 规范采用 last-wins 去重，防止原文件重复键阻断编辑保存
+    let mut dedup: std::collections::HashMap<String, KvEntry> =
+        std::collections::HashMap::with_capacity(entries.len());
+    for entry in entries {
+        dedup.insert(entry.key.clone(), entry);
+    }
+    let mut entries: Vec<KvEntry> = dedup.into_values().collect();
     entries.sort_by_key(|a| a.key.to_ascii_lowercase());
     Some(entries)
 }
@@ -2033,6 +2116,48 @@ mod tests {
         assert_eq!(ds_back.iter().find(|e| e.key == "l").unwrap().value, "-9000000000");
         assert_eq!(ds_back.iter().find(|e| e.key == "s").unwrap().value, "你好");
         assert_eq!(ds_back.iter().find(|e| e.key == "ss").unwrap().value, r#"["a","b"]"#);
+
+        // XML \r\n 往返、XML 1.0 非法控制字符拦截、重复键 last-wins 与非有限浮点兼容
+        let crlf_entries = vec![
+            KvEntry { key: "crlf".into(), value_type: "string".into(), value: "a\r\nb\rc".into() },
+            KvEntry { key: "nan".into(), value_type: "float".into(), value: "NaN".into() },
+            KvEntry { key: "inf".into(), value_type: "float".into(), value: "Infinity".into() },
+            KvEntry { key: "ninf".into(), value_type: "float".into(), value: "-Infinity".into() },
+        ];
+        let crlf_xml = serialize_shared_prefs_xml(&crlf_entries).unwrap();
+        let crlf_xml_str = std::str::from_utf8(&crlf_xml).unwrap();
+        assert!(crlf_xml_str.contains("&#13;"));
+        let crlf_back = parse_shared_prefs_xml(&crlf_xml).unwrap();
+        assert_eq!(crlf_back.iter().find(|e| e.key == "crlf").unwrap().value, "a\r\nb\rc");
+        assert_eq!(crlf_back.iter().find(|e| e.key == "nan").unwrap().value, "NaN");
+        assert_eq!(crlf_back.iter().find(|e| e.key == "inf").unwrap().value, "Infinity");
+        assert_eq!(crlf_back.iter().find(|e| e.key == "ninf").unwrap().value, "-Infinity");
+        assert!(serialize_shared_prefs_xml(&[KvEntry {
+            key: "ctrl".into(),
+            value_type: "string".into(),
+            value: "bad\u{0001}char".into(),
+        }]).is_err());
+        let dup_xml = br#"<?xml version='1.0' encoding='utf-8'?><map><string name="k">first</string><string name="k">second</string></map>"#;
+        let dup_parsed = parse_shared_prefs_xml(dup_xml).unwrap();
+        assert_eq!(dup_parsed.len(), 1);
+        assert_eq!(dup_parsed[0].value, "second");
+
+        // varint 第 10 字节溢出校验（shift == 63 时 b > 0x01 必须返回 None）
+        let mut overflow_varint = [0x80u8; 10];
+        overflow_varint[9] = 0x02;
+        let mut vpos = 0;
+        assert!(read_varint(&overflow_varint, &mut vpos).is_none());
+
+        // extract_datastore_raw_bytes 遇到未知顶层字段应跳过而非提前终止
+        let mut with_unknown = Vec::new();
+        encode_varint(2 << 3, &mut with_unknown);
+        encode_varint(7, &mut with_unknown);
+        with_unknown.extend_from_slice(&ds_bytes);
+        let extracted_after_unknown = extract_datastore_raw_bytes(&with_unknown);
+        assert_eq!(
+            extracted_after_unknown.get("raw").map(Vec::as_slice),
+            Some(&[0u8, 1, 255, 42][..])
+        );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

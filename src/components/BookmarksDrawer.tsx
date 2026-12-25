@@ -200,8 +200,16 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
           rowsWithDelta.map(({ filteredIndex, entry, deltaMs }) => (
             <div
               key={entry.id}
+              role="button"
+              tabIndex={0}
               className="crash-item"
               onClick={() => onJumpToIndex(filteredIndex)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onJumpToIndex(filteredIndex);
+                }
+              }}
             >
               <div className="crash-item-top">
                 <span

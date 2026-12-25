@@ -213,6 +213,7 @@ enum Token {
         key: Option<(FilterKey, MatchMode)>,
         value: String,
         has_colon_key: bool,
+        quoted: bool,
     },
 }
 
@@ -374,6 +375,7 @@ fn read_term(chars: &[char], start: usize) -> Result<(Token, usize), String> {
                 key: None,
                 value: val,
                 has_colon_key: false,
+                quoted: true,
             },
             next_i,
         ));
@@ -388,6 +390,7 @@ fn read_term(chars: &[char], start: usize) -> Result<(Token, usize), String> {
                 key: None,
                 value: val,
                 has_colon_key: false,
+                quoted: false,
             },
             next_i,
         ));
@@ -423,13 +426,15 @@ fn read_term(chars: &[char], start: usize) -> Result<(Token, usize), String> {
         if let Some(fk) = FilterKey::from_str(key_str) {
             let preserve_regex = mode == MatchMode::Regex;
             let val_start = colon_idx + 1;
-            let (val, next_i) = if val_start < chars.len()
+            let (val, quoted, next_i) = if val_start < chars.len()
                 && (chars[val_start] == '"' || chars[val_start] == '\'')
             {
                 let q = chars[val_start];
-                read_quoted(chars, val_start, q, preserve_regex)?
+                let (v, ni) = read_quoted(chars, val_start, q, preserve_regex)?;
+                (v, true, ni)
             } else {
-                read_bare_until_delim(chars, val_start, preserve_regex)
+                let (v, ni) = read_bare_until_delim(chars, val_start, preserve_regex);
+                (v, false, ni)
             };
             return Ok((
                 Token::Term {
@@ -437,6 +442,7 @@ fn read_term(chars: &[char], start: usize) -> Result<(Token, usize), String> {
                     key: Some((fk, mode)),
                     value: val,
                     has_colon_key: true,
+                    quoted,
                 },
                 next_i,
             ));
@@ -450,6 +456,7 @@ fn read_term(chars: &[char], start: usize) -> Result<(Token, usize), String> {
             key: None,
             value: val,
             has_colon_key: false,
+            quoted: false,
         },
         next_i,
     ))
@@ -545,12 +552,14 @@ impl Parser {
                 key,
                 value,
                 has_colon_key,
+                quoted,
             }) => {
-                // 输入半截 `-tag:` 时直接视为恒真，避免被包成 `Not(True)` 导致日志列表闪空
-                if has_colon_key && value.is_empty() {
+                // 输入未加引号的半截 `-tag:` 时直接视为恒真，避免被包成 `Not(True)` 导致日志列表闪空；
+                // 显式 `-tag:""` 则保留为非空过滤语义
+                if has_colon_key && !quoted && value.is_empty() {
                     return Ok(Expr::True);
                 }
-                let expr = self.build_term(key, value, has_colon_key)?;
+                let expr = self.build_term(key, value, has_colon_key, quoted)?;
                 Ok(if negated {
                     Expr::Not(Box::new(expr))
                 } else {
@@ -570,8 +579,9 @@ impl Parser {
         key: Option<(FilterKey, MatchMode)>,
         value: String,
         has_colon_key: bool,
+        quoted: bool,
     ) -> Result<Expr, String> {
-        if has_colon_key && value.is_empty() {
+        if has_colon_key && !quoted && value.is_empty() {
             // 当用户刚输入 `tag:` 尚未键入过滤值时视为恒真条件，避免输入过程频繁报错或列表闪烁清空
             return Ok(Expr::True);
         }
@@ -1196,6 +1206,14 @@ mod tests {
 
         let q_incomplete_neg = compile_query("-tag:", false).unwrap();
         assert!(q_incomplete_neg.matches(&e, &aliases, 0));
+
+        // 显式引号空串不应被折叠为恒真：`-tag=:""`（精确匹配）应筛选 tag 非空，`-tag:""`（包含空串取反）恒假
+        let e_empty_tag = sample_entry("", "com.demo", LogLevel::Info, "hello");
+        let q_non_empty_tag = compile_query(r#"-tag=:"""#, false).unwrap();
+        assert!(q_non_empty_tag.matches(&e, &aliases, 0));
+        assert!(!q_non_empty_tag.matches(&e_empty_tag, &aliases, 0));
+        let q_neg_contains_empty = compile_query(r#"-tag:"""#, false).unwrap();
+        assert!(!q_neg_contains_empty.matches(&e, &aliases, 0));
 
         let q_bare_dash_paren = compile_query("(-)", false).unwrap();
         assert!(q_bare_dash_paren.matches(&e, &aliases, 0));

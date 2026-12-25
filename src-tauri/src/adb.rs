@@ -281,7 +281,7 @@ pub fn resolve_adb_info_with_resource(
     for env_key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
         if let Ok(val) = std::env::var(env_key) {
             let candidate = Path::new(&val).join("platform-tools").join(adb_bin);
-            if candidate.is_file() {
+            if is_executable_adb_file(&candidate) {
                 return Some(ResolvedAdb {
                     path: candidate,
                     source: AdbSource::System,
@@ -299,7 +299,7 @@ pub fn resolve_adb_info_with_resource(
                 .join("Sdk")
                 .join("platform-tools")
                 .join(adb_bin);
-            if win_sdk.is_file() {
+            if is_executable_adb_file(&win_sdk) {
                 return Some(ResolvedAdb {
                     path: win_sdk,
                     source: AdbSource::System,
@@ -314,7 +314,7 @@ pub fn resolve_adb_info_with_resource(
                 .join("Sdk")
                 .join("platform-tools")
                 .join(adb_bin);
-            if win_sdk.is_file() {
+            if is_executable_adb_file(&win_sdk) {
                 return Some(ResolvedAdb {
                     path: win_sdk,
                     source: AdbSource::System,
@@ -325,7 +325,7 @@ pub fn resolve_adb_info_with_resource(
                 .join("scoop")
                 .join("shims")
                 .join(adb_bin);
-            if scoop_adb.is_file() {
+            if is_executable_adb_file(&scoop_adb) {
                 return Some(ResolvedAdb {
                     path: scoop_adb,
                     source: AdbSource::System,
@@ -334,7 +334,7 @@ pub fn resolve_adb_info_with_resource(
         }
         // 补充探测 Chocolatey 默认路径
         let choco_adb = PathBuf::from(r"C:\ProgramData\chocolatey\bin").join(adb_bin);
-        if choco_adb.is_file() {
+        if is_executable_adb_file(&choco_adb) {
             return Some(ResolvedAdb {
                 path: choco_adb,
                 source: AdbSource::System,
@@ -351,7 +351,7 @@ pub fn resolve_adb_info_with_resource(
                 .join("sdk")
                 .join("platform-tools")
                 .join(adb_bin);
-            if mac_sdk.is_file() {
+            if is_executable_adb_file(&mac_sdk) {
                 return Some(ResolvedAdb {
                     path: mac_sdk,
                     source: AdbSource::System,
@@ -362,7 +362,7 @@ pub fn resolve_adb_info_with_resource(
                 .join("Sdk")
                 .join("platform-tools")
                 .join(adb_bin);
-            if linux_sdk.is_file() {
+            if is_executable_adb_file(&linux_sdk) {
                 return Some(ResolvedAdb {
                     path: linux_sdk,
                     source: AdbSource::System,
@@ -376,7 +376,7 @@ pub fn resolve_adb_info_with_resource(
             "/usr/bin/adb",
         ] {
             let p = PathBuf::from(known);
-            if p.is_file() {
+            if is_executable_adb_file(&p) {
                 return Some(ResolvedAdb {
                     path: p,
                     source: AdbSource::System,
@@ -634,6 +634,19 @@ fn parse_adb_devices_output(stdout: &str) -> Vec<(String, String, String, String
     out
 }
 
+/// 设备属性探测失败退避缓存（防止单台卡死设备每 1.5s 阻塞发现；切换 ADB 路径时须清空）。
+static PROP_FAIL_BACKOFF: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<String, std::time::Instant>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// 清空设备属性探测失败退避缓存（供 `AppState::invalidate_adb_cache` 切换 ADB 路径时调用）。
+pub(crate) fn clear_prop_fail_backoff() {
+    PROP_FAIL_BACKOFF
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
 /// 无锁持有状态下查询当前连接的所有 ADB 设备列表，并按需补全在线设备属性。
 ///
 /// 全程不在 `prop_cache` 互斥锁内执行任何 `adb` 子进程 I/O，防止 Windows/USB 慢响应阻塞设备轮询与 IPC。
@@ -649,10 +662,6 @@ pub async fn list_devices_cached(
 
     let parsed_devices = parse_adb_devices_output(&stdout);
 
-    // 收集需要并发探测属性的新在线设备（带 15s 失败退避缓存，避免单台卡死设备每 1.5s 阻塞整轮发现）
-    static PROP_FAIL_BACKOFF: std::sync::LazyLock<
-        std::sync::Mutex<HashMap<String, std::time::Instant>>,
-    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
     const FAIL_BACKOFF_TTL: Duration = Duration::from_secs(15);
 
     let to_fetch: Vec<String> = {
@@ -679,24 +688,24 @@ pub async fn list_devices_cached(
 
     let mut fetched_map: HashMap<String, DevicePropTuple> = HashMap::new();
     if !to_fetch.is_empty() {
-        let mut handles = Vec::with_capacity(to_fetch.len());
+        // 使用 JoinSet 确保外层 Future 被取消时自动 abort 所有在途子探测任务
+        let mut join_set = tokio::task::JoinSet::new();
         for serial in to_fetch {
             let adb_owned = adb_path.to_path_buf();
-            handles.push(tokio::spawn(async move {
+            join_set.spawn(async move {
                 let props = fetch_device_props(&adb_owned, &serial).await;
                 (serial, props)
-            }));
+            });
         }
-        for h in handles {
-            if let Ok((serial, props)) = h.await {
+        while let Some(res) = join_set.join_next().await {
+            if let Ok((serial, props)) = res {
+                let mut backoff = PROP_FAIL_BACKOFF
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 if props.0.is_empty() && props.1.is_empty() && props.2.is_none() {
-                    if let Ok(mut backoff) = PROP_FAIL_BACKOFF.lock() {
-                        backoff.insert(serial, std::time::Instant::now() + FAIL_BACKOFF_TTL);
-                    }
+                    backoff.insert(serial, std::time::Instant::now() + FAIL_BACKOFF_TTL);
                 } else {
-                    if let Ok(mut backoff) = PROP_FAIL_BACKOFF.lock() {
-                        backoff.remove(&serial);
-                    }
+                    backoff.remove(&serial);
                     fetched_map.insert(serial, props);
                 }
             }
@@ -1204,6 +1213,13 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let bin = tmp.join(adb_binary_name());
         std::fs::write(&bin, b"stub").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&bin, perms).unwrap();
+        }
 
         let from_file = resolve_adb_path(Some(&bin.to_string_lossy())).expect("should resolve file");
         assert_eq!(from_file, bin);

@@ -216,8 +216,10 @@ pub struct QueryEvalResult {
     pub total_buffered: usize,
     /// 命中当前查询与折叠后的可见总行数
     pub filtered_count: usize,
-    /// 缓冲区首条日志的条目 ID（用于前端感知环形淘汰偏移）
+    /// 当前可见过滤结果中首条日志的条目 ID（无匹配行时为 0）
     pub first_entry_id: u64,
+    /// 底层流缓冲区中实际保留的首条日志 ID（空流时为 0，用于精确判断软清屏历史是否仍在缓存内）
+    pub buffer_first_entry_id: u64,
     /// 自上次同步以来从缓冲区头部淘汰的条目数
     pub front_evicted: usize,
     /// 本次随结果附带的尾部切片在过滤列表中的起始索引

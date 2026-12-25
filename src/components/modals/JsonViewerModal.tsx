@@ -24,6 +24,9 @@ interface JsonViewerModalProps {
   onClose: () => void;
 }
 
+/** 默认预览字符上限（超长 JSON 需点击展开全文，复制按钮始终复制完整内容） */
+const MAX_PREVIEW_CHARS = 128 * 1024;
+
 /**
  * 格式化 JSON 内容预览弹窗。
  */
@@ -37,12 +40,27 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
   const cardRef = useRef<HTMLDivElement>(null);
   const preRef = useRef<HTMLPreElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  useFocusTrap(cardRef, true, { onEscape: onClose });
 
   const [searchQuery, setSearchQuery] = useState("");
+  const searchQueryRef = useRef(searchQuery);
+  searchQueryRef.current = searchQuery;
+  const [showFull, setShowFull] = useState(false);
   const [activeHit, setActiveHit] = useState(0);
   const [copiedMode, setCopiedMode] = useState<"pretty" | "minified" | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+
+  // 通过捕获阶段 onEscape 优先清空搜索词，为空时再关闭弹窗（避免被 useFocusTrap 提前吞掉 Escape）
+  useFocusTrap(cardRef, true, {
+    onEscape: () => {
+      if (searchQueryRef.current) {
+        setSearchQuery("");
+        searchInputRef.current?.focus();
+      } else {
+        onClose();
+      }
+    },
+  });
+
   useEffect(
     () => () => {
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
@@ -51,7 +69,15 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
   );
 
   const jsonInfo = useMemo(() => parseJsonView(jsonText), [jsonText]);
-  const displayText = jsonInfo.pretty;
+  const fullText = jsonInfo.pretty;
+  const isTruncated = fullText.length > MAX_PREVIEW_CHARS && !showFull;
+  const displayText = useMemo(() => {
+    if (!isTruncated) return fullText;
+    const lastCode = fullText.charCodeAt(MAX_PREVIEW_CHARS - 1);
+    const cut =
+      lastCode >= 0xd800 && lastCode <= 0xdbff ? MAX_PREVIEW_CHARS - 1 : MAX_PREVIEW_CHARS;
+    return fullText.slice(0, cut);
+  }, [fullText, isTruncated]);
   const matches = useMemo(
     () => findSearchMatches(displayText, searchQuery),
     [displayText, searchQuery]
@@ -194,6 +220,37 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
               <ChevronDown size={13} aria-hidden="true" />
             </button>
           </div>
+          {isTruncated && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                padding: "4px 8px",
+                fontSize: 11,
+                borderRadius: 4,
+                background: "var(--bg-surface)",
+                color: "var(--text-secondary)",
+                border: "1px solid var(--border-subtle)",
+              }}
+            >
+              <span>
+                {t.detailTruncatedBanner(
+                  displayText.length.toLocaleString(),
+                  fullText.length.toLocaleString()
+                )}
+              </span>
+              <button
+                type="button"
+                className="ij-btn"
+                style={{ height: 22, fontSize: 11 }}
+                onClick={() => setShowFull(true)}
+              >
+                {t.detailShowFull}
+              </button>
+            </div>
+          )}
           <pre
             ref={preRef}
             className="mono"
@@ -230,7 +287,7 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
               <button
                 type="button"
                 className="ij-btn primary"
-                onClick={() => void handleCopy(jsonInfo.pretty, "pretty")}
+                onClick={() => void handleCopy(fullText, "pretty")}
               >
                 <Copy size={13} /> {copiedMode === "pretty" ? t.copiedBtn : t.jsonCopyPretty}
               </button>
@@ -239,7 +296,7 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
             <button
               type="button"
               className="ij-btn primary"
-              onClick={() => void handleCopy(displayText, "pretty")}
+              onClick={() => void handleCopy(fullText, "pretty")}
             >
               <Copy size={13} /> {copiedMode === "pretty" ? t.copiedBtn : t.copyContent}
             </button>
