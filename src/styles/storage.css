@@ -638,117 +638,53 @@
 }
 
 /* ==========================================================================
-   3. Xlog 解密双栏工具窗口布局
+   3. Xlog 解密单栏工具窗口（下拉密钥选择 + 可折叠密钥管理面板）
    ========================================================================== */
-.xlog-sidebar {
-  width: 224px;
-  min-width: 204px;
-}
-
-.xlog-profile-row {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  border-radius: 5px;
-  padding-right: 2px;
-}
-
-.xlog-profile-row:hover {
-  background: var(--bg-hover);
-}
-
-.xlog-profile-row.active {
-  background: var(--bg-nav-active);
-}
-
-.xlog-profile-row .xlog-profile-select {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 1px;
-  padding: 5px 8px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-secondary);
-  text-align: left;
-  cursor: pointer;
-  overflow: hidden;
-}
-
-.xlog-profile-row.active .xlog-profile-select {
-  color: var(--text-primary);
-}
-
-.xlog-profile-row:hover .xlog-profile-select {
-  color: var(--text-primary);
-}
-
-.xlog-profile-name {
+.xlog-app-select-wrap {
+  position: relative;
   width: 100%;
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.xlog-profile-row.active .xlog-profile-name {
-  font-weight: 600;
+.xlog-portal-dropdown {
+  position: fixed;
+  z-index: 2500;
+  max-height: 240px;
+  overflow-y: auto;
 }
 
-.xlog-profile-sub {
-  font-size: 10px;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.xlog-profile-row-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 1px;
-  opacity: 0;
-  flex-shrink: 0;
-  transition: opacity 0.1s ease;
-}
-
-.xlog-profile-row:hover .xlog-profile-row-actions,
-.xlog-profile-row:focus-within .xlog-profile-row-actions {
-  opacity: 1;
-}
-
-.xlog-profile-editor {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 9px;
+.xlog-manage-panel {
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
   border-radius: 6px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-surface);
-}
-
-.xlog-profile-editor-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.xlog-sidebar-empty {
+  background: var(--bg-toolbar);
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px;
+}
+
+.xlog-form-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.xlog-profile-list {
+  max-height: 156px;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-editor);
+  padding: 3px;
+}
+
+.xlog-empty-card {
+  padding: 12px 14px;
   border-radius: 6px;
   border: 1px dashed var(--border-strong);
-  background: var(--bg-surface);
-  font-size: 11.5px;
-  line-height: 1.45;
-  color: var(--text-secondary);
+  background: var(--bg-sidebar);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 /* ==========================================================================

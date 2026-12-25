@@ -1,20 +1,31 @@
 /**
- * @file 独立「Xlog 解密」双栏工具窗口根组件
- * 复用统一 `ToolWindowShell` 与 `useToolWindowEnv`，左侧常驻 App 密钥配置列表（新增/编辑/删除无需跳转），
- * 右侧集中完成源路径扫描、加密检测提醒、解密进度与 `.tw-result-card` 结果回溯，并与「ADB 工具箱」「应用存储检查器」保持一致的 IDEA New UI 体验。
+ * @file 独立「Xlog 解密」单栏工具窗口根组件
+ * 复用统一 `ToolWindowShell` 与 `useToolWindowEnv`，保持与「ADB 工具箱」「应用存储检查器」一致的
+ * 顶栏、错误横幅、吸顶主头部、`.tw-result-card` 结果卡片、Toast、拖放遮罩与 24px 状态栏，
+ * 同时采用更符合高频操作直觉的自绘 IDEA 下拉密钥选择器与可折叠管理面板。
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Eye,
   EyeOff,
   FileKey2,
   Folder,
   FolderOpen,
-  KeyRound,
   Loader2,
   Pencil,
   Plus,
@@ -65,7 +76,7 @@ function getInitialXlogLaunch() {
 }
 
 /**
- * 独立「Xlog 解密」双栏工具窗口主组件。
+ * 独立「Xlog 解密」单栏工具窗口主组件。
  */
 export const XlogDecodeApp: React.FC = () => {
   const { t, toast, showToast } = useToolWindowEnv({
@@ -74,6 +85,8 @@ export const XlogDecodeApp: React.FC = () => {
   });
   const tRef = useRef(t);
   tRef.current = t;
+
+  const appListboxId = useId();
 
   // 仅在首次挂载读取一次本地密钥配置并同步推导默认选中的 App
   const [initialState] = useState(() => {
@@ -95,8 +108,24 @@ export const XlogDecodeApp: React.FC = () => {
   const [profiles, setProfiles] = useState<XlogAppProfile[]>(initialState.saved);
   const [selectedAppId, setSelectedAppId] = useState<string>(initialState.selected);
 
-  // 左侧内联新增/编辑密钥表单
-  const [showEditor, setShowEditor] = useState(false);
+  // 自绘 App 下拉菜单状态（通过 Portal 脱离滚动容器防裁剪）
+  const [appMenuOpen, setAppMenuOpen] = useState(false);
+  const [appMenuIdx, setAppMenuIdx] = useState(0);
+  const [appMenuRect, setAppMenuRect] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    openUpward: boolean;
+  } | null>(null);
+  const appMenuIdxRef = useRef(0);
+  appMenuIdxRef.current = appMenuIdx;
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
+  const appSelectWrapRef = useRef<HTMLDivElement>(null);
+  const appTriggerRef = useRef<HTMLButtonElement>(null);
+  const appDropdownRef = useRef<HTMLDivElement>(null);
+
+  // 可折叠密钥管理面板状态
+  const [showManage, setShowManage] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
   const [draftKey, setDraftKey] = useState("");
@@ -130,6 +159,25 @@ export const XlogDecodeApp: React.FC = () => {
       mountedRef.current = false;
     };
   }, []);
+
+  // 下拉选项列表（已配置 App + 内置无密钥项）
+  const appOptions = useMemo(
+    () => [
+      ...profiles.map((p) => ({
+        id: p.id,
+        label: p.name,
+        sub: maskPrivateKey(p.privateKey),
+      })),
+      { id: XLOG_NO_KEY_ID, label: t.xlogNoKeyOption, sub: "" },
+    ],
+    [profiles, t.xlogNoKeyOption]
+  );
+  const selectedOption =
+    appOptions.find((o) => o.id === selectedAppId) ?? appOptions[appOptions.length - 1];
+  const selectedProfile = useMemo(
+    () => profiles.find((p) => p.id === selectedAppId) ?? null,
+    [profiles, selectedAppId]
+  );
 
   // 持久化最近选中的 App
   useEffect(() => {
@@ -234,6 +282,14 @@ export const XlogDecodeApp: React.FC = () => {
     };
   }, [sourcePath, recursive]);
 
+  // 键盘导航时确保高亮 App 选项滚入可视区域
+  useEffect(() => {
+    if (!appMenuOpen) return;
+    appDropdownRef.current
+      ?.querySelector(".popup-item.highlighted")
+      ?.scrollIntoView({ block: "nearest" });
+  }, [appMenuOpen, appMenuIdx]);
+
   // 订阅后端解密进度事件并按 jobId 隔离，卸载时自动取消仍在运行的任务
   useEffect(() => {
     const unlistenPromise = onXlogDecodeProgress((payload) => {
@@ -251,38 +307,62 @@ export const XlogDecodeApp: React.FC = () => {
     };
   }, []);
 
-  const selectedProfile = useMemo(
-    () => profiles.find((p) => p.id === selectedAppId) ?? null,
-    [profiles, selectedAppId]
-  );
+  // 计算 Portal 下拉菜单的视口定位（下方空间不足时自动向上翻转）
+  const updateAppMenuRect = useCallback(() => {
+    const trigger = appTriggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const estHeight = Math.min(240, appOptions.length * 32 + 48);
+    const spaceBelow = window.innerHeight - rect.bottom - 10;
+    const openUpward = spaceBelow < estHeight && rect.top > spaceBelow;
+    const top = openUpward ? Math.max(8, rect.top - estHeight - 4) : rect.bottom + 4;
+    setAppMenuRect({
+      left: rect.left,
+      top,
+      width: rect.width,
+      openUpward,
+    });
+  }, [appOptions.length]);
 
-  const resetEditor = useCallback(() => {
-    setShowEditor(false);
+  useLayoutEffect(() => {
+    if (!appMenuOpen) {
+      setAppMenuRect(null);
+      return;
+    }
+    updateAppMenuRect();
+    const scrollBody = scrollBodyRef.current;
+    window.addEventListener("resize", updateAppMenuRect);
+    scrollBody?.addEventListener("scroll", updateAppMenuRect, { passive: true });
+    return () => {
+      window.removeEventListener("resize", updateAppMenuRect);
+      scrollBody?.removeEventListener("scroll", updateAppMenuRect);
+    };
+  }, [appMenuOpen, updateAppMenuRect]);
+
+  // 点击外部关闭自绘 App 下拉框（兼容触发器与 Portal 菜单两个 DOM 子树）
+  useEffect(() => {
+    if (!appMenuOpen) return;
+    const idx = appOptions.findIndex((o) => o.id === selectedAppId);
+    setAppMenuIdx(idx >= 0 ? idx : 0);
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      const insideTrigger = appSelectWrapRef.current?.contains(target) ?? false;
+      const insideDropdown = appDropdownRef.current?.contains(target) ?? false;
+      if (!insideTrigger && !insideDropdown) {
+        setAppMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appMenuOpen]);
+
+  const resetForm = useCallback(() => {
     setEditingId(null);
     setDraftName("");
     setDraftKey("");
     setFormError(null);
     setShowKey(false);
-  }, []);
-
-  const openAddEditor = useCallback(() => {
-    setEditingId(null);
-    setDraftName("");
-    setDraftKey("");
-    setFormError(null);
-    setShowKey(false);
-    setShowEditor(true);
-    requestAnimationFrame(() => nameInputRef.current?.focus());
-  }, []);
-
-  const openEditEditor = useCallback((p: XlogAppProfile) => {
-    setEditingId(p.id);
-    setDraftName(p.name);
-    setDraftKey(p.privateKey);
-    setFormError(null);
-    setShowKey(false);
-    setShowEditor(true);
-    requestAnimationFrame(() => nameInputRef.current?.focus());
   }, []);
 
   const validationMessage = (code: ReturnType<typeof validateXlogProfileInput>) => {
@@ -299,6 +379,7 @@ export const XlogDecodeApp: React.FC = () => {
   };
 
   const handleSaveProfile = () => {
+    if (decoding) return;
     const errCode = validateXlogProfileInput(draftName, draftKey, profiles, editingId);
     if (errCode) {
       setFormError(validationMessage(errCode));
@@ -318,14 +399,15 @@ export const XlogDecodeApp: React.FC = () => {
       persistProfiles(next);
       setSelectedAppId(newId);
     }
-    resetEditor();
+    resetForm();
     showToast(t.xlogProfileSavedToast);
   };
 
   const handleDeleteProfile = (id: string) => {
+    if (decoding) return;
     const next = profiles.filter((p) => p.id !== id);
     persistProfiles(next);
-    if (editingId === id) resetEditor();
+    if (editingId === id) resetForm();
     if (selectedAppId === id) {
       setSelectedAppId(next[0]?.id ?? XLOG_NO_KEY_ID);
     }
@@ -420,7 +502,9 @@ export const XlogDecodeApp: React.FC = () => {
 
     const jobId = `xlog-job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     activeJobIdRef.current = jobId;
-    if (showEditor) resetEditor();
+    setAppMenuOpen(false);
+    setShowManage(false);
+    resetForm();
     setDecoding(true);
     setResult(null);
     setProgress({ jobId, current: 0, total: scan.fileCount, fileName: "" });
@@ -442,7 +526,7 @@ export const XlogDecodeApp: React.FC = () => {
         setProgress(null);
       }
     }
-  }, [scan, sourcePath, decoding, selectedAppId, profiles, recursive]);
+  }, [scan, sourcePath, decoding, selectedAppId, profiles, recursive, resetForm]);
 
   const handleCancelDecode = () => {
     const jobId = activeJobIdRef.current;
@@ -451,18 +535,78 @@ export const XlogDecodeApp: React.FC = () => {
     }
   };
 
-  // 键盘交互：Esc 关闭内联密钥编辑器；Cmd/Ctrl+Enter 开始解密
+  // 分层 Esc 交互（下拉菜单 -> 取消编辑 -> 收起管理面板）与下拉键盘导航及 Cmd/Ctrl+Enter 主操作
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (document.querySelector('[aria-modal="true"]')) return;
-      if (e.key === "Escape" && showEditor) {
-        e.preventDefault();
-        e.stopPropagation();
-        resetEditor();
+      if (e.key === "Escape") {
+        if (appMenuOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          setAppMenuOpen(false);
+          requestAnimationFrame(() => appTriggerRef.current?.focus({ preventScroll: true }));
+        } else if (editingId) {
+          e.preventDefault();
+          e.stopPropagation();
+          resetForm();
+        } else if (showManage) {
+          e.preventDefault();
+          e.stopPropagation();
+          setShowManage(false);
+          setFormError(null);
+        }
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && canDecrypt && !showEditor) {
+      if (appMenuOpen && appOptions.length > 0) {
+        if (e.key === "Tab") {
+          setAppMenuOpen(false);
+          return;
+        }
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          e.stopPropagation();
+          setAppMenuIdx((i) => (i + 1) % appOptions.length);
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          e.stopPropagation();
+          setAppMenuIdx((i) => (i - 1 + appOptions.length) % appOptions.length);
+          return;
+        }
+        if (e.key === "Home") {
+          e.preventDefault();
+          e.stopPropagation();
+          setAppMenuIdx(0);
+          return;
+        }
+        if (e.key === "End") {
+          e.preventDefault();
+          e.stopPropagation();
+          setAppMenuIdx(appOptions.length - 1);
+          return;
+        }
+        if (e.key === "Enter") {
+          const picked = appOptions[appMenuIdxRef.current];
+          if (picked) {
+            e.preventDefault();
+            e.stopPropagation();
+            setSelectedAppId(picked.id);
+            setErrorMsg(null);
+            setAppMenuOpen(false);
+            requestAnimationFrame(() => appTriggerRef.current?.focus({ preventScroll: true }));
+          }
+          return;
+        }
+      }
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.key === "Enter" &&
+        canDecrypt &&
+        !showManage &&
+        !appMenuOpen
+      ) {
         e.preventDefault();
         e.stopPropagation();
         void handleDecrypt();
@@ -470,7 +614,7 @@ export const XlogDecodeApp: React.FC = () => {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [showEditor, resetEditor, canDecrypt, handleDecrypt]);
+  }, [appMenuOpen, appOptions, editingId, showManage, canDecrypt, resetForm, handleDecrypt]);
 
   const handleReveal = (target: string) => {
     revealInFileManager(target).catch((e) => {
@@ -511,9 +655,7 @@ export const XlogDecodeApp: React.FC = () => {
       ? scan.fileCount - scan.previewFiles.length
       : 0;
 
-  const headerTitle = sourcePath.trim()
-    ? extractBaseName(sourcePath.trim())
-    : t.xlogModalTitle;
+  const headerTitle = sourcePath.trim() ? extractBaseName(sourcePath.trim()) : t.xlogModalTitle;
 
   const headerSubtitle = scan
     ? scan.isDir
@@ -529,232 +671,6 @@ export const XlogDecodeApp: React.FC = () => {
     <span className="tw-badge muted">{t.xlogNoKeyOption}</span>
   );
 
-  const topbarRight = (
-    <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-      <button type="button" className="ij-btn" disabled={decoding} onClick={handlePickFile}>
-        <FolderOpen size={13} strokeWidth={1.5} aria-hidden="true" />
-        <span>{t.xlogPickFile}</span>
-      </button>
-      <button type="button" className="ij-btn" disabled={decoding} onClick={handlePickFolder}>
-        <Folder size={13} strokeWidth={1.5} aria-hidden="true" />
-        <span>{t.xlogPickFolder}</span>
-      </button>
-    </div>
-  );
-
-  const sidebar = (
-    <aside className="tw-sidebar xlog-sidebar">
-      <div className="tw-sidebar-group">
-        <div className="tw-sidebar-group-title">
-          <span>{t.xlogSidebarProfilesTitle}</span>
-          <button
-            type="button"
-            className="icon-btn"
-            style={{ width: 20, height: 20 }}
-            title={t.xlogAddFirstKeyBtn}
-            aria-label={t.xlogAddFirstKeyBtn}
-            disabled={decoding}
-            onClick={openAddEditor}
-          >
-            <Plus size={13} strokeWidth={1.6} aria-hidden="true" />
-          </button>
-        </div>
-
-        {/* 内联新增 / 编辑密钥卡片 */}
-        {showEditor && (
-          <div className="xlog-profile-editor">
-            <div className="xlog-profile-editor-title">
-              <span>{editingId ? t.xlogEditProfileTitle : t.xlogNewProfileTitle}</span>
-              <button
-                type="button"
-                className="icon-btn"
-                style={{ width: 18, height: 18 }}
-                title={t.cancel}
-                aria-label={t.cancel}
-                onClick={resetEditor}
-              >
-                <X size={12} aria-hidden="true" />
-              </button>
-            </div>
-            <input
-              ref={nameInputRef}
-              className="ij-input"
-              placeholder={t.xlogAppNamePlaceholder}
-              value={draftName}
-              disabled={decoding}
-              onChange={(e) => {
-                setDraftName(e.target.value);
-                if (formError) setFormError(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                  e.preventDefault();
-                  handleSaveProfile();
-                }
-              }}
-            />
-            <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
-              <input
-                type={showKey ? "text" : "password"}
-                className="ij-input mono"
-                style={{ flex: 1, minWidth: 0, paddingRight: 28, fontSize: 11.5 }}
-                placeholder={t.xlogPrivateKeyPlaceholder}
-                value={draftKey}
-                disabled={decoding}
-                onChange={(e) => {
-                  setDraftKey(e.target.value);
-                  if (formError) setFormError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                    e.preventDefault();
-                    handleSaveProfile();
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="icon-btn"
-                style={{ position: "absolute", right: 2, width: 22, height: 22 }}
-                title={showKey ? t.xlogHideKeyTip : t.xlogShowKeyTip}
-                aria-label={showKey ? t.xlogHideKeyTip : t.xlogShowKeyTip}
-                disabled={decoding}
-                onClick={() => setShowKey((v) => !v)}
-              >
-                {showKey ? (
-                  <EyeOff size={12} strokeWidth={1.5} aria-hidden="true" />
-                ) : (
-                  <Eye size={12} strokeWidth={1.5} aria-hidden="true" />
-                )}
-              </button>
-            </div>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 6,
-              }}
-            >
-              <span className={`xlog-key-counter mono ${keyCounterClass}`} style={{ padding: 0 }}>
-                {t.xlogKeyLenCount(trimmedKeyLen)}
-              </span>
-              <div style={{ display: "inline-flex", gap: 4 }}>
-                <button
-                  type="button"
-                  className="ij-btn"
-                  style={{ height: 22, fontSize: 11, padding: "0 7px" }}
-                  disabled={decoding}
-                  onClick={resetEditor}
-                >
-                  {t.cancel}
-                </button>
-                <button
-                  type="button"
-                  className="ij-btn primary"
-                  style={{ height: 22, fontSize: 11, padding: "0 8px" }}
-                  disabled={decoding}
-                  onClick={handleSaveProfile}
-                >
-                  {editingId ? t.xlogUpdateAppBtn : t.xlogAddAppBtn}
-                </button>
-              </div>
-            </div>
-            {formError && <div className="xlog-error-inline">{formError}</div>}
-            <div style={{ fontSize: 10.5, lineHeight: 1.4, color: "var(--text-muted)" }}>
-              {t.xlogSecurityNote}
-            </div>
-          </div>
-        )}
-
-        {/* 已保存的 App 密钥列表 */}
-        {profiles.map((p) => {
-          const active = p.id === selectedAppId;
-          return (
-            <div
-              key={p.id}
-              className={`xlog-profile-row ${active ? "active" : ""}`}
-            >
-              <button
-                type="button"
-                className="xlog-profile-select"
-                aria-current={active ? "true" : undefined}
-                disabled={decoding}
-                onClick={() => {
-                  setSelectedAppId(p.id);
-                  setErrorMsg(null);
-                }}
-              >
-                <span className="xlog-profile-name" title={p.name}>
-                  {p.name}
-                </span>
-                <span className="xlog-profile-sub mono">{maskPrivateKey(p.privateKey)}</span>
-              </button>
-              <div className="xlog-profile-row-actions">
-                <button
-                  type="button"
-                  className="icon-btn"
-                  style={{ width: 20, height: 20 }}
-                  title={t.xlogEditAppTip}
-                  aria-label={t.xlogEditAppTip}
-                  disabled={decoding}
-                  onClick={() => openEditEditor(p)}
-                >
-                  <Pencil size={11} strokeWidth={1.5} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  style={{ width: 20, height: 20 }}
-                  title={t.removeTip}
-                  aria-label={t.removeTip}
-                  disabled={decoding}
-                  onClick={() => handleDeleteProfile(p.id)}
-                >
-                  <Trash2 size={11} strokeWidth={1.5} aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-          );
-        })}
-
-        {/* 内置无密钥项 */}
-        <button
-          type="button"
-          className={`tw-nav-item ${selectedAppId === XLOG_NO_KEY_ID ? "active" : ""}`}
-          aria-current={selectedAppId === XLOG_NO_KEY_ID ? "true" : undefined}
-          disabled={decoding}
-          onClick={() => {
-            setSelectedAppId(XLOG_NO_KEY_ID);
-            setErrorMsg(null);
-          }}
-        >
-          <KeyRound size={13} strokeWidth={1.5} style={{ flexShrink: 0, opacity: 0.7 }} aria-hidden="true" />
-          <span className="tw-nav-label">{t.xlogNoKeyOption}</span>
-        </button>
-
-        {profiles.length === 0 && !showEditor && (
-          <div className="xlog-sidebar-empty" style={{ marginTop: 4 }}>
-            <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>
-              {t.xlogEmptyCardTitle}
-            </span>
-            <span>{t.xlogEmptyCardDesc}</span>
-            <button
-              type="button"
-              className="ij-btn primary"
-              style={{ height: 24, fontSize: 11, alignSelf: "flex-start" }}
-              disabled={decoding}
-              onClick={openAddEditor}
-            >
-              <Plus size={12} strokeWidth={1.6} aria-hidden="true" />
-              <span>{t.xlogAddFirstKeyBtn}</span>
-            </button>
-          </div>
-        )}
-      </div>
-    </aside>
-  );
-
   const statusLeft = (
     <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
       {result?.outputPath || sourcePath.trim() || t.xlogNoSourceSelected}
@@ -766,13 +682,11 @@ export const XlogDecodeApp: React.FC = () => {
       icon={<FileKey2 size={15} strokeWidth={1.6} aria-hidden="true" />}
       title={t.xlogModalTitle}
       badge={topbarBadge}
-      topbarRight={topbarRight}
       errorMsg={errorMsg}
       onDismissError={() => setErrorMsg(null)}
       onCopyError={handleCopyError}
       closeLabel={t.close}
       copyLabel={t.copyContent}
-      sidebar={sidebar}
       statusLeft={statusLeft}
       statusRight={t.xlogStatusShortcutHint}
       toast={toast}
@@ -808,8 +722,8 @@ export const XlogDecodeApp: React.FC = () => {
           </div>
         </div>
 
-        <div className="tw-main-scroll">
-          {/* 源路径与扫描结果卡片 */}
+        <div ref={scrollBodyRef} className="tw-main-scroll">
+          {/* 1. 源文件 / 目录选择卡片 */}
           <div className="adb-tools-card">
             <div className="adb-tools-card-header">
               <span className="adb-tools-card-title">{t.xlogSourceLabel}</span>
@@ -838,36 +752,56 @@ export const XlogDecodeApp: React.FC = () => {
               )}
             </div>
 
-            <div className="tw-search-wrap">
-              <input
-                className="ij-input mono"
-                style={{ width: "100%", height: 28, paddingRight: sourcePath ? 28 : 8 }}
-                placeholder={t.xlogSourcePlaceholder}
-                aria-label={t.xlogSourceLabel}
-                value={sourcePath}
-                disabled={decoding}
-                onChange={(e) => {
-                  setSourcePath(e.target.value);
-                  setResult(null);
-                  setErrorMsg(null);
-                }}
-              />
-              {sourcePath && !decoding && (
-                <button
-                  type="button"
-                  className="tw-search-clear"
-                  title={t.clearSearchTip}
-                  aria-label={t.clearSearchTip}
-                  onClick={() => {
-                    setSourcePath("");
-                    setScan(null);
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <div className="tw-search-wrap" style={{ flex: 1 }}>
+                <input
+                  className="ij-input mono"
+                  style={{ width: "100%", height: 28, paddingRight: sourcePath ? 28 : 8 }}
+                  placeholder={t.xlogSourcePlaceholder}
+                  aria-label={t.xlogSourceLabel}
+                  value={sourcePath}
+                  disabled={decoding}
+                  onChange={(e) => {
+                    setSourcePath(e.target.value);
                     setResult(null);
                     setErrorMsg(null);
                   }}
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              )}
+                />
+                {sourcePath && !decoding && (
+                  <button
+                    type="button"
+                    className="tw-search-clear"
+                    title={t.clearSearchTip}
+                    aria-label={t.clearSearchTip}
+                    onClick={() => {
+                      setSourcePath("");
+                      setScan(null);
+                      setResult(null);
+                      setErrorMsg(null);
+                    }}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                className="ij-btn"
+                disabled={decoding}
+                onClick={handlePickFile}
+              >
+                <FolderOpen size={13} strokeWidth={1.5} aria-hidden="true" />
+                <span>{t.xlogPickFile}</span>
+              </button>
+              <button
+                type="button"
+                className="ij-btn"
+                disabled={decoding}
+                onClick={handlePickFolder}
+              >
+                <Folder size={13} strokeWidth={1.5} aria-hidden="true" />
+                <span>{t.xlogPickFolder}</span>
+              </button>
             </div>
 
             {scanning && (
@@ -909,20 +843,390 @@ export const XlogDecodeApp: React.FC = () => {
             )}
           </div>
 
-          {/* 加密日志但未选密钥警告横幅 */}
-          {showRequiresKeyWarn && (
-            <div className="xlog-hint-banner">
-              <AlertCircle
-                size={13}
-                strokeWidth={1.5}
-                style={{ flexShrink: 0, color: "var(--marker-warn)" }}
-                aria-hidden="true"
-              />
-              <span>{t.xlogRequiresKeyWarning}</span>
+          {/* 2. App 密钥下拉选择与可折叠管理面板 */}
+          <div className="adb-tools-card">
+            <div className="adb-tools-card-header">
+              <span className="adb-tools-card-title">{t.xlogAppLabel}</span>
+              <button
+                type="button"
+                className="ij-btn"
+                style={{ height: 22, fontSize: 11, padding: "0 8px" }}
+                disabled={decoding}
+                onClick={() => {
+                  const opening = !showManage;
+                  setShowManage(opening);
+                  setAppMenuOpen(false);
+                  setFormError(null);
+                  if (opening) {
+                    requestAnimationFrame(() => nameInputRef.current?.focus());
+                  }
+                }}
+              >
+                {showManage ? t.xlogDoneManageBtn : t.xlogManageAppsBtn}
+              </button>
             </div>
-          )}
 
-          {/* 实时解密进度卡片 */}
+            <div ref={appSelectWrapRef} className="xlog-app-select-wrap">
+              <button
+                ref={appTriggerRef}
+                type="button"
+                className={`ij-select-trigger ${appMenuOpen ? "open" : ""}`}
+                style={{ width: "100%", maxWidth: "none", justifyContent: "space-between" }}
+                disabled={decoding}
+                aria-haspopup="listbox"
+                aria-expanded={appMenuOpen}
+                aria-controls={appMenuOpen ? appListboxId : undefined}
+                aria-activedescendant={
+                  appMenuOpen && appOptions[appMenuIdx]
+                    ? `${appListboxId}-opt-${appMenuIdx}`
+                    : undefined
+                }
+                onClick={() => setAppMenuOpen((v) => !v)}
+                onKeyDown={(e) => {
+                  if (!appMenuOpen && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+                    e.preventDefault();
+                    setAppMenuOpen(true);
+                  }
+                }}
+              >
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 8,
+                    minWidth: 0,
+                    overflow: "hidden",
+                  }}
+                >
+                  <span className="device-trigger-label">{selectedOption.label}</span>
+                  {selectedOption.sub && (
+                    <span
+                      className="mono"
+                      style={{ fontSize: 11, color: "var(--text-secondary)", flexShrink: 0 }}
+                    >
+                      {selectedOption.sub}
+                    </span>
+                  )}
+                </span>
+                <ChevronDown
+                  size={13}
+                  strokeWidth={1.5}
+                  style={{ opacity: 0.7, flexShrink: 0 }}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {appMenuOpen &&
+                appMenuRect &&
+                createPortal(
+                  <div
+                    ref={appDropdownRef}
+                    className="popup-menu xlog-portal-dropdown"
+                    data-placement={appMenuRect.openUpward ? "top" : "bottom"}
+                    style={{
+                      left: appMenuRect.left,
+                      top: appMenuRect.top,
+                      width: appMenuRect.width,
+                    }}
+                    onMouseDown={(e) => e.stopPropagation()}
+                  >
+                    <div id={appListboxId} role="listbox" aria-label={t.xlogAppLabel}>
+                      {appOptions.map((opt, idx) => {
+                        const isSelected = opt.id === selectedAppId;
+                        return (
+                          <div
+                            key={opt.id}
+                            id={`${appListboxId}-opt-${idx}`}
+                            role="option"
+                            aria-selected={isSelected}
+                            className={`popup-item ${idx === appMenuIdx ? "highlighted" : ""}`}
+                            onMouseEnter={() => setAppMenuIdx(idx)}
+                            onClick={() => {
+                              setSelectedAppId(opt.id);
+                              setErrorMsg(null);
+                              setAppMenuOpen(false);
+                              requestAnimationFrame(() =>
+                                appTriggerRef.current?.focus({ preventScroll: true })
+                              );
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 6,
+                                minWidth: 0,
+                                flex: 1,
+                              }}
+                            >
+                              <span style={{ width: 14, display: "inline-flex", flexShrink: 0 }}>
+                                {isSelected && (
+                                  <Check size={13} strokeWidth={1.5} aria-hidden="true" />
+                                )}
+                              </span>
+                              <span
+                                style={{
+                                  fontWeight: isSelected ? 600 : 400,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {opt.label}
+                              </span>
+                            </div>
+                            {opt.sub && <span className="popup-item-sub mono">{opt.sub}</span>}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="popup-divider" />
+                    <button
+                      type="button"
+                      className="popup-item"
+                      style={{
+                        width: "100%",
+                        border: "none",
+                        background: "transparent",
+                        textAlign: "left",
+                        font: "inherit",
+                      }}
+                      onClick={() => {
+                        setAppMenuOpen(false);
+                        setShowManage(true);
+                        setFormError(null);
+                        requestAnimationFrame(() => nameInputRef.current?.focus());
+                      }}
+                    >
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                          color: "var(--accent)",
+                          fontWeight: 500,
+                        }}
+                      >
+                        <Plus size={13} strokeWidth={1.5} aria-hidden="true" />
+                        <span>{t.xlogManageAppsBtn}</span>
+                      </span>
+                    </button>
+                  </div>,
+                  document.body
+                )}
+            </div>
+
+            {showRequiresKeyWarn && (
+              <div className="xlog-hint-banner">
+                <AlertCircle
+                  size={13}
+                  strokeWidth={1.5}
+                  style={{ flexShrink: 0, color: "var(--marker-warn)" }}
+                  aria-hidden="true"
+                />
+                <span>{t.xlogRequiresKeyWarning}</span>
+              </div>
+            )}
+
+            {profiles.length === 0 && !showManage && (
+              <div className="xlog-empty-card">
+                <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-primary)" }}>
+                  {t.xlogEmptyCardTitle}
+                </div>
+                <div
+                  style={{ fontSize: 11.5, lineHeight: 1.45, color: "var(--text-secondary)" }}
+                >
+                  {t.xlogEmptyCardDesc}
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    className="ij-btn primary"
+                    style={{ height: 26, fontSize: 11.5, padding: "0 10px" }}
+                    disabled={decoding}
+                    onClick={() => {
+                      setShowManage(true);
+                      setAppMenuOpen(false);
+                      setFormError(null);
+                      requestAnimationFrame(() => nameInputRef.current?.focus());
+                    }}
+                  >
+                    <Plus size={13} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{t.xlogAddFirstKeyBtn}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {showManage && (
+              <div className="xlog-manage-panel">
+                <div className="xlog-form-row">
+                  <input
+                    ref={nameInputRef}
+                    className="ij-input"
+                    style={{ flex: 1, minWidth: 0 }}
+                    placeholder={t.xlogAppNamePlaceholder}
+                    value={draftName}
+                    disabled={decoding}
+                    onChange={(e) => {
+                      setDraftName(e.target.value);
+                      if (formError) setFormError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                        e.preventDefault();
+                        handleSaveProfile();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="ij-btn primary"
+                    disabled={decoding}
+                    onClick={handleSaveProfile}
+                  >
+                    {editingId ? t.xlogUpdateAppBtn : t.xlogAddAppBtn}
+                  </button>
+                  {editingId && (
+                    <button
+                      type="button"
+                      className="ij-btn"
+                      disabled={decoding}
+                      onClick={resetForm}
+                    >
+                      {t.cancel}
+                    </button>
+                  )}
+                </div>
+
+                <div className="xlog-form-row">
+                  <div style={{ position: "relative", flex: 1, minWidth: 0, display: "flex" }}>
+                    <input
+                      type={showKey ? "text" : "password"}
+                      className="ij-input mono"
+                      style={{ flex: 1, minWidth: 0, paddingRight: 30 }}
+                      placeholder={t.xlogPrivateKeyPlaceholder}
+                      value={draftKey}
+                      disabled={decoding}
+                      onChange={(e) => {
+                        setDraftKey(e.target.value);
+                        if (formError) setFormError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (
+                          e.key === "Enter" &&
+                          !e.nativeEvent.isComposing &&
+                          e.keyCode !== 229
+                        ) {
+                          e.preventDefault();
+                          handleSaveProfile();
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{
+                        position: "absolute",
+                        right: 2,
+                        top: 2,
+                        width: 24,
+                        height: 24,
+                      }}
+                      title={showKey ? t.xlogHideKeyTip : t.xlogShowKeyTip}
+                      aria-label={showKey ? t.xlogHideKeyTip : t.xlogShowKeyTip}
+                      disabled={decoding}
+                      onClick={() => setShowKey((v) => !v)}
+                    >
+                      {showKey ? (
+                        <EyeOff size={13} strokeWidth={1.5} aria-hidden="true" />
+                      ) : (
+                        <Eye size={13} strokeWidth={1.5} aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                  <span className={`xlog-key-counter mono ${keyCounterClass}`}>
+                    {t.xlogKeyLenCount(trimmedKeyLen)}
+                  </span>
+                </div>
+
+                {formError && <div className="xlog-error-inline">{formError}</div>}
+
+                {profiles.length > 0 && (
+                  <div className="xlog-profile-list">
+                    {profiles.map((p) => (
+                      <div key={p.id} className="popup-item" style={{ cursor: "default" }}>
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 8,
+                            minWidth: 0,
+                            flex: 1,
+                          }}
+                        >
+                          <span
+                            style={{
+                              fontWeight: 600,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                              maxWidth: 220,
+                            }}
+                            title={p.name}
+                          >
+                            {p.name}
+                          </span>
+                          <span
+                            className="mono"
+                            style={{ fontSize: 11, color: "var(--text-secondary)" }}
+                          >
+                            {maskPrivateKey(p.privateKey)}
+                          </span>
+                        </div>
+                        <div style={{ display: "flex", gap: 2, flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ width: 22, height: 22 }}
+                            title={t.xlogEditAppTip}
+                            aria-label={t.xlogEditAppTip}
+                            disabled={decoding}
+                            onClick={() => {
+                              setEditingId(p.id);
+                              setDraftName(p.name);
+                              setDraftKey(p.privateKey);
+                              setFormError(null);
+                              requestAnimationFrame(() => nameInputRef.current?.focus());
+                            }}
+                          >
+                            <Pencil size={12} strokeWidth={1.5} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ width: 22, height: 22 }}
+                            title={t.removeTip}
+                            aria-label={t.removeTip}
+                            disabled={decoding}
+                            onClick={() => handleDeleteProfile(p.id)}
+                          >
+                            <Trash2 size={12} strokeWidth={1.5} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                  {t.xlogSecurityNote}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 3. 实时解密进度卡片 */}
           {decoding && progress && (
             <div className="adb-tools-card">
               <div className="xlog-meta-row">
@@ -940,7 +1244,7 @@ export const XlogDecodeApp: React.FC = () => {
             </div>
           )}
 
-          {/* 统一结果反馈卡片 */}
+          {/* 4. 统一结果反馈卡片 */}
           {result && (
             <div
               className={`tw-result-card ${
@@ -1024,7 +1328,7 @@ export const XlogDecodeApp: React.FC = () => {
 
           {/* 无目标空状态引导 */}
           {!sourcePath.trim() && !result && !decoding && (
-            <div className="storage-empty" style={{ paddingTop: 56 }}>
+            <div className="storage-empty" style={{ paddingTop: 40 }}>
               <FileKey2 size={28} strokeWidth={1.3} style={{ opacity: 0.45 }} aria-hidden="true" />
               <span>{t.xlogNoSourceSelected}</span>
             </div>
