@@ -8,11 +8,7 @@
 
 IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内置 ADB · 崩溃 / ANR 自动汇总
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app)
-[![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev)
-[![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white)](https://www.rust-lang.org)
-[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#打包与发布)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app) [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev) [![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white)](https://www.rust-lang.org) [![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#打包与发布)
 
 **简体中文** | [English](README.md)
 
@@ -57,18 +53,19 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 
 ## 核心亮点
 
-- **IntelliJ IDEA New UI 体验与双栏设置**：支持跟随系统 / 深色 / 浅色主题、中/英双语切换、可选的 **macOS 顶部菜单栏图标与隐藏底部 Dock 模式** / **Windows 系统托盘模式**（默认普通模式，左键显隐主窗口、右键弹出菜单，本地持久化消除冷启动 Dock 闪现），设置面板采用左侧分类导航 + 右侧表单的双栏结构（外观、工具与 ADB、日志配色、折叠与高亮规则、快捷键、媒体），并支持配置 JSON 导入/导出（导出与导入均自动剥离 ADB / 源码目录 / Mapping 等本机路径及外部编辑器命令模板，Xlog 私钥档案仅存本机）。
+- **IntelliJ IDEA New UI 体验、冷启动启动卡与双栏设置**：支持跟随系统 / 深色 / 浅色主题、中/英双语切换、IDE 风格冷启动小屏启动卡（**macOS** 原生 AppKit `600×375` 深色插画启动卡 + 透明预热主窗口 `0.22s` 交叉淡入、**Windows** 独立无边框零脚本 `splash.html` 窗口、**Linux** 主窗口内平滑淡出遮罩）、可选的 **macOS 顶部菜单栏图标与隐藏底部 Dock 模式** / **Windows 系统托盘模式**（默认普通模式，左键显隐主窗口、右键弹出菜单，本地持久化消除冷启动 Dock 闪现），设置面板采用左侧分类导航 + 右侧表单的双栏结构（外观、工具与 ADB、日志配色、折叠与高亮规则、快捷键、媒体），并支持配置 JSON 导入/导出（导出与导入均自动剥离 ADB / 源码目录 / Mapping 等本机路径及外部编辑器命令模板，Xlog 私钥档案仅存本机）。
 - **1:1 Android Studio Logcat 查询语法**：双层语义高亮输入框 + `Ctrl+Space` 智能补全 + 收藏全量保留与最近 20 条去重筛选历史（支持「收藏」与「最近筛选」分组展开/收起，状态持久化并跨分屏同步）；完整支持 `package:`、`tag:`、`message:`、`line:`、`process:`、`level:`、`age:`、`from:` / `to:`、`is:`、`pid:`、`tid:`、`buffer:`、`name:"..."` 与逻辑运算 `&` / `|` / `()` / `-` / `=:` / `~:`；内置 `package:mine` 及自定义包名别名（支持通配符与从 `build.gradle(.kts)` 自动探测 `applicationId`），点击别名芯片或前台应用按钮自动互斥替换旧的正向 `package:` 条件并保留其他筛选。
-- **零配置内置 ADB（macOS、Windows & Linux x86_64）**：优先复用本机 Android SDK / `PATH` 中的 `adb`，未安装时自动回退至随包内置的官方精简 `platform-tools`（Linux `arm64` 回退系统 `adb`），默认共享 `5037` 端口与 Android Studio 和平共存；同时支持 Wi-Fi ADB 无线配对（`adb pair` / `adb connect`）、mDNS 服务发现、顶栏一键呼出的右侧停靠式**设备文件浏览器**（可拖拽调宽、收起再开保留状态、展示修改时间与大小列并支持悬停查看权限、多用户 `run-as` 沙盒探测、右键菜单、预览、上传下载并一键在左侧打开 `.log`/解密 `.xlog`），以及内置 **ADB 工具箱（独立窗口，亦支持从顶部菜单栏/托盘右键打开）**，含应用管理（列表默认秒显包名并按需解析应用名、支持拖入 `.apk` 安装）、调试与代理（设备概览、开发者开关与直达开发者选项入口、HTTP 代理实时状态）、页面与输入（自动获取顶层 Activity、DeepLink 跳转及支持中文/Emoji/多行的文本推送）与后台 **Bugreport** `.zip` 采集（实时进度与取消）。
-- **多标签页、递归分屏与时间轴同步**：标签页支持中键关闭、双击空白处新建（Windows/Linux；macOS 保留原生顶栏双击缩放）、拖拽排序与双击重命名；支持横向/纵向无限递归分屏、拖拽调节比例及**分屏时间轴同步**，在多设备或多过滤视图之间联动对齐时间戳。
+- **零配置内置 ADB（macOS、Windows & Linux x86_64）**：优先复用本机 Android SDK / `PATH` 中的 `adb`，未安装时自动回退至随包内置的官方精简 `platform-tools`（Linux `arm64` 回退系统 `adb`），默认共享 `5037` 端口与 Android Studio 和平共存；同时支持 Wi-Fi ADB 无线配对（`adb pair` / `adb connect`）、mDNS 服务发现、顶栏一键呼出的右侧停靠式**设备文件浏览器**（可拖拽调宽、收起再开保留状态、支持常用路径快捷跳转、展示修改时间与大小列并支持悬停查看权限、多用户 `run-as` 沙盒探测、右键菜单、预览、上传下载并一键在左侧打开 `.log`/解密 `.xlog`），以及内置 **ADB 工具箱（独立窗口，亦支持从顶部菜单栏/托盘右键打开）**，含应用管理（列表默认秒显包名并按需解析应用名、支持拖入 `.apk` 安装）、调试与代理（设备概览、开发者开关与直达开发者选项入口、HTTP 代理实时状态）、页面、按键与端口转发（自动获取顶层 Activity、DeepLink 跳转、支持中文/Emoji/多行的文本推送、**物理快捷按键** `Back` / `Home` / `Recents` / `Power` / `Vol+` / `Vol-` 及 **`adb reverse` 端口转发**查看/新增/单条或一键清空）与后台 **Bugreport** `.zip` 采集（实时进度与取消）。
+- **多标签页、递归分屏、书签与时间轴同步**：标签页支持中键关闭、双击空白处新建（Windows/Linux；macOS 保留原生顶栏双击缩放）、拖拽排序、双击重命名与 **`Cmd/Ctrl+Shift+T` 撤销关闭标签页**；支持横向/纵向无限递归分屏、拖拽调节比例、底部**书签抽屉**（`Cmd/Ctrl+B`，显示相邻书签 Δ 时间差、筛选隐藏数量提示与一键跳转）及**分屏时间轴同步**，在多设备或多过滤视图之间联动对齐时间戳。
 - **纯 Rust Mars Xlog 解密引擎（独立窗口）**：原生实现 `secp256k1` ECDH + 16 轮 TEA 解密及 `zlib`（raw deflate）/ `zstd` 双解压，支持从顶栏或顶部菜单栏/托盘右键直接打开，提供单文件或目录批量解密、按 App 管理本地私钥档案（仅存本机，不随配置导出）、损坏块滑窗恢复、实时进度取消及直接拖拽 `.xlog` 文件/目录打开。
 - **崩溃 / ANR 汇总抽屉与自动去重**：底部工具窗口实时汇总当前过滤流中的 **Java Crash**、**Native Crash**（覆盖 tombstone、`Fatal signal`、Scudo ERROR、ART `Abort message` 等并自动合并同一次崩溃碎片）与 **ANR**（自动归并 `ActivityManager` / `AnrHelper` / `InputDispatcher` 重复上报），支持按类型筛选、正/倒序切换、堆栈展开、复制与一键定位。
 - **R8 / ProGuard Retrace 堆栈还原**：支持在左侧工具栏 **Mapping 图标**（含最近版本切换、重载与卸载）或设置中快速配置 `mapping.txt`，在日志右键菜单或崩溃汇总面板中直接还原混淆类、方法、行号区间与内联帧；采用流式类偏移索引与按需单类解析，最高支持 **2 GiB** 超大 `mapping.txt`（低内存占用、秒级建索引，自动检测文件外部变更）。
 - **轻量更新检查**：启动时（或点击顶部工具栏按钮）查询 GitHub 最新 Release，发现新版本时提示前往下载页，不会自动下载或安装。
-- **应用存储检查器（独立窗口）**：内置只读快照式 **SQLite**（`rusqlite` bundled，自动连带 `-wal` 并在独立临时快照中重放且绝不修改原文件、表/视图浏览、分页排序筛选、Schema DDL、支持 `Cmd/Ctrl+Enter` 执行与 12s 超时中断保护的只读 SQL 及 PRAGMA 白名单、导出 UTF-8 BOM CSV / JSON）、**SharedPreferences XML** 与 **Jetpack DataStore**（`.preferences_pb` 精确解码 + 自定义 `.pb` 通用 Proto Wire 解码）检查器；支持顶栏一键打开、设备文件浏览器联动与拖入本地文件检视。
+- **应用存储检查器（独立窗口）**：内置 **SQLite** 只读快照检视器（`rusqlite` bundled，自动连带 `-wal` 并在独立临时快照中重放且绝不修改原文件、表/视图浏览、分页排序筛选、Schema DDL、支持 `Cmd/Ctrl+Enter` 执行与 12s 超时中断保护的只读 SQL 及 PRAGMA 白名单、导出 UTF-8 BOM CSV / JSON），并支持 **SharedPreferences XML** 与 **Jetpack Preferences DataStore（`.preferences_pb`）强停事务编辑**（写入前强停应用防内存缓存覆写，支持增删改键值、保存后可选自动重启应用，未保存草稿在切换/刷新/关窗前二次确认；`EncryptedSharedPreferences`、`bytes` 字段与自定义 Proto `.pb` 保持安全只读并支持通用 Proto Wire 解码）。支持顶栏一键打开、设备文件浏览器联动与拖入本地文件检视。
 - **高效日志阅读与调试交互**：
-  - 高性能虚拟滚动、环形字节缓存（**默认 20 MB/设备**，可在设置中调整为 `1–256 MB`）、后端 `VecDeque` 增量过滤、降采样错误/警告标尺与 `Cmd/Ctrl+F` 视图内查找（大小写/正则）。
-  - **智能 `{JSON}` 预览**：识别正文任意位置（开头、中间或末尾）具备实际结构的 JSON 对象/数组，`{JSON}` 标签固定在正文开头（不随长行滚出视野且不污染拖选复制），自动忽略 `[pid]`、空容器及纯标量噪声。
+  - 高性能虚拟滚动、环形字节缓存（**默认 20 MB/设备**，可在设置中调整为 `1–256 MB`）、后端 `VecDeque` 增量过滤、降采样错误/警告标尺与 `Cmd/Ctrl+F` 视图内查找（大小写/正则，支持**一键「转为筛选条件」**且保留正则转义语义）。
+  - **软清屏与离线截断提示横幅**：支持「仅清空当前视图」并在顶部展示**恢复显示历史**横幅（区别于清空设备日志缓冲）；大型离线文件超出缓冲上限时显示离线截断提示横幅。
+  - **智能 `{JSON}` 预览与检视**：识别正文任意位置（开头、中间或末尾）具备实际结构的 JSON 对象/数组，`{JSON}` 标签固定在正文开头（不随长行滚出视野且不污染拖选复制），自动拼装 `ChunkedDebugTree` 多片 JSON，并在日志详情与 JSON 弹窗中提供**语法高亮与 JSON 内关键词搜索导航**；自动忽略 `[pid]`、空容器及纯标量噪声。
   - **悬浮「回到底部 / N 条新日志」药丸**：向上翻阅历史或暂停时自动出现，一键跳回最新日志。
   - 右键快捷操作：仅看 PID / Tag / 包名、按时间边界（之后/之前/±5s）筛选、绑定别名、规则折叠、关键字高亮、进程调试（强停/重启/清数据/权限管理）及点击堆栈蓝色 `(File.kt:42)` 跳转外部编辑器。
   - **进程生命周期分隔行**：自动插入 `▶ PROCESS STARTED` / `■ PROCESS ENDED` 分隔标识，且不受常规级别过滤隐藏。
@@ -119,13 +116,14 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 | macOS | Windows / Linux | 功能 |
 | --- | --- | --- |
 | `⌘ T` / `⌘ W` | `Ctrl + T` / `Ctrl + W` | 新建标签页 / 关闭当前分屏、标签页或独立工具窗口 |
+| `⌘ ⇧ T` | `Ctrl + Shift + T` | 撤销关闭上一个标签页 |
 | `⌘ D` / `⌘ ⇧ D` | `Ctrl + D` / `Ctrl + Shift + D` | 向右分屏 / 向下分屏 |
 | `⌘ 1–9` | `Ctrl + 1–9` | 快速切换第 1~9 个标签页 |
 | `⌘ L` | `Ctrl + L` | 聚焦筛选输入框 |
 | `⌃ Space` / `⌥ /` | `Ctrl + Space` / `Alt + /` | 触发筛选栏智能自动补全 |
 | `⌘ F` | `Ctrl + F` | 当前视图内查找（支持区分大小写与正则，带入选区） |
 | `Enter` / `⇧ Enter` | `Enter` / `Shift + Enter` | 在查找结果中跳转下 / 上一个匹配 |
-| `⌘ K` | `Ctrl + K` | 清空日志视图及设备缓冲区 |
+| `⌘ K` | `Ctrl + K` | 清空日志视图（按设置可选同时清空设备缓冲区） |
 | `↑` / `↓` | `↑` / `↓` | 上下移动选中行 |
 | `⇧ ↑/↓` / `⇧ 点击` | `Shift + ↑/↓` / `Shift + 点击` | 扩展连续多选日志行 |
 | `⌘ C` | `Ctrl + C` | 格式化复制选中日志行 |
@@ -143,9 +141,10 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 - **后端 (`src-tauri/`)**：Tauri v2 + Rust（Edition 2024），依赖 `tokio`、`regex`、`chrono`、`rusqlite`、`quick-xml`、`k256`、`flate2`、`zstd`、`arboard`、`image`、`reqwest`
 
 ```text
+├── splash.html                           # Windows 独立无边框零脚本静态启动卡入口
 ├── src/                                  # React 19 + TypeScript 前端源码
 │   ├── api/
-│   │   └── tauri.ts                      # 统一 Tauri IPC 契约层（90 个命令 + 13 个事件）
+│   │   └── tauri.ts                      # 统一 Tauri IPC 契约层（95 个命令 + 13 个事件）
 │   ├── hooks/                            # 抽离的核心 Hooks（useWorkspacePersistence、useDeviceEvents、
 │   │                                     # useGlobalShortcuts、usePaneStreamSync、usePaneRecording、
 │   │                                     # usePaneSearch、useViewportSlices、useFocusTrap、useToolWindowEnv 及单测）
@@ -159,7 +158,8 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   ├── BottomToolWindow.tsx          # 底部工具窗口容器（崩溃汇总 / 日志详情 / 书签切换）
 │   │   ├── BookmarksDrawer.tsx           # 书签列表抽屉（相邻 Δ 时间差、隐藏数量提示与快速跳转）
 │   │   ├── CrashSummaryDrawer.tsx        # Java / Native / ANR 崩溃汇总面板（含单测）
-│   │   ├── LogDetailDrawer.tsx           # 单行日志详情与 JSON 检视面板
+│   │   ├── LogDetailDrawer.tsx           # 单行日志详情、ChunkedDebugTree 分片拼装与 JSON 搜索
+│   │   ├── JsonCodeView.tsx              # JSON 语法高亮与关键词搜索高亮渲染组件
 │   │   ├── DeviceSelector.tsx            # 设备与离线文件选择器（支持键盘导航）
 │   │   ├── DeviceExplorerDock.tsx        # 右侧停靠式设备文件浏览器面板（收起保留状态）
 │   │   ├── GlobalTooltip.tsx             # 全局自定义 Tooltip（含单测）
@@ -167,8 +167,8 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   ├── storage/                      # 独立「应用存储检查器」窗口（StorageInspectorApp、StoragePackageCombobox）
 │   │   └── modals/                       # Settings（含 settings/ 6 个分区子组件，含 Keymap）、adb/（独立 AdbToolsApp 窗口与 4 个分区，含 Bugreport 及共享 AdbExplorerSection）、
 │   │                                     # PackageAliases、ModifyViews、WifiAdb、XlogDecode（独立 XlogDecodeApp 窗口）、Screenshot、JsonViewer、Guide、Confirm
-│   ├── utils/                            # querySyntax、keymap、foldRules、filterHistory、mappingHistory、formatters、aliases、splitTree、findHighlight、
-│   │                                     # configBackup、xlogProfiles、updateCheck、clipboard、stackLink、evalResult、platform
+│   ├── utils/                            # querySyntax、keymap、foldRules、filterHistory、mappingHistory、formatters、aliases、splitTree、findHighlight、jsonHighlight、
+│   │                                     # startupSplash、configBackup、xlogProfiles、updateCheck、clipboard、stackLink、evalResult、platform
 │   ├── styles/                           # intellij-new-ui.css 入口（按序导入 tokens/layout/viewport/modals/storage）
 │   ├── App.tsx                           # 多标签页管理、弹窗编排、拖拽打开、顶栏与状态栏
 │   ├── i18n.ts                           # 中/英文完整国际化文案（含 i18n.test.ts 一致性测试）
@@ -186,15 +186,15 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   │   ├── clipboard.rs              # 设备 ↔ 电脑双向剪贴板同步（内嵌 ClipBridge DEX）
 │   │   │   ├── scrcpy.rs                 # 本机 scrcpy 自动探测与兼容启动（含降级重试）
 │   │   │   ├── actions.rs                # 进程调试操作（强停/重启/清数据/权限）
-│   │   │   ├── adb_tools.rs              # ADB 工具箱命令（APK/应用管理、设备概览、调试开关、代理、DeepLink、Unicode 文本推送）
+│   │   │   ├── adb_tools.rs              # ADB 工具箱命令（APK/应用管理、设备概览、调试开关、代理、DeepLink、Unicode 文本推送、快捷按键与 reverse 端口转发）
 │   │   │   ├── bugreport.rs              # 后台 adb bugreport .zip 采集（流式进度解析与取消清理）
 │   │   │   ├── device_explorer.rs        # 设备文件浏览器（懒加载树、自动 run-as 沙盒浏览、预览、拉取/上传、新建/删除）
-│   │   │   ├── storage_inspector.rs      # 独立「应用存储检查器」会话编排（SQLite / SharedPrefs / DataStore）
+│   │   │   ├── storage_inspector.rs      # 独立「应用存储检查器」会话编排（SQLite 只读 / SP 与 Preferences DataStore 事务编辑）
 │   │   │   ├── tools.rs                  # R8 Retrace、Gradle 包名探测与外部编辑器跳转
 │   │   │   └── pane_tests.rs             # 增量一致性、重连与崩溃去重单元测试
 │   │   ├── adb.rs                        # 跨平台 6 级 ADB 探测、进程表、mDNS 与设备属性解析
 │   │   ├── apk_label.rs                  # 基于 AXML/ARSC 解析的设备端应用显示名称提取
-│   │   ├── storage.rs                    # SQLite、SharedPreferences XML 与 DataStore 只读编解码器
+│   │   ├── storage.rs                    # SQLite 只读快照、SharedPreferences XML 与 DataStore 编解码/写入器
 │   │   ├── parser.rs                     # logcat -v epoch/-v long 行解析与 Crash/ANR 识别状态机
 │   │   ├── query.rs                      # 布尔查询语法编译器与求值器
 │   │   ├── xlog.rs                       # 纯 Rust Tencent Mars Xlog 扫描与 ECDH+TEA+zlib/zstd 解密
@@ -203,6 +203,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   ├── logcat_io.rs                  # Android Studio .logcat JSON 与纯文本编解码
 │   │   ├── update.rs                     # 轻量 GitHub Releases 更新检查（reqwest）
 │   │   ├── models.rs                     # 前后端序列化数据结构
+│   │   ├── splash.rs                     # 冷启动小屏启动卡管理（macOS 原生 AppKit / Windows splash.html）
 │   │   ├── tray.rs                       # 可选 macOS 顶部菜单栏 / 隐藏 Dock 与 Windows 系统托盘管理
 │   │   └── lib.rs                        # Tauri 命令注册、窗口创建与菜单初始化
 │   ├── resources/

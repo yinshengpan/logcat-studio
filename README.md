@@ -8,11 +8,7 @@
 
 IntelliJ IDEA New UI look & feel · 1:1 Android Studio query syntax · Zero-config bundled ADB · Automatic Crash / ANR summary
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app)
-[![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev)
-[![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white)](https://www.rust-lang.org)
-[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#build--release)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app) [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev) [![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white)](https://www.rust-lang.org) [![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#build--release)
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -57,18 +53,19 @@ Download the latest installer from the [**Releases**](https://github.com/yinshen
 
 ## Features
 
-- **IntelliJ IDEA New UI & two-column settings**: follows system / dark / light themes, Chinese / English UI, optional **macOS top menu bar icon & Hide Dock mode** / **Windows system tray mode** (left-click toggles main window, right-click opens menu; defaults to normal mode, persisted locally for flicker-free startup), and a left-nav + right-form settings dialog (Appearance, Tools & ADB, Log Colors, Folding & Highlight Rules, Keymap, Media). Config can be imported / exported as JSON (local paths such as ADB / Source Root / Mapping and external editor command templates are stripped automatically on both export and import; Xlog private keys are stored locally only).
+- **IntelliJ IDEA New UI, cold-start splash & two-column settings**: follows system / dark / light themes, Chinese / English UI, an IDE-style cold-start splash screen (**macOS** native AppKit `600×375` dark illustration card with transparent main-window prewarm and `0.22s` cross-fade; **Windows** borderless zero-script `splash.html` window; **Linux** smooth HTML overlay fade-out), optional **macOS top menu bar icon & Hide Dock mode** / **Windows system tray mode** (left-click toggles main window, right-click opens menu; defaults to normal mode, persisted locally for flicker-free startup), and a left-nav + right-form settings dialog (Appearance, Tools & ADB, Log Colors, Folding & Highlight Rules, Keymap, Media). Config can be imported / exported as JSON (local paths such as ADB / Source Root / Mapping and external editor command templates are stripped automatically on both export and import; Xlog private keys are stored locally only).
 - **1:1 Android Studio Logcat query syntax**: a two-layer semantic-highlighting input, `Ctrl+Space` smart completion, full favorites retention, and automatic 20-item deduplicated recent filter history (with collapsible Favorites / Recent sections persisted and synced across split panes). Supports `package:`, `tag:`, `message:`, `line:`, `process:`, `level:`, `age:`, `from:` / `to:`, `is:`, `pid:`, `tid:`, `buffer:`, `name:"..."` and the operators `&` / `|` / `()` / `-` / `=:` / `~:`. Includes the built-in `package:mine` and custom package aliases (wildcards supported, `applicationId` auto-detected from `build.gradle(.kts)`). Clicking an alias chip or the foreground-app button replaces the previous positive `package:` condition and keeps your other filters.
-- **Zero-config bundled ADB (macOS, Windows & Linux x86_64)**: reuses the `adb` from your Android SDK / `PATH` first, and falls back to the bundled official trimmed `platform-tools` (Linux `arm64` falls back to system `adb`). Shares port `5037` with Android Studio so they coexist. Also supports Wi-Fi ADB pairing (`adb pair` / `adb connect`), mDNS discovery, a docked right-side **Device Explorer** panel (toggle from the top bar, resizable, keeps tree state across open/close, shows Modified time & Size with permissions on hover, multi-user `run-as` sandbox browsing, right-click context menu, preview, upload/download, and 1-click `.log`/`.xlog` open alongside live logs), and **ADB Tools (standalone window, also reachable from the tray/menu bar right-click menu)** featuring App Manager (fast package-name list with on-demand app label lookup and drag-and-drop `.apk` install), Debug & Proxy (device overview, developer toggles, Developer Options shortcut, live HTTP proxy status), Activity & Input (auto-inspected top Activity, DeepLink launcher, and full Unicode/Chinese/Emoji/multiline text push), and background **Bugreport** `.zip` capture with live progress and cancellation.
-- **Tabs, recursive split panes & timeline sync**: middle-click to close tabs, double-click empty space to create one (Windows/Linux; macOS preserves native title-bar zoom), drag to reorder, double-click to rename. Unlimited horizontal / vertical recursive splits with draggable ratios and **split timeline sync** to align timestamps across devices or filtered views.
+- **Zero-config bundled ADB (macOS, Windows & Linux x86_64)**: reuses the `adb` from your Android SDK / `PATH` first, and falls back to the bundled official trimmed `platform-tools` (Linux `arm64` falls back to system `adb`). Shares port `5037` with Android Studio so they coexist. Also supports Wi-Fi ADB pairing (`adb pair` / `adb connect`), mDNS discovery, a docked right-side **Device Explorer** panel (toggle from the top bar, resizable, keeps tree state across open/close, quick-jump shortcuts for common paths, shows Modified time & Size with permissions on hover, multi-user `run-as` sandbox browsing, right-click context menu, preview, upload/download, and 1-click `.log`/`.xlog` open alongside live logs), and **ADB Tools (standalone window, also reachable from the tray/menu bar right-click menu)** featuring App Manager (fast package-name list with on-demand app label lookup and drag-and-drop `.apk` install), Debug & Proxy (device overview, developer toggles, Developer Options shortcut, live HTTP proxy status), Activity, Keys & Forwarding (auto-inspected top Activity, DeepLink launcher, full Unicode/Chinese/Emoji/multiline text push, hardware **quick key events** `Back` / `Home` / `Recents` / `Power` / `Vol+` / `Vol-`, and **`adb reverse` port forwarding** management with list/add/remove/clear-all), and background **Bugreport** `.zip` capture with live progress and cancellation.
+- **Tabs, recursive split panes, bookmarks & timeline sync**: middle-click to close tabs, double-click empty space to create one (Windows/Linux; macOS preserves native title-bar zoom), drag to reorder, double-click to rename, and press **`Cmd/Ctrl+Shift+T` to reopen closed tabs**. Unlimited horizontal / vertical recursive splits with draggable ratios, a bottom **Bookmarks drawer** (`Cmd/Ctrl+B`, showing Δ time intervals between bookmarks, filter-hidden count, and 1-click jump), and **split timeline sync** to align timestamps across devices or filtered views.
 - **Pure-Rust Mars Xlog decryption (standalone window)**: native `secp256k1` ECDH + 16-round TEA decryption and `zlib` (raw deflate) / `zstd` decompression. Accessible from the top bar or tray/menu bar right-click menu, with single-file or directory batch decryption, per-app local private-key profiles (stored locally, never exported), sliding-window recovery of corrupted blocks, cancelable progress, and drag-and-drop of `.xlog` files / folders.
 - **Crash / ANR summary drawer with auto de-duplication**: a bottom tool window summarizes **Java Crash**, **Native Crash** (tombstone, `Fatal signal`, Scudo ERROR, ART `Abort message`, … with fragments of the same crash merged) and **ANR** (duplicate `ActivityManager` / `AnrHelper` / `InputDispatcher` reports merged) from the current filtered stream. Filter by type, toggle sort order, expand stacks, copy and jump to the source line.
 - **R8 / ProGuard Retrace**: switch `mapping.txt` directly from the left-sidebar Mapping button (with recent version history, reload, and unload) or Settings to restore obfuscated classes, methods, line ranges and inlined frames from the context menu or crash summary panel. Uses a streaming class-offset index with on-demand per-class parsing (up to **2 GiB** `mapping.txt`, low memory footprint, fast indexing, automatic stale-file detection).
 - **Lightweight update check**: on startup (or via the toolbar button) the app queries the latest GitHub Release and, if a newer version exists, offers to open the download page. Nothing is downloaded or installed automatically.
-- **App Storage Inspector (standalone window)**: read-only snapshot inspector for **SQLite** (bundled `rusqlite`, automatically pulls sibling `-wal` and replays in an isolated temp snapshot without touching the original file, pagination/sorting/filtering, Schema DDL, read-only SQL with `Cmd/Ctrl+Enter`, 12s timeout interrupt & PRAGMA allowlist, UTF-8 BOM CSV / JSON export), **SharedPreferences XML**, and **Jetpack DataStore** (typed `.preferences_pb` decoding + generic Protobuf wire fallback for `.pb`). Accessible from the top bar, Device Explorer, or local drag-and-drop.
+- **App Storage Inspector (standalone window)**: **SQLite** read-only snapshot inspector (bundled `rusqlite`, automatically pulls sibling `-wal` and replays in an isolated temp snapshot without touching the original file, pagination/sorting/filtering, Schema DDL, read-only SQL with `Cmd/Ctrl+Enter`, 12s timeout interrupt & PRAGMA allowlist, UTF-8 BOM CSV / JSON export), plus **SharedPreferences XML** & **Jetpack Preferences DataStore (`.preferences_pb`)** transactional editor (force-stops the app before atomic write to prevent in-memory cache overwrites, supports add/edit/delete keys, optional auto-restart after saving, and unsaved-draft confirmation before switching/refreshing/closing; `EncryptedSharedPreferences`, `bytes` entries, and custom Proto `.pb` files stay safely read-only with generic wire decoding). Accessible from the top bar, Device Explorer, or local drag-and-drop.
 - **Efficient reading & debugging**:
-  - High-performance virtual scrolling, ring byte buffer (**20 MB per device by default**, adjustable `1–256 MB`), incremental `VecDeque` filtering on the backend, down-sampled error / warning ruler and in-view search (`Cmd/Ctrl+F`, case-sensitive / regex).
-  - **Smart `{JSON}` preview**: detects structurally meaningful JSON objects / arrays anywhere in a log message (pinned at the start of the message so it stays reachable without horizontal scrolling and never pollutes copy selection); `[pid]`, empty containers and scalar noise are ignored.
+  - High-performance virtual scrolling, ring byte buffer (**20 MB per device by default**, adjustable `1–256 MB`), incremental `VecDeque` filtering on the backend, down-sampled error / warning ruler, and in-view search (`Cmd/Ctrl+F`, case-sensitive / regex, with **1-click "Convert to Filter"** preserving regex escapes).
+  - **Soft clear & offline truncation banners**: view-only clear hides earlier entries without wiping the buffer and shows a **Show Earlier Logs** restore banner; oversized offline files exceeding the buffer cap display a truncation notice banner.
+  - **Smart `{JSON}` preview & inspection**: detects structurally meaningful JSON objects / arrays anywhere in a log message (pinned at the start of the message so it stays reachable without horizontal scrolling and never pollutes copy selection), automatically reassembles multi-part `ChunkedDebugTree` JSON payloads, and provides **syntax-highlighted JSON with in-JSON search navigation** in both Log Details and the JSON viewer modal; `[pid]`, empty containers and scalar noise are ignored.
   - **Floating "Back to bottom / N new logs" pill** appears when you scroll up or pause, jumping back to the latest log in one click.
   - Context menu actions: only this PID / Tag / package, time-boundary filters (after / before / ±5s), bind alias, folding rules, keyword highlight, process debugging (force stop / restart / clear data / permissions), and click blue `(File.kt:42)` stack frames to open your external editor.
   - **Process lifecycle dividers**: `▶ PROCESS STARTED` / `■ PROCESS ENDED` rows are inserted automatically and are never hidden by level filters.
@@ -119,13 +116,14 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 | macOS | Windows / Linux | Action |
 | --- | --- | --- |
 | `⌘ T` / `⌘ W` | `Ctrl + T` / `Ctrl + W` | New tab / close current split, tab, or standalone tool window |
+| `⌘ ⇧ T` | `Ctrl + Shift + T` | Reopen last closed tab |
 | `⌘ D` / `⌘ ⇧ D` | `Ctrl + D` / `Ctrl + Shift + D` | Split right / split down |
 | `⌘ 1–9` | `Ctrl + 1–9` | Switch to tab N |
 | `⌘ L` | `Ctrl + L` | Focus filter bar |
 | `⌃ Space` / `⌥ /` | `Ctrl + Space` / `Alt + /` | Trigger filter bar auto-completion |
 | `⌘ F` | `Ctrl + F` | Find in view (case-sensitive / regex, seeds selection) |
 | `Enter` / `⇧ Enter` | `Enter` / `Shift + Enter` | Next / previous match |
-| `⌘ K` | `Ctrl + K` | Clear the log view and the device buffer |
+| `⌘ K` | `Ctrl + K` | Clear the log view (optionally clears the device buffer per setting) |
 | `↑` / `↓` | `↑` / `↓` | Move active row |
 | `⇧ ↑/↓` / `⇧ Click` | `Shift + ↑/↓` / `Shift + Click` | Extend range selection |
 | `⌘ C` | `Ctrl + C` | Copy selected rows (formatted) |
@@ -143,9 +141,10 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 - **Backend (`src-tauri/`)**: Tauri v2 + Rust (Edition 2024), built on `tokio`, `regex`, `chrono`, `rusqlite`, `quick-xml`, `k256`, `flate2`, `zstd`, `arboard`, `image`, `reqwest`
 
 ```text
+├── splash.html                           # Zero-script static splash card entry for Windows
 ├── src/                                  # React 19 + TypeScript frontend
 │   ├── api/
-│   │   └── tauri.ts                      # Unified typed Tauri IPC layer (90 commands & 13 events)
+│   │   └── tauri.ts                      # Unified typed Tauri IPC layer (95 commands & 13 events)
 │   ├── hooks/                            # Extracted core hooks (useWorkspacePersistence, useDeviceEvents,
 │   │                                     # useGlobalShortcuts, usePaneStreamSync, usePaneRecording,
 │   │                                     # usePaneSearch, useViewportSlices, useFocusTrap, useToolWindowEnv + tests)
@@ -159,7 +158,8 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   ├── BottomToolWindow.tsx          # Bottom tool window (crash summary / log details / bookmarks)
 │   │   ├── BookmarksDrawer.tsx           # Bookmarks list with Δ time intervals, filter-hidden count & jump
 │   │   ├── CrashSummaryDrawer.tsx        # Java / Native / ANR crash summary panel (with tests)
-│   │   ├── LogDetailDrawer.tsx           # Single-line details and JSON inspector
+│   │   ├── LogDetailDrawer.tsx           # Single-line details, ChunkedDebugTree reassembly & JSON search
+│   │   ├── JsonCodeView.tsx              # Syntax-highlighted JSON renderer with search highlighting
 │   │   ├── DeviceSelector.tsx            # Device and offline-file selector with keyboard navigation
 │   │   ├── DeviceExplorerDock.tsx        # Docked right-side Device Explorer panel (keeps tree state across toggles)
 │   │   ├── GlobalTooltip.tsx             # Global custom tooltip (with tests)
@@ -167,8 +167,8 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   ├── storage/                      # Standalone App Storage Inspector window (StorageInspectorApp, StoragePackageCombobox)
 │   │   └── modals/                       # Settings (+ settings/ 6 section components incl. Keymap), adb/ (standalone AdbToolsApp + 4 sections incl. Bugreport & shared AdbExplorerSection),
 │   │                                     # PackageAliases, ModifyViews, WifiAdb, XlogDecode (standalone XlogDecodeApp), Screenshot, JsonViewer, Guide, Confirm
-│   ├── utils/                            # querySyntax, keymap, foldRules, filterHistory, mappingHistory, formatters, aliases, splitTree, findHighlight,
-│   │                                     # configBackup, xlogProfiles, updateCheck, clipboard, stackLink, evalResult, platform
+│   ├── utils/                            # querySyntax, keymap, foldRules, filterHistory, mappingHistory, formatters, aliases, splitTree, findHighlight, jsonHighlight,
+│   │                                     # startupSplash, configBackup, xlogProfiles, updateCheck, clipboard, stackLink, evalResult, platform
 │   ├── styles/                           # intellij-new-ui.css barrel importing tokens, layout, viewport, modals, storage
 │   ├── App.tsx                           # Tabs, modal orchestration, drag-and-drop open, topbar & status bar
 │   ├── i18n.ts                           # Full Chinese / English localization (with i18n.test.ts parity checks)
@@ -186,15 +186,15 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   │   ├── clipboard.rs              # Bidirectional Device ↔ PC clipboard sync via embedded ClipBridge DEX
 │   │   │   ├── scrcpy.rs                 # System scrcpy auto-detection & compatible launch with fallback retries
 │   │   │   ├── actions.rs                # Process debugging (force stop / restart / clear data / permissions)
-│   │   │   ├── adb_tools.rs              # ADB Tools commands (APK/app manager, device overview, toggles, proxy, DeepLink, Unicode text push)
+│   │   │   ├── adb_tools.rs              # ADB Tools commands (APK/app manager, device overview, toggles, proxy, DeepLink, Unicode text push, quick keys & reverse forwarding)
 │   │   │   ├── bugreport.rs              # Background adb bugreport .zip capture with streaming progress & cancellation
 │   │   │   ├── device_explorer.rs        # Device Explorer (lazy tree, transparent run-as sandbox browse, preview, pull/push, mkdir/rm)
-│   │   │   ├── storage_inspector.rs      # Standalone App Storage Inspector commands (SQLite / SharedPrefs / DataStore)
+│   │   │   ├── storage_inspector.rs      # Standalone App Storage Inspector commands (SQLite read-only / SP & Preferences DataStore transactional edit)
 │   │   │   ├── tools.rs                  # R8 Retrace, Gradle package detection, external editor jump
 │   │   │   └── pane_tests.rs             # Incremental consistency, reconnect and crash de-dup tests
 │   │   ├── adb.rs                        # Cross-platform 6-level ADB discovery, process table, mDNS, device props
 │   │   ├── apk_label.rs                  # On-device APK label extraction via AXML/ARSC parser
-│   │   ├── storage.rs                    # Read-only SQLite, SharedPreferences XML and DataStore codecs
+│   │   ├── storage.rs                    # SQLite read-only snapshots, SharedPreferences XML & DataStore codecs/writers
 │   │   ├── parser.rs                     # logcat -v epoch/-v long parsing and Crash/ANR state machine
 │   │   ├── query.rs                      # Boolean query compiler and evaluator
 │   │   ├── xlog.rs                       # Pure-Rust Tencent Mars Xlog scanning and ECDH+TEA+zlib/zstd decryption
@@ -203,6 +203,7 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   ├── logcat_io.rs                  # Android Studio .logcat JSON and plain-text codecs
 │   │   ├── update.rs                     # Lightweight GitHub Releases update check (reqwest)
 │   │   ├── models.rs                     # Serialized data structures shared with the frontend
+│   │   ├── splash.rs                     # Cold-start splash card manager (macOS native AppKit / Windows splash.html)
 │   │   ├── tray.rs                       # Optional macOS menu bar / hide Dock & Windows system tray manager
 │   │   └── lib.rs                        # Tauri command registration, window creation, menu setup
 │   ├── resources/
