@@ -594,6 +594,7 @@ pub fn run() {
             // 显式创建主窗口，以便在绿色便携模式下于 WebView 初始化前注入同级 `data/` 数据目录，
             // 预设与默认暗色主题一致的背景色以降低 Windows WebView2 冷启动白闪，
             // 且仅在 macOS 上启用 Overlay 一体化标题栏（避免 Windows 出现顶栏行为差异）。
+            #[cfg_attr(target_os = "linux", allow(unused_mut))]
             let mut win_builder = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",

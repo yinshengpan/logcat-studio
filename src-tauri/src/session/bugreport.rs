@@ -242,7 +242,7 @@ pub async fn adb_start_bugreport(
     {
         let mut jobs = state.bugreport_jobs.lock().await;
         if let Some(existing) = jobs.get(&serial) {
-            if !existing.handle.is_finished() {
+            if !existing.handle.inner().is_finished() {
                 return Err("A bugreport capture is already running for this device".to_string());
             }
             jobs.remove(&serial);
@@ -564,7 +564,7 @@ pub async fn adb_get_active_bugreports(
     let slots: Vec<Arc<std::sync::Mutex<BugreportProgressEvent>>> = {
         let jobs = state.bugreport_jobs.lock().await;
         jobs.values()
-            .filter(|j| !j.handle.is_finished())
+            .filter(|j| !j.handle.inner().is_finished())
             .map(|j| Arc::clone(&j.last_event))
             .collect()
     };

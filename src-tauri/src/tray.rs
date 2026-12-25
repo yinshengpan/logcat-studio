@@ -307,8 +307,12 @@ pub fn apply_tray_mode(
             let menu = build_tray_menu(app, &norm.lang)
                 .map_err(|e| format!("Failed to build tray menu: {e}"))?;
             let icon = load_tray_icon().map_err(|e| format!("Failed to load tray icon: {e}"))?;
-            let builder = tauri::tray::TrayIconBuilder::with_id(MAIN_TRAY_ID)
-                .icon(icon)
+            let builder = tauri::tray::TrayIconBuilder::with_id(MAIN_TRAY_ID);
+            #[cfg(target_os = "macos")]
+            let builder = builder.icon_templated(icon);
+            #[cfg(target_os = "windows")]
+            let builder = builder.icon(icon);
+            let builder = builder
                 .tooltip("Logcat Studio")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -351,9 +355,6 @@ pub fn apply_tray_mode(
                     }
                     _ => {}
                 });
-
-            #[cfg(target_os = "macos")]
-            let builder = builder.icon_as_template(true);
 
             builder
                 .build(app)

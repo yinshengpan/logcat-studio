@@ -666,16 +666,15 @@ pub async fn launch_scrcpy(
     for _ in 0..4 {
         let args = build_scrcpy_args(&serial, &title, opts);
         match spawn_and_probe(&scrcpy, &adb, &args, opts, &mut shutdown_rx).await {
-            Ok(Some(mut probed)) => {
+            Ok(Some(probed)) => {
                 let active_ref = Arc::clone(&state.active_scrcpy);
-                let mut shutting_down = false;
                 // 在单次锁内复核退出态并原子写入 running/stop_tx/task，消除退出清理错过 task 的竞态窗口
-                {
+                let cancelled_probed = {
                     let mut map = active_ref
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     if *shutdown_rx.borrow() {
-                        shutting_down = true;
+                        Some(probed)
                     } else {
                         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
                         let mut task_shutdown_rx = state.shutdown_tx.subscribe();
@@ -744,9 +743,10 @@ pub async fn launch_scrcpy(
                             entry.stop_tx = Some(stop_tx);
                             entry.task = Some(task);
                         }
+                        None
                     }
-                }
-                if shutting_down {
+                };
+                if let Some(mut probed) = cancelled_probed {
                     let _ = probed.child.kill().await;
                     let _ = probed.child.wait().await;
                     return Err("scrcpy launch cancelled".to_string());
