@@ -72,7 +72,8 @@ export interface UsePaneStreamSyncResult {
   restartNonce: number;
   evictTick: number;
   cacheResetKey: string;
-  handleClear: () => Promise<void>;
+  handleClear: (clearDeviceOverride?: boolean) => Promise<void>;
+  handleRestoreCleared: () => void;
   handleRestart: () => Promise<void>;
   handleTogglePause: () => Promise<void>;
   handleJumpToLatest: () => void;
@@ -535,8 +536,10 @@ export function usePaneStreamSync({
   }, [onUpdatePane, pane.isPaused, evalRes.filteredCount, onScrollToIndex]);
 
   // 3) handleClear 与高频 runSync 解耦：以 streamEpochRef + clearSeqRef 守卫跨流竞态，清屏期间暂缓后台 sync
-  const handleClear = useCallback(async () => {
-    if (!streamKey || !isLiveDeviceOnline) return;
+  const handleClear = useCallback(async (clearDeviceOverride?: boolean) => {
+    const shouldClearDevice = clearDeviceOverride ?? clearDeviceOnClear;
+    if (!streamKey) return;
+    if (shouldClearDevice && !isLiveDeviceOnline) return;
     const capturedSerial = deviceSerialRef.current;
     const capturedStreamKey = streamKey;
     const capturedEpoch = streamEpochRef.current;
@@ -547,7 +550,7 @@ export function usePaneStreamSync({
     prevPausedTotalRef.current = null;
     const latestEval = evalResRef.current;
     const optimisticCleared: QueryEvalResult = {
-      totalBuffered: clearDeviceOnClear ? 0 : latestEval.totalBuffered,
+      totalBuffered: shouldClearDevice ? 0 : latestEval.totalBuffered,
       filteredCount: 0,
       firstEntryId: 0,
       frontEvicted: 0,
@@ -556,7 +559,7 @@ export function usePaneStreamSync({
       errorCount: 0,
       warnCount: 0,
       crashCount: 0,
-      bufferBytes: clearDeviceOnClear ? 0 : latestEval.bufferBytes,
+      bufferBytes: shouldClearDevice ? 0 : latestEval.bufferBytes,
       markers: [],
       queryError: latestEval.queryError,
       queryName: latestEval.queryName,
@@ -569,7 +572,7 @@ export function usePaneStreamSync({
       const nextId = await clearStreamBuffer({
         paneId: pane.id,
         streamKey: capturedStreamKey,
-        clearDevice: clearDeviceOnClear,
+        clearDevice: shouldClearDevice,
       });
       if (
         !mountedRef.current ||
@@ -614,6 +617,10 @@ export function usePaneStreamSync({
       }
     }
   }, [streamKey, isLiveDeviceOnline, pane.id, clearDeviceOnClear, onUpdatePane, t]);
+
+  const handleRestoreCleared = useCallback(() => {
+    onUpdatePane({ minEntryId: 0 });
+  }, [onUpdatePane]);
 
   // 响应应用级全局快捷键派发的清屏事件
   useEffect(() => {
@@ -743,6 +750,7 @@ export function usePaneStreamSync({
     evictTick,
     cacheResetKey,
     handleClear,
+    handleRestoreCleared,
     handleRestart,
     handleTogglePause,
     handleJumpToLatest,

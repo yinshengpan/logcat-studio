@@ -44,7 +44,8 @@ export interface LogContextMenuProps {
   onInspectChunkedJson?: (entry: LogEntry) => void;
   onToggleBookmark?: (entryId: number) => void;
   onClearBookmarks?: () => void;
-  onClearView: () => void;
+  onClearViewOnly: () => void;
+  onClearDeviceBuffer: () => void;
   onSyncAllToTimestamp?: (sec: number, nanos: number) => void;
   onShowToast: (msg: string) => void;
 }
@@ -73,7 +74,8 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
   onInspectChunkedJson,
   onToggleBookmark,
   onClearBookmarks,
-  onClearView,
+  onClearViewOnly,
+  onClearDeviceBuffer,
   onSyncAllToTimestamp,
   onShowToast,
 }) => {
@@ -544,15 +546,26 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
       <div
         role="menuitem"
         tabIndex={-1}
+        className="popup-item"
+        onClick={() => {
+          onClearViewOnly();
+          closeAndRestoreFocus();
+        }}
+      >
+        {t.ctxClearViewOnly}
+      </div>
+      <div
+        role="menuitem"
+        tabIndex={-1}
         aria-disabled={!isLiveDeviceOnline}
         className={`popup-item ${!isLiveDeviceOnline ? "disabled" : ""}`}
         onClick={() => {
           if (!isLiveDeviceOnline) return;
-          onClearView();
+          onClearDeviceBuffer();
           closeAndRestoreFocus();
         }}
       >
-        {t.ctxClearLogcat}
+        {t.ctxClearDeviceBuffer}
       </div>
       {canSyncTimeline && onSyncAllToTimestamp && (
         <>

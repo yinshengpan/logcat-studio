@@ -10,7 +10,7 @@ import {
   resolveChunkedJson,
   retraceText,
 } from "../api/tauri";
-import { Copy, Sparkles, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Copy, Minimize2, Search, Sparkles, X } from "lucide-react";
 import { LogEntry } from "../types";
 import {
   extractFirstJsonPayload,
@@ -21,8 +21,10 @@ import {
   parseChunkHeader,
 } from "../utils/formatters";
 import { copyText } from "../utils/clipboard";
+import { findSearchMatches, parseJsonView } from "../utils/jsonHighlight";
 import { extractPackageHint, openStackLocation, STACK_LINK_RE } from "../utils/stackLink";
 import { I18nMessages } from "../i18n";
+import { JsonCodeView } from "./JsonCodeView";
 
 interface LogDetailDrawerProps {
   /** 国际化文案 */
@@ -113,6 +115,9 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
   const [retracedText, setRetracedText] = useState<string | null>(null);
   const [retraceEntryId, setRetraceEntryId] = useState<number | null>(null);
   const [isRetracing, setIsRetracing] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [activeHit, setActiveHit] = useState(0);
+  const contentPreRef = useRef<HTMLPreElement>(null);
   const [chunkState, setChunkState] = useState<{
     groupKey: string;
     info: ChunkedGroupStatus;
@@ -410,6 +415,30 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
     ? sliceUtf16Safe(displayContent, MAX_PREVIEW_CHARS)
     : displayContent;
 
+  const jsonInfo = useMemo(
+    () => (activeTab === "json" ? parseJsonView(displayContent) : null),
+    [activeTab, displayContent]
+  );
+  const searchMatches = useMemo(
+    () => findSearchMatches(renderedContent, searchQuery),
+    [renderedContent, searchQuery]
+  );
+
+  useEffect(() => {
+    setActiveHit(0);
+  }, [searchQuery, contentKey]);
+
+  useEffect(() => {
+    if (searchMatches.length === 0 || !contentPreRef.current) return;
+    const target = contentPreRef.current.querySelector<HTMLElement>('[data-json-hit="active"]');
+    target?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeHit, searchMatches]);
+
+  const stepHit = (delta: number) => {
+    if (searchMatches.length === 0) return;
+    setActiveHit((cur) => (cur + delta + searchMatches.length) % searchMatches.length);
+  };
+
   const handleStackLink = async (rawParen: string, pkgHint?: string) => {
     const res = await openStackLocation(rawParen, externalEditorCmd, projectRoot, pkgHint);
     onShowToast(res.status === "opened" ? t.toastOpenedEditor(res.label) : t.toastCopied(res.label));
@@ -502,22 +531,110 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
         </div>
         <div className="crash-drawer-actions">
           {entry && (
-            <button
-              type="button"
-              className="icon-btn"
-              title={t.ctxCopyMsg}
-              aria-label={t.ctxCopyMsg}
-              onClick={async () => {
-                try {
-                  await copyText(displayContent);
-                  onShowToast(t.toastCopiedMsg);
-                } catch (e) {
-                  onShowToast(t.toastActionFailed(String(e)));
-                }
-              }}
-            >
-              <Copy size={13} />
-            </button>
+            <>
+              <div className="tw-search-wrap" style={{ width: 150 }}>
+                <Search size={11} strokeWidth={1.5} className="tw-search-icon" aria-hidden="true" />
+                <input
+                  type="text"
+                  className="ij-input tw-search-input"
+                  style={{ height: 22, fontSize: 11, paddingLeft: 22, paddingRight: 20 }}
+                  placeholder={t.detailSearchPlaceholder}
+                  aria-label={t.detailSearchPlaceholder}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      stepHit(e.shiftKey ? -1 : 1);
+                    } else if (e.key === "Escape" && searchQuery) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setSearchQuery("");
+                    }
+                  }}
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    className="tw-search-clear"
+                    style={{ width: 16, height: 16 }}
+                    title={t.close}
+                    aria-label={t.close}
+                    onClick={() => setSearchQuery("")}
+                  >
+                    <X size={10} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              {searchQuery.trim() && (
+                <span className="mono" style={{ fontSize: 10.5, color: "var(--text-secondary)" }}>
+                  {searchMatches.length > 0
+                    ? t.jsonSearchHits(activeHit + 1, searchMatches.length)
+                    : "0"}
+                </span>
+              )}
+              {searchQuery.trim() && (
+                <>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: 20, height: 20 }}
+                    title={t.prevMatch}
+                    aria-label={t.prevMatch}
+                    disabled={searchMatches.length === 0}
+                    onClick={() => stepHit(-1)}
+                  >
+                    <ChevronUp size={12} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: 20, height: 20 }}
+                    title={t.nextMatch}
+                    aria-label={t.nextMatch}
+                    disabled={searchMatches.length === 0}
+                    onClick={() => stepHit(1)}
+                  >
+                    <ChevronDown size={12} aria-hidden="true" />
+                  </button>
+                </>
+              )}
+              {activeTab === "json" && jsonInfo?.isValidJson && jsonInfo.minified !== null && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title={t.jsonCopyMinified}
+                  aria-label={t.jsonCopyMinified}
+                  onClick={async () => {
+                    try {
+                      await copyText(jsonInfo.minified!);
+                      onShowToast(t.toastCopiedMsg);
+                    } catch (e) {
+                      onShowToast(t.toastActionFailed(String(e)));
+                    }
+                  }}
+                >
+                  <Minimize2 size={13} aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                className="icon-btn"
+                title={activeTab === "json" && jsonInfo?.isValidJson ? t.jsonCopyPretty : t.ctxCopyMsg}
+                aria-label={activeTab === "json" && jsonInfo?.isValidJson ? t.jsonCopyPretty : t.ctxCopyMsg}
+                onClick={async () => {
+                  try {
+                    await copyText(displayContent);
+                    onShowToast(t.toastCopiedMsg);
+                  } catch (e) {
+                    onShowToast(t.toastActionFailed(String(e)));
+                  }
+                }}
+              >
+                <Copy size={13} />
+              </button>
+            </>
           )}
           {!embedded && (
             <button type="button" className="icon-btn" title={t.close} aria-label={t.close} onClick={onClose}>
@@ -583,11 +700,27 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
               </button>
             </div>
           )}
-          {/* JSON Tab 及超大文本跳过堆栈正则链接扫描，避免阻塞主线程 */}
-          <pre className="detail-content mono">
-            {activeTab === "json" || renderedContent.length > MAX_STACK_LINK_SCAN_CHARS
-              ? renderedContent
-              : renderWithStackLinks(renderedContent)}
+          {/* JSON Tab 使用共享语法高亮与搜索标记；普通文本有搜索词时高亮命中，否则保留堆栈链接 */}
+          <pre ref={contentPreRef} className="detail-content mono">
+            {activeTab === "json" && jsonInfo?.isValidJson ? (
+              <JsonCodeView
+                text={renderedContent}
+                isJson
+                matches={searchMatches}
+                activeHit={activeHit}
+              />
+            ) : searchQuery.trim() ? (
+              <JsonCodeView
+                text={renderedContent}
+                isJson={false}
+                matches={searchMatches}
+                activeHit={activeHit}
+              />
+            ) : renderedContent.length > MAX_STACK_LINK_SCAN_CHARS ? (
+              renderedContent
+            ) : (
+              renderWithStackLinks(renderedContent)
+            )}
           </pre>
         </div>
       )}

@@ -129,7 +129,9 @@ interface LogViewportProps {
   /** 新增日志折叠规则回调 */
   onAddFoldRule: (rule: FoldRule) => void;
   /** 清空当前日志视图回调 */
-  onClearView: () => void;
+  onClearViewOnly: () => void;
+  /** 清空设备日志缓冲回调 */
+  onClearDeviceBuffer: () => void;
   /** 打开 JSON 格式化弹窗回调 */
   onOpenJsonModal: (jsonText: string, title?: string) => void;
   /** 打开 R8/ProGuard Retrace 反混淆弹窗回调 */
@@ -210,7 +212,8 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   onUpdateQuery,
   onBindPackageToAlias,
   onAddFoldRule,
-  onClearView,
+  onClearViewOnly,
+  onClearDeviceBuffer,
   onOpenJsonModal,
   onOpenRetraceModal,
   canSyncTimeline = false,
@@ -1482,7 +1485,8 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           onInspectChunkedJson={handleInspectChunkedJson}
           onToggleBookmark={onToggleBookmark}
           onClearBookmarks={onClearBookmarks}
-          onClearView={onClearView}
+          onClearViewOnly={onClearViewOnly}
+          onClearDeviceBuffer={onClearDeviceBuffer}
           onSyncAllToTimestamp={onSyncAllToTimestamp}
           onShowToast={showToast}
         />

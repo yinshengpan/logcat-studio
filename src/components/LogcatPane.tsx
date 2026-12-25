@@ -29,12 +29,13 @@ import { usePaneRecording } from "../hooks/usePaneRecording";
 import { usePaneSearch } from "../hooks/usePaneSearch";
 import { getModalStackSize } from "../hooks/useFocusTrap";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { Bookmark, BookmarkX, ChevronDown, ChevronUp, ClipboardCopy, ClipboardPaste, Crosshair, FileCode2, FileText, Loader2, MonitorSmartphone, SlidersHorizontal, Wifi, X } from "lucide-react";
+import { Bookmark, BookmarkX, ChevronDown, ChevronUp, ClipboardCopy, ClipboardPaste, Crosshair, FileCode2, FileText, Filter, Loader2, MonitorSmartphone, SlidersHorizontal, Wifi, X } from "lucide-react";
 import { formatMappingDisplayLabel } from "../utils/mappingHistory";
 import { isRecordableFilterQuery } from "../utils/filterHistory";
 import {
   applyQuickLevelQuery,
   detectActiveQuickLevel,
+  quoteQueryValue,
   setPackageFilterQuery,
   togglePackageAliasQuery,
 } from "../utils/querySyntax";
@@ -317,6 +318,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   );
   /** 底部统一 Tool Window 当前激活 Tab（crash / detail / null）与可拖拽高度 */
   const [bottomTab, setBottomTab] = useState<BottomToolTab | null>(null);
+  const [dismissedTruncatedSerials, setDismissedTruncatedSerials] = useState<Record<string, boolean>>({});
   const [bottomHeight, setBottomHeight] = useState(230);
   const [crashItems, setCrashItems] = useState<CrashSummaryItem[]>([]);
   /** 用户在视口中手动点开展开的折叠分组首行 ID 集合 */
@@ -361,6 +363,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     evictTick,
     cacheResetKey,
     handleClear,
+    handleRestoreCleared,
     handleRestart,
     handleTogglePause,
     handleJumpToLatest,
@@ -1240,7 +1243,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             title={clearBtnTooltip}
             aria-label={clearBtnTooltip}
             disabled={!isLiveDeviceOnline}
-            onClick={handleClear}
+            onClick={() => void handleClear()}
           >
             <ClearIcon />
           </button>
@@ -1828,6 +1831,25 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
               <button
                 type="button"
                 className="icon-btn"
+                title={t.findConvertToFilterTip}
+                aria-label={t.findConvertToFilterTip}
+                disabled={!pane.findQuery.trim() || Boolean(findError)}
+                onClick={() => {
+                  const q = pane.findQuery.trim();
+                  if (!q || findError) return;
+                  const term = pane.findRegex
+                    ? `line~:${quoteQueryValue(q)}`
+                    : `line:${quoteQueryValue(q)}`;
+                  const next = pane.query.trim() ? `${pane.query.trim()} ${term}` : term;
+                  applyAndRecordQuery(next);
+                  onUpdatePane({ findOpen: false });
+                }}
+              >
+                <Filter size={13} strokeWidth={1.5} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
                 style={{ marginLeft: "auto" }}
                 title={t.closeFindTip}
                 aria-label={t.closeFindTip}
@@ -1864,6 +1886,52 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                 </button>
               </div>
             )}
+
+          {/* 离线文件超出缓冲上限提示横幅 */}
+          {selectedDevice?.isOfflineFile &&
+            (selectedDevice.offlineTruncatedCount ?? 0) > 0 &&
+            !dismissedTruncatedSerials[selectedDevice.serial] && (
+              <div className="device-warning-banner">
+                <span>{t.offlineTruncatedBanner(selectedDevice.offlineTruncatedCount!)}</span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 20, height: 20 }}
+                  title={t.close}
+                  aria-label={t.close}
+                  onClick={() =>
+                    setDismissedTruncatedSerials((prev) => ({
+                      ...prev,
+                      [selectedDevice.serial]: true,
+                    }))
+                  }
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
+          {/* 仅清屏当前视图后显示的一键恢复历史提示条 */}
+          {pane.minEntryId > 0 && evalRes.totalBuffered > 0 && (
+            <div
+              className="device-warning-banner"
+              style={{
+                background: "var(--bg-surface)",
+                color: "var(--text-secondary)",
+                borderBottomColor: "var(--border-subtle)",
+              }}
+            >
+              <span>{t.softClearedBanner}</span>
+              <button
+                type="button"
+                className="ij-btn"
+                style={{ height: 22, fontSize: 11 }}
+                onClick={handleRestoreCleared}
+              >
+                {t.softClearedRestoreBtn}
+              </button>
+            </div>
+          )}
 
           {/* ADB 日志流断线重连或错误横幅 */}
           {streamStatus && (
@@ -1923,7 +1991,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             onUpdateQuery={handleViewportUpdateQuery}
             onBindPackageToAlias={onBindPackageToAlias}
             onAddFoldRule={onAddFoldRule}
-            onClearView={handleClear}
+            onClearViewOnly={() => void handleClear(false)}
+            onClearDeviceBuffer={() => void handleClear(true)}
             onOpenJsonModal={onOpenJsonModal}
             onOpenRetraceModal={onOpenRetraceModal}
             canSyncTimeline={canCloseSplit}
