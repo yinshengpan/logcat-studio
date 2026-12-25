@@ -24,13 +24,18 @@ try {
   // 忽略本地存储读取异常
 }
 
-// 主窗口与独立存储检查器窗口均按需懒加载，避免 storage 窗口下载/解析主界面模块树
+// 主窗口与各独立工具窗口均按需懒加载，避免副窗口下载/解析主界面模块树
 const App = React.lazy(() => import("./App"));
 const StorageInspectorApp = React.lazy(
   () => import("./components/storage/StorageInspectorApp")
 );
-const isStorageWindow =
-  new URLSearchParams(window.location.search).get("window") === "storage";
+const AdbToolsApp = React.lazy(
+  () => import("./components/modals/adb/AdbToolsApp")
+);
+const XlogDecodeApp = React.lazy(
+  () => import("./components/modals/XlogDecodeApp")
+);
+const windowKind = new URLSearchParams(window.location.search).get("window");
 
 /**
  * 将前端运行时错误信息上报给 Tauri Rust 后端记录日志。
@@ -198,7 +203,15 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
       <React.Suspense
         fallback={<div style={{ width: "100%", height: "100%", background: "var(--bg-window)" }} />}
       >
-        {isStorageWindow ? <StorageInspectorApp /> : <App />}
+        {windowKind === "storage" ? (
+          <StorageInspectorApp />
+        ) : windowKind === "adb-tools" ? (
+          <AdbToolsApp />
+        ) : windowKind === "xlog" ? (
+          <XlogDecodeApp />
+        ) : (
+          <App />
+        )}
       </React.Suspense>
     </RootErrorBoundary>
   </React.StrictMode>

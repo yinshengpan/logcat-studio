@@ -46,6 +46,7 @@ import {
 } from "../../types";
 import { I18nMessages } from "../../i18n";
 import { formatBytes } from "../../utils/formatters";
+import { IS_MAC } from "../../utils/platform";
 import {
   loadXlogProfiles,
   maskPrivateKey,
@@ -59,11 +60,13 @@ interface XlogDecodeModalProps {
   t: I18nMessages;
   initialTarget?: { path: string; nonce: number } | null;
   onOpenDecodedFile?: (filePath: string) => Promise<void> | void;
-  onClose: () => void;
+  /** 是否作为独立操作系统窗口内容渲染（禁用遮罩与焦点陷阱，Esc 不关闭 OS 窗口） */
+  standalone?: boolean;
+  onClose?: () => void;
 }
 
 export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
-  ({ t, initialTarget, onOpenDecodedFile, onClose }) => {
+  ({ t, initialTarget, onOpenDecodedFile, standalone = false, onClose }) => {
     const titleId = useId();
     const appListboxId = useId();
     const cardRef = useRef<HTMLDivElement>(null);
@@ -109,7 +112,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
     const appSelectWrapRef = useRef<HTMLDivElement>(null);
     const appTriggerRef = useRef<HTMLButtonElement>(null);
     const appDropdownRef = useRef<HTMLDivElement>(null);
-    useFocusTrap(cardRef, true, { allowOutsideRefs: [appDropdownRef] });
+    useFocusTrap(cardRef, !standalone, { allowOutsideRefs: [appDropdownRef] });
     const nameInputRef = useRef<HTMLInputElement>(null);
 
     // 内嵌 App 私钥管理面板状态
@@ -122,6 +125,8 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
 
     // 解密执行与结果状态
     const [decoding, setDecoding] = useState(false);
+    const decodingRef = useRef(false);
+    decodingRef.current = decoding;
     const [progress, setProgress] = useState<XlogDecodeProgress | null>(null);
     const [decodeError, setDecodeError] = useState<string | null>(null);
     const [result, setResult] = useState<XlogDecodeResult | null>(null);
@@ -158,8 +163,9 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
       }
     }, [selectedAppId]);
 
-    // 外部拖放传入新目标时立即填充并触发无防抖扫描（nonce 区分重复拖放相同路径）
+    // 外部拖放传入新目标时立即填充并触发无防抖扫描（解密进行中跳过避免覆盖状态）
     useEffect(() => {
+      if (decodingRef.current) return;
       if (initialTarget?.path.trim()) {
         immediateScanRef.current = true;
         setSourcePath(initialTarget.path.trim());
@@ -463,7 +469,11 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
     useEffect(() => {
       const onKey = (e: KeyboardEvent) => {
         if (e.isComposing || e.keyCode === 229) return;
-        if (!isTopMostModal(cardRef.current)) return;
+        if (standalone) {
+          if (document.querySelector('[aria-modal="true"]')) return;
+        } else if (!isTopMostModal(cardRef.current)) {
+          return;
+        }
         if (e.key === "Escape") {
           e.preventDefault();
           e.stopPropagation();
@@ -475,7 +485,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
           } else if (showManage) {
             setShowManage(false);
             setFormError(null);
-          } else if (!decoding) {
+          } else if (!decoding && !standalone && onClose) {
             onClose();
           }
           return;
@@ -530,7 +540,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
       };
       window.addEventListener("keydown", onKey, true);
       return () => window.removeEventListener("keydown", onKey, true);
-    }, [appMenuOpen, appOptions, editingId, showManage, decoding, canDecrypt, resetForm, onClose, handleDecrypt]);
+    }, [appMenuOpen, appOptions, editingId, showManage, decoding, canDecrypt, resetForm, standalone, onClose, handleDecrypt]);
 
     const handleReveal = (target: string) => {
       revealInFileManager(target).catch((e) => {
@@ -562,18 +572,19 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
         ? scan.fileCount - scan.previewFiles.length
         : 0;
 
-    return (
-      <div className="modal-backdrop" onMouseDown={() => !decoding && onClose()}>
-        <div
-          ref={cardRef}
-          tabIndex={-1}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={titleId}
-          className="modal-card"
-          style={{ width: 640 }}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
+    const content = (
+      <>
+        {standalone ? (
+          <header
+            className={`xlog-topbar ${IS_MAC ? "is-mac" : ""}`}
+            data-tauri-drag-region
+          >
+            <div className="xlog-brand" data-tauri-drag-region>
+              <FileKey2 size={15} strokeWidth={1.5} aria-hidden="true" />
+              <span id={titleId}>{t.xlogModalTitle}</span>
+            </div>
+          </header>
+        ) : (
           <div className="modal-header">
             <span id={titleId} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
               <FileKey2 size={15} strokeWidth={1.5} aria-hidden="true" />
@@ -590,6 +601,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
               <X size={15} strokeWidth={1.5} aria-hidden="true" />
             </button>
           </div>
+        )}
 
           <div ref={modalBodyRef} className="modal-body xlog-modal-body">
             {/* 源文件 / 目录选择 */}
@@ -1186,7 +1198,11 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
                         type="button"
                         className="ij-btn primary"
                         style={{ height: 24, fontSize: 11.5 }}
-                        onClick={() => onOpenDecodedFile(result.outputFiles[0])}
+                        onClick={() => {
+                          Promise.resolve(onOpenDecodedFile(result.outputFiles[0])).catch((e) => {
+                            if (mountedRef.current) setDecodeError(String(e));
+                          });
+                        }}
                       >
                         {t.xlogOpenInAppBtn}
                       </button>
@@ -1204,9 +1220,11 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
               </button>
             ) : (
               <>
-                <button type="button" className="ij-btn" onClick={onClose}>
-                  {t.close}
-                </button>
+                {!standalone && onClose && (
+                  <button type="button" className="ij-btn" onClick={onClose}>
+                    {t.close}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="ij-btn primary"
@@ -1218,6 +1236,30 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
               </>
             )}
           </div>
+      </>
+    );
+
+    if (standalone) {
+      return (
+        <div ref={cardRef} className="xlog-window">
+          {content}
+        </div>
+      );
+    }
+
+    return (
+      <div className="modal-backdrop" onMouseDown={() => !decoding && onClose?.()}>
+        <div
+          ref={cardRef}
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          className="modal-card"
+          style={{ width: 640 }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          {content}
         </div>
       </div>
     );

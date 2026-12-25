@@ -1,6 +1,6 @@
 /**
  * @file Tauri IPC 统一契约层
- * 集中封装所有 Rust `#[tauri::command]` 调用（79 个命令）及后端事件监听（7 个事件），
+ * 集中封装所有 Rust `#[tauri::command]` 调用（90 个命令）及后端事件监听（13 个事件），
  * 确保前后端命令名、参数键（camelCase）与返回类型保持单一事实来源。
  *
  * 注意：本模块不包含任何顶层副作用，以便在 Node Vitest 环境中安全导入引用它的工具模块。
@@ -12,9 +12,11 @@ import type {
   AdbDevToggleKind,
   AdbPackageInfo,
   AdbQuickActionKind,
+  AdbToolsWindowLaunch,
   AdbTopActivity,
   AppStorageCatalog,
   AutocompleteSuggestions,
+  BugreportProgressEvent,
   ChunkedJsonResult,
   CrashSummaryItem,
   DeviceFileEntry,
@@ -34,6 +36,7 @@ import type {
   XlogDecodeProgress,
   XlogDecodeResult,
   XlogScanResult,
+  XlogWindowLaunch,
 } from "../types";
 
 // ---------------------------------------------------------------------------
@@ -529,6 +532,26 @@ export function revealInFileManager(path: string): Promise<void> {
   return invoke<void>("reveal_in_file_manager", { path });
 }
 
+/** 打开或聚焦独立的「Xlog 解密」窗口 */
+export function openXlogWindow(launch?: XlogWindowLaunch): Promise<void> {
+  return invoke<void>("open_xlog_window", { launch: launch ?? null });
+}
+
+/** 关闭独立「Xlog 解密」窗口 */
+export function closeXlogWindow(): Promise<void> {
+  return invoke<void>("close_xlog_window");
+}
+
+/** 原子消费独立「Xlog 解密」窗口挂载时的初始启动载荷 */
+export function takePendingXlogLaunch(): Promise<XlogWindowLaunch | null> {
+  return invoke<XlogWindowLaunch | null>("take_pending_xlog_launch");
+}
+
+/** 将已解密日志文件路径投递给主窗口并聚焦，以离线标签页形式打开 */
+export function openLogFileInMain(filePath: string): Promise<void> {
+  return invoke<void>("open_log_file_in_main", { filePath });
+}
+
 // ---------------------------------------------------------------------------
 // I. 更新检查（src-tauri/src/update.rs）
 // ---------------------------------------------------------------------------
@@ -633,6 +656,41 @@ export function adbQuickAction(
   value?: string
 ): Promise<string> {
   return invoke<string>("adb_quick_action", { serial, kind, value });
+}
+
+/** 启动后台 `adb bugreport` 采集任务（返回任务 ID，进度经 `bugreport-progress` 推送） */
+export function adbStartBugreport(serial: string, savePath: string): Promise<string> {
+  return invoke<string>("adb_start_bugreport", { serial, savePath });
+}
+
+/** 取消指定设备上正在运行的 Bugreport 采集任务 */
+export function adbCancelBugreport(serial: string): Promise<void> {
+  return invoke<void>("adb_cancel_bugreport", { serial });
+}
+
+/** 查询当前所有正在运行中的 Bugreport 任务进度快照（供独立窗口重开恢复显示） */
+export function adbGetActiveBugreports(): Promise<BugreportProgressEvent[]> {
+  return invoke<BugreportProgressEvent[]>("adb_get_active_bugreports");
+}
+
+/** 打开或聚焦独立的「ADB 工具箱」窗口 */
+export function openAdbToolsWindow(launch?: AdbToolsWindowLaunch): Promise<void> {
+  return invoke<void>("open_adb_tools_window", { launch: launch ?? null });
+}
+
+/** 关闭独立「ADB 工具箱」窗口 */
+export function closeAdbToolsWindow(): Promise<void> {
+  return invoke<void>("close_adb_tools_window");
+}
+
+/** 原子消费独立「ADB 工具箱」窗口挂载时的初始启动载荷 */
+export function takePendingAdbToolsLaunch(): Promise<AdbToolsWindowLaunch | null> {
+  return invoke<AdbToolsWindowLaunch | null>("take_pending_adb_tools_launch");
+}
+
+/** 将包名投递给主窗口并聚焦，在当前活跃窗格中应用 `package:` 筛选 */
+export function filterPackageInMain(packageName: string): Promise<void> {
+  return invoke<void>("filter_package_in_main", { packageName });
 }
 
 // ---------------------------------------------------------------------------
@@ -847,6 +905,25 @@ export function onXlogDecodeProgress(
   return listen<XlogDecodeProgress>("xlog-decode-progress", (ev) => handler(ev.payload));
 }
 
+/** 监听主窗口向独立「Xlog 解密」窗口投递的新目标路径事件 */
+export function onXlogOpenTarget(
+  handler: (launch: XlogWindowLaunch) => void
+): Promise<UnlistenFn> {
+  return listen<XlogWindowLaunch>("xlog-open-target", (ev) => handler(ev.payload));
+}
+
+/** 监听独立「Xlog 解密」窗口向主窗口投递的打开已解密日志请求 */
+export function onXlogOpenDecodedFile(
+  handler: (filePath: string) => void
+): Promise<UnlistenFn> {
+  return listen<string>("xlog-open-decoded-file", (ev) => handler(ev.payload));
+}
+
+/** 监听菜单栏/系统托盘右键触发的「设置...」入口事件 */
+export function onTrayOpenSettings(handler: () => void): Promise<UnlistenFn> {
+  return listen("tray-open-settings", () => handler());
+}
+
 /** 监听主窗口向独立「应用存储检查器」投递的新目标文件事件 */
 export function onStorageOpenTarget(
   handler: (launch: StorageWindowLaunch) => void
@@ -866,4 +943,25 @@ export function onScrcpyError(
   handler: (event: ScrcpyErrorEvent) => void
 ): Promise<UnlistenFn> {
   return listen<ScrcpyErrorEvent>("scrcpy-error", (ev) => handler(ev.payload));
+}
+
+/** 监听 ADB Bugreport 后台采集进度事件 */
+export function onBugreportProgress(
+  handler: (event: BugreportProgressEvent) => void
+): Promise<UnlistenFn> {
+  return listen<BugreportProgressEvent>("bugreport-progress", (ev) => handler(ev.payload));
+}
+
+/** 监听主窗口向独立「ADB 工具箱」投递的新启动上下文事件 */
+export function onAdbToolsOpenTarget(
+  handler: (launch: AdbToolsWindowLaunch) => void
+): Promise<UnlistenFn> {
+  return listen<AdbToolsWindowLaunch>("adb-tools-open-target", (ev) => handler(ev.payload));
+}
+
+/** 监听独立「ADB 工具箱」向主窗口投递的包名筛选事件 */
+export function onAdbToolsFilterPackage(
+  handler: (packageName: string) => void
+): Promise<UnlistenFn> {
+  return listen<string>("adb-tools-filter-package", (ev) => handler(ev.payload));
 }

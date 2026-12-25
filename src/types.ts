@@ -538,8 +538,40 @@ export type AdbDevToggleKind =
 export type AdbQuickActionKind =
   | "deeplink"
   | "input_text"
+  | "input_text_enter"
   | "open_dev_settings"
   | "launch_app";
+
+/** ADB 工具箱 - 独立窗口侧边栏分区标识 */
+export type AdbToolsTabId = "apps" | "device" | "actions" | "bugreport";
+
+/** 独立「ADB 工具箱」窗口启动/聚焦载荷 */
+export interface AdbToolsWindowLaunch {
+  serial?: string | null;
+  apkPath?: string | null;
+  tab?: AdbToolsTabId | null;
+}
+
+/** 独立「Xlog 解密」窗口启动/聚焦载荷 */
+export interface XlogWindowLaunch {
+  path?: string | null;
+}
+
+/** ADB 工具箱 - Bugreport 后台采集状态 */
+export type BugreportJobStatus = "running" | "done" | "cancelled" | "error";
+
+/** ADB 工具箱 - Bugreport 后台采集进度事件载荷 */
+export interface BugreportProgressEvent {
+  jobId: string;
+  serial: string;
+  status: BugreportJobStatus;
+  percent: number | null;
+  stage: string;
+  outputPath: string;
+  fileSizeBytes: number | null;
+  startedAtMs?: number | null;
+  error: string | null;
+}
 
 /** 设备文件浏览器 - 单个目录项 */
 export interface DeviceFileEntry {

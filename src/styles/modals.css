@@ -1395,12 +1395,110 @@
   color: var(--text-muted);
 }
 
-/* ADB 工具箱弹窗 */
-.adb-tools-modal-card {
-  width: 920px;
-  height: min(680px, 86vh);
+/* ADB 工具箱独立窗口布局（与「应用存储检查器」一致） */
+.adb-tools-window {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-window);
+  color: var(--text-primary);
+  overflow: hidden;
 }
 
+.adb-tools-topbar {
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.adb-tools-topbar.is-mac {
+  padding-left: 78px;
+}
+
+.adb-tools-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.adb-tools-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.adb-tools-footer {
+  height: 28px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  background: var(--bg-toolbar);
+  border-top: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.adb-tools-window .adb-tools-app-list {
+  max-height: max(300px, calc(100vh - 300px));
+}
+
+/* Xlog 解密独立窗口布局（与「应用存储检查器」「ADB 工具箱」一致） */
+.xlog-window {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-window);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+.xlog-topbar {
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.xlog-topbar.is-mac {
+  padding-left: 78px;
+}
+
+.xlog-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.xlog-window .xlog-modal-body {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+}
+
+/* ADB 工具箱通用容器 */
 .adb-tools-sidebar {
   width: 156px;
   min-width: 156px;
@@ -2081,4 +2179,114 @@
   z-index: 900;
   min-width: 196px;
   width: auto;
+}
+
+/* ADB 页面输入多行文本框 */
+.adb-tools-textarea {
+  width: 100%;
+  min-height: 52px;
+  max-height: 140px;
+  padding: 6px 8px;
+  resize: vertical;
+  font-size: 12px;
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+
+.adb-tools-input-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.adb-tools-input-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+/* Bugreport 进度条与后台运行态徽点 */
+.adb-tools-progress-track {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-pill);
+  overflow: hidden;
+}
+
+.adb-tools-progress-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.adb-tools-progress-bar.indeterminate {
+  width: 35%;
+  position: absolute;
+  top: 0;
+  left: 0;
+  animation: adb-progress-slide 1.25s ease-in-out infinite;
+}
+
+@keyframes adb-progress-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.adb-tools-bugreport-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.adb-tools-bugreport-stage {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adb-tools-bugreport-error {
+  font-size: 11.5px;
+  color: var(--error-text);
+  background: var(--error-surface);
+  border: 1px solid var(--border-error);
+  border-radius: 5px;
+  padding: 7px 9px;
+  word-break: break-word;
+}
+
+.adb-tools-running-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.adb-tools-nav-dot {
+  margin-left: auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
 }

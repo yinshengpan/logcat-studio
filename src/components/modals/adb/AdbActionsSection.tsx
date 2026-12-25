@@ -52,6 +52,7 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
   const [deeplink, setDeeplink] = useState("");
   const [recentUris, setRecentUris] = useState<string[]>(() => loadRecentDeeplinks());
   const [textInput, setTextInput] = useState("");
+  const [pressEnterAfterSend, setPressEnterAfterSend] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const mountedRef = useRef(true);
   const serialRef = useRef(serial);
@@ -145,12 +146,13 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
   const handleSendText = async () => {
     if (!textInput || !serial || isBusy) return;
     const activeSerial = serial;
+    const actionKind = pressEnterAfterSend ? "input_text_enter" : "input_text";
     setIsBusy(true);
     try {
-      await adbQuickAction(activeSerial, "input_text", textInput);
+      const mode = await adbQuickAction(activeSerial, actionKind, textInput);
       if (!mountedRef.current || serialRef.current !== activeSerial) return;
       setTextInput("");
-      onFeedback(t.adbToolsDone, false);
+      onFeedback(mode === "clipboard" ? t.adbToolsInputPastedOk : t.adbToolsDone, false);
     } catch (e) {
       if (!mountedRef.current || serialRef.current !== activeSerial) return;
       onFeedback(String(e), true);
@@ -289,24 +291,36 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
         )}
       </div>
 
-      {/* 发送文本到焦点输入框 */}
+      {/* 发送文本到焦点输入框（纯 ASCII 直输，中文/Emoji/多行自动走剪贴板粘贴） */}
       <div className="adb-tools-card">
         <div className="adb-tools-card-title">{t.adbToolsInputTitle}</div>
-        <div style={{ display: "flex", gap: 6 }}>
-          <input
-            type="text"
-            className="ij-input mono"
-            style={{ flex: 1, minWidth: 0 }}
-            placeholder={t.adbToolsInputPlaceholder}
-            value={textInput}
-            onChange={(e) => setTextInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                e.preventDefault();
-                if (!isBusy) void handleSendText();
-              }
-            }}
-          />
+        <textarea
+          rows={2}
+          className="ij-input adb-tools-textarea"
+          placeholder={t.adbToolsInputPlaceholder}
+          value={textInput}
+          onChange={(e) => setTextInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing &&
+              e.keyCode !== 229
+            ) {
+              e.preventDefault();
+              if (!isBusy) void handleSendText();
+            }
+          }}
+        />
+        <div className="adb-tools-input-actions">
+          <label className="adb-tools-input-check">
+            <input
+              type="checkbox"
+              checked={pressEnterAfterSend}
+              onChange={(e) => setPressEnterAfterSend(e.target.checked)}
+            />
+            <span>{t.adbToolsInputPressEnter}</span>
+          </label>
           <button
             type="button"
             className="ij-btn primary"
@@ -317,6 +331,7 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
             <span>{t.adbToolsInputSend}</span>
           </button>
         </div>
+        <div className="settings-field-hint">{t.adbToolsInputHint}</div>
       </div>
     </>
   );

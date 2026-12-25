@@ -11,7 +11,13 @@ import {
   disposePanes,
   importLogcatFile,
   loadMappingFile,
+  onAdbToolsFilterPackage,
+  onBugreportProgress,
+  onTrayOpenSettings,
+  onXlogOpenDecodedFile,
+  openAdbToolsWindow,
   openStorageWindow,
+  openXlogWindow,
   scanXlogTarget,
   setAppTrayMode,
   setMaxBufferMb,
@@ -28,6 +34,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { BookOpen, CircleArrowUp, Database, FolderTree, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, Wrench, X } from "lucide-react";
 import {
+  type BugreportProgressEvent,
   FoldRule,
   LogcatTab,
   PaneState,
@@ -67,12 +74,6 @@ import { I18N, resolveLanguage } from "./i18n";
 // 全局业务弹窗按需懒加载：拆分主包体积，首次打开对应弹窗时才下载其代码块
 const SettingsModal = lazy(() =>
   import("./components/modals/SettingsModal").then((m) => ({ default: m.SettingsModal }))
-);
-const XlogDecodeModal = lazy(() =>
-  import("./components/modals/XlogDecodeModal").then((m) => ({ default: m.XlogDecodeModal }))
-);
-const AdbToolsModal = lazy(() =>
-  import("./components/modals/AdbToolsModal").then((m) => ({ default: m.AdbToolsModal }))
 );
 const DeviceExplorerDock = lazy(() =>
   import("./components/DeviceExplorerDock").then((m) => ({ default: m.DeviceExplorerDock }))
@@ -196,7 +197,7 @@ export function App() {
   /** 是否已发现新版本（用于让工具栏更新按钮高亮为强调色） */
   const [hasNewVersion, setHasNewVersion] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
-  const [showAdbToolsModal, setShowAdbToolsModal] = useState(false);
+  const [bugreportJobs, setBugreportJobs] = useState<Record<string, BugreportProgressEvent>>({});
   const [showExplorerDock, setShowExplorerDock] = useState(false);
   // 首次打开后保持右侧设备文件面板挂载，收起再打开完整保留目录树/过滤/预览状态
   const [hasOpenedExplorerDock, setHasOpenedExplorerDock] = useState(false);
@@ -225,15 +226,9 @@ export function App() {
   });
   const [isDraggingExplorerDock, setIsDraggingExplorerDock] = useState(false);
   const explorerDragCleanupRef = useRef<(() => void) | null>(null);
-  const [adbToolsDroppedApk, setAdbToolsDroppedApk] = useState<{
-    path: string;
-    nonce: number;
-  } | null>(null);
   const [settingsInitialSection, setSettingsInitialSection] =
     useState<SettingsSectionId>("appearance");
   const [showWifiModal, setShowWifiModal] = useState(false);
-  const [showXlogModal, setShowXlogModal] = useState(false);
-  const [xlogInitialTarget, setXlogInitialTarget] = useState<{ path: string; nonce: number } | null>(null);
   const [screenshotData, setScreenshotData] = useState<{
     dataUrl: string;
     model: string;
@@ -256,6 +251,8 @@ export function App() {
   const activePane = panes[activeTab?.activePaneId];
   const activePaneIdRef = useRef<string | undefined>(activePane?.id);
   activePaneIdRef.current = activePane?.id;
+  const activePaneSerialRef = useRef<string | undefined>(activePane?.deviceSerial);
+  activePaneSerialRef.current = activePane?.deviceSerial;
   const modifyViewsPaneIdRef = useRef<string | null>(modifyViewsPaneId);
   modifyViewsPaneIdRef.current = modifyViewsPaneId;
   const resolvedLang = resolveLanguage(settings.language);
@@ -364,9 +361,7 @@ export function App() {
     showAliasesModal ||
     showGuideModal ||
     showSettingsModal ||
-    showAdbToolsModal ||
     showWifiModal ||
-    showXlogModal ||
     Boolean(updateInfo) ||
     Boolean(screenshotData) ||
     Boolean(jsonModal) ||
@@ -500,6 +495,117 @@ export function App() {
       lang: resolvedLang,
     }).catch(() => {});
   }, [settings.showTrayIcon, settings.hideDockIcon, settings.closeToTray, resolvedLang]);
+
+  // 顶层订阅 Bugreport 后台采集进度（用于顶栏运行态微点与完成/失败 Toast 提醒）
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    onBugreportProgress((ev) => {
+      if (disposed) return;
+      setBugreportJobs((prev) => ({ ...prev, [ev.serial]: ev }));
+      if (ev.status === "done") {
+        const name = ev.outputPath.split(/[\\/]/).pop() || ev.outputPath;
+        showAppToastRef.current(tRef.current.adbToolsBugreportDoneToast(name), 4000);
+      } else if (ev.status === "error" && ev.error) {
+        showAppToastRef.current(tRef.current.toastActionFailed(ev.error), 4500);
+      }
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  // 监听独立「Xlog 解密」窗口回传的打开已解密日志请求
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    onXlogOpenDecodedFile((filePath) => {
+      if (disposed || !filePath) return;
+      importLogcatFile(filePath)
+        .then(([, serial, filterHint]) => {
+          if (!disposed) {
+            createNewTabRef.current(serial, filterHint || "", undefined);
+          }
+        })
+        .catch((e) => {
+          if (!disposed) {
+            showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+          }
+        });
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  // 监听菜单栏/系统托盘右键触发的「设置...」入口事件
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    onTrayOpenSettings(() => {
+      if (disposed) return;
+      closeAllModalsRef.current();
+      setSettingsInitialSection("appearance");
+      setShowSettingsModal(true);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  // 监听独立「ADB 工具箱」窗口回传的包名筛选指令
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    onAdbToolsFilterPackage((pkg) => {
+      if (disposed || !pkg) return;
+      const pid = activePaneIdRef.current;
+      if (!pid) return;
+      setPanes((prev) => {
+        const cur = prev[pid];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [pid]: { ...cur, query: setPackageFilterQuery(cur.query, pkg) },
+        };
+      });
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, [setPanes]);
+
+  const hasRunningBugreport = useMemo(
+    () => Object.values(bugreportJobs).some((j) => j.status === "running"),
+    [bugreportJobs]
+  );
 
   // 等待首帧主题变量应用并完成绘制后显式展示主窗口（120ms 兜底防隐藏窗口 rAF 挂起）
   useEffect(() => {
@@ -741,11 +847,7 @@ export function App() {
     setShowAliasesModal(false);
     setShowGuideModal(false);
     setShowSettingsModal(false);
-    setShowAdbToolsModal(false);
-    setAdbToolsDroppedApk(null);
     setShowWifiModal(false);
-    setShowXlogModal(false);
-    setXlogInitialTarget(null);
     setUpdateInfo(null);
     setScreenshotData(null);
     setJsonModal(null);
@@ -967,10 +1069,14 @@ export function App() {
           }
           let openedModalFromDrop = false;
           if (apkPaths.length > 0) {
-            // 拖入 .apk 前先关闭其他互斥顶层弹窗，避免同 z-index 下焦点陷阱与视觉层级错位
-            closeAllModalsRef.current();
-            setAdbToolsDroppedApk({ path: apkPaths[0], nonce: Date.now() });
-            setShowAdbToolsModal(true);
+            const curSerial = activePaneSerialRef.current;
+            openAdbToolsWindow({
+              serial: curSerial && !curSerial.startsWith("offline://") ? curSerial : null,
+              apkPath: apkPaths[0],
+              tab: "apps",
+            }).catch((e) => {
+              showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+            });
             openedModalFromDrop = true;
             if (apkPaths.length > 1) {
               const firstName = apkPaths[0].split(/[\\/]/).pop() || apkPaths[0];
@@ -982,9 +1088,9 @@ export function App() {
           }
           let openedXlog = openedModalFromDrop;
           if (xlogPaths.length > 0 && !openedXlog) {
-            closeAllModalsRef.current();
-            setXlogInitialTarget({ path: xlogPaths[0], nonce: Date.now() });
-            setShowXlogModal(true);
+            openXlogWindow({ path: xlogPaths[0] }).catch((e) => {
+              showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+            });
             openedXlog = true;
           }
           // 探测未知拖入项（支持直接拖入含 .xlog 的目录或无后缀/自定义后缀 xlog 文件）
@@ -996,9 +1102,9 @@ export function App() {
               if (disposed) return;
               if ((probe.isDir && probe.fileCount > 0) || (!probe.isDir && probe.isLikelyXlog)) {
                 if (!openedXlog) {
-                  closeAllModalsRef.current();
-                  setXlogInitialTarget({ path: p, nonce: Date.now() });
-                  setShowXlogModal(true);
+                  openXlogWindow({ path: p }).catch((e) => {
+                    showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+                  });
                   openedXlog = true;
                 }
               } else {
@@ -1045,45 +1151,6 @@ export function App() {
     setSettingsInitialSection("appearance");
   }, []);
   const handleCloseAliases = useCallback(() => setShowAliasesModal(false), []);
-  const handleCloseXlog = useCallback(() => {
-    setShowXlogModal(false);
-    setXlogInitialTarget(null);
-  }, []);
-  const handleCloseAdbTools = useCallback(() => {
-    setShowAdbToolsModal(false);
-    setAdbToolsDroppedApk(null);
-  }, []);
-  const handleFilterPackageFromAdbTools = useCallback(
-    (pkg: string) => {
-      const pid = activePaneIdRef.current;
-      if (pid) {
-        setPanes((prev) => {
-          const cur = prev[pid];
-          if (!cur) return prev;
-          return {
-            ...prev,
-            [pid]: { ...cur, query: setPackageFilterQuery(cur.query, pkg) },
-          };
-        });
-      }
-      setShowAdbToolsModal(false);
-      setAdbToolsDroppedApk(null);
-    },
-    [setPanes]
-  );
-  const handleOpenDecodedXlog = useCallback(
-    async (filePath: string) => {
-      try {
-        const [, serial, filterHint] = await importLogcatFile(filePath);
-        createNewTab(serial, filterHint || "", undefined);
-        setShowXlogModal(false);
-        setXlogInitialTarget(null);
-      } catch (e) {
-        showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
-      }
-    },
-    [createNewTab, showAppToast]
-  );
   const handleToggleExplorerDock = useCallback(() => {
     setHasOpenedExplorerDock(true);
     setShowExplorerDock((prev) => !prev);
@@ -1150,10 +1217,14 @@ export function App() {
     },
     [createNewTab, showAppToast]
   );
-  const handleOpenDeviceXlogFile = useCallback((localPath: string) => {
-    setXlogInitialTarget({ path: localPath, nonce: Date.now() });
-    setShowXlogModal(true);
-  }, []);
+  const handleOpenDeviceXlogFile = useCallback(
+    (localPath: string) => {
+      openXlogWindow({ path: localPath }).catch((e) => {
+        showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+      });
+    },
+    [showAppToast]
+  );
   const handleOpenDeviceStorageFile = useCallback(
     (serial: string, remotePath: string, kind: StorageKind) => {
       openStorageWindow({ serial, remotePath, kind }).catch((e) => {
@@ -1461,11 +1532,30 @@ export function App() {
           <button
             type="button"
             className="icon-btn"
-            title={t.adbToolsBtnTitle}
-            aria-label={t.adbToolsBtnTitle}
-            onClick={() => setShowAdbToolsModal(true)}
+            style={{ position: "relative" }}
+            title={
+              hasRunningBugreport
+                ? t.adbToolsBugreportToolbarRunningTip
+                : t.adbToolsBtnTitle
+            }
+            aria-label={
+              hasRunningBugreport
+                ? t.adbToolsBugreportToolbarRunningTip
+                : t.adbToolsBtnTitle
+            }
+            onClick={() => {
+              const s = activePane?.deviceSerial;
+              openAdbToolsWindow(
+                s && !s.startsWith("offline://") ? { serial: s } : undefined
+              ).catch((e) => {
+                showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+              });
+            }}
           >
             <Wrench size={14} strokeWidth={1.5} aria-hidden="true" />
+            {hasRunningBugreport && (
+              <span className="adb-tools-running-dot" aria-hidden="true" />
+            )}
           </button>
 
           <button
@@ -1474,8 +1564,9 @@ export function App() {
             title={t.xlogBtnTitle}
             aria-label={t.xlogBtnTitle}
             onClick={() => {
-              setXlogInitialTarget(null);
-              setShowXlogModal(true);
+              openXlogWindow().catch((e) => {
+                showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+              });
             }}
           >
             <KeyRound size={14} strokeWidth={1.5} aria-hidden="true" />
@@ -1882,28 +1973,6 @@ export function App() {
             onRefreshDevices={handleRefreshDevices}
             onSelectDevice={handleSelectWifiDevice}
             onClose={handleCloseWifi}
-          />
-        )}
-
-        {showXlogModal && (
-          <XlogDecodeModal
-            t={t}
-            initialTarget={xlogInitialTarget}
-            onOpenDecodedFile={handleOpenDecodedXlog}
-            onClose={handleCloseXlog}
-          />
-        )}
-
-        {showAdbToolsModal && (
-          <AdbToolsModal
-            t={t}
-            lang={resolvedLang}
-            devices={devices}
-            initialSerial={activePane?.deviceSerial || ""}
-            aliases={aliases}
-            droppedApk={adbToolsDroppedApk}
-            onFilterPackage={handleFilterPackageFromAdbTools}
-            onClose={handleCloseAdbTools}
           />
         )}
 
