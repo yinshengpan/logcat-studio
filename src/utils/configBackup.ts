@@ -21,6 +21,7 @@ import {
   normalizeShortcutString,
   SHORTCUT_ACTION_IDS,
 } from "./keymap";
+import { IS_MAC } from "./platform";
 
 const LOG_LEVELS: LogLevel[] = ["VERBOSE", "DEBUG", "INFO", "WARN", "ERROR", "ASSERT"];
 const VALID_BUFFERS = new Set(["main", "system", "crash", "events", "radio"]);
@@ -192,13 +193,23 @@ export function sanitizeImportedConfig(raw: unknown): SanitizedConfigImport {
       const validIds = new Set<string>(SHORTCUT_ACTION_IDS);
       const cleanKeymap: KeymapOverrides = {};
       const effective: Record<ShortcutActionId, string> = { ...DEFAULT_KEYMAP };
+      const entries: Array<[ShortcutActionId, string]> = [];
+      // 两遍校验：第 1 遍先释放所有待覆写动作的原默认键位并应用解绑，避免合法互换/重排绑定被旧默认值误拦
       for (const [k, v] of Object.entries(s.keymap)) {
         if (!validIds.has(k) || typeof v !== "string") continue;
         const actionId = k as ShortcutActionId;
         const normalized = normalizeShortcutString(v);
         if (normalized === null) continue;
-        // 仅接纳与当前已生效键位（含默认值及前序导入项）不冲突的快捷键绑定
-        if (normalized !== "" && findShortcutConflict(effective, actionId, normalized, false)) {
+        entries.push([actionId, normalized]);
+        effective[actionId] = "";
+        if (normalized === "" && DEFAULT_KEYMAP[actionId] !== "") {
+          cleanKeymap[actionId] = "";
+        }
+      }
+      // 第 2 遍按当前平台规则（区分 macOS Ctrl 与 Mod）检验并写入非空绑定
+      for (const [actionId, normalized] of entries) {
+        if (normalized === "") continue;
+        if (findShortcutConflict(effective, actionId, normalized, IS_MAC)) {
           continue;
         }
         effective[actionId] = normalized;

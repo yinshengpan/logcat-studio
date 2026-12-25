@@ -295,6 +295,12 @@ export function useDeviceEvents({
     [setPanes, setPaneStats, showAppToast, tRef]
   );
 
+  /** 同步注册导入的离线日志设备，消除 `importLogcatFile` 返回早于 `devices-changed` 推送导致被误清空的竞态 */
+  const registerOfflineDevice = useCallback((dev: DeviceInfo) => {
+    setDevices((prev) => (prev.some((d) => d.serial === dev.serial) ? prev : [...prev, dev]));
+    setDevicesLoaded(true);
+  }, []);
+
   return {
     devices,
     devicesLoaded,
@@ -304,6 +310,7 @@ export function useDeviceEvents({
     activeScrcpySerials,
     refreshScrcpy,
     devicesRef,
+    registerOfflineDevice,
     handleRefreshDevices,
     handleSelectWifiDevice,
     handleRemoveOfflineDevice,

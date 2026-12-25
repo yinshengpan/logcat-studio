@@ -700,26 +700,47 @@ pub(super) async fn pull_device_file_to_path_internal(
         {
             Ok(()) => return Ok(()),
             Err(err) => {
-                if is_run_as_fallback_err(&err)
-                    && check_remote_file_size_limit(&adb, serial, &norm_remote, max_bytes)
-                        .await
-                        .is_ok()
-                    && direct_adb_pull(&adb, serial, &norm_remote, &target_str, false)
-                        .await
-                        .is_ok()
-                {
-                    let pulled_len = tokio::fs::metadata(local_path)
-                        .await
-                        .map(|m| m.len())
-                        .unwrap_or(0);
-                    if pulled_len > max_bytes {
-                        let _ = tokio::fs::remove_file(local_path).await;
-                        return Err(format!(
-                            "File exceeds {:.0} MiB transfer limit",
-                            max_bytes as f64 / (1024.0 * 1024.0)
-                        ));
+                if is_run_as_fallback_err(&err) {
+                    let size_res =
+                        check_remote_file_size_limit(&adb, serial, &norm_remote, max_bytes).await;
+                    if let Err(size_err) = size_res {
+                        let lower = size_err.to_ascii_lowercase();
+                        if lower.contains("exceeds")
+                            || lower.contains("no such file")
+                            || lower.contains("does not exist")
+                            || lower.contains("not found")
+                            || lower.contains("cannot stat")
+                        {
+                            return Err(size_err);
+                        }
+                        return Err(format_run_as_error(err, Some(&run_as_target.package)));
                     }
-                    return Ok(());
+                    match direct_adb_pull(&adb, serial, &norm_remote, &target_str, false).await {
+                        Ok(()) => {
+                            let pulled_len = tokio::fs::metadata(local_path)
+                                .await
+                                .map(|m| m.len())
+                                .unwrap_or(0);
+                            if pulled_len > max_bytes {
+                                let _ = tokio::fs::remove_file(local_path).await;
+                                return Err(format!(
+                                    "File exceeds {:.0} MiB transfer limit",
+                                    max_bytes as f64 / (1024.0 * 1024.0)
+                                ));
+                            }
+                            return Ok(());
+                        }
+                        Err(pull_err) => {
+                            let lower = pull_err.to_ascii_lowercase();
+                            if lower.contains("no such file")
+                                || lower.contains("does not exist")
+                                || lower.contains("not found")
+                                || lower.contains("cannot stat")
+                            {
+                                return Err(pull_err);
+                            }
+                        }
+                    }
                 }
                 return Err(format_run_as_error(err, Some(&run_as_target.package)));
             }
@@ -1127,7 +1148,7 @@ async fn probe_readable_regular_file(
     // 严格要求普通文件（`test -f`）且可读（`test -r`），拒绝 FIFO/socket/设备节点；
     // `run-as` 下必须包裹 `sh -c '...'`，防止 `if` 作为可执行文件失败或被外层 shell 拆解。
     let probe_inner = format!(
-        "if test -f {quoted_path} && test -r {quoted_path}; then echo __LOGCAT_PULL_OK__; else echo __LOGCAT_PULL_ERR__; fi"
+        "if ! test -e {quoted_path}; then echo __LOGCAT_PULL_MISSING__; elif test -f {quoted_path} && test -r {quoted_path}; then echo __LOGCAT_PULL_OK__; else echo __LOGCAT_PULL_ERR__; fi"
     );
     let probe_cmd = match run_as_target {
         Some(target) => format!(
@@ -1146,11 +1167,17 @@ async fn probe_readable_regular_file(
     .await?;
     let out_str = String::from_utf8_lossy(&out_bytes);
     let err_str = String::from_utf8_lossy(&err_bytes);
+    if out_str.contains("__LOGCAT_PULL_MISSING__") {
+        return Err("No such file or directory".to_string());
+    }
     if !st.success() || !out_str.contains("__LOGCAT_PULL_OK__") {
         let combined = format!(
             "{}\n{}",
             err_str.trim(),
-            out_str.replace("__LOGCAT_PULL_ERR__", "").trim()
+            out_str
+                .replace("__LOGCAT_PULL_ERR__", "")
+                .replace("__LOGCAT_PULL_MISSING__", "")
+                .trim()
         )
         .trim()
         .to_string();

@@ -667,74 +667,91 @@ pub async fn launch_scrcpy(
         let args = build_scrcpy_args(&serial, &title, opts);
         match spawn_and_probe(&scrcpy, &adb, &args, opts, &mut shutdown_rx).await {
             Ok(Some(mut probed)) => {
-                if *shutdown_rx.borrow() {
+                let active_ref = Arc::clone(&state.active_scrcpy);
+                let mut shutting_down = false;
+                // 在单次锁内复核退出态并原子写入 running/stop_tx/task，消除退出清理错过 task 的竞态窗口
+                {
+                    let mut map = active_ref
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if *shutdown_rx.borrow() {
+                        shutting_down = true;
+                    } else {
+                        let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+                        let mut task_shutdown_rx = state.shutdown_tx.subscribe();
+                        let serial_for_task = serial.clone();
+                        let app_for_task = app.clone();
+                        let task = tauri::async_runtime::spawn(async move {
+                            let _guard = guard;
+                            let ProbedChild {
+                                mut child,
+                                stderr_buf,
+                                stdout_buf,
+                                stderr_task,
+                                stdout_task,
+                                started_at,
+                            } = probed;
+                            let exit_status = tokio::select! {
+                                res = child.wait() => res.ok(),
+                                _ = &mut stop_rx => {
+                                    let _ = child.kill().await;
+                                    let _ = child.wait().await;
+                                    None
+                                }
+                                _ = async {
+                                    loop {
+                                        if *task_shutdown_rx.borrow() {
+                                            return;
+                                        }
+                                        if task_shutdown_rx.changed().await.is_err() {
+                                            std::future::pending::<()>().await;
+                                        }
+                                    }
+                                } => {
+                                    let _ = child.kill().await;
+                                    let _ = child.wait().await;
+                                    None
+                                }
+                            };
+                            if let Some(status) = exit_status
+                                && !status.success()
+                                && started_at.elapsed() < LATE_CRASH_WINDOW
+                            {
+                                if let Some(t) = stderr_task {
+                                    let _ = tokio::time::timeout(OUTPUT_JOIN_TIMEOUT, t).await;
+                                }
+                                if let Some(t) = stdout_task {
+                                    let _ = tokio::time::timeout(OUTPUT_JOIN_TIMEOUT, t).await;
+                                }
+                                let raw = read_captured_output(&stderr_buf, &stdout_buf);
+                                let summary = summarize_scrcpy_output(&raw);
+                                let message = if summary.is_empty() {
+                                    format!("scrcpy exited with {status}")
+                                } else {
+                                    summary
+                                };
+                                let _ = app_for_task.emit(
+                                    "scrcpy-error",
+                                    ScrcpyErrorEvent {
+                                        serial: serial_for_task,
+                                        message,
+                                    },
+                                );
+                            }
+                        });
+                        if let Some(entry) = map.get_mut(&serial) {
+                            entry.running = true;
+                            entry.stop_tx = Some(stop_tx);
+                            entry.task = Some(task);
+                        }
+                    }
+                }
+                if shutting_down {
                     let _ = probed.child.kill().await;
                     let _ = probed.child.wait().await;
                     return Err("scrcpy launch cancelled".to_string());
                 }
-                let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
-                // 先标记 running=true 与 stop_tx，再广播并启动后台监控任务，避免任务先结束产生写入竞态
-                let active_ref = Arc::clone(&state.active_scrcpy);
-                if let Ok(mut map) = active_ref.lock()
-                    && let Some(entry) = map.get_mut(&serial)
-                {
-                    entry.running = true;
-                    entry.stop_tx = Some(stop_tx);
-                }
                 emit_running_sessions(&active_ref, &app);
-
-                let serial_for_task = serial.clone();
-                let app_for_task = app.clone();
-                let task = tauri::async_runtime::spawn(async move {
-                    let _guard = guard;
-                    let ProbedChild {
-                        mut child,
-                        stderr_buf,
-                        stdout_buf,
-                        stderr_task,
-                        stdout_task,
-                        started_at,
-                    } = probed;
-                    let exit_status = tokio::select! {
-                        res = child.wait() => res.ok(),
-                        _ = &mut stop_rx => {
-                            let _ = child.kill().await;
-                            let _ = child.wait().await;
-                            None
-                        }
-                    };
-                    if let Some(status) = exit_status
-                        && !status.success()
-                        && started_at.elapsed() < LATE_CRASH_WINDOW
-                    {
-                        if let Some(t) = stderr_task {
-                            let _ = tokio::time::timeout(OUTPUT_JOIN_TIMEOUT, t).await;
-                        }
-                        if let Some(t) = stdout_task {
-                            let _ = tokio::time::timeout(OUTPUT_JOIN_TIMEOUT, t).await;
-                        }
-                        let raw = read_captured_output(&stderr_buf, &stdout_buf);
-                        let summary = summarize_scrcpy_output(&raw);
-                        let message = if summary.is_empty() {
-                            format!("scrcpy exited with {status}")
-                        } else {
-                            summary
-                        };
-                        let _ = app_for_task.emit(
-                            "scrcpy-error",
-                            ScrcpyErrorEvent {
-                                serial: serial_for_task,
-                                message,
-                            },
-                        );
-                    }
-                });
-
-                if let Ok(mut map) = active_ref.lock()
-                    && let Some(entry) = map.get_mut(&serial)
-                {
-                    entry.task = Some(task);
-                }
                 return Ok(());
             }
             Ok(None) => return Ok(()),

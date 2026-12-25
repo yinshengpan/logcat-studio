@@ -138,7 +138,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   );
 
   const loadApps = useCallback(async () => {
-    if (!serial) return;
+    if (!serial || serialRef.current !== serial) return;
     const activeSerial = serial;
     const seq = listSeqRef.current + 1;
     listSeqRef.current = seq;
@@ -808,12 +808,15 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
             const { kind, pkg } = confirmState;
             setConfirmState(null);
             if (kind === "uninstall") {
+              const activeSerial = serial;
+              const epoch = serialEpochRef.current;
               void runAppAction(t.adbToolsActUninstall, async () => {
-                await adbUninstallPackage(serial, pkg, false);
-                pkgInfoCacheRef.current.delete(`${serial}:zh:${pkg}`);
-                pkgInfoCacheRef.current.delete(`${serial}:en:${pkg}`);
-                labelCacheRef.current.delete(`${serial}:zh:${pkg}`);
-                labelCacheRef.current.delete(`${serial}:en:${pkg}`);
+                await adbUninstallPackage(activeSerial, pkg, false);
+                pkgInfoCacheRef.current.delete(`${activeSerial}:zh:${pkg}`);
+                pkgInfoCacheRef.current.delete(`${activeSerial}:en:${pkg}`);
+                labelCacheRef.current.delete(`${activeSerial}:zh:${pkg}`);
+                labelCacheRef.current.delete(`${activeSerial}:en:${pkg}`);
+                if (!mountedRef.current || serialEpochRef.current !== epoch) return;
                 setAppLabels((prev) => {
                   if (!(pkg in prev)) return prev;
                   const next = { ...prev };

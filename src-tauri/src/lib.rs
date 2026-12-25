@@ -21,7 +21,7 @@ use session::{
     adb_list_packages, adb_open_app_settings, adb_pull_apk, adb_pull_device_clipboard,
     adb_push_device_clipboard, adb_quick_action, adb_set_dev_toggle,
     adb_uninstall_package, adb_start_bugreport, adb_cancel_bugreport, adb_get_active_bugreports,
-    cleanup_bugreport_jobs_async, cleanup_explorer_temp_dir_on_exit, cleanup_screen_records_async,
+    cleanup_bugreport_jobs_async, cleanup_bugreport_temp_dir_on_exit, cleanup_explorer_temp_dir_on_exit, cleanup_screen_records_async,
     cleanup_scrcpy_sessions_async, cleanup_storage_snapshots_async, cleanup_storage_temp_dir_on_exit, clear_stream_buffer,
     copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_project_packages, detect_scrcpy, dispose_panes,
     export_pane_logs, find_in_pane, find_index_by_timestamp,
@@ -911,6 +911,7 @@ pub fn run() {
                 });
                 cleanup_explorer_temp_dir_on_exit();
                 cleanup_storage_temp_dir_on_exit();
+                cleanup_bugreport_temp_dir_on_exit();
             }
         });
 }

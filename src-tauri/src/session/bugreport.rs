@@ -145,6 +145,30 @@ fn move_temp_bugreport(work_zip: &Path, dst: &Path) -> Result<u64, String> {
         .map_err(|e| format!("Failed to read saved bugreport size: {e}"))
 }
 
+/// 返回当前进程专属的 Bugreport 临时目录，避免在公共临时目录暴露敏感诊断包。
+fn bugreport_temp_root() -> PathBuf {
+    super::select_ascii_pull_temp_dir().join(format!("logcat-studio-bugreport-{}", std::process::id()))
+}
+
+/// 在 Unix 上收紧临时目录权限为 `0o700`。
+fn create_bugreport_temp_dir_sync(path: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|e| format!("Failed to create temp dir: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+/// 应用退出时清理当前进程专属的 Bugreport 临时目录。
+pub fn cleanup_bugreport_temp_dir_on_exit() {
+    let dir = bugreport_temp_root();
+    if dir.exists() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// 清理指定临时 Bugreport 文件及其可能的双后缀副本。
 async fn remove_temp_bugreport_files(work_zip: &Path) {
     let alt_zip = PathBuf::from(format!("{}.zip", work_zip.to_string_lossy()));
@@ -207,10 +231,12 @@ pub async fn adb_start_bugreport(
     let seq = super::next_temp_seq();
     let started_at_ms = chrono::Utc::now().timestamp_millis();
     let job_id = format!("br-{started_at_ms}-{seq}");
-    let work_zip = super::select_ascii_pull_temp_dir().join(format!(
-        "logcat_studio_bugreport_{}_{seq}.zip",
-        std::process::id()
-    ));
+    let temp_root = bugreport_temp_root();
+    let temp_root_for_mkdir = temp_root.clone();
+    tokio::task::spawn_blocking(move || create_bugreport_temp_dir_sync(&temp_root_for_mkdir))
+        .await
+        .map_err(|e| format!("Failed to prepare bugreport temp dir: {e}"))??;
+    let work_zip = temp_root.join(format!("bugreport_{seq}.zip"));
 
     // 先检查并清理该设备已结束的旧句柄，严禁持锁执行外部进程或 I/O
     {

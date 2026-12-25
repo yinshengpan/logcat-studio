@@ -1017,12 +1017,12 @@ pub async fn adb_uninstall_package(
     if out.contains("Failure") {
         return Err(out.trim().to_string());
     }
-    if let Some(old_apk) = state
+    let old_apk = state
         .pkg_apk_cache
         .lock()
         .await
-        .remove(&(serial.clone(), package_name.clone()))
-    {
+        .remove(&(serial.clone(), package_name.clone()));
+    if let Some(old_apk) = old_apk {
         let mut label_cache = state.app_label_cache.lock().await;
         label_cache.retain(|(s, apk, _), _| !(s == &serial && apk == &old_apk));
     }

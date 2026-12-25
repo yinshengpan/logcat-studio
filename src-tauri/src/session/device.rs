@@ -229,7 +229,8 @@ pub async fn restart_device_stream(
     let norm = normalize_and_validate_buffers(buffers)?;
     let stream_key = format!("live:{}:{}", serial, norm.join(","));
 
-    if let Some(old) = state.streams.lock().await.remove(&stream_key) {
+    let old = state.streams.lock().await.remove(&stream_key);
+    if let Some(old) = old {
         stream::stop_stream_stores(vec![old]).await;
     }
     {

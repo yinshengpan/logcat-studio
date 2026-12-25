@@ -59,9 +59,9 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 
 - **IntelliJ IDEA New UI 体验与双栏设置**：支持跟随系统 / 深色 / 浅色主题、中/英双语切换、可选的 **macOS 顶部菜单栏图标与隐藏底部 Dock 模式** / **Windows 系统托盘模式**（默认普通模式，左键显隐主窗口、右键弹出菜单，本地持久化消除冷启动 Dock 闪现），设置面板采用左侧分类导航 + 右侧表单的双栏结构（外观、工具与 ADB、日志配色、折叠与高亮规则、快捷键、媒体），并支持配置 JSON 导入/导出（导出与导入均自动剥离 ADB / 源码目录 / Mapping 等本机路径及外部编辑器命令模板，Xlog 私钥档案仅存本机）。
 - **1:1 Android Studio Logcat 查询语法**：双层语义高亮输入框 + `Ctrl+Space` 智能补全 + 收藏全量保留与最近 20 条去重筛选历史（支持「收藏」与「最近筛选」分组展开/收起，状态持久化并跨分屏同步）；完整支持 `package:`、`tag:`、`message:`、`line:`、`process:`、`level:`、`age:`、`from:` / `to:`、`is:`、`pid:`、`tid:`、`buffer:`、`name:"..."` 与逻辑运算 `&` / `|` / `()` / `-` / `=:` / `~:`；内置 `package:mine` 及自定义包名别名（支持通配符与从 `build.gradle(.kts)` 自动探测 `applicationId`），点击别名芯片或前台应用按钮自动互斥替换旧的正向 `package:` 条件并保留其他筛选。
-- **零配置内置 ADB（macOS、Windows & Linux x86_64）**：优先复用本机 Android SDK / `PATH` 中的 `adb`，未安装时自动回退至随包内置的官方精简 `platform-tools`（Linux `arm64` 回退系统 `adb`），默认共享 `5037` 端口与 Android Studio 和平共存；同时支持 Wi-Fi ADB 无线配对（`adb pair` / `adb connect`）、mDNS 服务发现、顶栏一键呼出的右侧停靠式**设备文件浏览器**（可拖拽调宽、收起再开保留状态、展示修改时间与大小列并支持悬停查看权限、多用户 `run-as` 沙盒探测、右键菜单、预览、上传下载并一键在左侧打开 `.log`/解密 `.xlog`），以及内置 **ADB 工具箱**（应用管理直接展示应用名与拖入 `.apk` 安装；调试与代理含设备概览、开关与直达开发者选项入口、HTTP 代理实时状态；页面与输入含自动获取顶层 Activity 与 DeepLink 跳转）。
+- **零配置内置 ADB（macOS、Windows & Linux x86_64）**：优先复用本机 Android SDK / `PATH` 中的 `adb`，未安装时自动回退至随包内置的官方精简 `platform-tools`（Linux `arm64` 回退系统 `adb`），默认共享 `5037` 端口与 Android Studio 和平共存；同时支持 Wi-Fi ADB 无线配对（`adb pair` / `adb connect`）、mDNS 服务发现、顶栏一键呼出的右侧停靠式**设备文件浏览器**（可拖拽调宽、收起再开保留状态、展示修改时间与大小列并支持悬停查看权限、多用户 `run-as` 沙盒探测、右键菜单、预览、上传下载并一键在左侧打开 `.log`/解密 `.xlog`），以及内置 **ADB 工具箱（独立窗口，亦支持从顶部菜单栏/托盘右键打开）**，含应用管理（列表默认秒显包名并按需解析应用名、支持拖入 `.apk` 安装）、调试与代理（设备概览、开发者开关与直达开发者选项入口、HTTP 代理实时状态）、页面与输入（自动获取顶层 Activity、DeepLink 跳转及支持中文/Emoji/多行的文本推送）与后台 **Bugreport** `.zip` 采集（实时进度与取消）。
 - **多标签页、递归分屏与时间轴同步**：标签页支持中键关闭、双击空白处新建（Windows/Linux；macOS 保留原生顶栏双击缩放）、拖拽排序与双击重命名；支持横向/纵向无限递归分屏、拖拽调节比例及**分屏时间轴同步**，在多设备或多过滤视图之间联动对齐时间戳。
-- **纯 Rust Mars Xlog 解密引擎**：原生实现 `secp256k1` ECDH + 16 轮 TEA 解密及 `zlib`（raw deflate）/ `zstd` 双解压，支持单文件或目录批量解密、按 App 管理本地私钥档案（仅存本机，不随配置导出）、损坏块滑窗恢复、实时进度取消及直接拖拽 `.xlog` 文件/目录打开。
+- **纯 Rust Mars Xlog 解密引擎（独立窗口）**：原生实现 `secp256k1` ECDH + 16 轮 TEA 解密及 `zlib`（raw deflate）/ `zstd` 双解压，支持从顶栏或顶部菜单栏/托盘右键直接打开，提供单文件或目录批量解密、按 App 管理本地私钥档案（仅存本机，不随配置导出）、损坏块滑窗恢复、实时进度取消及直接拖拽 `.xlog` 文件/目录打开。
 - **崩溃 / ANR 汇总抽屉与自动去重**：底部工具窗口实时汇总当前过滤流中的 **Java Crash**、**Native Crash**（覆盖 tombstone、`Fatal signal`、Scudo ERROR、ART `Abort message` 等并自动合并同一次崩溃碎片）与 **ANR**（自动归并 `ActivityManager` / `AnrHelper` / `InputDispatcher` 重复上报），支持按类型筛选、正/倒序切换、堆栈展开、复制与一键定位。
 - **R8 / ProGuard Retrace 堆栈还原**：支持在左侧工具栏 **Mapping 图标**（含最近版本切换、重载与卸载）或设置中快速配置 `mapping.txt`，在日志右键菜单或崩溃汇总面板中直接还原混淆类、方法、行号区间与内联帧；采用流式类偏移索引与按需单类解析，最高支持 **2 GiB** 超大 `mapping.txt`（低内存占用、秒级建索引，自动检测文件外部变更）。
 - **轻量更新检查**：启动时（或点击顶部工具栏按钮）查询 GitHub 最新 Release，发现新版本时提示前往下载页，不会自动下载或安装。
@@ -145,7 +145,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 ```text
 ├── src/                                  # React 19 + TypeScript 前端源码
 │   ├── api/
-│   │   └── tauri.ts                      # 统一 Tauri IPC 契约层（75 个命令 + 5 个事件）
+│   │   └── tauri.ts                      # 统一 Tauri IPC 契约层（90 个命令 + 13 个事件）
 │   ├── hooks/                            # 抽离的核心 Hooks（useWorkspacePersistence、useDeviceEvents、
 │   │                                     # useGlobalShortcuts、usePaneStreamSync、usePaneRecording、
 │   │                                     # usePaneSearch、useViewportSlices、useFocusTrap 及单测）
@@ -163,10 +163,10 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   ├── DeviceExplorerDock.tsx        # 右侧停靠式设备文件浏览器面板（收起保留状态）
 │   │   ├── GlobalTooltip.tsx             # 全局自定义 Tooltip（含单测）
 │   │   ├── storage/                      # 独立「应用存储检查器」窗口（StorageInspectorApp、StoragePackageCombobox）
-│   │   └── modals/                       # Settings（含 settings/ 6 个分区子组件，含 Keymap）、AdbTools（含 adb/ 4 个分区，其中 AdbExplorerSection 复用于 DeviceExplorerDock）、
-│   │                                     # PackageAliases、ModifyViews、WifiAdb、XlogDecode、Screenshot、JsonViewer、Guide、Confirm
+│   │   └── modals/                       # Settings（含 settings/ 6 个分区子组件，含 Keymap）、adb/（独立 AdbToolsApp 窗口与 5 个分区，含 Bugreport 及复用 AdbExplorerSection）、
+│   │                                     # PackageAliases、ModifyViews、WifiAdb、XlogDecode（独立 XlogDecodeApp 窗口）、Screenshot、JsonViewer、Guide、Confirm
 │   ├── utils/                            # querySyntax、keymap、foldRules、filterHistory、mappingHistory、formatters、aliases、splitTree、findHighlight、
-│   │                                     # configBackup、xlogProfiles、updateCheck、clipboard、stackLink、platform
+│   │                                     # configBackup、xlogProfiles、updateCheck、clipboard、stackLink、evalResult、platform
 │   ├── styles/                           # intellij-new-ui.css 入口（按序导入 tokens/layout/viewport/modals/storage）
 │   ├── App.tsx                           # 多标签页管理、弹窗编排、拖拽打开、顶栏与状态栏
 │   ├── i18n.ts                           # 中/英文完整国际化文案（含 i18n.test.ts 一致性测试）
@@ -177,13 +177,15 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   │   ├── mod.rs                    # AppState、环形缓存 StreamStore 与全局状态定义
 │   │   │   ├── stream.rs                 # adb logcat 异步流读取、退避重连与进程生命周期跟踪
 │   │   │   ├── pane.rs                   # 增量查询评估、折叠、标尺统计与崩溃/ANR 去重汇总
+│   │   │   ├── chunked.rs                # ChunkedDebugTree 分片 JSON 按需拼装
 │   │   │   ├── device.rs                 # 设备监听、Wi-Fi ADB、ADB 路径切换与别名配置命令
 │   │   │   ├── io.rs                     # 日志导出与离线文件导入命令
 │   │   │   ├── media.rs                  # 截屏、剪贴板写入与加固版 MP4 录屏会话（精确 PID 封尾与 box 校验）
 │   │   │   ├── clipboard.rs              # 设备 ↔ 电脑双向剪贴板同步（内嵌 ClipBridge DEX）
 │   │   │   ├── scrcpy.rs                 # 本机 scrcpy 自动探测与兼容启动（含降级重试）
 │   │   │   ├── actions.rs                # 进程调试操作（强停/重启/清数据/权限）
-│   │   │   ├── adb_tools.rs              # ADB 工具箱命令（APK/应用管理、设备概览、调试开关、代理、DeepLink）
+│   │   │   ├── adb_tools.rs              # ADB 工具箱命令（APK/应用管理、设备概览、调试开关、代理、DeepLink、Unicode 文本推送）
+│   │   │   ├── bugreport.rs              # 后台 adb bugreport .zip 采集（流式进度解析与取消清理）
 │   │   │   ├── device_explorer.rs        # 设备文件浏览器（懒加载树、自动 run-as 沙盒浏览、预览、拉取/上传、新建/删除）
 │   │   │   ├── storage_inspector.rs      # 独立「应用存储检查器」会话编排（SQLite / SharedPrefs / DataStore）
 │   │   │   ├── tools.rs                  # R8 Retrace、Gradle 包名探测与外部编辑器跳转
@@ -217,7 +219,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 
 ### 通用依赖
 
-- **Node.js**（建议 20+）与 **pnpm**（仓库使用 `pnpm-lock.yaml` 锁定依赖）
+- **Node.js**（建议 22.12+）与 **pnpm**（仓库使用 `pnpm-lock.yaml` 锁定依赖）
 - **Rust 工具链**（支持 Rust Edition 2024，包含 `rustc`、`cargo`、`clippy`）
 - **Android Platform Tools (`adb`)**：可选；未安装时应用会自动回退至随包内置的 `adb`
 
@@ -230,7 +232,7 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
   sudo apt update && sudo apt install -y \
     build-essential curl wget file libxdo-dev \
     libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-    librsvg2-dev libssl-dev patchelf
+    librsvg2-dev libssl-dev patchelf pkg-config
   ```
 
 ---
@@ -299,10 +301,10 @@ pnpm package:win      # 一键打包脚本（scripts/package-windows.ps1）
 pnpm tauri build
 ```
 
-- 仅生成免管理员提权的 NSIS 安装包：`pnpm tauri build --bundles nsis`（`tauri.conf.json` 已显式配置 `installMode: "currentUser"`，默认安装至 `%LOCALAPPDATA%\Logcat Studio\`，无需 UAC 提权）。
+- `src-tauri/tauri.windows.conf.json` 已设置 `"targets": ["nsis"]`，`tauri.conf.json` 已显式配置 `installMode: "currentUser"`，因此直接运行 `pnpm tauri build` 默认生成免管理员提权的 NSIS 安装包（安装至 `%LOCALAPPDATA%\Logcat Studio\`，无需 UAC 提权）；如需 `.msi`，请显式传入 `pnpm tauri build --bundles msi` 或 `pnpm tauri build --bundles nsis,msi`。
 - 产物默认位于 `src-tauri/target/release/bundle/`：
   - `nsis/Logcat Studio_<version>_x64-setup.exe`
-  - `msi/Logcat Studio_<version>_x64_en-US.msi`
+  - `msi/Logcat Studio_<version>_x64_en-US.msi`（使用 `--bundles msi` / `nsis,msi` 时生成）
 - **绿色便携模式**：将 `src-tauri/target/release/logcat-studio.exe` 与 `platform-tools/` 放入同一目录并放置空文件 `portable.flag`（或预先创建 `data/` 目录），应用会将配置与 WebView 数据保存在 `<exe_dir>/data/` 中随身携带。
 
 ### Linux 打包
@@ -318,7 +320,7 @@ bash scripts/package-linux.sh --portable             # 额外产出含 portable.
 bash scripts/package-linux.sh --bundles none --portable  # 仅构建便携 .tar.gz
 ```
 
-- 在 Ubuntu 24.04 / Fedora 40+ 上打包 `.AppImage` 时，脚本默认设置 `NO_STRIP=1`，规避新版 `strip` 与 `linuxdeploy` 的 `RELR` 兼容问题。
+- 在 Ubuntu 24.04 / Fedora 40+ 上打包 `.AppImage` 时，脚本默认设置 `NO_STRIP="true"`，规避新版 `strip` 与 `linuxdeploy` 的 `RELR` 兼容问题。
 - 在 Linux `arm64` 宿主机上，因 Google 官方 `platform-tools` 仅提供 `x86_64` `adb`，脚本会自动跳过内置资源并提示回退使用系统 `adb`。
 - **Android 真机 USB 权限排障**：若设备显示 `no permissions`，请安装 `android-sdk-platform-tools-common`（或配置 `udev` 规则）后重新插拔设备。
 - **NVIDIA + Wayland 黑屏/渲染异常排障**：使用 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 启动应用。

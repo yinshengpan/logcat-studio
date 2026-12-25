@@ -9,7 +9,6 @@ import {
   closeXlogWindow,
   onXlogOpenTarget,
   openLogFileInMain,
-  setWindowTheme,
   showMainWindow,
   takePendingXlogLaunch,
 } from "../../api/tauri";
@@ -84,10 +83,6 @@ export const XlogDecodeApp: React.FC = () => {
     document.documentElement.lang = resolvedLang === "zh" ? "zh-CN" : "en";
     document.title = `${t.xlogModalTitle} — Logcat Studio`;
   }, [resolvedTheme, resolvedLang, t.xlogModalTitle]);
-
-  useEffect(() => {
-    setWindowTheme(prefs.themeMode).catch(() => {});
-  }, [prefs.themeMode]);
 
   // 下一宏任务立即显窗（不依赖隐藏 WebView 容易被节流的双 rAF）
   useEffect(() => {

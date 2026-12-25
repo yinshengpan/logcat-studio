@@ -129,6 +129,33 @@ describe("sanitizeImportedConfig", () => {
       },
     });
     expect(resetOut.settings?.keymap).toEqual({});
+
+    // 互换快捷键或前项占用后项已清空的默认键位时，两遍校验均应完整接纳
+    const swappedOut = sanitizeImportedConfig({
+      settings: {
+        keymap: {
+          newTab: "Mod+W",
+          closePaneOrTab: "Mod+T",
+        },
+      },
+    });
+    expect(swappedOut.settings?.keymap).toEqual({
+      newTab: "Mod+W",
+      closePaneOrTab: "Mod+T",
+    });
+
+    const replacedOut = sanitizeImportedConfig({
+      settings: {
+        keymap: {
+          clearLogcat: "Mod+F",
+          findInPane: "",
+        },
+      },
+    });
+    expect(replacedOut.settings?.keymap).toEqual({
+      clearLogcat: "Mod+F",
+      findInPane: "",
+    });
   });
 
   it("sanitizes tray and dock mode settings with safe visibility invariants", () => {

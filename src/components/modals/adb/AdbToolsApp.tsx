@@ -14,7 +14,6 @@ import {
   onAdbToolsOpenTarget,
   onBugreportProgress,
   onDevicesChanged,
-  setWindowTheme,
   showMainWindow,
   takePendingAdbToolsLaunch,
 } from "../../../api/tauri";
@@ -114,10 +113,6 @@ export const AdbToolsApp: React.FC = () => {
     document.title = `${t.adbToolsModalTitle} — Logcat Studio`;
   }, [resolvedTheme, resolvedLang, t.adbToolsModalTitle]);
 
-  useEffect(() => {
-    setWindowTheme(prefs.themeMode).catch(() => {});
-  }, [prefs.themeMode]);
-
   // 下一宏任务立即显窗（不依赖隐藏 WebView 容易被节流的双 rAF）
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -200,32 +195,39 @@ export const AdbToolsApp: React.FC = () => {
     }
   }, []);
 
-  // 合并初始化设备列表与启动载荷（避免多设备冷启动先请求默认设备再切目标设备）
+  // 合并初始化设备列表与启动载荷（避免多设备冷启动先请求默认设备或被先到达的推送覆盖指定设备）
   useEffect(() => {
     let disposed = false;
+    let receivedPush = false;
+    let receivedHotLaunch = false;
     Promise.all([
       listConnectedDevices().catch(() => [] as DeviceInfo[]),
       takePendingAdbToolsLaunch().catch(() => null),
     ]).then(([list, payload]) => {
       if (disposed) return;
-      setDevices(list);
+      if (!receivedPush) {
+        setDevices(list);
+      }
       const online = list.filter((d) => !d.isOfflineFile && d.state === "device");
-      const preferred =
-        payload?.serial && online.some((d) => d.serial === payload.serial)
-          ? payload.serial
-          : online[0]?.serial ?? "";
-      setSelectedSerial((prev) => prev || preferred);
-      if (payload) {
-        if (isValidTabId(payload.tab)) setActiveTab(payload.tab);
-        if (payload.apkPath) {
-          setActiveTab("apps");
-          setPendingDroppedApk({ path: payload.apkPath, nonce: Date.now() });
+      if (!receivedHotLaunch) {
+        if (payload?.serial && !payload.serial.startsWith("offline://")) {
+          setSelectedSerial(payload.serial);
+        } else if (online[0]) {
+          setSelectedSerial((prev) => prev || online[0].serial);
+        }
+        if (payload) {
+          if (isValidTabId(payload.tab)) setActiveTab(payload.tab);
+          if (payload.apkPath) {
+            setActiveTab("apps");
+            setPendingDroppedApk({ path: payload.apkPath, nonce: Date.now() });
+          }
         }
       }
     });
 
     const unlistenDevP = onDevicesChanged((list) => {
       if (disposed) return;
+      receivedPush = true;
       setDevices(list);
       setSelectedSerial((prev) => {
         if (list.some((d) => d.serial === prev && d.state === "device")) return prev;
@@ -234,7 +236,9 @@ export const AdbToolsApp: React.FC = () => {
     });
 
     const unlistenLaunchP = onAdbToolsOpenTarget((payload) => {
-      if (!disposed) applyLaunchPayload(payload);
+      if (disposed) return;
+      receivedHotLaunch = true;
+      applyLaunchPayload(payload);
     });
 
     return () => {

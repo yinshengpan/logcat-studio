@@ -35,6 +35,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { BookOpen, CircleArrowUp, Database, FolderTree, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, Wrench, X } from "lucide-react";
 import {
   type BugreportProgressEvent,
+  type DeviceInfo,
   FoldRule,
   LogcatTab,
   PaneState,
@@ -296,6 +297,7 @@ export function App() {
     scrcpyStatus,
     activeScrcpySerials,
     refreshScrcpy,
+    registerOfflineDevice,
     handleRefreshDevices,
     handleSelectWifiDevice,
     handleRemoveOfflineDevice,
@@ -531,8 +533,9 @@ export function App() {
     onXlogOpenDecodedFile((filePath) => {
       if (disposed || !filePath) return;
       importLogcatFile(filePath)
-        .then(([, serial, filterHint]) => {
+        .then(([devInfo, serial, filterHint]) => {
           if (!disposed) {
+            registerOfflineDeviceRef.current(devInfo);
             createNewTabRef.current(serial, filterHint || "", undefined);
           }
         })
@@ -725,6 +728,11 @@ export function App() {
       return copy;
     });
     setPaneRecordings((prev) => {
+      const copy = { ...prev };
+      for (const pid of idsToRemove) delete copy[pid];
+      return copy;
+    });
+    setPaneStreamIssues((prev) => {
       const copy = { ...prev };
       for (const pid of idsToRemove) delete copy[pid];
       return copy;
@@ -1010,7 +1018,8 @@ export function App() {
     });
   }, []);
   const handleImportedFileDevice = useCallback(
-    (serial: string, filterHint?: string | null) => {
+    (serial: string, filterHint?: string | null, devInfo?: DeviceInfo) => {
+      if (devInfo) registerOfflineDeviceRef.current(devInfo);
       createNewTabRef.current(serial, filterHint || "", undefined);
     },
     []
@@ -1019,6 +1028,8 @@ export function App() {
   // 监听窗口文件拖放事件：仅挂载一次并通过 refs 访问最新回调，避免每次输入重绑与异步卸载泄漏
   const createNewTabRef = useRef(createNewTab);
   createNewTabRef.current = createNewTab;
+  const registerOfflineDeviceRef = useRef(registerOfflineDevice);
+  registerOfflineDeviceRef.current = registerOfflineDevice;
   const showAppToastRef = useRef(showAppToast);
   showAppToastRef.current = showAppToast;
   const closeAllModalsRef = useRef(handleCloseAllModals);
@@ -1121,8 +1132,9 @@ export function App() {
           for (const p of logcatPaths) {
             if (disposed) return;
             try {
-              const [, serial, filterHint] = await importLogcatFile(p);
+              const [devInfo, serial, filterHint] = await importLogcatFile(p);
               if (disposed) return;
+              registerOfflineDeviceRef.current(devInfo);
               createNewTabRef.current(serial, filterHint || "", undefined);
             } catch (e) {
               if (!disposed) {
@@ -1209,7 +1221,8 @@ export function App() {
   const handleOpenDeviceLogFile = useCallback(
     async (localPath: string) => {
       try {
-        const [, serial, filterHint] = await importLogcatFile(localPath);
+        const [devInfo, serial, filterHint] = await importLogcatFile(localPath);
+        registerOfflineDeviceRef.current(devInfo);
         createNewTab(serial, filterHint || "", undefined);
       } catch (e) {
         showAppToast(tRef.current.toastActionFailed(String(e)), 3500);

@@ -30,7 +30,6 @@ import {
   listConnectedDevices,
   onDevicesChanged,
   onStorageOpenTarget,
-  setWindowTheme,
   showMainWindow,
   storageExecSqliteSql,
   storageExportFile,
@@ -257,10 +256,6 @@ export const StorageInspectorApp: React.FC = () => {
     document.documentElement.lang = resolvedLang === "zh" ? "zh-CN" : "en";
     document.title = `${t.storageWindowTitle} — Logcat Studio`;
   }, [resolvedTheme, resolvedLang, t.storageWindowTitle]);
-
-  useEffect(() => {
-    setWindowTheme(prefs.themeMode).catch(() => {});
-  }, [prefs.themeMode]);
 
   // 立即在下一宏任务展示窗口（不依赖隐藏 WebView 容易被挂起的双 rAF），消除点击入口卡顿数秒问题
   useEffect(() => {
@@ -567,7 +562,15 @@ export const StorageInspectorApp: React.FC = () => {
 
   const handleLaunchPayload = useCallback(
     (launch: StorageWindowLaunch) => {
-      if (launch.serial) setSerial(launch.serial);
+      if (launch.serial) {
+        if (prevSerialRef.current !== launch.serial) {
+          prevSerialRef.current = launch.serial;
+          scanSeqRef.current += 1;
+          setCatalog(null);
+          setLoadingCatalog(false);
+        }
+        setSerial(launch.serial);
+      }
       if (launch.packageName) setPackageName(launch.packageName);
       if (launch.localPath) {
         const kind = launch.kind ?? inferKindFromPath(launch.localPath);

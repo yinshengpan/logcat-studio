@@ -104,18 +104,19 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
 
       - name: Install Rust targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ matrix.target }}
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: ${{ matrix.arch }}
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
@@ -163,7 +164,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
 
       - name: Install Rust
@@ -253,7 +254,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
 
       - name: Install Rust
@@ -374,6 +375,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
           TAG: ${{ needs.prepare.outputs.tag }}
           DRAFT_RELEASE: ${{ inputs.draft_release }}
         run: |
@@ -419,6 +421,7 @@ jobs:
           if view.returncode != 0:
               create_cmd = [
                   "release", "create", tag,
+                  "--target", os.environ["GITHUB_SHA"],
                   "--title", f"Logcat Studio {tag}",
                   "--generate-notes",
               ]

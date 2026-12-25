@@ -163,7 +163,11 @@ interface LogcatPaneProps {
   /** 清空最近使用的 Mapping 列表回调 */
   onClearRecentMappings?: () => void;
   /** 导入离线日志或文件后通知父组件注册虚拟设备并可选填充默认过滤条件 */
-  onImportedFileDevice: (serial: string, filterHint?: string | null) => void;
+  onImportedFileDevice: (
+    serial: string,
+    filterHint?: string | null,
+    device?: DeviceInfo
+  ) => void;
   /** 移除离线日志设备回调（负责同步复位所有引用该设备的窗格） */
   onRemoveOfflineDevice?: (serial: string) => Promise<void> | void;
   /** 手动刷新在线设备列表（用于未授权/离线横幅重试按钮） */
@@ -891,8 +895,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     }
     if (typeof picked !== "string") return;
     try {
-      const [, serial, filterHint] = await importLogcatFile(picked);
-      onImportedFileDevice(serial, filterHint);
+      const [devInfo, serial, filterHint] = await importLogcatFile(picked);
+      onImportedFileDevice(serial, filterHint, devInfo);
     } catch (e) {
       showPaneToast(t.toastActionFailed(`${t.errPrefixImport}: ${e}`));
     }

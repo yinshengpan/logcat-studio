@@ -140,10 +140,15 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
     setIsRetracing(false);
   }, [entry?.id]);
 
-  // 切换或重启日志流时清空分片组缓存，避免复用旧流残留结果
+  // 切换或重启日志流时清空分片组缓存与 Retrace 状态，避免新流相同数字 entry.id 串用旧还原堆栈
   useEffect(() => {
     chunkCacheRef.current.clear();
     setChunkState(null);
+    retraceSeqRef.current += 1;
+    setIsRetracing(false);
+    setRetracedText(null);
+    setRetraceEntryId(null);
+    setTab("auto");
   }, [streamKey]);
 
   const chunkHeader = useMemo(

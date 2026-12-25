@@ -438,6 +438,9 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   }, [scrollToIndexRequest, filteredCount]);
 
   /** 复制当前选中的多行日志（优先命中前端缓存，未缓存区间按需向后端拉取最多 5000 行） */
+  const getRowRef = useRef(getRow);
+  getRowRef.current = getRow;
+
   const copySelectedRows = useCallback(async () => {
     if (!selectedRange || !streamKey) return;
     const { start, end } = selectedRange;
@@ -446,7 +449,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
 
     let allCached = true;
     for (let idx = start; idx <= end; idx++) {
-      const r = getRow(idx) ?? cacheRef.current.get(idx);
+      const r = getRowRef.current(idx) ?? cacheRef.current.get(idx);
       if (!r) {
         allCached = false;
         break;
@@ -482,13 +485,17 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     if (!text) return;
     try {
       await copyText(text);
-      showToast(
-        truncated
-          ? t.toastCopiedLinesTruncated(visibleRows.length, count)
-          : t.toastCopiedLines(visibleRows.length)
-      );
+      if (mountedRef.current) {
+        showToast(
+          truncated
+            ? t.toastCopiedLinesTruncated(visibleRows.length, count)
+            : t.toastCopiedLines(visibleRows.length)
+        );
+      }
     } catch (e) {
-      showToast(t.toastActionFailed(String(e)));
+      if (mountedRef.current) {
+        showToast(t.toastActionFailed(String(e)));
+      }
     }
   }, [selectedRange, streamKey, paneId, formatting, t]);
 
@@ -650,7 +657,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         const items = virtualizer.getVirtualItems();
         // 取视口中部的日志时间戳作为同步锚点，比首行更贴合用户当前阅读焦点
         const midItem = items[Math.floor(items.length / 2)] || items[0];
-        const row = midItem ? getRow(midItem.index) : undefined;
+        const row = midItem ? getRowRef.current(midItem.index) : undefined;
         if (row) {
           lastSyncEmitRef.current = now;
           onTimelineAnchor(row.entry.timestampSec, row.entry.timestampNanos);
