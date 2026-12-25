@@ -129,23 +129,8 @@
 }
 
 /* ==========================================================================
-   16. Xlog 解密弹窗样式
+   16. Xlog 解密通用辅助样式（外壳已迁移至 storage.css 的统一 .tw-* 体系）
    ========================================================================== */
-.xlog-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.xlog-section-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  font-weight: 600;
-}
-
 .xlog-meta-row {
   display: flex;
   align-items: center;
@@ -155,28 +140,9 @@
   color: var(--text-secondary);
 }
 
-.xlog-manage-panel {
-  padding: 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-  background: var(--bg-toolbar);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .xlog-error-inline {
   font-size: 11.5px;
   color: var(--border-error);
-}
-
-.xlog-profile-list {
-  max-height: 140px;
-  overflow-y: auto;
-  border: 1px solid var(--border-subtle);
-  border-radius: 5px;
-  background: var(--bg-editor);
-  padding: 3px;
 }
 
 .xlog-progress-bar {
@@ -192,21 +158,6 @@
   transition: width 0.12s ease;
 }
 
-.xlog-result-card {
-  padding: 10px 12px;
-  border-radius: 6px;
-  border: 1px solid var(--border-subtle);
-  border-left: 3px solid var(--status-ok);
-  background: var(--bg-toolbar);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.xlog-result-card.has-error {
-  border-left-color: var(--border-error);
-}
-
 .xlog-error-list {
   user-select: text;
   max-height: 110px;
@@ -220,11 +171,6 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-}
-
-.xlog-app-select-wrap {
-  position: relative;
-  width: 100%;
 }
 
 .xlog-hint-banner {
@@ -265,12 +211,6 @@
   white-space: nowrap;
 }
 
-.xlog-form-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .xlog-key-counter {
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
@@ -287,28 +227,6 @@
 .xlog-key-counter.invalid {
   color: var(--border-error);
   font-weight: 600;
-}
-
-.xlog-modal-body {
-  min-height: 310px;
-  gap: 14px;
-}
-
-.xlog-portal-dropdown {
-  position: fixed;
-  z-index: 2500;
-  max-height: 240px;
-  overflow-y: auto;
-}
-
-.xlog-empty-card {
-  padding: 12px 14px;
-  border-radius: 6px;
-  border: 1px dashed var(--border-strong);
-  background: var(--bg-sidebar);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
 
@@ -1396,114 +1314,7 @@
   color: var(--text-muted);
 }
 
-/* ADB 工具箱独立窗口布局（与「应用存储检查器」一致） */
-.adb-tools-window {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  height: 100%;
-  background: var(--bg-window);
-  color: var(--text-primary);
-  overflow: hidden;
-}
-
-.adb-tools-topbar {
-  height: 40px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 12px;
-  background: var(--bg-toolbar);
-  border-bottom: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-}
-
-.adb-tools-topbar.is-mac {
-  padding-left: 78px;
-}
-
-.adb-tools-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-weight: 600;
-  font-size: 12.5px;
-  color: var(--text-primary);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.adb-tools-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  overflow: hidden;
-}
-
-.adb-tools-footer {
-  height: 28px;
-  display: flex;
-  align-items: center;
-  padding: 0 12px;
-  background: var(--bg-toolbar);
-  border-top: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-  overflow: hidden;
-}
-
-.adb-tools-window .adb-tools-app-list {
-  max-height: max(300px, calc(100vh - 300px));
-}
-
-/* Xlog 解密独立窗口布局（与「应用存储检查器」「ADB 工具箱」一致） */
-.xlog-window {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  height: 100%;
-  background: var(--bg-window);
-  color: var(--text-primary);
-  overflow: hidden;
-}
-
-.xlog-topbar {
-  height: 40px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 12px;
-  background: var(--bg-toolbar);
-  border-bottom: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-}
-
-.xlog-topbar.is-mac {
-  padding-left: 78px;
-}
-
-.xlog-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-weight: 600;
-  font-size: 12.5px;
-  color: var(--text-primary);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.xlog-window .xlog-modal-body {
-  flex: 1;
-  min-height: 0;
-  max-height: none;
-  overflow-y: auto;
-}
-
-/* ADB 工具箱通用容器 */
-.adb-tools-sidebar {
-  width: 156px;
-  min-width: 156px;
-}
+/* ADB 工具箱通用容器（外壳已迁移至 storage.css 的统一 .tw-* 体系） */
 
 .adb-tools-card {
   border: 1px solid var(--border-subtle);
@@ -1544,33 +1355,6 @@
   cursor: pointer;
 }
 
-.adb-tools-apps-layout {
-  display: grid;
-  grid-template-columns: minmax(220px, 1fr) minmax(290px, 1.2fr);
-  gap: 10px;
-  min-height: 310px;
-}
-
-@media (max-width: 760px) {
-  .adb-tools-apps-layout {
-    grid-template-columns: 1fr;
-  }
-}
-
-.adb-tools-apps-left,
-.adb-tools-apps-right {
-  min-width: 0;
-}
-
-.adb-tools-app-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 300px;
-  overflow-y: auto;
-  padding-right: 2px;
-}
-
 .adb-tools-app-item {
   display: flex;
   align-items: center;
@@ -1592,8 +1376,9 @@
 }
 
 .adb-tools-app-item.active {
-  background: var(--accent-soft);
-  border-color: var(--accent);
+  background: var(--bg-nav-active);
+  border-color: transparent;
+  font-weight: 600;
 }
 
 .adb-tools-app-pkg {
@@ -1638,15 +1423,6 @@
   background: color-mix(in srgb, var(--status-ok) 16%, transparent);
   color: var(--status-ok);
   font-weight: 600;
-}
-
-.adb-tools-selected-pkg {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .adb-tools-kv-grid {
@@ -2263,17 +2039,6 @@
   white-space: nowrap;
 }
 
-.adb-tools-bugreport-error {
-  user-select: text;
-  font-size: 11.5px;
-  color: var(--error-text);
-  background: var(--error-surface);
-  border: 1px solid var(--border-error);
-  border-radius: 5px;
-  padding: 7px 9px;
-  word-break: break-word;
-}
-
 .adb-tools-running-dot {
   position: absolute;
   top: 3px;
@@ -2283,13 +2048,4 @@
   border-radius: 50%;
   background: var(--accent);
   pointer-events: none;
-}
-
-.adb-tools-nav-dot {
-  margin-left: auto;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex-shrink: 0;
 }
