@@ -56,7 +56,8 @@ import {
   recordRecentMappingPath,
   saveRecentMappingPaths,
 } from "./utils/mappingHistory";
-import { resolveKeymap, withShortcutTooltip } from "./utils/keymap";
+import { formatShortcutForTooltip, resolveKeymap, withShortcutTooltip } from "./utils/keymap";
+import { extractSinglePackageFromQuery } from "./utils/querySyntax";
 import type { SettingsSectionId } from "./components/modals/SettingsModal";
 import { ConfirmModal } from "./components/modals/ConfirmModal";
 import { checkForUpdate, GITHUB_REPO_URL, type UpdateCheckResult } from "./utils/updateCheck";
@@ -706,6 +707,8 @@ export function App() {
         onFocus: () => void;
         onUpdatePane: (patch: Partial<PaneState>) => void;
         onClosePane: () => void;
+        onSplitHorizontal: () => void;
+        onSplitVertical: () => void;
         onOpenModifyViews: () => void;
         onEmitTimelineAnchor: (timestampSec: number, timestampNanos: number) => void;
       }
@@ -783,7 +786,10 @@ export function App() {
     const offlineSet = new Set(
       devices.filter((d) => d.isOfflineFile).map((d) => d.serial)
     );
-    const fallbackSerial = devices.find((d) => !d.isOfflineFile)?.serial ?? "";
+    const fallbackSerial =
+      devices.find((d) => !d.isOfflineFile && d.state === "device")?.serial ??
+      devices.find((d) => !d.isOfflineFile)?.serial ??
+      "";
     const restoredPanes: Record<string, PaneState> = {};
     for (const [id, p] of Object.entries(entry.panes)) {
       const staleOffline =
@@ -862,24 +868,42 @@ export function App() {
     [tabs, cleanupRemovedPanes]
   );
 
-  /** 关闭除指定标签页外的所有其他标签页，并释放其关联窗格资源 */
+  /** 关闭除指定标签页外的所有其他标签页，压入撤销栈并释放其关联窗格资源 */
   const closeOtherTabs = useCallback(
     (keepTabId: string) => {
-      const removed = tabs.filter((t) => t.id !== keepTabId);
-      if (removed.length === 0) return;
-      cleanupRemovedPanes(removed.flatMap((t) => collectPaneIds(t.root)));
+      const removedWithIdx = tabs
+        .map((tab, index) => ({ tab, index }))
+        .filter(({ tab }) => tab.id !== keepTabId);
+      if (removedWithIdx.length === 0) return;
+      const savedEntries = removedWithIdx.map(({ tab, index }) => {
+        const savedPanes: Record<string, PaneState> = {};
+        for (const pid of collectPaneIds(tab.root)) {
+          if (panes[pid]) savedPanes[pid] = { ...panes[pid] };
+        }
+        return { tab, panes: savedPanes, index };
+      });
+      closedTabsRef.current = [...closedTabsRef.current, ...savedEntries].slice(-10);
+      cleanupRemovedPanes(removedWithIdx.flatMap(({ tab }) => collectPaneIds(tab.root)));
       setTabs(tabs.filter((t) => t.id === keepTabId));
       setActiveTabId(keepTabId);
     },
-    [tabs, cleanupRemovedPanes]
+    [tabs, panes, cleanupRemovedPanes]
   );
 
-  /** 关闭指定标签页右侧的所有标签页 */
+  /** 关闭指定标签页右侧的所有标签页并压入撤销栈 */
   const closeTabsToRight = useCallback(
     (tabId: string) => {
       const idx = tabs.findIndex((t) => t.id === tabId);
       if (idx === -1 || idx === tabs.length - 1) return;
       const removed = tabs.slice(idx + 1);
+      const savedEntries = removed.map((tab, offset) => {
+        const savedPanes: Record<string, PaneState> = {};
+        for (const pid of collectPaneIds(tab.root)) {
+          if (panes[pid]) savedPanes[pid] = { ...panes[pid] };
+        }
+        return { tab, panes: savedPanes, index: idx + 1 + offset };
+      });
+      closedTabsRef.current = [...closedTabsRef.current, ...savedEntries].slice(-10);
       cleanupRemovedPanes(removed.flatMap((t) => collectPaneIds(t.root)));
       const kept = tabs.slice(0, idx + 1);
       setTabs(kept);
@@ -887,7 +911,7 @@ export function App() {
         setActiveTabId(kept[kept.length - 1].id);
       }
     },
-    [tabs, activeTabId, cleanupRemovedPanes]
+    [tabs, panes, activeTabId, cleanupRemovedPanes]
   );
 
   /** 复制指定标签页（继承首窗格设备与查询条件） */
@@ -971,8 +995,8 @@ export function App() {
     (nextPath: string) => {
       const cleaned = nextPath.trim();
       mappingActionToastRef.current = true;
+      setMappingReloadTick((n) => n + 1);
       if (cleaned && cleaned === settings.mappingPath) {
-        setMappingReloadTick((n) => n + 1);
         return;
       }
       setSettings((s) => ({ ...s, mappingPath: cleaned }));
@@ -1131,17 +1155,11 @@ export function App() {
               : "sqlite";
             openStorageWindow({
               localPath: first,
+              localPaths: storagePaths,
               kind,
             }).catch((e) => {
               showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
             });
-            if (storagePaths.length > 1) {
-              const firstName = first.split(/[\\/]/).pop() || first;
-              showAppToastRef.current(
-                tRef.current.toastMultiStorageDropped(firstName, storagePaths.length),
-                3500
-              );
-            }
           }
           if (apkPaths.length > 0) {
             const curSerial = activePaneSerialRef.current;
@@ -1368,9 +1386,10 @@ export function App() {
   const paneActionsRef = useRef<{
     activeTabId: string;
     closeSplitPane: typeof closeSplitPane;
+    splitPane: typeof splitPane;
     updatePane: typeof updatePane;
-  }>({ activeTabId: activeTab?.id || "", closeSplitPane, updatePane });
-  paneActionsRef.current = { activeTabId: activeTab?.id || "", closeSplitPane, updatePane };
+  }>({ activeTabId: activeTab?.id || "", closeSplitPane, splitPane, updatePane });
+  paneActionsRef.current = { activeTabId: activeTab?.id || "", closeSplitPane, splitPane, updatePane };
   const getPaneCallbacks = useCallback((paneId: string) => {
     let entry = paneCallbacksCacheRef.current.get(paneId);
     if (!entry) {
@@ -1385,6 +1404,10 @@ export function App() {
         },
         onUpdatePane: (patch) => paneActionsRef.current.updatePane(paneId, patch),
         onClosePane: () => paneActionsRef.current.closeSplitPane(paneActionsRef.current.activeTabId, paneId),
+        onSplitHorizontal: () =>
+          paneActionsRef.current.splitPane(paneActionsRef.current.activeTabId, paneId, "horizontal"),
+        onSplitVertical: () =>
+          paneActionsRef.current.splitPane(paneActionsRef.current.activeTabId, paneId, "vertical"),
         onOpenModifyViews: () => setModifyViewsPaneId(paneId),
         onEmitTimelineAnchor: (timestampSec, timestampNanos) =>
           setTimelineSyncTarget({
@@ -1662,8 +1685,15 @@ export function App() {
             aria-label={t.storageBtnTitle}
             onClick={() => {
               const s = activePane?.deviceSerial;
+              const liveSerial = s && !s.startsWith("offline://") ? s : undefined;
+              const detectedPkg =
+                liveSerial && activePane
+                  ? extractSinglePackageFromQuery(activePane.query, aliases)
+                  : null;
               openStorageWindow(
-                s && !s.startsWith("offline://") ? { serial: s } : undefined
+                liveSerial
+                  ? { serial: liveSerial, ...(detectedPkg ? { packageName: detectedPkg } : {}) }
+                  : undefined
               ).catch((e) => {
                 showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
               });
@@ -1811,6 +1841,8 @@ export function App() {
                     onFocus={pcb.onFocus}
                     onUpdatePane={pcb.onUpdatePane}
                     onClosePane={pcb.onClosePane}
+                    onSplitHorizontal={pcb.onSplitHorizontal}
+                    onSplitVertical={pcb.onSplitVertical}
                     onOpenModifyViews={pcb.onOpenModifyViews}
                     onOpenAliasesModal={handleOpenAliasesModal}
                     onOpenWifiModal={handleOpenWifiModal}
@@ -1823,6 +1855,7 @@ export function App() {
                     onBindPackageToAlias={handleBindPackageToAlias}
                     onAddFoldRule={handleAddFoldRule}
                     mappingInfo={mappingInfo}
+                    mappingReloadTick={mappingReloadTick}
                     recentMappings={recentMappings}
                     onChangeMappingPath={handleChangeMappingPath}
                     onReloadMapping={handleReloadMapping}
@@ -2084,6 +2117,10 @@ export function App() {
             t={t}
             jsonText={retraceModalText}
             title={t.retraceModalTitle}
+            enableStackLinks
+            externalEditorCmd={settings.externalEditorCmd}
+            projectRoot={settings.projectRoot || ""}
+            onToast={showAppToast}
             onClose={handleCloseRetrace}
           />
         )}
@@ -2158,6 +2195,39 @@ export function App() {
               }}
             >
               {t.tabCtxDuplicate}
+            </div>
+            <div role="separator" className="popup-divider" />
+            <div
+              role="menuitem"
+              tabIndex={-1}
+              className="popup-item"
+              onClick={() => {
+                splitPane(targetTab.id, targetTab.activePaneId, "horizontal");
+                setTabCtxMenu(null);
+              }}
+            >
+              <span>{t.tabCtxSplitRight}</span>
+              {formatShortcutForTooltip(resolvedKeymap.splitRight, IS_MAC) && (
+                <span className="popup-shortcut">
+                  {formatShortcutForTooltip(resolvedKeymap.splitRight, IS_MAC)}
+                </span>
+              )}
+            </div>
+            <div
+              role="menuitem"
+              tabIndex={-1}
+              className="popup-item"
+              onClick={() => {
+                splitPane(targetTab.id, targetTab.activePaneId, "vertical");
+                setTabCtxMenu(null);
+              }}
+            >
+              <span>{t.tabCtxSplitDown}</span>
+              {formatShortcutForTooltip(resolvedKeymap.splitDown, IS_MAC) && (
+                <span className="popup-shortcut">
+                  {formatShortcutForTooltip(resolvedKeymap.splitDown, IS_MAC)}
+                </span>
+              )}
             </div>
             <div role="separator" className="popup-divider" />
             <div

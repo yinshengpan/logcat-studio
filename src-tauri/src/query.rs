@@ -136,12 +136,37 @@ pub enum IsKind {
     Firebase,
 }
 
-/// 抽象语法树中的叶子过滤谓词节点。
+/// `from:` / `to:` 时间边界表示：区分绝对 Unix 秒与无日期的纯当日时间（`HH:MM:SS`）。
+/// 纯时间边界在求值时优先锚定到日志流最新有效条目的本地日期（无有效时间戳时回退宿主机今日），
+/// 确保导入历史日期离线文件时 `from:14:20:00` 准确生效。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeBound {
+    /// 绝对 Unix 时间戳（秒）
+    Absolute(i64),
+    /// 不含日期的当日时间（本地时区）
+    TimeOfDay(chrono::NaiveTime),
+}
+
+impl TimeBound {
+    /// 按给定基准日期（缺失时回退本机今日）解析为 Unix 秒时间戳。
+    fn resolve_sec(self, anchor_date: Option<chrono::NaiveDate>) -> i64 {
+        match self {
+            Self::Absolute(sec) => sec,
+            Self::TimeOfDay(nt) => {
+                let date = anchor_date.unwrap_or_else(|| chrono::Local::now().date_naive());
+                let ndt = chrono::NaiveDateTime::new(date, nt);
+                crate::parser::local_naive_to_timestamp(ndt)
+            }
+        }
+    }
+}
+
+/// 叶子过滤谓词定义。
 #[derive(Debug, Clone)]
 pub enum Predicate {
-    /// 恒真占位谓词（如空值输入中 `tag:` 或纯元信息 `name:`）
+    /// 恒真谓词（用于空查询或仅包含 `name:` 修饰符的查询）
     True,
-    /// 针对日志指定字段的文本/正则匹配
+    /// 按字段匹配（Tag / Message / Line / Package / Process / Buffer）
     Field {
         key: FilterKey,
         matcher: Matcher,
@@ -157,13 +182,13 @@ pub enum Predicate {
     Age {
         max_age_secs: i64,
     },
-    /// 绝对时间下界过滤（`from:HH:MM:SS` / `from:YYYY-MM-DD_HH:MM:SS` / Unix 秒）
+    /// 时间下界过滤（`from:HH:MM:SS[.mmm]` / `from:YYYY-MM-DD_HH:MM:SS[.mmm]` / Unix 秒）
     FromTime {
-        min_sec: i64,
+        bound: TimeBound,
     },
-    /// 绝对时间上界过滤（`to:HH:MM:SS` / `to:YYYY-MM-DD_HH:MM:SS` / Unix 秒）
+    /// 时间上界过滤（`to:HH:MM:SS[.mmm]` / `to:YYYY-MM-DD_HH:MM:SS[.mmm]` / Unix 秒）
     ToTime {
-        max_sec: i64,
+        bound: TimeBound,
     },
     /// 语义特征快捷过滤（`is:crash` 等）
     Is(IsKind),
@@ -198,6 +223,8 @@ pub struct CompiledQuery {
     pub has_age_filter: bool,
     /// 查询中是否包含被取反的 `age:`（如 `-age:5m`），随时间推移会有新日志进入匹配范围
     pub has_negated_age: bool,
+    /// 查询中是否包含无日期的纯时间边界（如 `from:14:20:00`），用于在求值前推导流锚定基准日期
+    pub has_time_of_day_filter: bool,
 }
 
 /// 词法分析器产出的 Token 类型。
@@ -622,12 +649,12 @@ impl Parser {
                 Predicate::Age { max_age_secs: secs }
             }
             FilterKey::From => {
-                let sec = parse_time_bound_sec(&value)?;
-                Predicate::FromTime { min_sec: sec }
+                let bound = parse_time_bound(&value)?;
+                Predicate::FromTime { bound }
             }
             FilterKey::To => {
-                let sec = parse_time_bound_sec(&value)?;
-                Predicate::ToTime { max_sec: sec }
+                let bound = parse_time_bound(&value)?;
+                Predicate::ToTime { bound }
             }
             FilterKey::Is => {
                 let kind = match value.to_ascii_lowercase().as_str() {
@@ -674,24 +701,34 @@ impl Parser {
     }
 }
 
-/// 解析 `from:` / `to:` 绝对时间边界，兼容 Unix 秒、`HH:MM:SS`、`YYYY-MM-DD_HH:MM:SS`、`YYYY-MM-DDTHH:MM:SS`。
-fn parse_time_bound_sec(raw: &str) -> Result<i64, String> {
-    use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime};
+/// 剥离时间字符串末尾可选的小数秒部分（如 `.123`、`.123456`），仅保留精确到秒的前缀。
+fn strip_optional_fractional_secs(s: &str) -> &str {
+    if let Some((head, frac)) = s.rsplit_once('.')
+        && !frac.is_empty()
+        && frac.chars().all(|c| c.is_ascii_digit())
+    {
+        return head;
+    }
+    s
+}
+
+/// 解析 `from:` / `to:` 时间边界，兼容 Unix 秒、`HH:MM:SS[.mmm]`、`YYYY-MM-DD_HH:MM:SS[.mmm]`、`YYYY-MM-DDTHH:MM:SS[.mmm]`。
+fn parse_time_bound(raw: &str) -> Result<TimeBound, String> {
+    use chrono::{NaiveDateTime, NaiveTime};
     let t = raw.trim();
     if let Ok(unix) = t.parse::<i64>() {
-        return Ok(unix);
+        return Ok(TimeBound::Absolute(unix));
     }
     let normalized = t.replace(['T', '_'], " ");
-    if let Ok(ndt) = NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%d %H:%M:%S") {
-        return Ok(crate::parser::local_naive_to_timestamp(ndt));
+    let without_frac = strip_optional_fractional_secs(&normalized);
+    if let Ok(ndt) = NaiveDateTime::parse_from_str(without_frac, "%Y-%m-%d %H:%M:%S") {
+        return Ok(TimeBound::Absolute(crate::parser::local_naive_to_timestamp(ndt)));
     }
-    if let Ok(nt) = NaiveTime::parse_from_str(&normalized, "%H:%M:%S") {
-        let today: NaiveDate = Local::now().date_naive();
-        let ndt = NaiveDateTime::new(today, nt);
-        return Ok(crate::parser::local_naive_to_timestamp(ndt));
+    if let Ok(nt) = NaiveTime::parse_from_str(without_frac, "%H:%M:%S") {
+        return Ok(TimeBound::TimeOfDay(nt));
     }
     Err(format!(
-        "Invalid time '{raw}' (expected unix seconds, HH:MM:SS, or YYYY-MM-DD_HH:MM:SS)"
+        "Invalid time '{raw}' (expected unix seconds, HH:MM:SS[.mmm], or YYYY-MM-DD_HH:MM:SS[.mmm])"
     ))
 }
 
@@ -735,6 +772,7 @@ pub fn compile_query(query: &str, case_sensitive: bool) -> Result<CompiledQuery,
             name: None,
             has_age_filter: false,
             has_negated_age: false,
+            has_time_of_day_filter: false,
         });
     }
     let tokens = tokenize(trimmed)?;
@@ -745,6 +783,7 @@ pub fn compile_query(query: &str, case_sensitive: bool) -> Result<CompiledQuery,
             name: None,
             has_age_filter: false,
             has_negated_age: false,
+            has_time_of_day_filter: false,
         });
     }
     let mut parser = Parser {
@@ -758,46 +797,74 @@ pub fn compile_query(query: &str, case_sensitive: bool) -> Result<CompiledQuery,
     if parser.peek().is_some() {
         return Err("Unexpected trailing token in query".to_string());
     }
-    let (has_age_filter, has_negated_age) = inspect_age_expr(&expr, false);
+    let (has_age_filter, has_negated_age, has_time_of_day_filter) = inspect_expr_flags(&expr, false);
     Ok(CompiledQuery {
         expr,
         case_sensitive,
         name: parser.query_name,
         has_age_filter,
         has_negated_age,
+        has_time_of_day_filter,
     })
 }
 
-/// 递归检查 AST 中是否包含 `age:` 条件及是否处于奇数次取反作用域下（`has_age_filter`, `has_negated_age`）。
+/// 递归检查 AST 中是否包含 `age:`、取反 `age:` 以及纯 `TimeOfDay` 边界。
 /// 传入 `negated` 追踪取反奇偶性，用于上层会话判断是否需要在时间推进时重新扫描早期日志。
-fn inspect_age_expr(expr: &Expr, negated: bool) -> (bool, bool) {
+fn inspect_expr_flags(expr: &Expr, negated: bool) -> (bool, bool, bool) {
     match expr {
-        Expr::True => (false, false),
-        Expr::Not(inner) => inspect_age_expr(inner, !negated),
+        Expr::True => (false, false, false),
+        Expr::Not(inner) => inspect_expr_flags(inner, !negated),
         Expr::And(items) | Expr::Or(items) => {
             let mut has_age = false;
             let mut has_neg = false;
+            let mut has_tod = false;
             for item in items {
-                let (h, n) = inspect_age_expr(item, negated);
+                let (h, n, t) = inspect_expr_flags(item, negated);
                 has_age |= h;
                 has_neg |= n;
+                has_tod |= t;
             }
-            (has_age, has_neg)
+            (has_age, has_neg, has_tod)
         }
-        Expr::Atom(Predicate::Age { .. }) => (true, negated),
-        Expr::Atom(_) => (false, false),
+        Expr::Atom(Predicate::Age { .. }) => (true, negated, false),
+        Expr::Atom(Predicate::FromTime {
+            bound: TimeBound::TimeOfDay(_),
+        })
+        | Expr::Atom(Predicate::ToTime {
+            bound: TimeBound::TimeOfDay(_),
+        }) => (false, false, true),
+        Expr::Atom(_) => (false, false, false),
     }
 }
 
 impl CompiledQuery {
-    /// 判断单条 `LogEntry` 在给定包名别名表 `aliases` 和当前参考时间戳 `now_sec` 下是否命中查询。
+    /// 判断单条 `LogEntry` 在给定包名别名表 `aliases` 和当前参考时间戳 `now_sec` 下是否命中查询（不指定日期锚点，供单测使用）。
+    #[cfg(test)]
     pub fn matches(
         &self,
         entry: &LogEntry,
         aliases: &PackageAliasMap,
         now_sec: i64,
     ) -> bool {
-        eval_expr(&self.expr, entry, aliases, self.case_sensitive, now_sec)
+        self.matches_with_anchor(entry, aliases, now_sec, None)
+    }
+
+    /// 判断单条 `LogEntry` 是否命中查询，支持传入纯 `HH:MM:SS` 时间边界的锚定基准本地日期 `anchor_date`。
+    pub fn matches_with_anchor(
+        &self,
+        entry: &LogEntry,
+        aliases: &PackageAliasMap,
+        now_sec: i64,
+        anchor_date: Option<chrono::NaiveDate>,
+    ) -> bool {
+        eval_expr(
+            &self.expr,
+            entry,
+            aliases,
+            self.case_sensitive,
+            now_sec,
+            anchor_date,
+        )
     }
 }
 
@@ -808,17 +875,18 @@ fn eval_expr(
     aliases: &PackageAliasMap,
     case_sensitive: bool,
     now_sec: i64,
+    anchor_date: Option<chrono::NaiveDate>,
 ) -> bool {
     match expr {
         Expr::True => true,
-        Expr::Not(inner) => !eval_expr(inner, entry, aliases, case_sensitive, now_sec),
+        Expr::Not(inner) => !eval_expr(inner, entry, aliases, case_sensitive, now_sec, anchor_date),
         Expr::And(items) => items
             .iter()
-            .all(|e| eval_expr(e, entry, aliases, case_sensitive, now_sec)),
+            .all(|e| eval_expr(e, entry, aliases, case_sensitive, now_sec, anchor_date)),
         Expr::Or(items) => items
             .iter()
-            .any(|e| eval_expr(e, entry, aliases, case_sensitive, now_sec)),
-        Expr::Atom(pred) => eval_pred(pred, entry, aliases, case_sensitive, now_sec),
+            .any(|e| eval_expr(e, entry, aliases, case_sensitive, now_sec, anchor_date)),
+        Expr::Atom(pred) => eval_pred(pred, entry, aliases, case_sensitive, now_sec, anchor_date),
     }
 }
 
@@ -829,6 +897,7 @@ fn eval_pred(
     aliases: &PackageAliasMap,
     case_sensitive: bool,
     now_sec: i64,
+    anchor_date: Option<chrono::NaiveDate>,
 ) -> bool {
     match pred {
         Predicate::True => true,
@@ -844,8 +913,8 @@ fn eval_pred(
             }
         }
         Predicate::Age { max_age_secs } => entry.timestamp_sec >= now_sec.saturating_sub(*max_age_secs),
-        Predicate::FromTime { min_sec } => entry.timestamp_sec >= *min_sec,
-        Predicate::ToTime { max_sec } => entry.timestamp_sec <= *max_sec,
+        Predicate::FromTime { bound } => entry.timestamp_sec >= bound.resolve_sec(anchor_date),
+        Predicate::ToTime { bound } => entry.timestamp_sec <= bound.resolve_sec(anchor_date),
         Predicate::Pid(p) => entry.pid == *p,
         Predicate::Tid(t) => entry.tid == *t,
         Predicate::Is(kind) => match kind {
@@ -872,7 +941,13 @@ fn eval_pred(
             mode,
         } => match key {
             FilterKey::Tag => matcher.matches(&entry.tag, case_sensitive),
-            FilterKey::Message | FilterKey::Line => matcher.matches(&entry.message, case_sensitive),
+            FilterKey::Message => matcher.matches(&entry.message, case_sensitive),
+            FilterKey::Line => {
+                matcher.matches(&entry.message, case_sensitive)
+                    || matcher.matches(&entry.tag, case_sensitive)
+                    || matcher.matches(&entry.package_name, case_sensitive)
+                    || matcher.matches(&entry.process_name, case_sensitive)
+            }
             FilterKey::Process => matcher.matches(&entry.process_name, case_sensitive),
             FilterKey::Package => {
                 // 在非正则模式下，优先检查查询值是否命中已配置的包名别名（如 `mine`、`eu`、`us`）
@@ -1239,5 +1314,35 @@ mod tests {
         let q_double_slash = compile_query("//", false).unwrap();
         assert!(q_double_slash.matches(&e_comment, &aliases, 0));
         assert!(!q_double_slash.matches(&e_path, &aliases, 0));
+    }
+
+    #[test]
+    fn test_line_matches_full_fields_and_time_bounds_support_ms_and_anchor_date() {
+        let aliases = PackageAliasMap::new();
+        let mut e = sample_entry("PaymentTag", "com.acme.pay", LogLevel::Info, "order created");
+        // 锚定历史日期 2024-06-15 14:20:05 本地时间
+        let hist_date = chrono::NaiveDate::from_ymd_opt(2024, 6, 15).unwrap();
+        let hist_ts = crate::parser::local_naive_to_timestamp(
+            hist_date.and_hms_opt(14, 20, 5).unwrap(),
+        );
+        e.timestamp_sec = hist_ts;
+
+        // line: 检索整行（含 tag / package / process / message），而 message: 仅检索正文
+        let q_line_tag = compile_query("line:PaymentTag", false).unwrap();
+        let q_line_pkg = compile_query("line:com.acme.pay", false).unwrap();
+        let q_msg_tag = compile_query("message:PaymentTag", false).unwrap();
+        assert!(q_line_tag.matches(&e, &aliases, 0));
+        assert!(q_line_pkg.matches(&e, &aliases, 0));
+        assert!(!q_msg_tag.matches(&e, &aliases, 0));
+
+        // from:/to: 兼容毫秒后缀，且纯 HH:MM:SS.mmm 支持按离线历史日期锚定
+        let q_ms_abs = compile_query(r#"from:"2024-06-15 14:20:05.128" to:"2024-06-15 14:20:06.999""#, false).unwrap();
+        assert!(q_ms_abs.matches(&e, &aliases, 0));
+
+        let q_tod = compile_query("from:14:20:00.500 to:14:21:00.000", false).unwrap();
+        assert!(q_tod.has_time_of_day_filter);
+        assert!(q_tod.matches_with_anchor(&e, &aliases, 0, Some(hist_date)));
+        let other_date = chrono::NaiveDate::from_ymd_opt(2024, 6, 16).unwrap();
+        assert!(!q_tod.matches_with_anchor(&e, &aliases, 0, Some(other_date)));
     }
 }

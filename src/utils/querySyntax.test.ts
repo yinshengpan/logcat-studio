@@ -5,12 +5,16 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  appendAndCondition,
   applyQuickLevelQuery,
   computeAutocomplete,
   detectActiveQuickLevel,
   extractConnectedWifiSerial,
+  extractSinglePackageFromQuery,
   quoteQueryValue,
   setPackageFilterQuery,
+  setPidFilterQuery,
+  setTimeBoundsQuery,
   togglePackageAliasQuery,
   tokenizeQueryForHighlight,
 } from "./querySyntax";
@@ -166,5 +170,67 @@ describe("querySyntax: quick levels and Wi-Fi serial", () => {
     expect(togglePackageAliasQuery("(package:mine)", "mine")).toBe("");
     expect(togglePackageAliasQuery("package:a | level:error", "us")).toBe("package:us level:error");
     expect(togglePackageAliasQuery("package:mine&tag:Foo", "mine")).toBe("tag:Foo");
+  });
+
+  it("sorts tag/package/process autocomplete prefix matches first and quotes process names", () => {
+    const tagItems = computeAutocomplete(
+      "tag:Main",
+      8,
+      { tags: ["AbcMain", "MainActivity", "MyMainView", "Main"], packages: [], processes: [] },
+      { mine: [] }
+    );
+    expect(tagItems.map((i) => i.label)).toEqual(["Main", "MainActivity", "AbcMain", "MyMainView"]);
+
+    const procItems = computeAutocomplete(
+      "process:com",
+      11,
+      { tags: [], packages: [], processes: ["x.com.app", "com.demo app"] },
+      { mine: [] }
+    );
+    expect(procItems[0].label).toBe("com.demo app");
+    expect(procItems[0].insertText).toBe('"com.demo app"');
+
+    const aliasItems = computeAutocomplete(
+      "package:m",
+      9,
+      { tags: [], packages: ["com.my.app"], processes: [] },
+      { mine: [] }
+    );
+    expect(aliasItems[0].isUnconfiguredAlias).toBe(true);
+  });
+
+  it("safely appends AND conditions, replaces PID, and updates time bounds", () => {
+    expect(appendAndCondition("package:mine | level:error", "-tag=:Noise")).toBe(
+      "(package:mine | level:error) -tag=:Noise"
+    );
+    expect(appendAndCondition('message:"a | b" tag:Foo', "-tag=:Noise")).toBe(
+      'message:"a | b" tag:Foo -tag=:Noise'
+    );
+    expect(appendAndCondition("(a | b) tag:Foo", "-tag=:Noise")).toBe(
+      "(a | b) tag:Foo -tag=:Noise"
+    );
+
+    expect(setPidFilterQuery("package:mine pid:100 tag:Net", 200)).toBe(
+      "package:mine tag:Net pid:200"
+    );
+    expect(setPidFilterQuery("package:mine pid:100", null)).toBe("package:mine");
+
+    expect(
+      setTimeBoundsQuery("from:12:00:00 to:12:05:00 tag:Net", { from: "12:01:00" })
+    ).toBe("to:12:05:00 tag:Net from:12:01:00");
+    expect(
+      setTimeBoundsQuery("package:mine | level:error", {
+        from: "2026-12-19_12:00:00",
+        to: "2026-12-19_12:00:10",
+      })
+    ).toBe("(package:mine | level:error) from:2026-12-19_12:00:00 to:2026-12-19_12:00:10");
+
+    expect(extractSinglePackageFromQuery("package:com.acme.demo level:error", { mine: [] })).toBe(
+      "com.acme.demo"
+    );
+    expect(extractSinglePackageFromQuery("package:mine", { mine: ["com.acme.mine"] })).toBe(
+      "com.acme.mine"
+    );
+    expect(extractSinglePackageFromQuery("package:mine", { mine: ["com.a", "com.b"] })).toBeNull();
   });
 });

@@ -30,6 +30,9 @@ pub struct StorageWindowLaunch {
     pub package_name: Option<String>,
     pub remote_path: Option<String>,
     pub local_path: Option<String>,
+    /// 可选：批量拖入的多个本地存储文件路径（全部注册到侧边栏并自动打开首个文件）
+    #[serde(default)]
+    pub local_paths: Option<Vec<String>>,
     pub kind: Option<StorageKind>,
 }
 

@@ -674,38 +674,46 @@ pub async fn cleanup_screen_records_async(state: &AppState) {
             locked.push((serial, child, pid, orig, remote_path));
         }
     }
-    let _ = tokio::task::spawn_blocking(move || {
-        let mut had_active_child = false;
-        let mut remote_cleanups = Vec::new();
-        for (serial, child_opt, pid, orig_opt, remote_path) in locked {
+    // 多台设备并发执行录屏终止、show_touches 还原与远端临时文件清理，适配 RunEvent::Exit 1200ms 退出预算
+    let mut join_set = tokio::task::JoinSet::new();
+    for (serial, child_opt, pid, orig_opt, remote_path) in locked {
+        let adb_clone = adb.clone();
+        join_set.spawn_blocking(move || {
+            let mut had_active_child = false;
             if let Some(mut child) = child_opt {
                 had_active_child = true;
-                if let Some(ref adb_path) = adb {
+                if let Some(ref adb_path) = adb_clone {
                     let sig_cmd = build_sigint_shell_cmd(pid);
                     let _ = run_adb_sync(adb_path, &["-s", &serial, "shell", &sig_cmd]);
                 }
                 let _ = child.start_kill();
             }
             if let Some(orig) = orig_opt
-                && let Some(ref adb_path) = adb
+                && let Some(ref adb_path) = adb_clone
             {
                 let _ = run_adb_sync(
                     adb_path,
-                    &["-s", &serial, "shell", "settings", "put", "system", "show_touches", &orig],
+                    &[
+                        "-s",
+                        &serial,
+                        "shell",
+                        "settings",
+                        "put",
+                        "system",
+                        "show_touches",
+                        &orig,
+                    ],
                 );
             }
-            remote_cleanups.push((serial, remote_path));
-        }
-        if let Some(ref adb_path) = adb {
-            if had_active_child {
-                std::thread::sleep(Duration::from_millis(300));
-            }
-            for (serial, remote_path) in remote_cleanups {
+            if let Some(ref adb_path) = adb_clone {
+                if had_active_child {
+                    std::thread::sleep(Duration::from_millis(300));
+                }
                 let _ = run_adb_sync(adb_path, &["-s", &serial, "shell", "rm", "-f", &remote_path]);
             }
-        }
-    })
-    .await;
+        });
+    }
+    while join_set.join_next().await.is_some() {}
 }
 
 /// 单调递增的录屏文件名序号，防止同一毫秒内重复启动撞名。

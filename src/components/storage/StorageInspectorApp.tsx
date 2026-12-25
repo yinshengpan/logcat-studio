@@ -60,6 +60,7 @@ import type {
   StorageWindowLaunch,
 } from "../../types";
 import { copyText } from "../../utils/clipboard";
+import { matchesShortcut } from "../../utils/keymap";
 import {
   extractBaseName,
   findFirstJsonSlice,
@@ -276,6 +277,8 @@ export const StorageInspectorApp: React.FC = () => {
   const [serial, setSerial] = useState("");
   const [packageName, setPackageName] = useState("");
   const [installedPackages, setInstalledPackages] = useState<string[]>([]);
+  const [refreshPackagesTick, setRefreshPackagesTick] = useState(0);
+  const [isRefreshingPackages, setIsRefreshingPackages] = useState(false);
   const [catalog, setCatalog] = useState<AppStorageCatalog | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [directFiles, setDirectFiles] = useState<DirectFileItem[]>([]);
@@ -383,24 +386,29 @@ export const StorageInspectorApp: React.FC = () => {
     };
   }, []);
 
-  // 设备切换时拉取第三方包名列表用于 datalist 自动补全
+  // 设备切换或手动点击刷新时拉取第三方包名列表用于组合框自动补全
   useEffect(() => {
     if (!serial) {
       setInstalledPackages([]);
+      setIsRefreshingPackages(false);
       return;
     }
     let cancelled = false;
+    setIsRefreshingPackages(true);
     adbListPackages(serial, false)
       .then((list) => {
         if (!cancelled) setInstalledPackages(list);
       })
       .catch(() => {
         if (!cancelled) setInstalledPackages([]);
+      })
+      .finally(() => {
+        if (!cancelled) setIsRefreshingPackages(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [serial]);
+  }, [serial, refreshPackagesTick]);
 
   const packageCandidates = useMemo(() => {
     const set = new Set<string>([...prefs.aliasPackages, ...installedPackages]);
@@ -532,7 +540,10 @@ export const StorageInspectorApp: React.FC = () => {
       if (e.isComposing || e.keyCode === 229) return;
       if (document.querySelector('[aria-modal="true"]')) return;
       const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      if (meta && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+      const isFindShortcut =
+        (meta && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") ||
+        matchesShortcut(e, prefs.keymap.findInPane);
+      if (isFindShortcut) {
         const target =
           viewMode === "sqlite" && sqliteTab === "data"
             ? tableFilterInputRef.current
@@ -563,6 +574,7 @@ export const StorageInspectorApp: React.FC = () => {
   }, [
     viewMode,
     sqliteTab,
+    prefs.keymap.findInPane,
     activeSqliteSource,
     activeTable,
     activeKvSource,
@@ -643,6 +655,38 @@ export const StorageInspectorApp: React.FC = () => {
         setSerial(launch.serial);
       }
       if (launch.packageName) setPackageName(launch.packageName);
+      if (launch.localPaths && launch.localPaths.length > 0) {
+        const validPaths = launch.localPaths.filter((p) => isSupportedStorageLocalPath(p));
+        if (validPaths.length > 0) {
+          // 批量注册所有拖入的合法存储文件并自动打开首个文件
+          setDirectFiles((prev) => {
+            const next = [...prev];
+            for (const p of validPaths) {
+              const kind = inferKindFromPath(p);
+              const id = `${kind}:local:${p}`;
+              if (!next.some((f) => f.id === id)) {
+                next.unshift({
+                  id,
+                  name: extractBaseName(p),
+                  kind,
+                  source: { kind: "local", localPath: p },
+                  displayPath: p,
+                });
+              }
+            }
+            return next;
+          });
+          const first = validPaths[0];
+          const firstKind = launch.kind ?? inferKindFromPath(first);
+          registerAndOpenDirect(
+            extractBaseName(first),
+            firstKind,
+            { kind: "local", localPath: first },
+            first
+          );
+          return;
+        }
+      }
       if (launch.localPath) {
         const kind = launch.kind ?? inferKindFromPath(launch.localPath);
         registerAndOpenDirect(
@@ -720,13 +764,38 @@ export const StorageInspectorApp: React.FC = () => {
         } else if (ev.payload.type === "drop") {
           setIsDraggingFile(false);
           if (ev.payload.paths.length > 0) {
-            const p = ev.payload.paths[0];
-            if (!isSupportedStorageLocalPath(p)) {
+            const validPaths = ev.payload.paths.filter((p) => isSupportedStorageLocalPath(p));
+            if (validPaths.length === 0) {
               showToast(t.storageUnsupportedDrop);
               return;
             }
-            const kind = inferKindFromPath(p);
-            registerAndOpenDirect(extractBaseName(p), kind, { kind: "local", localPath: p }, p);
+            if (validPaths.length > 1) {
+              setDirectFiles((prev) => {
+                const next = [...prev];
+                for (const p of validPaths.slice(1)) {
+                  const kind = inferKindFromPath(p);
+                  const id = `${kind}:local:${p}`;
+                  if (!next.some((f) => f.id === id)) {
+                    next.unshift({
+                      id,
+                      name: extractBaseName(p),
+                      kind,
+                      source: { kind: "local", localPath: p },
+                      displayPath: p,
+                    });
+                  }
+                }
+                return next;
+              });
+            }
+            const first = validPaths[0];
+            const firstKind = inferKindFromPath(first);
+            registerAndOpenDirect(
+              extractBaseName(first),
+              firstKind,
+              { kind: "local", localPath: first },
+              first
+            );
           }
         }
       })
@@ -1353,6 +1422,22 @@ export const StorageInspectorApp: React.FC = () => {
 
       <button
         type="button"
+        className="icon-btn"
+        disabled={!serial || isRefreshingPackages}
+        title={t.storageRefreshPackagesTip}
+        aria-label={t.storageRefreshPackagesTip}
+        onClick={() => setRefreshPackagesTick((n) => n + 1)}
+      >
+        <RefreshCw
+          size={13}
+          strokeWidth={1.6}
+          className={isRefreshingPackages ? "spin" : undefined}
+          aria-hidden="true"
+        />
+      </button>
+
+      <button
+        type="button"
         className="ij-btn primary"
         disabled={!serial || !packageName.trim() || loadingCatalog}
         onClick={() => void handleScanPackage()}
@@ -1803,7 +1888,8 @@ export const StorageInspectorApp: React.FC = () => {
                           value={tableFilter}
                           onChange={(e) => setTableFilter(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                            if (e.key === "Enter") {
                               setPageOffset(0);
                               setAppliedTableFilter(tableFilter);
                             } else if (e.key === "Escape" && (tableFilter || appliedTableFilter)) {
@@ -2096,6 +2182,7 @@ export const StorageInspectorApp: React.FC = () => {
                       value={kvFilter}
                       onChange={(e) => setKvFilter(e.target.value)}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         if (e.key === "Escape" && kvFilter) {
                           e.preventDefault();
                           e.stopPropagation();

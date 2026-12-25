@@ -632,6 +632,7 @@ export interface StorageWindowLaunch {
   packageName?: string | null;
   remotePath?: string | null;
   localPath?: string | null;
+  localPaths?: string[] | null;
   kind?: StorageKind | null;
 }
 

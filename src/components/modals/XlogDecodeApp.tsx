@@ -1315,27 +1315,110 @@ export const XlogDecodeApp: React.FC = () => {
               )}
 
               {result.succeeded > 0 && (
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  <button
-                    type="button"
-                    className="ij-btn"
-                    onClick={() => handleReveal(result.outputPath)}
-                  >
-                    <FolderOpen size={12} strokeWidth={1.5} aria-hidden="true" />
-                    <span>{t.xlogRevealBtn}</span>
-                  </button>
-                  {result.outputFiles.length === 1 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     <button
                       type="button"
-                      className="ij-btn primary"
-                      onClick={() => {
-                        void openLogFileInMain(result.outputFiles[0]).catch((e) => {
-                          if (mountedRef.current) setErrorMsg(String(e));
-                        });
-                      }}
+                      className="ij-btn"
+                      onClick={() => handleReveal(result.outputPath)}
                     >
-                      {t.xlogOpenInAppBtn}
+                      <FolderOpen size={12} strokeWidth={1.5} aria-hidden="true" />
+                      <span>{t.xlogRevealBtn}</span>
                     </button>
+                    {result.outputFiles.length === 1 && (
+                      <button
+                        type="button"
+                        className="ij-btn primary"
+                        onClick={() => {
+                          void openLogFileInMain(result.outputFiles[0]).catch((e) => {
+                            if (mountedRef.current) setErrorMsg(String(e));
+                          });
+                        }}
+                      >
+                        {t.xlogOpenInAppBtn}
+                      </button>
+                    )}
+                    {result.outputFiles.length > 1 && (
+                      <button
+                        type="button"
+                        className="ij-btn primary"
+                        onClick={() => {
+                          const latest = result.outputFiles[result.outputFiles.length - 1];
+                          void openLogFileInMain(latest).catch((e) => {
+                            if (mountedRef.current) setErrorMsg(String(e));
+                          });
+                        }}
+                      >
+                        {t.xlogOpenLatestBtn}
+                      </button>
+                    )}
+                  </div>
+                  {result.outputFiles.length > 1 && (
+                    <details style={{ fontSize: 11.5 }}>
+                      <summary
+                        style={{
+                          cursor: "pointer",
+                          color: "var(--text-secondary)",
+                          userSelect: "none",
+                        }}
+                      >
+                        {t.xlogOutputFilesList(result.outputFiles.length)}
+                      </summary>
+                      <div
+                        style={{
+                          marginTop: 6,
+                          maxHeight: 150,
+                          overflowY: "auto",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 4,
+                        }}
+                      >
+                        {result.outputFiles.map((filePath) => {
+                          const fileName = filePath.split(/[\\/]/).pop() || filePath;
+                          return (
+                            <div
+                              key={filePath}
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 8,
+                                padding: "3px 6px",
+                                borderRadius: 4,
+                                background: "var(--bg-editor)",
+                                border: "1px solid var(--border-subtle)",
+                              }}
+                            >
+                              <span
+                                className="mono"
+                                style={{
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                  fontSize: 11,
+                                }}
+                                title={filePath}
+                              >
+                                {fileName}
+                              </span>
+                              <button
+                                type="button"
+                                className="ij-btn"
+                                style={{ height: 20, fontSize: 11, padding: "0 8px", flexShrink: 0 }}
+                                onClick={() => {
+                                  void openLogFileInMain(filePath).catch((e) => {
+                                    if (mountedRef.current) setErrorMsg(String(e));
+                                  });
+                                }}
+                              >
+                                {t.xlogOpenInAppBtn}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </details>
                   )}
                 </div>
               )}

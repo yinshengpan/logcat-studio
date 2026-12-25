@@ -173,6 +173,7 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
   const historyMenuRef = useRef<HTMLDivElement>(null);
   // 记录输入法（IME）拼词状态，兼容 WKWebView / WebView2 下 Enter 上屏误触问题
   const isComposingRef = useRef(false);
+  const justPastedRef = useRef(false);
   // 整个查询栏容器引用，用于检测点击外部区域时关闭弹出菜单
   const containerRef = useRef<HTMLDivElement>(null);
   // 自动补全列表容器引用，用于键盘上下键切换时自动 scrollIntoView
@@ -351,6 +352,11 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
     schedulePendingRecord();
     // 等待 React 完成受控 input 的 value 更新后再恢复焦点、选区光标与横向滚动对齐
     requestAnimationFrame(() => {
+      if (item.isUnconfiguredAlias) {
+        setShowAuto(false);
+        onOpenAliasesModal();
+        return;
+      }
       if (inputRef.current) {
         inputRef.current.focus();
         inputRef.current.setSelectionRange(nextCursor, nextCursor);
@@ -607,10 +613,15 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
           spellCheck={false}
           autoComplete="off"
           placeholder={t.queryPlaceholder}
+          onPaste={() => {
+            justPastedRef.current = true;
+          }}
           onChange={(e) => {
+            const fromPaste = justPastedRef.current;
+            justPastedRef.current = false;
             onChangeQuery(e.target.value);
             setCursorPos(e.target.selectionStart ?? e.target.value.length);
-            setShowAuto(true);
+            setShowAuto(!fromPaste);
             setShowHistory(false);
             pendingEditRef.current = true;
             schedulePendingRecord();

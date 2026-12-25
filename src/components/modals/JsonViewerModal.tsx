@@ -22,6 +22,14 @@ interface JsonViewerModalProps {
   title?: string;
   /** 关闭弹窗的回调函数。 */
   onClose: () => void;
+  /** 可选：在非 JSON 文本（如 R8 Retrace 还原结果）中启用堆栈帧点击跳转外部编辑器 */
+  enableStackLinks?: boolean;
+  /** 外部编辑器命令模板 */
+  externalEditorCmd?: string;
+  /** 本地源码根目录 */
+  projectRoot?: string;
+  /** 轻提示回调 */
+  onToast?: (msg: string) => void;
 }
 
 /** 默认预览字符上限（超长 JSON 需点击展开全文，复制按钮始终复制完整内容） */
@@ -35,6 +43,10 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
   jsonText,
   title,
   onClose,
+  enableStackLinks = false,
+  externalEditorCmd = "",
+  projectRoot = "",
+  onToast,
 }) => {
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
@@ -271,6 +283,11 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
               isJson={jsonInfo.isValidJson}
               matches={matches}
               activeHit={activeHit}
+              stackLinkConfig={
+                enableStackLinks && !jsonInfo.isValidJson && onToast
+                  ? { externalEditorCmd, projectRoot, t, onToast }
+                  : undefined
+              }
             />
           </pre>
         </div>

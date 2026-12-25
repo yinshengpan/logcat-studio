@@ -44,19 +44,39 @@ export const SplitView: React.FC<SplitViewProps> = ({
     const el = containerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
+    let rafId = 0;
+    let pendingRatio: number | null = null;
+
+    const flushRatio = () => {
+      rafId = 0;
+      if (pendingRatio !== null) {
+        onUpdateRatio(node.id, pendingRatio);
+        pendingRatio = null;
+      }
+    };
 
     const onMove = (ev: MouseEvent) => {
-      // 将鼠标相对容器左上角的偏移量归一化为 [0, 1] 比例
+      // 将鼠标相对容器左上角的偏移量归一化为 [0, 1] 比例，使用 rAF 合帧平滑更新
       const raw = isHorizontal
         ? (ev.clientX - rect.left) / rect.width
         : (ev.clientY - rect.top) / rect.height;
-      // 限制在 [0.15, 0.85] 区间，防止任一侧窗格被拖到过窄/过扁而无法操作
-      const clamped = Math.max(0.15, Math.min(0.85, raw));
-      onUpdateRatio(node.id, clamped);
+      // 统一限制在 [0.15, 0.85] 区间，与 ARIA 及键盘微调范围一致
+      pendingRatio = Math.max(0.15, Math.min(0.85, raw));
+      if (rafId === 0) {
+        rafId = window.requestAnimationFrame(flushRatio);
+      }
     };
 
     dragCleanupRef.current?.();
     const onUp = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (pendingRatio !== null) {
+        onUpdateRatio(node.id, pendingRatio);
+        pendingRatio = null;
+      }
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
       window.removeEventListener("blur", onUp);
@@ -93,8 +113,8 @@ export const SplitView: React.FC<SplitViewProps> = ({
       <div
         role="separator"
         aria-orientation={isHorizontal ? "vertical" : "horizontal"}
-        aria-valuemin={18}
-        aria-valuemax={82}
+        aria-valuemin={15}
+        aria-valuemax={85}
         aria-valuenow={Math.round(node.ratio * 100)}
         tabIndex={0}
         className={`split-divider ${node.direction}`}
@@ -105,10 +125,10 @@ export const SplitView: React.FC<SplitViewProps> = ({
           const incKey = isHorizontal ? "ArrowRight" : "ArrowDown";
           if (e.key === decKey) {
             e.preventDefault();
-            onUpdateRatio(node.id, Math.max(0.18, Number((node.ratio - 0.04).toFixed(2))));
+            onUpdateRatio(node.id, Math.max(0.15, Number((node.ratio - 0.04).toFixed(2))));
           } else if (e.key === incKey) {
             e.preventDefault();
-            onUpdateRatio(node.id, Math.min(0.82, Number((node.ratio + 0.04).toFixed(2))));
+            onUpdateRatio(node.id, Math.min(0.85, Number((node.ratio + 0.04).toFixed(2))));
           } else if (e.key === "Enter" || e.key === "Home") {
             e.preventDefault();
             onUpdateRatio(node.id, 0.5);

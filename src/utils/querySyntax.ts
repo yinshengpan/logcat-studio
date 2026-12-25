@@ -224,6 +224,20 @@ export interface AutocompleteItem {
   replaceStart: number;
   /** 采纳补全时应替换原查询字符串的结束字符下标（不含，即当前光标位置） */
   replaceEnd: number;
+  /** 标记该候选项为未绑定任何包名的别名（采纳时自动打开别名配置弹窗） */
+  isUnconfiguredAlias?: boolean;
+}
+
+/** 将候选列表按“前缀匹配优先 → 字典序”过滤排序后截断 */
+function sortByPrefixFirst(list: string[], prefixLower: string, limit = 25): string[] {
+  return list
+    .filter((item) => item.toLowerCase().includes(prefixLower))
+    .sort((a, b) => {
+      const aStarts = a.toLowerCase().startsWith(prefixLower) ? 0 : 1;
+      const bStarts = b.toLowerCase().startsWith(prefixLower) ? 0 : 1;
+      return aStarts - bStarts || a.localeCompare(b);
+    })
+    .slice(0, limit);
 }
 
 // 顶层过滤键候选列表及默认英文说明（当未传入 i18n 文案时作为兜底）
@@ -309,50 +323,43 @@ export function computeAutocomplete(
           kind: "alias",
           replaceStart,
           replaceEnd,
+          isUnconfiguredAlias: targets.length === 0,
         });
       }
-      for (const pkg of suggestions.packages) {
-        if (pkg.toLowerCase().includes(valPrefix)) {
-          items.push({
-            insertText: pkg,
-            label: pkg,
-            detail: t?.acDevicePackage || "Device package",
-            kind: "package",
-            replaceStart,
-            replaceEnd,
-          });
-        }
-        if (items.length >= 25) break;
+      const remainingSlots = Math.max(0, 25 - items.length);
+      for (const pkg of sortByPrefixFirst(suggestions.packages, valPrefix, remainingSlots)) {
+        items.push({
+          insertText: pkg,
+          label: pkg,
+          detail: t?.acDevicePackage || "Device package",
+          kind: "package",
+          replaceStart,
+          replaceEnd,
+        });
       }
       return items;
     }
 
     if (baseKey === "tag") {
-      return suggestions.tags
-        .filter((tag) => tag.toLowerCase().includes(valPrefix))
-        .slice(0, 25)
-        .map((tag) => ({
-          insertText: quoteQueryValue(tag),
-          label: tag,
-          detail: t?.acLogTag || "Log tag",
-          kind: "tag",
-          replaceStart,
-          replaceEnd,
-        }));
+      return sortByPrefixFirst(suggestions.tags, valPrefix, 25).map((tag) => ({
+        insertText: quoteQueryValue(tag),
+        label: tag,
+        detail: t?.acLogTag || "Log tag",
+        kind: "tag",
+        replaceStart,
+        replaceEnd,
+      }));
     }
 
     if (baseKey === "process" || baseKey === "proc") {
-      return suggestions.processes
-        .filter((p) => p.toLowerCase().includes(valPrefix))
-        .slice(0, 25)
-        .map((p) => ({
-          insertText: p,
-          label: p,
-          detail: t?.acProcessName || "Process name",
-          kind: "process",
-          replaceStart,
-          replaceEnd,
-        }));
+      return sortByPrefixFirst(suggestions.processes, valPrefix, 25).map((p) => ({
+        insertText: quoteQueryValue(p),
+        label: p,
+        detail: t?.acProcessName || "Process name",
+        kind: "process",
+        replaceStart,
+        replaceEnd,
+      }));
     }
 
     if (baseKey === "level" || baseKey === "lvl") {
@@ -557,4 +564,117 @@ export function extractConnectedWifiSerial(adbOutput: string): string | null {
   }
   const match = text.match(/\b(?:already\s+)?connected\s+to\s+([^\s]+)/i);
   return match ? match[1].trim() : null;
+}
+
+/**
+ * 判断查询字符串顶层（括号与引号外）是否包含逻辑或运算符 `|`。
+ */
+export function hasTopLevelOr(query: string): boolean {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < query.length; i++) {
+    const ch = query[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < query.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "(") {
+      depth += 1;
+    } else if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === "|" && depth === 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 向既有查询安全追加一个 AND 子句：若原查询顶层包含 `|`，自动加括号避免布尔优先级错位。
+ */
+export function appendAndCondition(prevQuery: string, clause: string): string {
+  const trimmedPrev = prevQuery.trim();
+  const trimmedClause = clause.trim();
+  if (!trimmedClause) return trimmedPrev;
+  if (!trimmedPrev) return trimmedClause;
+  return hasTopLevelOr(trimmedPrev)
+    ? `(${trimmedPrev}) ${trimmedClause}`
+    : `${trimmedPrev} ${trimmedClause}`;
+}
+
+/**
+ * 互斥替换或清除查询中的顶层正向 `pid:` 过滤项，避免叠加两个互斥 PID 导致结果恒为空。
+ */
+export function setPidFilterQuery(prevQuery: string, pid: number | null): string {
+  let cur = prevQuery;
+  let prev = "";
+  while (cur !== prev) {
+    prev = cur;
+    cur = cur.replace(/(^|[\s(&|])pid:\d+(?=$|[\s)&|])/gi, "$1");
+  }
+  const cleaned = cleanupDanglingQuerySyntax(cur);
+  if (pid === null) return cleaned;
+  return appendAndCondition(cleaned, `pid:${pid}`);
+}
+
+/**
+ * 按词法互斥替换查询中的 `from:` / `to:` 时间边界（保留其他过滤条件并保护顶层 `|` 优先级）。
+ */
+export function setTimeBoundsQuery(
+  prevQuery: string,
+  bounds: { from?: string; to?: string }
+): string {
+  let cur = prevQuery;
+  const stripKey = (key: "from" | "to") => {
+    const reQuoted = new RegExp(`(^|[\\s(&|])${key}:"[^"]*"(?=$|[\\s)&|])`, "gi");
+    const reBare = new RegExp(`(^|[\\s(&|])${key}:[^\\s()&|]+(?=$|[\\s)&|])`, "gi");
+    let prev = "";
+    while (cur !== prev) {
+      prev = cur;
+      cur = cur.replace(reQuoted, "$1").replace(reBare, "$1");
+    }
+  };
+  if (bounds.from !== undefined) stripKey("from");
+  if (bounds.to !== undefined) stripKey("to");
+  let next = cleanupDanglingQuerySyntax(cur);
+  const clauses: string[] = [];
+  if (bounds.from) clauses.push(`from:${quoteQueryValue(bounds.from)}`);
+  if (bounds.to) clauses.push(`to:${quoteQueryValue(bounds.to)}`);
+  if (clauses.length > 0) {
+    next = appendAndCondition(next, clauses.join(" "));
+  }
+  return next;
+}
+
+/**
+ * 尝试从查询字符串中提取唯一明确的正向 Android 包名（排除别名与含通配符/正则值），
+ * 供顶栏点击「应用存储检查器」时自动带入包名。
+ */
+export function extractSinglePackageFromQuery(
+  query: string,
+  aliases: PackageAliases
+): string | null {
+  const aliasKeys = new Set(Object.keys(aliases).map((k) => k.toLowerCase()));
+  const found = new Set<string>();
+  const re = /(^|[\s(&|])(?:package|pkg)=?:(?:"([^"]+)"|([^\s()&|]+))/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(query)) !== null) {
+    const raw = (m[2] ?? m[3] ?? "").trim();
+    if (!raw || raw.includes("*")) continue;
+    if (aliasKeys.has(raw.toLowerCase())) {
+      const targets = aliases[raw] ?? aliases[raw.toLowerCase()] ?? [];
+      const concrete = targets.filter((t) => t && !t.includes("*") && t.includes("."));
+      if (concrete.length === 1) found.add(concrete[0]);
+      else return null;
+    } else if (/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/.test(raw)) {
+      found.add(raw);
+    }
+  }
+  return found.size === 1 ? Array.from(found)[0] : null;
 }

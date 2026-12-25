@@ -5,6 +5,7 @@ import { CrashKind, CrashSummaryItem } from "../types";
 import { formatTimestamp } from "../utils/formatters";
 import { copyText } from "../utils/clipboard";
 import { I18nMessages } from "../i18n";
+import { JsonCodeView } from "./JsonCodeView";
 
 /**
  * 崩溃/ANR 汇总面板属性定义
@@ -16,6 +17,10 @@ interface CrashSummaryDrawerProps {
   items: CrashSummaryItem[];
   /** 当前时间戳显示格式（日期时间 / 仅时间） */
   timestampFormat: "datetime" | "time";
+  /** 外部编辑器命令模板（支持展开堆栈点击跳源码） */
+  externalEditorCmd?: string;
+  /** 本地源码根目录 */
+  projectRoot?: string;
   /** 点击定位按钮或条目后跳转到日志列表对应下标 */
   onJumpToIndex: (filteredIndex: number) => void;
   /** 触发 R8 Retrace 还原弹窗回调 */
@@ -50,12 +55,18 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
   t,
   items,
   timestampFormat,
+  externalEditorCmd = "",
+  projectRoot = "",
   onJumpToIndex,
   onOpenRetraceModal,
   onShowToast,
   onClose,
   embedded = false,
 }) => {
+  const stackLinkConfig = useMemo(
+    () => ({ externalEditorCmd, projectRoot, t, onToast: onShowToast }),
+    [externalEditorCmd, projectRoot, t, onShowToast]
+  );
   const [filterKind, setFilterKind] = useState<FilterTab>("all");
   const [newestFirst, setNewestFirst] = useState(true);
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
@@ -252,7 +263,17 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
                     </button>
                   </div>
                 </div>
-                {expanded && <pre className="crash-item-detail mono">{item.message}</pre>}
+                {expanded && (
+                  <pre className="crash-item-detail mono">
+                    <JsonCodeView
+                      text={item.message}
+                      isJson={false}
+                      matches={[]}
+                      activeHit={-1}
+                      stackLinkConfig={stackLinkConfig}
+                    />
+                  </pre>
+                )}
               </div>
             );
           })

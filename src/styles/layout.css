@@ -303,6 +303,10 @@ body.resizing-explorer-dock * {
   transition: box-shadow 0.14s ease, background-color 0.14s ease;
 }
 
+.pane-header-action {
+  flex-shrink: 0;
+}
+
 .device-select-wrap {
   display: inline-flex;
   align-items: center;
@@ -449,7 +453,7 @@ body.resizing-explorer-dock * {
   margin: 0;
   border: none;
   outline: none;
-  font-family: "JetBrains Mono", "SF Mono", "Menlo", "Cascadia Mono", "Consolas", monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   line-height: 24px;
   letter-spacing: 0;
@@ -820,6 +824,7 @@ body.resizing-explorer-dock * {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 0 12px;
   font-size: 11.5px;
   color: var(--text-secondary);
@@ -833,6 +838,35 @@ body.resizing-explorer-dock * {
   align-items: center;
   gap: 14px;
   min-width: 0;
+  overflow: hidden;
+}
+
+.status-group:first-child {
+  flex: 1 1 auto;
+}
+
+.status-group:last-child {
+  flex-shrink: 0;
+}
+
+.status-group > span,
+.status-group > .status-action {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-group:last-child > span,
+.status-group:last-child > .status-action {
+  flex-shrink: 0;
+}
+
+.popup-shortcut {
+  margin-left: 14px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  flex-shrink: 0;
 }
 
 .status-dot {

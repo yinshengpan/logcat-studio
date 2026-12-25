@@ -256,6 +256,21 @@ impl<'a> LogSource<'a> {
         }
     }
 
+    fn latest_valid_local_date(&self) -> Option<chrono::NaiveDate> {
+        let rev_find = |ts_sec: i64| -> Option<chrono::NaiveDate> {
+            if ts_sec <= 0 {
+                return None;
+            }
+            chrono::DateTime::from_timestamp(ts_sec, 0)
+                .map(|dt| dt.with_timezone(&chrono::Local).date_naive())
+        };
+        match self {
+            Self::Live(s) => s.entries.iter().rev().find_map(|e| rev_find(e.timestamp_sec)),
+            Self::Snapshot(s) => s.entries.iter().rev().find_map(|e| rev_find(e.timestamp_sec)),
+            Self::EvalSnapshot(s) => s.entries.iter().rev().find_map(|e| rev_find(e.timestamp_sec)),
+        }
+    }
+
     fn for_each_from_skip(&self, skip: usize, mut f: impl FnMut(&'a LogEntry) -> bool) {
         match self {
             Self::Live(s) => {
@@ -606,6 +621,14 @@ fn evaluate_pane_with_source(
         cache.matched_ids.clear();
     }
 
+    // 若查询包含纯当日时间（`from:HH:MM:SS` / `to:HH:MM:SS`），按当前流最新有效日志条目的本地日期作为锚定基准，
+    // 使历史日期的离线日志文件也能精准匹配纯时间边界
+    let time_anchor_date = cache
+        .compiled
+        .as_ref()
+        .filter(|c| c.has_time_of_day_filter)
+        .and_then(|_| source.latest_valid_local_date());
+
     // 对含 `age:` 的查询每秒最多执行一次增量重算，避免同一秒内重复全量或重编译查询
     let mut age_full_invalidate = false;
     if !needs_full_rebuild && cache.last_age_eval_sec != eval_now_sec
@@ -624,7 +647,7 @@ fn evaluate_pane_with_source(
                     cache.matched_ids.retain(|&id| {
                         source
                             .get_by_id(id)
-                            .is_some_and(|e| compiled.matches(e, aliases, eval_now_sec))
+                            .is_some_and(|e| compiled.matches_with_anchor(e, aliases, eval_now_sec, time_anchor_date))
                     });
                     // 检查被移除的 ID 是否严格构成前部连续前缀；若涉及中间移除（如 `tag:Foo | age:30s`），触发全量缓存失效
                     let kept_len = cache.matched_ids.len();
@@ -656,7 +679,7 @@ fn evaluate_pane_with_source(
                     && entry.id > max_id {
                         return false;
                     }
-                if compiled.matches(entry, aliases, eval_now_sec) {
+                if compiled.matches_with_anchor(entry, aliases, eval_now_sec, time_anchor_date) {
                     cache.matched_ids.push_back(entry.id);
                 }
                 cache.last_scanned_id = entry.id;

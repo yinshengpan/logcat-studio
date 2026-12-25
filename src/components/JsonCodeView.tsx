@@ -3,11 +3,21 @@
  * 使用 `tokens.css` 语义颜色变量，保证深色/浅色主题一致可读。
  */
 import React, { useMemo } from "react";
+import type { I18nMessages } from "../i18n";
 import {
   type JsonTokenKind,
   type SearchMatch,
   tokenizeJson,
 } from "../utils/jsonHighlight";
+import { extractPackageHint, openStackLocation, STACK_LINK_RE } from "../utils/stackLink";
+
+/** 非 JSON 视图中启用 `(File.kt:42)` 堆栈源码点击跳转的配置 */
+export interface StackLinkRenderConfig {
+  externalEditorCmd: string;
+  projectRoot: string;
+  t: I18nMessages;
+  onToast: (msg: string) => void;
+}
 
 interface JsonCodeViewProps {
   /** 待渲染的文本内容 */
@@ -18,6 +28,8 @@ interface JsonCodeViewProps {
   matches: SearchMatch[];
   /** 当前激活命中下标 */
   activeHit: number;
+  /** 可选：在非 JSON 文本中叠加可点击的堆栈源码跳转链接（与搜索高亮兼容） */
+  stackLinkConfig?: StackLinkRenderConfig;
 }
 
 const TOKEN_COLOR: Record<JsonTokenKind, string> = {
@@ -95,6 +107,7 @@ export const JsonCodeView: React.FC<JsonCodeViewProps> = ({
   isJson,
   matches,
   activeHit,
+  stackLinkConfig,
 }) => {
   // 独立缓存词法分词结果，切换搜索命中 activeHit 时不重跑正则分词
   const tokens = useMemo(
@@ -102,9 +115,106 @@ export const JsonCodeView: React.FC<JsonCodeViewProps> = ({
     [text, isJson]
   );
 
+  // 非 JSON 且启用堆栈跳转时，预先提取所有 `(File.kt:42)` 偏移区间，避免切换搜索高亮时重跑正则
+  const stackRanges = useMemo(() => {
+    if (isJson || !stackLinkConfig || text.length > MAX_SYNTAX_HIGHLIGHT_CHARS) {
+      return null;
+    }
+    const re = new RegExp(STACK_LINK_RE.source, "g");
+    const ranges: Array<{ start: number; end: number; raw: string; packageHint?: string }> = [];
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(text)) !== null) {
+      const start = match.index;
+      const raw = match[0];
+      const lineStart = text.lastIndexOf("\n", start - 1) + 1;
+      const prefixOnLine = text.slice(lineStart, start);
+      ranges.push({
+        start,
+        end: start + raw.length,
+        raw,
+        packageHint: extractPackageHint(prefixOnLine),
+      });
+    }
+    return ranges.length > 0 ? ranges : null;
+  }, [text, isJson, stackLinkConfig]);
+
   const nodes = useMemo(() => {
     if (!tokens) {
-      return renderWithSearchMarks(text, 0, matches, 0, activeHit, "plain").nodes;
+      if (!stackRanges || !stackLinkConfig) {
+        return renderWithSearchMarks(text, 0, matches, 0, activeHit, "plain").nodes;
+      }
+      const handleOpen = (rawParen: string, pkgHint?: string) => {
+        void openStackLocation(
+          rawParen,
+          stackLinkConfig.externalEditorCmd,
+          stackLinkConfig.projectRoot,
+          pkgHint
+        ).then((res) => {
+          stackLinkConfig.onToast(
+            res.status === "opened"
+              ? stackLinkConfig.t.toastOpenedEditor(res.label)
+              : stackLinkConfig.t.toastCopied(res.label)
+          );
+        });
+      };
+      const out: React.ReactNode[] = [];
+      let lastIndex = 0;
+      let mIdx = 0;
+      for (const sr of stackRanges) {
+        if (sr.start > lastIndex) {
+          const plain = text.slice(lastIndex, sr.start);
+          const res = renderWithSearchMarks(
+            plain,
+            lastIndex,
+            matches,
+            mIdx,
+            activeHit,
+            `sp-${lastIndex}`
+          );
+          out.push(...res.nodes);
+          mIdx = res.nextMatchIdx;
+        }
+        const linkRes = renderWithSearchMarks(
+          sr.raw,
+          sr.start,
+          matches,
+          mIdx,
+          activeHit,
+          `sl-${sr.start}`
+        );
+        out.push(
+          <span
+            key={`stack-${sr.start}`}
+            role="link"
+            tabIndex={0}
+            className="stack-link"
+            title={stackLinkConfig.t.clickCopySource}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleOpen(sr.raw, sr.packageHint);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                handleOpen(sr.raw, sr.packageHint);
+              }
+            }}
+          >
+            {linkRes.nodes}
+          </span>
+        );
+        mIdx = linkRes.nextMatchIdx;
+        lastIndex = sr.end;
+      }
+      if (lastIndex < text.length) {
+        const tail = text.slice(lastIndex);
+        out.push(
+          ...renderWithSearchMarks(tail, lastIndex, matches, mIdx, activeHit, `st-${lastIndex}`)
+            .nodes
+        );
+      }
+      return out;
     }
     const out: React.ReactNode[] = [];
     let lastIndex = 0;
@@ -130,7 +240,7 @@ export const JsonCodeView: React.FC<JsonCodeViewProps> = ({
       out.push(...renderWithSearchMarks(tail, lastIndex, matches, mIdx, activeHit, `tail-${lastIndex}`).nodes);
     }
     return out;
-  }, [text, tokens, matches, activeHit]);
+  }, [text, tokens, stackRanges, stackLinkConfig, matches, activeHit]);
 
   return <>{nodes}</>;
 };

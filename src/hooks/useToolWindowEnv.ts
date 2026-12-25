@@ -6,9 +6,20 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { showMainWindow } from "../api/tauri";
 import { I18N, resolveLanguage, type I18nMessages } from "../i18n";
-import type { LanguageMode, PackageAliases, ThemeMode } from "../types";
+import type {
+  AppSettings,
+  LanguageMode,
+  PackageAliases,
+  ShortcutActionId,
+  ThemeMode,
+} from "../types";
 import { copyText } from "../utils/clipboard";
-import { isBrowserDefaultShortcut } from "../utils/keymap";
+import {
+  DEFAULT_KEYMAP,
+  isBrowserDefaultShortcut,
+  matchesShortcut,
+  resolveKeymap,
+} from "../utils/keymap";
 import { IS_MAC } from "../utils/platform";
 
 export const WORKSPACE_STORAGE_KEY = "logcat_studio_workspace_v1";
@@ -19,19 +30,35 @@ export interface ToolWindowPrefs {
   aliases: PackageAliases;
   /** 由非通配符别名提取并去重排序的包名候选列表 */
   aliasPackages: string[];
+  /** 主窗口实时同步的快捷键映射表 */
+  keymap: Record<ShortcutActionId, string>;
+  /** 主窗口实时同步的等宽代码字号（10–20px） */
+  fontSize: number;
 }
 
 /**
- * 从 localStorage 读取主窗口保存的主题、语言与包名别名偏好。
+ * 从 localStorage 读取主窗口保存的主题、语言、快捷键、字号与包名别名偏好。
  */
 export function readToolWindowPrefs(): ToolWindowPrefs {
   try {
     const raw = localStorage.getItem(WORKSPACE_STORAGE_KEY);
     if (!raw) {
-      return { themeMode: "system", language: "auto", aliases: { mine: [] }, aliasPackages: [] };
+      return {
+        themeMode: "system",
+        language: "auto",
+        aliases: { mine: [] },
+        aliasPackages: [],
+        keymap: { ...DEFAULT_KEYMAP },
+        fontSize: 12,
+      };
     }
     const parsed = JSON.parse(raw) as {
-      settings?: { themeMode?: ThemeMode; language?: LanguageMode };
+      settings?: {
+        themeMode?: ThemeMode;
+        language?: LanguageMode;
+        keymap?: AppSettings["keymap"];
+        fontSize?: number;
+      };
       aliases?: Record<string, unknown>;
     };
     const themeMode: ThemeMode =
@@ -46,6 +73,12 @@ export function readToolWindowPrefs(): ToolWindowPrefs {
       parsed.settings?.language === "auto"
         ? parsed.settings.language
         : "auto";
+    const rawFontSize = parsed.settings?.fontSize;
+    const fontSize =
+      typeof rawFontSize === "number" && Number.isFinite(rawFontSize)
+        ? Math.max(10, Math.min(20, Math.round(rawFontSize)))
+        : 12;
+    const keymap = resolveKeymap(parsed.settings?.keymap);
     const aliases: PackageAliases =
       parsed.aliases && typeof parsed.aliases === "object"
         ? (parsed.aliases as PackageAliases)
@@ -66,9 +99,18 @@ export function readToolWindowPrefs(): ToolWindowPrefs {
       language,
       aliases,
       aliasPackages: Array.from(pkgs).sort(),
+      keymap,
+      fontSize,
     };
   } catch {
-    return { themeMode: "system", language: "auto", aliases: { mine: [] }, aliasPackages: [] };
+    return {
+      themeMode: "system",
+      language: "auto",
+      aliases: { mine: [] },
+      aliasPackages: [],
+      keymap: { ...DEFAULT_KEYMAP },
+      fontSize: 12,
+    };
   }
 }
 
@@ -110,6 +152,8 @@ export function useToolWindowEnv({
   onCloseRef.current = onCloseWindow;
   const onBeforeCloseRef = useRef(onBeforeCloseWindow);
   onBeforeCloseRef.current = onBeforeCloseWindow;
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
 
   // 实时同步主窗口主题、语言与包名别名变更
   useEffect(() => {
@@ -139,8 +183,9 @@ export function useToolWindowEnv({
   useLayoutEffect(() => {
     document.documentElement.setAttribute("data-theme", resolvedTheme);
     document.documentElement.lang = resolvedLang === "zh" ? "zh-CN" : "en";
+    document.documentElement.style.setProperty("--tool-mono-font-size", `${prefs.fontSize}px`);
     document.title = `${windowTitle} — Logcat Studio`;
-  }, [resolvedTheme, resolvedLang, windowTitle]);
+  }, [resolvedTheme, resolvedLang, windowTitle, prefs.fontSize]);
 
   // 下一宏任务立即显窗（不依赖隐藏 WebView 容易被节流的双 rAF）
   useEffect(() => {
@@ -160,13 +205,9 @@ export function useToolWindowEnv({
         e.preventDefault();
         return;
       }
-      if (
-        meta &&
-        !e.altKey &&
-        !e.shiftKey &&
-        keyLower === "w" &&
-        !document.querySelector('[aria-modal="true"]')
-      ) {
+      const isDefaultClose = meta && !e.altKey && !e.shiftKey && keyLower === "w";
+      const isCustomClose = matchesShortcut(e, prefsRef.current.keymap.closePaneOrTab);
+      if ((isDefaultClose || isCustomClose) && !document.querySelector('[aria-modal="true"]')) {
         e.preventDefault();
         if (onBeforeCloseRef.current && !onBeforeCloseRef.current()) {
           return;

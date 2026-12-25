@@ -13,6 +13,7 @@ export interface UsePaneSearchParams {
   findRegex: boolean;
   findCaseSensitive: boolean;
   evalVersion: number;
+  frontEvicted?: number;
   onScrollToIndex: (req: { index: number; nonce: number; alignEnd?: boolean }) => void;
 }
 
@@ -33,11 +34,18 @@ export function usePaneSearch({
   findRegex,
   findCaseSensitive,
   evalVersion,
+  frontEvicted = 0,
   onScrollToIndex,
 }: UsePaneSearchParams): UsePaneSearchResult {
   const [findHits, setFindHits] = useState<number[]>([]);
   const [activeFindPos, setActiveFindPos] = useState(-1);
   const [findError, setFindError] = useState<string | null>(null);
+  const findHitsRef = useRef<number[]>([]);
+  findHitsRef.current = findHits;
+  const activeFindPosRef = useRef(-1);
+  activeFindPosRef.current = activeFindPos;
+  const anchoredHitIndexRef = useRef<number | null>(null);
+  const lastEvictEvalVerRef = useRef(evalVersion);
   const lastFindSpecRef = useRef("");
   const specSeqRef = useRef(0);
   const inFlightRef = useRef(false);
@@ -126,13 +134,27 @@ export function usePaneSearch({
         setFindHits(hits);
         if (isSpecChange) {
           lastFindSpecRef.current = spec;
+          anchoredHitIndexRef.current = hits.length > 0 ? hits[0] : null;
           setActiveFindPos(hits.length > 0 ? 0 : -1);
           if (hits.length > 0) {
             onScrollToIndexRef.current({ index: hits[0], nonce: Date.now() });
           }
         } else {
+          const anchor = anchoredHitIndexRef.current;
           setActiveFindPos((pos) => {
-            if (hits.length === 0) return -1;
+            if (hits.length === 0) {
+              anchoredHitIndexRef.current = null;
+              return -1;
+            }
+            if (anchor !== null) {
+              // 优先定位到偏移后仍对应的原命中下标（或首个 >= anchor 的后继命中），避免满缓冲淘汰导致静默跳项
+              const exactIdx = hits.indexOf(anchor);
+              if (exactIdx >= 0) return exactIdx;
+              const nextIdx = hits.findIndex((h) => h >= anchor);
+              const resolved = nextIdx >= 0 ? nextIdx : hits.length - 1;
+              anchoredHitIndexRef.current = hits[resolved];
+              return resolved;
+            }
             if (pos < 0) return 0;
             return Math.min(pos, hits.length - 1);
           });
@@ -161,6 +183,28 @@ export function usePaneSearch({
         }
       });
   };
+
+  // 满缓冲前部淘汰时同步偏移本地命中下标与激活游标，消除 150ms 节流窗内的高亮/标尺错位
+  useEffect(() => {
+    if (lastEvictEvalVerRef.current === evalVersion) return;
+    lastEvictEvalVerRef.current = evalVersion;
+    if (!findOpen || !findQuery || frontEvicted <= 0 || frontEvicted >= 1_000_000_000) return;
+    const prevHits = findHitsRef.current;
+    if (prevHits.length === 0) return;
+    let evictedHits = 0;
+    const shifted: number[] = [];
+    for (const idx of prevHits) {
+      const next = idx - frontEvicted;
+      if (next >= 0) shifted.push(next);
+      else evictedHits += 1;
+    }
+    const prevPos = activeFindPosRef.current;
+    const nextPos =
+      shifted.length === 0 ? -1 : Math.max(0, Math.min(prevPos - evictedHits, shifted.length - 1));
+    anchoredHitIndexRef.current = nextPos >= 0 ? shifted[nextPos] : null;
+    setFindHits(shifted);
+    setActiveFindPos(nextPos);
+  }, [evalVersion, frontEvicted, findOpen, findQuery]);
 
   // 查找参数变化：短防抖 80ms 并递增代次取消旧条件请求
   useEffect(() => {

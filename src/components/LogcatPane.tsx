@@ -19,6 +19,7 @@ import {
   importLogcatFile,
   launchScrcpy,
   listConnectedDevices,
+  openStorageWindow,
   removeOfflineDevice,
   resolveEntryIndices,
   takeDeviceScreenshot,
@@ -29,7 +30,7 @@ import { usePaneRecording } from "../hooks/usePaneRecording";
 import { usePaneSearch } from "../hooks/usePaneSearch";
 import { getModalStackSize } from "../hooks/useFocusTrap";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { Bookmark, BookmarkX, ChevronDown, ChevronUp, ClipboardCopy, ClipboardPaste, Crosshair, FileCode2, FileText, Filter, Loader2, MonitorSmartphone, SlidersHorizontal, Wifi, X } from "lucide-react";
+import { Bookmark, BookmarkX, ChevronDown, ChevronUp, ClipboardCopy, ClipboardPaste, Columns2, Crosshair, FileCode2, FileText, Filter, Loader2, MonitorSmartphone, Rows2, Search, SlidersHorizontal, Wifi, X } from "lucide-react";
 import { formatMappingDisplayLabel } from "../utils/mappingHistory";
 import { isRecordableFilterQuery } from "../utils/filterHistory";
 import {
@@ -71,10 +72,10 @@ import {
   ScrollEndIcon,
   SoftWrapIcon,
 } from "./Icons";
-import { LogViewport } from "./LogViewport";
+import { LogViewport, type LogViewportActions } from "./LogViewport";
 import { QueryBar } from "./QueryBar";
 import { parseTooltipContent } from "./GlobalTooltip";
-import { resolveKeymap, withShortcutTooltip } from "../utils/keymap";
+import { matchesShortcut, resolveKeymap, withShortcutTooltip } from "../utils/keymap";
 import { BookmarksDrawer } from "./BookmarksDrawer";
 import { CrashSummaryDrawer } from "./CrashSummaryDrawer";
 import { LogDetailDrawer } from "./LogDetailDrawer";
@@ -132,6 +133,10 @@ interface LogcatPaneProps {
   onUpdatePane: (patch: Partial<PaneState>) => void;
   /** 关闭当前窗格回调 */
   onClosePane: () => void;
+  /** 向右拆分当前窗格 */
+  onSplitHorizontal?: () => void;
+  /** 向下拆分当前窗格 */
+  onSplitVertical?: () => void;
   /** 打开“自定义视图列显示”弹窗回调 */
   onOpenModifyViews: () => void;
   /** 打开包名别名配置弹窗回调 */
@@ -162,6 +167,8 @@ interface LogcatPaneProps {
   onChangeMappingPath?: (path: string) => void;
   /** 重新加载当前 Mapping 文件回调 */
   onReloadMapping?: () => void;
+  /** R8 Mapping 切换/重载递增版本号（用于失效 LogDetailDrawer 旧 Retrace 缓存） */
+  mappingReloadTick?: number;
   /** 清空最近使用的 Mapping 列表回调 */
   onClearRecentMappings?: () => void;
   /** 导入离线日志或文件后通知父组件注册虚拟设备并可选填充默认过滤条件 */
@@ -217,6 +224,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   onFocus,
   onUpdatePane,
   onClosePane,
+  onSplitHorizontal,
+  onSplitVertical,
   onOpenModifyViews,
   onOpenAliasesModal,
   onOpenWifiModal,
@@ -229,6 +238,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   onBindPackageToAlias,
   onAddFoldRule,
   mappingInfo = null,
+  mappingReloadTick = 0,
   recentMappings = [],
   onChangeMappingPath,
   onReloadMapping,
@@ -255,6 +265,19 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       ),
     [t.closeSplitTitle, resolvedKeymap.closePaneOrTab]
   );
+  const findBtnTooltip = useMemo(
+    () => withShortcutTooltip(t.findInViewBtn, resolvedKeymap.findInPane),
+    [t.findInViewBtn, resolvedKeymap.findInPane]
+  );
+  const splitRightTooltip = useMemo(
+    () => withShortcutTooltip(t.splitRightBtn, resolvedKeymap.splitRight),
+    [t.splitRightBtn, resolvedKeymap.splitRight]
+  );
+  const splitDownTooltip = useMemo(
+    () => withShortcutTooltip(t.splitDownBtn, resolvedKeymap.splitDown),
+    [t.splitDownBtn, resolvedKeymap.splitDown]
+  );
+  const viewportActionsRef = useRef<LogViewportActions | null>(null);
 
   /** 查询栏自动补全候选词（Tag / 包名 / 进程名） */
   const [suggestions, setSuggestions] = useState<AutocompleteSuggestions>({
@@ -444,8 +467,55 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     findRegex: pane.findRegex,
     findCaseSensitive: pane.findCaseSensitive,
     evalVersion,
+    frontEvicted: evalRes.frontEvicted ?? 0,
     onScrollToIndex: setScrollToReq,
   });
+
+  // 消除焦点盲区（R17）：当前窗格处于焦点激活态时，即使焦点已移至底部详情/书签抽屉或顶栏芯片，
+  // 按 toggleBookmark / copySelected 仍响应当前选中日志行（但绝不劫持输入框或原生文本拖选复制）
+  useEffect(() => {
+    if (!isFocused) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (matchesShortcut(e, resolvedKeymap.toggleBookmark)) {
+        if (viewportActionsRef.current?.toggleSelectedBookmark()) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
+      if (matchesShortcut(e, resolvedKeymap.copySelected)) {
+        if (window.getSelection()?.toString()) return;
+        if (viewportActionsRef.current?.copySelected()) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isFocused, resolvedKeymap.toggleBookmark, resolvedKeymap.copySelected]);
+
+  const handleOpenStorageForPackage = useCallback(
+    (pkg: string) => {
+      if (!isLiveDeviceOnline || !pane.deviceSerial) return;
+      openStorageWindow({ serial: pane.deviceSerial, packageName: pkg }).catch((e) => {
+        showPaneToast(t.toastActionFailed(String(e)));
+      });
+    },
+    [isLiveDeviceOnline, pane.deviceSerial, showPaneToast, t]
+  );
 
   // 若当前未选中设备或已保存设备已断开/移除，自动回退选中首个在线设备（其次列表首项）；无设备时复位离线引用
   useEffect(() => {
@@ -1237,10 +1307,34 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           autocompleteShortcut={resolvedKeymap.triggerAutocomplete}
         />
 
+        {onSplitHorizontal && (
+          <button
+            type="button"
+            className="icon-btn pane-header-action"
+            title={splitRightTooltip}
+            aria-label={splitRightTooltip}
+            onClick={onSplitHorizontal}
+          >
+            <Columns2 size={13} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+        )}
+
+        {onSplitVertical && (
+          <button
+            type="button"
+            className="icon-btn pane-header-action"
+            title={splitDownTooltip}
+            aria-label={splitDownTooltip}
+            onClick={onSplitVertical}
+          >
+            <Rows2 size={13} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+        )}
+
         {canCloseSplit && (
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn pane-header-action"
             title={closeSplitTooltip}
             aria-label={closeSplitTooltip}
             onClick={onClosePane}
@@ -1253,6 +1347,24 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       {/* 窗格主体：左侧垂直操作工具栏 + 右侧查找栏/状态横幅/日志视口/崩溃抽屉 */}
       <div className="pane-body">
         <div className="left-toolbar">
+          <button
+            type="button"
+            className={`icon-btn ${pane.findOpen ? "active" : ""}`}
+            title={findBtnTooltip}
+            aria-label={findBtnTooltip}
+            aria-pressed={pane.findOpen}
+            disabled={!hasActiveStream}
+            onClick={() => {
+              const nextOpen = !pane.findOpen;
+              onUpdatePane({ findOpen: nextOpen });
+              if (nextOpen) {
+                requestAnimationFrame(() => findInputRef.current?.focus());
+              }
+            }}
+          >
+            <Search size={14} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+
           <button
             type="button"
             className="icon-btn"
@@ -2039,6 +2151,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             onAddFoldRule={onAddFoldRule}
             onClearViewOnly={() => void handleClear(false)}
             onClearDeviceBuffer={() => void handleClear(true)}
+            onOpenStorageForPackage={handleOpenStorageForPackage}
+            actionsRef={viewportActionsRef}
             onOpenJsonModal={onOpenJsonModal}
             onOpenRetraceModal={onOpenRetraceModal}
             canSyncTimeline={canCloseSplit}
@@ -2083,6 +2197,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                   t={t}
                   items={crashItems}
                   timestampFormat={pane.formatting.timestampFormat}
+                  externalEditorCmd={settings.externalEditorCmd}
+                  projectRoot={settings.projectRoot || ""}
                   onJumpToIndex={(idx) => {
                     onUpdatePane({ autoScroll: false });
                     setScrollToReq({ index: idx, nonce: Date.now() });
@@ -2118,6 +2234,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                   t={t}
                   streamKey={streamKey}
                   streamEpoch={streamEpoch}
+                  mappingReloadTick={mappingReloadTick}
                   entry={selectedEntry}
                   timestampFormat={pane.formatting.timestampFormat}
                   externalEditorCmd={settings.externalEditorCmd}

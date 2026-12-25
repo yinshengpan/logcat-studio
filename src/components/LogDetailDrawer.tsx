@@ -22,7 +22,6 @@ import {
 } from "../utils/formatters";
 import { copyText } from "../utils/clipboard";
 import { findSearchMatches } from "../utils/jsonHighlight";
-import { extractPackageHint, openStackLocation, STACK_LINK_RE } from "../utils/stackLink";
 import { I18nMessages } from "../i18n";
 import { JsonCodeView } from "./JsonCodeView";
 
@@ -33,6 +32,8 @@ interface LogDetailDrawerProps {
   streamKey: string;
   /** 日志流重启代次（确保同 `streamKey` 重启后清空旧分片与 Retrace 缓存） */
   streamEpoch?: number;
+  /** mapping.txt 切换或重载递增版本号（变化时清空旧 Retrace 缓存） */
+  mappingReloadTick?: number;
   /** 当前选中的日志条目 */
   entry: LogEntry | null;
   /** 时间戳格式 */
@@ -102,6 +103,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
   t,
   streamKey,
   streamEpoch = 0,
+  mappingReloadTick = 0,
   entry,
   timestampFormat,
   externalEditorCmd,
@@ -148,7 +150,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
     setIsRetracing(false);
   }, [entry?.id]);
 
-  // 切换或重启日志流时清空分片组缓存与 Retrace 状态，避免新流相同数字 entry.id 串用旧还原堆栈
+  // 切换或重启日志流、或更换/重载 mapping.txt 时清空缓存与 Retrace 状态
   useEffect(() => {
     chunkCacheRef.current.clear();
     setChunkState(null);
@@ -158,6 +160,13 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
     setRetraceEntryId(null);
     setTab("auto");
   }, [streamKey, streamEpoch]);
+
+  useEffect(() => {
+    retraceSeqRef.current += 1;
+    setIsRetracing(false);
+    setRetracedText(null);
+    setRetraceEntryId(null);
+  }, [mappingReloadTick]);
 
   const entryType = entry?.entryType;
   const entryMessage = entry?.message;
@@ -439,39 +448,10 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
     setActiveHit((cur) => (cur + delta + searchMatches.length) % searchMatches.length);
   };
 
-  const handleStackLink = async (rawParen: string, pkgHint?: string) => {
-    const res = await openStackLocation(rawParen, externalEditorCmd, projectRoot, pkgHint);
-    onShowToast(res.status === "opened" ? t.toastOpenedEditor(res.label) : t.toastCopied(res.label));
-  };
-
-  const renderWithStackLinks = (text: string) => {
-    const parts = text.split(STACK_LINK_RE);
-    if (parts.length === 1) return text;
-    return parts.map((p, idx) => {
-      if (idx % 2 === 1) {
-        const packageHint = extractPackageHint(parts[idx - 1] ?? "");
-        return (
-          <span
-            key={idx}
-            role="link"
-            tabIndex={0}
-            className="stack-link"
-            title={t.clickCopySource}
-            onClick={() => handleStackLink(p, packageHint)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                handleStackLink(p, packageHint);
-              }
-            }}
-          >
-            {p}
-          </span>
-        );
-      }
-      return p;
-    });
-  };
+  const stackLinkConfig = useMemo(
+    () => ({ externalEditorCmd, projectRoot, t, onToast: onShowToast }),
+    [externalEditorCmd, projectRoot, t, onShowToast]
+  );
 
   return (
     <div className={`crash-drawer detail-drawer ${embedded ? "embedded" : ""}`}>
@@ -701,7 +681,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
               </button>
             </div>
           )}
-          {/* JSON Tab 使用共享语法高亮与搜索标记；普通文本有搜索词时高亮命中，否则保留堆栈链接 */}
+          {/* JSON Tab 使用语法高亮与搜索标记；普通文本/Retrace 视图叠加搜索高亮与堆栈跳转链接 */}
           <pre ref={contentPreRef} className="detail-content mono">
             {isValidJsonView ? (
               <JsonCodeView
@@ -710,17 +690,18 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
                 matches={searchMatches}
                 activeHit={activeHit}
               />
-            ) : searchQuery.trim() ? (
+            ) : (
               <JsonCodeView
                 text={renderedContent}
                 isJson={false}
-                matches={searchMatches}
-                activeHit={activeHit}
+                matches={searchQuery.trim() ? searchMatches : []}
+                activeHit={searchQuery.trim() ? activeHit : -1}
+                stackLinkConfig={
+                  renderedContent.length <= MAX_STACK_LINK_SCAN_CHARS
+                    ? stackLinkConfig
+                    : undefined
+                }
               />
-            ) : renderedContent.length > MAX_STACK_LINK_SCAN_CHARS ? (
-              renderedContent
-            ) : (
-              renderWithStackLinks(renderedContent)
             )}
           </pre>
         </div>

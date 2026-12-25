@@ -257,8 +257,41 @@
   pointer-events: none;
 }
 
+.log-row.hl-matched:not(.selected) {
+  background: var(--row-hl-bg);
+  box-shadow: inset 3px 0 0 var(--row-hl-border);
+}
+
 .log-row.bookmarked:not(.selected) {
   background: color-mix(in srgb, var(--marker-bookmark) 7%, transparent);
+}
+
+.log-row.hl-matched.bookmarked:not(.selected) {
+  background: color-mix(in srgb, var(--row-hl-bg) 70%, var(--marker-bookmark) 10%);
+}
+
+.log-row.hl-matched:not(.selected):hover {
+  background: color-mix(in srgb, var(--row-hl-bg) 65%, var(--bg-hover) 55%);
+}
+
+.banner-pid-chip {
+  margin-left: 8px;
+  padding: 0 6px;
+  height: 16px;
+  border-radius: 3px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-pill);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-style: normal;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.banner-pid-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 /* ==========================================================================

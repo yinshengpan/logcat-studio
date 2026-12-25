@@ -5,12 +5,36 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ProcessDebugAction } from "../api/tauri";
-import type { FoldRule, FormattingOptions, LogEntry, PackageAliases } from "../types";
+import type { FoldRule, FormattingOptions, LogEntry, PackageAliases, ShortcutActionId } from "../types";
 import type { I18nMessages } from "../i18n";
 import { formatLogEntryAsText, type ChunkHeaderInfo } from "../utils/formatters";
-import { quoteQueryValue, setPackageFilterQuery } from "../utils/querySyntax";
+import {
+  appendAndCondition,
+  quoteQueryValue,
+  setPackageFilterQuery,
+  setPidFilterQuery,
+  setTimeBoundsQuery,
+} from "../utils/querySyntax";
+import { DEFAULT_KEYMAP, formatShortcutForTooltip } from "../utils/keymap";
+import { IS_MAC } from "../utils/platform";
 import { copyText } from "../utils/clipboard";
 import { getModalStackSize } from "../hooks/useFocusTrap";
+
+/** 将 Unix 秒格式化为可读时间边界（与本机今日同日用 `HH:MM:SS`，跨日用 `YYYY-MM-DD_HH:MM:SS`） */
+function formatReadableTimeBound(sec: number): string {
+  const d = new Date(sec * 1000);
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const hms = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  if (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  ) {
+    return hms;
+  }
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${hms}`;
+}
 
 /** 右键上下文菜单定位及关联日志行信息 */
 export interface ContextMenuState {
@@ -46,6 +70,8 @@ export interface LogContextMenuProps {
   onClearBookmarks?: () => void;
   onClearViewOnly: () => void;
   onClearDeviceBuffer: () => void;
+  onOpenStorageForPackage?: (pkg: string) => void;
+  keymap?: Record<ShortcutActionId, string>;
   onSyncAllToTimestamp?: (sec: number, nanos: number) => void;
   onShowToast: (msg: string) => void;
 }
@@ -76,9 +102,14 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
   onClearBookmarks,
   onClearViewOnly,
   onClearDeviceBuffer,
+  onOpenStorageForPackage,
+  keymap = DEFAULT_KEYMAP,
   onSyncAllToTimestamp,
   onShowToast,
 }) => {
+  const copyShortcutLabel = formatShortcutForTooltip(keymap.copySelected, IS_MAC);
+  const bookmarkShortcutLabel = formatShortcutForTooltip(keymap.toggleBookmark, IS_MAC);
+  const clearShortcutLabel = formatShortcutForTooltip(keymap.clearLogcat, IS_MAC);
   const menuRef = useRef<HTMLDivElement>(null);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
 
@@ -228,7 +259,8 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
               closeAndRestoreFocus();
             }}
           >
-            {t.ctxCopySelected(selectedCount)}
+            <span>{t.ctxCopySelected(selectedCount)}</span>
+            {copyShortcutLabel && <span className="popup-shortcut">{copyShortcutLabel}</span>}
           </div>
           <div role="separator" className="popup-divider" />
         </>
@@ -260,7 +292,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
             className="popup-item"
             onClick={() => {
               const tagVal = quoteQueryValue(entry.tag);
-              onUpdateQuery((q) => (q ? `${q.trim()} tag=:${tagVal}` : `tag=:${tagVal}`));
+              onUpdateQuery((q) => appendAndCondition(q, `tag=:${tagVal}`));
               closeAndRestoreFocus();
             }}
           >
@@ -272,7 +304,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
             className="popup-item"
             onClick={() => {
               const tagVal = quoteQueryValue(entry.tag);
-              onUpdateQuery((q) => (q ? `${q.trim()} -tag=:${tagVal}` : `-tag=:${tagVal}`));
+              onUpdateQuery((q) => appendAndCondition(q, `-tag=:${tagVal}`));
               closeAndRestoreFocus();
             }}
           >
@@ -287,8 +319,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
           tabIndex={-1}
           className="popup-item"
           onClick={() => {
-            const pid = entry.pid;
-            onUpdateQuery((q) => (q.trim() ? `${q.trim()} pid:${pid}` : `pid:${pid}`));
+            onUpdateQuery((q) => setPidFilterQuery(q, entry.pid));
             closeAndRestoreFocus();
           }}
         >
@@ -302,8 +333,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
           tabIndex={-1}
           className="popup-item"
           onClick={() => {
-            const tid = entry.tid;
-            onUpdateQuery((q) => (q.trim() ? `${q.trim()} tid:${tid}` : `tid:${tid}`));
+            onUpdateQuery((q) => appendAndCondition(q, `tid:${entry.tid}`));
             closeAndRestoreFocus();
           }}
         >
@@ -331,7 +361,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
             className="popup-item"
             onClick={() => {
               const p = quoteQueryValue(entry.packageName || entry.processName);
-              onUpdateQuery((q) => (q ? `${q.trim()} -package:${p}` : `-package:${p}`));
+              onUpdateQuery((q) => appendAndCondition(q, `-package:${p}`));
               closeAndRestoreFocus();
             }}
           >
@@ -392,6 +422,19 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
               {it.label}
             </div>
           ))}
+          {onOpenStorageForPackage && (
+            <div
+              role="menuitem"
+              tabIndex={-1}
+              className="popup-item"
+              onClick={() => {
+                onClose();
+                onOpenStorageForPackage(basePkg);
+              }}
+            >
+              {t.ctxInspectStorage}
+            </div>
+          )}
         </>
       )}
 
@@ -458,7 +501,10 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
             closeAndRestoreFocus();
           }}
         >
-          {isBookmarked ? t.ctxRemoveBookmark : t.ctxToggleBookmark}
+          <span>{isBookmarked ? t.ctxRemoveBookmark : t.ctxToggleBookmark}</span>
+          {bookmarkShortcutLabel && (
+            <span className="popup-shortcut">{bookmarkShortcutLabel}</span>
+          )}
         </div>
       )}
       {onClearBookmarks && bookmarkCount > 0 && (
@@ -475,44 +521,47 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
         </div>
       )}
 
-      <div
-        role="menuitem"
-        tabIndex={-1}
-        className="popup-item"
-        onClick={() => {
-          const ts = entry.timestampSec;
-          onUpdateQuery((q) => (q ? `${q.trim()} from:${ts}` : `from:${ts}`));
-          closeAndRestoreFocus();
-        }}
-      >
-        {t.ctxTimeFrom}
-      </div>
-      <div
-        role="menuitem"
-        tabIndex={-1}
-        className="popup-item"
-        onClick={() => {
-          const ts = entry.timestampSec;
-          onUpdateQuery((q) => (q ? `${q.trim()} to:${ts}` : `to:${ts}`));
-          closeAndRestoreFocus();
-        }}
-      >
-        {t.ctxTimeTo}
-      </div>
-      <div
-        role="menuitem"
-        tabIndex={-1}
-        className="popup-item"
-        onClick={() => {
-          const ts = entry.timestampSec;
-          onUpdateQuery((q) =>
-            q ? `${q.trim()} from:${ts - 5} to:${ts + 5}` : `from:${ts - 5} to:${ts + 5}`
-          );
-          closeAndRestoreFocus();
-        }}
-      >
-        {t.ctxTimeAround}
-      </div>
+      {entry.timestampSec > 0 && (
+        <>
+          <div
+            role="menuitem"
+            tabIndex={-1}
+            className="popup-item"
+            onClick={() => {
+              const tsStr = formatReadableTimeBound(entry.timestampSec);
+              onUpdateQuery((q) => setTimeBoundsQuery(q, { from: tsStr }));
+              closeAndRestoreFocus();
+            }}
+          >
+            {t.ctxTimeFrom}
+          </div>
+          <div
+            role="menuitem"
+            tabIndex={-1}
+            className="popup-item"
+            onClick={() => {
+              const tsStr = formatReadableTimeBound(entry.timestampSec);
+              onUpdateQuery((q) => setTimeBoundsQuery(q, { to: tsStr }));
+              closeAndRestoreFocus();
+            }}
+          >
+            {t.ctxTimeTo}
+          </div>
+          <div
+            role="menuitem"
+            tabIndex={-1}
+            className="popup-item"
+            onClick={() => {
+              const fromStr = formatReadableTimeBound(Math.max(0, entry.timestampSec - 5));
+              const toStr = formatReadableTimeBound(entry.timestampSec + 5);
+              onUpdateQuery((q) => setTimeBoundsQuery(q, { from: fromStr, to: toStr }));
+              closeAndRestoreFocus();
+            }}
+          >
+            {t.ctxTimeAround}
+          </div>
+        </>
+      )}
 
       <div role="separator" className="popup-divider" />
 
@@ -552,7 +601,8 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
           closeAndRestoreFocus();
         }}
       >
-        {t.ctxClearViewOnly}
+        <span>{t.ctxClearViewOnly}</span>
+        {clearShortcutLabel && <span className="popup-shortcut">{clearShortcutLabel}</span>}
       </div>
       <div
         role="menuitem"

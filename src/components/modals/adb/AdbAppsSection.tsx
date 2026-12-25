@@ -7,6 +7,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   AppWindow,
+  Database,
   Download,
   ExternalLink,
   Filter,
@@ -32,6 +33,7 @@ import {
   adbQuickAction,
   adbUninstallPackage,
   getForegroundPackage,
+  openStorageWindow,
   processDebugAction,
 } from "../../../api/tauri";
 import type { AdbPackageInfo, PackageAliases } from "../../../types";
@@ -134,6 +136,10 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   const [search, setSearch] = useState("");
   const [packages, setPackages] = useState<string[]>([]);
   const [appLabels, setAppLabels] = useState<Record<string, string>>({});
+  // 中英文语言热切换时清空已缓存的旧语言应用名，触发当前列表按新语言重新拉取
+  useEffect(() => {
+    setAppLabels({});
+  }, [preferZh]);
   const [foregroundPkg, setForegroundPkg] = useState<string | null>(null);
   const [isLoadingList, setIsLoadingList] = useState(false);
 
@@ -802,6 +808,18 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
                   >
                     <Filter size={12} strokeWidth={1.5} aria-hidden="true" />
                     <span>{t.adbToolsActFilterLogcat}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    onClick={() => {
+                      void openStorageWindow({ serial, packageName: selectedPkg }).catch((e) => {
+                        if (mountedRef.current) onFeedback(String(e), true);
+                      });
+                    }}
+                  >
+                    <Database size={12} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{t.adbToolsActInspectStorage}</span>
                   </button>
                 </div>
               </div>

@@ -38,6 +38,7 @@ import { copyText } from "../utils/clipboard";
 import { DEFAULT_KEYMAP, matchesShortcut } from "../utils/keymap";
 import { splitHighlightMatches } from "../utils/findHighlight";
 import { extractPackageHint, openStackLocation, STACK_LINK_RE } from "../utils/stackLink";
+import { setPidFilterQuery } from "../utils/querySyntax";
 import { useViewportSlices } from "../hooks/useViewportSlices";
 import { getModalStackSize } from "../hooks/useFocusTrap";
 import { LogRulerCanvas } from "./LogRulerCanvas";
@@ -59,6 +60,12 @@ import {
 } from "../utils/formatters";
 
 /** LogViewport 组件属性 */
+/** 暴露给父级 LogcatPane 的命令句柄，用于消除焦点离开视口后的快捷键盲区 */
+export interface LogViewportActions {
+  copySelected: () => boolean;
+  toggleSelectedBookmark: () => boolean;
+}
+
 interface LogViewportProps {
   /** 当前语言的国际化文案表 */
   t: I18nMessages;
@@ -174,6 +181,10 @@ interface LogViewportProps {
   onStaleSlice?: () => void;
   /** 动态解析后的快捷键映射表（缺省使用默认方案） */
   keymap?: Record<ShortcutActionId, string>;
+  /** 右键打开目标包名的独立应用存储检查器窗口 */
+  onOpenStorageForPackage?: (pkg: string) => void;
+  /** 供父级窗格兜底派发复制/书签快捷键的命令句柄 */
+  actionsRef?: React.MutableRefObject<LogViewportActions | null>;
 }
 
 /** 日志虚拟滚动视口组件 */
@@ -235,6 +246,8 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   emptyKind,
   onStaleSlice,
   keymap = DEFAULT_KEYMAP,
+  onOpenStorageForPackage,
+  actionsRef,
 }) => {
   const viewportWrapperRef = useRef<HTMLDivElement>(null);
   const scrollParentRef = useRef<HTMLDivElement>(null);
@@ -649,9 +662,43 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     onSelectionChange(anchorRow?.entry ?? startRow?.entry ?? null, { count, deltaMs });
   }, [selectedRange, selAnchor, selEnd, evalVersion, renderTick, getRow, onSelectionChange]);
 
-  // 当用户未在浏览器中拖选原生文本时，按自定义 Keymap 拦截复制、书签及上下方向键移动选中行
+  const toggleSelectedBookmark = useCallback(() => {
+    if (!onToggleBookmark || selAnchor === null) return false;
+    const row = getRowRef.current(selEnd ?? selAnchor);
+    if (!row) return false;
+    onToggleBookmark(row.entry.id);
+    return true;
+  }, [onToggleBookmark, selAnchor, selEnd]);
+
+  useEffect(() => {
+    if (!actionsRef) return;
+    actionsRef.current = {
+      copySelected: () => {
+        if (!selectedRange) return false;
+        void copySelectedRows();
+        return true;
+      },
+      toggleSelectedBookmark,
+    };
+    return () => {
+      actionsRef.current = null;
+    };
+  }, [actionsRef, selectedRange, copySelectedRows, toggleSelectedBookmark]);
+
+  // 当用户未在浏览器中拖选原生文本时，按自定义 Keymap 拦截复制、书签、折叠行展开及上下方向键移动选中行
   const handleContainerKeyDown = (e: React.KeyboardEvent) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229 || getModalStackSize() > 0) return;
+    if ((e.key === "Enter" || e.key === " ") && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (selAnchor !== null) {
+        const row = getRow(selEnd ?? selAnchor);
+        if (row?.foldedLabel) {
+          e.preventDefault();
+          e.stopPropagation();
+          onToggleFoldGroup(row.entry.id);
+          return;
+        }
+      }
+    }
     if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home") {
       userScrollIntentRef.current = true;
     }
@@ -959,7 +1006,20 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       if (action.endsWith("_permissions") || action.startsWith("revoke_permissions")) {
         showToast(t.toastPermsDone(label, res));
       } else {
-        showToast(t.toastProcDone(label, pkg));
+        // 若用户在按 PID 过滤时重启了应用，自动清除过期旧 pid: 条件，避免新进程日志全部被隐藏造成“假死”
+        if (action === "restart" || action === "clear_data_restart") {
+          let clearedPid = false;
+          onUpdateQuery((q) => {
+            if (/(^|[\s(&|])pid:\d+(?=$|[\s)&|])/i.test(q)) {
+              clearedPid = true;
+              return setPidFilterQuery(q, null);
+            }
+            return q;
+          });
+          showToast(clearedPid ? t.toastClearedStalePid : t.toastProcDone(label, pkg));
+        } else {
+          showToast(t.toastProcDone(label, pkg));
+        }
       }
     } catch (err) {
       if (!mountedRef.current || deviceSerialRef.current !== capturedSerial) return;
@@ -1195,9 +1255,13 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
 
                 const entry = displayRow.entry;
                 const prevEntry = prevRow?.entry;
+                const isRowSelected =
+                  selectedRange !== null &&
+                  vItem.index >= selectedRange.start &&
+                  vItem.index <= selectedRange.end;
 
                 if (displayRow.foldedLabel) {
-                  // 折叠分组摘要行（支持展开与再次收起）
+                  // 折叠分组摘要行（支持选区高亮、键盘 Enter/Space 与点击展开/收起）
                   const isExpandedHeader = Boolean(displayRow.foldedExpanded);
                   return (
                     <div
@@ -1207,7 +1271,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                       role="button"
                       tabIndex={0}
                       aria-expanded={isExpandedHeader}
-                      className={`log-row folded-row ${isExpandedHeader ? "expanded" : ""}`}
+                      className={`log-row folded-row ${isExpandedHeader ? "expanded" : ""} ${isRowSelected ? "selected" : ""}`}
                       style={{
                         position: "absolute",
                         top: 0,
@@ -1215,7 +1279,13 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                         width: "100%",
                         transform: `translateY(${vItem.start}px)`,
                       }}
-                      onClick={() => onToggleFoldGroup(entry.id)}
+                      onClick={() => {
+                        anchorIdxRef.current = vItem.index;
+                        activeIdxRef.current = vItem.index;
+                        setSelAnchor(vItem.index);
+                        setSelEnd(vItem.index);
+                        onToggleFoldGroup(entry.id);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
@@ -1236,7 +1306,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                 }
 
                 if (entry.entryType !== "log") {
-                  // 进程启停或系统分隔横幅行（process_started / process_ended 等）
+                  // 进程启停或系统分隔横幅行（process_started / process_ended 等），支持选中与一键切换新 PID
                   return (
                     <div
                       key={vItem.key}
@@ -1248,13 +1318,20 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                           : entry.entryType === "process_ended"
                             ? "banner-ended"
                             : ""
-                      }`}
+                      } ${isRowSelected ? "selected" : ""}`}
                       style={{
                         position: "absolute",
                         top: 0,
                         left: 0,
                         width: "100%",
                         transform: `translateY(${vItem.start}px)`,
+                      }}
+                      onClick={() => {
+                        anchorIdxRef.current = vItem.index;
+                        activeIdxRef.current = vItem.index;
+                        setSelAnchor(vItem.index);
+                        setSelEnd(vItem.index);
+                        viewportWrapperRef.current?.focus({ preventScroll: true });
                       }}
                     >
                       <span className="log-col log-col-ts">
@@ -1272,6 +1349,19 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                             : ""}
                         ──────────────────────── {entry.message} ────────────────────────
                       </span>
+                      {entry.entryType === "process_started" && entry.pid > 0 && (
+                        <button
+                          type="button"
+                          className="banner-pid-chip"
+                          title={t.bannerFilterPidTip(entry.pid)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onUpdateQuery((q) => setPidFilterQuery(q, entry.pid));
+                          }}
+                        >
+                          pid:{entry.pid}
+                        </button>
+                      )}
                     </div>
                   );
                 }
@@ -1309,10 +1399,6 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                   : String(entry.pid).padStart(5, " ");
 
                 const isActiveHit = vItem.index === activeFindIndex;
-                const isRowSelected =
-                  selectedRange !== null &&
-                  vItem.index >= selectedRange.start &&
-                  vItem.index <= selectedRange.end;
                 const hlColor = !isRowSelected ? matchHighlightColor(entry) : null;
                 const isBookmarked = bookmarkSet.has(entry.id);
 
@@ -1321,21 +1407,23 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                     key={vItem.key}
                     data-index={vItem.index}
                     ref={virtualizer.measureElement}
-                    className={`log-row ${isRowSelected ? "selected" : ""} ${isBookmarked ? "bookmarked" : ""}`}
-                    style={{
-                      position: "absolute",
-                      top: 0,
-                      left: 0,
-                      width: formatting.softWrap ? "100%" : "max-content",
-                      minWidth: "100%",
-                      transform: `translateY(${vItem.start}px)`,
-                      ...(hlColor
-                        ? {
-                            background: `${hlColor}28`,
-                            boxShadow: `inset 3px 0 0 ${hlColor}`,
-                          }
-                        : undefined),
-                    }}
+                    className={`log-row ${isRowSelected ? "selected" : ""} ${isBookmarked ? "bookmarked" : ""} ${hlColor ? "hl-matched" : ""}`}
+                    style={
+                      {
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        width: formatting.softWrap ? "100%" : "max-content",
+                        minWidth: "100%",
+                        transform: `translateY(${vItem.start}px)`,
+                        ...(hlColor
+                          ? {
+                              "--row-hl-bg": `${hlColor}28`,
+                              "--row-hl-border": hlColor,
+                            }
+                          : undefined),
+                      } as React.CSSProperties
+                    }
                     onDoubleClick={() => {
                       if (onOpenDetail) onOpenDetail(entry);
                     }}
@@ -1569,6 +1657,8 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           onClearBookmarks={onClearBookmarks}
           onClearViewOnly={onClearViewOnly}
           onClearDeviceBuffer={onClearDeviceBuffer}
+          onOpenStorageForPackage={onOpenStorageForPackage}
+          keymap={keymap}
           onSyncAllToTimestamp={onSyncAllToTimestamp}
           onShowToast={showToast}
         />

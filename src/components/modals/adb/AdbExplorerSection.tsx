@@ -1022,7 +1022,8 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
               value={mkdirName}
               onChange={(e) => setMkdirName(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter") {
                   e.preventDefault();
                   void handleCreateDir();
                 } else if (e.key === "Escape") {
