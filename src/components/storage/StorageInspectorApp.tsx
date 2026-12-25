@@ -18,10 +18,14 @@ import {
   FileCode2,
   FileJson,
   FolderOpen,
+  Pencil,
   Play,
+  Plus,
   RefreshCw,
+  Save,
   Search,
   Table2,
+  Trash2,
   X,
 } from "lucide-react";
 import {
@@ -37,12 +41,14 @@ import {
   storageOpenSqlite,
   storageQuerySqliteTable,
   storageReadKvFile,
+  storageWriteKvFile,
   takePendingStorageLaunch,
 } from "../../api/tauri";
 import { useToolWindowEnv } from "../../hooks/useToolWindowEnv";
 import type {
   AppStorageCatalog,
   DeviceInfo,
+  KvEntry,
   KvFileContent,
   SqliteCellValue,
   SqliteQueryResult,
@@ -282,6 +288,15 @@ export const StorageInspectorApp: React.FC = () => {
   } | null>(null);
   const [kvContent, setKvContent] = useState<KvFileContent | null>(null);
   const [kvFilter, setKvFilter] = useState("");
+  const [kvDraftEntries, setKvDraftEntries] = useState<KvEntry[] | null>(null);
+  const [editingKvKey, setEditingKvKey] = useState<string | null>(null);
+  const [editKvValue, setEditKvValue] = useState("");
+  const [addingKv, setAddingKv] = useState(false);
+  const [newKvKey, setNewKvKey] = useState("");
+  const [newKvType, setNewKvType] = useState("string");
+  const [newKvValue, setNewKvValue] = useState("");
+  const [kvRestartAfterSave, setKvRestartAfterSave] = useState(true);
+  const [isSavingKv, setIsSavingKv] = useState(false);
 
   const [viewMode, setViewMode] = useState<"none" | "sqlite" | "kv">("none");
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
@@ -383,6 +398,9 @@ export const StorageInspectorApp: React.FC = () => {
       setBusyMsg(t.storageLoading);
       setActiveKvSource(null);
       setKvContent(null);
+      setKvDraftEntries(null);
+      setEditingKvKey(null);
+      setAddingKv(false);
       setTableResult(null);
       if (!preserveView) setCellDetail(null);
       setViewMode("sqlite");
@@ -459,6 +477,9 @@ export const StorageInspectorApp: React.FC = () => {
       setViewMode("kv");
       setActiveKvSource({ source, kind });
       setKvFilter("");
+      setKvDraftEntries(null);
+      setEditingKvKey(null);
+      setAddingKv(false);
       try {
         const data = await storageReadKvFile(source, kind);
         if (openSeqRef.current !== seq) return;
@@ -825,9 +846,62 @@ export const StorageInspectorApp: React.FC = () => {
   const tableJsonSlices = useMemo(() => computeResultJsonSlices(tableResult), [tableResult]);
   const sqlJsonSlices = useMemo(() => computeResultJsonSlices(sqlResult), [sqlResult]);
 
+  const validateKvValue = useCallback(
+    (valueType: string, raw: string): boolean => {
+      const trimmed = raw.trim();
+      switch (valueType) {
+        case "string":
+          return true;
+        case "boolean":
+          return trimmed === "true" || trimmed === "false";
+        case "int":
+          return /^-?\d+$/.test(trimmed) && Number(trimmed) >= -2147483648 && Number(trimmed) <= 2147483647;
+        case "long":
+          try {
+            if (!/^-?\d+$/.test(trimmed)) return false;
+            const bi = BigInt(trimmed);
+            return bi >= -9223372036854775808n && bi <= 9223372036854775807n;
+          } catch {
+            return false;
+          }
+        case "float":
+        case "double": {
+          if (!trimmed) return false;
+          const n = Number(trimmed);
+          return Number.isFinite(n);
+        }
+        case "string_set":
+          try {
+            const parsed: unknown = JSON.parse(raw);
+            return Array.isArray(parsed) && parsed.every((x) => typeof x === "string");
+          } catch {
+            return false;
+          }
+        default:
+          return false;
+      }
+    },
+    []
+  );
+
+  const effectiveKvEntries = kvDraftEntries ?? kvContent?.entries ?? [];
+
+  const kvPendingChangeCount = useMemo(() => {
+    if (!kvDraftEntries || !kvContent) return 0;
+    const orig = new Map(kvContent.entries.map((e) => [e.key, `${e.valueType}:${e.value}`]));
+    const draft = new Map(kvDraftEntries.map((e) => [e.key, `${e.valueType}:${e.value}`]));
+    let diff = 0;
+    for (const [k, v] of draft) {
+      if (orig.get(k) !== v) diff += 1;
+    }
+    for (const k of orig.keys()) {
+      if (!draft.has(k)) diff += 1;
+    }
+    return diff;
+  }, [kvDraftEntries, kvContent]);
+
   const kvEntriesWithJson = useMemo(() => {
-    if (!kvContent) return [];
-    return kvContent.entries.map((item) => ({
+    return effectiveKvEntries.map((item) => ({
       ...item,
       jsonSlice:
         item.value.length >= 2 &&
@@ -836,7 +910,76 @@ export const StorageInspectorApp: React.FC = () => {
           ? findFirstJsonSlice(item.value)
           : null,
     }));
-  }, [kvContent]);
+  }, [effectiveKvEntries]);
+
+  const handleCommitKvEdit = (targetKey: string, valueType: string) => {
+    if (!validateKvValue(valueType, editKvValue)) {
+      setErrorMsg(t.storageKvInvalidValue);
+      return;
+    }
+    setErrorMsg(null);
+    const base = kvDraftEntries ?? kvContent?.entries ?? [];
+    setKvDraftEntries(
+      base.map((e) => (e.key === targetKey ? { ...e, value: editKvValue } : e))
+    );
+    setEditingKvKey(null);
+  };
+
+  const handleDeleteKvKey = (targetKey: string) => {
+    const base = kvDraftEntries ?? kvContent?.entries ?? [];
+    setKvDraftEntries(base.filter((e) => e.key !== targetKey));
+    if (editingKvKey === targetKey) setEditingKvKey(null);
+  };
+
+  const handleAddKvEntry = () => {
+    const key = newKvKey.trim();
+    if (!key) {
+      setErrorMsg(t.storageKvInvalidKey);
+      return;
+    }
+    const base = kvDraftEntries ?? kvContent?.entries ?? [];
+    if (base.some((e) => e.key === key)) {
+      setErrorMsg(t.storageKvDuplicateKey);
+      return;
+    }
+    if (!validateKvValue(newKvType, newKvValue)) {
+      setErrorMsg(t.storageKvInvalidValue);
+      return;
+    }
+    setErrorMsg(null);
+    setKvDraftEntries([...base, { key, valueType: newKvType, value: newKvValue }]);
+    setNewKvKey("");
+    setNewKvValue("");
+    setAddingKv(false);
+  };
+
+  const handleSaveKvDraft = async () => {
+    if (!activeKvSource || !kvDraftEntries || isSavingKv) return;
+    setIsSavingKv(true);
+    setErrorMsg(null);
+    try {
+      const updated = await storageWriteKvFile({
+        source: activeKvSource.source,
+        format: activeKvSource.kind,
+        entries: kvDraftEntries,
+        restartApp: activeKvSource.source.kind === "device" && kvRestartAfterSave,
+      });
+      setKvContent(updated);
+      setKvDraftEntries(null);
+      setEditingKvKey(null);
+      setAddingKv(false);
+      showToast(t.storageKvSavedOk);
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setIsSavingKv(false);
+    }
+  };
+
+  const kvAvailableTypes =
+    kvContent?.detectedSchema === "preferences_datastore"
+      ? ["string", "int", "long", "float", "double", "boolean", "string_set"]
+      : ["string", "int", "long", "float", "boolean", "string_set"];
 
   const filteredKvEntries = useMemo(() => {
     const q = kvFilter.trim().toLowerCase();
@@ -1376,7 +1519,29 @@ export const StorageInspectorApp: React.FC = () => {
       <ToolWindowShell
         icon={<Database size={15} strokeWidth={1.7} aria-hidden="true" />}
         title={t.storageWindowTitle}
-        badge={<span className="storage-readonly-badge">{t.storageReadOnlyBadge}</span>}
+        badge={
+          viewMode === "kv" && kvContent ? (
+            <span
+              className="storage-readonly-badge"
+              style={
+                kvContent.editable
+                  ? { color: "var(--accent)", borderColor: "color-mix(in srgb, var(--accent) 40%, transparent)" }
+                  : undefined
+              }
+              title={
+                kvContent.readOnlyReason === "encrypted_shared_prefs"
+                  ? t.storageKvEncryptedReason
+                  : kvContent.readOnlyReason === "proto_wire_readonly"
+                    ? t.storageKvProtoWireReason
+                    : undefined
+              }
+            >
+              {kvContent.editable ? t.storageKvEditableBadge : t.storageReadOnlyBadge}
+            </span>
+          ) : (
+            <span className="storage-readonly-badge">{t.storageReadOnlyBadge}</span>
+          )
+        }
         topbarRight={
           <button type="button" className="ij-btn" onClick={() => void handleOpenLocalFile()}>
             <FolderOpen size={13} strokeWidth={1.6} aria-hidden="true" />
@@ -1801,6 +1966,19 @@ export const StorageInspectorApp: React.FC = () => {
                     <Download size={12} aria-hidden="true" />
                     <span>{t.storageExportJson}</span>
                   </button>
+                  {kvContent.editable && (
+                    <button
+                      type="button"
+                      className="ij-btn"
+                      onClick={() => {
+                        setAddingKv((v) => !v);
+                        setEditingKvKey(null);
+                      }}
+                    >
+                      <Plus size={12} aria-hidden="true" />
+                      <span>{t.storageKvAddBtn}</span>
+                    </button>
+                  )}
                   {activeKvSource && (
                     <button
                       type="button"
@@ -1815,6 +1993,107 @@ export const StorageInspectorApp: React.FC = () => {
                 </div>
               </div>
 
+              {kvDraftEntries !== null && (
+                <div className="storage-kv-draft-bar">
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                    <strong>{t.storageKvPendingChanges(kvPendingChangeCount)}</strong>
+                    {activeKvSource?.source.kind === "device" && (
+                      <>
+                        <span style={{ color: "var(--text-secondary)", fontSize: 11 }}>
+                          {t.storageKvForceStopNotice}
+                        </span>
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, cursor: "pointer" }}>
+                          <input
+                            type="checkbox"
+                            checked={kvRestartAfterSave}
+                            onChange={(e) => setKvRestartAfterSave(e.target.checked)}
+                          />
+                          <span>{t.storageKvRestartAfterSave}</span>
+                        </label>
+                      </>
+                    )}
+                  </div>
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <button
+                      type="button"
+                      className="ij-btn"
+                      disabled={isSavingKv}
+                      onClick={() => {
+                        setKvDraftEntries(null);
+                        setEditingKvKey(null);
+                        setAddingKv(false);
+                        setErrorMsg(null);
+                      }}
+                    >
+                      {t.storageKvDiscardBtn}
+                    </button>
+                    <button
+                      type="button"
+                      className="ij-btn primary"
+                      disabled={isSavingKv || kvPendingChangeCount === 0}
+                      onClick={() => void handleSaveKvDraft()}
+                    >
+                      <Save size={12} aria-hidden="true" />
+                      <span>{isSavingKv ? t.storageLoading : t.storageKvSaveBtn}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {addingKv && kvContent.editable && (
+                <div className="storage-kv-add-bar">
+                  <input
+                    type="text"
+                    className="ij-input mono"
+                    style={{ width: 180 }}
+                    placeholder={t.storageKvKeyPlaceholder}
+                    value={newKvKey}
+                    onChange={(e) => setNewKvKey(e.target.value)}
+                  />
+                  <select
+                    className="ij-select mono"
+                    style={{ width: 116 }}
+                    value={newKvType}
+                    onChange={(e) => {
+                      const nextType = e.target.value;
+                      setNewKvType(nextType);
+                      if (nextType === "boolean" && !newKvValue) setNewKvValue("true");
+                      if (nextType === "string_set" && !newKvValue) setNewKvValue("[]");
+                    }}
+                  >
+                    {kvAvailableTypes.map((tp) => (
+                      <option key={tp} value={tp}>
+                        {tp}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    className="ij-input mono"
+                    style={{ flex: 1, minWidth: 160 }}
+                    placeholder={
+                      newKvType === "string_set"
+                        ? t.storageKvStringSetHint
+                        : t.storageKvValuePlaceholder
+                    }
+                    value={newKvValue}
+                    onChange={(e) => setNewKvValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                        e.preventDefault();
+                        handleAddKvEntry();
+                      }
+                    }}
+                  />
+                  <button type="button" className="ij-btn primary" onClick={handleAddKvEntry}>
+                    {t.storageKvAddBtn}
+                  </button>
+                  <button type="button" className="ij-btn" onClick={() => setAddingKv(false)}>
+                    {t.cancel}
+                  </button>
+                </div>
+              )}
+
               {filteredKvEntries.length === 0 ? (
                 <div className="storage-empty">{t.storageEmptyRows}</div>
               ) : (
@@ -1824,7 +2103,8 @@ export const StorageInspectorApp: React.FC = () => {
                       <tr>
                         <th>{t.storageKeyCol}</th>
                         <th>{t.storageTypeCol}</th>
-                        <th style={{ width: "60%" }}>{t.storageValueCol}</th>
+                        <th style={{ width: kvContent.editable ? "52%" : "60%" }}>{t.storageValueCol}</th>
+                        {kvContent.editable && <th style={{ width: 68 }} />}
                       </tr>
                     </thead>
                     <tbody>
@@ -1838,16 +2118,19 @@ export const StorageInspectorApp: React.FC = () => {
                                 kvVirtualizer.getTotalSize() - vItems[vItems.length - 1].end
                               )
                             : 0;
+                        const colCount = kvContent.editable ? 4 : 3;
                         return (
                           <>
                             {topPad > 0 && (
                               <tr aria-hidden="true">
-                                <td colSpan={3} style={{ height: topPad, padding: 0, border: "none" }} />
+                                <td colSpan={colCount} style={{ height: topPad, padding: 0, border: "none" }} />
                               </tr>
                             )}
                             {vItems.map((vItem) => {
                               const item = filteredKvEntries[vItem.index];
                               if (!item) return null;
+                              const isEditing = editingKvKey === item.key;
+                              const isBytes = item.valueType === "bytes";
                               return (
                                 <tr
                                   key={`${item.key}-${vItem.index}`}
@@ -1871,6 +2154,7 @@ export const StorageInspectorApp: React.FC = () => {
                                   </td>
                                   <td
                                     onClick={() => {
+                                      if (isEditing) return;
                                       if (window.getSelection()?.toString()) return;
                                       if (item.value.length > MAX_CELL_PREVIEW_CHARS) {
                                         setCellDetail({
@@ -1885,28 +2169,114 @@ export const StorageInspectorApp: React.FC = () => {
                                       }
                                     }}
                                   >
-                                    {item.jsonSlice && (
+                                    {isEditing ? (
+                                      <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                                        {item.valueType === "boolean" ? (
+                                          <select
+                                            className="ij-select mono"
+                                            style={{ height: 22 }}
+                                            autoFocus
+                                            value={editKvValue}
+                                            onChange={(e) => setEditKvValue(e.target.value)}
+                                          >
+                                            <option value="true">true</option>
+                                            <option value="false">false</option>
+                                          </select>
+                                        ) : (
+                                          <input
+                                            type="text"
+                                            className="ij-input mono"
+                                            style={{ flex: 1, height: 22, minWidth: 120 }}
+                                            autoFocus
+                                            value={editKvValue}
+                                            onChange={(e) => setEditKvValue(e.target.value)}
+                                            onKeyDown={(e) => {
+                                              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                                              if (e.key === "Enter") {
+                                                e.preventDefault();
+                                                handleCommitKvEdit(item.key, item.valueType);
+                                              } else if (e.key === "Escape") {
+                                                e.preventDefault();
+                                                setEditingKvKey(null);
+                                              }
+                                            }}
+                                          />
+                                        )}
+                                        <button
+                                          type="button"
+                                          className="ij-btn primary"
+                                          style={{ height: 22, fontSize: 11, padding: "0 7px" }}
+                                          onClick={() => handleCommitKvEdit(item.key, item.valueType)}
+                                        >
+                                          OK
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="ij-btn"
+                                          style={{ height: 22, fontSize: 11, padding: "0 6px" }}
+                                          onClick={() => setEditingKvKey(null)}
+                                        >
+                                          {t.cancel}
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <>
+                                        {item.jsonSlice && (
+                                          <button
+                                            type="button"
+                                            className="json-chip-btn"
+                                            title={t.storageViewJsonTip}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              const formatted = formatJsonSlice(item.value, item.jsonSlice!);
+                                              if (formatted) setJsonModalText(formatted);
+                                            }}
+                                          >
+                                            {"{JSON}"}
+                                          </button>
+                                        )}
+                                        <span className="mono">{truncatePreviewText(item.value).display}</span>
+                                      </>
+                                    )}
+                                  </td>
+                                  {kvContent.editable && (
+                                    <td style={{ whiteSpace: "nowrap", textAlign: "right" }}>
                                       <button
                                         type="button"
-                                        className="json-chip-btn"
-                                        title={t.storageViewJsonTip}
+                                        className="icon-btn storage-kv-action-btn"
+                                        title={isBytes ? t.storageKvBytesReadOnlyTip : t.storageKvEditTip}
+                                        aria-label={isBytes ? t.storageKvBytesReadOnlyTip : t.storageKvEditTip}
+                                        disabled={isBytes || isSavingKv}
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          const formatted = formatJsonSlice(item.value, item.jsonSlice!);
-                                          if (formatted) setJsonModalText(formatted);
+                                          setEditingKvKey(item.key);
+                                          setEditKvValue(item.value);
+                                          setAddingKv(false);
                                         }}
                                       >
-                                        {"{JSON}"}
+                                        <Pencil size={11} aria-hidden="true" />
                                       </button>
-                                    )}
-                                    <span className="mono">{truncatePreviewText(item.value).display}</span>
-                                  </td>
+                                      <button
+                                        type="button"
+                                        className="icon-btn storage-kv-action-btn"
+                                        title={t.storageKvDeleteTip}
+                                        aria-label={t.storageKvDeleteTip}
+                                        disabled={isSavingKv}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleDeleteKvKey(item.key);
+                                        }}
+                                      >
+                                        <Trash2 size={11} aria-hidden="true" />
+                                      </button>
+                                    </td>
+                                  )}
                                 </tr>
                               );
                             })}
                             {bottomPad > 0 && (
                               <tr aria-hidden="true">
-                                <td colSpan={3} style={{ height: bottomPad, padding: 0, border: "none" }} />
+                                <td colSpan={colCount} style={{ height: bottomPad, padding: 0, border: "none" }} />
                               </tr>
                             )}
                           </>
