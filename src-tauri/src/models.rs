@@ -161,6 +161,9 @@ pub struct DeviceInfo {
     pub connection_type: String,
     /// 是否为导入离线 `.logcat` 文件创建的虚拟设备会话
     pub is_offline_file: bool,
+    /// 离线文件导入时因超过缓存上限被淘汰的开头日志行数（仅在发生截断时返回）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_truncated_count: Option<u64>,
 }
 
 /// 包名别名映射表：键为别名（如 `mine`、`eu`、`us`），值为对应的包名或通配符列表。
@@ -467,6 +470,16 @@ pub struct DeviceFileEntry {
     pub size: u64,
     /// 修改时间展示文本
     pub modified: String,
+}
+
+/// `adb reverse --list` 解析后的单条端口转发映射规则。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AdbReverseRule {
+    /// 设备端监听端点（如 `tcp:8081`）
+    pub remote: String,
+    /// 宿主机目标端点（如 `tcp:8081`）
+    pub local: String,
 }
 
 /// 设备文件只读快速预览结果（受字节上限保护）。

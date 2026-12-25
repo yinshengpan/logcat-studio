@@ -1423,8 +1423,159 @@ pub async fn adb_quick_action(
             launch_app(&adb, &serial, clean).await?;
             Ok(clean.to_string())
         }
+        "keyevent" => {
+            let key = value.unwrap_or_default();
+            let code = match key.trim() {
+                "back" => "4",
+                "home" => "3",
+                "recents" => "187",
+                "power" => "26",
+                "volume_up" => "24",
+                "volume_down" => "25",
+                "enter" => "66",
+                other => return Err(format!("Unsupported keyevent: {other}")),
+            };
+            run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "shell", "input", "keyevent", code],
+                Duration::from_secs(8),
+            )
+            .await?;
+            Ok("OK".to_string())
+        }
         _ => Err(format!("Unsupported quick action: {kind}")),
     }
+}
+
+/// 校验 `adb reverse` 端点格式（仅允许合法 `tcp:<1..=65535>` 或安全的 Unix abstract/reserved/filesystem socket）。
+fn is_valid_reverse_endpoint(s: &str) -> bool {
+    if let Some(port_str) = s.strip_prefix("tcp:") {
+        return !port_str.is_empty()
+            && port_str.bytes().all(|b| b.is_ascii_digit())
+            && port_str.parse::<u16>().is_ok_and(|p| p > 0);
+    }
+    for prefix in ["localabstract:", "localreserved:", "localfilesystem:"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            return !rest.is_empty()
+                && rest.len() <= 128
+                && !rest.starts_with('-')
+                && !rest.contains("..")
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'));
+        }
+    }
+    false
+}
+
+/// 解析 `adb reverse --list` 输出为结构化规则列表。
+fn parse_adb_reverse_list(output: &str) -> Vec<crate::models::AdbReverseRule> {
+    let mut rules = Vec::new();
+    for line in output.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() >= 3
+            && is_valid_reverse_endpoint(parts[1])
+            && is_valid_reverse_endpoint(parts[2])
+        {
+            rules.push(crate::models::AdbReverseRule {
+                remote: parts[1].to_string(),
+                local: parts[2].to_string(),
+            });
+        }
+    }
+    rules
+}
+
+async fn list_reverse_inner(
+    adb: &std::path::Path,
+    serial: &str,
+) -> Result<Vec<crate::models::AdbReverseRule>, String> {
+    let out = run_adb_capture_timeout(adb, &["-s", serial, "reverse", "--list"], Duration::from_secs(8))
+        .await?;
+    Ok(parse_adb_reverse_list(&out))
+}
+
+/// 查询指定设备当前的 `adb reverse` 端口转发规则列表。
+#[tauri::command]
+pub async fn adb_list_reverse(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+) -> Result<Vec<crate::models::AdbReverseRule>, String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    list_reverse_inner(&adb, &serial).await
+}
+
+/// 为指定设备添加 `adb reverse tcp:<remote_port> tcp:<local_port>` 映射并返回最新规则列表。
+#[tauri::command]
+pub async fn adb_add_reverse(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+    remote_port: u16,
+    local_port: u16,
+) -> Result<Vec<crate::models::AdbReverseRule>, String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    if remote_port == 0 || local_port == 0 {
+        return Err("Port must be between 1 and 65535".to_string());
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    let remote = format!("tcp:{remote_port}");
+    let local = format!("tcp:{local_port}");
+    run_adb_capture_timeout(
+        &adb,
+        &["-s", &serial, "reverse", &remote, &local],
+        Duration::from_secs(8),
+    )
+    .await?;
+    list_reverse_inner(&adb, &serial).await
+}
+
+/// 移除指定设备的单条 `adb reverse` 映射（传入 `None` 时清空全部），并返回最新规则列表。
+#[tauri::command]
+pub async fn adb_remove_reverse(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+    remote: Option<String>,
+) -> Result<Vec<crate::models::AdbReverseRule>, String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    match remote.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(ep) => {
+            if !is_valid_reverse_endpoint(ep) {
+                return Err(format!("Invalid reverse endpoint: {ep}"));
+            }
+            run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "reverse", "--remove", ep],
+                Duration::from_secs(8),
+            )
+            .await?;
+        }
+        None => {
+            run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "reverse", "--remove-all"],
+                Duration::from_secs(8),
+            )
+            .await?;
+        }
+    }
+    list_reverse_inner(&adb, &serial).await
 }
 
 #[cfg(test)]
@@ -1606,5 +1757,28 @@ Filesystem       512-blocks     Used Available Capacity Mounted on
         assert_eq!(format_df_token("2048B", 1024), "2 KB");
         assert_eq!(format_df_token(".G", 1024), ".G");
         assert_eq!(format_df_token("1.2.3M", 1024), "1.2.3M");
+    }
+
+    #[test]
+    fn parses_and_validates_adb_reverse_rules() {
+        assert!(is_valid_reverse_endpoint("tcp:8081"));
+        assert!(is_valid_reverse_endpoint("localabstract:metro_sock"));
+        assert!(!is_valid_reverse_endpoint("tcp:0"));
+        assert!(!is_valid_reverse_endpoint("tcp:70000"));
+        assert!(!is_valid_reverse_endpoint("tcp:8081;id"));
+        assert!(!is_valid_reverse_endpoint("localfilesystem:../evil"));
+
+        let out = "\
+UsbFfs tcp:8081 tcp:8081
+(reverse) tcp:3000 tcp:8080
+bad line
+UsbFfs tcp:0 tcp:9999
+";
+        let rules = parse_adb_reverse_list(out);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].remote, "tcp:8081");
+        assert_eq!(rules[0].local, "tcp:8081");
+        assert_eq!(rules[1].remote, "tcp:3000");
+        assert_eq!(rules[1].local, "tcp:8080");
     }
 }

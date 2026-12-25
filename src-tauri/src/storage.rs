@@ -142,6 +142,9 @@ pub struct KvFileContent {
     pub format: String,
     pub detected_schema: String,
     pub entries: Vec<KvEntry>,
+    pub editable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_reason: Option<String>,
 }
 
 /// 校验文件大小与 SQLite 3 标准魔数头，拦截加密库（SQLCipher/WCDB）与非 SQLite 文件。
@@ -957,6 +960,354 @@ pub fn parse_shared_prefs_xml(bytes: &[u8]) -> Result<Vec<KvEntry>, String> {
     Ok(entries)
 }
 
+/// 判断 `SharedPreferences` 条目是否包含 AndroidX `EncryptedSharedPreferences` 加密元数据键。
+pub fn is_encrypted_shared_prefs(entries: &[KvEntry]) -> bool {
+    entries
+        .iter()
+        .any(|e| e.key.starts_with("__androidx_security_crypto_encrypted_prefs_"))
+}
+
+fn escape_xml_attr(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            '\t' => out.push_str("&#9;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn escape_xml_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// 将 `KvEntry` 列表无损序列化为 Android `SharedPreferences` XML（校验键唯一、类型合法与加密锁定）。
+pub fn serialize_shared_prefs_xml(entries: &[KvEntry]) -> Result<Vec<u8>, String> {
+    if is_encrypted_shared_prefs(entries) {
+        return Err("EncryptedSharedPreferences cannot be edited".to_string());
+    }
+    let mut seen = std::collections::HashSet::with_capacity(entries.len());
+    let mut sorted: Vec<&KvEntry> = Vec::with_capacity(entries.len());
+    for e in entries {
+        if !seen.insert(e.key.as_str()) {
+            return Err(format!("Duplicate key: {}", e.key));
+        }
+        sorted.push(e);
+    }
+    sorted.sort_by_key(|a| a.key.to_ascii_lowercase());
+
+    let mut xml = String::from("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n");
+    if sorted.is_empty() {
+        xml.push_str("<map />\n");
+    } else {
+        xml.push_str("<map>\n");
+        for e in sorted {
+            let name = escape_xml_attr(&e.key);
+            match e.value_type.as_str() {
+                "string" => {
+                    xml.push_str(&format!(
+                        "    <string name=\"{name}\">{}</string>\n",
+                        escape_xml_text(&e.value)
+                    ));
+                }
+                "int" => {
+                    let v: i32 = e
+                        .value
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("Invalid int value for key '{}': {}", e.key, e.value))?;
+                    xml.push_str(&format!("    <int name=\"{name}\" value=\"{v}\" />\n"));
+                }
+                "long" => {
+                    let v: i64 = e
+                        .value
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("Invalid long value for key '{}': {}", e.key, e.value))?;
+                    xml.push_str(&format!("    <long name=\"{name}\" value=\"{v}\" />\n"));
+                }
+                "float" => {
+                    let v: f32 = e
+                        .value
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("Invalid float value for key '{}': {}", e.key, e.value))?;
+                    if !v.is_finite() {
+                        return Err(format!("Float value for key '{}' must be finite", e.key));
+                    }
+                    xml.push_str(&format!("    <float name=\"{name}\" value=\"{v}\" />\n"));
+                }
+                "boolean" => {
+                    let v = match e.value.trim() {
+                        "true" => "true",
+                        "false" => "false",
+                        _ => {
+                            return Err(format!(
+                                "Invalid boolean value for key '{}': {}",
+                                e.key, e.value
+                            ));
+                        }
+                    };
+                    xml.push_str(&format!("    <boolean name=\"{name}\" value=\"{v}\" />\n"));
+                }
+                "string_set" => {
+                    let items: Vec<String> = serde_json::from_str(&e.value).map_err(|_| {
+                        format!(
+                            "Invalid string_set JSON array for key '{}': {}",
+                            e.key, e.value
+                        )
+                    })?;
+                    if items.is_empty() {
+                        xml.push_str(&format!("    <set name=\"{name}\" />\n"));
+                    } else {
+                        xml.push_str(&format!("    <set name=\"{name}\">\n"));
+                        for item in items {
+                            xml.push_str(&format!(
+                                "        <string>{}</string>\n",
+                                escape_xml_text(&item)
+                            ));
+                        }
+                        xml.push_str("    </set>\n");
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "Unsupported SharedPreferences type '{other}' for key '{}'",
+                        e.key
+                    ));
+                }
+            }
+        }
+        xml.push_str("</map>\n");
+    }
+
+    let bytes = xml.into_bytes();
+    if bytes.len() as u64 > MAX_KV_FILE_BYTES {
+        return Err("Serialized SharedPreferences XML exceeds 8 MiB limit".to_string());
+    }
+    Ok(bytes)
+}
+
+fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
+    loop {
+        let mut b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+fn encode_len_delimited(field_num: u32, payload: &[u8], out: &mut Vec<u8>) {
+    encode_varint((u64::from(field_num) << 3) | 2, out);
+    encode_varint(payload.len() as u64, out);
+    out.extend_from_slice(payload);
+}
+
+/// 从原始 `PreferencesProto.PreferenceMap` 字节流提取 `bytes` 字段原值（field 8），保证未修改的二进制项写回零失真。
+pub fn extract_datastore_raw_bytes(data: &[u8]) -> std::collections::HashMap<String, Vec<u8>> {
+    let mut map = std::collections::HashMap::new();
+    let mut pos = 0;
+    while pos < data.len() {
+        let Some((field_num, wire_type)) = read_tag(data, &mut pos) else {
+            break;
+        };
+        if field_num != 1 || wire_type != 2 {
+            break;
+        }
+        let Some(entry_bytes) = read_len_delimited(data, &mut pos) else {
+            break;
+        };
+        let mut epos = 0;
+        let mut key: Option<String> = None;
+        let mut raw_bytes: Option<Vec<u8>> = None;
+        while epos < entry_bytes.len() {
+            let Some((efield, ewire)) = read_tag(entry_bytes, &mut epos) else {
+                break;
+            };
+            match (efield, ewire) {
+                (1, 2) => {
+                    if let Some(s) = read_len_delimited(entry_bytes, &mut epos)
+                        && let Ok(k) = std::str::from_utf8(s)
+                    {
+                        key = Some(k.to_string());
+                    }
+                }
+                (2, 2) => {
+                    if let Some(vbytes) = read_len_delimited(entry_bytes, &mut epos) {
+                        let mut vpos = 0;
+                        while vpos < vbytes.len() {
+                            let Some((vf, vw)) = read_tag(vbytes, &mut vpos) else {
+                                break;
+                            };
+                            if vf == 8 && vw == 2 {
+                                if let Some(b) = read_len_delimited(vbytes, &mut vpos) {
+                                    raw_bytes = Some(b.to_vec());
+                                }
+                            } else if skip_proto_field(vbytes, &mut vpos, vw).is_none() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    if skip_proto_field(entry_bytes, &mut epos, ewire).is_none() {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(b) = raw_bytes {
+            map.insert(key.unwrap_or_default(), b);
+        }
+    }
+    map
+}
+
+/// 将 `KvEntry` 列表无损编码为 AndroidX `PreferencesProto.PreferenceMap`（仅允许保留已提取的原始 `bytes` 字段）。
+pub fn serialize_preferences_datastore(
+    entries: &[KvEntry],
+    preserved_bytes: &std::collections::HashMap<String, Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    let mut seen = std::collections::HashSet::with_capacity(entries.len());
+    let mut sorted: Vec<&KvEntry> = Vec::with_capacity(entries.len());
+    for e in entries {
+        if !seen.insert(e.key.as_str()) {
+            return Err(format!("Duplicate key: {}", e.key));
+        }
+        sorted.push(e);
+    }
+    sorted.sort_by_key(|a| a.key.to_ascii_lowercase());
+
+    let mut out = Vec::new();
+    for e in sorted {
+        let mut val_buf = Vec::new();
+        match e.value_type.as_str() {
+            "boolean" => {
+                let flag = match e.value.trim() {
+                    "true" => 1u64,
+                    "false" => 0u64,
+                    _ => {
+                        return Err(format!(
+                            "Invalid boolean value for key '{}': {}",
+                            e.key, e.value
+                        ));
+                    }
+                };
+                encode_varint(1 << 3, &mut val_buf);
+                encode_varint(flag, &mut val_buf);
+            }
+            "float" => {
+                let v: f32 = e
+                    .value
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("Invalid float value for key '{}': {}", e.key, e.value))?;
+                if !v.is_finite() {
+                    return Err(format!("Float value for key '{}' must be finite", e.key));
+                }
+                encode_varint((2 << 3) | 5, &mut val_buf);
+                val_buf.extend_from_slice(&v.to_le_bytes());
+            }
+            "int" => {
+                let v: i32 = e
+                    .value
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("Invalid int value for key '{}': {}", e.key, e.value))?;
+                encode_varint(3 << 3, &mut val_buf);
+                // Protobuf int32 负数按 64 位补码 varint 编码，与 decode_pref_value 的 `as i32` 互逆
+                encode_varint((v as i64) as u64, &mut val_buf);
+            }
+            "long" => {
+                let v: i64 = e
+                    .value
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("Invalid long value for key '{}': {}", e.key, e.value))?;
+                encode_varint(4 << 3, &mut val_buf);
+                encode_varint(v as u64, &mut val_buf);
+            }
+            "string" => {
+                encode_len_delimited(5, e.value.as_bytes(), &mut val_buf);
+            }
+            "string_set" => {
+                let items: Vec<String> = serde_json::from_str(&e.value).map_err(|_| {
+                    format!(
+                        "Invalid string_set JSON array for key '{}': {}",
+                        e.key, e.value
+                    )
+                })?;
+                let mut set_buf = Vec::new();
+                for item in items {
+                    encode_len_delimited(1, item.as_bytes(), &mut set_buf);
+                }
+                encode_len_delimited(6, &set_buf, &mut val_buf);
+            }
+            "double" => {
+                let v: f64 = e
+                    .value
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("Invalid double value for key '{}': {}", e.key, e.value))?;
+                if !v.is_finite() {
+                    return Err(format!("Double value for key '{}' must be finite", e.key));
+                }
+                encode_varint((7 << 3) | 1, &mut val_buf);
+                val_buf.extend_from_slice(&v.to_le_bytes());
+            }
+            "bytes" => {
+                let raw = preserved_bytes.get(&e.key).ok_or_else(|| {
+                    format!(
+                        "Cannot write bytes key '{}': original raw bytes are unavailable",
+                        e.key
+                    )
+                })?;
+                encode_len_delimited(8, raw, &mut val_buf);
+            }
+            other => {
+                return Err(format!(
+                    "Unsupported DataStore type '{other}' for key '{}'",
+                    e.key
+                ));
+            }
+        }
+
+        let mut entry_buf = Vec::new();
+        if !e.key.is_empty() {
+            encode_len_delimited(1, e.key.as_bytes(), &mut entry_buf);
+        }
+        encode_len_delimited(2, &val_buf, &mut entry_buf);
+        encode_len_delimited(1, &entry_buf, &mut out);
+    }
+
+    if out.len() as u64 > MAX_KV_FILE_BYTES {
+        return Err("Serialized DataStore exceeds 8 MiB limit".to_string());
+    }
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------------
 // Protobuf Wire 读取原语与 Jetpack DataStore 解码
 // ---------------------------------------------------------------------------
@@ -1346,20 +1697,6 @@ pub fn parse_datastore_bytes(bytes: &[u8], file_name: &str) -> Result<(String, V
 mod tests {
     use super::*;
 
-    fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
-        loop {
-            let mut b = (v & 0x7f) as u8;
-            v >>= 7;
-            if v != 0 {
-                b |= 0x80;
-            }
-            out.push(b);
-            if v == 0 {
-                break;
-            }
-        }
-    }
-
     fn encode_field_len(field_num: u64, payload: &[u8], out: &mut Vec<u8>) {
         encode_varint((field_num << 3) | 2, out);
         encode_varint(payload.len() as u64, out);
@@ -1646,6 +1983,56 @@ mod tests {
         assert_eq!(ds.len(), 1);
         assert_eq!(ds[0].key, "");
         assert_eq!(ds[0].value, "true");
+
+        // SharedPreferences XML 无损往返 + 加密锁定校验
+        let sp_entries = vec![
+            KvEntry { key: "k&<1>".into(), value_type: "string".into(), value: "a<b>&\"'c".into() },
+            KvEntry { key: "n".into(), value_type: "int".into(), value: "-7".into() },
+            KvEntry { key: "big".into(), value_type: "long".into(), value: "9000000000".into() },
+            KvEntry { key: "ratio".into(), value_type: "float".into(), value: "1.5".into() },
+            KvEntry { key: "flag".into(), value_type: "boolean".into(), value: "true".into() },
+            KvEntry { key: "tags".into(), value_type: "string_set".into(), value: r#"["x","y&z"]"#.into() },
+            KvEntry { key: "empty_set".into(), value_type: "string_set".into(), value: "[]".into() },
+        ];
+        let sp_xml = serialize_shared_prefs_xml(&sp_entries).unwrap();
+        let sp_back = parse_shared_prefs_xml(&sp_xml).unwrap();
+        assert_eq!(sp_back.len(), sp_entries.len());
+        assert_eq!(sp_back.iter().find(|e| e.key == "k&<1>").unwrap().value, "a<b>&\"'c");
+        assert_eq!(sp_back.iter().find(|e| e.key == "tags").unwrap().value, r#"["x","y&z"]"#);
+        assert_eq!(sp_back.iter().find(|e| e.key == "empty_set").unwrap().value, "[]");
+        assert!(is_encrypted_shared_prefs(&[KvEntry {
+            key: "__androidx_security_crypto_encrypted_prefs_key_keyset__".into(),
+            value_type: "string".into(),
+            value: "abc".into(),
+        }]));
+        assert!(serialize_shared_prefs_xml(&[KvEntry {
+            key: "bad".into(),
+            value_type: "double".into(),
+            value: "1.0".into(),
+        }]).is_err());
+
+        // Preferences DataStore 无损往返（含负数 int/long 与原始 bytes 保留）
+        let mut preserved = std::collections::HashMap::new();
+        preserved.insert("raw".to_string(), vec![0u8, 1, 255, 42]);
+        let ds_entries = vec![
+            KvEntry { key: "b".into(), value_type: "boolean".into(), value: "false".into() },
+            KvEntry { key: "i".into(), value_type: "int".into(), value: "-42".into() },
+            KvEntry { key: "l".into(), value_type: "long".into(), value: "-9000000000".into() },
+            KvEntry { key: "f".into(), value_type: "float".into(), value: "2.5".into() },
+            KvEntry { key: "d".into(), value_type: "double".into(), value: "3.125".into() },
+            KvEntry { key: "s".into(), value_type: "string".into(), value: "你好".into() },
+            KvEntry { key: "ss".into(), value_type: "string_set".into(), value: r#"["a","b"]"#.into() },
+            KvEntry { key: "raw".into(), value_type: "bytes".into(), value: "<4 B> ignored".into() },
+        ];
+        let ds_bytes = serialize_preferences_datastore(&ds_entries, &preserved).unwrap();
+        let extracted = extract_datastore_raw_bytes(&ds_bytes);
+        assert_eq!(extracted.get("raw").map(Vec::as_slice), Some(&[0u8, 1, 255, 42][..]));
+        let (schema, ds_back) = parse_datastore_bytes(&ds_bytes, "settings.preferences_pb").unwrap();
+        assert_eq!(schema, "preferences_datastore");
+        assert_eq!(ds_back.iter().find(|e| e.key == "i").unwrap().value, "-42");
+        assert_eq!(ds_back.iter().find(|e| e.key == "l").unwrap().value, "-9000000000");
+        assert_eq!(ds_back.iter().find(|e| e.key == "s").unwrap().value, "你好");
+        assert_eq!(ds_back.iter().find(|e| e.key == "ss").unwrap().value, r#"["a","b"]"#);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

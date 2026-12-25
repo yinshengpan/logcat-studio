@@ -754,6 +754,7 @@ pub async fn list_devices_cached(
             api_level,
             connection_type,
             is_offline_file: false,
+            offline_truncated_count: None,
         });
     }
 

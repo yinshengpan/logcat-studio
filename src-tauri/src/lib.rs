@@ -15,11 +15,11 @@ mod update;
 mod xlog;
 
 use session::{
-    adb_fs_delete, adb_fs_list, adb_fs_mkdir, adb_fs_pull, adb_fs_push, adb_fs_read_preview,
+    adb_add_reverse, adb_fs_delete, adb_fs_list, adb_fs_mkdir, adb_fs_pull, adb_fs_push, adb_fs_read_preview,
     adb_get_app_labels, adb_get_device_overview, adb_get_package_info, adb_get_top_activity,
     adb_install_apk,
-    adb_list_packages, adb_open_app_settings, adb_pull_apk, adb_pull_device_clipboard,
-    adb_push_device_clipboard, adb_quick_action, adb_set_dev_toggle,
+    adb_list_packages, adb_list_reverse, adb_open_app_settings, adb_pull_apk, adb_pull_device_clipboard,
+    adb_push_device_clipboard, adb_quick_action, adb_remove_reverse, adb_set_dev_toggle,
     adb_uninstall_package, adb_start_bugreport, adb_cancel_bugreport, adb_get_active_bugreports,
     cleanup_bugreport_jobs_async, cleanup_bugreport_temp_dir_on_exit, cleanup_explorer_temp_dir_on_exit, cleanup_screen_records_async,
     cleanup_scrcpy_sessions_async, cleanup_storage_snapshots_async, cleanup_storage_temp_dir_on_exit, clear_stream_buffer,
@@ -32,7 +32,8 @@ use session::{
     resolve_chunked_json, resolve_entry_indices, restart_device_stream, retrace_text, save_base64_png, set_adb_path,
     set_max_buffer_mb, set_package_aliases, start_device_stream, start_device_watcher,
     start_screen_record, stop_screen_record, storage_exec_sqlite_sql, storage_export_file,
-    storage_list_app_files, storage_open_sqlite, storage_query_sqlite_table, storage_read_kv_file, switch_usb_to_wifi,
+    storage_list_app_files, storage_open_sqlite, storage_query_sqlite_table, storage_read_kv_file,
+    storage_write_kv_file, switch_usb_to_wifi,
     sync_pane_query, take_device_screenshot, wifi_adb_connect, wifi_adb_pair, write_text_file,
     AppState, StorageWindowLaunch,
 };
@@ -718,6 +719,7 @@ pub fn run() {
             storage_exec_sqlite_sql,
             storage_export_file,
             storage_read_kv_file,
+            storage_write_kv_file,
             set_adb_path,
             detect_scrcpy,
             launch_scrcpy,
@@ -764,6 +766,9 @@ pub fn run() {
             adb_set_dev_toggle,
             adb_get_top_activity,
             adb_quick_action,
+            adb_list_reverse,
+            adb_add_reverse,
+            adb_remove_reverse,
             adb_start_bugreport,
             adb_cancel_bugreport,
             adb_get_active_bugreports,

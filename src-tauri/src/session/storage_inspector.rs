@@ -5,13 +5,16 @@
 
 use super::device_explorer::{
     is_shell_t_binary_safe_cached, list_device_dir_internal, pull_device_file_to_path_internal,
+    push_bytes_to_device_file_internal, remove_device_file_if_exists_internal,
 };
 use super::*;
 use crate::storage::{
-    exec_readonly_sqlite_sql_with_interrupt, inspect_sqlite_db_with_interrupt,
-    parse_datastore_bytes, parse_shared_prefs_xml, query_sqlite_table_with_interrupt,
-    validate_sqlite_magic, AppStorageCatalog, KvFileContent, SqliteQueryResult,
-    SqliteSnapshotInfo, StorageFileEntry, StorageKind, MAX_KV_FILE_BYTES, MAX_SQLITE_FILE_BYTES,
+    exec_readonly_sqlite_sql_with_interrupt, extract_datastore_raw_bytes,
+    inspect_sqlite_db_with_interrupt, is_encrypted_shared_prefs, parse_datastore_bytes,
+    parse_shared_prefs_xml, query_sqlite_table_with_interrupt, serialize_preferences_datastore,
+    serialize_shared_prefs_xml, validate_sqlite_magic, AppStorageCatalog, KvEntry, KvFileContent,
+    SqliteQueryResult, SqliteSnapshotInfo, StorageFileEntry, StorageKind, MAX_KV_FILE_BYTES,
+    MAX_SQLITE_FILE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -879,19 +882,37 @@ pub async fn storage_read_kv_file(
 
     let file_size = bytes.len() as u64;
     let dname_for_parse = display_name.clone();
-    let (format_str, detected_schema, entries) =
+    let (format_str, detected_schema, entries, editable, read_only_reason) =
         tokio::task::spawn_blocking(move || match format {
             StorageKind::SharedPrefs => {
                 let items = parse_shared_prefs_xml(&bytes)?;
+                let encrypted = is_encrypted_shared_prefs(&items);
                 Ok::<_, String>((
                     "shared_prefs".to_string(),
                     "shared_prefs_xml".to_string(),
                     items,
+                    !encrypted,
+                    if encrypted {
+                        Some("encrypted_shared_prefs".to_string())
+                    } else {
+                        None
+                    },
                 ))
             }
             StorageKind::Datastore => {
                 let (schema, items) = parse_datastore_bytes(&bytes, &dname_for_parse)?;
-                Ok(("datastore".to_string(), schema, items))
+                let can_edit = schema == "preferences_datastore";
+                Ok((
+                    "datastore".to_string(),
+                    schema,
+                    items,
+                    can_edit,
+                    if can_edit {
+                        None
+                    } else {
+                        Some("proto_wire_readonly".to_string())
+                    },
+                ))
             }
             StorageKind::Sqlite => Err("Use storage_open_sqlite for SQLite files".to_string()),
         })
@@ -905,7 +926,268 @@ pub async fn storage_read_kv_file(
         format: format_str,
         detected_schema,
         entries,
+        editable,
+        read_only_reason,
     })
+}
+
+/// 从设备沙盒路径推导所属应用包名（用于写入前 `force-stop` 与可选重启）。
+fn infer_package_from_device_path(remote_path: &str) -> Option<String> {
+    let rest = if let Some(r) = remote_path.strip_prefix("/data/data/") {
+        r
+    } else if let Some(r) = remote_path
+        .strip_prefix("/data/user/")
+        .or_else(|| remote_path.strip_prefix("/data/user_de/"))
+    {
+        let (_uid, after) = r.split_once('/')?;
+        after
+    } else {
+        return None;
+    };
+    let pkg = rest.split('/').next()?;
+    if is_valid_package_name(pkg) {
+        Some(pkg.to_string())
+    } else {
+        None
+    }
+}
+
+/// 将编辑后的 `SharedPreferences` XML 或 `Preferences DataStore`（`.preferences_pb`）原子写回目标文件。
+/// 设备端沙盒文件写入前会先执行 `am force-stop <pkg>` 消除进程内存缓存覆盖风险，并在写入 `SharedPreferences` 后清理 `.bak`。
+#[tauri::command]
+pub async fn storage_write_kv_file(
+    state: tauri::State<'_, AppState>,
+    source: StorageOpenSource,
+    format: StorageKind,
+    entries: Vec<KvEntry>,
+    restart_app: bool,
+) -> Result<KvFileContent, String> {
+    if matches!(format, StorageKind::Sqlite) {
+        return Err("SQLite databases are read-only".to_string());
+    }
+
+    match source {
+        StorageOpenSource::Device {
+            serial,
+            remote_path,
+            run_as_pkg,
+        } => {
+            if !is_valid_serial(&serial) {
+                return Err(format!("Invalid device serial: {serial}"));
+            }
+            let adb = state
+                .get_adb_path()
+                .await
+                .ok_or_else(|| "ADB not found".to_string())?;
+            let display_name = extract_display_name(&remote_path);
+            let pkg = run_as_pkg
+                .clone()
+                .filter(|p| is_valid_package_name(p.trim()))
+                .or_else(|| infer_package_from_device_path(&remote_path));
+
+            // 1. 写入前强停目标应用，防止内存中的 SharedPreferencesImpl / DataStore 单例覆盖写回结果
+            if let Some(ref p) = pkg {
+                let _ = run_adb_capture_timeout(
+                    &adb,
+                    &["-s", &serial, "shell", "am", "force-stop", p],
+                    Duration::from_secs(10),
+                )
+                .await;
+            }
+
+            // 2. 拉取现有原文件校验加密/格式并提取需原样保留的 DataStore `bytes` 项
+            let tmp_dir = storage_adb_temp_root_async().await;
+            let td_mk = tmp_dir.clone();
+            tokio::task::spawn_blocking(move || create_private_dir_sync(&td_mk))
+                .await
+                .map_err(|e| format!("Failed to create temp dir: {e}"))??;
+            let tmp_file = tmp_dir.join(format!(
+                "kv_cur_{}_{}_{}",
+                chrono::Utc::now().timestamp_millis(),
+                super::next_temp_seq(),
+                sanitize_storage_filename(&display_name)
+            ));
+            let pull_res = pull_device_file_to_path_internal(
+                &state,
+                &serial,
+                &remote_path,
+                &tmp_file,
+                run_as_pkg.clone(),
+                MAX_KV_FILE_BYTES,
+            )
+            .await;
+            let current_bytes = if pull_res.is_ok() {
+                let data = tokio::fs::read(&tmp_file).await.ok();
+                let _ = tokio::fs::remove_file(&tmp_file).await;
+                data.unwrap_or_default()
+            } else {
+                let _ = tokio::fs::remove_file(&tmp_file).await;
+                return Err(pull_res.unwrap_err());
+            };
+
+            let dname_for_ser = display_name.clone();
+            let serialized = tokio::task::spawn_blocking(move || match format {
+                StorageKind::SharedPrefs => {
+                    let existing = parse_shared_prefs_xml(&current_bytes)?;
+                    if is_encrypted_shared_prefs(&existing) {
+                        return Err("EncryptedSharedPreferences cannot be edited".to_string());
+                    }
+                    serialize_shared_prefs_xml(&entries)
+                }
+                StorageKind::Datastore => {
+                    let (schema, _) = parse_datastore_bytes(&current_bytes, &dname_for_ser)?;
+                    if schema != "preferences_datastore" {
+                        return Err("Custom Proto DataStore (.pb) is read-only".to_string());
+                    }
+                    let preserved = extract_datastore_raw_bytes(&current_bytes);
+                    serialize_preferences_datastore(&entries, &preserved)
+                }
+                StorageKind::Sqlite => Err("SQLite databases are read-only".to_string()),
+            })
+            .await
+            .map_err(|e| format!("KV serialize task failed: {e}"))??;
+
+            // 3. 原子写回设备文件
+            push_bytes_to_device_file_internal(
+                &state,
+                &serial,
+                &remote_path,
+                run_as_pkg.clone(),
+                &serialized,
+            )
+            .await?;
+
+            // 4. 清理 SharedPreferences `.bak` 备份文件，避免系统重启应用时回滚到旧内容
+            if matches!(format, StorageKind::SharedPrefs) {
+                remove_device_file_if_exists_internal(
+                    &state,
+                    &serial,
+                    &format!("{remote_path}.bak"),
+                    run_as_pkg,
+                )
+                .await;
+            }
+
+            // 5. 按用户选项尝试重新拉起应用（无桌面 Launcher Activity 时不阻断已成功的写入）
+            if restart_app
+                && let Some(ref p) = pkg
+            {
+                let _ = super::actions::launch_app(&adb, &serial, p).await;
+            }
+
+            let file_size = serialized.len() as u64;
+            let dname_parse = display_name.clone();
+            let (format_str, detected_schema, final_entries) =
+                tokio::task::spawn_blocking(move || match format {
+                    StorageKind::SharedPrefs => {
+                        let items = parse_shared_prefs_xml(&serialized)?;
+                        Ok::<_, String>(("shared_prefs".to_string(), "shared_prefs_xml".to_string(), items))
+                    }
+                    StorageKind::Datastore => {
+                        let (schema, items) = parse_datastore_bytes(&serialized, &dname_parse)?;
+                        Ok(("datastore".to_string(), schema, items))
+                    }
+                    StorageKind::Sqlite => Err("SQLite databases are read-only".to_string()),
+                })
+                .await
+                .map_err(|e| format!("KV re-parse task failed: {e}"))??;
+
+            Ok(KvFileContent {
+                display_name,
+                source_path: remote_path,
+                file_size,
+                format: format_str,
+                detected_schema,
+                entries: final_entries,
+                editable: true,
+                read_only_reason: None,
+            })
+        }
+        StorageOpenSource::Local { local_path } => {
+            let trimmed = local_path.trim();
+            if trimmed.is_empty() || trimmed.starts_with('-') {
+                return Err("Invalid local file path".to_string());
+            }
+            let path = PathBuf::from(trimmed);
+            let lower = trimmed.to_ascii_lowercase();
+            match format {
+                StorageKind::SharedPrefs if !lower.ends_with(".xml") => {
+                    return Err("SharedPreferences file must end with .xml".to_string());
+                }
+                StorageKind::Datastore if !lower.ends_with(".preferences_pb") => {
+                    return Err("Only .preferences_pb DataStore files are editable".to_string());
+                }
+                _ => {}
+            }
+            let display_name = extract_display_name(trimmed);
+            let dname_ser = display_name.clone();
+            let source_path = trimmed.to_string();
+            let (file_size, format_str, detected_schema, final_entries) =
+                tokio::task::spawn_blocking(move || -> Result<(u64, String, String, Vec<KvEntry>), String> {
+                    let current_bytes = crate::logcat_io::read_regular_file_bounded(
+                        &path,
+                        MAX_KV_FILE_BYTES,
+                        "File exceeds 8 MiB limit",
+                    )?;
+                    let serialized = match format {
+                        StorageKind::SharedPrefs => {
+                            let existing = parse_shared_prefs_xml(&current_bytes)?;
+                            if is_encrypted_shared_prefs(&existing) {
+                                return Err("EncryptedSharedPreferences cannot be edited".to_string());
+                            }
+                            serialize_shared_prefs_xml(&entries)?
+                        }
+                        StorageKind::Datastore => {
+                            let (schema, _) = parse_datastore_bytes(&current_bytes, &dname_ser)?;
+                            if schema != "preferences_datastore" {
+                                return Err("Custom Proto DataStore (.pb) is read-only".to_string());
+                            }
+                            let preserved = extract_datastore_raw_bytes(&current_bytes);
+                            serialize_preferences_datastore(&entries, &preserved)?
+                        }
+                        StorageKind::Sqlite => {
+                            return Err("SQLite databases are read-only".to_string());
+                        }
+                    };
+                    let tmp_path = path.with_extension(format!("lc_tmp.{}", std::process::id()));
+                    if let Err(e) = std::fs::write(&tmp_path, &serialized) {
+                        let _ = std::fs::remove_file(&tmp_path);
+                        return Err(format!("Failed to write temp file: {e}"));
+                    }
+                    if let Err(e) = std::fs::rename(&tmp_path, &path) {
+                        let _ = std::fs::remove_file(&tmp_path);
+                        return Err(format!("Failed to replace file: {e}"));
+                    }
+                    let size = serialized.len() as u64;
+                    match format {
+                        StorageKind::SharedPrefs => Ok((
+                            size,
+                            "shared_prefs".to_string(),
+                            "shared_prefs_xml".to_string(),
+                            parse_shared_prefs_xml(&serialized)?,
+                        )),
+                        StorageKind::Datastore => {
+                            let (schema, items) = parse_datastore_bytes(&serialized, &dname_ser)?;
+                            Ok((size, "datastore".to_string(), schema, items))
+                        }
+                        StorageKind::Sqlite => Err("SQLite databases are read-only".to_string()),
+                    }
+                })
+                .await
+                .map_err(|e| format!("KV write task failed: {e}"))??;
+
+            Ok(KvFileContent {
+                display_name,
+                source_path,
+                file_size,
+                format: format_str,
+                detected_schema,
+                entries: final_entries,
+                editable: true,
+                read_only_reason: None,
+            })
+        }
+    }
 }
 
 /// 存储检查器导出上限（20 MiB）。

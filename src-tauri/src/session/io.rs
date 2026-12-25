@@ -132,6 +132,7 @@ pub async fn import_logcat_file(
         api_level: None,
         connection_type: "file".to_string(),
         is_offline_file: true,
+        offline_truncated_count: None,
     };
     let mut filter_hint = None;
     if let Some(m) = meta {
@@ -148,7 +149,8 @@ pub async fn import_logcat_file(
     // 离线文件为一次性静态加载，按导入数据估算体积动态扩容（下限 64 MB、上限 512 MB），防止 >45 MB 日志前半段被静默淘汰
     let base_max_bytes = (*state.max_buffer_bytes.read().await).max(64 * 1024 * 1024);
     let serial_for_store = serial.clone();
-    let store = tokio::task::spawn_blocking(move || {
+    let (store, dropped_count) = tokio::task::spawn_blocking(move || {
+        let total_parsed = entries.len();
         let est_bytes: usize = entries
             .iter()
             .fold(0usize, |acc, e| acc.saturating_add(e.approx_bytes()));
@@ -157,10 +159,15 @@ pub async fn import_logcat_file(
         for e in entries {
             s.push_entry(e);
         }
-        s
+        let dropped = total_parsed.saturating_sub(s.entries.len());
+        (s, dropped)
     })
     .await
     .map_err(|e| format!("Import buffer task failed: {e}"))?;
+
+    if dropped_count > 0 {
+        dev.offline_truncated_count = Some(dropped_count as u64);
+    }
 
     state
         .streams
