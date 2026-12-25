@@ -72,6 +72,7 @@ pub struct TrayState {
     is_quitting: AtomicBool,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     initialized: AtomicBool,
+    #[cfg(target_os = "linux")]
     main_window_revealed: AtomicBool,
 }
 
@@ -94,10 +95,12 @@ impl TrayState {
 
     /// 标记主窗口已完成首次显窗（或已被用户主动隐藏到托盘），避免启动兜底定时器误弹窗。
     pub fn mark_main_window_revealed(&self) {
+        #[cfg(target_os = "linux")]
         self.main_window_revealed.store(true, Ordering::SeqCst);
     }
 
     /// 查询主窗口是否已完成首次显窗或交由用户/托盘管理。
+    #[cfg(target_os = "linux")]
     pub fn is_main_window_revealed(&self) -> bool {
         self.main_window_revealed.load(Ordering::SeqCst)
     }
@@ -202,6 +205,9 @@ fn save_persisted_tray_config(app: &tauri::AppHandle, cfg: &TrayModeConfig) {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn show_main_window_and_focus(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
+        if app.state::<crate::splash::StartupSplashState>().is_active() {
+            crate::splash::ensure_main_window_restored(app);
+        }
         app.state::<TrayState>().mark_main_window_revealed();
         let _ = win.unminimize();
         let _ = win.show();
@@ -213,9 +219,10 @@ pub fn show_main_window_and_focus(app: &tauri::AppHandle) {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn toggle_main_window(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
+        let splash_active = app.state::<crate::splash::StartupSplashState>().is_active();
         let visible = win.is_visible().unwrap_or(false);
         let minimized = win.is_minimized().unwrap_or(false);
-        if visible && !minimized {
+        if !splash_active && visible && !minimized {
             app.state::<TrayState>().mark_main_window_revealed();
             let _ = win.hide();
         } else {
@@ -394,10 +401,12 @@ pub fn apply_tray_mode(
             prev.hide_dock_icon != norm.hide_dock_icon
         };
         if should_apply_policy {
-            let main_was_visible = app
-                .get_webview_window("main")
-                .and_then(|w| w.is_visible().ok())
-                .unwrap_or(false);
+            let splash_active = app.state::<crate::splash::StartupSplashState>().is_active();
+            let main_was_visible = !splash_active
+                && app
+                    .get_webview_window("main")
+                    .and_then(|w| w.is_visible().ok())
+                    .unwrap_or(false);
             let policy = if norm.hide_dock_icon {
                 tauri::ActivationPolicy::Accessory
             } else {

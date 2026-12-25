@@ -9,6 +9,7 @@ mod project;
 mod query;
 mod retrace;
 mod session;
+mod splash;
 mod storage;
 mod tray;
 mod update;
@@ -530,12 +531,17 @@ pub(crate) fn open_settings_in_main(app: &tauri::AppHandle) {
 }
 
 /// 首帧渲染完成后显式展示窗口（仅主窗口触发 `mark_main_window_revealed`，避免副窗口先行显窗影响主窗口兜底）。
+/// macOS / Windows 小屏启动卡展示期间跳过对 `main` 的强显与抢焦，由 `dismiss_startup_splash` 统一切换。
 #[tauri::command]
 fn show_main_window(
     window: tauri::Window,
     tray_state: tauri::State<'_, tray::TrayState>,
+    splash_state: tauri::State<'_, splash::StartupSplashState>,
 ) -> Result<(), String> {
     if window.label() == "main" {
+        if splash_state.is_active() {
+            return Ok(());
+        }
         tray_state.mark_main_window_revealed();
     }
     window.show().map_err(|e| e.to_string())?;
@@ -562,6 +568,7 @@ pub fn run() {
         .manage(AppState::new())
         .manage(xlog::XlogJobRegistry::default())
         .manage(tray::TrayState::default())
+        .manage(splash::StartupSplashState::default())
         .setup(|app| {
             // 在主窗口创建前读取并应用托盘/Dock 激活策略，避免开启「隐藏 Dock」时冷启动闪现 Dock 图标
             let initial_tray = tray::load_persisted_tray_config(app.handle());
@@ -625,6 +632,7 @@ pub fn run() {
                         }
                     }
                     tauri::WindowEvent::Destroyed => {
+                        splash::cleanup_splash_on_destroy(&app_handle_for_close);
                         for label in ["storage", "adb-tools", "xlog"] {
                             if let Some(sub_win) = app_handle_for_close.get_webview_window(label) {
                                 let _ = sub_win.close();
@@ -635,21 +643,43 @@ pub fn run() {
                 });
             }
 
-            // 兜底显示定时器：避免极端异常下前端未能触发 `show_main_window` 导致窗口永久隐藏；
-            // 若主窗口已完成首次显窗或已被用户主动隐藏至托盘，则跳过兜底避免误弹窗
-            let fallback_win = main_window.clone();
-            let app_for_fallback = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
+            // macOS / Windows：先弹出 IDEA 风格小屏启动卡，待前端首帧合成完成后由 `dismiss_startup_splash` 切大屏主窗口（5000ms 兜底防永久遮挡）。
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            {
                 use tauri::Manager;
-                tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
-                let tray_state = app_for_fallback.state::<tray::TrayState>();
-                if !tray_state.is_main_window_revealed()
-                    && !fallback_win.is_visible().unwrap_or(true)
-                {
-                    tray_state.mark_main_window_revealed();
-                    let _ = fallback_win.show();
+                let splash_state = app.state::<splash::StartupSplashState>();
+                splash::attach_main_window_splash(&main_window, &splash_state);
+                app.state::<tray::TrayState>().mark_main_window_revealed();
+                if splash_state.is_active() {
+                    let app_for_splash = app.handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(5000)).await;
+                        splash::dismiss_main_window_splash(app_for_splash, true).await;
+                    });
+                } else {
+                    // 小屏启动卡异常创建失败时立即回退展示主窗口，避免用户干等兜底定时器
+                    let _ = main_window.show();
+                    let _ = main_window.set_focus();
                 }
-            });
+            }
+
+            // Linux：规避 Wayland 下无边框窗口自居中限制，继续走主窗口内 HTML `#app-splash` + 1800ms 兜底显窗策略
+            #[cfg(target_os = "linux")]
+            {
+                let fallback_win = main_window.clone();
+                let app_for_fallback = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    use tauri::Manager;
+                    tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
+                    let tray_state = app_for_fallback.state::<tray::TrayState>();
+                    if !tray_state.is_main_window_revealed()
+                        && !fallback_win.is_visible().unwrap_or(true)
+                    {
+                        tray_state.mark_main_window_revealed();
+                        let _ = fallback_win.show();
+                    }
+                });
+            }
 
             // macOS 需要显式注册包含 Edit/Window 的原生菜单，否则复制/粘贴等系统快捷键无法正常工作
             #[cfg(target_os = "macos")]
@@ -702,6 +732,7 @@ pub fn run() {
             set_window_theme,
             tray::set_app_tray_mode,
             show_main_window,
+            splash::dismiss_startup_splash,
             open_storage_window,
             close_storage_window,
             take_pending_storage_launch,
