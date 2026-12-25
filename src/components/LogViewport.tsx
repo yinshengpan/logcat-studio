@@ -739,7 +739,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     const chunkHeader = getCachedChunkHeader(entry);
     const chunkStart = chunkHeader ? getCachedChunkJsonStart(entry) : null;
     // 分片行（含 2/N..N/N 中间片）不再回退到单行 JSON 检测，避免误亮碎片子对象按钮
-    const jsonSlice = chunkHeader ? null : getCachedJsonSlice(streamKey, entry);
+    const jsonSlice = chunkHeader ? null : getCachedJsonSlice(entry);
 
     const renderParts = (segment: string, keyPrefix: string) => {
       if (!findRegexCompiled) {
@@ -1302,8 +1302,12 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                         vItem.index < selectedRange.start ||
                         vItem.index > selectedRange.end
                       ) {
+                        const entryMs =
+                          entry.timestampSec * 1000 + entry.timestampNanos / 1_000_000;
                         anchorIdxRef.current = vItem.index;
                         activeIdxRef.current = vItem.index;
+                        anchorTimestampMsRef.current = entryMs;
+                        activeTimestampMsRef.current = entryMs;
                         setSelAnchor(vItem.index);
                         setSelEnd(vItem.index);
                       }
@@ -1468,7 +1472,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           bookmarkCount={bookmarkedIds.length}
           jsonPayload={(() => {
             if (getCachedChunkHeader(contextMenu.entry)) return null;
-            const slice = getCachedJsonSlice(streamKey, contextMenu.entry);
+            const slice = getCachedJsonSlice(contextMenu.entry);
             return slice ? formatJsonSlice(contextMenu.entry.message, slice) : null;
           })()}
           chunkHeader={getCachedChunkHeader(contextMenu.entry)}
@@ -1524,7 +1528,7 @@ function getCachedChunkJsonStart(entry: LogEntry): ChunkHeaderInfo | null {
   return matched;
 }
 
-function getCachedJsonSlice(_streamKey: string, entry: LogEntry): JsonPayloadSlice | null {
+function getCachedJsonSlice(entry: LogEntry): JsonPayloadSlice | null {
   const msg = entry.message;
   if (!msg.includes('"') || (!msg.includes("{") && !msg.includes("["))) return null;
   if (jsonSliceCache.has(entry)) {

@@ -235,9 +235,15 @@ export function usePaneStreamSync({
       return;
     }
     if (pane.deviceSerial.startsWith("offline://")) {
+      // 修改 ADB buffers 不影响离线文件，同 serial 跳过重置避免误清空书签/折叠/选中态
+      if (prevStreamSerialRef.current === pane.deviceSerial) {
+        return;
+      }
       prevStreamSerialRef.current = pane.deviceSerial;
       onStreamResetRef.current();
       setStreamKey(pane.deviceSerial);
+      setEvalRes(EMPTY_EVAL_RES);
+      setEvalVersion((v) => v + 1);
       return;
     }
     const dev = devices.find((d) => d.serial === pane.deviceSerial);
@@ -554,6 +560,7 @@ export function usePaneStreamSync({
       totalBuffered: shouldClearDevice ? 0 : latestEval.totalBuffered,
       filteredCount: 0,
       firstEntryId: 0,
+      bufferFirstEntryId: shouldClearDevice ? 0 : latestEval.bufferFirstEntryId,
       frontEvicted: 0,
       tailStartIndex: 0,
       tailEntries: [],

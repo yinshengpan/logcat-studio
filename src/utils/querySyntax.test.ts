@@ -60,6 +60,10 @@ describe("querySyntax", () => {
     expect(quoteQueryValue("OkHttp")).toBe("OkHttp");
     expect(quoteQueryValue("Camera(0)")).toBe('"Camera(0)"');
     expect(quoteQueryValue('a"b\\c')).toBe('"a\\"b\\\\c"');
+    // 正则转义保留模式：不对反斜杠双写
+    expect(quoteQueryValue("\\d+\\s+err\\.code", true)).toBe("\\d+\\s+err\\.code");
+    expect(quoteQueryValue("foo \\d+ bar", true)).toBe('"foo \\d+ bar"');
+    expect(quoteQueryValue('say "hi" \\d+', true)).toBe('\'say "hi" \\d+\'');
     const items = computeAutocomplete(
       "tag:MainActivity",
       8,

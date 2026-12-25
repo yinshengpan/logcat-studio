@@ -808,21 +808,6 @@ export function App() {
     showAppToast(tRef.current.toastTabRestored(entry.tab.title), 2200);
   }, [devices, setPanes, setTabs, setActiveTabId, showAppToast]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-      if (hasOpenModal || editingTabId !== null) return;
-      if (document.querySelector('[aria-modal="true"]')) return;
-      const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === "t") {
-        e.preventDefault();
-        reopenClosedTab();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [hasOpenModal, editingTabId, reopenClosedTab]);
-
   /** 沿指定方向拆分目标窗格，复制源窗格配置并将焦点切换至新窗格 */
   const splitPane = useCallback(
     (tabId: string, targetPaneId: string, direction: "horizontal" | "vertical") => {
@@ -950,6 +935,7 @@ export function App() {
     splitPane,
     updatePane,
     onOpenSettings: handleOpenSettings,
+    onReopenClosedTab: reopenClosedTab,
   });
 
   /** 将查询语句写入最近历史（去重后最多保留 20 条，收藏项全量保留），并支持提取 `name:` 名称或切换收藏星标 */
@@ -1030,6 +1016,11 @@ export function App() {
   );
   const handleModalBoundaryError = useCallback((msg: string) => {
     closeAllModalsRef.current();
+    showAppToastRef.current(tRef.current.toastActionFailed(msg), 4000);
+  }, []);
+  const handleExplorerDockError = useCallback((msg: string) => {
+    setShowExplorerDock(false);
+    setHasOpenedExplorerDock(false);
     showAppToastRef.current(tRef.current.toastActionFailed(msg), 4000);
   }, []);
   const handleOpenKeymapFromGuide = useCallback(() => {
@@ -1861,7 +1852,7 @@ export function App() {
                 onMouseDown={handleStartResizeExplorerDock}
               />
             )}
-            <ModalErrorBoundary onError={handleModalBoundaryError}>
+            <ModalErrorBoundary onError={handleExplorerDockError}>
               <Suspense fallback={null}>
                 <DeviceExplorerDock
                   t={t}

@@ -196,7 +196,26 @@ export function useViewportSlices({
       }
     }
     for (let i = 0; i < tailEntries.length; i++) {
-      cacheRef.current.set(tailStartIndex + i, tailEntries[i]);
+      const idx = tailStartIndex + i;
+      const next = tailEntries[i];
+      const prev = cacheRef.current.get(idx);
+      // 复用内容未变的尾部对象引用，避免 110ms 同步刷废 WeakMap 缓存并饿死分片拼装防抖
+      if (
+        prev &&
+        prev.foldedCount === next.foldedCount &&
+        prev.foldedExpanded === next.foldedExpanded &&
+        prev.foldedLabel === next.foldedLabel &&
+        prev.entry.id === next.entry.id &&
+        prev.entry.packageName === next.entry.packageName &&
+        prev.entry.message === next.entry.message &&
+        prev.entry.pid === next.entry.pid &&
+        prev.entry.tid === next.entry.tid &&
+        prev.entry.level === next.entry.level &&
+        prev.entry.tag === next.entry.tag
+      ) {
+        continue;
+      }
+      cacheRef.current.set(idx, next);
     }
   }, [evalVersion, cacheResetKey, frontEvicted, tailStartIndex, tailEntries]);
 
@@ -263,6 +282,7 @@ export function useViewportSlices({
     const capturedEvictionEpoch = evictionEpochRef.current;
     for (const base of blocksToFetch) {
       inflightRef.current.add(base);
+      let needsRefetch = false;
       getPaneSlice({
         paneId,
         streamKey,
@@ -278,22 +298,26 @@ export function useViewportSlices({
             return;
           }
           const evictDelta = evictionEpochRef.current - capturedEvictionEpoch;
-          if (evictDelta < 0) return;
+          // 跨前部淘汰窗口的切片无法判断快照落在淘汰前还是淘汰后，丢弃并在移除 inflight 后按最新下标重拉
+          if (evictDelta !== 0) {
+            needsRefetch = true;
+            return;
+          }
           const expectedLimit = Math.min(SLICE_BATCH, Math.max(0, filteredCount - base));
           const { wrote, hadMissing } = applyPaneSliceToCache(
             cacheRef.current,
             rows,
             base,
-            evictDelta
+            0
           );
-          if ((hadMissing || (rows.length < expectedLimit && evictDelta === 0)) && onStaleSliceRef.current) {
+          if ((hadMissing || rows.length < expectedLimit) && onStaleSliceRef.current) {
             const now = Date.now();
             if (now - lastStaleSyncAtRef.current >= 250) {
               lastStaleSyncAtRef.current = now;
               onStaleSliceRef.current();
             }
           }
-          if (wrote || evictDelta > 0) {
+          if (wrote) {
             setRenderTick((t) => t + 1);
           }
         })
@@ -306,6 +330,9 @@ export function useViewportSlices({
             capturedResetKey === cacheResetKeyRef.current
           ) {
             inflightRef.current.delete(base);
+            if (needsRefetch) {
+              setRenderTick((t) => t + 1);
+            }
           }
         });
     }

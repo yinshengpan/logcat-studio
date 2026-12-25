@@ -159,9 +159,11 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
     setTab("auto");
   }, [streamKey, streamEpoch]);
 
+  const entryType = entry?.entryType;
+  const entryMessage = entry?.message;
   const chunkHeader = useMemo(
-    () => (entry && entry.entryType === "log" ? parseChunkHeader(entry.message) : null),
-    [entry]
+    () => (entryType === "log" && entryMessage !== undefined ? parseChunkHeader(entryMessage) : null),
+    [entryType, entryMessage]
   );
 
   const chunkGroupKey =

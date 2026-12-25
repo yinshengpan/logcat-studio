@@ -28,6 +28,7 @@ export function isEvalResultEquivalent(
   if (prev.filteredCount !== next.filteredCount) return false;
   if ((prev.tailStartIndex ?? 0) !== (next.tailStartIndex ?? 0)) return false;
   if ((prev.firstEntryId ?? 0) !== (next.firstEntryId ?? 0)) return false;
+  if ((prev.bufferFirstEntryId ?? 0) !== (next.bufferFirstEntryId ?? 0)) return false;
   if (tailSignature(prev) !== tailSignature(next)) return false;
   if (
     prev.errorCount !== next.errorCount ||

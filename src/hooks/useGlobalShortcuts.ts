@@ -4,7 +4,7 @@
  */
 import { useEffect } from "react";
 import type { AppSettings, LogcatTab, PaneState, ShortcutActionId } from "../types";
-import { matchesShortcut } from "../utils/keymap";
+import { isBrowserDefaultShortcut, matchesShortcut } from "../utils/keymap";
 import { IS_MAC } from "../utils/platform";
 import { collectPaneIds } from "../utils/splitTree";
 
@@ -24,6 +24,7 @@ export interface UseGlobalShortcutsParams {
   splitPane: (tabId: string, paneId: string, dir: "horizontal" | "vertical") => void;
   updatePane: (paneId: string, patch: Partial<PaneState>) => void;
   onOpenSettings: () => void;
+  onReopenClosedTab?: () => void;
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -49,6 +50,7 @@ export function useGlobalShortcuts({
   splitPane,
   updatePane,
   onOpenSettings,
+  onReopenClosedTab,
 }: UseGlobalShortcutsParams): void {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -58,23 +60,7 @@ export function useGlobalShortcuts({
       // 主界面未打开弹窗/重命名时仅阻止默认行为而不提前 return，保持与 isReservedShortcut 的自定义绑定对称。
       const keyLower = e.key.toLowerCase();
       const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      const isReloadOrPrint =
-        e.key === "F5" ||
-        (meta && !e.altKey && (keyLower === "r" || keyLower === "p" || keyLower === "u"));
-      const isFindOrCaret =
-        (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "F3" || e.key === "F7")) ||
-        (meta && !e.altKey && keyLower === "g");
-      const isHistoryNav =
-        (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) ||
-        (IS_MAC && meta && !e.altKey && !e.shiftKey && (e.key === "[" || e.key === "]"));
-      const isProdDevtools =
-        import.meta.env.PROD &&
-        e.key === "F12" &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        !e.shiftKey;
-      if (isReloadOrPrint || isFindOrCaret || isHistoryNav || isProdDevtools) {
+      if (isBrowserDefaultShortcut(e, import.meta.env.PROD)) {
         e.preventDefault();
         // 仅裸 F5 早退，保留带修饰键的 F5 自定义绑定与 isReservedShortcut 对称
         if (e.key === "F5" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
@@ -191,8 +177,14 @@ export function useGlobalShortcuts({
         return;
       }
 
-      // macOS 使用 Cmd；Windows/Linux 使用 Ctrl 保留固定的标签页切换快捷键
+      // macOS 使用 Cmd；Windows/Linux 使用 Ctrl 保留固定的标签页切换与撤销关闭快捷键（置于自定义 keymap 之后）
       if (!meta) return;
+
+      if (e.shiftKey && !e.altKey && keyLower === "t" && onReopenClosedTab) {
+        e.preventDefault();
+        onReopenClosedTab();
+        return;
+      }
 
       if (/^[1-9]$/.test(keyLower) && !e.shiftKey && !e.altKey) {
         const idx = parseInt(keyLower, 10) - 1;
@@ -220,5 +212,6 @@ export function useGlobalShortcuts({
     splitPane,
     updatePane,
     onOpenSettings,
+    onReopenClosedTab,
   ]);
 }

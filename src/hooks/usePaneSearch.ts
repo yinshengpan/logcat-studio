@@ -41,6 +41,7 @@ export function usePaneSearch({
   const lastFindSpecRef = useRef("");
   const specSeqRef = useRef(0);
   const inFlightRef = useRef(false);
+  const inflightSpecRef = useRef("");
   const pendingRerunRef = useRef(false);
   const lastCompletedAtRef = useRef(0);
   const specDebounceTimerRef = useRef<number | null>(null);
@@ -75,6 +76,7 @@ export function usePaneSearch({
     }
     specSeqRef.current += 1;
     inFlightRef.current = false;
+    inflightSpecRef.current = "";
     pendingRerunRef.current = false;
     setFindHits([]);
     setActiveFindPos(-1);
@@ -108,6 +110,7 @@ export function usePaneSearch({
     }
     const seq = isSpecChange ? ++specSeqRef.current : specSeqRef.current;
     inFlightRef.current = true;
+    inflightSpecRef.current = spec;
     pendingRerunRef.current = false;
     const p = latestParamsRef.current;
     findInPane({
@@ -144,6 +147,7 @@ export function usePaneSearch({
       .finally(() => {
         if (!mountedRef.current || specSeqRef.current !== seq) return;
         inFlightRef.current = false;
+        inflightSpecRef.current = "";
         lastCompletedAtRef.current = Date.now();
         if (pendingRerunRef.current) {
           pendingRerunRef.current = false;
@@ -176,6 +180,7 @@ export function usePaneSearch({
     // 条件变更立即递增代次，丢弃上一条件的在途响应
     specSeqRef.current += 1;
     inFlightRef.current = false;
+    inflightSpecRef.current = "";
     pendingRerunRef.current = false;
     specDebounceTimerRef.current = window.setTimeout(() => {
       specDebounceTimerRef.current = null;
@@ -193,7 +198,13 @@ export function usePaneSearch({
   useEffect(() => {
     if (!findOpen || !findQuery || !streamKey) return;
     const spec = `${streamKey}|${findQuery}|${findRegex}|${findCaseSensitive}`;
-    if (lastFindSpecRef.current !== spec) return;
+    if (lastFindSpecRef.current !== spec) {
+      // 首次检索在途期间若 evalVersion 推进，必须登记待重搜避免结果停留在过期快照
+      if (inFlightRef.current && inflightSpecRef.current === spec) {
+        pendingRerunRef.current = true;
+      }
+      return;
+    }
     if (inFlightRef.current) {
       pendingRerunRef.current = true;
       return;

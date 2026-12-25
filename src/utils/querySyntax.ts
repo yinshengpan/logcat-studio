@@ -7,9 +7,24 @@ import { AutocompleteSuggestions, PackageAliases } from "../types";
 import { I18nMessages } from "../i18n";
 
 /**
- * 对查询值做安全引号转义：若包含空白、括号、逻辑运算符、引号或反斜杠，则转义 `\` / `"` 并包裹双引号。
+ * 对查询值做安全引号转义。
+ * - 普通模式（`preserveEscapes = false`）：若包含空白、括号、逻辑运算符、引号或反斜杠，则转义 `\` / `"` 并包裹双引号；
+ * - 正则模式（`preserveEscapes = true`）：与后端 `read_quoted(..., preserve_regex_escapes=true)` 对齐，
+ *   保留 `\d`、`\.`、`\s`、`\\` 等正则转义不被双写；无空白/分隔符/引号时直接返回裸值。
  */
-export function quoteQueryValue(value: string): string {
+export function quoteQueryValue(value: string, preserveEscapes = false): string {
+  if (preserveEscapes) {
+    if (!/[\s()&|"']/.test(value)) {
+      return value;
+    }
+    if (value.includes('"') && !value.includes("'")) {
+      return `'${value}'`;
+    }
+    if (value.includes("'") && !value.includes('"')) {
+      return `"${value}"`;
+    }
+    return `"${value.replace(/"/g, '\\"')}"`;
+  }
   if (!/[\s()&|"'\\]/.test(value)) {
     return value;
   }

@@ -51,4 +51,19 @@ describe("isEvalResultEquivalent", () => {
     ).toBe(false);
     expect(isEvalResultEquivalent(base(), base({ errorCount: 2 }))).toBe(false);
   });
+
+  it("bufferFirstEntryId 变化（软清屏恢复历史横幅显隐）视为不等价", () => {
+    expect(
+      isEvalResultEquivalent(
+        base({ bufferFirstEntryId: undefined }),
+        base({ bufferFirstEntryId: 1 })
+      )
+    ).toBe(false);
+    expect(
+      isEvalResultEquivalent(
+        base({ bufferFirstEntryId: 1 }),
+        base({ bufferFirstEntryId: 20 })
+      )
+    ).toBe(false);
+  });
 });

@@ -392,12 +392,13 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   /** 需要在线设备才能使用的工具栏按钮：置灰时在提示中说明原因 */
   const needOnline = (label: string) =>
     isLiveDeviceOnline ? label : `${label}${t.requiresOnlineDevice}`;
-  const clearBtnTooltip = isLiveDeviceOnline
-    ? clearLogcatTooltip
-    : withShortcutTooltip(
-        `${parseTooltipContent(t.clearLogcat).label}${t.requiresOnlineDevice}`,
-        resolvedKeymap.clearLogcat
-      );
+  const clearBtnTooltip =
+    settings.clearDeviceOnClear && !isLiveDeviceOnline
+      ? withShortcutTooltip(
+          `${parseTooltipContent(t.clearLogcat).label}${t.requiresOnlineDevice}`,
+          resolvedKeymap.clearLogcat
+        )
+      : clearLogcatTooltip;
 
   /** 空列表原因：设备未授权/离线，或设备在线但日志流尚在启动 */
   const deviceNotReady = Boolean(
@@ -954,7 +955,15 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   );
   const handleViewportSelectionChange = useCallback(
     (entry: LogEntry | null, info: SelectionInfo | null) => {
-      setSelectedEntry(entry);
+      setSelectedEntry((prev) =>
+        prev &&
+        entry &&
+        prev.id === entry.id &&
+        prev.message === entry.message &&
+        prev.packageName === entry.packageName
+          ? prev
+          : entry
+      );
       if (onSelectionInfoChange) onSelectionInfoChange(paneRef.current.id, info);
     },
     [onSelectionInfoChange]
@@ -1845,7 +1854,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                   const q = pane.findQuery.trim();
                   if (!q || findError) return;
                   const term = pane.findRegex
-                    ? `line~:${quoteQueryValue(q)}`
+                    ? `line~:${quoteQueryValue(q, true)}`
                     : `line:${quoteQueryValue(q)}`;
                   const existing = pane.query.trim();
                   // 若原查询含顶层 `|`，外包括号防止追加条件改变布尔优先级

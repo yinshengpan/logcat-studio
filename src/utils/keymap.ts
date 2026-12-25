@@ -478,6 +478,42 @@ export function withShortcutTooltip(
 }
 
 /**
+ * 统一判断并拦截 WebView2 / 浏览器默认刷新、打印、查找、历史前进后退与生产 F12 快捷键。
+ * 注意：macOS 上 `Option(+Shift)+←/→` 用于输入框按词移动/选词，仅在非 macOS 且未按 Shift 时拦截。
+ * @returns 是否命中了应被阻止默认行为的浏览器快捷键
+ */
+export function isBrowserDefaultShortcut(
+  e: KeyboardEvent,
+  isProd: boolean,
+  isMac: boolean = IS_MAC
+): boolean {
+  const keyLower = e.key.toLowerCase();
+  const meta = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+  const isReloadOrPrint =
+    e.key === "F5" ||
+    (meta && !e.altKey && (keyLower === "r" || keyLower === "p" || keyLower === "u"));
+  const isFindOrCaret =
+    (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "F3" || e.key === "F7")) ||
+    (meta && !e.altKey && keyLower === "g");
+  const isHistoryNav =
+    (!isMac &&
+      !e.shiftKey &&
+      e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      (e.key === "ArrowLeft" || e.key === "ArrowRight")) ||
+    (isMac && meta && !e.altKey && !e.shiftKey && (e.key === "[" || e.key === "]"));
+  const isProdDevtools =
+    isProd &&
+    e.key === "F12" &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey &&
+    !e.shiftKey;
+  return isReloadOrPrint || isFindOrCaret || isHistoryNav || isProdDevtools;
+}
+
+/**
  * 检查候选快捷键是否与当前 keymap 中其他动作冲突，返回冲突的动作 ID 或 `null`。
  */
 export function findShortcutConflict(
