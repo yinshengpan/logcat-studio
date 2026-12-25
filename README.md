@@ -12,7 +12,7 @@ IntelliJ IDEA New UI look & feel · 1:1 Android Studio query syntax · Zero-conf
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev)
 [![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white)](https://www.rust-lang.org)
-[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-lightgrey)](#build--release)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#build--release)
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -40,6 +40,7 @@ Download the latest installer from the [**Releases**](https://github.com/yinshen
 
 - **macOS**: `.dmg` (choose `arm64` for Apple Silicon, `x64` for Intel). Open it and drag **Logcat Studio** into **Applications**.
 - **Windows**: `.exe` / `.msi` installer, or the portable `.zip`.
+- **Linux**: `.deb` (Debian/Ubuntu) or `.AppImage` (cross-distro). On Ubuntu 22.04 / 24.04, running `.AppImage` requires FUSE 2 (`sudo apt install libfuse2` on 22.04, `sudo apt install libfuse2t64` on 24.04) or launching with `--appimage-extract-and-run`.
 
 > [!IMPORTANT]
 > **macOS: "Logcat Studio is damaged and can't be opened. You should move it to the Trash."**
@@ -58,7 +59,7 @@ Download the latest installer from the [**Releases**](https://github.com/yinshen
 
 - **IntelliJ IDEA New UI & two-column settings**: follows system / dark / light themes, Chinese / English UI, and a left-nav + right-form settings dialog (Appearance, Tools & ADB, Log Colors, Folding & Highlight Rules, Keymap, Media). Config can be imported / exported as JSON (local paths such as ADB / Source Root / Mapping and external editor command templates are stripped automatically on both export and import; Xlog private keys are stored locally only).
 - **1:1 Android Studio Logcat query syntax**: a two-layer semantic-highlighting input, `Ctrl+Space` smart completion, full favorites retention, and automatic 20-item deduplicated recent filter history (with collapsible Favorites / Recent sections persisted and synced across split panes). Supports `package:`, `tag:`, `message:`, `line:`, `process:`, `level:`, `age:`, `from:` / `to:`, `is:`, `pid:`, `tid:`, `buffer:`, `name:"..."` and the operators `&` / `|` / `()` / `-` / `=:` / `~:`. Includes the built-in `package:mine` and custom package aliases (wildcards supported, `applicationId` auto-detected from `build.gradle(.kts)`). Clicking an alias chip or the foreground-app button replaces the previous positive `package:` condition and keeps your other filters.
-- **Zero-config bundled ADB (macOS & Windows)**: reuses the `adb` from your Android SDK / `PATH` first, and falls back to the bundled official trimmed `platform-tools`. Shares port `5037` with Android Studio so they coexist. Also supports Wi-Fi ADB pairing (`adb pair` / `adb connect`), mDNS discovery, a docked right-side **Device Explorer** panel (toggle from the top bar, resizable, keeps tree state across open/close, shows Modified time & Size with permissions on hover, multi-user `run-as` sandbox browsing, right-click context menu, preview, upload/download, and 1-click `.log`/`.xlog` open alongside live logs), and **ADB Tools** (App Manager showing localized app names with drag-and-drop `.apk` install; Debug & Proxy with device overview, developer toggles, Developer Options shortcut, and live HTTP proxy status; Activity & Input with auto-inspected top Activity and DeepLink launcher).
+- **Zero-config bundled ADB (macOS, Windows & Linux x86_64)**: reuses the `adb` from your Android SDK / `PATH` first, and falls back to the bundled official trimmed `platform-tools` (Linux `arm64` falls back to system `adb`). Shares port `5037` with Android Studio so they coexist. Also supports Wi-Fi ADB pairing (`adb pair` / `adb connect`), mDNS discovery, a docked right-side **Device Explorer** panel (toggle from the top bar, resizable, keeps tree state across open/close, shows Modified time & Size with permissions on hover, multi-user `run-as` sandbox browsing, right-click context menu, preview, upload/download, and 1-click `.log`/`.xlog` open alongside live logs), and **ADB Tools** (App Manager showing localized app names with drag-and-drop `.apk` install; Debug & Proxy with device overview, developer toggles, Developer Options shortcut, and live HTTP proxy status; Activity & Input with auto-inspected top Activity and DeepLink launcher).
 - **Tabs, recursive split panes & timeline sync**: middle-click to close tabs, double-click empty space to create one (Windows/Linux; macOS preserves native title-bar zoom), drag to reorder, double-click to rename. Unlimited horizontal / vertical recursive splits with draggable ratios and **split timeline sync** to align timestamps across devices or filtered views.
 - **Pure-Rust Mars Xlog decryption**: native `secp256k1` ECDH + 16-round TEA decryption and `zlib` (raw deflate) / `zstd` decompression. Single-file or directory batch decryption, per-app local private-key profiles (stored locally, never exported), sliding-window recovery of corrupted blocks, cancelable progress, and drag-and-drop of `.xlog` files / folders.
 - **Crash / ANR summary drawer with auto de-duplication**: a bottom tool window summarizes **Java Crash**, **Native Crash** (tombstone, `Fatal signal`, Scudo ERROR, ART `Abort message`, … with fragments of the same crash merged) and **ANR** (duplicate `ActivityManager` / `AnrHelper` / `InputDispatcher` reports merged) from the current filtered stream. Filter by type, toggle sort order, expand stacks, copy and jump to the source line.
@@ -71,7 +72,7 @@ Download the latest installer from the [**Releases**](https://github.com/yinshen
   - **Floating "Back to bottom / N new logs" pill** appears when you scroll up or pause, jumping back to the latest log in one click.
   - Context menu actions: only this PID / Tag / package, time-boundary filters (after / before / ±5s), bind alias, folding rules, keyword highlight, process debugging (force stop / restart / clear data / permissions), and click blue `(File.kt:42)` stack frames to open your external editor.
   - **Process lifecycle dividers**: `▶ PROCESS STARTED` / `■ PROCESS ENDED` rows are inserted automatically and are never hidden by level filters.
-  - **Bidirectional clipboard sync & media / offline files**: one-click **Device ↔ PC clipboard sync** via an embedded `app_process` DEX bridge (no helper APK, supports Android 6–17 and macOS/Windows; enable *USB debugging (Security settings)* on Xiaomi/OPPO ROMs if blocked), one-click screenshot (copy to clipboard or save PNG), hardened MP4 screen recording (exact PID `SIGINT` finalize, `/data/local/tmp/` primary with `/sdcard/` fallback, built-in MP4 integrity & duration validation), and import / export / drag-and-drop of `.logcat` (Android Studio JSON compatible), `.json`, `.txt`, `.log`, `.xlog`, `.apk` (opens ADB Tools App Manager), and `.db` / `.sqlite` / `.sqlite3` / `.db3` / `.xml` / `.preferences_pb` / `.pb` (opens in App Storage Inspector).
+  - **Bidirectional clipboard sync & media / offline files**: one-click **Device ↔ PC clipboard sync** via an embedded `app_process` DEX bridge (no helper APK, supports Android 6–17 and macOS/Windows/Linux; enable *USB debugging (Security settings)* on Xiaomi/OPPO ROMs if blocked), one-click screenshot (copy to clipboard or save PNG), hardened MP4 screen recording (exact PID `SIGINT` finalize, `/data/local/tmp/` primary with `/sdcard/` fallback, built-in MP4 integrity & duration validation), and import / export / drag-and-drop of `.logcat` (Android Studio JSON compatible), `.json`, `.txt`, `.log`, `.xlog`, `.apk` (opens ADB Tools App Manager), and `.db` / `.sqlite` / `.sqlite3` / `.db3` / `.xml` / `.preferences_pb` / `.pb` (opens in App Storage Inspector).
   - **scrcpy screen mirror (auto-detected, not bundled)**: installs are detected automatically from `PATH` and common package-manager directories (Homebrew / Scoop / WinGet / Chocolatey, preferring real directories over shims on Windows). Once installed, a mirror button appears in the left toolbar (next to Screenshot / Record) and launches scrcpy reusing the active `adb` with bidirectional clipboard copy/paste enabled by default, multi-device concurrent mirroring with per-device deduplication, automatic close on app exit, emulator/UHID silent-failure detection, and targeted fallback retries (`--no-audio`, `-m 1920`, or without UHID).
 
 ---
@@ -85,7 +86,7 @@ The backend (`src-tauri/src/adb.rs`) resolves a usable `adb` in this order:
 3. **Default SDK & package-manager locations**: e.g. macOS `~/Library/Android/sdk/platform-tools` / Homebrew, Windows `%LOCALAPPDATA%\Android\Sdk\platform-tools` / Scoop / Chocolatey, Linux `~/Android/Sdk/platform-tools`.
 4. **System `PATH`**: any executable `adb` found on `PATH`.
 5. **Portable fallback**: next to the app executable, or in a `platform-tools/` / `adb/` subdirectory.
-6. **Bundled official trimmed `platform-tools`** (final fallback): read from Tauri's `resource_dir` (macOS: `adb`; Windows: `adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll`).
+6. **Bundled official trimmed `platform-tools`** (final fallback): read from Tauri's `resource_dir` (macOS: `adb`; Windows: `adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll`; Linux x86_64: `adb`).
 
 > [!NOTE]
 > All modes share the standard ADB daemon port `5037` and prefer your local Android SDK's `adb`, avoiding port or daemon-version conflicts with Android Studio. On machines without an Android SDK it works out of the box with no configuration.
@@ -201,10 +202,11 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 │   │   └── lib.rs                        # Tauri command registration, window creation, menu setup
 │   ├── resources/
 │   │   ├── clip-bridge/                  # Embedded ClipBridge.java & clip-bridge.dex (no-APK clipboard sync)
-│   │   └── platform-tools/               # Bundled trimmed official adb (macos/ and windows/)
+│   │   └── platform-tools/               # Bundled trimmed official adb (macos/, windows/, linux/)
 │   ├── tauri.conf.json                   # Shared Tauri build and bundle config
 │   ├── tauri.macos.conf.json             # macOS resource override (bundles macos platform-tools)
-│   └── tauri.windows.conf.json           # Windows resource override (bundles windows platform-tools)
+│   ├── tauri.windows.conf.json           # Windows resource override (bundles windows platform-tools)
+│   └── tauri.linux.conf.json             # Linux resource override (bundles linux platform-tools)
 └── releases/                             # Local archive of release artifacts (e.g. .dmg)
 ```
 
@@ -222,6 +224,13 @@ On macOS use `⌘ (Cmd)` (without hijacking standard `⌃` text-editing keys); o
 
 - **macOS**: Xcode Command Line Tools (`xcode-select --install`)
 - **Windows**: Microsoft C++ Build Tools (select "Desktop development with C++") and WebView2 Runtime (usually preinstalled on Windows 10/11)
+- **Linux (Ubuntu/Debian)**:
+  ```bash
+  sudo apt update && sudo apt install -y \
+    build-essential curl wget file libxdo-dev \
+    libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+    librsvg2-dev libssl-dev patchelf
+  ```
 
 ---
 
@@ -252,7 +261,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings
 ## Build & Release
 
 > [!NOTE]
-> Tauri desktop bundling relies on native compilers and system SDKs, so **each platform's installer must be built on that OS**. `src-tauri/tauri.macos.conf.json` and `src-tauri/tauri.windows.conf.json` are merged automatically by the Tauri CLI on the matching platform, bundling only the current platform's trimmed `platform-tools`.
+> Tauri desktop bundling relies on native compilers and system SDKs, so **each platform's installer must be built on that OS**. `src-tauri/tauri.macos.conf.json`, `src-tauri/tauri.windows.conf.json`, and `src-tauri/tauri.linux.conf.json` are merged automatically by the Tauri CLI on the matching platform, bundling only the current platform's trimmed `platform-tools`.
 
 ### macOS
 
@@ -295,6 +304,24 @@ pnpm tauri build
   - `msi/Logcat Studio_<version>_x64_en-US.msi`
 - **Portable mode**: put `src-tauri/target/release/logcat-studio.exe` and `platform-tools/` in one folder together with an empty `portable.flag` file (or create a `data/` directory beforehand). The app then keeps its config and WebView data in `<exe_dir>/data/`.
 
+### Linux
+
+Ubuntu 22.04 (`x86_64`, glibc 2.35) is recommended as the build baseline for maximum `.AppImage` compatibility across distributions.
+
+```bash
+pnpm install
+pnpm package:linux                                   # Default: .deb + .AppImage archived into releases/
+# Optional targets:
+bash scripts/package-linux.sh --bundles deb,appimage,rpm
+bash scripts/package-linux.sh --portable             # Also archive .tar.gz with portable.flag + platform-tools/
+bash scripts/package-linux.sh --bundles none --portable  # Build only the portable .tar.gz
+```
+
+- On Ubuntu 24.04 / Fedora 40+, the script sets `NO_STRIP=1` automatically when building `.AppImage` to avoid `RELR` stripping issues with `linuxdeploy`.
+- On Linux `arm64` hosts, Google's official `platform-tools` only ships `x86_64` `adb`, so the script automatically skips bundled resources and falls back to system `adb`.
+- **Android USB debugging permissions**: if a physical device shows `no permissions`, install `android-sdk-platform-tools-common` (or configure `udev` rules) and replug the device.
+- **NVIDIA + Wayland blank window / rendering issues**: launch with `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
+
 ### First launch of unsigned builds
 
 Without Apple Developer ID notarization or Windows code signing, the OS may block the first launch:
@@ -305,7 +332,7 @@ Without Apple Developer ID notarization or Windows code signing, the OS may bloc
   ```
 - **Windows**: if SmartScreen shows "Windows protected your PC", click **More info → Run anyway**.
 
-### GitHub Actions manual build & release (macOS / Windows)
+### GitHub Actions manual build & release (macOS / Windows / Linux)
 
 [`.github/workflows/build.yml`](.github/workflows/build.yml) is **manual-only (`workflow_dispatch`)**; it never builds on `push` or tags:
 
@@ -315,9 +342,12 @@ Without Apple Developer ID notarization or Windows code signing, the OS may bloc
    - **`build_exe`**: Windows installer (NSIS `.exe`)
    - **`build_portable`**: Windows portable `.zip` (contains `logcat-studio.exe`, `platform-tools/`, `portable.flag`)
    - **`build_msi`**: Windows installer (`.msi`)
+   - **`build_deb`**: Linux installer (`.deb` / Ubuntu & Debian `x64`, built on `ubuntu-22.04`)
+   - **`build_appimage`**: Linux cross-distro `.AppImage` (`x64`, built on `ubuntu-22.04`)
+   - **`build_linux_portable`**: Linux portable `.tar.gz` (`x64`, contains `logcat-studio`, `platform-tools/`, `portable.flag`)
    - **`draft_release`**: create the Release as a draft
-3. The workflow reads `version` from `src-tauri/tauri.conf.json` and finds or creates the matching **`v<version>`** GitHub Release.
-4. **One asset per type**: within a version's Release, each type (`arm64 DMG` / `x64 DMG` / `.exe` / `.msi` / `.zip`) keeps only the latest file — older files of the same type are deleted before upload, and unselected types are left untouched.
+3. The `prepare` job runs `node scripts/sync-version.mjs --check` to verify all 4 manifest versions match, reads `version` from `src-tauri/tauri.conf.json`, and finds or creates the matching **`v<version>`** GitHub Release.
+4. **One asset per type**: within a version's Release, each type (`arm64 DMG` / `x64 DMG` / `.exe` / `.msi` / `.zip` / Linux `x64 .deb` / `.AppImage` / `.tar.gz`) keeps only the latest file — older files of the same type are deleted before upload, and unselected types are left untouched.
 
 ### Pre-release checklist
 

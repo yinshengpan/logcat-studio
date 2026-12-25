@@ -35,7 +35,7 @@
 ## 安全与 Git 守卫
 
 - **输入与资源边界**：外部参数进入 ADB、文件系统或外部编辑器前必须完成校验；读取文件前先校验 `metadata().len()`；Xlog 私钥与会话密钥使用 `Zeroizing` 包装，绝不写入日志或错误文案；导入配置 JSON 时继续由 `configBackup.ts` 剥离本机路径与命令模板。
-- **敏感文件与 Git 操作**：严禁读取、修改或暂存密钥、证书、`.env*`、`local.properties` 或 CI 配置；提交时仅按**显式文件路径**暂存（使用 `git add -- <paths>`），禁止 `git push`、`git tag`、强推或改写历史。
+- **敏感文件与 Git 操作**：严禁读取、修改或暂存密钥、证书、`.env*` 或 `local.properties`；允许按需读取、修改与暂存 CI 脚本及工作流配置（如 `.github/workflows/*`）；提交时仅按**显式文件路径**暂存（使用 `git add -- <paths>`），禁止 `git push`、`git tag`、强推或改写历史。
 
 ## 测试准则
 
@@ -46,4 +46,5 @@
 
 - **前端改动**：`pnpm build`（`tsc && vite build`，严格模式 0 错误）与 `pnpm test`（`vitest run` 全部通过）。
 - **Rust 改动**：`cargo test --manifest-path src-tauri/Cargo.toml` 与 `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets`（0 警告）。
-- **打包安装（仅按需）**：`pnpm package:mac:install`（macOS）/ `pnpm package:win`（Windows）。
+- **打包安装（仅按需）**：`pnpm package:mac:install`（macOS）/ `pnpm package:win`（Windows）/ `pnpm package:linux`（Linux）。
+- **Linux 构建与运行备注**：Ubuntu/Debian 需安装 `build-essential curl wget file libxdo-dev libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf`；真机 USB 权限需 `android-sdk-platform-tools-common`（或 `udev` 规则），NVIDIA + Wayland 渲染异常可设置 `WEBKIT_DISABLE_DMABUF_RENDERER=1`。

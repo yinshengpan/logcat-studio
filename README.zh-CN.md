@@ -12,7 +12,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev)
 [![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white)](https://www.rust-lang.org)
-[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-lightgrey)](#打包与发布)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#打包与发布)
 
 **简体中文** | [English](README.md)
 
@@ -40,6 +40,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 
 - **macOS**：`.dmg`（Apple Silicon 选 `arm64`，Intel 选 `x64`），打开后将 **Logcat Studio** 拖入 **应用程序** 文件夹。
 - **Windows**：`.exe` / `.msi` 安装包，或绿色便携版 `.zip`。
+- **Linux**：`.deb`（Debian/Ubuntu）或 `.AppImage`（跨发行版免安装）。在 Ubuntu 22.04 / 24.04 上直接运行 `.AppImage` 需安装 FUSE 2（22.04 执行 `sudo apt install libfuse2`，24.04 执行 `sudo apt install libfuse2t64`），或附加 `--appimage-extract-and-run` 参数启动。
 
 > [!IMPORTANT]
 > **macOS 提示「“Logcat Studio”已损坏，无法打开。你应该将它移到废纸篓」**
@@ -58,7 +59,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 
 - **IntelliJ IDEA New UI 体验与双栏设置**：支持跟随系统 / 深色 / 浅色主题、中/英双语切换，设置面板采用左侧分类导航 + 右侧表单的双栏结构（外观、工具与 ADB、日志配色、折叠与高亮规则、快捷键、媒体），并支持配置 JSON 导入/导出（导出与导入均自动剥离 ADB / 源码目录 / Mapping 等本机路径及外部编辑器命令模板，Xlog 私钥档案仅存本机）。
 - **1:1 Android Studio Logcat 查询语法**：双层语义高亮输入框 + `Ctrl+Space` 智能补全 + 收藏全量保留与最近 20 条去重筛选历史（支持「收藏」与「最近筛选」分组展开/收起，状态持久化并跨分屏同步）；完整支持 `package:`、`tag:`、`message:`、`line:`、`process:`、`level:`、`age:`、`from:` / `to:`、`is:`、`pid:`、`tid:`、`buffer:`、`name:"..."` 与逻辑运算 `&` / `|` / `()` / `-` / `=:` / `~:`；内置 `package:mine` 及自定义包名别名（支持通配符与从 `build.gradle(.kts)` 自动探测 `applicationId`），点击别名芯片或前台应用按钮自动互斥替换旧的正向 `package:` 条件并保留其他筛选。
-- **零配置内置 ADB（macOS & Windows）**：优先复用本机 Android SDK / `PATH` 中的 `adb`，未安装时自动回退至随包内置的官方精简 `platform-tools`，默认共享 `5037` 端口与 Android Studio 和平共存；同时支持 Wi-Fi ADB 无线配对（`adb pair` / `adb connect`）、mDNS 服务发现、顶栏一键呼出的右侧停靠式**设备文件浏览器**（可拖拽调宽、收起再开保留状态、展示修改时间与大小列并支持悬停查看权限、多用户 `run-as` 沙盒探测、右键菜单、预览、上传下载并一键在左侧打开 `.log`/解密 `.xlog`），以及内置 **ADB 工具箱**（应用管理直接展示应用名与拖入 `.apk` 安装；调试与代理含设备概览、开关与直达开发者选项入口、HTTP 代理实时状态；页面与输入含自动获取顶层 Activity 与 DeepLink 跳转）。
+- **零配置内置 ADB（macOS、Windows & Linux x86_64）**：优先复用本机 Android SDK / `PATH` 中的 `adb`，未安装时自动回退至随包内置的官方精简 `platform-tools`（Linux `arm64` 回退系统 `adb`），默认共享 `5037` 端口与 Android Studio 和平共存；同时支持 Wi-Fi ADB 无线配对（`adb pair` / `adb connect`）、mDNS 服务发现、顶栏一键呼出的右侧停靠式**设备文件浏览器**（可拖拽调宽、收起再开保留状态、展示修改时间与大小列并支持悬停查看权限、多用户 `run-as` 沙盒探测、右键菜单、预览、上传下载并一键在左侧打开 `.log`/解密 `.xlog`），以及内置 **ADB 工具箱**（应用管理直接展示应用名与拖入 `.apk` 安装；调试与代理含设备概览、开关与直达开发者选项入口、HTTP 代理实时状态；页面与输入含自动获取顶层 Activity 与 DeepLink 跳转）。
 - **多标签页、递归分屏与时间轴同步**：标签页支持中键关闭、双击空白处新建（Windows/Linux；macOS 保留原生顶栏双击缩放）、拖拽排序与双击重命名；支持横向/纵向无限递归分屏、拖拽调节比例及**分屏时间轴同步**，在多设备或多过滤视图之间联动对齐时间戳。
 - **纯 Rust Mars Xlog 解密引擎**：原生实现 `secp256k1` ECDH + 16 轮 TEA 解密及 `zlib`（raw deflate）/ `zstd` 双解压，支持单文件或目录批量解密、按 App 管理本地私钥档案（仅存本机，不随配置导出）、损坏块滑窗恢复、实时进度取消及直接拖拽 `.xlog` 文件/目录打开。
 - **崩溃 / ANR 汇总抽屉与自动去重**：底部工具窗口实时汇总当前过滤流中的 **Java Crash**、**Native Crash**（覆盖 tombstone、`Fatal signal`、Scudo ERROR、ART `Abort message` 等并自动合并同一次崩溃碎片）与 **ANR**（自动归并 `ActivityManager` / `AnrHelper` / `InputDispatcher` 重复上报），支持按类型筛选、正/倒序切换、堆栈展开、复制与一键定位。
@@ -71,7 +72,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
   - **悬浮「回到底部 / N 条新日志」药丸**：向上翻阅历史或暂停时自动出现，一键跳回最新日志。
   - 右键快捷操作：仅看 PID / Tag / 包名、按时间边界（之后/之前/±5s）筛选、绑定别名、规则折叠、关键字高亮、进程调试（强停/重启/清数据/权限管理）及点击堆栈蓝色 `(File.kt:42)` 跳转外部编辑器。
   - **进程生命周期分隔行**：自动插入 `▶ PROCESS STARTED` / `■ PROCESS ENDED` 分隔标识，且不受常规级别过滤隐藏。
-  - **双向剪贴板同步与媒体 / 离线文件**：侧栏一键**设备 ↔ 电脑双向剪贴板同步**（内嵌 `app_process` DEX 桥，免装辅助 APK，兼容 Android 6~17 与 macOS/Windows；小米/OPPO 等机型遇权限拦截可在开发者选项开启「USB 调试（安全设置）」）、一键截屏（支持复制剪贴板与保存 PNG）、加固版设备录屏（MP4，精确 PID `SIGINT` 封尾、优先写入 `/data/local/tmp/` 并回退 `/sdcard/`、内置 MP4 完整性与时长校验），支持导入/导出及拖拽打开 `.logcat`（兼容 Android Studio JSON）、`.json`、`.txt`、`.log`、`.xlog`、`.apk`（自动打开 ADB 工具箱应用管理并填入）以及 `.db` / `.sqlite` / `.sqlite3` / `.db3` / `.xml` / `.preferences_pb` / `.pb`（直接在应用存储检查器中打开）。
+  - **双向剪贴板同步与媒体 / 离线文件**：侧栏一键**设备 ↔ 电脑双向剪贴板同步**（内嵌 `app_process` DEX 桥，免装辅助 APK，兼容 Android 6~17 与 macOS/Windows/Linux；小米/OPPO 等机型遇权限拦截可在开发者选项开启「USB 调试（安全设置）」）、一键截屏（支持复制剪贴板与保存 PNG）、加固版设备录屏（MP4，精确 PID `SIGINT` 封尾、优先写入 `/data/local/tmp/` 并回退 `/sdcard/`、内置 MP4 完整性与时长校验），支持导入/导出及拖拽打开 `.logcat`（兼容 Android Studio JSON）、`.json`、`.txt`、`.log`、`.xlog`、`.apk`（自动打开 ADB 工具箱应用管理并填入）以及 `.db` / `.sqlite` / `.sqlite3` / `.db3` / `.xml` / `.preferences_pb` / `.pb`（直接在应用存储检查器中打开）。
   - **scrcpy 实时投屏（系统自动探测，不随包捆绑）**：自动扫描 `PATH` 及常见包管理器目录（Homebrew / Scoop / WinGet / Chocolatey，Windows 优先真实安装目录而非 shims），检测到后在左侧工具栏（截屏 / 录屏旁）显示投屏图标，点击复用当前生效 `adb` 启动投屏；默认保留双向剪贴板文本复制粘贴，支持多台设备并发投屏与单设备防重、随主应用退出自动关闭、模拟器跳过 UHID、`/dev/uhid` 静默失效检测及定向降级重试（`--no-audio`、`-m 1920`、关闭 UHID）。
 
 ---
@@ -85,7 +86,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 3. **平台默认 SDK 与常见包管理器路径**：如 macOS `~/Library/Android/sdk/platform-tools` / Homebrew，Windows `%LOCALAPPDATA%\Android\Sdk\platform-tools` / Scoop / Chocolatey，Linux `~/Android/Sdk/platform-tools`。
 4. **系统 `PATH` 环境变量**：扫描系统 `PATH` 中的可执行 `adb`。
 5. **便携目录兜底**：探测应用可执行文件同级目录、`platform-tools/` 或 `adb/` 子目录。
-6. **随包内置官方精简 `platform-tools` 最终兜底**：读取 Tauri `resource_dir` 中打包的官方精简 `adb`（macOS：`adb`；Windows：`adb.exe`、`AdbWinApi.dll`、`AdbWinUsbApi.dll`）。
+6. **随包内置官方精简 `platform-tools` 最终兜底**：读取 Tauri `resource_dir` 中打包的官方精简 `adb`（macOS：`adb`；Windows：`adb.exe`、`AdbWinApi.dll`、`AdbWinUsbApi.dll`；Linux x86_64：`adb`）。
 
 > [!NOTE]
 > 所有模式均默认共享标准 ADB 守护进程端口 `5037`，优先复用本机 Android SDK 的 `adb` 版本，避免与 Android Studio 发生端口或守护进程版本冲突；在未安装 Android SDK 的测试机/办公机上则无需任何配置即可开箱即用。
@@ -201,10 +202,11 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 │   │   └── lib.rs                        # Tauri 命令注册、窗口创建与菜单初始化
 │   ├── resources/
 │   │   ├── clip-bridge/                  # 内嵌 ClipBridge.java 与 clip-bridge.dex（免装 APK 剪贴板桥）
-│   │   └── platform-tools/               # 随包内置官方精简 adb（macos/ 与 windows/）
+│   │   └── platform-tools/               # 随包内置官方精简 adb（macos/、windows/、linux/）
 │   ├── tauri.conf.json                   # Tauri 公共构建与打包配置
 │   ├── tauri.macos.conf.json             # macOS 专属资源覆盖配置（打包 macos platform-tools）
-│   └── tauri.windows.conf.json           # Windows 专属资源覆盖配置（打包 windows platform-tools）
+│   ├── tauri.windows.conf.json           # Windows 专属资源覆盖配置（打包 windows platform-tools）
+│   └── tauri.linux.conf.json             # Linux 专属资源覆盖配置（打包 linux platform-tools）
 └── releases/                             # 本地发布的安装包产物归档目录（如 .dmg）
 ```
 
@@ -222,6 +224,13 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 
 - **macOS**：Xcode Command Line Tools（`xcode-select --install`）
 - **Windows**：Microsoft C++ Build Tools（勾选「使用 C++ 的桌面开发」）及 WebView2 Runtime（Win10/11 通常已预装）
+- **Linux（Ubuntu/Debian）**：
+  ```bash
+  sudo apt update && sudo apt install -y \
+    build-essential curl wget file libxdo-dev \
+    libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+    librsvg2-dev libssl-dev patchelf
+  ```
 
 ---
 
@@ -252,7 +261,7 @@ cd src-tauri && cargo clippy --all-targets -- -D warnings
 ## 打包与发布
 
 > [!NOTE]
-> Tauri 桌面端打包依赖原生平台编译器与系统 SDK，**需要在对应操作系统上构建对应平台的安装包**。`src-tauri/tauri.macos.conf.json` 与 `src-tauri/tauri.windows.conf.json` 会由 Tauri CLI 在对应平台构建时自动合并，仅将当前平台的精简 `platform-tools` 打入应用资源包。
+> Tauri 桌面端打包依赖原生平台编译器与系统 SDK，**需要在对应操作系统上构建对应平台的安装包**。`src-tauri/tauri.macos.conf.json`、`src-tauri/tauri.windows.conf.json` 与 `src-tauri/tauri.linux.conf.json` 会由 Tauri CLI 在对应平台构建时自动合并，仅将当前平台的精简 `platform-tools` 打入应用资源包。
 
 ### macOS 打包
 
@@ -295,6 +304,24 @@ pnpm tauri build
   - `msi/Logcat Studio_<version>_x64_en-US.msi`
 - **绿色便携模式**：将 `src-tauri/target/release/logcat-studio.exe` 与 `platform-tools/` 放入同一目录并放置空文件 `portable.flag`（或预先创建 `data/` 目录），应用会将配置与 WebView 数据保存在 `<exe_dir>/data/` 中随身携带。
 
+### Linux 打包
+
+推荐在 **Ubuntu 22.04 (`x86_64`)** 上构建，基于 glibc 2.35 基线，产出的 `.AppImage` 对新旧发行版兼容性最佳。
+
+```bash
+pnpm install
+pnpm package:linux                                   # 默认产出 .deb + .AppImage 并归档至 releases/
+# 可选参数：
+bash scripts/package-linux.sh --bundles deb,appimage,rpm
+bash scripts/package-linux.sh --portable             # 额外产出含 portable.flag 与 platform-tools/ 的便携 .tar.gz
+bash scripts/package-linux.sh --bundles none --portable  # 仅构建便携 .tar.gz
+```
+
+- 在 Ubuntu 24.04 / Fedora 40+ 上打包 `.AppImage` 时，脚本默认设置 `NO_STRIP=1`，规避新版 `strip` 与 `linuxdeploy` 的 `RELR` 兼容问题。
+- 在 Linux `arm64` 宿主机上，因 Google 官方 `platform-tools` 仅提供 `x86_64` `adb`，脚本会自动跳过内置资源并提示回退使用系统 `adb`。
+- **Android 真机 USB 权限排障**：若设备显示 `no permissions`，请安装 `android-sdk-platform-tools-common`（或配置 `udev` 规则）后重新插拔设备。
+- **NVIDIA + Wayland 黑屏/渲染异常排障**：使用 `WEBKIT_DISABLE_DMABUF_RENDERER=1` 启动应用。
+
 ### 未签名安装包首次运行提示
 
 自用或内部分发尚未接入 Apple Developer ID 公证与 Windows 代码签名时，首次打开可能出现系统安全拦截：
@@ -305,7 +332,7 @@ pnpm tauri build
   ```
 - **Windows**：若 SmartScreen 弹出“Windows 已保护你的电脑”，点击 **「更多信息」→「仍要运行」** 即可。
 
-### GitHub Actions 手动打包与发布（macOS / Windows）
+### GitHub Actions 手动打包与发布（macOS / Windows / Linux）
 
 仓库内置的 [`.github/workflows/build.yml`](.github/workflows/build.yml) **仅支持手动触发（`workflow_dispatch`）**，不会在 `push` 或打 Tag 时自动打包：
 
@@ -315,9 +342,12 @@ pnpm tauri build
    - **`build_exe`**：Windows 安装版（NSIS `.exe`）
    - **`build_portable`**：Windows 绿色便携版（含 `logcat-studio.exe`、`platform-tools/`、`portable.flag` 的 `.zip`）
    - **`build_msi`**：Windows 安装版（`.msi`）
+   - **`build_deb`**：Linux 安装包（`.deb` / Ubuntu & Debian `x64`，基于 `ubuntu-22.04` 构建）
+   - **`build_appimage`**：Linux 跨发行版免安装版（`.AppImage` `x64`，基于 `ubuntu-22.04` 构建）
+   - **`build_linux_portable`**：Linux 便携版（含 `logcat-studio`、`platform-tools/`、`portable.flag` 的 `.tar.gz` `x64`）
    - **`draft_release`**：新建 Release 时是否先存为草稿
-3. 工作流会读取 `src-tauri/tauri.conf.json` 中的 `version`，自动定位或创建对应 **`v<version>`** 的 GitHub Release。
-4. **同类型产物唯一替换**：在同一版本 Release 中，每种类型（`arm64 DMG` / `x64 DMG` / `.exe` / `.msi` / `.zip`）仅保留最新一份——上传新产物前会自动删除该版本下同类型的旧文件，其他未勾选的类型保持不变。
+3. 工作流的 `prepare` 任务会先运行 `node scripts/sync-version.mjs --check` 校验四端清单版本号一致，再读取 `src-tauri/tauri.conf.json` 中的 `version`，自动定位或创建对应 **`v<version>`** 的 GitHub Release。
+4. **同类型产物唯一替换**：在同一版本 Release 中，每种类型（`arm64 DMG` / `x64 DMG` / `.exe` / `.msi` / `.zip` / Linux `x64 .deb` / `.AppImage` / `.tar.gz`）仅保留最新一份——上传新产物前会自动删除该版本下同类型的旧文件，其他未勾选的类型保持不变。
 
 ### 发版前检查
 

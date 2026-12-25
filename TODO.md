@@ -1,6 +1,6 @@
 # TODO — 后续规划
 
-## Linux 打包支持方案（暂缓执行）
+## Linux 打包支持方案（已完成实现，待 Linux 宿主机验收）
 
 ### 一、目标与已定方案
 
@@ -33,7 +33,7 @@
 
 ### 四、分步实施清单
 
-- [ ] **1. 准备精简官方 Linux `platform-tools`**
+- [x] **1. 准备精简官方 Linux `platform-tools`**
   - 目标目录：`src-tauri/resources/platform-tools/linux/`
   - 仅保留 `adb` 与 `NOTICE.txt`（参考 `macos/` 目录精简方式）：
     ```bash
@@ -46,9 +46,9 @@
     chmod +x src-tauri/resources/platform-tools/linux/adb
     file src-tauri/resources/platform-tools/linux/adb   # 确认 ELF 64-bit x86-64
     ```
-  - 说明：暂不急着把二进制提交进仓库，确认正式启动 Linux 发行时再放入。
+  - 说明：已将精简后的 `adb`（ELF 64-bit x86-64）与 `NOTICE.txt` 放入 `src-tauri/resources/platform-tools/linux/`；若在 Windows 下提交，请执行 `git update-index --chmod=+x src-tauri/resources/platform-tools/linux/adb scripts/package-linux.sh` 保留可执行位。
 
-- [ ] **2. 新增 `src-tauri/tauri.linux.conf.json`**
+- [x] **2. 新增 `src-tauri/tauri.linux.conf.json`**
   - 配置默认目标与平台专属资源映射：
     ```json
     {
@@ -68,7 +68,7 @@
     ```
   - 注：`android-sdk-platform-tools-common` 可为真机 USB 调试提供 `udev` 权限规则。
 
-- [ ] **3. 补齐 Rust 平台细节**
+- [x] **3. 补齐 Rust 平台细节**
   - `src-tauri/src/adb.rs`：在 `resolve_bundled_adb` 的开发态 `#[cfg(all(debug_assertions, ...))]` 分支中增加 `target_os = "linux"` → `"linux"` 子目录映射（生产态 `resource_dir/platform-tools/adb` 加载与只读回退已就绪）。
   - `src-tauri/Cargo.toml`：仅为 Linux 目标启用 `arboard` 的 Wayland 剪贴板支持：
     ```toml
@@ -76,7 +76,7 @@
     arboard = { version = "3.7.0", features = ["wayland-data-control"] }
     ```
 
-- [ ] **4. 新增 `scripts/package-linux.sh` 与 npm script**
+- [x] **4. 新增 `scripts/package-linux.sh` 与 npm script**
   - 在 `package.json` 增加：`"package:linux": "bash scripts/package-linux.sh"`。
   - 脚本流程对标 `scripts/package-macos.sh` 与 `scripts/package-windows.ps1`：
     1. 前置执行 `pnpm version:check`（校验四端版本号一致）。
@@ -88,7 +88,7 @@
     5. AppImage 兼容兜底：必要时设置 `NO_STRIP=1` 规避 Ubuntu 24.04 / Fedora 40+ 新版 `strip` 与 `linuxdeploy` 的 `RELR` 兼容问题。
     6. 将构建产物统一归档至 `releases/` 并输出文件体积。
 
-- [ ] **5. 同步更新文档**
+- [x] **5. 同步更新文档**
   - 更新 `README.md`、`README.zh-CN.md`、`AGENTS.md`：
     - Linux 编译依赖安装命令（Ubuntu/Debian：`libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf`）。
     - 打包命令：`pnpm package:linux`。
