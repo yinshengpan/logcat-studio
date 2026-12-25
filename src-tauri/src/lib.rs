@@ -781,7 +781,7 @@ pub fn run() {
                 });
             }
 
-            // macOS / Windows：先弹出 IDEA 风格小屏启动卡，待前端首帧合成完成后由 `dismiss_startup_splash` 切大屏主窗口（5000ms 兜底防永久遮挡）。
+            // macOS / Windows：先弹出 IDEA 风格小屏启动卡，待前端首帧合成完成后由 `dismiss_startup_splash` 切大屏主窗口（6000ms 兜底防永久遮挡）。
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             {
                 use tauri::Manager;
@@ -791,7 +791,7 @@ pub fn run() {
                 if splash_state.is_active() {
                     let app_for_splash = app.handle().clone();
                     tauri::async_runtime::spawn(async move {
-                        tokio::time::sleep(std::time::Duration::from_millis(5000)).await;
+                        tokio::time::sleep(std::time::Duration::from_millis(6000)).await;
                         splash::dismiss_main_window_splash(app_for_splash, true).await;
                     });
                 } else {

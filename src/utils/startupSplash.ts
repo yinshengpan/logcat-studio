@@ -5,8 +5,8 @@
 import { dismissStartupSplash, showMainWindow } from "../api/tauri";
 import { IS_MAC, IS_WINDOWS } from "./platform";
 
-/** HTML 启动层至少展示的最短时长（ms），避免热启动极快时一闪而过造成闪烁感 */
-const MIN_SPLASH_VISIBLE_MS = 320;
+/** HTML 启动层至少展示的最短时长（ms），确保启动卡片清晰可见且避免热启动闪屏 */
+const MIN_SPLASH_VISIBLE_MS = 3000;
 /** 显窗前等待内联图标解码的最大超时（ms），防止极端环境下阻塞显窗 */
 const ICON_DECODE_TIMEOUT_MS = 80;
 /** 退场动画完成后强制移除 DOM 节点的兜底超时（ms） */

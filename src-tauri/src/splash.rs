@@ -23,9 +23,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use tauri::Manager;
 
-/// 小屏启动卡最短展示时长（ms），避免热启动过快时闪屏。
+/// 小屏启动卡最短展示时长（ms），确保启动卡片清晰可见且避免热启动闪屏。
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-const MIN_NATIVE_SPLASH_MS: u64 = 480;
+const MIN_NATIVE_SPLASH_MS: u64 = 3000;
 /// 小屏启动卡宽度（pt / 逻辑像素，16:10 宽屏比例）。
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const SPLASH_CARD_WIDTH: f64 = 600.0;
