@@ -10,6 +10,7 @@ mod query;
 mod retrace;
 mod session;
 mod storage;
+mod tray;
 mod update;
 mod xlog;
 
@@ -40,7 +41,7 @@ use tauri::menu::{MenuBuilder, SubmenuBuilder};
 /// 判断可执行文件所在目录是否启用了绿色便携模式（Portable Mode）。
 /// 当同级目录存在 `portable` / `portable.flag` / `portable.txt` 文件或已存在 `data/` 目录时，
 /// 返回 `Some(<exe_dir>/data)` 作为 WebView 数据目录，使配置与工作区随绿色目录迁移。
-fn resolve_portable_data_dir(exe_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+pub(crate) fn resolve_portable_data_dir(exe_dir: &std::path::Path) -> Option<std::path::PathBuf> {
     let has_marker = ["portable", "portable.flag", "portable.txt"]
         .iter()
         .any(|name| exe_dir.join(name).is_file());
@@ -148,14 +149,13 @@ async fn take_pending_storage_launch(
     Ok(state.pending_storage_launch.lock().await.take())
 }
 
-/// 打开或聚焦独立的「应用存储检查器」操作系统窗口，并可选投递目标设备/文件载荷。
-#[tauri::command]
-async fn open_storage_window(
+/// 打开或聚焦独立的「应用存储检查器」操作系统窗口，并可选投递目标设备/文件载荷（供 IPC 命令与托盘菜单复用）。
+pub(crate) async fn open_storage_window_impl(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
     launch: Option<StorageWindowLaunch>,
 ) -> Result<(), String> {
     use tauri::{Emitter, Manager};
+    let state = app.state::<AppState>();
     // 串行化创建/聚焦流程，避免双击数据库入口并发构建同名 "storage" 窗口报错
     let _guard = state.storage_window_lock.lock().await;
     if let Some(existing) = app.get_webview_window("storage") {
@@ -244,9 +244,22 @@ async fn open_storage_window(
     Ok(())
 }
 
+/// 打开或聚焦独立的「应用存储检查器」操作系统窗口，并可选投递目标设备/文件载荷。
+#[tauri::command]
+async fn open_storage_window(
+    app: tauri::AppHandle,
+    launch: Option<StorageWindowLaunch>,
+) -> Result<(), String> {
+    open_storage_window_impl(app, launch).await
+}
+
 /// 首帧渲染完成后显式展示主窗口（配合构建期的 `.visible(false)` 消除启动黑屏/白闪）。
 #[tauri::command]
-fn show_main_window(window: tauri::Window) -> Result<(), String> {
+fn show_main_window(
+    window: tauri::Window,
+    tray_state: tauri::State<'_, tray::TrayState>,
+) -> Result<(), String> {
+    tray_state.mark_main_window_revealed();
     window.show().map_err(|e| e.to_string())?;
     let _ = window.set_focus();
     Ok(())
@@ -270,7 +283,14 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::new())
         .manage(xlog::XlogJobRegistry::default())
+        .manage(tray::TrayState::default())
         .setup(|app| {
+            // 在主窗口创建前读取并应用托盘/Dock 激活策略，避免开启「隐藏 Dock」时冷启动闪现 Dock 图标
+            let initial_tray = tray::load_persisted_tray_config(app.handle());
+            if let Err(e) = tray::apply_tray_mode(app.handle(), initial_tray, false) {
+                eprintln!("[TRAY_INIT_WARN] {e}");
+            }
+
             // 在主窗口创建前注入 Tauri resource_dir，避免前端首帧 IPC（如 set_adb_path）早于 resource_dir 就绪
             {
                 use tauri::Manager;
@@ -314,24 +334,44 @@ pub fn run() {
 
             let main_window = win_builder.build()?;
 
-            // 主窗口关闭时联动关闭独立「应用存储检查器」窗口，防止副窗口变为孤儿窗口导致应用无法退出
+            // 主窗口关闭请求按托盘模式决定隐藏驻留或真正退出；真正销毁时联动关闭独立「应用存储检查器」窗口
             {
                 use tauri::Manager;
                 let app_handle_for_close = app.handle().clone();
-                main_window.on_window_event(move |ev| {
-                    if matches!(ev, tauri::WindowEvent::Destroyed)
-                        && let Some(storage_win) = app_handle_for_close.get_webview_window("storage")
-                    {
-                        let _ = storage_win.close();
+                main_window.on_window_event(move |ev| match ev {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        let tray_state = app_handle_for_close.state::<tray::TrayState>();
+                        if tray_state.should_hide_on_close() {
+                            tray_state.mark_main_window_revealed();
+                            api.prevent_close();
+                            if let Some(w) = app_handle_for_close.get_webview_window("main") {
+                                let _ = w.hide();
+                            }
+                        }
                     }
+                    tauri::WindowEvent::Destroyed => {
+                        if let Some(storage_win) =
+                            app_handle_for_close.get_webview_window("storage")
+                        {
+                            let _ = storage_win.close();
+                        }
+                    }
+                    _ => {}
                 });
             }
 
-            // 兜底显示定时器：避免极端异常下前端未能触发 `show_main_window` 导致窗口永久隐藏
+            // 兜底显示定时器：避免极端异常下前端未能触发 `show_main_window` 导致窗口永久隐藏；
+            // 若主窗口已完成首次显窗或已被用户主动隐藏至托盘，则跳过兜底避免误弹窗
             let fallback_win = main_window.clone();
+            let app_for_fallback = app.handle().clone();
             tauri::async_runtime::spawn(async move {
+                use tauri::Manager;
                 tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
-                if !fallback_win.is_visible().unwrap_or(true) {
+                let tray_state = app_for_fallback.state::<tray::TrayState>();
+                if !tray_state.is_main_window_revealed()
+                    && !fallback_win.is_visible().unwrap_or(true)
+                {
+                    tray_state.mark_main_window_revealed();
                     let _ = fallback_win.show();
                 }
             });
@@ -385,6 +425,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             report_frontend_error,
             set_window_theme,
+            tray::set_app_tray_mode,
             show_main_window,
             open_storage_window,
             close_storage_window,
@@ -465,6 +506,22 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
+            // 真正退出请求到达时标记退出态，放行后续 CloseRequested 事件
+            if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
+                use tauri::Manager;
+                app_handle.state::<tray::TrayState>().mark_quitting();
+            }
+            // macOS 点击 Dock/重新激活应用时若所有窗口已隐藏，自动恢复主窗口
+            #[cfg(target_os = "macos")]
+            if matches!(
+                event,
+                tauri::RunEvent::Reopen {
+                    has_visible_windows: false,
+                    ..
+                }
+            ) {
+                tray::show_main_window_and_focus(app_handle);
+            }
             // 应用退出时有界等待并清理所有实时日志流与录屏子进程，防止 Windows 平台残留孤儿 adb.exe
             if matches!(event, tauri::RunEvent::Exit) {
                 use tauri::Manager;

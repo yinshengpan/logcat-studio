@@ -5,6 +5,7 @@ import React from "react";
 import { Minus, Plus } from "lucide-react";
 import { AppSettings } from "../../../types";
 import { I18nMessages } from "../../../i18n";
+import { IS_MAC, IS_WINDOWS } from "../../../utils/platform";
 
 export interface SettingsAppearanceSectionProps {
   t: I18nMessages;
@@ -201,5 +202,100 @@ export const SettingsAppearanceSection: React.FC<SettingsAppearanceSectionProps>
         </div>
       </div>
     </div>
+
+    {/* 顶部菜单栏（macOS）/ 系统托盘（Windows）驻留模式（仅 macOS / Windows 启用；Linux 因 AppIndicator 限制不展示） */}
+    {(IS_MAC || IS_WINDOWS) && (
+      <>
+        <div className="settings-divider-title">
+          {IS_MAC ? t.settingsSecMenuBar : t.settingsSecTray}
+        </div>
+        <div className="settings-form-grid">
+          <div className="settings-row align-top">
+            <span className="settings-row-label" />
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 12,
+                  cursor: "pointer",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.showTrayIcon)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setDraft((prev) => ({
+                      ...prev,
+                      showTrayIcon: checked,
+                      ...(checked ? {} : { hideDockIcon: false, closeToTray: false }),
+                    }));
+                  }}
+                />
+                <span>{IS_MAC ? t.showMenuBarIconLabel : t.showTrayIconLabel}</span>
+              </label>
+
+              {IS_MAC && (
+                <label
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    fontSize: 12,
+                    cursor: draft.showTrayIcon ? "pointer" : "not-allowed",
+                    opacity: draft.showTrayIcon ? 1 : 0.55,
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={!draft.showTrayIcon}
+                    checked={Boolean(draft.showTrayIcon && draft.hideDockIcon)}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setDraft((prev) => ({
+                        ...prev,
+                        hideDockIcon: checked,
+                        ...(checked ? { closeToTray: true } : {}),
+                      }));
+                    }}
+                  />
+                  <span>{t.hideDockIconLabel}</span>
+                </label>
+              )}
+
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 12,
+                  cursor:
+                    draft.showTrayIcon && !(IS_MAC && draft.hideDockIcon)
+                      ? "pointer"
+                      : "not-allowed",
+                  opacity: draft.showTrayIcon && !(IS_MAC && draft.hideDockIcon) ? 1 : 0.55,
+                }}
+              >
+                <input
+                  type="checkbox"
+                  disabled={!draft.showTrayIcon || (IS_MAC && Boolean(draft.hideDockIcon))}
+                  checked={Boolean(
+                    draft.showTrayIcon && (draft.closeToTray || (IS_MAC && draft.hideDockIcon))
+                  )}
+                  onChange={(e) =>
+                    setDraft((prev) => ({ ...prev, closeToTray: e.target.checked }))
+                  }
+                />
+                <span>{IS_MAC ? t.closeToMenuBarLabel : t.closeToTrayLabel}</span>
+              </label>
+
+              <div className="settings-field-hint">{t.trayModeHint}</div>
+            </div>
+          </div>
+        </div>
+      </>
+    )}
   </>
 );

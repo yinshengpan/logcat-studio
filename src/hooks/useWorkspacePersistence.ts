@@ -19,7 +19,11 @@ import {
   type PaneState,
 } from "../types";
 import { MINE_ROOT_STORAGE_KEY, mergeMineAlias, shouldDetectMine } from "../utils/aliases";
-import { SENSITIVE_SETTING_KEYS, sanitizeImportedConfig } from "../utils/configBackup";
+import {
+  SENSITIVE_SETTING_KEYS,
+  normalizeTraySettings,
+  sanitizeImportedConfig,
+} from "../utils/configBackup";
 import { dedupeFoldRules } from "../utils/foldRules";
 import { mergeImportedFavorites, normalizeFilterHistory } from "../utils/filterHistory";
 import { makeLocalId as makeId } from "../utils/splitTree";
@@ -83,7 +87,7 @@ function createInitialWorkspace(): PersistedState {
         const safeBuffers = Array.isArray(rawSettings.buffers)
           ? rawSettings.buffers.filter((b): b is string => typeof b === "string" && b.length > 0)
           : DEFAULT_SETTINGS.buffers;
-        const migratedSettings: AppSettings = {
+        const migratedSettings: AppSettings = normalizeTraySettings({
           ...DEFAULT_SETTINGS,
           ...rawSettings,
           buffers: safeBuffers.length > 0 ? safeBuffers : DEFAULT_SETTINGS.buffers,
@@ -102,7 +106,7 @@ function createInitialWorkspace(): PersistedState {
           clearDeviceOnClear:
             prevVer < 2 ? true : rawSettings.clearDeviceOnClear ?? true,
           settingsVersion: 3,
-        };
+        });
         const rawAliases: PackageAliases = {
           mine: [],
           ...(parsed.aliases && typeof parsed.aliases === "object" ? parsed.aliases : {}),
@@ -342,7 +346,7 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
           ) {
             delete next.keymap;
           }
-          return next;
+          return normalizeTraySettings(next);
         });
       }
       if (parsed.aliases) {

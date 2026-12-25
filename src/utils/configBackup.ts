@@ -90,6 +90,31 @@ function sanitizeRuleBase(
 }
 
 /**
+ * 规范化托盘/菜单栏与 Dock 显示模式设置，守住“无入口绝不隐身”不变量。
+ * 若输入字段已满足不变量则原样返回，避免无意义的新对象分配。
+ */
+export function normalizeTraySettings<
+  T extends Pick<AppSettings, "showTrayIcon" | "hideDockIcon" | "closeToTray">,
+>(settings: T): T {
+  const showTrayIcon = Boolean(settings.showTrayIcon);
+  const hideDockIcon = showTrayIcon && Boolean(settings.hideDockIcon);
+  const closeToTray = showTrayIcon && (hideDockIcon || Boolean(settings.closeToTray));
+  if (
+    settings.showTrayIcon === showTrayIcon &&
+    settings.hideDockIcon === hideDockIcon &&
+    settings.closeToTray === closeToTray
+  ) {
+    return settings;
+  }
+  return {
+    ...settings,
+    showTrayIcon,
+    hideDockIcon,
+    closeToTray,
+  };
+}
+
+/**
  * 对外部导入的配置 JSON 执行严格白名单净化，并剔除敏感本机路径与外部命令模板。
  */
 export function sanitizeImportedConfig(raw: unknown): SanitizedConfigImport {
@@ -143,6 +168,21 @@ export function sanitizeImportedConfig(raw: unknown): SanitizedConfigImport {
     }
     if (typeof s.recordShowTouches === "boolean") {
       clean.recordShowTouches = s.recordShowTouches;
+    }
+    if (typeof s.showTrayIcon === "boolean") {
+      clean.showTrayIcon = s.showTrayIcon;
+    }
+    if (typeof s.hideDockIcon === "boolean") {
+      clean.hideDockIcon = s.hideDockIcon;
+    }
+    if (typeof s.closeToTray === "boolean") {
+      clean.closeToTray = s.closeToTray;
+    }
+    if (clean.showTrayIcon === false) {
+      clean.hideDockIcon = false;
+      clean.closeToTray = false;
+    } else if (clean.hideDockIcon === true) {
+      clean.closeToTray = true;
     }
     const cleanDark = sanitizeColorScheme(s.darkColors);
     if (cleanDark) clean.darkColors = cleanDark;

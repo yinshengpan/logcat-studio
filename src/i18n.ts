@@ -394,6 +394,15 @@ export const I18N = {
     defaultFilterLabel: "Default Filter",
     defaultFilterPlaceholder: "e.g. package:mine",
     defaultFilterHint: "Applied automatically to newly opened tabs",
+    settingsSecMenuBar: "Menu Bar & Dock",
+    settingsSecTray: "System Tray",
+    showMenuBarIconLabel: "Show icon in top menu bar",
+    showTrayIconLabel: "Show icon in system tray",
+    hideDockIconLabel: "Hide Dock icon (menu bar only)",
+    closeToMenuBarLabel: "Hide to menu bar when closing main window",
+    closeToTrayLabel: "Hide to system tray when closing main window",
+    trayModeHint:
+      "Left-click the icon to toggle the main window; right-click to open the menu (Show/Hide, Storage Inspector, Quit).",
     adbPathLabel: "ADB Path",
     adbPathPlaceholder: "Auto-detect if empty",
     adbPathTooltip:
@@ -1178,6 +1187,15 @@ export const I18N = {
     defaultFilterLabel: "默认筛选",
     defaultFilterPlaceholder: "例如 package:mine",
     defaultFilterHint: "新建标签页时自动填入的筛选条件",
+    settingsSecMenuBar: "顶部菜单栏与 Dock",
+    settingsSecTray: "系统托盘",
+    showMenuBarIconLabel: "在顶部菜单栏显示图标",
+    showTrayIconLabel: "在系统托盘显示图标",
+    hideDockIconLabel: "隐藏底部 Dock 图标（仅保留菜单栏）",
+    closeToMenuBarLabel: "关闭主窗口时隐藏到菜单栏",
+    closeToTrayLabel: "关闭主窗口时隐藏到系统托盘",
+    trayModeHint:
+      "左键点击图标显示/隐藏主窗口；右键打开菜单（显示/隐藏、应用存储检查器、退出）。",
     adbPathLabel: "ADB 路径",
     adbPathPlaceholder: "留空自动探测",
     adbPathTooltip:

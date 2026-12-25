@@ -1,6 +1,6 @@
 /**
  * @file Tauri IPC 统一契约层
- * 集中封装所有 Rust `#[tauri::command]` 调用（78 个命令）及后端事件监听（7 个事件），
+ * 集中封装所有 Rust `#[tauri::command]` 调用（79 个命令）及后端事件监听（7 个事件），
  * 确保前后端命令名、参数键（camelCase）与返回类型保持单一事实来源。
  *
  * 注意：本模块不包含任何顶层副作用，以便在 Node Vitest 环境中安全导入引用它的工具模块。
@@ -135,6 +135,24 @@ export function isNoMappingError(err: unknown): boolean {
 /** 上报前端未捕获异常到后端标准错误输出（stderr） */
 export function reportFrontendError(message: string): Promise<void> {
   return invoke<void>("report_frontend_error", { message });
+}
+
+/** `set_app_tray_mode` 参数对象 */
+export interface AppTrayModeParams {
+  showTrayIcon: boolean;
+  hideDockIcon: boolean;
+  closeToTray: boolean;
+  lang: "zh" | "en";
+}
+
+/** 同步顶部菜单栏（macOS）/ 系统托盘（Windows）与隐藏 Dock 模式 */
+export function setAppTrayMode(params: AppTrayModeParams): Promise<void> {
+  return invoke<void>("set_app_tray_mode", {
+    showTrayIcon: params.showTrayIcon,
+    hideDockIcon: params.hideDockIcon,
+    closeToTray: params.closeToTray,
+    lang: params.lang,
+  });
 }
 
 /** 同步原生窗口标题栏主题 */

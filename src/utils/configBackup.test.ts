@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sanitizeImportedConfig } from "./configBackup";
+import { normalizeTraySettings, sanitizeImportedConfig } from "./configBackup";
 
 describe("sanitizeImportedConfig", () => {
   it("strips local paths and externalEditorCmd while keeping safe settings", () => {
@@ -129,5 +129,63 @@ describe("sanitizeImportedConfig", () => {
       },
     });
     expect(resetOut.settings?.keymap).toEqual({});
+  });
+
+  it("sanitizes tray and dock mode settings with safe visibility invariants", () => {
+    const noTray = sanitizeImportedConfig({
+      settings: {
+        showTrayIcon: false,
+        hideDockIcon: true,
+        closeToTray: true,
+      },
+    });
+    expect(noTray.settings?.showTrayIcon).toBe(false);
+    expect(noTray.settings?.hideDockIcon).toBe(false);
+    expect(noTray.settings?.closeToTray).toBe(false);
+
+    const dockHidden = sanitizeImportedConfig({
+      settings: {
+        showTrayIcon: true,
+        hideDockIcon: true,
+        closeToTray: false,
+      },
+    });
+    expect(dockHidden.settings?.showTrayIcon).toBe(true);
+    expect(dockHidden.settings?.hideDockIcon).toBe(true);
+    expect(dockHidden.settings?.closeToTray).toBe(true);
+  });
+
+  it("normalizes merged tray settings against partial imports and stale caches", () => {
+    const partialNoTray = sanitizeImportedConfig({
+      settings: { hideDockIcon: true },
+    });
+    const mergedOff = normalizeTraySettings({
+      showTrayIcon: false,
+      hideDockIcon: false,
+      closeToTray: false,
+      ...partialNoTray.settings,
+    });
+    expect(mergedOff).toEqual({
+      showTrayIcon: false,
+      hideDockIcon: false,
+      closeToTray: false,
+    });
+
+    const partialDock = sanitizeImportedConfig({
+      settings: { hideDockIcon: true, closeToTray: false },
+    });
+    const mergedOn = normalizeTraySettings({
+      showTrayIcon: true,
+      hideDockIcon: false,
+      closeToTray: false,
+      ...partialDock.settings,
+    });
+    expect(mergedOn).toEqual({
+      showTrayIcon: true,
+      hideDockIcon: true,
+      closeToTray: true,
+    });
+
+    expect(normalizeTraySettings(mergedOn)).toBe(mergedOn);
   });
 });

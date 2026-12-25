@@ -1,0 +1,455 @@
+//! 顶部菜单栏（macOS）/ 系统托盘（Windows）与隐藏 Dock 模式管理模块。
+//!
+//! - **macOS**：支持顶部菜单栏单色模板图标（`tray-template.png`）、左键显隐主窗口、右键原生菜单、
+//!   隐藏底部 Dock（`ActivationPolicy::Accessory`）以及关闭红点时最小化到菜单栏；
+//!   通过本地轻量标记 `window-mode.json` 在 `setup()` 创建窗口前应用激活策略，消除冷启动 Dock 闪现。
+//! - **Windows**：复用同一套托盘逻辑（彩色 `32x32.png` 图标），支持左键显隐、右键菜单与关闭最小化到托盘。
+//! - **Linux**：AppIndicator 协议不区分左/右键且原生 GNOME 默认无托盘区，本模块在 Linux 上编译为安全空操作，
+//!   不启用 `tray-icon` 特性亦不引入额外系统库依赖。
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use tauri::Manager;
+
+/// 本地窗口/托盘模式持久化配置文件名（用于冷启动早期无闪现读取）。
+const WINDOW_MODE_FILE: &str = "window-mode.json";
+/// 读取 `window-mode.json` 前的文件体积上限（16 KiB）。
+const MAX_WINDOW_MODE_BYTES: u64 = 16 * 1024;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const MAIN_TRAY_ID: &str = "logcat-studio-main-tray";
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const MENU_TOGGLE_MAIN: &str = "tray-toggle-main";
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const MENU_OPEN_STORAGE: &str = "tray-open-storage";
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const MENU_QUIT: &str = "tray-quit";
+
+/// 托盘 / 菜单栏与 Dock 显示模式配置（与前端设置同步并落盘供冷启动复用）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayModeConfig {
+    /// 是否显示顶部菜单栏图标（macOS）或系统托盘图标（Windows）。
+    #[serde(default)]
+    pub show_tray_icon: bool,
+    /// 是否隐藏底部 Dock 图标（仅 macOS 生效；强制依赖 `show_tray_icon == true`）。
+    #[serde(default)]
+    pub hide_dock_icon: bool,
+    /// 点击主窗口关闭按钮时是否改为隐藏到菜单栏/托盘而不是退出应用。
+    #[serde(default)]
+    pub close_to_tray: bool,
+    /// 托盘右键菜单语言（`"zh"` 或 `"en"`）。
+    #[serde(default = "default_lang")]
+    pub lang: String,
+}
+
+fn default_lang() -> String {
+    "en".to_string()
+}
+
+impl Default for TrayModeConfig {
+    fn default() -> Self {
+        Self {
+            show_tray_icon: false,
+            hide_dock_icon: false,
+            close_to_tray: false,
+            lang: default_lang(),
+        }
+    }
+}
+
+/// 进程级托盘模式状态与退出标记（由 Tauri `.manage()` 托管）。
+#[derive(Default)]
+pub struct TrayState {
+    config: Mutex<TrayModeConfig>,
+    is_quitting: AtomicBool,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    initialized: AtomicBool,
+    main_window_revealed: AtomicBool,
+}
+
+impl TrayState {
+    /// 判断主窗口收到 `CloseRequested` 时是否应阻止关闭并改为隐藏驻留。
+    pub fn should_hide_on_close(&self) -> bool {
+        if self.is_quitting.load(Ordering::SeqCst) {
+            return false;
+        }
+        let Ok(cfg) = self.config.lock() else {
+            return false;
+        };
+        cfg.show_tray_icon && (cfg.close_to_tray || cfg.hide_dock_icon)
+    }
+
+    /// 标记当前应用正在执行真正退出流程，放行后续窗口关闭事件。
+    pub fn mark_quitting(&self) {
+        self.is_quitting.store(true, Ordering::SeqCst);
+    }
+
+    /// 标记主窗口已完成首次显窗（或已被用户主动隐藏到托盘），避免启动兜底定时器误弹窗。
+    pub fn mark_main_window_revealed(&self) {
+        self.main_window_revealed.store(true, Ordering::SeqCst);
+    }
+
+    /// 查询主窗口是否已完成首次显窗或交由用户/托盘管理。
+    pub fn is_main_window_revealed(&self) -> bool {
+        self.main_window_revealed.load(Ordering::SeqCst)
+    }
+}
+
+/// 规范化托盘模式配置，守住“无入口绝不隐身”与平台约束不变量。
+fn normalize_tray_config(mut cfg: TrayModeConfig) -> TrayModeConfig {
+    cfg.lang = if cfg.lang.eq_ignore_ascii_case("zh") {
+        "zh".to_string()
+    } else {
+        "en".to_string()
+    };
+
+    #[cfg(target_os = "linux")]
+    {
+        cfg.show_tray_icon = false;
+        cfg.hide_dock_icon = false;
+        cfg.close_to_tray = false;
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        cfg.hide_dock_icon = false;
+    }
+
+    if !cfg.show_tray_icon {
+        cfg.hide_dock_icon = false;
+        cfg.close_to_tray = false;
+    } else if cfg.hide_dock_icon {
+        // 隐藏 Dock 后红点关闭必须改为隐藏到菜单栏，避免窗口关闭后进程在无入口态退出或丢失交互
+        cfg.close_to_tray = true;
+    }
+
+    cfg
+}
+
+/// 计算本地 `window-mode.json` 路径（绿色便携模式优先落在 `<exe_dir>/data/`）。
+fn tray_config_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    if let Some(portable_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+        .and_then(|dir| crate::resolve_portable_data_dir(&dir))
+    {
+        return Some(portable_dir.join(WINDOW_MODE_FILE));
+    }
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|d| d.join(WINDOW_MODE_FILE))
+}
+
+/// 在冷启动阶段读取本地持久化的托盘/Dock 模式配置；缺失或畸形时安全回退默认普通模式。
+pub fn load_persisted_tray_config(app: &tauri::AppHandle) -> TrayModeConfig {
+    let Some(path) = tray_config_path(app) else {
+        return TrayModeConfig::default();
+    };
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return TrayModeConfig::default();
+    };
+    if meta.len() > MAX_WINDOW_MODE_BYTES {
+        return TrayModeConfig::default();
+    }
+    let Ok(bytes) = std::fs::read(&path) else {
+        return TrayModeConfig::default();
+    };
+    serde_json::from_slice::<TrayModeConfig>(&bytes)
+        .map(normalize_tray_config)
+        .unwrap_or_default()
+}
+
+/// 将规范化后的托盘模式配置写入本地 `window-mode.json` 供下次冷启动无闪现读取。
+/// 回到默认普通模式时清理已有文件，避免默认用户目录平白生成配置文件。
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn save_persisted_tray_config(app: &tauri::AppHandle, cfg: &TrayModeConfig) {
+    let Some(path) = tray_config_path(app) else {
+        return;
+    };
+    if !cfg.show_tray_icon && !cfg.hide_dock_icon && !cfg.close_to_tray {
+        if path.exists()
+            && std::fs::remove_file(&path).is_err()
+            && let Ok(json) = serde_json::to_vec_pretty(cfg)
+        {
+            let _ = std::fs::write(&path, json);
+        }
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_vec_pretty(cfg) {
+        let _ = std::fs::write(&path, json);
+    }
+}
+
+/// 恢复、展示并聚焦主窗口。
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn show_main_window_and_focus(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        app.state::<TrayState>().mark_main_window_revealed();
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+/// 左键点击托盘/菜单栏图标时切换主窗口显示或隐藏。
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn toggle_main_window(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let visible = win.is_visible().unwrap_or(false);
+        let minimized = win.is_minimized().unwrap_or(false);
+        if visible && !minimized {
+            app.state::<TrayState>().mark_main_window_revealed();
+            let _ = win.hide();
+        } else {
+            show_main_window_and_focus(app);
+        }
+    }
+}
+
+/// 根据当前界面语言构造托盘右键菜单。
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn build_tray_menu(
+    app: &tauri::AppHandle,
+    lang: &str,
+) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder};
+    let (toggle_label, storage_label, quit_label) = if lang == "zh" {
+        (
+            "显示 / 隐藏 Logcat Studio",
+            "打开应用存储检查器",
+            "退出 Logcat Studio",
+        )
+    } else {
+        (
+            "Show / Hide Logcat Studio",
+            "Open App Storage Inspector",
+            "Quit Logcat Studio",
+        )
+    };
+    let toggle_item = MenuItemBuilder::with_id(MENU_TOGGLE_MAIN, toggle_label).build(app)?;
+    let storage_item = MenuItemBuilder::with_id(MENU_OPEN_STORAGE, storage_label).build(app)?;
+    let quit_item = MenuItemBuilder::with_id(MENU_QUIT, quit_label).build(app)?;
+    MenuBuilder::new(app)
+        .item(&toggle_item)
+        .separator()
+        .item(&storage_item)
+        .separator()
+        .item(&quit_item)
+        .build()
+}
+
+/// 加载当前平台对应的内置托盘图标（macOS 使用单色模板图标，Windows 使用彩色 32x32 图标）。
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn load_tray_icon() -> tauri::Result<tauri::image::Image<'static>> {
+    #[cfg(target_os = "macos")]
+    {
+        tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))
+    }
+}
+
+/// 应用托盘/菜单栏图标、右键菜单及 macOS Dock 激活策略，并按需持久化供下次冷启动复用。
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn apply_tray_mode(
+    app: &tauri::AppHandle,
+    cfg: TrayModeConfig,
+    persist: bool,
+) -> Result<(), String> {
+    let norm = normalize_tray_config(cfg);
+    let state = app.state::<TrayState>();
+    let was_initialized = state.initialized.load(Ordering::SeqCst);
+    let prev = state.config.lock().map(|g| g.clone()).unwrap_or_default();
+    let tray_exists = app.tray_by_id(MAIN_TRAY_ID).is_some();
+
+    if was_initialized && prev == norm && tray_exists == norm.show_tray_icon {
+        return Ok(());
+    }
+
+    if norm.show_tray_icon {
+        if let Some(existing) = app.tray_by_id(MAIN_TRAY_ID) {
+            if !was_initialized || prev.lang != norm.lang {
+                let menu = build_tray_menu(app, &norm.lang)
+                    .map_err(|e| format!("Failed to build tray menu: {e}"))?;
+                existing
+                    .set_menu(Some(menu))
+                    .map_err(|e| format!("Failed to update tray menu: {e}"))?;
+            }
+        } else {
+            let menu = build_tray_menu(app, &norm.lang)
+                .map_err(|e| format!("Failed to build tray menu: {e}"))?;
+            let icon = load_tray_icon().map_err(|e| format!("Failed to load tray icon: {e}"))?;
+            let builder = tauri::tray::TrayIconBuilder::with_id(MAIN_TRAY_ID)
+                .icon(icon)
+                .tooltip("Logcat Studio")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    if let tauri::tray::TrayIconEvent::Click {
+                        button: tauri::tray::MouseButton::Left,
+                        button_state: tauri::tray::MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        toggle_main_window(tray.app_handle());
+                    }
+                })
+                .on_menu_event(|app_handle, event| match event.id().as_ref() {
+                    MENU_TOGGLE_MAIN => toggle_main_window(app_handle),
+                    MENU_OPEN_STORAGE => {
+                        let app_c = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = crate::open_storage_window_impl(app_c, None).await;
+                        });
+                    }
+                    MENU_QUIT => {
+                        app_handle.state::<TrayState>().mark_quitting();
+                        app_handle.exit(0);
+                    }
+                    _ => {}
+                });
+
+            #[cfg(target_os = "macos")]
+            let builder = builder.icon_as_template(true);
+
+            builder
+                .build(app)
+                .map_err(|e| format!("Failed to create tray icon: {e}"))?;
+        }
+    } else {
+        let removed = app.remove_tray_by_id(MAIN_TRAY_ID).is_some();
+        // 安全兜底：仅在确实移除了已有托盘图标且主窗口仍处于隐藏态时恢复显示，
+        // 避免默认普通模式冷启动在首帧双 rAF 完成前被提前强显
+        if removed
+            && let Some(win) = app.get_webview_window("main")
+            && !win.is_visible().unwrap_or(true)
+        {
+            show_main_window_and_focus(app);
+        }
+    }
+
+    if let Ok(mut guard) = state.config.lock() {
+        *guard = norm.clone();
+    }
+    state.initialized.store(true, Ordering::SeqCst);
+    if persist {
+        save_persisted_tray_config(app, &norm);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let should_apply_policy = if !was_initialized {
+            norm.hide_dock_icon
+        } else {
+            prev.hide_dock_icon != norm.hide_dock_icon
+        };
+        if should_apply_policy {
+            let main_was_visible = app
+                .get_webview_window("main")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false);
+            let policy = if norm.hide_dock_icon {
+                tauri::ActivationPolicy::Accessory
+            } else {
+                tauri::ActivationPolicy::Regular
+            };
+            let _ = app.set_activation_policy(policy);
+            // AppKit 在 Regular <-> Accessory 切换时可能导致可见窗口失焦或隐退，切换后补一次聚焦恢复
+            if main_was_visible {
+                show_main_window_and_focus(app);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Linux 平台无系统托盘实现：仅规范化并更新内存状态，保持无额外系统库依赖。
+#[cfg(target_os = "linux")]
+pub fn apply_tray_mode(
+    app: &tauri::AppHandle,
+    cfg: TrayModeConfig,
+    _persist: bool,
+) -> Result<(), String> {
+    let norm = normalize_tray_config(cfg);
+    if let Ok(mut guard) = app.state::<TrayState>().config.lock() {
+        *guard = norm;
+    }
+    Ok(())
+}
+
+/// 前端设置变更时动态切换菜单栏/托盘图标、关闭最小化与 macOS Dock 隐藏模式。
+#[tauri::command]
+pub fn set_app_tray_mode(
+    app: tauri::AppHandle,
+    show_tray_icon: bool,
+    hide_dock_icon: bool,
+    close_to_tray: bool,
+    lang: String,
+) -> Result<(), String> {
+    apply_tray_mode(
+        &app,
+        TrayModeConfig {
+            show_tray_icon,
+            hide_dock_icon,
+            close_to_tray,
+            lang,
+        },
+        true,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_tray_config_enforces_safe_invariants() {
+        // 无托盘图标时绝不允许隐藏 Dock 或关闭最小化到托盘
+        let no_tray = normalize_tray_config(TrayModeConfig {
+            show_tray_icon: false,
+            hide_dock_icon: true,
+            close_to_tray: true,
+            lang: "ZH".to_string(),
+        });
+        assert!(!no_tray.show_tray_icon);
+        assert!(!no_tray.hide_dock_icon);
+        assert!(!no_tray.close_to_tray);
+        assert_eq!(no_tray.lang, "zh");
+
+        // 非中文统一归一为 en
+        let en = normalize_tray_config(TrayModeConfig {
+            show_tray_icon: true,
+            hide_dock_icon: true,
+            close_to_tray: false,
+            lang: "fr".to_string(),
+        });
+        assert_eq!(en.lang, "en");
+        #[cfg(target_os = "macos")]
+        {
+            assert!(en.show_tray_icon);
+            assert!(en.hide_dock_icon);
+            assert!(en.close_to_tray);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            assert!(en.show_tray_icon);
+            assert!(!en.hide_dock_icon);
+            assert!(!en.close_to_tray);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            assert!(!en.show_tray_icon);
+            assert!(!en.hide_dock_icon);
+            assert!(!en.close_to_tray);
+        }
+    }
+}

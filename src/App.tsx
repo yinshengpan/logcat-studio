@@ -13,6 +13,7 @@ import {
   loadMappingFile,
   openStorageWindow,
   scanXlogTarget,
+  setAppTrayMode,
   setMaxBufferMb,
   setPackageAliases,
   setWindowTheme,
@@ -491,6 +492,14 @@ export function App() {
   useEffect(() => {
     setWindowTheme(settings.themeMode).catch(() => {});
   }, [settings.themeMode]);
+  useEffect(() => {
+    setAppTrayMode({
+      showTrayIcon: Boolean(settings.showTrayIcon),
+      hideDockIcon: Boolean(settings.hideDockIcon),
+      closeToTray: Boolean(settings.closeToTray),
+      lang: resolvedLang,
+    }).catch(() => {});
+  }, [settings.showTrayIcon, settings.hideDockIcon, settings.closeToTray, resolvedLang]);
 
   // 等待首帧主题变量应用并完成绘制后显式展示主窗口（120ms 兜底防隐藏窗口 rAF 挂起）
   useEffect(() => {

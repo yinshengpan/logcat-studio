@@ -400,6 +400,12 @@ export interface AppSettings {
   recordBitRateMb?: number;
   /** 录屏期间是否临时开启系统「显示触摸点」 */
   recordShowTouches?: boolean;
+  /** 是否在顶部菜单栏（macOS）或系统托盘（Windows）显示图标 */
+  showTrayIcon?: boolean;
+  /** 是否隐藏底部 Dock 图标（仅 macOS，依赖 showTrayIcon 开启） */
+  hideDockIcon?: boolean;
+  /** 关闭主窗口时是否隐藏到菜单栏/托盘而不退出应用 */
+  closeToTray?: boolean;
   /** 深色主题下的日志级别配色 */
   darkColors: LogColorScheme;
   /** 浅色主题下的日志级别配色 */
@@ -700,6 +706,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   recordSize: "",
   recordBitRateMb: 4,
   recordShowTouches: false,
+  showTrayIcon: false,
+  hideDockIcon: false,
+  closeToTray: false,
   darkColors: DEFAULT_DARK_COLORS,
   lightColors: DEFAULT_LIGHT_COLORS,
 };
