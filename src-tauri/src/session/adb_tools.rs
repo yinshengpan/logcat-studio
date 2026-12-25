@@ -87,6 +87,29 @@ pub(super) fn shell_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// 判断文本是否适合直接通过 `adb shell input text` 输入（不改动手机剪贴板，兼容禁粘贴输入框）。
+pub(super) fn can_use_direct_adb_input(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 512
+        && raw.is_ascii()
+        && !raw.starts_with('-')
+        && !raw.chars().any(|c| c.is_control())
+}
+
+/// 校验经剪贴板桥接推送到设备输入框的通用文本（支持中文、Emoji 与多行）。
+pub(super) fn validate_push_input_text(raw: &str) -> Result<(), String> {
+    if raw.is_empty() {
+        return Err("Text cannot be empty".to_string());
+    }
+    if raw.len() > 64 * 1024 {
+        return Err("Text is too long (max 64 KB)".to_string());
+    }
+    if raw.contains('\0') {
+        return Err("Text cannot contain NUL bytes".to_string());
+    }
+    Ok(())
+}
+
 /// 编码待发送给 `adb shell input text` 的 ASCII 文本。
 pub(super) fn encode_adb_input_text(raw: &str) -> Result<String, String> {
     if raw.is_empty() {
@@ -1379,17 +1402,39 @@ pub async fn adb_quick_action(
             check_am_start_output(&out)?;
             Ok(out.trim().to_string())
         }
-        "input_text" => {
+        "input_text" | "input_text_enter" => {
             let text = value.unwrap_or_default();
-            let encoded = encode_adb_input_text(&text)?;
-            let cmd = format!("input text {encoded}");
-            run_adb_capture_timeout(
-                &adb,
-                &["-s", &serial, "shell", &cmd],
-                Duration::from_secs(10),
-            )
-            .await?;
-            Ok("OK".to_string())
+            let press_enter = kind == "input_text_enter";
+            let mode = if can_use_direct_adb_input(&text) {
+                let encoded = encode_adb_input_text(&text)?;
+                let cmd = format!("input text {encoded}");
+                run_adb_capture_timeout(
+                    &adb,
+                    &["-s", &serial, "shell", &cmd],
+                    Duration::from_secs(10),
+                )
+                .await?;
+                "ascii"
+            } else {
+                validate_push_input_text(&text)?;
+                super::push_text_to_device_clipboard(&state, &adb, &serial, &text).await?;
+                run_adb_capture_timeout(
+                    &adb,
+                    &["-s", &serial, "shell", "input", "keyevent", "279"],
+                    Duration::from_secs(10),
+                )
+                .await?;
+                "clipboard"
+            };
+            if press_enter {
+                run_adb_capture_timeout(
+                    &adb,
+                    &["-s", &serial, "shell", "input", "keyevent", "66"],
+                    Duration::from_secs(10),
+                )
+                .await?;
+            }
+            Ok(mode.to_string())
         }
         "open_dev_settings" => {
             let out = run_adb_capture_timeout(
@@ -1454,6 +1499,18 @@ mod tests {
         assert!(encode_adb_input_text("-flag").is_err());
         assert!(encode_adb_input_text("中文").is_err());
         assert!(encode_adb_input_text("a\nb").is_err());
+
+        assert!(can_use_direct_adb_input("hello world 123"));
+        assert!(!can_use_direct_adb_input(""));
+        assert!(!can_use_direct_adb_input("-flag"));
+        assert!(!can_use_direct_adb_input("line1\nline2"));
+        assert!(!can_use_direct_adb_input("你好"));
+        assert!(!can_use_direct_adb_input(&"a".repeat(513)));
+
+        assert!(validate_push_input_text("你好 Logcat 🚀\n第二行").is_ok());
+        assert!(validate_push_input_text("").is_err());
+        assert!(validate_push_input_text("bad\0nul").is_err());
+        assert!(validate_push_input_text(&"x".repeat(64 * 1024 + 1)).is_err());
     }
 
     #[test]

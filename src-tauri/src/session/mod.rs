@@ -437,12 +437,22 @@ pub struct AppState {
     pub offline_counter: Mutex<u64>,
     pub pane_caches: Mutex<HashMap<String, Arc<Mutex<PaneCache>>>>,
     pub screen_records: Mutex<HashMap<String, Arc<Mutex<ScreenRecordSession>>>>,
+    /// 按设备互斥托管的后台 Bugreport 采集任务表（叶子锁，严禁跨 `.await` 持锁）
+    pub bugreport_jobs: Mutex<HashMap<String, BugreportJobHandle>>,
     /// 当前正在启动或运行中的 scrcpy 投屏会话表（叶子同步锁，严禁跨 `.await` 持锁；用于按设备防重、运行态广播与退出关闭）
     pub active_scrcpy: Arc<std::sync::Mutex<HashMap<String, ScrcpySessionEntry>>>,
     /// 跨窗口打开「应用存储检查器」时暂存的首帧目标载荷（独立窗口挂载后原子消费）
     pub pending_storage_launch: Mutex<Option<StorageWindowLaunch>>,
     /// 串行化创建/聚焦独立「应用存储检查器」窗口，避免双击入口并发触发同名窗口错误
     pub storage_window_lock: Mutex<()>,
+    /// 跨窗口打开「ADB 工具箱」时暂存的首帧目标载荷（独立窗口挂载后原子消费）
+    pub pending_adb_tools_launch: Mutex<Option<crate::models::AdbToolsWindowLaunch>>,
+    /// 串行化创建/聚焦独立「ADB 工具箱」窗口，避免双击入口并发触发同名窗口错误
+    pub adb_tools_window_lock: Mutex<()>,
+    /// 跨窗口打开「Xlog 解密」时暂存的首帧目标载荷（独立窗口挂载后原子消费）
+    pub pending_xlog_launch: Mutex<Option<crate::models::XlogWindowLaunch>>,
+    /// 串行化创建/聚焦独立「Xlog 解密」窗口，避免双击入口并发触发同名窗口错误
+    pub xlog_window_lock: Mutex<()>,
     /// 已打开的 SQLite 只读快照登记表（退出或超限时自动清理临时目录）
     pub storage_snapshots: Mutex<HashMap<String, StorageSnapshotEntry>>,
     /// 记录最近一次由前端同步的原生窗口主题，供新建副窗口（如存储检查器）冷启时直接应用
@@ -475,9 +485,14 @@ impl AppState {
             offline_counter: Mutex::new(1),
             pane_caches: Mutex::new(HashMap::new()),
             screen_records: Mutex::new(HashMap::new()),
+            bugreport_jobs: Mutex::new(HashMap::new()),
             active_scrcpy: Arc::new(std::sync::Mutex::new(HashMap::new())),
             pending_storage_launch: Mutex::new(None),
             storage_window_lock: Mutex::new(()),
+            pending_adb_tools_launch: Mutex::new(None),
+            adb_tools_window_lock: Mutex::new(()),
+            pending_xlog_launch: Mutex::new(None),
+            xlog_window_lock: Mutex::new(()),
             storage_snapshots: Mutex::new(HashMap::new()),
             current_window_theme: std::sync::RwLock::new(None),
             mapping: RwLock::new(None),
@@ -560,6 +575,8 @@ mod actions;
 pub use actions::*;
 mod adb_tools;
 pub use adb_tools::*;
+mod bugreport;
+pub use bugreport::*;
 mod device_explorer;
 pub use device_explorer::*;
 mod clipboard;

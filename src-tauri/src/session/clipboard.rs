@@ -458,6 +458,46 @@ pub async fn adb_pull_device_clipboard(
     Ok(text)
 }
 
+/// 将指定 UTF-8 文本直接写入 Android 设备剪贴板（复用 `ClipBridge`，兼容中文/多行/Emoji）。
+///
+/// 供双向剪贴板同步与页面文本输入推送共同复用；返回规范化换行后的文本内容。
+pub(super) async fn push_text_to_device_clipboard(
+    state: &AppState,
+    adb: &Path,
+    serial: &str,
+    raw_text: &str,
+) -> Result<String, String> {
+    if raw_text.is_empty() {
+        return Ok(String::new());
+    }
+    // 粗略前置拦截超大文本，避免 replace("\r\n", "\n") 先分配数十 MB 副本
+    if raw_text.len() > MAX_CLIPBOARD_RAW_UTF8_BYTES * 2 {
+        return Err("Clipboard text exceeds 900 KB limit".to_string());
+    }
+    // 规范化 Windows CRLF 为 LF，避免粘贴到 Android 输入框出现多余 `\r`
+    let text = raw_text.replace("\r\n", "\n");
+    check_clipboard_binder_limit(&text, "PC")?;
+
+    let use_shell_t = super::is_shell_t_binary_safe_cached(state, adb, serial).await;
+    let b64 = BASE64.encode(text.as_bytes());
+    ensure_clip_bridge_deployed(state, adb, serial, false).await?;
+    let (mut out_bytes, mut err_bytes) =
+        run_clip_set_once(adb, serial, &b64, use_shell_t).await?;
+
+    let first_out = String::from_utf8_lossy(&out_bytes).to_string();
+    let first_err = String::from_utf8_lossy(&err_bytes).to_string();
+    if !first_out.contains(CLIP_SET_OK) && is_missing_dex_error(&first_out, &first_err) {
+        ensure_clip_bridge_deployed(state, adb, serial, true).await?;
+        let (retry_out, retry_err) =
+            run_clip_set_once(adb, serial, &b64, use_shell_t).await?;
+        out_bytes = retry_out;
+        err_bytes = retry_err;
+    }
+
+    parse_clip_set_output(&out_bytes, &err_bytes)?;
+    Ok(text)
+}
+
 /// 读取电脑系统剪贴板文本并写入 Android 设备剪贴板，返回同步的文本（空串表示电脑剪贴板为空或非文本）。
 #[tauri::command]
 pub async fn adb_push_device_clipboard(
@@ -483,35 +523,7 @@ pub async fn adb_push_device_clipboard(
     .await
     .map_err(|e| format!("Clipboard task failed: {e}"))??;
 
-    if text.is_empty() {
-        return Ok(String::new());
-    }
-    // 粗略前置拦截超大剪贴板，避免 replace("\r\n", "\n") 先分配数十 MB 副本
-    if text.len() > MAX_CLIPBOARD_RAW_UTF8_BYTES * 2 {
-        return Err("PC clipboard text exceeds 900 KB limit".to_string());
-    }
-    // 规范化 Windows CRLF 为 LF，避免粘贴到 Android 输入框出现多余 `\r`
-    let text = text.replace("\r\n", "\n");
-    check_clipboard_binder_limit(&text, "PC")?;
-
-    let use_shell_t = super::is_shell_t_binary_safe_cached(&state, &adb, &serial).await;
-    let b64 = BASE64.encode(text.as_bytes());
-    ensure_clip_bridge_deployed(&state, &adb, &serial, false).await?;
-    let (mut out_bytes, mut err_bytes) =
-        run_clip_set_once(&adb, &serial, &b64, use_shell_t).await?;
-
-    let first_out = String::from_utf8_lossy(&out_bytes).to_string();
-    let first_err = String::from_utf8_lossy(&err_bytes).to_string();
-    if !first_out.contains(CLIP_SET_OK) && is_missing_dex_error(&first_out, &first_err) {
-        ensure_clip_bridge_deployed(&state, &adb, &serial, true).await?;
-        let (retry_out, retry_err) =
-            run_clip_set_once(&adb, &serial, &b64, use_shell_t).await?;
-        out_bytes = retry_out;
-        err_bytes = retry_err;
-    }
-
-    parse_clip_set_output(&out_bytes, &err_bytes)?;
-    Ok(text)
+    push_text_to_device_clipboard(&state, &adb, &serial, &text).await
 }
 
 #[cfg(test)]

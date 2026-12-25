@@ -22,7 +22,13 @@ const MAIN_TRAY_ID: &str = "logcat-studio-main-tray";
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const MENU_TOGGLE_MAIN: &str = "tray-toggle-main";
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+const MENU_OPEN_ADB_TOOLS: &str = "tray-open-adb-tools";
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const MENU_OPEN_STORAGE: &str = "tray-open-storage";
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const MENU_OPEN_XLOG: &str = "tray-open-xlog";
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const MENU_OPEN_SETTINGS: &str = "tray-open-settings";
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const MENU_QUIT: &str = "tray-quit";
 
@@ -219,26 +225,40 @@ fn build_tray_menu(
     lang: &str,
 ) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{MenuBuilder, MenuItemBuilder};
-    let (toggle_label, storage_label, quit_label) = if lang == "zh" {
-        (
-            "显示 / 隐藏 Logcat Studio",
-            "打开应用存储检查器",
-            "退出 Logcat Studio",
-        )
-    } else {
-        (
-            "Show / Hide Logcat Studio",
-            "Open App Storage Inspector",
-            "Quit Logcat Studio",
-        )
-    };
+    let (toggle_label, adb_tools_label, storage_label, xlog_label, settings_label, quit_label) =
+        if lang == "zh" {
+            (
+                "显示 / 隐藏 Logcat Studio",
+                "打开 ADB 工具箱",
+                "打开应用存储检查器",
+                "打开 Xlog 解密",
+                "设置...",
+                "退出 Logcat Studio",
+            )
+        } else {
+            (
+                "Show / Hide Logcat Studio",
+                "Open ADB Tools",
+                "Open App Storage Inspector",
+                "Decrypt Xlog",
+                "Settings...",
+                "Quit Logcat Studio",
+            )
+        };
     let toggle_item = MenuItemBuilder::with_id(MENU_TOGGLE_MAIN, toggle_label).build(app)?;
+    let adb_tools_item = MenuItemBuilder::with_id(MENU_OPEN_ADB_TOOLS, adb_tools_label).build(app)?;
     let storage_item = MenuItemBuilder::with_id(MENU_OPEN_STORAGE, storage_label).build(app)?;
+    let xlog_item = MenuItemBuilder::with_id(MENU_OPEN_XLOG, xlog_label).build(app)?;
+    let settings_item = MenuItemBuilder::with_id(MENU_OPEN_SETTINGS, settings_label).build(app)?;
     let quit_item = MenuItemBuilder::with_id(MENU_QUIT, quit_label).build(app)?;
     MenuBuilder::new(app)
         .item(&toggle_item)
         .separator()
+        .item(&adb_tools_item)
         .item(&storage_item)
+        .item(&xlog_item)
+        .separator()
+        .item(&settings_item)
         .separator()
         .item(&quit_item)
         .build()
@@ -304,11 +324,26 @@ pub fn apply_tray_mode(
                 })
                 .on_menu_event(|app_handle, event| match event.id().as_ref() {
                     MENU_TOGGLE_MAIN => toggle_main_window(app_handle),
+                    MENU_OPEN_ADB_TOOLS => {
+                        let app_c = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = crate::open_adb_tools_window_impl(app_c, None).await;
+                        });
+                    }
                     MENU_OPEN_STORAGE => {
                         let app_c = app_handle.clone();
                         tauri::async_runtime::spawn(async move {
                             let _ = crate::open_storage_window_impl(app_c, None).await;
                         });
+                    }
+                    MENU_OPEN_XLOG => {
+                        let app_c = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = crate::open_xlog_window_impl(app_c, None).await;
+                        });
+                    }
+                    MENU_OPEN_SETTINGS => {
+                        crate::open_settings_in_main(app_handle);
                     }
                     MENU_QUIT => {
                         app_handle.state::<TrayState>().mark_quitting();

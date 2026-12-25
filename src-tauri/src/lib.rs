@@ -20,7 +20,8 @@ use session::{
     adb_install_apk,
     adb_list_packages, adb_open_app_settings, adb_pull_apk, adb_pull_device_clipboard,
     adb_push_device_clipboard, adb_quick_action, adb_set_dev_toggle,
-    adb_uninstall_package, cleanup_explorer_temp_dir_on_exit, cleanup_screen_records_async,
+    adb_uninstall_package, adb_start_bugreport, adb_cancel_bugreport, adb_get_active_bugreports,
+    cleanup_bugreport_jobs_async, cleanup_explorer_temp_dir_on_exit, cleanup_screen_records_async,
     cleanup_scrcpy_sessions_async, cleanup_storage_snapshots_async, cleanup_storage_temp_dir_on_exit, clear_stream_buffer,
     copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_project_packages, detect_scrcpy, dispose_panes,
     export_pane_logs, find_in_pane, find_index_by_timestamp,
@@ -35,6 +36,7 @@ use session::{
     sync_pane_query, take_device_screenshot, wifi_adb_connect, wifi_adb_pair, write_text_file,
     AppState, StorageWindowLaunch,
 };
+use models::{AdbToolsWindowLaunch, XlogWindowLaunch};
 #[cfg(target_os = "macos")]
 use tauri::menu::{MenuBuilder, SubmenuBuilder};
 
@@ -253,13 +255,300 @@ async fn open_storage_window(
     open_storage_window_impl(app, launch).await
 }
 
-/// 首帧渲染完成后显式展示主窗口（配合构建期的 `.visible(false)` 消除启动黑屏/白闪）。
+/// 关闭独立「ADB 工具箱」窗口（仅允许关闭 `adb-tools` 标签窗口）。
+#[tauri::command]
+fn close_adb_tools_window(window: tauri::Window) -> Result<(), String> {
+    if window.label() == "adb-tools" {
+        window.close().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// 原子消费独立「ADB 工具箱」窗口创建时暂存的初始目标载荷。
+#[tauri::command]
+async fn take_pending_adb_tools_launch(
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<AdbToolsWindowLaunch>, String> {
+    Ok(state.pending_adb_tools_launch.lock().await.take())
+}
+
+/// 打开或聚焦独立的「ADB 工具箱」操作系统窗口，并可选投递目标设备/APK/分区载荷（供 IPC 命令与托盘菜单复用）。
+pub(crate) async fn open_adb_tools_window_impl(
+    app: tauri::AppHandle,
+    launch: Option<AdbToolsWindowLaunch>,
+) -> Result<(), String> {
+    use tauri::{Emitter, Manager};
+    let state = app.state::<AppState>();
+    let _guard = state.adb_tools_window_lock.lock().await;
+    if let Some(existing) = app.get_webview_window("adb-tools") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        if let Some(payload) = launch {
+            let _ = existing.emit("adb-tools-open-target", payload);
+        }
+        return Ok(());
+    }
+
+    {
+        let mut slot = state.pending_adb_tools_launch.lock().await;
+        *slot = launch;
+    }
+
+    let saved_theme = state.current_window_theme.read().ok().and_then(|g| *g);
+    let bg_color = if saved_theme == Some(tauri::Theme::Light) {
+        tauri::window::Color(0xf2, 0xf3, 0xf5, 0xff)
+    } else {
+        tauri::window::Color(0x2b, 0x2d, 0x30, 0xff)
+    };
+
+    let mut win_builder = tauri::WebviewWindowBuilder::new(
+        &app,
+        "adb-tools",
+        tauri::WebviewUrl::App("index.html?window=adb-tools".into()),
+    )
+    .title("ADB Tools — Logcat Studio")
+    .inner_size(980.0, 680.0)
+    .min_inner_size(760.0, 500.0)
+    .visible(false)
+    .background_color(bg_color);
+
+    if let Some(t) = saved_theme {
+        win_builder = win_builder.theme(Some(t));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        win_builder = win_builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    if let Some(data_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+        .and_then(|dir| resolve_portable_data_dir(&dir))
+        && std::fs::create_dir_all(&data_dir).is_ok()
+    {
+        win_builder = win_builder.data_directory(data_dir);
+    }
+
+    let win = win_builder
+        .build()
+        .map_err(|e| format!("Failed to create ADB Tools window: {e}"))?;
+
+    let app_for_close = app.clone();
+    win.on_window_event(move |ev| {
+        if matches!(ev, tauri::WindowEvent::Destroyed) {
+            let app_c = app_for_close.clone();
+            tauri::async_runtime::spawn(async move {
+                let st = app_c.state::<AppState>();
+                let _guard = st.adb_tools_window_lock.lock().await;
+                if app_c.get_webview_window("adb-tools").is_none() {
+                    *st.pending_adb_tools_launch.lock().await = None;
+                }
+            });
+        }
+    });
+
+    let fallback_win = win.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+        if !fallback_win.is_visible().unwrap_or(true) {
+            let _ = fallback_win.show();
+        }
+    });
+    Ok(())
+}
+
+/// 打开或聚焦独立的「ADB 工具箱」操作系统窗口，并可选投递目标设备/APK/分区载荷。
+#[tauri::command]
+async fn open_adb_tools_window(
+    app: tauri::AppHandle,
+    launch: Option<AdbToolsWindowLaunch>,
+) -> Result<(), String> {
+    open_adb_tools_window_impl(app, launch).await
+}
+
+/// 将指定应用包名投递至主窗口并聚焦，在当前活跃窗格中应用 `package:` 筛选。
+#[tauri::command]
+fn filter_package_in_main(app: tauri::AppHandle, package_name: String) -> Result<(), String> {
+    use tauri::{Emitter, Manager};
+    let clean = package_name.trim();
+    if !session::is_valid_package_name(clean) {
+        return Err(format!("Invalid package name: {clean}"));
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        app.state::<tray::TrayState>().mark_main_window_revealed();
+        let _ = main_win.emit("adb-tools-filter-package", clean.to_string());
+        let _ = main_win.unminimize();
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
+    Ok(())
+}
+
+/// 关闭独立「Xlog 解密」窗口（仅允许关闭 `xlog` 标签窗口）。
+#[tauri::command]
+fn close_xlog_window(window: tauri::Window) -> Result<(), String> {
+    if window.label() == "xlog" {
+        window.close().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// 原子消费独立「Xlog 解密」窗口创建时暂存的初始目标载荷。
+#[tauri::command]
+async fn take_pending_xlog_launch(
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<XlogWindowLaunch>, String> {
+    Ok(state.pending_xlog_launch.lock().await.take())
+}
+
+/// 打开或聚焦独立的「Xlog 解密」操作系统窗口，并可选投递目标 `.xlog` 文件或目录路径（供 IPC 命令与托盘菜单复用）。
+pub(crate) async fn open_xlog_window_impl(
+    app: tauri::AppHandle,
+    launch: Option<XlogWindowLaunch>,
+) -> Result<(), String> {
+    use tauri::{Emitter, Manager};
+    let state = app.state::<AppState>();
+    let _guard = state.xlog_window_lock.lock().await;
+    if let Some(existing) = app.get_webview_window("xlog") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        if let Some(payload) = launch {
+            let _ = existing.emit("xlog-open-target", payload);
+        }
+        return Ok(());
+    }
+
+    {
+        let mut slot = state.pending_xlog_launch.lock().await;
+        *slot = launch;
+    }
+
+    let saved_theme = state.current_window_theme.read().ok().and_then(|g| *g);
+    let bg_color = if saved_theme == Some(tauri::Theme::Light) {
+        tauri::window::Color(0xf2, 0xf3, 0xf5, 0xff)
+    } else {
+        tauri::window::Color(0x2b, 0x2d, 0x30, 0xff)
+    };
+
+    let mut win_builder = tauri::WebviewWindowBuilder::new(
+        &app,
+        "xlog",
+        tauri::WebviewUrl::App("index.html?window=xlog".into()),
+    )
+    .title("Decrypt Xlog — Logcat Studio")
+    .inner_size(680.0, 620.0)
+    .min_inner_size(560.0, 480.0)
+    .visible(false)
+    .background_color(bg_color);
+
+    if let Some(t) = saved_theme {
+        win_builder = win_builder.theme(Some(t));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        win_builder = win_builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    if let Some(data_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+        .and_then(|dir| resolve_portable_data_dir(&dir))
+        && std::fs::create_dir_all(&data_dir).is_ok()
+    {
+        win_builder = win_builder.data_directory(data_dir);
+    }
+
+    let win = win_builder
+        .build()
+        .map_err(|e| format!("Failed to create Xlog decrypt window: {e}"))?;
+
+    let app_for_close = app.clone();
+    win.on_window_event(move |ev| {
+        if matches!(ev, tauri::WindowEvent::Destroyed) {
+            let app_c = app_for_close.clone();
+            tauri::async_runtime::spawn(async move {
+                let st = app_c.state::<AppState>();
+                let _guard = st.xlog_window_lock.lock().await;
+                if app_c.get_webview_window("xlog").is_none() {
+                    *st.pending_xlog_launch.lock().await = None;
+                }
+            });
+        }
+    });
+
+    let fallback_win = win.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+        if !fallback_win.is_visible().unwrap_or(true) {
+            let _ = fallback_win.show();
+        }
+    });
+    Ok(())
+}
+
+/// 打开或聚焦独立的「Xlog 解密」操作系统窗口，并可选投递目标路径。
+#[tauri::command]
+async fn open_xlog_window(
+    app: tauri::AppHandle,
+    launch: Option<XlogWindowLaunch>,
+) -> Result<(), String> {
+    open_xlog_window_impl(app, launch).await
+}
+
+/// 将已解密日志文件路径投递给主窗口并聚焦，在主窗口打开为离线标签页。
+#[tauri::command]
+async fn open_log_file_in_main(app: tauri::AppHandle, file_path: String) -> Result<(), String> {
+    use tauri::{Emitter, Manager};
+    let clean = file_path.trim().to_string();
+    if clean.is_empty() || clean.starts_with('-') {
+        return Err("Invalid log file path".to_string());
+    }
+    let check_path = clean.clone();
+    let exists = tokio::task::spawn_blocking(move || std::path::Path::new(&check_path).is_file())
+        .await
+        .map_err(|e| format!("Failed to check log file: {e}"))?;
+    if !exists {
+        return Err("Decoded log file does not exist".to_string());
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        app.state::<tray::TrayState>().mark_main_window_revealed();
+        let _ = main_win.emit("xlog-open-decoded-file", clean);
+        let _ = main_win.unminimize();
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
+    Ok(())
+}
+
+/// 唤起主窗口并通知前端打开全局设置弹窗（供 macOS 菜单栏 / Windows 系统托盘右键菜单调用）。
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn open_settings_in_main(app: &tauri::AppHandle) {
+    use tauri::{Emitter, Manager};
+    tray::show_main_window_and_focus(app);
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.emit("tray-open-settings", ());
+    }
+}
+
+/// 首帧渲染完成后显式展示窗口（仅主窗口触发 `mark_main_window_revealed`，避免副窗口先行显窗影响主窗口兜底）。
 #[tauri::command]
 fn show_main_window(
     window: tauri::Window,
     tray_state: tauri::State<'_, tray::TrayState>,
 ) -> Result<(), String> {
-    tray_state.mark_main_window_revealed();
+    if window.label() == "main" {
+        tray_state.mark_main_window_revealed();
+    }
     window.show().map_err(|e| e.to_string())?;
     let _ = window.set_focus();
     Ok(())
@@ -350,10 +639,10 @@ pub fn run() {
                         }
                     }
                     tauri::WindowEvent::Destroyed => {
-                        if let Some(storage_win) =
-                            app_handle_for_close.get_webview_window("storage")
-                        {
-                            let _ = storage_win.close();
+                        for label in ["storage", "adb-tools", "xlog"] {
+                            if let Some(sub_win) = app_handle_for_close.get_webview_window(label) {
+                                let _ = sub_win.close();
+                            }
                         }
                     }
                     _ => {}
@@ -430,6 +719,14 @@ pub fn run() {
             open_storage_window,
             close_storage_window,
             take_pending_storage_launch,
+            open_adb_tools_window,
+            close_adb_tools_window,
+            take_pending_adb_tools_launch,
+            filter_package_in_main,
+            open_xlog_window,
+            close_xlog_window,
+            take_pending_xlog_launch,
+            open_log_file_in_main,
             storage_list_app_files,
             storage_open_sqlite,
             storage_query_sqlite_table,
@@ -482,6 +779,9 @@ pub fn run() {
             adb_set_dev_toggle,
             adb_get_top_activity,
             adb_quick_action,
+            adb_start_bugreport,
+            adb_cancel_bugreport,
+            adb_get_active_bugreports,
             adb_fs_list,
             adb_fs_read_preview,
             adb_fs_pull,
@@ -603,6 +903,7 @@ pub fn run() {
                                 cleanup_screen_records_async(&state),
                                 cleanup_scrcpy_sessions_async(&state),
                                 cleanup_storage_snapshots_async(&state),
+                                cleanup_bugreport_jobs_async(&state),
                             );
                         },
                     )

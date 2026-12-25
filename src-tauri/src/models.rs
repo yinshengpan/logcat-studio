@@ -403,6 +403,50 @@ pub struct AdbTopActivity {
     pub raw_line: String,
 }
 
+/// 独立「ADB 工具箱」窗口启动时由主窗口投递的目标上下文载荷。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdbToolsWindowLaunch {
+    /// 目标在线设备序列号
+    pub serial: Option<String>,
+    /// 待自动填入安装框的本地 `.apk` 路径
+    pub apk_path: Option<String>,
+    /// 初始打开的侧边栏分区：`apps` | `device` | `actions` | `bugreport`
+    pub tab: Option<String>,
+}
+
+/// 独立「Xlog 解密」窗口启动时由主窗口投递的初始目标载荷。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XlogWindowLaunch {
+    /// 待自动扫描的本地 `.xlog` 文件或目录路径
+    pub path: Option<String>,
+}
+
+/// 推送给前端的 ADB Bugreport 后台采集进度事件载荷。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BugreportProgressEvent {
+    /// 本次采集任务唯一 ID
+    pub job_id: String,
+    /// 目标设备序列号
+    pub serial: String,
+    /// 任务状态：`running` | `done` | `cancelled` | `error`
+    pub status: String,
+    /// 解析到的百分比进度（0~100，无法解析时为 `None`）
+    pub percent: Option<u8>,
+    /// 当前阶段描述文本
+    pub stage: String,
+    /// 用户选择的最终 `.zip` 保存路径
+    pub output_path: String,
+    /// 完成后生成的 `.zip` 文件大小（字节）
+    pub file_size_bytes: Option<u64>,
+    /// 任务启动时的 Unix 毫秒时间戳（供独立窗口重开后准确恢复已耗时）
+    pub started_at_ms: Option<i64>,
+    /// 失败时的错误摘要
+    pub error: Option<String>,
+}
+
 /// 设备文件浏览器（Device Explorer）中的单个目录项。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

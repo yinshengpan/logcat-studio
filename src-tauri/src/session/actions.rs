@@ -6,7 +6,7 @@
 use super::*;
 
 /// 校验 Android 包名或权限标识符：必须是由点号分隔的 `[A-Za-z0-9_]` 片段，且不以数字或点号开头/结尾。
-pub(super) fn is_valid_package_name(s: &str) -> bool {
+pub(crate) fn is_valid_package_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 256
         && !s.starts_with('.')
