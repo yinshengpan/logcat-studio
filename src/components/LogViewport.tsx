@@ -168,6 +168,8 @@ interface LogViewportProps {
   hasQuery?: boolean;
   /** 空列表时的原因：日志流启动中、设备未就绪（未授权/离线）或离线文件本身为空，用于替代误导性的「暂无匹配」或「等待日志」 */
   emptyKind?: "connecting" | "deviceNotReady" | "offlineEmpty";
+  /** 当切片出现 `null` 或长度短于预期（竞态淘汰）时请求上层重新同步 */
+  onStaleSlice?: () => void;
   /** 动态解析后的快捷键映射表（缺省使用默认方案） */
   keymap?: Record<ShortcutActionId, string>;
 }
@@ -228,6 +230,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   onImportFile,
   hasQuery = false,
   emptyKind,
+  onStaleSlice,
   keymap = DEFAULT_KEYMAP,
 }) => {
   const viewportWrapperRef = useRef<HTMLDivElement>(null);
@@ -390,6 +393,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     virtualItems,
     visKey,
     onSelectionShift: handleSelectionShift,
+    onStaleSlice,
   });
 
   // 末尾行签名（含 id 与折叠组计数）：既覆盖环形缓冲满后「淘汰 N 条 + 新增 N 条」使 filteredCount 不变或末尾折叠组递增的场景，
@@ -461,7 +465,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           limit: Math.min(count, 5000),
         });
         rows.length = 0;
-        rows.push(...fetched);
+        rows.push(...fetched.filter((r): r is DisplayRow => r !== null));
       } catch (e) {
         if (mountedRef.current) {
           showToast(t.toastActionFailed(String(e)));

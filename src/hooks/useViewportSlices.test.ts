@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import type { DisplayRow } from "../types";
 import {
+  applyPaneSliceToCache,
   computeViewportCacheAction,
   FULL_INVALIDATE_SENTINEL,
   lookupViewportRow,
@@ -66,5 +67,25 @@ describe("lookupViewportRow", () => {
 
     // 同步完成后直接读 cacheRef
     expect(lookupViewportRow(1, cache, 5, tail, true, { kind: "noop" })?.entry.id).toBe(2);
+  });
+});
+
+describe("applyPaneSliceToCache", () => {
+  it("preserves index alignment across null evicted entries and reports hadMissing", () => {
+    const cache = new Map<number, DisplayRow>();
+    const res = applyPaneSliceToCache(cache, [null, makeRow(20), null, makeRow(22)], 10, 0);
+    expect(res).toEqual({ wrote: true, hadMissing: true });
+    expect(cache.get(10)).toBeUndefined();
+    expect(cache.get(11)?.entry.id).toBe(20);
+    expect(cache.get(12)).toBeUndefined();
+    expect(cache.get(13)?.entry.id).toBe(22);
+  });
+
+  it("shifts indices by evictDelta without writing negative slots", () => {
+    const cache = new Map<number, DisplayRow>();
+    const res = applyPaneSliceToCache(cache, [makeRow(1), makeRow(2), makeRow(3)], 0, 2);
+    expect(res).toEqual({ wrote: true, hadMissing: false });
+    expect(cache.size).toBe(1);
+    expect(cache.get(0)?.entry.id).toBe(3);
   });
 });

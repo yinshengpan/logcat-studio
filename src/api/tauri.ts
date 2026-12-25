@@ -96,6 +96,8 @@ export interface StreamUpdateEvent {
   streamKey: string;
   totalBuffered: number;
   bufferBytes: number;
+  latestEntryId: number;
+  firstEntryId: number;
 }
 
 /** 实时日志流连接状态 */
@@ -258,14 +260,14 @@ export function syncPaneQuery(params: SyncPaneQueryParams): Promise<QueryEvalRes
   });
 }
 
-/** 按偏移量与条数读取窗格过滤后的虚拟列表切片 */
+/** 按偏移量与条数读取窗格过滤后的虚拟列表切片（已淘汰槽位返回 `null` 以保持下标严格对齐） */
 export function getPaneSlice(params: {
   paneId: string;
   streamKey: string;
   offset: number;
   limit: number;
-}): Promise<DisplayRow[]> {
-  return invoke<DisplayRow[]>("get_pane_slice", params);
+}): Promise<(DisplayRow | null)[]> {
+  return invoke<(DisplayRow | null)[]>("get_pane_slice", params);
 }
 
 /** 获取当前窗格匹配的崩溃/ANR 汇总列表 */

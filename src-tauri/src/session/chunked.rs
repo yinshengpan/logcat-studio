@@ -91,6 +91,42 @@ fn same_source(candidate: &LogEntry, anchor: &LogEntry) -> bool {
         && candidate.buffer == anchor.buffer
 }
 
+/// 统一封装分片 JSON 读取数据源（实时流环形缓冲或暂停窗格冻结快照）。
+enum ChunkedSource<'a> {
+    Live(&'a StreamStore),
+    Snapshot(&'a PauseSnapshot),
+}
+
+impl<'a> ChunkedSource<'a> {
+    fn front_id(&self) -> Option<u64> {
+        match self {
+            Self::Live(s) => s.entries.front().map(|e| e.id),
+            Self::Snapshot(s) => s.front_id(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Live(s) => s.entries.len(),
+            Self::Snapshot(s) => s.entries.len(),
+        }
+    }
+
+    fn get_by_id(&self, id: u64) -> Option<&'a LogEntry> {
+        match self {
+            Self::Live(s) => s.get_by_id(id),
+            Self::Snapshot(s) => s.get_by_id(id),
+        }
+    }
+
+    fn get_at(&self, pos: usize) -> &'a LogEntry {
+        match self {
+            Self::Live(s) => s.entries[pos].as_ref(),
+            Self::Snapshot(s) => s.entries[pos].as_ref(),
+        }
+    }
+}
+
 /// 在 `StreamStore` 中以 `entry_id` 为锚点双向有界收集同源分片。
 ///
 /// 不变量：调用方依赖 `StreamStore` 中条目 ID 严格连续，直接通过 `entry_id - front.id` 计算下标。
@@ -98,12 +134,26 @@ pub(crate) fn collect_chunked_entries(
     store: &StreamStore,
     entry_id: u64,
 ) -> Result<ChunkedJsonResult, String> {
-    let front_id = store
-        .entries
-        .front()
-        .map(|e| e.id)
+    collect_chunked_from_source(ChunkedSource::Live(store), entry_id)
+}
+
+/// 在暂停窗格冻结快照中以 `entry_id` 为锚点双向有界收集同源分片。
+fn collect_chunked_from_snapshot(
+    snapshot: &PauseSnapshot,
+    entry_id: u64,
+) -> Result<ChunkedJsonResult, String> {
+    collect_chunked_from_source(ChunkedSource::Snapshot(snapshot), entry_id)
+}
+
+/// 在统一数据源中以 `entry_id` 为锚点双向有界收集同源分片。
+fn collect_chunked_from_source(
+    source: ChunkedSource<'_>,
+    entry_id: u64,
+) -> Result<ChunkedJsonResult, String> {
+    let front_id = source
+        .front_id()
         .ok_or_else(|| "ENTRY_EVICTED: Log entry is no longer in buffer".to_string())?;
-    let anchor = store
+    let anchor = source
         .get_by_id(entry_id)
         .ok_or_else(|| "ENTRY_EVICTED: Log entry is no longer in buffer".to_string())?;
 
@@ -135,7 +185,7 @@ pub(crate) fn collect_chunked_entries(
         while pos > 0 && scanned < max_scan {
             pos -= 1;
             scanned += 1;
-            let cand = &store.entries[pos];
+            let cand = source.get_at(pos);
             if !same_source(cand, anchor) {
                 continue;
             }
@@ -171,12 +221,12 @@ pub(crate) fn collect_chunked_entries(
     if !too_large && anchor_index < total {
         let mut expected_min = anchor_index;
         let mut prev_ts = anchor.timestamp_sec;
-        let len = store.entries.len();
+        let len = source.len();
         let mut pos = anchor_pos + 1;
         let mut scanned = 0usize;
         while pos < len && scanned < max_scan {
             scanned += 1;
-            let cand = &store.entries[pos];
+            let cand = source.get_at(pos);
             pos += 1;
             if !same_source(cand, anchor) {
                 continue;
@@ -234,7 +284,7 @@ pub(crate) fn collect_chunked_entries(
 
 /// 按需拼装指定 `stream_key` 与 `entry_id` 所属的 `ChunkedDebugTree` 分片日志。
 ///
-/// 锁顺序严格遵循 `streams -> StreamStore`：获取 `Arc<Mutex<StreamStore>>` 后立即释放 `streams` 锁。
+/// 锁顺序严格遵循 `streams -> StreamStore`，释放后再按需回退检索各暂停窗格的冻结快照。
 #[tauri::command]
 pub async fn resolve_chunked_json(
     state: tauri::State<'_, AppState>,
@@ -245,8 +295,27 @@ pub async fn resolve_chunked_json(
     let Some(store_arc) = store_opt else {
         return Err("Stream not active".to_string());
     };
-    let store = store_arc.lock().await;
-    collect_chunked_entries(&store, entry_id)
+    let live_res = {
+        let store = store_arc.lock().await;
+        collect_chunked_entries(&store, entry_id)
+    };
+    match live_res {
+        Err(err) if err.starts_with("ENTRY_EVICTED") => {
+            // 锚点条目可能已被实时流环形淘汰，但仍保活在某个暂停窗格的冻结快照中
+            let caches = state.snapshot_all_pane_caches().await;
+            for (_, cache_arc) in caches {
+                let snap_opt = cache_arc.lock().await.paused_snapshot.clone();
+                if let Some(snap) = snap_opt
+                    && snap.stream_key == stream_key
+                    && snap.get_by_id(entry_id).is_some()
+                {
+                    return collect_chunked_from_snapshot(&snap, entry_id);
+                }
+            }
+            Err(err)
+        }
+        other => other,
+    }
 }
 
 #[cfg(test)]

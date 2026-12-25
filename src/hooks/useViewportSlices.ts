@@ -65,6 +65,33 @@ export function lookupViewportRow(
   return cache.get(index);
 }
 
+/**
+ * 纯函数：将后端返回的定长对齐切片写入前端缓存。
+ * 遇到 `null`（锁切换窗口期内被淘汰）时绝不前移后续行下标，而是标记 `hadMissing` 交由上层触发轻量重同步。
+ */
+export function applyPaneSliceToCache(
+  cache: Map<number, DisplayRow>,
+  rows: readonly (DisplayRow | null)[],
+  base: number,
+  evictDelta: number
+): { wrote: boolean; hadMissing: boolean } {
+  let wrote = false;
+  let hadMissing = false;
+  for (let idx = 0; idx < rows.length; idx++) {
+    const row = rows[idx];
+    if (row === null) {
+      hadMissing = true;
+      continue;
+    }
+    const targetIdx = base + idx - evictDelta;
+    if (targetIdx >= 0) {
+      cache.set(targetIdx, row);
+      wrote = true;
+    }
+  }
+  return { wrote, hadMissing };
+}
+
 export interface UseViewportSlicesParams {
   paneId: string;
   streamKey: string;
@@ -78,6 +105,8 @@ export interface UseViewportSlicesParams {
   visKey: string;
   /** 在 effect 中回调父组件复位或前移选区（避免 render 阶段调用 setState） */
   onSelectionShift: (shift: { reset: boolean; evict: number }) => void;
+  /** 当切片出现 `null` 或长度短于预期（通常为竞态淘汰）时触发上层重同步 */
+  onStaleSlice?: () => void;
 }
 
 export interface UseViewportSlicesResult {
@@ -98,6 +127,7 @@ export function useViewportSlices({
   virtualItems,
   visKey,
   onSelectionShift,
+  onStaleSlice,
 }: UseViewportSlicesParams): UseViewportSlicesResult {
   /** 行渲染缓存：filteredIndex -> DisplayRow */
   const cacheRef = useRef<Map<number, DisplayRow>>(new Map());
@@ -121,6 +151,9 @@ export function useViewportSlices({
   });
   const onSelectionShiftRef = useRef(onSelectionShift);
   onSelectionShiftRef.current = onSelectionShift;
+  const onStaleSliceRef = useRef(onStaleSlice);
+  onStaleSliceRef.current = onStaleSlice;
+  const lastStaleSyncAtRef = useRef(0);
 
   const isSynced =
     lastAppliedSyncRef.current.evalVersion === evalVersion &&
@@ -246,14 +279,20 @@ export function useViewportSlices({
           }
           const evictDelta = evictionEpochRef.current - capturedEvictionEpoch;
           if (evictDelta < 0) return;
-          let wrote = false;
-          rows.forEach((row, idx) => {
-            const targetIdx = base + idx - evictDelta;
-            if (targetIdx >= 0) {
-              cacheRef.current.set(targetIdx, row);
-              wrote = true;
+          const expectedLimit = Math.min(SLICE_BATCH, Math.max(0, filteredCount - base));
+          const { wrote, hadMissing } = applyPaneSliceToCache(
+            cacheRef.current,
+            rows,
+            base,
+            evictDelta
+          );
+          if ((hadMissing || (rows.length < expectedLimit && evictDelta === 0)) && onStaleSliceRef.current) {
+            const now = Date.now();
+            if (now - lastStaleSyncAtRef.current >= 250) {
+              lastStaleSyncAtRef.current = now;
+              onStaleSliceRef.current();
             }
-          });
+          }
           if (wrote || evictDelta > 0) {
             setRenderTick((t) => t + 1);
           }

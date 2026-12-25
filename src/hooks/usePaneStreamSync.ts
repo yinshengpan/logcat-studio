@@ -76,6 +76,8 @@ export interface UsePaneStreamSyncResult {
   handleRestart: () => Promise<void>;
   handleTogglePause: () => Promise<void>;
   handleJumpToLatest: () => void;
+  /** 当视口切片命中失效槽位时请求一次受控重同步（暂停态忽略） */
+  requestResync: () => void;
 }
 
 export function usePaneStreamSync({
@@ -137,6 +139,9 @@ export function usePaneStreamSync({
   autoScrollRef.current = pane.autoScroll;
   const isPausedRef = useRef(pane.isPaused);
   isPausedRef.current = pane.isPaused;
+  const pausedMaxIdRef = useRef<number | null>(pane.pausedMaxId ?? null);
+  pausedMaxIdRef.current = pane.pausedMaxId ?? null;
+  const prevIsPausedRef = useRef(pane.isPaused);
   const evalTotalBufferedRef = useRef(evalRes.totalBuffered);
   evalTotalBufferedRef.current = evalRes.totalBuffered;
   const prevFilteredRef = useRef<{ count: number; resetKey: string }>({
@@ -161,6 +166,7 @@ export function usePaneStreamSync({
   /** 单飞合并控制标志：避免高吞吐日志下同时并发多个 sync_pane_query 请求 */
   const syncInflightRef = useRef(false);
   const syncDirtyRef = useRef(false);
+  const syncUrgentRef = useRef(false);
   const lastSyncAtRef = useRef(0);
   const syncSeqRef = useRef(0);
   const streamEpochRef = useRef(0);
@@ -199,6 +205,7 @@ export function usePaneStreamSync({
     syncSeqRef.current += 1;
     clearInflightRef.current = false;
     syncDirtyRef.current = false;
+    syncUrgentRef.current = false;
     if (syncRetryTimerRef.current !== null) {
       window.clearTimeout(syncRetryTimerRef.current);
       syncRetryTimerRef.current = null;
@@ -304,6 +311,7 @@ export function usePaneStreamSync({
       return;
     }
     syncInflightRef.current = true;
+    syncUrgentRef.current = false;
     lastSyncAtRef.current = Date.now();
     const seq = ++syncSeqRef.current;
     try {
@@ -349,8 +357,11 @@ export function usePaneStreamSync({
       syncInflightRef.current = false;
       if (syncDirtyRef.current && mountedRef.current) {
         syncDirtyRef.current = false;
+        const urgent = syncUrgentRef.current;
+        syncUrgentRef.current = false;
         const elapsed = Date.now() - lastSyncAtRef.current;
-        const delay = Math.max(20, 110 - elapsed);
+        // 暂停 / 恢复触发的同步在上一轮在途请求结束后立即补发（0ms），尽量减少快照抓取前的淘汰窗口
+        const delay = urgent ? 0 : Math.max(20, 110 - elapsed);
         if (syncRetryTimerRef.current !== null) {
           window.clearTimeout(syncRetryTimerRef.current);
         }
@@ -374,16 +385,23 @@ export function usePaneStreamSync({
   ]);
   runSyncRef.current = runSync;
 
-  // 查询语句、过滤选项、折叠规则或别名变更时，进行 50ms 防抖同步
+  // 查询语句、过滤选项、折叠规则或别名变更时，进行 50ms 防抖同步；
+  // 暂停 / 恢复状态切换时立即执行 0ms 同步，确保冻结快照及时建立或释放。
   useEffect(() => {
     if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    const pauseChanged = prevIsPausedRef.current !== pane.isPaused;
+    prevIsPausedRef.current = pane.isPaused;
+    if (pauseChanged) {
+      void runSyncRef.current();
+      return;
+    }
     syncTimerRef.current = window.setTimeout(() => {
       runSyncRef.current();
     }, 50);
     return () => {
       if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
     };
-  }, [runSync, aliases, aliasesSyncedTick]);
+  }, [runSync, pane.isPaused, aliases, aliasesSyncedTick]);
 
   // 监听后端流增量更新事件（stream-updated）：严格仅依赖 [streamKey]
   useEffect(() => {
@@ -393,6 +411,12 @@ export function usePaneStreamSync({
     const unlistenPromise = onStreamUpdated((payload) => {
       if (disposed || payload.streamKey !== streamKey) return;
       if (isPausedRef.current) {
+        const pausedMax = pausedMaxIdRef.current;
+        if (typeof payload.latestEntryId === "number" && typeof pausedMax === "number" && pausedMax >= 0) {
+          // 优先使用单调递增的条目 ID 差值，避免环形缓存满载循环淘汰后 totalBuffered 横盘导致未读数停滞
+          setUnreadCount(Math.max(0, payload.latestEntryId - pausedMax));
+          return;
+        }
         const tb = payload.totalBuffered;
         if (typeof tb === "number") {
           const prevTb = prevPausedTotalRef.current ?? evalTotalBufferedRef.current;
@@ -593,6 +617,9 @@ export function usePaneStreamSync({
         ) {
           return;
         }
+        // 立即丢弃切换前在途的未暂停 sync_pane_query 响应，避免越界日志闪回并加速冻结快照抓取
+        syncSeqRef.current += 1;
+        syncUrgentRef.current = true;
         onUpdatePane({ isPaused: true, pausedMaxId: latest, autoScroll: false });
       } catch (e) {
         if (
@@ -607,6 +634,8 @@ export function usePaneStreamSync({
       }
     } else {
       pauseSeqRef.current += 1;
+      syncSeqRef.current += 1;
+      syncUrgentRef.current = true;
       onUpdatePane({ isPaused: false, pausedMaxId: null });
     }
   };
@@ -669,6 +698,12 @@ export function usePaneStreamSync({
     }
   };
 
+  const requestResync = useCallback(() => {
+    if (!isPausedRef.current) {
+      void runSyncRef.current();
+    }
+  }, []);
+
   return {
     streamKey,
     evalRes,
@@ -682,5 +717,6 @@ export function usePaneStreamSync({
     handleRestart,
     handleTogglePause,
     handleJumpToLatest,
+    requestResync,
   };
 }

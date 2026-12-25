@@ -238,6 +238,8 @@ async fn flush_unemitted_if_due(
             stream_key: stream_key.to_string(),
             total_buffered: guard.entries.len(),
             buffer_bytes: guard.total_bytes,
+            latest_entry_id: guard.next_id.saturating_sub(1),
+            first_entry_id: guard.entries.front().map(|e| e.id).unwrap_or(0),
         }
     };
     let _ = app.emit("stream-updated", payload);
@@ -644,7 +646,7 @@ pub(super) async fn commit_batch(
     batch: &mut Vec<LogEntry>,
     force_emit: bool,
 ) {
-    let (total, bytes, refresh_notify, should_emit) = {
+    let (total, bytes, latest_entry_id, first_entry_id, refresh_notify, should_emit) = {
         let mut guard = store.lock().await;
         let mut unseen_pid = false;
         for entry in batch.drain(..) {
@@ -673,7 +675,9 @@ pub(super) async fn commit_batch(
             // 记录存在被节流跳过发送的新增批次，待下一次 flush_tick 补发避免尾批次永久不可见
             guard.has_unemitted = true;
         }
-        (guard.entries.len(), guard.total_bytes, notify, emit)
+        let latest_id = guard.next_id.saturating_sub(1);
+        let first_id = guard.entries.front().map(|e| e.id).unwrap_or(0);
+        (guard.entries.len(), guard.total_bytes, latest_id, first_id, notify, emit)
     };
 
     if let Some(notify) = refresh_notify {
@@ -687,6 +691,8 @@ pub(super) async fn commit_batch(
                 stream_key: stream_key.to_string(),
                 total_buffered: total,
                 buffer_bytes: bytes,
+                latest_entry_id,
+                first_entry_id,
             },
         );
     }
@@ -795,10 +801,12 @@ pub(super) fn spawn_process_tracker(
                 let mut did_backfill = false;
                 let mut byte_delta: isize = 0;
                 let mut backfilled_names: Vec<(String, String)> = Vec::new();
-                for entry in guard.entries.iter_mut().rev().take(2000) {
-                    if entry.process_name.is_empty()
-                        && let Some(name) = new_map.get(&entry.pid)
+                for arc_entry in guard.entries.iter_mut().rev().take(2000) {
+                    if arc_entry.process_name.is_empty()
+                        && let Some(name) = new_map.get(&arc_entry.pid)
                     {
+                        // 仅当条目被暂停快照共享时通过 Arc::make_mut 写时复制，避免原地改写破坏快照一致性
+                        let entry = Arc::make_mut(arc_entry);
                         let old_bytes = entry.approx_bytes();
                         entry.process_name = name.clone();
                         entry.package_name = extract_package_from_process(name);
@@ -854,6 +862,8 @@ pub(super) fn spawn_process_tracker(
                         stream_key: stream_key.clone(),
                         total_buffered: guard.entries.len(),
                         buffer_bytes: guard.total_bytes,
+                        latest_entry_id: guard.next_id.saturating_sub(1),
+                        first_entry_id: guard.entries.front().map(|e| e.id).unwrap_or(0),
                     })
                 } else {
                     None

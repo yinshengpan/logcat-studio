@@ -381,3 +381,150 @@ fn age_filter_rebuilds_when_window_expires_and_timestamp_search_handles_disorder
     let disordered = [500i128, 600, 100, 520, 700];
     assert_eq!(find_closest_slot_index(disordered.len(), 105, |i| disordered[i]), 2);
 }
+
+/// 验证暂停快照在实时环形缓冲发生全量淘汰后仍完整可读、支持重过滤与崩溃汇总，
+/// 并在取消暂停时立即释放快照、返回全量失效哨兵以对齐前端缓存。
+#[test]
+fn pause_snapshot_survives_live_ring_eviction_and_resumes_cleanly() {
+    let entry_bytes = entry(0).approx_bytes();
+    let mut store = StreamStore::new("dev-1".into(), false, entry_bytes * 10);
+    let mut cache = PaneCache::default();
+
+    for i in 0..8 {
+        let mut e = entry(i);
+        if i == 2 {
+            e.level = LogLevel::Assert;
+            e.tag = "AndroidRuntime".into();
+            e.message = "FATAL EXCEPTION: main\njava.lang.IllegalStateException: boom".into();
+            e.is_crash = true;
+        }
+        store.push_entry(e);
+    }
+
+    let live_res = eval(&mut cache, &store, "", &None);
+    assert_eq!(live_res.filtered_count, 8);
+    assert!(cache.paused_snapshot.is_none());
+
+    // 暂停在 id = 8（冻结前 8 条）
+    let paused_res = evaluate_pane(
+        &mut cache,
+        &store,
+        &PackageAliasMap::new(),
+        0,
+        1_700_001_000,
+        "stream".into(),
+        String::new(),
+        false,
+        0,
+        Some(8),
+        None,
+        None,
+    );
+    assert_eq!(paused_res.filtered_count, 8);
+    let snap = cache.paused_snapshot.clone().expect("snapshot should be captured on pause");
+    assert_eq!(snap.entries.len(), 8);
+
+    // 实时流继续写入并彻底淘汰前 8 条日志
+    for i in 8..30 {
+        store.push_entry(entry(i));
+    }
+    assert!(store.entries.front().unwrap().id > 8);
+    assert!(store.get_by_id(1).is_none());
+
+    // 暂停窗格中所有旧槽位仍可从冻结快照读取，崩溃汇总同样完整
+    for slot in &cache.display_slots {
+        assert!(snap.get_by_id(slot.entry_id).is_some());
+    }
+    let crashes = collect_pane_crashes(&cache, &store);
+    assert_eq!(crashes.len(), 1);
+    assert_eq!(crashes[0].entry_id, 3);
+
+    // 暂停态下修改查询词仍基于冻结快照重过滤，不会丢行或混入新日志
+    let refiltered = evaluate_pane(
+        &mut cache,
+        &store,
+        &PackageAliasMap::new(),
+        0,
+        1_700_001_000,
+        "stream".into(),
+        "tag:AndroidRuntime".into(),
+        false,
+        0,
+        Some(8),
+        None,
+        None,
+    );
+    assert_eq!(refiltered.filtered_count, 1);
+    assert_eq!(refiltered.first_entry_id, 3);
+    assert_eq!(refiltered.crash_count, 1);
+
+    // 取消暂停后立即释放冻结快照，返回全量失效哨兵通知前端清空切片缓存
+    let resumed = evaluate_pane(
+        &mut cache,
+        &store,
+        &PackageAliasMap::new(),
+        0,
+        1_700_001_000,
+        "stream".into(),
+        String::new(),
+        false,
+        0,
+        None,
+        None,
+        None,
+    );
+    assert!(cache.paused_snapshot.is_none());
+    assert_eq!(resumed.front_evicted, u32::MAX as usize);
+    assert_eq!(resumed.filtered_count, store.entries.len());
+    assert!(resumed.first_entry_id > 8);
+}
+
+/// 验证带 `age:` 过滤的窗格暂停很久后再修改查询条件时，仍锚定在快照抓取时刻而非当前墙钟，避免快照被误清零。
+#[test]
+fn pause_snapshot_anchors_age_filter_to_capture_time() {
+    let mut store = StreamStore::new("dev-age".into(), false, 1024 * 1024);
+    let mut cache = PaneCache::default();
+
+    for i in 0..3 {
+        let mut e = entry(i);
+        e.timestamp_sec = 1_700_000_000 + i as i64;
+        e.tag = if i == 1 { "Http".into() } else { "Ui".into() };
+        store.push_entry(e);
+    }
+
+    let paused_at = 1_700_000_010;
+    let r1 = evaluate_pane(
+        &mut cache,
+        &store,
+        &PackageAliasMap::new(),
+        0,
+        paused_at,
+        "stream".into(),
+        "age:30s".into(),
+        false,
+        0,
+        Some(3),
+        None,
+        None,
+    );
+    assert_eq!(r1.filtered_count, 3);
+    assert_eq!(cache.paused_snapshot.as_ref().unwrap().captured_at_sec, paused_at);
+
+    // 墙钟推进 990 秒（远超 30s），仍在暂停态修改筛选条件，必须保留匹配快照条目
+    let r2 = evaluate_pane(
+        &mut cache,
+        &store,
+        &PackageAliasMap::new(),
+        0,
+        paused_at + 990,
+        "stream".into(),
+        "age:30s tag:Http".into(),
+        false,
+        0,
+        Some(3),
+        None,
+        None,
+    );
+    assert_eq!(r2.filtered_count, 1);
+    assert_eq!(r2.first_entry_id, 2);
+}

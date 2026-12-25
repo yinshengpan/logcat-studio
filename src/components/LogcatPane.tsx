@@ -358,6 +358,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     handleRestart,
     handleTogglePause,
     handleJumpToLatest,
+    requestResync,
   } = usePaneStreamSync({
     pane,
     devices,
@@ -1905,6 +1906,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             }
             onSyncAllToTimestamp={onEmitTimelineAnchor}
             highlightRules={highlightRules}
+            onStaleSlice={requestResync}
             keymap={resolvedKeymap}
             bookmarkedIds={bookmarkedIds}
             bookmarkIndices={bookmarkIndices}

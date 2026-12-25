@@ -27,8 +27,8 @@ pub async fn export_pane_logs(
     let Some(store_arc) = store_opt else {
         return Err("Stream not active".to_string());
     };
-    // 先从窗格独立缓存拷贝 ID 列表与查询字符串后立即释放锁，避免与 stream 锁形成嵌套锁定
-    let (ids, query_str) = {
+    // 先从窗格独立缓存拷贝 ID 列表、查询字符串与可选暂停快照后立即释放锁，避免与 stream 锁形成嵌套锁定
+    let (ids, query_str, snapshot) = {
         let Some(cache_arc) = state.get_pane_cache(&pane_id).await else {
             return Err("Pane cache not ready".to_string());
         };
@@ -36,15 +36,21 @@ pub async fn export_pane_logs(
         if c.stream_key != stream_key {
             return Err("Pane stream mismatch".to_string());
         }
-        (c.matched_ids.iter().copied().collect::<Vec<u64>>(), c.query_str.clone())
+        (
+            c.matched_ids.iter().copied().collect::<Vec<u64>>(),
+            c.query_str.clone(),
+            c.paused_snapshot.clone(),
+        )
     };
     let aliases = state.aliases.read().await;
     // 读取 `mine` 别名绑定的项目包名列表，写入离线文件的元数据中以便后续还原过滤上下文
     let project_ids = aliases.get("mine").cloned().unwrap_or_default();
     drop(aliases);
 
-    // 仅在持有 store_arc 锁期间快速克隆目标条目快照，随后立即释放锁并将序列化与写盘放到阻塞线程池执行
-    let entries: Vec<LogEntry> = {
+    // 若窗格处于暂停快照态则直接从冻结快照读取，确保已被实时流淘汰的条目仍可完整导出
+    let entries: Vec<LogEntry> = if let Some(snap) = snapshot {
+        ids.iter().filter_map(|id| snap.get_by_id(*id).cloned()).collect()
+    } else {
         let store = store_arc.lock().await;
         ids.iter().filter_map(|id| store.get_by_id(*id).cloned()).collect()
     };

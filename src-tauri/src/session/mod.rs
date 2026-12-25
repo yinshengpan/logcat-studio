@@ -117,6 +117,36 @@ impl LruSet {
     }
 }
 
+/// 暂停窗格持有的零拷贝日志快照（共享 `Arc<LogEntry>`，与实时 `StreamStore` 生命周期解耦）。
+///
+/// 内部 `entries` 按 `id` 严格连续递增，支持 O(1) 下标定位；即使实时流环形缓冲后续发生淘汰，
+/// 暂停窗格的滚动切片、查询重算、页内搜索、崩溃汇总与导出均继续完整可读；
+/// `captured_at_sec` 固定 `age:` 时间窗过滤基准，防止暂停良久后重算筛选导致快照被清空。
+#[derive(Debug, Clone)]
+pub struct PauseSnapshot {
+    pub stream_key: String,
+    pub min_entry_id: u64,
+    pub max_entry_id: u64,
+    pub captured_at_sec: i64,
+    pub entries: Vec<Arc<LogEntry>>,
+}
+
+impl PauseSnapshot {
+    /// 按全局递增 `id` 在 O(1) 时间内查找快照中的日志条目。
+    pub fn get_by_id(&self, id: u64) -> Option<&LogEntry> {
+        let first_id = self.entries.first()?.id;
+        if id < first_id {
+            return None;
+        }
+        self.entries.get((id - first_id) as usize).map(Arc::as_ref)
+    }
+
+    /// 返回快照首条日志 ID（快照为空时返回 `None`）。
+    pub fn front_id(&self) -> Option<u64> {
+        self.entries.first().map(|e| e.id)
+    }
+}
+
 /// 单路设备或离线日志流的内存存储与环形缓冲区。
 ///
 /// 按字节上限 `max_bytes` 维护有序日志序列 `entries`（`id` 从 1 连续递增），
@@ -124,7 +154,7 @@ impl LruSet {
 pub struct StreamStore {
     pub serial: String,
     pub is_offline: bool,
-    pub entries: VecDeque<LogEntry>,
+    pub entries: VecDeque<Arc<LogEntry>>,
     pub total_bytes: usize,
     pub max_bytes: usize,
     pub next_id: u64,
@@ -194,7 +224,7 @@ impl StreamStore {
         }
 
         self.total_bytes += entry.approx_bytes();
-        self.entries.push_back(entry);
+        self.entries.push_back(Arc::new(entry));
 
         // 环形淘汰时至少保留最新 1 条日志，避免单条超大堆栈日志刚写入就被立即驱逐。
         while self.total_bytes > self.max_bytes && self.entries.len() > 1 {
@@ -211,7 +241,63 @@ impl StreamStore {
             return None;
         }
         // `entries` 中的条目 ID 从 `first_id` 起严格连续递增，因此可直接通过偏移量索引。
-        self.entries.get((id - first_id) as usize)
+        self.entries.get((id - first_id) as usize).map(Arc::as_ref)
+    }
+
+    /// 截取 `[min_entry_id, max_entry_id]` 区间内的零拷贝 `Arc<LogEntry>` 冻结快照，
+    /// 供暂停窗格脱离实时环形缓冲淘汰独立保留现场。
+    pub fn snapshot_range(
+        &self,
+        stream_key: &str,
+        min_entry_id: u64,
+        max_entry_id: u64,
+        captured_at_sec: i64,
+    ) -> PauseSnapshot {
+        let Some(front) = self.entries.front() else {
+            return PauseSnapshot {
+                stream_key: stream_key.to_string(),
+                min_entry_id,
+                max_entry_id,
+                captured_at_sec,
+                entries: Vec::new(),
+            };
+        };
+        let front_id = front.id;
+        if max_entry_id < front_id {
+            return PauseSnapshot {
+                stream_key: stream_key.to_string(),
+                min_entry_id,
+                max_entry_id,
+                captured_at_sec,
+                entries: Vec::new(),
+            };
+        }
+        let start_id = min_entry_id.max(front_id);
+        if start_id > max_entry_id {
+            return PauseSnapshot {
+                stream_key: stream_key.to_string(),
+                min_entry_id,
+                max_entry_id,
+                captured_at_sec,
+                entries: Vec::new(),
+            };
+        }
+        let start_idx = (start_id - front_id) as usize;
+        let end_idx_excl = ((max_entry_id - front_id) as usize)
+            .saturating_add(1)
+            .min(self.entries.len());
+        let entries: Vec<Arc<LogEntry>> = self
+            .entries
+            .range(start_idx..end_idx_excl)
+            .map(Arc::clone)
+            .collect();
+        PauseSnapshot {
+            stream_key: stream_key.to_string(),
+            min_entry_id,
+            max_entry_id,
+            captured_at_sec,
+            entries,
+        }
     }
 
     /// 清空当前缓冲的所有日志条目并重置字节计数，保留递增 `next_id` 以维持各面板游标单调性。
@@ -259,6 +345,7 @@ pub struct PaneCache {
     pub case_sensitive: bool,
     pub min_entry_id: u64,
     pub max_entry_id: Option<u64>,
+    pub paused_snapshot: Option<Arc<PauseSnapshot>>,
     pub aliases_version: u64,
     pub backfill_version: u64,
     pub last_scanned_id: u64,
@@ -283,6 +370,7 @@ impl Default for PaneCache {
             case_sensitive: false,
             min_entry_id: 0,
             max_entry_id: None,
+            paused_snapshot: None,
             aliases_version: u64::MAX,
             backfill_version: u64::MAX,
             last_scanned_id: 0,

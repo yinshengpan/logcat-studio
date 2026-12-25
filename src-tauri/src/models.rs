@@ -285,6 +285,10 @@ pub struct StreamUpdateEvent {
     pub total_buffered: usize,
     /// 当前缓冲区估算字节数
     pub buffer_bytes: usize,
+    /// 当前已分配的最新日志条目 ID（`next_id - 1`，单调递增，不受环形淘汰影响）
+    pub latest_entry_id: u64,
+    /// 当前缓冲区首条存活日志条目 ID（缓冲为空时为 `0`）
+    pub first_entry_id: u64,
 }
 
 /// scrcpy 探测结果（未安装时 `path` 与 `version` 均为空）。

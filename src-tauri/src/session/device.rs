@@ -86,6 +86,7 @@ pub async fn set_adb_path(
                 if affected_keys.contains(&cache.stream_key) {
                     cache.min_entry_id = 0;
                     cache.max_entry_id = None;
+                    cache.paused_snapshot = None;
                     cache.matched_ids.clear();
                     cache.display_slots.clear();
                     cache.last_scanned_id = 0;
@@ -238,6 +239,7 @@ pub async fn restart_device_stream(
             if cache.stream_key == stream_key {
                 cache.min_entry_id = 0;
                 cache.max_entry_id = None;
+                cache.paused_snapshot = None;
                 cache.matched_ids.clear();
                 cache.display_slots.clear();
                 cache.last_scanned_id = 0;
@@ -288,6 +290,7 @@ pub async fn clear_stream_buffer(
         if cache.stream_key == stream_key {
             cache.min_entry_id = next_id;
             cache.max_entry_id = None;
+            cache.paused_snapshot = None;
             cache.matched_ids.clear();
             cache.display_slots.clear();
             cache.stats = None;
