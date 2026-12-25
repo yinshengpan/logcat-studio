@@ -221,6 +221,24 @@ pub fn resolve_bundled_adb(resource_dir: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+/// 检查路径是否为普通可执行文件（Unix 下校验至少一个执行位，避免无执行权限的同名文件遮蔽有效 `adb`）。
+fn is_executable_adb_file(p: &Path) -> bool {
+    if !p.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        p.metadata()
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 /// 按内置六级优先级顺序探测本地可用的 `adb` 可执行文件路径及其来源分类：
 /// 1. 用户设置页显式指定的自定义路径（`AdbSource::Custom`）
 /// 2. `ANDROID_HOME` / `ANDROID_SDK_ROOT`（`AdbSource::System`）
@@ -239,7 +257,7 @@ pub fn resolve_adb_info_with_resource(
         let trimmed = custom.trim();
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
-            if p.is_file()
+            if is_executable_adb_file(&p)
                 && p.file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.eq_ignore_ascii_case(adb_bin))
@@ -250,7 +268,7 @@ pub fn resolve_adb_info_with_resource(
                 });
             }
             let nested = p.join(adb_bin);
-            if nested.is_file() {
+            if is_executable_adb_file(&nested) {
                 return Some(ResolvedAdb {
                     path: nested,
                     source: AdbSource::Custom,
@@ -371,7 +389,7 @@ pub fn resolve_adb_info_with_resource(
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let candidate = dir.join(adb_bin);
-            if candidate.is_file() {
+            if is_executable_adb_file(&candidate) {
                 return Some(ResolvedAdb {
                     path: candidate,
                     source: AdbSource::System,
@@ -629,21 +647,83 @@ pub async fn list_devices_cached(
         guard.clone()
     };
 
-    let mut devices = Vec::new();
-    let mut fetched: Vec<(String, DevicePropTuple)> = Vec::new();
+    let parsed_devices = parse_adb_devices_output(&stdout);
 
-    for (serial, state, model, product) in parse_adb_devices_output(&stdout) {
+    // 收集需要并发探测属性的新在线设备（带 15s 失败退避缓存，避免单台卡死设备每 1.5s 阻塞整轮发现）
+    static PROP_FAIL_BACKOFF: std::sync::LazyLock<
+        std::sync::Mutex<HashMap<String, std::time::Instant>>,
+    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+    const FAIL_BACKOFF_TTL: Duration = Duration::from_secs(15);
+
+    let to_fetch: Vec<String> = {
+        let now = std::time::Instant::now();
+        let online_serials: std::collections::HashSet<&str> = parsed_devices
+            .iter()
+            .filter(|(_, state, _, _)| state == "device")
+            .map(|(serial, _, _, _)| serial.as_str())
+            .collect();
+        let mut backoff = PROP_FAIL_BACKOFF
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        backoff.retain(|serial, until| *until > now && online_serials.contains(serial.as_str()));
+        parsed_devices
+            .iter()
+            .filter(|(serial, state, _, _)| {
+                state == "device"
+                    && !snapshot.contains_key(serial)
+                    && !backoff.contains_key(serial)
+            })
+            .map(|(serial, _, _, _)| serial.clone())
+            .collect()
+    };
+
+    let mut fetched_map: HashMap<String, DevicePropTuple> = HashMap::new();
+    if !to_fetch.is_empty() {
+        let mut handles = Vec::with_capacity(to_fetch.len());
+        for serial in to_fetch {
+            let adb_owned = adb_path.to_path_buf();
+            handles.push(tokio::spawn(async move {
+                let props = fetch_device_props(&adb_owned, &serial).await;
+                (serial, props)
+            }));
+        }
+        for h in handles {
+            if let Ok((serial, props)) = h.await {
+                if props.0.is_empty() && props.1.is_empty() && props.2.is_none() {
+                    if let Ok(mut backoff) = PROP_FAIL_BACKOFF.lock() {
+                        backoff.insert(serial, std::time::Instant::now() + FAIL_BACKOFF_TTL);
+                    }
+                } else {
+                    if let Ok(mut backoff) = PROP_FAIL_BACKOFF.lock() {
+                        backoff.remove(&serial);
+                    }
+                    fetched_map.insert(serial, props);
+                }
+            }
+        }
+    }
+
+    let mut devices = Vec::new();
+    for (serial, state, model, product) in parsed_devices {
         // 根据序列号格式推断连接类型
         let connection_type = classify_connection_type(&serial).to_string();
 
-        // 仅当设备处于就绪状态（"device"）时才可通过 shell 查询系统属性，并复用快照避免在锁内执行 I/O
+        // 仅当设备处于就绪状态（"device"）时才使用属性缓存/并发探测结果
         let (resolved_model, android_version, api_level) = if state == "device" {
             if let Some(cached) = snapshot.get(&serial) {
                 cached.clone()
+            } else if let Some(props) = fetched_map.get(&serial) {
+                props.clone()
             } else {
-                let props = fetch_device_props(adb_path, &serial).await;
-                fetched.push((serial.clone(), props.clone()));
-                props
+                (
+                    if model.is_empty() {
+                        serial.clone()
+                    } else {
+                        model.clone()
+                    },
+                    String::new(),
+                    None,
+                )
             }
         } else {
             (
@@ -683,11 +763,8 @@ pub async fn list_devices_cached(
         let mut guard = prop_cache.lock().await;
         // 清理已断开设备的历史属性缓存，避免短期 Wi-Fi/mDNS 序列号长期堆积
         guard.retain(|k, _| active_serials.contains(k));
-        for (serial, props) in fetched {
-            // 仅缓存有效非空属性，设备刚接入时瞬时 getprop 失败会在下轮轮询自动重试
-            if !props.0.is_empty() || !props.1.is_empty() || props.2.is_some() {
-                guard.insert(serial, props);
-            }
+        for (serial, props) in fetched_map {
+            guard.insert(serial, props);
         }
     }
 
@@ -712,9 +789,10 @@ fn parse_prefixed_props(combined: &str) -> (String, String, Option<u32>) {
     (model, release, sdk)
 }
 
-/// 单次 `adb shell` 带前缀组合查询设备型号、系统版本号及 SDK API Level，失败时回退并发三条。
+/// 单次 `adb shell` 带前缀组合查询设备型号、系统版本号及 SDK API Level（4s 超时），失败时回退并发三条。
 async fn fetch_device_props(adb_path: &Path, serial: &str) -> (String, String, Option<u32>) {
-    if let Ok(combined) = run_adb_capture(
+    let prop_timeout = Duration::from_secs(4);
+    if let Ok(combined) = run_adb_capture_timeout(
         adb_path,
         &[
             "-s",
@@ -722,6 +800,7 @@ async fn fetch_device_props(adb_path: &Path, serial: &str) -> (String, String, O
             "shell",
             "echo \"M=$(getprop ro.product.model)\"; echo \"R=$(getprop ro.build.version.release)\"; echo \"S=$(getprop ro.build.version.sdk)\"",
         ],
+        prop_timeout,
     )
     .await
     {
@@ -734,9 +813,9 @@ async fn fetch_device_props(adb_path: &Path, serial: &str) -> (String, String, O
     let args_rel = ["-s", serial, "shell", "getprop", "ro.build.version.release"];
     let args_sdk = ["-s", serial, "shell", "getprop", "ro.build.version.sdk"];
     let (model_res, release_res, sdk_res) = tokio::join!(
-        run_adb_capture(adb_path, &args_model),
-        run_adb_capture(adb_path, &args_rel),
-        run_adb_capture(adb_path, &args_sdk),
+        run_adb_capture_timeout(adb_path, &args_model, prop_timeout),
+        run_adb_capture_timeout(adb_path, &args_rel, prop_timeout),
+        run_adb_capture_timeout(adb_path, &args_sdk, prop_timeout),
     );
     let model = model_res.map(|s| s.trim().to_string()).unwrap_or_default();
     let release = release_res.map(|s| s.trim().to_string()).unwrap_or_default();

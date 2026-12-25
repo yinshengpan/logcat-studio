@@ -434,7 +434,7 @@ fn is_remote_missing_error(err: &str) -> bool {
         || lower.contains("cannot stat")
 }
 
-/// 在阻塞线程池执行带 `InterruptHandle` 的 SQLite 操作，并在超时（12s）后可靠发送中断信号。
+/// 在阻塞线程池执行带 `InterruptHandle` 的 SQLite 操作，并在超时（12s）后通过中断句柄与前置取消标志可靠中止。
 async fn run_sqlite_with_interrupt<T, F>(
     timeout_label: &'static str,
     task: F,
@@ -444,14 +444,23 @@ where
     F: FnOnce(Box<dyn FnOnce(rusqlite::InterruptHandle) + Send>) -> Result<T, String> + Send + 'static,
 {
     let (tx, mut rx) = tokio::sync::oneshot::channel::<rusqlite::InterruptHandle>();
+    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancelled_bg = Arc::clone(&cancelled);
     let mut handle = tokio::task::spawn_blocking(move || {
+        if cancelled_bg.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(format!("{timeout_label} cancelled before execution"));
+        }
         task(Box::new(move |ih| {
+            if cancelled_bg.load(std::sync::atomic::Ordering::Acquire) {
+                ih.interrupt();
+            }
             let _ = tx.send(ih);
         }))
     });
     match tokio::time::timeout(Duration::from_secs(12), &mut handle).await {
         Ok(join_res) => join_res.map_err(|e| format!("SQLite task failed: {e}"))?,
         Err(_) => {
+            cancelled.store(true, std::sync::atomic::Ordering::Release);
             if let Ok(ih) = rx.try_recv() {
                 ih.interrupt();
             }

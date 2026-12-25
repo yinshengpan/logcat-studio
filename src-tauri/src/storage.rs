@@ -201,12 +201,21 @@ pub fn open_sqlite_readonly_conn(db_path: &Path, is_temp_snapshot: bool) -> Resu
     )
     .map_err(|e| format!("Failed to configure read-only SQLite session: {e}"))?;
     let _ = conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
-    // 限制单个值/字符串/BLOB 分配上限为 16 MiB，防范 SELECT zeroblob(1000000000) 触发 OOM
+    // 限制单个值/字符串/BLOB 分配上限为 16 MiB，SQL 文本上限为 256 KiB
     let _ = conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024);
+    let _ = conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_SQL_LENGTH, 256 * 1024);
     // 禁止 ATTACH 附加其他本地文件，并收敛表达式嵌套深度防范递归 DoS
     let _ = conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0);
     let _ = conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_EXPR_DEPTH, 200);
     Ok(conn)
+}
+
+/// 判断 `rusqlite::Error` 是否为超时中断（`SQLITE_INTERRUPT`），防止聚合统计分支吞掉中断信号继续扫后续表。
+fn is_sqlite_interrupted(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(ffi, _) if ffi.code == rusqlite::ErrorCode::OperationInterrupted
+    )
 }
 
 /// 将 SQLite `ValueRef` 转换为带体积保护的 [`SqliteCellValue`]。
@@ -310,6 +319,9 @@ where
                 .ok()
                 .map(|it| it.filter_map(Result::ok).collect())
                 .unwrap_or_default(),
+            Err(e) if is_sqlite_interrupted(&e) => {
+                return Err("SQLite inspect interrupted".to_string());
+            }
             Err(_) => Vec::new(),
         };
 
@@ -318,10 +330,13 @@ where
             0
         } else {
             let count_sql = format!("SELECT COUNT(*) FROM {quoted}");
-            conn.query_row(&count_sql, [], |r| r.get::<_, i64>(0))
-                .ok()
-                .and_then(|c| u64::try_from(c).ok())
-                .unwrap_or(0)
+            match conn.query_row(&count_sql, [], |r| r.get::<_, i64>(0)) {
+                Ok(c) => u64::try_from(c).unwrap_or(0),
+                Err(e) if is_sqlite_interrupted(&e) => {
+                    return Err("SQLite inspect interrupted".to_string());
+                }
+                Err(_) => 0,
+            }
         };
 
         tables.push(SqliteTableMeta {
@@ -486,15 +501,19 @@ where
     };
 
     let count_sql = format!("SELECT COUNT(*) FROM {quoted_table}{where_clause}");
-    let total_rows: u64 = if let Some(ft) = filter {
+    let count_res = if let Some(ft) = filter {
         let pat = escape_like_pattern(ft);
         conn.query_row(&count_sql, [pat], |r| r.get::<_, i64>(0))
     } else {
         conn.query_row(&count_sql, [], |r| r.get::<_, i64>(0))
-    }
-    .ok()
-    .and_then(|c| u64::try_from(c).ok())
-    .unwrap_or(0);
+    };
+    let total_rows: u64 = match count_res {
+        Ok(c) => u64::try_from(c).unwrap_or(0),
+        Err(e) if is_sqlite_interrupted(&e) => {
+            return Err("SQLite query interrupted".to_string());
+        }
+        Err(_) => 0,
+    };
 
     let select_sql = format!(
         "SELECT * FROM {quoted_table}{where_clause}{order_clause} LIMIT {safe_limit} OFFSET {safe_offset}"
@@ -565,12 +584,17 @@ pub fn validate_readonly_sql(sql: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("SQL statement cannot be empty".to_string());
     }
+    if trimmed.len() > 256 * 1024 {
+        return Err("SQL statement is too large (> 256 KB)".to_string());
+    }
 
-    // 扫描字符串/标识符引号之外的分号：仅允许单个末尾分号（其后只可跟空白或注释），防止堆叠语句
+    // 扫描字符串/标识符引号（含 SQLite 方括号 `[...]` 与反引号 `` `...` ``）之外的分号：仅允许单个末尾分号
     let bytes = trimmed.as_bytes();
     let mut i = 0;
     let mut in_single = false;
     let mut in_double = false;
+    let mut in_bracket = false;
+    let mut in_backtick = false;
     let mut in_line_comment = false;
     let mut in_block_comment = false;
     let mut seen_semicolon = false;
@@ -614,6 +638,24 @@ pub fn validate_readonly_sql(sql: &str) -> Result<String, String> {
             i += 1;
             continue;
         }
+        if in_bracket {
+            if b == b']' {
+                in_bracket = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_backtick {
+            if b == b'`' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'`' {
+                    i += 2;
+                    continue;
+                }
+                in_backtick = false;
+            }
+            i += 1;
+            continue;
+        }
         if b == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
             in_line_comment = true;
             i += 2;
@@ -635,6 +677,10 @@ pub fn validate_readonly_sql(sql: &str) -> Result<String, String> {
             in_single = true;
         } else if b == b'"' {
             in_double = true;
+        } else if b == b'[' {
+            in_bracket = true;
+        } else if b == b'`' {
+            in_backtick = true;
         } else if b == b';' {
             seen_semicolon = true;
         }
@@ -1575,6 +1621,24 @@ mod tests {
         assert!(validate_readonly_sql("SELECT 1; -- trailing comment").is_ok());
         assert!(validate_readonly_sql("SELECT 1; /* block */").is_ok());
         assert!(validate_readonly_sql("SELECT 1; /* ok */ SELECT 2").is_err());
+        assert!(validate_readonly_sql("SELECT [a;b] FROM `t;1`;").is_ok());
+        assert!(validate_readonly_sql(&format!("SELECT '{}'", "a".repeat(260 * 1024))).is_err());
+
+        // escape_like_pattern 正确转义 LIKE 通配符与反斜杠
+        assert_eq!(escape_like_pattern(r"a%b_c\d"), r"%a\%b\_c\\d%");
+
+        // 多字节 UTF-8 截断必须落在合法字符边界
+        let mut big_utf8 = String::new();
+        while big_utf8.len() <= MAX_CELL_TEXT_BYTES + 10 {
+            big_utf8.push('汉');
+        }
+        match convert_value_ref(ValueRef::Text(big_utf8.as_bytes())) {
+            SqliteCellValue::Text { text, truncated } => {
+                assert!(truncated);
+                assert!(text.len() <= MAX_CELL_TEXT_BYTES);
+            }
+            _ => panic!("expected truncated text cell"),
+        }
 
         // Proto3 空字符串键（省略 field 1）且 field 2 为 bool=true
         let pb = [0x0Au8, 0x04, 0x12, 0x02, 0x08, 0x01];

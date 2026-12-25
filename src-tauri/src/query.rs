@@ -113,8 +113,10 @@ impl Matcher {
                 if *exact {
                     if case_sensitive {
                         target == value
-                    } else {
+                    } else if target.is_ascii() && value.is_ascii() {
                         target.eq_ignore_ascii_case(value)
+                    } else {
+                        target.to_lowercase() == *value_lower
                     }
                 } else if case_sensitive {
                     target.contains(value.as_str())
@@ -353,8 +355,12 @@ fn read_regex_literal(chars: &[char], start: usize) -> Option<(String, usize)> {
 fn read_term(chars: &[char], start: usize) -> Result<(Token, usize), String> {
     let mut i = start;
     let mut negated = false;
-    // 仅当 `-` 紧接非空白字符时视为取反前缀，避免孤立连字符误触发取反
-    if chars[i] == '-' && i + 1 < chars.len() && !chars[i + 1].is_whitespace() {
+    // 仅当 `-` 紧接非空白且非语法分隔符字符时视为取反前缀，避免孤立连字符误触发取反
+    if chars[i] == '-'
+        && i + 1 < chars.len()
+        && !chars[i + 1].is_whitespace()
+        && !matches!(chars[i + 1], '(' | ')' | '&' | '|')
+    {
         negated = true;
         i += 1;
     }
@@ -540,6 +546,10 @@ impl Parser {
                 value,
                 has_colon_key,
             }) => {
+                // 输入半截 `-tag:` 时直接视为恒真，避免被包成 `Not(True)` 导致日志列表闪空
+                if has_colon_key && value.is_empty() {
+                    return Ok(Expr::True);
+                }
                 let expr = self.build_term(key, value, has_colon_key)?;
                 Ok(if negated {
                     Expr::Not(Box::new(expr))
@@ -1174,5 +1184,20 @@ mod tests {
         let q_dot = compile_query(r"tag~:^com\.demo$", false).unwrap();
         assert!(q_dot.matches(&e_digits, &aliases, 0));
         assert!(!q_dot.matches(&e_letters, &aliases, 0));
+    }
+
+    #[test]
+    fn test_unicode_exact_and_incomplete_negated_terms() {
+        let aliases = PackageAliasMap::new();
+        let e = sample_entry("Übung", "com.demo", LogLevel::Info, "hello - world");
+
+        let q_uni = compile_query("tag=:übung", false).unwrap();
+        assert!(q_uni.matches(&e, &aliases, 0));
+
+        let q_incomplete_neg = compile_query("-tag:", false).unwrap();
+        assert!(q_incomplete_neg.matches(&e, &aliases, 0));
+
+        let q_bare_dash_paren = compile_query("(-)", false).unwrap();
+        assert!(q_bare_dash_paren.matches(&e, &aliases, 0));
     }
 }

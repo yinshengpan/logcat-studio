@@ -22,9 +22,9 @@ const INDEX_READ_BUF_BYTES: usize = 256 * 1024;
 /// 流式建索引单行字节上限（1 MiB），防止 2 GiB 无换行二进制文件触发 OOM。
 const MAX_MAPPING_LINE_BYTES: usize = 1024 * 1024;
 
-/// 匹配 Java/Kotlin 标准堆栈帧行（如 `\tat a.a.b(SourceFile:2)`）的正则，捕获缩进前缀、类名、方法名、括号内位置及行尾后缀。
+/// 匹配 Java/Kotlin 标准堆栈帧行（如 `\tat a.a.b(SourceFile:2)`）的正则，捕获缩进前缀、类名、方法名（含 Kotlin value class 的 `-`）、括号内位置及行尾后缀。
 static FRAME_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(\s*at\s+)([\w.$]+)\.([\w$<>]+)\(([^)]*)\)(.*)$").expect("valid frame regex")
+    Regex::new(r"^(\s*at\s+)([\w.$]+)\.([\w$<>\-]+)\(([^)]*)\)(.*)$").expect("valid frame regex")
 });
 
 /// 匹配全限定类名（至少包含一个点号分隔符）的正则，用于在非堆栈行中替换残留的混淆类名。
@@ -261,6 +261,10 @@ impl Mapping {
         // 2. 若未命中行号区间（或堆栈本身无行号），回退到无行号限定的通用方法映射
         if picked.is_empty() {
             picked = methods.iter().filter(|m| m.start.is_none()).collect();
+            // 当原始堆栈无行号且存在多个同名无行号重载时，仅保留首条候选，避免将歧义重载误展开成虚假内联栈
+            if line_no.is_none() && picked.len() > 1 {
+                picked.truncate(1);
+            }
         }
         if picked.is_empty() {
             if let Some(first) = methods.first() {
@@ -906,5 +910,22 @@ com.example.KotlinScreen -> x.a:
         let out_idx = idx.retrace_checked("\tat x.a.a(SourceFile:1)").unwrap();
         let _ = std::fs::remove_file(&tmp);
         assert!(out_idx.contains("KotlinScreen.kt:10"), "got: {out_idx}");
+    }
+
+    #[test]
+    fn test_kotlin_value_class_dash_method_and_ambiguous_no_line() {
+        const MAP: &str = "\
+com.example.Box -> x.b:
+    void getValue-d1pmJ48() -> a-impl
+    void overloadOne() -> ov
+    void overloadTwo() -> ov
+";
+        let mem = parse_mapping(MAP);
+        let out_dash = mem.retrace_checked("\tat x.b.a-impl(SourceFile:5)").unwrap();
+        assert!(out_dash.contains("com.example.Box.getValue-d1pmJ48"), "got: {out_dash}");
+
+        // 无行号且存在多个同名无行号重载时，不应展开成伪内联多层栈帧
+        let out_amb = mem.retrace_checked("\tat x.b.ov(Unknown Source)").unwrap();
+        assert_eq!(out_amb.lines().count(), 1, "got: {out_amb}");
     }
 }

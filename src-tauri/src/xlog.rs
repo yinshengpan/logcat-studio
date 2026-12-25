@@ -49,8 +49,10 @@ impl XlogJobRegistry {
         }
     }
 
-    fn remove(&self, job_id: &str) {
-        if let Ok(mut map) = self.0.lock() {
+    fn remove(&self, job_id: &str, flag: &Arc<AtomicBool>) {
+        if let Ok(mut map) = self.0.lock()
+            && map.get(job_id).is_some_and(|existing| Arc::ptr_eq(existing, flag))
+        {
             map.remove(job_id);
         }
     }
@@ -535,53 +537,98 @@ pub fn decode_xlog_bytes(buf: &[u8], secret_key: Option<&SecretKey>) -> Result<V
     decode_xlog_bytes_cancellable(buf, secret_key, None).map(|d| d.bytes)
 }
 
-/// 嗅探样本（上限 128 KB）内所有合法 Xlog 块是否包含任一需要私钥解密的加密块。
-/// 同时校验块尾 `MAGIC_END`（当完整块位于样本内时），避免随机字节或“前明文同步块 + 后加密异步块”误判。
+/// 嗅探文件内合法 Xlog 块是否包含任一需要私钥解密的加密块。
+/// 同时校验块尾 `MAGIC_END` 并在初始明文同步块超过 128 KB 时向后 seek 继续探测（上限 64 个块），
+/// 避免随机字节误报或“前大段明文块 + 后加密块”漏判。
 fn detect_requires_key(path: &Path) -> bool {
+    const SAMPLE_LEN: usize = 128 * 1024;
+    const MAX_BLOCKS_TO_SCAN: usize = 64;
     let Ok(mut file) = File::open(path) else {
         return false;
     };
-    let mut sample = vec![0u8; 128 * 1024];
-    let Ok(n) = file.read(&mut sample) else {
-        return false;
-    };
-    sample.truncate(n);
-    if n < 14 {
+    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if file_len < 14 {
         return false;
     }
-    let mut i = 0usize;
-    while i < n {
-        let magic = sample[i];
-        let Some(header_len) = header_len_for_magic(magic) else {
-            i += 1;
-            continue;
-        };
-        if i + header_len + 1 > n {
-            break;
+    let mut sample = vec![0u8; SAMPLE_LEN];
+    let mut file_off: u64 = 0;
+    let mut blocks_seen: usize = 0;
+
+    while file_off < file_len && blocks_seen < MAX_BLOCKS_TO_SCAN {
+        if file.seek(SeekFrom::Start(file_off)).is_err() {
+            return false;
         }
-        if sample[i + 3] <= 23 && sample[i + 4] <= 23 {
-            let len = u32::from_le_bytes([
-                sample[i + 5],
-                sample[i + 6],
-                sample[i + 7],
-                sample[i + 8],
-            ]) as usize;
-            if len > 0 && len <= MAX_BLOCK_COMPRESSED_BYTES {
-                let end_pos = i.saturating_add(header_len).saturating_add(len);
-                let end_ok = end_pos >= n || sample[end_pos] == MAGIC_END;
-                if end_ok {
-                    if matches!(magic, MAGIC_COMPRESS_START2 | MAGIC_ASYNC_ZSTD_START) {
-                        return true;
+        let Ok(n) = file.read(&mut sample) else {
+            return false;
+        };
+        if n < 14 {
+            return false;
+        }
+        let mut i = 0usize;
+        let mut at_block_boundary = true;
+        let mut jumped = false;
+        while i < n && blocks_seen < MAX_BLOCKS_TO_SCAN {
+            let magic = sample[i];
+            let Some(header_len) = header_len_for_magic(magic) else {
+                at_block_boundary = false;
+                i += 1;
+                continue;
+            };
+            if i + header_len + 1 > n {
+                break;
+            }
+            if sample[i + 3] <= 23 && sample[i + 4] <= 23 {
+                let len = u32::from_le_bytes([
+                    sample[i + 5],
+                    sample[i + 6],
+                    sample[i + 7],
+                    sample[i + 8],
+                ]) as usize;
+                if len > 0 && len <= MAX_BLOCK_COMPRESSED_BYTES {
+                    let end_pos_u64 = file_off
+                        .saturating_add(i as u64)
+                        .saturating_add(header_len as u64)
+                        .saturating_add(len as u64);
+                    if end_pos_u64 >= file_len {
+                        // 文件被截断或仍在写入中：位于合法块边界且为加密魔数时仍按需要私钥处理
+                        if at_block_boundary
+                            && matches!(magic, MAGIC_COMPRESS_START2 | MAGIC_ASYNC_ZSTD_START)
+                        {
+                            return true;
+                        }
+                    } else {
+                        let end_ok = if end_pos_u64 < file_off + n as u64 {
+                            sample[(end_pos_u64 - file_off) as usize] == MAGIC_END
+                        } else {
+                            let mut b = [0u8; 1];
+                            file.seek(SeekFrom::Start(end_pos_u64)).is_ok()
+                                && file.read_exact(&mut b).is_ok()
+                                && b[0] == MAGIC_END
+                        };
+                        if end_ok {
+                            blocks_seen += 1;
+                            if matches!(magic, MAGIC_COMPRESS_START2 | MAGIC_ASYNC_ZSTD_START) {
+                                return true;
+                            }
+                            let next_off = end_pos_u64.saturating_add(1);
+                            if next_off < file_off + n as u64 {
+                                i = (next_off - file_off) as usize;
+                                at_block_boundary = true;
+                                continue;
+                            }
+                            file_off = next_off;
+                            jumped = true;
+                            break;
+                        }
                     }
-                    if end_pos < n {
-                        i = end_pos + 1;
-                        continue;
-                    }
-                    break;
                 }
             }
+            at_block_boundary = false;
+            i += 1;
         }
-        i += 1;
+        if !jumped {
+            break;
+        }
     }
     false
 }
@@ -1026,8 +1073,8 @@ pub async fn decode_xlog_files(
     })
     .await;
 
-    // 无论后台任务成功、返回业务错误还是 panic，均可靠移除 job_id 防止注册表泄漏
-    state.remove(&clean_job_id);
+    // 仅当注册表内仍是本次任务持有的令牌时才移除，防止同 job_id 并发覆盖后误删新任务取消令牌
+    state.remove(&clean_job_id, &cancel_flag);
     join_res.map_err(|e| format!("Decode task failed: {e}"))?
 }
 
@@ -1082,6 +1129,9 @@ fn normalize_reveal_path(raw: &str) -> String {
 #[tauri::command]
 pub async fn reveal_in_file_manager(app: AppHandle, path: String) -> Result<(), String> {
     let normalized = normalize_reveal_path(&path);
+    if normalized.is_empty() {
+        return Err("Path cannot be empty".to_string());
+    }
     tokio::task::spawn_blocking(move || {
         app.opener()
             .reveal_item_in_dir(&normalized)
@@ -1460,6 +1510,39 @@ mod tests {
         let plain_only = wrap_block(MAGIC_NO_COMPRESS_START1, 1, &[0u8; 64], b"plain only\n");
         fs::write(&tmp, &plain_only).unwrap();
         assert!(!detect_requires_key(&tmp));
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn test_registry_remove_checks_token_identity() {
+        let reg = XlogJobRegistry::default();
+        let old_flag = reg.register("job-1");
+        let new_flag = reg.register("job-1");
+        reg.remove("job-1", &old_flag);
+        reg.cancel("job-1");
+        assert!(!old_flag.load(Ordering::Relaxed));
+        assert!(new_flag.load(Ordering::Relaxed));
+        reg.remove("job-1", &new_flag);
+    }
+
+    #[test]
+    fn test_detect_requires_key_after_large_plain_block() {
+        let tmp = std::env::temp_dir().join(format!(
+            "logcat_studio_xlog_large_plain_{}.xlog",
+            std::process::id()
+        ));
+        let big_plain = vec![b'A'; 140 * 1024];
+        let mut mixed = wrap_block(MAGIC_NO_COMPRESS_START1, 1, &[0u8; 64], &big_plain);
+        mixed.extend_from_slice(&wrap_block(MAGIC_COMPRESS_START2, 2, &[0u8; 64], b"12345678"));
+        fs::write(&tmp, &mixed).unwrap();
+        assert!(detect_requires_key(&tmp));
+
+        // 截断的加密块（缺失末尾 MAGIC_END）仍应判定为需要私钥
+        let mut truncated = wrap_block(MAGIC_COMPRESS_START2, 1, &[0u8; 64], b"12345678");
+        truncated.pop();
+        fs::write(&tmp, &truncated).unwrap();
+        assert!(detect_requires_key(&tmp));
+
         let _ = fs::remove_file(&tmp);
     }
 }

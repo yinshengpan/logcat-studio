@@ -101,6 +101,7 @@ impl<'a> StringPool<'a> {
             return None;
         }
         if self.is_utf8 {
+            const MAX_LABEL_BYTES: usize = 4096;
             // UTF-8 字符串池条目依次包含：UTF-16 字符长度（1~2B）、UTF-8 字节长度（1~2B）、正文与 `\0`
             let b0 = *self.data.get(pos)?;
             pos += 1;
@@ -116,10 +117,14 @@ impl<'a> StringPool<'a> {
             } else {
                 l0
             };
+            if byte_len > MAX_LABEL_BYTES {
+                return None;
+            }
             let end = pos.checked_add(byte_len)?;
             let slice = self.data.get(pos..end)?;
             Some(String::from_utf8_lossy(slice).into_owned())
         } else {
+            const MAX_LABEL_UNITS: usize = 2048;
             // UTF-16LE 字符串池条目包含：UTF-16 码元长度（2~4B）、正文与 `\0\0`
             let u0 = read_u16(self.data, pos)? as usize;
             pos += 2;
@@ -130,6 +135,9 @@ impl<'a> StringPool<'a> {
             } else {
                 u0
             };
+            if unit_len > MAX_LABEL_UNITS {
+                return None;
+            }
             let byte_len = unit_len.checked_mul(2)?;
             let end = pos.checked_add(byte_len)?;
             let slice = self.data.get(pos..end)?;
@@ -327,7 +335,12 @@ fn score_arsc_config(config: &[u8], prefer_zh: bool) -> i32 {
 }
 
 /// 解析单个 `ResTable_type` chunk 中 `entry_idx` 对应的 `(data_type, data)`。
-fn lookup_type_entry(chunk: &[u8], header_size: usize, entry_idx: usize) -> Option<(u8, u32)> {
+fn lookup_type_entry(
+    chunk: &[u8],
+    header_size: usize,
+    entry_idx: usize,
+    steps_budget: &mut usize,
+) -> Option<(u8, u32)> {
     if chunk.len() < 20 {
         return None;
     }
@@ -341,6 +354,10 @@ fn lookup_type_entry(chunk: &[u8], header_size: usize, entry_idx: usize) -> Opti
     let rel_entry_off = if (flags & TYPE_FLAG_SPARSE) != 0 {
         let mut found: Option<usize> = None;
         for i in 0..entry_count {
+            if *steps_budget == 0 {
+                return None;
+            }
+            *steps_budget = steps_budget.saturating_sub(1);
             let pos = header_size.checked_add(i.checked_mul(4)?)?;
             if pos + 4 > chunk.len() {
                 break;
@@ -520,7 +537,8 @@ fn resolve_arsc_with_index(
             }
             if ct == RES_TABLE_TYPE_TYPE && hs >= 24 && pkg_chunk.get(off + 8) == Some(&target_type_id) {
                 let type_chunk = &pkg_chunk[off..end];
-                if let Some((data_type, data)) = lookup_type_entry(type_chunk, hs, target_entry_idx)
+                if let Some((data_type, data)) =
+                    lookup_type_entry(type_chunk, hs, target_entry_idx, steps_budget)
                     && (data_type == TYPE_STRING || (data_type == TYPE_REFERENCE && data != 0))
                 {
                     let cfg = type_chunk.get(20..hs).unwrap_or(&[]);
