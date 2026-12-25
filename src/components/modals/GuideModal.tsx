@@ -259,6 +259,15 @@ export const GuideModal: React.FC<GuideModalProps> = ({
   const handleBodyScroll = () => {
     const container = bodyRef.current;
     if (!container) return;
+    // 滚动触底时直接高亮最后一项（防止末尾分节高度小于视口导致无法跨过顶部阈值）
+    if (
+      container.scrollTop + container.clientHeight >= container.scrollHeight - 4 &&
+      tocItems.length > 0
+    ) {
+      const lastId = tocItems[tocItems.length - 1].id;
+      setActiveToc((prev) => (prev === lastId ? prev : lastId));
+      return;
+    }
     const threshold = container.getBoundingClientRect().top + 48;
     let current: TocSectionId = "connect";
     for (const item of tocItems) {

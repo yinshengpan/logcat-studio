@@ -15,12 +15,11 @@ import {
   formatMissingChunkIndices,
   hasUnclosedJsonStart,
   levelShort,
-  matchesFoldRules,
   padOrTruncate,
   parseChunkHeader,
   sanitizeDownloadFilename,
 } from "./formatters";
-import { FoldRule, LogEntry, STANDARD_FORMATTING } from "../types";
+import { LogEntry, STANDARD_FORMATTING } from "../types";
 
 /** 构造测试用标准 LogEntry 对象的工厂辅助函数 */
 function entry(over: Partial<LogEntry> = {}): LogEntry {
@@ -172,31 +171,6 @@ describe("formatters", () => {
     expect(sanitizeDownloadFilename("CON.txt")).toBe("_CON.txt");
     expect(sanitizeDownloadFilename("nul")).toBe("_nul");
     expect(sanitizeDownloadFilename("...")).toBe("device_file");
-  });
-});
-
-// 测试日志折叠规则匹配逻辑
-describe("matchesFoldRules", () => {
-  const rule = (over: Partial<FoldRule>): FoldRule => ({
-    id: "r",
-    kind: "tag",
-    pattern: "",
-    enabled: true,
-    ...over,
-  });
-
-  // 意图：验证精确 Tag（大小写不敏感）、正文子串包含与正则表达式三类规则均可正确命中
-  it("matches by tag, substring and regex", () => {
-    expect(matchesFoldRules(entry(), [rule({ pattern: "net" })])).toBe("Tag: net");
-    expect(matchesFoldRules(entry(), [rule({ kind: "message_contains", pattern: "ELL" })])).toBe("Contains: ELL");
-    expect(matchesFoldRules(entry(), [rule({ kind: "regex", pattern: "^he.+o$" })])).toBe("Regex: ^he.+o$");
-  });
-
-  // 意图：验证未启用规则、空白模式以及非法正则表达式会被安全忽略而不抛出异常
-  it("ignores disabled rules, empty patterns and invalid regex", () => {
-    expect(matchesFoldRules(entry(), [rule({ pattern: "Net", enabled: false })])).toBeNull();
-    expect(matchesFoldRules(entry(), [rule({ pattern: "  " })])).toBeNull();
-    expect(matchesFoldRules(entry(), [rule({ kind: "regex", pattern: "(" })])).toBeNull();
   });
 });
 

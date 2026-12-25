@@ -1,8 +1,10 @@
 //! 日志文件导入与导出模块，支持 Android Studio 兼容的 `.logcat` JSON 格式以及纯文本日志格式。
 
 use crate::models::{DeviceInfo, EntryType, LogEntry, LogLevel};
-use crate::parser::{detect_crash_and_stack, parse_epoch_header, LogcatStreamAssembler};
-use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+use crate::parser::{
+    detect_crash_and_stack, local_naive_to_timestamp, parse_epoch_header, LogcatStreamAssembler,
+};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -100,7 +102,53 @@ pub struct LogcatFileTimestamp {
     pub nanos: u32,
 }
 
-/// 将日志条目切片导出为 Android Studio 兼容的 `.logcat` JSON 文件。
+/// 借用版 `.logcat` 导出载荷，流式序列化至磁盘，避免 256 MB 级导出全量克隆 `message`/`tag`。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportLogcatDocument<'a> {
+    metadata: Option<ExportLogcatMetadata<'a>>,
+    logcat_messages: Vec<ExportLogcatMessage<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportLogcatMetadata<'a> {
+    device: Option<ExportLogcatDevice<'a>>,
+    filter: Option<&'a str>,
+    project_application_ids: &'a [String],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportLogcatDevice<'a> {
+    model: &'a str,
+    serial: &'a str,
+    release: &'a str,
+    sdk: Option<u32>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportLogcatMessage<'a> {
+    header: ExportLogcatHeader<'a>,
+    message: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportLogcatHeader<'a> {
+    log_level: &'a str,
+    pid: u32,
+    tid: u32,
+    uid: Option<u32>,
+    application_id: Option<&'a str>,
+    package_name: Option<&'a str>,
+    process_name: Option<&'a str>,
+    tag: &'a str,
+    timestamp: LogcatFileTimestamp,
+}
+
+/// 将日志条目切片流式导出为 Android Studio 兼容的 `.logcat` JSON 文件。
 /// 参数 `path` 为目标文件路径，`device` 为可选设备元信息，`filter` 为当前查询表达式，`project_ids` 为工程包名，`entries` 为待导出日志引用列表。
 /// 返回成功写入的日志条数；注意点：会自动过滤掉进程启停横幅和系统提示条目，仅保留真实 `EntryType::Log`。
 pub fn export_logcat_json(
@@ -110,72 +158,67 @@ pub fn export_logcat_json(
     project_ids: Vec<String>,
     entries: &[&LogEntry],
 ) -> Result<usize, String> {
-    let doc = LogcatFileDocument {
-        metadata: Some(LogcatFileMetadata {
-            device: device.map(|d| LogcatFileDevice {
-                model: d.model.clone(),
-                serial: d.serial.clone(),
-                release: d.android_version.clone(),
+    use std::io::{BufWriter, Write};
+    let messages: Vec<ExportLogcatMessage<'_>> = entries
+        .iter()
+        // 仅导出真实日志条目，避免将进程分隔横幅等 UI 辅助行写入标准 .logcat 文件
+        .filter(|e| e.entry_type == EntryType::Log)
+        .map(|e| ExportLogcatMessage {
+            header: ExportLogcatHeader {
+                log_level: e.level.as_logcat_json_str(),
+                pid: e.pid,
+                tid: e.tid,
+                uid: e.uid,
+                application_id: (!e.package_name.is_empty()).then_some(e.package_name.as_str()),
+                package_name: (!e.package_name.is_empty()).then_some(e.package_name.as_str()),
+                process_name: (!e.process_name.is_empty()).then_some(e.process_name.as_str()),
+                tag: e.tag.as_str(),
+                timestamp: LogcatFileTimestamp {
+                    seconds: e.timestamp_sec,
+                    nanos: e.timestamp_nanos,
+                },
+            },
+            message: e.message.as_str(),
+        })
+        .collect();
+    let count = messages.len();
+    let doc = ExportLogcatDocument {
+        metadata: Some(ExportLogcatMetadata {
+            device: device.map(|d| ExportLogcatDevice {
+                model: d.model.as_str(),
+                serial: d.serial.as_str(),
+                release: d.android_version.as_str(),
                 sdk: d.api_level,
             }),
-            filter: Some(filter.to_string()),
-            project_application_ids: project_ids,
+            filter: Some(filter),
+            project_application_ids: &project_ids,
         }),
-        logcat_messages: entries
-            .iter()
-            // 仅导出真实日志条目，避免将进程分隔横幅等 UI 辅助行写入标准 .logcat 文件
-            .filter(|e| e.entry_type == EntryType::Log)
-            .map(|e| LogcatFileMessage {
-                header: LogcatFileHeader {
-                    log_level: e.level.as_logcat_json_str().to_string(),
-                    pid: e.pid,
-                    tid: e.tid,
-                    uid: e.uid,
-                    application_id: if e.package_name.is_empty() {
-                        None
-                    } else {
-                        Some(e.package_name.clone())
-                    },
-                    package_name: if e.package_name.is_empty() {
-                        None
-                    } else {
-                        Some(e.package_name.clone())
-                    },
-                    process_name: if e.process_name.is_empty() {
-                        None
-                    } else {
-                        Some(e.process_name.clone())
-                    },
-                    tag: e.tag.clone(),
-                    timestamp: LogcatFileTimestamp {
-                        seconds: e.timestamp_sec,
-                        nanos: e.timestamp_nanos,
-                    },
-                },
-                message: e.message.clone(),
-            })
-            .collect(),
+        logcat_messages: messages,
     };
-    let count = doc.logcat_messages.len();
-    let json = serde_json::to_string_pretty(&doc)
+    let file = std::fs::File::create(path).map_err(|e| format!("Failed to create file: {e}"))?;
+    let mut writer = BufWriter::with_capacity(64 * 1024, file);
+    serde_json::to_writer_pretty(&mut writer, &doc)
         .map_err(|e| format!("Failed to serialize .logcat JSON: {e}"))?;
-    std::fs::write(path, json).map_err(|e| format!("Failed to write file: {e}"))?;
+    writer
+        .flush()
+        .map_err(|e| format!("Failed to flush .logcat JSON: {e}"))?;
     Ok(count)
 }
 
 /// 最大允许导入的单个离线日志文件体积（256 MB），防止误选超大文件导致 OOM。
 const MAX_IMPORT_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
-/// 将日志条目导出为人类可读的纯文本 `.txt` / `.log` 文件。
+/// 将日志条目流式导出为人类可读的纯文本 `.txt` / `.log` 文件。
 /// 参数 `path` 为输出路径，`entries` 为待导出条目切片；返回导出的总行数（含进程启停和系统提示行）。
 pub fn export_plain_text(path: &Path, entries: &[&LogEntry]) -> Result<usize, String> {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(entries.len().saturating_mul(120));
+    use std::io::{BufWriter, Write};
+    let file = std::fs::File::create(path).map_err(|e| format!("Failed to create text file: {e}"))?;
+    let mut writer = BufWriter::with_capacity(64 * 1024, file);
     for e in entries {
         let ts = format_epoch_local(e.timestamp_sec, e.timestamp_nanos);
-        match e.entry_type {
+        let write_res = match e.entry_type {
             EntryType::ProcessStarted | EntryType::ProcessEnded | EntryType::SystemNotice => {
-                let _ = writeln!(out, "{ts}  {}", e.message);
+                writeln!(writer, "{ts}  {}", e.message)
             }
             EntryType::Log => {
                 let pkg = if e.package_name.is_empty() {
@@ -188,8 +231,8 @@ pub fn export_plain_text(path: &Path, entries: &[&LogEntry]) -> Result<usize, St
                 } else {
                     e.tag.trim()
                 };
-                let _ = writeln!(
-                    out,
+                writeln!(
+                    writer,
                     "{ts}  {}-{}  {}  {}  {}  {}",
                     e.pid,
                     e.tid,
@@ -197,11 +240,14 @@ pub fn export_plain_text(path: &Path, entries: &[&LogEntry]) -> Result<usize, St
                     pkg,
                     e.level.short_letter(),
                     e.message
-                );
+                )
             }
-        }
+        };
+        write_res.map_err(|err| format!("Failed to write text file: {err}"))?;
     }
-    std::fs::write(path, out).map_err(|e| format!("Failed to write text file: {e}"))?;
+    writer
+        .flush()
+        .map_err(|e| format!("Failed to flush text file: {e}"))?;
     Ok(entries.len())
 }
 
@@ -298,7 +344,7 @@ fn parse_local_datetime(year_opt: Option<&str>, mm_dd: &str, hms_frac: &str) -> 
     let day: u32 = dd_s.parse().ok()?;
     let now = Local::now();
     let explicit_year = year_opt.is_some();
-    let year: i32 = match year_opt {
+    let mut year: i32 = match year_opt {
         Some(y) => y.parse().ok()?,
         None => now.year(),
     };
@@ -320,29 +366,28 @@ fn parse_local_datetime(year_opt: Option<&str>, mm_dd: &str, hms_frac: &str) -> 
         padded.push('0');
     }
     let nanos: u32 = padded.parse().unwrap_or(0);
-    let mut date = NaiveDate::from_ymd_opt(year, month, day)?;
+    let mut date = match NaiveDate::from_ymd_opt(year, month, day) {
+        Some(d) => d,
+        // 非闰年导入上一年闰日 `02-29` 无年份日志时回退至 `year - 1`
+        None if !explicit_year && month == 2 && day == 29 => {
+            year -= 1;
+            NaiveDate::from_ymd_opt(year, month, day)?
+        }
+        None => return None,
+    };
+    let time = NaiveTime::from_hms_nano_opt(hour, min, sec, nanos)?;
     // 未携带年份时做跨年回退：若组合时间超前当前时间 >1 天（常见于 1 月导入去年 12 月日志），回退一年
     if !explicit_year {
-        let time = NaiveTime::from_hms_nano_opt(hour, min, sec, nanos)?;
         let candidate = NaiveDateTime::new(date, time);
-        let cand_ts = Local
-            .from_local_datetime(&candidate)
-            .earliest()
-            .map(|dt| dt.timestamp())
-            .unwrap_or_else(|| candidate.and_utc().timestamp());
+        let cand_ts = local_naive_to_timestamp(candidate);
         if cand_ts > now.timestamp() + 86_400
             && let Some(prev_year_date) = NaiveDate::from_ymd_opt(year - 1, month, day)
         {
             date = prev_year_date;
         }
     }
-    let time = NaiveTime::from_hms_nano_opt(hour, min, sec, nanos)?;
     let ndt = NaiveDateTime::new(date, time);
-    let ts = Local
-        .from_local_datetime(&ndt)
-        .earliest()
-        .map(|dt| dt.timestamp())
-        .unwrap_or_else(|| ndt.and_utc().timestamp());
+    let ts = local_naive_to_timestamp(ndt);
     Some((ts, nanos))
 }
 

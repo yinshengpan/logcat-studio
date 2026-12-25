@@ -6,6 +6,16 @@
 import { AutocompleteSuggestions, PackageAliases } from "../types";
 import { I18nMessages } from "../i18n";
 
+/**
+ * 对查询值做安全引号转义：若包含空白、括号、逻辑运算符、引号或反斜杠，则转义 `\` / `"` 并包裹双引号。
+ */
+export function quoteQueryValue(value: string): string {
+  if (!/[\s()&|"'\\]/.test(value)) {
+    return value;
+  }
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
 /** 查询语法高亮 Token 的分类枚举 */
 export type SyntaxTokenKind =
   | "whitespace"
@@ -307,7 +317,7 @@ export function computeAutocomplete(
         .filter((tag) => tag.toLowerCase().includes(valPrefix))
         .slice(0, 25)
         .map((tag) => ({
-          insertText: /\s/.test(tag) ? `"${tag}"` : tag,
+          insertText: quoteQueryValue(tag),
           label: tag,
           detail: t?.acLogTag || "Log tag",
           kind: "tag",

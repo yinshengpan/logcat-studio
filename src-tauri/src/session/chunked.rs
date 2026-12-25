@@ -314,6 +314,27 @@ pub async fn resolve_chunked_json(
             }
             Err(err)
         }
+        Ok(res) if !res.complete => {
+            // 实时流虽仍保有锚点，但前序分片可能已被环形淘汰，优先回退至更完整的暂停快照
+            let mut best = res;
+            let caches = state.snapshot_all_pane_caches().await;
+            for (_, cache_arc) in caches {
+                let snap_opt = cache_arc.lock().await.paused_snapshot.clone();
+                if let Some(snap) = snap_opt
+                    && snap.stream_key == stream_key
+                    && snap.get_by_id(entry_id).is_some()
+                    && let Ok(snap_res) = collect_chunked_from_snapshot(&snap, entry_id)
+                    && (snap_res.complete
+                        || snap_res.found_indices.len() > best.found_indices.len())
+                {
+                    best = snap_res;
+                    if best.complete {
+                        break;
+                    }
+                }
+            }
+            Ok(best)
+        }
         other => other,
     }
 }

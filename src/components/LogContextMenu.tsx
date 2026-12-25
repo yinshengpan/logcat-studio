@@ -8,7 +8,7 @@ import type { ProcessDebugAction } from "../api/tauri";
 import type { FoldRule, FormattingOptions, LogEntry, PackageAliases } from "../types";
 import type { I18nMessages } from "../i18n";
 import { formatLogEntryAsText, type ChunkHeaderInfo } from "../utils/formatters";
-import { setPackageFilterQuery } from "../utils/querySyntax";
+import { quoteQueryValue, setPackageFilterQuery } from "../utils/querySyntax";
 import { copyText } from "../utils/clipboard";
 import { getModalStackSize } from "../hooks/useFocusTrap";
 
@@ -257,7 +257,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
             tabIndex={-1}
             className="popup-item"
             onClick={() => {
-              const tagVal = /\s/.test(entry.tag) ? `"${entry.tag}"` : entry.tag;
+              const tagVal = quoteQueryValue(entry.tag);
               onUpdateQuery((q) => (q ? `${q.trim()} tag=:${tagVal}` : `tag=:${tagVal}`));
               closeAndRestoreFocus();
             }}
@@ -269,7 +269,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
             tabIndex={-1}
             className="popup-item"
             onClick={() => {
-              const tagVal = /\s/.test(entry.tag) ? `"${entry.tag}"` : entry.tag;
+              const tagVal = quoteQueryValue(entry.tag);
               onUpdateQuery((q) => (q ? `${q.trim()} -tag=:${tagVal}` : `-tag=:${tagVal}`));
               closeAndRestoreFocus();
             }}
@@ -313,7 +313,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
             tabIndex={-1}
             className="popup-item"
             onClick={() => {
-              const p = entry.packageName || entry.processName;
+              const p = quoteQueryValue(entry.packageName || entry.processName);
               onUpdateQuery((q) => (q ? `${q.trim()} -package:${p}` : `-package:${p}`));
               closeAndRestoreFocus();
             }}
@@ -529,8 +529,10 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
       <div
         role="menuitem"
         tabIndex={-1}
-        className="popup-item"
+        aria-disabled={!isLiveDeviceOnline}
+        className={`popup-item ${!isLiveDeviceOnline ? "disabled" : ""}`}
         onClick={() => {
+          if (!isLiveDeviceOnline) return;
           onClearView();
           closeAndRestoreFocus();
         }}

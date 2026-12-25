@@ -300,7 +300,7 @@ impl Mapping {
     fn source_file_for(
         &self,
         original_class: &str,
-        file_handle: &mut Option<File>,
+        _file_handle: &mut Option<File>,
     ) -> Result<String, String> {
         match &self.backend {
             MappingBackend::InMemory {
@@ -315,12 +315,8 @@ impl Mapping {
             }
             MappingBackend::Indexed(indexed) => {
                 if let Some(&idx) = indexed.by_original.get(original_class) {
-                    // 优先直接命中建索引阶段采集的 sourceFile，避免为单个文件名整类读取 32 MiB 方法区块
+                    // 建索引阶段已完整扫描类体注释，直接返回结果，避免无 sourceFile 的类反复重读磁盘
                     if let Some(file) = indexed.entries[idx].source_file.clone() {
-                        return Ok(file);
-                    }
-                    let cm = load_indexed_class(indexed, idx, file_handle)?;
-                    if let Some(file) = cm.source_file.clone() {
                         return Ok(file);
                     }
                 }
@@ -418,8 +414,8 @@ fn parse_class_body(original_class: &str, section_bytes: &[u8]) -> ClassMapping 
         if line.is_empty() {
             continue;
         }
-        if line.starts_with('#') {
-            if let Some(f) = extract_source_file(line) {
+        if line.trim_start().starts_with('#') {
+            if let Some(f) = extract_source_file(line.trim_start()) {
                 cm.source_file = Some(f);
             }
             continue;
@@ -528,10 +524,14 @@ pub fn index_mapping_file(path: &Path, max_bytes: u64) -> Result<Mapping, String
         }
 
         if !slice.is_empty() {
-            if slice[0] == b'#' {
+            let trimmed_start = slice
+                .iter()
+                .position(|b| !b.is_ascii_whitespace())
+                .map_or(&[][..], |idx| &slice[idx..]);
+            if trimmed_start.starts_with(b"#") {
                 if let Some(curr_idx) = active_class
                     && entries[curr_idx].source_file.is_none()
-                    && let Ok(comment) = std::str::from_utf8(slice)
+                    && let Ok(comment) = std::str::from_utf8(trimmed_start)
                     && let Some(sf) = extract_source_file(comment)
                 {
                     entries[curr_idx].source_file = Some(sf);
@@ -618,10 +618,10 @@ pub fn parse_mapping(text: &str) -> Mapping {
         if line.is_empty() {
             continue;
         }
-        if line.starts_with('#') {
-            // R8 会在类声明下方用 `# {"id":"sourceFile","fileName":"..."}` 附带真实源文件名
+        if line.trim_start().starts_with('#') {
+            // R8 会在类声明下方用 `# {"id":"sourceFile","fileName":"..."}`（通常带 4 空格缩进）附带真实源文件名
             if let Some((_, cm)) = current.as_mut()
-                && let Some(f) = extract_source_file(line)
+                && let Some(f) = extract_source_file(line.trim_start())
             {
                 cm.source_file = Some(f);
             }
@@ -884,5 +884,27 @@ untouched line";
         assert!(cache.get(1).is_some());
         assert!(cache.get(2).is_none());
         assert!(cache.get(3).is_some());
+    }
+
+    #[test]
+    fn test_indented_r8_source_file_comment_recognized() {
+        const INDENTED: &str = "\
+com.example.KotlinScreen -> x.a:
+    # {\"id\":\"sourceFile\",\"fileName\":\"KotlinScreen.kt\"}
+    1:1:void render():10:10 -> a
+";
+        let mem = parse_mapping(INDENTED);
+        let out_mem = mem.retrace_checked("\tat x.a.a(SourceFile:1)").unwrap();
+        assert!(out_mem.contains("KotlinScreen.kt:10"), "got: {out_mem}");
+
+        let tmp = std::env::temp_dir().join(format!(
+            "logcat_studio_retrace_indented_{}.txt",
+            std::process::id()
+        ));
+        std::fs::write(&tmp, INDENTED.as_bytes()).unwrap();
+        let idx = index_mapping_file(&tmp, 1024 * 1024).unwrap();
+        let out_idx = idx.retrace_checked("\tat x.a.a(SourceFile:1)").unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert!(out_idx.contains("KotlinScreen.kt:10"), "got: {out_idx}");
     }
 }

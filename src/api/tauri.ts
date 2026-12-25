@@ -50,6 +50,7 @@ export type AdbSource = "custom" | "system" | "bundled";
 export interface AdbStatusPayload {
   path: string | null;
   source: AdbSource | null;
+  streamsRestarted?: boolean;
 }
 
 /** `detect_scrcpy` 返回的本机 scrcpy 探测状态（未安装时 path 与 version 均为 null） */

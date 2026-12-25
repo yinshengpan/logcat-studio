@@ -55,7 +55,11 @@ fn decode_and_validate_png(data_url: &str) -> Result<Vec<u8>, String> {
 /// 将前端传入的 Base64 PNG（支持带或不带 `data:image/png;base64,` 前缀）写入指定 `.png` 文件路径。
 #[tauri::command]
 pub async fn save_base64_png(data_url: String, file_path: String) -> Result<(), String> {
-    let target = PathBuf::from(&file_path);
+    let trimmed = file_path.trim().to_string();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return Err("Invalid PNG save path".to_string());
+    }
+    let target = PathBuf::from(&trimmed);
     let is_png = target
         .extension()
         .and_then(|s| s.to_str())
@@ -344,7 +348,8 @@ fn parse_mvhd_duration_ms(payload: &[u8]) -> Option<u64> {
         }
         Some(
             ((duration as u128).saturating_mul(1000) / (timescale as u128))
-                .min(u64::MAX as u128) as u64,
+                .min(u64::MAX as u128)
+                .max(1) as u64,
         )
     } else {
         None
@@ -575,8 +580,8 @@ fn is_writable_dir(dir: &std::path::Path) -> bool {
     {
         Ok(file) => {
             drop(file);
-            let _ = std::fs::remove_file(&probe);
-            true
+            // 仅创建成功但无法删除的目录不视为可用，避免残留探针文件
+            std::fs::remove_file(&probe).is_ok()
         }
         Err(_) => false,
     }
@@ -620,6 +625,13 @@ pub(super) fn select_ascii_pull_temp_dir() -> PathBuf {
             select_ascii_pull_temp_dir_from(default_temp, &candidates)
         })
         .clone()
+}
+
+/// 异步版 `select_ascii_pull_temp_dir`：将首次磁盘探测移入阻塞线程池，避免占用 Tokio async worker。
+pub(super) async fn select_ascii_pull_temp_dir_async() -> PathBuf {
+    tokio::task::spawn_blocking(select_ascii_pull_temp_dir)
+        .await
+        .unwrap_or_else(|_| std::env::temp_dir())
 }
 
 /// 在应用退出时异步清理所有活跃录屏会话：发送 SIGINT、杀子进程、还原 `show_touches` 并删除临时 MP4。
@@ -913,16 +925,24 @@ pub async fn finish_screen_record(
     let mut session = session_arc.lock().await;
     finalize_device_recording(&adb, &serial, &mut session).await;
 
-    // 在弹出本地保存对话框前校验远端 MP4 非空，提前拦截 0 字节或启动后异常中断的空录屏
+    // 在弹出本地保存对话框前校验远端 MP4 非空，提前拦截 0 字节或启动后异常中断的空录屏；
+    // 仅在 ADB 命令明确返回（非超时/通信异常）且不含 `__REC_OK__` 时才判定空文件并删除，避免高负载刷盘误删有效录屏。
     let check_cmd = format!("test -s {} && echo __REC_OK__", session.remote_path);
-    let ok = crate::adb::run_adb_raw_timeout(
+    let check_res = crate::adb::run_adb_raw_timeout(
         &adb,
         &["-s", &serial, "shell", &check_cmd],
         Duration::from_secs(4),
         1024,
     )
-    .await
-    .is_ok_and(|(_, out, _, _)| String::from_utf8_lossy(&out).contains("__REC_OK__"));
+    .await;
+    let ok = match check_res {
+        Ok((_, out, _, _)) => String::from_utf8_lossy(&out).contains("__REC_OK__"),
+        Err(err) => {
+            return Err(format!(
+                "Unable to verify recorded file on device (remote file preserved): {err}"
+            ));
+        }
+    };
     if !ok {
         let remote_path = session.remote_path.clone();
         let output_tail = read_output_tail(&session.output_tail);
@@ -979,57 +999,16 @@ pub async fn stop_screen_record(
     finalize_device_recording(&adb, &serial, &mut session).await;
 
     let mut pull_res = if let Some(target) = target_opt {
-        match run_adb_capture_timeout(
+        super::adb_pull_file_with_ascii_fallback(
             &adb,
-            &["-s", &serial, "pull", &session.remote_path, target],
+            &serial,
+            &session.remote_path,
+            target,
             Duration::from_secs(60),
+            "logcat_studio_rec",
+            ".mp4",
         )
         .await
-        {
-            Ok(_) => Ok(()),
-            Err(first_err) => {
-                // 仅在 Windows 且目标路径包含非 ASCII 字符且非明显设备/超时错误时走纯 ASCII 临时目录兜底；
-                // 此处绝不能提前 `return`，以确保下方始终执行 `rm -f` 清理设备端临时 `.mp4`。
-                if !cfg!(target_os = "windows")
-                    || target.is_ascii()
-                    || !super::should_retry_ascii_temp_path(&first_err)
-                {
-                    Err(first_err)
-                } else {
-                    let tmp_file = select_ascii_pull_temp_dir().join(format!(
-                        "logcat_studio_rec_{}_{}_{}.mp4",
-                        std::process::id(),
-                        chrono::Utc::now().timestamp_millis(),
-                        super::next_temp_seq()
-                    ));
-                    let tmp_str = tmp_file.to_string_lossy().to_string();
-                    match run_adb_capture_timeout(
-                        &adb,
-                        &["-s", &serial, "pull", &session.remote_path, &tmp_str],
-                        Duration::from_secs(60),
-                    )
-                    .await
-                    {
-                        Ok(_) => {
-                            let dst = target.to_string();
-                            tokio::task::spawn_blocking(move || {
-                                let copy_res = std::fs::copy(&tmp_file, &dst)
-                                    .map(|_| ())
-                                    .map_err(|e| format!("Failed to save recording: {e}"));
-                                let _ = std::fs::remove_file(&tmp_file);
-                                copy_res
-                            })
-                            .await
-                            .map_err(|e| format!("Save recording task failed: {e}"))?
-                        }
-                        Err(retry_err) => {
-                            let _ = tokio::fs::remove_file(&tmp_file).await;
-                            Err(format!("{first_err} (ASCII fallback failed: {retry_err})"))
-                        }
-                    }
-                }
-            }
-        }
     } else {
         Ok(())
     };
@@ -1206,6 +1185,16 @@ mod tests {
         assert_eq!(
             inspect_mp4_integrity(&p_v1).unwrap(),
             Mp4Integrity::Valid { duration_ms: 10_000 }
+        );
+
+        // 极短有效 v1 MP4（duration > 0 且 duration * 1000 < timescale）必须返回 >= 1ms 而不误判为 ZeroDuration
+        let p_v1_short = dir.join("valid_v1_short.mp4");
+        let mut v1_short = make_box(b"ftyp", b"isom");
+        v1_short.extend_from_slice(&make_box(b"moov", &make_mvhd_v1(90_000, 50)));
+        std::fs::write(&p_v1_short, &v1_short).unwrap();
+        assert_eq!(
+            inspect_mp4_integrity(&p_v1_short).unwrap(),
+            Mp4Integrity::Valid { duration_ms: 1 }
         );
 
         let p_frag = dir.join("frag.mp4");

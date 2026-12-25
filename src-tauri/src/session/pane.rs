@@ -189,8 +189,10 @@ pub async fn sync_pane_query(
         });
     };
 
-    let aliases = state.aliases.read().await.clone();
-    let aliases_ver = *state.aliases_version.read().await;
+    let (aliases, aliases_ver) = {
+        let g = state.aliases_state.read().await;
+        (Arc::clone(&g.0), g.1)
+    };
     let now_sec = now_epoch().0;
 
     let cache_arc = state.get_or_create_pane_cache(&pane_id).await;
@@ -210,6 +212,12 @@ pub async fn sync_pane_query(
             .paused_snapshot
             .as_ref()
             .map_or(store.entries.len(), |s| s.entries.len());
+        let has_front_eviction = max_entry_id.is_none()
+            && store
+                .entries
+                .front()
+                .is_some_and(|front| cache.matched_ids.front().is_some_and(|&id| id < front.id));
+        let has_expanded_folds = expanded_fold_ids.as_ref().is_some_and(|v| !v.is_empty());
         let likely_full_rebuild = scan_len >= HEAVY_SCAN_THRESHOLD
             && (cache.stream_key != stream_key
                 || cache.query_str != query
@@ -219,7 +227,8 @@ pub async fn sync_pane_query(
                 || cache.aliases_version != aliases_ver
                 || (max_entry_id.is_none() && cache.backfill_version != store.backfill_version)
                 || fold_rules_changed
-                || age_reeval_due);
+                || age_reeval_due
+                || (has_front_eviction && !cache.compiled_folds.is_empty() && has_expanded_folds));
         let run_eval = || {
             evaluate_pane_with_sig(
                 cache,
@@ -499,6 +508,26 @@ fn evaluate_pane_with_sig(
     cache.fold_sig = fold_sig;
     let compiled_folds = &cache.compiled_folds;
     let mut slots_changed = true;
+    let mut evicted_err = 0usize;
+    let mut evicted_warn = 0usize;
+    let mut evicted_crash = false;
+    let mut used_incremental_slots = false;
+    let mut incremental_tail_start_slot = prev_slots_len;
+    let slot_flags_for = |entry: &LogEntry| -> u8 {
+        if entry.entry_type != EntryType::Log {
+            return 0;
+        }
+        let mut flags = 0u8;
+        match entry.level {
+            LogLevel::Error | LogLevel::Assert => flags |= SLOT_FLAG_ERR,
+            LogLevel::Warn => flags |= SLOT_FLAG_WARN,
+            _ => {}
+        }
+        if entry.is_crash {
+            flags |= SLOT_FLAG_CRASH;
+        }
+        flags
+    };
 
     if compiled_folds.is_empty() {
         // 未启用折叠规则时，display_slots 与 matched_ids 保持 1:1 映射，可直接走头部裁剪 + 尾部追加的增量路径
@@ -506,34 +535,80 @@ fn evaluate_pane_with_sig(
             && !folds_changed
             && cache.display_slots.len() == new_start + front_evicted_raw;
         if can_incremental {
+            used_incremental_slots = true;
             if front_evicted_raw > 0 {
+                for slot in cache.display_slots.range(..front_evicted_raw) {
+                    if slot.level_flags & SLOT_FLAG_ERR != 0 {
+                        evicted_err += 1;
+                    }
+                    if slot.level_flags & SLOT_FLAG_WARN != 0 {
+                        evicted_warn += 1;
+                    }
+                    if slot.level_flags & SLOT_FLAG_CRASH != 0 {
+                        evicted_crash = true;
+                    }
+                }
                 cache.display_slots.drain(0..front_evicted_raw);
             }
+            incremental_tail_start_slot = cache.display_slots.len();
             slots_changed = front_evicted_raw > 0 || cache.matched_ids.len() > new_start;
             cache.display_slots.reserve(cache.matched_ids.len() - new_start);
             for &eid in cache.matched_ids.range(new_start..) {
+                let flags = source.get_by_id(eid).map_or(0, slot_flags_for);
                 cache.display_slots.push_back(DisplaySlot {
                     entry_id: eid,
                     folded_count: 1,
                     folded_label: None,
                     folded_expanded: false,
+                    level_flags: flags,
                 });
             }
         } else {
             cache.display_slots.clear();
             cache.display_slots.reserve(cache.matched_ids.len());
             for &eid in &cache.matched_ids {
+                let flags = source.get_by_id(eid).map_or(0, slot_flags_for);
                 cache.display_slots.push_back(DisplaySlot {
                     entry_id: eid,
                     folded_count: 1,
                     folded_label: None,
                     folded_expanded: false,
+                    level_flags: flags,
                 });
             }
         }
-    } else if !slots_dirty && !folds_changed && front_evicted_raw == 0 && expanded_set.is_empty() {
-        // 启用折叠且仅尾部追加新日志（且无展开组）时，直接对新增的 matched_ids[new_start..] 执行 O(新增量) 增量合并
-        slots_changed = cache.matched_ids.len() > new_start;
+    } else if !slots_dirty && !folds_changed && expanded_set.is_empty() {
+        // 启用折叠且无展开组时，支持 O(淘汰量 + 新增量) 的增量头删与尾合并，避免满缓冲稳态下每帧 O(N) 重建
+        used_incremental_slots = true;
+        let mut rem = front_evicted_raw;
+        while rem > 0 {
+            let Some(front) = cache.display_slots.front_mut() else {
+                break;
+            };
+            if rem >= front.folded_count {
+                rem -= front.folded_count;
+                if front.folded_label.is_none() {
+                    if front.level_flags & SLOT_FLAG_ERR != 0 {
+                        evicted_err += 1;
+                    }
+                    if front.level_flags & SLOT_FLAG_WARN != 0 {
+                        evicted_warn += 1;
+                    }
+                    if front.level_flags & SLOT_FLAG_CRASH != 0 {
+                        evicted_crash = true;
+                    }
+                }
+                cache.display_slots.pop_front();
+            } else {
+                front.folded_count -= rem;
+                if let Some(&new_first_id) = cache.matched_ids.front() {
+                    front.entry_id = new_first_id;
+                }
+                rem = 0;
+            }
+        }
+        incremental_tail_start_slot = cache.display_slots.len();
+        slots_changed = front_evicted_raw > 0 || cache.matched_ids.len() > new_start;
         for &eid in cache.matched_ids.range(new_start..) {
             let Some(entry) = source.get_by_id(eid) else {
                 continue;
@@ -548,6 +623,7 @@ fn evaluate_pane_with_sig(
                             folded_count: 1,
                             folded_label: Some(label.to_string()),
                             folded_expanded: false,
+                            level_flags: 0,
                         });
                     }
                 } else {
@@ -556,6 +632,7 @@ fn evaluate_pane_with_sig(
                         folded_count: 1,
                         folded_label: Some(label.to_string()),
                         folded_expanded: false,
+                        level_flags: 0,
                     });
                 }
             } else {
@@ -564,6 +641,7 @@ fn evaluate_pane_with_sig(
                     folded_count: 1,
                     folded_label: None,
                     folded_expanded: false,
+                    level_flags: slot_flags_for(entry),
                 });
             }
         }
@@ -597,13 +675,17 @@ fn evaluate_pane_with_sig(
                         folded_count: run_len,
                         folded_label: Some(label.to_string()),
                         folded_expanded: true,
+                        level_flags: 0,
                     });
                     for k in i..j {
+                        let k_id = cache.matched_ids[k];
+                        let flags = source.get_by_id(k_id).map_or(0, slot_flags_for);
                         cache.display_slots.push_back(DisplaySlot {
-                            entry_id: cache.matched_ids[k],
+                            entry_id: k_id,
                             folded_count: 1,
                             folded_label: None,
                             folded_expanded: false,
+                            level_flags: flags,
                         });
                     }
                 } else {
@@ -612,6 +694,7 @@ fn evaluate_pane_with_sig(
                         folded_count: run_len,
                         folded_label: Some(label.to_string()),
                         folded_expanded: false,
+                        level_flags: 0,
                     });
                 }
                 i = j;
@@ -621,6 +704,7 @@ fn evaluate_pane_with_sig(
                     folded_count: 1,
                     folded_label: None,
                     folded_expanded: false,
+                    level_flags: slot_flags_for(entry),
                 });
                 i += 1;
             }
@@ -646,51 +730,100 @@ fn evaluate_pane_with_sig(
     };
 
     // 构建按桶降采样的滚动条标记（最多 480 个刻度）与级别统计；
-    // 纯尾部增量追加时仅扫描新增尾部槽位更新错误/警告计数，markers 按 200ms 节流重建，避免大流下每帧 O(N) 双锁扫描。
+    // 增量路径（含头部淘汰与尾部追加）直接扣减被淘汰槽位标记并累加新增槽位，markers 按 200ms 节流重建，
+    // 若尾批被节流跳过则置 `markers_dirty = true`，确保流归于静默后下一轮自动补齐。
     let total_display = cache.display_slots.len();
     const MAX_MARKER_BUCKETS: usize = 480;
-    let pure_tail_append = slots_changed
+    let can_incremental_stats = used_incremental_slots
         && !slots_dirty
-        && front_evicted_raw == 0
         && !folds_changed
         && !age_full_invalidate
-        && cache.stats.is_some()
-        && total_display >= prev_slots_len;
+        && cache.stats.is_some();
 
     let (markers, err_cnt, warn_cnt, crash_cnt) = if !slots_changed
         && let Some(ref s) = cache.stats
+        && (!s.markers_dirty
+            || s.last_markers_at
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(200)))
     {
         (s.markers.clone(), s.error_count, s.warn_count, s.crash_count)
-    } else if pure_tail_append && let Some(prev) = cache.stats.take() {
-        let mut err_cnt = prev.error_count;
-        let mut warn_cnt = prev.warn_count;
-        let mut added_crash = false;
-        for slot in cache.display_slots.range(prev_slots_len..) {
-            if let Some(entry) = source.get_by_id(slot.entry_id)
-                && entry.entry_type == EntryType::Log
-                && slot.folded_label.is_none()
-            {
-                match entry.level {
-                    LogLevel::Error | LogLevel::Assert => err_cnt += 1,
-                    LogLevel::Warn => warn_cnt += 1,
-                    _ => {}
+    } else if !slots_changed
+        && cache.stats.as_ref().is_some_and(|s| s.markers_dirty)
+        && let Some(prev) = cache.stats.take()
+    {
+        let mut bucket_levels: Vec<Option<(usize, u8)>> = if total_display > 0 {
+            vec![None; total_display.min(MAX_MARKER_BUCKETS)]
+        } else {
+            Vec::new()
+        };
+        let b_len = bucket_levels.len();
+        if b_len > 0 {
+            for (idx, slot) in cache.display_slots.iter().enumerate() {
+                if slot.folded_label.is_none() {
+                    let lv = if slot.level_flags & SLOT_FLAG_ERR != 0 {
+                        Some(LogLevel::Error as u8)
+                    } else if slot.level_flags & SLOT_FLAG_WARN != 0 {
+                        Some(LogLevel::Warn as u8)
+                    } else {
+                        None
+                    };
+                    if let Some(lv) = lv {
+                        let b_idx = (idx * b_len) / total_display;
+                        match bucket_levels[b_idx] {
+                            Some((_, prev_lv)) if prev_lv >= lv => {}
+                            _ => bucket_levels[b_idx] = Some((idx, lv)),
+                        }
+                    }
                 }
-                if entry.is_crash {
+            }
+        }
+        let built: Vec<MarkerTick> = bucket_levels
+            .into_iter()
+            .flatten()
+            .map(|(filtered_index, level)| MarkerTick {
+                filtered_index,
+                level,
+            })
+            .collect();
+        cache.stats = Some(StatsSnapshot {
+            markers: built.clone(),
+            error_count: prev.error_count,
+            warn_count: prev.warn_count,
+            crash_count: prev.crash_count,
+            has_crash_in_window: prev.has_crash_in_window,
+            last_markers_at: Some(std::time::Instant::now()),
+            markers_dirty: false,
+        });
+        (built, prev.error_count, prev.warn_count, prev.crash_count)
+    } else if can_incremental_stats && let Some(prev) = cache.stats.take() {
+        let mut err_cnt = prev.error_count.saturating_sub(evicted_err);
+        let mut warn_cnt = prev.warn_count.saturating_sub(evicted_warn);
+        let mut added_crash = false;
+        let tail_range_start = incremental_tail_start_slot.min(total_display);
+        for slot in cache.display_slots.range(tail_range_start..) {
+            if slot.folded_label.is_none() {
+                if slot.level_flags & SLOT_FLAG_ERR != 0 {
+                    err_cnt += 1;
+                }
+                if slot.level_flags & SLOT_FLAG_WARN != 0 {
+                    warn_cnt += 1;
+                }
+                if slot.level_flags & SLOT_FLAG_CRASH != 0 {
                     added_crash = true;
                 }
             }
         }
-        let has_crash_in_window = prev.has_crash_in_window || added_crash;
-        let crash_cnt = if added_crash {
-            count_pane_crashes(cache, store)
+        let (crash_cnt, has_crash_in_window) = if added_crash || (evicted_crash && prev.has_crash_in_window) {
+            let cnt = count_pane_crashes(cache, store);
+            (cnt, cnt > 0)
         } else {
-            prev.crash_count
+            (prev.crash_count, prev.has_crash_in_window)
         };
         let should_rebuild_markers = total_display <= MAX_MARKER_BUCKETS
             || prev
                 .last_markers_at
                 .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(200));
-        let (markers, last_markers_at) = if should_rebuild_markers {
+        let (markers, last_markers_at, markers_dirty) = if should_rebuild_markers {
             let mut bucket_levels: Vec<Option<(usize, u8)>> = if total_display > 0 {
                 vec![None; total_display.min(MAX_MARKER_BUCKETS)]
             } else {
@@ -699,17 +832,15 @@ fn evaluate_pane_with_sig(
             let b_len = bucket_levels.len();
             if b_len > 0 {
                 for (idx, slot) in cache.display_slots.iter().enumerate() {
-                    if let Some(entry) = source.get_by_id(slot.entry_id)
-                        && entry.entry_type == EntryType::Log
-                        && slot.folded_label.is_none()
-                    {
-                        let lvl_u8 = match entry.level {
-                            LogLevel::Error | LogLevel::Assert | LogLevel::Warn => {
-                                Some(entry.level as u8)
-                            }
-                            _ => None,
+                    if slot.folded_label.is_none() {
+                        let lv = if slot.level_flags & SLOT_FLAG_ERR != 0 {
+                            Some(LogLevel::Error as u8)
+                        } else if slot.level_flags & SLOT_FLAG_WARN != 0 {
+                            Some(LogLevel::Warn as u8)
+                        } else {
+                            None
                         };
-                        if let Some(lv) = lvl_u8 {
+                        if let Some(lv) = lv {
                             let b_idx = (idx * b_len) / total_display;
                             match bucket_levels[b_idx] {
                                 Some((_, prev_lv)) if prev_lv >= lv => {}
@@ -727,9 +858,9 @@ fn evaluate_pane_with_sig(
                     level,
                 })
                 .collect();
-            (built, Some(std::time::Instant::now()))
+            (built, Some(std::time::Instant::now()), false)
         } else {
-            (prev.markers, prev.last_markers_at)
+            (prev.markers, prev.last_markers_at, true)
         };
         cache.stats = Some(StatsSnapshot {
             markers: markers.clone(),
@@ -738,6 +869,7 @@ fn evaluate_pane_with_sig(
             crash_count: crash_cnt,
             has_crash_in_window,
             last_markers_at,
+            markers_dirty,
         });
         (markers, err_cnt, warn_cnt, crash_cnt)
     } else {
@@ -752,20 +884,15 @@ fn evaluate_pane_with_sig(
         let b_len = bucket_levels.len();
 
         for (idx, slot) in cache.display_slots.iter().enumerate() {
-            if let Some(entry) = source.get_by_id(slot.entry_id)
-                && entry.entry_type == EntryType::Log
-                && slot.folded_label.is_none()
-            {
-                let lvl_u8 = match entry.level {
-                    LogLevel::Error | LogLevel::Assert => {
-                        err_cnt += 1;
-                        Some(entry.level as u8)
-                    }
-                    LogLevel::Warn => {
-                        warn_cnt += 1;
-                        Some(entry.level as u8)
-                    }
-                    _ => None,
+            if slot.folded_label.is_none() {
+                let lvl_u8 = if slot.level_flags & SLOT_FLAG_ERR != 0 {
+                    err_cnt += 1;
+                    Some(LogLevel::Error as u8)
+                } else if slot.level_flags & SLOT_FLAG_WARN != 0 {
+                    warn_cnt += 1;
+                    Some(LogLevel::Warn as u8)
+                } else {
+                    None
                 };
                 if let Some(lv) = lvl_u8
                     && b_len > 0
@@ -776,7 +903,7 @@ fn evaluate_pane_with_sig(
                         _ => bucket_levels[b_idx] = Some((idx, lv)),
                     }
                 }
-                if entry.is_crash {
+                if slot.level_flags & SLOT_FLAG_CRASH != 0 {
                     raw_crash_cnt += 1;
                 }
             }
@@ -804,6 +931,7 @@ fn evaluate_pane_with_sig(
             crash_count: crash_cnt,
             has_crash_in_window: raw_crash_cnt > 0,
             last_markers_at: Some(std::time::Instant::now()),
+            markers_dirty: false,
         });
         (markers, err_cnt, warn_cnt, crash_cnt)
     };

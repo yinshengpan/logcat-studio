@@ -352,6 +352,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
   const {
     streamKey,
+    streamEpoch,
     evalRes,
     evalVersion,
     unreadCount,
@@ -525,6 +526,20 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       toolbarEl?.removeEventListener("scroll", onToolbarScroll);
     };
   }, [showFmtMenu, showIoMenu, showMappingMenu]);
+
+  /** 计算工具栏锚点弹出菜单在视口内的安全初始坐标（统一 3 套工具栏浮层定位）。 */
+  const computeAnchoredPopupPos = (
+    anchor: HTMLElement,
+    menuWidth: number,
+    menuHeight: number,
+    minTop = 0
+  ): { left: number; top: number } => {
+    const rect = anchor.getBoundingClientRect();
+    return {
+      left: Math.min(rect.right + 4, window.innerWidth - menuWidth),
+      top: Math.max(minTop, Math.min(rect.top, window.innerHeight - menuHeight)),
+    };
+  };
 
   // 菜单初次打开时基于整数 offsetWidth/offsetHeight 夹逼至视口（1px 容差防震荡），且仅聚焦一次
   const clampToolbarMenuToViewport = (
@@ -1291,11 +1306,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
               aria-haspopup="menu"
               aria-expanded={showFmtMenu}
               onClick={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                setFmtMenuPos({
-                  left: Math.min(rect.right + 4, window.innerWidth - 220),
-                  top: Math.min(rect.top, window.innerHeight - 130),
-                });
+                setFmtMenuPos(computeAnchoredPopupPos(e.currentTarget, 220, 130));
                 setShowFmtMenu((v) => !v);
                 setShowIoMenu(false);
                 setShowMappingMenu(false);
@@ -1402,11 +1413,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                 aria-haspopup="menu"
                 aria-expanded={showMappingMenu}
                 onClick={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  setMappingMenuPos({
-                    left: Math.min(rect.right + 4, window.innerWidth - 300),
-                    top: Math.max(8, Math.min(rect.top, window.innerHeight - 320)),
-                  });
+                  setMappingMenuPos(computeAnchoredPopupPos(e.currentTarget, 300, 320, 8));
                   setShowMappingMenu((v) => !v);
                   setShowFmtMenu(false);
                   setShowIoMenu(false);
@@ -1677,11 +1684,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
               aria-haspopup="menu"
               aria-expanded={showIoMenu}
               onClick={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                setIoMenuPos({
-                  left: Math.min(rect.right + 4, window.innerWidth - 250),
-                  top: Math.min(rect.top, window.innerHeight - 140),
-                });
+                setIoMenuPos(computeAnchoredPopupPos(e.currentTarget, 250, 140));
                 setShowIoMenu((v) => !v);
                 setShowFmtMenu(false);
                 setShowMappingMenu(false);
@@ -1956,6 +1959,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                 <LogDetailDrawer
                   t={t}
                   streamKey={streamKey}
+                  streamEpoch={streamEpoch}
                   entry={selectedEntry}
                   timestampFormat={pane.formatting.timestampFormat}
                   externalEditorCmd={settings.externalEditorCmd}

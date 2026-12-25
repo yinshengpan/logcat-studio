@@ -18,7 +18,7 @@
 - Tauri v2 构建时仅合并与当前目标平台匹配的覆写配置：
   - macOS：`src-tauri/tauri.macos.conf.json` → 仅打包 `resources/platform-tools/macos/`
   - Windows：`src-tauri/tauri.windows.conf.json` → 仅打包 `resources/platform-tools/windows/`
-  - Linux（待新增）：`src-tauri/tauri.linux.conf.json` → 仅打包 `resources/platform-tools/linux/`
+  - Linux：`src-tauri/tauri.linux.conf.json` → 仅打包 `resources/platform-tools/linux/`
 - 打包结果中的 `platform-tools/` 只会包含当前平台对应的 `adb`（及 Windows 所需的 DLL）和 `NOTICE.txt`。
 
 ### 三、当前已就绪的 Linux 基础（无需重复开发）
@@ -85,12 +85,12 @@
        - 当 `uname -m == x86_64` 时校验 `src-tauri/resources/platform-tools/linux/adb` 存在、可执行且为 `x86-64` ELF（防止误塞其他架构二进制）；
        - 非 `x86_64` 宿主机（如 `aarch64`）输出警告并临时通过 `--config` 清空 `bundle.resources`（回退系统 `adb`）。
     4. 参数支持：`--bundles deb,appimage[,rpm]`（默认 `deb,appimage`）、`--portable`（可选产出带 `portable.flag` 的 `.tar.gz`）。
-    5. AppImage 兼容兜底：必要时设置 `NO_STRIP=1` 规避 Ubuntu 24.04 / Fedora 40+ 新版 `strip` 与 `linuxdeploy` 的 `RELR` 兼容问题。
+    5. AppImage 兼容兜底：必要时设置 `NO_STRIP="true"` 规避 Ubuntu 24.04 / Fedora 40+ 新版 `strip` 与 `linuxdeploy` 的 `RELR` 兼容问题。
     6. 将构建产物统一归档至 `releases/` 并输出文件体积。
 
 - [x] **5. 同步更新文档**
   - 更新 `README.md`、`README.zh-CN.md`、`AGENTS.md`：
-    - Linux 编译依赖安装命令（Ubuntu/Debian：`libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf`）。
+    - Linux 编译依赖安装命令（Ubuntu/Debian：`libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf pkg-config`）。
     - 打包命令：`pnpm package:linux`。
     - Android 真机 USB 权限排障：提示安装 `android-sdk-platform-tools-common` 或配置 `udev` 规则并重新插拔。
     - NVIDIA + Wayland 黑屏/渲染异常排障：`WEBKIT_DISABLE_DMABUF_RENDERER=1`。

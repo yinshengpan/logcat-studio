@@ -20,7 +20,6 @@ import {
   revealInFileManager,
   scanXlogTarget,
 } from "../../api/tauri";
-import { isTopMostModal, useFocusTrap } from "../../hooks/useFocusTrap";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   AlertCircle,
@@ -36,7 +35,6 @@ import {
   Pencil,
   Plus,
   Trash2,
-  X,
 } from "lucide-react";
 import {
   XlogAppProfile,
@@ -60,13 +58,10 @@ interface XlogDecodeModalProps {
   t: I18nMessages;
   initialTarget?: { path: string; nonce: number } | null;
   onOpenDecodedFile?: (filePath: string) => Promise<void> | void;
-  /** 是否作为独立操作系统窗口内容渲染（禁用遮罩与焦点陷阱，Esc 不关闭 OS 窗口） */
-  standalone?: boolean;
-  onClose?: () => void;
 }
 
 export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
-  ({ t, initialTarget, onOpenDecodedFile, standalone = false, onClose }) => {
+  ({ t, initialTarget, onOpenDecodedFile }) => {
     const titleId = useId();
     const appListboxId = useId();
     const cardRef = useRef<HTMLDivElement>(null);
@@ -112,7 +107,6 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
     const appSelectWrapRef = useRef<HTMLDivElement>(null);
     const appTriggerRef = useRef<HTMLButtonElement>(null);
     const appDropdownRef = useRef<HTMLDivElement>(null);
-    useFocusTrap(cardRef, !standalone, { allowOutsideRefs: [appDropdownRef] });
     const nameInputRef = useRef<HTMLInputElement>(null);
 
     // 内嵌 App 私钥管理面板状态
@@ -469,11 +463,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
     useEffect(() => {
       const onKey = (e: KeyboardEvent) => {
         if (e.isComposing || e.keyCode === 229) return;
-        if (standalone) {
-          if (document.querySelector('[aria-modal="true"]')) return;
-        } else if (!isTopMostModal(cardRef.current)) {
-          return;
-        }
+        if (document.querySelector('[aria-modal="true"]')) return;
         if (e.key === "Escape") {
           e.preventDefault();
           e.stopPropagation();
@@ -485,8 +475,6 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
           } else if (showManage) {
             setShowManage(false);
             setFormError(null);
-          } else if (!decoding && !standalone && onClose) {
-            onClose();
           }
           return;
         }
@@ -540,7 +528,7 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
       };
       window.addEventListener("keydown", onKey, true);
       return () => window.removeEventListener("keydown", onKey, true);
-    }, [appMenuOpen, appOptions, editingId, showManage, decoding, canDecrypt, resetForm, standalone, onClose, handleDecrypt]);
+    }, [appMenuOpen, appOptions, editingId, showManage, canDecrypt, resetForm, handleDecrypt]);
 
     const handleReveal = (target: string) => {
       revealInFileManager(target).catch((e) => {
@@ -574,34 +562,15 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
 
     const content = (
       <>
-        {standalone ? (
-          <header
-            className={`xlog-topbar ${IS_MAC ? "is-mac" : ""}`}
-            data-tauri-drag-region
-          >
-            <div className="xlog-brand" data-tauri-drag-region>
-              <FileKey2 size={15} strokeWidth={1.5} aria-hidden="true" />
-              <span id={titleId}>{t.xlogModalTitle}</span>
-            </div>
-          </header>
-        ) : (
-          <div className="modal-header">
-            <span id={titleId} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <FileKey2 size={15} strokeWidth={1.5} aria-hidden="true" />
-              {t.xlogModalTitle}
-            </span>
-            <button
-              type="button"
-              className="icon-btn"
-              title={t.close}
-              aria-label={t.close}
-              disabled={decoding}
-              onClick={onClose}
-            >
-              <X size={15} strokeWidth={1.5} aria-hidden="true" />
-            </button>
+        <header
+          className={`xlog-topbar ${IS_MAC ? "is-mac" : ""}`}
+          data-tauri-drag-region
+        >
+          <div className="xlog-brand" data-tauri-drag-region>
+            <FileKey2 size={15} strokeWidth={1.5} aria-hidden="true" />
+            <span id={titleId}>{t.xlogModalTitle}</span>
           </div>
-        )}
+        </header>
 
           <div ref={modalBodyRef} className="modal-body xlog-modal-body">
             {/* 源文件 / 目录选择 */}
@@ -1220,11 +1189,6 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
               </button>
             ) : (
               <>
-                {!standalone && onClose && (
-                  <button type="button" className="ij-btn" onClick={onClose}>
-                    {t.close}
-                  </button>
-                )}
                 <button
                   type="button"
                   className="ij-btn primary"
@@ -1239,28 +1203,9 @@ export const XlogDecodeModal: React.FC<XlogDecodeModalProps> = React.memo(
       </>
     );
 
-    if (standalone) {
-      return (
-        <div ref={cardRef} className="xlog-window">
-          {content}
-        </div>
-      );
-    }
-
     return (
-      <div className="modal-backdrop" onMouseDown={() => !decoding && onClose?.()}>
-        <div
-          ref={cardRef}
-          tabIndex={-1}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={titleId}
-          className="modal-card"
-          style={{ width: 640 }}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          {content}
-        </div>
+      <div ref={cardRef} className="xlog-window">
+        {content}
       </div>
     );
   }

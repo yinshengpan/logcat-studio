@@ -5,12 +5,13 @@
 
 use super::*;
 
-/// 返回给前端的 ADB 生效状态（路径 + 精确来源分类）。
+/// 返回给前端的 ADB 生效状态（路径 + 精确来源分类 + 是否实际重启了活跃实时流）。
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdbStatusPayload {
     pub path: Option<String>,
     pub source: Option<AdbSource>,
+    pub streams_restarted: bool,
 }
 
 /// 从 `live:<serial>:<b1,b2,...>` 格式的实时流键解析出设备序列号与缓冲区列表。
@@ -52,6 +53,7 @@ pub async fn set_adb_path(
     let new_info = state.get_adb_info().await;
     let new_resolved = new_info.as_ref().map(|r| r.path.clone());
 
+    let mut streams_restarted = false;
     if old_resolved != new_resolved {
         state.prop_cache.lock().await.clear();
 
@@ -75,6 +77,7 @@ pub async fn set_adb_path(
                 }
             }
         }
+        streams_restarted = !affected_keys.is_empty();
 
         // 在释放 streams 锁后再触发取消并等待旧句柄退出，避免旧 reader/tracker 发射过期事件
         stream::stop_stream_stores(to_stop).await;
@@ -108,10 +111,12 @@ pub async fn set_adb_path(
         Some(info) => AdbStatusPayload {
             path: Some(info.path.to_string_lossy().to_string()),
             source: Some(info.source),
+            streams_restarted,
         },
         None => AdbStatusPayload {
             path: None,
             source: None,
+            streams_restarted,
         },
     })
 }
@@ -308,18 +313,15 @@ pub async fn clear_stream_buffer(
     Ok(next_id)
 }
 
-/// 更新包名别名映射（如 `mine`），并递增 `aliases_version` 使依赖别名的面板查询缓存失效。
+/// 更新包名别名映射（如 `mine`），并原子递增版本号使依赖别名的面板查询缓存失效。
 #[tauri::command]
 pub async fn set_package_aliases(
     state: tauri::State<'_, AppState>,
     aliases: PackageAliasMap,
 ) -> Result<(), String> {
-    {
-        let mut guard = state.aliases.write().await;
-        *guard = Arc::new(aliases);
-    }
-    let mut ver = state.aliases_version.write().await;
-    *ver += 1;
+    let mut guard = state.aliases_state.write().await;
+    guard.0 = Arc::new(aliases);
+    guard.1 = guard.1.wrapping_add(1);
     Ok(())
 }
 

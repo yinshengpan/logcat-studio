@@ -170,49 +170,99 @@ describe("sanitizeImportedConfig", () => {
     expect(noTray.settings?.hideDockIcon).toBe(false);
     expect(noTray.settings?.closeToTray).toBe(false);
 
-    const dockHidden = sanitizeImportedConfig({
-      settings: {
-        showTrayIcon: true,
-        hideDockIcon: true,
-        closeToTray: false,
+    const dockHidden = sanitizeImportedConfig(
+      {
+        settings: {
+          showTrayIcon: true,
+          hideDockIcon: true,
+          closeToTray: false,
+        },
       },
-    });
+      true
+    );
     expect(dockHidden.settings?.showTrayIcon).toBe(true);
     expect(dockHidden.settings?.hideDockIcon).toBe(true);
     expect(dockHidden.settings?.closeToTray).toBe(true);
+
+    // 非 macOS（Windows / Linux）导入开启了 hideDockIcon 的配置时必须剥离，防止强制锁定 closeToTray
+    const winImported = sanitizeImportedConfig(
+      {
+        settings: {
+          showTrayIcon: true,
+          hideDockIcon: true,
+          closeToTray: false,
+        },
+      },
+      false
+    );
+    expect(winImported.settings?.hideDockIcon).toBe(false);
+    expect(winImported.settings?.closeToTray).toBe(false);
+  });
+
+  it("prevents duplicate keymap bindings on cross-platform conflict fallback", () => {
+    // 模拟 macOS 导出的配置在 Windows/Linux（Ctrl === Mod）导入：
+    // triggerAutocomplete: Ctrl+T 与 newTab: Mod+T 冲突被拒并回退默认值 Ctrl+Space，
+    // 此时后续 splitRight: Ctrl+Space 也不得抢占导致重复绑定。
+    const out = sanitizeImportedConfig(
+      {
+        settings: {
+          keymap: {
+            triggerAutocomplete: "Ctrl+T",
+            splitRight: "Ctrl+Space",
+          },
+        },
+      },
+      false
+    );
+    expect(out.settings?.keymap?.triggerAutocomplete).toBeUndefined();
+    expect(out.settings?.keymap?.splitRight).toBeUndefined();
   });
 
   it("normalizes merged tray settings against partial imports and stale caches", () => {
     const partialNoTray = sanitizeImportedConfig({
       settings: { hideDockIcon: true },
     });
-    const mergedOff = normalizeTraySettings({
-      showTrayIcon: false,
-      hideDockIcon: false,
-      closeToTray: false,
-      ...partialNoTray.settings,
-    });
+    const mergedOff = normalizeTraySettings(
+      {
+        showTrayIcon: false,
+        hideDockIcon: false,
+        closeToTray: false,
+        ...partialNoTray.settings,
+      },
+      true
+    );
     expect(mergedOff).toEqual({
       showTrayIcon: false,
       hideDockIcon: false,
       closeToTray: false,
     });
 
-    const partialDock = sanitizeImportedConfig({
-      settings: { hideDockIcon: true, closeToTray: false },
-    });
-    const mergedOn = normalizeTraySettings({
-      showTrayIcon: true,
-      hideDockIcon: false,
-      closeToTray: false,
-      ...partialDock.settings,
-    });
+    const partialDock = sanitizeImportedConfig(
+      {
+        settings: { hideDockIcon: true, closeToTray: false },
+      },
+      true
+    );
+    const mergedOn = normalizeTraySettings(
+      {
+        showTrayIcon: true,
+        hideDockIcon: false,
+        closeToTray: false,
+        ...partialDock.settings,
+      },
+      true
+    );
     expect(mergedOn).toEqual({
       showTrayIcon: true,
       hideDockIcon: true,
       closeToTray: true,
     });
 
-    expect(normalizeTraySettings(mergedOn)).toBe(mergedOn);
+    expect(normalizeTraySettings(mergedOn, true)).toBe(mergedOn);
+    expect(normalizeTraySettings(mergedOn, false)).toEqual({
+      showTrayIcon: true,
+      hideDockIcon: false,
+      closeToTray: true,
+    });
   });
 });

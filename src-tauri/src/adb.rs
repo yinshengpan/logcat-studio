@@ -748,27 +748,24 @@ async fn fetch_device_props(adb_path: &Path, serial: &str) -> (String, String, O
 fn parse_process_map_output(out: &str) -> HashMap<u32, String> {
     let mut map = HashMap::new();
     for line in out.lines() {
-        let trimmed = line.trim();
-        if let Some((pid_s, rest)) = trimmed.split_once(char::is_whitespace)
-            && let Ok(pid) = pid_s.parse::<u32>()
-        {
-            let rest_trimmed = rest.trim();
-            if !rest_trimmed.is_empty() {
-                let name = normalize_proc_name(rest_trimmed);
-                if !name.is_empty() {
-                    map.insert(pid, name);
-                }
-                continue;
-            }
-        }
         let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() >= 9 {
-            // 标准 `ps` 输出列格式：USER PID PPID ... NAME
-            if let Ok(pid) = cols[1].parse::<u32>() {
-                let name = normalize_proc_name(cols.last().copied().unwrap_or(""));
-                if !name.is_empty() {
-                    map.insert(pid, name);
-                }
+        // 优先识别标准 9 列 `ps` 格式（USER PID PPID ... NAME），避免纯数字 UID 被误判为 PID
+        if cols.len() >= 9
+            && let Ok(pid) = cols[1].parse::<u32>()
+        {
+            let name = normalize_proc_name(cols.last().copied().unwrap_or(""));
+            if !name.is_empty() {
+                map.insert(pid, name);
+            }
+            continue;
+        }
+        if cols.len() >= 2
+            && cols.len() < 9
+            && let Ok(pid) = cols[0].parse::<u32>()
+        {
+            let name = normalize_proc_name(cols[1]);
+            if !name.is_empty() {
+                map.insert(pid, name);
             }
         }
     }
@@ -1437,5 +1434,22 @@ wlan0: flags=4163<UP,BROADCAST,RUNNING> mtu 1500
             "fetch_device_props future too large: {}",
             std::mem::size_of_val(&f_props)
         );
+    }
+
+    #[test]
+    fn test_parse_process_map_handles_numeric_uid_in_legacy_ps() {
+        let ps_out = "\
+USER       PID  PPID  VSIZE  RSS   WCHAN    PC         NAME
+10123     4567   890 123456 45678  0        0 S        com.demo.app
+u0_a45    5678   890 123456 45678  0        0 S        com.other.app
+";
+        let map = parse_process_map_output(ps_out);
+        assert_eq!(map.get(&4567).map(String::as_str), Some("com.demo.app"));
+        assert!(!map.contains_key(&10123));
+        assert_eq!(map.get(&5678).map(String::as_str), Some("com.other.app"));
+
+        let modern = "  PID NAME\n 1234 com.modern.app\n";
+        let map2 = parse_process_map_output(modern);
+        assert_eq!(map2.get(&1234).map(String::as_str), Some("com.modern.app"));
     }
 }

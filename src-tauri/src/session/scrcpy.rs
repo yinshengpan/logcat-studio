@@ -40,6 +40,8 @@ pub struct ScrcpySessionEntry {
     pub stop_tx: Option<oneshot::Sender<()>>,
     /// 后台等待子进程退出的任务句柄，供退出清理阶段等待子进程收尾
     pub task: Option<tauri::async_runtime::JoinHandle<()>>,
+    /// 启动探测阶段（最多 2.2s）用于通知退出清理等待探测子进程安全终止
+    pub probe_done: Option<Arc<tokio::sync::Notify>>,
 }
 
 /// scrcpy 单次启动的可降级参数组合。
@@ -122,17 +124,20 @@ fn is_executable_file(path: &std::path::Path) -> bool {
     }
 }
 
-/// 探测本机可用的 scrcpy 可执行文件：先扫描 `PATH`，再扫描常见安装目录。
+/// 探测本机可用的 scrcpy 可执行文件。
+/// Windows 上优先扫描真实安装目录（如 `scoop\apps\scrcpy\current`）再扫描 `PATH` 与 `shims`，
+/// 避免 Scoop shim 间接转发导致 `scrcpy-server` 工作目录解析偏差。
 pub(super) fn resolve_scrcpy_path() -> Option<PathBuf> {
     let bin = scrcpy_binary_name();
     let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|v| std::env::split_paths(&v).collect())
         .unwrap_or_default();
-    path_dirs
-        .into_iter()
-        .chain(known_scrcpy_dirs())
-        .map(|d| d.join(bin))
-        .find(|c| is_executable_file(c))
+    let known = known_scrcpy_dirs();
+    #[cfg(target_os = "windows")]
+    let iter = known.into_iter().chain(path_dirs);
+    #[cfg(not(target_os = "windows"))]
+    let iter = path_dirs.into_iter().chain(known);
+    iter.map(|d| d.join(bin)).find(|c| is_executable_file(c))
 }
 
 /// 解析 Windows 符号链接/便携版的实际工作目录（剥离 `\\?\` 前缀），确保能找到同级 `scrcpy-server` 与 DLL。
@@ -427,12 +432,18 @@ struct ScrcpySessionGuard {
 
 impl Drop for ScrcpySessionGuard {
     fn drop(&mut self) {
-        let should_emit = {
+        let (should_emit, probe_done) = {
             let Ok(mut g) = self.active.lock() else {
                 return;
             };
-            g.remove(&self.serial).is_some_and(|e| e.running)
+            match g.remove(&self.serial) {
+                Some(e) => (e.running, e.probe_done),
+                None => (false, None),
+            }
         };
+        if let Some(n) = probe_done {
+            n.notify_waiters();
+        }
         if should_emit {
             emit_running_sessions(&self.active, &self.app);
         }
@@ -540,10 +551,11 @@ async fn spawn_and_probe(
     }))
 }
 
-/// 应用退出时异步关闭所有正在运行的 scrcpy 投屏窗口并等待后台回收任务收尾。
+/// 应用退出时异步关闭所有正在运行的 scrcpy 投屏窗口，并等待仍在 2.2s 启动探测窗口内的会话完成收尾。
 pub async fn cleanup_scrcpy_sessions_async(state: &AppState) {
     let mut stop_txs = Vec::new();
     let mut tasks = Vec::new();
+    let mut probe_waits = Vec::new();
     if let Ok(mut map) = state.active_scrcpy.lock() {
         for entry in map.values_mut() {
             if let Some(tx) = entry.stop_tx.take() {
@@ -551,6 +563,8 @@ pub async fn cleanup_scrcpy_sessions_async(state: &AppState) {
             }
             if let Some(task) = entry.task.take() {
                 tasks.push(task);
+            } else if let Some(notify) = entry.probe_done.clone() {
+                probe_waits.push(notify);
             }
         }
     }
@@ -559,6 +573,9 @@ pub async fn cleanup_scrcpy_sessions_async(state: &AppState) {
     }
     for task in tasks {
         let _ = task.await;
+    }
+    for notify in probe_waits {
+        notify.notified().await;
     }
 }
 
@@ -631,6 +648,7 @@ pub async fn launch_scrcpy(
                 running: false,
                 stop_tx: None,
                 task: None,
+                probe_done: Some(Arc::new(tokio::sync::Notify::new())),
             },
         );
     }

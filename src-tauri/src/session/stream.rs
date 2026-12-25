@@ -267,6 +267,7 @@ pub(super) fn spawn_logcat_reader(
     tauri::async_runtime::spawn(async move {
         let mut first_connect = true;
         let mut use_epoch = true;
+        let mut use_since_t = true;
         let mut last_seen_epoch: Option<(i64, u32)> = None;
         let mut last_seen_fps: HashSet<u64> = HashSet::new();
         let mut epoch_probed = false;
@@ -318,6 +319,12 @@ pub(super) fn spawn_logcat_reader(
             cmd.arg("-s").arg(&serial).arg("logcat");
             for b in &buffers {
                 cmd.arg("-b").arg(b);
+            }
+            let using_since_t = !first_connect && use_epoch && use_since_t && last_seen_epoch.is_some();
+            if using_since_t
+                && let Some((sec, nanos)) = last_seen_epoch
+            {
+                cmd.arg("-T").arg(format!("{sec}.{:03}", nanos / 1_000_000));
             }
             cmd.arg("-v").arg("long");
             if use_epoch {
@@ -390,6 +397,9 @@ pub(super) fn spawn_logcat_reader(
             }
 
             let mut skipping_dups = !first_connect && last_seen_epoch.is_some();
+            let mut skipped_any_dup = false;
+            let mut allow_clock_rollback_exit = false;
+            let mut last_dup_at: Option<std::time::Instant> = None;
             if first_connect {
                 first_connect = false;
                 // 在推送首批日志前先拉取一次初始进程表，避免初期日志缺失包名和进程名。
@@ -422,12 +432,21 @@ pub(super) fn spawn_logcat_reader(
                         }
                     }
                     _ = flush_tick.tick() => {
+                        // 仅在回放突发期结束（已跳过历史条目且空闲 >= 400ms 未追上基准时间）后才允许大时钟回拨退出去重
+                        if skipping_dups
+                            && skipped_any_dup
+                            && !allow_clock_rollback_exit
+                            && last_dup_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(400))
+                        {
+                            allow_clock_rollback_exit = true;
+                        }
                         if let Some(idle_entry) = assembler.flush_if_idle()
                             && should_accept_after_reconnect(
                                 &idle_entry,
                                 &mut skipping_dups,
                                 &mut last_seen_epoch,
                                 &mut last_seen_fps,
+                                allow_clock_rollback_exit,
                             ) {
                                 pending_batch.push(idle_entry);
                             }
@@ -453,6 +472,7 @@ pub(super) fn spawn_logcat_reader(
                                             &mut skipping_dups,
                                             &mut last_seen_epoch,
                                             &mut last_seen_fps,
+                                            allow_clock_rollback_exit,
                                         )
                                     {
                                         pending_batch.push(entry);
@@ -464,9 +484,23 @@ pub(super) fn spawn_logcat_reader(
                                         &mut skipping_dups,
                                         &mut last_seen_epoch,
                                         &mut last_seen_fps,
+                                        allow_clock_rollback_exit,
                                     ) {
                                         pending_batch.push(last);
                                     }
+                                if using_since_t && !announced {
+                                    let err_lower = stderr_last
+                                        .lock()
+                                        .map(|g| g.to_ascii_lowercase())
+                                        .unwrap_or_default();
+                                    if err_lower.contains("unrecognized")
+                                        || err_lower.contains("unknown")
+                                        || err_lower.contains("invalid")
+                                        || err_lower.contains("usage")
+                                    {
+                                        use_since_t = false;
+                                    }
+                                }
                                 if !*cancel_rx.borrow() {
                                     if !pending_batch.is_empty() {
                                         commit_batch(&app, &stream_key, &store, &mut pending_batch, true).await;
@@ -500,7 +534,10 @@ pub(super) fn spawn_logcat_reader(
                                         &mut skipping_dups,
                                         &mut last_seen_epoch,
                                         &mut last_seen_fps,
+                                        allow_clock_rollback_exit,
                                     ) {
+                                        skipped_any_dup = true;
+                                        last_dup_at = Some(std::time::Instant::now());
                                         continue;
                                     }
                                     pending_batch.push(entry);
@@ -558,13 +595,14 @@ pub(super) fn should_accept_after_reconnect(
     skipping_dups: &mut bool,
     last_seen_epoch: &mut Option<(i64, u32)>,
     last_seen_fps: &mut HashSet<u64>,
+    allow_clock_rollback_exit: bool,
 ) -> bool {
     let ts = (entry.timestamp_sec, entry.timestamp_nanos);
     let fp = entry_fingerprint(entry);
     if *skipping_dups {
         if let Some(last) = *last_seen_epoch {
-            // 若检测到大幅时钟回拨（如设备重启未 NTP 同步或模拟器恢复早期快照 >1 小时），主动退出去重避免永久丢日志
-            if last.0.saturating_sub(ts.0) > 3600 {
+            // 仅在历史回放突发期结束后仍检测到大幅时钟回拨（>1 小时），才主动退出去重避免永久丢日志
+            if allow_clock_rollback_exit && last.0.saturating_sub(ts.0) > 3600 {
                 *skipping_dups = false;
                 *last_seen_epoch = Some(ts);
                 last_seen_fps.clear();
@@ -1014,11 +1052,24 @@ mod tests {
             line_count: 1,
             buffer: String::new(),
         };
+        // 初始历史回放突发期：即使日志早于 last_seen > 1 小时也必须跳过，不得误退出去重
+        assert!(!should_accept_after_reconnect(
+            &rolled_back,
+            &mut skipping,
+            &mut last_ts,
+            &mut fps,
+            false
+        ));
+        assert!(skipping);
+        assert_eq!(last_ts, Some((1_700_000_000, 0)));
+
+        // 空闲窗口结束后仍收到 > 1 小时前的条目：判定为真实时钟回拨并退出去重
         assert!(should_accept_after_reconnect(
             &rolled_back,
             &mut skipping,
             &mut last_ts,
-            &mut fps
+            &mut fps,
+            true
         ));
         assert!(!skipping);
         assert_eq!(last_ts, Some((1_699_990_000, 0)));

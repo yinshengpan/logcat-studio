@@ -528,3 +528,109 @@ fn pause_snapshot_anchors_age_filter_to_capture_time() {
     assert_eq!(r2.filtered_count, 1);
     assert_eq!(r2.first_entry_id, 2);
 }
+
+/// 验证启用折叠规则且持续头部淘汰（稳态满缓冲）时，增量路径结果与全量重建逐项一致。
+#[test]
+fn incremental_folded_eviction_matches_full_rebuild() {
+    let mut store = StreamStore::new("dev-fold-evict".into(), false, 1024 * 1024);
+    let mut inc_cache = PaneCache::default();
+    let rules = vec![FoldRuleInput {
+        id: "r1".into(),
+        kind: "tag".into(),
+        pattern: "Noise".into(),
+        enabled: true,
+    }];
+
+    let mk = |tag: &str, level: LogLevel, msg: &str| LogEntry {
+        id: 0,
+        entry_type: EntryType::Log,
+        timestamp_sec: 1_700_000_000,
+        timestamp_nanos: 0,
+        pid: 1,
+        tid: 1,
+        uid: None,
+        level,
+        tag: tag.into(),
+        package_name: "com.demo".into(),
+        process_name: "com.demo".into(),
+        message: msg.into(),
+        is_crash: false,
+        is_stacktrace: false,
+        line_count: 1,
+        buffer: "main".into(),
+    };
+
+    for _ in 0..4 {
+        store.push_entry(mk("Noise", LogLevel::Warn, "n"));
+    }
+    store.push_entry(mk("App", LogLevel::Error, "e1"));
+    store.push_entry(mk("App", LogLevel::Warn, "w1"));
+
+    let aliases = PackageAliasMap::new();
+    let _ = evaluate_pane(
+        &mut inc_cache,
+        &store,
+        &aliases,
+        0,
+        1_700_000_010,
+        "s".into(),
+        "".into(),
+        false,
+        0,
+        None,
+        Some(rules.clone()),
+        None,
+    );
+
+    // 模拟头部淘汰 2 条 Noise（部分淘汰首折叠组）并在尾部追加 1 条 Error 与 2 条 Noise
+    for _ in 0..2 {
+        let popped = store.entries.pop_front().unwrap();
+        store.total_bytes = store.total_bytes.saturating_sub(popped.approx_bytes());
+    }
+    store.push_entry(mk("App", LogLevel::Error, "e2"));
+    store.push_entry(mk("Noise", LogLevel::Info, "n2"));
+    store.push_entry(mk("Noise", LogLevel::Info, "n3"));
+
+    let r_inc = evaluate_pane(
+        &mut inc_cache,
+        &store,
+        &aliases,
+        0,
+        1_700_000_010,
+        "s".into(),
+        "".into(),
+        false,
+        0,
+        None,
+        Some(rules.clone()),
+        None,
+    );
+
+    let mut fresh_cache = PaneCache::default();
+    let r_full = evaluate_pane(
+        &mut fresh_cache,
+        &store,
+        &aliases,
+        0,
+        1_700_000_010,
+        "s".into(),
+        "".into(),
+        false,
+        0,
+        None,
+        Some(rules),
+        None,
+    );
+
+    assert_eq!(r_inc.filtered_count, r_full.filtered_count);
+    assert_eq!(r_inc.error_count, r_full.error_count);
+    assert_eq!(r_inc.warn_count, r_full.warn_count);
+    assert_eq!(r_inc.first_entry_id, r_full.first_entry_id);
+    assert_eq!(inc_cache.display_slots.len(), fresh_cache.display_slots.len());
+    for (a, b) in inc_cache.display_slots.iter().zip(fresh_cache.display_slots.iter()) {
+        assert_eq!(a.entry_id, b.entry_id);
+        assert_eq!(a.folded_count, b.folded_count);
+        assert_eq!(a.folded_label, b.folded_label);
+        assert_eq!(a.level_flags, b.level_flags);
+    }
+}

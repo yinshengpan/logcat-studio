@@ -47,12 +47,6 @@ export function recordRecentMappingPath(paths: string[], nextPath: string): stri
   return deduped.slice(0, MAX_RECENT_MAPPINGS);
 }
 
-/** 从最近列表中移除指定 Mapping 路径。 */
-export function removeRecentMappingPath(paths: string[], target: string): string[] {
-  const trimmed = target.trim();
-  return paths.filter((p) => p.trim() !== trimmed);
-}
-
 /**
  * 提取 Mapping 文件的展示标签（文件名 + 上级目录名），
  * 便于在多份同名 `mapping.txt` 之间快速区分版本或构建风味。

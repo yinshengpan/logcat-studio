@@ -29,6 +29,8 @@ interface LogDetailDrawerProps {
   t: I18nMessages;
   /** 当前窗格绑定的日志流标识（用于按需拼装分片日志） */
   streamKey: string;
+  /** 日志流重启代次（确保同 `streamKey` 重启后清空旧分片与 Retrace 缓存） */
+  streamEpoch?: number;
   /** 当前选中的日志条目 */
   entry: LogEntry | null;
   /** 时间戳格式 */
@@ -97,6 +99,7 @@ function sliceUtf16Safe(text: string, maxChars: number): string {
 export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
   t,
   streamKey,
+  streamEpoch = 0,
   entry,
   timestampFormat,
   externalEditorCmd,
@@ -149,7 +152,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
     setRetracedText(null);
     setRetraceEntryId(null);
     setTab("auto");
-  }, [streamKey]);
+  }, [streamKey, streamEpoch]);
 
   const chunkHeader = useMemo(
     () => (entry && entry.entryType === "log" ? parseChunkHeader(entry.message) : null),

@@ -9,6 +9,7 @@ import {
   computeAutocomplete,
   detectActiveQuickLevel,
   extractConnectedWifiSerial,
+  quoteQueryValue,
   setPackageFilterQuery,
   togglePackageAliasQuery,
   tokenizeQueryForHighlight,
@@ -56,6 +57,9 @@ describe("querySyntax", () => {
   });
 
   it("extends replaceEnd to token boundary when autocompleting mid-token", () => {
+    expect(quoteQueryValue("OkHttp")).toBe("OkHttp");
+    expect(quoteQueryValue("Camera(0)")).toBe('"Camera(0)"');
+    expect(quoteQueryValue('a"b\\c')).toBe('"a\\"b\\\\c"');
     const items = computeAutocomplete(
       "tag:MainActivity",
       8,

@@ -38,6 +38,144 @@ pub(super) fn next_temp_seq() -> u64 {
     SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
+/// 生成仅当前所有者可访问的私有目录（Unix 下收紧权限为 `0o700`）。
+pub(super) fn create_private_dir_sync(path: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|e| format!("Failed to create temp dir: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+/// 清洗从设备拉取到本地临时目录的文件名，避免特殊字符造成路径异常。
+pub(super) fn sanitize_local_filename(name: &str, fallback: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('.').trim();
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// 执行 `adb pull <remote> <local>`，在 Windows 非 ASCII 本地目标路径失败时自动经纯 ASCII 临时文件兜底并清理。
+pub(super) async fn adb_pull_file_with_ascii_fallback(
+    adb: &std::path::Path,
+    serial: &str,
+    remote_path: &str,
+    local_target: &str,
+    timeout: Duration,
+    tmp_prefix: &str,
+    tmp_ext: &str,
+) -> Result<(), String> {
+    match run_adb_capture_timeout(adb, &["-s", serial, "pull", remote_path, local_target], timeout)
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(first_err) => {
+            if !cfg!(target_os = "windows")
+                || local_target.is_ascii()
+                || !should_retry_ascii_temp_path(&first_err)
+            {
+                return Err(first_err);
+            }
+            let tmp_dir = select_ascii_pull_temp_dir_async().await;
+            let tmp_file = tmp_dir.join(format!(
+                "{tmp_prefix}_{}_{}_{}{tmp_ext}",
+                std::process::id(),
+                chrono::Utc::now().timestamp_millis(),
+                next_temp_seq()
+            ));
+            let tmp_str = tmp_file.to_string_lossy().to_string();
+            if let Err(retry_err) = run_adb_capture_timeout(
+                adb,
+                &["-s", serial, "pull", remote_path, &tmp_str],
+                timeout,
+            )
+            .await
+            {
+                let _ = tokio::fs::remove_file(&tmp_file).await;
+                return Err(format!("{first_err} (ASCII fallback failed: {retry_err})"));
+            }
+            let dst = local_target.to_string();
+            tokio::task::spawn_blocking(move || {
+                let copy_res = std::fs::copy(&tmp_file, &dst)
+                    .map(|_| ())
+                    .map_err(|e| format!("Failed to save file: {e}"));
+                let _ = std::fs::remove_file(&tmp_file);
+                copy_res
+            })
+            .await
+            .map_err(|e| format!("Save file task failed: {e}"))?
+        }
+    }
+}
+
+/// 执行本地文件传向设备的 `adb install` / `adb push`，在 Windows 非 ASCII 源路径失败时经纯 ASCII 临时文件重试。
+/// 拷贝中途失败时立即删除半成品临时文件，避免残留大体积 `.apk` / `.tmp`。
+pub(super) async fn adb_transfer_local_file_with_ascii_fallback(
+    adb: &std::path::Path,
+    args: &[&str],
+    local_arg_index: usize,
+    local_src: &std::path::Path,
+    timeout: Duration,
+    tmp_prefix: &str,
+    tmp_ext: &str,
+) -> Result<String, String> {
+    let local_str = args.get(local_arg_index).copied().unwrap_or_default();
+    match run_adb_capture_timeout(adb, args, timeout).await {
+        Ok(out) => Ok(out),
+        Err(first_err) => {
+            if !cfg!(target_os = "windows")
+                || local_str.is_ascii()
+                || !should_retry_ascii_temp_path(&first_err)
+            {
+                return Err(first_err);
+            }
+            let tmp_dir = select_ascii_pull_temp_dir_async().await;
+            let tmp_file = tmp_dir.join(format!(
+                "{tmp_prefix}_{}_{}_{}{tmp_ext}",
+                std::process::id(),
+                chrono::Utc::now().timestamp_millis(),
+                next_temp_seq()
+            ));
+            let tmp_str = tmp_file.to_string_lossy().to_string();
+            let src_clone = local_src.to_path_buf();
+            let tmp_clone = tmp_file.clone();
+            let copy_res = tokio::task::spawn_blocking(move || {
+                let res = std::fs::copy(&src_clone, &tmp_clone);
+                if res.is_err() {
+                    let _ = std::fs::remove_file(&tmp_clone);
+                }
+                res
+            })
+            .await
+            .map_err(|e| format!("Copy temp file task failed: {e}"))?;
+            if copy_res.is_err() {
+                return Err(first_err);
+            }
+            let mut retry_args = args.to_vec();
+            if let Some(slot) = retry_args.get_mut(local_arg_index) {
+                *slot = &tmp_str;
+            }
+            let res = run_adb_capture_timeout(adb, &retry_args, timeout).await;
+            let _ = tokio::fs::remove_file(&tmp_file).await;
+            res.map_err(|retry_err| format!("{first_err} (ASCII fallback failed: {retry_err})"))
+        }
+    }
+}
+
 /// 判断 `adb` 错误是否值得在 Windows 非 ASCII 路径下拷贝到 ASCII 临时目录重试。
 /// 对明确的设备离线、未授权、超时、空间不足或安装业务错误直接快速失败，避免无意义拷贝大文件。
 pub(super) fn should_retry_ascii_temp_path(err: &str) -> bool {
@@ -315,6 +453,11 @@ fn extract_package_from_process(proc_name: &str) -> String {
     proc_name.to_string()
 }
 
+/// `DisplaySlot.level_flags` 位掩码（仅对未折叠的真实日志置位，供满缓冲增量淘汰同步扣减统计）。
+pub(super) const SLOT_FLAG_ERR: u8 = 1;
+pub(super) const SLOT_FLAG_WARN: u8 = 2;
+pub(super) const SLOT_FLAG_CRASH: u8 = 4;
+
 /// 面板折叠渲染槽位，表示一条可见日志及其后折叠的连续同类条目数量。
 #[derive(Debug, Clone)]
 pub struct DisplaySlot {
@@ -322,6 +465,7 @@ pub struct DisplaySlot {
     pub folded_count: usize,
     pub folded_label: Option<String>,
     pub folded_expanded: bool,
+    pub level_flags: u8,
 }
 
 /// 当前面板匹配日志的统计快照（时间轴标记及各级别计数）。
@@ -333,6 +477,7 @@ pub struct StatsSnapshot {
     pub crash_count: usize,
     pub has_crash_in_window: bool,
     pub last_markers_at: Option<std::time::Instant>,
+    pub markers_dirty: bool,
 }
 
 /// 单个前端日志面板的增量过滤与折叠缓存。
@@ -421,8 +566,8 @@ pub struct AppState {
     pub resolved_adb_cache: RwLock<Option<ResolvedAdb>>,
     pub adb_cache_gen: std::sync::atomic::AtomicU64,
     pub max_buffer_bytes: RwLock<usize>,
-    pub aliases: RwLock<Arc<PackageAliasMap>>,
-    pub aliases_version: RwLock<u64>,
+    /// 包名别名映射与其单调版本号（合入单锁原子读写，彻底消除双锁撕裂读竞态）
+    pub aliases_state: RwLock<(Arc<PackageAliasMap>, u64)>,
     pub prop_cache: Mutex<HashMap<String, DevicePropTuple>>,
     /// 设备已安装应用 APK 路径缓存：`(serial, package_name) -> apk_path`（叶子锁，严禁跨 `.await` 持锁）
     pub pkg_apk_cache: Mutex<HashMap<(String, String), String>>,
@@ -443,14 +588,20 @@ pub struct AppState {
     pub active_scrcpy: Arc<std::sync::Mutex<HashMap<String, ScrcpySessionEntry>>>,
     /// 跨窗口打开「应用存储检查器」时暂存的首帧目标载荷（独立窗口挂载后原子消费）
     pub pending_storage_launch: Mutex<Option<StorageWindowLaunch>>,
+    /// 标记独立「应用存储检查器」前端是否已挂载并完成冷启动载荷拉取
+    pub storage_window_ready: std::sync::atomic::AtomicBool,
     /// 串行化创建/聚焦独立「应用存储检查器」窗口，避免双击入口并发触发同名窗口错误
     pub storage_window_lock: Mutex<()>,
     /// 跨窗口打开「ADB 工具箱」时暂存的首帧目标载荷（独立窗口挂载后原子消费）
     pub pending_adb_tools_launch: Mutex<Option<crate::models::AdbToolsWindowLaunch>>,
+    /// 标记独立「ADB 工具箱」前端是否已挂载并完成冷启动载荷拉取
+    pub adb_tools_window_ready: std::sync::atomic::AtomicBool,
     /// 串行化创建/聚焦独立「ADB 工具箱」窗口，避免双击入口并发触发同名窗口错误
     pub adb_tools_window_lock: Mutex<()>,
     /// 跨窗口打开「Xlog 解密」时暂存的首帧目标载荷（独立窗口挂载后原子消费）
     pub pending_xlog_launch: Mutex<Option<crate::models::XlogWindowLaunch>>,
+    /// 标记独立「Xlog 解密」前端是否已挂载并完成冷启动载荷拉取
+    pub xlog_window_ready: std::sync::atomic::AtomicBool,
     /// 串行化创建/聚焦独立「Xlog 解密」窗口，避免双击入口并发触发同名窗口错误
     pub xlog_window_lock: Mutex<()>,
     /// 已打开的 SQLite 只读快照登记表（退出或超限时自动清理临时目录）
@@ -473,8 +624,7 @@ impl AppState {
             resolved_adb_cache: RwLock::new(None),
             adb_cache_gen: std::sync::atomic::AtomicU64::new(0),
             max_buffer_bytes: RwLock::new(20 * 1024 * 1024), // 默认 20 MB
-            aliases: RwLock::new(Arc::new(default_aliases)),
-            aliases_version: RwLock::new(1),
+            aliases_state: RwLock::new((Arc::new(default_aliases), 1)),
             prop_cache: Mutex::new(HashMap::new()),
             pkg_apk_cache: Mutex::new(HashMap::new()),
             app_label_cache: Mutex::new(HashMap::new()),
@@ -488,10 +638,13 @@ impl AppState {
             bugreport_jobs: Mutex::new(HashMap::new()),
             active_scrcpy: Arc::new(std::sync::Mutex::new(HashMap::new())),
             pending_storage_launch: Mutex::new(None),
+            storage_window_ready: std::sync::atomic::AtomicBool::new(false),
             storage_window_lock: Mutex::new(()),
             pending_adb_tools_launch: Mutex::new(None),
+            adb_tools_window_ready: std::sync::atomic::AtomicBool::new(false),
             adb_tools_window_lock: Mutex::new(()),
             pending_xlog_launch: Mutex::new(None),
+            xlog_window_ready: std::sync::atomic::AtomicBool::new(false),
             xlog_window_lock: Mutex::new(()),
             storage_snapshots: Mutex::new(HashMap::new()),
             current_window_theme: std::sync::RwLock::new(None),

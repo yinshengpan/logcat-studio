@@ -124,21 +124,48 @@ fn parse_mm_dd_time_with_now(
     } else {
         parse_frac_nanos(frac_s)?
     };
+    resolve_mm_dd_time_with_now(month, day, hour, min, sec, nanos, now)
+}
 
+/// 将本地 `NaiveDateTime` 安全转换为 Unix 秒时间戳。
+/// 若命中夏令时（DST）春季跳变不存在的时刻，先以跳变后 1 小时的本地偏移回推，避免静默按 UTC 解释产生数小时偏差。
+pub(crate) fn local_naive_to_timestamp(ndt: NaiveDateTime) -> i64 {
+    if let Some(dt) = Local.from_local_datetime(&ndt).earliest() {
+        return dt.timestamp();
+    }
+    let shifted = ndt + chrono::Duration::hours(1);
+    if let Some(dt) = Local.from_local_datetime(&shifted).earliest() {
+        return dt.timestamp() - 3600;
+    }
+    ndt.and_utc().timestamp()
+}
+
+/// 解析 `MM-DD HH:MM:SS(.frac)` 无年份时间字符串（按本地时区处理跨年及闰日 `02-29` 回退）。
+fn resolve_mm_dd_time_with_now(
+    month: u32,
+    day: u32,
+    hour: u32,
+    min: u32,
+    sec: u32,
+    nanos: u32,
+    now: chrono::DateTime<Local>,
+) -> Option<(i64, u32)> {
     let mut year = now.year();
     let resolve_ts = |y: i32| -> Option<i64> {
         let date = NaiveDate::from_ymd_opt(y, month, day)?;
         let time = NaiveTime::from_hms_nano_opt(hour, min, sec, nanos)?;
         let ndt = NaiveDateTime::new(date, time);
-        Some(
-            Local
-                .from_local_datetime(&ndt)
-                .earliest()
-                .map(|dt| dt.timestamp())
-                .unwrap_or_else(|| ndt.and_utc().timestamp()),
-        )
+        Some(local_naive_to_timestamp(ndt))
     };
-    let mut ts = resolve_ts(year)?;
+    let mut ts = match resolve_ts(year) {
+        Some(t) => t,
+        // 非闰年解析上一年闰日 `02-29` 时直接回退至 `year - 1`
+        None if month == 2 && day == 29 => {
+            year -= 1;
+            resolve_ts(year)?
+        }
+        None => return None,
+    };
     // 若无年份日志被解析成比当前晚 24 小时以上（跨年），则回退至上一年
     if ts > now.timestamp() + 86_400 {
         year -= 1;
@@ -642,5 +669,28 @@ mod tests {
             detect_crash_kind("libc", LogLevel::Info, "Abort message: info level"),
             None
         );
+    }
+
+    #[test]
+    fn test_mm_dd_time_handles_previous_leap_day() {
+        let now = Local
+            .from_local_datetime(
+                &NaiveDate::from_ymd_opt(2025, 1, 2)
+                    .unwrap()
+                    .and_hms_opt(12, 0, 0)
+                    .unwrap(),
+            )
+            .earliest()
+            .unwrap();
+        let (ts, nanos) = resolve_mm_dd_time_with_now(2, 29, 8, 30, 0, 500, now)
+            .expect("2024-02-29 should resolve from 2025-01-02");
+        assert_eq!(nanos, 500);
+        let expected = local_naive_to_timestamp(
+            NaiveDate::from_ymd_opt(2024, 2, 29)
+                .unwrap()
+                .and_hms_opt(8, 30, 0)
+                .unwrap(),
+        );
+        assert_eq!(ts, expected);
     }
 }

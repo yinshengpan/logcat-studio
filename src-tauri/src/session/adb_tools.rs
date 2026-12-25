@@ -88,11 +88,13 @@ pub(super) fn shell_single_quote(s: &str) -> String {
 }
 
 /// 判断文本是否适合直接通过 `adb shell input text` 输入（不改动手机剪贴板，兼容禁粘贴输入框）。
+/// Android `Input.java` 会把字面量 `%s` 无条件替换为空格且无转义语法，含 `%s` 时须走剪贴板桥接通道。
 pub(super) fn can_use_direct_adb_input(raw: &str) -> bool {
     !raw.is_empty()
         && raw.len() <= 512
         && raw.is_ascii()
         && !raw.starts_with('-')
+        && !raw.contains("%s")
         && !raw.chars().any(|c| c.is_control())
 }
 
@@ -944,37 +946,16 @@ pub async fn adb_install_apk(
     }
     args.push(&trimmed);
 
-    let out = match run_adb_capture_timeout(&adb, &args, Duration::from_secs(120)).await {
-        Ok(o) => o,
-        Err(first_err) => {
-            if !cfg!(target_os = "windows")
-                || trimmed.is_ascii()
-                || !super::should_retry_ascii_temp_path(&first_err)
-            {
-                return Err(first_err);
-            }
-            let tmp_file = super::select_ascii_pull_temp_dir().join(format!(
-                "logcat_studio_inst_{}_{}_{}.apk",
-                std::process::id(),
-                chrono::Utc::now().timestamp_millis(),
-                super::next_temp_seq()
-            ));
-            let tmp_str = tmp_file.to_string_lossy().to_string();
-            let src_clone = PathBuf::from(&trimmed);
-            let tmp_clone = tmp_file.clone();
-            tokio::task::spawn_blocking(move || std::fs::copy(&src_clone, &tmp_clone))
-                .await
-                .map_err(|e| format!("Copy APK temp file failed: {e}"))?
-                .map_err(|_| first_err.clone())?;
-            let mut retry_args = args.clone();
-            if let Some(last) = retry_args.last_mut() {
-                *last = &tmp_str;
-            }
-            let res = run_adb_capture_timeout(&adb, &retry_args, Duration::from_secs(120)).await;
-            let _ = tokio::fs::remove_file(&tmp_file).await;
-            res.map_err(|retry_err| format!("{first_err} (ASCII fallback failed: {retry_err})"))?
-        }
-    };
+    let out = super::adb_transfer_local_file_with_ascii_fallback(
+        &adb,
+        &args,
+        args.len() - 1,
+        std::path::Path::new(&trimmed),
+        Duration::from_secs(120),
+        "logcat_studio_inst",
+        ".apk",
+    )
+    .await?;
     if out.contains("Failure") {
         return Err(out.trim().to_string());
     }
@@ -1068,51 +1049,17 @@ pub async fn adb_pull_apk(
     let remote_apk = pick_base_apk_path(&pm_path)
         .ok_or_else(|| format!("APK path not found for {package_name}"))?;
 
-    match run_adb_capture_timeout(
+    super::adb_pull_file_with_ascii_fallback(
         &adb,
-        &["-s", &serial, "pull", &remote_apk, &target],
+        &serial,
+        &remote_apk,
+        &target,
         Duration::from_secs(120),
+        "logcat_studio_apk",
+        ".apk",
     )
-    .await
-    {
-        Ok(_) => Ok(target),
-        Err(first_err) => {
-            if !cfg!(target_os = "windows")
-                || target.is_ascii()
-                || !super::should_retry_ascii_temp_path(&first_err)
-            {
-                return Err(first_err);
-            }
-            let tmp_file = super::select_ascii_pull_temp_dir().join(format!(
-                "logcat_studio_apk_{}_{}_{}.apk",
-                std::process::id(),
-                chrono::Utc::now().timestamp_millis(),
-                super::next_temp_seq()
-            ));
-            let tmp_str = tmp_file.to_string_lossy().to_string();
-            if let Err(retry_err) = run_adb_capture_timeout(
-                &adb,
-                &["-s", &serial, "pull", &remote_apk, &tmp_str],
-                Duration::from_secs(120),
-            )
-            .await
-            {
-                let _ = tokio::fs::remove_file(&tmp_file).await;
-                return Err(format!("{first_err} (ASCII fallback failed: {retry_err})"));
-            }
-            let dst = target.clone();
-            tokio::task::spawn_blocking(move || {
-                let copy_res = std::fs::copy(&tmp_file, &dst)
-                    .map(|_| ())
-                    .map_err(|e| format!("Failed to save APK: {e}"));
-                let _ = std::fs::remove_file(&tmp_file);
-                copy_res
-            })
-            .await
-            .map_err(|e| format!("Save APK task failed: {e}"))??;
-            Ok(target)
-        }
-    }
+    .await?;
+    Ok(target)
 }
 
 /// 打开指定应用的系统「应用信息」详情页。
@@ -1349,23 +1296,36 @@ pub async fn adb_get_top_activity(
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
-    let activities_out = run_adb_capture_timeout(
+    let activities_res = run_adb_capture_timeout(
         &adb,
         &["-s", &serial, "shell", "dumpsys", "activity", "activities"],
         Duration::from_secs(10),
     )
-    .await
-    .unwrap_or_default();
-    if let Some(top) = parse_top_activity(&activities_out) {
-        return Ok(top);
+    .await;
+    match activities_res {
+        Ok(out) => {
+            if let Some(top) = parse_top_activity(&out) {
+                return Ok(top);
+            }
+        }
+        Err(err) => {
+            let lower = err.to_ascii_lowercase();
+            if lower.contains("offline")
+                || lower.contains("unauthorized")
+                || lower.contains("not found")
+                || lower.contains("no devices")
+                || lower.contains("timed out")
+            {
+                return Err(err);
+            }
+        }
     }
     let window_out = run_adb_capture_timeout(
         &adb,
         &["-s", &serial, "shell", "dumpsys", "window", "displays"],
         Duration::from_secs(10),
     )
-    .await
-    .unwrap_or_default();
+    .await?;
     parse_top_activity(&window_out).ok_or_else(|| "No resumed activity found".to_string())
 }
 
@@ -1501,6 +1461,7 @@ mod tests {
         assert!(encode_adb_input_text("a\nb").is_err());
 
         assert!(can_use_direct_adb_input("hello world 123"));
+        assert!(!can_use_direct_adb_input("printf %s"));
         assert!(!can_use_direct_adb_input(""));
         assert!(!can_use_direct_adb_input("-flag"));
         assert!(!can_use_direct_adb_input("line1\nline2"));

@@ -3,7 +3,7 @@
  * 提供时间戳格式化、字节单位换算、日志级别缩写、单行文本导出、折叠规则匹配及首段 JSON 提取能力。
  */
 
-import { FoldRule, FormattingOptions, LogEntry } from "../types";
+import { FormattingOptions, LogEntry } from "../types";
 
 /**
  * 将秒级与纳秒级时间戳格式化为可读时间字符串。
@@ -96,38 +96,6 @@ export function formatLogEntryAsText(
   parts.push(levelShort(entry.level));
   parts.push(entry.message);
   return parts.join("  ");
-}
-
-/**
- * 判断日志条目是否命中用户配置的任意一条启用中的折叠规则。
- * @param entry 待检查的日志条目
- * @param rules 折叠规则列表
- * @returns 命中时返回用于界面展示的规则标签，未命中返回 null
- */
-export function matchesFoldRules(entry: LogEntry, rules: FoldRule[]): string | null {
-  if (entry.entryType !== "log") return null;
-  for (const r of rules) {
-    if (!r.enabled || !r.pattern.trim()) continue;
-    if (r.kind === "tag") {
-      if (entry.tag.toLowerCase() === r.pattern.trim().toLowerCase()) {
-        return `Tag: ${r.pattern}`;
-      }
-    } else if (r.kind === "message_contains") {
-      if (entry.message.toLowerCase().includes(r.pattern.toLowerCase())) {
-        return `Contains: ${r.pattern}`;
-      }
-    } else if (r.kind === "regex") {
-      try {
-        const re = new RegExp(r.pattern, "i");
-        if (re.test(entry.message) || re.test(entry.tag)) {
-          return `Regex: ${r.pattern}`;
-        }
-      } catch {
-        // 忽略用户输入的无效正则表达式，避免匹配异常中断日志列表渲染
-      }
-    }
-  }
-  return null;
 }
 
 /**

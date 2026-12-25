@@ -127,7 +127,7 @@ fn validate_optional_run_as(run_as_pkg: Option<String>) -> Result<Option<String>
 }
 
 /// 判断目标路径是否属于禁止删除的系统根目录或应用沙盒根目录。
-pub(super) fn is_protected_device_path(normalized: &str, run_as_pkg: Option<&str>) -> bool {
+pub(super) fn is_protected_device_path(normalized: &str) -> bool {
     const PROTECTED: &[&str] = &[
         "/",
         "/sdcard",
@@ -185,13 +185,6 @@ pub(super) fn is_protected_device_path(normalized: &str, run_as_pkg: Option<&str
         return true;
     }
 
-    if let Some(pkg) = run_as_pkg {
-        let data_root = format!("/data/data/{pkg}");
-        let user_root = format!("/data/user/0/{pkg}");
-        if normalized == data_root || normalized == user_root {
-            return true;
-        }
-    }
     false
 }
 
@@ -468,22 +461,7 @@ fn format_run_as_error(err: String, run_as_pkg: Option<&str>) -> String {
 
 /// 清理从设备拉取到临时目录的文件名，避免特殊字符造成本地路径异常。
 fn sanitize_local_filename(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let trimmed = cleaned.trim_matches('.').trim();
-    if trimmed.is_empty() {
-        "device_file".to_string()
-    } else {
-        trimmed.to_string()
-    }
+    super::sanitize_local_filename(name, "device_file")
 }
 
 /// 执行单次 `ls -lan`（支持 `shell -T` / 旧版 `shell` 回退 + 截断裁行 + 瞬态超时自动重试一次）。
@@ -539,12 +517,20 @@ async fn run_ls_once(
     }
     if status.success() && stderr.is_empty() {
         let out_trimmed = stdout.trim();
-        if out_trimmed.contains("not debuggable")
-            || out_trimmed.contains("is unknown")
-            || out_trimmed.contains("Permission denied")
-            || out_trimmed.contains("Operation not permitted")
-            || out_trimmed.contains("No such file")
-            || out_trimmed.contains("Not a directory")
+        let lower = out_trimmed.to_ascii_lowercase();
+        if !out_trimmed.is_empty()
+            && (lower.contains("not debuggable")
+                || lower.contains("is unknown")
+                || lower.contains("permission denied")
+                || lower.contains("operation not permitted")
+                || lower.contains("no such file")
+                || lower.contains("not a directory")
+                || lower.contains("unknown option")
+                || lower.contains("invalid option")
+                || lower.contains("exec failed")
+                || lower.contains("error:")
+                || lower.contains("cannot ")
+                || lower.contains("not found"))
         {
             return Err(out_trimmed.to_string());
         }
@@ -642,13 +628,7 @@ fn explorer_temp_root() -> PathBuf {
 
 /// 在 Unix 上收紧临时目录权限为 `0o700`。
 fn create_explorer_temp_dir_sync(path: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(path).map_err(|e| format!("Failed to create temp dir: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
-    }
-    Ok(())
+    super::create_private_dir_sync(path)
 }
 
 /// 应用退出时清理当前进程专属的 Device Explorer 临时拉取目录 `<temp>/logcat-studio-explorer-<pid>/`。
@@ -701,20 +681,7 @@ pub(super) async fn pull_device_file_to_path_internal(
             Ok(()) => return Ok(()),
             Err(err) => {
                 if is_run_as_fallback_err(&err) {
-                    let size_res =
-                        check_remote_file_size_limit(&adb, serial, &norm_remote, max_bytes).await;
-                    if let Err(size_err) = size_res {
-                        let lower = size_err.to_ascii_lowercase();
-                        if lower.contains("exceeds")
-                            || lower.contains("no such file")
-                            || lower.contains("does not exist")
-                            || lower.contains("not found")
-                            || lower.contains("cannot stat")
-                        {
-                            return Err(size_err);
-                        }
-                        return Err(format_run_as_error(err, Some(&run_as_target.package)));
-                    }
+                    check_remote_file_size_limit(&adb, serial, &norm_remote, max_bytes).await?;
                     match direct_adb_pull(&adb, serial, &norm_remote, &target_str, false).await {
                         Ok(()) => {
                             let pulled_len = tokio::fs::metadata(local_path)
@@ -1369,8 +1336,20 @@ async fn direct_adb_pull(
     target_str: &str,
     is_dir: bool,
 ) -> Result<(), String> {
+    if !is_dir {
+        return super::adb_pull_file_with_ascii_fallback(
+            adb,
+            serial,
+            norm_remote,
+            target_str,
+            Duration::from_secs(120),
+            "logcat_studio_fs",
+            ".tmp",
+        )
+        .await;
+    }
     // 必须在首次 `adb pull` 前记录目标目录是否已存在，避免失败创建的空目录误改变兜底落盘层级
-    let dst_existed_as_dir = is_dir && Path::new(target_str).is_dir();
+    let dst_existed_as_dir = Path::new(target_str).is_dir();
     match run_adb_capture_timeout(
         adb,
         &["-s", serial, "pull", norm_remote, target_str],
@@ -1387,56 +1366,17 @@ async fn direct_adb_pull(
                 return Err(first_err);
             }
             let seq = super::next_temp_seq();
-            if is_dir {
-                let tmp_parent = super::select_ascii_pull_temp_dir().join(format!(
-                    "logcat_studio_fs_dir_{}_{}_{}",
-                    std::process::id(),
-                    chrono::Utc::now().timestamp_millis(),
-                    seq
-                ));
-                if tokio::fs::create_dir_all(&tmp_parent).await.is_err() {
-                    return Err(first_err);
-                }
-                let tmp_item = tmp_parent.join("item");
-                let tmp_str = tmp_item.to_string_lossy().to_string();
-                if let Err(retry_err) = run_adb_capture_timeout(
-                    adb,
-                    &["-s", serial, "pull", norm_remote, &tmp_str],
-                    Duration::from_secs(120),
-                )
-                .await
-                {
-                    let _ = tokio::fs::remove_dir_all(&tmp_parent).await;
-                    return Err(format!("{first_err} (ASCII fallback failed: {retry_err})"));
-                }
-                let dst = PathBuf::from(target_str);
-                let remote_base = norm_remote
-                    .rsplit('/')
-                    .find(|s| !s.is_empty())
-                    .unwrap_or("item")
-                    .to_string();
-                tokio::task::spawn_blocking(move || {
-                    // 对齐 `adb pull` 语义：目标目录已存在时拉入其子目录（保留 Unicode 名称），否则写入目标目录本身
-                    let effective_dst = if dst_existed_as_dir {
-                        dst.join(sanitize_windows_dirname(&remote_base))
-                    } else {
-                        dst
-                    };
-                    let res = copy_dir_all(&tmp_item, &effective_dst);
-                    let _ = std::fs::remove_dir_all(&tmp_parent);
-                    res
-                })
-                .await
-                .map_err(|e| format!("Save dir task failed: {e}"))??;
-                return Ok(());
-            }
-            let tmp_file = super::select_ascii_pull_temp_dir().join(format!(
-                "logcat_studio_fs_{}_{}_{}.tmp",
+            let tmp_parent = super::select_ascii_pull_temp_dir_async().await.join(format!(
+                "logcat_studio_fs_dir_{}_{}_{}",
                 std::process::id(),
                 chrono::Utc::now().timestamp_millis(),
                 seq
             ));
-            let tmp_str = tmp_file.to_string_lossy().to_string();
+            if tokio::fs::create_dir_all(&tmp_parent).await.is_err() {
+                return Err(first_err);
+            }
+            let tmp_item = tmp_parent.join("item");
+            let tmp_str = tmp_item.to_string_lossy().to_string();
             if let Err(retry_err) = run_adb_capture_timeout(
                 adb,
                 &["-s", serial, "pull", norm_remote, &tmp_str],
@@ -1444,19 +1384,28 @@ async fn direct_adb_pull(
             )
             .await
             {
-                let _ = tokio::fs::remove_file(&tmp_file).await;
+                let _ = tokio::fs::remove_dir_all(&tmp_parent).await;
                 return Err(format!("{first_err} (ASCII fallback failed: {retry_err})"));
             }
-            let dst = target_str.to_string();
+            let dst = PathBuf::from(target_str);
+            let remote_base = norm_remote
+                .rsplit('/')
+                .find(|s| !s.is_empty())
+                .unwrap_or("item")
+                .to_string();
             tokio::task::spawn_blocking(move || {
-                let res = std::fs::copy(&tmp_file, &dst)
-                    .map(|_| ())
-                    .map_err(|e| format!("Failed to save file: {e}"));
-                let _ = std::fs::remove_file(&tmp_file);
+                // 对齐 `adb pull` 语义：目标目录已存在时拉入其子目录（保留 Unicode 名称），否则写入目标目录本身
+                let effective_dst = if dst_existed_as_dir {
+                    dst.join(sanitize_windows_dirname(&remote_base))
+                } else {
+                    dst
+                };
+                let res = copy_dir_all(&tmp_item, &effective_dst);
+                let _ = std::fs::remove_dir_all(&tmp_parent);
                 res
             })
             .await
-            .map_err(|e| format!("Save file task failed: {e}"))??;
+            .map_err(|e| format!("Save dir task failed: {e}"))??;
             Ok(())
         }
     }
@@ -1565,46 +1514,18 @@ async fn direct_adb_push(
     src_trimmed: &str,
     remote_target: &str,
 ) -> Result<(), String> {
-    match run_adb_capture_timeout(
+    let args = ["-s", serial, "push", src_trimmed, remote_target];
+    super::adb_transfer_local_file_with_ascii_fallback(
         adb,
-        &["-s", serial, "push", src_trimmed, remote_target],
+        &args,
+        3,
+        src_path,
         Duration::from_secs(120),
+        "logcat_studio_push",
+        ".tmp",
     )
     .await
-    {
-        Ok(_) => Ok(()),
-        Err(first_err) => {
-            if !cfg!(target_os = "windows")
-                || src_trimmed.is_ascii()
-                || !super::should_retry_ascii_temp_path(&first_err)
-            {
-                return Err(first_err);
-            }
-            let tmp_file = super::select_ascii_pull_temp_dir().join(format!(
-                "logcat_studio_push_{}_{}_{}.tmp",
-                std::process::id(),
-                chrono::Utc::now().timestamp_millis(),
-                super::next_temp_seq()
-            ));
-            let tmp_str = tmp_file.to_string_lossy().to_string();
-            let src_clone = src_path.to_path_buf();
-            let tmp_clone = tmp_file.clone();
-            tokio::task::spawn_blocking(move || std::fs::copy(&src_clone, &tmp_clone))
-                .await
-                .map_err(|e| format!("Copy temp file task failed: {e}"))?
-                .map_err(|_| first_err.clone())?;
-            let push_res = run_adb_capture_timeout(
-                adb,
-                &["-s", serial, "push", &tmp_str, remote_target],
-                Duration::from_secs(120),
-            )
-            .await;
-            let _ = tokio::fs::remove_file(&tmp_file).await;
-            push_res
-                .map(|_| ())
-                .map_err(|retry_err| format!("{first_err} (ASCII fallback failed: {retry_err})"))
-        }
-    }
+    .map(|_| ())
 }
 
 /// 将本地文件上传到设备目标目录（支持公共存储与多用户 `run-as` 应用沙盒流式写入）。
@@ -1881,7 +1802,7 @@ pub async fn adb_fs_delete(
     let has_explicit = explicit_pkg.is_some();
     let norm_path = normalize_and_validate_device_path(&remote_path)?;
     let target = resolve_run_as_target(explicit_pkg, &norm_path);
-    if is_protected_device_path(&norm_path, target.as_ref().map(|t| t.package.as_str())) {
+    if is_protected_device_path(&norm_path) {
         return Err(format!("Refusing to delete protected path: {norm_path}"));
     }
     let adb = state
@@ -1927,42 +1848,36 @@ mod tests {
         assert!(normalize_and_validate_device_path("/sdcard/../system").is_err());
         assert!(normalize_and_validate_device_path("/sdcard/a\nb").is_err());
 
-        assert!(is_protected_device_path("/", None));
-        assert!(is_protected_device_path("/sdcard", None));
-        assert!(is_protected_device_path("/sdcard/Android", None));
-        assert!(is_protected_device_path("/sdcard/Android/data", None));
-        assert!(is_protected_device_path("/sdcard/Android/obb", None));
-        assert!(is_protected_device_path("/storage/emulated/0/Android/data", None));
-        assert!(is_protected_device_path("/storage/self/primary", None));
-        assert!(is_protected_device_path("/data/local/tmp", None));
-        assert!(is_protected_device_path("/data/data/com.demo.app", None));
-        assert!(is_protected_device_path("/data/user_de", None));
-        assert!(is_protected_device_path("/storage/self", None));
-        assert!(is_protected_device_path("/cache", None));
-        assert!(is_protected_device_path("/metadata", None));
-        assert!(is_protected_device_path("/persist", None));
-        assert!(is_protected_device_path("/system_ext", None));
-        assert!(is_protected_device_path("/odm", None));
-        assert!(is_protected_device_path("/oem", None));
-        assert!(is_protected_device_path("/efs", None));
-        assert!(is_protected_device_path("/mnt/user", None));
-        assert!(is_protected_device_path("/mnt/pass_through", None));
-        assert!(is_protected_device_path("/data/user/10", None));
-        assert!(is_protected_device_path("/data/user/10/com.demo.app", None));
-        assert!(is_protected_device_path("/data/user_de/0/com.demo.app", None));
-        assert!(is_protected_device_path(
-            "/data/data/com.demo.app",
-            Some("com.demo.app")
+        assert!(is_protected_device_path("/"));
+        assert!(is_protected_device_path("/sdcard"));
+        assert!(is_protected_device_path("/sdcard/Android"));
+        assert!(is_protected_device_path("/sdcard/Android/data"));
+        assert!(is_protected_device_path("/sdcard/Android/obb"));
+        assert!(is_protected_device_path("/storage/emulated/0/Android/data"));
+        assert!(is_protected_device_path("/storage/self/primary"));
+        assert!(is_protected_device_path("/data/local/tmp"));
+        assert!(is_protected_device_path("/data/data/com.demo.app"));
+        assert!(is_protected_device_path("/data/user_de"));
+        assert!(is_protected_device_path("/storage/self"));
+        assert!(is_protected_device_path("/cache"));
+        assert!(is_protected_device_path("/metadata"));
+        assert!(is_protected_device_path("/persist"));
+        assert!(is_protected_device_path("/system_ext"));
+        assert!(is_protected_device_path("/odm"));
+        assert!(is_protected_device_path("/oem"));
+        assert!(is_protected_device_path("/efs"));
+        assert!(is_protected_device_path("/mnt/user"));
+        assert!(is_protected_device_path("/mnt/pass_through"));
+        assert!(is_protected_device_path("/data/user/10"));
+        assert!(is_protected_device_path("/data/user/10/com.demo.app"));
+        assert!(is_protected_device_path("/data/user_de/0/com.demo.app"));
+        assert!(!is_protected_device_path(
+            "/data/data/com.demo.app/files/test.log"
         ));
         assert!(!is_protected_device_path(
-            "/data/data/com.demo.app/files/test.log",
-            Some("com.demo.app")
+            "/data/user/10/com.demo.app/files/test.log"
         ));
-        assert!(!is_protected_device_path(
-            "/data/user/10/com.demo.app/files/test.log",
-            None
-        ));
-        assert!(!is_protected_device_path("/sdcard/Download/a.log", None));
+        assert!(!is_protected_device_path("/sdcard/Download/a.log"));
 
         assert!(parse_legacy_mutation_output(&format!("\n{LEGACY_OK_MARKER}\n")).is_ok());
         assert_eq!(

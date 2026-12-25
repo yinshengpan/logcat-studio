@@ -42,17 +42,27 @@ pub async fn export_pane_logs(
             c.paused_snapshot.clone(),
         )
     };
-    let aliases = state.aliases.read().await;
-    // 读取 `mine` 别名绑定的项目包名列表，写入离线文件的元数据中以便后续还原过滤上下文
-    let project_ids = aliases.get("mine").cloned().unwrap_or_default();
-    drop(aliases);
+    let project_ids = {
+        let aliases = state.aliases_state.read().await;
+        // 读取 `mine` 别名绑定的项目包名列表，写入离线文件的元数据中以便后续还原过滤上下文
+        aliases.0.get("mine").cloned().unwrap_or_default()
+    };
 
-    // 若窗格处于暂停快照态则直接从冻结快照读取，确保已被实时流淘汰的条目仍可完整导出
-    let entries: Vec<LogEntry> = if let Some(snap) = snapshot {
-        ids.iter().filter_map(|id| snap.get_by_id(*id).cloned()).collect()
+    // 持锁期间仅收集零拷贝 `Arc<LogEntry>` 引用并立即放锁，避免大缓冲导出时阻塞日志写入
+    let entries: Vec<Arc<LogEntry>> = if let Some(snap) = snapshot {
+        ids.iter().filter_map(|id| snap.entries.get((id.saturating_sub(snap.front_id().unwrap_or(0))) as usize).filter(|e| e.id == *id).cloned()).collect()
     } else {
         let store = store_arc.lock().await;
-        ids.iter().filter_map(|id| store.get_by_id(*id).cloned()).collect()
+        let front_id = store.entries.front().map(|e| e.id);
+        ids.iter()
+            .filter_map(|id| {
+                let fid = front_id?;
+                if *id < fid {
+                    return None;
+                }
+                store.entries.get((*id - fid) as usize).cloned()
+            })
+            .collect()
     };
     let path = PathBuf::from(&file_path);
     let ext_ok = path
@@ -64,7 +74,7 @@ pub async fn export_pane_logs(
     }
 
     tokio::task::spawn_blocking(move || {
-        let refs: Vec<&LogEntry> = entries.iter().collect();
+        let refs: Vec<&LogEntry> = entries.iter().map(Arc::as_ref).collect();
         if format == "txt" {
             export_plain_text(&path, &refs)
         } else {
@@ -127,10 +137,14 @@ pub async fn import_logcat_file(
         filter_hint = m.filter;
     }
 
-    // 离线文件为一次性静态加载，缓冲区上限至少保证 64 MB，防止默认实时流配额过小导致导入即被淘汰
-    let max_bytes = (*state.max_buffer_bytes.read().await).max(64 * 1024 * 1024);
+    // 离线文件为一次性静态加载，按导入数据估算体积动态扩容（下限 64 MB、上限 512 MB），防止 >45 MB 日志前半段被静默淘汰
+    let base_max_bytes = (*state.max_buffer_bytes.read().await).max(64 * 1024 * 1024);
     let serial_for_store = serial.clone();
     let store = tokio::task::spawn_blocking(move || {
+        let est_bytes: usize = entries
+            .iter()
+            .fold(0usize, |acc, e| acc.saturating_add(e.approx_bytes()));
+        let max_bytes = est_bytes.max(base_max_bytes).min(512 * 1024 * 1024);
         let mut s = StreamStore::new(serial_for_store, true, max_bytes);
         for e in entries {
             s.push_entry(e);

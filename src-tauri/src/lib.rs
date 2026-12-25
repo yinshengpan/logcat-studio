@@ -148,6 +148,9 @@ fn close_storage_window(window: tauri::Window) -> Result<(), String> {
 async fn take_pending_storage_launch(
     state: tauri::State<'_, AppState>,
 ) -> Result<Option<StorageWindowLaunch>, String> {
+    state
+        .storage_window_ready
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(state.pending_storage_launch.lock().await.take())
 }
 
@@ -165,11 +168,20 @@ pub(crate) async fn open_storage_window_impl(
         let _ = existing.show();
         let _ = existing.set_focus();
         if let Some(payload) = launch {
+            if !state
+                .storage_window_ready
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                *state.pending_storage_launch.lock().await = Some(payload.clone());
+            }
             let _ = existing.emit("storage-open-target", payload);
         }
         return Ok(());
     }
 
+    state
+        .storage_window_ready
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     {
         let mut slot = state.pending_storage_launch.lock().await;
         *slot = launch;
@@ -228,6 +240,8 @@ pub(crate) async fn open_storage_window_impl(
                 let st = app_c.state::<AppState>();
                 let _guard = st.storage_window_lock.lock().await;
                 if app_c.get_webview_window("storage").is_none() {
+                    st.storage_window_ready
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
                     *st.pending_storage_launch.lock().await = None;
                     cleanup_storage_snapshots_async(&st).await;
                 }
@@ -269,6 +283,9 @@ fn close_adb_tools_window(window: tauri::Window) -> Result<(), String> {
 async fn take_pending_adb_tools_launch(
     state: tauri::State<'_, AppState>,
 ) -> Result<Option<AdbToolsWindowLaunch>, String> {
+    state
+        .adb_tools_window_ready
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(state.pending_adb_tools_launch.lock().await.take())
 }
 
@@ -285,11 +302,20 @@ pub(crate) async fn open_adb_tools_window_impl(
         let _ = existing.show();
         let _ = existing.set_focus();
         if let Some(payload) = launch {
+            if !state
+                .adb_tools_window_ready
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                *state.pending_adb_tools_launch.lock().await = Some(payload.clone());
+            }
             let _ = existing.emit("adb-tools-open-target", payload);
         }
         return Ok(());
     }
 
+    state
+        .adb_tools_window_ready
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     {
         let mut slot = state.pending_adb_tools_launch.lock().await;
         *slot = launch;
@@ -346,6 +372,8 @@ pub(crate) async fn open_adb_tools_window_impl(
                 let st = app_c.state::<AppState>();
                 let _guard = st.adb_tools_window_lock.lock().await;
                 if app_c.get_webview_window("adb-tools").is_none() {
+                    st.adb_tools_window_ready
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
                     *st.pending_adb_tools_launch.lock().await = None;
                 }
             });
@@ -403,6 +431,9 @@ fn close_xlog_window(window: tauri::Window) -> Result<(), String> {
 async fn take_pending_xlog_launch(
     state: tauri::State<'_, AppState>,
 ) -> Result<Option<XlogWindowLaunch>, String> {
+    state
+        .xlog_window_ready
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(state.pending_xlog_launch.lock().await.take())
 }
 
@@ -419,11 +450,20 @@ pub(crate) async fn open_xlog_window_impl(
         let _ = existing.show();
         let _ = existing.set_focus();
         if let Some(payload) = launch {
+            if !state
+                .xlog_window_ready
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                *state.pending_xlog_launch.lock().await = Some(payload.clone());
+            }
             let _ = existing.emit("xlog-open-target", payload);
         }
         return Ok(());
     }
 
+    state
+        .xlog_window_ready
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     {
         let mut slot = state.pending_xlog_launch.lock().await;
         *slot = launch;
@@ -480,7 +520,10 @@ pub(crate) async fn open_xlog_window_impl(
                 let st = app_c.state::<AppState>();
                 let _guard = st.xlog_window_lock.lock().await;
                 if app_c.get_webview_window("xlog").is_none() {
+                    st.xlog_window_ready
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
                     *st.pending_xlog_launch.lock().await = None;
+                    app_c.state::<xlog::XlogJobRegistry>().cancel_all();
                 }
             });
         }

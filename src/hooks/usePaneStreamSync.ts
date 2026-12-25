@@ -78,6 +78,8 @@ export interface UsePaneStreamSyncResult {
   handleJumpToLatest: () => void;
   /** 当视口切片命中失效槽位时请求一次受控重同步（暂停态忽略） */
   requestResync: () => void;
+  /** 日志流重启代次（即使 `streamKey` 字符串未变也会递增，供详情抽屉等子组件可靠清理缓存） */
+  streamEpoch: number;
 }
 
 export function usePaneStreamSync({
@@ -99,6 +101,7 @@ export function usePaneStreamSync({
   showPaneToast,
 }: UsePaneStreamSyncParams): UsePaneStreamSyncResult {
   const [streamKey, setStreamKey] = useState("");
+  const [streamEpoch, setStreamEpoch] = useState(0);
   const [evalRes, setEvalRes] = useState<QueryEvalResult>(EMPTY_EVAL_RES);
   const [evalVersion, setEvalVersion] = useState(0);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -219,8 +222,10 @@ export function usePaneStreamSync({
   /** 当选中设备或 ADB 日志缓冲区配置变化时，启动或复用对应设备的后端日志流并重置折叠展开态 */
   const buffersKey = settingsBuffers.join(",");
   buffersKeyRef.current = buffersKey;
+  const prevStreamSerialRef = useRef<string>("");
   useEffect(() => {
     if (!pane.deviceSerial) {
+      prevStreamSerialRef.current = "";
       onStreamResetRef.current();
       setStreamKey("");
       setEvalRes(EMPTY_EVAL_RES);
@@ -228,15 +233,24 @@ export function usePaneStreamSync({
       return;
     }
     if (pane.deviceSerial.startsWith("offline://")) {
+      prevStreamSerialRef.current = pane.deviceSerial;
       onStreamResetRef.current();
       setStreamKey(pane.deviceSerial);
       return;
     }
     const dev = devices.find((d) => d.serial === pane.deviceSerial);
-    // 设备短暂掉线/未授权时保留当前屏幕日志、书签与详情抽屉，仅跳过重启流
-    if (dev && dev.state !== "device") {
+    // 设备拔线/短暂掉线/未授权或冷启动设备列表尚未就绪时，保留当前屏幕日志、书签与详情抽屉，跳过重置与重复拉流
+    if (!dev || dev.state !== "device") {
+      if (prevStreamSerialRef.current !== pane.deviceSerial) {
+        prevStreamSerialRef.current = pane.deviceSerial;
+        onStreamResetRef.current();
+        setStreamKey("");
+        setEvalRes(EMPTY_EVAL_RES);
+        setEvalVersion((v) => v + 1);
+      }
       return;
     }
+    prevStreamSerialRef.current = pane.deviceSerial;
     onStreamResetRef.current();
     // 切换在线设备或缓冲配置时先清空旧 streamKey，避免窗口期内清屏/暂停误操作上一路流
     setStreamKey("");
@@ -258,14 +272,14 @@ export function usePaneStreamSync({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pane.deviceSerial, buffersKey, selectedDevice?.state]);
 
-  // 监听兄弟窗格重启同一设备流事件：同步重置本窗格 minEntryId/paused 状态，避免 ID 归零后过滤掉所有新日志
+  // 监听兄弟窗格重启同一设备流事件或切换 ADB 路径全局重启事件：
+  // 同步重置本窗格 minEntryId/paused 状态与 streamEpoch，避免 ID 归零后过滤掉新日志或串用旧缓存
   useEffect(() => {
     if (!streamKey || streamKey.startsWith("offline://")) return;
-    const onStreamRestarted = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ streamKey: string; sourcePaneId: string }>).detail;
-      if (!detail || detail.streamKey !== streamKey || detail.sourcePaneId === pane.id) return;
+    const resetStreamView = () => {
       onStreamResetRef.current();
       streamEpochRef.current += 1;
+      setStreamEpoch((e) => e + 1);
       syncSeqRef.current += 1;
       setUnreadCount(0);
       prevPausedTotalRef.current = null;
@@ -279,8 +293,20 @@ export function usePaneStreamSync({
         autoScroll: true,
       });
     };
+    const onStreamRestarted = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ streamKey: string; sourcePaneId: string }>).detail;
+      if (!detail || detail.streamKey !== streamKey || detail.sourcePaneId === pane.id) return;
+      resetStreamView();
+    };
+    const onAdbRestarted = () => {
+      resetStreamView();
+    };
     window.addEventListener("logcat-stream-restarted", onStreamRestarted);
-    return () => window.removeEventListener("logcat-stream-restarted", onStreamRestarted);
+    window.addEventListener("logcat-adb-restarted", onAdbRestarted);
+    return () => {
+      window.removeEventListener("logcat-stream-restarted", onStreamRestarted);
+      window.removeEventListener("logcat-adb-restarted", onAdbRestarted);
+    };
   }, [streamKey, pane.id, onUpdatePane]);
 
   // 监听后端流读取器推送的 ADB 连接状态（如正在重连 / 异常报错）
@@ -647,6 +673,8 @@ export function usePaneStreamSync({
     const capturedBuffersKey = buffersKeyRef.current;
     const capturedEpoch = ++streamEpochRef.current;
     const capturedRestartSeq = ++restartSeqRef.current;
+    onStreamResetRef.current();
+    setStreamEpoch((e) => e + 1);
     syncSeqRef.current += 1;
     clearInflightRef.current = false;
     setUnreadCount(0);
@@ -706,6 +734,7 @@ export function usePaneStreamSync({
 
   return {
     streamKey,
+    streamEpoch,
     evalRes,
     evalVersion,
     unreadCount,

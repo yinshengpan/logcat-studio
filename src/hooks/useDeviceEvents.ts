@@ -64,7 +64,7 @@ export function useDeviceEvents({
     };
   }, []);
 
-  // 同步自定义 ADB 路径并获取实际生效路径与来源
+  // 同步自定义 ADB 路径并获取实际生效路径与来源；若后端因路径变更重启了实时流或冷启动晚于初始设备拉取，同步通知窗格复位并重拉设备列表
   useEffect(() => {
     let cancelled = false;
     setAdbPath(adbPath || null)
@@ -72,6 +72,19 @@ export function useDeviceEvents({
         if (cancelled) return;
         setAdbPathResolved(res.path);
         setAdbSourceResolved(res.source);
+        if (res.streamsRestarted) {
+          window.dispatchEvent(new CustomEvent("logcat-adb-restarted"));
+        }
+        if (res.path) {
+          const seq = pushSeqRef.current;
+          listConnectedDevices()
+            .then((list) => {
+              if (cancelled || pushSeqRef.current !== seq) return;
+              setDevices(list);
+              setDevicesLoaded(true);
+            })
+            .catch(() => {});
+        }
       })
       .catch(() => {});
     return () => {

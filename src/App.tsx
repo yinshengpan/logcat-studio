@@ -1078,7 +1078,6 @@ export function App() {
               showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
             });
           }
-          let openedModalFromDrop = false;
           if (apkPaths.length > 0) {
             const curSerial = activePaneSerialRef.current;
             openAdbToolsWindow({
@@ -1088,7 +1087,6 @@ export function App() {
             }).catch((e) => {
               showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
             });
-            openedModalFromDrop = true;
             if (apkPaths.length > 1) {
               const firstName = apkPaths[0].split(/[\\/]/).pop() || apkPaths[0];
               showAppToastRef.current(
@@ -1097,8 +1095,8 @@ export function App() {
               );
             }
           }
-          let openedXlog = openedModalFromDrop;
-          if (xlogPaths.length > 0 && !openedXlog) {
+          let openedXlog = false;
+          if (xlogPaths.length > 0) {
             openXlogWindow({ path: xlogPaths[0] }).catch((e) => {
               showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
             });

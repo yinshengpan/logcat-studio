@@ -468,15 +468,27 @@ pub async fn open_in_external_editor(
                     "Refusing to execute file inside project root as editor: {launch_prog}"
                 ));
             }
-            // 对裸名/相对路径补充检查工程根目录下同名文件，防范 Windows CreateProcess 优先搜索当前目录绕过
+            // 对裸名/相对路径补充检查工程根目录下同名文件（Windows 同步检查隐式 `.exe`/`.cmd`/`.bat`），
+            // 防范 Windows CreateProcess 优先搜索当前目录绕过。
             let prog_path = std::path::Path::new(&launch_prog);
-            if !prog_path.is_absolute()
-                && let Ok(canon_in_root) = std::fs::canonicalize(canon_root.join(prog_path))
-                && canon_in_root.starts_with(&canon_root)
-            {
-                return Err(format!(
-                    "Refusing to execute file inside project root as editor: {launch_prog}"
-                ));
+            if !prog_path.is_absolute() {
+                #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+                let mut root_candidates = vec![canon_root.join(prog_path)];
+                #[cfg(target_os = "windows")]
+                if !has_windows_exec_ext(&launch_prog) {
+                    for ext in [".exe", ".cmd", ".bat"] {
+                        root_candidates.push(canon_root.join(format!("{launch_prog}{ext}")));
+                    }
+                }
+                for cand in root_candidates {
+                    if let Ok(canon_in_root) = std::fs::canonicalize(cand)
+                        && canon_in_root.starts_with(&canon_root)
+                    {
+                        return Err(format!(
+                            "Refusing to execute file inside project root as editor: {launch_prog}"
+                        ));
+                    }
+                }
             }
         }
         Ok((launch_prog, launch_args))

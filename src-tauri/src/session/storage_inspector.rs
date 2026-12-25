@@ -66,22 +66,7 @@ pub struct StorageSnapshotEntry {
 
 /// 根据设备/文件名提取用于临时目录的 ASCII 安全文件名。
 fn sanitize_storage_filename(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let trimmed = cleaned.trim_matches('.').trim();
-    if trimmed.is_empty() {
-        "storage_file".to_string()
-    } else {
-        trimmed.to_string()
-    }
+    super::sanitize_local_filename(name, "storage_file")
 }
 
 /// 从远端路径或本地路径提取展示文件名。
@@ -411,31 +396,33 @@ fn copy_local_sqlite_to_temp(
             ));
         }
         let dst_wal = PathBuf::from(format!("{}-wal", dst_db.to_string_lossy()));
-        if std::fs::copy(&src_wal, &dst_wal).is_ok() {
-            ensure_owner_writable(&dst_wal);
-            has_wal = true;
-            wal_size = std::fs::metadata(&dst_wal).map(|m| m.len()).unwrap_or(0);
+        if let Err(err) = std::fs::copy(&src_wal, &dst_wal) {
+            let _ = std::fs::remove_dir_all(temp_dir);
+            return Err(format!("Failed to copy companion WAL file: {err}"));
         }
+        ensure_owner_writable(&dst_wal);
+        has_wal = true;
+        wal_size = std::fs::metadata(&dst_wal).map(|m| m.len()).unwrap_or(0);
     }
     // 不复制原目录 -shm，让本机 SQLite 依据 -wal 安全重建一致共享内存索引
     Ok((dst_db, file_size, has_wal, wal_size))
 }
 
-/// 拉取或打开 SQLite 数据库快照（设备端自动连带拉取 `-wal` / `-shm`，本地文件优先严格只读直开）。
-/// 返回当前进程专属的应用存储检查器临时根目录，避免多实例退出互删与公共目录竞态。
-fn storage_temp_root() -> PathBuf {
-    super::select_ascii_pull_temp_dir().join(format!("logcat-studio-storage-{}", std::process::id()))
+/// 返回当前进程专属的应用存储检查器临时根目录（纯本地快照走系统私有临时目录，不落入 Windows 公共 ASCII 目录）。
+fn storage_local_temp_root() -> PathBuf {
+    std::env::temp_dir().join(format!("logcat-studio-storage-{}", std::process::id()))
+}
+
+/// 异步返回面向 `adb pull` 的 ASCII 临时根目录。
+async fn storage_adb_temp_root_async() -> PathBuf {
+    super::select_ascii_pull_temp_dir_async()
+        .await
+        .join(format!("logcat-studio-storage-{}", std::process::id()))
 }
 
 /// 在 Unix 平台上收紧临时目录权限为 `0o700`，保护包含敏感登录态的 SQLite / KV 副本。
 fn create_private_dir_sync(path: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(path).map_err(|e| format!("Failed to create temp dir: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
-    }
-    Ok(())
+    super::create_private_dir_sync(path)
 }
 
 /// 判断远端错误文案是否明确表示目标文件不存在（用于区分缺失 `-wal` 与真实传输/超限故障）。
@@ -496,13 +483,14 @@ pub async fn storage_open_sqlite(
             }
             let display_name = extract_display_name(&remote_path);
             let safe_name = sanitize_storage_filename(&display_name);
-            let temp_dir = storage_temp_root().join(&snapshot_id);
+            let temp_dir = storage_adb_temp_root_async().await.join(&snapshot_id);
             let td_mk = temp_dir.clone();
             tokio::task::spawn_blocking(move || create_private_dir_sync(&td_mk))
                 .await
                 .map_err(|e| format!("Failed to create snapshot dir: {e}"))??;
             let local_db = temp_dir.join(&safe_name);
             let local_wal = PathBuf::from(format!("{}-wal", local_db.to_string_lossy()));
+            let local_shm = PathBuf::from(format!("{}-shm", local_db.to_string_lossy()));
             let remote_wal = format!("{remote_path}-wal");
 
             // 最多尝试 2 次：若初次拉取期间 App 正在高频写入导致 WAL 瞬间不一致，退避 120ms 自动重试
@@ -513,6 +501,7 @@ pub async fn storage_open_sqlite(
                 }
                 let _ = tokio::fs::remove_file(&local_db).await;
                 let _ = tokio::fs::remove_file(&local_wal).await;
+                let _ = tokio::fs::remove_file(&local_shm).await;
 
                 if let Err(err) = pull_device_file_to_path_internal(
                     &state,
@@ -676,7 +665,7 @@ pub async fn storage_open_sqlite(
                     if !needs_temp_copy {
                         return Err(first_err);
                     }
-                    let temp_dir = storage_temp_root().join(&snapshot_id);
+                    let temp_dir = storage_local_temp_root().join(&snapshot_id);
                     let src_clone = path.clone();
                     let td_clone = temp_dir.clone();
                     let (copy_db, copy_size, copy_has_wal, copy_wal_size) =
@@ -819,7 +808,7 @@ pub async fn storage_read_kv_file(
                 return Err(format!("Invalid device serial: {serial}"));
             }
             let display_name = extract_display_name(&remote_path);
-            let tmp_dir = storage_temp_root();
+            let tmp_dir = storage_adb_temp_root_async().await;
             let td_mk = tmp_dir.clone();
             tokio::task::spawn_blocking(move || create_private_dir_sync(&td_mk))
                 .await
@@ -961,11 +950,15 @@ pub async fn cleanup_storage_snapshots_async(state: &AppState) {
     }
 }
 
-/// 应用退出时清理当前进程专属的应用存储检查器临时根目录 `<ascii_temp>/logcat-studio-storage-<pid>/`。
+/// 应用退出时清理当前进程专属的应用存储检查器临时根目录（覆盖本地与 ADB ASCII 两个目录）。
 pub fn cleanup_storage_temp_dir_on_exit() {
-    let dir = storage_temp_root();
-    if dir.exists() {
-        let _ = std::fs::remove_dir_all(&dir);
+    for dir in [
+        storage_local_temp_root(),
+        super::select_ascii_pull_temp_dir().join(format!("logcat-studio-storage-{}", std::process::id())),
+    ] {
+        if dir.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
 

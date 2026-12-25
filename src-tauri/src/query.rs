@@ -263,14 +263,24 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
     Ok(tokens)
 }
 
-/// 从指定引号位置读取带引号的转义字符串，返回 `(内容, 结束后的下一索引)`。
-fn read_quoted(chars: &[char], start: usize, quote: char) -> Result<(String, usize), String> {
+/// 从指定引号位置读取带引号的字符串，返回 `(内容, 结束后的下一索引)`。
+/// 当 `preserve_regex_escapes` 为 `true` 时，仅解转义当前引号本身，完整保留 `\d`/`\s`/`\.`/`\\` 等正则转义序列。
+fn read_quoted(
+    chars: &[char],
+    start: usize,
+    quote: char,
+    preserve_regex_escapes: bool,
+) -> Result<(String, usize), String> {
     let mut out = String::new();
     let mut i = start + 1;
     while i < chars.len() {
         let c = chars[i];
         if c == '\\' && i + 1 < chars.len() {
-            out.push(chars[i + 1]);
+            let next = chars[i + 1];
+            if preserve_regex_escapes && next != quote {
+                out.push('\\');
+            }
+            out.push(next);
             i += 2;
             continue;
         }
@@ -284,7 +294,12 @@ fn read_quoted(chars: &[char], start: usize, quote: char) -> Result<(String, usi
 }
 
 /// 读取无引号词项直到遇到空白或语法分隔符（`(`、`)`、`&`、`|`），支持反斜杠转义。
-fn read_bare_until_delim(chars: &[char], start: usize) -> (String, usize) {
+/// 当 `preserve_regex_escapes` 为 `true` 时完整保留 `\x` 序列供正则引擎解析，且转义的分隔符不截断词项。
+fn read_bare_until_delim(
+    chars: &[char],
+    start: usize,
+    preserve_regex_escapes: bool,
+) -> (String, usize) {
     let mut out = String::new();
     let mut i = start;
     while i < chars.len() {
@@ -293,6 +308,9 @@ fn read_bare_until_delim(chars: &[char], start: usize) -> (String, usize) {
             break;
         }
         if c == '\\' && i + 1 < chars.len() {
+            if preserve_regex_escapes {
+                out.push('\\');
+            }
             out.push(chars[i + 1]);
             i += 2;
             continue;
@@ -301,6 +319,34 @@ fn read_bare_until_delim(chars: &[char], start: usize) -> (String, usize) {
         i += 1;
     }
     (out, i)
+}
+
+/// 尝试从 `/` 起点读取裸正则字面量 `/pattern/`，保留 `\d`/`\s`/`\.` 等正则转义并将 `\/` 还原为 `/`。
+/// 若未遇到闭合 `/` 则返回 `None`，由调用方回退为普通裸词项。
+fn read_regex_literal(chars: &[char], start: usize) -> Option<(String, usize)> {
+    let mut out = String::from('/');
+    let mut i = start + 1;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' && i + 1 < chars.len() {
+            let next = chars[i + 1];
+            if next == '/' {
+                out.push('/');
+            } else {
+                out.push('\\');
+                out.push(next);
+            }
+            i += 2;
+            continue;
+        }
+        if c == '/' {
+            out.push('/');
+            return (out.len() > 2).then_some((out, i + 1));
+        }
+        out.push(c);
+        i += 1;
+    }
+    None
 }
 
 /// 解析单个查询词项（支持 `-` 取反前缀、`key[=|~]:value` 键值对以及带引号或裸文本关键字）。
@@ -315,7 +361,21 @@ fn read_term(chars: &[char], start: usize) -> Result<(Token, usize), String> {
 
     if i < chars.len() && (chars[i] == '"' || chars[i] == '\'') {
         let quote = chars[i];
-        let (val, next_i) = read_quoted(chars, i, quote)?;
+        let (val, next_i) = read_quoted(chars, i, quote, false)?;
+        return Ok((
+            Token::Term {
+                negated,
+                key: None,
+                value: val,
+                has_colon_key: false,
+            },
+            next_i,
+        ));
+    }
+
+    if i < chars.len() && chars[i] == '/'
+        && let Some((val, next_i)) = read_regex_literal(chars, i)
+    {
         return Ok((
             Token::Term {
                 negated,
@@ -355,14 +415,15 @@ fn read_term(chars: &[char], start: usize) -> Result<(Token, usize), String> {
 
         // 仅当冒号前为合法已知字段键时才按键值条件解析；未知前缀（如搜索时间 `12:34` 或 URL `https://`）回退为普通全文检索词
         if let Some(fk) = FilterKey::from_str(key_str) {
+            let preserve_regex = mode == MatchMode::Regex;
             let val_start = colon_idx + 1;
             let (val, next_i) = if val_start < chars.len()
                 && (chars[val_start] == '"' || chars[val_start] == '\'')
             {
                 let q = chars[val_start];
-                read_quoted(chars, val_start, q)?
+                read_quoted(chars, val_start, q, preserve_regex)?
             } else {
-                read_bare_until_delim(chars, val_start)
+                read_bare_until_delim(chars, val_start, preserve_regex)
             };
             return Ok((
                 Token::Term {
@@ -376,7 +437,7 @@ fn read_term(chars: &[char], start: usize) -> Result<(Token, usize), String> {
         }
     }
 
-    let (val, next_i) = read_bare_until_delim(chars, i);
+    let (val, next_i) = read_bare_until_delim(chars, i, false);
     Ok((
         Token::Term {
             negated,
@@ -594,29 +655,19 @@ impl Parser {
 
 /// 解析 `from:` / `to:` 绝对时间边界，兼容 Unix 秒、`HH:MM:SS`、`YYYY-MM-DD_HH:MM:SS`、`YYYY-MM-DDTHH:MM:SS`。
 fn parse_time_bound_sec(raw: &str) -> Result<i64, String> {
-    use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+    use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime};
     let t = raw.trim();
     if let Ok(unix) = t.parse::<i64>() {
         return Ok(unix);
     }
     let normalized = t.replace(['T', '_'], " ");
     if let Ok(ndt) = NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%d %H:%M:%S") {
-        let ts = Local
-            .from_local_datetime(&ndt)
-            .earliest()
-            .map(|dt| dt.timestamp())
-            .unwrap_or_else(|| ndt.and_utc().timestamp());
-        return Ok(ts);
+        return Ok(crate::parser::local_naive_to_timestamp(ndt));
     }
     if let Ok(nt) = NaiveTime::parse_from_str(&normalized, "%H:%M:%S") {
         let today: NaiveDate = Local::now().date_naive();
         let ndt = NaiveDateTime::new(today, nt);
-        let ts = Local
-            .from_local_datetime(&ndt)
-            .earliest()
-            .map(|dt| dt.timestamp())
-            .unwrap_or_else(|| ndt.and_utc().timestamp());
-        return Ok(ts);
+        return Ok(crate::parser::local_naive_to_timestamp(ndt));
     }
     Err(format!(
         "Invalid time '{raw}' (expected unix seconds, HH:MM:SS, or YYYY-MM-DD_HH:MM:SS)"
@@ -1099,5 +1150,29 @@ mod tests {
 
         let many_terms = (0..200).map(|i| format!("msg{i}")).collect::<Vec<_>>().join(" ");
         assert!(compile_query(&many_terms, false).is_ok());
+    }
+
+    /// 回归测试：正则词法必须保留 `\d`、`\s`、`\.` 等反斜杠转义，避免静默退化为字面字符。
+    #[test]
+    fn test_regex_escapes_preserved_in_lexer() {
+        let aliases = PackageAliasMap::new();
+        let e_digits = sample_entry("com.demo", "com.demo", LogLevel::Info, "order 12345 ready");
+        let e_letters = sample_entry("comXdemo", "com.demo", LogLevel::Info, "order ddd ready");
+
+        let q_bare = compile_query(r"message~:\d+", false).unwrap();
+        assert!(q_bare.matches(&e_digits, &aliases, 0));
+        assert!(!q_bare.matches(&e_letters, &aliases, 0));
+
+        let q_quoted = compile_query(r#"message~:"\d+""#, false).unwrap();
+        assert!(q_quoted.matches(&e_digits, &aliases, 0));
+        assert!(!q_quoted.matches(&e_letters, &aliases, 0));
+
+        let q_slash = compile_query(r"/\s+12345\s+/", false).unwrap();
+        assert!(q_slash.matches(&e_digits, &aliases, 0));
+        assert!(!q_slash.matches(&e_letters, &aliases, 0));
+
+        let q_dot = compile_query(r"tag~:^com\.demo$", false).unwrap();
+        assert!(q_dot.matches(&e_digits, &aliases, 0));
+        assert!(!q_dot.matches(&e_letters, &aliases, 0));
     }
 }

@@ -423,6 +423,16 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
         return;
       }
       if (e.key === "Tab") {
+        // 焦点位于历史下拉内部的收藏/删除/折叠按钮上时放行 Tab 导航；仅在离开下拉区域时关闭菜单
+        const active = document.activeElement;
+        if (historyMenuRef.current?.contains(active)) {
+          requestAnimationFrame(() => {
+            if (!historyMenuRef.current?.contains(document.activeElement)) {
+              setShowHistory(false);
+            }
+          });
+          return;
+        }
         setShowHistory(false);
         return;
       }
@@ -444,6 +454,11 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
         e.stopPropagation();
         setHistoryIndex(visibleHistory.length - 1);
       } else if (e.key === "Enter") {
+        // 若当前焦点已落在历史下拉内的按钮（折叠分组、收藏、删除）上，交由按钮自身触发点击
+        const target = e.target as HTMLElement | null;
+        if (target?.closest("button") && historyMenuRef.current?.contains(target)) {
+          return;
+        }
         const picked = visibleHistory[historyIndexRef.current];
         if (!picked) return;
         e.preventDefault();

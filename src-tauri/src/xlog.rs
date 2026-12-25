@@ -54,6 +54,15 @@ impl XlogJobRegistry {
             map.remove(job_id);
         }
     }
+
+    /// 取消当前所有进行中的 Xlog 解密任务（供独立 Xlog 窗口销毁时调用）。
+    pub fn cancel_all(&self) {
+        if let Ok(map) = self.0.lock() {
+            for flag in map.values() {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+    }
 }
 
 /// 单个文件的解码输出与块级失败计数。
@@ -526,7 +535,8 @@ pub fn decode_xlog_bytes(buf: &[u8], secret_key: Option<&SecretKey>) -> Result<V
     decode_xlog_bytes_cancellable(buf, secret_key, None).map(|d| d.bytes)
 }
 
-/// 快速嗅探文件首个合法 Xlog 块是否需要私钥解密（读取上限 128 KB）。
+/// 嗅探样本（上限 128 KB）内所有合法 Xlog 块是否包含任一需要私钥解密的加密块。
+/// 同时校验块尾 `MAGIC_END`（当完整块位于样本内时），避免随机字节或“前明文同步块 + 后加密异步块”误判。
 fn detect_requires_key(path: &Path) -> bool {
     let Ok(mut file) = File::open(path) else {
         return false;
@@ -539,13 +549,15 @@ fn detect_requires_key(path: &Path) -> bool {
     if n < 14 {
         return false;
     }
-    for i in 0..n {
+    let mut i = 0usize;
+    while i < n {
         let magic = sample[i];
         let Some(header_len) = header_len_for_magic(magic) else {
+            i += 1;
             continue;
         };
         if i + header_len + 1 > n {
-            continue;
+            break;
         }
         if sample[i + 3] <= 23 && sample[i + 4] <= 23 {
             let len = u32::from_le_bytes([
@@ -555,9 +567,21 @@ fn detect_requires_key(path: &Path) -> bool {
                 sample[i + 8],
             ]) as usize;
             if len > 0 && len <= MAX_BLOCK_COMPRESSED_BYTES {
-                return matches!(magic, MAGIC_COMPRESS_START2 | MAGIC_ASYNC_ZSTD_START);
+                let end_pos = i.saturating_add(header_len).saturating_add(len);
+                let end_ok = end_pos >= n || sample[end_pos] == MAGIC_END;
+                if end_ok {
+                    if matches!(magic, MAGIC_COMPRESS_START2 | MAGIC_ASYNC_ZSTD_START) {
+                        return true;
+                    }
+                    if end_pos < n {
+                        i = end_pos + 1;
+                        continue;
+                    }
+                    break;
+                }
             }
         }
+        i += 1;
     }
     false
 }
@@ -1419,5 +1443,23 @@ mod tests {
         let text = String::from_utf8_lossy(&decoded.bytes);
         assert!(text.contains("decode error at seq 1"));
         assert!(text.contains("recovered line"));
+    }
+
+    /// 回归测试：混合“前明文同步块 + 后加密异步块”的 `.xlog` 必须判定为需要私钥。
+    #[test]
+    fn test_detect_requires_key_handles_mixed_plain_and_encrypted_blocks() {
+        let tmp = std::env::temp_dir().join(format!(
+            "logcat_studio_xlog_mixed_{}.xlog",
+            std::process::id()
+        ));
+        let mut mixed = wrap_block(MAGIC_NO_COMPRESS_START1, 1, &[0u8; 64], b"plain header\n");
+        mixed.extend_from_slice(&wrap_block(MAGIC_COMPRESS_START2, 2, &[0u8; 64], b"12345678"));
+        fs::write(&tmp, &mixed).unwrap();
+        assert!(detect_requires_key(&tmp));
+
+        let plain_only = wrap_block(MAGIC_NO_COMPRESS_START1, 1, &[0u8; 64], b"plain only\n");
+        fs::write(&tmp, &plain_only).unwrap();
+        assert!(!detect_requires_key(&tmp));
+        let _ = fs::remove_file(&tmp);
     }
 }

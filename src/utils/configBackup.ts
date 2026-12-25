@@ -96,9 +96,9 @@ function sanitizeRuleBase(
  */
 export function normalizeTraySettings<
   T extends Pick<AppSettings, "showTrayIcon" | "hideDockIcon" | "closeToTray">,
->(settings: T): T {
+>(settings: T, isMac: boolean = IS_MAC): T {
   const showTrayIcon = Boolean(settings.showTrayIcon);
-  const hideDockIcon = showTrayIcon && Boolean(settings.hideDockIcon);
+  const hideDockIcon = isMac && showTrayIcon && Boolean(settings.hideDockIcon);
   const closeToTray = showTrayIcon && (hideDockIcon || Boolean(settings.closeToTray));
   if (
     settings.showTrayIcon === showTrayIcon &&
@@ -118,7 +118,10 @@ export function normalizeTraySettings<
 /**
  * 对外部导入的配置 JSON 执行严格白名单净化，并剔除敏感本机路径与外部命令模板。
  */
-export function sanitizeImportedConfig(raw: unknown): SanitizedConfigImport {
+export function sanitizeImportedConfig(
+  raw: unknown,
+  isMac: boolean = IS_MAC
+): SanitizedConfigImport {
   if (!isRecord(raw)) {
     throw new Error("Config file root must be a JSON object");
   }
@@ -179,6 +182,9 @@ export function sanitizeImportedConfig(raw: unknown): SanitizedConfigImport {
     if (typeof s.closeToTray === "boolean") {
       clean.closeToTray = s.closeToTray;
     }
+    if (!isMac && "hideDockIcon" in clean) {
+      clean.hideDockIcon = false;
+    }
     if (clean.showTrayIcon === false) {
       clean.hideDockIcon = false;
       clean.closeToTray = false;
@@ -207,12 +213,35 @@ export function sanitizeImportedConfig(raw: unknown): SanitizedConfigImport {
         }
       }
       // 第 2 遍按当前平台规则（区分 macOS Ctrl 与 Mod）检验并写入非空绑定
+      const accepted = new Map<ShortcutActionId, string>();
+      const rejected: ShortcutActionId[] = [];
       for (const [actionId, normalized] of entries) {
         if (normalized === "") continue;
-        if (findShortcutConflict(effective, actionId, normalized, IS_MAC)) {
+        if (findShortcutConflict(effective, actionId, normalized, isMac)) {
+          rejected.push(actionId);
           continue;
         }
         effective[actionId] = normalized;
+        accepted.set(actionId, normalized);
+      }
+      // 第 3 遍：被冲突跳过的动作在最终 resolveKeymap 中会回退默认值；
+      // 若其默认值已被前面接纳的导入项占用，则迭代撤销对应占用项，保证最终结果严格无任何重复绑定。
+      if (rejected.length > 0) {
+        const pendingRestore = [...rejected];
+        while (pendingRestore.length > 0) {
+          const actionId = pendingRestore.pop()!;
+          const fallback = DEFAULT_KEYMAP[actionId];
+          if (!fallback) continue;
+          const conflictId = findShortcutConflict(effective, actionId, fallback, isMac);
+          if (conflictId && accepted.has(conflictId)) {
+            accepted.delete(conflictId);
+            effective[conflictId] = "";
+            pendingRestore.push(conflictId);
+          }
+          effective[actionId] = fallback;
+        }
+      }
+      for (const [actionId, normalized] of accepted) {
         if (normalized !== DEFAULT_KEYMAP[actionId]) {
           cleanKeymap[actionId] = normalized;
         }

@@ -223,6 +223,27 @@ function truncatePreviewText(text: string): { display: string; clipped: boolean 
 /**
  * 独立「应用存储检查器」窗口根组件。
  */
+/** 模块级单飞缓存，确保 React 19 StrictMode 双挂载共享同一次冷启动载荷拉取结果 */
+let initialStorageLaunchPromise: ReturnType<typeof takePendingStorageLaunch> | null = null;
+function getInitialStorageLaunch() {
+  if (!initialStorageLaunchPromise) {
+    initialStorageLaunchPromise = takePendingStorageLaunch().catch(() => null);
+  }
+  return initialStorageLaunchPromise;
+}
+
+/** 精确比对两个存储来源（区分 local 与不同设备的同路径文件，防止多设备侧边栏串台） */
+function isSameStorageSource(a: StorageOpenSource | null | undefined, b: StorageOpenSource): boolean {
+  if (!a || a.kind !== b.kind) return false;
+  if (a.kind === "local" && b.kind === "local") {
+    return a.localPath === b.localPath;
+  }
+  if (a.kind === "device" && b.kind === "device") {
+    return a.serial === b.serial && a.remotePath === b.remotePath;
+  }
+  return false;
+}
+
 export const StorageInspectorApp: React.FC = () => {
   const [prefs, setPrefs] = useState(readWorkspacePrefs);
   const [systemDark, setSystemDark] = useState(() =>
@@ -607,16 +628,18 @@ export const StorageInspectorApp: React.FC = () => {
   const handleLaunchRef = useRef(handleLaunchPayload);
   handleLaunchRef.current = handleLaunchPayload;
 
-  // 消费冷启动暂存目标并订阅热聚焦投递事件
+  // 先订阅热聚焦投递事件，再通过模块级单飞消费冷启动暂存目标（兼容 React StrictMode 双挂载）
   useEffect(() => {
     let disposed = false;
-    takePendingStorageLaunch()
-      .then((launch) => {
-        if (!disposed && launch) handleLaunchRef.current(launch);
-      })
-      .catch(() => {});
+    let receivedHotLaunch = false;
     const unlistenP = onStorageOpenTarget((launch) => {
-      if (!disposed) handleLaunchRef.current(launch);
+      if (!disposed) {
+        receivedHotLaunch = true;
+        handleLaunchRef.current(launch);
+      }
+    });
+    getInitialStorageLaunch().then((launch) => {
+      if (!disposed && !receivedHotLaunch && launch) handleLaunchRef.current(launch);
     });
     return () => {
       disposed = true;
@@ -1113,10 +1136,10 @@ export const StorageInspectorApp: React.FC = () => {
                 const isActive =
                   (item.kind === "sqlite" &&
                     viewMode === "sqlite" &&
-                    snapshot?.sourcePath === item.displayPath) ||
+                    isSameStorageSource(activeSqliteSource, item.source)) ||
                   (item.kind !== "sqlite" &&
                     viewMode === "kv" &&
-                    kvContent?.sourcePath === item.displayPath);
+                    isSameStorageSource(activeKvSource?.source, item.source));
                 return (
                   <React.Fragment key={item.id}>
                     <div className={`storage-tree-row ${isActive ? "active" : ""}`}>
@@ -1188,7 +1211,14 @@ export const StorageInspectorApp: React.FC = () => {
                   <span>{catalog.databases.length}</span>
                 </div>
                 {catalog.databases.map((db) => {
-                  const isOpen = viewMode === "sqlite" && snapshot?.sourcePath === db.remotePath;
+                  const isOpen =
+                    viewMode === "sqlite" &&
+                    snapshot !== null &&
+                    isSameStorageSource(activeSqliteSource, {
+                      kind: "device",
+                      serial,
+                      remotePath: db.remotePath,
+                    });
                   return (
                     <React.Fragment key={db.remotePath}>
                       <button
@@ -1228,7 +1258,13 @@ export const StorageInspectorApp: React.FC = () => {
                   <span>{catalog.sharedPrefs.length}</span>
                 </div>
                 {catalog.sharedPrefs.map((pref) => {
-                  const isOpen = viewMode === "kv" && kvContent?.sourcePath === pref.remotePath;
+                  const isOpen =
+                    viewMode === "kv" &&
+                    isSameStorageSource(activeKvSource?.source, {
+                      kind: "device",
+                      serial,
+                      remotePath: pref.remotePath,
+                    });
                   return (
                     <button
                       key={pref.remotePath}
@@ -1261,7 +1297,13 @@ export const StorageInspectorApp: React.FC = () => {
                   <span>{catalog.dataStores.length}</span>
                 </div>
                 {catalog.dataStores.map((ds) => {
-                  const isOpen = viewMode === "kv" && kvContent?.sourcePath === ds.remotePath;
+                  const isOpen =
+                    viewMode === "kv" &&
+                    isSameStorageSource(activeKvSource?.source, {
+                      kind: "device",
+                      serial,
+                      remotePath: ds.remotePath,
+                    });
                   return (
                     <button
                       key={ds.remotePath}

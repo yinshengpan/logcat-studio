@@ -156,7 +156,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
           label: t.settingsNavAppearance,
           icon: SlidersHorizontal,
           keywords:
-            "appearance general theme 主题 dark light system language 语言 auto zh en font 字号 size buffer 缓存 缓冲 default filter tab",
+            "appearance general theme 主题 dark light system language 语言 auto zh en font 字号 size buffer 缓存 缓冲 default filter tab tray 托盘 dock menu menubar 菜单栏 close minimize 驻留",
         },
         {
           id: "tools" as const,

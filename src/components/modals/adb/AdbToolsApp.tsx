@@ -36,6 +36,15 @@ import { AdbBugreportSection } from "./AdbBugreportSection";
 
 const WORKSPACE_STORAGE_KEY = "logcat_studio_workspace_v1";
 
+/** 模块级单飞缓存，确保 React 19 StrictMode 双挂载共享同一次冷启动载荷拉取结果 */
+let initialAdbToolsLaunchPromise: ReturnType<typeof takePendingAdbToolsLaunch> | null = null;
+function getInitialAdbToolsLaunch() {
+  if (!initialAdbToolsLaunchPromise) {
+    initialAdbToolsLaunchPromise = takePendingAdbToolsLaunch().catch(() => null);
+  }
+  return initialAdbToolsLaunchPromise;
+}
+
 function readWorkspacePrefs(): {
   themeMode: ThemeMode;
   language: LanguageMode;
@@ -195,14 +204,31 @@ export const AdbToolsApp: React.FC = () => {
     }
   }, []);
 
-  // 合并初始化设备列表与启动载荷（避免多设备冷启动先请求默认设备或被先到达的推送覆盖指定设备）
+  // 先注册热投递与设备监听，再通过模块级单飞合并初始化设备列表与启动载荷（兼容 StrictMode 双挂载与启动期热投递）
   useEffect(() => {
     let disposed = false;
     let receivedPush = false;
     let receivedHotLaunch = false;
+
+    const unlistenDevP = onDevicesChanged((list) => {
+      if (disposed) return;
+      receivedPush = true;
+      setDevices(list);
+      setSelectedSerial((prev) => {
+        if (list.some((d) => d.serial === prev && d.state === "device")) return prev;
+        return list.find((d) => !d.isOfflineFile && d.state === "device")?.serial ?? "";
+      });
+    });
+
+    const unlistenLaunchP = onAdbToolsOpenTarget((payload) => {
+      if (disposed) return;
+      receivedHotLaunch = true;
+      applyLaunchPayload(payload);
+    });
+
     Promise.all([
       listConnectedDevices().catch(() => [] as DeviceInfo[]),
-      takePendingAdbToolsLaunch().catch(() => null),
+      getInitialAdbToolsLaunch(),
     ]).then(([list, payload]) => {
       if (disposed) return;
       if (!receivedPush) {
@@ -223,22 +249,6 @@ export const AdbToolsApp: React.FC = () => {
           }
         }
       }
-    });
-
-    const unlistenDevP = onDevicesChanged((list) => {
-      if (disposed) return;
-      receivedPush = true;
-      setDevices(list);
-      setSelectedSerial((prev) => {
-        if (list.some((d) => d.serial === prev && d.state === "device")) return prev;
-        return list.find((d) => !d.isOfflineFile && d.state === "device")?.serial ?? "";
-      });
-    });
-
-    const unlistenLaunchP = onAdbToolsOpenTarget((payload) => {
-      if (disposed) return;
-      receivedHotLaunch = true;
-      applyLaunchPayload(payload);
     });
 
     return () => {

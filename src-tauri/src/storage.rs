@@ -561,18 +561,19 @@ pub fn validate_readonly_sql(sql: &str) -> Result<String, String> {
         break;
     }
 
-    let trimmed = trimmed.trim_end().trim_end_matches(';').trim_end();
+    let trimmed = trimmed.trim_end();
     if trimmed.is_empty() {
         return Err("SQL statement cannot be empty".to_string());
     }
 
-    // 扫描字符串/标识符引号之外是否包含分号，防止堆叠语句
+    // 扫描字符串/标识符引号之外的分号：仅允许单个末尾分号（其后只可跟空白或注释），防止堆叠语句
     let bytes = trimmed.as_bytes();
     let mut i = 0;
     let mut in_single = false;
     let mut in_double = false;
     let mut in_line_comment = false;
     let mut in_block_comment = false;
+    let mut seen_semicolon = false;
     while i < bytes.len() {
         let b = bytes[i];
         if in_line_comment {
@@ -623,12 +624,19 @@ pub fn validate_readonly_sql(sql: &str) -> Result<String, String> {
             i += 2;
             continue;
         }
+        if seen_semicolon {
+            if b.is_ascii_whitespace() {
+                i += 1;
+                continue;
+            }
+            return Err("Only a single read-only SQL statement is allowed".to_string());
+        }
         if b == b'\'' {
             in_single = true;
         } else if b == b'"' {
             in_double = true;
         } else if b == b';' {
-            return Err("Only a single read-only SQL statement is allowed".to_string());
+            seen_semicolon = true;
         }
         i += 1;
     }
@@ -1071,8 +1079,9 @@ fn try_decode_preferences_datastore(data: &[u8]) -> Option<Vec<KvEntry>> {
                 }
             }
         }
-        let k = key?;
+        // Proto3 会省略默认值字段 1（空字符串键 `""`），存在有效值时允许回退为空键
         let (vtype, vstr) = val?;
+        let k = key.unwrap_or_default();
         entries.push(KvEntry {
             key: k,
             value_type: vtype,
@@ -1562,6 +1571,17 @@ mod tests {
         let parsed = parse_shared_prefs_xml(xml).unwrap();
         assert_eq!(parsed.len(), 1);
         assert!(parsed[0].value.contains("a&unknown;b"));
+
+        assert!(validate_readonly_sql("SELECT 1; -- trailing comment").is_ok());
+        assert!(validate_readonly_sql("SELECT 1; /* block */").is_ok());
+        assert!(validate_readonly_sql("SELECT 1; /* ok */ SELECT 2").is_err());
+
+        // Proto3 空字符串键（省略 field 1）且 field 2 为 bool=true
+        let pb = [0x0Au8, 0x04, 0x12, 0x02, 0x08, 0x01];
+        let ds = try_decode_preferences_datastore(&pb).expect("empty key should decode");
+        assert_eq!(ds.len(), 1);
+        assert_eq!(ds[0].key, "");
+        assert_eq!(ds[0].value, "true");
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

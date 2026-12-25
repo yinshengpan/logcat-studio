@@ -20,6 +20,15 @@ import { XlogDecodeModal } from "./XlogDecodeModal";
 
 const WORKSPACE_STORAGE_KEY = "logcat_studio_workspace_v1";
 
+/** 模块级单飞缓存，确保 React 19 StrictMode 双挂载共享同一次冷启动载荷拉取结果 */
+let initialXlogLaunchPromise: ReturnType<typeof takePendingXlogLaunch> | null = null;
+function getInitialXlogLaunch() {
+  if (!initialXlogLaunchPromise) {
+    initialXlogLaunchPromise = takePendingXlogLaunch().catch(() => null);
+  }
+  return initialXlogLaunchPromise;
+}
+
 function readWorkspacePrefs(): { themeMode: ThemeMode; language: LanguageMode } {
   try {
     const raw = localStorage.getItem(WORKSPACE_STORAGE_KEY);
@@ -136,19 +145,19 @@ export const XlogDecodeApp: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // 消费初始启动载荷并订阅后续跨窗口投递事件
+  // 先订阅后续跨窗口投递事件，再通过模块级单飞消费初始启动载荷（兼容 React StrictMode 双挂载）
   useEffect(() => {
     let disposed = false;
-    takePendingXlogLaunch()
-      .then((payload) => {
-        if (!disposed && payload?.path) {
-          setInitialTarget({ path: payload.path, nonce: Date.now() });
-        }
-      })
-      .catch(() => {});
-
+    let receivedHotLaunch = false;
     const unlistenP = onXlogOpenTarget((payload) => {
       if (!disposed && payload?.path) {
+        receivedHotLaunch = true;
+        setInitialTarget({ path: payload.path, nonce: Date.now() });
+      }
+    });
+
+    getInitialXlogLaunch().then((payload) => {
+      if (!disposed && !receivedHotLaunch && payload?.path) {
         setInitialTarget({ path: payload.path, nonce: Date.now() });
       }
     });
@@ -190,7 +199,6 @@ export const XlogDecodeApp: React.FC = () => {
       <GlobalTooltip />
       <XlogDecodeModal
         t={t}
-        standalone
         initialTarget={initialTarget}
         onOpenDecodedFile={handleOpenDecodedFile}
       />
