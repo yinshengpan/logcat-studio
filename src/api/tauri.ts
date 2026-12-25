@@ -171,6 +171,11 @@ export function showMainWindow(): Promise<void> {
   return invoke<void>("show_main_window");
 }
 
+/** 关闭或淡出主窗口小屏启动卡（macOS / Windows） */
+export function dismissStartupSplash(immediate = false): Promise<void> {
+  return invoke<void>("dismiss_startup_splash", { immediate });
+}
+
 // ---------------------------------------------------------------------------
 // B. ADB、设备与日志流控制（src-tauri/src/session/device.rs）
 // ---------------------------------------------------------------------------

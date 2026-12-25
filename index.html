@@ -5,13 +5,131 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Logcat Studio</title>
     <style>
-      html, body, #root { margin: 0; height: 100%; background: #2b2d30; }
+      html, body, #root {
+        margin: 0;
+        height: 100%;
+        background: #2b2d30;
+      }
+      #app-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 99999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background-color: #2b2d30;
+        background-image: radial-gradient(
+          circle at 50% 44%,
+          rgba(53, 116, 240, 0.14) 0%,
+          rgba(53, 116, 240, 0.04) 36%,
+          transparent 68%
+        );
+        color: #dfe1e5;
+        user-select: none;
+        opacity: 1;
+        transition: opacity 240ms cubic-bezier(0.4, 0, 0.2, 1);
+      }
+      .app-splash-content {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        padding-bottom: 24px;
+        pointer-events: none;
+        animation: app-splash-enter 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
+      }
+      .app-splash-icon {
+        display: block;
+        width: 116px;
+        height: 116px;
+        filter: drop-shadow(0 16px 36px rgba(0, 0, 0, 0.38));
+      }
+      .app-splash-title {
+        margin-top: 22px;
+        font-size: 30px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        line-height: 1.2;
+        -webkit-font-smoothing: antialiased;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", sans-serif;
+      }
+      #app-splash.is-leaving {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #app-splash.is-leaving .app-splash-content {
+        transform: scale(1.04);
+        transition: transform 240ms cubic-bezier(0.4, 0, 0.2, 1);
+      }
+      @keyframes app-splash-enter {
+        from {
+          transform: scale(0.96);
+        }
+        to {
+          transform: scale(1);
+        }
+      }
+      [data-theme="light"],
+      [data-theme="light"] body,
+      [data-theme="light"] #root {
+        background: #f2f3f5;
+      }
+      [data-theme="light"] #app-splash {
+        background-color: #f2f3f5;
+        background-image: radial-gradient(
+          circle at 50% 44%,
+          rgba(53, 116, 240, 0.10) 0%,
+          rgba(53, 116, 240, 0.03) 36%,
+          transparent 68%
+        );
+        color: #181a1f;
+      }
+      [data-theme="light"] .app-splash-icon {
+        filter: drop-shadow(0 14px 28px rgba(15, 23, 42, 0.16));
+      }
       @media (prefers-color-scheme: light) {
-        html, body, #root { background: #f2f3f5; }
+        html:not([data-theme="dark"]),
+        html:not([data-theme="dark"]) body,
+        html:not([data-theme="dark"]) #root {
+          background: #f2f3f5;
+        }
+        html:not([data-theme="dark"]) #app-splash {
+          background-color: #f2f3f5;
+          background-image: radial-gradient(
+            circle at 50% 44%,
+            rgba(53, 116, 240, 0.10) 0%,
+            rgba(53, 116, 240, 0.03) 36%,
+            transparent 68%
+          );
+          color: #181a1f;
+        }
+        html:not([data-theme="dark"]) .app-splash-icon {
+          filter: drop-shadow(0 14px 28px rgba(15, 23, 42, 0.16));
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #app-splash,
+        .app-splash-content,
+        #app-splash.is-leaving .app-splash-content {
+          animation: none !important;
+          transition: none !important;
+        }
       }
     </style>
   </head>
   <body>
+    <div id="app-splash" aria-hidden="true" data-tauri-drag-region="">
+      <div class="app-splash-content">
+        <img
+          class="app-splash-icon"
+          src="%APP_ICON_DATA_URI%"
+          width="116"
+          height="116"
+          alt=""
+          decoding="sync"
+        />
+        <div class="app-splash-title">Logcat Studio</div>
+      </div>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

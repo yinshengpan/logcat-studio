@@ -23,8 +23,8 @@ import {
   setMaxBufferMb,
   setPackageAliases,
   setWindowTheme,
-  showMainWindow,
 } from "./api/tauri";
+import { dismissAppSplash, revealMainWindowOnce } from "./utils/startupSplash";
 import { useWorkspacePersistence } from "./hooks/useWorkspacePersistence";
 import { useDeviceEvents } from "./hooks/useDeviceEvents";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
@@ -610,22 +610,27 @@ export function App() {
     [bugreportJobs]
   );
 
-  // 等待首帧主题变量应用并完成绘制后显式展示主窗口（120ms 兜底防隐藏窗口 rAF 挂起）
+  // 确保主窗口已显式展示，待首帧主题变量、布局与合成帧落盘后再交叉淡入大屏主窗口（320ms 兜底防 rAF 挂起）
   useEffect(() => {
-    let shown = false;
-    const reveal = () => {
-      if (shown) return;
-      shown = true;
-      showMainWindow().catch(() => {});
+    revealMainWindowOnce();
+    let dismissed = false;
+    const dismiss = () => {
+      if (dismissed) return;
+      dismissed = true;
+      dismissAppSplash();
     };
     let raf2 = 0;
+    let settleTimer = 0;
     const raf1 = window.requestAnimationFrame(() => {
-      raf2 = window.requestAnimationFrame(reveal);
+      raf2 = window.requestAnimationFrame(() => {
+        settleTimer = window.setTimeout(dismiss, 80);
+      });
     });
-    const fallbackTimer = window.setTimeout(reveal, 120);
+    const fallbackTimer = window.setTimeout(dismiss, 320);
     return () => {
       window.cancelAnimationFrame(raf1);
       if (raf2) window.cancelAnimationFrame(raf2);
+      if (settleTimer) window.clearTimeout(settleTimer);
       window.clearTimeout(fallbackTimer);
     };
   }, []);

@@ -5,7 +5,14 @@
 
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { reportFrontendError, showMainWindow } from "./api/tauri";
+import { reportFrontendError } from "./api/tauri";
+import {
+  dismissAppSplash,
+  hasNativeStartupSplash,
+  removeHtmlSplashImmediately,
+  revealMainWindowOnce,
+  revealMainWindowWithSplash,
+} from "./utils/startupSplash";
 import "./styles/intellij-new-ui.css";
 
 // 首帧挂载前同步读取本地主题偏好并写入 data-theme，消除冷启亮暗闪烁
@@ -24,8 +31,23 @@ try {
   // 忽略本地存储读取异常
 }
 
+const windowKind = new URLSearchParams(window.location.search).get("window");
+
+// 独立工具窗口或 macOS / Windows 小屏启动卡环境下移除 HTML `#app-splash`（避免双重叠加）；
+// 主窗口在有小屏启动卡时直接并行加载挂载，Linux / 预览先显窗让出首帧绘制时机再挂载主界面。
+const nativeSplashActive = !windowKind && hasNativeStartupSplash();
+let mainAppModulePromise: Promise<typeof import("./App")> | null = null;
+if (windowKind) {
+  removeHtmlSplashImmediately();
+} else if (nativeSplashActive) {
+  removeHtmlSplashImmediately();
+  mainAppModulePromise = import("./App");
+} else {
+  revealMainWindowWithSplash();
+}
+
 // 主窗口与各独立工具窗口均按需懒加载，避免副窗口下载/解析主界面模块树
-const App = React.lazy(() => import("./App"));
+const App = React.lazy(() => mainAppModulePromise ?? import("./App"));
 const StorageInspectorApp = React.lazy(
   () => import("./components/storage/StorageInspectorApp")
 );
@@ -35,7 +57,6 @@ const AdbToolsApp = React.lazy(
 const XlogDecodeApp = React.lazy(
   () => import("./components/modals/XlogDecodeApp")
 );
-const windowKind = new URLSearchParams(window.location.search).get("window");
 
 /**
  * 将前端运行时错误信息上报给 Tauri Rust 后端记录日志。
@@ -117,12 +138,9 @@ class RootErrorBoundary extends React.Component<
   /** 捕获渲染异常详情并同步上报至后端日志文件 */
   componentDidCatch(error: Error, info: React.ErrorInfo) {
     reportError(`ReactError: ${error.message}\n${error.stack || ""}\n${info.componentStack || ""}`);
-    // 首帧渲染崩溃时立即展示窗口，确保错误兜底页可见
-    try {
-      showMainWindow().catch(() => {});
-    } catch {
-      // 非 Tauri 环境忽略
-    }
+    // 首帧渲染崩溃时立即移除启动层并展示窗口，确保错误兜底页可见
+    dismissAppSplash(true);
+    revealMainWindowOnce();
   }
 
   render() {
@@ -197,22 +215,42 @@ class RootErrorBoundary extends React.Component<
 }
 
 // 初始化 React 19 根节点并启用严格模式挂载应用
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <RootErrorBoundary>
-      <React.Suspense
-        fallback={<div style={{ width: "100%", height: "100%", background: "var(--bg-window)" }} />}
-      >
-        {windowKind === "storage" ? (
-          <StorageInspectorApp />
-        ) : windowKind === "adb-tools" ? (
-          <AdbToolsApp />
-        ) : windowKind === "xlog" ? (
-          <XlogDecodeApp />
-        ) : (
-          <App />
-        )}
-      </React.Suspense>
-    </RootErrorBoundary>
-  </React.StrictMode>
-);
+const mountRoot = () => {
+  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+    <React.StrictMode>
+      <RootErrorBoundary>
+        <React.Suspense
+          fallback={<div style={{ width: "100%", height: "100%", background: "var(--bg-window)" }} />}
+        >
+          {windowKind === "storage" ? (
+            <StorageInspectorApp />
+          ) : windowKind === "adb-tools" ? (
+            <AdbToolsApp />
+          ) : windowKind === "xlog" ? (
+            <XlogDecodeApp />
+          ) : (
+            <App />
+          )}
+        </React.Suspense>
+      </RootErrorBoundary>
+    </React.StrictMode>
+  );
+};
+
+// Linux / 预览主窗口先让出首帧绘制时机，确保 HTML 启动层立即可见；附 50ms 兜底防隐藏窗口 rAF 被节流
+if (!windowKind && !nativeSplashActive) {
+  let mounted = false;
+  let fallbackTimer = 0;
+  const runMount = () => {
+    if (mounted) return;
+    mounted = true;
+    window.clearTimeout(fallbackTimer);
+    mountRoot();
+  };
+  window.requestAnimationFrame(() => {
+    window.setTimeout(runMount, 0);
+  });
+  fallbackTimer = window.setTimeout(runMount, 50);
+} else {
+  mountRoot();
+}
