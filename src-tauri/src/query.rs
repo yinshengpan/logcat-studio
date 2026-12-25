@@ -587,19 +587,20 @@ impl Parser {
         }
 
         let Some((fk, mode)) = key else {
-            // 无字段前缀时，支持 `/regex/` 正则字面量或普通全字段子串检索
-            let (matcher, _) = if value.len() >= 2 && value.starts_with('/') && value.ends_with('/') {
-                let inner = &value[1..value.len() - 1];
-                (
-                    Matcher::new(inner, MatchMode::Regex, self.case_sensitive)?,
-                    true,
-                )
-            } else {
-                (
-                    Matcher::new(&value, MatchMode::Contains, self.case_sensitive)?,
-                    false,
-                )
-            };
+            // 无字段前缀时，仅对未加引号且长度 > 2 的 `/regex/` 按正则解析，避免误伤 `"/api/v1/"` 或裸 `"//"`
+            let (matcher, _) =
+                if !quoted && value.len() > 2 && value.starts_with('/') && value.ends_with('/') {
+                    let inner = &value[1..value.len() - 1];
+                    (
+                        Matcher::new(inner, MatchMode::Regex, self.case_sensitive)?,
+                        true,
+                    )
+                } else {
+                    (
+                        Matcher::new(&value, MatchMode::Contains, self.case_sensitive)?,
+                        false,
+                    )
+                };
             return Ok(Expr::Atom(Predicate::AnyText(matcher)));
         };
 
@@ -1217,5 +1218,26 @@ mod tests {
 
         let q_bare_dash_paren = compile_query("(-)", false).unwrap();
         assert!(q_bare_dash_paren.matches(&e, &aliases, 0));
+    }
+
+    #[test]
+    fn test_quoted_slash_path_and_double_slash_are_literal() {
+        let aliases = PackageAliasMap::new();
+        let e_path = sample_entry("Http", "com.demo", LogLevel::Info, "GET /api/v1/users");
+        let e_no_slash = sample_entry("Http", "com.demo", LogLevel::Info, "GET apiXv1Yusers");
+        let e_bracket = sample_entry("Path", "com.demo", LogLevel::Info, "dir /foo[bar/ end");
+        let e_comment = sample_entry("Url", "com.demo", LogLevel::Info, "https://example.com");
+
+        let q_quoted = compile_query(r#""/api/v1/""#, false).unwrap();
+        assert!(q_quoted.matches(&e_path, &aliases, 0));
+        assert!(!q_quoted.matches(&e_no_slash, &aliases, 0));
+
+        let q_bracket = compile_query(r#""/foo[bar/""#, false).unwrap();
+        assert!(q_bracket.matches(&e_bracket, &aliases, 0));
+        assert!(!q_bracket.matches(&e_path, &aliases, 0));
+
+        let q_double_slash = compile_query("//", false).unwrap();
+        assert!(q_double_slash.matches(&e_comment, &aliases, 0));
+        assert!(!q_double_slash.matches(&e_path, &aliases, 0));
     }
 }

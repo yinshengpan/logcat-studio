@@ -207,7 +207,7 @@ impl Mapping {
                 let frames = self.resolve_frames(&cm, method, line_no);
                 let mut rendered = Vec::with_capacity(frames.len());
                 for (cls, name, ln) in frames {
-                    let file = self.source_file_for(&cls, file_handle)?;
+                    let file = self.source_file_for(&cls);
                     let formatted = match ln {
                         Some(n) => format!("{prefix}{cls}.{name}({file}:{n}){suffix}"),
                         None => format!("{prefix}{cls}.{name}({file}){suffix}"),
@@ -301,11 +301,7 @@ impl Mapping {
 
     /// 查找原始类对应的源文件名：优先读取 R8 mapping 注释中的 `sourceFile`（兼容 `.kt` 等文件），
     /// 缺失时按外部类名推导 `{OuterClass}.java`。
-    fn source_file_for(
-        &self,
-        original_class: &str,
-        _file_handle: &mut Option<File>,
-    ) -> Result<String, String> {
+    fn source_file_for(&self, original_class: &str) -> String {
         match &self.backend {
             MappingBackend::InMemory {
                 classes,
@@ -314,14 +310,14 @@ impl Mapping {
                 if let Some(obf) = by_original.get(original_class)
                     && let Some(file) = classes.get(obf).and_then(|c| c.source_file.clone())
                 {
-                    return Ok(file);
+                    return file;
                 }
             }
             MappingBackend::Indexed(indexed) => {
                 if let Some(&idx) = indexed.by_original.get(original_class) {
                     // 建索引阶段已完整扫描类体注释，直接返回结果，避免无 sourceFile 的类反复重读磁盘
                     if let Some(file) = indexed.entries[idx].source_file.clone() {
-                        return Ok(file);
+                        return file;
                     }
                 }
             }
@@ -334,7 +330,7 @@ impl Mapping {
             .split('$')
             .next()
             .unwrap_or(original_class);
-        Ok(format!("{outer}.java"))
+        format!("{outer}.java")
     }
 
     /// 扫描普通文本行中的全限定标识符，将已知的混淆类名替换为原始类名（索引后端零磁盘 I/O）。

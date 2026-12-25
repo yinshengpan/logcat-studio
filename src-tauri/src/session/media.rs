@@ -712,6 +712,7 @@ pub async fn cleanup_screen_records_async(state: &AppState) {
 static RECORD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// 启动单次 `adb shell [-T] "echo __REC_PID__:$$ && exec screenrecord ..."` 并在 350ms 内轮询健康状态。
+/// 探针等待期间监听 `shutdown_rx`，确保应用退出时立刻终止远端 `screenrecord` 并触发清理回滚。
 async fn spawn_and_check_screenrecord(
     adb: &std::path::Path,
     serial: &str,
@@ -719,6 +720,7 @@ async fn spawn_and_check_screenrecord(
     size: Option<&str>,
     bit_rate: Option<u32>,
     use_shell_t: bool,
+    shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<
     (
         tokio::process::Child,
@@ -753,10 +755,18 @@ async fn spawn_and_check_screenrecord(
         spawn_record_output_drain(stderr, None, output_tail.clone());
     }
 
-    // 350ms 分段健康检查：覆盖常见硬件编码器 MediaCodec 初始化失败
+    // 350ms 分段健康检查：覆盖常见硬件编码器 MediaCodec 初始化失败，同时响应退出信号
     let mut elapsed_ms = 0u64;
     while elapsed_ms < REC_STARTUP_CHECK_MS {
-        tokio::time::sleep(Duration::from_millis(REC_STARTUP_POLL_MS)).await;
+        tokio::select! {
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    let _ = child.kill().await;
+                    return Err(("Application shutting down".to_string(), String::new()));
+                }
+            }
+            _ = tokio::time::sleep(Duration::from_millis(REC_STARTUP_POLL_MS)) => {}
+        }
         elapsed_ms += REC_STARTUP_POLL_MS;
         if let Ok(Some(status)) = child.try_wait() {
             // 留短暂窗口让排空任务收齐最后一行 stderr 报错
@@ -826,6 +836,7 @@ pub async fn start_screen_record(
         recs.insert(serial.clone(), session_arc.clone());
     }
 
+    let mut shutdown_rx = state.shutdown_tx.subscribe();
     let mut restore_show_touches = None;
     if show_touches == Some(true) {
         let orig = run_adb_capture(&adb, &["-s", &serial, "shell", "settings", "get", "system", "show_touches"])
@@ -835,43 +846,53 @@ pub async fn start_screen_record(
             .filter(|s| s == "0" || s == "1")
             .unwrap_or_else(|| "0".to_string());
         if run_adb_capture(&adb, &["-s", &serial, "shell", "settings", "put", "system", "show_touches", "1"]).await.is_ok() {
-            restore_show_touches = Some(orig);
+            restore_show_touches = Some(orig.clone());
+            // 立即写入会话守卫，确保退出并发取消时也能感知需恢复的原始触摸点开关
+            session_guard.restore_show_touches = Some(orig);
         }
     }
 
-    let start_res = match spawn_and_check_screenrecord(
-        &adb,
-        &serial,
-        &primary_path,
-        size.as_deref(),
-        bit_rate,
-        use_shell_t,
-    )
-    .await
-    {
-        Ok(ok) => Ok((primary_path.clone(), ok)),
-        Err((first_msg, first_tail)) if is_likely_tmp_path_error(&first_tail) => {
-            let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &primary_path]).await;
-            match spawn_and_check_screenrecord(
-                &adb,
-                &serial,
-                &fallback_path,
-                size.as_deref(),
-                bit_rate,
-                use_shell_t,
-            )
-            .await
+    let start_res = if *shutdown_rx.borrow() {
+        Err("Application shutting down".to_string())
+    } else {
+        match spawn_and_check_screenrecord(
+            &adb,
+            &serial,
+            &primary_path,
+            size.as_deref(),
+            bit_rate,
+            use_shell_t,
+            &mut shutdown_rx,
+        )
+        .await
+        {
+            Ok(ok) => Ok((primary_path.clone(), ok)),
+            Err((first_msg, first_tail))
+                if !*shutdown_rx.borrow() && is_likely_tmp_path_error(&first_tail) =>
             {
-                Ok(ok) => Ok((fallback_path.clone(), ok)),
-                Err((fb_msg, _)) => {
-                    let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &fallback_path]).await;
-                    Err(format!("{fb_msg} (tmp attempt: {first_msg})"))
+                let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &primary_path]).await;
+                match spawn_and_check_screenrecord(
+                    &adb,
+                    &serial,
+                    &fallback_path,
+                    size.as_deref(),
+                    bit_rate,
+                    use_shell_t,
+                    &mut shutdown_rx,
+                )
+                .await
+                {
+                    Ok(ok) => Ok((fallback_path.clone(), ok)),
+                    Err((fb_msg, _)) => {
+                        let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &fallback_path]).await;
+                        Err(format!("{fb_msg} (tmp attempt: {first_msg})"))
+                    }
                 }
             }
-        }
-        Err((first_msg, _)) => {
-            let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &primary_path]).await;
-            Err(first_msg)
+            Err((first_msg, _)) => {
+                let _ = run_adb_capture(&adb, &["-s", &serial, "shell", "rm", "-f", &primary_path]).await;
+                Err(first_msg)
+            }
         }
     };
 

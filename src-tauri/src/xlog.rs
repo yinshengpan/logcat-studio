@@ -199,8 +199,18 @@ fn tea_decrypt(data: &[u8], key: &[u32; 4]) -> Vec<u8> {
     out
 }
 
+/// 单块解码错误分类：致命错误（超限、取消、缺私钥）必须立即中止整文件解码，可恢复错误仅记为占位告警行。
+enum BlockDecodeError {
+    Fatal(String),
+    Recoverable(String),
+}
+
 /// 使用 `FlushDecompress::Sync` 流式解压 Mars raw deflate 数据，兼容不含 `BFINAL=1` 终止块的 `Z_SYNC_FLUSH` 流。
-fn decompress_raw_deflate(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
+fn decompress_raw_deflate(
+    input: &[u8],
+    max_bytes: usize,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<Vec<u8>, BlockDecodeError> {
     if input.is_empty() {
         return Ok(Vec::new());
     }
@@ -217,17 +227,22 @@ fn decompress_raw_deflate(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, Str
     let mut in_pos = 0usize;
 
     loop {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            return Err(BlockDecodeError::Fatal("CANCELLED".to_string()));
+        }
         let prev_in = decomp.total_in();
         let prev_out = decomp.total_out();
         let status = decomp
             .decompress(&input[in_pos..], &mut scratch, FlushDecompress::Sync)
-            .map_err(|e| format!("zlib inflate error: {e}"))?;
+            .map_err(|e| BlockDecodeError::Recoverable(format!("zlib inflate error: {e}")))?;
         let consumed = (decomp.total_in() - prev_in) as usize;
         let produced = (decomp.total_out() - prev_out) as usize;
         in_pos += consumed;
         if produced > 0 {
             if out.len().saturating_add(produced) > max_bytes {
-                return Err("Decoded block exceeded maximum allowed size (256 MB)".to_string());
+                return Err(BlockDecodeError::Fatal(
+                    "Decoded block exceeded maximum allowed size (256 MB)".to_string(),
+                ));
             }
             out.extend_from_slice(&scratch[..produced]);
         }
@@ -252,12 +267,16 @@ fn decompress_raw_deflate(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, Str
 }
 
 /// 解压 Zstandard 帧；若已成功输出部分明文但尾帧未封闭（常见于异步截断块），允许宽容返回已解出数据。
-fn decompress_zstd(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
+fn decompress_zstd(
+    input: &[u8],
+    max_bytes: usize,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<Vec<u8>, BlockDecodeError> {
     if input.is_empty() {
         return Ok(Vec::new());
     }
-    let mut decoder =
-        zstd::stream::read::Decoder::new(input).map_err(|e| format!("zstd init error: {e}"))?;
+    let mut decoder = zstd::stream::read::Decoder::new(input)
+        .map_err(|e| BlockDecodeError::Recoverable(format!("zstd init error: {e}")))?;
     // 限制初始预分配上限为 16 MiB，避免单帧解压峰值叠加造成 OOM
     let mut out = Vec::with_capacity(
         input
@@ -268,35 +287,53 @@ fn decompress_zstd(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
     );
     let mut buf = [0u8; 16 * 1024];
     loop {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            return Err(BlockDecodeError::Fatal("CANCELLED".to_string()));
+        }
         match decoder.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
                 if out.len().saturating_add(n) > max_bytes {
-                    return Err("Decoded zstd block exceeded maximum allowed size (256 MB)".to_string());
+                    return Err(BlockDecodeError::Fatal(
+                        "Decoded zstd block exceeded maximum allowed size (256 MB)".to_string(),
+                    ));
                 }
                 out.extend_from_slice(&buf[..n]);
             }
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !out.is_empty() => break,
-            Err(e) => return Err(format!("zstd decompress error: {e}")),
+            Err(e) => {
+                return Err(BlockDecodeError::Recoverable(format!(
+                    "zstd decompress error: {e}"
+                )));
+            }
         }
     }
     Ok(out)
 }
 
 /// 解码 `MAGIC_COMPRESS_START1`（0x05）分块长度前缀的 raw deflate 负载。
-fn decompress_chunked_raw_deflate(payload: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
+fn decompress_chunked_raw_deflate(
+    payload: &[u8],
+    max_bytes: usize,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<Vec<u8>, BlockDecodeError> {
     let mut combined = Vec::with_capacity(payload.len());
     let mut pos = 0usize;
     while pos + 2 <= payload.len() {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            return Err(BlockDecodeError::Fatal("CANCELLED".to_string()));
+        }
         let chunk_len = u16::from_le_bytes([payload[pos], payload[pos + 1]]) as usize;
         pos += 2;
         if pos + chunk_len > payload.len() {
-            return Err("Truncated chunk in MAGIC_COMPRESS_START1 block".to_string());
+            return Err(BlockDecodeError::Recoverable(
+                "Truncated chunk in MAGIC_COMPRESS_START1 block".to_string(),
+            ));
         }
         combined.extend_from_slice(&payload[pos..pos + chunk_len]);
         pos += chunk_len;
     }
-    decompress_raw_deflate(&combined, max_bytes)
+    decompress_raw_deflate(&combined, max_bytes, cancel_flag)
 }
 
 /// 递归校验 `buf[offset..]` 是否满足连续 `count` 个合法 Mars Xlog 日志块结构。
@@ -388,6 +425,16 @@ pub fn decode_xlog_bytes_cancellable(
     secret_key: Option<&SecretKey>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<DecodedXlog, String> {
+    decode_xlog_bytes_with_limit(buf, secret_key, cancel_flag, MAX_DECODED_BYTES_PER_FILE)
+}
+
+/// 内部解码入口（允许单测以较小上限验证解压炸弹超限立即中止行为）。
+fn decode_xlog_bytes_with_limit(
+    buf: &[u8],
+    secret_key: Option<&SecretKey>,
+    cancel_flag: Option<&AtomicBool>,
+    max_decoded_bytes: usize,
+) -> Result<DecodedXlog, String> {
     if buf.is_empty() {
         return Ok(DecodedXlog {
             bytes: Vec::new(),
@@ -401,7 +448,12 @@ pub fn decode_xlog_bytes_cancellable(
             "No valid Mars xlog header found in file".to_string()
         }
     })?;
-    let mut out = Vec::with_capacity(buf.len().saturating_mul(2).min(16 * 1024 * 1024));
+    let mut out = Vec::with_capacity(
+        buf.len()
+            .saturating_mul(2)
+            .min(16 * 1024 * 1024)
+            .min(max_decoded_bytes.max(1)),
+    );
     let mut last_seq: u16 = 0;
     let mut decoded_blocks = 0usize;
     let mut failed_blocks = 0usize;
@@ -420,7 +472,7 @@ pub fn decode_xlog_bytes_cancellable(
                         offset,
                         next_start
                     ),
-                    MAX_DECODED_BYTES_PER_FILE,
+                    max_decoded_bytes,
                 )?;
                 offset = next_start;
                 continue;
@@ -449,67 +501,75 @@ pub fn decode_xlog_bytes_cancellable(
                     last_seq.wrapping_add(1),
                     seq.wrapping_sub(1)
                 ),
-                MAX_DECODED_BYTES_PER_FILE,
+                max_decoded_bytes,
             )?;
         }
         if seq != 0 {
             last_seq = seq;
         }
 
-        let remaining_budget = MAX_DECODED_BYTES_PER_FILE.saturating_sub(out.len());
-        // 使用局部闭包隔离单块内的 `?`，确保单块公钥头损坏或解压失败仅计入 failed_blocks 并继续恢复后续块
-        let decoded_res: Result<Vec<u8>, String> = (|| match magic {
+        let remaining_budget = max_decoded_bytes.saturating_sub(out.len());
+        // 使用局部闭包隔离单块内的 `?`，确保单块公钥头损坏或解压失败仅计入 failed_blocks 并继续恢复后续块；
+        // 但超限、取消与缺私钥等致命错误必须立即中止整文件解码。
+        let decoded_res: Result<Vec<u8>, BlockDecodeError> = (|| match magic {
             MAGIC_NO_COMPRESS_START
             | MAGIC_NO_COMPRESS_START1
             | MAGIC_NO_COMPRESS_NO_CRYPT_START
             | MAGIC_SYNC_ZSTD_START
             | MAGIC_SYNC_NO_CRYPT_ZSTD_START => Ok(payload.to_vec()),
             MAGIC_COMPRESS_START | MAGIC_COMPRESS_NO_CRYPT_START => {
-                decompress_raw_deflate(payload, remaining_budget)
+                decompress_raw_deflate(payload, remaining_budget, cancel_flag)
             }
-            MAGIC_COMPRESS_START1 => decompress_chunked_raw_deflate(payload, remaining_budget),
-            MAGIC_ASYNC_NO_CRYPT_ZSTD_START => decompress_zstd(payload, remaining_budget),
+            MAGIC_COMPRESS_START1 => {
+                decompress_chunked_raw_deflate(payload, remaining_budget, cancel_flag)
+            }
+            MAGIC_ASYNC_NO_CRYPT_ZSTD_START => {
+                decompress_zstd(payload, remaining_budget, cancel_flag)
+            }
             MAGIC_COMPRESS_START2 => {
                 let sk = secret_key.ok_or_else(|| {
-                    "Encrypted xlog block detected (0x07). Please select an App profile with a valid private key."
-                        .to_string()
+                    BlockDecodeError::Fatal(
+                        "Encrypted xlog block detected (0x07). Please select an App profile with a valid private key."
+                            .to_string(),
+                    )
                 })?;
-                let tea_key = ecdh_tea_key(sk, &buf[offset + 9..offset + 73])?;
+                let tea_key =
+                    ecdh_tea_key(sk, &buf[offset + 9..offset + 73]).map_err(BlockDecodeError::Recoverable)?;
                 let decrypted = tea_decrypt(payload, &tea_key);
-                decompress_raw_deflate(&decrypted, remaining_budget)
+                decompress_raw_deflate(&decrypted, remaining_budget, cancel_flag)
             }
             MAGIC_ASYNC_ZSTD_START => {
                 let sk = secret_key.ok_or_else(|| {
-                    "Encrypted xlog block detected (0x0C). Please select an App profile with a valid private key."
-                        .to_string()
+                    BlockDecodeError::Fatal(
+                        "Encrypted xlog block detected (0x0C). Please select an App profile with a valid private key."
+                            .to_string(),
+                    )
                 })?;
-                let tea_key = ecdh_tea_key(sk, &buf[offset + 9..offset + 73])?;
+                let tea_key =
+                    ecdh_tea_key(sk, &buf[offset + 9..offset + 73]).map_err(BlockDecodeError::Recoverable)?;
                 let decrypted = tea_decrypt(payload, &tea_key);
-                decompress_zstd(&decrypted, remaining_budget)
+                decompress_zstd(&decrypted, remaining_budget, cancel_flag)
             }
             _ => Ok(Vec::new()),
         })();
 
         match decoded_res {
             Ok(bytes) => {
-                if out.len().saturating_add(bytes.len()) > MAX_DECODED_BYTES_PER_FILE {
+                if out.len().saturating_add(bytes.len()) > max_decoded_bytes {
                     return Err("Decoded file exceeded maximum allowed size (256 MB)".to_string());
                 }
                 out.extend_from_slice(&bytes);
                 decoded_blocks += 1;
             }
-            Err(err) => {
-                // 若缺少私钥则直接失败并反馈明确提示；其余单块解码失败计入 failed_blocks 并写入占位
-                if secret_key.is_none()
-                    && (magic == MAGIC_COMPRESS_START2 || magic == MAGIC_ASYNC_ZSTD_START)
-                {
-                    return Err(err);
-                }
+            Err(BlockDecodeError::Fatal(err)) => {
+                return Err(err);
+            }
+            Err(BlockDecodeError::Recoverable(err)) => {
                 failed_blocks += 1;
                 push_diagnostic_line(
                     &mut out,
                     format_args!("[F]decode error at seq {seq}: {err}"),
-                    MAX_DECODED_BYTES_PER_FILE,
+                    max_decoded_bytes,
                 )?;
             }
         }
@@ -1582,5 +1642,37 @@ mod tests {
         assert!(detect_requires_key(&tmp));
 
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn test_decompress_bomb_aborts_file_decode_and_respects_cancel() {
+        // 1 个正常小块 + 1 个超出上限的 raw-deflate 块：必须立即返回 Err 而非降级为占位行继续解码
+        let mut bomb_file = wrap_block(MAGIC_NO_COMPRESS_START1, 1, &[0u8; 64], b"hello ok\n");
+        let compressed_bomb = raw_deflate_sync(&vec![b'Z'; 4096]);
+        bomb_file.extend_from_slice(&wrap_block(
+            MAGIC_COMPRESS_NO_CRYPT_START,
+            2,
+            &[0u8; 64],
+            &compressed_bomb,
+        ));
+        let err = decode_xlog_bytes_with_limit(&bomb_file, None, None, 1024).unwrap_err();
+        assert!(err.contains("exceeded maximum allowed size"), "unexpected err: {err}");
+
+        // 取消标志在解压循环入口生效
+        let cancelled = AtomicBool::new(true);
+        let err_c = match decompress_raw_deflate(&compressed_bomb, 1024 * 1024, Some(&cancelled)) {
+            Ok(_) => panic!("expected CANCELLED error"),
+            Err(BlockDecodeError::Fatal(msg)) => msg,
+            Err(BlockDecodeError::Recoverable(msg)) => panic!("expected Fatal, got {msg}"),
+        };
+        assert_eq!(err_c, "CANCELLED");
+
+        let zstd_payload = zstd::bulk::compress(&vec![b'Z'; 4096], 1).unwrap();
+        let err_z = match decompress_zstd(&zstd_payload, 1024 * 1024, Some(&cancelled)) {
+            Ok(_) => panic!("expected CANCELLED error"),
+            Err(BlockDecodeError::Fatal(msg)) => msg,
+            Err(BlockDecodeError::Recoverable(msg)) => panic!("expected Fatal, got {msg}"),
+        };
+        assert_eq!(err_z, "CANCELLED");
     }
 }

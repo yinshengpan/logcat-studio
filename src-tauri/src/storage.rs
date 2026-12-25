@@ -722,7 +722,7 @@ pub fn validate_readonly_sql(sql: &str) -> Result<String, String> {
             return Err("Modifying PRAGMA settings is disabled in read-only mode".to_string());
         }
         // 提取 PRAGMA 名称（去掉可选的 `main.` 等 schema 前缀）并严格匹配只读白名单，
-        // 拦截无 `=` 的副作用 PRAGMA（如 `PRAGMA wal_checkpoint(TRUNCATE)`、`PRAGMA optimize`）。
+        // 拦截无 `=` 的副作用 PRAGMA 与参数化写语法（如 `PRAGMA user_version(42)`、`PRAGMA wal_checkpoint(TRUNCATE)`）。
         let after_kw = trimmed[6..].trim_start();
         let raw_ident = after_kw
             .split(|c: char| c.is_ascii_whitespace() || matches!(c, '(' | ';'))
@@ -734,13 +734,7 @@ pub fn validate_readonly_sql(sql: &str) -> Result<String, String> {
             .unwrap_or(raw_ident)
             .trim_matches('"')
             .to_ascii_lowercase();
-        const ALLOWED_READONLY_PRAGMAS: &[&str] = &[
-            "table_info",
-            "table_xinfo",
-            "index_list",
-            "index_info",
-            "index_xinfo",
-            "foreign_key_list",
+        const ZERO_ARG_READONLY_PRAGMAS: &[&str] = &[
             "database_list",
             "user_version",
             "schema_version",
@@ -750,10 +744,24 @@ pub fn validate_readonly_sql(sql: &str) -> Result<String, String> {
             "journal_mode",
             "compile_options",
             "collation_list",
+        ];
+        const ARG_READONLY_PRAGMAS: &[&str] = &[
+            "table_info",
+            "table_xinfo",
+            "index_list",
+            "index_info",
+            "index_xinfo",
+            "foreign_key_list",
             "integrity_check",
             "quick_check",
         ];
-        if !ALLOWED_READONLY_PRAGMAS.contains(&pragma_name.as_str()) {
+        if ZERO_ARG_READONLY_PRAGMAS.contains(&pragma_name.as_str()) {
+            if after_kw.contains('(') {
+                return Err(format!(
+                    "PRAGMA '{pragma_name}' does not accept arguments in read-only mode"
+                ));
+            }
+        } else if !ARG_READONLY_PRAGMAS.contains(&pragma_name.as_str()) {
             return Err(format!(
                 "PRAGMA '{pragma_name}' is not in the read-only allowlist"
             ));
@@ -1983,6 +1991,9 @@ mod tests {
         assert!(validate_readonly_sql("PRAGMA query_only = OFF").is_err());
         assert!(validate_readonly_sql("PRAGMA wal_checkpoint(TRUNCATE)").is_err());
         assert!(validate_readonly_sql("PRAGMA optimize").is_err());
+        assert!(validate_readonly_sql("PRAGMA user_version(42)").is_err());
+        assert!(validate_readonly_sql("PRAGMA page_size(4096)").is_err());
+        assert!(validate_readonly_sql("PRAGMA journal_mode(DELETE)").is_err());
 
         // 加密/非标准魔数拦截
         let bad_path = tmp_dir.join("encrypted.db");

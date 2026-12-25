@@ -636,11 +636,6 @@ fn explorer_temp_root() -> PathBuf {
     super::select_ascii_pull_temp_dir().join(format!("logcat-studio-explorer-{}", std::process::id()))
 }
 
-/// 在 Unix 上收紧临时目录权限为 `0o700`。
-fn create_explorer_temp_dir_sync(path: &Path) -> Result<(), String> {
-    super::create_private_dir_sync(path)
-}
-
 /// 应用退出时清理当前进程专属的 Device Explorer 临时拉取目录 `<temp>/logcat-studio-explorer-<pid>/`。
 pub fn cleanup_explorer_temp_dir_on_exit() {
     let dir = explorer_temp_root();
@@ -1457,7 +1452,7 @@ pub async fn adb_fs_pull(
                 .await
                 .join(format!("logcat-studio-explorer-{}", std::process::id()));
             let dir_mk = dir.clone();
-            tokio::task::spawn_blocking(move || create_explorer_temp_dir_sync(&dir_mk))
+            tokio::task::spawn_blocking(move || super::create_private_dir_sync(&dir_mk))
                 .await
                 .map_err(|e| format!("Failed to create temp dir: {e}"))??;
             dir.join(format!(
@@ -1740,7 +1735,7 @@ async fn push_bytes_via_root_staging(
     let tf_w = tmp_file.clone();
     let data = bytes.to_vec();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
-        create_explorer_temp_dir_sync(&td_mk)?;
+        super::create_private_dir_sync(&td_mk)?;
         std::fs::write(&tf_w, &data).map_err(|e| e.to_string())
     })
     .await
@@ -1910,7 +1905,7 @@ pub(super) async fn push_bytes_to_device_file_internal(
     let tf_w = tmp_file.clone();
     let data = bytes.to_vec();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
-        create_explorer_temp_dir_sync(&td_mk)?;
+        super::create_private_dir_sync(&td_mk)?;
         std::fs::write(&tf_w, &data).map_err(|e| e.to_string())
     })
     .await
@@ -1922,6 +1917,12 @@ pub(super) async fn push_bytes_to_device_file_internal(
 }
 
 /// 删除设备端存在的可选辅助文件（如 `SharedPreferences` 的 `.xml.bak` 备份）；
+/// 构造可同时兼容 `run-as` 与普通 `sh` 的幂等删除命令（`rm -f` 是单可执行文件且文件不存在时返回 0）。
+fn build_remove_file_if_exists_cmd(norm_path: &str) -> String {
+    format!("rm -f -- {}", shell_single_quote(norm_path))
+}
+
+/// 删除设备端指定路径文件（若存在则静默移除；不存在视为成功），
 /// 支持与读写一致的 Root 回退链路，避免 `.bak` 残留导致 Android 启动时静默回滚旧配置。
 pub(super) async fn remove_device_file_if_exists_internal(
     state: &AppState,
@@ -1938,8 +1939,7 @@ pub(super) async fn remove_device_file_if_exists_internal(
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
-    let q_path = shell_single_quote(&norm_path);
-    let direct_cmd = format!("if [ -e {q_path} ]; then rm -f -- {q_path}; fi");
+    let direct_cmd = build_remove_file_if_exists_cmd(&norm_path);
     if let Some(ref run_as_target) = resolve_run_as_target(explicit_pkg, &norm_path) {
         let cmd = wrap_shell_cmd(direct_cmd.clone(), Some(run_as_target));
         match run_shell_mutation(state, &adb, serial, &cmd, Duration::from_secs(8)).await {
@@ -2270,5 +2270,20 @@ crw-rw-rw-  1 root    root      1,   3 2026-12-20 12:30 null
             b"world"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remove_file_cmd_works_under_run_as_without_shell_keywords() {
+        let target = infer_run_as_target("/data/data/com.demo.app/shared_prefs/prefs.xml.bak")
+            .unwrap();
+        let direct = build_remove_file_if_exists_cmd("/data/data/com.demo.app/shared_prefs/prefs.xml.bak");
+        let wrapped = wrap_shell_cmd(direct.clone(), Some(&target));
+        assert_eq!(
+            wrapped,
+            "run-as com.demo.app rm -f -- '/data/data/com.demo.app/shared_prefs/prefs.xml.bak'"
+        );
+        assert!(!wrapped.contains("if ["));
+        assert!(!wrapped.contains(';'));
+        assert!(!direct.contains(';'));
     }
 }

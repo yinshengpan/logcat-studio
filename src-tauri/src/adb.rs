@@ -878,11 +878,7 @@ pub async fn fetch_process_map(adb_path: &Path, serial: &str) -> HashMap<u32, St
 
 /// 规范化进程名称字符串（裁剪空白并保留 `[kernel]` 形式的内核线程名）。
 fn normalize_proc_name(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.starts_with('[') && trimmed.ends_with(']') {
-        return trimmed.to_string();
-    }
-    trimmed.to_string()
+    raw.trim().to_string()
 }
 
 /// 查询指定设备上已安装的所有应用包名，返回排序并去重后的包名列表。

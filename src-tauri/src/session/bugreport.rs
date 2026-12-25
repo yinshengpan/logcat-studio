@@ -158,11 +158,6 @@ fn bugreport_temp_root() -> PathBuf {
     super::select_ascii_pull_temp_dir().join(format!("logcat-studio-bugreport-{}", std::process::id()))
 }
 
-/// 在 Unix 上收紧临时目录权限为 `0o700`。
-fn create_bugreport_temp_dir_sync(path: &Path) -> Result<(), String> {
-    super::create_private_dir_sync(path)
-}
-
 /// 应用退出时清理当前进程专属的 Bugreport 临时目录。
 pub fn cleanup_bugreport_temp_dir_on_exit() {
     let dir = bugreport_temp_root();
@@ -237,7 +232,7 @@ pub async fn adb_start_bugreport(
         .await
         .join(format!("logcat-studio-bugreport-{}", std::process::id()));
     let temp_root_for_mkdir = temp_root.clone();
-    tokio::task::spawn_blocking(move || create_bugreport_temp_dir_sync(&temp_root_for_mkdir))
+    tokio::task::spawn_blocking(move || super::create_private_dir_sync(&temp_root_for_mkdir))
         .await
         .map_err(|e| format!("Failed to prepare bugreport temp dir: {e}"))??;
     let work_zip = temp_root.join(format!("bugreport_{seq}.zip"));

@@ -423,11 +423,6 @@ async fn storage_adb_temp_root_async() -> PathBuf {
         .join(format!("logcat-studio-storage-{}", std::process::id()))
 }
 
-/// 在 Unix 平台上收紧临时目录权限为 `0o700`，保护包含敏感登录态的 SQLite / KV 副本。
-fn create_private_dir_sync(path: &Path) -> Result<(), String> {
-    super::create_private_dir_sync(path)
-}
-
 /// 判断远端错误文案是否明确表示目标文件不存在（用于区分缺失 `-wal` 与真实传输/超限故障）。
 fn is_remote_missing_error(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
@@ -687,7 +682,7 @@ pub async fn storage_open_sqlite(
                     let td_clone = temp_dir.clone();
                     let (copy_db, copy_size, copy_has_wal, copy_wal_size) =
                         tokio::task::spawn_blocking(move || {
-                            create_private_dir_sync(&td_clone)?;
+                            super::create_private_dir_sync(&td_clone)?;
                             copy_local_sqlite_to_temp(&src_clone, &td_clone)
                         })
                         .await
@@ -936,29 +931,6 @@ pub async fn storage_read_kv_file(
     })
 }
 
-/// 从规范化设备沙盒路径推导所属应用包名及可选非 0 用户 ID（用于写入前 `force-stop` 与安全重启）。
-fn infer_package_and_user_from_device_path(remote_path: &str) -> Option<(String, Option<String>)> {
-    let (user_id, rest) = if let Some(r) = remote_path.strip_prefix("/data/data/") {
-        (None, r)
-    } else {
-        let r = remote_path
-            .strip_prefix("/data/user/")
-            .or_else(|| remote_path.strip_prefix("/data/user_de/"))?;
-        let (uid, after) = r.split_once('/')?;
-        if uid.is_empty() || !uid.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let non_default = if uid == "0" { None } else { Some(uid.to_string()) };
-        (non_default, after)
-    };
-    let pkg = rest.split('/').next()?;
-    if is_valid_package_name(pkg) {
-        Some((pkg.to_string(), user_id))
-    } else {
-        None
-    }
-}
-
 /// 从设备端拉取 KV 文件原始字节，失败或本地读取失败时显式返回错误（绝不回退空字节绕过加密保护）。
 async fn pull_kv_bytes_checked(
     state: &AppState,
@@ -1046,11 +1018,11 @@ pub async fn storage_write_kv_file(
                 .map(str::trim)
                 .filter(|p| is_valid_package_name(p))
                 .map(str::to_string);
-            let inferred = infer_package_and_user_from_device_path(&norm_remote);
-            let non_default_user = inferred.as_ref().and_then(|(_, uid)| uid.clone());
+            let inferred = super::device_explorer::infer_run_as_target(&norm_remote);
+            let non_default_user = inferred.as_ref().and_then(|t| t.user_id.clone());
             let pkg = clean_run_as
                 .clone()
-                .or_else(|| inferred.map(|(p, _)| p));
+                .or_else(|| inferred.map(|t| t.package));
 
             // 1. 强停前先做只读预校验，避免用户输入非法值或编辑加密文件时无端强杀应用
             let precheck_bytes = pull_kv_bytes_checked(

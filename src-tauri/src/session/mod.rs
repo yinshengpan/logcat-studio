@@ -279,6 +279,15 @@ impl PauseSnapshot {
         self.entries.get((id - first_id) as usize).map(Arc::as_ref)
     }
 
+    /// 按全局递增 `id` 在 O(1) 时间内克隆快照条目的零拷贝 `Arc<LogEntry>`。
+    pub fn get_arc_by_id(&self, id: u64) -> Option<Arc<LogEntry>> {
+        let first_id = self.entries.first()?.id;
+        if id < first_id {
+            return None;
+        }
+        self.entries.get((id - first_id) as usize).cloned()
+    }
+
     /// 返回快照首条日志 ID（快照为空时返回 `None`）。
     pub fn front_id(&self) -> Option<u64> {
         self.entries.first().map(|e| e.id)
@@ -380,6 +389,16 @@ impl StreamStore {
         }
         // `entries` 中的条目 ID 从 `first_id` 起严格连续递增，因此可直接通过偏移量索引。
         self.entries.get((id - first_id) as usize).map(Arc::as_ref)
+    }
+
+    /// 根据全局递增 `id` 在 O(1) 时间内克隆零拷贝 `Arc<LogEntry>`；若已被环形淘汰则返回 `None`。
+    pub fn get_arc_by_id(&self, id: u64) -> Option<Arc<LogEntry>> {
+        let first_id = self.entries.front()?.id;
+        if id < first_id {
+            return None;
+        }
+        // `entries` 中的条目 ID 从 `first_id` 起严格连续递增，因此可直接通过偏移量索引。
+        self.entries.get((id - first_id) as usize).cloned()
     }
 
     /// 截取 `[min_entry_id, max_entry_id]` 区间内的零拷贝 `Arc<LogEntry>` 冻结快照，
@@ -503,8 +522,6 @@ pub struct PaneCache {
     pub folds_initialized: bool,
     pub(super) compiled_folds: Vec<CompiledFoldRule>,
     pub stats: Option<StatsSnapshot>,
-    pub error_count: usize,
-    pub warn_count: usize,
 }
 
 impl Default for PaneCache {
@@ -528,8 +545,6 @@ impl Default for PaneCache {
             folds_initialized: false,
             compiled_folds: Vec::new(),
             stats: None,
-            error_count: 0,
-            warn_count: 0,
         }
     }
 }

@@ -128,6 +128,13 @@ impl<'a> LogSource<'a> {
         }
     }
 
+    fn get_arc_by_id(&self, id: u64) -> Option<Arc<LogEntry>> {
+        match self {
+            Self::Live(s) => s.get_arc_by_id(id),
+            Self::Snapshot(s) => s.get_arc_by_id(id),
+        }
+    }
+
     fn for_each_from_skip(&self, skip: usize, mut f: impl FnMut(&'a LogEntry) -> bool) {
         match self {
             Self::Live(s) => {
@@ -213,11 +220,6 @@ pub async fn sync_pane_query(
             .paused_snapshot
             .as_ref()
             .map_or(store.entries.len(), |s| s.entries.len());
-        let has_front_eviction = max_entry_id.is_none()
-            && store
-                .entries
-                .front()
-                .is_some_and(|front| cache.matched_ids.front().is_some_and(|&id| id < front.id));
         let has_expanded_folds = expanded_fold_ids.as_ref().is_some_and(|v| !v.is_empty());
         let likely_full_rebuild = scan_len >= HEAVY_SCAN_THRESHOLD
             && (cache.stream_key != stream_key
@@ -229,7 +231,7 @@ pub async fn sync_pane_query(
                 || (max_entry_id.is_none() && cache.backfill_version != store.backfill_version)
                 || fold_rules_changed
                 || age_reeval_due
-                || (has_front_eviction && !cache.compiled_folds.is_empty() && has_expanded_folds));
+                || (!cache.compiled_folds.is_empty() && has_expanded_folds));
         let run_eval = || {
             evaluate_pane_with_sig(
                 cache,
@@ -397,8 +399,6 @@ fn evaluate_pane_with_sig(
         cache.last_age_eval_sec = eval_now_sec;
         cache.matched_ids.clear();
         cache.display_slots.clear();
-        cache.error_count = 0;
-        cache.warn_count = 0;
         cache.last_scanned_id = 0;
 
         match compile_query(&query, case_sensitive) {
@@ -752,40 +752,7 @@ fn evaluate_pane_with_sig(
         && cache.stats.as_ref().is_some_and(|s| s.markers_dirty)
         && let Some(prev) = cache.stats.take()
     {
-        let mut bucket_levels: Vec<Option<(usize, u8)>> = if total_display > 0 {
-            vec![None; total_display.min(MAX_MARKER_BUCKETS)]
-        } else {
-            Vec::new()
-        };
-        let b_len = bucket_levels.len();
-        if b_len > 0 {
-            for (idx, slot) in cache.display_slots.iter().enumerate() {
-                if slot.folded_label.is_none() {
-                    let lv = if slot.level_flags & SLOT_FLAG_ERR != 0 {
-                        Some(LogLevel::Error as u8)
-                    } else if slot.level_flags & SLOT_FLAG_WARN != 0 {
-                        Some(LogLevel::Warn as u8)
-                    } else {
-                        None
-                    };
-                    if let Some(lv) = lv {
-                        let b_idx = (idx * b_len) / total_display;
-                        match bucket_levels[b_idx] {
-                            Some((_, prev_lv)) if prev_lv >= lv => {}
-                            _ => bucket_levels[b_idx] = Some((idx, lv)),
-                        }
-                    }
-                }
-            }
-        }
-        let built: Vec<MarkerTick> = bucket_levels
-            .into_iter()
-            .flatten()
-            .map(|(filtered_index, level)| MarkerTick {
-                filtered_index,
-                level,
-            })
-            .collect();
+        let built = build_marker_ticks(&cache.display_slots, MAX_MARKER_BUCKETS);
         cache.stats = Some(StatsSnapshot {
             markers: built.clone(),
             error_count: prev.error_count,
@@ -825,40 +792,7 @@ fn evaluate_pane_with_sig(
                 .last_markers_at
                 .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(200));
         let (markers, last_markers_at, markers_dirty) = if should_rebuild_markers {
-            let mut bucket_levels: Vec<Option<(usize, u8)>> = if total_display > 0 {
-                vec![None; total_display.min(MAX_MARKER_BUCKETS)]
-            } else {
-                Vec::new()
-            };
-            let b_len = bucket_levels.len();
-            if b_len > 0 {
-                for (idx, slot) in cache.display_slots.iter().enumerate() {
-                    if slot.folded_label.is_none() {
-                        let lv = if slot.level_flags & SLOT_FLAG_ERR != 0 {
-                            Some(LogLevel::Error as u8)
-                        } else if slot.level_flags & SLOT_FLAG_WARN != 0 {
-                            Some(LogLevel::Warn as u8)
-                        } else {
-                            None
-                        };
-                        if let Some(lv) = lv {
-                            let b_idx = (idx * b_len) / total_display;
-                            match bucket_levels[b_idx] {
-                                Some((_, prev_lv)) if prev_lv >= lv => {}
-                                _ => bucket_levels[b_idx] = Some((idx, lv)),
-                            }
-                        }
-                    }
-                }
-            }
-            let built: Vec<MarkerTick> = bucket_levels
-                .into_iter()
-                .flatten()
-                .map(|(filtered_index, level)| MarkerTick {
-                    filtered_index,
-                    level,
-                })
-                .collect();
+            let built = build_marker_ticks(&cache.display_slots, MAX_MARKER_BUCKETS);
             (built, Some(std::time::Instant::now()), false)
         } else {
             (prev.markers, prev.last_markers_at, true)
@@ -882,7 +816,6 @@ fn evaluate_pane_with_sig(
         let mut err_cnt = 0usize;
         let mut warn_cnt = 0usize;
         let mut raw_crash_cnt = 0usize;
-        let b_len = bucket_levels.len();
 
         for (idx, slot) in cache.display_slots.iter().enumerate() {
             if slot.folded_label.is_none() {
@@ -895,14 +828,8 @@ fn evaluate_pane_with_sig(
                 } else {
                     None
                 };
-                if let Some(lv) = lvl_u8
-                    && b_len > 0
-                {
-                    let b_idx = (idx * b_len) / total_display;
-                    match bucket_levels[b_idx] {
-                        Some((_, prev_lv)) if prev_lv >= lv => {}
-                        _ => bucket_levels[b_idx] = Some((idx, lv)),
-                    }
+                if let Some(lv) = lvl_u8 {
+                    record_marker_bucket(&mut bucket_levels, idx, total_display, lv);
                 }
                 if slot.level_flags & SLOT_FLAG_CRASH != 0 {
                     raw_crash_cnt += 1;
@@ -916,14 +843,7 @@ fn evaluate_pane_with_sig(
             count_pane_crashes(cache, store)
         };
 
-        let markers: Vec<MarkerTick> = bucket_levels
-            .into_iter()
-            .flatten()
-            .map(|(filtered_index, level)| MarkerTick {
-                filtered_index,
-                level,
-            })
-            .collect();
+        let markers = finalize_marker_buckets(bucket_levels);
 
         cache.stats = Some(StatsSnapshot {
             markers: markers.clone(),
@@ -936,9 +856,6 @@ fn evaluate_pane_with_sig(
         });
         (markers, err_cnt, warn_cnt, crash_cnt)
     };
-
-    cache.error_count = err_cnt;
-    cache.warn_count = warn_cnt;
 
     // 每次同步直接随返回值附带末尾最多 100 行，减少前端实时滚动到底部时的二次切片 IPC 请求
     let tail_start_index = total_display.saturating_sub(100);
@@ -1203,40 +1120,49 @@ pub async fn find_in_pane(
     };
     let pat_lower = pattern.to_lowercase();
 
+    // 短持锁克隆目标条目的 `Arc<LogEntry>` 后立即释放 `StreamStore` 锁，避免大缓冲扫描阻塞实时写入与分屏切片
+    let entries_to_scan: Vec<(usize, Arc<LogEntry>)> = if let Some(ref snap) = snapshot {
+        ids.into_iter()
+            .enumerate()
+            .filter_map(|(idx, (eid, is_expanded_header))| {
+                if is_expanded_header {
+                    return None;
+                }
+                snap.get_arc_by_id(eid).map(|e| (idx, e))
+            })
+            .collect()
+    } else {
+        let store_guard = store_arc.lock().await;
+        ids.into_iter()
+            .enumerate()
+            .filter_map(|(idx, (eid, is_expanded_header))| {
+                if is_expanded_header {
+                    return None;
+                }
+                store_guard.get_arc_by_id(eid).map(|e| (idx, e))
+            })
+            .collect()
+    };
+
     // 将全量文本/正则检索移入独立阻塞线程池，防止 256 MB 级大缓冲扫描阻塞 Tokio async worker
     let hits = tokio::task::spawn_blocking(move || {
-        let store_guard = if snapshot.is_none() {
-            Some(store_arc.blocking_lock())
-        } else {
-            None
-        };
         let mut hits = Vec::new();
-        for (idx, (eid, is_expanded_header)) in ids.iter().enumerate() {
-            if *is_expanded_header {
-                continue;
-            }
-            let entry_opt = if let Some(ref snap) = snapshot {
-                snap.get_by_id(*eid)
+        for (idx, entry) in entries_to_scan {
+            let matched = if let Some(ref r) = re {
+                r.is_match(&entry.message)
+                    || r.is_match(&entry.tag)
+                    || r.is_match(&entry.package_name)
+            } else if case_sensitive {
+                entry.message.contains(&pattern)
+                    || entry.tag.contains(&pattern)
+                    || entry.package_name.contains(&pattern)
             } else {
-                store_guard.as_ref().and_then(|s| s.get_by_id(*eid))
+                crate::query::contains_ignore_case(&entry.message, &pat_lower)
+                    || crate::query::contains_ignore_case(&entry.tag, &pat_lower)
+                    || crate::query::contains_ignore_case(&entry.package_name, &pat_lower)
             };
-            if let Some(entry) = entry_opt {
-                let matched = if let Some(ref r) = re {
-                    r.is_match(&entry.message)
-                        || r.is_match(&entry.tag)
-                        || r.is_match(&entry.package_name)
-                } else if case_sensitive {
-                    entry.message.contains(&pattern)
-                        || entry.tag.contains(&pattern)
-                        || entry.package_name.contains(&pattern)
-                } else {
-                    crate::query::contains_ignore_case(&entry.message, &pat_lower)
-                        || crate::query::contains_ignore_case(&entry.tag, &pat_lower)
-                        || crate::query::contains_ignore_case(&entry.package_name, &pat_lower)
-                };
-                if matched {
-                    hits.push(idx);
-                }
+            if matched {
+                hits.push(idx);
             }
         }
         hits
@@ -1480,46 +1406,111 @@ pub(super) fn count_pane_crashes(cache: &PaneCache, store: &StreamStore) -> usiz
     count
 }
 
+/// 将指定行下标与严重级别写入降采样桶，同桶保留更高严重级别。
+#[inline]
+fn record_marker_bucket(
+    buckets: &mut [Option<(usize, u8)>],
+    idx: usize,
+    total_display: usize,
+    lv: u8,
+) {
+    let b_len = buckets.len();
+    if b_len == 0 || total_display == 0 {
+        return;
+    }
+    let b_idx = (idx * b_len) / total_display;
+    match buckets[b_idx] {
+        Some((_, prev_lv)) if prev_lv >= lv => {}
+        _ => buckets[b_idx] = Some((idx, lv)),
+    }
+}
+
+/// 将降采样桶转换为按索引排序的 [`MarkerTick`] 列表。
+#[inline]
+fn finalize_marker_buckets(buckets: Vec<Option<(usize, u8)>>) -> Vec<MarkerTick> {
+    buckets
+        .into_iter()
+        .flatten()
+        .map(|(filtered_index, level)| MarkerTick {
+            filtered_index,
+            level,
+        })
+        .collect()
+}
+
+/// 按最多 `max_buckets` 桶对 `display_slots` 中的未折叠 WARN/ERROR 行执行降采样。
+fn build_marker_ticks(slots: &VecDeque<DisplaySlot>, max_buckets: usize) -> Vec<MarkerTick> {
+    let total_display = slots.len();
+    if total_display == 0 || max_buckets == 0 {
+        return Vec::new();
+    }
+    let mut bucket_levels = vec![None; total_display.min(max_buckets)];
+    for (idx, slot) in slots.iter().enumerate() {
+        if slot.folded_label.is_none() {
+            let lv = if slot.level_flags & SLOT_FLAG_ERR != 0 {
+                Some(LogLevel::Error as u8)
+            } else if slot.level_flags & SLOT_FLAG_WARN != 0 {
+                Some(LogLevel::Warn as u8)
+            } else {
+                None
+            };
+            if let Some(lv) = lv {
+                record_marker_bucket(&mut bucket_levels, idx, total_display, lv);
+            }
+        }
+    }
+    finalize_marker_buckets(bucket_levels)
+}
+
+/// 从已筛选的 `(filtered_index, Arc<LogEntry>)` 崩溃候选列表汇总并去重合并为 [`CrashSummaryItem`]。
+fn build_crash_summaries(candidates: impl IntoIterator<Item = (usize, Arc<LogEntry>)>) -> Vec<CrashSummaryItem> {
+    let mut out: Vec<CrashSummaryItem> = Vec::new();
+    for (idx, entry) in candidates {
+        let kind = crate::parser::detect_crash_kind(&entry.tag, entry.level, &entry.message)
+            .unwrap_or(crate::parser::CrashKind::JavaCrash);
+        if let Some(prev) = out.last_mut()
+            && should_merge_crash_item(prev, &entry, kind)
+        {
+            merge_crash_entry(prev, &entry);
+            continue;
+        }
+        out.push(CrashSummaryItem {
+            filtered_index: idx,
+            entry_id: entry.id,
+            kind: kind.as_str().to_string(),
+            timestamp_sec: entry.timestamp_sec,
+            timestamp_nanos: entry.timestamp_nanos,
+            pid: entry.pid,
+            tag: entry.tag.clone(),
+            package_name: entry.package_name.clone(),
+            summary: summarize_crash_message(&entry.message),
+            message: entry.message.clone(),
+        });
+    }
+    out
+}
+
 /// 遍历窗格当前的 `display_slots`，汇总所有未折叠的崩溃/ANR 条目及其在窗格中的跳转索引，
 /// 并对短时间窗口内拆分为多条日志的 Native Crash 与 ANR 事件执行去重合并。
+#[cfg(test)]
 pub(super) fn collect_pane_crashes(cache: &PaneCache, store: &StreamStore) -> Vec<CrashSummaryItem> {
     let source = match cache.paused_snapshot.as_deref() {
         Some(s) => LogSource::Snapshot(s),
         None => LogSource::Live(store),
     };
-    let mut out: Vec<CrashSummaryItem> = Vec::new();
-    for (idx, slot) in cache.display_slots.iter().enumerate() {
+    let candidates = cache.display_slots.iter().enumerate().filter_map(|(idx, slot)| {
         // 折叠组汇总行不作为独立崩溃条目上报，保持与上方统计计数口径一致
-        if slot.folded_label.is_some() {
-            continue;
+        if slot.folded_label.is_some() || slot.level_flags & SLOT_FLAG_CRASH == 0 {
+            return None;
         }
-        if let Some(entry) = source.get_by_id(slot.entry_id)
-            && entry.entry_type == EntryType::Log
-            && entry.is_crash
-        {
-            let kind = crate::parser::detect_crash_kind(&entry.tag, entry.level, &entry.message)
-                .unwrap_or(crate::parser::CrashKind::JavaCrash);
-            if let Some(prev) = out.last_mut()
-                && should_merge_crash_item(prev, entry, kind)
-            {
-                merge_crash_entry(prev, entry);
-                continue;
-            }
-            out.push(CrashSummaryItem {
-                filtered_index: idx,
-                entry_id: entry.id,
-                kind: kind.as_str().to_string(),
-                timestamp_sec: entry.timestamp_sec,
-                timestamp_nanos: entry.timestamp_nanos,
-                pid: entry.pid,
-                tag: entry.tag.clone(),
-                package_name: entry.package_name.clone(),
-                summary: summarize_crash_message(&entry.message),
-                message: entry.message.clone(),
-            });
+        let entry = source.get_arc_by_id(slot.entry_id)?;
+        if entry.entry_type == EntryType::Log && entry.is_crash {
+            Some((idx, entry))
+        } else {
+            None
         }
-    }
-    out
+    });
+    build_crash_summaries(candidates)
 }
 
 /// 批量解析指定日志条目 ID 在当前窗格过滤槽位 `display_slots` 中的行下标（单次扫描，替代前端串行分页拉取）。
@@ -1566,17 +1557,40 @@ pub async fn get_pane_crashes(
     let Some(cache_arc) = state.get_pane_cache(&pane_id).await else {
         return Ok(Vec::new());
     };
-    // 与 sync_pane_query 保持统一锁序（store_arc -> PaneCache），防止并发死锁。
-    let store = store_arc.lock().await;
-    let cache = cache_arc.lock().await;
-    if cache.stream_key != stream_key {
+    // 与 sync_pane_query 保持统一锁序（store_arc -> PaneCache），仅在锁内收集崩溃候选 `Arc<LogEntry>` 后立即放锁。
+    let candidates: Vec<(usize, Arc<LogEntry>)> = {
+        let store = store_arc.lock().await;
+        let cache = cache_arc.lock().await;
+        if cache.stream_key != stream_key {
+            return Ok(Vec::new());
+        }
+        let source = match cache.paused_snapshot.as_deref() {
+            Some(s) => LogSource::Snapshot(s),
+            None => LogSource::Live(&store),
+        };
+        cache
+            .display_slots
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, slot)| {
+                if slot.folded_label.is_some() || slot.level_flags & SLOT_FLAG_CRASH == 0 {
+                    return None;
+                }
+                let entry = source.get_arc_by_id(slot.entry_id)?;
+                if entry.entry_type == EntryType::Log && entry.is_crash {
+                    Some((idx, entry))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    if candidates.is_empty() {
         return Ok(Vec::new());
     }
-    if cache.display_slots.len() >= HEAVY_SCAN_THRESHOLD {
-        Ok(run_cpu_bound(|| collect_pane_crashes(&cache, &store)))
-    } else {
-        Ok(collect_pane_crashes(&cache, &store))
-    }
+    tokio::task::spawn_blocking(move || build_crash_summaries(candidates))
+        .await
+        .map_err(|e| format!("Crash summary task failed: {e}"))
 }
 
 #[cfg(test)]

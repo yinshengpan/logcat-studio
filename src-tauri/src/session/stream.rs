@@ -443,8 +443,8 @@ pub(super) fn spawn_logcat_reader(
                         {
                             allow_clock_rollback_exit = true;
                         }
-                        if let Some(idle_entry) = assembler.flush_if_idle()
-                            && should_accept_after_reconnect(
+                        if let Some(idle_entry) = assembler.flush_if_idle() {
+                            if should_accept_after_reconnect(
                                 &idle_entry,
                                 &mut skipping_dups,
                                 &mut last_seen_epoch,
@@ -452,7 +452,11 @@ pub(super) fn spawn_logcat_reader(
                                 allow_clock_rollback_exit,
                             ) {
                                 pending_batch.push(idle_entry);
+                            } else {
+                                skipped_any_dup = true;
+                                last_dup_at = Some(std::time::Instant::now());
                             }
+                        }
                         if !pending_batch.is_empty() {
                             commit_batch(&app, &stream_key, &store, &mut pending_batch, false).await;
                         } else {

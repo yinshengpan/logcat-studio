@@ -65,14 +65,18 @@ pub fn detect_application_ids(root: &str) -> Vec<String> {
                 }
                 stack.push((path, depth + 1));
             } else if name_s == "build.gradle" || name_s == "build.gradle.kts" {
-                // 先检查元数据大小，避免将异常大文件完整读入内存后再丢弃
-                let Ok(meta) = std::fs::metadata(&path) else {
-                    continue;
-                };
-                if meta.len() > 512 * 1024 {
+                // 跳过符号链接并使用有界普通文件读取，防止 FIFO 挂起、`/dev/zero` OOM 或 TOCTOU
+                if !entry
+                    .file_type()
+                    .is_ok_and(|t| t.is_file() && !t.is_symlink())
+                {
                     continue;
                 }
-                let Ok(bytes) = std::fs::read(&path) else {
+                let Ok(bytes) = crate::logcat_io::read_regular_file_bounded(
+                    &path,
+                    512 * 1024,
+                    "build.gradle too large",
+                ) else {
                     continue;
                 };
                 let text = String::from_utf8_lossy(&bytes);

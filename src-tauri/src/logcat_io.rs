@@ -297,7 +297,7 @@ pub fn import_logcat_auto(path: &Path) -> Result<(Option<LogcatFileMetadata>, Ve
         && let Ok(parsed) = parse_logcat_json_str(trimmed) {
             return Ok(parsed);
         }
-    Ok((None, parse_plain_text_logcat(&raw)))
+    Ok((None, parse_plain_text_logcat(raw.trim_start_matches('\u{feff}'))))
 }
 
 /// 解析 Logcat Studio 导出格式：`YYYY-MM-DD HH:MM:SS.mmm  PID-TID  Tag  Pkg  L  Message`（列间隔严格双空格，Tag 仅允许单词间单空格）
@@ -847,5 +847,22 @@ mod tests {
         let (_, entries) = parse_logcat_json_str(bom_json).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].message, "hi");
+    }
+
+    #[test]
+    fn test_import_logcat_auto_plain_text_strips_utf8_bom() {
+        let tmp = std::env::temp_dir().join(format!(
+            "logcat_studio_bom_plain_{}.txt",
+            std::process::id()
+        ));
+        let content = "\u{feff}2026-12-18 14:20:05.128  55-66  TagA  com.demo.app  I  first\n\
+2026-12-18 14:20:06.000  55-66  TagB  com.demo.app  W  second\n";
+        std::fs::write(&tmp, content.as_bytes()).unwrap();
+        let (_, entries) = import_logcat_auto(&tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].tag, "TagA");
+        assert_eq!(entries[0].message, "first");
+        assert_eq!(entries[1].tag, "TagB");
     }
 }

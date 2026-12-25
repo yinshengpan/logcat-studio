@@ -95,8 +95,6 @@ pub async fn set_adb_path(
                     cache.display_slots.clear();
                     cache.last_scanned_id = 0;
                     cache.stats = None;
-                    cache.error_count = 0;
-                    cache.warn_count = 0;
                 }
             }
         }
@@ -251,8 +249,6 @@ pub async fn restart_device_stream(
                 cache.display_slots.clear();
                 cache.last_scanned_id = 0;
                 cache.stats = None;
-                cache.error_count = 0;
-                cache.warn_count = 0;
             }
         }
     }
@@ -301,8 +297,6 @@ pub async fn clear_stream_buffer(
             cache.matched_ids.clear();
             cache.display_slots.clear();
             cache.stats = None;
-            cache.error_count = 0;
-            cache.warn_count = 0;
             // 将增量扫描游标对齐到清屏水位前一条，避免下次增量过滤重复扫描旧日志。
             cache.last_scanned_id = next_id.saturating_sub(1);
         }
@@ -327,29 +321,66 @@ pub async fn set_package_aliases(
 }
 
 /// 动态调整单路流环形缓冲区的最大内存容量（限制在 1–256 MB），并同步更新所有已运行流。
+/// 应用新的内存缓冲上限到单个 [`StreamStore`]；离线流保留既有上限避免永久截断导入文件，
+/// 在线流若发生头部淘汰则返回待发射的 `stream-updated` 事件载荷。
+fn apply_max_buffer_to_store(
+    stream_key: &str,
+    guard: &mut StreamStore,
+    bytes: usize,
+) -> Option<StreamUpdateEvent> {
+    if guard.is_offline {
+        guard.max_bytes = guard.max_bytes.max(bytes);
+        return None;
+    }
+    guard.max_bytes = bytes;
+    let mut evicted = false;
+    while guard.total_bytes > guard.max_bytes && guard.entries.len() > 1 {
+        if let Some(popped) = guard.entries.pop_front() {
+            guard.total_bytes = guard.total_bytes.saturating_sub(popped.approx_bytes());
+            evicted = true;
+        }
+    }
+    if evicted {
+        Some(StreamUpdateEvent {
+            stream_key: stream_key.to_string(),
+            total_buffered: guard.entries.len(),
+            buffer_bytes: guard.total_bytes,
+            latest_entry_id: guard.next_id.saturating_sub(1),
+            first_entry_id: guard.entries.front().map(|e| e.id).unwrap_or(0),
+        })
+    } else {
+        None
+    }
+}
+
+/// 更新单设备环形缓冲区上限（MB）：离线流保持既有上限不被截断，实时流缩容时通知前端刷新视图。
 ///
 /// # 锁顺序
-/// 持有 `streams` 锁期间依次锁定各个 [`StreamStore`]，符合 `streams -> StreamStore` 的全局加锁顺序。
+/// 先短持 `streams` 锁克隆流句柄并立即释放，再逐个锁定 [`StreamStore`]，避免单路大扫描阻塞全局流映射。
 #[tauri::command]
 pub async fn set_max_buffer_mb(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
     mb: usize,
 ) -> Result<(), String> {
     let bytes = mb.clamp(1, 256) * 1024 * 1024;
     *state.max_buffer_bytes.write().await = bytes;
-    let streams = state.streams.lock().await;
-    for s in streams.values() {
-        let mut guard = s.lock().await;
-        guard.max_bytes = if guard.is_offline {
-            bytes.max(64 * 1024 * 1024)
-        } else {
-            bytes
-        };
-        while guard.total_bytes > guard.max_bytes && guard.entries.len() > 1 {
-            if let Some(popped) = guard.entries.pop_front() {
-                guard.total_bytes = guard.total_bytes.saturating_sub(popped.approx_bytes());
-            }
+    let snapshot: Vec<(String, Arc<Mutex<StreamStore>>)> = {
+        let streams = state.streams.lock().await;
+        streams
+            .iter()
+            .map(|(k, s)| (k.clone(), s.clone()))
+            .collect()
+    };
+    let mut updates = Vec::new();
+    for (stream_key, store_arc) in snapshot {
+        let mut guard = store_arc.lock().await;
+        if let Some(ev) = apply_max_buffer_to_store(&stream_key, &mut guard, bytes) {
+            updates.push(ev);
         }
+    }
+    for ev in updates {
+        let _ = app.emit("stream-updated", ev);
     }
     Ok(())
 }
@@ -460,5 +491,47 @@ mod tests {
         );
         assert_eq!(parse_live_stream_key("offline://1"), None);
         assert_eq!(parse_live_stream_key("live::main"), None);
+    }
+
+    #[test]
+    fn apply_max_buffer_preserves_offline_and_evicts_live() {
+        let make_entry = |id: u64, msg_len: usize| LogEntry {
+            id,
+            entry_type: EntryType::Log,
+            timestamp_sec: 100,
+            timestamp_nanos: 0,
+            pid: 1,
+            tid: 1,
+            uid: None,
+            level: LogLevel::Info,
+            tag: "T".to_string(),
+            package_name: "com.demo".to_string(),
+            process_name: "com.demo".to_string(),
+            message: "x".repeat(msg_len),
+            is_crash: false,
+            is_stacktrace: false,
+            line_count: 1,
+            buffer: String::new(),
+        };
+
+        // 离线流：超过 64 MiB 的上限绝不被下调截断，且不发射淘汰事件
+        let mut offline = StreamStore::new("offline://1".to_string(), true, 100 * 1024 * 1024);
+        offline.push_entry(make_entry(0, 2048));
+        offline.push_entry(make_entry(0, 2048));
+        let ev_off = apply_max_buffer_to_store("offline://1", &mut offline, 1024);
+        assert!(ev_off.is_none());
+        assert_eq!(offline.max_bytes, 100 * 1024 * 1024);
+        assert_eq!(offline.entries.len(), 2);
+
+        // 在线流：缩容至低于总字节时从头部淘汰（保留至少 1 条）并返回更新事件
+        let mut live = StreamStore::new("s1".to_string(), false, 100_000);
+        live.push_entry(make_entry(0, 2048));
+        live.push_entry(make_entry(0, 2048));
+        live.push_entry(make_entry(0, 2048));
+        let ev_live = apply_max_buffer_to_store("live:s1:main", &mut live, 2500).unwrap();
+        assert_eq!(ev_live.stream_key, "live:s1:main");
+        assert_eq!(ev_live.total_buffered, 1);
+        assert_eq!(ev_live.first_entry_id, 3);
+        assert_eq!(live.entries.len(), 1);
     }
 }
