@@ -86,7 +86,12 @@ export function useDeviceEvents({
             .catch(() => {});
         }
       })
-      .catch(() => {});
+      .catch((e) => {
+        if (cancelled) return;
+        setAdbPathResolved(null);
+        setAdbSourceResolved(null);
+        showAppToast(tRef.current.toastActionFailed(String(e)), 4000);
+      });
     return () => {
       cancelled = true;
     };

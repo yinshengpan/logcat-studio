@@ -42,6 +42,27 @@ use models::{AdbToolsWindowLaunch, XlogWindowLaunch};
 #[cfg(target_os = "macos")]
 use tauri::menu::{MenuBuilder, SubmenuBuilder};
 
+/// 解析当前应用可执行文件所在基目录（用于探测绿色便携目录、托盘配置与便携内置 ADB）。
+///
+/// Linux AppImage 运行时 `/proc/self/exe` 指向只读 FUSE 挂载点 `/tmp/.mount_...`，
+/// 优先读取 `APPIMAGE` 环境变量指向的真实 `.AppImage` 所在父目录，再回退 `current_exe().parent()`。
+pub(crate) fn resolve_app_base_dir() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(appimage) = std::env::var_os("APPIMAGE")
+        && !appimage.is_empty()
+    {
+        let p = std::path::PathBuf::from(appimage);
+        if p.exists()
+            && let Some(parent) = p.parent()
+        {
+            return Some(parent.to_path_buf());
+        }
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+}
+
 /// 判断可执行文件所在目录是否启用了绿色便携模式（Portable Mode）。
 /// 当同级目录存在 `portable` / `portable.flag` / `portable.txt` 文件或已存在 `data/` 目录时，
 /// 返回 `Some(<exe_dir>/data)` 作为 WebView 数据目录，使配置与工作区随绿色目录迁移。
@@ -62,17 +83,40 @@ pub(crate) fn resolve_portable_data_dir(exe_dir: &std::path::Path) -> Option<std
 static ORIGINAL_LINUX_XDG_ENV: std::sync::OnceLock<[(&'static str, Option<std::ffi::OsString>); 3]> =
     std::sync::OnceLock::new();
 
+/// 返回当前是否处于 Linux 便携模式且已接管 `XDG_*` 环境变量。
+#[allow(dead_code)]
+pub(crate) fn is_linux_portable_xdg_active() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        ORIGINAL_LINUX_XDG_ENV.get().is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Linux 下检测当前进程是否仍为单线程（读取 `/proc/self/task` 条目数 == 1），
+/// 防止动态库 `.init_array` 构造器已拉起后台线程时调用 `std::env::set_var` 触发未定义行为。
+#[cfg(target_os = "linux")]
+fn is_linux_single_threaded() -> bool {
+    std::fs::read_dir("/proc/self/task")
+        .ok()
+        .map(|rd| rd.take(2).count() == 1)
+        .unwrap_or(false)
+}
+
 /// Linux 便携模式环境初始化：Tauri v2 / WebKitGTK 会忽略 `WebviewWindowBuilder::data_directory`，
 /// 因此必须在 `run()` 入口、任何 Tauri/Tokio/GTK 线程启动前的单线程阶段重定向 XDG 数据、配置与缓存目录。
 #[cfg(target_os = "linux")]
 fn init_linux_portable_xdg_dirs() {
-    let Some(data_dir) = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-        .and_then(|dir| resolve_portable_data_dir(&dir))
+    let Some(data_dir) = resolve_app_base_dir().and_then(|dir| resolve_portable_data_dir(&dir))
     else {
         return;
     };
+    if !is_linux_single_threaded() {
+        return;
+    }
     let share_dir = data_dir.join("share");
     let config_dir = data_dir.join("config");
     let cache_dir = data_dir.join("cache");
@@ -85,13 +129,61 @@ fn init_linux_portable_xdg_dirs() {
             ("XDG_CONFIG_HOME", std::env::var_os("XDG_CONFIG_HOME")),
             ("XDG_CACHE_HOME", std::env::var_os("XDG_CACHE_HOME")),
         ]);
-        // SAFETY: 仅在 `run()` 最开始、任何工作线程与 GTK/GLib 初始化前的单线程阶段调用。
+        // SAFETY: 已通过 `/proc/self/task` 确认当前进程处于单线程阶段。
         unsafe {
             std::env::set_var("XDG_DATA_HOME", &share_dir);
             std::env::set_var("XDG_CONFIG_HOME", &config_dir);
             std::env::set_var("XDG_CACHE_HOME", &cache_dir);
         }
     }
+}
+
+/// 校验外部跳转 URL 是否命中官方 GitHub 仓库白名单（与 `capabilities/main-opener.json` 保持一致）。
+pub(crate) fn is_allowed_external_url(raw: &str) -> bool {
+    const REPO_URL: &str = "https://github.com/yinshengpan/logcat-studio";
+    const REPO_PREFIX: &str = "https://github.com/yinshengpan/logcat-studio/";
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    trimmed == REPO_URL || trimmed.starts_with(REPO_PREFIX)
+}
+
+/// 使用系统默认浏览器打开受白名单约束的外部链接；
+/// 在 Linux 便携模式下使用还原宿主 `XDG_*` 环境的 `xdg-open` 拉起，避免污染用户浏览器 Profile 与缓存。
+#[tauri::command]
+async fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let trimmed = url.trim().to_string();
+    if !is_allowed_external_url(&trimmed) {
+        return Err("URL is not in allowed external link whitelist".to_string());
+    }
+    #[cfg(target_os = "linux")]
+    if is_linux_portable_xdg_active() {
+        let mut cmd = tokio::process::Command::new("xdg-open");
+        cmd.arg(&trimmed)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        restore_host_xdg_env(&mut cmd);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to launch xdg-open: {e}"))?;
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+        return Ok(());
+    }
+    tokio::task::spawn_blocking(move || {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener()
+            .open_url(&trimmed, None::<&str>)
+            .map_err(|e| format!("Failed to open URL: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Open URL task failed: {e}"))?
 }
 
 /// 在启动外部用户进程（如外部编辑器、`scrcpy`）前还原 Linux 便携模式改写的 `XDG_*` 环境变量。
@@ -142,9 +234,7 @@ pub(crate) fn cached_portable_data_dir() -> Option<std::path::PathBuf> {
     static CACHED: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     CACHED
         .get_or_init(|| {
-            let dir = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+            let dir = resolve_app_base_dir()
                 .and_then(|exe_dir| resolve_portable_data_dir(&exe_dir))?;
             if std::fs::create_dir_all(&dir).is_ok() {
                 Some(dir)
@@ -767,6 +857,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             report_frontend_error,
             set_window_theme,
+            open_external_url,
             tray::set_app_tray_mode,
             show_main_window,
             splash::dismiss_startup_splash,
@@ -999,5 +1090,25 @@ mod tests {
         assert_eq!(resolve_portable_data_dir(&tmp), Some(data_dir));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// 测试外部链接白名单校验（仅放行官方 GitHub 仓库及子路径，拒绝其他域名或控制字符/参数注入）。
+    #[test]
+    fn test_is_allowed_external_url() {
+        assert!(is_allowed_external_url(
+            "https://github.com/yinshengpan/logcat-studio"
+        ));
+        assert!(is_allowed_external_url(
+            "https://github.com/yinshengpan/logcat-studio/releases/tag/v0.7.0"
+        ));
+        assert!(!is_allowed_external_url(
+            "https://github.com/yinshengpan/logcat-studio-evil"
+        ));
+        assert!(!is_allowed_external_url("https://example.com"));
+        assert!(!is_allowed_external_url("file:///etc/passwd"));
+        assert!(!is_allowed_external_url("--help"));
+        assert!(!is_allowed_external_url(
+            "https://github.com/yinshengpan/logcat-studio\nfoo"
+        ));
     }
 }

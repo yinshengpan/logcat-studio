@@ -276,8 +276,16 @@ pub(crate) fn read_regular_file_bounded(
     Ok(bytes)
 }
 
+/// 离线纯文本日志单条消息正文的最大字节上限（4 MiB，与实时流 `MAX_PENDING_MESSAGE_BYTES` 对齐），
+/// 防止畸形大文本无限续行拼接导致 IPC 内存尖峰与前端冻结。
+const MAX_OFFLINE_ENTRY_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+const OFFLINE_TRUNCATED_SUFFIX: &str = "\n... [truncated]";
+
 /// 从磁盘读取并自动识别 `.logcat` JSON 或常见纯文本日志格式（`.txt`/`.log`）。
+///
+/// 非 JSON 纯文本采用 `BufReader` 逐行流式解析，避免 256 MB 大文件同时持有原始字节与完整字符串副本导致 3~4x 峰值内存。
 pub fn import_logcat_auto(path: &Path) -> Result<(Option<LogcatFileMetadata>, Vec<LogEntry>), String> {
+    use std::io::{BufReader, Read, Seek, SeekFrom};
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -286,18 +294,46 @@ pub fn import_logcat_auto(path: &Path) -> Result<(Option<LogcatFileMetadata>, Ve
     if ext == "logcat" || ext == "json" {
         return import_logcat_json(path);
     }
-    let bytes = read_regular_file_bounded(
-        path,
-        MAX_IMPORT_FILE_BYTES,
-        "Log file is too large (> 256 MB)",
-    )?;
-    let raw = String::from_utf8_lossy(&bytes);
-    let trimmed = raw.trim_start_matches('\u{feff}').trim_start();
-    if trimmed.starts_with('{')
-        && let Ok(parsed) = parse_logcat_json_str(trimmed) {
+
+    let mut file = std::fs::File::open(path).map_err(|e| format!("Failed to open file: {e}"))?;
+    let meta = file.metadata().map_err(|e| format!("Failed to stat file: {e}"))?;
+    if !meta.is_file() {
+        return Err("Target path is not a regular file".to_string());
+    }
+    if meta.len() > MAX_IMPORT_FILE_BYTES {
+        return Err("Log file is too large (> 256 MB)".to_string());
+    }
+
+    // 窥视文件头前 256 字节（跳过 UTF-8 BOM 与空白），仅在以 `{` 开头时尝试按 `.logcat` JSON 解析
+    let mut head = [0u8; 256];
+    let n = file
+        .read(&mut head)
+        .map_err(|e| format!("Failed to read file header: {e}"))?;
+    let head_slice = head[..n].strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&head[..n]);
+    let looks_like_json = head_slice
+        .iter()
+        .copied()
+        .find(|b| !b.is_ascii_whitespace())
+        == Some(b'{');
+    if looks_like_json {
+        let bytes = read_regular_file_bounded(
+            path,
+            MAX_IMPORT_FILE_BYTES,
+            "Log file is too large (> 256 MB)",
+        )?;
+        let raw = String::from_utf8_lossy(&bytes);
+        let trimmed = raw.trim_start_matches('\u{feff}').trim_start();
+        if let Ok(parsed) = parse_logcat_json_str(trimmed) {
             return Ok(parsed);
         }
-    Ok((None, parse_plain_text_logcat(raw.trim_start_matches('\u{feff}'))))
+        return Ok((None, parse_plain_text_logcat(raw.trim_start_matches('\u{feff}'))));
+    }
+
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| format!("Failed to rewind file: {e}"))?;
+    let reader = BufReader::with_capacity(64 * 1024, file.take(MAX_IMPORT_FILE_BYTES.saturating_add(1)));
+    let entries = parse_plain_text_logcat_reader(reader, MAX_IMPORT_FILE_BYTES)?;
+    Ok((None, entries))
 }
 
 /// 解析 Logcat Studio 导出格式：`YYYY-MM-DD HH:MM:SS.mmm  PID-TID  Tag  Pkg  L  Message`（列间隔严格双空格，Tag 仅允许单词间单空格）
@@ -329,13 +365,119 @@ static BRIEF_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^([VDIWEAF])/([^(]+)\(\s*([0-9]+)\):\s?(.*)$").expect("valid brief regex")
 });
 
-/// 解析 Tencent Mars Xlog 文本行：`[I][2026-12-19 +8.0 12:00:00.123][1234, 5678*][Tag][file, func, line][msg]`
+/// 解析 Tencent Mars Xlog 文本行：`[I][2026-12-19 +8.0 12:00:00.123][1234, 5678*][Tag][file, func, line][msg`
+/// 捕获组索引：`[1]=level, [2]=date, [3]=tz_opt, [4]=time, [5]=pid, [6]=tid, [7]=tag, [8]=msg`。
 static MARS_XLOG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^\[([VDIWEAF])\]\[([0-9]{4}-[0-9]{2}-[0-9]{2})\s+(?:[+-][0-9]+(?:\.[0-9]+)?\s+)?([0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?)\]\[([0-9]+),\s*([0-9]+)\*?\]\[([^\]]*)\](?:\[[^\]]*\])?(.*)$",
+        r"^\[([VDIWEAF])\]\[([0-9]{4}-[0-9]{2}-[0-9]{2})\s+(?:([+-][0-9]+(?:\.[0-9]+)?)\s+)?([0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?)\]\[([0-9]+),\s*([0-9]+)\*?\]\[([^\]]*)\](?:\[[^\]]*\])?(.*)$",
     )
     .expect("valid mars xlog regex")
 });
+
+/// 按 Mars Xlog 头部携带的时区偏移（如 `+8.0`、`-5.0`、`+5.5`）换算精确 UTC `(Unix 秒, 纳秒)`；
+/// 若未携带时区偏移则回退 `parse_local_datetime`。
+fn parse_xlog_datetime(
+    year_str: &str,
+    mm_dd: &str,
+    tz_opt: Option<&str>,
+    hms_frac: &str,
+) -> Option<(i64, u32)> {
+    let Some(tz_raw) = tz_opt else {
+        return parse_local_datetime(Some(year_str), mm_dd, hms_frac);
+    };
+    let hours: f64 = tz_raw.parse().ok()?;
+    let offset_secs = (hours * 3600.0).round() as i32;
+    if !(-86_399..=86_399).contains(&offset_secs) {
+        return parse_local_datetime(Some(year_str), mm_dd, hms_frac);
+    }
+    let offset = chrono::FixedOffset::east_opt(offset_secs)?;
+    let (mm_s, dd_s) = mm_dd.split_once('-')?;
+    let year: i32 = year_str.parse().ok()?;
+    let month: u32 = mm_s.parse().ok()?;
+    let day: u32 = dd_s.parse().ok()?;
+    let (hms_s, frac_s) = match hms_frac.split_once('.') {
+        Some((h, f)) => (h, f),
+        None => (hms_frac, ""),
+    };
+    let mut it = hms_s.split(':');
+    let hour: u32 = it.next()?.parse().ok()?;
+    let min: u32 = it.next()?.parse().ok()?;
+    let sec: u32 = it.next()?.parse().ok()?;
+    let mut padded = String::with_capacity(9);
+    for c in frac_s.chars().take(9) {
+        if c.is_ascii_digit() {
+            padded.push(c);
+        }
+    }
+    while padded.len() < 9 {
+        padded.push('0');
+    }
+    let nanos: u32 = padded.parse().unwrap_or(0);
+    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    let time = NaiveTime::from_hms_nano_opt(hour, min, sec, nanos)?;
+    let ndt = NaiveDateTime::new(date, time);
+    let dt = ndt.and_local_timezone(offset).single()?;
+    Some((dt.timestamp(), nanos))
+}
+
+/// 剥离 Mars Xlog 正文外框括号：
+/// - 标准 Mars Xlog 正文仅有前导 `[` 无闭合 `]`（如 `[[{"id":1}]`、`[tags=[a,b]`），此时只剥离单个前导 `[` 保留正文末尾 `]`；
+/// - 仅当同时满足以 `[` 开头、以 `]` 结尾，且内部剩余字符的 `[`/`]` 嵌套深度全程 `>= 0` 且结束为 `0`（确认为自定义外层成对包裹，如 `[hello world]`）时，才一并剥离尾 `]`。
+fn strip_xlog_message_brackets(msg_raw: &str) -> &str {
+    let Some(inner) = msg_raw.strip_prefix('[') else {
+        return msg_raw;
+    };
+    if let Some(without_tail) = inner.strip_suffix(']') {
+        let mut depth: i32 = 0;
+        let mut balanced = true;
+        for ch in without_tail.chars() {
+            match ch {
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        balanced = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if balanced && depth == 0 {
+            return without_tail;
+        }
+    }
+    inner
+}
+
+/// 按 UTF-8 字符边界有界追加离线纯文本续行，超出 `MAX_OFFLINE_ENTRY_MESSAGE_BYTES` 后附一次截断标记并忽略后续续行。
+fn append_bounded_continuation(msg: &mut String, line: &str) {
+    if msg.len() >= MAX_OFFLINE_ENTRY_MESSAGE_BYTES {
+        return;
+    }
+    let needed = 1 + line.len();
+    if msg.len() + needed <= MAX_OFFLINE_ENTRY_MESSAGE_BYTES {
+        msg.push('\n');
+        msg.push_str(line);
+        return;
+    }
+    let budget = MAX_OFFLINE_ENTRY_MESSAGE_BYTES
+        .saturating_sub(msg.len())
+        .saturating_sub(OFFLINE_TRUNCATED_SUFFIX.len());
+    if budget > 1 {
+        msg.push('\n');
+        let mut take = budget - 1;
+        while take > 0 && !line.is_char_boundary(take) {
+            take -= 1;
+        }
+        if take > 0 {
+            msg.push_str(&line[..take]);
+        }
+    }
+    if !msg.ends_with(OFFLINE_TRUNCATED_SUFFIX) {
+        msg.push_str(OFFLINE_TRUNCATED_SUFFIX);
+    }
+}
 
 /// 将可选年份的日期和时间字符串解析为 `(Unix 秒, 纳秒)`。
 fn parse_local_datetime(year_opt: Option<&str>, mm_dd: &str, hms_frac: &str) -> Option<(i64, u32)> {
@@ -391,15 +533,73 @@ fn parse_local_datetime(year_opt: Option<&str>, mm_dd: &str, hms_frac: &str) -> 
     Some((ts, nanos))
 }
 
-/// 解析多种常见纯文本 Android Logcat 日志（兼容 `long`、`threadtime`、`time`、`brief` 及本工具导出 `.txt`）。
-/// 无法识别头行的连续文本会自动拼接为上一条日志的多行正文，保持异常堆栈完整性。
+/// 解析多种常见纯文本 Android Logcat 日志（兼容 `long`、`threadtime`、`time`、`brief`、Mars Xlog 及本工具导出 `.txt`）。
+/// 无法识别头行的连续文本会自动有界拼接为上一条日志的多行正文，保持异常堆栈完整性。
 pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
-    // 若文本包含 `-v long` 特征头行，直接复用 `LogcatStreamAssembler` 状态机解析
-    if raw.lines().take(40).any(|l| parse_epoch_header(l).is_some()) {
+    parse_plain_text_logcat_reader(std::io::Cursor::new(raw.as_bytes()), u64::MAX).unwrap_or_default()
+}
+
+/// 基于 `BufRead` 的流式纯文本日志解析实现，避免导入大文件时整文件驻留内存。
+fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
+    mut reader: R,
+    max_bytes: u64,
+) -> Result<Vec<LogEntry>, String> {
+    // 先预读最多 40 行用于探测 `-v long` 格式，其余直接流式消费
+    let mut probe_lines: Vec<String> = Vec::with_capacity(40);
+    let mut total_read: u64 = 0;
+    let mut line_buf: Vec<u8> = Vec::with_capacity(1024);
+    let mut is_first_line = true;
+
+    let read_next_line = |reader: &mut R,
+                          line_buf: &mut Vec<u8>,
+                          total_read: &mut u64,
+                          is_first_line: &mut bool|
+     -> Result<Option<String>, String> {
+        line_buf.clear();
+        let n = reader
+            .read_until(b'\n', line_buf)
+            .map_err(|e| format!("Failed to read log line: {e}"))?;
+        if n == 0 {
+            return Ok(None);
+        }
+        *total_read = total_read.saturating_add(n as u64);
+        if *total_read > max_bytes {
+            return Err("Log file is too large (> 256 MB)".to_string());
+        }
+        while matches!(line_buf.last(), Some(b'\n' | b'\r')) {
+            line_buf.pop();
+        }
+        let mut s = String::from_utf8_lossy(line_buf).into_owned();
+        if *is_first_line {
+            *is_first_line = false;
+            if let Some(stripped) = s.strip_prefix('\u{feff}') {
+                s = stripped.to_string();
+            }
+        }
+        Ok(Some(s))
+    };
+
+    while probe_lines.len() < 40 {
+        match read_next_line(&mut reader, &mut line_buf, &mut total_read, &mut is_first_line)? {
+            Some(line) => probe_lines.push(line),
+            None => break,
+        }
+    }
+
+    // 若文本包含 `-v long` 特征头行，直接复用 `LogcatStreamAssembler` 状态机流式解析
+    if probe_lines.iter().any(|l| parse_epoch_header(l).is_some()) {
         let mut asm = LogcatStreamAssembler::default();
         let mut entries = Vec::new();
-        for line in raw.lines() {
-            if let Some(mut e) = asm.push_line(line) {
+        for line in probe_lines {
+            if let Some(mut e) = asm.push_line(&line) {
+                e.id = (entries.len() + 1) as u64;
+                entries.push(e);
+            }
+        }
+        while let Some(line) =
+            read_next_line(&mut reader, &mut line_buf, &mut total_read, &mut is_first_line)?
+        {
+            if let Some(mut e) = asm.push_line(&line) {
                 e.id = (entries.len() + 1) as u64;
                 entries.push(e);
             }
@@ -408,10 +608,11 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
             last.id = (entries.len() + 1) as u64;
             entries.push(last);
         }
-        return entries;
+        return Ok(entries);
     }
 
     let mut entries: Vec<LogEntry> = Vec::new();
+    let mut fallback_lines: Vec<String> = Vec::new();
     let finalize = |e: &mut LogEntry| {
         let (is_crash, is_stack) = detect_crash_and_stack(&e.tag, e.level, &e.message);
         e.is_crash = is_crash;
@@ -427,10 +628,9 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
         entries.push(entry);
     };
 
-    for raw_line in raw.lines() {
-        let line = raw_line.trim_end_matches('\r');
+    let mut process_line = |line: &str| {
         if line.starts_with("--------- beginning of ") || line.starts_with("--------- switch to ") {
-            continue;
+            return;
         }
 
         if let Some(c) = STUDIO_TXT_RE.captures(line).or_else(|| STUDIO_TXT_SINGLE_RE.captures(line)) {
@@ -459,7 +659,7 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
                     buffer: String::new(),
                 },
             );
-            continue;
+            return;
         }
 
         if let Some(c) = THREADTIME_RE.captures(line) {
@@ -485,7 +685,7 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
                     buffer: String::new(),
                 },
             );
-            continue;
+            return;
         }
 
         if let Some(c) = TIME_RE.captures(line) {
@@ -512,7 +712,7 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
                     buffer: String::new(),
                 },
             );
-            continue;
+            return;
         }
 
         if let Some(c) = BRIEF_RE.captures(line) {
@@ -538,19 +738,16 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
                     buffer: String::new(),
                 },
             );
-            continue;
+            return;
         }
 
         if let Some(c) = MARS_XLOG_RE.captures(line) {
             let date = &c[2];
             let (year, mm_dd) = date.split_once('-').unwrap_or((date, ""));
-            let (ts, nanos) = parse_local_datetime(Some(year), mm_dd, &c[3]).unwrap_or((0, 0));
-            let msg_raw = c[7].trim_start();
-            let message = if let Some(inner) = msg_raw.strip_prefix('[') {
-                inner.strip_suffix(']').unwrap_or(inner)
-            } else {
-                msg_raw
-            };
+            let tz_opt = c.get(3).map(|m| m.as_str());
+            let (ts, nanos) = parse_xlog_datetime(year, mm_dd, tz_opt, &c[4]).unwrap_or((0, 0));
+            let msg_raw = c[8].trim_start();
+            let message = strip_xlog_message_brackets(msg_raw);
             push_parsed(
                 &mut entries,
                 LogEntry {
@@ -558,11 +755,11 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
                     entry_type: EntryType::Log,
                     timestamp_sec: ts,
                     timestamp_nanos: nanos,
-                    pid: c[4].parse().unwrap_or(0),
-                    tid: c[5].parse().unwrap_or(0),
+                    pid: c[5].parse().unwrap_or(0),
+                    tid: c[6].parse().unwrap_or(0),
                     uid: None,
                     level: LogLevel::from_char(c[1].chars().next().unwrap_or('I')),
-                    tag: c[6].trim().to_string(),
+                    tag: c[7].trim().to_string(),
                     package_name: String::new(),
                     process_name: String::new(),
                     message: message.to_string(),
@@ -572,14 +769,25 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
                     buffer: String::new(),
                 },
             );
-            continue;
+            return;
         }
 
-        // 未命中任何头行规则时作为上一条日志的续行（保留异常堆栈等多行结构）
+        // 未命中任何头行规则时作为上一条日志的有界续行（保留异常堆栈等多行结构）
         if let Some(prev) = entries.last_mut() {
-            prev.message.push('\n');
-            prev.message.push_str(line);
+            append_bounded_continuation(&mut prev.message, line);
+        } else if !line.is_empty() {
+            fallback_lines.push(line.to_string());
         }
+    };
+
+    for line in &probe_lines {
+        process_line(line);
+    }
+    drop(probe_lines);
+    while let Some(line) =
+        read_next_line(&mut reader, &mut line_buf, &mut total_read, &mut is_first_line)?
+    {
+        process_line(&line);
     }
 
     if let Some(last) = entries.last_mut() {
@@ -588,11 +796,7 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
 
     // 若文本未命中任何已知头行格式（如自定义纯文本 xlog），回退为逐行 INFO 条目避免打开后空白
     if entries.is_empty() {
-        for raw_line in raw.lines() {
-            let line = raw_line.trim_end_matches('\r');
-            if line.is_empty() {
-                continue;
-            }
+        for line in fallback_lines {
             entries.push(LogEntry {
                 id: (entries.len() + 1) as u64,
                 entry_type: EntryType::Log,
@@ -605,7 +809,7 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
                 tag: String::new(),
                 package_name: String::new(),
                 process_name: String::new(),
-                message: line.to_string(),
+                message: line,
                 is_crash: false,
                 is_stacktrace: false,
                 line_count: 1,
@@ -613,7 +817,8 @@ pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
             });
         }
     }
-    entries
+
+    Ok(entries)
 }
 
 /// 将 JSON 字符串解析为 `.logcat` 元数据与 `LogEntry` 列表（自动剥离 UTF-8 BOM）。
@@ -811,6 +1016,46 @@ mod tests {
         assert_eq!(imported[0].pid, 55);
         assert_eq!(imported[0].tid, 66);
         assert_eq!(imported[0].message, "boom");
+    }
+
+    /// 回归测试（R9）：Mars Xlog 时区偏移（`+8.0`/`-5.0`/`+5.5`）应换算为精确 UTC 时间戳，
+    /// 正文括号剥离应完整保留业务 JSON/数组末尾 `]`，且超长续行须在 4 MiB 处按 UTF-8 边界有界截断。
+    #[test]
+    fn test_xlog_timezone_brackets_and_bounded_continuation() {
+        // 2026-12-19 12:00:00 +08:00 == 2026-12-19 04:00:00 UTC
+        let utc_base = chrono::NaiveDate::from_ymd_opt(2026, 12, 19)
+            .unwrap()
+            .and_hms_opt(4, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp();
+        let line_p8 = "[I][2026-12-19 +8.0 12:00:00.123][1, 2][T][f,fn,1][[{\"id\":1}]\n";
+        let line_m5 = "[I][2026-12-18 -5.0 23:00:00.000][1, 2][T][f,fn,1][tags=[a,b]\n";
+        let line_p55 = "[I][2026-12-19 +5.5 09:30:00.000][1, 2][T][f,fn,1][hello world]\n";
+        let line_nested = "[I][2026-12-19 +8.0 12:00:00.000][1, 2][T][f,fn,1][foo [bar] baz]\n";
+
+        let parsed = parse_plain_text_logcat(&format!("{line_p8}{line_m5}{line_p55}{line_nested}"));
+        assert_eq!(parsed.len(), 4);
+        assert_eq!(parsed[0].timestamp_sec, utc_base);
+        assert_eq!(parsed[0].message, r#"[{"id":1}]"#);
+        assert_eq!(parsed[1].timestamp_sec, utc_base);
+        assert_eq!(parsed[1].message, "tags=[a,b]");
+        assert_eq!(parsed[2].timestamp_sec, utc_base);
+        assert_eq!(parsed[2].message, "hello world");
+        assert_eq!(parsed[3].timestamp_sec, utc_base);
+        assert_eq!(parsed[3].message, "foo [bar] baz");
+
+        // 超长续行在 4 MiB 处有界截断且保持合法 UTF-8
+        let mut big = String::from("I/BigTag(10): start\n");
+        let chunk = "中".repeat(32 * 1024);
+        for _ in 0..60 {
+            big.push_str(&chunk);
+            big.push('\n');
+        }
+        let bounded = parse_plain_text_logcat(&big);
+        assert_eq!(bounded.len(), 1);
+        assert!(bounded[0].message.len() <= MAX_OFFLINE_ENTRY_MESSAGE_BYTES);
+        assert!(bounded[0].message.ends_with(OFFLINE_TRUNCATED_SUFFIX));
     }
 
     /// 回归测试：兼容单空格分隔的 Android Studio / 旧版 `.txt`、空消息行，以及消息内含双空格与单字母时不跨列误吞。

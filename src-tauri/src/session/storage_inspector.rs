@@ -407,8 +407,62 @@ fn copy_local_sqlite_to_temp(
         has_wal = true;
         wal_size = std::fs::metadata(&dst_wal).map(|m| m.len()).unwrap_or(0);
     }
-    // 不复制原目录 -shm，让本机 SQLite 依据 -wal 安全重建一致共享内存索引
+    let src_journal = PathBuf::from(format!("{base_os}-journal"));
+    if let Ok(j_meta) = std::fs::metadata(&src_journal)
+        && j_meta.is_file()
+    {
+        if j_meta.len() > MAX_SQLITE_FILE_BYTES {
+            let _ = std::fs::remove_dir_all(temp_dir);
+            return Err(format!(
+                "Journal file exceeds 128 MiB limit ({:.1} MiB)",
+                j_meta.len() as f64 / (1024.0 * 1024.0)
+            ));
+        }
+        let dst_journal = PathBuf::from(format!("{}-journal", dst_db.to_string_lossy()));
+        if let Err(err) = std::fs::copy(&src_journal, &dst_journal) {
+            let _ = std::fs::remove_dir_all(temp_dir);
+            return Err(format!("Failed to copy companion journal file: {err}"));
+        }
+        ensure_owner_writable(&dst_journal);
+    }
+    // 不复制原目录 -shm，让本机 SQLite 依据 -wal/-journal 安全重建一致共享内存索引
     Ok((dst_db, file_size, has_wal, wal_size))
+}
+
+/// 轻量探测远端 `.db` 与 `-wal` 的 `(size, mtime)` 指纹，用于检测高频写入/checkpoint 引起的跨命令撕裂拉取；
+/// 若设备端 `stat` 不可用或执行超时，静默返回 `None` 不阻断主流程。
+async fn probe_remote_sqlite_fingerprint(
+    state: &AppState,
+    serial: &str,
+    remote_db: &str,
+    remote_wal: &str,
+    run_as_pkg: Option<&str>,
+) -> Option<String> {
+    let adb = state.get_adb_path().await?;
+    let q_db = shell_single_quote(remote_db);
+    let q_wal = shell_single_quote(remote_wal);
+    let inner = format!(
+        "stat -c '%s:%Y' {q_db} 2>/dev/null || echo -; stat -c '%s:%Y' {q_wal} 2>/dev/null || echo -"
+    );
+    let shell_cmd = match run_as_pkg {
+        Some(pkg) if is_valid_package_name(pkg) => {
+            format!("run-as {pkg} sh -c {}", shell_single_quote(&inner))
+        }
+        _ => inner,
+    };
+    let out = run_adb_capture_timeout(
+        &adb,
+        &["-s", serial, "shell", &shell_cmd],
+        Duration::from_secs(3),
+    )
+    .await
+    .ok()?;
+    let trimmed = out.trim();
+    if trimmed.is_empty() || trimmed.contains("stat: not found") || trimmed.contains("inaccessible") {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 /// 返回当前进程专属的应用存储检查器临时根目录（纯本地快照走系统私有临时目录，不落入 Windows 公共 ASCII 目录）。
@@ -503,9 +557,11 @@ pub async fn storage_open_sqlite(
             let local_db = temp_dir.join(&safe_name);
             let local_wal = PathBuf::from(format!("{}-wal", local_db.to_string_lossy()));
             let local_shm = PathBuf::from(format!("{}-shm", local_db.to_string_lossy()));
+            let local_journal = PathBuf::from(format!("{}-journal", local_db.to_string_lossy()));
             let remote_wal = format!("{remote_path}-wal");
+            let remote_journal = format!("{remote_path}-journal");
 
-            // 最多尝试 2 次：若初次拉取期间 App 正在高频写入导致 WAL 瞬间不一致，退避 120ms 自动重试
+            // 最多尝试 2 次：若初次拉取期间 App 正在高频写入导致 WAL/journal 瞬间不一致，退避 120ms 自动重试
             let mut last_err = String::new();
             for attempt in 0..2 {
                 if attempt > 0 {
@@ -514,6 +570,20 @@ pub async fn storage_open_sqlite(
                 let _ = tokio::fs::remove_file(&local_db).await;
                 let _ = tokio::fs::remove_file(&local_wal).await;
                 let _ = tokio::fs::remove_file(&local_shm).await;
+                let _ = tokio::fs::remove_file(&local_journal).await;
+
+                let before_fp = if attempt == 0 {
+                    probe_remote_sqlite_fingerprint(
+                        &state,
+                        &serial,
+                        &remote_path,
+                        &remote_wal,
+                        run_as_pkg.as_deref(),
+                    )
+                    .await
+                } else {
+                    None
+                };
 
                 if let Err(err) = pull_device_file_to_path_internal(
                     &state,
@@ -553,6 +623,44 @@ pub async fn storage_open_sqlite(
                         ));
                     }
                 };
+                // 伴随拉取传统回滚日志 `-journal`（兼容 DELETE / PERSIST 日志模式，防止热回滚事务损坏）
+                let has_journal = match pull_device_file_to_path_internal(
+                    &state,
+                    &serial,
+                    &remote_journal,
+                    &local_journal,
+                    run_as_pkg.clone(),
+                    MAX_SQLITE_FILE_BYTES,
+                )
+                .await
+                {
+                    Ok(()) => true,
+                    Err(j_err) if is_remote_missing_error(&j_err) => {
+                        let _ = tokio::fs::remove_file(&local_journal).await;
+                        false
+                    }
+                    Err(j_err) => {
+                        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+                        return Err(format!(
+                            "Failed to pull companion journal file ({remote_journal}): {j_err}"
+                        ));
+                    }
+                };
+                // 活跃写入检测：若拉取前后 `.db` / `-wal` 大小或修改时间发生变化，主动重试一次防范 WAL salt 撕裂读
+                if attempt == 0
+                    && let Some(ref fp_before) = before_fp
+                    && let Some(fp_after) = probe_remote_sqlite_fingerprint(
+                        &state,
+                        &serial,
+                        &remote_path,
+                        &remote_wal,
+                        run_as_pkg.as_deref(),
+                    )
+                    .await
+                    && &fp_after != fp_before
+                {
+                    continue;
+                }
                 let wal_size = if has_wal {
                     tokio::fs::metadata(&local_wal)
                         .await
@@ -603,7 +711,7 @@ pub async fn storage_open_sqlite(
                     Err(err) => {
                         let lower = err.to_ascii_lowercase();
                         let retryable = attempt == 0
-                            && has_wal
+                            && (has_wal || has_journal)
                             && (lower.contains("malformed") || lower.contains("corrupt"));
                         last_err = err;
                         if !retryable {
@@ -635,10 +743,14 @@ pub async fn storage_open_sqlite(
                 Ok(meta) if meta.is_file() => (true, meta.len()),
                 _ => (false, 0),
             };
+            let journal_sibling = PathBuf::from(format!("{trimmed}-journal"));
+            let has_journal = tokio::fs::metadata(&journal_sibling)
+                .await
+                .is_ok_and(|meta| meta.is_file());
 
-            // 若本地数据库存在 -wal，直接拷贝至临时快照目录重放，杜绝 SQLite 在用户原目录创建/修改 -shm 副作用
-            let direct_res = if has_wal {
-                Err("LOCAL_WAL_NEEDS_TEMP_COPY".to_string())
+            // 若本地数据库存在 -wal 或 -journal，直接拷贝至临时快照目录重放，杜绝 SQLite 在用户原目录产生写副作用
+            let direct_res = if has_wal || has_journal {
+                Err("LOCAL_COMPANION_NEEDS_TEMP_COPY".to_string())
             } else {
                 run_sqlite_with_interrupt("SQLite inspect", {
                     let p = path.clone();
@@ -672,6 +784,7 @@ pub async fn storage_open_sqlite(
                 Err(first_err) => {
                     let lower = first_err.to_ascii_lowercase();
                     let needs_temp_copy = has_wal
+                        || has_journal
                         || lower.contains("readonly")
                         || lower.contains("unable to open database file");
                     if !needs_temp_copy {
@@ -1370,10 +1483,12 @@ mod tests {
 
         let src_db = src_dir.join("test.db");
         let src_wal = src_dir.join("test.db-wal");
+        let src_journal = src_dir.join("test.db-journal");
         std::fs::write(&src_db, b"SQLite format 3\0").unwrap();
         std::fs::write(&src_wal, b"wal-bytes").unwrap();
+        std::fs::write(&src_journal, b"journal-bytes").unwrap();
 
-        for p in [&src_db, &src_wal] {
+        for p in [&src_db, &src_wal, &src_journal] {
             let mut perms = std::fs::metadata(p).unwrap().permissions();
             perms.set_readonly(true);
             std::fs::set_permissions(p, perms).unwrap();
@@ -1381,13 +1496,17 @@ mod tests {
 
         let (dst_db, _, has_wal, _) = copy_local_sqlite_to_temp(&src_db, &dst_dir).unwrap();
         let dst_wal = PathBuf::from(format!("{}-wal", dst_db.to_string_lossy()));
+        let dst_journal = PathBuf::from(format!("{}-journal", dst_db.to_string_lossy()));
         assert!(has_wal);
+        assert!(dst_journal.is_file());
         assert!(!std::fs::metadata(&dst_db).unwrap().permissions().readonly());
         assert!(!std::fs::metadata(&dst_wal).unwrap().permissions().readonly());
+        assert!(!std::fs::metadata(&dst_journal).unwrap().permissions().readonly());
 
         // 清理临时目录（Unix/Windows 均先恢复源文件可写位以便完整回收测试目录）
         ensure_owner_writable(&src_db);
         ensure_owner_writable(&src_wal);
+        ensure_owner_writable(&src_journal);
         std::fs::remove_dir_all(&dst_dir).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
     }

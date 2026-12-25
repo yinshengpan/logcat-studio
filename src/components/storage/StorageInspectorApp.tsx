@@ -177,6 +177,8 @@ function buildJsonRows(result: SqliteQueryResult): string {
 const MAX_CELL_PREVIEW_CHARS = 1000;
 const SQL_HISTORY_STORAGE_KEY = "logcat_studio_storage_sql_history_v1";
 const MAX_SQL_HISTORY_PER_DB = 8;
+/** SQL 历史字典最多保留的数据库键数（超限时按最久未使用淘汰，防止 localStorage 配额膨胀） */
+const MAX_SQL_HISTORY_DBS = 40;
 
 function getStorageSourceKey(source: StorageOpenSource | null): string {
   if (!source) return "";
@@ -205,7 +207,12 @@ function loadSqlHistoryMap(): Record<string, string[]> {
 
 function saveSqlHistoryMap(map: Record<string, string[]>): void {
   try {
-    localStorage.setItem(SQL_HISTORY_STORAGE_KEY, JSON.stringify(map));
+    const entries = Object.entries(map);
+    const bounded =
+      entries.length > MAX_SQL_HISTORY_DBS
+        ? Object.fromEntries(entries.slice(entries.length - MAX_SQL_HISTORY_DBS))
+        : map;
+    localStorage.setItem(SQL_HISTORY_STORAGE_KEY, JSON.stringify(bounded));
   } catch {
     // 忽略受限存储异常
   }
@@ -829,7 +836,15 @@ export const StorageInspectorApp: React.FC = () => {
             0,
             MAX_SQL_HISTORY_PER_DB
           );
-          const next = { ...prev, [historyKey]: nextList };
+          // 将最新访问的数据库键移至末尾实现 LRU 淘汰
+          const rest = { ...prev };
+          delete rest[historyKey];
+          const entries = Object.entries(rest);
+          const trimmedBase =
+            entries.length >= MAX_SQL_HISTORY_DBS
+              ? Object.fromEntries(entries.slice(entries.length - MAX_SQL_HISTORY_DBS + 1))
+              : rest;
+          const next = { ...trimmedBase, [historyKey]: nextList };
           saveSqlHistoryMap(next);
           return next;
         });

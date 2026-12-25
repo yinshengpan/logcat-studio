@@ -107,10 +107,77 @@ fn run_cpu_bound<R, F: FnOnce() -> R>(f: F) -> R {
     }
 }
 
-/// 统一封装窗格读取数据源（实时流环形缓冲或暂停冻结快照）。
+/// 供高耗时全量求值脱离 `StreamStore` 互斥锁使用的轻量化只读快照（仅克隆 `Arc<LogEntry>` 指针）。
+struct EvalStoreSnapshot {
+    entries: Vec<Arc<LogEntry>>,
+    total_bytes: usize,
+    backfill_version: u64,
+}
+
+impl EvalStoreSnapshot {
+    fn from_store(store: &StreamStore) -> Self {
+        Self {
+            entries: store.entries.iter().map(Arc::clone).collect(),
+            total_bytes: store.total_bytes,
+            backfill_version: store.backfill_version,
+        }
+    }
+
+    fn front_id(&self) -> Option<u64> {
+        self.entries.first().map(|e| e.id)
+    }
+
+    fn get_by_id(&self, id: u64) -> Option<&LogEntry> {
+        let first_id = self.entries.first()?.id;
+        if id < first_id {
+            return None;
+        }
+        let idx = (id - first_id) as usize;
+        self.entries.get(idx).filter(|e| e.id == id).map(Arc::as_ref)
+    }
+
+    fn get_arc_by_id(&self, id: u64) -> Option<Arc<LogEntry>> {
+        let first_id = self.entries.first()?.id;
+        if id < first_id {
+            return None;
+        }
+        let idx = (id - first_id) as usize;
+        self.entries.get(idx).filter(|e| e.id == id).cloned()
+    }
+
+    fn snapshot_range(
+        &self,
+        stream_key: &str,
+        min_entry_id: u64,
+        max_entry_id: u64,
+        captured_at_sec: i64,
+    ) -> PauseSnapshot {
+        let mut entries = Vec::new();
+        if let Some(front_id) = self.front_id() {
+            let skip = min_entry_id.saturating_sub(front_id) as usize;
+            for entry in self.entries.iter().skip(skip) {
+                if entry.id > max_entry_id {
+                    break;
+                }
+                entries.push(Arc::clone(entry));
+            }
+        }
+        PauseSnapshot {
+            stream_key: stream_key.to_string(),
+            min_entry_id,
+            max_entry_id,
+            captured_at_sec,
+            entries,
+        }
+    }
+}
+
+/// 统一封装窗格读取数据源（实时流环形缓冲、暂停冻结快照或脱锁求值快照）。
+#[derive(Clone, Copy)]
 enum LogSource<'a> {
     Live(&'a StreamStore),
     Snapshot(&'a PauseSnapshot),
+    EvalSnapshot(&'a EvalStoreSnapshot),
 }
 
 impl<'a> LogSource<'a> {
@@ -118,6 +185,7 @@ impl<'a> LogSource<'a> {
         match self {
             Self::Live(s) => s.entries.front().map(|e| e.id),
             Self::Snapshot(s) => s.front_id(),
+            Self::EvalSnapshot(s) => s.front_id(),
         }
     }
 
@@ -125,6 +193,7 @@ impl<'a> LogSource<'a> {
         match self {
             Self::Live(s) => s.get_by_id(id),
             Self::Snapshot(s) => s.get_by_id(id),
+            Self::EvalSnapshot(s) => s.get_by_id(id),
         }
     }
 
@@ -132,6 +201,58 @@ impl<'a> LogSource<'a> {
         match self {
             Self::Live(s) => s.get_arc_by_id(id),
             Self::Snapshot(s) => s.get_arc_by_id(id),
+            Self::EvalSnapshot(s) => s.get_arc_by_id(id),
+        }
+    }
+
+    fn total_buffered(&self) -> usize {
+        match self {
+            Self::Live(s) => s.entries.len(),
+            Self::Snapshot(s) => s.entries.len(),
+            Self::EvalSnapshot(s) => s.entries.len(),
+        }
+    }
+
+    fn total_bytes(&self) -> usize {
+        match self {
+            Self::Live(s) => s.total_bytes,
+            Self::Snapshot(_) => 0,
+            Self::EvalSnapshot(s) => s.total_bytes,
+        }
+    }
+
+    fn backfill_version(&self) -> u64 {
+        match self {
+            Self::Live(s) => s.backfill_version,
+            Self::Snapshot(_) => 0,
+            Self::EvalSnapshot(s) => s.backfill_version,
+        }
+    }
+
+    fn snapshot_range(
+        &self,
+        stream_key: &str,
+        min_entry_id: u64,
+        max_entry_id: u64,
+        captured_at_sec: i64,
+    ) -> PauseSnapshot {
+        match self {
+            Self::Live(s) => s.snapshot_range(stream_key, min_entry_id, max_entry_id, captured_at_sec),
+            Self::EvalSnapshot(s) => {
+                s.snapshot_range(stream_key, min_entry_id, max_entry_id, captured_at_sec)
+            }
+            Self::Snapshot(s) => PauseSnapshot {
+                stream_key: stream_key.to_string(),
+                min_entry_id,
+                max_entry_id,
+                captured_at_sec,
+                entries: s
+                    .entries
+                    .iter()
+                    .filter(|e| e.id >= min_entry_id && e.id <= max_entry_id)
+                    .map(Arc::clone)
+                    .collect(),
+            },
         }
     }
 
@@ -145,6 +266,13 @@ impl<'a> LogSource<'a> {
                 }
             }
             Self::Snapshot(s) => {
+                for entry in s.entries.iter().skip(skip) {
+                    if !f(entry.as_ref()) {
+                        break;
+                    }
+                }
+            }
+            Self::EvalSnapshot(s) => {
                 for entry in s.entries.iter().skip(skip) {
                     if !f(entry.as_ref()) {
                         break;
@@ -251,7 +379,6 @@ pub async fn sync_pane_query(
             .paused_snapshot
             .as_ref()
             .map_or(store.entries.len(), |s| s.entries.len());
-        let has_expanded_folds = expanded_fold_ids.as_ref().is_some_and(|v| !v.is_empty());
         let likely_full_rebuild = scan_len >= HEAVY_SCAN_THRESHOLD
             && (cache.stream_key != stream_key
                 || cache.query_str != query
@@ -261,12 +388,33 @@ pub async fn sync_pane_query(
                 || cache.aliases_version != aliases_ver
                 || (max_entry_id.is_none() && cache.backfill_version != store.backfill_version)
                 || fold_rules_changed
-                || age_reeval_due
-                || (!cache.compiled_folds.is_empty() && has_expanded_folds));
-        let run_eval = || {
-            evaluate_pane_with_sig(
+                || age_reeval_due);
+        let res = if likely_full_rebuild {
+            // 大缓冲全量重算前先做廉价 `Arc` 指针快照并立即释放 `StreamStore` 锁，
+            // 避免阻塞后台实时日志入队（commit_batch）与同流其他分屏读取。
+            let eval_snap = EvalStoreSnapshot::from_store(&store);
+            drop(store);
+            run_cpu_bound(|| {
+                evaluate_pane_with_source(
+                    cache,
+                    LogSource::EvalSnapshot(&eval_snap),
+                    &aliases,
+                    aliases_ver,
+                    now_sec,
+                    stream_key,
+                    query,
+                    case_sensitive,
+                    min_entry_id,
+                    max_entry_id,
+                    fold_rules,
+                    expanded_fold_ids,
+                    Some(fold_sig),
+                )
+            })
+        } else {
+            evaluate_pane_with_source(
                 cache,
-                &store,
+                LogSource::Live(&store),
                 &aliases,
                 aliases_ver,
                 now_sec,
@@ -279,11 +427,6 @@ pub async fn sync_pane_query(
                 expanded_fold_ids,
                 Some(fold_sig),
             )
-        };
-        let res = if likely_full_rebuild {
-            run_cpu_bound(run_eval)
-        } else {
-            run_eval()
         };
         (res, should_prune)
     };
@@ -336,9 +479,9 @@ pub(super) fn evaluate_pane(
     fold_rules: Option<Vec<FoldRuleInput>>,
     expanded_fold_ids: Option<Vec<u64>>,
 ) -> QueryEvalResult {
-    evaluate_pane_with_sig(
+    evaluate_pane_with_source(
         cache,
-        store,
+        LogSource::Live(store),
         aliases,
         aliases_ver,
         now_sec,
@@ -353,11 +496,11 @@ pub(super) fn evaluate_pane(
     )
 }
 
-/// 执行窗格缓存维护与查询求值，支持复用上游预先计算的折叠签名 `precomputed_fold_sig`。
+/// 执行窗格缓存维护与查询求值，支持复用上游预先计算的折叠签名 `precomputed_fold_sig` 与脱锁快照数据源。
 #[allow(clippy::too_many_arguments)]
-fn evaluate_pane_with_sig(
+fn evaluate_pane_with_source(
     cache: &mut PaneCache,
-    store: &StreamStore,
+    base_source: LogSource<'_>,
     aliases: &PackageAliasMap,
     aliases_ver: u64,
     now_sec: i64,
@@ -385,7 +528,7 @@ fn evaluate_pane_with_sig(
         if reuse {
             cache.paused_snapshot.clone()
         } else {
-            let snap = Arc::new(store.snapshot_range(&stream_key, min_entry_id, max_id, now_sec));
+            let snap = Arc::new(base_source.snapshot_range(&stream_key, min_entry_id, max_id, now_sec));
             cache.paused_snapshot = Some(Arc::clone(&snap));
             Some(snap)
         }
@@ -401,13 +544,13 @@ fn evaluate_pane_with_sig(
         .map_or(now_sec, |s| s.captured_at_sec);
     let source = match active_snapshot.as_deref() {
         Some(s) => LogSource::Snapshot(s),
-        None => LogSource::Live(store),
+        None => base_source,
     };
     // 暂停期间忽略实时流的 PID 回填版本号变化，避免无谓重建冻结快照
     let effective_backfill = if active_snapshot.is_some() {
         cache.backfill_version
     } else {
-        store.backfill_version
+        base_source.backfill_version()
     };
 
     // 任一影响过滤语义或底层数据的版本/参数发生变化时，必须清空缓存执行全量重建
@@ -561,6 +704,7 @@ fn evaluate_pane_with_sig(
         flags
     };
 
+    let mut fallback_full_slots = false;
     if compiled_folds.is_empty() {
         // 未启用折叠规则时，display_slots 与 matched_ids 保持 1:1 映射，可直接走头部裁剪 + 尾部追加的增量路径
         let can_incremental = !slots_dirty
@@ -609,136 +753,246 @@ fn evaluate_pane_with_sig(
                 });
             }
         }
-    } else if !slots_dirty && !folds_changed && expanded_set.is_empty() {
-        // 启用折叠且无展开组时，支持 O(淘汰量 + 新增量) 的增量头删与尾合并，避免满缓冲稳态下每帧 O(N) 重建
-        used_incremental_slots = true;
-        let mut rem = front_evicted_raw;
-        while rem > 0 {
-            let Some(front) = cache.display_slots.front_mut() else {
-                break;
-            };
-            if rem >= front.folded_count {
-                rem -= front.folded_count;
-                if front.folded_label.is_none() {
-                    if front.level_flags & SLOT_FLAG_ERR != 0 {
-                        evicted_err += 1;
-                    }
-                    if front.level_flags & SLOT_FLAG_WARN != 0 {
-                        evicted_warn += 1;
-                    }
-                    if front.level_flags & SLOT_FLAG_CRASH != 0 {
-                        evicted_crash = true;
-                    }
+    } else {
+        // 启用折叠规则（包含已展开折叠组）时：若头部淘汰未触及展开态折叠组，走 O(淘汰量 + 新增量) 增量路径；
+        // 若头部淘汰触及展开态折叠组（罕见边界），安全回退全量重建以保证计数与成员槽位 100% 精确一致。
+        let can_try_incremental_fold = !slots_dirty && !folds_changed;
+        let front_eviction_hits_expanded = if can_try_incremental_fold && front_evicted_raw > 0 {
+            let mut rem_check = front_evicted_raw;
+            let mut hits = false;
+            for slot in &cache.display_slots {
+                if rem_check == 0 {
+                    break;
                 }
-                cache.display_slots.pop_front();
-            } else {
-                front.folded_count -= rem;
-                if let Some(&new_first_id) = cache.matched_ids.front() {
-                    front.entry_id = new_first_id;
+                if slot.folded_expanded {
+                    hits = true;
+                    break;
                 }
-                rem = 0;
+                if rem_check >= slot.folded_count {
+                    rem_check -= slot.folded_count;
+                } else {
+                    // 部分淘汰队首收起折叠组时，若新首行恰好在 expanded_set 中，需重建展开形态
+                    if let Some(&new_first_id) = cache.matched_ids.front()
+                        && expanded_set.contains(&new_first_id)
+                    {
+                        hits = true;
+                    }
+                    rem_check = 0;
+                }
             }
-        }
-        incremental_tail_start_slot = cache.display_slots.len();
-        slots_changed = front_evicted_raw > 0 || cache.matched_ids.len() > new_start;
-        for &eid in cache.matched_ids.range(new_start..) {
-            let Some(entry) = source.get_by_id(eid) else {
-                continue;
-            };
-            if let Some(label) = match_fold_rule(entry, compiled_folds) {
-                if let Some(last_slot) = cache.display_slots.back_mut() {
-                    if last_slot.folded_label.as_deref() == Some(label) {
-                        last_slot.folded_count += 1;
-                    } else {
+            hits
+        } else {
+            false
+        };
+
+        if can_try_incremental_fold && !front_eviction_hits_expanded {
+            used_incremental_slots = true;
+            let mut rem = front_evicted_raw;
+            while rem > 0 {
+                let Some(front) = cache.display_slots.front_mut() else {
+                    break;
+                };
+                if rem >= front.folded_count {
+                    rem -= front.folded_count;
+                    if front.folded_label.is_none() {
+                        if front.level_flags & SLOT_FLAG_ERR != 0 {
+                            evicted_err += 1;
+                        }
+                        if front.level_flags & SLOT_FLAG_WARN != 0 {
+                            evicted_warn += 1;
+                        }
+                        if front.level_flags & SLOT_FLAG_CRASH != 0 {
+                            evicted_crash = true;
+                        }
+                    }
+                    cache.display_slots.pop_front();
+                } else {
+                    front.folded_count -= rem;
+                    if let Some(&new_first_id) = cache.matched_ids.front() {
+                        front.entry_id = new_first_id;
+                    }
+                    rem = 0;
+                }
+            }
+            incremental_tail_start_slot = cache.display_slots.len();
+            slots_changed = front_evicted_raw > 0 || cache.matched_ids.len() > new_start;
+            // 缓存尾部已展开折叠组标题索引，保证同组连续多条新日志追加严格 O(1)
+            let mut tail_expanded_hdr: Option<usize> = None;
+            for &eid in cache.matched_ids.range(new_start..) {
+                let Some(entry) = source.get_by_id(eid) else {
+                    continue;
+                };
+                if let Some(label) = match_fold_rule(entry, compiled_folds) {
+                    // 情况 1：尾部已缓存展开标题行且标签匹配
+                    if let Some(hdr_idx) = tail_expanded_hdr
+                        && let Some(hdr) = cache.display_slots.get_mut(hdr_idx)
+                        && hdr.folded_expanded
+                        && hdr.folded_label.as_deref() == Some(label)
+                    {
+                        hdr.folded_count += 1;
                         cache.display_slots.push_back(DisplaySlot {
                             entry_id: eid,
                             folded_count: 1,
+                            folded_label: None,
+                            folded_expanded: false,
+                            level_flags: slot_flags_for(entry),
+                        });
+                        continue;
+                    }
+
+                    // 情况 2：尾部是收起态同类折叠行
+                    if let Some(last_slot) = cache.display_slots.back_mut()
+                        && !last_slot.folded_expanded
+                        && last_slot.folded_label.as_deref() == Some(label)
+                    {
+                        last_slot.folded_count += 1;
+                        tail_expanded_hdr = None;
+                        continue;
+                    }
+
+                    // 情况 3：尾部是已展开同类折叠组的成员行（先 O(1) 核对末行自身命中同类标签，再定位标题行）
+                    let mut appended_to_expanded = false;
+                    if let Some(last_slot) = cache.display_slots.back()
+                        && last_slot.folded_label.is_none()
+                        && source
+                            .get_by_id(last_slot.entry_id)
+                            .is_some_and(|prev| match_fold_rule(prev, compiled_folds) == Some(label))
+                    {
+                        let mut members_after = 0usize;
+                        let mut idx = cache.display_slots.len();
+                        while idx > 0 {
+                            idx -= 1;
+                            let slot = &cache.display_slots[idx];
+                            if slot.folded_label.is_none() {
+                                members_after += 1;
+                            } else {
+                                if slot.folded_expanded
+                                    && slot.folded_label.as_deref() == Some(label)
+                                    && slot.folded_count == members_after
+                                {
+                                    cache.display_slots[idx].folded_count += 1;
+                                    cache.display_slots.push_back(DisplaySlot {
+                                        entry_id: eid,
+                                        folded_count: 1,
+                                        folded_label: None,
+                                        folded_expanded: false,
+                                        level_flags: slot_flags_for(entry),
+                                    });
+                                    tail_expanded_hdr = Some(idx);
+                                    appended_to_expanded = true;
+                                }
+                                break;
+                            }
+                        }
+                    }
+
+                    if !appended_to_expanded {
+                        if expanded_set.contains(&eid) {
+                            let hdr_idx = cache.display_slots.len();
+                            cache.display_slots.push_back(DisplaySlot {
+                                entry_id: eid,
+                                folded_count: 1,
+                                folded_label: Some(label.to_string()),
+                                folded_expanded: true,
+                                level_flags: 0,
+                            });
+                            cache.display_slots.push_back(DisplaySlot {
+                                entry_id: eid,
+                                folded_count: 1,
+                                folded_label: None,
+                                folded_expanded: false,
+                                level_flags: slot_flags_for(entry),
+                            });
+                            tail_expanded_hdr = Some(hdr_idx);
+                        } else {
+                            cache.display_slots.push_back(DisplaySlot {
+                                entry_id: eid,
+                                folded_count: 1,
+                                folded_label: Some(label.to_string()),
+                                folded_expanded: false,
+                                level_flags: 0,
+                            });
+                            tail_expanded_hdr = None;
+                        }
+                    }
+                } else {
+                    tail_expanded_hdr = None;
+                    cache.display_slots.push_back(DisplaySlot {
+                        entry_id: eid,
+                        folded_count: 1,
+                        folded_label: None,
+                        folded_expanded: false,
+                        level_flags: slot_flags_for(entry),
+                    });
+                }
+            }
+        } else {
+            if front_eviction_hits_expanded {
+                fallback_full_slots = true;
+            }
+            cache.display_slots.clear();
+            let mut i = 0;
+            let len = cache.matched_ids.len();
+            while i < len {
+                let eid = cache.matched_ids[i];
+                let Some(entry) = source.get_by_id(eid) else {
+                    i += 1;
+                    continue;
+                };
+                if let Some(label) = match_fold_rule(entry, compiled_folds) {
+                    // 向后合并连续命中同一折叠标签的条目，得到完整分组区间 [i, j)
+                    let mut j = i + 1;
+                    while j < len {
+                        let next_id = cache.matched_ids[j];
+                        if let Some(next_entry) = source.get_by_id(next_id)
+                            && match_fold_rule(next_entry, compiled_folds) == Some(label)
+                        {
+                            j += 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    let run_len = j - i;
+                    if expanded_set.contains(&eid) {
+                        // 展开状态：先插入可点击再次收起的合成标题行，再逐行输出组内原始日志
+                        cache.display_slots.push_back(DisplaySlot {
+                            entry_id: eid,
+                            folded_count: run_len,
+                            folded_label: Some(label.to_string()),
+                            folded_expanded: true,
+                            level_flags: 0,
+                        });
+                        for k in i..j {
+                            let k_id = cache.matched_ids[k];
+                            let flags = source.get_by_id(k_id).map_or(0, slot_flags_for);
+                            cache.display_slots.push_back(DisplaySlot {
+                                entry_id: k_id,
+                                folded_count: 1,
+                                folded_label: None,
+                                folded_expanded: false,
+                                level_flags: flags,
+                            });
+                        }
+                    } else {
+                        cache.display_slots.push_back(DisplaySlot {
+                            entry_id: eid,
+                            folded_count: run_len,
                             folded_label: Some(label.to_string()),
                             folded_expanded: false,
                             level_flags: 0,
                         });
                     }
+                    i = j;
                 } else {
                     cache.display_slots.push_back(DisplaySlot {
                         entry_id: eid,
                         folded_count: 1,
-                        folded_label: Some(label.to_string()),
+                        folded_label: None,
                         folded_expanded: false,
-                        level_flags: 0,
+                        level_flags: slot_flags_for(entry),
                     });
+                    i += 1;
                 }
-            } else {
-                cache.display_slots.push_back(DisplaySlot {
-                    entry_id: eid,
-                    folded_count: 1,
-                    folded_label: None,
-                    folded_expanded: false,
-                    level_flags: slot_flags_for(entry),
-                });
-            }
-        }
-    } else {
-        cache.display_slots.clear();
-        let mut i = 0;
-        let len = cache.matched_ids.len();
-        while i < len {
-            let eid = cache.matched_ids[i];
-            let Some(entry) = source.get_by_id(eid) else {
-                i += 1;
-                continue;
-            };
-            if let Some(label) = match_fold_rule(entry, compiled_folds) {
-                // 向后合并连续命中同一折叠标签的条目，得到完整分组区间 [i, j)
-                let mut j = i + 1;
-                while j < len {
-                    let next_id = cache.matched_ids[j];
-                    if let Some(next_entry) = source.get_by_id(next_id)
-                        && match_fold_rule(next_entry, compiled_folds) == Some(label) {
-                            j += 1;
-                            continue;
-                        }
-                    break;
-                }
-                let run_len = j - i;
-                if expanded_set.contains(&eid) {
-                    // 展开状态：先插入可点击再次收起的合成标题行，再逐行输出组内原始日志
-                    cache.display_slots.push_back(DisplaySlot {
-                        entry_id: eid,
-                        folded_count: run_len,
-                        folded_label: Some(label.to_string()),
-                        folded_expanded: true,
-                        level_flags: 0,
-                    });
-                    for k in i..j {
-                        let k_id = cache.matched_ids[k];
-                        let flags = source.get_by_id(k_id).map_or(0, slot_flags_for);
-                        cache.display_slots.push_back(DisplaySlot {
-                            entry_id: k_id,
-                            folded_count: 1,
-                            folded_label: None,
-                            folded_expanded: false,
-                            level_flags: flags,
-                        });
-                    }
-                } else {
-                    cache.display_slots.push_back(DisplaySlot {
-                        entry_id: eid,
-                        folded_count: run_len,
-                        folded_label: Some(label.to_string()),
-                        folded_expanded: false,
-                        level_flags: 0,
-                    });
-                }
-                i = j;
-            } else {
-                cache.display_slots.push_back(DisplaySlot {
-                    entry_id: eid,
-                    folded_count: 1,
-                    folded_label: None,
-                    folded_expanded: false,
-                    level_flags: slot_flags_for(entry),
-                });
-                i += 1;
             }
         }
     }
@@ -747,6 +1001,7 @@ fn evaluate_pane_with_sig(
     let entered_snapshot_changed = entered_snapshot
         && (prev_first_slot_id != new_first_slot_id || prev_slots_len != cache.display_slots.len());
     let front_evicted = if age_full_invalidate
+        || fallback_full_slots
         || exited_snapshot
         || entered_snapshot_changed
         || (needs_full_rebuild && !entered_snapshot && prev_slots_len > 0)
@@ -813,7 +1068,7 @@ fn evaluate_pane_with_sig(
             }
         }
         let (crash_cnt, has_crash_in_window) = if added_crash || (evicted_crash && prev.has_crash_in_window) {
-            let cnt = count_pane_crashes(cache, store);
+            let cnt = count_pane_crashes(cache, source);
             (cnt, cnt > 0)
         } else {
             (prev.crash_count, prev.has_crash_in_window)
@@ -871,7 +1126,7 @@ fn evaluate_pane_with_sig(
         let crash_cnt = if raw_crash_cnt == 0 {
             0
         } else {
-            count_pane_crashes(cache, store)
+            count_pane_crashes(cache, source)
         };
 
         let markers = finalize_marker_buckets(bucket_levels);
@@ -902,17 +1157,17 @@ fn evaluate_pane_with_sig(
         .collect();
 
     QueryEvalResult {
-        total_buffered: store.entries.len(),
+        total_buffered: base_source.total_buffered(),
         filtered_count: total_display,
         first_entry_id: cache.display_slots.front().map(|s| s.entry_id).unwrap_or(0),
-        buffer_first_entry_id: store.entries.front().map(|e| e.id).unwrap_or(0),
+        buffer_first_entry_id: base_source.front_id().unwrap_or(0),
         front_evicted,
         tail_start_index,
         tail_entries,
         error_count: err_cnt,
         warn_count: warn_cnt,
         crash_count: crash_cnt,
-        buffer_bytes: store.total_bytes,
+        buffer_bytes: base_source.total_bytes(),
         markers,
         query_error: cache.query_error.clone(),
         query_name: cache.compiled.as_ref().and_then(|c| c.name.clone()),
@@ -1395,11 +1650,7 @@ fn merge_crash_entry(prev: &mut CrashSummaryItem, entry: &LogEntry) {
 }
 
 /// 轻量级崩溃去重计数：与 [`collect_pane_crashes`] 保持完全一致的合并口径，但不克隆 `message`/`tag`/`summary`。
-pub(super) fn count_pane_crashes(cache: &PaneCache, store: &StreamStore) -> usize {
-    let source = match cache.paused_snapshot.as_deref() {
-        Some(s) => LogSource::Snapshot(s),
-        None => LogSource::Live(store),
-    };
+fn count_pane_crashes(cache: &PaneCache, source: LogSource<'_>) -> usize {
     let mut count = 0usize;
     let mut last_kind: Option<crate::parser::CrashKind> = None;
     let mut last_ts: i64 = 0;

@@ -305,4 +305,20 @@ describe("sanitizeImportedConfig", () => {
     expect(winImport.settings?.keymap?.newTab).toBe("Mod+H");
     expect(winImport.settings?.keymap?.closePaneOrTab).toBeUndefined();
   });
+
+  it("drops fold and highlight rules with invalid regex syntax", () => {
+    const out = sanitizeImportedConfig({
+      foldRules: [
+        { id: "f1", kind: "regex", pattern: "[unclosed", enabled: true },
+        { id: "f2", kind: "regex", pattern: "^Net\\d+$", enabled: true },
+        { id: "f3", kind: "tag", pattern: "[literal-tag", enabled: true },
+      ],
+      highlightRules: [
+        { id: "h1", kind: "regex", pattern: "(broken", enabled: true, bgColor: "#ff0000" },
+        { id: "h2", kind: "regex", pattern: "ERROR|FATAL", enabled: true, bgColor: "#ff0000" },
+      ],
+    });
+    expect(out.foldRules?.map((r) => r.id)).toEqual(["f2", "f3"]);
+    expect(out.highlightRules?.map((r) => r.id)).toEqual(["h2"]);
+  });
 });

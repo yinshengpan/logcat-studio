@@ -163,28 +163,30 @@ class RootErrorBoundary extends React.Component<
               {isZh ? "Logcat Studio 渲染错误" : "Logcat Studio Render Error"}
             </h3>
             <div style={{ display: "flex", gap: 8 }}>
-              <button
-                type="button"
-                onClick={() => {
-                  try {
-                    localStorage.removeItem("logcat_studio_workspace_v1");
-                  } catch {
-                    // ignore
-                  }
-                  window.location.reload();
-                }}
-                style={{
-                  padding: "4px 12px",
-                  borderRadius: 5,
-                  border: "1px solid var(--border-error, #6b3438)",
-                  background: "var(--error-surface, #3c2326)",
-                  color: "var(--error-text, #f75464)",
-                  cursor: "pointer",
-                  fontSize: 12,
-                }}
-              >
-                {isZh ? "重置工作区并重载" : "Reset Workspace & Reload"}
-              </button>
+              {windowKind === null && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      localStorage.removeItem("logcat_studio_workspace_v1");
+                    } catch {
+                      // ignore
+                    }
+                    window.location.reload();
+                  }}
+                  style={{
+                    padding: "4px 12px",
+                    borderRadius: 5,
+                    border: "1px solid var(--border-error, #6b3438)",
+                    background: "var(--error-surface, #3c2326)",
+                    color: "var(--error-text, #f75464)",
+                    cursor: "pointer",
+                    fontSize: 12,
+                  }}
+                >
+                  {isZh ? "重置工作区并重载" : "Reset Workspace & Reload"}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => window.location.reload()}

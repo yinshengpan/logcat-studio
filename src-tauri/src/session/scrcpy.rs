@@ -139,7 +139,14 @@ pub(super) fn resolve_scrcpy_path() -> Option<PathBuf> {
     let iter = known.into_iter().chain(path_dirs);
     #[cfg(not(target_os = "windows"))]
     let iter = path_dirs.into_iter().chain(known);
-    iter.map(|d| d.join(bin)).find(|c| is_executable_file(c))
+    let found = iter.map(|d| d.join(bin)).find(|c| is_executable_file(c));
+    #[cfg(target_os = "windows")]
+    let found = found.map(|candidate| {
+        std::fs::canonicalize(&candidate)
+            .map(strip_windows_verbatim_prefix)
+            .unwrap_or(candidate)
+    });
+    found
 }
 
 /// 解析 Windows 符号链接/便携版的实际工作目录（剥离 `\\?\` 前缀），确保能找到同级 `scrcpy-server` 与 DLL。
@@ -250,6 +257,10 @@ async fn probe_scrcpy_version(path: &std::path::Path) -> Option<String> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    #[cfg(target_os = "windows")]
+    if let Some(dir) = resolve_windows_working_dir(path) {
+        cmd.current_dir(dir);
+    }
     configure_background_command(&mut cmd);
     let output = tokio::time::timeout(VERSION_PROBE_TIMEOUT, cmd.output())
         .await

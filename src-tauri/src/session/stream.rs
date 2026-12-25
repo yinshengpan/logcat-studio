@@ -32,24 +32,38 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
                 break;
             }
             let state = app.state::<AppState>();
-            if let Some(adb) = state.get_adb_path().await
-                && let Ok(mut devs) = tokio::select! {
+            if let Some(adb) = state.get_adb_path().await {
+                if let Ok(mut devs) = tokio::select! {
                     res = list_devices_cached(&adb, &state.prop_cache) => res,
                     _ = shutdown_rx.changed() => break,
+                } {
+                    let cur_serials: HashSet<String> =
+                        devs.iter().map(|d| d.serial.clone()).collect();
+                    if cur_serials != last_online_serials {
+                        last_online_serials = cur_serials;
+                        super::prune_disconnected_device_caches(&state, &devs).await;
+                    }
+                    let offline = state.offline_devices.lock().await.clone();
+                    devs.extend(offline);
+                    if let Ok(json) = serde_json::to_string(&devs)
+                        && json != last_snapshot
+                    {
+                        last_snapshot = json;
+                        let _ = app.emit("devices-changed", &devs);
+                    }
                 }
-            {
-                let cur_serials: HashSet<String> = devs.iter().map(|d| d.serial.clone()).collect();
-                if cur_serials != last_online_serials {
-                    last_online_serials = cur_serials;
-                    super::prune_disconnected_device_caches(&state, &devs).await;
+            } else {
+                // 当无可用 ADB 时同步清空在线设备快照并仅保留离线设备，防止前端残留幽灵在线设备
+                if !last_online_serials.is_empty() {
+                    last_online_serials.clear();
+                    super::prune_disconnected_device_caches(&state, &[]).await;
                 }
                 let offline = state.offline_devices.lock().await.clone();
-                devs.extend(offline);
-                if let Ok(json) = serde_json::to_string(&devs)
+                if let Ok(json) = serde_json::to_string(&offline)
                     && json != last_snapshot
                 {
                     last_snapshot = json;
-                    let _ = app.emit("devices-changed", &devs);
+                    let _ = app.emit("devices-changed", &offline);
                 }
             }
             // 每 10 秒执行一次兜底孤儿实时流回收，清理宽限期内切流/关窗后遗留的僵尸流
@@ -105,56 +119,63 @@ pub async fn ensure_stream_started(
         return Err("Offline stream not found".to_string());
     }
 
-    let adb_path = state
-        .get_adb_path()
-        .await
-        .ok_or_else(|| "ADB executable not found. Configure ADB path in Settings.".to_string())?;
+    // 读取 ADB 路径前记录世代号，二次加锁入表前复核 `adb_cache_gen`，防止并发 `set_adb_path` 混跑新旧 adb
+    for attempt in 0..2 {
+        let adb_gen = state.adb_cache_gen.load(std::sync::atomic::Ordering::SeqCst);
+        let adb_path = state.get_adb_path().await.ok_or_else(|| {
+            "ADB executable not found. Configure ADB path in Settings.".to_string()
+        })?;
 
-    let max_bytes = *state.max_buffer_bytes.read().await;
-    let mut store = StreamStore::new(
-        serial.to_string(),
-        false,
-        max_bytes,
-    );
-    let (cancel_tx, cancel_rx) = watch::channel(false);
-    store.cancel_tx = Some(cancel_tx);
-    let refresh_pids = store.refresh_pids.clone();
-    let store_arc = Arc::new(Mutex::new(store));
+        let max_bytes = *state.max_buffer_bytes.read().await;
+        let mut store = StreamStore::new(serial.to_string(), false, max_bytes);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        store.cancel_tx = Some(cancel_tx);
+        let refresh_pids = store.refresh_pids.clone();
+        let store_arc = Arc::new(Mutex::new(store));
 
-    // 严格保持 `streams -> StreamStore` 锁序且不在持有 `streams` 锁期间执行 `.await`：
-    // 在 spawn 前先同步锁定新建且尚未共享的 `store_arc`，写入句柄释放锁后再插入 `streams`。
-    let mut streams = state.streams.lock().await;
-    // 二次检查：防止并发调用在释放首次锁期间重复创建同一路流。
-    if streams.contains_key(&stream_key) {
+        // 严格保持 `streams -> StreamStore` 锁序且不在持有 `streams` 锁期间执行 `.await`：
+        // 在 spawn 前先同步锁定新建且尚未共享的 `store_arc`，写入句柄释放锁后再插入 `streams`。
+        let mut streams = state.streams.lock().await;
+        // 二次检查：防止并发调用在释放首次锁期间重复创建同一路流。
+        if streams.contains_key(&stream_key) {
+            return Ok(stream_key);
+        }
+        if state.adb_cache_gen.load(std::sync::atomic::Ordering::SeqCst) != adb_gen {
+            drop(streams);
+            if attempt == 0 {
+                continue;
+            }
+            return Err("ADB path changed while starting stream; please retry".to_string());
+        }
+        let mut guard = store_arc
+            .try_lock()
+            .map_err(|_| "Internal error: fresh stream store unexpectedly locked".to_string())?;
+        let reader_handle = spawn_logcat_reader(
+            app.clone(),
+            adb_path.clone(),
+            serial.to_string(),
+            norm_buffers,
+            stream_key.clone(),
+            store_arc.clone(),
+            cancel_rx.clone(),
+        );
+        let tracker_handle = spawn_process_tracker(
+            app.clone(),
+            adb_path,
+            serial.to_string(),
+            stream_key.clone(),
+            store_arc.clone(),
+            refresh_pids,
+            cancel_rx,
+        );
+        guard.reader_handle = Some(reader_handle);
+        guard.tracker_handle = Some(tracker_handle);
+        drop(guard);
+        streams.insert(stream_key.clone(), store_arc);
         return Ok(stream_key);
     }
-    let mut guard = store_arc
-        .try_lock()
-        .map_err(|_| "Internal error: fresh stream store unexpectedly locked".to_string())?;
-    let reader_handle = spawn_logcat_reader(
-        app.clone(),
-        adb_path.clone(),
-        serial.to_string(),
-        norm_buffers,
-        stream_key.clone(),
-        store_arc.clone(),
-        cancel_rx.clone(),
-    );
-    let tracker_handle = spawn_process_tracker(
-        app.clone(),
-        adb_path,
-        serial.to_string(),
-        stream_key.clone(),
-        store_arc.clone(),
-        refresh_pids,
-        cancel_rx,
-    );
-    guard.reader_handle = Some(reader_handle);
-    guard.tracker_handle = Some(tracker_handle);
-    drop(guard);
-    streams.insert(stream_key.clone(), store_arc);
 
-    Ok(stream_key)
+    Err("ADB path changed while starting stream; please retry".to_string())
 }
 
 /// 停止一组已从 `state.streams` 移除的实时流，并在限时窗口内等待其 reader/tracker 句柄退出。

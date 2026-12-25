@@ -682,6 +682,11 @@ where
     None
 }
 
+/// 判断资源 ID 是否归属 Android 系统框架包（`0x01xxxxxx`）：此类资源不在应用自身 `resources.arsc` 中，应直接短路跳过解压。
+fn is_framework_android_res_id(res_id: u32) -> bool {
+    (res_id >> 24) == 0x01
+}
+
 /// 从设备 APK 读取并解析单个应用的显示名称（先读 AXML，若为资源引用再读 `resources.arsc`）。
 async fn extract_single_app_label(
     adb: &std::path::Path,
@@ -708,6 +713,9 @@ async fn extract_single_app_label(
     match axml_label {
         AxmlLabel::Literal(text) => Some(text),
         AxmlLabel::ResId(res_id) => {
+            if is_framework_android_res_id(res_id) {
+                return None;
+            }
             let arsc_cmd = format!("unzip -p {quoted_apk} resources.arsc");
             extract_apk_entry_parsed(
                 adb,
@@ -766,9 +774,12 @@ pub async fn adb_get_app_labels(
         let label_cache = state.app_label_cache.lock().await;
         for (pkg, cached_apk) in candidates {
             if let Some(ref apk) = cached_apk
-                && let Some(label) = label_cache.get(&(serial.clone(), apk.clone(), prefer_zh))
+                && let Some(cached_entry) = label_cache.get(&(serial.clone(), apk.clone(), prefer_zh))
             {
-                result.insert(pkg, label.clone());
+                // 命中正缓存直接返回，命中负缓存（None）直接跳过不再重复解压 APK
+                if let Some(label) = cached_entry {
+                    result.insert(pkg, label.clone());
+                }
                 continue;
             }
             pending.push((pkg, cached_apk));
@@ -813,14 +824,15 @@ pub async fn adb_get_app_labels(
     }
 
     let mut fresh_apks: Vec<(String, String)> = Vec::new();
-    let mut fresh_labels: Vec<(String, String)> = Vec::new();
+    let mut fresh_labels: Vec<(String, Option<String>)> = Vec::new();
     while let Some(Ok((pkg, apk_opt, label_opt))) = join_set.join_next().await {
         if let Some(apk) = apk_opt {
             fresh_apks.push((pkg.clone(), apk.clone()));
-            if let Some(label) = label_opt {
+            if let Some(ref label) = label_opt {
                 result.insert(pkg, label.clone());
-                fresh_labels.push((apk, label));
             }
+            // 正/负结果均落入缓存，避免无应用名或框架资源系统包在列表滚动时反复拉取 resources.arsc
+            fresh_labels.push((apk, label_opt));
         }
     }
 
@@ -885,9 +897,14 @@ pub async fn adb_get_package_info(
         let key_zh = prefer_zh.unwrap_or(true);
         label_cache
             .get(&(serial.clone(), apk.clone(), key_zh))
-            .or_else(|| label_cache.get(&(serial.clone(), apk, !key_zh)))
-            .cloned()
-            .unwrap_or_default()
+            .and_then(|opt| opt.as_deref())
+            .or_else(|| {
+                label_cache
+                    .get(&(serial.clone(), apk, !key_zh))
+                    .and_then(|opt| opt.as_deref())
+            })
+            .unwrap_or("")
+            .to_string()
     } else {
         String::new()
     };
@@ -1780,5 +1797,12 @@ UsbFfs tcp:0 tcp:9999
         assert_eq!(rules[0].local, "tcp:8081");
         assert_eq!(rules[1].remote, "tcp:3000");
         assert_eq!(rules[1].local, "tcp:8080");
+    }
+
+    #[test]
+    fn detects_android_framework_resource_ids() {
+        assert!(is_framework_android_res_id(0x0104_000a));
+        assert!(!is_framework_android_res_id(0x7f11_0001));
+        assert!(!is_framework_android_res_id(0x0000_0000));
     }
 }

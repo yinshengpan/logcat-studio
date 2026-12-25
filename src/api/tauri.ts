@@ -827,6 +827,11 @@ export function openStorageWindow(launch?: StorageWindowLaunch): Promise<void> {
   return invoke<void>("open_storage_window", { launch: launch ?? null });
 }
 
+/** 使用系统默认浏览器打开受白名单约束的外部链接（Linux 便携模式下自动还原宿主 XDG 环境） */
+export function openExternalUrl(url: string): Promise<void> {
+  return invoke<void>("open_external_url", { url });
+}
+
 /** 关闭独立「应用存储检查器」窗口 */
 export function closeStorageWindow(): Promise<void> {
   return invoke<void>("close_storage_window");

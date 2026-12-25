@@ -82,10 +82,19 @@ function sanitizeRuleBase(
   if (!isRecord(item)) return null;
   if (typeof item.kind !== "string" || !VALID_RULE_KINDS.has(item.kind)) return null;
   if (typeof item.pattern !== "string" || !item.pattern.trim()) return null;
+  const pattern = item.pattern.trim();
+  if (item.kind === "regex") {
+    try {
+      // 校验正则语法合法性，避免导入非法正则规则导致静默失效
+      new RegExp(pattern);
+    } catch {
+      return null;
+    }
+  }
   return {
     id: typeof item.id === "string" && item.id.trim() ? item.id : `${prefix}-${Date.now()}-${idx}`,
     kind: item.kind as "tag" | "message_contains" | "regex",
-    pattern: item.pattern.trim(),
+    pattern,
     enabled: typeof item.enabled === "boolean" ? item.enabled : true,
   };
 }

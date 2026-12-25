@@ -406,8 +406,12 @@ export function usePaneStreamSync({
         }
       }
       prevFilteredRef.current = { count: res.filteredCount, resetKey: currentResetKey };
-    } catch {
-      // 忽略瞬时通信错误，等待下次流更新或防抖重算恢复
+    } catch (e) {
+      if (!mountedRef.current || seq !== syncSeqRef.current) return;
+      // 离线文件与暂停态窗格后续不会收到 stream-updated 自动恢复，必须显式提示同步异常避免永久白屏
+      if (streamKey.startsWith("offline://") || isPausedRef.current) {
+        showPaneToastRef.current(t.toastActionFailed(String(e)));
+      }
     } finally {
       syncInflightRef.current = false;
       if (syncDirtyRef.current && mountedRef.current) {

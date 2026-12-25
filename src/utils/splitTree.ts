@@ -72,3 +72,27 @@ export function collectPaneIds(node: SplitNode): string[] {
   if (node.type === "leaf") return [node.paneId];
   return [...collectPaneIds(node.first), ...collectPaneIds(node.second)];
 }
+
+/**
+ * 递归校验并裁剪分屏树中的悬空叶子节点（不在 `validPaneIds` 中的 paneId），
+ * 若拆分节点仅一侧存活则自动上提存活子树，双侧皆失效返回 `null`。
+ */
+export function pruneSplitTree(
+  node: SplitNode | null | undefined,
+  validPaneIds: ReadonlySet<string>
+): SplitNode | null {
+  if (!node || typeof node !== "object") return null;
+  if (node.type === "leaf") {
+    return typeof node.paneId === "string" && validPaneIds.has(node.paneId) ? node : null;
+  }
+  if (node.type !== "split") return null;
+  const first = pruneSplitTree(node.first, validPaneIds);
+  const second = pruneSplitTree(node.second, validPaneIds);
+  if (!first) return second;
+  if (!second) return first;
+  const safeRatio =
+    typeof node.ratio === "number" && Number.isFinite(node.ratio)
+      ? Math.max(0.15, Math.min(0.85, node.ratio))
+      : 0.5;
+  return { ...node, ratio: safeRatio, first, second };
+}

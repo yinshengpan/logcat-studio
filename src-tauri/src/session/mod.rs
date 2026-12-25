@@ -603,8 +603,8 @@ pub struct AppState {
     pub prop_cache: Mutex<HashMap<String, DevicePropTuple>>,
     /// 设备已安装应用 APK 路径缓存：`(serial, package_name) -> apk_path`（叶子锁，严禁跨 `.await` 持锁）
     pub pkg_apk_cache: Mutex<HashMap<(String, String), String>>,
-    /// 设备应用显示名称缓存：`(serial, apk_path, prefer_zh) -> app_name`（叶子锁，严禁跨 `.await` 持锁）
-    pub app_label_cache: Mutex<HashMap<(String, String, bool), String>>,
+    /// 设备应用显示名称缓存：`(serial, apk_path, prefer_zh) -> Option<app_name>`（`None` 为负缓存，叶子锁，严禁跨 `.await` 持锁）
+    pub app_label_cache: Mutex<HashMap<(String, String, bool), Option<String>>>,
     /// 设备 `adb shell -T` 二进制无损通道探测缓存：`(adb_path, serial) -> is_binary_safe`（叶子锁，严禁跨 `.await` 持锁）
     pub shell_t_cache: Mutex<HashMap<(PathBuf, String), bool>>,
     /// 已部署剪贴板 DEX 桥接器的设备集合：`(adb_path, serial)`（叶子锁，严禁跨 `.await` 持锁）

@@ -407,8 +407,37 @@ fn resolve_editor_command(program: &str, args: &[String]) -> (String, Vec<String
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
+        if !program.contains('/') {
+            let in_path = std::env::var_os("PATH").is_some_and(|path_var| {
+                std::env::split_paths(&path_var).any(|d| is_linux_executable_file(&d.join(program)))
+            });
+            if !in_path {
+                let mut dirs: Vec<PathBuf> = Vec::new();
+                if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+                    dirs.push(home.join(".local/bin"));
+                    dirs.push(home.join(".nix-profile/bin"));
+                }
+                dirs.push(PathBuf::from("/usr/local/bin"));
+                dirs.push(PathBuf::from("/usr/bin"));
+                dirs.push(PathBuf::from("/snap/bin"));
+                for dir in dirs {
+                    let cand = dir.join(program);
+                    if is_linux_executable_file(&cand) {
+                        return (cand.to_string_lossy().to_string(), args.to_vec());
+                    }
+                }
+            }
+        }
         (program.to_string(), args.to_vec())
     }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn is_linux_executable_file(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+        .unwrap_or(false)
 }
 
 /// 在工程目录下定位堆栈帧对应的源码文件，并按命令模板拉起外部编辑器跳转至指定行号。

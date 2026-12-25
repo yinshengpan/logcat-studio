@@ -201,7 +201,7 @@
 
 ### 批次二（P1 · 性能、跨平台与解析准确性加固）
 
-#### - [ ] R7. 缩短 `sync_pane_query` 的 `StreamStore` 持锁窗口，并支持“含已展开折叠组”的尾部增量折叠
+#### - [x] R7. 缩短 `sync_pane_query` 的 `StreamStore` 持锁窗口，并支持“含已展开折叠组”的尾部增量折叠
 
 - **现状根因**：
   - `src-tauri/src/session/pane.rs:197-253`：`sync_pane_query` 在整个 `evaluate_pane_with_sig`（含大缓冲全量正则过滤、折叠、统计）期间全程独占 `store_arc.lock().await`，直接阻塞 `commit_batch`（实时日志写入）与其他同流分屏的并发查询/切片读取。
@@ -232,7 +232,7 @@
 
 ---
 
-#### - [ ] R8. 修复 Linux 便携模式 XDG 环境污染、AppImage 便携探测与桌面启动编辑器路径探测
+#### - [x] R8. 修复 Linux 便携模式 XDG 环境污染、AppImage 便携探测与桌面启动编辑器路径探测
 
 - **现状根因**：
   - `src-tauri/src/lib.rs:51-115`：`init_linux_portable_xdg_dirs` 通过 `unsafe { std::env::set_var("XDG_*", ...) }` 改写进程环境，但 `tauri-plugin-opener`（`App.tsx:1753`、`App.tsx:2110`、`GuideModal.tsx:832` 的 `openUrl` 及 `xlog.rs:1218` 的 `reveal_in_file_manager`）未还原 `ORIGINAL_LINUX_XDG_ENV`，导致被拉起的宿主机浏览器/文件管理器继承空配置并把缓存写进便携目录。
@@ -262,7 +262,7 @@
 
 ---
 
-#### - [ ] R9. 修复 Mars Xlog 文本导入时区丢弃、正文末尾 `]` 误裁剪、单条续行无上限并优化大文件流式导入
+#### - [x] R9. 修复 Mars Xlog 文本导入时区丢弃、正文末尾 `]` 误裁剪、单条续行无上限并优化大文件流式导入
 
 - **现状根因**：
   - `src-tauri/src/logcat_io.rs:333-339`：`MARS_XLOG_RE` 用非捕获组 `(?:[+-][0-9]+(?:\.[0-9]+)?\s+)?` 丢弃了时区偏移，导致海外日志全部按宿主机本地时区偏移错位；
@@ -295,7 +295,7 @@
 
 ---
 
-#### - [ ] R10. 修复 Windows WinGet 符号链接 `scrcpy.exe` 版本探测缺 DLL 失败
+#### - [x] R10. 修复 Windows WinGet 符号链接 `scrcpy.exe` 版本探测缺 DLL 失败
 
 - **现状根因**：
   - `src-tauri/src/session/scrcpy.rs:133-153, 247-260`：`resolve_scrcpy_path` 命中 `%LOCALAPPDATA%\Microsoft\WinGet\Links\scrcpy.exe` 符号链接，而 `probe_scrcpy_version` 直接以符号链接启动且未设置 `current_dir`（对比 `spawn_and_probe` 调用了 `resolve_windows_working_dir`），导致找不到同级 `SDL2.dll` 返回 `None`，静默禁用 UHID 键盘与 `--no-audio` 降级。
@@ -308,7 +308,7 @@
 
 ---
 
-#### - [ ] R11. 加固工作区恢复完整性、配置导入合并保护与存储溢出提示
+#### - [x] R11. 加固工作区恢复完整性、配置导入合并保护与存储溢出提示
 
 - **现状根因**：
   - `src/hooks/useWorkspacePersistence.ts:57-88`：`createInitialWorkspace` 未递归校验 `SplitNode` 全部叶子是否存在于 `migratedPanes`，未剔除孤儿 `panes`，且非 `"standard"` 预设缺少 `FormattingOptions` 字段默认值补全。
@@ -336,7 +336,7 @@
 
 ---
 
-#### - [ ] R12. 加固 SQLite `-journal` & 活跃写入撕裂检测、应用名负缓存、`adb_cache_gen` 入表校验与错误上报
+#### - [x] R12. 加固 SQLite `-journal` & 活跃写入撕裂检测、应用名负缓存、`adb_cache_gen` 入表校验与错误上报
 
 - **现状根因**：
   - `src-tauri/src/session/storage_inspector.rs:384-412, 539-645`：拉取/拷贝 SQLite 时仅处理 `-wal`，遗漏传统回滚模式（`DELETE`/`PERSIST`）的 `{db}-journal`；且活跃 checkpoint 下 `.db` 与 `-wal` 分两次 `adb` 拉取可能因 WAL salt 变更而静默丢失最新提交（不抛 `malformed`）。

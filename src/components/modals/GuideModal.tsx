@@ -4,7 +4,7 @@
  * 并提供吸顶快速跳转目录与读屏复制播报。
  */
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openExternalUrl } from "../../api/tauri";
 import {
   BookOpen,
   Check,
@@ -829,7 +829,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
             type="button"
             className="ij-btn"
             title={GITHUB_REPO_URL}
-            onClick={() => void openUrl(GITHUB_REPO_URL).catch(() => {})}
+            onClick={() => void openExternalUrl(GITHUB_REPO_URL).catch(() => {})}
           >
             <GitHubIcon size={13} />
             <span>{t.guideGithubLink}</span>

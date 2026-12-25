@@ -1208,14 +1208,40 @@ fn normalize_reveal_path(raw: &str) -> String {
     normalized
 }
 
-/// 在系统文件管理器（Finder / Explorer）中定位并高亮显示解密后的文件或目录。
+/// 在系统文件管理器（Finder / Explorer / Linux 文件管理器）中定位并高亮显示解密后的文件或目录。
 ///
-/// 使用 `spawn_blocking` 避免同步外壳调用阻塞主 UI 线程。
+/// 使用 `spawn_blocking` 避免同步外壳调用阻塞主 UI 线程；
+/// Linux 便携模式下改为调用还原宿主 `XDG_*` 环境的 `xdg-open`，防止污染用户文件管理器配置。
 #[tauri::command]
 pub async fn reveal_in_file_manager(app: AppHandle, path: String) -> Result<(), String> {
     let normalized = normalize_reveal_path(&path);
     if normalized.is_empty() {
         return Err("Path cannot be empty".to_string());
+    }
+    #[cfg(target_os = "linux")]
+    if crate::is_linux_portable_xdg_active() {
+        let target = std::path::PathBuf::from(&normalized);
+        let dir_to_open = if target.is_dir() {
+            target
+        } else {
+            target
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or(target)
+        };
+        let mut cmd = tokio::process::Command::new("xdg-open");
+        cmd.arg(&dir_to_open)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        crate::restore_host_xdg_env(&mut cmd);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to launch xdg-open: {e}"))?;
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+        return Ok(());
     }
     tokio::task::spawn_blocking(move || {
         app.opener()

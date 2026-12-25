@@ -784,3 +784,111 @@ async fn test_reset_caches_after_clear_hard_vs_soft() {
     }
     assert_eq!(p_other.lock().await.matched_ids.len(), 1);
 }
+
+/// 回归测试（R7）：展开首/中/尾折叠组并持续追加同类/异类日志及触发满缓冲头部淘汰（含触及展开组边界），
+/// 增量折叠求值结果须与全量重建结果逐槽位、逐统计完全一致。
+#[test]
+fn test_incremental_fold_with_expanded_groups_matches_full_rebuild() {
+    let mut store = StreamStore::new("dev1".into(), false, 1024 * 1024);
+    let mut inc_cache = PaneCache::default();
+    let rules = vec![FoldRuleInput {
+        id: "r1".into(),
+        kind: "tag".into(),
+        pattern: "Noise".into(),
+        enabled: true,
+    }];
+    let mk = |tag: &str, level: LogLevel, msg: &str| LogEntry {
+        id: 0,
+        entry_type: EntryType::Log,
+        timestamp_sec: 1_700_000_000,
+        timestamp_nanos: 0,
+        pid: 1,
+        tid: 1,
+        uid: None,
+        level,
+        tag: tag.into(),
+        package_name: "com.demo".into(),
+        process_name: "com.demo".into(),
+        message: msg.into(),
+        is_crash: false,
+        is_stacktrace: false,
+        line_count: 1,
+        buffer: "main".into(),
+    };
+
+    // 构造 3 个折叠组：首组(1..=2)、中组(4..=5)、尾组(7..=8)，全部展开
+    store.push_entry(mk("Noise", LogLevel::Warn, "n1"));
+    store.push_entry(mk("Noise", LogLevel::Info, "n2"));
+    store.push_entry(mk("App", LogLevel::Error, "e1"));
+    store.push_entry(mk("Noise", LogLevel::Warn, "n3"));
+    store.push_entry(mk("Noise", LogLevel::Info, "n4"));
+    store.push_entry(mk("App", LogLevel::Info, "a2"));
+    store.push_entry(mk("Noise", LogLevel::Error, "n5"));
+    store.push_entry(mk("Noise", LogLevel::Warn, "n6"));
+
+    let expanded = vec![1u64, 4u64, 7u64];
+    let aliases = PackageAliasMap::new();
+    let assert_matches_full = |inc: &mut PaneCache, st: &StreamStore| {
+        let r_inc = evaluate_pane(
+            inc,
+            st,
+            &aliases,
+            0,
+            1_700_000_010,
+            "s".into(),
+            "".into(),
+            false,
+            0,
+            None,
+            Some(rules.clone()),
+            Some(expanded.clone()),
+        );
+        let mut fresh = PaneCache::default();
+        let r_full = evaluate_pane(
+            &mut fresh,
+            st,
+            &aliases,
+            0,
+            1_700_000_010,
+            "s".into(),
+            "".into(),
+            false,
+            0,
+            None,
+            Some(rules.clone()),
+            Some(expanded.clone()),
+        );
+        assert_eq!(r_inc.filtered_count, r_full.filtered_count);
+        assert_eq!(r_inc.error_count, r_full.error_count);
+        assert_eq!(r_inc.warn_count, r_full.warn_count);
+        assert_eq!(r_inc.crash_count, r_full.crash_count);
+        assert_eq!(inc.display_slots.len(), fresh.display_slots.len());
+        for (a, b) in inc.display_slots.iter().zip(fresh.display_slots.iter()) {
+            assert_eq!(a.entry_id, b.entry_id);
+            assert_eq!(a.folded_count, b.folded_count);
+            assert_eq!(a.folded_label, b.folded_label);
+            assert_eq!(a.folded_expanded, b.folded_expanded);
+            assert_eq!(a.level_flags, b.level_flags);
+        }
+        r_inc
+    };
+
+    // 首次全量求值
+    assert_matches_full(&mut inc_cache, &store);
+
+    // 阶段 1：向末尾已展开折叠组持续追加同类日志 + 异类日志 + 新收起组
+    store.push_entry(mk("Noise", LogLevel::Error, "n7"));
+    store.push_entry(mk("Noise", LogLevel::Warn, "n8"));
+    assert_matches_full(&mut inc_cache, &store);
+
+    store.push_entry(mk("App", LogLevel::Error, "e2"));
+    store.push_entry(mk("Noise", LogLevel::Info, "n9"));
+    store.push_entry(mk("Noise", LogLevel::Info, "n10"));
+    assert_matches_full(&mut inc_cache, &store);
+
+    // 阶段 2：头部淘汰触及首展开折叠组（id 1 被淘汰），验证安全回退全量重建且返回全量失效哨兵
+    let popped = store.entries.pop_front().unwrap();
+    store.total_bytes = store.total_bytes.saturating_sub(popped.approx_bytes());
+    let res = assert_matches_full(&mut inc_cache, &store);
+    assert_eq!(res.front_evicted, u32::MAX as usize);
+}

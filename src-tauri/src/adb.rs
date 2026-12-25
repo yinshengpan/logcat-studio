@@ -398,10 +398,8 @@ pub fn resolve_adb_info_with_resource(
         }
     }
 
-    // 5. 绿色便携版兜底：探测可执行文件同级目录或其 `platform-tools/`、`adb/` 子目录
-    if let Some(exe_dir) = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
+    // 5. 绿色便携版兜底：探测可执行文件（含 Linux AppImage 真实所在目录）同级或其 `platform-tools/`、`adb/` 子目录
+    if let Some(exe_dir) = crate::resolve_app_base_dir()
         && let Some(portable) = resolve_adb_near_dir(&exe_dir, adb_bin)
         && let Some(usable) = ensure_usable_bundled_adb(portable)
     {

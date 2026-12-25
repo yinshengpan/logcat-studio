@@ -16,6 +16,7 @@ import {
   onTrayOpenSettings,
   onXlogOpenDecodedFile,
   openAdbToolsWindow,
+  openExternalUrl,
   openStorageWindow,
   openXlogWindow,
   scanXlogTarget,
@@ -31,7 +32,6 @@ import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { BookOpen, CircleArrowUp, Database, FolderTree, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, Wrench, X } from "lucide-react";
 import {
   type BugreportProgressEvent,
@@ -1750,7 +1750,7 @@ export function App() {
             className="icon-btn"
             title={t.githubBtnTitle}
             aria-label={t.githubBtnTitle}
-            onClick={() => void openUrl(GITHUB_REPO_URL).catch(() => {})}
+            onClick={() => void openExternalUrl(GITHUB_REPO_URL).catch(() => {})}
           >
             <GitHubIcon size={14} />
           </button>
@@ -2107,7 +2107,7 @@ export function App() {
           confirmLabel={t.updateOpenPage}
           cancelLabel={t.updateLater}
           onConfirm={() => {
-            void openUrl(updateInfo.url).catch((e) => showAppToast(t.toastActionFailed(String(e)), 4000));
+            void openExternalUrl(updateInfo.url).catch((e) => showAppToast(t.toastActionFailed(String(e)), 4000));
             setUpdateInfo(null);
           }}
           onCancel={() => setUpdateInfo(null)}

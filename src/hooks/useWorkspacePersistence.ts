@@ -8,6 +8,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { detectProjectPackages, readTextFile, writeTextFile } from "../api/tauri";
 import { I18N, resolveLanguage } from "../i18n";
 import {
+  COMPACT_FORMATTING,
   DEFAULT_SETTINGS,
   STANDARD_FORMATTING,
   type AppSettings,
@@ -26,7 +27,7 @@ import {
 } from "../utils/configBackup";
 import { dedupeFoldRules } from "../utils/foldRules";
 import { mergeImportedFavorites, normalizeFilterHistory } from "../utils/filterHistory";
-import { makeLocalId as makeId } from "../utils/splitTree";
+import { collectPaneIds, makeLocalId as makeId, pruneSplitTree } from "../utils/splitTree";
 
 /** 工作区持久化在 localStorage 中的存储键名 */
 const STORAGE_KEY = "logcat_studio_workspace_v1";
@@ -54,33 +55,54 @@ function createInitialWorkspace(): PersistedState {
       if (parsed.tabs?.length > 0 && parsed.panes && parsed.activeTabId) {
         const migratedPanes: Record<string, PaneState> = {};
         for (const [id, pane] of Object.entries(parsed.panes)) {
-          const basePane: PaneState = {
+          if (!pane || typeof pane !== "object") continue;
+          const baseFmt =
+            pane.formatting?.preset === "compact" ? COMPACT_FORMATTING : STANDARD_FORMATTING;
+          const mergedFmt =
+            pane.formatting?.preset === "standard"
+              ? {
+                  ...STANDARD_FORMATTING,
+                  softWrap: Boolean(pane.formatting.softWrap),
+                }
+              : {
+                  ...baseFmt,
+                  ...(pane.formatting && typeof pane.formatting === "object"
+                    ? pane.formatting
+                    : {}),
+                };
+          migratedPanes[id] = {
             ...pane,
+            formatting: mergedFmt,
             minEntryId: 0,
             isPaused: false,
             pausedMaxId: null,
           };
-          migratedPanes[id] =
-            basePane.formatting?.preset === "standard"
-              ? {
-                  ...basePane,
-                  formatting: {
-                    ...STANDARD_FORMATTING,
-                    softWrap: basePane.formatting.softWrap,
-                  },
-                }
-              : basePane;
         }
-        const validTabs = parsed.tabs.filter(
-          (tb) =>
-            tb &&
-            typeof tb.id === "string" &&
-            tb.root &&
-            typeof tb.activePaneId === "string" &&
-            migratedPanes[tb.activePaneId]
-        );
+        const validPaneIdSet = new Set(Object.keys(migratedPanes));
+        const validTabs: LogcatTab[] = [];
+        for (const tb of parsed.tabs) {
+          if (!tb || typeof tb.id !== "string") continue;
+          const prunedRoot = pruneSplitTree(tb.root, validPaneIdSet);
+          if (!prunedRoot) continue;
+          const leafIds = collectPaneIds(prunedRoot);
+          const safeActivePaneId =
+            typeof tb.activePaneId === "string" && leafIds.includes(tb.activePaneId)
+              ? tb.activePaneId
+              : leafIds[0];
+          validTabs.push({
+            ...tb,
+            root: prunedRoot,
+            activePaneId: safeActivePaneId,
+          });
+        }
         if (validTabs.length === 0) {
           throw new Error("No valid tabs in persisted workspace");
+        }
+        // 清理不再被任何有效标签页引用的孤儿窗格，防止 localStorage 无界残留
+        const referencedPaneIds = new Set(validTabs.flatMap((tb) => collectPaneIds(tb.root)));
+        const cleanedPanes: Record<string, PaneState> = {};
+        for (const pid of referencedPaneIds) {
+          if (migratedPanes[pid]) cleanedPanes[pid] = migratedPanes[pid];
         }
         const rawSettings = parsed.settings ?? ({} as Partial<AppSettings>);
         const prevVer = rawSettings.settingsVersion ?? 1;
@@ -122,7 +144,7 @@ function createInitialWorkspace(): PersistedState {
           ...parsed,
           tabs: validTabs,
           activeTabId,
-          panes: migratedPanes,
+          panes: cleanedPanes,
           settings: migratedSettings,
           aliases: rawAliases,
           history: normalizeFilterHistory(parsed.history),
@@ -237,6 +259,7 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
     activeTabId,
   };
   const dirtyRef = useRef(false);
+  const lastQuotaToastAtRef = useRef(0);
 
   const writeWorkspaceToStorage = (payload: PersistedState) => {
     try {
@@ -250,7 +273,12 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
       } catch {
-        // 忽略受限存储写入异常
+        // 二次降级仍失败时节流提示用户（每 30 秒最多提示一次），避免配置修改在重启后静默丢失
+        const now = Date.now();
+        if (now - lastQuotaToastAtRef.current >= 30_000) {
+          lastQuotaToastAtRef.current = now;
+          showAppToast(tRef.current.toastStorageQuotaExceeded, 4500);
+        }
       }
     }
   };
@@ -350,7 +378,18 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
         });
       }
       if (parsed.aliases) {
-        setAliases((prev) => ({ ...prev, ...parsed.aliases }));
+        const importedAliases = parsed.aliases;
+        setAliases((prev) => {
+          const next: PackageAliases = { ...prev };
+          for (const [k, v] of Object.entries(importedAliases)) {
+            // 团队模板中的空 `mine: []` 不覆盖本机已自动探测的工程包名
+            if (k === "mine" && v.length === 0 && (prev.mine?.length ?? 0) > 0) {
+              continue;
+            }
+            next[k] = v;
+          }
+          return next;
+        });
       }
       if (parsed.foldRules) {
         setFoldRules(parsed.foldRules);
