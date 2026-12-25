@@ -1,0 +1,14 @@
+{
+  "bundle": {
+    "targets": ["deb", "appimage"],
+    "resources": {
+      "resources/platform-tools/linux/": "platform-tools/"
+    },
+    "linux": {
+      "deb": {
+        "section": "devel",
+        "recommends": ["android-sdk-platform-tools-common", "scrcpy"]
+      }
+    }
+  }
+}

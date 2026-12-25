@@ -1,0 +1,24 @@
+# Enforce consistent line endings across Windows / macOS / Linux (prevents CRLF breaks in WSL/Docker mounts)
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.mjs text eol=lf
+*.css text eol=lf
+*.md text eol=lf
+
+# Binary assets
+*.png binary
+*.icns binary
+*.ico binary
+*.dex binary
+*.exe binary
+*.dll binary
+src-tauri/resources/platform-tools/macos/adb binary
+src-tauri/resources/platform-tools/linux/adb binary
