@@ -6,6 +6,13 @@
 import { FormattingOptions, LogEntry } from "../types";
 
 /**
+ * 从跨平台文件路径（兼容 `/` 与 `\` 分隔符）中提取末尾文件名。
+ */
+export function extractBaseName(filePath: string): string {
+  return filePath.split(/[\\/]/).filter(Boolean).pop() || filePath;
+}
+
+/**
  * 将秒级与纳秒级时间戳格式化为可读时间字符串。
  * @param sec 秒级 Unix 时间戳
  * @param nanos 纳秒偏移部分

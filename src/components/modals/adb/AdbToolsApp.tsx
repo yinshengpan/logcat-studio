@@ -24,7 +24,6 @@ import type {
   BugreportProgressEvent,
   DeviceInfo,
 } from "../../../types";
-import { copyText } from "../../../utils/clipboard";
 import { ToolWindowShell } from "../../window/ToolWindowShell";
 import { AdbAppsSection } from "./AdbAppsSection";
 import { AdbDeviceSection } from "./AdbDeviceSection";
@@ -50,7 +49,7 @@ function isValidTabId(v: unknown): v is AdbToolsTabId {
  * 独立「ADB 工具箱」窗口主组件。
  */
 export const AdbToolsApp: React.FC = () => {
-  const { prefs, resolvedLang, t, toast, showToast } = useToolWindowEnv({
+  const { prefs, resolvedLang, t, toast, showToast, copyErrorText } = useToolWindowEnv({
     getWindowTitle: (msg) => msg.adbToolsModalTitle,
     onCloseWindow: closeAdbToolsWindow,
   });
@@ -304,15 +303,6 @@ export const AdbToolsApp: React.FC = () => {
     });
   }, []);
 
-  const handleCopyError = useCallback(
-    (msg: string) => {
-      void copyText(msg)
-        .then(() => showToast(tRef.current.copiedBtn))
-        .catch(() => {});
-    },
-    [showToast]
-  );
-
   const selectedDevice = useMemo(
     () => onlineDevices.find((d) => d.serial === selectedSerial) ?? null,
     [onlineDevices, selectedSerial]
@@ -459,7 +449,7 @@ export const AdbToolsApp: React.FC = () => {
       topbarRight={topbarRight}
       errorMsg={errorMsg}
       onDismissError={() => setErrorMsg(null)}
-      onCopyError={handleCopyError}
+      onCopyError={copyErrorText}
       closeLabel={t.close}
       copyLabel={t.copyContent}
       sidebar={sidebar}

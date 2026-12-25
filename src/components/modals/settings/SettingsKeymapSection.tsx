@@ -41,7 +41,7 @@ function getGroupTitle(t: I18nMessages, id: ShortcutGroupId): string {
   }
 }
 
-export function getShortcutActionLabel(t: I18nMessages, id: ShortcutActionId): string {
+function getShortcutActionLabel(t: I18nMessages, id: ShortcutActionId): string {
   switch (id) {
     case "newTab":
       return t.keymapActNewTab;

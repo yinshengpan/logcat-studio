@@ -14,7 +14,7 @@ import {
 import type { BugreportProgressEvent } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 import { copyText } from "../../../utils/clipboard";
-import { formatBytes } from "../../../utils/formatters";
+import { extractBaseName, formatBytes } from "../../../utils/formatters";
 
 export interface BugreportHistoryItem {
   serial: string;
@@ -45,10 +45,6 @@ function formatDefaultBugreportName(model: string): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   return `bugreport-${safeModel}-${stamp}.zip`;
-}
-
-function extractBaseName(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).pop() || path;
 }
 
 export const AdbBugreportSection: React.FC<AdbBugreportSectionProps> = ({
@@ -142,11 +138,12 @@ export const AdbBugreportSection: React.FC<AdbBugreportSectionProps> = ({
 
   const handleCancel = async () => {
     if (!serial || !isRunning || isCancelling) return;
+    const epoch = serialEpochRef.current;
     setIsCancelling(true);
     try {
       await adbCancelBugreport(serial);
     } catch (e) {
-      if (mountedRef.current) {
+      if (mountedRef.current && serialEpochRef.current === epoch) {
         setIsCancelling(false);
         onFeedback(String(e), true);
       }

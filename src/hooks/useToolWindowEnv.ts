@@ -7,6 +7,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { showMainWindow } from "../api/tauri";
 import { I18N, resolveLanguage, type I18nMessages } from "../i18n";
 import type { LanguageMode, PackageAliases, ThemeMode } from "../types";
+import { copyText } from "../utils/clipboard";
+import { isBrowserDefaultShortcut } from "../utils/keymap";
 import { IS_MAC } from "../utils/platform";
 
 export const WORKSPACE_STORAGE_KEY = "logcat_studio_workspace_v1";
@@ -75,6 +77,8 @@ export interface UseToolWindowEnvOptions {
   getWindowTitle: (t: I18nMessages) => string;
   /** 用户按下 `Cmd/Ctrl+W`（且无模态弹窗）时关闭当前独立窗口 */
   onCloseWindow: () => Promise<unknown> | void;
+  /** 可选：在 `Cmd/Ctrl+W` 关窗前拦截校验，返回 `false` 时阻止默认关窗 */
+  onBeforeCloseWindow?: () => boolean;
 }
 
 export interface ToolWindowEnv {
@@ -84,6 +88,7 @@ export interface ToolWindowEnv {
   t: I18nMessages;
   toast: string | null;
   showToast: (msg: string) => void;
+  copyErrorText: (msg: string) => void;
 }
 
 /**
@@ -93,6 +98,7 @@ export interface ToolWindowEnv {
 export function useToolWindowEnv({
   getWindowTitle,
   onCloseWindow,
+  onBeforeCloseWindow,
 }: UseToolWindowEnvOptions): ToolWindowEnv {
   const [prefs, setPrefs] = useState<ToolWindowPrefs>(readToolWindowPrefs);
   const [systemDark, setSystemDark] = useState(() =>
@@ -102,6 +108,8 @@ export function useToolWindowEnv({
   const toastTimerRef = useRef<number | null>(null);
   const onCloseRef = useRef(onCloseWindow);
   onCloseRef.current = onCloseWindow;
+  const onBeforeCloseRef = useRef(onBeforeCloseWindow);
+  onBeforeCloseRef.current = onBeforeCloseWindow;
 
   // 实时同步主窗口主题、语言与包名别名变更
   useEffect(() => {
@@ -124,6 +132,8 @@ export function useToolWindowEnv({
     prefs.themeMode === "system" ? (systemDark ? "dark" : "light") : prefs.themeMode;
   const resolvedLang = resolveLanguage(prefs.language);
   const t = I18N[resolvedLang];
+  const tRef = useRef(t);
+  tRef.current = t;
   const windowTitle = getWindowTitle(t);
 
   useLayoutEffect(() => {
@@ -146,26 +156,7 @@ export function useToolWindowEnv({
       if (e.isComposing || e.keyCode === 229) return;
       const keyLower = e.key.toLowerCase();
       const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      const isReloadOrPrint =
-        e.key === "F5" ||
-        (meta && !e.altKey && (keyLower === "r" || keyLower === "p" || keyLower === "u"));
-      const isFindOrCaret =
-        (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "F3" || e.key === "F7")) ||
-        (meta && !e.altKey && keyLower === "g");
-      const isHistoryNav =
-        (e.altKey &&
-          !e.ctrlKey &&
-          !e.metaKey &&
-          (e.key === "ArrowLeft" || e.key === "ArrowRight")) ||
-        (IS_MAC && meta && !e.altKey && !e.shiftKey && (e.key === "[" || e.key === "]"));
-      const isProdDevtools =
-        import.meta.env.PROD &&
-        e.key === "F12" &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        !e.shiftKey;
-      if (isReloadOrPrint || isFindOrCaret || isHistoryNav || isProdDevtools) {
+      if (isBrowserDefaultShortcut(e, import.meta.env.PROD)) {
         e.preventDefault();
         return;
       }
@@ -177,6 +168,9 @@ export function useToolWindowEnv({
         !document.querySelector('[aria-modal="true"]')
       ) {
         e.preventDefault();
+        if (onBeforeCloseRef.current && !onBeforeCloseRef.current()) {
+          return;
+        }
         Promise.resolve(onCloseRef.current()).catch(() => {});
       }
     };
@@ -200,5 +194,14 @@ export function useToolWindowEnv({
     []
   );
 
-  return { prefs, resolvedTheme, resolvedLang, t, toast, showToast };
+  const copyErrorText = useCallback(
+    (msg: string) => {
+      void copyText(msg)
+        .then(() => showToast(tRef.current.copiedBtn))
+        .catch(() => {});
+    },
+    [showToast]
+  );
+
+  return { prefs, resolvedTheme, resolvedLang, t, toast, showToast, copyErrorText };
 }

@@ -59,6 +59,7 @@ import type {
 } from "../../types";
 import { copyText } from "../../utils/clipboard";
 import {
+  extractBaseName,
   findFirstJsonSlice,
   formatBytes,
   formatJsonSlice,
@@ -67,6 +68,7 @@ import {
 } from "../../utils/formatters";
 import { IS_MAC } from "../../utils/platform";
 import { ToolWindowShell } from "../window/ToolWindowShell";
+import { ConfirmModal } from "../modals/ConfirmModal";
 import { JsonViewerModal } from "../modals/JsonViewerModal";
 import { StoragePackageCombobox } from "./StoragePackageCombobox";
 
@@ -106,10 +108,6 @@ function inferKindFromPath(path: string): StorageKind {
   if (lower.endsWith(".xml")) return "shared_prefs";
   if (lower.endsWith(".preferences_pb") || lower.endsWith(".pb")) return "datastore";
   return "sqlite";
-}
-
-function extractFileName(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).pop() || path;
 }
 
 /** 从 `/data/data/<pkg>/...`、`/data/user/<uid>/<pkg>/...`、`/data/user_de/<uid>/<pkg>/...` 中自动推导包名。 */
@@ -241,9 +239,28 @@ function isSameStorageSource(a: StorageOpenSource | null | undefined, b: Storage
 }
 
 export const StorageInspectorApp: React.FC = () => {
-  const { prefs, t, toast, showToast } = useToolWindowEnv({
+  const kvPendingChangeCountRef = useRef(0);
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void) | null>(null);
+  const guardKvDraftDiscard = useCallback((action: () => void) => {
+    if (kvPendingChangeCountRef.current > 0) {
+      setPendingDiscardAction(() => action);
+      return;
+    }
+    action();
+  }, []);
+
+  const { prefs, t, toast, showToast, copyErrorText } = useToolWindowEnv({
     getWindowTitle: (msg) => msg.storageWindowTitle,
     onCloseWindow: closeStorageWindow,
+    onBeforeCloseWindow: () => {
+      if (kvPendingChangeCountRef.current > 0) {
+        setPendingDiscardAction(() => () => {
+          void closeStorageWindow();
+        });
+        return false;
+      }
+      return true;
+    },
   });
 
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
@@ -327,15 +344,6 @@ export const StorageInspectorApp: React.FC = () => {
     };
   }, []);
 
-  const handleCopyError = useCallback(
-    (msg: string) => {
-      void copyText(msg)
-        .then(() => showToast(t.copiedBtn))
-        .catch(() => {});
-    },
-    [showToast, t.copiedBtn]
-  );
-
   const onlineDevices = useMemo(
     () => devices.filter((d) => !d.isOfflineFile && d.state === "device"),
     [devices]
@@ -405,7 +413,13 @@ export const StorageInspectorApp: React.FC = () => {
       setEditingKvKey(null);
       setAddingKv(false);
       setTableResult(null);
-      if (!preserveView) setCellDetail(null);
+      setTableError(null);
+      setTableLoading(false);
+      if (!preserveView) {
+        setSnapshot(null);
+        setActiveTable("");
+        setCellDetail(null);
+      }
       setViewMode("sqlite");
       setActiveSqliteSource(source);
       try {
@@ -480,6 +494,7 @@ export const StorageInspectorApp: React.FC = () => {
       setCellDetail(null);
       setViewMode("kv");
       setActiveKvSource({ source, kind });
+      setKvContent(null);
       setKvFilter("");
       setKvDraftEntries(null);
       setEditingKvKey(null);
@@ -528,13 +543,24 @@ export const StorageInspectorApp: React.FC = () => {
           void openSqliteSource(activeSqliteSource, activeTable, true);
         } else if (viewMode === "kv" && activeKvSource) {
           e.preventDefault();
-          void openKvSource(activeKvSource.source, activeKvSource.kind);
+          guardKvDraftDiscard(() => {
+            void openKvSource(activeKvSource.source, activeKvSource.kind);
+          });
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [viewMode, sqliteTab, activeSqliteSource, activeTable, activeKvSource, openSqliteSource, openKvSource]);
+  }, [
+    viewMode,
+    sqliteTab,
+    activeSqliteSource,
+    activeTable,
+    activeKvSource,
+    openSqliteSource,
+    openKvSource,
+    guardKvDraftDiscard,
+  ]);
 
   const handleScanPackage = useCallback(
     async (targetSerial?: string, targetPkg?: string) => {
@@ -578,20 +604,22 @@ export const StorageInspectorApp: React.FC = () => {
 
   const registerAndOpenDirect = useCallback(
     (name: string, kind: StorageKind, source: StorageOpenSource, displayPath: string) => {
-      // 去重键包含来源设备序列号，防止多设备同路径打开时冲突覆盖
-      const originKey = source.kind === "device" ? source.serial : "local";
-      const id = `${kind}:${originKey}:${displayPath}`;
-      setDirectFiles((prev) => {
-        if (prev.some((f) => f.id === id)) return prev;
-        return [{ id, name, kind, source, displayPath }, ...prev];
+      guardKvDraftDiscard(() => {
+        // 去重键包含来源设备序列号，防止多设备同路径打开时冲突覆盖
+        const originKey = source.kind === "device" ? source.serial : "local";
+        const id = `${kind}:${originKey}:${displayPath}`;
+        setDirectFiles((prev) => {
+          if (prev.some((f) => f.id === id)) return prev;
+          return [{ id, name, kind, source, displayPath }, ...prev];
+        });
+        if (kind === "sqlite") {
+          void openSqliteSource(source);
+        } else {
+          void openKvSource(source, kind);
+        }
       });
-      if (kind === "sqlite") {
-        void openSqliteSource(source);
-      } else {
-        void openKvSource(source, kind);
-      }
     },
-    [openSqliteSource, openKvSource]
+    [openSqliteSource, openKvSource, guardKvDraftDiscard]
   );
 
   const handleLaunchPayload = useCallback(
@@ -609,7 +637,7 @@ export const StorageInspectorApp: React.FC = () => {
       if (launch.localPath) {
         const kind = launch.kind ?? inferKindFromPath(launch.localPath);
         registerAndOpenDirect(
-          extractFileName(launch.localPath),
+          extractBaseName(launch.localPath),
           kind,
           { kind: "local", localPath: launch.localPath },
           launch.localPath
@@ -624,7 +652,7 @@ export const StorageInspectorApp: React.FC = () => {
           void handleScanPackage(launch.serial, inferredPkg);
         }
         registerAndOpenDirect(
-          extractFileName(launch.remotePath),
+          extractBaseName(launch.remotePath),
           kind,
           { kind: "device", serial: launch.serial, remotePath: launch.remotePath },
           launch.remotePath
@@ -689,7 +717,7 @@ export const StorageInspectorApp: React.FC = () => {
               return;
             }
             const kind = inferKindFromPath(p);
-            registerAndOpenDirect(extractFileName(p), kind, { kind: "local", localPath: p }, p);
+            registerAndOpenDirect(extractBaseName(p), kind, { kind: "local", localPath: p }, p);
           }
         }
       })
@@ -755,7 +783,7 @@ export const StorageInspectorApp: React.FC = () => {
       });
       if (typeof picked !== "string") return;
       const kind = inferKindFromPath(picked);
-      registerAndOpenDirect(extractFileName(picked), kind, { kind: "local", localPath: picked }, picked);
+      registerAndOpenDirect(extractBaseName(picked), kind, { kind: "local", localPath: picked }, picked);
     } catch (e) {
       setErrorMsg(String(e));
     } finally {
@@ -911,6 +939,7 @@ export const StorageInspectorApp: React.FC = () => {
     }
     return diff;
   }, [kvDraftEntries, kvContent]);
+  kvPendingChangeCountRef.current = kvPendingChangeCount;
 
   const kvEntriesWithJson = useMemo(() => {
     return effectiveKvEntries.map((item) => ({
@@ -1361,9 +1390,13 @@ export const StorageInspectorApp: React.FC = () => {
                         className={`storage-tree-item ${isActive ? "active" : ""}`}
                         title={item.displayPath}
                         onClick={() =>
-                          item.kind === "sqlite"
-                            ? void openSqliteSource(item.source)
-                            : void openKvSource(item.source, item.kind)
+                          guardKvDraftDiscard(() => {
+                            if (item.kind === "sqlite") {
+                              void openSqliteSource(item.source);
+                            } else {
+                              void openKvSource(item.source, item.kind);
+                            }
+                          })
                         }
                       >
                         {item.kind === "sqlite" ? (
@@ -1393,25 +1426,32 @@ export const StorageInspectorApp: React.FC = () => {
                         disabled={isSavingKv}
                         onClick={() => {
                           if (isSavingKvRef.current) return;
-                          setDirectFiles((prev) => prev.filter((f) => f.id !== item.id));
+                          const doRemove = () => {
+                            setDirectFiles((prev) => prev.filter((f) => f.id !== item.id));
+                            if (isActive) {
+                              openSeqRef.current += 1;
+                              querySeqRef.current += 1;
+                              sqlSeqRef.current += 1;
+                              setIsRunningSql(false);
+                              setViewMode("none");
+                              setSnapshot(null);
+                              setActiveSqliteSource(null);
+                              setTableResult(null);
+                              setKvContent(null);
+                              setActiveKvSource(null);
+                              setKvDraftEntries(null);
+                              setEditingKvKey(null);
+                              setAddingKv(false);
+                              setNewKvKey("");
+                              setNewKvType("string");
+                              setNewKvValue("");
+                              setCellDetail(null);
+                            }
+                          };
                           if (isActive) {
-                            openSeqRef.current += 1;
-                            querySeqRef.current += 1;
-                            sqlSeqRef.current += 1;
-                            setIsRunningSql(false);
-                            setViewMode("none");
-                            setSnapshot(null);
-                            setActiveSqliteSource(null);
-                            setTableResult(null);
-                            setKvContent(null);
-                            setActiveKvSource(null);
-                            setKvDraftEntries(null);
-                            setEditingKvKey(null);
-                            setAddingKv(false);
-                            setNewKvKey("");
-                            setNewKvType("string");
-                            setNewKvValue("");
-                            setCellDetail(null);
+                            guardKvDraftDiscard(doRemove);
+                          } else {
+                            doRemove();
                           }
                         }}
                       >
@@ -1460,11 +1500,13 @@ export const StorageInspectorApp: React.FC = () => {
                         className={`storage-tree-item ${isOpen ? "active" : ""}`}
                         title={db.remotePath}
                         onClick={() =>
-                          void openSqliteSource({
-                            kind: "device",
-                            serial,
-                            remotePath: db.remotePath,
-                            runAsPkg: catalog.packageName,
+                          guardKvDraftDiscard(() => {
+                            void openSqliteSource({
+                              kind: "device",
+                              serial,
+                              remotePath: db.remotePath,
+                              runAsPkg: catalog.packageName,
+                            });
                           })
                         }
                       >
@@ -1506,15 +1548,17 @@ export const StorageInspectorApp: React.FC = () => {
                       className={`storage-tree-item ${isOpen ? "active" : ""}`}
                       title={pref.remotePath}
                       onClick={() =>
-                        void openKvSource(
-                          {
-                            kind: "device",
-                            serial,
-                            remotePath: pref.remotePath,
-                            runAsPkg: catalog.packageName,
-                          },
-                          "shared_prefs"
-                        )
+                        guardKvDraftDiscard(() => {
+                          void openKvSource(
+                            {
+                              kind: "device",
+                              serial,
+                              remotePath: pref.remotePath,
+                              runAsPkg: catalog.packageName,
+                            },
+                            "shared_prefs"
+                          );
+                        })
                       }
                     >
                       <FileCode2 size={13} aria-hidden="true" />
@@ -1545,15 +1589,17 @@ export const StorageInspectorApp: React.FC = () => {
                       className={`storage-tree-item ${isOpen ? "active" : ""}`}
                       title={ds.remotePath}
                       onClick={() =>
-                        void openKvSource(
-                          {
-                            kind: "device",
-                            serial,
-                            remotePath: ds.remotePath,
-                            runAsPkg: catalog.packageName,
-                          },
-                          "datastore"
-                        )
+                        guardKvDraftDiscard(() => {
+                          void openKvSource(
+                            {
+                              kind: "device",
+                              serial,
+                              remotePath: ds.remotePath,
+                              runAsPkg: catalog.packageName,
+                            },
+                            "datastore"
+                          );
+                        })
                       }
                     >
                       <FileJson size={13} aria-hidden="true" />
@@ -1619,7 +1665,7 @@ export const StorageInspectorApp: React.FC = () => {
         toolbar={toolbar}
         errorMsg={errorMsg}
         onDismissError={() => setErrorMsg(null)}
-        onCopyError={handleCopyError}
+        onCopyError={copyErrorText}
         closeLabel={t.close}
         copyLabel={t.copyContent}
         sidebar={sidebar}
@@ -2053,7 +2099,11 @@ export const StorageInspectorApp: React.FC = () => {
                       className="icon-btn"
                       title={t.storageRefreshSnapshot}
                       aria-label={t.storageRefreshSnapshot}
-                      onClick={() => void openKvSource(activeKvSource.source, activeKvSource.kind)}
+                      onClick={() =>
+                        guardKvDraftDiscard(() => {
+                          void openKvSource(activeKvSource.source, activeKvSource.kind);
+                        })
+                      }
                     >
                       <RefreshCw size={13} aria-hidden="true" />
                     </button>
@@ -2427,6 +2477,24 @@ export const StorageInspectorApp: React.FC = () => {
           t={t}
           jsonText={jsonModalText}
           onClose={() => setJsonModalText(null)}
+        />
+      )}
+
+      {pendingDiscardAction !== null && (
+        <ConfirmModal
+          title={t.storageKvDiscardTitle}
+          message={t.storageKvDiscardMessage(kvPendingChangeCount)}
+          confirmLabel={t.storageKvDiscardConfirm}
+          cancelLabel={t.cancel}
+          danger
+          onCancel={() => setPendingDiscardAction(null)}
+          onConfirm={() => {
+            const action = pendingDiscardAction;
+            setPendingDiscardAction(null);
+            kvPendingChangeCountRef.current = 0;
+            setKvDraftEntries(null);
+            action();
+          }}
         />
       )}
     </>

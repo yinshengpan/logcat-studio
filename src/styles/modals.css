@@ -898,10 +898,6 @@
   word-break: break-word;
 }
 
-.guide-scrcpy-card {
-  gap: 8px;
-}
-
 .guide-scrcpy-desc {
   margin: 0;
   font-size: 11.8px;

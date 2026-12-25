@@ -184,7 +184,17 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   const [pinnedRoots, setPinnedRoots] = useState<string[]>([]);
   const [selectedPath, setSelectedPath] = useState<string>("/");
   const [filterText, setFilterText] = useState("");
-  const [isBusy, setIsBusy] = useState(false);
+  const [busyCount, setBusyCount] = useState(0);
+  const busyCountRef = useRef(0);
+  const isBusy = busyCount > 0;
+  const beginBusy = useCallback(() => {
+    busyCountRef.current += 1;
+    setBusyCount(busyCountRef.current);
+  }, []);
+  const endBusy = useCallback(() => {
+    busyCountRef.current = Math.max(0, busyCountRef.current - 1);
+    setBusyCount(busyCountRef.current);
+  }, []);
   const pickingDialogRef = useRef(false);
 
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
@@ -345,7 +355,8 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     setFilterText("");
     setPreview(null);
     setIsPreviewLoading(false);
-    setIsBusy(false);
+    busyCountRef.current = 0;
+    setBusyCount(0);
     setDeleteTarget(null);
     setCtxMenu(null);
     setMkdirParent(null);
@@ -631,7 +642,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       pickingDialogRef.current = false;
     }
     if (!dst || serialEpochRef.current !== epoch) return;
-    setIsBusy(true);
+    beginBusy();
     try {
       await adbFsPull({
         serial,
@@ -646,14 +657,14 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       if (serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);
     } finally {
-      if (serialEpochRef.current === epoch) setIsBusy(false);
+      if (serialEpochRef.current === epoch) endBusy();
     }
   };
 
   const handleOpenInLogcat = async (entry: DeviceFileEntry) => {
     if (!serial || entry.isDir) return;
     const epoch = serialEpochRef.current;
-    setIsBusy(true);
+    beginBusy();
     try {
       const localPath = await adbFsPull({
         serial,
@@ -668,14 +679,14 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       if (serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);
     } finally {
-      if (serialEpochRef.current === epoch) setIsBusy(false);
+      if (serialEpochRef.current === epoch) endBusy();
     }
   };
 
   const handleOpenInXlog = async (entry: DeviceFileEntry) => {
     if (!serial || entry.isDir) return;
     const epoch = serialEpochRef.current;
-    setIsBusy(true);
+    beginBusy();
     try {
       const localPath = await adbFsPull({
         serial,
@@ -690,7 +701,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       if (serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);
     } finally {
-      if (serialEpochRef.current === epoch) setIsBusy(false);
+      if (serialEpochRef.current === epoch) endBusy();
     }
   };
 
@@ -713,7 +724,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     if (!picked || serialEpochRef.current !== epoch) return;
     const paths = Array.isArray(picked) ? picked : [picked];
     if (paths.length === 0) return;
-    setIsBusy(true);
+    beginBusy();
     try {
       for (const localPath of paths) {
         await adbFsPush({
@@ -731,7 +742,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       if (serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);
     } finally {
-      if (serialEpochRef.current === epoch) setIsBusy(false);
+      if (serialEpochRef.current === epoch) endBusy();
     }
   };
 
@@ -745,7 +756,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     }
     const epoch = serialEpochRef.current;
     const targetParent = mkdirParent;
-    setIsBusy(true);
+    beginBusy();
     try {
       await adbFsMkdir(serial, joinPath(targetParent, name), null);
       if (serialEpochRef.current !== epoch) return;
@@ -758,7 +769,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       if (serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);
     } finally {
-      if (serialEpochRef.current === epoch) setIsBusy(false);
+      if (serialEpochRef.current === epoch) endBusy();
     }
   };
 
@@ -1434,10 +1445,21 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
             const target = deleteTarget;
             const epoch = serialEpochRef.current;
             setDeleteTarget(null);
-            setIsBusy(true);
+            beginBusy();
             adbFsDelete(serial, target.path, target.isDir, null)
               .then(() => {
                 if (serialEpochRef.current !== epoch) return;
+                // 递增已删节点及其全部子孙的在途目录请求序号与预览序号，防止旧响应回写“复活”
+                for (const key of Array.from(folderReqSeqRef.current.keys())) {
+                  if (matchesPathOrChild(key, target.path)) {
+                    folderReqSeqRef.current.set(
+                      key,
+                      (folderReqSeqRef.current.get(key) ?? 0) + 1
+                    );
+                  }
+                }
+                previewSeqRef.current += 1;
+                setIsPreviewLoading(false);
                 // 清理被删节点及其全部子孙的缓存、展开态、错误、固定根目录、预览与新建栏状态
                 const prunedChildren: Record<string, DeviceFileEntry[]> = {};
                 for (const [k, v] of Object.entries(childrenByPathRef.current)) {
@@ -1485,7 +1507,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                 onFeedback(String(e), true);
               })
               .finally(() => {
-                if (serialEpochRef.current === epoch) setIsBusy(false);
+                if (serialEpochRef.current === epoch) endBusy();
               });
           }}
         />

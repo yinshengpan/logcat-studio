@@ -51,7 +51,7 @@ import type {
   XlogScanResult,
 } from "../../types";
 import { copyText } from "../../utils/clipboard";
-import { formatBytes } from "../../utils/formatters";
+import { extractBaseName, formatBytes } from "../../utils/formatters";
 import {
   loadXlogProfiles,
   maskPrivateKey,
@@ -61,10 +61,6 @@ import {
   XLOG_NO_KEY_ID,
 } from "../../utils/xlogProfiles";
 import { ToolWindowShell } from "../window/ToolWindowShell";
-
-function extractBaseName(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).pop() || path;
-}
 
 /** 模块级单飞缓存，确保 React 19 StrictMode 双挂载共享同一次冷启动载荷拉取结果 */
 let initialXlogLaunchPromise: ReturnType<typeof takePendingXlogLaunch> | null = null;
@@ -79,7 +75,7 @@ function getInitialXlogLaunch() {
  * 独立「Xlog 解密」单栏工具窗口主组件。
  */
 export const XlogDecodeApp: React.FC = () => {
-  const { t, toast, showToast } = useToolWindowEnv({
+  const { t, toast, showToast, copyErrorText } = useToolWindowEnv({
     getWindowTitle: (msg) => msg.xlogModalTitle,
     onCloseWindow: closeXlogWindow,
   });
@@ -191,7 +187,7 @@ export const XlogDecodeApp: React.FC = () => {
 
   const applyTargetPath = useCallback((path: string) => {
     const clean = path.trim();
-    if (!clean || decodingRef.current) return;
+    if (!clean || decodingRef.current || pickingDialogRef.current) return;
     immediateScanRef.current = true;
     setSourcePath(clean);
     setResult(null);
@@ -578,6 +574,12 @@ export const XlogDecodeApp: React.FC = () => {
               return;
             }
           }
+          if (e.shiftKey && target && appDropdownRef.current?.contains(target)) {
+            e.preventDefault();
+            setAppMenuOpen(false);
+            appTriggerRef.current?.focus({ preventScroll: true });
+            return;
+          }
           setAppMenuOpen(false);
           return;
         }
@@ -606,6 +608,10 @@ export const XlogDecodeApp: React.FC = () => {
           return;
         }
         if (e.key === "Enter") {
+          const active = document.activeElement;
+          if (active instanceof HTMLButtonElement && appDropdownRef.current?.contains(active)) {
+            return;
+          }
           const picked = appOptions[appMenuIdxRef.current];
           if (picked) {
             e.preventDefault();
@@ -639,15 +645,6 @@ export const XlogDecodeApp: React.FC = () => {
       if (mountedRef.current) setErrorMsg(String(e));
     });
   };
-
-  const handleCopyError = useCallback(
-    (msg: string) => {
-      void copyText(msg)
-        .then(() => showToast(tRef.current.copiedBtn))
-        .catch(() => {});
-    },
-    [showToast]
-  );
 
   const trimmedKeyLen = draftKey.trim().length;
   const keyCounterClass =
@@ -702,7 +699,7 @@ export const XlogDecodeApp: React.FC = () => {
       badge={topbarBadge}
       errorMsg={errorMsg}
       onDismissError={() => setErrorMsg(null)}
-      onCopyError={handleCopyError}
+      onCopyError={copyErrorText}
       closeLabel={t.close}
       copyLabel={t.copyContent}
       statusLeft={statusLeft}

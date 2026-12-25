@@ -179,16 +179,23 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
   const handleOpenDevSettings = async () => {
     if (!serial || isUpdating !== null) return;
     const activeSerial = serial;
+    const epoch = serialEpochRef.current;
     setIsUpdating("dev_settings");
     try {
       await adbQuickAction(activeSerial, "open_dev_settings");
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialEpochRef.current !== epoch || serialRef.current !== activeSerial) {
+        return;
+      }
       onFeedback(t.adbToolsDone, false);
     } catch (e) {
-      if (!mountedRef.current || serialRef.current !== activeSerial) return;
+      if (!mountedRef.current || serialEpochRef.current !== epoch || serialRef.current !== activeSerial) {
+        return;
+      }
       onFeedback(String(e), true);
     } finally {
-      if (mountedRef.current && serialRef.current === activeSerial) setIsUpdating(null);
+      if (mountedRef.current && serialEpochRef.current === epoch && serialRef.current === activeSerial) {
+        setIsUpdating(null);
+      }
     }
   };
 
