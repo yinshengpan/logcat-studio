@@ -204,7 +204,7 @@ export function sanitizeImportedConfig(
       for (const [k, v] of Object.entries(s.keymap)) {
         if (!validIds.has(k) || typeof v !== "string") continue;
         const actionId = k as ShortcutActionId;
-        const normalized = normalizeShortcutString(v);
+        const normalized = normalizeShortcutString(v, isMac);
         if (normalized === null) continue;
         entries.push([actionId, normalized]);
         effective[actionId] = "";
@@ -279,9 +279,11 @@ export function sanitizeImportedConfig(
       .map((item, idx) => {
         const base = sanitizeRuleBase(item, "hl", idx);
         if (!base || !isRecord(item)) return null;
-        const bg =
-          typeof item.bgColor === "string" && /^#[0-9a-fA-F]{3,8}$/.test(item.bgColor)
-            ? item.bgColor
+        const rawBg = typeof item.bgColor === "string" ? item.bgColor.trim() : "";
+        const bg = /^#[0-9a-fA-F]{6}$/.test(rawBg)
+          ? rawBg.toLowerCase()
+          : /^#[0-9a-fA-F]{3}$/.test(rawBg)
+            ? `#${rawBg[1]}${rawBg[1]}${rawBg[2]}${rawBg[2]}${rawBg[3]}${rawBg[3]}`.toLowerCase()
             : "#3b82f6";
         return { ...base, bgColor: bg };
       })

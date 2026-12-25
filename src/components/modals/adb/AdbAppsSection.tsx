@@ -46,6 +46,8 @@ export interface AdbAppsSectionProps {
   serial: string;
   aliases: PackageAliases;
   droppedApk?: { path: string; nonce: number } | null;
+  /** 当前是否处于可见激活 Tab（保活挂载下仅激活态响应 Cmd/Ctrl+F） */
+  isActive?: boolean;
   onConsumeDroppedApk?: () => void;
   onPackageCountChange?: (count: number | null) => void;
   onFeedback: (msg: string, isError?: boolean) => void;
@@ -69,6 +71,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   serial,
   aliases,
   droppedApk = null,
+  isActive = true,
   onConsumeDroppedApk,
   onPackageCountChange,
   onFeedback,
@@ -98,8 +101,9 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     };
   }, []);
 
-  // 支持 `Cmd/Ctrl+F` 快捷聚焦应用搜索框（忽略 IME 拼词与存在模态框时）
+  // 支持 `Cmd/Ctrl+F` 快捷聚焦应用搜索框（忽略 IME 拼词、模态框存在或非激活 Tab）
   useEffect(() => {
+    if (!isActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (document.querySelector('[aria-modal="true"]')) return;
@@ -112,7 +116,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [isActive]);
 
   // 支持直接将本地 .apk 文件拖入窗口自动填入安装输入框，并消费掉以防切 Tab 重复覆盖
   useEffect(() => {
@@ -271,13 +275,19 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
         .then((map) => {
           if (cancelled || !mountedRef.current || serialRef.current !== activeSerial) return;
           const resolved = map[targetPkg]?.trim() || null;
+          // 若并行返回的 adbGetPackageInfo 已率先解析出有效名称，禁止被空结果覆盖为 null
+          if (!resolved && labelCacheRef.current.get(cacheKey)) {
+            return;
+          }
           labelCacheRef.current.set(cacheKey, resolved);
           if (resolved) {
             setAppLabels((prev) =>
               prev[targetPkg] === resolved ? prev : { ...prev, [targetPkg]: resolved }
             );
+            setSelectedAppName(resolved);
+          } else {
+            setSelectedAppName((prev) => prev ?? null);
           }
-          setSelectedAppName(resolved);
         })
         .catch(() => {
           if (!cancelled && mountedRef.current && serialRef.current === activeSerial) {

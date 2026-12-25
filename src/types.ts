@@ -277,8 +277,8 @@ export interface HighlightRule {
 export interface SelectionInfo {
   /** 选中的总行数 */
   count: number;
-  /** 首尾行时间差（毫秒，绝对值） */
-  deltaMs: number;
+  /** 首尾行时间差（毫秒，绝对值；任一端点已被前端切片缓存淘汰时为 null） */
+  deltaMs: number | null;
 }
 
 /** 单个 Logcat 分屏窗格的运行时与持久化状态 */

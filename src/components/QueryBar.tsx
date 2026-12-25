@@ -232,6 +232,11 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
     [query, aliases]
   );
 
+  // 外部更新 query（清空按钮、快捷级别芯片、别名、历史记录）后同步高亮层横向滚动偏移
+  useEffect(() => {
+    syncScroll();
+  }, [query]);
+
   // 仅在补全弹窗打开时计算当前光标位置对应的候选补全项，避免无谓计算
   const autoItems: AutocompleteItem[] = useMemo(() => {
     if (!showAuto) return [];

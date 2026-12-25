@@ -241,6 +241,9 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   const [selEnd, setSelEnd] = useState<number | null>(null);
   const anchorIdxRef = useRef<number | null>(null);
   const activeIdxRef = useRef<number | null>(null);
+  /** 记录选区锚点与活动端的毫秒时间戳，确保跨大范围（超出前端切片缓存）Shift 多选时 Δ Time 仍准确 */
+  const anchorTimestampMsRef = useRef<number | null>(null);
+  const activeTimestampMsRef = useRef<number | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [confirmState, setConfirmState] = useState<{
     action: "clear_data" | "clear_data_restart";
@@ -255,6 +258,8 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   const programmaticScrollUntilRef = useRef<number>(0);
   /** 标记用户最近是否主动触发了上滚/拖动滚动条/按键滚屏意图 */
   const userScrollIntentRef = useRef<boolean>(false);
+  /** 程序跳转或键盘导航主动关闭 autoScroll 后抑制回底自动重新吸底，直到用户主动滚轮/点击/回底 */
+  const suppressAutoScrollReengageRef = useRef<boolean>(false);
   /** 上一次发出时间轴锚点广播的时间戳，用于 80ms 节流 */
   const lastSyncEmitRef = useRef<number>(0);
   /** 活跃列宽拖拽监听器清理函数（组件卸载时自动释放） */
@@ -285,14 +290,18 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     if (pending.reset) {
       anchorIdxRef.current = null;
       activeIdxRef.current = null;
+      anchorTimestampMsRef.current = null;
+      activeTimestampMsRef.current = null;
       setSelAnchor(null);
       setSelEnd(null);
     } else if (pending.evict > 0) {
       const evict = pending.evict;
-      anchorIdxRef.current =
+      const nextAnchor =
         anchorIdxRef.current !== null && anchorIdxRef.current >= evict
           ? anchorIdxRef.current - evict
           : null;
+      if (nextAnchor === null) anchorTimestampMsRef.current = null;
+      anchorIdxRef.current = nextAnchor;
       activeIdxRef.current =
         activeIdxRef.current !== null && activeIdxRef.current >= evict
           ? activeIdxRef.current - evict
@@ -429,8 +438,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     // 跳转后 300ms 内抑制时间轴锚点广播，避免多窗格之间产生回弹循环
     suppressSyncUntilRef.current = Date.now() + 300;
     if (scrollToIndexRequest.alignEnd) {
+      suppressAutoScrollReengageRef.current = false;
       virtualizer.scrollToIndex(clamped, { align: "end" });
     } else {
+      suppressAutoScrollReengageRef.current = true;
       onAutoScrollChange(false);
       virtualizer.scrollToIndex(clamped, { align: "center" });
     }
@@ -562,11 +573,25 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     const startRow = getRow(selectedRange.start);
     const endRow = getRow(selectedRange.end);
     const count = selectedRange.end - selectedRange.start + 1;
-    let deltaMs = 0;
-    if (count >= 2 && startRow && endRow) {
-      const t1 = startRow.entry.timestampSec * 1000 + startRow.entry.timestampNanos / 1_000_000;
-      const t2 = endRow.entry.timestampSec * 1000 + endRow.entry.timestampNanos / 1_000_000;
-      deltaMs = Math.abs(t2 - t1);
+    let deltaMs: number | null = 0;
+    if (count >= 2) {
+      const startMs =
+        startRow
+          ? startRow.entry.timestampSec * 1000 + startRow.entry.timestampNanos / 1_000_000
+          : selAnchor === selectedRange.start
+            ? anchorTimestampMsRef.current
+            : selEnd === selectedRange.start
+              ? activeTimestampMsRef.current
+              : null;
+      const endMs =
+        endRow
+          ? endRow.entry.timestampSec * 1000 + endRow.entry.timestampNanos / 1_000_000
+          : selAnchor === selectedRange.end
+            ? anchorTimestampMsRef.current
+            : selEnd === selectedRange.end
+              ? activeTimestampMsRef.current
+              : null;
+      deltaMs = startMs !== null && endMs !== null ? Math.abs(endMs - startMs) : null;
     }
     onSelectionChange(anchorRow?.entry ?? startRow?.entry ?? null, { count, deltaMs });
   }, [selectedRange, selAnchor, selEnd, evalVersion, renderTick, getRow, onSelectionChange]);
@@ -612,19 +637,28 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         0,
         Math.min(filteredCount - 1, cur + (e.key === "ArrowDown" ? 1 : -1))
       );
+      const nextRow = getRow(next);
+      const nextTs = nextRow
+        ? nextRow.entry.timestampSec * 1000 + nextRow.entry.timestampNanos / 1_000_000
+        : null;
       if (e.shiftKey) {
         if (anchor === null) {
           anchorIdxRef.current = next;
+          anchorTimestampMsRef.current = nextTs;
           setSelAnchor(next);
         }
         activeIdxRef.current = next;
+        activeTimestampMsRef.current = nextTs;
         setSelEnd(next);
       } else {
         anchorIdxRef.current = next;
         activeIdxRef.current = next;
+        anchorTimestampMsRef.current = nextTs;
+        activeTimestampMsRef.current = nextTs;
         setSelAnchor(next);
         setSelEnd(next);
       }
+      suppressAutoScrollReengageRef.current = true;
       onAutoScrollChange(false);
       virtualizer.scrollToIndex(next, { align: "auto" });
     }
@@ -647,7 +681,13 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       } else {
         el.scrollTop = el.scrollHeight;
       }
-    } else if (nearBottom && !autoScroll && !isPaused && filteredCount > 0) {
+    } else if (
+      nearBottom &&
+      !autoScroll &&
+      !isPaused &&
+      !suppressAutoScrollReengageRef.current &&
+      filteredCount > 0
+    ) {
       userScrollIntentRef.current = false;
       onAutoScrollChange(true);
     }
@@ -981,12 +1021,15 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           onScroll={handleScroll}
           onWheel={(e) => {
             if (e.deltaY < 0) userScrollIntentRef.current = true;
+            else if (e.deltaY > 0) suppressAutoScrollReengageRef.current = false;
           }}
           onPointerDown={() => {
             userScrollIntentRef.current = true;
+            suppressAutoScrollReengageRef.current = false;
           }}
           onTouchStart={() => {
             userScrollIntentRef.current = true;
+            suppressAutoScrollReengageRef.current = false;
           }}
         >
           {filteredCount === 0 ? (
@@ -1228,12 +1271,17 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                       if (onOpenDetail) onOpenDetail(entry);
                     }}
                     onClick={(e) => {
+                      const entryMs =
+                        entry.timestampSec * 1000 + entry.timestampNanos / 1_000_000;
                       if (e.shiftKey && anchorIdxRef.current !== null) {
                         activeIdxRef.current = vItem.index;
+                        activeTimestampMsRef.current = entryMs;
                         setSelEnd(vItem.index);
                       } else {
                         anchorIdxRef.current = vItem.index;
                         activeIdxRef.current = vItem.index;
+                        anchorTimestampMsRef.current = entryMs;
+                        activeTimestampMsRef.current = entryMs;
                         setSelAnchor(vItem.index);
                         setSelEnd(vItem.index);
                       }
@@ -1352,6 +1400,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
             className={`scroll-to-bottom-pill ${unreadCount > 0 ? "has-unread" : ""}`}
             title={t.scrollToEnd}
             onClick={() => {
+              suppressAutoScrollReengageRef.current = false;
               if (onJumpToLatest) {
                 onJumpToLatest();
               } else {

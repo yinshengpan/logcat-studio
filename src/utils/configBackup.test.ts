@@ -265,4 +265,44 @@ describe("sanitizeImportedConfig", () => {
       closeToTray: true,
     });
   });
+
+  it("forwards isMac to keymap reserved-shortcut validation and normalizes bgColor strictly", () => {
+    const macImport = sanitizeImportedConfig(
+      {
+        settings: {
+          keymap: {
+            newTab: "Mod+H",
+            closePaneOrTab: "Alt+F4",
+          },
+        },
+        highlightRules: [
+          { id: "h1", kind: "tag", pattern: "Short", enabled: true, bgColor: "#abc" },
+          { id: "h2", kind: "tag", pattern: "Full", enabled: true, bgColor: "#1a2B3c" },
+          { id: "h3", kind: "tag", pattern: "Alpha8", enabled: true, bgColor: "#11223344" },
+        ],
+      },
+      true
+    );
+    expect(macImport.settings?.keymap?.newTab).toBeUndefined();
+    expect(macImport.settings?.keymap?.closePaneOrTab).toBe("Alt+F4");
+    expect(macImport.highlightRules?.map((r) => r.bgColor)).toEqual([
+      "#aabbcc",
+      "#1a2b3c",
+      "#3b82f6",
+    ]);
+
+    const winImport = sanitizeImportedConfig(
+      {
+        settings: {
+          keymap: {
+            newTab: "Mod+H",
+            closePaneOrTab: "Alt+F4",
+          },
+        },
+      },
+      false
+    );
+    expect(winImport.settings?.keymap?.newTab).toBe("Mod+H");
+    expect(winImport.settings?.keymap?.closePaneOrTab).toBeUndefined();
+  });
 });

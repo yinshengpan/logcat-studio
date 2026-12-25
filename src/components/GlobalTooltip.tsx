@@ -109,24 +109,22 @@ export const GlobalTooltip: React.FC = () => {
   useEffect(() => {
     let activeTarget: HTMLElement | null = null;
     let showTimer: number | null = null;
+    let aliveTimer: number | null = null;
     let lastHiddenAt = 0;
-
-    const observer = new MutationObserver(() => {
-      if (activeTarget && !document.body.contains(activeTarget)) {
-        hide();
-      }
-    });
 
     const clearTimer = () => {
       if (showTimer !== null) {
         window.clearTimeout(showTimer);
         showTimer = null;
       }
+      if (aliveTimer !== null) {
+        window.clearInterval(aliveTimer);
+        aliveTimer = null;
+      }
     };
 
     const hide = () => {
       clearTimer();
-      observer.disconnect();
       restoreNativeTitle(activeTarget);
       if (activeTarget) {
         lastHiddenAt = Date.now();
@@ -147,7 +145,6 @@ export const GlobalTooltip: React.FC = () => {
       clearTimer();
       restoreNativeTitle(activeTarget);
       activeTarget = target;
-      observer.observe(document.body, { childList: true, subtree: true });
 
       const text = suppressNativeTitle(target);
       if (!text) {
@@ -162,7 +159,10 @@ export const GlobalTooltip: React.FC = () => {
 
       showTimer = window.setTimeout(() => {
         showTimer = null;
-        if (!activeTarget || !document.body.contains(activeTarget)) return;
+        if (!activeTarget || !activeTarget.isConnected) {
+          hide();
+          return;
+        }
         const latestText = suppressNativeTitle(activeTarget);
         if (!latestText) return;
         setTip({
@@ -170,6 +170,14 @@ export const GlobalTooltip: React.FC = () => {
           rect: activeTarget.getBoundingClientRect(),
           preferRight,
         });
+        // 仅在 Tooltip 显示期间轻量轮询挂载状态，避免高频日志流触发全局 MutationObserver
+        if (aliveTimer === null) {
+          aliveTimer = window.setInterval(() => {
+            if (!activeTarget || !activeTarget.isConnected) {
+              hide();
+            }
+          }, 500);
+        }
       }, delay);
     };
 
@@ -196,7 +204,6 @@ export const GlobalTooltip: React.FC = () => {
 
     return () => {
       clearTimer();
-      observer.disconnect();
       restoreNativeTitle(activeTarget);
       document.removeEventListener("pointerover", onPointerOver, true);
       document.removeEventListener("pointerout", onPointerOut, true);

@@ -113,7 +113,8 @@ export const XlogDecodeApp: React.FC = () => {
   const [appMenuIdx, setAppMenuIdx] = useState(0);
   const [appMenuRect, setAppMenuRect] = useState<{
     left: number;
-    top: number;
+    top?: number;
+    bottom?: number;
     width: number;
     openUpward: boolean;
   } | null>(null);
@@ -315,13 +316,21 @@ export const XlogDecodeApp: React.FC = () => {
     const estHeight = Math.min(240, appOptions.length * 32 + 48);
     const spaceBelow = window.innerHeight - rect.bottom - 10;
     const openUpward = spaceBelow < estHeight && rect.top > spaceBelow;
-    const top = openUpward ? Math.max(8, rect.top - estHeight - 4) : rect.bottom + 4;
-    setAppMenuRect({
-      left: rect.left,
-      top,
-      width: rect.width,
-      openUpward,
-    });
+    setAppMenuRect(
+      openUpward
+        ? {
+            left: rect.left,
+            bottom: Math.max(8, window.innerHeight - rect.top + 4),
+            width: rect.width,
+            openUpward,
+          }
+        : {
+            left: rect.left,
+            top: Math.max(8, rect.bottom + 4),
+            width: rect.width,
+            openUpward,
+          }
+    );
   }, [appOptions.length]);
 
   useLayoutEffect(() => {
@@ -560,6 +569,15 @@ export const XlogDecodeApp: React.FC = () => {
       }
       if (appMenuOpen && appOptions.length > 0) {
         if (e.key === "Tab") {
+          const target = e.target as Node | null;
+          if (!e.shiftKey && target === appTriggerRef.current) {
+            const manageBtn = appDropdownRef.current?.querySelector<HTMLElement>("button");
+            if (manageBtn) {
+              e.preventDefault();
+              manageBtn.focus();
+              return;
+            }
+          }
           setAppMenuOpen(false);
           return;
         }
@@ -926,6 +944,7 @@ export const XlogDecodeApp: React.FC = () => {
                     style={{
                       left: appMenuRect.left,
                       top: appMenuRect.top,
+                      bottom: appMenuRect.bottom,
                       width: appMenuRect.width,
                     }}
                     onMouseDown={(e) => e.stopPropagation()}

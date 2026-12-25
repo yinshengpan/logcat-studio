@@ -481,36 +481,37 @@ export const AdbToolsApp: React.FC = () => {
         </main>
       ) : (
         <>
-          {activeTab === "apps" && (
+          <div style={{ display: activeTab === "apps" ? "contents" : "none" }}>
             <AdbAppsSection
               t={t}
               preferZh={resolvedLang === "zh"}
               serial={selectedSerial}
               aliases={prefs.aliases}
+              isActive={activeTab === "apps"}
               droppedApk={pendingDroppedApk}
               onConsumeDroppedApk={handleConsumeDroppedApk}
               onPackageCountChange={setPkgCount}
               onFeedback={handleFeedback}
               onFilterPackage={handleFilterPackage}
             />
-          )}
-          {activeTab === "device" && (
+          </div>
+          <div style={{ display: activeTab === "device" ? "contents" : "none" }}>
             <AdbDeviceSection
               t={t}
               serial={selectedSerial}
               onOverviewChange={handleOverviewChange}
               onFeedback={handleFeedback}
             />
-          )}
-          {activeTab === "actions" && (
+          </div>
+          <div style={{ display: activeTab === "actions" ? "contents" : "none" }}>
             <AdbActionsSection
               t={t}
               serial={selectedSerial}
               onFeedback={handleFeedback}
               onFilterPackage={handleFilterPackage}
             />
-          )}
-          {activeTab === "bugreport" && (
+          </div>
+          <div style={{ display: activeTab === "bugreport" ? "contents" : "none" }}>
             <AdbBugreportSection
               t={t}
               serial={selectedSerial}
@@ -520,7 +521,7 @@ export const AdbToolsApp: React.FC = () => {
               history={bugreportHistory}
               onFeedback={handleFeedback}
             />
-          )}
+          </div>
         </>
       )}
     </ToolWindowShell>
