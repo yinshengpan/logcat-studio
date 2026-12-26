@@ -14,6 +14,11 @@ on:
       - published
       - edited
       - deleted
+  workflow_run:
+    workflows:
+      - "Manual Build & Release"
+    types:
+      - completed
   workflow_dispatch:
 
 permissions:
@@ -27,6 +32,7 @@ concurrency:
 
 jobs:
   build:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

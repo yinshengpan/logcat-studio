@@ -242,7 +242,7 @@ bash scripts/package-linux.sh --portable                 # Also archive portable
 #### GitHub Actions workflows
 
 - **Manual build & release** ([`.github/workflows/build.yml`](.github/workflows/build.yml), `workflow_dispatch` only): open **Actions → Manual Build & Release → Run workflow** and select `build_dmg` / `build_exe` / `build_portable` / `build_msi` / `build_deb` / `build_appimage` / `build_linux_portable` / `draft_release`. The `prepare` job verifies version alignment across all 4 manifests and finds or creates the `v<version>` Release; each asset type keeps only the latest file (older same-type files are replaced before upload).
-- **Website auto-deploy** ([`.github/workflows/deploy-site.yml`](.github/workflows/deploy-site.yml)): automatically generates the latest Release manifest and deploys `website/` to GitHub Pages (`https://logcat.pc.ci`) on pushes to `main` touching site files or on Release updates.
+- **Website auto-deploy** ([`.github/workflows/deploy-site.yml`](.github/workflows/deploy-site.yml)): automatically refreshes `release-manifest.json` and deploys `website/` to GitHub Pages (`https://logcat.pc.ci`) on pushes to `main` touching site files, successful `Manual Build & Release` runs (`workflow_run`), manual Release updates, or `workflow_dispatch`.
 
 #### Pre-release checklist
 

@@ -242,7 +242,7 @@ bash scripts/package-linux.sh --portable                 # 额外产出含 porta
 #### GitHub Actions 工作流
 
 - **手动打包与发布**（[`.github/workflows/build.yml`](.github/workflows/build.yml)，仅 `workflow_dispatch` 触发）：在 **Actions → Manual Build & Release → Run workflow** 按需勾选 `build_dmg` / `build_exe` / `build_portable` / `build_msi` / `build_deb` / `build_appimage` / `build_linux_portable` / `draft_release`。`prepare` 任务会校验四端版本一致性并定位或创建 `v<version>` Release；同类型产物仅保留最新一份（上传前自动替换旧文件）。
-- **官网自动部署**（[`.github/workflows/deploy-site.yml`](.github/workflows/deploy-site.yml)）：推送 `website/` 等相关改动到 `main`、或 Release 更新时自动抓取最新产物清单并部署至 GitHub Pages（`https://logcat.pc.ci`）。
+- **官网自动部署**（[`.github/workflows/deploy-site.yml`](.github/workflows/deploy-site.yml)）：推送 `website/` 等相关改动到 `main`、`Manual Build & Release` 运行成功（`workflow_run`）、手动更新 Release 或手动触发 `workflow_dispatch` 时，自动抓取最新产物清单（`release-manifest.json`）并部署至 GitHub Pages（`https://logcat.pc.ci`）。
 
 #### 发版前检查
 
