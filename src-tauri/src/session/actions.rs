@@ -94,6 +94,32 @@ pub(super) fn parse_runtime_permissions(dump: &str, granted: bool) -> Vec<String
     out
 }
 
+/// 批量权限脚本成功输出标记，供脚本构造与结果统计复用。
+const PERM_OK_MARKER: &str = "__PERM_OK__";
+
+/// 构造单次 `adb shell` 批量授予/撤销运行时权限的脚本。
+/// 调用前 `pkg` 与每项 `perm` 均已通过 `is_valid_package_name`（仅含 `[A-Za-z0-9_.]`），无注入风险。
+/// 末尾追加 `; true` 保证单条系统锁定权限失败不会导致 `adb shell` 返回非零而丢弃整批成功计数。
+fn build_batch_permission_script(verb: &str, pkg: &str, perms: &[String]) -> String {
+    if perms.is_empty() {
+        return String::new();
+    }
+    let body = perms
+        .iter()
+        .map(|perm| format!("pm {verb} {pkg} {perm} >/dev/null 2>&1 && echo {PERM_OK_MARKER}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!("{body}; true")
+}
+
+/// 统计批量权限脚本输出中成功执行的条目数。
+fn count_batch_permission_ok(output: &str) -> usize {
+    output
+        .lines()
+        .filter(|line| line.trim() == PERM_OK_MARKER)
+        .count()
+}
+
 /// 对设备上的目标应用执行调试操作（强停、重启、清数据、批量授权/撤销权限）。
 ///
 /// - `serial`: 目标 ADB 设备序列号。
@@ -166,12 +192,18 @@ pub async fn process_debug_action(
                 .collect();
             let verb = if grant { "grant" } else { "revoke" };
             let mut changed = 0usize;
-            for perm in &perms {
-                if run_adb_capture(&adb, &["-s", &serial, "shell", "pm", verb, pkg, perm])
+            if !perms.is_empty() {
+                for chunk in perms.chunks(20) {
+                    let script = build_batch_permission_script(verb, pkg, chunk);
+                    if let Ok(out) = run_adb_capture_timeout(
+                        &adb,
+                        &["-s", &serial, "shell", &script],
+                        Duration::from_secs(20),
+                    )
                     .await
-                    .is_ok()
-                {
-                    changed += 1;
+                    {
+                        changed += count_batch_permission_ok(&out);
+                    }
                 }
             }
             if action == "revoke_permissions_restart" {
@@ -181,5 +213,32 @@ pub async fn process_debug_action(
             Ok(changed.to_string())
         }
         _ => Err(format!("Unsupported process action: {action}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_and_counts_batch_permission_script() {
+        let perms = vec![
+            "android.permission.CAMERA".to_string(),
+            "android.permission.RECORD_AUDIO".to_string(),
+        ];
+        let script = build_batch_permission_script("grant", "com.demo.app", &perms);
+        assert_eq!(
+            script,
+            "pm grant com.demo.app android.permission.CAMERA >/dev/null 2>&1 && echo __PERM_OK__; pm grant com.demo.app android.permission.RECORD_AUDIO >/dev/null 2>&1 && echo __PERM_OK__; true"
+        );
+        assert_eq!(
+            build_batch_permission_script("grant", "com.demo.app", &[]),
+            ""
+        );
+        assert_eq!(
+            count_batch_permission_ok("__PERM_OK__\nwarn\n __PERM_OK__ \n"),
+            2
+        );
+        assert_eq!(count_batch_permission_ok(""), 0);
     }
 }

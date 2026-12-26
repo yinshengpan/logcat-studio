@@ -35,7 +35,7 @@ export function adbGetAppLabels(
   });
 }
 
-/** 查询指定已安装应用的版本、SDK、应用名称及系统应用标记 */
+/** 查询指定已安装应用的版本、SDK、应用名称、系统应用、可调试（`isDebuggable`）及安装来源（`installer`）信息 */
 export function adbGetPackageInfo(
   serial: string,
   packageName: string,
@@ -55,6 +55,7 @@ export function adbInstallApk(params: {
   replace: boolean;
   allowDowngrade: boolean;
   grantPermissions: boolean;
+  allowTestOnly?: boolean;
 }): Promise<string> {
   return invoke<string>("adb_install_apk", params);
 }

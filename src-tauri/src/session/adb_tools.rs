@@ -23,6 +23,8 @@ echo __POINTER__=$(settings get system pointer_location);\
 echo __STAY__=$(settings get global stay_on_while_plugged_in);\
 echo __ANIM__=$(settings get global animator_duration_scale);\
 echo __PROXY__=$(settings get global http_proxy);\
+echo __FONTSCALE__=$(settings get system font_scale);\
+echo __NIGHT__=$(cmd uimode night 2>/dev/null);\
 echo __WMSIZE__; wm size 2>/dev/null;\
 echo __WMDENS__; wm density 2>/dev/null;\
 echo __BATT__; dumpsys battery 2>/dev/null;\
@@ -200,6 +202,48 @@ pub(super) fn parse_pm_list_packages_with_paths(raw: &str) -> Vec<(String, Strin
     out
 }
 
+/// 解析 `cmd uimode night` 输出为 `"yes"` / `"no"` / `"auto"`，无法识别时返回空串。
+/// 仅匹配冒号后的精确枚举值，避免将 `"unknown"` / `"not supported"` 等报错中的 `"no"` 子串误判为浅色模式。
+pub(super) fn parse_night_mode(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return String::new();
+    }
+    let val = lower
+        .rsplit_once(':')
+        .map(|(_, v)| v.trim())
+        .unwrap_or(lower.as_str());
+    match val {
+        "yes" | "no" | "auto" => val.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// 探测宿主机当前活跃局域网 IPv4（通过 UDP `connect` 纯本地内核路由查找，不发送任何数据包）。
+fn detect_host_lan_ip(device_ip: &str) -> Option<String> {
+    let mut targets: Vec<std::net::Ipv4Addr> = Vec::with_capacity(3);
+    if let Ok(ip) = device_ip.trim().parse::<std::net::Ipv4Addr>() {
+        targets.push(ip);
+    }
+    targets.push(std::net::Ipv4Addr::new(1, 1, 1, 1));
+    targets.push(std::net::Ipv4Addr::new(192, 168, 1, 1));
+
+    for target in targets {
+        let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") else {
+            return None;
+        };
+        if socket.connect((target, 80)).is_ok()
+            && let Ok(std::net::SocketAddr::V4(addr)) = socket.local_addr()
+        {
+            let ip = *addr.ip();
+            if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() {
+                return Some(ip.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// 解析 `dumpsys package <pkg>` 输出为 [`AdbPackageInfo`]。
 pub(super) fn parse_package_info(package_name: &str, dump: &str, app_name: &str) -> AdbPackageInfo {
     let mut version_name = String::new();
@@ -207,6 +251,8 @@ pub(super) fn parse_package_info(package_name: &str, dump: &str, app_name: &str)
     let mut target_sdk = String::new();
     let mut min_sdk = String::new();
     let mut is_system = false;
+    let mut is_debuggable = false;
+    let mut installer = String::new();
 
     for line in dump.lines() {
         let trimmed = line.trim();
@@ -244,13 +290,25 @@ pub(super) fn parse_package_info(package_name: &str, dump: &str, app_name: &str)
         {
             min_sdk = v.trim().to_string();
         }
-        if (trimmed.starts_with("flags=[") || trimmed.starts_with("pkgFlags=["))
-            && trimmed
-                .split_once('[')
-                .and_then(|(_, rest)| rest.split_once(']'))
-                .is_some_and(|(inner, _)| inner.split_whitespace().any(|t| t == "SYSTEM"))
+        if installer.is_empty()
+            && let Some(v) = trimmed.strip_prefix("installerPackageName=")
         {
-            is_system = true;
+            let clean = v.trim();
+            if !clean.is_empty() && clean != "null" {
+                installer = clean.to_string();
+            }
+        }
+        if (trimmed.starts_with("flags=[") || trimmed.starts_with("pkgFlags=["))
+            && let Some((_, rest)) = trimmed.split_once('[')
+            && let Some((inner, _)) = rest.split_once(']')
+        {
+            for tok in inner.split_whitespace() {
+                if tok == "SYSTEM" {
+                    is_system = true;
+                } else if tok == "DEBUGGABLE" {
+                    is_debuggable = true;
+                }
+            }
         }
     }
 
@@ -262,6 +320,8 @@ pub(super) fn parse_package_info(package_name: &str, dump: &str, app_name: &str)
         min_sdk,
         app_name: app_name.to_string(),
         is_system,
+        is_debuggable,
+        installer,
     }
 }
 
@@ -352,6 +412,9 @@ pub(super) fn parse_device_overview(raw: &str) -> AdbDeviceOverview {
         stay_awake: false,
         animator_scale: "1".to_string(),
         http_proxy: String::new(),
+        night_mode: String::new(),
+        font_scale: "1".to_string(),
+        host_lan_ip: String::new(),
     };
 
     let mut section = "";
@@ -432,6 +495,15 @@ pub(super) fn parse_device_overview(raw: &str) -> AdbDeviceOverview {
                 } else {
                     pv.to_string()
                 };
+            } else if let Some(v) = trimmed.strip_prefix("__FONTSCALE__=") {
+                let fv = v.trim();
+                overview.font_scale = if fv.is_empty() || fv == "null" {
+                    "1".to_string()
+                } else {
+                    fv.to_string()
+                };
+            } else if let Some(v) = trimmed.strip_prefix("__NIGHT__=") {
+                overview.night_mode = parse_night_mode(v);
             }
             continue;
         }
@@ -906,7 +978,7 @@ pub async fn adb_get_package_info(
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
     let cmd = format!(
-        "dumpsys package {} | grep -E 'versionName=|versionCode=|minSdk=|targetSdk=|flags=\\[|pkgFlags=\\[' || true",
+        "dumpsys package {} | grep -E 'versionName=|versionCode=|minSdk=|targetSdk=|installerPackageName=|flags=\\[|pkgFlags=\\[' || true",
         shell_single_quote(&package_name)
     );
     let dump = run_adb_capture_timeout(
@@ -941,7 +1013,7 @@ pub async fn adb_get_package_info(
     Ok(parse_package_info(&package_name, &dump, &cached_app_name))
 }
 
-/// 安装本地 APK 到指定设备，支持 `-r` 覆盖、`-d` 降级与 `-g` 自动授权。
+/// 安装本地 APK 到指定设备，支持 `-r` 覆盖、`-d` 降级、`-t` testOnly 与 `-g` 自动授权。
 #[tauri::command]
 pub async fn adb_install_apk(
     state: tauri::State<'_, AppState>,
@@ -950,6 +1022,7 @@ pub async fn adb_install_apk(
     replace: bool,
     allow_downgrade: bool,
     grant_permissions: bool,
+    allow_test_only: Option<bool>,
 ) -> Result<String, String> {
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
@@ -990,6 +1063,9 @@ pub async fn adb_install_apk(
     }
     if grant_permissions {
         args.push("-g");
+    }
+    if allow_test_only.unwrap_or(false) {
+        args.push("-t");
     }
     args.push(&trimmed);
 
@@ -1167,7 +1243,9 @@ pub async fn adb_get_device_overview(
         Duration::from_secs(12),
     )
     .await?;
-    Ok(parse_device_overview(&out))
+    let mut overview = parse_device_overview(&out);
+    overview.host_lan_ip = detect_host_lan_ip(&overview.ip_address).unwrap_or_default();
+    Ok(overview)
 }
 
 /// 设置设备上的高频开发者开关或全局 HTTP 代理（仅接受白名单键与值）。
@@ -1383,6 +1461,41 @@ pub async fn adb_set_dev_toggle(
                 .await?;
                 Ok(())
             }
+        }
+        "night_mode" => {
+            let v = match value.as_str() {
+                "yes" | "no" | "auto" => value.as_str(),
+                _ => return Err(format!("Unsupported night mode: {value}")),
+            };
+            run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "shell", "cmd", "uimode", "night", v],
+                Duration::from_secs(10),
+            )
+            .await?;
+            Ok(())
+        }
+        "font_scale" => {
+            let v = match value.as_str() {
+                "0.85" | "1" | "1.0" | "1.15" | "1.3" => value.as_str(),
+                _ => return Err(format!("Unsupported font scale: {value}")),
+            };
+            run_adb_capture_timeout(
+                &adb,
+                &[
+                    "-s",
+                    &serial,
+                    "shell",
+                    "settings",
+                    "put",
+                    "system",
+                    "font_scale",
+                    v,
+                ],
+                Duration::from_secs(10),
+            )
+            .await?;
+            Ok(())
         }
         _ => Err(format!("Unsupported toggle: {toggle}")),
     }
@@ -1746,7 +1859,8 @@ Packages:
   Package [com.demo.app] (abc123):
     versionCode=120 minSdk=26 targetSdk=34
     versionName=2.4.1
-    flags=[SYSTEM]
+    installerPackageName=com.android.vending
+    flags=[SYSTEM DEBUGGABLE]
 ";
         let pm_path = "\
 package:/data/app/~~xyz/com.demo.app/split_config.arm64_v8a.apk
@@ -1759,6 +1873,8 @@ package:/data/app/~~xyz/com.demo.app/base.apk
         assert_eq!(info.target_sdk, "34");
         assert_eq!(info.app_name, "Demo App");
         assert!(info.is_system);
+        assert!(info.is_debuggable);
+        assert_eq!(info.installer, "com.android.vending");
         assert_eq!(
             pick_base_apk_path(pm_path).as_deref(),
             Some("/data/app/~~xyz/com.demo.app/base.apk")
@@ -1807,6 +1923,8 @@ __POINTER__=0
 __STAY__=7
 __ANIM__=0.5
 __PROXY__=192.168.1.10:8888
+__FONTSCALE__=1.15
+__NIGHT__=Night mode: yes
 __WMSIZE__
 Physical size: 1080x2400
 Override size: 720x1600
@@ -1839,6 +1957,14 @@ __IP__
         assert!(ov.stay_awake);
         assert_eq!(ov.animator_scale, "0.5");
         assert_eq!(ov.http_proxy, "192.168.1.10:8888");
+        assert_eq!(ov.font_scale, "1.15");
+        assert_eq!(ov.night_mode, "yes");
+        assert_eq!(parse_night_mode("Night mode: auto"), "auto");
+        assert_eq!(parse_night_mode("Night mode: no"), "no");
+        assert_eq!(parse_night_mode("Night mode: unknown"), "");
+        assert_eq!(parse_night_mode("No shell command implementation"), "");
+        assert_eq!(parse_night_mode("not supported"), "");
+        assert_eq!(parse_night_mode(""), "");
         assert_eq!(ov.storage_summary, "42 GB / 110 GB (68 GB free)");
 
         // Android toybox `df -kP`（1024-blocks）与 `df -hP`（512-blocks）均应正确换算为 MB/GB

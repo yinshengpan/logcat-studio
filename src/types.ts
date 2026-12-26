@@ -521,6 +521,8 @@ export interface AdbPackageInfo {
   minSdk: string;
   appName: string;
   isSystem: boolean;
+  isDebuggable: boolean;
+  installer: string;
 }
 
 /** ADB 工具箱 - 设备运行概览与高频开发者开关快照 */
@@ -544,6 +546,9 @@ export interface AdbDeviceOverview {
   stayAwake: boolean;
   animatorScale: string;
   httpProxy: string;
+  nightMode: string;
+  fontScale: string;
+  hostLanIp: string;
 }
 
 /** ADB 工具箱 - 当前顶层前台 Activity */
@@ -561,7 +566,9 @@ export type AdbDevToggleKind =
   | "overdraw"
   | "stay_awake"
   | "animator_scale"
-  | "http_proxy";
+  | "http_proxy"
+  | "night_mode"
+  | "font_scale";
 
 /** ADB 工具箱 - 支持的快捷动作类型 */
 export type AdbQuickActionKind =

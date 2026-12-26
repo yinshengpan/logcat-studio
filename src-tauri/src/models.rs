@@ -350,6 +350,10 @@ pub struct AdbPackageInfo {
     pub app_name: String,
     /// 是否为系统应用
     pub is_system: bool,
+    /// 是否包含 DEBUGGABLE 标记（决定能否 `run-as` 浏览沙盒）
+    pub is_debuggable: bool,
+    /// 安装来源包名（如 `com.android.vending`，未知时为空）
+    pub installer: String,
 }
 
 /// ADB 工具箱返回的设备运行概览与高频开发者开关快照。
@@ -394,6 +398,12 @@ pub struct AdbDeviceOverview {
     pub animator_scale: String,
     /// 当前全局 HTTP 代理（如 `192.168.1.5:8888`，无代理为空字符串）
     pub http_proxy: String,
+    /// 深色模式状态（`"yes"` / `"no"` / `"auto"` / `""`）
+    pub night_mode: String,
+    /// 系统字体缩放倍率（如 `"1.0"`、`"1.15"`）
+    pub font_scale: String,
+    /// 宿主机活跃局域网 IPv4（供 HTTP 代理一键填充，未探测到时为空）
+    pub host_lan_ip: String,
 }
 
 /// ADB 工具箱返回的当前顶层前台 Activity 信息。
