@@ -4,7 +4,9 @@
 import { describe, expect, it } from "vitest";
 import {
   buildDiagnosticsBundle,
+  getClientDiagnosticErrors,
   maskDeviceSerial,
+  recordClientDiagnosticError,
   redactSensitiveText,
 } from "./diagnostics";
 
@@ -38,6 +40,13 @@ describe("diagnostics redaction", () => {
     expect(maskDeviceSerial("emulator-5554")).toBe("emulator-****");
     expect(maskDeviceSerial("192.168.1.10:5555")).toBe("<wifi-device>");
     expect(maskDeviceSerial("R5CT1234XYZ")).toBe("R5***YZ");
+  });
+
+  it("timestamps and redacts recorded client diagnostic errors", () => {
+    recordClientDiagnosticError("frontend", "boom at /Users/alice/app.tsx");
+    const errs = getClientDiagnosticErrors();
+    const last = errs[errs.length - 1] ?? "";
+    expect(last).toMatch(/^\d{4}-\d{2}-\d{2}T.*\[frontend\] boom at \/Users\/<user>\/app\.tsx$/);
   });
 
   it("omits sensitive paths and redacts backend fields in diagnostics bundle", () => {

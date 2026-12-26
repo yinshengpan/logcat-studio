@@ -775,18 +775,22 @@ impl DeviceToolsState {
         }
     }
 
-    /// 追加一条脱敏截断后的错误摘要至有界缓冲（最多保留 64 条）。
+    /// 追加一条带 UTC 时间戳的脱敏截断错误摘要至有界缓冲（最多保留 64 条）。
     pub fn record_diagnostic_error(&self, msg: &str) {
         const MAX_ERRORS: usize = 64;
         let sanitized = tools::redact_diagnostic_text(msg);
         if sanitized.is_empty() {
             return;
         }
+        let stamped = format!(
+            "{} {sanitized}",
+            chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ")
+        );
         let mut guard = self.recent_errors.lock().unwrap_or_else(|e| e.into_inner());
         if guard.len() >= MAX_ERRORS {
             guard.pop_front();
         }
-        guard.push_back(sanitized);
+        guard.push_back(stamped);
     }
 }
 

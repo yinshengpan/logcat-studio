@@ -299,6 +299,7 @@ export const I18N = {
     timelineSyncLargeOffset: (offset: string) => `Synced · large gap (${offset})`,
     colDeltaTime: "+Δt",
     showDeltaTimeLabel: "Show elapsed delta column (+Δt)",
+    deltaFromFoldGroupTip: "Measured from the first (representative) line of the previous folded group",
     ctxSetDeltaBase: "Set as Elapsed Time Base Row",
     ctxClearDeltaBase: "Clear Elapsed Time Base Row",
     deltaBaseActive: (ts: string) => `Δt base: ${ts}`,
@@ -890,6 +891,8 @@ export const I18N = {
     bookmarkTimelineExported: (count: number) => `Exported ${count} bookmarked timeline entries`,
     bookmarksHiddenNotice: (hidden: number, total: number) =>
       `${hidden} of ${total} bookmark(s) hidden by current filter`,
+    bookmarksTruncatedNotice: (shown: number, total: number) =>
+      `Showing first ${shown} of ${total} visible bookmarks`,
     bookmarkRemoveTip: "Remove bookmark",
     bookmarkJumpTip: "Jump to bookmark",
     bookmarkBtnHiddenTip: (visible: number, total: number) =>
@@ -1264,6 +1267,7 @@ export const I18N = {
     timelineSyncLargeOffset: (offset: string) => `已对齐 · 偏差较大（${offset}）`,
     colDeltaTime: "+Δt",
     showDeltaTimeLabel: "显示行级耗时差（+Δt）列",
+    deltaFromFoldGroupTip: "相对于上一折叠组代表行（首行）的时间差",
     ctxSetDeltaBase: "设为耗时基准行",
     ctxClearDeltaBase: "清除耗时基准行",
     deltaBaseActive: (ts: string) => `Δt 基准行：${ts}`,
@@ -1852,6 +1856,8 @@ export const I18N = {
     bookmarkTimelineExported: (count: number) => `已导出 ${count} 条书签排障时间线`,
     bookmarksHiddenNotice: (hidden: number, total: number) =>
       `当前过滤条件下有 ${hidden}/${total} 条书签被隐藏`,
+    bookmarksTruncatedNotice: (shown: number, total: number) =>
+      `仅展示前 ${shown} / ${total} 条可见书签`,
     bookmarkRemoveTip: "移除书签",
     bookmarkJumpTip: "跳转到书签",
     bookmarkBtnHiddenTip: (visible: number, total: number) =>

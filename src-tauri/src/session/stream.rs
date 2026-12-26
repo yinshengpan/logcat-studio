@@ -734,6 +734,12 @@ pub(super) fn emit_stream_status(
     message: Option<String>,
     attempt: u32,
 ) {
+    if (state == "error" || state == "reconnecting")
+        && let Some(msg) = message.as_deref()
+        && let Some(tools) = app.try_state::<Arc<DeviceToolsState>>()
+    {
+        tools.record_diagnostic_error(&format!("stream[{state}#{attempt}]: {msg}"));
+    }
     let _ = app.emit(
         "stream-status",
         stream_status_event(stream_key, state, message, attempt),

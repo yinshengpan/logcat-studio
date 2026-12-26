@@ -434,6 +434,25 @@ fn age_filter_rebuilds_when_window_expires_and_timestamp_search_handles_disorder
     );
 }
 
+#[test]
+fn find_closest_valid_slot_index_skips_zero_timestamp_slots() {
+    let with_leading_zero = [0i128, 1_000, 2_000, 3_000];
+    assert_eq!(
+        find_closest_valid_slot_index(with_leading_zero.len(), 500, |i| with_leading_zero[i]),
+        Some(1)
+    );
+    let with_middle_zero = [1_000i128, 0, 2_000, 0, 3_000];
+    assert_eq!(
+        find_closest_valid_slot_index(with_middle_zero.len(), 1_900, |i| with_middle_zero[i]),
+        Some(2)
+    );
+    let all_zero = [0i128, 0, -5];
+    assert_eq!(
+        find_closest_valid_slot_index(all_zero.len(), 1_000, |i| all_zero[i]),
+        None
+    );
+}
+
 /// 验证暂停快照在实时环形缓冲发生全量淘汰后仍完整可读、支持重过滤与崩溃汇总，
 /// 并在取消暂停时立即释放快照、返回全量失效哨兵以对齐前端缓存。
 #[test]

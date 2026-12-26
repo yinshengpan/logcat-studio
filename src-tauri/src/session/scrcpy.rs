@@ -779,6 +779,11 @@ pub async fn launch_scrcpy(
                                 } else {
                                     summary
                                 };
+                                if let Some(tools) =
+                                    app_for_task.try_state::<Arc<DeviceToolsState>>()
+                                {
+                                    tools.record_diagnostic_error(&format!("scrcpy: {message}"));
+                                }
                                 let _ = app_for_task.emit(
                                     "scrcpy-error",
                                     ScrcpyErrorEvent {
@@ -813,6 +818,9 @@ pub async fn launch_scrcpy(
                 if let Some(next_opts) = next_fallback_attempt(opts, can_no_audio, &err) {
                     opts = next_opts;
                     continue;
+                }
+                if let Some(tools) = app.try_state::<Arc<DeviceToolsState>>() {
+                    tools.record_diagnostic_error(&format!("scrcpy: {err}"));
                 }
                 return Err(err);
             }

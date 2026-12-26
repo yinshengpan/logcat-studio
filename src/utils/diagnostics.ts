@@ -45,7 +45,8 @@ export function maskDeviceSerial(serial: string): string {
  * 向前端有界环形缓冲追加一条已脱敏错误摘要（最多保留 64 条）。
  */
 export function recordClientDiagnosticError(source: string, message: string): void {
-  const entry = redactSensitiveText(`[${source}] ${message}`);
+  const stamped = `${new Date().toISOString()} [${source}] ${message}`;
+  const entry = redactSensitiveText(stamped);
   if (!entry) return;
   if (clientErrors.length >= MAX_CLIENT_ERRORS) {
     clientErrors.shift();

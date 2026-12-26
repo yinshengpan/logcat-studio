@@ -20,6 +20,8 @@ export interface BookmarkTimelineMeta {
   exportedAt: string;
   totalBookmarks: number;
   hiddenCount: number;
+  /** 超出单次抓取上限被截断的可见书签数量 */
+  truncatedCount?: number;
   timestampFormat: "datetime" | "time";
 }
 
@@ -58,6 +60,10 @@ export function formatBookmarkTimelineMarkdown(
     `- **Exported At**: ${meta.exportedAt}`,
     `- **Bookmarks**: ${items.length} visible / ${meta.totalBookmarks} total${
       meta.hiddenCount > 0 ? ` (${meta.hiddenCount} hidden by filter)` : ""
+    }${
+      meta.truncatedCount && meta.truncatedCount > 0
+        ? ` (${meta.truncatedCount} truncated at export cap)`
+        : ""
     }`,
     "",
   ];
@@ -124,6 +130,10 @@ export function formatBookmarkTimelineText(
     `Exported At: ${meta.exportedAt}`,
     `Bookmarks: ${items.length} visible / ${meta.totalBookmarks} total${
       meta.hiddenCount > 0 ? ` (${meta.hiddenCount} hidden by filter)` : ""
+    }${
+      meta.truncatedCount && meta.truncatedCount > 0
+        ? ` (${meta.truncatedCount} truncated at export cap)`
+        : ""
     }`,
     "",
   ];

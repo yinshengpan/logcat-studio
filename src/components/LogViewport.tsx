@@ -1626,6 +1626,11 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                       <span
                         className={`log-col log-col-delta ${deltaToneClass}`}
                         style={{ width: "10ch" }}
+                        title={
+                          !deltaBaseEntry && prevRow?.foldedLabel
+                            ? t.deltaFromFoldGroupTip
+                            : undefined
+                        }
                       >
                         {isDeltaBase ? (
                           <span className="delta-base-tag">BASE</span>

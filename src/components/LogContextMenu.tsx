@@ -580,17 +580,32 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
                 {t.ctxClearDeltaBase}
               </div>
             ) : (
-              <div
-                role="menuitem"
-                tabIndex={-1}
-                className="popup-item"
-                onClick={() => {
-                  onSetDeltaBase(entry);
-                  closeAndRestoreFocus();
-                }}
-              >
-                {t.ctxSetDeltaBase}
-              </div>
+              <>
+                <div
+                  role="menuitem"
+                  tabIndex={-1}
+                  className="popup-item"
+                  onClick={() => {
+                    onSetDeltaBase(entry);
+                    closeAndRestoreFocus();
+                  }}
+                >
+                  {t.ctxSetDeltaBase}
+                </div>
+                {deltaBaseEntryId !== null && (
+                  <div
+                    role="menuitem"
+                    tabIndex={-1}
+                    className="popup-item"
+                    onClick={() => {
+                      onClearDeltaBase();
+                      closeAndRestoreFocus();
+                    }}
+                  >
+                    {t.ctxClearDeltaBase}
+                  </div>
+                )}
+              </>
             )
           )}
         </>

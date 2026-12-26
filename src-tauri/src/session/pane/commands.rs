@@ -343,7 +343,7 @@ pub async fn find_index_by_timestamp(
                         })
                         .unwrap_or(0)
                 };
-                let idx = find_closest_slot_index(slot_ids.len(), target, slot_ts);
+                let idx = find_closest_valid_slot_index(slot_ids.len(), target, slot_ts)?;
                 snap.get_by_id(slot_ids[idx])
                     .and_then(|e| build_match(idx, e))
             });
@@ -361,7 +361,7 @@ pub async fn find_index_by_timestamp(
                     })
                     .unwrap_or(0)
             };
-            let idx = find_closest_slot_index(slot_ids.len(), target, slot_ts);
+            let idx = find_closest_valid_slot_index(slot_ids.len(), target, slot_ts)?;
             eval_snap
                 .get_by_id(slot_ids[idx])
                 .and_then(|e| build_match(idx, e))
@@ -380,10 +380,65 @@ pub async fn find_index_by_timestamp(
             .map(|e| (e.timestamp_sec as i128) * 1_000_000_000 + (e.timestamp_nanos as i128))
             .unwrap_or(0)
     };
-    let idx = find_closest_slot_index(slots.len(), target, slot_ts);
+    let Some(idx) = find_closest_valid_slot_index(slots.len(), target, slot_ts) else {
+        return Ok(None);
+    };
     Ok(source
         .get_by_id(slots[idx].entry_id)
         .and_then(|e| build_match(idx, e)))
+}
+
+/// 在展示槽位中跳过无有效时间戳（`<= 0`，如系统提示行）的槽位并查找最接近 `target` 的索引。
+/// 若全部槽位均无有效时间戳则返回 `None`；当首尾与采样点均为有效单调时间戳时复用 O(log N) 二分路径。
+pub(in crate::session) fn find_closest_valid_slot_index<F>(
+    len: usize,
+    target: i128,
+    slot_ts: F,
+) -> Option<usize>
+where
+    F: Fn(usize) -> i128,
+{
+    if len == 0 {
+        return None;
+    }
+    if len == 1 {
+        return (slot_ts(0) > 0).then_some(0);
+    }
+    let first = slot_ts(0);
+    let last = slot_ts(len - 1);
+    let mut can_binary_search = first > 0 && last > 0 && first <= last;
+    if can_binary_search && len > 4 {
+        let step = (len - 1).div_ceil(8).max(1);
+        let mut prev = first;
+        let mut probe = step;
+        while probe < len {
+            let cur = slot_ts(probe);
+            if cur <= 0 || cur < prev {
+                can_binary_search = false;
+                break;
+            }
+            prev = cur;
+            probe = probe.saturating_add(step);
+        }
+    }
+    if can_binary_search {
+        let idx = find_closest_slot_index(len, target, &slot_ts);
+        if slot_ts(idx) > 0 {
+            return Some(idx);
+        }
+    }
+    let mut best: Option<(usize, i128)> = None;
+    for i in 0..len {
+        let ts = slot_ts(i);
+        if ts <= 0 {
+            continue;
+        }
+        let diff = (target - ts).abs();
+        if best.is_none_or(|(_, bd)| diff < bd) {
+            best = Some((i, diff));
+        }
+    }
+    best.map(|(i, _)| i)
 }
 
 /// 在展示槽位中查找最接近目标纳秒时间戳的索引：

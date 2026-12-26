@@ -107,6 +107,7 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
   }, []);
 
   const hiddenCount = Math.max(0, bookmarkedIds.length - bookmarkIndices.length);
+  const truncatedCount = Math.max(0, bookmarkIndices.length - MAX_FETCH_BOOKMARKS);
 
   // 根据可见下标批量拉取书签对应的完整日志条目（带取消标志避免旧流结果覆盖）
   useEffect(() => {
@@ -203,6 +204,7 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
         exportedAt: new Date().toLocaleString(),
         totalBookmarks: bookmarkedIds.length,
         hiddenCount,
+        truncatedCount,
         timestampFormat,
       };
       const content =
@@ -237,6 +239,14 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
               style={{ color: "var(--marker-warn)", fontWeight: 500 }}
             >
               {t.bookmarksHiddenNotice(hiddenCount, bookmarkedIds.length)}
+            </span>
+          )}
+          {truncatedCount > 0 && (
+            <span
+              className="crash-item-meta"
+              style={{ color: "var(--marker-warn)", fontWeight: 500 }}
+            >
+              {t.bookmarksTruncatedNotice(MAX_FETCH_BOOKMARKS, bookmarkIndices.length)}
             </span>
           )}
         </div>
@@ -316,51 +326,44 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
             const noteText = bookmarkNotes[entry.id] ?? "";
             const isEditing = editingEntryId === entry.id;
             return (
-              <div
-                key={entry.id}
-                role="button"
-                tabIndex={0}
-                className="crash-item"
-                onClick={() => onJumpToIndex(filteredIndex)}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onJumpToIndex(filteredIndex);
-                  }
-                }}
-              >
+              <div key={entry.id} className="crash-item">
                 <div className="crash-item-top">
-                  <span
-                    className="crash-item-meta mono"
-                    style={{ color: "var(--marker-bookmark)", fontWeight: 600, minWidth: 26 }}
+                  <button
+                    type="button"
+                    className="bookmark-item-main"
+                    onClick={() => onJumpToIndex(filteredIndex)}
                   >
-                    {entry.level}
-                  </span>
-                  <span className="crash-item-meta mono">
-                    {formatTimestamp(entry.timestampSec, entry.timestampNanos, timestampFormat)}
-                  </span>
-                  {deltaMs !== null && (
                     <span
                       className="crash-item-meta mono"
-                      style={{
-                        color: "var(--accent)",
-                        padding: "0 5px",
-                        borderRadius: 3,
-                        background: "var(--accent-soft)",
-                      }}
+                      style={{ color: "var(--marker-bookmark)", fontWeight: 600, minWidth: 26 }}
                     >
-                      Δ {formatDeltaTime(deltaMs)}
+                      {entry.level}
                     </span>
-                  )}
-                  {entry.tag && (
-                    <span className="crash-item-pkg mono" title={entry.tag}>
-                      {entry.tag}
+                    <span className="crash-item-meta mono">
+                      {formatTimestamp(entry.timestampSec, entry.timestampNanos, timestampFormat)}
                     </span>
-                  )}
-                  <span className="crash-item-summary mono" title={entry.message}>
-                    {entry.message.split(/\r?\n/)[0]}
-                  </span>
+                    {deltaMs !== null && (
+                      <span
+                        className="crash-item-meta mono"
+                        style={{
+                          color: "var(--accent)",
+                          padding: "0 5px",
+                          borderRadius: 3,
+                          background: "var(--accent-soft)",
+                        }}
+                      >
+                        Δ {formatDeltaTime(deltaMs)}
+                      </span>
+                    )}
+                    {entry.tag && (
+                      <span className="crash-item-pkg mono" title={entry.tag}>
+                        {entry.tag}
+                      </span>
+                    )}
+                    <span className="crash-item-summary mono" title={entry.message}>
+                      {entry.message.split(/\r?\n/)[0]}
+                    </span>
+                  </button>
                   <div className="crash-item-btns">
                     {onUpdateNote && (
                       <button

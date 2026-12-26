@@ -742,9 +742,9 @@ fn show_main_window(
 /// 接收前端上报的运行时错误信息并输出到标准错误流，便于本地调试定位。
 /// 参数 `message` 为前端传入的错误详情文本。
 #[tauri::command]
-fn report_frontend_error(tools: tauri::State<'_, Arc<DeviceToolsState>>, message: String) {
+fn report_frontend_error(message: String) {
+    // 仅输出标准错误流；前端自身已写入 clientErrors 有界缓冲，避免导出诊断包时出现双条重复
     eprintln!("[FRONTEND_ERROR] {message}");
-    tools.record_diagnostic_error(&message);
 }
 
 /// 初始化并启动 Tauri 应用运行时。

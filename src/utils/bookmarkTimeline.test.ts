@@ -81,5 +81,9 @@ describe("bookmarkTimeline", () => {
     expect(txt).toContain("Note: app cold start");
     expect(txt).toContain("ΔPrev=BASE");
     expect(txt).toContain("boot ok");
+
+    const truncMeta = { ...META, truncatedCount: 15 };
+    expect(formatBookmarkTimelineMarkdown([], truncMeta)).toContain("15 truncated at export cap");
+    expect(formatBookmarkTimelineText([], truncMeta)).toContain("15 truncated at export cap");
   });
 });
