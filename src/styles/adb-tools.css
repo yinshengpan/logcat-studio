@@ -1,0 +1,774 @@
+/**
+ * @file 设备文件浏览器与 ADB 工具箱专属样式模块。
+ * 涵盖 ADB 工具箱通用卡片/开关/反馈条、Android Studio TreeTable 文件树、右键菜单、多行文本框与 Bugreport 进度条样式。
+ */
+/* ADB 工具箱通用容器（外壳已迁移至 storage.css 的统一 .tw-* 体系） */
+
+.adb-tools-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  padding: 10px 12px;
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.adb-tools-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.adb-tools-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.adb-tools-inline-checks {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.adb-tools-inline-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.adb-tools-app-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.adb-tools-app-item:hover {
+  background: var(--bg-hover);
+}
+
+.adb-tools-app-item.active {
+  background: var(--bg-nav-active);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.adb-tools-app-pkg {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.adb-tools-app-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.adb-tools-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--bg-pill);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.adb-tools-badge.accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.adb-tools-status-pill {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: var(--bg-pill);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.adb-tools-status-pill.active {
+  background: color-mix(in srgb, var(--status-ok) 16%, transparent);
+  color: var(--status-ok);
+  font-weight: 600;
+}
+
+.adb-tools-kv-grid {
+  display: grid;
+  grid-template-columns: 108px minmax(0, 1fr);
+  gap: 5px 10px;
+  font-size: 11.5px;
+  align-items: center;
+}
+
+.adb-tools-overview-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 18px;
+  font-size: 11.5px;
+}
+
+.adb-tools-kv-pair {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.adb-tools-kv-span2 {
+  grid-column: span 2;
+}
+
+.adb-tools-kv-label {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.adb-tools-kv-val {
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adb-tools-kv-copy {
+  border: none;
+  background: transparent;
+  padding: 1px 4px;
+  margin-left: -4px;
+  border-radius: 3px;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.adb-tools-kv-copy:hover {
+  background: var(--bg-hover);
+}
+
+.adb-tools-action-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+}
+
+.adb-tools-danger-group {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 8px;
+}
+
+.adb-tools-group-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.adb-tools-action-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.adb-tools-toggle-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.adb-tools-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 30px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.adb-tools-toggle-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.adb-tools-toggle-label {
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.adb-tools-toggle-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* IDEA 风格 Switch 拨动开关 */
+.ij-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 32px;
+  height: 18px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.ij-switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.ij-switch-track {
+  position: relative;
+  width: 32px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transition: background 0.14s ease;
+}
+
+.ij-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 0.14s ease;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+.ij-switch input:checked + .ij-switch-track {
+  background: var(--accent);
+}
+
+.ij-switch input:checked + .ij-switch-track::after {
+  transform: translateX(14px);
+}
+
+.ij-switch input:focus-visible + .ij-switch-track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ij-switch input:disabled + .ij-switch-track {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.adb-tools-recent-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-editor);
+  font-size: 11px;
+  overflow: hidden;
+}
+
+.adb-tools-recent-main {
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  padding: 0 6px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 360px;
+}
+
+.adb-tools-recent-main:hover {
+  background: var(--bg-hover);
+}
+
+.adb-tools-recent-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 100%;
+  border: none;
+  border-left: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.adb-tools-recent-del:hover {
+  color: var(--border-error);
+  background: var(--bg-hover);
+}
+
+.adb-tools-empty,
+.adb-tools-empty-state {
+  padding: 16px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.adb-tools-empty-state {
+  padding: 48px 16px;
+}
+
+.adb-tools-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  font-size: 11.5px;
+}
+
+.adb-tools-feedback-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.adb-tools-feedback-dot.ok {
+  background: var(--status-ok);
+}
+
+.adb-tools-feedback-dot.error {
+  background: var(--border-error);
+}
+
+.adb-tools-feedback-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adb-tools-feedback.ok {
+  color: var(--text-secondary);
+}
+
+.adb-tools-feedback.error {
+  color: var(--border-error);
+}
+
+/* 设备文件浏览器（Android Studio TreeTable 风格） */
+.adb-explorer-root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+}
+
+.adb-tree-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.adb-tree-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.adb-tree-toolbar-actions.fill {
+  flex: 1;
+  min-width: 0;
+}
+
+.adb-explorer-quick-jumps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.adb-quick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.adb-quick-chip:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.adb-quick-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.adb-explorer-filter-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 180px;
+}
+
+.adb-explorer-filter-wrap.fill {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.adb-explorer-mkdir-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--bg-surface);
+  min-width: 0;
+}
+
+.adb-explorer-mkdir-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.adb-explorer-mkdir-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.adb-tree-wrap {
+  flex: 1 1 auto;
+  min-height: 120px;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-editor);
+}
+
+.adb-tree-wrap:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.adb-explorer-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  table-layout: fixed;
+}
+
+.adb-explorer-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 5px 8px;
+  text-align: left;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.adb-explorer-row td {
+  padding: 3px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 55%, transparent);
+  vertical-align: middle;
+  user-select: none;
+}
+
+.adb-explorer-row:hover {
+  background: var(--bg-hover);
+}
+
+.adb-explorer-row.selected {
+  background: var(--bg-selected-row);
+}
+
+.adb-tree-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.adb-tree-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  border-radius: 3px;
+}
+
+.adb-tree-chevron:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.adb-tree-chevron-spacer {
+  display: inline-block;
+  width: 16px;
+  flex-shrink: 0;
+}
+
+.adb-tree-status-row td {
+  padding: 3px 8px;
+}
+
+.adb-tree-status {
+  font-size: 11px;
+  font-style: italic;
+  color: var(--text-muted);
+}
+
+.adb-tree-status.error {
+  color: var(--border-error);
+  font-style: normal;
+}
+
+.adb-explorer-name {
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.adb-explorer-symlink {
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.adb-explorer-meta {
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.adb-explorer-col-modified {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.adb-tree-path-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.adb-tree-path-bar:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.adb-tree-path-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.adb-explorer-preview {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-editor);
+  max-height: 190px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.adb-explorer-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11px;
+}
+
+.adb-explorer-preview-title {
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.adb-explorer-preview-body {
+  user-select: text;
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* Portal 渲染的设备文件浏览器右键菜单（层级低于 .modal-backdrop 的 1100，避免遮挡模态弹窗） */
+.adb-explorer-ctx-menu {
+  z-index: 900;
+  min-width: 196px;
+  width: auto;
+}
+
+/* ADB 页面输入多行文本框 */
+.adb-tools-textarea {
+  width: 100%;
+  min-height: 52px;
+  max-height: 140px;
+  padding: 6px 8px;
+  resize: vertical;
+  font-size: 12px;
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+
+.adb-tools-input-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.adb-tools-input-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+/* Bugreport 进度条与后台运行态徽点 */
+.adb-tools-progress-track {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-pill);
+  overflow: hidden;
+}
+
+.adb-tools-progress-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.adb-tools-progress-bar.indeterminate {
+  width: 35%;
+  position: absolute;
+  top: 0;
+  left: 0;
+  animation: adb-progress-slide 1.25s ease-in-out infinite;
+}
+
+@keyframes adb-progress-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.adb-tools-bugreport-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.adb-tools-bugreport-stage {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adb-tools-running-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  pointer-events: none;
+}
