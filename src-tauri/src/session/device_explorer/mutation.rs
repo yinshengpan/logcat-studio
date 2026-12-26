@@ -133,6 +133,79 @@ pub async fn adb_fs_mkdir(
     }
 }
 
+/// 构造安全的设备端重命名命令：先校验目标不存在 `[ ! -e ]`，避免静默覆盖已有文件或移入同名目录。
+pub(super) fn build_rename_cmd(from_path: &str, to_path: &str) -> String {
+    format!(
+        "[ ! -e {} ] && mv -- {} {}",
+        shell_single_quote(to_path),
+        shell_single_quote(from_path),
+        shell_single_quote(to_path)
+    )
+}
+
+/// 重命名设备端文件或目录（拒绝覆盖已有目标、受保护根目录与移动到自身子路径）。
+#[tauri::command]
+pub async fn adb_fs_rename(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+    from_path: String,
+    to_path: String,
+    run_as_pkg: Option<String>,
+) -> Result<(), String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
+    let has_explicit = explicit_pkg.is_some();
+    let norm_from = normalize_and_validate_device_path(&from_path)?;
+    let norm_to = normalize_and_validate_device_path(&to_path)?;
+    if norm_from == norm_to {
+        return Err("Source and destination paths are identical".to_string());
+    }
+    if is_protected_device_path(&norm_from) || is_protected_device_path(&norm_to) {
+        return Err(format!("Refusing to rename protected path: {norm_from}"));
+    }
+    if norm_to.starts_with(&format!("{norm_from}/")) {
+        return Err("Cannot move a directory into itself".to_string());
+    }
+    let from_target = resolve_run_as_target(explicit_pkg.clone(), &norm_from);
+    let to_target = resolve_run_as_target(explicit_pkg, &norm_to);
+    if !has_explicit && from_target != to_target {
+        return Err("Cannot rename across different app sandboxes".to_string());
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+
+    let direct_cmd = build_rename_cmd(&norm_from, &norm_to);
+    if let Some(ref run_as_target) = from_target {
+        let cmd = wrap_shell_cmd(direct_cmd.clone(), Some(run_as_target));
+        match run_shell_mutation(&state, &adb, &serial, &cmd, Duration::from_secs(10)).await {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                if !has_explicit
+                    && is_run_as_fallback_err(&err)
+                    && run_shell_mutation(
+                        &state,
+                        &adb,
+                        &serial,
+                        &direct_cmd,
+                        Duration::from_secs(10),
+                    )
+                    .await
+                    .is_ok()
+                {
+                    return Ok(());
+                }
+                Err(format_run_as_error(err, Some(&run_as_target.package)))
+            }
+        }
+    } else {
+        run_shell_mutation(&state, &adb, &serial, &direct_cmd, Duration::from_secs(10)).await
+    }
+}
+
 /// 删除设备端文件或目录（内置系统根目录与多用户沙盒根目录保护黑名单；支持直连回退）。
 #[tauri::command]
 pub async fn adb_fs_delete(

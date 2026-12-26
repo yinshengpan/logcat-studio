@@ -641,15 +641,33 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 4px 8px;
+  padding: 2px 6px;
   border-radius: 5px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
   font-size: 11px;
-  cursor: pointer;
-  text-align: left;
   min-width: 0;
+  min-height: 26px;
+}
+
+.adb-tree-path-btn {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 2px 2px;
+  cursor: text;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adb-tree-path-btn:hover {
+  color: var(--text-primary);
 }
 
 .adb-tree-path-bar:hover {

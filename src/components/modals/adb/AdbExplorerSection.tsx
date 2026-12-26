@@ -4,6 +4,7 @@
  * 响应式列宽测量、Portal 右键上下文菜单与完整键盘/A11y 导航。
  */
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { createPortal } from "react-dom";
 import {
   ChevronDown,
@@ -154,19 +155,22 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   const [ctxMenuPos, setCtxMenuPos] = useState<{ left: number; top: number } | null>(null);
   const ctxMenuRef = useRef<HTMLDivElement | null>(null);
   const treeWrapRef = useRef<HTMLDivElement | null>(null);
+  const flatRowsRef = useRef<{ kind: string; entry?: DeviceFileEntry }[]>([]);
+  const rowVirtualizerRef = useRef<ReturnType<typeof useVirtualizer<HTMLDivElement, Element>> | null>(
+    null
+  );
+  const [editingPath, setEditingPath] = useState(false);
+  const [pathDraft, setPathDraft] = useState("");
   // 动态测量表格容器宽度以条件渲染列与匹配 colSpan，避免 table-layout: fixed 下 CSS display:none 生成幽灵列
   const [tableWidth, setTableWidth] = useState<number>(() => (hideHeader ? 384 : 600));
 
   const revealPath = useCallback((path: string) => {
     window.requestAnimationFrame(() => {
-      const wrap = treeWrapRef.current;
-      if (!wrap) return;
-      const rows = wrap.querySelectorAll<HTMLElement>("[data-tree-path]");
-      for (const row of rows) {
-        if (row.dataset.treePath === path) {
-          row.scrollIntoView({ block: "nearest" });
-          break;
-        }
+      const idx = flatRowsRef.current.findIndex(
+        (row) => row.kind === "entry" && row.entry?.path === path
+      );
+      if (idx >= 0) {
+        rowVirtualizerRef.current?.scrollToIndex(idx, { align: "auto" });
       }
     });
   }, []);
@@ -202,6 +206,12 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     openMkdir,
     cancelMkdir,
     handleCreateDir,
+    renameTarget,
+    renameName,
+    setRenameName,
+    openRename,
+    cancelRename,
+    handleRename,
     confirmDelete,
     jumpToPath,
     handleJumpForegroundApp,
@@ -215,6 +225,22 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     onRevealPath: revealPath,
   });
 
+  flatRowsRef.current = flatRows;
+
+  const rowVirtualizer = useVirtualizer({
+    count: flatRows.length,
+    getScrollElement: () => treeWrapRef.current,
+    estimateSize: () => 25,
+    overscan: 12,
+  });
+  rowVirtualizerRef.current = rowVirtualizer;
+  const virtualRows = rowVirtualizer.getVirtualItems();
+  const topPad = virtualRows.length > 0 ? virtualRows[0].start : 0;
+  const bottomPad =
+    virtualRows.length > 0
+      ? Math.max(0, rowVirtualizer.getTotalSize() - virtualRows[virtualRows.length - 1].end)
+      : 0;
+
   const selectAndRevealPath = useCallback(
     (path: string) => {
       setSelectedPath(path);
@@ -223,9 +249,10 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     [setSelectedPath, revealPath]
   );
 
-  // 切换设备或收起停靠面板时自动关闭 Portal 右键菜单，避免悬浮残留
+  // 切换设备或收起停靠面板时自动关闭 Portal 右键菜单与路径编辑态，避免悬浮残留
   useEffect(() => {
     setCtxMenu(null);
+    setEditingPath(false);
   }, [serial, visible]);
 
   // 监听表格容器实际宽度（忽略隐藏态 0 宽），与列显示断点及 colSpan 保持严格同步
@@ -381,6 +408,16 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       } else {
         openOrPreviewFile(entry);
       }
+    } else if (e.key === "F2" && curIdx >= 0) {
+      const entry = entryRows[curIdx].entry!;
+      if (entry.path !== "/") {
+        e.preventDefault();
+        openRename(entry);
+      }
+    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "l") {
+      e.preventDefault();
+      setPathDraft(selectedPath);
+      setEditingPath(true);
     }
   };
 
@@ -517,6 +554,58 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
         </div>
       )}
 
+      {renameTarget && (
+        <div className="adb-explorer-mkdir-bar">
+          <div className="adb-explorer-mkdir-parent mono" title={renameTarget.path}>
+            {renameTarget.path}
+          </div>
+          <div className="adb-explorer-mkdir-row">
+            <input
+              type="text"
+              autoFocus
+              className="ij-input mono"
+              style={{ flex: 1, minWidth: 0, height: 24, fontSize: 11.5 }}
+              placeholder={t.explorerRenamePlaceholder}
+              aria-label={t.explorerRenamePlaceholder}
+              value={renameName}
+              onChange={(e) => setRenameName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleRename();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  cancelRename();
+                  treeWrapRef.current?.focus({ preventScroll: true });
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="ij-btn primary"
+              style={{ height: 24, fontSize: 11, padding: "0 10px", flexShrink: 0 }}
+              disabled={!renameName.trim() || isBusy}
+              onClick={() => void handleRename()}
+            >
+              {t.explorerRenameConfirm}
+            </button>
+            <button
+              type="button"
+              className="ij-btn"
+              style={{ height: 24, fontSize: 11, padding: "0 8px", flexShrink: 0 }}
+              onClick={() => {
+                cancelRename();
+                treeWrapRef.current?.focus({ preventScroll: true });
+              }}
+            >
+              {t.cancel}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 核心 TreeTable */}
       <div
         ref={treeWrapRef}
@@ -544,129 +633,216 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                 </td>
               </tr>
             ) : (
-              flatRows.map((row) => {
-                if (row.kind === "status") {
+              <>
+                {topPad > 0 && (
+                  <tr aria-hidden="true">
+                    <td
+                      colSpan={visibleColCount}
+                      style={{ height: topPad, padding: 0, border: "none" }}
+                    />
+                  </tr>
+                )}
+                {virtualRows.map((vRow) => {
+                  const row = flatRows[vRow.index];
+                  if (!row) return null;
+                  if (row.kind === "status") {
+                    return (
+                      <tr
+                        key={row.key}
+                        data-index={vRow.index}
+                        ref={rowVirtualizer.measureElement}
+                        className="adb-tree-status-row"
+                      >
+                        <td colSpan={visibleColCount}>
+                          <div
+                            className={`adb-tree-status ${row.isError ? "error" : ""}`}
+                            style={{ paddingLeft: 10 + row.depth * 16 + 16 }}
+                          >
+                            {row.statusText}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  }
+                  const entry = row.entry!;
+                  const canExpand = isExpandable(entry);
+                  const expanded = expandedPaths.has(entry.path);
+                  const isLoadingNode = loadingPaths.has(entry.path);
+                  const isSelected = selectedPath === entry.path;
+
                   return (
-                    <tr key={row.key} className="adb-tree-status-row">
-                      <td colSpan={visibleColCount}>
+                    <tr
+                      key={row.key}
+                      data-index={vRow.index}
+                      ref={rowVirtualizer.measureElement}
+                      role="row"
+                      data-tree-path={entry.path}
+                      aria-level={row.depth + 1}
+                      aria-expanded={canExpand ? expanded : undefined}
+                      aria-selected={isSelected}
+                      className={`adb-explorer-row ${isSelected ? "selected" : ""}`}
+                      onClick={() => setSelectedPath(entry.path)}
+                      onDoubleClick={() => {
+                        setSelectedPath(entry.path);
+                        if (canExpand) {
+                          toggleExpand(entry);
+                        } else {
+                          openOrPreviewFile(entry);
+                        }
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setSelectedPath(entry.path);
+                        setCtxMenu({ x: e.clientX, y: e.clientY, entry });
+                      }}
+                    >
+                      <td>
                         <div
-                          className={`adb-tree-status ${row.isError ? "error" : ""}`}
-                          style={{ paddingLeft: 10 + row.depth * 16 + 16 }}
+                          className="adb-tree-name-cell"
+                          style={{ paddingLeft: 4 + row.depth * 16 }}
                         >
-                          {row.statusText}
+                          {canExpand ? (
+                            <button
+                              type="button"
+                              className="adb-tree-chevron"
+                              tabIndex={-1}
+                              aria-label={entry.name}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedPath(entry.path);
+                                toggleExpand(entry);
+                              }}
+                            >
+                              {isLoadingNode ? (
+                                <Loader2 size={11} className="spin-icon" aria-hidden="true" />
+                              ) : expanded ? (
+                                <ChevronDown size={13} strokeWidth={1.6} aria-hidden="true" />
+                              ) : (
+                                <ChevronRight size={13} strokeWidth={1.6} aria-hidden="true" />
+                              )}
+                            </button>
+                          ) : (
+                            <span className="adb-tree-chevron-spacer" />
+                          )}
+                          {renderEntryIcon(entry)}
+                          <span
+                            className="mono adb-explorer-name"
+                            title={
+                              [
+                                entry.linkTarget
+                                  ? `${entry.path} → ${entry.linkTarget}`
+                                  : entry.path,
+                                entry.permissions,
+                                entry.modified || "",
+                                entry.isDir || entry.isSymlink ? "" : formatBytes(entry.size),
+                              ]
+                                .filter(Boolean)
+                                .join("  ·  ")
+                            }
+                          >
+                            {entry.name}
+                            {entry.linkTarget && (
+                              <span className="adb-explorer-symlink"> → {entry.linkTarget}</span>
+                            )}
+                          </span>
                         </div>
+                      </td>
+                      {showModifiedCol && (
+                        <td
+                          className="mono adb-explorer-meta adb-explorer-col-modified"
+                          title={entry.modified || undefined}
+                        >
+                          {entry.modified || "-"}
+                        </td>
+                      )}
+                      <td className="mono adb-explorer-meta" style={{ textAlign: "right" }}>
+                        {entry.isDir || entry.isSymlink ? "" : formatBytes(entry.size)}
                       </td>
                     </tr>
                   );
-                }
-                const entry = row.entry!;
-                const canExpand = isExpandable(entry);
-                const expanded = expandedPaths.has(entry.path);
-                const isLoadingNode = loadingPaths.has(entry.path);
-                const isSelected = selectedPath === entry.path;
-
-                return (
-                  <tr
-                    key={row.key}
-                    role="row"
-                    data-tree-path={entry.path}
-                    aria-level={row.depth + 1}
-                    aria-expanded={canExpand ? expanded : undefined}
-                    aria-selected={isSelected}
-                    className={`adb-explorer-row ${isSelected ? "selected" : ""}`}
-                    onClick={() => setSelectedPath(entry.path)}
-                    onDoubleClick={() => {
-                      setSelectedPath(entry.path);
-                      if (canExpand) {
-                        toggleExpand(entry);
-                      } else {
-                        openOrPreviewFile(entry);
-                      }
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      setSelectedPath(entry.path);
-                      setCtxMenu({ x: e.clientX, y: e.clientY, entry });
-                    }}
-                  >
-                    <td>
-                      <div
-                        className="adb-tree-name-cell"
-                        style={{ paddingLeft: 4 + row.depth * 16 }}
-                      >
-                        {canExpand ? (
-                          <button
-                            type="button"
-                            className="adb-tree-chevron"
-                            tabIndex={-1}
-                            aria-label={entry.name}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedPath(entry.path);
-                              toggleExpand(entry);
-                            }}
-                          >
-                            {isLoadingNode ? (
-                              <Loader2 size={11} className="spin-icon" aria-hidden="true" />
-                            ) : expanded ? (
-                              <ChevronDown size={13} strokeWidth={1.6} aria-hidden="true" />
-                            ) : (
-                              <ChevronRight size={13} strokeWidth={1.6} aria-hidden="true" />
-                            )}
-                          </button>
-                        ) : (
-                          <span className="adb-tree-chevron-spacer" />
-                        )}
-                        {renderEntryIcon(entry)}
-                        <span
-                          className="mono adb-explorer-name"
-                          title={
-                            [
-                              entry.linkTarget ? `${entry.path} → ${entry.linkTarget}` : entry.path,
-                              entry.permissions,
-                              entry.modified || "",
-                              entry.isDir || entry.isSymlink ? "" : formatBytes(entry.size),
-                            ]
-                              .filter(Boolean)
-                              .join("  ·  ")
-                          }
-                        >
-                          {entry.name}
-                          {entry.linkTarget && (
-                            <span className="adb-explorer-symlink"> → {entry.linkTarget}</span>
-                          )}
-                        </span>
-                      </div>
-                    </td>
-                    {showModifiedCol && (
-                      <td
-                        className="mono adb-explorer-meta adb-explorer-col-modified"
-                        title={entry.modified || undefined}
-                      >
-                        {entry.modified || "-"}
-                      </td>
-                    )}
-                    <td className="mono adb-explorer-meta" style={{ textAlign: "right" }}>
-                      {entry.isDir || entry.isSymlink ? "" : formatBytes(entry.size)}
-                    </td>
+                })}
+                {bottomPad > 0 && (
+                  <tr aria-hidden="true">
+                    <td
+                      colSpan={visibleColCount}
+                      style={{ height: bottomPad, padding: 0, border: "none" }}
+                    />
                   </tr>
-                );
-              })
+                )}
+              </>
             )}
           </tbody>
         </table>
       </div>
 
-      {/* 底部当前选中路径条（点击即可复制） */}
-      <button
-        type="button"
-        className="adb-tree-path-bar mono"
-        title={t.explorerSelectedPathHint}
-        onClick={() => void handleCopy(selectedPath)}
-      >
-        <span className="adb-tree-path-text">{selectedPath}</span>
-        <Copy size={11} strokeWidth={1.5} aria-hidden="true" style={{ flexShrink: 0, opacity: 0.7 }} />
-      </button>
+      {/* 底部当前选中路径条（点击路径可编辑跳转，右侧图标一键复制） */}
+      <div className="adb-tree-path-bar mono">
+        {editingPath ? (
+          <>
+            <input
+              type="text"
+              autoFocus
+              className="ij-input mono"
+              style={{ flex: 1, minWidth: 0, height: 22, fontSize: 11 }}
+              aria-label={t.explorerPathEditHint}
+              value={pathDraft}
+              onChange={(e) => setPathDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  const target = pathDraft.trim();
+                  setEditingPath(false);
+                  if (target) void jumpToPath(target);
+                  treeWrapRef.current?.focus({ preventScroll: true });
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setEditingPath(false);
+                  treeWrapRef.current?.focus({ preventScroll: true });
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="ij-btn primary"
+              style={{ height: 22, fontSize: 10.5, padding: "0 8px", flexShrink: 0 }}
+              onClick={() => {
+                const target = pathDraft.trim();
+                setEditingPath(false);
+                if (target) void jumpToPath(target);
+                treeWrapRef.current?.focus({ preventScroll: true });
+              }}
+            >
+              {t.explorerPathJumpBtn}
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="adb-tree-path-btn"
+              title={t.explorerPathEditHint}
+              onClick={() => {
+                setPathDraft(selectedPath);
+                setEditingPath(true);
+              }}
+            >
+              {selectedPath}
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ width: 20, height: 20, flexShrink: 0 }}
+              title={t.explorerCopyPathTip}
+              aria-label={t.explorerCopyPathTip}
+              onClick={() => void handleCopy(selectedPath)}
+            >
+              <Copy size={11} strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          </>
+        )}
+      </div>
 
       {/* 内置受限文本预览区 */}
       {(preview || isPreviewLoading) && (
@@ -859,6 +1035,19 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                   {t.explorerCopyPathTip}
                 </div>
                 <div role="separator" className="popup-divider" />
+                {entry.path !== "/" && (
+                  <div
+                    role="menuitem"
+                    tabIndex={-1}
+                    className="popup-item"
+                    onClick={() => {
+                      setCtxMenu(null);
+                      openRename(entry);
+                    }}
+                  >
+                    {t.explorerCtxRename}
+                  </div>
+                )}
                 <div
                   role="menuitem"
                   tabIndex={-1}

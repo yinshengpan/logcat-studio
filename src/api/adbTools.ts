@@ -238,6 +238,21 @@ export function adbFsMkdir(
   });
 }
 
+/** 重命名设备端文件或目录（拒绝覆盖已有目标） */
+export function adbFsRename(
+  serial: string,
+  fromPath: string,
+  toPath: string,
+  runAsPkg?: string | null
+): Promise<void> {
+  return invoke<void>("adb_fs_rename", {
+    serial,
+    fromPath,
+    toPath,
+    runAsPkg: runAsPkg || null,
+  });
+}
+
 /** 删除设备端文件或目录（受系统根目录/沙盒根目录保护） */
 export function adbFsDelete(
   serial: string,

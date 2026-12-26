@@ -12,6 +12,7 @@ import {
   adbFsPull,
   adbFsPush,
   adbFsReadPreview,
+  adbFsRename,
   getForegroundPackage,
 } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
@@ -161,6 +162,8 @@ export function useDeviceExplorer({
 
   const [mkdirParent, setMkdirParent] = useState<string | null>(null);
   const [mkdirName, setMkdirName] = useState("");
+  const [renameTarget, setRenameTarget] = useState<DeviceFileEntry | null>(null);
+  const [renameName, setRenameName] = useState("");
   const [preview, setPreview] = useState<DeviceFilePreview | null>(null);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeviceFileEntry | null>(null);
@@ -293,6 +296,7 @@ export function useDeviceExplorer({
     setBusyCount(0);
     setDeleteTarget(null);
     setMkdirParent(null);
+    setRenameTarget(null);
   }, [serial]);
 
   // 仅当浏览器处于可见态且当前设备尚未拉取根目录时按需发起 ADB 请求
@@ -661,6 +665,87 @@ export function useDeviceExplorer({
     }
   };
 
+  const openRename = useCallback((entry: DeviceFileEntry) => {
+    if (!entry.path || entry.path === "/") return;
+    setMkdirParent(null);
+    setRenameTarget(entry);
+    setRenameName(entry.name);
+  }, []);
+
+  const cancelRename = useCallback(() => {
+    setRenameTarget(null);
+  }, []);
+
+  const handleRename = async () => {
+    if (!renameTarget || isBusy) return;
+    const name = renameName.trim();
+    if (!name || name.includes("/") || name === "." || name === "..") {
+      onFeedback(t.explorerRenameInvalidName, true);
+      return;
+    }
+    if (name === renameTarget.name) {
+      setRenameTarget(null);
+      return;
+    }
+    const parent = getParentPath(renameTarget.path);
+    const nextPath = joinPath(parent, name);
+    const oldPath = renameTarget.path;
+    const epoch = serialEpochRef.current;
+    beginBusy();
+    try {
+      await adbFsRename(serial, oldPath, nextPath, null);
+      if (serialEpochRef.current !== epoch) return;
+      for (const key of Array.from(folderReqSeqRef.current.keys())) {
+        if (matchesPathOrChild(key, oldPath)) {
+          folderReqSeqRef.current.set(key, (folderReqSeqRef.current.get(key) ?? 0) + 1);
+        }
+      }
+      setLoadingPaths((prev) => {
+        let changed = false;
+        const next = new Set<string>();
+        for (const p of prev) {
+          if (matchesPathOrChild(p, oldPath)) changed = true;
+          else next.add(p);
+        }
+        return changed ? next : prev;
+      });
+      const prunedChildren: Record<string, DeviceFileEntry[]> = {};
+      for (const [k, v] of Object.entries(childrenByPathRef.current)) {
+        if (!matchesPathOrChild(k, oldPath)) prunedChildren[k] = v;
+      }
+      childrenByPathRef.current = prunedChildren;
+      setChildrenByPath(prunedChildren);
+      setPinnedRoots((prev) => prev.filter((p) => !matchesPathOrChild(p, oldPath)));
+      setErrorByPath((prev) => {
+        const next: Record<string, string> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (!matchesPathOrChild(k, oldPath)) next[k] = v;
+        }
+        return next;
+      });
+      setExpandedPaths((prev) => {
+        const next = new Set<string>();
+        for (const p of prev) {
+          if (!matchesPathOrChild(p, oldPath)) next.add(p);
+        }
+        next.add("/");
+        return next;
+      });
+      setPreview((cur) => (cur && matchesPathOrChild(cur.path, oldPath) ? null : cur));
+      setRenameTarget(null);
+      setRenameName("");
+      setSelectedPath(nextPath);
+      onFeedback(`${t.adbToolsDone}: ${name}`, false);
+      const parentCached = parent in childrenByPathRef.current;
+      void loadFolder(parent, parentCached ? undefined : { silentError: true });
+    } catch (e) {
+      if (serialEpochRef.current !== epoch) return;
+      onFeedback(String(e), true);
+    } finally {
+      if (serialEpochRef.current === epoch) endBusy();
+    }
+  };
+
   const confirmDelete = useCallback(() => {
     if (!deleteTarget) return;
     const target = deleteTarget;
@@ -845,6 +930,12 @@ export function useDeviceExplorer({
     openMkdir,
     cancelMkdir,
     handleCreateDir,
+    renameTarget,
+    renameName,
+    setRenameName,
+    openRename,
+    cancelRename,
+    handleRename,
     confirmDelete,
     jumpToPath,
     handleJumpForegroundApp,
