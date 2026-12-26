@@ -103,7 +103,7 @@ async fn register_snapshot(
     entry: StorageSnapshotEntry,
 ) {
     let evicted = {
-        let mut map = state.storage_snapshots.lock().await;
+        let mut map = state.storage.storage_snapshots.lock().await;
         map.insert(snapshot_id, entry);
         let mut dropped = Vec::new();
         while map.len() > MAX_ACTIVE_SNAPSHOTS {
@@ -525,9 +525,10 @@ fn is_remote_missing_error(err: &str) -> bool {
         || lower.contains("cannot stat")
 }
 
-/// 在阻塞线程池执行带 `InterruptHandle` 的 SQLite 操作，并在超时（12s）后通过中断句柄与前置取消标志可靠中止。
-async fn run_sqlite_with_interrupt<T, F>(
+/// 在阻塞线程池执行带 `InterruptHandle` 的 SQLite 操作，并在超时后通过中断句柄与前置取消标志可靠中止。
+async fn run_sqlite_with_interrupt_timeout<T, F>(
     timeout_label: &'static str,
+    timeout: Duration,
     task: F,
 ) -> Result<T, String>
 where
@@ -552,7 +553,7 @@ where
             }
         }))
     });
-    match tokio::time::timeout(Duration::from_secs(12), &mut handle).await {
+    match tokio::time::timeout(timeout, &mut handle).await {
         Ok(join_res) => join_res.map_err(|e| format!("SQLite task failed: {e}"))?,
         Err(_) => {
             cancelled.store(true, std::sync::atomic::Ordering::Release);
@@ -561,9 +562,24 @@ where
                 ih.interrupt();
             }
             let _ = tokio::time::timeout(Duration::from_millis(500), handle).await;
-            Err(format!("{timeout_label} timed out after 12s and was interrupted"))
+            Err(format!(
+                "{timeout_label} timed out after {}s and was interrupted",
+                timeout.as_secs()
+            ))
         }
     }
+}
+
+/// 在阻塞线程池执行带 `InterruptHandle` 的 SQLite 操作，默认 12 秒超时自动中断。
+async fn run_sqlite_with_interrupt<T, F>(
+    timeout_label: &'static str,
+    task: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(Box<dyn FnOnce(rusqlite::InterruptHandle) + Send>) -> Result<T, String> + Send + 'static,
+{
+    run_sqlite_with_interrupt_timeout(timeout_label, Duration::from_secs(12), task).await
 }
 
 /// 打开本地或设备端 SQLite 数据库并创建隔离只读快照（伴随拉取 `-wal`/`-journal` 并做写入撕裂重试），返回表结构与元数据。
@@ -904,7 +920,7 @@ pub async fn storage_query_sqlite_table(
     filter_text: Option<String>,
 ) -> Result<SqliteQueryResult, String> {
     let (db_path, is_temp, _lease) = {
-        let map = state.storage_snapshots.lock().await;
+        let map = state.storage.storage_snapshots.lock().await;
         let entry = map
             .get(&snapshot_id)
             .ok_or_else(|| "SQLite snapshot expired or not found, please refresh".to_string())?;
@@ -940,7 +956,7 @@ pub async fn storage_exec_sqlite_sql(
     max_rows: Option<u32>,
 ) -> Result<SqliteQueryResult, String> {
     let (db_path, is_temp, _lease) = {
-        let map = state.storage_snapshots.lock().await;
+        let map = state.storage.storage_snapshots.lock().await;
         let entry = map
             .get(&snapshot_id)
             .ok_or_else(|| "SQLite snapshot expired or not found, please refresh".to_string())?;
@@ -1127,6 +1143,33 @@ async fn pull_kv_bytes_checked(
     }
 }
 
+/// KV 两阶段写回的预校验与序列化核心：拒绝加密 SharedPreferences、只读自定义 Proto 与非法值类型。
+fn validate_and_serialize_kv_bytes(
+    format: StorageKind,
+    existing_bytes: &[u8],
+    display_name: &str,
+    entries: &[KvEntry],
+) -> Result<Vec<u8>, String> {
+    match format {
+        StorageKind::SharedPrefs => {
+            let existing = parse_shared_prefs_xml(existing_bytes)?;
+            if is_encrypted_shared_prefs(&existing) {
+                return Err("EncryptedSharedPreferences cannot be edited".to_string());
+            }
+            serialize_shared_prefs_xml(entries)
+        }
+        StorageKind::Datastore => {
+            let (schema, _) = parse_datastore_bytes(existing_bytes, display_name)?;
+            if schema != "preferences_datastore" {
+                return Err("Custom Proto DataStore (.pb) is read-only".to_string());
+            }
+            let preserved = extract_datastore_raw_bytes(existing_bytes);
+            serialize_preferences_datastore(entries, &preserved)
+        }
+        StorageKind::Sqlite => Err("SQLite databases are read-only".to_string()),
+    }
+}
+
 /// 将编辑后的 `SharedPreferences` XML 或 `Preferences DataStore`（`.preferences_pb`）原子写回目标文件。
 /// 设备端沙盒文件会先预校验加密锁定与用户输入，再执行 `am force-stop <pkg>` 并重新拉取最终状态序列化写回，
 /// 写入 `SharedPreferences` 后强制清理 `.bak` 防止重启回滚。
@@ -1190,25 +1233,14 @@ pub async fn storage_write_kv_file(
             .await?;
             let dname_pre = display_name.clone();
             let entries_pre = entries.clone();
-            tokio::task::spawn_blocking(move || match format {
-                StorageKind::SharedPrefs => {
-                    let existing = parse_shared_prefs_xml(&precheck_bytes)?;
-                    if is_encrypted_shared_prefs(&existing) {
-                        return Err("EncryptedSharedPreferences cannot be edited".to_string());
-                    }
-                    let _ = serialize_shared_prefs_xml(&entries_pre)?;
-                    Ok::<_, String>(())
-                }
-                StorageKind::Datastore => {
-                    let (schema, _) = parse_datastore_bytes(&precheck_bytes, &dname_pre)?;
-                    if schema != "preferences_datastore" {
-                        return Err("Custom Proto DataStore (.pb) is read-only".to_string());
-                    }
-                    let preserved = extract_datastore_raw_bytes(&precheck_bytes);
-                    let _ = serialize_preferences_datastore(&entries_pre, &preserved)?;
-                    Ok(())
-                }
-                StorageKind::Sqlite => Err("SQLite databases are read-only".to_string()),
+            tokio::task::spawn_blocking(move || {
+                let _ = validate_and_serialize_kv_bytes(
+                    format,
+                    &precheck_bytes,
+                    &dname_pre,
+                    &entries_pre,
+                )?;
+                Ok::<_, String>(())
             })
             .await
             .map_err(|e| format!("KV precheck task failed: {e}"))??;
@@ -1478,7 +1510,7 @@ pub async fn storage_export_file(file_path: String, content: String) -> Result<(
 /// 应用退出或存储窗口关闭时异步清理所有 SQLite 快照临时目录（持有租约的在途查询完成后自动删除）。
 pub async fn cleanup_storage_snapshots_async(state: &AppState) {
     let drained: Vec<_> = {
-        let mut map = state.storage_snapshots.lock().await;
+        let mut map = state.storage.storage_snapshots.lock().await;
         map.drain().map(|(_, entry)| entry).collect()
     };
     if !drained.is_empty() {
@@ -1562,5 +1594,91 @@ mod tests {
         ensure_owner_writable(&src_journal);
         std::fs::remove_dir_all(&dst_dir).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 验证 SQLite 中断超时机制可及时终止无限递归 CTE 查询，不阻塞线程池。
+    #[tokio::test]
+    async fn test_run_sqlite_with_interrupt_aborts_runaway_recursive_cte() {
+        let dir = std::env::temp_dir().join(format!(
+            "logcat_studio_sqlite_timeout_{}_{}",
+            std::process::id(),
+            super::next_temp_seq()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("cte.db");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY);", [])
+                .unwrap();
+        }
+        let db_for_task = db_path.clone();
+        let res = run_sqlite_with_interrupt_timeout(
+            "SQL query",
+            Duration::from_millis(80),
+            move |on_ih| {
+                exec_readonly_sqlite_sql_with_interrupt(
+                    &db_for_task,
+                    true,
+                    "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt) SELECT count(*) FROM cnt;",
+                    100,
+                    on_ih,
+                )
+            },
+        )
+        .await;
+        let err = res.expect_err("runaway recursive CTE should be interrupted on timeout");
+        assert!(err.contains("timed out"), "unexpected error: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 验证 KV 两阶段写回预校验：阻止编辑 EncryptedSharedPreferences 与非法数值，放行合法 XML 序列化。
+    #[test]
+    fn test_kv_two_phase_precheck_blocks_encrypted_prefs_and_invalid_values() {
+        let encrypted_xml = br#"<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <string name="__androidx_security_crypto_encrypted_prefs_key_keyset__">abc</string>
+</map>"#;
+        let err = validate_and_serialize_kv_bytes(
+            StorageKind::SharedPrefs,
+            encrypted_xml,
+            "secret.xml",
+            &[KvEntry {
+                key: "k".into(),
+                value_type: "string".into(),
+                value: "v".into(),
+            }],
+        )
+        .unwrap_err();
+        assert!(err.contains("EncryptedSharedPreferences"));
+
+        let normal_xml = br#"<?xml version='1.0' encoding='utf-8' standalone='yes' ?><map><int name="n" value="1" /></map>"#;
+        assert!(
+            validate_and_serialize_kv_bytes(
+                StorageKind::SharedPrefs,
+                normal_xml,
+                "prefs.xml",
+                &[KvEntry {
+                    key: "n".into(),
+                    value_type: "int".into(),
+                    value: "not-an-int".into(),
+                }],
+            )
+            .is_err()
+        );
+
+        let bytes = validate_and_serialize_kv_bytes(
+            StorageKind::SharedPrefs,
+            normal_xml,
+            "prefs.xml",
+            &[KvEntry {
+                key: "n".into(),
+                value_type: "int".into(),
+                value: "42".into(),
+            }],
+        )
+        .unwrap();
+        let reparsed = parse_shared_prefs_xml(&bytes).unwrap();
+        assert_eq!(reparsed.len(), 1);
+        assert_eq!(reparsed[0].value, "42");
     }
 }

@@ -94,8 +94,8 @@ async fn ensure_clip_bridge_deployed(
     let key = (adb.to_path_buf(), serial.to_string());
     if force {
         // 强制重推前先移除旧缓存，防止重推中途失败后下次仍误命中
-        state.clip_bridge_deployed.lock().await.remove(&key);
-    } else if state.clip_bridge_deployed.lock().await.contains(&key) {
+        state.adb.clip_bridge_deployed.lock().await.remove(&key);
+    } else if state.adb.clip_bridge_deployed.lock().await.contains(&key) {
         return Ok(());
     }
 
@@ -160,7 +160,7 @@ async fn ensure_clip_bridge_deployed(
         return Err(format!("Failed to finalize clip bridge: {e}"));
     }
 
-    let mut deployed = state.clip_bridge_deployed.lock().await;
+    let mut deployed = state.adb.clip_bridge_deployed.lock().await;
     if deployed.len() > 128 {
         deployed.clear();
     }

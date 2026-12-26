@@ -23,7 +23,7 @@ pub async fn export_pane_logs(
     format: String,
     device: Option<DeviceInfo>,
 ) -> Result<usize, String> {
-    let store_opt = state.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
     let Some(store_arc) = store_opt else {
         return Err("Stream not active".to_string());
     };
@@ -43,7 +43,7 @@ pub async fn export_pane_logs(
         )
     };
     let project_ids = {
-        let aliases = state.aliases_state.read().await;
+        let aliases = state.log_streams.aliases_state.read().await;
         // 读取 `mine` 别名绑定的项目包名列表，写入离线文件的元数据中以便后续还原过滤上下文
         aliases.0.get("mine").cloned().unwrap_or_default()
     };
@@ -103,7 +103,7 @@ pub async fn import_logcat_file(
         .map_err(|e| format!("Import task failed: {e}"))??;
 
     // 为每个离线导入文件分配全局递增 ID，避免多次导入同名文件时发生 stream_key 冲突
-    let mut counter = state.offline_counter.lock().await;
+    let mut counter = state.log_streams.offline_counter.lock().await;
     let id = *counter;
     *counter += 1;
     drop(counter);
@@ -142,7 +142,7 @@ pub async fn import_logcat_file(
     const MAX_TOTAL_OFFLINE_BYTES: usize = 1024 * 1024 * 1024;
     let (existing_offline_count, existing_offline_bytes) = {
         let offline_stores: Vec<Arc<Mutex<StreamStore>>> = {
-            let streams = state.streams.lock().await;
+            let streams = state.log_streams.streams.lock().await;
             streams
                 .iter()
                 .filter(|(k, _)| k.starts_with("offline://"))
@@ -164,7 +164,7 @@ pub async fn import_logcat_file(
     )?;
 
     // 离线文件为一次性静态加载，按导入数据估算体积动态扩容（下限 64 MB、上限 512 MB），防止 >45 MB 日志前半段被静默淘汰
-    let base_max_bytes = (*state.max_buffer_bytes.read().await).max(64 * 1024 * 1024);
+    let base_max_bytes = (*state.log_streams.max_buffer_bytes.read().await).max(64 * 1024 * 1024);
     let serial_for_store = serial.clone();
     let (store, dropped_count) = tokio::task::spawn_blocking(move || {
         let total_parsed = entries.len();
@@ -195,11 +195,12 @@ pub async fn import_logcat_file(
     }
 
     state
+        .log_streams
         .streams
         .lock()
         .await
         .insert(serial.clone(), Arc::new(Mutex::new(store)));
-    state.offline_devices.lock().await.push(dev.clone());
+    state.log_streams.offline_devices.lock().await.push(dev.clone());
 
     let devs = list_connected_devices_inner(&state).await;
     let _ = app.emit("devices-changed", &devs);
@@ -212,13 +213,13 @@ pub async fn import_logcat_file(
 /// 若当前未配置或未找到可用的 `adb` 可执行文件，仅返回离线设备列表而不报错。
 pub(super) async fn list_connected_devices_inner(state: &AppState) -> Vec<DeviceInfo> {
     let mut devs = if let Some(adb) = state.get_adb_path().await {
-        list_devices_cached(&adb, &state.prop_cache)
+        list_devices_cached(&adb, &state.adb.prop_cache)
             .await
             .unwrap_or_default()
     } else {
         Vec::new()
     };
-    let offline = state.offline_devices.lock().await.clone();
+    let offline = state.log_streams.offline_devices.lock().await.clone();
     devs.extend(offline);
     devs
 }
@@ -299,19 +300,8 @@ fn check_offline_quota(
     Ok(())
 }
 
-/// 移除指定的离线导入文件虚拟设备及其内存日志流与窗格缓存，释放大文件占用的内存。
-#[tauri::command]
-pub async fn remove_offline_device(
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-    serial: String,
-) -> Result<(), String> {
-    if !serial.starts_with("offline://") {
-        return Err("Only offline file devices can be removed".to_string());
-    }
-    state.streams.lock().await.remove(&serial);
-    state.offline_devices.lock().await.retain(|d| d.serial != serial);
-    // 原地清空仍绑定该离线流的窗格缓存并释放暂停快照引用，避免放锁后再按 pane_id 移除误删并发切向实时流的新缓存
+/// 原地清空仍绑定指定离线流的窗格缓存并释放暂停快照引用（不误删并发切向实时流的窗格）。
+async fn detach_offline_pane_caches(state: &AppState, serial: &str) {
     let snapshot = state.snapshot_all_pane_caches().await;
     for (_pid, cache_arc) in snapshot {
         let mut cache = cache_arc.lock().await;
@@ -324,6 +314,26 @@ pub async fn remove_offline_device(
             cache.last_scanned_id = 0;
         }
     }
+}
+
+/// 移除指定的离线导入文件虚拟设备及其内存日志流与窗格缓存，释放大文件占用的内存。
+#[tauri::command]
+pub async fn remove_offline_device(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    serial: String,
+) -> Result<(), String> {
+    if !serial.starts_with("offline://") {
+        return Err("Only offline file devices can be removed".to_string());
+    }
+    state.log_streams.streams.lock().await.remove(&serial);
+    state
+        .log_streams
+        .offline_devices
+        .lock()
+        .await
+        .retain(|d| d.serial != serial);
+    detach_offline_pane_caches(&state, &serial).await;
     let devs = list_connected_devices_inner(&state).await;
     let _ = app.emit("devices-changed", &devs);
     Ok(())
@@ -339,5 +349,45 @@ mod tests {
         assert!(check_offline_quota(0, 0, 100 * 1024 * 1024, 8, limit).is_ok());
         assert!(check_offline_quota(8, 0, 0, 8, limit).is_err());
         assert!(check_offline_quota(2, 900 * 1024 * 1024, 200 * 1024 * 1024, 8, limit).is_err());
+    }
+
+    #[tokio::test]
+    async fn test_detach_offline_pane_caches_preserves_switched_live_pane() {
+        let state = AppState::new();
+        let offline_pane = state.get_or_create_pane_cache("pane-offline").await;
+        {
+            let mut c = offline_pane.lock().await;
+            c.stream_key = "offline://1".to_string();
+            c.matched_ids.push_back(42);
+            c.last_scanned_id = 42;
+            c.paused_snapshot = Some(Arc::new(PauseSnapshot {
+                stream_key: "offline://1".to_string(),
+                min_entry_id: 0,
+                max_entry_id: 42,
+                captured_at_sec: 1000,
+                entries: Vec::new(),
+            }));
+        }
+
+        let live_pane = state.get_or_create_pane_cache("pane-live").await;
+        {
+            let mut c = live_pane.lock().await;
+            c.stream_key = "live:dev-1:main".to_string();
+            c.matched_ids.push_back(99);
+            c.last_scanned_id = 99;
+        }
+
+        detach_offline_pane_caches(&state, "offline://1").await;
+
+        let off_after = offline_pane.lock().await;
+        assert!(off_after.stream_key.is_empty());
+        assert!(off_after.matched_ids.is_empty());
+        assert!(off_after.paused_snapshot.is_none());
+        assert_eq!(off_after.last_scanned_id, 0);
+
+        let live_after = live_pane.lock().await;
+        assert_eq!(live_after.stream_key, "live:dev-1:main");
+        assert_eq!(live_after.matched_ids.len(), 1);
+        assert_eq!(live_after.last_scanned_id, 99);
     }
 }

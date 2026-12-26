@@ -570,7 +570,7 @@ pub async fn cleanup_scrcpy_sessions_async(state: &AppState) {
     let mut stop_txs = Vec::new();
     let mut tasks = Vec::new();
     let mut probe_waits = Vec::new();
-    if let Ok(mut map) = state.active_scrcpy.lock() {
+    if let Ok(mut map) = state.device_tools.active_scrcpy.lock() {
         for entry in map.values_mut() {
             if let Some(tx) = entry.stop_tx.take() {
                 stop_txs.push(tx);
@@ -596,7 +596,7 @@ pub async fn cleanup_scrcpy_sessions_async(state: &AppState) {
 /// 探测本机是否已安装 scrcpy，返回其路径、版本号与当前活跃投屏设备列表。
 #[tauri::command]
 pub async fn detect_scrcpy(state: tauri::State<'_, AppState>) -> Result<ScrcpyStatus, String> {
-    let active_serials = snapshot_running_serials(&state.active_scrcpy);
+    let active_serials = snapshot_running_serials(&state.device_tools.active_scrcpy);
     let Some(path) = tokio::task::spawn_blocking(resolve_scrcpy_path)
         .await
         .ok()
@@ -650,6 +650,7 @@ pub async fn launch_scrcpy(
     // 按设备原子抢占启动名额（此时 running=false，不提前广播高亮，避免启动失败时按钮闪蓝）
     {
         let mut active = state
+            .device_tools
             .active_scrcpy
             .lock()
             .map_err(|_| "scrcpy session lock poisoned".to_string())?;
@@ -669,11 +670,11 @@ pub async fn launch_scrcpy(
         );
     }
     let guard = ScrcpySessionGuard {
-        active: Arc::clone(&state.active_scrcpy),
+        active: Arc::clone(&state.device_tools.active_scrcpy),
         serial: serial.clone(),
         app: app.clone(),
     };
-    let mut shutdown_rx = state.shutdown_tx.subscribe();
+    let mut shutdown_rx = state.log_streams.shutdown_tx.subscribe();
 
     let (version, sdk) = tokio::join!(probe_scrcpy_version(&scrcpy), async {
         if api_level.is_some() {
@@ -701,7 +702,7 @@ pub async fn launch_scrcpy(
         let args = build_scrcpy_args(&serial, &title, opts);
         match spawn_and_probe(&scrcpy, &adb, &args, opts, &mut shutdown_rx).await {
             Ok(Some(probed)) => {
-                let active_ref = Arc::clone(&state.active_scrcpy);
+                let active_ref = Arc::clone(&state.device_tools.active_scrcpy);
                 // 在单次锁内复核退出态并原子写入 running/stop_tx/task，消除退出清理错过 task 的竞态窗口
                 let cancelled_probed = {
                     let mut map = active_ref
@@ -711,7 +712,7 @@ pub async fn launch_scrcpy(
                         Some(probed)
                     } else {
                         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
-                        let mut task_shutdown_rx = state.shutdown_tx.subscribe();
+                        let mut task_shutdown_rx = state.log_streams.shutdown_tx.subscribe();
                         let serial_for_task = serial.clone();
                         let app_for_task = app.clone();
                         let task = tauri::async_runtime::spawn(async move {

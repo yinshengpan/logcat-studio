@@ -159,7 +159,7 @@
 
 ### 批次三（P2 · 安全纵深、领域拆分与核心测试补齐）
 
-#### - [ ] A10. Xlog secp256k1 私钥退出 `localStorage` 明文，迁入受保护后端凭据存储
+#### - [x] A10. Xlog secp256k1 私钥退出 `localStorage` 明文，迁入受保护后端凭据存储
 
 - **现状根因**：`src/utils/xlogProfiles.ts:75-88` 将 64 位十六进制私钥明文写入 WebView `localStorage`，与 Rust 侧 `Zeroizing` 安全等级不对等。
 - **实施步骤**：
@@ -167,14 +167,14 @@
   2. 在 `src/utils/xlogProfiles.ts` 与 `XlogDecodeApp.tsx` 实现平滑无感迁移：首次检测到 `localStorage` 旧格式含明文 `privateKey` 时，自动调用后端落盘安全存储并立即擦除 `localStorage` 中的明文私钥字段。
 - **验收**：迁移后 `localStorage` 中不再出现 64 位十六进制私钥；现有 Xlog 解密工作流无感可用；新增迁移与脱敏逻辑单测。
 
-#### - [ ] A11. 后端 `AppState` 领域 Service 拆分与 `evaluate_pane_with_source` 瘦身
+#### - [x] A11. 后端 `AppState` 领域 Service 拆分与 `evaluate_pane_with_source` 瘦身
 
 - **实施步骤**：
   1. 将 `session/mod.rs` 中的 29 字段 `AppState` 拆分为 4 个聚焦的 Tauri `.manage()` 状态：`AdbService`、`LogStreamService`、`DeviceToolsState`、`StorageInspectorState`（同步更新 `docs/agent/rust-invariants.md` 锁序文档）。
   2. 将 `session/pane.rs` 中 ~680 行的 `evaluate_pane_with_source` 拆分为 4 个清晰的私有阶段函数（快照与重建判定 → 匹配与折叠槽位维护 → 统计与滚动条标记维护 → 尾部载荷构建），降低单函数圈复杂度。
 - **验收**：`cargo test`、`cargo clippy --all-targets -- -D warnings` 及全部前端联调无回归。
 
-#### - [ ] A12. 核心状态机与编排层自动化回归测试补齐
+#### - [x] A12. 核心状态机与编排层自动化回归测试补齐
 
 - **实施步骤**：
   1. 前端补齐核心逻辑单测（不写纯 UI 展示测试）：

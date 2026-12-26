@@ -438,11 +438,20 @@ export const DEFAULT_LIGHT_COLORS: LogColorScheme = {
   ASSERT: { fg: "#A40E26", badgeBg: "#F7C5CA", badgeFg: "#8E0B1F" },
 };
 
-/** Xlog 解密用的 App 与私钥配置（独立本地存储，不随配置 JSON 导出） */
+/** Xlog 解密用的 App 密钥摘要配置（私钥仅保存在后端受保护凭据库，前端只持有脱敏预览） */
 export interface XlogAppProfile {
   id: string;
   name: string;
-  /** 64 位 Hex 格式 secp256k1 私钥（保存时必填，不能为空） */
+  /** 脱敏后的私钥预览（仅保留首尾 6 位） */
+  keyPreview: string;
+  /** 后端凭据库中是否存在有效私钥 */
+  hasKey: boolean;
+}
+
+/** 历史遗留在 localStorage 中的明文 Xlog Profile 结构（仅用于一次性无感迁移后立即擦除） */
+export interface LegacyXlogAppProfile {
+  id: string;
+  name: string;
   privateKey: string;
 }
 

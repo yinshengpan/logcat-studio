@@ -600,7 +600,7 @@ pub async fn adb_list_packages(
     let out = run_adb_capture_timeout(&adb, &args, Duration::from_secs(15)).await?;
     let pairs = parse_pm_list_packages_with_paths(&out);
     {
-        let mut cache = state.pkg_apk_cache.lock().await;
+        let mut cache = state.adb.pkg_apk_cache.lock().await;
         if cache.len() > 4096 {
             cache.clear();
         }
@@ -781,7 +781,7 @@ pub async fn adb_get_app_labels(
     let mut candidates: Vec<(String, Option<String>)> = Vec::new();
     {
         // 先读取并释放 pkg_apk_cache 叶子锁，再按需获取 app_label_cache 锁
-        let apk_cache = state.pkg_apk_cache.lock().await;
+        let apk_cache = state.adb.pkg_apk_cache.lock().await;
         for raw_pkg in packages {
             if candidates.len() >= 32 {
                 break;
@@ -797,7 +797,7 @@ pub async fn adb_get_app_labels(
         }
     }
     {
-        let label_cache = state.app_label_cache.lock().await;
+        let label_cache = state.adb.app_label_cache.lock().await;
         for (pkg, cached_apk) in candidates {
             if let Some(ref apk) = cached_apk
                 && let Some(cached_entry) = label_cache.get(&(serial.clone(), apk.clone(), prefer_zh))
@@ -869,7 +869,7 @@ pub async fn adb_get_app_labels(
     }
 
     if !fresh_apks.is_empty() {
-        let mut apk_cache = state.pkg_apk_cache.lock().await;
+        let mut apk_cache = state.adb.pkg_apk_cache.lock().await;
         if apk_cache.len() > 4096 {
             apk_cache.clear();
         }
@@ -878,7 +878,7 @@ pub async fn adb_get_app_labels(
         }
     }
     if !fresh_labels.is_empty() {
-        let mut label_cache = state.app_label_cache.lock().await;
+        let mut label_cache = state.adb.app_label_cache.lock().await;
         if label_cache.len() > 2048 {
             label_cache.clear();
         }
@@ -919,13 +919,13 @@ pub async fn adb_get_package_info(
     )
     .await?;
     let cached_apk = state
-        .pkg_apk_cache
+        .adb.pkg_apk_cache
         .lock()
         .await
         .get(&(serial.clone(), package_name.clone()))
         .cloned();
     let cached_app_name = if let Some(apk) = cached_apk {
-        let label_cache = state.app_label_cache.lock().await;
+        let label_cache = state.adb.app_label_cache.lock().await;
         let key_zh = prefer_zh.unwrap_or(true);
         label_cache
             .get(&(serial.clone(), apk.clone(), key_zh))
@@ -1010,11 +1010,11 @@ pub async fn adb_install_apk(
     }
     // 清理当前设备缓存，兼容 Android <= 10 覆盖安装复用旧 APK 路径导致应用名陈旧
     {
-        let mut apk_cache = state.pkg_apk_cache.lock().await;
+        let mut apk_cache = state.adb.pkg_apk_cache.lock().await;
         apk_cache.retain(|(s, _), _| s != &serial);
     }
     {
-        let mut label_cache = state.app_label_cache.lock().await;
+        let mut label_cache = state.adb.app_label_cache.lock().await;
         label_cache.retain(|(s, _, _), _| s != &serial);
     }
     Ok(out.trim().to_string())
@@ -1048,12 +1048,12 @@ pub async fn adb_uninstall_package(
         return Err(out.trim().to_string());
     }
     let old_apk = state
-        .pkg_apk_cache
+        .adb.pkg_apk_cache
         .lock()
         .await
         .remove(&(serial.clone(), package_name.clone()));
     if let Some(old_apk) = old_apk {
-        let mut label_cache = state.app_label_cache.lock().await;
+        let mut label_cache = state.adb.app_label_cache.lock().await;
         label_cache.retain(|(s, apk, _), _| !(s == &serial && apk == &old_apk));
     }
     Ok(out.trim().to_string())

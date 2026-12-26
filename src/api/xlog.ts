@@ -5,22 +5,57 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  LegacyXlogAppProfile,
+  XlogAppProfile,
   XlogDecodeProgress,
   XlogDecodeResult,
   XlogScanResult,
   XlogWindowLaunch,
 } from "../types";
 
+/** 列出后端受保护凭据库中的所有 Xlog App Profile 脱敏摘要 */
+export function xlogListProfiles(): Promise<XlogAppProfile[]> {
+  return invoke<XlogAppProfile[]>("xlog_list_profiles");
+}
+
+/** 新增或更新受保护凭据库中的 Xlog Profile（编辑时 `privateKeyHex` 传 `null` 保留既有私钥） */
+export function xlogSaveProfile(params: {
+  id?: string | null;
+  name: string;
+  privateKeyHex?: string | null;
+}): Promise<XlogAppProfile[]> {
+  return invoke<XlogAppProfile[]>("xlog_save_profile", {
+    id: params.id ?? null,
+    name: params.name,
+    privateKeyHex: params.privateKeyHex ?? null,
+  });
+}
+
+/** 从受保护凭据库删除指定 ID 的 Xlog Profile */
+export function xlogDeleteProfile(id: string): Promise<XlogAppProfile[]> {
+  return invoke<XlogAppProfile[]>("xlog_delete_profile", { id });
+}
+
+/** 将历史遗留的 localStorage 明文 Xlog Profile 一次性迁移至后端受保护凭据库 */
+export function xlogMigrateLegacyProfiles(
+  legacyProfiles: LegacyXlogAppProfile[]
+): Promise<XlogAppProfile[]> {
+  return invoke<XlogAppProfile[]>("xlog_migrate_legacy_profiles", {
+    legacyProfiles,
+  });
+}
+
 /** 扫描目标 Xlog 文件或目录元数据 */
 export function scanXlogTarget(path: string, recursive: boolean): Promise<XlogScanResult> {
   return invoke<XlogScanResult>("scan_xlog_target", { path, recursive });
 }
 
-/** 批量解密/解压 Xlog 文件 */
+/** 批量解密/解压 Xlog 文件（优先传 `profileId` 由后端直接取钥，明文私钥不经前端） */
 export function decodeXlogFiles(params: {
   jobId: string;
   inputPath: string;
   outputPath: string;
+  profileId?: string | null;
   privateKeyHex?: string | null;
   recursive: boolean;
 }): Promise<XlogDecodeResult> {
@@ -28,6 +63,7 @@ export function decodeXlogFiles(params: {
     jobId: params.jobId,
     inputPath: params.inputPath,
     outputPath: params.outputPath,
+    profileId: params.profileId ?? null,
     privateKeyHex: params.privateKeyHex ?? null,
     recursive: params.recursive,
   });

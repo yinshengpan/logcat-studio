@@ -2,11 +2,16 @@
 
 修改 `src-tauri/src/` 前查阅本清单，守住并发、进程生命周期、跨平台与安全边界。
 
-## 1. 锁层级与异步安全
+## 1. 领域状态拆分、锁层级与异步安全
 
-- **严格锁顺序**：`streams` → `StreamStore` → `pane_caches`，严禁逆序加锁。从 `pane_caches` 出发的逻辑必须先拷贝所需 ID / 状态并释放 `pane_caches`，再获取 `StreamStore`。
-- 禁止在持有 `StreamStore`、`streams`、`prop_cache`、`screen_records` 等锁期间执行任何 ADB、文件、网络或 `.await` 阻塞操作。
-- `offline_devices` 与 `prop_cache` 为叶子锁，不与其他业务锁嵌套。
+- **四领域状态服务**：后端核心状态按职责拆分为 4 个独立 Tauri `.manage()` 服务（并组合于 `AppState` 门面）：
+  - `AdbService`（ADB 路径解析、`adb_path_lock`、`prop_cache`、`pkg_apk_cache`、`app_label_cache`、`shell_t_cache`、`clip_bridge_deployed`）；
+  - `LogStreamService`（`streams`、`pane_caches`、`aliases_state`、`max_buffer_bytes`、`offline_devices`、`offline_counter`、`in_flight_stream_bindings`、`stream_bind_epoch`、`mapping`、`shutdown_tx`）；
+  - `DeviceToolsState`（`screen_records`、`bugreport_jobs`、`active_scrcpy`、`adb_tools_window`、`xlog_window`、`current_window_theme`）；
+  - `StorageInspectorState`（`storage_window`、`storage_kv_dirty`、`storage_snapshots`）。
+- **严格锁顺序**：`log_streams.streams` → `StreamStore` → `PaneCache`（外层 `log_streams.pane_caches` Map 锁仅瞬时克隆 `Arc` 句柄并立即释放），严禁逆序加锁。从 `PaneCache` 出发的逻辑必须先拷贝所需 ID / 状态并释放 `PaneCache`，再获取 `StreamStore`。
+- 禁止在持有 `StreamStore`、`streams`、`adb.prop_cache`、`device_tools.screen_records` 等锁期间执行任何 ADB、文件、网络或 `.await` 阻塞操作。
+- `adb.*`（`prop_cache` / `pkg_apk_cache` / `app_label_cache` / `shell_t_cache` / `clip_bridge_deployed`）、`log_streams.offline_devices`、`device_tools.*`（`bugreport_jobs` / `active_scrcpy`）与 `storage.storage_snapshots` 均为叶子锁，不与其他业务锁嵌套。
 
 ## 2. `StreamStore` 环形缓冲与连续 ID 不变量
 

@@ -241,7 +241,7 @@ pub async fn adb_start_bugreport(
 
     // 先检查并清理该设备已结束的旧句柄，严禁持锁执行外部进程或 I/O
     {
-        let mut jobs = state.bugreport_jobs.lock().await;
+        let mut jobs = state.device_tools.bugreport_jobs.lock().await;
         if let Some(existing) = jobs.get(&serial) {
             if !existing.handle.inner().is_finished() {
                 return Err("A bugreport capture is already running for this device".to_string());
@@ -301,7 +301,7 @@ pub async fn adb_start_bugreport(
                         },
                     );
                     let st = app_c.state::<AppState>();
-                    let mut jobs = st.bugreport_jobs.lock().await;
+                    let mut jobs = st.device_tools.bugreport_jobs.lock().await;
                     if jobs.get(&serial_c).is_some_and(|j| j.job_id == job_id_c) {
                         jobs.remove(&serial_c);
                     }
@@ -536,7 +536,7 @@ pub async fn adb_start_bugreport(
 
             emit_progress(&app_c, &last_event_c, final_event);
             let st = app_c.state::<AppState>();
-            let mut jobs = st.bugreport_jobs.lock().await;
+            let mut jobs = st.device_tools.bugreport_jobs.lock().await;
             if jobs.get(&serial_c).is_some_and(|j| j.job_id == job_id_c) {
                 jobs.remove(&serial_c);
             }
@@ -563,7 +563,7 @@ pub async fn adb_get_active_bugreports(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<BugreportProgressEvent>, String> {
     let slots: Vec<Arc<std::sync::Mutex<BugreportProgressEvent>>> = {
-        let jobs = state.bugreport_jobs.lock().await;
+        let jobs = state.device_tools.bugreport_jobs.lock().await;
         jobs.values()
             .filter(|j| !j.handle.inner().is_finished())
             .map(|j| Arc::clone(&j.last_event))
@@ -589,7 +589,7 @@ pub async fn adb_cancel_bugreport(
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }
-    if let Some(job) = state.bugreport_jobs.lock().await.get(&serial) {
+    if let Some(job) = state.device_tools.bugreport_jobs.lock().await.get(&serial) {
         let _ = job.cancel_tx.send(true);
     }
     Ok(())
@@ -598,7 +598,7 @@ pub async fn adb_cancel_bugreport(
 /// 应用退出时有界取消并清理所有正在进行的 Bugreport 子进程及临时 `.zip` 文件。
 pub async fn cleanup_bugreport_jobs_async(state: &AppState) {
     let drained: Vec<BugreportJobHandle> = {
-        let mut jobs = state.bugreport_jobs.lock().await;
+        let mut jobs = state.device_tools.bugreport_jobs.lock().await;
         jobs.drain().map(|(_, v)| v).collect()
     };
     for mut job in drained {

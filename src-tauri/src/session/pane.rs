@@ -368,7 +368,7 @@ pub async fn sync_pane_query(
     expanded_fold_ids: Option<Vec<u64>>,
 ) -> Result<QueryEvalResult, String> {
     let _bind_guard = state.begin_stream_bind(&stream_key);
-    let store_opt = state.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
     let Some(store_arc) = store_opt else {
         drop(_bind_guard);
         if detach_pane_cache_on_missing_stream(&state, &pane_id, &stream_key).await {
@@ -393,7 +393,7 @@ pub async fn sync_pane_query(
     };
 
     let (aliases, aliases_ver) = {
-        let g = state.aliases_state.read().await;
+        let g = state.log_streams.aliases_state.read().await;
         (Arc::clone(&g.0), g.1)
     };
     let now_sec = now_epoch().0;
@@ -579,9 +579,51 @@ pub(super) fn evaluate_pane(
     )
 }
 
-/// 执行窗格缓存维护与查询求值，支持复用上游预先计算的折叠签名 `precomputed_fold_sig` 与脱锁快照数据源。
+/// 阶段 1 输出：快照生命周期与 `matched_ids` 扫描结果。
+struct EvalPrepareOutcome {
+    active_snapshot: Option<Arc<PauseSnapshot>>,
+    entered_snapshot: bool,
+    exited_snapshot: bool,
+    content_rebuilt: bool,
+    needs_full_rebuild: bool,
+    slots_dirty: bool,
+    age_full_invalidate: bool,
+    front_evicted_raw: usize,
+    new_start: usize,
+}
+
+/// 阶段 2 输出：展示槽位更新摘要与前端缓存失效指示。
+struct SlotUpdateOutcome {
+    slots_changed: bool,
+    used_incremental_slots: bool,
+    incremental_tail_start_slot: usize,
+    evicted_err: usize,
+    evicted_warn: usize,
+    evicted_crash: bool,
+    front_evicted: usize,
+}
+
+/// 计算单条日志在展示槽位上的快速级别/崩溃标记位。
+#[inline]
+fn slot_flags_for(entry: &LogEntry) -> u8 {
+    if entry.entry_type != EntryType::Log {
+        return 0;
+    }
+    let mut flags = 0u8;
+    match entry.level {
+        LogLevel::Error | LogLevel::Assert => flags |= SLOT_FLAG_ERR,
+        LogLevel::Warn => flags |= SLOT_FLAG_WARN,
+        _ => {}
+    }
+    if entry.is_crash {
+        flags |= SLOT_FLAG_CRASH;
+    }
+    flags
+}
+
+/// 阶段 1：维护暂停快照生命周期、判定全量重建条件、裁剪淘汰 ID 并增量扫描新日志写入 `matched_ids`。
 #[allow(clippy::too_many_arguments)]
-fn evaluate_pane_with_source(
+fn prepare_eval_snapshot_and_matches(
     cache: &mut PaneCache,
     base_source: LogSource<'_>,
     aliases: &PackageAliasMap,
@@ -592,14 +634,7 @@ fn evaluate_pane_with_source(
     case_sensitive: bool,
     min_entry_id: u64,
     max_entry_id: Option<u64>,
-    fold_rules: Option<Vec<FoldRuleInput>>,
-    expanded_fold_ids: Option<Vec<u64>>,
-    precomputed_fold_sig: Option<u64>,
-) -> QueryEvalResult {
-    // 在任何清空操作前记录上一轮展示槽位长度与首行 ID，供切换暂停快照时精确判定是否需通知前端清缓存
-    let prev_slots_len = cache.display_slots.len();
-    let prev_first_slot_id = cache.display_slots.front().map(|s| s.entry_id);
-
+) -> EvalPrepareOutcome {
     // 维护零拷贝暂停快照：暂停期间锁定区间内的 Arc<LogEntry>，与实时流环形淘汰解耦；取消暂停立即释放
     let had_snapshot = cache.paused_snapshot.is_some();
     let active_snapshot: Option<Arc<PauseSnapshot>> = if let Some(max_id) = max_entry_id {
@@ -718,68 +753,94 @@ fn evaluate_pane_with_source(
 
     // 对含 `age:` 的查询每秒最多执行一次增量重算，避免同一秒内重复全量或重编译查询
     let mut age_full_invalidate = false;
-    if !needs_full_rebuild && cache.last_age_eval_sec != eval_now_sec
+    if !needs_full_rebuild
+        && cache.last_age_eval_sec != eval_now_sec
         && let Some(ref compiled) = cache.compiled
-            && compiled.has_age_filter {
-                cache.last_age_eval_sec = eval_now_sec;
-                slots_dirty = true;
-                if compiled.has_negated_age {
-                    // 否定形式的 `-age:` 会随时间推移让原本不匹配的旧日志重新变成匹配，重置游标并通知前端全量清缓存
-                    cache.matched_ids.clear();
-                    cache.display_slots.clear();
-                    cache.last_scanned_id = 0;
-                    age_full_invalidate = true;
-                } else {
-                    let prev_ids: Vec<u64> = cache.matched_ids.iter().copied().collect();
-                    cache.matched_ids.retain(|&id| {
-                        source
-                            .get_by_id(id)
-                            .is_some_and(|e| compiled.matches_with_anchor(e, aliases, eval_now_sec, time_anchor_date))
-                    });
-                    // 检查被移除的 ID 是否严格构成前部连续前缀；若涉及中间移除（如 `tag:Foo | age:30s`），触发全量缓存失效
-                    let kept_len = cache.matched_ids.len();
-                    let removed = prev_ids.len().saturating_sub(kept_len);
-                    let prefix_only = removed <= prev_ids.len()
-                        && cache
-                            .matched_ids
-                            .iter()
-                            .enumerate()
-                            .all(|(idx, &id)| prev_ids[idx + removed] == id);
-                    if prefix_only {
-                        front_evicted_raw += removed;
-                    } else {
-                        age_full_invalidate = true;
-                    }
-                }
+        && compiled.has_age_filter
+    {
+        cache.last_age_eval_sec = eval_now_sec;
+        slots_dirty = true;
+        if compiled.has_negated_age {
+            // 否定形式的 `-age:` 会随时间推移让原本不匹配的旧日志重新变成匹配，重置游标并通知前端全量清缓存
+            cache.matched_ids.clear();
+            cache.display_slots.clear();
+            cache.last_scanned_id = 0;
+            age_full_invalidate = true;
+        } else {
+            let prev_ids: Vec<u64> = cache.matched_ids.iter().copied().collect();
+            cache.matched_ids.retain(|&id| {
+                source.get_by_id(id).is_some_and(|e| {
+                    compiled.matches_with_anchor(e, aliases, eval_now_sec, time_anchor_date)
+                })
+            });
+            // 检查被移除的 ID 是否严格构成前部连续前缀；若涉及中间移除（如 `tag:Foo | age:30s`），触发全量缓存失效
+            let kept_len = cache.matched_ids.len();
+            let removed = prev_ids.len().saturating_sub(kept_len);
+            let prefix_only = removed <= prev_ids.len()
+                && cache
+                    .matched_ids
+                    .iter()
+                    .enumerate()
+                    .all(|(idx, &id)| prev_ids[idx + removed] == id);
+            if prefix_only {
+                front_evicted_raw += removed;
+            } else {
+                age_full_invalidate = true;
             }
+        }
+    }
 
     // 利用连续自增的 entry id 直接计算跳过偏移量，实现 O(1) 定位到未扫描起点
     let new_start = cache.matched_ids.len();
     if let Some(ref compiled) = cache.compiled
-        && let Some(front_id) = source.front_id() {
-            let start_scan_id = cache.last_scanned_id.max(min_entry_id.saturating_sub(1));
-            let skip_count = start_scan_id
-                .saturating_add(1)
-                .saturating_sub(front_id) as usize;
-            source.for_each_from_skip(skip_count, |entry| {
-                if let Some(max_id) = max_entry_id
-                    && entry.id > max_id {
-                        return false;
-                    }
-                if compiled.matches_with_anchor(entry, aliases, eval_now_sec, time_anchor_date) {
-                    cache.matched_ids.push_back(entry.id);
-                }
-                cache.last_scanned_id = entry.id;
-                true
-            });
-        }
+        && let Some(front_id) = source.front_id()
+    {
+        let start_scan_id = cache.last_scanned_id.max(min_entry_id.saturating_sub(1));
+        let skip_count = start_scan_id
+            .saturating_add(1)
+            .saturating_sub(front_id) as usize;
+        source.for_each_from_skip(skip_count, |entry| {
+            if let Some(max_id) = max_entry_id
+                && entry.id > max_id
+            {
+                return false;
+            }
+            if compiled.matches_with_anchor(entry, aliases, eval_now_sec, time_anchor_date) {
+                cache.matched_ids.push_back(entry.id);
+            }
+            cache.last_scanned_id = entry.id;
+            true
+        });
+    }
 
+    EvalPrepareOutcome {
+        active_snapshot,
+        entered_snapshot,
+        exited_snapshot,
+        content_rebuilt,
+        needs_full_rebuild,
+        slots_dirty,
+        age_full_invalidate,
+        front_evicted_raw,
+        new_start,
+    }
+}
+
+/// 阶段 2：编译/比对折叠规则并维护 `display_slots`（无折叠 1:1 增量、有折叠增量或安全回退全量重建）。
+#[allow(clippy::too_many_arguments)]
+fn update_display_slots(
+    cache: &mut PaneCache,
+    source: LogSource<'_>,
+    prep: &EvalPrepareOutcome,
+    prev_slots_len: usize,
+    prev_first_slot_id: Option<u64>,
+    fold_rules: Option<Vec<FoldRuleInput>>,
+    expanded_fold_ids: Option<Vec<u64>>,
+    precomputed_fold_sig: Option<u64>,
+) -> (SlotUpdateOutcome, bool) {
     let fold_sig = precomputed_fold_sig
         .unwrap_or_else(|| compute_fold_sig(fold_rules.as_deref(), expanded_fold_ids.as_deref()));
-    let expanded_set: HashSet<u64> = expanded_fold_ids
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
+    let expanded_set: HashSet<u64> = expanded_fold_ids.unwrap_or_default().into_iter().collect();
 
     let folds_changed = !cache.folds_initialized || cache.fold_sig != fold_sig;
     if folds_changed {
@@ -792,39 +853,25 @@ fn evaluate_pane_with_source(
     }
     cache.fold_sig = fold_sig;
     let compiled_folds = &cache.compiled_folds;
+
     let mut slots_changed = true;
     let mut evicted_err = 0usize;
     let mut evicted_warn = 0usize;
     let mut evicted_crash = false;
     let mut used_incremental_slots = false;
     let mut incremental_tail_start_slot = prev_slots_len;
-    let slot_flags_for = |entry: &LogEntry| -> u8 {
-        if entry.entry_type != EntryType::Log {
-            return 0;
-        }
-        let mut flags = 0u8;
-        match entry.level {
-            LogLevel::Error | LogLevel::Assert => flags |= SLOT_FLAG_ERR,
-            LogLevel::Warn => flags |= SLOT_FLAG_WARN,
-            _ => {}
-        }
-        if entry.is_crash {
-            flags |= SLOT_FLAG_CRASH;
-        }
-        flags
-    };
-
     let mut fallback_full_slots = false;
     let mut mutated_expanded_header_idx: Option<usize> = None;
+
     if compiled_folds.is_empty() {
         // 未启用折叠规则时，display_slots 与 matched_ids 保持 1:1 映射，可直接走头部裁剪 + 尾部追加的增量路径
-        let can_incremental = !slots_dirty
+        let can_incremental = !prep.slots_dirty
             && !folds_changed
-            && cache.display_slots.len() == new_start + front_evicted_raw;
+            && cache.display_slots.len() == prep.new_start + prep.front_evicted_raw;
         if can_incremental {
             used_incremental_slots = true;
-            if front_evicted_raw > 0 {
-                for slot in cache.display_slots.range(..front_evicted_raw) {
+            if prep.front_evicted_raw > 0 {
+                for slot in cache.display_slots.range(..prep.front_evicted_raw) {
                     if slot.level_flags & SLOT_FLAG_ERR != 0 {
                         evicted_err += 1;
                     }
@@ -835,12 +882,14 @@ fn evaluate_pane_with_source(
                         evicted_crash = true;
                     }
                 }
-                cache.display_slots.drain(0..front_evicted_raw);
+                cache.display_slots.drain(0..prep.front_evicted_raw);
             }
             incremental_tail_start_slot = cache.display_slots.len();
-            slots_changed = front_evicted_raw > 0 || cache.matched_ids.len() > new_start;
-            cache.display_slots.reserve(cache.matched_ids.len() - new_start);
-            for &eid in cache.matched_ids.range(new_start..) {
+            slots_changed = prep.front_evicted_raw > 0 || cache.matched_ids.len() > prep.new_start;
+            cache
+                .display_slots
+                .reserve(cache.matched_ids.len() - prep.new_start);
+            for &eid in cache.matched_ids.range(prep.new_start..) {
                 let flags = source.get_by_id(eid).map_or(0, slot_flags_for);
                 cache.display_slots.push_back(DisplaySlot {
                     entry_id: eid,
@@ -867,9 +916,9 @@ fn evaluate_pane_with_source(
     } else {
         // 启用折叠规则（包含已展开折叠组）时：若头部淘汰未触及展开态折叠组，走 O(淘汰量 + 新增量) 增量路径；
         // 若头部淘汰触及展开态折叠组（罕见边界），安全回退全量重建以保证计数与成员槽位 100% 精确一致。
-        let can_try_incremental_fold = !slots_dirty && !folds_changed;
-        let front_eviction_hits_expanded = if can_try_incremental_fold && front_evicted_raw > 0 {
-            let mut rem_check = front_evicted_raw;
+        let can_try_incremental_fold = !prep.slots_dirty && !folds_changed;
+        let front_eviction_hits_expanded = if can_try_incremental_fold && prep.front_evicted_raw > 0 {
+            let mut rem_check = prep.front_evicted_raw;
             let mut hits = false;
             for slot in &cache.display_slots {
                 if rem_check == 0 {
@@ -882,7 +931,6 @@ fn evaluate_pane_with_source(
                 if rem_check >= slot.folded_count {
                     rem_check -= slot.folded_count;
                 } else {
-                    // 部分淘汰队首收起折叠组时，若新首行恰好在 expanded_set 中，需重建展开形态
                     if let Some(&new_first_id) = cache.matched_ids.front()
                         && expanded_set.contains(&new_first_id)
                     {
@@ -898,7 +946,7 @@ fn evaluate_pane_with_source(
 
         if can_try_incremental_fold && !front_eviction_hits_expanded {
             used_incremental_slots = true;
-            let mut rem = front_evicted_raw;
+            let mut rem = prep.front_evicted_raw;
             while rem > 0 {
                 let Some(front) = cache.display_slots.front_mut() else {
                     break;
@@ -926,15 +974,13 @@ fn evaluate_pane_with_source(
                 }
             }
             incremental_tail_start_slot = cache.display_slots.len();
-            slots_changed = front_evicted_raw > 0 || cache.matched_ids.len() > new_start;
-            // 缓存尾部已展开折叠组标题索引，保证同组连续多条新日志追加严格 O(1)
+            slots_changed = prep.front_evicted_raw > 0 || cache.matched_ids.len() > prep.new_start;
             let mut tail_expanded_hdr: Option<usize> = None;
-            for &eid in cache.matched_ids.range(new_start..) {
+            for &eid in cache.matched_ids.range(prep.new_start..) {
                 let Some(entry) = source.get_by_id(eid) else {
                     continue;
                 };
                 if let Some(label) = match_fold_rule(entry, compiled_folds) {
-                    // 情况 1：尾部已缓存展开标题行且标签匹配
                     if let Some(hdr_idx) = tail_expanded_hdr
                         && let Some(hdr) = cache.display_slots.get_mut(hdr_idx)
                         && hdr.folded_expanded
@@ -942,8 +988,7 @@ fn evaluate_pane_with_source(
                     {
                         hdr.folded_count += 1;
                         mutated_expanded_header_idx = Some(
-                            mutated_expanded_header_idx
-                                .map_or(hdr_idx, |prev| prev.min(hdr_idx)),
+                            mutated_expanded_header_idx.map_or(hdr_idx, |prev| prev.min(hdr_idx)),
                         );
                         cache.display_slots.push_back(DisplaySlot {
                             entry_id: eid,
@@ -955,7 +1000,6 @@ fn evaluate_pane_with_source(
                         continue;
                     }
 
-                    // 情况 2：尾部是收起态同类折叠行
                     if let Some(last_slot) = cache.display_slots.back_mut()
                         && !last_slot.folded_expanded
                         && last_slot.folded_label.as_deref() == Some(label)
@@ -965,7 +1009,6 @@ fn evaluate_pane_with_source(
                         continue;
                     }
 
-                    // 情况 3：尾部是已展开同类折叠组的成员行（先 O(1) 核对末行自身命中同类标签，再定位标题行）
                     let mut appended_to_expanded = false;
                     if let Some(last_slot) = cache.display_slots.back()
                         && last_slot.folded_label.is_none()
@@ -1059,7 +1102,6 @@ fn evaluate_pane_with_source(
                     continue;
                 };
                 if let Some(label) = match_fold_rule(entry, compiled_folds) {
-                    // 向后合并连续命中同一折叠标签的条目，得到完整分组区间 [i, j)
                     let mut j = i + 1;
                     while j < len {
                         let next_id = cache.matched_ids[j];
@@ -1073,7 +1115,6 @@ fn evaluate_pane_with_source(
                     }
                     let run_len = j - i;
                     if expanded_set.contains(&eid) {
-                        // 展开状态：先插入可点击再次收起的合成标题行，再逐行输出组内原始日志
                         cache.display_slots.push_back(DisplaySlot {
                             entry_id: eid,
                             folded_count: run_len,
@@ -1117,47 +1158,81 @@ fn evaluate_pane_with_source(
     }
 
     let new_first_slot_id = cache.display_slots.front().map(|s| s.entry_id);
-    let entered_snapshot_changed = entered_snapshot
+    let entered_snapshot_changed = prep.entered_snapshot
         && (prev_first_slot_id != new_first_slot_id || prev_slots_len != cache.display_slots.len());
     // 若增量路径修改了位于末尾 100 行随路窗口之前的已展开折叠组标题计数，前端无法靠 tail_entries 自动覆盖，须全量失效
     let mutated_header_before_tail = mutated_expanded_header_idx
         .is_some_and(|hdr_idx| hdr_idx < cache.display_slots.len().saturating_sub(100));
-    let front_evicted = if age_full_invalidate
+    let front_evicted = if prep.age_full_invalidate
         || fallback_full_slots
-        || exited_snapshot
+        || prep.exited_snapshot
         || entered_snapshot_changed
         || mutated_header_before_tail
-        || ((content_rebuilt || (needs_full_rebuild && !entered_snapshot)) && prev_slots_len > 0)
+        || ((prep.content_rebuilt || (prep.needs_full_rebuild && !prep.entered_snapshot))
+            && prev_slots_len > 0)
     {
         u32::MAX as usize
     } else if compiled_folds.is_empty() {
-        front_evicted_raw
-    } else if prev_first_slot_id != new_first_slot_id && front_evicted_raw > 0 {
-        // 启用折叠时一次淘汰可能引起首个折叠组计数和索引整体偏移，返回 JS 安全整数哨兵通知前端失效整页行缓存
+        prep.front_evicted_raw
+    } else if prev_first_slot_id != new_first_slot_id && prep.front_evicted_raw > 0 {
         u32::MAX as usize
     } else {
         0
     };
 
-    // 构建按桶降采样的滚动条标记（最多 480 个刻度）与级别统计；
-    // 增量路径（含头部淘汰与尾部追加）直接扣减被淘汰槽位标记并累加新增槽位，markers 按 200ms 节流重建，
-    // 若尾批被节流跳过则置 `markers_dirty = true`，确保流归于静默后下一轮自动补齐。
+    (
+        SlotUpdateOutcome {
+            slots_changed,
+            used_incremental_slots,
+            incremental_tail_start_slot,
+            evicted_err,
+            evicted_warn,
+            evicted_crash,
+            front_evicted,
+        },
+        folds_changed,
+    )
+}
+
+/// 阶段 3 输出：滚动条标记与级别/崩溃统计汇总。
+struct EvalStatsOutcome {
+    markers: Vec<MarkerTick>,
+    err_cnt: usize,
+    warn_cnt: usize,
+    crash_cnt: usize,
+}
+
+/// 阶段 3：维护按桶降采样的滚动条标记（200ms 节流 + 静默补齐）与 E/W/Crash 统计。
+fn update_pane_stats_and_markers(
+    cache: &mut PaneCache,
+    source: LogSource<'_>,
+    prep: &EvalPrepareOutcome,
+    slot_out: &SlotUpdateOutcome,
+    folds_changed: bool,
+) -> EvalStatsOutcome {
     let total_display = cache.display_slots.len();
     const MAX_MARKER_BUCKETS: usize = 480;
-    let can_incremental_stats = used_incremental_slots
-        && !slots_dirty
+    let can_incremental_stats = slot_out.used_incremental_slots
+        && !prep.slots_dirty
         && !folds_changed
-        && !age_full_invalidate
+        && !prep.age_full_invalidate
         && cache.stats.is_some();
 
-    let (markers, err_cnt, warn_cnt, crash_cnt) = if !slots_changed
+    if !slot_out.slots_changed
         && let Some(ref s) = cache.stats
         && (!s.markers_dirty
             || s.last_markers_at
                 .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(200)))
     {
-        (s.markers.clone(), s.error_count, s.warn_count, s.crash_count)
-    } else if !slots_changed
+        return EvalStatsOutcome {
+            markers: s.markers.clone(),
+            err_cnt: s.error_count,
+            warn_cnt: s.warn_count,
+            crash_cnt: s.crash_count,
+        };
+    }
+
+    if !slot_out.slots_changed
         && cache.stats.as_ref().is_some_and(|s| s.markers_dirty)
         && let Some(prev) = cache.stats.take()
     {
@@ -1171,12 +1246,19 @@ fn evaluate_pane_with_source(
             last_markers_at: Some(std::time::Instant::now()),
             markers_dirty: false,
         });
-        (built, prev.error_count, prev.warn_count, prev.crash_count)
-    } else if can_incremental_stats && let Some(prev) = cache.stats.take() {
-        let mut err_cnt = prev.error_count.saturating_sub(evicted_err);
-        let mut warn_cnt = prev.warn_count.saturating_sub(evicted_warn);
+        return EvalStatsOutcome {
+            markers: built,
+            err_cnt: prev.error_count,
+            warn_cnt: prev.warn_count,
+            crash_cnt: prev.crash_count,
+        };
+    }
+
+    if can_incremental_stats && let Some(prev) = cache.stats.take() {
+        let mut err_cnt = prev.error_count.saturating_sub(slot_out.evicted_err);
+        let mut warn_cnt = prev.warn_count.saturating_sub(slot_out.evicted_warn);
         let mut added_crash = false;
-        let tail_range_start = incremental_tail_start_slot.min(total_display);
+        let tail_range_start = slot_out.incremental_tail_start_slot.min(total_display);
         for slot in cache.display_slots.range(tail_range_start..) {
             if slot.folded_label.is_none() {
                 if slot.level_flags & SLOT_FLAG_ERR != 0 {
@@ -1190,12 +1272,13 @@ fn evaluate_pane_with_source(
                 }
             }
         }
-        let (crash_cnt, has_crash_in_window) = if added_crash || (evicted_crash && prev.has_crash_in_window) {
-            let cnt = count_pane_crashes(cache, source);
-            (cnt, cnt > 0)
-        } else {
-            (prev.crash_count, prev.has_crash_in_window)
-        };
+        let (crash_cnt, has_crash_in_window) =
+            if added_crash || (slot_out.evicted_crash && prev.has_crash_in_window) {
+                let cnt = count_pane_crashes(cache, source);
+                (cnt, cnt > 0)
+            } else {
+                (prev.crash_count, prev.has_crash_in_window)
+            };
         let should_rebuild_markers = total_display <= MAX_MARKER_BUCKETS
             || prev
                 .last_markers_at
@@ -1215,60 +1298,79 @@ fn evaluate_pane_with_source(
             last_markers_at,
             markers_dirty,
         });
-        (markers, err_cnt, warn_cnt, crash_cnt)
-    } else {
-        let mut bucket_levels: Vec<Option<(usize, u8)>> = if total_display > 0 {
-            vec![None; total_display.min(MAX_MARKER_BUCKETS)]
-        } else {
-            Vec::new()
+        return EvalStatsOutcome {
+            markers,
+            err_cnt,
+            warn_cnt,
+            crash_cnt,
         };
-        let mut err_cnt = 0usize;
-        let mut warn_cnt = 0usize;
-        let mut raw_crash_cnt = 0usize;
+    }
 
-        for (idx, slot) in cache.display_slots.iter().enumerate() {
-            if slot.folded_label.is_none() {
-                let lvl_u8 = if slot.level_flags & SLOT_FLAG_ERR != 0 {
-                    err_cnt += 1;
-                    Some(LogLevel::Error as u8)
-                } else if slot.level_flags & SLOT_FLAG_WARN != 0 {
-                    warn_cnt += 1;
-                    Some(LogLevel::Warn as u8)
-                } else {
-                    None
-                };
-                if let Some(lv) = lvl_u8 {
-                    record_marker_bucket(&mut bucket_levels, idx, total_display, lv);
-                }
-                if slot.level_flags & SLOT_FLAG_CRASH != 0 {
-                    raw_crash_cnt += 1;
-                }
+    let mut bucket_levels: Vec<Option<(usize, u8)>> = if total_display > 0 {
+        vec![None; total_display.min(MAX_MARKER_BUCKETS)]
+    } else {
+        Vec::new()
+    };
+    let mut err_cnt = 0usize;
+    let mut warn_cnt = 0usize;
+    let mut raw_crash_cnt = 0usize;
+
+    for (idx, slot) in cache.display_slots.iter().enumerate() {
+        if slot.folded_label.is_none() {
+            let lvl_u8 = if slot.level_flags & SLOT_FLAG_ERR != 0 {
+                err_cnt += 1;
+                Some(LogLevel::Error as u8)
+            } else if slot.level_flags & SLOT_FLAG_WARN != 0 {
+                warn_cnt += 1;
+                Some(LogLevel::Warn as u8)
+            } else {
+                None
+            };
+            if let Some(lv) = lvl_u8 {
+                record_marker_bucket(&mut bucket_levels, idx, total_display, lv);
+            }
+            if slot.level_flags & SLOT_FLAG_CRASH != 0 {
+                raw_crash_cnt += 1;
             }
         }
+    }
 
-        let crash_cnt = if raw_crash_cnt == 0 {
-            0
-        } else {
-            count_pane_crashes(cache, source)
-        };
-
-        let markers = finalize_marker_buckets(bucket_levels);
-
-        cache.stats = Some(StatsSnapshot {
-            markers: markers.clone(),
-            error_count: err_cnt,
-            warn_count: warn_cnt,
-            crash_count: crash_cnt,
-            has_crash_in_window: raw_crash_cnt > 0,
-            last_markers_at: Some(std::time::Instant::now()),
-            markers_dirty: false,
-        });
-        (markers, err_cnt, warn_cnt, crash_cnt)
+    let crash_cnt = if raw_crash_cnt == 0 {
+        0
+    } else {
+        count_pane_crashes(cache, source)
     };
+    let markers = finalize_marker_buckets(bucket_levels);
+    cache.stats = Some(StatsSnapshot {
+        markers: markers.clone(),
+        error_count: err_cnt,
+        warn_count: warn_cnt,
+        crash_count: crash_cnt,
+        has_crash_in_window: raw_crash_cnt > 0,
+        last_markers_at: Some(std::time::Instant::now()),
+        markers_dirty: false,
+    });
+    EvalStatsOutcome {
+        markers,
+        err_cnt,
+        warn_cnt,
+        crash_cnt,
+    }
+}
 
-    // 每次同步直接随返回值附带末尾最多 100 行，减少前端实时滚动到底部时的二次切片 IPC 请求
+/// 阶段 4：提取末尾最多 100 条随路展示行并组装 [`QueryEvalResult`]。
+fn build_eval_tail_result(
+    cache: &PaneCache,
+    base_source: LogSource<'_>,
+    source: LogSource<'_>,
+    front_evicted: usize,
+    stats: EvalStatsOutcome,
+) -> QueryEvalResult {
+    let total_display = cache.display_slots.len();
     let tail_start_index = total_display.saturating_sub(100);
-    let tail_entries: Vec<DisplayRow> = cache.display_slots.range(tail_start_index..)
+    let tail_entries: Vec<DisplayRow> = cache
+        .display_slots
+        .range(tail_start_index..)
         .filter_map(|slot| {
             source.get_by_id(slot.entry_id).cloned().map(|entry| DisplayRow {
                 entry,
@@ -1287,14 +1389,64 @@ fn evaluate_pane_with_source(
         front_evicted,
         tail_start_index,
         tail_entries,
-        error_count: err_cnt,
-        warn_count: warn_cnt,
-        crash_count: crash_cnt,
+        error_count: stats.err_cnt,
+        warn_count: stats.warn_cnt,
+        crash_count: stats.crash_cnt,
         buffer_bytes: base_source.total_bytes(),
-        markers,
+        markers: stats.markers,
         query_error: cache.query_error.clone(),
         query_name: cache.compiled.as_ref().and_then(|c| c.name.clone()),
     }
+}
+
+/// 执行窗格缓存维护与查询求值（编排 4 个阶段：快照与匹配 → 展示槽位 → 统计与标记 → 尾部载荷）。
+#[allow(clippy::too_many_arguments)]
+fn evaluate_pane_with_source(
+    cache: &mut PaneCache,
+    base_source: LogSource<'_>,
+    aliases: &PackageAliasMap,
+    aliases_ver: u64,
+    now_sec: i64,
+    stream_key: String,
+    query: String,
+    case_sensitive: bool,
+    min_entry_id: u64,
+    max_entry_id: Option<u64>,
+    fold_rules: Option<Vec<FoldRuleInput>>,
+    expanded_fold_ids: Option<Vec<u64>>,
+    precomputed_fold_sig: Option<u64>,
+) -> QueryEvalResult {
+    let prev_slots_len = cache.display_slots.len();
+    let prev_first_slot_id = cache.display_slots.front().map(|s| s.entry_id);
+
+    let prep = prepare_eval_snapshot_and_matches(
+        cache,
+        base_source,
+        aliases,
+        aliases_ver,
+        now_sec,
+        stream_key,
+        query,
+        case_sensitive,
+        min_entry_id,
+        max_entry_id,
+    );
+    let source = match prep.active_snapshot.as_deref() {
+        Some(s) => LogSource::Snapshot(s),
+        None => base_source,
+    };
+    let (slot_out, folds_changed) = update_display_slots(
+        cache,
+        source,
+        &prep,
+        prev_slots_len,
+        prev_first_slot_id,
+        fold_rules,
+        expanded_fold_ids,
+        precomputed_fold_sig,
+    );
+    let stats = update_pane_stats_and_markers(cache, source, &prep, &slot_out, folds_changed);
+    build_eval_tail_result(cache, base_source, source, slot_out.front_evicted, stats)
 }
 
 /// 按偏移量和条数分页读取指定窗格当前 `display_slots` 的展示行数据（供虚拟滚动列表按需加载）。
@@ -1311,7 +1463,7 @@ pub async fn get_pane_slice(
     limit: usize,
 ) -> Result<Vec<Option<DisplayRow>>, String> {
     // 先从独立 PaneCache 拷贝目标槽位与可选暂停快照并立即释放锁；
-    // 命中快照时完全无需争用 `state.streams` 或 `StreamStore` 锁。
+    // 命中快照时完全无需争用 `state.log_streams.streams` 或 `StreamStore` 锁。
     let (slots, snapshot): (Vec<DisplaySlot>, Option<Arc<PauseSnapshot>>) = {
         let Some(cache_arc) = state.get_pane_cache(&pane_id).await else {
             return Ok(Vec::new());
@@ -1342,7 +1494,7 @@ pub async fn get_pane_slice(
         return Ok(out);
     }
 
-    let store_opt = state.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
     let Some(store_arc) = store_opt else {
         return Ok(Vec::new());
     };
@@ -1372,7 +1524,7 @@ pub async fn find_index_by_timestamp(
     target_sec: i64,
     target_nanos: u32,
 ) -> Result<Option<usize>, String> {
-    let store_opt = state.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
     let Some(store_arc) = store_opt else {
         return Ok(None);
     };
@@ -1504,7 +1656,7 @@ pub async fn get_latest_entry_id(
     state: tauri::State<'_, AppState>,
     stream_key: String,
 ) -> Result<u64, String> {
-    let store_opt = state.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
     if let Some(store_arc) = store_opt {
         let store = store_arc.lock().await;
         return Ok(store.next_id.saturating_sub(1));
@@ -1527,7 +1679,7 @@ pub async fn find_in_pane(
     if pattern.is_empty() {
         return Ok(Vec::new());
     }
-    let store_opt = state.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
     let Some(store_arc) = store_opt else {
         return Ok(Vec::new());
     };
@@ -1622,7 +1774,7 @@ pub async fn get_autocomplete_suggestions(
     state: tauri::State<'_, AppState>,
     stream_key: String,
 ) -> Result<AutocompleteSuggestions, String> {
-    let store_opt = state.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
     let Some(store_arc) = store_opt else {
         return Ok(AutocompleteSuggestions {
             tags: Vec::new(),
@@ -1990,7 +2142,7 @@ pub async fn get_pane_crashes(
     pane_id: String,
     stream_key: String,
 ) -> Result<Vec<CrashSummaryItem>, String> {
-    let store_opt = state.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
     let Some(store_arc) = store_opt else {
         return Ok(Vec::new());
     };

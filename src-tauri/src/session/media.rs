@@ -649,13 +649,14 @@ pub(super) async fn select_ascii_pull_temp_dir_async() -> PathBuf {
 /// 在应用退出时异步清理所有活跃录屏会话：发送 SIGINT、杀子进程、还原 `show_touches` 并删除临时 MP4。
 pub async fn cleanup_screen_records_async(state: &AppState) {
     let sessions: Vec<(String, Arc<Mutex<ScreenRecordSession>>)> = {
-        let mut recs = state.screen_records.lock().await;
+        let mut recs = state.device_tools.screen_records.lock().await;
         recs.drain().collect()
     };
     if sessions.is_empty() {
         return;
     }
     let adb = state
+        .adb
         .resolved_adb_cache
         .read()
         .await
@@ -848,14 +849,14 @@ pub async fn start_screen_record(
     // 先取得单设备会话锁再占位写入 map，确保并发 finish/stop 会等待初始化完成后再执行
     let mut session_guard = session_arc.clone().lock_owned().await;
     {
-        let mut recs = state.screen_records.lock().await;
+        let mut recs = state.device_tools.screen_records.lock().await;
         if recs.contains_key(&serial) {
             return Err("A recording is already active for this device".to_string());
         }
         recs.insert(serial.clone(), session_arc.clone());
     }
 
-    let mut shutdown_rx = state.shutdown_tx.subscribe();
+    let mut shutdown_rx = state.log_streams.shutdown_tx.subscribe();
     let mut restore_show_touches = None;
     if show_touches == Some(true) {
         let orig = run_adb_capture(&adb, &["-s", &serial, "shell", "settings", "get", "system", "show_touches"])
@@ -926,7 +927,7 @@ pub async fn start_screen_record(
                 .await;
             }
             drop(session_guard);
-            let mut recs = state.screen_records.lock().await;
+            let mut recs = state.device_tools.screen_records.lock().await;
             if recs.get(&serial).is_some_and(|cur| Arc::ptr_eq(cur, &session_arc)) {
                 recs.remove(&serial);
             }
@@ -974,7 +975,7 @@ pub async fn finish_screen_record(
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
-    let session_arc = state.screen_records.lock().await.get(&serial).cloned();
+    let session_arc = state.device_tools.screen_records.lock().await.get(&serial).cloned();
     let Some(session_arc) = session_arc else {
         return Ok(());
     };
@@ -1005,7 +1006,7 @@ pub async fn finish_screen_record(
         let exited_early = session.exited_early;
         let timed_out = session.timed_out_finalize;
         drop(session);
-        let mut recs = state.screen_records.lock().await;
+        let mut recs = state.device_tools.screen_records.lock().await;
         if recs.get(&serial).is_some_and(|cur| Arc::ptr_eq(cur, &session_arc)) {
             recs.remove(&serial);
         }
@@ -1042,7 +1043,7 @@ pub async fn stop_screen_record(
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
-    let session_arc_opt = state.screen_records.lock().await.remove(&serial);
+    let session_arc_opt = state.device_tools.screen_records.lock().await.remove(&serial);
     let Some(session_arc) = session_arc_opt else {
         if target_opt.is_none() {
             return Ok(());

@@ -14,6 +14,7 @@ mod storage;
 mod tray;
 mod update;
 mod xlog;
+mod xlog_vault;
 
 use session::{
     adb_add_reverse, adb_fs_delete, adb_fs_list, adb_fs_mkdir, adb_fs_pull, adb_fs_push, adb_fs_read_preview,
@@ -37,8 +38,10 @@ use session::{
     storage_list_app_files, storage_open_sqlite, storage_query_sqlite_table, storage_read_kv_file,
     storage_write_kv_file, switch_usb_to_wifi,
     sync_pane_query, take_device_screenshot, wifi_adb_connect, wifi_adb_pair, write_text_file,
-    AppState, StorageWindowLaunch,
+    AdbService, AppState, DeviceToolsState, LogStreamService, StorageInspectorState,
+    StorageWindowLaunch,
 };
+use std::sync::Arc;
 use models::{AdbToolsWindowLaunch, XlogWindowLaunch};
 #[cfg(target_os = "macos")]
 use tauri::menu::{MenuBuilder, SubmenuBuilder};
@@ -229,7 +232,7 @@ pub(crate) fn restore_host_xdg_env(cmd: &mut tokio::process::Command) {
 #[tauri::command]
 fn set_window_theme(
     window: tauri::Window,
-    state: tauri::State<'_, AppState>,
+    tools: tauri::State<'_, Arc<DeviceToolsState>>,
     theme: String,
 ) -> Result<(), String> {
     use tauri::Manager;
@@ -238,7 +241,7 @@ fn set_window_theme(
         "light" => Some(tauri::Theme::Light),
         _ => None,
     };
-    if let Ok(mut saved) = state.current_window_theme.write() {
+    if let Ok(mut saved) = tools.current_window_theme.write() {
         *saved = target;
     }
     for win in window.app_handle().webview_windows().values() {
@@ -354,6 +357,21 @@ async fn take_pending_tool_launch<T>(slot: &session::ToolWindowSlot<T>) -> Optio
     guard.1.take()
 }
 
+/// 向已存在工具窗口投递载荷：若前端已就绪（`ready == true`）则返回 `Some(payload)` 供立即热发射；
+/// 否则写入 `pending` 槽位并返回 `None`，等待前端挂载后由 `take_pending_tool_launch` 原子消费。
+async fn dispatch_existing_window_launch<T>(
+    slot: &session::ToolWindowSlot<T>,
+    payload: T,
+) -> Option<T> {
+    let mut st = slot.state.lock().await;
+    if st.0 {
+        Some(payload)
+    } else {
+        st.1 = Some(payload);
+        None
+    }
+}
+
 /// 打开或聚焦指定独立工具窗口，并原子处理启动载荷：
 /// - 窗口已存在且前端已就绪（`ready == true`）：直接发射热投递事件；
 /// - 窗口已存在但前端尚未拉取冷启动载荷（`ready == false`）：仅写入 `pending` 槽位，避免重复或丢消息；
@@ -371,26 +389,17 @@ where
     C: Fn(tauri::AppHandle) -> F + Send + Sync + 'static,
 {
     use tauri::{Emitter, Manager};
-    let state = app.state::<AppState>();
+    let tools = app.state::<Arc<DeviceToolsState>>();
     // 串行化创建/聚焦流程，避免双击入口并发构建同名窗口报错
     let _guard = slot.lock.lock().await;
     if let Some(existing) = app.get_webview_window(spec.label) {
         let _ = existing.unminimize();
         let _ = existing.show();
         let _ = existing.set_focus();
-        if let Some(payload) = launch {
-            let to_emit = {
-                let mut st = slot.state.lock().await;
-                if st.0 {
-                    Some(payload)
-                } else {
-                    st.1 = Some(payload);
-                    None
-                }
-            };
-            if let Some(payload) = to_emit {
-                let _ = existing.emit(spec.event_name, payload);
-            }
+        if let Some(payload) = launch
+            && let Some(payload) = dispatch_existing_window_launch(slot, payload).await
+        {
+            let _ = existing.emit(spec.event_name, payload);
         }
         return Ok(());
     }
@@ -401,7 +410,7 @@ where
         st.1 = launch;
     }
 
-    let saved_theme = state.current_window_theme.read().ok().and_then(|g| *g);
+    let saved_theme = tools.current_window_theme.read().ok().and_then(|g| *g);
     let bg_color = if saved_theme == Some(tauri::Theme::Light) {
         tauri::window::Color(0xf2, 0xf3, 0xf5, 0xff)
     } else {
@@ -443,8 +452,10 @@ where
         if let tauri::WindowEvent::CloseRequested { api, .. } = ev
             && matches!(window_kind, ToolWindowKind::Storage)
         {
-            let st = app_for_close.state::<AppState>();
-            let dirty = st.storage_kv_dirty.load(std::sync::atomic::Ordering::SeqCst);
+            let storage_st = app_for_close.state::<Arc<StorageInspectorState>>();
+            let dirty = storage_st
+                .storage_kv_dirty
+                .load(std::sync::atomic::Ordering::SeqCst);
             let quitting = app_for_close.state::<tray::TrayState>().is_quitting();
             let has_main = app_for_close.get_webview_window("main").is_some();
             if dirty && !quitting && has_main {
@@ -461,18 +472,24 @@ where
             let app_c = app_for_close.clone();
             let extra_fut = on_destroyed_extra(app_for_close.clone());
             tauri::async_runtime::spawn(async move {
-                let st = app_c.state::<AppState>();
                 match window_kind {
                     ToolWindowKind::Storage => {
-                        st.storage_kv_dirty
+                        let storage_st = app_c.state::<Arc<StorageInspectorState>>();
+                        storage_st
+                            .storage_kv_dirty
                             .store(false, std::sync::atomic::Ordering::SeqCst);
-                        reset_slot_on_destroy(&app_c, label, &st.storage_window, extra_fut).await;
+                        reset_slot_on_destroy(&app_c, label, &storage_st.storage_window, extra_fut)
+                            .await;
                     }
                     ToolWindowKind::AdbTools => {
-                        reset_slot_on_destroy(&app_c, label, &st.adb_tools_window, extra_fut).await;
+                        let tools_st = app_c.state::<Arc<DeviceToolsState>>();
+                        reset_slot_on_destroy(&app_c, label, &tools_st.adb_tools_window, extra_fut)
+                            .await;
                     }
                     ToolWindowKind::Xlog => {
-                        reset_slot_on_destroy(&app_c, label, &st.xlog_window, extra_fut).await;
+                        let tools_st = app_c.state::<Arc<DeviceToolsState>>();
+                        reset_slot_on_destroy(&app_c, label, &tools_st.xlog_window, extra_fut)
+                            .await;
                     }
                 }
             });
@@ -492,8 +509,8 @@ where
 
 /// 同步独立「应用存储检查器」窗口是否存在未保存的 KV 草稿，用于拦截系统关窗按钮。
 #[tauri::command]
-fn set_storage_window_dirty(state: tauri::State<'_, AppState>, dirty: bool) {
-    state
+fn set_storage_window_dirty(storage: tauri::State<'_, Arc<StorageInspectorState>>, dirty: bool) {
+    storage
         .storage_kv_dirty
         .store(dirty, std::sync::atomic::Ordering::SeqCst);
 }
@@ -502,10 +519,10 @@ fn set_storage_window_dirty(state: tauri::State<'_, AppState>, dirty: bool) {
 #[tauri::command]
 fn close_storage_window(
     window: tauri::Window,
-    state: tauri::State<'_, AppState>,
+    storage: tauri::State<'_, Arc<StorageInspectorState>>,
 ) -> Result<(), String> {
     if window.label() == STORAGE_WINDOW_SPEC.label {
-        state
+        storage
             .storage_kv_dirty
             .store(false, std::sync::atomic::Ordering::SeqCst);
         window.close().map_err(|e| e.to_string())?;
@@ -516,9 +533,9 @@ fn close_storage_window(
 /// 原子消费独立「应用存储检查器」窗口创建时暂存的初始目标载荷。
 #[tauri::command]
 async fn take_pending_storage_launch(
-    state: tauri::State<'_, AppState>,
+    storage: tauri::State<'_, Arc<StorageInspectorState>>,
 ) -> Result<Option<StorageWindowLaunch>, String> {
-    Ok(take_pending_tool_launch(&state.storage_window).await)
+    Ok(take_pending_tool_launch(&storage.storage_window).await)
 }
 
 /// 打开或聚焦独立的「应用存储检查器」操作系统窗口，并可选投递目标设备/文件载荷（供 IPC 命令与托盘菜单复用）。
@@ -527,10 +544,10 @@ pub(crate) async fn open_storage_window_impl(
     launch: Option<StorageWindowLaunch>,
 ) -> Result<(), String> {
     use tauri::Manager;
-    let state = app.state::<AppState>();
+    let storage = app.state::<Arc<StorageInspectorState>>();
     open_tool_window_impl(
         app.clone(),
-        &state.storage_window,
+        &storage.storage_window,
         STORAGE_WINDOW_SPEC,
         launch,
         |app_c| async move {
@@ -562,9 +579,9 @@ fn close_adb_tools_window(window: tauri::Window) -> Result<(), String> {
 /// 原子消费独立「ADB 工具箱」窗口创建时暂存的初始目标载荷。
 #[tauri::command]
 async fn take_pending_adb_tools_launch(
-    state: tauri::State<'_, AppState>,
+    tools: tauri::State<'_, Arc<DeviceToolsState>>,
 ) -> Result<Option<AdbToolsWindowLaunch>, String> {
-    Ok(take_pending_tool_launch(&state.adb_tools_window).await)
+    Ok(take_pending_tool_launch(&tools.adb_tools_window).await)
 }
 
 /// 打开或聚焦独立的「ADB 工具箱」操作系统窗口，并可选投递目标设备/APK/分区载荷（供 IPC 命令与托盘菜单复用）。
@@ -573,10 +590,10 @@ pub(crate) async fn open_adb_tools_window_impl(
     launch: Option<AdbToolsWindowLaunch>,
 ) -> Result<(), String> {
     use tauri::Manager;
-    let state = app.state::<AppState>();
+    let tools = app.state::<Arc<DeviceToolsState>>();
     open_tool_window_impl(
         app.clone(),
-        &state.adb_tools_window,
+        &tools.adb_tools_window,
         ADB_TOOLS_WINDOW_SPEC,
         launch,
         |_| async {},
@@ -623,9 +640,9 @@ fn close_xlog_window(window: tauri::Window) -> Result<(), String> {
 /// 原子消费独立「Xlog 解密」窗口创建时暂存的初始目标载荷。
 #[tauri::command]
 async fn take_pending_xlog_launch(
-    state: tauri::State<'_, AppState>,
+    tools: tauri::State<'_, Arc<DeviceToolsState>>,
 ) -> Result<Option<XlogWindowLaunch>, String> {
-    Ok(take_pending_tool_launch(&state.xlog_window).await)
+    Ok(take_pending_tool_launch(&tools.xlog_window).await)
 }
 
 /// 打开或聚焦独立的「Xlog 解密」操作系统窗口，并可选投递目标 `.xlog` 文件或目录路径（供 IPC 命令与托盘菜单复用）。
@@ -634,10 +651,10 @@ pub(crate) async fn open_xlog_window_impl(
     launch: Option<XlogWindowLaunch>,
 ) -> Result<(), String> {
     use tauri::Manager;
-    let state = app.state::<AppState>();
+    let tools = app.state::<Arc<DeviceToolsState>>();
     open_tool_window_impl(
         app.clone(),
-        &state.xlog_window,
+        &tools.xlog_window,
         XLOG_WINDOW_SPEC,
         launch,
         |app_c| async move {
@@ -723,10 +740,25 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     init_linux_portable_xdg_dirs();
 
+    let adb_service = Arc::new(AdbService::new());
+    let log_stream_service = Arc::new(LogStreamService::new());
+    let device_tools_state = Arc::new(DeviceToolsState::new());
+    let storage_inspector_state = Arc::new(StorageInspectorState::new());
+    let app_state = AppState::from_services(
+        Arc::clone(&adb_service),
+        Arc::clone(&log_stream_service),
+        Arc::clone(&device_tools_state),
+        Arc::clone(&storage_inspector_state),
+    );
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState::new())
+        .manage(adb_service)
+        .manage(log_stream_service)
+        .manage(device_tools_state)
+        .manage(storage_inspector_state)
+        .manage(app_state)
         .manage(xlog::XlogJobRegistry::default())
         .manage(tray::TrayState::default())
         .manage(splash::StartupSplashState::default())
@@ -740,9 +772,9 @@ pub fn run() {
             // 在主窗口创建前注入 Tauri resource_dir，避免前端首帧 IPC（如 set_adb_path）早于 resource_dir 就绪
             {
                 use tauri::Manager;
-                let state = app.state::<AppState>();
+                let adb = app.state::<Arc<AdbService>>();
                 if let Ok(res_dir) = app.path().resource_dir()
-                    && let Ok(mut guard) = state.resource_dir.try_write()
+                    && let Ok(mut guard) = adb.resource_dir.try_write()
                 {
                     *guard = Some(res_dir);
                 }
@@ -795,7 +827,7 @@ pub fn run() {
                     tauri::WindowEvent::Destroyed => {
                         splash::cleanup_splash_on_destroy(&app_handle_for_close);
                         app_handle_for_close
-                            .state::<AppState>()
+                            .state::<Arc<StorageInspectorState>>()
                             .storage_kv_dirty
                             .store(false, std::sync::atomic::Ordering::SeqCst);
                         for &label in TOOL_WINDOW_LABELS {
@@ -887,7 +919,7 @@ pub fn run() {
             // 启动后台设备轮询任务，及时向前端推送设备插拔与状态变更
             let shutdown_rx = {
                 use tauri::Manager;
-                app.state::<AppState>().shutdown_tx.subscribe()
+                app.state::<Arc<LogStreamService>>().shutdown_tx.subscribe()
             };
             start_device_watcher(app.handle().clone(), shutdown_rx);
             Ok(())
@@ -988,6 +1020,10 @@ pub fn run() {
             xlog::scan_xlog_target,
             xlog::decode_xlog_files,
             xlog::cancel_xlog_decode,
+            xlog_vault::xlog_list_profiles,
+            xlog_vault::xlog_save_profile,
+            xlog_vault::xlog_delete_profile,
+            xlog_vault::xlog_migrate_legacy_profiles,
             reveal_in_file_manager,
             update::fetch_latest_release_tag,
         ])
@@ -1018,11 +1054,11 @@ pub fn run() {
                 // 注意：`tokio::time::timeout` 在构造时即需要处于 Tokio 运行时上下文，
                 // 必须放进 `block_on` 的 async 块内创建，否则在主线程调用会 panic（panic=abort 导致“意外退出”）
                 tauri::async_runtime::block_on(async {
-                    let _ = state.shutdown_tx.send(true);
+                    let _ = state.log_streams.shutdown_tx.send(true);
                     let deadline =
                         tokio::time::Instant::now() + std::time::Duration::from_millis(450);
                     let drained: Vec<_> = tokio::time::timeout_at(deadline, async {
-                        let mut streams = state.streams.lock().await;
+                        let mut streams = state.log_streams.streams.lock().await;
                         streams.drain().map(|(_, s)| s).collect::<Vec<_>>()
                     })
                     .await
@@ -1148,5 +1184,36 @@ mod tests {
         assert!(!is_allowed_external_url(
             "https://github.com/yinshengpan/logcat-studio\nfoo"
         ));
+    }
+
+    /// 测试独立工具窗口单飞槽位状态机：冷启动暂存、未就绪期覆盖、原子消费翻转为就绪态、以及就绪后走热发射分支。
+    #[tokio::test]
+    async fn test_tool_window_slot_single_flight_and_hot_launch_race() {
+        let slot: session::ToolWindowSlot<String> = session::ToolWindowSlot::default();
+
+        // 1. 窗口创建中（ready == false）：写入首个冷启动载荷
+        {
+            let mut st = slot.state.lock().await;
+            st.0 = false;
+            st.1 = Some("first-target".to_string());
+        }
+
+        // 2. 前端尚未调用 takePending 前又点击了新入口：应覆盖 pending 而非提前热发射丢失消息
+        let hot_before_ready =
+            dispatch_existing_window_launch(&slot, "second-target".to_string()).await;
+        assert_eq!(hot_before_ready, None);
+
+        // 3. 前端首次挂载消费：原子取回最新载荷并翻转 ready = true；第二次（StrictMode 重调）返回 None
+        assert_eq!(
+            take_pending_tool_launch(&slot).await,
+            Some("second-target".to_string())
+        );
+        assert_eq!(take_pending_tool_launch(&slot).await, None);
+
+        // 4. 前端已就绪后再次投递：直接返回 Some 走热事件发射，不再残留 pending
+        let hot_after_ready =
+            dispatch_existing_window_launch(&slot, "third-target".to_string()).await;
+        assert_eq!(hot_after_ready, Some("third-target".to_string()));
+        assert_eq!(slot.state.lock().await.1, None);
     }
 }

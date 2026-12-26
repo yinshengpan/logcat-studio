@@ -652,7 +652,7 @@ async fn test_prune_orphan_live_streams_waits_brief_lock_and_keeps_offline() {
         s.created_at = std::time::Instant::now() - Duration::from_secs(12);
     }
     {
-        let mut streams = state.streams.lock().await;
+        let mut streams = state.log_streams.streams.lock().await;
         streams.insert("live:dev1:main".into(), Arc::clone(&live_orphan));
         streams.insert("live:dev2:main".into(), Arc::clone(&live_active));
         streams.insert("offline://1".into(), Arc::clone(&offline_store));
@@ -671,7 +671,7 @@ async fn test_prune_orphan_live_streams_waits_brief_lock_and_keeps_offline() {
     prune_orphan_live_streams_with_grace(&state, Duration::from_secs(8)).await;
     release_task.await.unwrap();
 
-    let streams = state.streams.lock().await;
+    let streams = state.log_streams.streams.lock().await;
     assert!(!streams.contains_key("live:dev1:main"), "孤儿实时流应被可靠回收");
     assert!(streams.contains_key("live:dev2:main"), "被窗格引用的实时流应保留");
     assert!(streams.contains_key("offline://1"), "离线流不应被按孤儿流回收");
@@ -899,29 +899,29 @@ async fn test_prune_orphan_streams_protects_aba_and_inflight_bind() {
     let state = AppState::new();
     let key = "live:dev-aba:main".to_string();
     let store_s1 = Arc::new(Mutex::new(StreamStore::new("dev-aba".into(), false, 1024 * 1024)));
-    state.streams.lock().await.insert(key.clone(), Arc::clone(&store_s1));
+    state.log_streams.streams.lock().await.insert(key.clone(), Arc::clone(&store_s1));
 
     // 1) 存在在途绑定守卫时，即便 pane_caches 尚未写入 stream_key，也不得回收该流
     {
         let _guard = state.begin_stream_bind(&key);
         tools::prune_orphan_live_streams_with_grace(&state, Duration::ZERO).await;
         assert!(
-            state.streams.lock().await.contains_key(&key),
+            state.log_streams.streams.lock().await.contains_key(&key),
             "in-flight binding must protect stream from premature pruning"
         );
     }
 
     // 2) 释放守卫且无窗格引用时，应正常回收 S1
     tools::prune_orphan_live_streams_with_grace(&state, Duration::ZERO).await;
-    assert!(!state.streams.lock().await.contains_key(&key));
+    assert!(!state.log_streams.streams.lock().await.contains_key(&key));
 
     // 3) 模拟 ABA：将同键换为 S2 并绑定到窗格，验证回收不会误杀 S2
     let store_s2 = Arc::new(Mutex::new(StreamStore::new("dev-aba".into(), false, 1024 * 1024)));
-    state.streams.lock().await.insert(key.clone(), Arc::clone(&store_s2));
+    state.log_streams.streams.lock().await.insert(key.clone(), Arc::clone(&store_s2));
     let pane = state.get_or_create_pane_cache("p-aba").await;
     pane.lock().await.stream_key = key.clone();
     tools::prune_orphan_live_streams_with_grace(&state, Duration::ZERO).await;
-    let remaining = state.streams.lock().await.get(&key).cloned();
+    let remaining = state.log_streams.streams.lock().await.get(&key).cloned();
     assert!(remaining.is_some_and(|cur| Arc::ptr_eq(&cur, &store_s2)));
 }
 

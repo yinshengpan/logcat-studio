@@ -34,7 +34,7 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
             let state = app.state::<AppState>();
             if let Some(adb) = state.get_adb_path().await {
                 if let Ok(mut devs) = tokio::select! {
-                    res = list_devices_cached(&adb, &state.prop_cache) => res,
+                    res = list_devices_cached(&adb, &state.adb.prop_cache) => res,
                     _ = shutdown_rx.changed() => break,
                 } {
                     let cur_serials: HashSet<String> =
@@ -43,7 +43,7 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
                         last_online_serials = cur_serials;
                         super::prune_disconnected_device_caches(&state, &devs).await;
                     }
-                    let offline = state.offline_devices.lock().await.clone();
+                    let offline = state.log_streams.offline_devices.lock().await.clone();
                     devs.extend(offline);
                     if let Ok(json) = serde_json::to_string(&devs)
                         && json != last_snapshot
@@ -58,7 +58,7 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
                     last_online_serials.clear();
                     super::prune_disconnected_device_caches(&state, &[]).await;
                 }
-                let offline = state.offline_devices.lock().await.clone();
+                let offline = state.log_streams.offline_devices.lock().await.clone();
                 if let Ok(json) = serde_json::to_string(&offline)
                     && json != last_snapshot
                 {
@@ -90,7 +90,7 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
 /// 成功返回规范化后的 `stream_key`；若离线流不存在或未找到 ADB 可执行文件则返回错误信息。
 ///
 /// # 并发注意点
-/// 采用双重检查锁定：先短持有 `state.streams` 检查是否已存在，完成参数校验与 `StreamStore` 初始化后再重新加锁插入，
+/// 采用双重检查锁定：先短持有 `state.log_streams.streams` 检查是否已存在，完成参数校验与 `StreamStore` 初始化后再重新加锁插入，
 /// 防止在解析 ADB 路径期间长时间占用 `streams` 锁。
 pub async fn ensure_stream_started(
     app: &AppHandle,
@@ -109,7 +109,7 @@ pub async fn ensure_stream_started(
     };
 
     {
-        let streams = state.streams.lock().await;
+        let streams = state.log_streams.streams.lock().await;
         if streams.contains_key(&stream_key) {
             return Ok(stream_key);
         }
@@ -121,12 +121,12 @@ pub async fn ensure_stream_started(
 
     // 读取 ADB 路径前记录世代号，二次加锁入表前复核 `adb_cache_gen`，防止并发 `set_adb_path` 混跑新旧 adb
     for attempt in 0..2 {
-        let adb_gen = state.adb_cache_gen.load(std::sync::atomic::Ordering::SeqCst);
+        let adb_gen = state.adb.adb_cache_gen.load(std::sync::atomic::Ordering::SeqCst);
         let adb_path = state.get_adb_path().await.ok_or_else(|| {
             "ADB executable not found. Configure ADB path in Settings.".to_string()
         })?;
 
-        let max_bytes = *state.max_buffer_bytes.read().await;
+        let max_bytes = *state.log_streams.max_buffer_bytes.read().await;
         let mut store = StreamStore::new(serial.to_string(), false, max_bytes);
         let (cancel_tx, cancel_rx) = watch::channel(false);
         store.cancel_tx = Some(cancel_tx);
@@ -135,12 +135,12 @@ pub async fn ensure_stream_started(
 
         // 严格保持 `streams -> StreamStore` 锁序且不在持有 `streams` 锁期间执行 `.await`：
         // 在 spawn 前先同步锁定新建且尚未共享的 `store_arc`，写入句柄释放锁后再插入 `streams`。
-        let mut streams = state.streams.lock().await;
+        let mut streams = state.log_streams.streams.lock().await;
         // 二次检查：防止并发调用在释放首次锁期间重复创建同一路流。
         if streams.contains_key(&stream_key) {
             return Ok(stream_key);
         }
-        if state.adb_cache_gen.load(std::sync::atomic::Ordering::SeqCst) != adb_gen {
+        if state.adb.adb_cache_gen.load(std::sync::atomic::Ordering::SeqCst) != adb_gen {
             drop(streams);
             if attempt == 0 {
                 continue;
@@ -178,9 +178,9 @@ pub async fn ensure_stream_started(
     Err("ADB path changed while starting stream; please retry".to_string())
 }
 
-/// 停止一组已从 `state.streams` 移除的实时流，并在限时窗口内等待其 reader/tracker 句柄退出。
+/// 停止一组已从 `state.log_streams.streams` 移除的实时流，并在限时窗口内等待其 reader/tracker 句柄退出。
 ///
-/// 调用方必须先释放 `state.streams` 锁，避免持锁等待后台任务退出引发死锁或阻塞高频请求。
+/// 调用方必须先释放 `state.log_streams.streams` 锁，避免持锁等待后台任务退出引发死锁或阻塞高频请求。
 pub(super) async fn stop_stream_stores(stores: Vec<Arc<Mutex<StreamStore>>>) {
     let mut handles = Vec::new();
     for store_arc in stores {

@@ -585,24 +585,16 @@ impl<T> Default for ToolWindowSlot<T> {
     }
 }
 
-/// Tauri 后端全局应用状态，在所有命令和后台任务之间共享。
+/// ADB 可执行路径解析与设备元信息叶子缓存服务。
 ///
-/// # 锁顺序与并发注意点
-/// - 同时持有 `streams` 与某个 [`StreamStore`] 锁时，必须严格先获取 `streams` 再获取 `StreamStore`（禁止反向加锁）。
-/// - 同时持有 [`StreamStore`] 与某个窗格的 [`PaneCache`] 锁时，必须严格先获取 `StreamStore` 再获取 `PaneCache`（或先拷贝所需槽位释放 `PaneCache` 后再锁 `StreamStore`，禁止 `PaneCache -> StreamStore` 反向加锁）。
-/// - 外层 `pane_caches` Map 锁仅用于瞬时读取/插入/删除 `Arc<Mutex<PaneCache>>` 后立即释放，严禁在持有 Map 锁期间等待任何内层锁或执行扫描。
-/// - 获取 `prop_cache` 与 `offline_devices` 时应先释放其中一个再获取另一个，避免跨表嵌套加锁。
-/// - `StreamStore` 锁覆盖日志高频写入路径，调用外部 `adb` 子进程等阻塞 I/O 前应先释放该锁。
-pub struct AppState {
+/// 内部各 `Mutex` 缓存表均为叶子锁，严禁持有期间执行任何外部进程或 `.await` 阻塞 I/O。
+pub struct AdbService {
     pub custom_adb_path: RwLock<Option<String>>,
     /// 串行化 `set_adb_path` 切换流程，避免并发变更导致实时日志流被误清空丢弃
     pub adb_path_lock: Mutex<()>,
     pub resource_dir: RwLock<Option<PathBuf>>,
     pub resolved_adb_cache: RwLock<Option<ResolvedAdb>>,
     pub adb_cache_gen: std::sync::atomic::AtomicU64,
-    pub max_buffer_bytes: RwLock<usize>,
-    /// 包名别名映射与其单调版本号（合入单锁原子读写，彻底消除双锁撕裂读竞态）
-    pub aliases_state: RwLock<(Arc<PackageAliasMap>, u64)>,
     pub prop_cache: Mutex<HashMap<String, DevicePropTuple>>,
     /// 设备已安装应用 APK 路径缓存：`(serial, package_name) -> apk_path`（叶子锁，严禁跨 `.await` 持锁）
     pub pkg_apk_cache: Mutex<HashMap<(String, String), String>>,
@@ -612,6 +604,69 @@ pub struct AppState {
     pub shell_t_cache: Mutex<HashMap<(PathBuf, String), bool>>,
     /// 已部署剪贴板 DEX 桥接器的设备集合：`(adb_path, serial)`（叶子锁，严禁跨 `.await` 持锁）
     pub clip_bridge_deployed: Mutex<HashSet<(PathBuf, String)>>,
+}
+
+impl AdbService {
+    /// 初始化空的 ADB 路径与设备属性缓存服务。
+    pub fn new() -> Self {
+        Self {
+            custom_adb_path: RwLock::new(None),
+            adb_path_lock: Mutex::new(()),
+            resource_dir: RwLock::new(None),
+            resolved_adb_cache: RwLock::new(None),
+            adb_cache_gen: std::sync::atomic::AtomicU64::new(0),
+            prop_cache: Mutex::new(HashMap::new()),
+            pkg_apk_cache: Mutex::new(HashMap::new()),
+            app_label_cache: Mutex::new(HashMap::new()),
+            shell_t_cache: Mutex::new(HashMap::new()),
+            clip_bridge_deployed: Mutex::new(HashSet::new()),
+        }
+    }
+
+    /// 清除已缓存的 ADB 解析结果与设备属性退避缓存（在持有写锁期间递增代次并清空，消除并发 TOCTOU 竞态）。
+    pub async fn invalidate_adb_cache(&self) {
+        let mut cache_guard = self.resolved_adb_cache.write().await;
+        self.adb_cache_gen
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *cache_guard = None;
+        crate::adb::clear_prop_fail_backoff();
+    }
+
+    /// 解析当前生效的 ADB 可执行文件路径与来源分类（带锁内代次校验缓存，防并发探测覆盖最新 `set_adb_path`）。
+    pub async fn get_adb_info(&self) -> Option<ResolvedAdb> {
+        if let Some(cached) = self.resolved_adb_cache.read().await.clone() {
+            return Some(cached);
+        }
+        let cache_gen = self.adb_cache_gen.load(std::sync::atomic::Ordering::SeqCst);
+        let custom = self.custom_adb_path.read().await.clone();
+        let resource_dir = self.resource_dir.read().await.clone();
+        let resolved = tokio::task::spawn_blocking(move || {
+            resolve_adb_info_with_resource(custom.as_deref(), resource_dir.as_deref())
+        })
+        .await
+        .ok()
+        .flatten();
+        let mut cache_guard = self.resolved_adb_cache.write().await;
+        if self.adb_cache_gen.load(std::sync::atomic::Ordering::SeqCst) == cache_gen {
+            *cache_guard = resolved.clone();
+        }
+        resolved
+    }
+
+    /// 解析当前生效的 ADB 可执行文件路径（自定义路径 -> 系统 SDK / PATH -> 便携目录 -> 随包内置兜底）。
+    pub async fn get_adb_path(&self) -> Option<PathBuf> {
+        self.get_adb_info().await.map(|r| r.path)
+    }
+}
+
+/// 实时/离线日志流、窗格增量缓存、包名别名与 R8 混淆映射核心服务。
+///
+/// # 锁顺序
+/// 严格遵循 `streams` → [`StreamStore`] → [`PaneCache`]，外层 `pane_caches` 仅瞬时克隆句柄后立即释放。
+pub struct LogStreamService {
+    pub max_buffer_bytes: RwLock<usize>,
+    /// 包名别名映射与其单调版本号（合入单锁原子读写，彻底消除双锁撕裂读竞态）
+    pub aliases_state: RwLock<(Arc<PackageAliasMap>, u64)>,
     pub streams: Mutex<HashMap<String, Arc<Mutex<StreamStore>>>>,
     /// 正在 `sync_pane_query` 中绑定至窗格的在途流引用计数（叶子同步锁，严禁跨 `.await` 持锁；防绑定与孤儿流回收 TOCTOU）。
     pub in_flight_stream_bindings: std::sync::Mutex<HashMap<String, usize>>,
@@ -620,88 +675,25 @@ pub struct AppState {
     pub offline_devices: Mutex<Vec<DeviceInfo>>,
     pub offline_counter: Mutex<u64>,
     pub pane_caches: Mutex<HashMap<String, Arc<Mutex<PaneCache>>>>,
-    pub screen_records: Mutex<HashMap<String, Arc<Mutex<ScreenRecordSession>>>>,
-    /// 按设备互斥托管的后台 Bugreport 采集任务表（叶子锁，严禁跨 `.await` 持锁）
-    pub bugreport_jobs: Mutex<HashMap<String, BugreportJobHandle>>,
-    /// 当前正在启动或运行中的 scrcpy 投屏会话表（叶子同步锁，严禁跨 `.await` 持锁；用于按设备防重、运行态广播与退出关闭）
-    pub active_scrcpy: Arc<std::sync::Mutex<HashMap<String, ScrcpySessionEntry>>>,
-    /// 独立「应用存储检查器」窗口串行锁与原子启动状态
-    pub storage_window: ToolWindowSlot<StorageWindowLaunch>,
-    /// 独立「应用存储检查器」当前是否存在未保存的 KV 草稿（供原生关窗事件拦截确认）
-    pub storage_kv_dirty: std::sync::atomic::AtomicBool,
-    /// 独立「ADB 工具箱」窗口串行锁与原子启动状态
-    pub adb_tools_window: ToolWindowSlot<crate::models::AdbToolsWindowLaunch>,
-    /// 独立「Xlog 解密」窗口串行锁与原子启动状态
-    pub xlog_window: ToolWindowSlot<crate::models::XlogWindowLaunch>,
-    /// 已打开的 SQLite 只读快照登记表（退出或超限时自动清理临时目录）
-    pub storage_snapshots: Mutex<HashMap<String, StorageSnapshotEntry>>,
-    /// 记录最近一次由前端同步的原生窗口主题，供新建副窗口（如存储检查器）冷启时直接应用
-    pub current_window_theme: std::sync::RwLock<Option<tauri::Theme>>,
     pub mapping: RwLock<Option<Arc<Mapping>>>,
     pub shutdown_tx: watch::Sender<bool>,
 }
 
-/// 在途窗格流绑定 RAII 守卫：离开作用域时先递增 `stream_bind_epoch` 再递减在途计数，
-/// 确保孤儿流回收既能拦住在途绑定，又能在绑定落盘后通过代次变化重试确认而不误杀新绑定流。
-pub(super) struct StreamBindGuard<'a> {
-    state: &'a AppState,
-    stream_key: String,
-}
-
-impl Drop for StreamBindGuard<'_> {
-    fn drop(&mut self) {
-        self.state
-            .stream_bind_epoch
-            .fetch_add(1, std::sync::atomic::Ordering::Release);
-        let mut map = self
-            .state
-            .in_flight_stream_bindings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(cnt) = map.get_mut(&self.stream_key) {
-            if *cnt <= 1 {
-                map.remove(&self.stream_key);
-            } else {
-                *cnt -= 1;
-            }
-        }
-    }
-}
-
-impl AppState {
-    /// 初始化默认全局应用状态（默认缓冲上限 20 MB，预置空的 `mine` 包别名）。
+impl LogStreamService {
+    /// 初始化日志流服务（默认单设备缓冲上限 20 MB，预置空的 `mine` 包别名）。
     pub fn new() -> Self {
         let mut default_aliases = HashMap::new();
         default_aliases.insert("mine".to_string(), Vec::new());
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
         Self {
-            custom_adb_path: RwLock::new(None),
-            adb_path_lock: Mutex::new(()),
-            resource_dir: RwLock::new(None),
-            resolved_adb_cache: RwLock::new(None),
-            adb_cache_gen: std::sync::atomic::AtomicU64::new(0),
-            max_buffer_bytes: RwLock::new(20 * 1024 * 1024), // 默认 20 MB
+            max_buffer_bytes: RwLock::new(20 * 1024 * 1024),
             aliases_state: RwLock::new((Arc::new(default_aliases), 1)),
-            prop_cache: Mutex::new(HashMap::new()),
-            pkg_apk_cache: Mutex::new(HashMap::new()),
-            app_label_cache: Mutex::new(HashMap::new()),
-            shell_t_cache: Mutex::new(HashMap::new()),
-            clip_bridge_deployed: Mutex::new(HashSet::new()),
             streams: Mutex::new(HashMap::new()),
             in_flight_stream_bindings: std::sync::Mutex::new(HashMap::new()),
             stream_bind_epoch: std::sync::atomic::AtomicU64::new(0),
             offline_devices: Mutex::new(Vec::new()),
             offline_counter: Mutex::new(1),
             pane_caches: Mutex::new(HashMap::new()),
-            screen_records: Mutex::new(HashMap::new()),
-            bugreport_jobs: Mutex::new(HashMap::new()),
-            active_scrcpy: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            storage_window: ToolWindowSlot::default(),
-            storage_kv_dirty: std::sync::atomic::AtomicBool::new(false),
-            adb_tools_window: ToolWindowSlot::default(),
-            xlog_window: ToolWindowSlot::default(),
-            storage_snapshots: Mutex::new(HashMap::new()),
-            current_window_theme: std::sync::RwLock::new(None),
             mapping: RwLock::new(None),
             shutdown_tx,
         }
@@ -740,46 +732,166 @@ impl AppState {
             *map.entry(stream_key.to_string()).or_insert(0) += 1;
         }
         StreamBindGuard {
-            state: self,
+            streams: self,
             stream_key: stream_key.to_string(),
         }
     }
+}
 
-    /// 清除已缓存的 ADB 解析结果与设备属性退避缓存（在持有写锁期间递增代次并清空，消除并发 TOCTOU 竞态）。
-    pub async fn invalidate_adb_cache(&self) {
-        let mut cache_guard = self.resolved_adb_cache.write().await;
-        self.adb_cache_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        *cache_guard = None;
-        crate::adb::clear_prop_fail_backoff();
+/// 设备工具状态服务：托管录屏会话、Bugreport 任务、scrcpy 投屏会话及 ADB/Xlog 工具窗口槽位与原生窗口主题。
+pub struct DeviceToolsState {
+    pub screen_records: Mutex<HashMap<String, Arc<Mutex<ScreenRecordSession>>>>,
+    /// 按设备互斥托管的后台 Bugreport 采集任务表（叶子锁，严禁跨 `.await` 持锁）
+    pub bugreport_jobs: Mutex<HashMap<String, BugreportJobHandle>>,
+    /// 当前正在启动或运行中的 scrcpy 投屏会话表（叶子同步锁，严禁跨 `.await` 持锁；用于按设备防重、运行态广播与退出关闭）
+    pub active_scrcpy: Arc<std::sync::Mutex<HashMap<String, ScrcpySessionEntry>>>,
+    /// 独立「ADB 工具箱」窗口串行锁与原子启动状态
+    pub adb_tools_window: ToolWindowSlot<crate::models::AdbToolsWindowLaunch>,
+    /// 独立「Xlog 解密」窗口串行锁与原子启动状态
+    pub xlog_window: ToolWindowSlot<crate::models::XlogWindowLaunch>,
+    /// 记录最近一次由前端同步的原生窗口主题，供新建副窗口（如存储检查器）冷启时直接应用
+    pub current_window_theme: std::sync::RwLock<Option<tauri::Theme>>,
+}
+
+impl DeviceToolsState {
+    /// 初始化空的设备工具会话与副窗口状态。
+    pub fn new() -> Self {
+        Self {
+            screen_records: Mutex::new(HashMap::new()),
+            bugreport_jobs: Mutex::new(HashMap::new()),
+            active_scrcpy: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            adb_tools_window: ToolWindowSlot::default(),
+            xlog_window: ToolWindowSlot::default(),
+            current_window_theme: std::sync::RwLock::new(None),
+        }
+    }
+}
+
+/// 应用存储检查器独立状态服务：托管窗口启动槽位、未保存 KV 脏草稿标记与 SQLite 临时快照表。
+pub struct StorageInspectorState {
+    /// 独立「应用存储检查器」窗口串行锁与原子启动状态
+    pub storage_window: ToolWindowSlot<StorageWindowLaunch>,
+    /// 独立「应用存储检查器」当前是否存在未保存的 KV 草稿（供原生关窗事件拦截确认）
+    pub storage_kv_dirty: std::sync::atomic::AtomicBool,
+    /// 已打开的 SQLite 只读快照登记表（退出或超限时自动清理临时目录）
+    pub storage_snapshots: Mutex<HashMap<String, StorageSnapshotEntry>>,
+}
+
+impl StorageInspectorState {
+    /// 初始化空的应用存储检查器状态。
+    pub fn new() -> Self {
+        Self {
+            storage_window: ToolWindowSlot::default(),
+            storage_kv_dirty: std::sync::atomic::AtomicBool::new(false),
+            storage_snapshots: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+/// Tauri 后端跨领域聚合状态门面（由 4 个独立 `.manage()` 领域 Service 组合而成）。
+///
+/// 单域命令可直接注入 `Arc<AdbService>` / `Arc<LogStreamService>` / `Arc<DeviceToolsState>` / `Arc<StorageInspectorState>`；
+/// 跨领域编排命令与集成测试可通过 [`AppState`] 统一访问四个子领域服务。
+///
+/// # 锁顺序与并发注意点
+/// - 同时持有 `log_streams.streams` 与某个 [`StreamStore`] 锁时，必须严格先获取 `streams` 再获取 `StreamStore`（禁止反向加锁）。
+/// - 同时持有 [`StreamStore`] 与某个窗格的 [`PaneCache`] 锁时，必须严格先获取 `StreamStore` 再获取 `PaneCache`（或先拷贝所需槽位释放 `PaneCache` 后再锁 `StreamStore`，禁止 `PaneCache -> StreamStore` 反向加锁）。
+/// - 外层 `pane_caches` Map 锁仅用于瞬时读取/插入/删除 `Arc<Mutex<PaneCache>>` 后立即释放，严禁在持有 Map 锁期间等待任何内层锁或执行扫描。
+/// - `adb.*` 与 `device_tools.*` 中的各缓存/任务表均为叶子锁，禁止与其他业务锁嵌套或跨 `.await` 持有。
+pub struct AppState {
+    pub adb: Arc<AdbService>,
+    pub log_streams: Arc<LogStreamService>,
+    pub device_tools: Arc<DeviceToolsState>,
+    pub storage: Arc<StorageInspectorState>,
+}
+
+/// 在途窗格流绑定 RAII 守卫：离开作用域时先递增 `stream_bind_epoch` 再递减在途计数，
+/// 确保孤儿流回收既能拦住在途绑定，又能在绑定落盘后通过代次变化重试确认而不误杀新绑定流。
+pub(super) struct StreamBindGuard<'a> {
+    streams: &'a LogStreamService,
+    stream_key: String,
+}
+
+impl Drop for StreamBindGuard<'_> {
+    fn drop(&mut self) {
+        self.streams
+            .stream_bind_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        let mut map = self
+            .streams
+            .in_flight_stream_bindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(cnt) = map.get_mut(&self.stream_key) {
+            if *cnt <= 1 {
+                map.remove(&self.stream_key);
+            } else {
+                *cnt -= 1;
+            }
+        }
+    }
+}
+
+impl AppState {
+    /// 由 4 个独立 Tauri 托管领域服务构建聚合门面（共享同一批 `Arc` 实例）。
+    pub fn from_services(
+        adb: Arc<AdbService>,
+        log_streams: Arc<LogStreamService>,
+        device_tools: Arc<DeviceToolsState>,
+        storage: Arc<StorageInspectorState>,
+    ) -> Self {
+        Self {
+            adb,
+            log_streams,
+            device_tools,
+            storage,
+        }
     }
 
-    /// 解析当前生效的 ADB 可执行文件路径与来源分类（带锁内代次校验缓存，防并发探测覆盖最新 `set_adb_path`）。
-    ///
-    /// 命中内存缓存后直接返回，不在 Tokio 异步工作线程高频执行同步 `stat`/`is_file()`；
-    /// 当用户修改路径或点击重探时通过 [`Self::invalidate_adb_cache`] 刷新缓存。
+    /// 初始化默认全局应用状态（供单元测试或独立装配使用）。
+    #[cfg(test)]
+    pub fn new() -> Self {
+        Self::from_services(
+            Arc::new(AdbService::new()),
+            Arc::new(LogStreamService::new()),
+            Arc::new(DeviceToolsState::new()),
+            Arc::new(StorageInspectorState::new()),
+        )
+    }
+
+    /// 瞬时获取指定窗格的独立缓存锁句柄（不长期持有外层 Map 锁）。
+    pub(crate) async fn get_pane_cache(&self, pane_id: &str) -> Option<Arc<Mutex<PaneCache>>> {
+        self.log_streams.get_pane_cache(pane_id).await
+    }
+
+    /// 瞬时获取或创建指定窗格的独立缓存锁句柄（不长期持有外层 Map 锁）。
+    pub(crate) async fn get_or_create_pane_cache(&self, pane_id: &str) -> Arc<Mutex<PaneCache>> {
+        self.log_streams.get_or_create_pane_cache(pane_id).await
+    }
+
+    /// 瞬时快照所有活跃窗格的缓存句柄列表，避免遍历期间长时间锁住外层 Map。
+    pub(crate) async fn snapshot_all_pane_caches(&self) -> Vec<(String, Arc<Mutex<PaneCache>>)> {
+        self.log_streams.snapshot_all_pane_caches().await
+    }
+
+    /// 登记一次在途窗格流绑定，返回 RAII 守卫；在守卫释放前孤儿流回收不会误杀对应 `stream_key`。
+    pub(super) fn begin_stream_bind(&self, stream_key: &str) -> StreamBindGuard<'_> {
+        self.log_streams.begin_stream_bind(stream_key)
+    }
+
+    /// 清除已缓存的 ADB 解析结果与设备属性退避缓存。
+    pub async fn invalidate_adb_cache(&self) {
+        self.adb.invalidate_adb_cache().await;
+    }
+
+    /// 解析当前生效的 ADB 可执行文件路径与来源分类。
     pub async fn get_adb_info(&self) -> Option<ResolvedAdb> {
-        if let Some(cached) = self.resolved_adb_cache.read().await.clone() {
-            return Some(cached);
-        }
-        let cache_gen = self.adb_cache_gen.load(std::sync::atomic::Ordering::SeqCst);
-        let custom = self.custom_adb_path.read().await.clone();
-        let resource_dir = self.resource_dir.read().await.clone();
-        let resolved = tokio::task::spawn_blocking(move || {
-            resolve_adb_info_with_resource(custom.as_deref(), resource_dir.as_deref())
-        })
-        .await
-        .ok()
-        .flatten();
-        let mut cache_guard = self.resolved_adb_cache.write().await;
-        if self.adb_cache_gen.load(std::sync::atomic::Ordering::SeqCst) == cache_gen {
-            *cache_guard = resolved.clone();
-        }
-        resolved
+        self.adb.get_adb_info().await
     }
 
     /// 解析当前生效的 ADB 可执行文件路径（自定义路径 -> 系统 SDK / PATH -> 便携目录 -> 随包内置兜底）。
     pub async fn get_adb_path(&self) -> Option<PathBuf> {
-        self.get_adb_info().await.map(|r| r.path)
+        self.adb.get_adb_path().await
     }
 }
 

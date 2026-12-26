@@ -75,4 +75,15 @@ describe("sanitizePersistedSettings", () => {
     expect(res.darkColors.ERROR.fg).toBe(DEFAULT_SETTINGS.darkColors.ERROR.fg);
     expect(res.darkColors.WARN.fg).toBe("#ffaa00");
   });
+
+  it("preserves explicit v2 clearDeviceOnClear=false during v2 -> v3 migration", () => {
+    const res = sanitizePersistedSettings({
+      settingsVersion: 2,
+      clearDeviceOnClear: false,
+      defaultNewTabQuery: "package:mine",
+    });
+    expect(res.settingsVersion).toBe(3);
+    expect(res.clearDeviceOnClear).toBe(false);
+    expect(res.defaultNewTabQuery).toBe("package:mine");
+  });
 });

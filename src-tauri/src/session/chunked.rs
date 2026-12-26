@@ -291,7 +291,7 @@ pub async fn resolve_chunked_json(
     stream_key: String,
     entry_id: u64,
 ) -> Result<ChunkedJsonResult, String> {
-    let store_opt = state.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
     let Some(store_arc) = store_opt else {
         return Err("Stream not active".to_string());
     };

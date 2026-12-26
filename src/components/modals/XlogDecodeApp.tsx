@@ -40,6 +40,10 @@ import {
   revealInFileManager,
   scanXlogTarget,
   takePendingXlogLaunch,
+  xlogDeleteProfile,
+  xlogListProfiles,
+  xlogMigrateLegacyProfiles,
+  xlogSaveProfile,
 } from "../../api/tauri";
 import { useAnchoredPopup } from "../../hooks/useAnchoredPopup";
 import { useSingleFlightLaunch } from "../../hooks/useSingleFlightLaunch";
@@ -55,9 +59,7 @@ import type {
 import { copyText } from "../../utils/clipboard";
 import { extractBaseName, formatBytes } from "../../utils/formatters";
 import {
-  loadXlogProfiles,
-  maskPrivateKey,
-  saveXlogProfiles,
+  loadAndMigrateXlogProfiles,
   validateXlogProfileInput,
   XLOG_LAST_APP_STORAGE_KEY,
   XLOG_NO_KEY_ID,
@@ -77,25 +79,40 @@ export const XlogDecodeApp: React.FC = () => {
 
   const appListboxId = useId();
 
-  // 仅在首次挂载读取一次本地密钥配置并同步推导默认选中的 App
-  const [initialState] = useState(() => {
-    const saved = loadXlogProfiles();
-    let selected = saved[0]?.id ?? XLOG_NO_KEY_ID;
-    try {
-      const last = localStorage.getItem(XLOG_LAST_APP_STORAGE_KEY);
-      if (last === XLOG_NO_KEY_ID) {
-        selected = XLOG_NO_KEY_ID;
-      } else if (last && saved.some((p) => p.id === last)) {
-        selected = last;
-      }
-    } catch {
-      // 忽略读取异常
-    }
-    return { saved, selected };
-  });
+  const [profiles, setProfiles] = useState<XlogAppProfile[]>([]);
+  const [selectedAppId, setSelectedAppId] = useState<string>(XLOG_NO_KEY_ID);
+  const [profilesLoaded, setProfilesLoaded] = useState(false);
 
-  const [profiles, setProfiles] = useState<XlogAppProfile[]>(initialState.saved);
-  const [selectedAppId, setSelectedAppId] = useState<string>(initialState.selected);
+  // 启动时加载受保护后端凭据库（并自动将旧版 localStorage 明文私钥无感迁移后擦除）
+  useEffect(() => {
+    let cancelled = false;
+    loadAndMigrateXlogProfiles(xlogMigrateLegacyProfiles, xlogListProfiles)
+      .then((list) => {
+        if (cancelled) return;
+        setProfiles(list);
+        let nextSelected = list[0]?.id ?? XLOG_NO_KEY_ID;
+        try {
+          const last = localStorage.getItem(XLOG_LAST_APP_STORAGE_KEY);
+          if (last === XLOG_NO_KEY_ID) {
+            nextSelected = XLOG_NO_KEY_ID;
+          } else if (last && list.some((p) => p.id === last)) {
+            nextSelected = last;
+          }
+        } catch {
+          // 忽略读取异常
+        }
+        setSelectedAppId(nextSelected);
+        setProfilesLoaded(true);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setErrorMsg(String(e));
+        setProfilesLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // 自绘 App 下拉菜单状态（通过 Portal 脱离滚动容器防裁剪）
   const [appMenuOpen, setAppMenuOpen] = useState(false);
@@ -148,7 +165,7 @@ export const XlogDecodeApp: React.FC = () => {
       ...profiles.map((p) => ({
         id: p.id,
         label: p.name,
-        sub: maskPrivateKey(p.privateKey),
+        sub: p.keyPreview,
       })),
       { id: XLOG_NO_KEY_ID, label: t.xlogNoKeyOption, sub: "" },
     ],
@@ -161,14 +178,15 @@ export const XlogDecodeApp: React.FC = () => {
     [profiles, selectedAppId]
   );
 
-  // 持久化最近选中的 App
+  // 持久化最近选中的 App（仅在凭据库加载完成后落盘，防止首帧默认值覆盖用户上次选择）
   useEffect(() => {
+    if (!profilesLoaded) return;
     try {
       localStorage.setItem(XLOG_LAST_APP_STORAGE_KEY, selectedAppId);
     } catch {
       // 忽略写入异常
     }
-  }, [selectedAppId]);
+  }, [selectedAppId, profilesLoaded]);
 
   const applyTargetPath = useCallback((path: string) => {
     const clean = path.trim();
@@ -288,12 +306,7 @@ export const XlogDecodeApp: React.FC = () => {
     return null;
   };
 
-  const persistProfiles = (next: XlogAppProfile[]) => {
-    setProfiles(next);
-    saveXlogProfiles(next);
-  };
-
-  const handleSaveProfile = () => {
+  const handleSaveProfile = async () => {
     if (decoding) return;
     const errCode = validateXlogProfileInput(draftName, draftKey, profiles, editingId);
     if (errCode) {
@@ -302,31 +315,43 @@ export const XlogDecodeApp: React.FC = () => {
     }
     const cleanName = draftName.trim();
     const cleanKey = draftKey.trim();
-    if (editingId) {
-      const next = profiles.map((p) =>
-        p.id === editingId ? { ...p, name: cleanName, privateKey: cleanKey } : p
-      );
-      persistProfiles(next);
-      setSelectedAppId(editingId);
-    } else {
-      const newId = `xlog-app-${Date.now()}`;
-      const next = [...profiles, { id: newId, name: cleanName, privateKey: cleanKey }];
-      persistProfiles(next);
-      setSelectedAppId(newId);
+    try {
+      const next = await xlogSaveProfile({
+        id: editingId,
+        name: cleanName,
+        privateKeyHex: cleanKey || null,
+      });
+      if (!mountedRef.current) return;
+      setProfiles(next);
+      if (editingId) {
+        setSelectedAppId(editingId);
+      } else {
+        const added = next.find(
+          (p) => p.name.trim().toLowerCase() === cleanName.toLowerCase()
+        );
+        if (added) setSelectedAppId(added.id);
+      }
+      resetForm();
+      showToast(t.xlogProfileSavedToast);
+    } catch (e) {
+      if (mountedRef.current) setFormError(String(e));
     }
-    resetForm();
-    showToast(t.xlogProfileSavedToast);
   };
 
-  const handleDeleteProfile = (id: string) => {
+  const handleDeleteProfile = async (id: string) => {
     if (decoding) return;
-    const next = profiles.filter((p) => p.id !== id);
-    persistProfiles(next);
-    if (editingId === id) resetForm();
-    if (selectedAppId === id) {
-      setSelectedAppId(next[0]?.id ?? XLOG_NO_KEY_ID);
+    try {
+      const next = await xlogDeleteProfile(id);
+      if (!mountedRef.current) return;
+      setProfiles(next);
+      if (editingId === id) resetForm();
+      if (selectedAppId === id) {
+        setSelectedAppId(next[0]?.id ?? XLOG_NO_KEY_ID);
+      }
+      showToast(t.xlogProfileDeletedToast);
+    } catch (e) {
+      if (mountedRef.current) setErrorMsg(String(e));
     }
-    showToast(t.xlogProfileDeletedToast);
   };
 
   const handlePickFile = async () => {
@@ -382,14 +407,14 @@ export const XlogDecodeApp: React.FC = () => {
     }
     setErrorMsg(null);
 
-    let privateKeyHex: string | null = null;
+    let profileId: string | null = null;
     if (selectedAppId !== XLOG_NO_KEY_ID) {
       const active = profiles.find((p) => p.id === selectedAppId);
-      if (!active || !active.privateKey.trim()) {
+      if (!active || !active.hasKey) {
         setErrorMsg(tRef.current.xlogErrEmptyKey);
         return;
       }
-      privateKeyHex = active.privateKey.trim();
+      profileId = active.id;
     }
 
     pickingDialogRef.current = true;
@@ -428,7 +453,7 @@ export const XlogDecodeApp: React.FC = () => {
         jobId,
         inputPath: scan.inputPath,
         outputPath: targetOut,
-        privateKeyHex,
+        profileId,
         recursive,
       });
       if (mountedRef.current) setResult(res);
@@ -1031,7 +1056,9 @@ export const XlogDecodeApp: React.FC = () => {
                       type={showKey ? "text" : "password"}
                       className="ij-input mono"
                       style={{ flex: 1, minWidth: 0, paddingRight: 30 }}
-                      placeholder={t.xlogPrivateKeyPlaceholder}
+                      placeholder={
+                        editingId ? t.xlogKeepExistingKeyPlaceholder : t.xlogPrivateKeyPlaceholder
+                      }
                       value={draftKey}
                       disabled={decoding}
                       onChange={(e) => {
@@ -1107,7 +1134,7 @@ export const XlogDecodeApp: React.FC = () => {
                             className="mono"
                             style={{ fontSize: 11, color: "var(--text-secondary)" }}
                           >
-                            {maskPrivateKey(p.privateKey)}
+                            {p.keyPreview}
                           </span>
                         </div>
                         <div style={{ display: "flex", gap: 2, flexShrink: 0 }}>
@@ -1121,7 +1148,7 @@ export const XlogDecodeApp: React.FC = () => {
                             onClick={() => {
                               setEditingId(p.id);
                               setDraftName(p.name);
-                              setDraftKey(p.privateKey);
+                              setDraftKey("");
                               setFormError(null);
                               requestAnimationFrame(() => nameInputRef.current?.focus());
                             }}
@@ -1135,7 +1162,7 @@ export const XlogDecodeApp: React.FC = () => {
                             title={t.removeTip}
                             aria-label={t.removeTip}
                             disabled={decoding}
-                            onClick={() => handleDeleteProfile(p.id)}
+                            onClick={() => void handleDeleteProfile(p.id)}
                           >
                             <Trash2 size={12} strokeWidth={1.5} aria-hidden="true" />
                           </button>

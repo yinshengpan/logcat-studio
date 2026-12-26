@@ -29,7 +29,7 @@ pub async fn load_mapping_file(
 ) -> Result<MappingStats, String> {
     let trimmed = path.trim().to_string();
     if trimmed.is_empty() {
-        *state.mapping.write().await = None;
+        *state.log_streams.mapping.write().await = None;
         return Ok(MappingStats { classes: 0, methods: 0 });
     }
     let mapping = tokio::task::spawn_blocking(move || -> Result<Mapping, String> {
@@ -44,7 +44,7 @@ pub async fn load_mapping_file(
         classes: mapping.class_count(),
         methods: mapping.method_count(),
     };
-    *state.mapping.write().await = Some(Arc::new(mapping));
+    *state.log_streams.mapping.write().await = Some(Arc::new(mapping));
     Ok(stats)
 }
 
@@ -54,6 +54,7 @@ pub async fn load_mapping_file(
 #[tauri::command]
 pub async fn retrace_text(state: tauri::State<'_, AppState>, text: String) -> Result<String, String> {
     let mapping = state
+        .log_streams
         .mapping
         .read()
         .await
@@ -176,7 +177,7 @@ pub(super) async fn prune_orphan_live_streams_with_grace(state: &AppState, grace
     let referenced_keys = collect_referenced_stream_keys(state).await;
 
     let candidates: Vec<(String, Arc<Mutex<StreamStore>>)> = {
-        let streams = state.streams.lock().await;
+        let streams = state.log_streams.streams.lock().await;
         streams
             .iter()
             .filter(|(k, _)| !k.starts_with("offline://") && !referenced_keys.contains(*k))
@@ -212,11 +213,13 @@ pub(super) async fn prune_orphan_live_streams_with_grace(state: &AppState, grace
     let mut to_stop = Vec::new();
     for _attempt in 0..2 {
         let epoch_before = state
+            .log_streams
             .stream_bind_epoch
             .load(std::sync::atomic::Ordering::Acquire);
         let latest_referenced = collect_referenced_stream_keys(state).await;
-        let mut streams = state.streams.lock().await;
+        let mut streams = state.log_streams.streams.lock().await;
         let epoch_after = state
+            .log_streams
             .stream_bind_epoch
             .load(std::sync::atomic::Ordering::Acquire);
         if epoch_after != epoch_before {
@@ -224,6 +227,7 @@ pub(super) async fn prune_orphan_live_streams_with_grace(state: &AppState, grace
             continue;
         }
         let in_flight = state
+            .log_streams
             .in_flight_stream_bindings
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -252,7 +256,7 @@ pub async fn dispose_panes(
     pane_ids: Vec<String>,
 ) -> Result<(), String> {
     {
-        let mut caches = state.pane_caches.lock().await;
+        let mut caches = state.log_streams.pane_caches.lock().await;
         for pid in &pane_ids {
             caches.remove(pid);
         }
@@ -830,13 +834,13 @@ mod tests {
         let (offline_store, offline_rx) = make_store_with_cancel("offline://1", true);
 
         {
-            let mut streams = state.streams.lock().await;
+            let mut streams = state.log_streams.streams.lock().await;
             streams.insert("live:dev-a:main".to_string(), active_store);
             streams.insert("live:dev-b:main".to_string(), orphan_store);
             streams.insert("offline://1".to_string(), offline_store);
         }
         {
-            let mut caches = state.pane_caches.lock().await;
+            let mut caches = state.log_streams.pane_caches.lock().await;
             let cache = PaneCache {
                 stream_key: "live:dev-a:main".to_string(),
                 ..PaneCache::default()
@@ -846,7 +850,7 @@ mod tests {
 
         prune_orphan_live_streams_with_grace(&state, Duration::ZERO).await;
 
-        let streams = state.streams.lock().await;
+        let streams = state.log_streams.streams.lock().await;
         assert!(streams.contains_key("live:dev-a:main"));
         assert!(!streams.contains_key("live:dev-b:main"));
         assert!(streams.contains_key("offline://1"));
@@ -860,13 +864,14 @@ mod tests {
         let state = AppState::new();
         let (fresh_store, fresh_rx) = make_store_with_cancel("dev-fresh", false);
         state
+            .log_streams
             .streams
             .lock()
             .await
             .insert("live:dev-fresh:main".to_string(), fresh_store);
 
         prune_orphan_live_streams_with_grace(&state, Duration::from_secs(60)).await;
-        assert!(state.streams.lock().await.contains_key("live:dev-fresh:main"));
+        assert!(state.log_streams.streams.lock().await.contains_key("live:dev-fresh:main"));
         assert!(!*fresh_rx.borrow());
     }
 

@@ -45,6 +45,31 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 /**
+ * 判断独立工具窗口中的键盘事件是否应触发关闭当前窗口（隔离 IME、已解绑快捷键、输入框内 Option/AltGr 与打开态模态弹窗）。
+ */
+export function shouldTriggerToolWindowClose(params: {
+  event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing" | "keyCode"> & {
+    getModifierState?: (keyArg: string) => boolean;
+  };
+  closeBinding: string;
+  isEditable: boolean;
+  hasOpenModal: boolean;
+  isMac?: boolean;
+}): boolean {
+  const { event, closeBinding, isEditable, hasOpenModal, isMac = IS_MAC } = params;
+  if (event.isComposing || event.keyCode === 229) return false;
+  if (!closeBinding || hasOpenModal) return false;
+  if (
+    isEditable &&
+    ((isMac && event.altKey && !event.metaKey && !event.ctrlKey) ||
+      (typeof event.getModifierState === "function" && event.getModifierState("AltGraph")))
+  ) {
+    return false;
+  }
+  return matchesShortcut(event as KeyboardEvent, closeBinding);
+}
+
+/**
  * 从 localStorage 读取主窗口保存的主题、语言、快捷键、字号与包名别名偏好。
  */
 export function readToolWindowPrefs(): ToolWindowPrefs {
@@ -214,19 +239,14 @@ export function useToolWindowEnv({
           return;
         }
       }
-      // 输入框内跳过 macOS 仅 Alt（Option 特殊字符）与 Windows AltGr 组合，避免打字误关工具窗口
-      if (
-        isEditableTarget(e.target) &&
-        ((IS_MAC && e.altKey && !e.metaKey && !e.ctrlKey) ||
-          (typeof e.getModifierState === "function" && e.getModifierState("AltGraph")))
-      ) {
-        return;
-      }
       const closeBinding = prefsRef.current.keymap.closePaneOrTab;
       if (
-        closeBinding &&
-        matchesShortcut(e, closeBinding) &&
-        !document.querySelector('[aria-modal="true"]')
+        shouldTriggerToolWindowClose({
+          event: e,
+          closeBinding,
+          isEditable: isEditableTarget(e.target),
+          hasOpenModal: Boolean(document.querySelector('[aria-modal="true"]')),
+        })
       ) {
         e.preventDefault();
         if (onBeforeCloseRef.current && !onBeforeCloseRef.current()) {

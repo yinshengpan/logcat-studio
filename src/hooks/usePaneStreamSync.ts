@@ -24,6 +24,88 @@ import type {
   QueryEvalResult,
 } from "../types";
 
+/**
+ * 判断当前是否应进入单飞合并排队（已有同步在途或正在清屏时标记脏位并延迟补发）。
+ */
+export function shouldCoalesceSync(syncInflight: boolean, clearInflight: boolean): boolean {
+  return syncInflight || clearInflight;
+}
+
+/**
+ * 计算同步结束后若存在脏请求时的补发延迟：暂停/恢复紧急请求 0ms 立即补发，常规实时流按 110ms 节流（下限 20ms）。
+ */
+export function computeFollowupSyncDelayMs(urgent: boolean, elapsedMs: number): number {
+  return urgent ? 0 : Math.max(20, 110 - elapsedMs);
+}
+
+/**
+ * 构造清屏时的乐观展示结果：仅清视图时保留缓冲总量元数据，清空设备缓冲时同步归零缓冲统计。
+ */
+export function buildOptimisticClearedEval(
+  latestEval: QueryEvalResult,
+  clearDevice: boolean
+): QueryEvalResult {
+  return {
+    totalBuffered: clearDevice ? 0 : latestEval.totalBuffered,
+    filteredCount: 0,
+    firstEntryId: 0,
+    bufferFirstEntryId: clearDevice ? 0 : latestEval.bufferFirstEntryId,
+    frontEvicted: 0,
+    tailStartIndex: 0,
+    tailEntries: [],
+    errorCount: 0,
+    warnCount: 0,
+    crashCount: 0,
+    bufferBytes: clearDevice ? 0 : latestEval.bufferBytes,
+    markers: [],
+    queryError: latestEval.queryError,
+    queryName: latestEval.queryName,
+  };
+}
+
+/**
+ * 计算非贴底、非暂停状态下本次增量同步产生的新增未读匹配条数（遇到筛选重置或全量失效哨兵时返回 0）。
+ */
+export function computeSyncUnreadDelta(params: {
+  prevResetKey: string;
+  currentResetKey: string;
+  prevCount: number;
+  filteredCount: number;
+  frontEvicted: number;
+  autoScroll: boolean;
+  isPaused: boolean;
+}): number {
+  if (
+    params.prevResetKey !== params.currentResetKey ||
+    params.frontEvicted > 1_000_000_000 ||
+    params.autoScroll ||
+    params.isPaused
+  ) {
+    return 0;
+  }
+  return Math.max(0, params.filteredCount - params.prevCount + params.frontEvicted);
+}
+
+/**
+ * 校验异步清屏/重启/暂停响应是否因卸载、设备切换、流代次推进或新请求序号而过期，防乱序覆盖。
+ */
+export function isStaleStreamOp(params: {
+  mounted: boolean;
+  currentSerial: string;
+  capturedSerial: string;
+  currentEpoch: number;
+  capturedEpoch: number;
+  currentSeq: number;
+  capturedSeq: number;
+}): boolean {
+  return (
+    !params.mounted ||
+    params.currentSerial !== params.capturedSerial ||
+    params.currentEpoch !== params.capturedEpoch ||
+    params.currentSeq !== params.capturedSeq
+  );
+}
+
 const EMPTY_EVAL_RES: QueryEvalResult = {
   totalBuffered: 0,
   filteredCount: 0,
@@ -356,7 +438,7 @@ export function usePaneStreamSync({
   // 2) runSync 开始时递增 syncSeqRef
   const runSync = useCallback(async () => {
     if (!streamKey) return;
-    if (syncInflightRef.current || clearInflightRef.current) {
+    if (shouldCoalesceSync(syncInflightRef.current, clearInflightRef.current)) {
       syncDirtyRef.current = true;
       return;
     }
@@ -389,16 +471,17 @@ export function usePaneStreamSync({
       const evicted = res.frontEvicted ?? 0;
       const prev = prevFilteredRef.current;
       const currentResetKey = cacheResetKeyRef.current;
-      if (
-        prev.resetKey === currentResetKey &&
-        evicted <= 1_000_000_000 &&
-        !autoScrollRef.current &&
-        !isPausedRef.current
-      ) {
-        const delta = Math.max(0, res.filteredCount - prev.count + evicted);
-        if (delta > 0) {
-          setUnreadCount((c) => c + delta);
-        }
+      const delta = computeSyncUnreadDelta({
+        prevResetKey: prev.resetKey,
+        currentResetKey,
+        prevCount: prev.count,
+        filteredCount: res.filteredCount,
+        frontEvicted: evicted,
+        autoScroll: autoScrollRef.current,
+        isPaused: isPausedRef.current,
+      });
+      if (delta > 0) {
+        setUnreadCount((c) => c + delta);
       }
       prevFilteredRef.current = { count: res.filteredCount, resetKey: currentResetKey };
     } catch (e) {
@@ -415,7 +498,7 @@ export function usePaneStreamSync({
         syncUrgentRef.current = false;
         const elapsed = Date.now() - lastSyncAtRef.current;
         // 暂停 / 恢复触发的同步在上一轮在途请求结束后立即补发（0ms），尽量减少快照抓取前的淘汰窗口
-        const delay = urgent ? 0 : Math.max(20, 110 - elapsed);
+        const delay = computeFollowupSyncDelayMs(urgent, elapsed);
         if (syncRetryTimerRef.current !== null) {
           window.clearTimeout(syncRetryTimerRef.current);
         }
@@ -575,23 +658,7 @@ export function usePaneStreamSync({
     clearInflightRef.current = true;
     setUnreadCount(0);
     prevPausedTotalRef.current = null;
-    const latestEval = evalResRef.current;
-    const optimisticCleared: QueryEvalResult = {
-      totalBuffered: shouldClearDevice ? 0 : latestEval.totalBuffered,
-      filteredCount: 0,
-      firstEntryId: 0,
-      bufferFirstEntryId: shouldClearDevice ? 0 : latestEval.bufferFirstEntryId,
-      frontEvicted: 0,
-      tailStartIndex: 0,
-      tailEntries: [],
-      errorCount: 0,
-      warnCount: 0,
-      crashCount: 0,
-      bufferBytes: shouldClearDevice ? 0 : latestEval.bufferBytes,
-      markers: [],
-      queryError: latestEval.queryError,
-      queryName: latestEval.queryName,
-    };
+    const optimisticCleared = buildOptimisticClearedEval(evalResRef.current, shouldClearDevice);
     setEvalRes(optimisticCleared);
     setEvalVersion((v) => v + 1);
     onReportStatsRef.current(pane.id, optimisticCleared, capturedStreamKey);
@@ -603,10 +670,15 @@ export function usePaneStreamSync({
         clearDevice: shouldClearDevice,
       });
       if (
-        !mountedRef.current ||
-        deviceSerialRef.current !== capturedSerial ||
-        streamEpochRef.current !== capturedEpoch ||
-        clearSeqRef.current !== capturedClearSeq
+        isStaleStreamOp({
+          mounted: mountedRef.current,
+          currentSerial: deviceSerialRef.current,
+          capturedSerial,
+          currentEpoch: streamEpochRef.current,
+          capturedEpoch,
+          currentSeq: clearSeqRef.current,
+          capturedSeq: capturedClearSeq,
+        })
       ) {
         return;
       }
@@ -627,10 +699,15 @@ export function usePaneStreamSync({
       });
     } catch (e) {
       if (
-        !mountedRef.current ||
-        deviceSerialRef.current !== capturedSerial ||
-        streamEpochRef.current !== capturedEpoch ||
-        clearSeqRef.current !== capturedClearSeq
+        isStaleStreamOp({
+          mounted: mountedRef.current,
+          currentSerial: deviceSerialRef.current,
+          capturedSerial,
+          currentEpoch: streamEpochRef.current,
+          capturedEpoch,
+          currentSeq: clearSeqRef.current,
+          capturedSeq: capturedClearSeq,
+        })
       ) {
         return;
       }

@@ -41,28 +41,28 @@ pub async fn set_adb_path(
     state: tauri::State<'_, AppState>,
     path: Option<String>,
 ) -> Result<AdbStatusPayload, String> {
-    let _path_guard = state.adb_path_lock.lock().await;
+    let _path_guard = state.adb.adb_path_lock.lock().await;
     let old_resolved = state.get_adb_path().await;
     {
-        let mut guard = state.custom_adb_path.write().await;
+        let mut guard = state.adb.custom_adb_path.write().await;
         *guard = path.filter(|s| !s.trim().is_empty());
     }
     state.invalidate_adb_cache().await;
     // 无条件清空 shell -T 与剪贴板 DEX 部署缓存，兼容同路径原地升级 adb 可执行文件
-    state.shell_t_cache.lock().await.clear();
-    state.clip_bridge_deployed.lock().await.clear();
+    state.adb.shell_t_cache.lock().await.clear();
+    state.adb.clip_bridge_deployed.lock().await.clear();
     let new_info = state.get_adb_info().await;
     let new_resolved = new_info.as_ref().map(|r| r.path.clone());
 
     let mut streams_restarted = false;
     if old_resolved != new_resolved {
-        state.prop_cache.lock().await.clear();
+        state.adb.prop_cache.lock().await.clear();
 
         let mut to_stop = Vec::new();
         let mut live_specs: Vec<(String, String, Vec<String>)> = Vec::new();
         let mut affected_keys = HashSet::new();
         {
-            let mut streams = state.streams.lock().await;
+            let mut streams = state.log_streams.streams.lock().await;
             let live_keys: Vec<String> = streams
                 .keys()
                 .filter(|k| !k.starts_with("offline://") && k.starts_with("live:"))
@@ -124,21 +124,25 @@ pub async fn set_adb_path(
 pub(super) async fn prune_disconnected_device_caches(state: &AppState, live: &[DeviceInfo]) {
     let active_serials: HashSet<String> = live.iter().map(|d| d.serial.clone()).collect();
     state
+        .adb
         .shell_t_cache
         .lock()
         .await
         .retain(|(_, s), _| active_serials.contains(s));
     state
+        .adb
         .clip_bridge_deployed
         .lock()
         .await
         .retain(|(_, s)| active_serials.contains(s));
     state
+        .adb
         .pkg_apk_cache
         .lock()
         .await
         .retain(|(s, _), _| active_serials.contains(s));
     state
+        .adb
         .app_label_cache
         .lock()
         .await
@@ -151,7 +155,7 @@ pub async fn list_connected_devices(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<DeviceInfo>, String> {
     let mut devs = if let Some(adb) = state.get_adb_path().await {
-        match list_devices_cached(&adb, &state.prop_cache).await {
+        match list_devices_cached(&adb, &state.adb.prop_cache).await {
             Ok(live) => {
                 prune_disconnected_device_caches(&state, &live).await;
                 live
@@ -162,7 +166,7 @@ pub async fn list_connected_devices(
     } else {
         Vec::new()
     };
-    let offline = state.offline_devices.lock().await.clone();
+    let offline = state.log_streams.offline_devices.lock().await.clone();
     devs.extend(offline);
     Ok(devs)
 }
@@ -233,7 +237,7 @@ pub async fn restart_device_stream(
     let norm = normalize_and_validate_buffers(buffers)?;
     let stream_key = format!("live:{}:{}", serial, norm.join(","));
 
-    let old = state.streams.lock().await.remove(&stream_key);
+    let old = state.log_streams.streams.lock().await.remove(&stream_key);
     if let Some(old) = old {
         stream::stop_stream_stores(vec![old]).await;
     }
@@ -318,7 +322,7 @@ pub async fn clear_stream_buffer(
     stream_key: String,
     clear_device: bool,
 ) -> Result<u64, String> {
-    let store_opt = state.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
     let Some(store_arc) = store_opt else {
         return Ok(0);
     };
@@ -390,7 +394,7 @@ pub async fn set_package_aliases(
     state: tauri::State<'_, AppState>,
     aliases: PackageAliasMap,
 ) -> Result<(), String> {
-    let mut guard = state.aliases_state.write().await;
+    let mut guard = state.log_streams.aliases_state.write().await;
     guard.0 = Arc::new(aliases);
     guard.1 = guard.1.wrapping_add(1);
     Ok(())
@@ -439,9 +443,9 @@ pub async fn set_max_buffer_mb(
     mb: usize,
 ) -> Result<(), String> {
     let bytes = mb.clamp(1, 256) * 1024 * 1024;
-    *state.max_buffer_bytes.write().await = bytes;
+    *state.log_streams.max_buffer_bytes.write().await = bytes;
     let snapshot: Vec<(String, Arc<Mutex<StreamStore>>)> = {
-        let streams = state.streams.lock().await;
+        let streams = state.log_streams.streams.lock().await;
         streams
             .iter()
             .map(|(k, s)| (k.clone(), s.clone()))

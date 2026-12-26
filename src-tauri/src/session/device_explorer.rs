@@ -1092,12 +1092,12 @@ async fn probe_shell_t_binary_safe(adb: &Path, serial: &str) -> Option<bool> {
 /// 读取或探测并按 `(adb_path, serial)` 缓存 `shell -T` 二进制通道支持能力。
 pub(super) async fn is_shell_t_binary_safe_cached(state: &AppState, adb: &Path, serial: &str) -> bool {
     let key = (adb.to_path_buf(), serial.to_string());
-    if let Some(cached) = state.shell_t_cache.lock().await.get(&key).copied() {
+    if let Some(cached) = state.adb.shell_t_cache.lock().await.get(&key).copied() {
         return cached;
     }
     let probed = probe_shell_t_binary_safe(adb, serial).await;
     if let Some(val) = probed {
-        let mut cache = state.shell_t_cache.lock().await;
+        let mut cache = state.adb.shell_t_cache.lock().await;
         if cache.len() > 128 {
             cache.clear();
         }

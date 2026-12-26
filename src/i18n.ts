@@ -540,7 +540,9 @@ export const I18N = {
     xlogErrDuplicateName: "An App profile with this name already exists.",
     xlogErrEmptyKey: "Private key cannot be empty.",
     xlogErrInvalidKey: "Private key must be exactly 64 hexadecimal characters (0-9, a-f).",
-    xlogSecurityNote: "Private keys are stored locally only and excluded from JSON config exports.",
+    xlogKeepExistingKeyPlaceholder: "Leave blank to keep existing private key",
+    xlogSecurityNote:
+      "Private keys are stored in a protected local vault (excluded from localStorage and JSON exports).",
     xlogDecryptBtn: "Decrypt",
     xlogCancelDecodeBtn: "Cancel",
     xlogDecodingProgress: (cur: number, total: number, name: string) =>
@@ -1479,7 +1481,9 @@ export const I18N = {
     xlogErrDuplicateName: "已存在同名的 App 配置。",
     xlogErrEmptyKey: "私钥不能为空。",
     xlogErrInvalidKey: "私钥必须为 64 位十六进制字符（0-9、a-f）。",
-    xlogSecurityNote: "私钥仅保存在本机，不会随配置 JSON 导出分享。",
+    xlogKeepExistingKeyPlaceholder: "留空则保留已保存的私钥",
+    xlogSecurityNote:
+      "私钥仅保存在本机受保护凭据库（不写入浏览器 localStorage，也不随配置 JSON 导出）。",
     xlogDecryptBtn: "解密",
     xlogCancelDecodeBtn: "取消解密",
     xlogDecodingProgress: (cur: number, total: number, name: string) =>

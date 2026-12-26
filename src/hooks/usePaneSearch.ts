@@ -27,6 +27,55 @@ export interface UsePaneSearchResult {
   resetFindResults: () => void;
 }
 
+/**
+ * 满缓冲前部淘汰时同步偏移本地查找命中下标与激活游标（返回 `null` 表示无需偏移，例如全量失效哨兵或无命中）。
+ */
+export function shiftFindHitsOnEviction(
+  prevHits: number[],
+  prevPos: number,
+  frontEvicted: number
+): { hits: number[]; activePos: number; anchor: number | null } | null {
+  if (frontEvicted <= 0 || frontEvicted >= 1_000_000_000 || prevHits.length === 0) {
+    return null;
+  }
+  let evictedHits = 0;
+  const shifted: number[] = [];
+  for (const idx of prevHits) {
+    const next = idx - frontEvicted;
+    if (next >= 0) shifted.push(next);
+    else evictedHits += 1;
+  }
+  const activePos =
+    shifted.length === 0 ? -1 : Math.max(0, Math.min(prevPos - evictedHits, shifted.length - 1));
+  return {
+    hits: shifted,
+    activePos,
+    anchor: activePos >= 0 ? shifted[activePos] : null,
+  };
+}
+
+/**
+ * 实时日志刷新返回最新命中列表后，优先按既有锚点下标保持用户聚焦位置，避免流式淘汰导致静默跳项。
+ */
+export function resolveFindAnchorPos(
+  hits: number[],
+  anchor: number | null,
+  prevPos: number
+): { activePos: number; nextAnchor: number | null } {
+  if (hits.length === 0) {
+    return { activePos: -1, nextAnchor: null };
+  }
+  if (anchor !== null) {
+    const exactIdx = hits.indexOf(anchor);
+    if (exactIdx >= 0) return { activePos: exactIdx, nextAnchor: anchor };
+    const nextIdx = hits.findIndex((h) => h >= anchor);
+    const resolved = nextIdx >= 0 ? nextIdx : hits.length - 1;
+    return { activePos: resolved, nextAnchor: hits[resolved] };
+  }
+  const resolved = prevPos < 0 ? 0 : Math.min(prevPos, hits.length - 1);
+  return { activePos: resolved, nextAnchor: hits[resolved] };
+}
+
 export function usePaneSearch({
   paneId,
   streamKey,
@@ -154,21 +203,9 @@ export function usePaneSearch({
         } else {
           const anchor = anchoredHitIndexRef.current;
           setActiveFindPos((pos) => {
-            if (hits.length === 0) {
-              anchoredHitIndexRef.current = null;
-              return -1;
-            }
-            if (anchor !== null) {
-              // 优先定位到偏移后仍对应的原命中下标（或首个 >= anchor 的后继命中），避免满缓冲淘汰导致静默跳项
-              const exactIdx = hits.indexOf(anchor);
-              if (exactIdx >= 0) return exactIdx;
-              const nextIdx = hits.findIndex((h) => h >= anchor);
-              const resolved = nextIdx >= 0 ? nextIdx : hits.length - 1;
-              anchoredHitIndexRef.current = hits[resolved];
-              return resolved;
-            }
-            if (pos < 0) return 0;
-            return Math.min(pos, hits.length - 1);
+            const resolved = resolveFindAnchorPos(hits, anchor, pos);
+            anchoredHitIndexRef.current = resolved.nextAnchor;
+            return resolved.activePos;
           });
         }
       })
@@ -200,23 +237,13 @@ export function usePaneSearch({
   useEffect(() => {
     if (lastEvictEvalVerRef.current === evalVersion) return;
     lastEvictEvalVerRef.current = evalVersion;
-    if (!findOpen || !findQuery || frontEvicted <= 0 || frontEvicted >= 1_000_000_000) return;
-    const prevHits = findHitsRef.current;
-    if (prevHits.length === 0) return;
-    let evictedHits = 0;
-    const shifted: number[] = [];
-    for (const idx of prevHits) {
-      const next = idx - frontEvicted;
-      if (next >= 0) shifted.push(next);
-      else evictedHits += 1;
-    }
-    const prevPos = activeFindPosRef.current;
-    const nextPos =
-      shifted.length === 0 ? -1 : Math.max(0, Math.min(prevPos - evictedHits, shifted.length - 1));
+    if (!findOpen || !findQuery) return;
+    const shifted = shiftFindHitsOnEviction(findHitsRef.current, activeFindPosRef.current, frontEvicted);
+    if (!shifted) return;
     evictGenRef.current += 1;
-    anchoredHitIndexRef.current = nextPos >= 0 ? shifted[nextPos] : null;
-    setFindHits(shifted);
-    setActiveFindPos(nextPos);
+    anchoredHitIndexRef.current = shifted.anchor;
+    setFindHits(shifted.hits);
+    setActiveFindPos(shifted.activePos);
   }, [evalVersion, frontEvicted, findOpen, findQuery]);
 
   // 查找参数变化：短防抖 80ms 并递增代次取消旧条件请求

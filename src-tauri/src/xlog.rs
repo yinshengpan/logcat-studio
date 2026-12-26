@@ -136,7 +136,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
 }
 
 /// 解析 64 位 Hex 格式的 `secp256k1` 私钥；报错信息绝不包含私钥明文，临时缓冲退出自动清零。
-fn parse_private_key(hex_key: &str) -> Result<SecretKey, String> {
+pub(crate) fn parse_private_key(hex_key: &str) -> Result<SecretKey, String> {
     let trimmed = hex_key.trim();
     if trimmed.len() != 64 {
         return Err("Private key must be exactly 64 hex characters (32 bytes)".to_string());
@@ -934,6 +934,10 @@ pub async fn scan_xlog_target(path: String, recursive: bool) -> Result<XlogScanR
 }
 
 /// 解密单个 Xlog 文件或批量解密目录下的全部 Xlog 文件（支持中途取消与块级告警统计）。
+///
+/// 优先使用 `profile_id` 直接从后端受保护凭据库读取私钥（明文不经 WebView 回传）；
+/// 同时保留 `private_key_hex` 可选参数以兼容单次直传场景。
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn decode_xlog_files(
     app: AppHandle,
@@ -941,11 +945,28 @@ pub async fn decode_xlog_files(
     job_id: String,
     input_path: String,
     output_path: String,
+    profile_id: Option<String>,
     private_key_hex: Option<String>,
     recursive: bool,
 ) -> Result<XlogDecodeResult, String> {
-    let private_key_hex = private_key_hex.map(Zeroizing::new);
-    let secret_key = match private_key_hex.as_ref().map(|s| s.trim()) {
+    let resolved_key_hex = if let Some(pid) = profile_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+    {
+        let app_for_vault = app.clone();
+        Some(
+            tokio::task::spawn_blocking(move || {
+                crate::xlog_vault::load_profile_secret_by_id(&app_for_vault, &pid)
+            })
+            .await
+            .map_err(|e| format!("Failed to load Xlog profile secret: {e}"))??,
+        )
+    } else {
+        private_key_hex.map(Zeroizing::new)
+    };
+    let secret_key = match resolved_key_hex.as_ref().map(|s| s.trim()) {
         Some("") => return Err("Private key cannot be empty when selected".to_string()),
         Some(hex) => Some(parse_private_key(hex)?),
         None => None,
