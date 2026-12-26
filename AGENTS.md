@@ -11,9 +11,9 @@
 
 ## 架构边界
 
-1. **单一 IPC 契约**：所有 `invoke` / `listen` 调用及 `@tauri-apps/api/(core|event)` 导入收敛在 `src/api/{window,device,pane,xlog,adbTools,storage}.ts` 并由 `src/api/tauri.ts` 统一重导出（当前后端注册 101 个命令、前端封装 101 个命令与 14 个事件）；保持 `src/api/*` **无顶层副作用**，以便 Node 环境下的 Vitest 安全导入依赖它的工具模块。
+1. **单一 IPC 契约**：所有 `invoke` / `listen` 调用及 `@tauri-apps/api/(core|event)` 导入收敛在 `src/api/{window,device,pane,xlog,adbTools,storage}.ts` 并由 `src/api/tauri.ts` 统一重导出（当前后端注册 102 个命令、前端封装 102 个命令与 14 个事件）；保持 `src/api/*` **无顶层副作用**，以便 Node 环境下的 Vitest 安全导入依赖它的工具模块。
 2. **职责内聚**：新增逻辑优先复用既有 Hook 与工具模块；文件出现多职责耦合时及时拆分到 `src/hooks/`、`src/components/modals/settings/`、`src/components/storage/` 或 `src-tauri/src/session/`，保持单文件职责清晰。
-3. **样式分层**：CSS 按域维护在 `src/styles/tokens.css`、`layout.css`、`viewport.css`、`modals.css`、`tool-window.css`、`storage.css`；新增颜色一律使用 `tokens.css` 中同时定义在 `dark` 与 `light` 主题的语义变量。
+3. **样式分层**：CSS 按域维护在 `src/styles/tokens.css`、`layout.css`、`viewport.css`、`modals.css`、`guide-modal.css`、`adb-tools.css`、`tool-window.css`、`storage.css`；新增颜色一律使用 `tokens.css` 中同时定义在 `dark` 与 `light` 主题的语义变量。
 
 ## 注释与文档规范（中文优先）
 

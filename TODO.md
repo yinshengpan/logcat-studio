@@ -10,13 +10,13 @@
 
 ## 批次二（P1 · 超大文件二次拆解与复用收敛）
 
-- [ ] **B4. 前端核心大组件与样式瘦身**：拆解 `LogcatPane.tsx`（`LogcatPaneToolbar` / `usePaneMediaActions`）、`App.tsx`（`useWorkspaceTabs` / `AppModals`）与 `modals.css`。
-- [ ] **B5. 收敛文件浏览器公共逻辑**：将 `AdbExplorerSection.tsx` 与 `DeviceExplorerDock.tsx` 共有树浏览/传输/增删改收拢至共享 `useDeviceExplorer.ts`。
-- [ ] **B6. Rust 后端三大 2,000+ 行模块模块化**：拆解 `session/device_explorer.rs`、`storage.rs` 与 `session/pane.rs`。
+- [x] **B4. 前端核心大组件与样式瘦身**：拆解 `LogcatPane.tsx`（`LogcatPaneToolbar` / `usePaneMediaActions`）、`App.tsx`（`useWorkspaceTabs` / `AppModals`）与 `modals.css`。
+- [x] **B5. 收敛文件浏览器公共逻辑**：将 `AdbExplorerSection.tsx` 与 `DeviceExplorerDock.tsx` 共有树浏览/传输/增删改收拢至共享 `useDeviceExplorer.ts`。
+- [x] **B6. Rust 后端三大 2,000+ 行模块模块化**：拆解 `session/device_explorer.rs`、`storage.rs` 与 `session/pane.rs`。
 
 ## 批次三（P2 · 高频 Android 调试新特性与运维体验）
 
-- [ ] **B7. 多窗格时间戳联动滚动**：提供「时间轴联动」开关，点击/选中任一窗格日志行后其余联动窗格自动定位到最接近时间戳行（含防循环守卫与偏差提示）。
-- [ ] **B8. 行级耗时差（`+Δt`）列与基准行计时**：新增可选 `showDeltaTime` 列并支持右键「设为耗时基准行」查看累计耗时。
-- [ ] **B9. 书签备注与排障时间线导出**：支持给书签添加备注并导出 Markdown / 纯文本排障时间线。
-- [ ] **B10. 一键导出脱敏诊断信息包**：汇总版本、OS、ADB 状态、设备摘要及脱敏错误日志（严格不读取任何凭据/Vault）。
+- [x] **B7. 多窗格时间戳联动滚动**：提供「时间轴联动」开关，点击/选中任一窗格日志行后其余联动窗格自动定位到最接近时间戳行（含防循环守卫与偏差提示）。
+- [x] **B8. 行级耗时差（`+Δt`）列与基准行计时**：新增可选 `showDeltaTime` 列并支持右键「设为耗时基准行」查看累计耗时。
+- [x] **B9. 书签备注与排障时间线导出**：支持给书签添加备注并导出 Markdown / 纯文本排障时间线。
+- [x] **B10. 一键导出脱敏诊断信息包**：汇总版本、OS、ADB 状态、设备摘要及脱敏错误日志（严格不读取任何凭据/Vault）。
