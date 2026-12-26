@@ -223,11 +223,13 @@ export function validateKvValue(valueType: string, raw: string): boolean {
       }
     case "float": {
       if (!trimmed) return false;
+      if (trimmed === "NaN" || trimmed === "Infinity" || trimmed === "-Infinity") return true;
       const n = Number(trimmed);
       return Number.isFinite(n) && Number.isFinite(Math.fround(n));
     }
     case "double": {
       if (!trimmed) return false;
+      if (trimmed === "NaN" || trimmed === "Infinity" || trimmed === "-Infinity") return true;
       const n = Number(trimmed);
       return Number.isFinite(n);
     }

@@ -486,7 +486,7 @@ export const KvEditor: React.FC<KvEditorProps> = ({
                             style={{ height: 22, fontSize: 11, padding: "0 7px" }}
                             onClick={() => onCommitEdit(item.key, item.valueType)}
                           >
-                            OK
+                            {t.storageKvCommitBtn}
                           </button>
                           <button
                             type="button"

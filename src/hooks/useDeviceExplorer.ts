@@ -676,8 +676,8 @@ export function useDeviceExplorer({
     setRenameTarget(null);
   }, []);
 
-  /** 裁剪指定路径及其全部子孙的请求序号、加载态、缓存、展开态与预览/新建栏状态（供重命名与删除共用）。 */
-  const pruneSubtreeState = useCallback((rootPath: string) => {
+  /** 裁剪指定路径及其全部子孙的请求序号、加载态、缓存、展开态与预览/新建栏状态（供重命名与删除共用）；重命名固定根目录时原地替换为新路径。 */
+  const pruneSubtreeState = useCallback((rootPath: string, replacementPinnedPath?: string) => {
     for (const key of Array.from(folderReqSeqRef.current.keys())) {
       if (matchesPathOrChild(key, rootPath)) {
         folderReqSeqRef.current.set(key, (folderReqSeqRef.current.get(key) ?? 0) + 1);
@@ -706,7 +706,20 @@ export function useDeviceExplorer({
       }
       return next;
     });
-    setPinnedRoots((prev) => prev.filter((p) => !matchesPathOrChild(p, rootPath)));
+    setPinnedRoots((prev) => {
+      if (!replacementPinnedPath) {
+        return prev.filter((p) => !matchesPathOrChild(p, rootPath));
+      }
+      const next: string[] = [];
+      for (const p of prev) {
+        if (p === rootPath) {
+          if (!next.includes(replacementPinnedPath)) next.push(replacementPinnedPath);
+        } else if (!p.startsWith(`${rootPath}/`)) {
+          next.push(p);
+        }
+      }
+      return next;
+    });
     setErrorByPath((prev) => {
       const next: Record<string, string> = {};
       for (const [k, v] of Object.entries(prev)) {
@@ -745,13 +758,17 @@ export function useDeviceExplorer({
     try {
       await adbFsRename(serial, oldPath, nextPath, null);
       if (serialEpochRef.current !== epoch) return;
-      pruneSubtreeState(oldPath);
+      const wasPinnedRoot = pinnedRoots.includes(oldPath);
+      pruneSubtreeState(oldPath, nextPath);
       setRenameTarget(null);
       setRenameName("");
       setSelectedPath(nextPath);
       onFeedback(`${t.adbToolsDone}: ${name}`, false);
       const parentCached = parent in childrenByPathRef.current;
       void loadFolder(parent, parentCached ? undefined : { silentError: true });
+      if (wasPinnedRoot && !parentCached && renameTarget.isDir) {
+        void loadFolder(nextPath, { silentError: true });
+      }
     } catch (e) {
       if (serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);

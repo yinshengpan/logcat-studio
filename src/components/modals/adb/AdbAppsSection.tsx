@@ -671,6 +671,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
               for (const k of Array.from(labelCacheRef.current.keys())) {
                 if (k.startsWith(`${serial}:`)) labelCacheRef.current.delete(k);
               }
+              labelEpochRef.current += 1;
               inFlightLabelsRef.current.clear();
               setAppLabels({});
               setInfoReloadTick((n) => n + 1);

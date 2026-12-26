@@ -251,11 +251,15 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
       await adbSetDevToggle(activeSerial, toggle, value);
       if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       if (toggle === "http_proxy") {
+        const normalizedProxy = value === ":0" ? "" : value;
         isProxyEditingRef.current = false;
-        setProxyInput(value);
-        if (value) {
+        setProxyInput(normalizedProxy);
+        if (normalizedProxy) {
           setRecentProxies((prev) => {
-            const next = [value, ...prev.filter((p) => p !== value)].slice(0, MAX_RECENT_PROXIES);
+            const next = [normalizedProxy, ...prev.filter((p) => p !== normalizedProxy)].slice(
+              0,
+              MAX_RECENT_PROXIES
+            );
             saveRecentProxies(next);
             return next;
           });

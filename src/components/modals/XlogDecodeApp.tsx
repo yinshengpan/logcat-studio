@@ -962,12 +962,15 @@ export const XlogDecodeApp: React.FC = () => {
                     <button
                       type="button"
                       className="popup-item"
+                      disabled={!profilesLoaded || decoding}
                       style={{
                         width: "100%",
                         border: "none",
                         background: "transparent",
                         textAlign: "left",
                         font: "inherit",
+                        opacity: !profilesLoaded || decoding ? 0.45 : undefined,
+                        cursor: !profilesLoaded || decoding ? "not-allowed" : undefined,
                       }}
                       onClick={() => {
                         setAppMenuOpen(false);
@@ -1068,6 +1071,7 @@ export const XlogDecodeApp: React.FC = () => {
                     className="ij-input"
                     style={{ flex: 1, minWidth: 0 }}
                     placeholder={t.xlogAppNamePlaceholder}
+                    aria-label={t.xlogAppNamePlaceholder}
                     value={draftName}
                     disabled={decoding}
                     onChange={(e) => {
@@ -1108,6 +1112,9 @@ export const XlogDecodeApp: React.FC = () => {
                       className="ij-input mono"
                       style={{ flex: 1, minWidth: 0, paddingRight: 30 }}
                       placeholder={
+                        editingId ? t.xlogKeepExistingKeyPlaceholder : t.xlogPrivateKeyPlaceholder
+                      }
+                      aria-label={
                         editingId ? t.xlogKeepExistingKeyPlaceholder : t.xlogPrivateKeyPlaceholder
                       }
                       value={draftKey}

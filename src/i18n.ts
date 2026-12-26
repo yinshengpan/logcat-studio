@@ -606,7 +606,7 @@ export const I18N = {
     keymapConflictReplace: "Replace",
     keymapNoMatch: "No matching shortcuts",
     keymapBuiltInNote:
-      "Built-in shortcuts stay fixed: Esc closes modals/menus, Enter / Shift+Enter steps through find matches, Cmd/Ctrl+1–9 switches tabs, and Cmd/Ctrl+Enter saves Settings or starts Xlog decrypt.",
+      "Built-in shortcuts stay fixed: Esc closes modals/menus, Enter / Shift+Enter steps through find matches, Cmd/Ctrl+1–9 switches tabs, Cmd/Ctrl+Shift+T reopens closed tabs, Cmd/Ctrl+L edits Explorer path, F2 renames Explorer items, and Cmd/Ctrl+Enter saves Settings, runs Storage SQL, or starts Xlog decrypt.",
     keymapGroupTabs: "Tabs & Splits",
     keymapGroupFilter: "Filter & Find",
     keymapGroupLogs: "Logs & Selection",
@@ -633,7 +633,7 @@ export const I18N = {
     guideCopiedAnnounce: (text: string) => `Copied to clipboard: ${text}`,
 
     // ADB 工具箱
-    adbToolsBtnTitle: "ADB Tools (Apps, Debug & Proxy, Activity & Input)",
+    adbToolsBtnTitle: "ADB Tools (Apps, Debug & Proxy, Activity & Input, Bugreport)",
     explorerBtnTitle: "Device Explorer",
     adbToolsModalTitle: "ADB Tools",
     adbToolsNoOnlineDevice: "Connect an online Android device to use ADB Tools.",
@@ -816,7 +816,6 @@ export const I18N = {
     explorerPreviewTitle: "Preview",
     explorerPreviewTruncated: "First 1 MB shown",
     explorerPreviewBinary: "Binary file cannot be previewed as text. Use Save As to inspect locally.",
-    explorerSelectedPathHint: "Click to copy path",
     explorerLoadingNode: "Loading...",
     explorerInvalidFolderName: "Folder name cannot contain '/' or be '.' / '..'",
     clipWhitespaceSummary: (count: number) => `(${count} whitespace chars)`,
@@ -871,6 +870,7 @@ export const I18N = {
     storageExportSaved: (path: string) => `Exported to ${path}`,
     storageCopiedCell: "Copied cell value",
     storageViewJsonTip: "Inspect JSON",
+    storageKvCommitBtn: "OK",
     storageBlobLabel: (size: string) => `BLOB (${size})`,
     storageRefreshSnapshot: "Refresh Snapshot",
     storageTableNoTables: "No user tables or views found.",
@@ -905,8 +905,6 @@ export const I18N = {
     storageDropOverlay: "Drop .db / .sqlite / .xml / .preferences_pb / .pb file to inspect",
     storageUnsupportedDrop: "Unsupported file type. Supported: .db, .sqlite, .sqlite3, .db3, .xml, .preferences_pb, .pb",
     selectionCountOnly: (n: number) => `Selected: ${n}`,
-    toastMultiStorageDropped: (fileName: string, count: number) =>
-      `Opened "${fileName}" (${count} storage files dropped; only the first is loaded)`,
     toastMultiXlogDropped: (fileName: string, count: number) =>
       `Opened "${fileName}" (${count} xlog files dropped; only the first is loaded)`,
     toastTabRestored: (title: string) => `Restored tab: ${title}`,
@@ -1602,7 +1600,7 @@ export const I18N = {
     keymapConflictReplace: "替换",
     keymapNoMatch: "没有匹配的快捷键",
     keymapBuiltInNote:
-      "以下内置交互固定保留：Esc 关闭弹窗/菜单，Enter / Shift+Enter 切换查找匹配，Cmd/Ctrl+1–9 切换标签页，Cmd/Ctrl+Enter 保存设置或开始 Xlog 解密。",
+      "以下内置交互固定保留：Esc 关闭弹窗/菜单，Enter / Shift+Enter 切换查找匹配，Cmd/Ctrl+1–9 切换标签页，Cmd/Ctrl+Shift+T 恢复已关闭标签页，Cmd/Ctrl+L 编辑文件浏览器路径，F2 重命名，Cmd/Ctrl+Enter 保存设置、执行存储检查器 SQL 或开始 Xlog 解密。",
     keymapGroupTabs: "标签页与分屏",
     keymapGroupFilter: "筛选与页内查找",
     keymapGroupLogs: "日志选择与操作",
@@ -1629,7 +1627,7 @@ export const I18N = {
     guideCopiedAnnounce: (text: string) => `已复制到剪贴板：${text}`,
 
     // ADB 工具箱
-    adbToolsBtnTitle: "ADB 工具箱（应用管理、调试与代理、页面与输入）",
+    adbToolsBtnTitle: "ADB 工具箱（应用管理、调试与代理、页面与输入、故障报告）",
     explorerBtnTitle: "设备文件浏览器",
     adbToolsModalTitle: "ADB 工具箱",
     adbToolsNoOnlineDevice: "请先连接一台在线的 Android 设备后再使用 ADB 工具箱。",
@@ -1809,7 +1807,6 @@ export const I18N = {
     explorerPreviewTitle: "文件预览",
     explorerPreviewTruncated: "仅展示前 1 MB",
     explorerPreviewBinary: "该文件为二进制内容，无法按文本预览；请另存到本地查看。",
-    explorerSelectedPathHint: "点击复制完整路径",
     explorerLoadingNode: "正在加载...",
     explorerInvalidFolderName: "文件夹名称不能包含 '/'，也不能为 '.' 或 '..'",
     clipWhitespaceSummary: (count: number) => `(空白文本，${count} 字符)`,
@@ -1864,6 +1861,7 @@ export const I18N = {
     storageExportSaved: (path: string) => `已导出到 ${path}`,
     storageCopiedCell: "已复制单元格内容",
     storageViewJsonTip: "查看格式化 JSON",
+    storageKvCommitBtn: "确定",
     storageBlobLabel: (size: string) => `BLOB (${size})`,
     storageRefreshSnapshot: "刷新快照",
     storageTableNoTables: "未发现用户表或视图。",
@@ -1898,8 +1896,6 @@ export const I18N = {
     storageDropOverlay: "松开鼠标以检视 .db / .sqlite / .xml / .preferences_pb / .pb 文件",
     storageUnsupportedDrop: "不支持的文件类型，仅支持 .db / .sqlite / .sqlite3 / .db3 / .xml / .preferences_pb / .pb",
     selectionCountOnly: (n: number) => `已选 ${n} 行`,
-    toastMultiStorageDropped: (fileName: string, count: number) =>
-      `已打开「${fileName}」（共拖入 ${count} 个存储文件，仅载入首个）`,
     toastMultiXlogDropped: (fileName: string, count: number) =>
       `已打开「${fileName}」（共拖入 ${count} 个 xlog 文件，仅载入首个）`,
     toastTabRestored: (title: string) => `已恢复标签页：${title}`,

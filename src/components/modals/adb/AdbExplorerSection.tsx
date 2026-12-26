@@ -570,7 +570,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
 
       {renameTarget && (
         <div className="adb-explorer-mkdir-bar">
-          <div className="adb-explorer-mkdir-parent mono" title={renameTarget.path}>
+          <div className="mono adb-explorer-meta adb-explorer-mkdir-path" title={renameTarget.path}>
             {renameTarget.path}
           </div>
           <div className="adb-explorer-mkdir-row">

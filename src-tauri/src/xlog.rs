@@ -872,7 +872,25 @@ fn decode_xlog_file_streaming(
             .flush()
             .map_err(|e| format!("Failed to flush decoded file: {e}"))?;
         drop(writer);
-        fs::rename(&tmp_dst, dst).map_err(|e| format!("Failed to finalize decoded file: {e}"))?;
+        // Windows 下杀软/索引器可能瞬态占用目标文件，短退避重试避免误报失败
+        let mut last_err = None;
+        for attempt in 0..3 {
+            match fs::rename(&tmp_dst, dst) {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    if attempt < 2 {
+                        std::thread::sleep(std::time::Duration::from_millis(30 * (attempt + 1)));
+                    }
+                }
+            }
+        }
+        if let Some(e) = last_err {
+            return Err(format!("Failed to finalize decoded file: {e}"));
+        }
         Ok(failed)
     })();
     if res.is_err() {
@@ -1994,5 +2012,41 @@ mod tests {
         .unwrap();
         assert_eq!(failed, 0);
         assert_eq!(String::from_utf8_lossy(&out), "block1\nblock2\nblock3\n");
+    }
+
+    #[test]
+    fn test_recovers_truncated_chunked_start1_and_matches_nonexistent_dest_path() {
+        let compressed = raw_deflate_sync(b"chunked crash line\n");
+        let mut chunked_payload = Vec::new();
+        let mid = compressed.len() / 2;
+        chunked_payload.extend_from_slice(&(mid as u16).to_le_bytes());
+        chunked_payload.extend_from_slice(&compressed[..mid]);
+        // 故意宣称更大分块长度以模拟末尾分块被截断
+        chunked_payload.extend_from_slice(&((compressed.len() - mid + 16) as u16).to_le_bytes());
+        chunked_payload.extend_from_slice(&compressed[mid..]);
+        // MAGIC_COMPRESS_START1 使用 13 字节头（无 64 字节公钥段）
+        let mut stream = Vec::with_capacity(13 + chunked_payload.len());
+        stream.push(MAGIC_COMPRESS_START1);
+        stream.extend_from_slice(&5u16.to_le_bytes());
+        stream.push(12);
+        stream.push(12);
+        stream.extend_from_slice(&(chunked_payload.len() as u32).to_le_bytes());
+        stream.extend_from_slice(&[0u8; 4]);
+        stream.extend_from_slice(&chunked_payload);
+        // 不附加 MAGIC_END，模拟末尾分块被截断
+        let decoded = decode_xlog_bytes_cancellable(&stream, None, None).unwrap();
+        assert!(String::from_utf8_lossy(&decoded.bytes).contains("chunked crash line"));
+
+        let base =
+            std::env::temp_dir().join(format!("logcat_studio_xlog_path_eq_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let src = base.join("a.xlog");
+        fs::write(&src, b"stub").unwrap();
+        let same_via_dot = base.join(".").join("a.xlog");
+        assert!(paths_equal_normalized(&src, &same_via_dot));
+        let nonexistent_dst = base.join("out.log");
+        assert!(!paths_equal_normalized(&src, &nonexistent_dst));
+        let _ = fs::remove_dir_all(&base);
     }
 }

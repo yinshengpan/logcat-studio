@@ -33,7 +33,12 @@ describe("storageHelpers", () => {
     expect(validateKvValue("float", "3.14")).toBe(true);
     expect(validateKvValue("float", "1e40")).toBe(false); // overflows f32
     expect(validateKvValue("double", "1e40")).toBe(true);
-    expect(validateKvValue("double", "NaN")).toBe(false);
+    expect(validateKvValue("float", "NaN")).toBe(true);
+    expect(validateKvValue("float", "Infinity")).toBe(true);
+    expect(validateKvValue("float", "-Infinity")).toBe(true);
+    expect(validateKvValue("double", "NaN")).toBe(true);
+    expect(validateKvValue("double", "Infinity")).toBe(true);
+    expect(validateKvValue("double", "-Infinity")).toBe(true);
 
     expect(validateKvValue("string_set", '["a","b"]')).toBe(true);
     expect(validateKvValue("string_set", "[1,2]")).toBe(false);
