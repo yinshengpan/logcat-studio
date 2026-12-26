@@ -463,6 +463,8 @@ export const I18N = {
     addRule: "Add Rule",
     noFoldRules: 'No folding rules. Right-click any log line → "Fold Lines Like This".',
     foldRuleDuplicateErr: "This fold rule already exists.",
+    foldRuleUnsupportedRustRegexErr:
+      "Lookaround (?=...) and backreferences (\\1) are not supported by the Rust regex engine.",
     saveSettings: "Save",
 
     // Wi-Fi ADB 连接弹窗
@@ -1457,6 +1459,8 @@ export const I18N = {
     addRule: "添加规则",
     noFoldRules: "暂无折叠规则，可在任意日志行右键选择「折叠此类日志」。",
     foldRuleDuplicateErr: "该折叠规则已存在。",
+    foldRuleUnsupportedRustRegexErr:
+      "后端 Rust 正则引擎不支持环视（(?=...)）与反向引用（\\1）。",
     saveSettings: "保存",
 
     // Wi-Fi ADB 连接弹窗

@@ -202,12 +202,11 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
           visibleItems.map((item) => {
             const expanded = Boolean(expandedIds[item.entryId]);
             return (
-              <div
-                key={item.entryId}
-                className="crash-item"
-                onClick={() => onJumpToIndex(item.filteredIndex)}
-              >
-                <div className="crash-item-top">
+              <div key={item.entryId} className="crash-item">
+                <div
+                  className="crash-item-top"
+                  onClick={() => onJumpToIndex(item.filteredIndex)}
+                >
                   <button
                     type="button"
                     className="icon-btn crash-expand-btn"

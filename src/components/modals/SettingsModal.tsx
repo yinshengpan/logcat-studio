@@ -236,9 +236,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   // 保存草稿到外部但不关闭弹窗（Apply）；保存时统一钳制所有数值范围防止空/越界输入
   const applyChanges = () => {
     const clamped: AppSettings = JSON.parse(JSON.stringify(draft));
-    clamped.fontSize = Math.max(10, Math.min(22, Number(clamped.fontSize) || 12));
-    clamped.maxBufferMb = Math.max(1, Math.min(256, Number(clamped.maxBufferMb) || 20));
-    clamped.recordBitRateMb = Math.max(1, Math.min(24, Number(clamped.recordBitRateMb) || 4));
+    clamped.fontSize = Math.max(10, Math.min(22, Math.round(Number(clamped.fontSize) || 12)));
+    clamped.maxBufferMb = Math.max(1, Math.min(256, Math.round(Number(clamped.maxBufferMb) || 20)));
+    clamped.recordBitRateMb = Math.max(1, Math.min(24, Math.round(Number(clamped.recordBitRateMb) || 4)));
     setDraft(clamped);
     onSaveSettings(clamped);
     const dedupedRules = dedupeFoldRules(rules).map((r) => ({ ...r }));

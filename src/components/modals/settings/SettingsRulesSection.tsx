@@ -10,6 +10,41 @@ import { upsertFoldRule } from "../../../utils/foldRules";
 /** 高亮规则快捷柔和色板。 */
 const HIGHLIGHT_SWATCHES = ["#3b82f6", "#22c55e", "#eab308", "#f97316", "#ef4444", "#a855f7"];
 
+/**
+ * 探测正则是否包含后端 Rust `regex` crate 不支持的语法（字符类外的环视与数字反向引用），
+ * 避免前端 `new RegExp` 放行后被后端静默忽略。
+ */
+function hasUnsupportedRustRegexFeature(pattern: string): boolean {
+  let inCharClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === "\\") {
+      if (!inCharClass && i + 1 < pattern.length) {
+        const next = pattern[i + 1];
+        if (next >= "1" && next <= "9") return true;
+      }
+      i += 1;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === "]") inCharClass = false;
+      continue;
+    }
+    if (ch === "[") {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === "(" && pattern[i + 1] === "?") {
+      const p2 = pattern[i + 2];
+      const p3 = pattern[i + 3];
+      if (p2 === "=" || p2 === "!" || (p2 === "<" && (p3 === "=" || p3 === "!"))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export interface SettingsRulesSectionProps {
   t: I18nMessages;
   rules: FoldRule[];
@@ -52,6 +87,10 @@ export const SettingsRulesSection: React.FC<SettingsRulesSectionProps> = ({
         new RegExp(pattern);
       } catch (e) {
         setFoldRuleError(String(e));
+        return;
+      }
+      if (hasUnsupportedRustRegexFeature(pattern)) {
+        setFoldRuleError(t.foldRuleUnsupportedRustRegexErr);
         return;
       }
     }

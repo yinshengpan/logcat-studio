@@ -1,13 +1,13 @@
 /**
  * @file 统一版本号同步与一致性校验脚本（以 `package.json` 为单一版本源）。
- * 仅操作 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 与
- * `src-tauri/Cargo.lock` 中的 `logcat-studio` 条目，严格保留原始缩进与换行符（LF/CRLF），
- * 且在内容无变化时跳过写盘，避免刷新 `Cargo.toml` mtime 触发无意义 Rust 重编译。
+ * 仅操作 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、
+ * `src-tauri/Cargo.lock` 中的 `logcat-studio` 条目以及官网兜底版本（`website/index.html`、`website/app.js`），
+ * 严格保留原始缩进与换行符（LF/CRLF），且在内容无变化时跳过写盘，避免刷新 `Cargo.toml` mtime 触发无意义 Rust 重编译。
  *
  * 用法：
- *   node scripts/sync-version.mjs <x.y.z>   # 一键将 4 处同步为指定三段数字版本
- *   node scripts/sync-version.mjs --sync    # 以 package.json 为源同步其余 3 处
- *   node scripts/sync-version.mjs --check   # 只读校验 4 处版本合法且一致
+ *   node scripts/sync-version.mjs <x.y.z>   # 一键将 6 处同步为指定三段数字版本
+ *   node scripts/sync-version.mjs --sync    # 以 package.json 为源同步其余 5 处
+ *   node scripts/sync-version.mjs --check   # 只读校验 6 处版本合法且一致
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -282,7 +282,7 @@ function main() {
     { rel: "website/app.js", replacer: replaceWebsiteAppJsVersion },
   ];
 
-  // 先在内存中完成全部 4 个文件的替换校验，避免中途抛错导致部分清单已改写
+  // 先在内存中完成全部 6 个文件的替换校验，避免中途抛错导致部分文件已改写
   const planned = targets.map((t) => {
     const full = path.join(REPO_ROOT, t.rel);
     const before = fs.readFileSync(full, "utf8");

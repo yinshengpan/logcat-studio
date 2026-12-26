@@ -143,7 +143,9 @@ export function usePaneRecording({
         await startScreenRecord({
           serial: capturedSerial,
           size: settings.recordSize?.trim() || null,
-          bitRate: settings.recordBitRateMb ? settings.recordBitRateMb * 1_000_000 : null,
+          bitRate: settings.recordBitRateMb
+            ? Math.round(settings.recordBitRateMb * 1_000_000)
+            : null,
           showTouches: Boolean(settings.recordShowTouches),
         });
         if (

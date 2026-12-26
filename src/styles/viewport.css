@@ -705,7 +705,6 @@
   border-radius: 5px;
   background: var(--bg-editor);
   padding: 4px 8px;
-  cursor: pointer;
 }
 
 .crash-item:hover {
@@ -718,6 +717,7 @@
   align-items: center;
   gap: 7px;
   min-width: 0;
+  cursor: pointer;
 }
 
 .crash-expand-btn {

@@ -100,6 +100,7 @@ export const SettingsAppearanceSection: React.FC<SettingsAppearanceSectionProps>
               type="number"
               min={10}
               max={22}
+              step={1}
               className="ij-input mono"
               aria-label={t.settingsFontSizeLabel}
               style={{ width: 56, height: 26, textAlign: "center" }}
@@ -114,7 +115,7 @@ export const SettingsAppearanceSection: React.FC<SettingsAppearanceSectionProps>
               onBlur={(e) =>
                 setDraft((prev) => ({
                   ...prev,
-                  fontSize: Math.max(10, Math.min(22, Number(e.target.value) || 12)),
+                  fontSize: Math.max(10, Math.min(22, Math.round(Number(e.target.value) || 12))),
                 }))
               }
             />
@@ -163,6 +164,7 @@ export const SettingsAppearanceSection: React.FC<SettingsAppearanceSectionProps>
             type="number"
             min={1}
             max={256}
+            step={1}
             className="ij-input mono"
             aria-label={t.settingsBufferLabel}
             style={{ width: 76 }}
@@ -177,7 +179,7 @@ export const SettingsAppearanceSection: React.FC<SettingsAppearanceSectionProps>
             onBlur={(e) =>
               setDraft((prev) => ({
                 ...prev,
-                maxBufferMb: Math.max(1, Math.min(256, Number(e.target.value) || 20)),
+                maxBufferMb: Math.max(1, Math.min(256, Math.round(Number(e.target.value) || 20))),
               }))
             }
           />

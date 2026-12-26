@@ -714,7 +714,7 @@ export function useDeviceExplorer({
       for (const p of prev) {
         if (p === rootPath) {
           if (!next.includes(replacementPinnedPath)) next.push(replacementPinnedPath);
-        } else if (!p.startsWith(`${rootPath}/`)) {
+        } else if (!p.startsWith(`${rootPath}/`) && !next.includes(p)) {
           next.push(p);
         }
       }

@@ -47,6 +47,7 @@ export const SettingsMediaSection: React.FC<SettingsMediaSectionProps> = ({
             type="number"
             min={1}
             max={24}
+            step={1}
             className="ij-input mono"
             aria-label={t.recordBitRateLabel}
             style={{ width: 80 }}
@@ -61,7 +62,7 @@ export const SettingsMediaSection: React.FC<SettingsMediaSectionProps> = ({
             onBlur={(e) =>
               setDraft((prev) => ({
                 ...prev,
-                recordBitRateMb: Math.max(1, Math.min(24, Number(e.target.value) || 4)),
+                recordBitRateMb: Math.max(1, Math.min(24, Math.round(Number(e.target.value) || 4))),
               }))
             }
           />
