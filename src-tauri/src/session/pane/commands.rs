@@ -422,9 +422,37 @@ where
         }
     }
     if can_binary_search {
-        let idx = find_closest_slot_index(len, target, &slot_ts);
-        if slot_ts(idx) > 0 {
-            return Some(idx);
+        // 内联二分查找：一旦中点或相邻候选遇到未采样的 `<= 0` 无效时间戳，立即回退线性扫描防止误跳左侧有效行
+        let mut lo = 0usize;
+        let mut hi = len;
+        let mut fallback_linear = false;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let mid_ts = slot_ts(mid);
+            if mid_ts <= 0 {
+                fallback_linear = true;
+                break;
+            }
+            if mid_ts < target {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if !fallback_linear {
+            if lo == 0 {
+                return Some(0);
+            }
+            if lo >= len {
+                return Some(len - 1);
+            }
+            let prev_ts = slot_ts(lo - 1);
+            let curr_ts = slot_ts(lo);
+            if prev_ts > 0 && curr_ts > 0 {
+                let diff_prev = (target - prev_ts).abs();
+                let diff_curr = (curr_ts - target).abs();
+                return Some(if diff_prev <= diff_curr { lo - 1 } else { lo });
+            }
         }
     }
     let mut best: Option<(usize, i128)> = None;
@@ -443,6 +471,7 @@ where
 
 /// 在展示槽位中查找最接近目标纳秒时间戳的索引：
 /// 正常单调递增场景走 O(log N) 二分查找；若抽样检测到多缓冲区交错或 NTP 时钟回拨导致的乱序，退化为 O(N) 最近邻扫描。
+#[cfg(test)]
 pub(in crate::session) fn find_closest_slot_index<F>(len: usize, target: i128, slot_ts: F) -> usize
 where
     F: Fn(usize) -> i128,

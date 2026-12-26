@@ -451,6 +451,14 @@ fn find_closest_valid_slot_index_skips_zero_timestamp_slots() {
         find_closest_valid_slot_index(all_zero.len(), 1_000, |i| all_zero[i]),
         None
     );
+
+    // 回归：首尾与均匀采样点均有效单调，但未被采样到的二分中点为 0 时仍不得穿透跳过左侧更近的有效行
+    let mut unsampled_mid_zero: Vec<i128> = (0..33).map(|i| (i as i128 + 1) * 1_000).collect();
+    unsampled_mid_zero[17] = 0; // step=4，采样点为 0,4,8,12,16,20,24,28,32，跳过 17
+    assert_eq!(
+        find_closest_valid_slot_index(unsampled_mid_zero.len(), 14_900, |i| unsampled_mid_zero[i]),
+        Some(14)
+    );
 }
 
 /// 验证暂停快照在实时环形缓冲发生全量淘汰后仍完整可读、支持重过滤与崩溃汇总，
