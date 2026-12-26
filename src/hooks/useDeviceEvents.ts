@@ -212,7 +212,7 @@ export function useDeviceEvents({
       }
       return changed ? next : prev;
     });
-    if (!fallback) {
+    if (resetToEmptyIds.length > 0) {
       clearPaneRuntimeStats(resetToEmptyIds);
     }
   }, [devices, devicesLoaded, setPanes]);
@@ -293,7 +293,7 @@ export function useDeviceEvents({
           }
           return changed ? next : prev;
         });
-        if (!fallback && affectedIds.length > 0) {
+        if (affectedIds.length > 0) {
           clearPaneRuntimeStats(affectedIds);
         }
       } catch (e) {

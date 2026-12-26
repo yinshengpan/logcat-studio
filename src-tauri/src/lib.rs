@@ -441,9 +441,14 @@ where
         win_builder = win_builder.data_directory(data_dir);
     }
 
-    let win = win_builder
-        .build()
-        .map_err(|e| format!("Failed to create {} window: {e}", spec.create_err_label))?;
+    let win = match win_builder.build() {
+        Ok(w) => w,
+        Err(e) => {
+            let mut st = slot.state.lock().await;
+            *st = (false, None);
+            return Err(format!("Failed to create {} window: {e}", spec.create_err_label));
+        }
+    };
 
     let app_for_close = app.clone();
     let label = spec.label;
@@ -475,9 +480,6 @@ where
                 match window_kind {
                     ToolWindowKind::Storage => {
                         let storage_st = app_c.state::<Arc<StorageInspectorState>>();
-                        storage_st
-                            .storage_kv_dirty
-                            .store(false, std::sync::atomic::Ordering::SeqCst);
                         reset_slot_on_destroy(&app_c, label, &storage_st.storage_window, extra_fut)
                             .await;
                     }
@@ -551,6 +553,11 @@ pub(crate) async fn open_storage_window_impl(
         STORAGE_WINDOW_SPEC,
         launch,
         |app_c| async move {
+            // 在 `reset_slot_on_destroy` 确认无同名重开窗口后，再复位脏标记与清理临时快照
+            let storage_st = app_c.state::<Arc<StorageInspectorState>>();
+            storage_st
+                .storage_kv_dirty
+                .store(false, std::sync::atomic::Ordering::SeqCst);
             let st = app_c.state::<AppState>();
             cleanup_storage_snapshots_async(&st).await;
         },

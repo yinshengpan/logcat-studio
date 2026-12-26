@@ -109,20 +109,27 @@ pub async fn reveal_in_file_manager(app: AppHandle, path: String) -> Result<(), 
     #[cfg(target_os = "linux")]
     if crate::is_linux_portable_xdg_active() {
         let normalized_for_fs = normalized.clone();
-        let dir_to_open = tokio::task::spawn_blocking(move || {
+        let dir_to_open = tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
             let raw = std::path::PathBuf::from(&normalized_for_fs);
             let target = std::fs::canonicalize(&raw).unwrap_or(raw);
-            if target.is_dir() {
+            if !target.exists() {
+                return Err("Target path does not exist".to_string());
+            }
+            let dir = if target.is_dir() {
                 target
             } else {
                 target
                     .parent()
                     .map(std::path::Path::to_path_buf)
                     .unwrap_or(target)
+            };
+            if dir.as_os_str().is_empty() || !dir.is_dir() {
+                return Err("Invalid reveal directory".to_string());
             }
+            Ok(dir)
         })
         .await
-        .map_err(|e| format!("Reveal path resolution failed: {e}"))?;
+        .map_err(|e| format!("Reveal path resolution failed: {e}"))??;
         if dir_to_open.to_string_lossy().starts_with('-') {
             return Err("Invalid reveal directory".to_string());
         }

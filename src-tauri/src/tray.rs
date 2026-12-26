@@ -174,33 +174,71 @@ pub fn load_persisted_tray_config(app: &tauri::AppHandle) -> TrayModeConfig {
         .unwrap_or_default()
 }
 
+/// 串行化 `window-mode.json` 落盘写入，避免并发切换托盘开关/语言时共享临时文件竞态或乱序覆盖。
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn tray_persist_lock() -> &'static Mutex<()> {
+    static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// 原子写入 `window-mode.json`（递增序号临时文件 + `create_new(true)` + Windows 瞬态占用重试）。
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn atomic_write_tray_json(path: &std::path::Path, json: &[u8]) {
+    use std::io::Write;
+    use std::sync::atomic::AtomicU64;
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.tmp.{}.{seq}", std::process::id()));
+    let write_ok = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(json).and_then(|_| f.sync_all()))
+        .is_ok();
+    if !write_ok {
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    for attempt in 0..3u64 {
+        if std::fs::rename(&tmp, path).is_ok() {
+            return;
+        }
+        if attempt < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1)));
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+}
+
 /// 将规范化后的托盘模式配置原子写入本地 `window-mode.json` 供下次冷启动无闪现读取。
 /// 回到默认普通模式时清理已有文件，避免默认用户目录平白生成配置文件。
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn save_persisted_tray_config(app: &tauri::AppHandle, cfg: &TrayModeConfig) {
+fn save_persisted_tray_config(app: &tauri::AppHandle, fallback_cfg: &TrayModeConfig) {
     let Some(path) = tray_config_path(app) else {
         return;
     };
+    let _guard = tray_persist_lock().lock().unwrap_or_else(|e| e.into_inner());
+    // 在文件锁内读取最新内存快照，确保并发切换乱序到达 `spawn_blocking` 时永远落盘最新状态
+    let cfg = app
+        .state::<TrayState>()
+        .config
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| fallback_cfg.clone());
     if !cfg.show_tray_icon && !cfg.hide_dock_icon && !cfg.close_to_tray {
         if path.exists()
             && std::fs::remove_file(&path).is_err()
-            && let Ok(json) = serde_json::to_vec_pretty(cfg)
+            && let Ok(json) = serde_json::to_vec_pretty(&cfg)
         {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, &path).is_err() {
-                let _ = std::fs::remove_file(&tmp);
-            }
+            atomic_write_tray_json(&path, &json);
         }
         return;
     }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(json) = serde_json::to_vec_pretty(cfg) {
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, &path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
+    if let Ok(json) = serde_json::to_vec_pretty(&cfg) {
+        atomic_write_tray_json(&path, &json);
     }
 }
 

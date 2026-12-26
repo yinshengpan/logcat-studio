@@ -93,28 +93,41 @@ export function clearLegacyXlogProfiles(): void {
   }
 }
 
+let inflightLoadProfilesPromise: Promise<XlogAppProfile[]> | null = null;
+
 /**
- * 启动期无感加载并自动迁移旧版 `localStorage` 明文私钥：
+ * 启动期无感加载并自动迁移旧版 `localStorage` 明文私钥（内置单飞去重，兼容 React 19 StrictMode 双挂载）：
  * - 若检测到旧版含明文 `privateKey` 的条目，先调用 `migrate` 落入受保护后端凭据库，成功后立即擦除 `localStorage` 明文；
  * - 若不存在遗留数据（或仅剩损坏残渣），直接清理残留键并调用 `list` 读取受保护摘要。
  */
-export async function loadAndMigrateXlogProfiles(
+export function loadAndMigrateXlogProfiles(
   migrate: (legacy: LegacyXlogAppProfile[]) => Promise<XlogAppProfile[]>,
   list: () => Promise<XlogAppProfile[]>
 ): Promise<XlogAppProfile[]> {
-  const legacy = extractLegacyXlogProfiles();
-  if (legacy.length > 0) {
-    const migrated = await migrate(legacy);
-    clearLegacyXlogProfiles();
-    return migrated;
+  if (inflightLoadProfilesPromise) {
+    return inflightLoadProfilesPromise;
   }
-  // 若键存在但无合法条目（例如空数组/损坏数据），一并清理
-  try {
-    if (typeof localStorage !== "undefined" && localStorage.getItem(XLOG_PROFILES_STORAGE_KEY) !== null) {
+  const run = (async () => {
+    const legacy = extractLegacyXlogProfiles();
+    if (legacy.length > 0) {
+      const migrated = await migrate(legacy);
       clearLegacyXlogProfiles();
+      return migrated;
     }
-  } catch {
-    // ignore
-  }
-  return list();
+    try {
+      if (
+        typeof localStorage !== "undefined" &&
+        localStorage.getItem(XLOG_PROFILES_STORAGE_KEY) !== null
+      ) {
+        clearLegacyXlogProfiles();
+      }
+    } catch {
+      // ignore
+    }
+    return list();
+  })().finally(() => {
+    inflightLoadProfilesPromise = null;
+  });
+  inflightLoadProfilesPromise = run;
+  return run;
 }

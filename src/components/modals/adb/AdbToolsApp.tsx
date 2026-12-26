@@ -47,7 +47,13 @@ export const AdbToolsApp: React.FC = () => {
   const tRef = useRef(t);
   tRef.current = t;
 
-  const { devicesRef, onlineDevices, selectedSerial, setSelectedSerial } = useToolWindowDevices();
+  const {
+    devicesRef,
+    onlineDevices,
+    selectedSerial,
+    setSelectedSerial,
+    selectLaunchedSerial,
+  } = useToolWindowDevices();
   const [activeTab, setActiveTab] = useState<AdbToolsTabId>("apps");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastStatus, setLastStatus] = useState<string>("");
@@ -69,7 +75,7 @@ export const AdbToolsApp: React.FC = () => {
     (payload: AdbToolsWindowLaunch | null | undefined) => {
       if (!payload) return;
       if (payload.serial && !payload.serial.startsWith("offline://")) {
-        setSelectedSerial(payload.serial);
+        selectLaunchedSerial(payload.serial);
       }
       if (isValidTabId(payload.tab)) {
         setActiveTab(payload.tab);
@@ -79,7 +85,7 @@ export const AdbToolsApp: React.FC = () => {
         setPendingDroppedApk({ path: payload.apkPath, nonce: Date.now() });
       }
     },
-    [setSelectedSerial]
+    [selectLaunchedSerial]
   );
 
   useSingleFlightLaunch<AdbToolsWindowLaunch>({

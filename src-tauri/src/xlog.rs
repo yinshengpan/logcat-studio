@@ -1050,7 +1050,9 @@ pub async fn decode_xlog_files(
                 }
                 Err(e) => return Err(e),
             };
-            if let Some(parent) = dst.parent() {
+            if let Some(parent) = dst.parent()
+                && !parent.as_os_str().is_empty()
+            {
                 fs::create_dir_all(parent)
                     .map_err(|e| format!("Failed to create output directory: {e}"))?;
             }
@@ -1140,7 +1142,9 @@ pub async fn decode_xlog_files(
                     secret_key.as_ref(),
                     Some(&cancel_flag_bg),
                 )?;
-                if let Some(p) = out_file.parent() {
+                if let Some(p) = out_file.parent()
+                    && !p.as_os_str().is_empty()
+                {
                     fs::create_dir_all(p)
                         .map_err(|e| format!("Create dir failed: {e}"))?;
                 }

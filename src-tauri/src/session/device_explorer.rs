@@ -1892,7 +1892,19 @@ pub(super) async fn push_bytes_to_device_file_internal(
     }
 
     if is_sandbox {
-        return push_bytes_via_root_staging(state, &adb, serial, &norm_path, bytes).await;
+        let res = push_bytes_via_root_staging(state, &adb, serial, &norm_path, bytes).await;
+        if let Err(ref err) = res
+            && target.is_some()
+        {
+            let lower = err.to_ascii_lowercase();
+            if lower.contains("permission denied")
+                || lower.contains("operation not permitted")
+                || lower.contains("access denied")
+            {
+                return Err("ERR_CODE:RUN_AS_SHELL_T_UNSUPPORTED".to_string());
+            }
+        }
+        return res;
     }
 
     let tmp_dir = super::select_ascii_pull_temp_dir_async()

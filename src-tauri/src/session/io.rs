@@ -182,24 +182,30 @@ pub async fn import_logcat_file(
     .await
     .map_err(|e| format!("Import buffer task failed: {e}"))?;
 
-    check_offline_quota(
-        existing_offline_count,
-        existing_offline_bytes,
-        store.total_bytes,
-        MAX_OFFLINE_STREAMS,
-        MAX_TOTAL_OFFLINE_BYTES,
-    )?;
-
     if dropped_count > 0 {
         dev.offline_truncated_count = Some(dropped_count as u64);
     }
 
-    state
-        .log_streams
-        .streams
-        .lock()
-        .await
-        .insert(serial.clone(), Arc::new(Mutex::new(store)));
+    // 最终插入前在同一把 `streams` 锁内二次核算离线流配额，防止并发 `import_logcat_file` 绕过数量与 1 GiB 上限
+    {
+        let mut streams = state.log_streams.streams.lock().await;
+        let mut cur_count = 0usize;
+        let mut cur_bytes = 0usize;
+        for (k, s) in streams.iter() {
+            if k.starts_with("offline://") {
+                cur_count += 1;
+                cur_bytes = cur_bytes.saturating_add(s.lock().await.total_bytes);
+            }
+        }
+        check_offline_quota(
+            cur_count,
+            cur_bytes,
+            store.total_bytes,
+            MAX_OFFLINE_STREAMS,
+            MAX_TOTAL_OFFLINE_BYTES,
+        )?;
+        streams.insert(serial.clone(), Arc::new(Mutex::new(store)));
+    }
     state.log_streams.offline_devices.lock().await.push(dev.clone());
 
     let devs = list_connected_devices_inner(&state).await;

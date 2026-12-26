@@ -376,9 +376,20 @@ export const KvEditor: React.FC<KvEditorProps> = ({
                             <select
                               className="ij-select mono"
                               style={{ height: 22 }}
+                              aria-label={item.key}
                               autoFocus
                               value={editKvValue}
                               onChange={(e) => onChangeEditValue(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  onCommitEdit(item.key, item.valueType);
+                                } else if (e.key === "Escape") {
+                                  e.preventDefault();
+                                  onCancelEdit();
+                                }
+                              }}
                             >
                               <option value="true">true</option>
                               <option value="false">false</option>
@@ -388,6 +399,7 @@ export const KvEditor: React.FC<KvEditorProps> = ({
                               type="text"
                               className="ij-input mono"
                               style={{ flex: 1, height: 22, minWidth: 120 }}
+                              aria-label={item.key}
                               autoFocus
                               value={editKvValue}
                               onChange={(e) => onChangeEditValue(e.target.value)}

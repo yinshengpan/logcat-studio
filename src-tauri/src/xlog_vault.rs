@@ -7,8 +7,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
@@ -72,10 +73,10 @@ impl Drop for LegacyXlogProfileInput {
     }
 }
 
-/// 生成脱敏私钥预览字符串（仅保留首尾各 6 位，隐藏中间 52 位）。
+/// 生成脱敏私钥预览字符串（仅保留首尾各 6 位，隐藏中间 52 位；非 ASCII 或短串安全降级防 UTF-8 切片 panic）。
 pub(crate) fn mask_private_key(key: &str) -> String {
     let k = key.trim();
-    if k.len() <= 12 {
+    if !k.is_ascii() || k.len() <= 12 {
         return "••••••••".to_string();
     }
     format!("{}••••••{}", &k[..6], &k[k.len() - 6..])
@@ -133,30 +134,47 @@ fn to_summaries(profiles: &[StoredProfile]) -> Vec<XlogProfileSummary> {
         .collect()
 }
 
-/// 从磁盘加载凭据库（文件不存在时返回空库，校验文件大小上限）。
+/// 从磁盘加载凭据库（文件不存在时返回空库，采用 open -> fstat -> bounded take 消除 TOCTOU）。
 fn read_vault_at(path: &Path) -> Result<StoredVault, String> {
-    if !path.exists() {
-        return Ok(StoredVault {
-            version: 1,
-            profiles: Vec::new(),
-        });
-    }
-    let meta = fs::metadata(path).map_err(|e| format!("Failed to inspect Xlog vault: {e}"))?;
+    let file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(StoredVault {
+                version: 1,
+                profiles: Vec::new(),
+            });
+        }
+        Err(e) => return Err(format!("Failed to open Xlog vault: {e}")),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Failed to inspect Xlog vault: {e}"))?;
     if !meta.is_file() {
         return Err("Xlog vault path is not a regular file".to_string());
     }
     if meta.len() > MAX_VAULT_BYTES {
         return Err("Xlog vault file exceeds safety size limit".to_string());
     }
+    let mut bytes = Zeroizing::new(Vec::with_capacity(meta.len().min(MAX_VAULT_BYTES) as usize));
+    file.take(MAX_VAULT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read Xlog vault: {e}"))?;
+    if bytes.len() as u64 > MAX_VAULT_BYTES {
+        return Err("Xlog vault file exceeds safety size limit".to_string());
+    }
     let raw = Zeroizing::new(
-        fs::read_to_string(path).map_err(|e| format!("Failed to read Xlog vault: {e}"))?,
+        String::from_utf8(std::mem::take(&mut *bytes))
+            .map_err(|_| "Xlog vault file is corrupted".to_string())?,
     );
     serde_json::from_str::<StoredVault>(&raw)
         .map_err(|_| "Xlog vault file is corrupted".to_string())
 }
 
-/// 将凭据库以受限权限（Unix 目录 `0o700`、文件 `0o600`）原子写入磁盘。
+/// 将凭据库以受限权限（Unix 目录 `0o700`、文件 `0o600`）原子写入磁盘；
+/// 临时文件使用递增序号 + `create_new(true)` 防 symlink 劫持，Windows 遇到瞬态占用时仅短退避重试 `rename`，绝不先删除既有凭据库。
 fn write_vault_at(path: &Path, vault: &StoredVault) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create vault dir: {e}"))?;
         #[cfg(unix)]
@@ -171,24 +189,23 @@ fn write_vault_at(path: &Path, vault: &StoredVault) -> Result<(), String> {
             .map_err(|e| format!("Failed to serialize Xlog vault: {e}"))?,
     );
 
-    let tmp_path = path.with_extension(format!("tmp.{}", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
     let write_res = (|| -> Result<(), String> {
         #[cfg(unix)]
         let mut file = {
             use std::os::unix::fs::OpenOptionsExt;
             fs::OpenOptions::new()
-                .create(true)
+                .create_new(true)
                 .write(true)
-                .truncate(true)
                 .mode(0o600)
                 .open(&tmp_path)
                 .map_err(|e| format!("Failed to create temp vault file: {e}"))?
         };
         #[cfg(not(unix))]
         let mut file = fs::OpenOptions::new()
-            .create(true)
+            .create_new(true)
             .write(true)
-            .truncate(true)
             .open(&tmp_path)
             .map_err(|e| format!("Failed to create temp vault file: {e}"))?;
 
@@ -204,18 +221,23 @@ fn write_vault_at(path: &Path, vault: &StoredVault) -> Result<(), String> {
             let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
         }
 
-        if let Err(rename_err) = fs::rename(&tmp_path, path) {
-            // Windows 目标已存在时 rename 可能失败，先删除旧目标再尝试替换
-            #[cfg(target_os = "windows")]
-            {
-                let _ = fs::remove_file(path);
-                fs::rename(&tmp_path, path)
-                    .map_err(|e| format!("Failed to replace Xlog vault: {e}"))?;
+        let mut last_err = None;
+        for attempt in 0..3u64 {
+            match fs::rename(&tmp_path, path) {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    if attempt < 2 {
+                        std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1)));
+                    }
+                }
             }
-            #[cfg(not(target_os = "windows"))]
-            {
-                return Err(format!("Failed to replace Xlog vault: {rename_err}"));
-            }
+        }
+        if let Some(rename_err) = last_err {
+            return Err(format!("Failed to replace Xlog vault: {rename_err}"));
         }
         Ok(())
     })();
@@ -542,5 +564,12 @@ mod tests {
         assert_eq!(res2.len(), 2);
 
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn test_mask_private_key_handles_non_ascii_without_panicking() {
+        assert_eq!(mask_private_key("112233••••••ddeeff"), "••••••••");
+        assert_eq!(mask_private_key("中文密钥内容超过十二字节"), "••••••••");
+        assert_eq!(mask_private_key("short"), "••••••••");
     }
 }

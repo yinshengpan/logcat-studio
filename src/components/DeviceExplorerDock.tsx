@@ -8,6 +8,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { FolderTree, X } from "lucide-react";
 import type { DeviceInfo, StorageKind } from "../types";
 import type { I18nMessages } from "../i18n";
+import { formatBackendError } from "../utils/errorMessages";
 import { AdbExplorerSection } from "./modals/adb/AdbExplorerSection";
 
 export interface DeviceExplorerDockProps {
@@ -138,21 +139,26 @@ export const DeviceExplorerDock: React.FC<DeviceExplorerDockProps> = React.memo(
         )}
       </div>
 
-      {feedback && (
-        <div className="device-explorer-dock-footer">
-          <span
-            role={feedback.isError ? "alert" : "status"}
-            className={`adb-tools-feedback ${feedback.isError ? "error" : "ok"}`}
-            title={feedback.msg}
-          >
+      {feedback && (() => {
+        const displayMsg = feedback.isError
+          ? formatBackendError(feedback.msg, t)
+          : feedback.msg;
+        return (
+          <div className="device-explorer-dock-footer">
             <span
-              className={`adb-tools-feedback-dot ${feedback.isError ? "error" : "ok"}`}
-              aria-hidden="true"
-            />
-            <span className="adb-tools-feedback-text">{feedback.msg}</span>
-          </span>
-        </div>
-      )}
+              role={feedback.isError ? "alert" : "status"}
+              className={`adb-tools-feedback ${feedback.isError ? "error" : "ok"}`}
+              title={displayMsg}
+            >
+              <span
+                className={`adb-tools-feedback-dot ${feedback.isError ? "error" : "ok"}`}
+                aria-hidden="true"
+              />
+              <span className="adb-tools-feedback-text">{displayMsg}</span>
+            </span>
+          </div>
+        );
+      })()}
     </aside>
   );
 });

@@ -57,6 +57,7 @@ import type {
   XlogWindowLaunch,
 } from "../../types";
 import { copyText } from "../../utils/clipboard";
+import { formatBackendError } from "../../utils/errorMessages";
 import { extractBaseName, formatBytes } from "../../utils/formatters";
 import {
   loadAndMigrateXlogProfiles,
@@ -82,6 +83,8 @@ export const XlogDecodeApp: React.FC = () => {
   const [profiles, setProfiles] = useState<XlogAppProfile[]>([]);
   const [selectedAppId, setSelectedAppId] = useState<string>(XLOG_NO_KEY_ID);
   const [profilesLoaded, setProfilesLoaded] = useState(false);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const profileBusyRef = useRef(false);
 
   // 启动时加载受保护后端凭据库（并自动将旧版 localStorage 明文私钥无感迁移后擦除）
   useEffect(() => {
@@ -307,7 +310,7 @@ export const XlogDecodeApp: React.FC = () => {
   };
 
   const handleSaveProfile = async () => {
-    if (decoding) return;
+    if (decoding || !profilesLoaded || profileBusyRef.current) return;
     const errCode = validateXlogProfileInput(draftName, draftKey, profiles, editingId);
     if (errCode) {
       setFormError(validationMessage(errCode));
@@ -315,6 +318,8 @@ export const XlogDecodeApp: React.FC = () => {
     }
     const cleanName = draftName.trim();
     const cleanKey = draftKey.trim();
+    profileBusyRef.current = true;
+    setProfileBusy(true);
     try {
       const next = await xlogSaveProfile({
         id: editingId,
@@ -335,11 +340,16 @@ export const XlogDecodeApp: React.FC = () => {
       showToast(t.xlogProfileSavedToast);
     } catch (e) {
       if (mountedRef.current) setFormError(String(e));
+    } finally {
+      profileBusyRef.current = false;
+      if (mountedRef.current) setProfileBusy(false);
     }
   };
 
   const handleDeleteProfile = async (id: string) => {
-    if (decoding) return;
+    if (decoding || !profilesLoaded || profileBusyRef.current) return;
+    profileBusyRef.current = true;
+    setProfileBusy(true);
     try {
       const next = await xlogDeleteProfile(id);
       if (!mountedRef.current) return;
@@ -351,6 +361,9 @@ export const XlogDecodeApp: React.FC = () => {
       showToast(t.xlogProfileDeletedToast);
     } catch (e) {
       if (mountedRef.current) setErrorMsg(String(e));
+    } finally {
+      profileBusyRef.current = false;
+      if (mountedRef.current) setProfileBusy(false);
     }
   };
 
@@ -494,7 +507,7 @@ export const XlogDecodeApp: React.FC = () => {
           e.preventDefault();
           e.stopPropagation();
           setShowManage(false);
-          setFormError(null);
+          resetForm();
         }
         return;
       }
@@ -632,7 +645,7 @@ export const XlogDecodeApp: React.FC = () => {
       icon={<FileKey2 size={15} strokeWidth={1.6} aria-hidden="true" />}
       title={t.xlogModalTitle}
       badge={topbarBadge}
-      errorMsg={errorMsg}
+      errorMsg={errorMsg ? formatBackendError(errorMsg, t) : null}
       onDismissError={() => setErrorMsg(null)}
       onCopyError={copyErrorText}
       closeLabel={t.close}
@@ -801,14 +814,16 @@ export const XlogDecodeApp: React.FC = () => {
                 type="button"
                 className="ij-btn"
                 style={{ height: 22, fontSize: 11, padding: "0 8px" }}
-                disabled={decoding}
+                disabled={decoding || !profilesLoaded}
                 onClick={() => {
                   const opening = !showManage;
                   setShowManage(opening);
                   setAppMenuOpen(false);
-                  setFormError(null);
                   if (opening) {
+                    setFormError(null);
                     requestAnimationFrame(() => nameInputRef.current?.focus());
+                  } else {
+                    resetForm();
                   }
                 }}
               >
@@ -1033,7 +1048,7 @@ export const XlogDecodeApp: React.FC = () => {
                   <button
                     type="button"
                     className="ij-btn primary"
-                    disabled={decoding}
+                    disabled={decoding || profileBusy || !profilesLoaded}
                     onClick={handleSaveProfile}
                   >
                     {editingId ? t.xlogUpdateAppBtn : t.xlogAddAppBtn}
@@ -1144,11 +1159,12 @@ export const XlogDecodeApp: React.FC = () => {
                             style={{ width: 22, height: 22 }}
                             title={t.xlogEditAppTip}
                             aria-label={t.xlogEditAppTip}
-                            disabled={decoding}
+                            disabled={decoding || profileBusy}
                             onClick={() => {
                               setEditingId(p.id);
                               setDraftName(p.name);
                               setDraftKey("");
+                              setShowKey(false);
                               setFormError(null);
                               requestAnimationFrame(() => nameInputRef.current?.focus());
                             }}
@@ -1161,7 +1177,7 @@ export const XlogDecodeApp: React.FC = () => {
                             style={{ width: 22, height: 22 }}
                             title={t.removeTip}
                             aria-label={t.removeTip}
-                            disabled={decoding}
+                            disabled={decoding || profileBusy}
                             onClick={() => void handleDeleteProfile(p.id)}
                           >
                             <Trash2 size={12} strokeWidth={1.5} aria-hidden="true" />

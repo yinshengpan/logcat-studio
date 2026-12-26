@@ -102,8 +102,16 @@ export const StorageInspectorApp: React.FC = () => {
     },
   });
 
-  const { onlineDevices, selectedSerial: serial, setSelectedSerial: setSerial } =
-    useToolWindowDevices();
+  const {
+    onlineDevices,
+    selectedSerial: serial,
+    setSelectedSerial: setSerial,
+    selectLaunchedSerial,
+  } = useToolWindowDevices();
+  const activeOnlineSerial = useMemo(
+    () => (onlineDevices.some((d) => d.serial === serial) ? serial : ""),
+    [onlineDevices, serial]
+  );
 
   const [packageName, setPackageName] = useState("");
   const [installedPackages, setInstalledPackages] = useState<string[]>([]);
@@ -439,79 +447,124 @@ export const StorageInspectorApp: React.FC = () => {
     [openSqliteSource, openKvSource, guardKvDraftDiscard]
   );
 
+  const resetKvAddForm = useCallback(() => {
+    setAddingKv(false);
+    setNewKvKey("");
+    setNewKvType("string");
+    setNewKvValue("");
+  }, []);
+
   const handleLaunchPayload = useCallback(
     (launch: StorageWindowLaunch) => {
-      if (launch.serial) {
-        if (prevSerialRef.current !== launch.serial) {
-          prevSerialRef.current = launch.serial;
-          scanSeqRef.current += 1;
-          setCatalog(null);
-          setLoadingCatalog(false);
+      const applyLaunch = () => {
+        if (launch.serial) {
+          if (prevSerialRef.current !== launch.serial) {
+            prevSerialRef.current = launch.serial;
+            scanSeqRef.current += 1;
+            setCatalog(null);
+            setLoadingCatalog(false);
+          }
+          selectLaunchedSerial(launch.serial);
         }
-        setSerial(launch.serial);
-      }
-      if (launch.packageName) setPackageName(launch.packageName);
-      if (launch.localPaths && launch.localPaths.length > 0) {
-        const validPaths = launch.localPaths.filter((p) => isSupportedStorageLocalPath(p));
-        if (validPaths.length > 0) {
-          setDirectFiles((prev) => {
-            const next = [...prev];
-            for (const p of validPaths) {
-              const kind = inferKindFromPath(p);
-              const id = `${kind}:local:${p}`;
-              if (!next.some((f) => f.id === id)) {
-                next.unshift({
-                  id,
-                  name: extractBaseName(p),
-                  kind,
-                  source: { kind: "local", localPath: p },
-                  displayPath: p,
-                });
+        if (launch.packageName) setPackageName(launch.packageName);
+        if (launch.localPaths && launch.localPaths.length > 0) {
+          const validPaths = launch.localPaths.filter((p) => isSupportedStorageLocalPath(p));
+          if (validPaths.length > 0) {
+            setDirectFiles((prev) => {
+              const next = [...prev];
+              for (const p of validPaths) {
+                const kind = inferKindFromPath(p);
+                const id = `${kind}:local:${p}`;
+                if (!next.some((f) => f.id === id)) {
+                  next.unshift({
+                    id,
+                    name: extractBaseName(p),
+                    kind,
+                    source: { kind: "local", localPath: p },
+                    displayPath: p,
+                  });
+                }
               }
-            }
-            return next;
-          });
-          const first = validPaths[0];
-          const firstKind = launch.kind ?? inferKindFromPath(first);
-          registerAndOpenDirect(
-            extractBaseName(first),
-            firstKind,
-            { kind: "local", localPath: first },
-            first
+              return next;
+            });
+            const first = validPaths[0];
+            const firstKind = launch.kind ?? inferKindFromPath(first);
+            const firstSource: StorageOpenSource = { kind: "local", localPath: first };
+            if (firstKind === "sqlite") void openSqliteSource(firstSource);
+            else void openKvSource(firstSource, firstKind);
+            return;
+          }
+        }
+        if (launch.localPath) {
+          const kind = launch.kind ?? inferKindFromPath(launch.localPath);
+          const src: StorageOpenSource = { kind: "local", localPath: launch.localPath };
+          const id = `${kind}:local:${launch.localPath}`;
+          setDirectFiles((prev) =>
+            prev.some((f) => f.id === id)
+              ? prev
+              : [
+                  {
+                    id,
+                    name: extractBaseName(launch.localPath!),
+                    kind,
+                    source: src,
+                    displayPath: launch.localPath!,
+                  },
+                  ...prev,
+                ]
           );
+          if (kind === "sqlite") void openSqliteSource(src);
+          else void openKvSource(src, kind);
           return;
         }
-      }
-      if (launch.localPath) {
-        const kind = launch.kind ?? inferKindFromPath(launch.localPath);
-        registerAndOpenDirect(
-          extractBaseName(launch.localPath),
-          kind,
-          { kind: "local", localPath: launch.localPath },
-          launch.localPath
-        );
-        return;
-      }
-      if (launch.serial && launch.remotePath) {
-        const kind = launch.kind ?? inferKindFromPath(launch.remotePath);
-        const inferredPkg = launch.packageName || inferPackageFromDevicePath(launch.remotePath);
-        if (inferredPkg) {
-          setPackageName(inferredPkg);
-          void handleScanPackage(launch.serial, inferredPkg);
+        if (launch.serial && launch.remotePath) {
+          const kind = launch.kind ?? inferKindFromPath(launch.remotePath);
+          const inferredPkg = launch.packageName || inferPackageFromDevicePath(launch.remotePath);
+          if (inferredPkg) {
+            setPackageName(inferredPkg);
+            void handleScanPackage(launch.serial, inferredPkg);
+          }
+          const src: StorageOpenSource = {
+            kind: "device",
+            serial: launch.serial,
+            remotePath: launch.remotePath,
+          };
+          const id = `${kind}:${launch.serial}:${launch.remotePath}`;
+          setDirectFiles((prev) =>
+            prev.some((f) => f.id === id)
+              ? prev
+              : [
+                  {
+                    id,
+                    name: extractBaseName(launch.remotePath!),
+                    kind,
+                    source: src,
+                    displayPath: launch.remotePath!,
+                  },
+                  ...prev,
+                ]
+          );
+          if (kind === "sqlite") void openSqliteSource(src);
+          else void openKvSource(src, kind);
+          return;
         }
-        registerAndOpenDirect(
-          extractBaseName(launch.remotePath),
-          kind,
-          { kind: "device", serial: launch.serial, remotePath: launch.remotePath },
-          launch.remotePath
-        );
-        return;
-      }
-      if (launch.serial && launch.packageName) {
-        void handleScanPackage(launch.serial, launch.packageName);
+        if (launch.serial && launch.packageName) {
+          void handleScanPackage(launch.serial, launch.packageName);
+        }
+      };
+
+      const opensFile = Boolean(
+        (launch.localPaths && launch.localPaths.length > 0) ||
+          launch.localPath ||
+          (launch.serial && launch.remotePath)
+      );
+      if (opensFile) {
+        guardKvDraftDiscard(applyLaunch);
+      } else {
+        applyLaunch();
       }
     },
-    [handleScanPackage, registerAndOpenDirect, setSerial]
+    [guardKvDraftDiscard, handleScanPackage, openKvSource, openSqliteSource, selectLaunchedSerial]
   );
 
   useSingleFlightLaunch<StorageWindowLaunch>({
@@ -583,6 +636,15 @@ export const StorageInspectorApp: React.FC = () => {
     })
       .then((res) => {
         if (querySeqRef.current !== seq) return;
+        // 快照刷新后表行数缩减导致当前页越界时，自动夹紧回最后一页并重新拉取，避免显示 5/1 空表
+        if (pageOffset > 0 && res.rows.length === 0) {
+          const clampedOffset =
+            res.totalRows > 0 ? Math.floor((res.totalRows - 1) / pageSize) * pageSize : 0;
+          if (clampedOffset !== pageOffset) {
+            setPageOffset(clampedOffset);
+            return;
+          }
+        }
         setTableResult(res);
         setTableError(null);
         setTableLoading(false);
@@ -894,6 +956,27 @@ export const StorageInspectorApp: React.FC = () => {
         setEditingKvKey(null);
       }
     }
+    // 若存在未点“新增”的待提交新增表单，保存前同样校验并合入，防止静默丢弃用户输入
+    if (addingKv && (newKvKey.trim().length > 0 || newKvValue.length > 0)) {
+      const key = newKvKey.trim();
+      if (!key) {
+        setErrorMsg(t.storageKvInvalidKey);
+        return;
+      }
+      if (entriesToSave.some((e) => e.key === key)) {
+        setErrorMsg(t.storageKvDuplicateKey);
+        return;
+      }
+      if (!validateKvValue(newKvType, newKvValue)) {
+        setErrorMsg(t.storageKvInvalidValue);
+        return;
+      }
+      const normalized =
+        newKvType === "string" || newKvType === "string_set" ? newKvValue : newKvValue.trim();
+      entriesToSave = [...entriesToSave, { key, valueType: newKvType, value: normalized }];
+      setKvDraftEntries(entriesToSave);
+      resetKvAddForm();
+    }
     const seq = openSeqRef.current;
     setIsSavingKv(true);
     isSavingKvRef.current = true;
@@ -909,7 +992,7 @@ export const StorageInspectorApp: React.FC = () => {
       setKvContent(updated);
       setKvDraftEntries(null);
       setEditingKvKey(null);
-      setAddingKv(false);
+      resetKvAddForm();
       showToast(t.storageKvSavedOk);
     } catch (e) {
       if (openSeqRef.current !== seq) return;
@@ -1016,7 +1099,7 @@ export const StorageInspectorApp: React.FC = () => {
         className="ij-select mono"
         style={{ maxWidth: 260 }}
         aria-label={t.adbToolsDeviceLabel}
-        value={serial}
+        value={activeOnlineSerial}
         onChange={(e) => {
           scanSeqRef.current += 1;
           setSerial(e.target.value);
@@ -1042,8 +1125,8 @@ export const StorageInspectorApp: React.FC = () => {
         placeholder={t.storagePkgPlaceholder}
         onChange={setPackageName}
         onSubmit={(pkg) => {
-          if (serial && pkg.trim() && !loadingCatalog) {
-            void handleScanPackage(serial, pkg);
+          if (activeOnlineSerial && pkg.trim() && !loadingCatalog) {
+            void handleScanPackage(activeOnlineSerial, pkg);
           }
         }}
       />
@@ -1051,7 +1134,7 @@ export const StorageInspectorApp: React.FC = () => {
       <button
         type="button"
         className="icon-btn"
-        disabled={!serial || isRefreshingPackages}
+        disabled={!activeOnlineSerial || isRefreshingPackages}
         title={t.storageRefreshPackagesTip}
         aria-label={t.storageRefreshPackagesTip}
         onClick={() => setRefreshPackagesTick((n) => n + 1)}
@@ -1067,8 +1150,8 @@ export const StorageInspectorApp: React.FC = () => {
       <button
         type="button"
         className="ij-btn primary"
-        disabled={!serial || !packageName.trim() || loadingCatalog}
-        onClick={() => void handleScanPackage()}
+        disabled={!activeOnlineSerial || !packageName.trim() || loadingCatalog}
+        onClick={() => void handleScanPackage(activeOnlineSerial)}
       >
         <Search size={13} strokeWidth={1.6} aria-hidden="true" />
         <span>{loadingCatalog ? t.storageLoading : t.storageLoadAppBtn}</span>
@@ -1077,7 +1160,7 @@ export const StorageInspectorApp: React.FC = () => {
       <button
         type="button"
         className="ij-btn"
-        disabled={!serial || loadingCatalog}
+        disabled={!activeOnlineSerial || loadingCatalog}
         title={t.storageForegroundBtn}
         onClick={() => void handlePickForegroundApp()}
       >
@@ -1124,7 +1207,7 @@ export const StorageInspectorApp: React.FC = () => {
   const sidebar = (
     <StorageSidebar
       t={t}
-      serial={serial}
+      serial={activeOnlineSerial}
       viewMode={viewMode}
       directFiles={directFiles}
       catalog={catalog}
@@ -1290,16 +1373,20 @@ export const StorageInspectorApp: React.FC = () => {
               onDiscardDraft={() => {
                 setKvDraftEntries(null);
                 setEditingKvKey(null);
-                setAddingKv(false);
+                resetKvAddForm();
                 setErrorMsg(null);
               }}
               onSaveDraft={() => void handleSaveKvDraft()}
               addingKv={addingKv}
               onToggleAdd={() => {
-                setAddingKv((v) => !v);
-                setEditingKvKey(null);
+                if (addingKv) {
+                  resetKvAddForm();
+                } else {
+                  setAddingKv(true);
+                  setEditingKvKey(null);
+                }
               }}
-              onCancelAdd={() => setAddingKv(false)}
+              onCancelAdd={resetKvAddForm}
               newKvKey={newKvKey}
               newKvType={newKvType}
               newKvValue={newKvValue}
@@ -1330,7 +1417,9 @@ export const StorageInspectorApp: React.FC = () => {
           ) : (
             <div className="storage-empty">
               <Database size={28} strokeWidth={1.3} style={{ opacity: 0.45 }} aria-hidden="true" />
-              <span>{busyMsg ?? (serial ? t.storageSelectPrompt : t.storageNoOnlineDevice)}</span>
+              <span>
+                {busyMsg ?? (activeOnlineSerial ? t.storageSelectPrompt : t.storageNoOnlineDevice)}
+              </span>
             </div>
           )}
 
@@ -1399,7 +1488,7 @@ export const StorageInspectorApp: React.FC = () => {
             hasDirtyKvRef.current = false;
             setKvDraftEntries(null);
             setEditingKvKey(null);
-            setAddingKv(false);
+            resetKvAddForm();
             action();
           }}
         />

@@ -128,4 +128,31 @@ describe("xlogProfiles", () => {
     await expect(loadAndMigrateXlogProfiles(migrateMock, listMock)).rejects.toThrow("disk full");
     expect(localStorage.getItem(XLOG_PROFILES_STORAGE_KEY)).not.toBeNull();
   });
+
+  it("coalesces concurrent StrictMode loadAndMigrateXlogProfiles calls into a single migration IPC", async () => {
+    localStorage.setItem(
+      XLOG_PROFILES_STORAGE_KEY,
+      JSON.stringify([{ id: "legacy-1", name: "Prod", privateKey: validKey }])
+    );
+
+    let resolveMigrate!: (v: XlogAppProfile[]) => void;
+    const migrateMock = vi.fn(
+      () =>
+        new Promise<XlogAppProfile[]>((resolve) => {
+          resolveMigrate = resolve;
+        })
+    );
+    const listMock = vi.fn(async () => []);
+
+    const p1 = loadAndMigrateXlogProfiles(migrateMock, listMock);
+    const p2 = loadAndMigrateXlogProfiles(migrateMock, listMock);
+    expect(migrateMock).toHaveBeenCalledTimes(1);
+
+    resolveMigrate([
+      { id: "legacy-1", name: "Prod", keyPreview: maskPrivateKey(validKey), hasKey: true },
+    ]);
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toEqual(r2);
+    expect(localStorage.getItem(XLOG_PROFILES_STORAGE_KEY)).toBeNull();
+  });
 });

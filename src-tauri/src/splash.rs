@@ -357,14 +357,22 @@ pub fn attach_main_window_splash(window: &tauri::WebviewWindow, state: &StartupS
         if let Ok(mut guard) = state.shown_at.lock() {
             *guard = Some(Instant::now());
         }
-        // 监听手动关闭/销毁（如用户按 Alt+F4），及时清除 active 标记防止阻断主窗口显窗
+        // 监听手动关闭/销毁（如用户按 Alt+F4）：若 active 仍为 true 说明属于外部关闭而非 dismiss 流程，
+        // 在非退出态立即显窗并聚焦主窗口，防止主窗口保持 hidden 变成后台僵尸进程
         let app_for_destroy = window.app_handle().clone();
         splash_win.on_window_event(move |event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
-                app_for_destroy
+                let was_active = app_for_destroy
                     .state::<StartupSplashState>()
                     .active
-                    .store(false, Ordering::SeqCst);
+                    .swap(false, Ordering::SeqCst);
+                if was_active
+                    && !app_for_destroy.state::<crate::tray::TrayState>().is_quitting()
+                    && let Some(main_win) = app_for_destroy.get_webview_window("main")
+                {
+                    let _ = main_win.show();
+                    let _ = main_win.set_focus();
+                }
             }
         });
     }

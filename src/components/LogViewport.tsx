@@ -35,6 +35,7 @@ import {
 } from "../types";
 import { I18nMessages } from "../i18n";
 import { copyText } from "../utils/clipboard";
+import { formatBackendError } from "../utils/errorMessages";
 import { DEFAULT_KEYMAP, matchesShortcut } from "../utils/keymap";
 import { splitHighlightMatches } from "../utils/findHighlight";
 import { extractPackageHint, openStackLocation, STACK_LINK_RE } from "../utils/stackLink";
@@ -361,7 +362,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         if (isChunkedEntryEvictedError(err)) {
           showToast(t.chunkedJsonEvictedToast);
         } else {
-          showToast(t.toastActionFailed(String(err)));
+          showToast(t.toastActionFailed(formatBackendError(err, t)));
         }
       }
     },

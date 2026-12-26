@@ -14,6 +14,7 @@ import {
   syncPaneQuery,
 } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
+import { clearPaneRuntimeStats } from "../stores/paneRuntimeStore";
 import { emitAppEvent, onAppEvent } from "../utils/appEvents";
 import { isEvalResultEquivalent } from "../utils/evalResult";
 import type {
@@ -316,6 +317,7 @@ export function usePaneStreamSync({
       setStreamKey("");
       setEvalRes(EMPTY_EVAL_RES);
       setEvalVersion((v) => v + 1);
+      clearPaneRuntimeStats([pane.id]);
       return;
     }
     if (pane.deviceSerial.startsWith("offline://")) {
@@ -328,6 +330,7 @@ export function usePaneStreamSync({
       setStreamKey(pane.deviceSerial);
       setEvalRes(EMPTY_EVAL_RES);
       setEvalVersion((v) => v + 1);
+      clearPaneRuntimeStats([pane.id]);
       return;
     }
     const dev = devices.find((d) => d.serial === pane.deviceSerial);
@@ -339,6 +342,7 @@ export function usePaneStreamSync({
         setStreamKey("");
         setEvalRes(EMPTY_EVAL_RES);
         setEvalVersion((v) => v + 1);
+        clearPaneRuntimeStats([pane.id]);
       }
       return;
     }
@@ -348,6 +352,7 @@ export function usePaneStreamSync({
     setStreamKey("");
     setEvalRes(EMPTY_EVAL_RES);
     setEvalVersion((v) => v + 1);
+    clearPaneRuntimeStats([pane.id]);
     let cancelled = false;
     startDeviceStream(pane.deviceSerial, settingsBuffers)
       .then((key) => {
@@ -377,6 +382,7 @@ export function usePaneStreamSync({
       prevPausedTotalRef.current = null;
       setEvalRes(EMPTY_EVAL_RES);
       setEvalVersion((v) => v + 1);
+      clearPaneRuntimeStats([pane.id]);
       setRestartNonce((n) => n + 1);
       onUpdatePane({
         minEntryId: 0,
@@ -798,6 +804,7 @@ export function usePaneStreamSync({
     prevPausedTotalRef.current = null;
     setEvalRes(EMPTY_EVAL_RES);
     setEvalVersion((v) => v + 1);
+    clearPaneRuntimeStats([pane.id]);
     setRestartNonce((n) => n + 1);
     onUpdatePane({
       minEntryId: 0,
