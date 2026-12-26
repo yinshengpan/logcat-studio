@@ -119,7 +119,7 @@ export function buildDiagnosticsBundle(params: BuildDiagnosticsBundleParams) {
     devices: params.devices.map((d) => ({
       serialMasked: maskDeviceSerial(d.serial),
       state: d.state,
-      model: d.model,
+      model: d.isOfflineFile || d.serial.startsWith("offline://") ? "Offline File" : d.model,
       androidVersion: d.androidVersion,
       apiLevel: d.apiLevel ?? null,
       connectionType: d.connectionType,

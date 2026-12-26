@@ -56,6 +56,13 @@ export function useWorkspaceTabs({
   const closedTabsRef = useRef<
     Array<{ tab: LogcatTab; panes: Record<string, PaneState>; index: number }>
   >([]);
+  // 同步镜像 refs，避免同一渲染帧连续关标签/关分屏读取过期闭包导致幽灵标签页复活
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const panesRef = useRef(panes);
+  panesRef.current = panes;
+  const activeTabIdRef = useRef(activeTabId);
+  activeTabIdRef.current = activeTabId;
 
   /** 创建新标签页并激活（可选指定初始设备、筛选词与自定义标题） */
   const createNewTab = useCallback(
@@ -105,6 +112,9 @@ export function useWorkspaceTabs({
       onRemovePaneCallbacks(idsToRemove);
       disposePanes(idsToRemove).catch(() => {});
       removePaneRuntime(idsToRemove);
+      const nextPanes = { ...panesRef.current };
+      for (const pid of idsToRemove) delete nextPanes[pid];
+      panesRef.current = nextPanes;
       setPanes((prev) => {
         const copy = { ...prev };
         for (const pid of idsToRemove) delete copy[pid];
@@ -117,28 +127,31 @@ export function useWorkspaceTabs({
   /** 关闭指定标签页（至少保留一个标签页），激活相邻标签页，并通知后端释放其关联的所有窗格资源 */
   const closeTab = useCallback(
     (tabId: string) => {
-      if (tabs.length <= 1) return;
-      const closedIdx = tabs.findIndex((t) => t.id === tabId);
+      const curTabs = tabsRef.current;
+      if (curTabs.length <= 1) return;
+      const closedIdx = curTabs.findIndex((t) => t.id === tabId);
       if (closedIdx < 0) return;
-      const target = tabs[closedIdx];
+      const target = curTabs[closedIdx];
       const paneIds = collectPaneIds(target.root);
       const savedPanes: Record<string, PaneState> = {};
       for (const pid of paneIds) {
-        if (panes[pid]) savedPanes[pid] = { ...panes[pid] };
+        if (panesRef.current[pid]) savedPanes[pid] = { ...panesRef.current[pid] };
       }
       closedTabsRef.current = [
         ...closedTabsRef.current.slice(-9),
         { tab: target, panes: savedPanes, index: closedIdx },
       ];
-      const nextTabs = tabs.filter((t) => t.id !== tabId);
+      const nextTabs = curTabs.filter((t) => t.id !== tabId);
+      tabsRef.current = nextTabs;
       setTabs(nextTabs);
       cleanupRemovedPanes(paneIds);
-      if (activeTabId === tabId) {
+      if (activeTabIdRef.current === tabId) {
         const nextActive = nextTabs[Math.min(closedIdx, nextTabs.length - 1)];
+        activeTabIdRef.current = nextActive.id;
         setActiveTabId(nextActive.id);
       }
     },
-    [tabs, panes, activeTabId, cleanupRemovedPanes, setActiveTabId, setTabs]
+    [cleanupRemovedPanes, setActiveTabId, setTabs]
   );
 
   /** 恢复最近关闭的标签页（Cmd/Ctrl+Shift+T）：重置瞬态游标并清理已失效的离线文件引用 */
@@ -205,73 +218,81 @@ export function useWorkspaceTabs({
   /** 关闭指定分屏窗格，必要时回退焦点至首个剩余窗格，并通知后端释放资源 */
   const closeSplitPane = useCallback(
     (tabId: string, targetPaneId: string) => {
-      const tab = tabs.find((t) => t.id === tabId);
+      const tab = tabsRef.current.find((t) => t.id === tabId);
       if (!tab) return;
       const nextRoot = splitTreeRemove(tab.root, targetPaneId);
       if (!nextRoot) return;
       const remainingIds = collectPaneIds(nextRoot);
-      setTabs((prev) =>
-        prev.map((t) =>
-          t.id === tabId
-            ? {
-                ...t,
-                root: nextRoot,
-                activePaneId: remainingIds.includes(t.activePaneId)
-                  ? t.activePaneId
-                  : remainingIds[0],
-              }
-            : t
-        )
+      const nextTabs = tabsRef.current.map((t) =>
+        t.id === tabId
+          ? {
+              ...t,
+              root: nextRoot,
+              activePaneId: remainingIds.includes(t.activePaneId)
+                ? t.activePaneId
+                : remainingIds[0],
+            }
+          : t
       );
+      tabsRef.current = nextTabs;
+      setTabs(nextTabs);
       cleanupRemovedPanes([targetPaneId]);
     },
-    [tabs, cleanupRemovedPanes, setTabs]
+    [cleanupRemovedPanes, setTabs]
   );
 
   /** 关闭除指定标签页外的所有其他标签页，压入撤销栈并释放其关联窗格资源 */
   const closeOtherTabs = useCallback(
     (keepTabId: string) => {
-      const removedWithIdx = tabs
+      const curTabs = tabsRef.current;
+      const removedWithIdx = curTabs
         .map((tab, index) => ({ tab, index }))
         .filter(({ tab }) => tab.id !== keepTabId);
       if (removedWithIdx.length === 0) return;
       const savedEntries = removedWithIdx.map(({ tab, index }) => {
         const savedPanes: Record<string, PaneState> = {};
         for (const pid of collectPaneIds(tab.root)) {
-          if (panes[pid]) savedPanes[pid] = { ...panes[pid] };
+          if (panesRef.current[pid]) savedPanes[pid] = { ...panesRef.current[pid] };
         }
         return { tab, panes: savedPanes, index };
       });
       closedTabsRef.current = [...closedTabsRef.current, ...savedEntries].slice(-10);
+      const nextTabs = curTabs.filter((t) => t.id === keepTabId);
+      tabsRef.current = nextTabs;
+      setTabs(nextTabs);
       cleanupRemovedPanes(removedWithIdx.flatMap(({ tab }) => collectPaneIds(tab.root)));
-      setTabs(tabs.filter((t) => t.id === keepTabId));
+      activeTabIdRef.current = keepTabId;
       setActiveTabId(keepTabId);
     },
-    [tabs, panes, cleanupRemovedPanes, setActiveTabId, setTabs]
+    [cleanupRemovedPanes, setActiveTabId, setTabs]
   );
 
   /** 关闭指定标签页右侧的所有标签页并压入撤销栈 */
   const closeTabsToRight = useCallback(
     (tabId: string) => {
-      const idx = tabs.findIndex((t) => t.id === tabId);
-      if (idx === -1 || idx === tabs.length - 1) return;
-      const removed = tabs.slice(idx + 1);
+      const curTabs = tabsRef.current;
+      const idx = curTabs.findIndex((t) => t.id === tabId);
+      if (idx === -1 || idx === curTabs.length - 1) return;
+      const removed = curTabs.slice(idx + 1);
       const savedEntries = removed.map((tab, offset) => {
         const savedPanes: Record<string, PaneState> = {};
         for (const pid of collectPaneIds(tab.root)) {
-          if (panes[pid]) savedPanes[pid] = { ...panes[pid] };
+          if (panesRef.current[pid]) savedPanes[pid] = { ...panesRef.current[pid] };
         }
         return { tab, panes: savedPanes, index: idx + 1 + offset };
       });
       closedTabsRef.current = [...closedTabsRef.current, ...savedEntries].slice(-10);
-      cleanupRemovedPanes(removed.flatMap((t) => collectPaneIds(t.root)));
-      const kept = tabs.slice(0, idx + 1);
+      const kept = curTabs.slice(0, idx + 1);
+      tabsRef.current = kept;
       setTabs(kept);
-      if (!kept.some((t) => t.id === activeTabId)) {
-        setActiveTabId(kept[kept.length - 1].id);
+      cleanupRemovedPanes(removed.flatMap((t) => collectPaneIds(t.root)));
+      if (!kept.some((t) => t.id === activeTabIdRef.current)) {
+        const nextActiveId = kept[kept.length - 1].id;
+        activeTabIdRef.current = nextActiveId;
+        setActiveTabId(nextActiveId);
       }
     },
-    [tabs, panes, activeTabId, cleanupRemovedPanes, setActiveTabId, setTabs]
+    [cleanupRemovedPanes, setActiveTabId, setTabs]
   );
 
   /** 复制指定标签页（继承首窗格设备与查询条件） */

@@ -454,6 +454,15 @@ impl StreamStore {
         let end_idx_excl = ((max_entry_id - front_id) as usize)
             .saturating_add(1)
             .min(self.entries.len());
+        if start_idx >= end_idx_excl {
+            return PauseSnapshot {
+                stream_key: stream_key.to_string(),
+                min_entry_id,
+                max_entry_id,
+                captured_at_sec,
+                entries: Vec::new(),
+            };
+        }
         let entries: Vec<Arc<LogEntry>> = self
             .entries
             .range(start_idx..end_idx_excl)
@@ -1157,5 +1166,38 @@ mod tests {
             "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]"
         ));
         assert!(!should_retry_ascii_temp_path("command timed out"));
+    }
+
+    #[test]
+    fn test_snapshot_range_handles_out_of_bounds_start_without_panic() {
+        let mut store = StreamStore::new("dev".to_string(), false, 1024 * 1024);
+        for i in 1..=5u64 {
+            let entry = LogEntry {
+                id: i,
+                entry_type: EntryType::Log,
+                timestamp_sec: 100 + i as i64,
+                timestamp_nanos: 0,
+                pid: 1,
+                tid: 1,
+                uid: None,
+                level: LogLevel::Info,
+                tag: "Tag".to_string(),
+                package_name: "com.demo".to_string(),
+                process_name: "com.demo".to_string(),
+                message: format!("msg {i}"),
+                is_crash: false,
+                is_stacktrace: false,
+                line_count: 1,
+                buffer: "main".to_string(),
+            };
+            store.push_entry(entry);
+        }
+        let empty = store.snapshot_range("live:dev:main", 4000, 4500, 100);
+        assert!(empty.entries.is_empty());
+
+        let valid = store.snapshot_range("live:dev:main", 2, 4, 100);
+        assert_eq!(valid.entries.len(), 3);
+        assert_eq!(valid.entries[0].id, 2);
+        assert_eq!(valid.entries[2].id, 4);
     }
 }

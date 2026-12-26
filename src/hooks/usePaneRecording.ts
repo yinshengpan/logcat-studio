@@ -175,12 +175,18 @@ export function usePaneRecording({
       const serial = recordingSerialRef.current || deviceSerial;
       if (!serial) return;
       stoppingRecordRef.current = true;
-      recordingSerialRef.current = null;
       setIsRecording(false);
       setIsStoppingRecord(true);
       let savePath: string | null;
       try {
         await finishScreenRecord(serial);
+        // 封尾期间若窗格已卸载，直接静默清理并退出，绝不弹出幽灵保存对话框
+        if (!mountedRef.current) {
+          recordingSerialRef.current = null;
+          await stopScreenRecord(serial, null).catch(() => {});
+          return;
+        }
+        recordingSerialRef.current = null;
         savePath = await saveDialog({
           defaultPath: `recording-${Date.now()}.mp4`,
           filters: [{ name: "MP4 Video", extensions: ["mp4"] }],
@@ -190,7 +196,17 @@ export function usePaneRecording({
           showPaneToastRef.current(t.toastRecordingSaved);
         }
       } catch (e) {
-        await stopScreenRecord(serial, null).catch(() => {});
+        const preserved = String(e).includes("remote file preserved");
+        if (preserved) {
+          // 后端因 4s 校验超时特意保留了会话与远端 MP4，禁止下发 stopScreenRecord(null) 误删文件
+          recordingSerialRef.current = serial;
+          if (mountedRef.current) {
+            setIsRecording(true);
+          }
+        } else {
+          recordingSerialRef.current = null;
+          await stopScreenRecord(serial, null).catch(() => {});
+        }
         if (mountedRef.current) {
           showPaneToastRef.current(
             t.toastActionFailed(`${t.errPrefixSaveRecording}: ${formatBackendError(e, t)}`)

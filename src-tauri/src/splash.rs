@@ -229,8 +229,8 @@ pub fn attach_main_window_splash(window: &tauri::WebviewWindow, state: &StartupS
     }
 
     // 左侧深色渐变底衬（与 Windows splash.html .splash-scrim 1:1 对齐，保证文字对比度）
+    // AppKit 规定 layer-hosting view 必须先 setLayer 再 setWantsLayer(true)，避免重绘时覆写自定义图层
     let scrim_view = NSView::initWithFrame(NSView::alloc(mtm), card_rect);
-    scrim_view.setWantsLayer(true);
     let scrim_layer = CAGradientLayer::layer();
     scrim_layer.setFrame(card_rect);
     scrim_layer.setStartPoint(CGPoint::new(0.0, 0.5));
@@ -261,6 +261,7 @@ pub fn attach_main_window_splash(window: &tauri::WebviewWindow, state: &StartupS
     }
     scrim_layer.setLocations(Some(&scrim_locations));
     scrim_view.setLayer(Some(&scrim_layer));
+    scrim_view.setWantsLayer(true);
     card.addSubview(&scrim_view);
 
     // 左上真实应用图标（64×64pt，距左/顶 38pt）

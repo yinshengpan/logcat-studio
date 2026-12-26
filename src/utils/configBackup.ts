@@ -125,6 +125,51 @@ export function normalizeTraySettings<
 }
 
 /**
+ * 净化包名别名映射（供配置导入与启动恢复 `localStorage` 共用，剔除非对象/非数组与非法键名）。
+ */
+export function sanitizePackageAliases(raw: unknown): PackageAliases {
+  if (!isRecord(raw)) return {};
+  const cleanAliases: PackageAliases = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (!isValidAliasName(k) || !Array.isArray(v)) continue;
+    cleanAliases[k] = v.filter((p): p is string => typeof p === "string" && p.trim().length > 0);
+  }
+  return cleanAliases;
+}
+
+/**
+ * 净化折叠规则列表（剔除损坏条目并执行保序去重）。
+ */
+export function sanitizeFoldRules(raw: unknown): FoldRule[] {
+  if (!Array.isArray(raw)) return [];
+  return dedupeFoldRules(
+    raw
+      .map((item, idx) => sanitizeRuleBase(item, "fold", idx))
+      .filter((r): r is FoldRule => r !== null)
+  );
+}
+
+/**
+ * 净化高亮规则列表（剔除损坏条目并将色值规范化为 `#rrggbb`）。
+ */
+export function sanitizeHighlightRules(raw: unknown): HighlightRule[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item, idx) => {
+      const base = sanitizeRuleBase(item, "hl", idx);
+      if (!base || !isRecord(item)) return null;
+      const rawBg = typeof item.bgColor === "string" ? item.bgColor.trim() : "";
+      const bg = /^#[0-9a-fA-F]{6}$/.test(rawBg)
+        ? rawBg.toLowerCase()
+        : /^#[0-9a-fA-F]{3}$/.test(rawBg)
+          ? `#${rawBg[1]}${rawBg[1]}${rawBg[2]}${rawBg[2]}${rawBg[3]}${rawBg[3]}`.toLowerCase()
+          : "#3b82f6";
+      return { ...base, bgColor: bg };
+    })
+    .filter((r): r is HighlightRule => r !== null);
+}
+
+/**
  * 对外部导入的配置 JSON 执行严格白名单净化，并剔除敏感本机路径与外部命令模板。
  */
 export function sanitizeImportedConfig(
@@ -265,38 +310,18 @@ export function sanitizeImportedConfig(
   }
 
   if (isRecord(raw.aliases)) {
-    const cleanAliases: PackageAliases = {};
-    for (const [k, v] of Object.entries(raw.aliases)) {
-      if (!isValidAliasName(k) || !Array.isArray(v)) continue;
-      cleanAliases[k] = v.filter((p): p is string => typeof p === "string" && p.trim().length > 0);
-    }
+    const cleanAliases = sanitizePackageAliases(raw.aliases);
     if (Object.keys(cleanAliases).length > 0) {
       result.aliases = cleanAliases;
     }
   }
 
   if (Array.isArray(raw.foldRules)) {
-    result.foldRules = dedupeFoldRules(
-      raw.foldRules
-        .map((item, idx) => sanitizeRuleBase(item, "fold", idx))
-        .filter((r): r is FoldRule => r !== null)
-    );
+    result.foldRules = sanitizeFoldRules(raw.foldRules);
   }
 
   if (Array.isArray(raw.highlightRules)) {
-    result.highlightRules = raw.highlightRules
-      .map((item, idx) => {
-        const base = sanitizeRuleBase(item, "hl", idx);
-        if (!base || !isRecord(item)) return null;
-        const rawBg = typeof item.bgColor === "string" ? item.bgColor.trim() : "";
-        const bg = /^#[0-9a-fA-F]{6}$/.test(rawBg)
-          ? rawBg.toLowerCase()
-          : /^#[0-9a-fA-F]{3}$/.test(rawBg)
-            ? `#${rawBg[1]}${rawBg[1]}${rawBg[2]}${rawBg[2]}${rawBg[3]}${rawBg[3]}`.toLowerCase()
-            : "#3b82f6";
-        return { ...base, bgColor: bg };
-      })
-      .filter((r): r is HighlightRule => r !== null);
+    result.highlightRules = sanitizeHighlightRules(raw.highlightRules);
   }
 
   if (Array.isArray(raw.favorites)) {

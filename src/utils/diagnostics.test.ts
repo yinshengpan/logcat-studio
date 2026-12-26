@@ -84,6 +84,16 @@ describe("diagnostics redaction", () => {
           connectionType: "USB",
           isOfflineFile: false,
         },
+        {
+          serial: "offline://42",
+          state: "offline-file",
+          model: "📄 secret_prod_crash.logcat",
+          product: "",
+          androidVersion: "",
+          apiLevel: null,
+          connectionType: "File",
+          isOfflineFile: true,
+        },
       ],
       tabCount: 2,
       paneCount: 3,
@@ -96,8 +106,11 @@ describe("diagnostics redaction", () => {
     const json = JSON.stringify(bundle);
     expect(json).not.toContain("secretuser");
     expect(json).not.toContain("R5CT9988ABC");
+    expect(json).not.toContain("secret_prod_crash");
     expect(json).not.toContain("/opt/homebrew/bin/scrcpy");
     expect(bundle.devices[0].serialMasked).toBe("R5***BC");
+    expect(bundle.devices[1].serialMasked).toBe("offline://<file>");
+    expect(bundle.devices[1].model).toBe("Offline File");
     expect(bundle.scrcpy).toEqual({ detected: true, version: "3.1" });
     expect(bundle.workspace.buffers).toEqual(["main", "crash"]);
   });

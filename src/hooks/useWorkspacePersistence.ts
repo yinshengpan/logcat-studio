@@ -23,9 +23,11 @@ import { MINE_ROOT_STORAGE_KEY, mergeMineAlias, shouldDetectMine } from "../util
 import {
   SENSITIVE_SETTING_KEYS,
   normalizeTraySettings,
+  sanitizeFoldRules,
+  sanitizeHighlightRules,
   sanitizeImportedConfig,
+  sanitizePackageAliases,
 } from "../utils/configBackup";
-import { dedupeFoldRules } from "../utils/foldRules";
 import { mergeImportedFavorites, normalizeFilterHistory } from "../utils/filterHistory";
 import { collectPaneIds, makeLocalId as makeId, pruneSplitTree } from "../utils/splitTree";
 import { STORAGE_KEYS } from "../utils/storageKeys";
@@ -264,7 +266,7 @@ function createInitialWorkspace(): PersistedState {
         const migratedSettings = sanitizePersistedSettings(rawSettings);
         const rawAliases: PackageAliases = {
           mine: [],
-          ...(parsed.aliases && typeof parsed.aliases === "object" ? parsed.aliases : {}),
+          ...sanitizePackageAliases(parsed.aliases),
         };
         if (prevVer < 3) {
           if (rawAliases.eu && rawAliases.eu.length === 0) delete rawAliases.eu;
@@ -281,8 +283,8 @@ function createInitialWorkspace(): PersistedState {
           settings: migratedSettings,
           aliases: rawAliases,
           history: normalizeFilterHistory(parsed.history),
-          foldRules: dedupeFoldRules(Array.isArray(parsed.foldRules) ? parsed.foldRules : []),
-          highlightRules: Array.isArray(parsed.highlightRules) ? parsed.highlightRules : [],
+          foldRules: sanitizeFoldRules(parsed.foldRules),
+          highlightRules: sanitizeHighlightRules(parsed.highlightRules),
         };
       }
     }

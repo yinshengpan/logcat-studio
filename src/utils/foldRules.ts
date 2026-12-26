@@ -80,3 +80,123 @@ export function upsertFoldRule(
     status: "added",
   };
 }
+
+const RUST_ALLOWED_ESCAPES = new Set([
+  "a",
+  "f",
+  "t",
+  "n",
+  "r",
+  "v",
+  "x",
+  "u",
+  "U",
+  "d",
+  "D",
+  "s",
+  "S",
+  "w",
+  "W",
+  "b",
+  "B",
+  "A",
+  "z",
+  "p",
+  "P",
+]);
+
+/** 折叠规则正则与 Rust `regex` crate 的兼容性校验结果。 */
+export type RustFoldRegexValidation =
+  | { ok: true }
+  | { ok: false; kind: "unsupported" | "syntax"; detail?: string };
+
+/**
+ * 校验折叠规则正则是否可由后端 Rust `regex` crate 正确编译：
+ * - 拦截环视（`(?=`, `(?!`, `(?<=`, `(?<!`）、数字/命名反向引用（`\1`–`\9`, `\k<name>`）、
+ *   `\c` 控制转义、JS 空字符类 `[]` / `[^]` 以及字符类外非 Rust 合法字母转义；
+ * - 将 Rust 合法内联/作用域标志（`(?i)`、`(?-i)`、`(?i:...)`）、命名捕获 `(?P<name>...)` 与
+ *   `\A`/`\z` 归一化后交给 `new RegExp` 验证括号与量词平衡，避免误拒合法 Rust 语法。
+ */
+export function validateRustFoldRegex(pattern: string): RustFoldRegexValidation {
+  let inCharClass = false;
+  let normalized = "";
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === "\\") {
+      if (i + 1 >= pattern.length) {
+        normalized += ch;
+        continue;
+      }
+      const next = pattern[i + 1];
+      if (!inCharClass) {
+        if (next >= "1" && next <= "9") return { ok: false, kind: "unsupported" };
+        if (next === "k" && pattern[i + 2] === "<") return { ok: false, kind: "unsupported" };
+        if (next === "c") return { ok: false, kind: "unsupported" };
+        if (/[A-Za-z]/.test(next) && !RUST_ALLOWED_ESCAPES.has(next)) {
+          return { ok: false, kind: "unsupported" };
+        }
+        if (next === "A") {
+          normalized += "^";
+          i += 1;
+          continue;
+        }
+        if (next === "z") {
+          normalized += "$";
+          i += 1;
+          continue;
+        }
+      }
+      normalized += ch + next;
+      i += 1;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === "]") inCharClass = false;
+      normalized += ch;
+      continue;
+    }
+    if (ch === "[") {
+      // JS 视 [] / [^] 为空字符类，但 Rust 将首 ] 视作字面量从而报 unclosed character class
+      if (pattern[i + 1] === "]") return { ok: false, kind: "unsupported" };
+      if (pattern[i + 1] === "^" && pattern[i + 2] === "]") {
+        return { ok: false, kind: "unsupported" };
+      }
+      inCharClass = true;
+      normalized += ch;
+      continue;
+    }
+    if (ch === "(" && pattern[i + 1] === "?") {
+      const p2 = pattern[i + 2];
+      const p3 = pattern[i + 3];
+      if (p2 === "=" || p2 === "!" || (p2 === "<" && (p3 === "=" || p3 === "!"))) {
+        return { ok: false, kind: "unsupported" };
+      }
+      if (p2 === "P" && p3 === "<") {
+        normalized += "(?<";
+        i += 3;
+        continue;
+      }
+      const rest = pattern.slice(i + 2);
+      const inlineFlagMatch = rest.match(/^([imsxUu-]+)\)/);
+      if (inlineFlagMatch) {
+        normalized += "(?:)";
+        i += 2 + inlineFlagMatch[0].length - 1;
+        continue;
+      }
+      const scopedFlagMatch = rest.match(/^([imsxUu-]+):/);
+      if (scopedFlagMatch) {
+        normalized += "(?:";
+        i += 2 + scopedFlagMatch[0].length - 1;
+        continue;
+      }
+    }
+    normalized += ch;
+  }
+
+  try {
+    new RegExp(normalized);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, kind: "syntax", detail: String(e) };
+  }
+}

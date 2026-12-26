@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { FoldRule } from "../types";
-import { dedupeFoldRules, foldRuleDedupKey, upsertFoldRule } from "./foldRules";
+import {
+  dedupeFoldRules,
+  foldRuleDedupKey,
+  upsertFoldRule,
+  validateRustFoldRegex,
+} from "./foldRules";
 
 describe("foldRules deduplication", () => {
   it("computes case-insensitive keys for tag/message_contains and preserves case for regex", () => {
@@ -63,5 +68,22 @@ describe("foldRules deduplication", () => {
     expect(added.status).toBe("added");
     expect(added.rules).toHaveLength(2);
     expect(added.rules[1].pattern).toBe("keepalive");
+  });
+
+  it("validates fold regex against Rust regex engine capabilities", () => {
+    expect(validateRustFoldRegex("(?-i)Foo")).toEqual({ ok: true });
+    expect(validateRustFoldRegex("(?i:bar)")).toEqual({ ok: true });
+    expect(validateRustFoldRegex("(?P<tag>\\w+)")).toEqual({ ok: true });
+    expect(validateRustFoldRegex("[\\]]+")).toEqual({ ok: true });
+    expect(validateRustFoldRegex("\\Astart\\z")).toEqual({ ok: true });
+
+    expect(validateRustFoldRegex("(?=foo)")).toEqual({ ok: false, kind: "unsupported" });
+    expect(validateRustFoldRegex("(a)\\1")).toEqual({ ok: false, kind: "unsupported" });
+    expect(validateRustFoldRegex("(?<t>\\w+)=\\k<t>")).toEqual({ ok: false, kind: "unsupported" });
+    expect(validateRustFoldRegex("[]")).toEqual({ ok: false, kind: "unsupported" });
+    expect(validateRustFoldRegex("[^]")).toEqual({ ok: false, kind: "unsupported" });
+    expect(validateRustFoldRegex("\\cA")).toEqual({ ok: false, kind: "unsupported" });
+    expect(validateRustFoldRegex("\\q")).toEqual({ ok: false, kind: "unsupported" });
+    expect(validateRustFoldRegex("(abc").ok).toBe(false);
   });
 });
