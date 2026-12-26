@@ -66,6 +66,7 @@ import {
   XLOG_NO_KEY_ID,
 } from "../../utils/xlogProfiles";
 import { ToolWindowShell } from "../window/ToolWindowShell";
+import { ConfirmModal } from "./ConfirmModal";
 
 /**
  * 独立「Xlog 解密」单栏工具窗口主组件。
@@ -83,15 +84,18 @@ export const XlogDecodeApp: React.FC = () => {
   const [profiles, setProfiles] = useState<XlogAppProfile[]>([]);
   const [selectedAppId, setSelectedAppId] = useState<string>(XLOG_NO_KEY_ID);
   const [profilesLoaded, setProfilesLoaded] = useState(false);
+  const [vaultLoadError, setVaultLoadError] = useState<string | null>(null);
+  const [pendingDeleteProfile, setPendingDeleteProfile] = useState<XlogAppProfile | null>(null);
   const [profileBusy, setProfileBusy] = useState(false);
   const profileBusyRef = useRef(false);
+  const vaultLoadSeqRef = useRef(0);
 
-  // 启动时加载受保护后端凭据库（并自动将旧版 localStorage 明文私钥无感迁移后擦除）
-  useEffect(() => {
-    let cancelled = false;
+  const loadProfiles = useCallback(() => {
+    const seq = ++vaultLoadSeqRef.current;
+    setVaultLoadError(null);
     loadAndMigrateXlogProfiles(xlogMigrateLegacyProfiles, xlogListProfiles)
       .then((list) => {
-        if (cancelled) return;
+        if (!mountedRef.current || vaultLoadSeqRef.current !== seq) return;
         setProfiles(list);
         let nextSelected = list[0]?.id ?? XLOG_NO_KEY_ID;
         try {
@@ -105,17 +109,25 @@ export const XlogDecodeApp: React.FC = () => {
           // 忽略读取异常
         }
         setSelectedAppId(nextSelected);
+        setVaultLoadError(null);
         setProfilesLoaded(true);
       })
       .catch((e) => {
-        if (cancelled) return;
-        setErrorMsg(String(e));
-        setProfilesLoaded(true);
+        if (!mountedRef.current || vaultLoadSeqRef.current !== seq) return;
+        const msg = String(e);
+        setVaultLoadError(msg);
+        setErrorMsg(msg);
+        setProfilesLoaded(false);
       });
-    return () => {
-      cancelled = true;
-    };
   }, []);
+
+  // 启动时加载受保护后端凭据库（并自动将旧版 localStorage 明文私钥无感迁移后擦除）
+  useEffect(() => {
+    loadProfiles();
+    return () => {
+      vaultLoadSeqRef.current += 1;
+    };
+  }, [loadProfiles]);
 
   // 自绘 App 下拉菜单状态（通过 Portal 脱离滚动容器防裁剪）
   const [appMenuOpen, setAppMenuOpen] = useState(false);
@@ -994,7 +1006,31 @@ export const XlogDecodeApp: React.FC = () => {
               </div>
             )}
 
-            {profiles.length === 0 && !showManage && (
+            {vaultLoadError && !showManage && (
+              <div className="xlog-empty-card" role="alert">
+                <div style={{ fontSize: 12, fontWeight: 600, color: "var(--border-error)" }}>
+                  {t.xlogVaultLoadErrorTitle}
+                </div>
+                <div
+                  style={{ fontSize: 11.5, lineHeight: 1.45, color: "var(--text-secondary)" }}
+                >
+                  {formatBackendError(vaultLoadError, t)}
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    className="ij-btn primary"
+                    style={{ height: 26, fontSize: 11.5, padding: "0 10px" }}
+                    disabled={decoding}
+                    onClick={() => loadProfiles()}
+                  >
+                    {t.xlogVaultRetryBtn}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {!vaultLoadError && profilesLoaded && profiles.length === 0 && !showManage && (
               <div className="xlog-empty-card">
                 <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-primary)" }}>
                   {t.xlogEmptyCardTitle}
@@ -1118,7 +1154,9 @@ export const XlogDecodeApp: React.FC = () => {
                   </span>
                 </div>
 
-                {formError && <div className="xlog-error-inline">{formError}</div>}
+                {formError && (
+                  <div className="xlog-error-inline">{formatBackendError(formError, t)}</div>
+                )}
 
                 {profiles.length > 0 && (
                   <div className="xlog-profile-list">
@@ -1178,7 +1216,7 @@ export const XlogDecodeApp: React.FC = () => {
                             title={t.removeTip}
                             aria-label={t.removeTip}
                             disabled={decoding || profileBusy}
-                            onClick={() => void handleDeleteProfile(p.id)}
+                            onClick={() => setPendingDeleteProfile(p)}
                           >
                             <Trash2 size={12} strokeWidth={1.5} aria-hidden="true" />
                           </button>
@@ -1387,6 +1425,22 @@ export const XlogDecodeApp: React.FC = () => {
           )}
         </div>
       </main>
+
+      {pendingDeleteProfile && (
+        <ConfirmModal
+          title={t.xlogDeleteProfileTitle}
+          message={t.xlogDeleteProfileMsg(pendingDeleteProfile.name)}
+          confirmLabel={t.removeTip}
+          cancelLabel={t.cancel}
+          danger
+          onCancel={() => setPendingDeleteProfile(null)}
+          onConfirm={() => {
+            const targetId = pendingDeleteProfile.id;
+            setPendingDeleteProfile(null);
+            void handleDeleteProfile(targetId);
+          }}
+        />
+      )}
     </ToolWindowShell>
   );
 };

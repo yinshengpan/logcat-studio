@@ -340,20 +340,27 @@ mod os_keychain {
         Ok(out)
     }
 
-    /// 读取或新建并写入 macOS Keychain 主密钥。
+    /// 读取或新建并写入 macOS Keychain 主密钥（仅在 `errSecItemNotFound` 时新建，绝不在锁定/授权异常时覆盖既有主密钥）。
     pub(super) fn load_or_create_master_key() -> Result<Zeroizing<[u8; MASTER_KEY_LEN]>, String> {
-        if let Ok(bytes) = get_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
-            let raw = Zeroizing::new(bytes);
-            if raw.len() == MASTER_KEY_LEN {
+        const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+        match get_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
+            Ok(bytes) => {
+                let raw = Zeroizing::new(bytes);
+                if raw.len() != MASTER_KEY_LEN {
+                    return Err("ERR_CODE:XLOG_VAULT_DECRYPT_FAILED".to_string());
+                }
                 let mut out = Zeroizing::new([0u8; MASTER_KEY_LEN]);
                 out.copy_from_slice(&raw);
-                return Ok(out);
+                Ok(out)
             }
+            Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => {
+                let new_key = generate_master_key();
+                set_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, new_key.as_slice())
+                    .map_err(|e| format!("ERR_CODE:XLOG_VAULT_KEYCHAIN_UNAVAILABLE|{e}"))?;
+                Ok(new_key)
+            }
+            Err(err) => Err(format!("ERR_CODE:XLOG_VAULT_KEYCHAIN_UNAVAILABLE|{err}")),
         }
-        let new_key = generate_master_key();
-        set_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, new_key.as_slice())
-            .map_err(|e| format!("ERR_CODE:XLOG_VAULT_KEYCHAIN_UNAVAILABLE|{e}"))?;
-        Ok(new_key)
     }
 }
 

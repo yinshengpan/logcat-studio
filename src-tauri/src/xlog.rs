@@ -425,6 +425,124 @@ fn push_diagnostic_line(
     Ok(())
 }
 
+/// 校验文件尾部被截断的 Xlog 块头（常见于 App 崩溃瞬间尚未写完尾标 `MAGIC_END` 的最后一块）。
+/// 返回 `(magic, seq, header_len, declared_length)`；仅在合法小时范围且确实越过 EOF 时命中。
+fn try_parse_truncated_tail_header(buf: &[u8], offset: usize) -> Option<(u8, u16, usize, usize)> {
+    if offset >= buf.len() {
+        return None;
+    }
+    let magic = buf[offset];
+    let header_len = header_len_for_magic(magic)?;
+    if offset.checked_add(header_len)? >= buf.len() {
+        return None;
+    }
+    let begin_hour = buf[offset + 3];
+    let end_hour = buf[offset + 4];
+    if begin_hour > 23 || end_hour > 23 {
+        return None;
+    }
+    let length = u32::from_le_bytes([
+        buf[offset + 5],
+        buf[offset + 6],
+        buf[offset + 7],
+        buf[offset + 8],
+    ]) as usize;
+    if length == 0 {
+        return None;
+    }
+    let end_pos = offset.checked_add(header_len)?.checked_add(length)?;
+    if end_pos < buf.len() {
+        return None;
+    }
+    let seq = u16::from_le_bytes([buf[offset + 1], buf[offset + 2]]);
+    Some((magic, seq, header_len, length))
+}
+
+/// 尽最大努力挽救文件尾部截断块中的可读日志正文（支持无压缩、raw deflate/zstd 与 8 字节对齐的加密块前缀）。
+fn recover_truncated_tail_block(
+    buf: &[u8],
+    offset: usize,
+    magic: u8,
+    header_len: usize,
+    secret_key: Option<&SecretKey>,
+    remaining_budget: usize,
+    cancel_flag: Option<&AtomicBool>,
+) -> Option<Vec<u8>> {
+    let payload_start = offset.checked_add(header_len)?;
+    if payload_start >= buf.len() {
+        return None;
+    }
+    let payload = &buf[payload_start..];
+    let recovered = match magic {
+        MAGIC_NO_COMPRESS_START
+        | MAGIC_NO_COMPRESS_START1
+        | MAGIC_NO_COMPRESS_NO_CRYPT_START
+        | MAGIC_SYNC_ZSTD_START
+        | MAGIC_SYNC_NO_CRYPT_ZSTD_START => {
+            let capped = payload.len().min(remaining_budget);
+            payload[..capped].to_vec()
+        }
+        MAGIC_COMPRESS_START | MAGIC_COMPRESS_NO_CRYPT_START => {
+            decompress_raw_deflate(payload, remaining_budget, cancel_flag).ok()?
+        }
+        MAGIC_COMPRESS_START1 => {
+            decompress_chunked_raw_deflate(payload, remaining_budget, cancel_flag).ok()?
+        }
+        MAGIC_ASYNC_NO_CRYPT_ZSTD_START => {
+            decompress_zstd(payload, remaining_budget, cancel_flag).ok()?
+        }
+        MAGIC_COMPRESS_START2 => {
+            let sk = secret_key?;
+            let aligned_len = payload.len() & !7;
+            if aligned_len == 0 {
+                return None;
+            }
+            let tea_key = ecdh_tea_key(sk, &buf[offset + 9..offset + 73]).ok()?;
+            let decrypted = tea_decrypt(&payload[..aligned_len], &tea_key);
+            decompress_raw_deflate(&decrypted, remaining_budget, cancel_flag).ok()?
+        }
+        MAGIC_ASYNC_ZSTD_START => {
+            let sk = secret_key?;
+            let aligned_len = payload.len() & !7;
+            if aligned_len == 0 {
+                return None;
+            }
+            let tea_key = ecdh_tea_key(sk, &buf[offset + 9..offset + 73]).ok()?;
+            let decrypted = tea_decrypt(&payload[..aligned_len], &tea_key);
+            decompress_zstd(&decrypted, remaining_budget, cancel_flag).ok()?
+        }
+        _ => return None,
+    };
+    if recovered.is_empty() {
+        None
+    } else {
+        Some(recovered)
+    }
+}
+
+/// 检查单文件解码源路径与目标路径是否指向同一文件，防止写回时覆盖源文件。
+fn is_same_file_path(src: &Path, dst: &Path) -> bool {
+    if src == dst {
+        return true;
+    }
+    let Ok(src_canon) = fs::canonicalize(src) else {
+        return false;
+    };
+    if let Ok(dst_canon) = fs::canonicalize(dst) {
+        return src_canon == dst_canon;
+    }
+    if let (Some(parent), Some(name)) = (dst.parent(), dst.file_name())
+        && let Ok(parent_canon) = fs::canonicalize(if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        })
+    {
+        return parent_canon.join(name) == src_canon;
+    }
+    false
+}
+
 /// 解密并解压整份 Mars Xlog 二进制内容（支持取消令牌与块级成功/失败计数）。
 pub fn decode_xlog_bytes_cancellable(
     buf: &[u8],
@@ -447,13 +565,23 @@ fn decode_xlog_bytes_with_limit(
             failed_blocks: 0,
         });
     }
-    let mut offset = find_log_start(buf, 0, cancel_flag).ok_or_else(|| {
-        if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
-            "CANCELLED".to_string()
-        } else {
-            "No valid Mars xlog header found in file".to_string()
+    let mut offset = match find_log_start(buf, 0, cancel_flag) {
+        Some(off) => off,
+        None => {
+            if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
+                return Err("CANCELLED".to_string());
+            }
+            // 单块崩溃截断文件可能缺少末尾 MAGIC_END，允许回退定位到合法块头尝试挽救
+            let mut truncated_off = None;
+            for i in 0..buf.len() {
+                if try_parse_truncated_tail_header(buf, i).is_some() {
+                    truncated_off = Some(i);
+                    break;
+                }
+            }
+            truncated_off.ok_or_else(|| "No valid Mars xlog header found in file".to_string())?
         }
-    })?;
+    };
     let mut out = Vec::with_capacity(
         buf.len()
             .saturating_mul(2)
@@ -482,6 +610,45 @@ fn decode_xlog_bytes_with_limit(
                 )?;
                 offset = next_start;
                 continue;
+            }
+            if let Some((magic, seq, header_len, _)) = try_parse_truncated_tail_header(buf, offset)
+            {
+                let remaining_budget = max_decoded_bytes.saturating_sub(out.len());
+                if let Some(recovered) = recover_truncated_tail_block(
+                    buf,
+                    offset,
+                    magic,
+                    header_len,
+                    secret_key,
+                    remaining_budget,
+                    cancel_flag,
+                ) {
+                    if out.len().saturating_add(recovered.len()) > max_decoded_bytes {
+                        return Err(
+                            "Decoded file exceeded maximum allowed size (256 MB)".to_string()
+                        );
+                    }
+                    out.extend_from_slice(&recovered);
+                    decoded_blocks += 1;
+                    failed_blocks += 1;
+                    push_diagnostic_line(
+                        &mut out,
+                        format_args!(
+                            "[W]recovered truncated tail block seq {seq} ({} byte(s))",
+                            recovered.len()
+                        ),
+                        max_decoded_bytes,
+                    )?;
+                } else {
+                    failed_blocks += 1;
+                    push_diagnostic_line(
+                        &mut out,
+                        format_args!(
+                            "[F]decode error: truncated tail block seq {seq} could not be recovered"
+                        ),
+                        max_decoded_bytes,
+                    )?;
+                }
             }
             break;
         }
@@ -988,6 +1155,8 @@ pub async fn decode_xlog_files(
         Some(hex) => Some(parse_private_key(hex)?),
         None => None,
     };
+    // 解析为 SecretKey 后立即释放并擦零十六进制私钥字符串，缩短敏感数据驻留窗口
+    drop(resolved_key_hex);
 
     let clean_job_id = job_id.trim().to_string();
     let cancel_flag = state.register(&clean_job_id);
@@ -1026,6 +1195,9 @@ pub async fn decode_xlog_files(
                 .is_some_and(|e| e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("txt"));
             if !valid_ext {
                 return Err("Output file path must end with .log or .txt".to_string());
+            }
+            if is_same_file_path(&src, &dst) {
+                return Err("Output file path cannot be the same as source file".to_string());
             }
             let file_name = src
                 .file_name()
@@ -1635,5 +1807,29 @@ mod tests {
             Err(BlockDecodeError::Recoverable(msg)) => panic!("expected Fatal, got {msg}"),
         };
         assert_eq!(err_z, "CANCELLED");
+    }
+
+    #[test]
+    fn test_recovers_truncated_crash_tail_block() {
+        let mut trunc_plain = wrap_block(
+            MAGIC_NO_COMPRESS_START1,
+            7,
+            &[0u8; 64],
+            b"FATAL EXCEPTION: main\n",
+        );
+        trunc_plain.pop(); // 模拟崩溃截断丢失末尾 MAGIC_END
+        let decoded = decode_xlog_bytes_cancellable(&trunc_plain, None, None).unwrap();
+        let text = String::from_utf8_lossy(&decoded.bytes);
+        assert!(text.contains("FATAL EXCEPTION: main"));
+        assert!(text.contains("[W]recovered truncated tail block seq 7"));
+        assert_eq!(decoded.failed_blocks, 1);
+
+        let compressed = raw_deflate_sync(b"ANR in com.demo.app\n");
+        let mut trunc_comp = wrap_block(MAGIC_COMPRESS_NO_CRYPT_START, 8, &[0u8; 64], &compressed);
+        trunc_comp.pop();
+        let decoded_c = decode_xlog_bytes_cancellable(&trunc_comp, None, None).unwrap();
+        let text_c = String::from_utf8_lossy(&decoded_c.bytes);
+        assert!(text_c.contains("ANR in com.demo.app"));
+        assert_eq!(decoded_c.failed_blocks, 1);
     }
 }

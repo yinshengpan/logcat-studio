@@ -581,6 +581,11 @@ export const I18N = {
     xlogNoSourceSelected: "Select or drop an .xlog file or folder to begin.",
     xlogProfileSavedToast: "App key saved",
     xlogProfileDeletedToast: "App key removed",
+    xlogVaultLoadErrorTitle: "Failed to load saved keys",
+    xlogVaultRetryBtn: "Retry",
+    xlogDeleteProfileTitle: "Delete App Key",
+    xlogDeleteProfileMsg: (name: string) =>
+      `Remove saved private key profile "${name}"? This cannot be undone.`,
     clearSearchTip: "Clear filter",
 
     // 快捷键方案（Keymap）设置
@@ -1566,6 +1571,11 @@ export const I18N = {
     xlogNoSourceSelected: "选择或直接拖入 .xlog 文件或目录开始解密。",
     xlogProfileSavedToast: "已保存 App 密钥",
     xlogProfileDeletedToast: "已删除 App 密钥",
+    xlogVaultLoadErrorTitle: "读取已保存密钥失败",
+    xlogVaultRetryBtn: "重试",
+    xlogDeleteProfileTitle: "删除 App 密钥",
+    xlogDeleteProfileMsg: (name: string) =>
+      `确定删除密钥档案「${name}」吗？删除后无法恢复。`,
     clearSearchTip: "清空筛选",
 
     // 快捷键方案（Keymap）设置
