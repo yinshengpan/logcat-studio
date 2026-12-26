@@ -33,6 +33,10 @@
       "hero.downloadLinux": "下载 Linux 版",
       "hero.allPlatforms": "全部平台",
       "hero.archHintMac": "支持 Apple Silicon 与 Intel",
+      "hero.tipMac": "下载已开始。首次打开若提示「已损坏，无法打开」，请勿移到废纸篓；拖入应用程序目录后在终端执行：",
+      "hero.tipWin": "下载已开始。若 SmartScreen 提示「Windows 已保护你的电脑」，点击「更多信息」→「仍要运行」即可。",
+      "hero.tipLinux": "下载已开始。Ubuntu 24.04+ 运行 AppImage 需安装 libfuse2t64；USB 调试需安装 android-sdk-platform-tools-common。",
+      "hero.tipGoDownload": "查看完整首次运行指引",
       "hero.github": "GitHub 仓库",
       "hero.screenshotAlt": "Logcat Studio 显示已连接 Android 设备的实时日志界面",
       "preview.modeInteractive": "交互体验",
@@ -47,6 +51,8 @@
       "preview.colMsg": "日志正文（点击 {JSON} 展开，点击 +Δt 设为基准）",
       "preview.deltaHint": "点击任意行的耗时差可设为基准",
       "preview.empty": "没有匹配的日志行，试试清空筛选条件或点击上方快捷筛选。",
+      "preview.resetFilter": "重置筛选",
+      "preview.zoomHint": "点击放大",
       "preview.crashSummary": "已去重 Java Crash 与 ANR",
       "preview.crashSummaryXlog": "离线 Xlog 崩溃还原",
       "preview.anrNote": "已归并 ActivityManager 与 InputDispatcher 重复上报",
@@ -111,8 +117,20 @@
       "download.allReleasesPrefix": "需要历史版本或校验和？",
       "download.allReleasesLink": "查看全部 GitHub Releases",
       "download.checksumsLink": "下载 SHA-256 校验和",
+      "faq.kicker": "常见问题",
+      "faq.title": "使用前你可能会关心",
+      "faq.q1": "会和 Android Studio 抢 ADB 5037 端口吗？",
+      "faq.a1": "不会。Logcat Studio 优先复用本机 Android SDK 的 adb，未安装时才回退内置官方精简 platform-tools，默认共享 5037 端口与 Android Studio 和 scrcpy 共存。",
+      "faq.q2": "为什么安装包只有约 8–16 MB？",
+      "faq.a2": "应用基于 Tauri v2 与 Rust 构建，复用系统原生 WebView 而不打包完整 Chromium 与 Node 运行时，因此下载体积更小、冷启动更快、常驻内存占用更低。",
+      "faq.q3": "日志、mapping.txt 与 Xlog 私钥会上传到云端吗？",
+      "faq.a3": "完全不会。所有日志解析、R8 Retrace、SQLite 快照读取与 Mars Xlog 解密均在本机离线完成，Vault v2 AEAD 加密的私钥也仅保存在本机。",
+      "faq.q4": "非 debuggable（Release）应用在文件浏览器里能看到什么？",
+      "faq.a4": "Android 系统安全策略限制 run-as 仅适用于 debuggable 应用或已 root 设备；对于 Release 包，仍可正常浏览 /sdcard 等公共目录、拉取共享日志文件并使用 Logcat、ADB 工具箱与本地拖入检视功能。",
       "common.copy": "复制",
       "common.copied": "已复制",
+      "common.tryIt": "试一试",
+      "common.close": "关闭",
     },
     en: {
       "meta.title": "Logcat Studio | Lighter, faster, sharper Android Logcat",
@@ -133,6 +151,10 @@
       "hero.downloadLinux": "Download for Linux",
       "hero.allPlatforms": "All platforms",
       "hero.archHintMac": "Apple Silicon & Intel",
+      "hero.tipMac": "Download started. If macOS says the app is damaged on first launch, do not move it to Trash. Move it to Applications and run:",
+      "hero.tipWin": "Download started. If SmartScreen shows 'Windows protected your PC', click 'More info' → 'Run anyway'.",
+      "hero.tipLinux": "Download started. Ubuntu 24.04+ needs libfuse2t64 for AppImage; install android-sdk-platform-tools-common for USB access.",
+      "hero.tipGoDownload": "View full first-run guide",
       "hero.github": "View on GitHub",
       "hero.screenshotAlt": "Logcat Studio showing live Android logs from a connected device",
       "preview.modeInteractive": "Interactive Preview",
@@ -147,6 +169,8 @@
       "preview.colMsg": "Message (click {JSON} to expand, click +Δt to set base)",
       "preview.deltaHint": "Click any row delta to set it as the baseline",
       "preview.empty": "No matching log lines. Clear the query or pick a quick filter above.",
+      "preview.resetFilter": "Reset filter",
+      "preview.zoomHint": "Click to zoom",
       "preview.crashSummary": "Deduplicated Java Crash & ANR",
       "preview.crashSummaryXlog": "Offline Xlog Crash Retrace",
       "preview.anrNote": "Merged duplicate ActivityManager and InputDispatcher reports",
@@ -211,8 +235,20 @@
       "download.allReleasesPrefix": "Looking for older builds or checksums?",
       "download.allReleasesLink": "Browse all GitHub Releases",
       "download.checksumsLink": "Download SHA-256 checksums",
+      "faq.kicker": "FAQ",
+      "faq.title": "Common questions",
+      "faq.q1": "Will it conflict with Android Studio on ADB port 5037?",
+      "faq.a1": "No. Logcat Studio reuses your local Android SDK adb first and only falls back to bundled official platform-tools when missing, sharing port 5037 with Android Studio and scrcpy.",
+      "faq.q2": "Why are installers only ~8–16 MB?",
+      "faq.a2": "Built with Tauri v2 and Rust, it uses the OS native WebView instead of bundling Chromium and Node.js—meaning smaller downloads, faster cold starts, and lower memory usage.",
+      "faq.q3": "Are logs, mapping.txt, or Xlog keys ever uploaded?",
+      "faq.a3": "Never. Log parsing, R8 Retrace, read-only SQLite snapshots, and Mars Xlog decryption all run locally offline. Vault v2 AEAD-encrypted keys stay on your machine.",
+      "faq.q4": "What works for non-debuggable (Release) apps in Explorer?",
+      "faq.a4": "Android restricts run-as to debuggable apps or rooted devices. For Release builds, you can still browse public storage like /sdcard, pull shared logs, use Logcat and ADB Tools, and drag local files in to inspect.",
       "common.copy": "Copy",
       "common.copied": "Copied",
+      "common.tryIt": "Try it",
+      "common.close": "Close",
     },
   };
 
@@ -383,8 +419,10 @@
       session: "live",
       device: "pixel",
       query: "",
-      showDelta: true,
+      showDelta: !(window.matchMedia && window.matchMedia("(max-width: 720px)").matches),
       paused: false,
+      previewVisible: true,
+      previewInteracting: false,
       baselineId: null,
       streamIdx: 0,
       streamTimer: null,
@@ -392,6 +430,8 @@
       expandedJson: {},
       retracedHero: false,
       retracedCard: false,
+      sqliteFilter: "ALL",
+      activePref: null,
     },
   };
 
@@ -511,6 +551,12 @@
     for (var n = 0; n < titleNodes.length; n += 1) {
       var titleKey = titleNodes[n].getAttribute("data-i18n-title");
       if (titleKey) titleNodes[n].setAttribute("title", t(titleKey));
+    }
+
+    var ariaNodes = document.querySelectorAll("[data-i18n-aria-label]");
+    for (var a = 0; a < ariaNodes.length; a += 1) {
+      var ariaKey = ariaNodes[a].getAttribute("data-i18n-aria-label");
+      if (ariaKey) ariaNodes[a].setAttribute("aria-label", t(ariaKey));
     }
 
     var langBtn = document.getElementById("lang-toggle");
@@ -952,7 +998,92 @@
     return box;
   }
 
-  function renderDemoLogs() {
+  function getHighlightSegments(raw) {
+    var segments = [];
+    if (!raw) return segments;
+    var i = 0;
+    var len = raw.length;
+    while (i < len) {
+      var ch = raw.charAt(i);
+      if (/\s/.test(ch)) {
+        var wsStart = i;
+        while (i < len && /\s/.test(raw.charAt(i))) i += 1;
+        segments.push({ cls: "", text: raw.slice(wsStart, i) });
+        continue;
+      }
+      if (ch === "(" || ch === ")" || ch === "|") {
+        segments.push({ cls: "syn-op", text: ch });
+        i += 1;
+        continue;
+      }
+      var start = i;
+      var inQuote = "";
+      while (i < len) {
+        var c = raw.charAt(i);
+        if (inQuote) {
+          if (c === "\\" && i + 1 < len) {
+            i += 2;
+            continue;
+          }
+          if (c === inQuote) inQuote = "";
+          i += 1;
+        } else if (c === '"' || c === "'") {
+          inQuote = c;
+          i += 1;
+        } else if (/\s/.test(c) || c === "(" || c === ")" || c === "|") {
+          break;
+        } else {
+          i += 1;
+        }
+      }
+      var tok = raw.slice(start, i);
+      if (tok.charAt(0) === "-" && tok.length > 1) {
+        segments.push({ cls: "syn-op", text: "-" });
+        tok = tok.slice(1);
+      }
+      var colonIdx = tok.indexOf(":");
+      if (colonIdx > 0) {
+        var keyPart = tok.slice(0, colonIdx + 1);
+        var valPart = tok.slice(colonIdx + 1);
+        var lowerKey = keyPart.toLowerCase();
+        segments.push({ cls: "syn-key", text: keyPart });
+        if (valPart) {
+          var valCls = "syn-val";
+          if (lowerKey.indexOf("~:") >= 0) valCls = "syn-regex";
+          else if (lowerKey === "age:") valCls = "syn-name";
+          else if (valPart.toLowerCase() === "mine" || valPart.toLowerCase() === "crash") valCls = "syn-alias";
+          segments.push({ cls: valCls, text: valPart });
+        }
+      } else {
+        segments.push({ cls: "", text: tok });
+      }
+    }
+    return segments;
+  }
+
+  function renderQueryHighlight(raw) {
+    var layer = document.getElementById("demo-query-highlight");
+    var kbd = document.getElementById("demo-query-kbd");
+    if (kbd) kbd.hidden = raw.length > 0;
+    if (!layer) return;
+    while (layer.firstChild) {
+      layer.removeChild(layer.firstChild);
+    }
+    var segments = getHighlightSegments(raw);
+    for (var i = 0; i < segments.length; i += 1) {
+      var seg = segments[i];
+      if (!seg.cls) {
+        layer.appendChild(document.createTextNode(seg.text));
+      } else {
+        var span = document.createElement("span");
+        span.className = seg.cls;
+        span.textContent = seg.text;
+        layer.appendChild(span);
+      }
+    }
+  }
+
+  function renderDemoLogs(fromStream) {
     var listEl = document.getElementById("demo-log-list");
     var emptyEl = document.getElementById("demo-empty-state");
     var countEl = document.getElementById("demo-match-count");
@@ -1100,7 +1231,7 @@
 
     if (emptyEl) emptyEl.hidden = matchedLines > 0;
     if (countEl) countEl.textContent = matchedLines + " / " + totalLines;
-    if (wasNearBottom && state.demo.streamSeq > 0) {
+    if (fromStream && wasNearBottom) {
       listEl.scrollTop = listEl.scrollHeight;
     }
   }
@@ -1168,7 +1299,15 @@
   }
 
   function appendSimulatedLogTick() {
-    if (state.demo.session === "xlog" || state.demo.paused || document.hidden) return;
+    if (
+      state.demo.session === "xlog" ||
+      state.demo.paused ||
+      !state.demo.previewVisible ||
+      state.demo.previewInteracting ||
+      document.hidden
+    ) {
+      return;
+    }
     var key = state.demo.device;
     var list = DEMO_DATASETS[key];
     var templates = LIVE_STREAM_TEMPLATES[key];
@@ -1191,14 +1330,28 @@
       pkg: tpl.pkg,
       tag: tpl.tag,
       msg: tpl.msg,
+      streamed: true,
     });
 
-    while (list.length > 24) {
-      if (list[1] && list[0] && list[0].type === "divider") list.splice(1, 1);
-      else list.shift();
+    // Never evict curated initial demo rows ({JSON} / Crash / ANR); rotate only streamed rows.
+    var streamedCount = 0;
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i].streamed) streamedCount += 1;
+    }
+    while (streamedCount > 6) {
+      var dropIdx = -1;
+      for (var j = 0; j < list.length; j += 1) {
+        if (list[j].streamed) {
+          dropIdx = j;
+          break;
+        }
+      }
+      if (dropIdx < 0) break;
+      list.splice(dropIdx, 1);
+      streamedCount -= 1;
     }
 
-    renderDemoLogs();
+    renderDemoLogs(true);
   }
 
   function syncLiveStreamTimer() {
@@ -1214,14 +1367,34 @@
 
   function initDemoPreview() {
     var queryInput = document.getElementById("demo-query-input");
+    var queryHighlight = document.getElementById("demo-query-highlight");
     var clearBtn = document.getElementById("demo-query-clear");
+    var emptyResetBtn = document.getElementById("demo-empty-reset");
     var deltaBtn = document.getElementById("demo-delta-toggle");
     var pauseBtn = document.getElementById("demo-pause-toggle");
     var deviceSelect = document.getElementById("demo-device-select");
+    var studioWindow = document.getElementById("stage-interactive");
     var sessionTabs = Array.prototype.slice.call(document.querySelectorAll("[data-demo-session]"));
     var presetChips = document.querySelectorAll("[data-demo-preset]");
     var retraceBtns = document.querySelectorAll("[data-retrace-toggle]");
     var treeToggles = document.querySelectorAll("[data-tree-toggle]");
+    var explorerActions = document.querySelectorAll("[data-explorer-action]");
+    var prefPreview = document.getElementById("explorer-pref-preview");
+    var sqliteChips = document.querySelectorAll("[data-sqlite-filter]");
+    var tryBtns = document.querySelectorAll("[data-try-query]");
+
+    if (deltaBtn) {
+      deltaBtn.setAttribute("aria-pressed", state.demo.showDelta ? "true" : "false");
+    }
+
+    function applyQueryValue(nextVal) {
+      state.demo.query = nextVal;
+      if (queryInput && queryInput.value !== nextVal) queryInput.value = nextVal;
+      renderQueryHighlight(nextVal);
+      if (queryHighlight && queryInput) queryHighlight.scrollLeft = queryInput.scrollLeft;
+      updatePresetActiveState();
+      renderDemoLogs(false);
+    }
 
     function setSession(targetKey, shouldFocus) {
       if (targetKey === "xlog") {
@@ -1277,31 +1450,75 @@
 
     if (queryInput) {
       queryInput.addEventListener("input", function () {
-        state.demo.query = queryInput.value;
-        updatePresetActiveState();
-        renderDemoLogs();
+        applyQueryValue(queryInput.value);
+      });
+      queryInput.addEventListener("scroll", function () {
+        if (queryHighlight) queryHighlight.scrollLeft = queryInput.scrollLeft;
+      });
+      queryInput.addEventListener("keydown", function (event) {
+        if (event.key === "Escape") {
+          if (queryInput.value) {
+            event.preventDefault();
+            applyQueryValue("");
+          } else {
+            queryInput.blur();
+          }
+        }
       });
     }
 
+    document.addEventListener("keydown", function (event) {
+      if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
+      var active = document.activeElement;
+      if (
+        active &&
+        (active.tagName === "INPUT" ||
+          active.tagName === "TEXTAREA" ||
+          active.tagName === "SELECT" ||
+          active.isContentEditable)
+      ) {
+        return;
+      }
+      if (queryInput && studioWindow && !studioWindow.hidden) {
+        event.preventDefault();
+        queryInput.focus();
+        queryInput.select();
+      }
+    });
+
     if (clearBtn) {
       clearBtn.addEventListener("click", function () {
-        state.demo.query = "";
-        if (queryInput) {
-          queryInput.value = "";
-          queryInput.focus();
-        }
-        updatePresetActiveState();
-        renderDemoLogs();
+        applyQueryValue("");
+        if (queryInput) queryInput.focus();
+      });
+    }
+
+    if (emptyResetBtn) {
+      emptyResetBtn.addEventListener("click", function () {
+        applyQueryValue("");
+        if (queryInput) queryInput.focus();
       });
     }
 
     for (var p = 0; p < presetChips.length; p += 1) {
       presetChips[p].addEventListener("click", function () {
-        var preset = this.getAttribute("data-demo-preset") || "";
-        state.demo.query = preset;
-        if (queryInput) queryInput.value = preset;
-        updatePresetActiveState();
-        renderDemoLogs();
+        applyQueryValue(this.getAttribute("data-demo-preset") || "");
+      });
+    }
+
+    for (var tb = 0; tb < tryBtns.length; tb += 1) {
+      tryBtns[tb].addEventListener("click", function () {
+        var sampleQuery = this.getAttribute("data-try-query") || "";
+        var interactiveTab = document.getElementById("stage-tab-interactive");
+        if (interactiveTab) interactiveTab.click();
+        applyQueryValue(sampleQuery);
+        var previewSection = document.getElementById("preview");
+        if (previewSection && typeof previewSection.scrollIntoView === "function") {
+          previewSection.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+        window.setTimeout(function () {
+          if (queryInput) queryInput.focus({ preventScroll: true });
+        }, 280);
       });
     }
 
@@ -1344,7 +1561,80 @@
       });
     }
 
-    renderDemoLogs();
+    for (var ea = 0; ea < explorerActions.length; ea += 1) {
+      explorerActions[ea].addEventListener("click", function () {
+        var action = this.getAttribute("data-explorer-action");
+        if (action === "open-xlog") {
+          setSession("xlog", false);
+        } else if (action === "open-live") {
+          setSession(state.demo.device, false);
+        } else if (action === "open-sqlite") {
+          var sqliteTab = document.getElementById("insp-tab-sqlite");
+          if (sqliteTab) sqliteTab.click();
+        } else if (action === "preview-pref" && prefPreview) {
+          var prefName = this.getAttribute("data-pref-name") || "user_cfg.xml";
+          if (state.demo.activePref === prefName && !prefPreview.hidden) {
+            prefPreview.hidden = true;
+            state.demo.activePref = null;
+          } else {
+            state.demo.activePref = prefName;
+            prefPreview.textContent =
+              prefName === "flags.preferences_pb"
+                ? "/* DataStore (proto, read-only preview) */\ndark_mode = true\nlast_sync_ms = 1798292898"
+                : '<map>\n  <boolean name="onboarding_done" value="true" />\n  <string name="env">staging</string>\n</map>';
+            prefPreview.hidden = false;
+          }
+        }
+      });
+    }
+
+    function applySqliteFilter(status) {
+      state.demo.sqliteFilter = status;
+      for (var sc = 0; sc < sqliteChips.length; sc += 1) {
+        var chipStatus = sqliteChips[sc].getAttribute("data-sqlite-filter");
+        sqliteChips[sc].classList.toggle("is-active", chipStatus === status);
+      }
+      var rows = document.querySelectorAll("#demo-sqlite-tbody tr");
+      for (var sr = 0; sr < rows.length; sr += 1) {
+        var rowStatus = rows[sr].getAttribute("data-status");
+        rows[sr].hidden = status !== "ALL" && rowStatus !== status;
+      }
+    }
+
+    for (var sIdx = 0; sIdx < sqliteChips.length; sIdx += 1) {
+      sqliteChips[sIdx].addEventListener("click", function () {
+        applySqliteFilter(this.getAttribute("data-sqlite-filter") || "ALL");
+      });
+    }
+
+    if (studioWindow) {
+      studioWindow.addEventListener("mouseenter", function () {
+        state.demo.previewInteracting = true;
+      });
+      studioWindow.addEventListener("mouseleave", function () {
+        state.demo.previewInteracting = false;
+      });
+      studioWindow.addEventListener("focusin", function () {
+        state.demo.previewInteracting = true;
+      });
+      studioWindow.addEventListener("focusout", function () {
+        window.setTimeout(function () {
+          state.demo.previewInteracting = studioWindow.contains(document.activeElement);
+        }, 0);
+      });
+      if (typeof window.IntersectionObserver === "function") {
+        var previewObs = new window.IntersectionObserver(
+          function (entries) {
+            if (entries[0]) state.demo.previewVisible = entries[0].isIntersecting;
+          },
+          { threshold: 0.05 }
+        );
+        previewObs.observe(studioWindow);
+      }
+    }
+
+    renderQueryHighlight(state.demo.query);
+    renderDemoLogs(false);
     updateInspectorView();
     syncLiveStreamTimer();
   }
@@ -1529,7 +1819,6 @@
   }
 
   function initScrollspy() {
-    if (typeof window.IntersectionObserver !== "function") return;
     var navLinks = Array.prototype.slice.call(document.querySelectorAll('.site-nav a[href^="#"]'));
     if (!navLinks.length) return;
 
@@ -1545,35 +1834,99 @@
     }
     if (!sections.length) return;
 
+    var lastActive = null;
+    var rafPending = false;
+
     function setActive(activeId) {
+      if (activeId === lastActive) return;
+      lastActive = activeId;
       for (var j = 0; j < navLinks.length; j += 1) {
-        var isCurrent = navLinks[j] === linkById[activeId];
+        var isCurrent = Boolean(activeId) && navLinks[j] === linkById[activeId];
         navLinks[j].classList.toggle("is-current", isCurrent);
         if (isCurrent) navLinks[j].setAttribute("aria-current", "location");
         else navLinks[j].removeAttribute("aria-current");
       }
     }
 
-    var observer = new window.IntersectionObserver(
-      function (entries) {
-        var best = null;
-        for (var k = 0; k < entries.length; k += 1) {
-          if (entries[k].isIntersecting) {
-            if (!best || entries[k].intersectionRatio > best.intersectionRatio) {
-              best = entries[k];
-            }
-          }
+    function updateActive() {
+      rafPending = false;
+      var scrollY = window.scrollY || window.pageYOffset || 0;
+      if (scrollY < 180) {
+        setActive("");
+        return;
+      }
+      var docHeight = document.documentElement.scrollHeight;
+      if (scrollY + window.innerHeight >= docHeight - 40) {
+        setActive(sections[sections.length - 1].id);
+        return;
+      }
+      var activeId = "";
+      for (var s = 0; s < sections.length; s += 1) {
+        var rect = sections[s].getBoundingClientRect();
+        if (rect.top <= 140) {
+          activeId = sections[s].id;
         }
-        if (best && best.target && best.target.id) {
-          setActive(best.target.id);
-        }
-      },
-      { rootMargin: "-20% 0px -65% 0px", threshold: [0.1, 0.35, 0.6] }
-    );
-
-    for (var s = 0; s < sections.length; s += 1) {
-      observer.observe(sections[s]);
+      }
+      setActive(activeId);
     }
+
+    function onScroll() {
+      if (rafPending) return;
+      rafPending = true;
+      window.requestAnimationFrame(updateActive);
+    }
+
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll, { passive: true });
+    updateActive();
+  }
+
+  function setupHeroDownloadTip() {
+    var heroBtn = document.getElementById("hero-download-btn");
+    var tipBox = document.getElementById("hero-download-tip");
+    var tipText = document.getElementById("hero-download-tip-text");
+    var tipCmd = document.getElementById("hero-download-tip-cmd");
+    var tipClose = document.getElementById("hero-download-tip-close");
+    if (!heroBtn || !tipBox) return;
+
+    heroBtn.addEventListener("click", function () {
+      var href = heroBtn.getAttribute("href") || "";
+      if (href.indexOf("https://") !== 0) return;
+      var os = state.target.os || "macos";
+      if (tipText) {
+        tipText.textContent =
+          os === "windows" ? t("hero.tipWin") : os === "linux" ? t("hero.tipLinux") : t("hero.tipMac");
+      }
+      if (tipCmd) tipCmd.hidden = os !== "macos";
+      tipBox.hidden = false;
+    });
+
+    if (tipClose) {
+      tipClose.addEventListener("click", function () {
+        tipBox.hidden = true;
+      });
+    }
+  }
+
+  function setupScreenshotLightbox() {
+    var zoomBtn = document.getElementById("screenshot-zoom-btn");
+    var dialog = document.getElementById("screenshot-lightbox");
+    var closeBtn = document.getElementById("lightbox-close");
+    if (!zoomBtn || !dialog || typeof dialog.showModal !== "function") return;
+
+    zoomBtn.addEventListener("click", function () {
+      dialog.showModal();
+    });
+
+    if (closeBtn) {
+      closeBtn.addEventListener("click", function () {
+        dialog.close();
+      });
+    }
+
+    dialog.addEventListener("click", function (event) {
+      if (event.target === dialog) dialog.close();
+    });
   }
 
   function init() {
@@ -1583,6 +1936,15 @@
         state.lang = state.lang === "zh" ? "en" : "zh";
         try {
           localStorage.setItem(STORAGE_LANG, state.lang);
+          if (window.history && typeof window.history.replaceState === "function" && window.location.search) {
+            var params = new URLSearchParams(window.location.search);
+            if (params.has("lang")) {
+              params.delete("lang");
+              var qs = params.toString();
+              var nextUrl = window.location.pathname + (qs ? "?" + qs : "") + window.location.hash;
+              window.history.replaceState(null, "", nextUrl);
+            }
+          }
         } catch (_err) {
           /* ignore */
         }
@@ -1644,6 +2006,8 @@
     var activateOsTab = setupTabGroup("[data-os-tab]", "[data-os-panel]", "data-os-tab", "data-os-panel");
 
     setupCopyButtons();
+    setupHeroDownloadTip();
+    setupScreenshotLightbox();
     applyTheme(state.theme);
     applyTranslations();
     initDemoPreview();

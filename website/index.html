@@ -231,6 +231,32 @@
               </a>
             </div>
             <p id="hero-download-meta" class="hero-download-meta"></p>
+            <div id="hero-download-tip" class="hero-download-tip" hidden>
+              <div class="hero-download-tip-head">
+                <span id="hero-download-tip-text"></span>
+                <button
+                  type="button"
+                  id="hero-download-tip-close"
+                  class="query-clear-btn"
+                  aria-label="Close"
+                  data-i18n-aria-label="common.close"
+                >
+                  ×
+                </button>
+              </div>
+              <div id="hero-download-tip-cmd" class="command-bar mono" hidden>
+                <code id="hero-download-tip-code">xattr -cr "/Applications/Logcat Studio.app"</code>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  id="hero-download-tip-copy"
+                  data-copy-text='xattr -cr "/Applications/Logcat Studio.app"'
+                >
+                  <span data-i18n="common.copy">复制</span>
+                </button>
+              </div>
+              <a id="hero-download-tip-link" class="hero-download-tip-link" href="#download" data-i18n="hero.tipGoDownload">查看完整首次运行指引</a>
+            </div>
           </div>
 
           <div id="preview" class="stage-section">
@@ -317,9 +343,10 @@
                     <circle cx="11" cy="11" r="8" />
                     <path d="m21 21-4.3-4.3" />
                   </svg>
+                  <div id="demo-query-highlight" class="studio-query-highlight mono" aria-hidden="true"></div>
                   <input
                     id="demo-query-input"
-                    class="studio-query-input mono"
+                    class="studio-query-input has-highlight mono"
                     type="text"
                     spellcheck="false"
                     autocomplete="off"
@@ -327,6 +354,7 @@
                     data-i18n-placeholder="preview.queryPlaceholder"
                     aria-label="Filter logs"
                   />
+                  <kbd id="demo-query-kbd" class="query-kbd mono" aria-hidden="true">/</kbd>
                   <button
                     type="button"
                     id="demo-query-clear"
@@ -367,6 +395,7 @@
                   <div id="demo-log-list" class="studio-log-list mono" role="log"></div>
                   <div id="demo-empty-state" class="studio-empty" hidden>
                     <p data-i18n="preview.empty">没有匹配的日志行，试试清空筛选条件或点击上方快捷筛选。</p>
+                    <button type="button" id="demo-empty-reset" class="tool-pill" data-i18n="preview.resetFilter">重置筛选</button>
                   </div>
                 </div>
 
@@ -450,8 +479,16 @@ at com.example.shop.ui.PayActivity.onClick</pre>
                           <span>files/xlog/</span>
                         </button>
                         <ul class="tree-children" data-tree-group="xlog">
-                          <li class="tree-file"><span>app_20261226.xlog</span><span class="tree-size">1.4M</span></li>
-                          <li class="tree-file"><span>net_20261226.log</span><span class="tree-size">380K</span></li>
+                          <li>
+                            <button type="button" class="tree-file-btn" data-explorer-action="open-xlog">
+                              <span>app_20261226.xlog</span><span class="tree-size">1.4M</span>
+                            </button>
+                          </li>
+                          <li>
+                            <button type="button" class="tree-file-btn" data-explorer-action="open-live">
+                              <span>net_20261226.log</span><span class="tree-size">380K</span>
+                            </button>
+                          </li>
                         </ul>
                       </li>
                       <li>
@@ -460,8 +497,16 @@ at com.example.shop.ui.PayActivity.onClick</pre>
                           <span>databases/</span>
                         </button>
                         <ul class="tree-children" data-tree-group="db">
-                          <li class="tree-file"><span>orders.db</span><span class="tree-size">240K</span></li>
-                          <li class="tree-file"><span>orders.db-wal</span><span class="tree-size">64K</span></li>
+                          <li>
+                            <button type="button" class="tree-file-btn" data-explorer-action="open-sqlite">
+                              <span>orders.db</span><span class="tree-size">240K</span>
+                            </button>
+                          </li>
+                          <li>
+                            <button type="button" class="tree-file-btn" data-explorer-action="open-sqlite">
+                              <span>orders.db-wal</span><span class="tree-size">64K</span>
+                            </button>
+                          </li>
                         </ul>
                       </li>
                       <li>
@@ -470,11 +515,20 @@ at com.example.shop.ui.PayActivity.onClick</pre>
                           <span>shared_prefs/</span>
                         </button>
                         <ul class="tree-children" data-tree-group="prefs" hidden>
-                          <li class="tree-file"><span>user_cfg.xml</span><span class="tree-size">2.1K</span></li>
-                          <li class="tree-file"><span>flags.preferences_pb</span><span class="tree-size">812B</span></li>
+                          <li>
+                            <button type="button" class="tree-file-btn" data-explorer-action="preview-pref" data-pref-name="user_cfg.xml">
+                              <span>user_cfg.xml</span><span class="tree-size">2.1K</span>
+                            </button>
+                          </li>
+                          <li>
+                            <button type="button" class="tree-file-btn" data-explorer-action="preview-pref" data-pref-name="flags.preferences_pb">
+                              <span>flags.preferences_pb</span><span class="tree-size">812B</span>
+                            </button>
+                          </li>
                         </ul>
                       </li>
                     </ul>
+                    <pre id="explorer-pref-preview" class="explorer-preview mono" hidden></pre>
                   </div>
 
                   <!-- SQLite -->
@@ -482,6 +536,11 @@ at com.example.shop.ui.PayActivity.onClick</pre>
                     <div class="inspector-head">
                       <span class="inspector-title mono">orders.db</span>
                       <span class="inspector-chip mono" data-i18n="preview.sqliteSnapshot">只读快照 · 含 -wal</span>
+                    </div>
+                    <div class="sqlite-filters mono" role="group" aria-label="Filter order status">
+                      <button type="button" class="sqlite-filter-chip is-active" data-sqlite-filter="ALL">ALL</button>
+                      <button type="button" class="sqlite-filter-chip" data-sqlite-filter="PAID">PAID</button>
+                      <button type="button" class="sqlite-filter-chip" data-sqlite-filter="TIMEOUT">TIMEOUT</button>
                     </div>
                     <div class="sqlite-table-wrap">
                       <table class="sqlite-table mono">
@@ -492,10 +551,10 @@ at com.example.shop.ui.PayActivity.onClick</pre>
                             <th>amount</th>
                           </tr>
                         </thead>
-                        <tbody>
-                          <tr><td>1042</td><td class="st-ok">PAID</td><td>128.00</td></tr>
-                          <tr><td>1043</td><td class="st-warn">PENDING</td><td>59.50</td></tr>
-                          <tr><td>1044</td><td class="st-err">TIMEOUT</td><td>219.00</td></tr>
+                        <tbody id="demo-sqlite-tbody">
+                          <tr data-status="PAID"><td>1042</td><td class="st-ok">PAID</td><td>128.00</td></tr>
+                          <tr data-status="PENDING"><td>1043</td><td class="st-warn">PENDING</td><td>59.50</td></tr>
+                          <tr data-status="TIMEOUT"><td>1044</td><td class="st-err">TIMEOUT</td><td>219.00</td></tr>
                         </tbody>
                       </table>
                     </div>
@@ -507,18 +566,27 @@ at com.example.shop.ui.PayActivity.onClick</pre>
 
             <!-- Real Desktop Screenshot -->
             <div id="stage-screenshot" role="tabpanel" aria-labelledby="stage-tab-screenshot" class="screenshot-stage" hidden>
-              <picture>
-                <source srcset="assets/screenshot.webp" type="image/webp" />
-                <img
-                  src="assets/screenshot.png"
-                  width="2720"
-                  height="1720"
-                  alt="Logcat Studio showing live Android logs from a connected device"
-                  data-i18n-alt="hero.screenshotAlt"
-                  loading="lazy"
-                  decoding="async"
-                />
-              </picture>
+              <button
+                type="button"
+                id="screenshot-zoom-btn"
+                class="screenshot-zoom-btn"
+                aria-label="Enlarge screenshot"
+                data-i18n-aria-label="preview.zoomHint"
+              >
+                <picture>
+                  <source srcset="assets/screenshot.webp" type="image/webp" />
+                  <img
+                    src="assets/screenshot.png"
+                    width="2720"
+                    height="1720"
+                    alt="Logcat Studio showing live Android logs from a connected device"
+                    data-i18n-alt="hero.screenshotAlt"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </picture>
+                <span class="zoom-badge" data-i18n="preview.zoomHint">点击放大</span>
+              </button>
             </div>
 
             <p class="stage-caption" data-i18n="preview.caption">
@@ -599,13 +667,23 @@ at com.example.shop.ui.PayActivity.onClick</pre>
               <div class="feature-visual mono">
                 <div class="mini-bar">
                   <span class="mini-label">Query</span>
-                  <button
-                    type="button"
-                    class="copy-btn copy-btn-xs"
-                    data-copy-text='(package:mine | package:com.example.pay) level:warn -tag~:^Choreographer$ age:15m'
-                  >
-                    <span data-i18n="common.copy">复制</span>
-                  </button>
+                  <div class="mini-bar-actions">
+                    <button
+                      type="button"
+                      class="try-btn"
+                      data-try-query='(package:mine | package:com.example.pay) level:warn -tag~:^Choreographer$ age:15m'
+                      data-i18n="common.tryIt"
+                    >
+                      试一试
+                    </button>
+                    <button
+                      type="button"
+                      class="copy-btn copy-btn-xs"
+                      data-copy-text='(package:mine | package:com.example.pay) level:warn -tag~:^Choreographer$ age:15m'
+                    >
+                      <span data-i18n="common.copy">复制</span>
+                    </button>
+                  </div>
                 </div>
                 <div class="mini-code">
                   <span class="syn-op">(</span><span class="syn-key">package:</span><span class="syn-alias">mine</span>
@@ -638,6 +716,10 @@ at a.b.e.f(Unknown Source:19)
 
             <article class="feature-card">
               <div class="feature-visual mono">
+                <div class="mini-bar">
+                  <span class="mini-label">JSON &amp; +Δt</span>
+                  <span class="mini-meta">ChunkedDebugTree</span>
+                </div>
                 <div class="mini-json-line">
                   <span class="lvl-muted">14:21:08.120</span>
                   <span class="delta-badge">BASE</span>
@@ -677,6 +759,10 @@ at a.b.e.f(Unknown Source:19)
 
             <article class="feature-card">
               <div class="feature-visual mono">
+                <div class="mini-bar">
+                  <span class="mini-label">Storage &amp; Xlog</span>
+                  <span class="mini-meta">Read-only · Local</span>
+                </div>
                 <div class="mini-file-list">
                   <div><span class="syn-op">.db / .sqlite</span><span class="lvl-muted">Read-only snapshot + -wal</span></div>
                   <div><span class="syn-alias">.xml / .preferences_pb</span><span class="lvl-muted">Force-stop transactional edit</span></div>
@@ -689,11 +775,15 @@ at a.b.e.f(Unknown Source:19)
 
             <article class="feature-card">
               <div class="feature-visual mono">
+                <div class="mini-bar">
+                  <span class="mini-label">Split &amp; Sync</span>
+                  <span class="mini-meta">Timeline</span>
+                </div>
                 <div class="mini-split">
                   <div class="mini-pane"><span class="lvl-i">I</span> Pixel 8 · synced</div>
                   <div class="mini-pane"><span class="lvl-w">W</span> Xiaomi 14 · +4ms</div>
                 </div>
-                <div class="mini-sub mono">Bookmarks (Cmd/Ctrl+B) -> timeline.md</div>
+                <div class="mini-sub mono">Bookmarks (Cmd/Ctrl+B) -&gt; timeline.md</div>
               </div>
               <h3 data-i18n="features.f6Title">递归分屏、时间轴同步与双语体验</h3>
               <p data-i18n="features.f6Desc">横纵无限递归分屏与防循环时间轴对齐，书签抽屉支持备注与导出 Markdown 时间线；支持系统托盘与脱敏诊断包导出。</p>
@@ -1090,7 +1180,64 @@ at a.b.e.f(Unknown Source:19)
           </p>
         </div>
       </section>
+      <!-- 6. FAQ (native <details>, zero JS overhead) -->
+      <section id="faq" class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="section-kicker" data-i18n="faq.kicker">常见问题</p>
+            <h2 data-i18n="faq.title">使用前你可能会关心</h2>
+          </div>
+
+          <div class="faq-list">
+            <details class="faq-item">
+              <summary data-i18n="faq.q1">会和 Android Studio 抢 ADB 5037 端口吗？</summary>
+              <p data-i18n="faq.a1">不会。Logcat Studio 优先复用本机 Android SDK 的 adb，未安装时才回退内置官方精简 platform-tools，默认共享 5037 端口与 Android Studio 和 scrcpy 共存。</p>
+            </details>
+
+            <details class="faq-item">
+              <summary data-i18n="faq.q2">为什么安装包只有约 8–16 MB？</summary>
+              <p data-i18n="faq.a2">应用基于 Tauri v2 与 Rust 构建，复用系统原生 WebView 而不打包完整 Chromium 与 Node 运行时，因此下载体积更小、冷启动更快、常驻内存占用更低。</p>
+            </details>
+
+            <details class="faq-item">
+              <summary data-i18n="faq.q3">日志、mapping.txt 与 Xlog 私钥会上传到云端吗？</summary>
+              <p data-i18n="faq.a3">完全不会。所有日志解析、R8 Retrace、SQLite 快照读取与 Mars Xlog 解密均在本机离线完成，Vault v2 AEAD 加密的私钥也仅保存在本机。</p>
+            </details>
+
+            <details class="faq-item">
+              <summary data-i18n="faq.q4">非 debuggable（Release）应用在文件浏览器里能看到什么？</summary>
+              <p data-i18n="faq.a4">Android 系统安全策略限制 run-as 仅适用于 debuggable 应用或已 root 设备；对于 Release 包，仍可正常浏览 /sdcard 等公共目录、拉取共享日志文件并使用 Logcat、ADB 工具箱与本地拖入检视功能。</p>
+            </details>
+          </div>
+        </div>
+      </section>
     </main>
+
+    <dialog id="screenshot-lightbox" class="lightbox-dialog" aria-label="Desktop screenshot preview">
+      <div class="lightbox-inner">
+        <button
+          type="button"
+          id="lightbox-close"
+          class="lightbox-close"
+          aria-label="Close"
+          data-i18n-aria-label="common.close"
+        >
+          ×
+        </button>
+        <picture>
+          <source srcset="assets/screenshot.webp" type="image/webp" />
+          <img
+            src="assets/screenshot.png"
+            width="2720"
+            height="1720"
+            alt="Logcat Studio showing live Android logs from a connected device"
+            data-i18n-alt="hero.screenshotAlt"
+            loading="lazy"
+            decoding="async"
+          />
+        </picture>
+      </div>
+    </dialog>
 
     <footer class="site-footer">
       <div class="wrap footer-inner">
