@@ -145,7 +145,7 @@ Rust Backend (src-tauri/)
   ├─ stream / parser / query     (VecDeque 增量过滤 · 环形缓冲 · 崩溃/ANR 去重)
   ├─ retrace / xlog / storage    (2 GiB 流式索引 · ECDH+TEA 解密 · SQLite WAL 快照)
   └─ adb / explorer / bugreport  (6 级探测 · ClipBridge DEX · scrcpy 自动探测)
-            │  Tauri IPC (102 commands · 14 events)
+            │  Tauri IPC (104 commands · 14 events)
             ▼
 React 19 UI (src/)
   └─ Virtual Viewport · QueryBar · SplitView · Crash/Bookmarks · Standalone Tool Windows

@@ -4,7 +4,7 @@
 
 ## 批次一（P0 · 工程门禁、分包优化与安全纵深）
 
-- [x] **B1. 补齐前后端静态门禁与归档历史 TODO**：接入 ESLint 9（`typescript-eslint` + `eslint-plugin-react-hooks` 核心规则 + `reportUnusedDisableDirectives`），清理既有 lint 问题，将 `pnpm lint` 与 `cargo fmt --check` 纳入 `pnpm check`，归档旧 `TODO.md`。
+- [x] **B1. 补齐前后端静态门禁与归档历史 TODO**：接入 ESLint 10（`typescript-eslint` + `eslint-plugin-react-hooks` 核心规则 + `reportUnusedDisableDirectives`），清理既有 lint 问题，将 `pnpm lint` 与 `cargo fmt --check` 纳入 `pnpm check`，归档旧 `TODO.md`。
 - [x] **B2. 优化 Vite 共享分包粒度**：在 `vite.config.ts` 显式拆分 `vendor-icons`（`lucide-react`）与 `app-i18n`（`src/i18n.ts`），避免共享依赖被并入 `GlobalTooltip`。
 - [x] **B3. Xlog 私钥 Vault v2 AEAD 静态加密**：`xlog_vault.rs` 落盘升级为 ChaCha20-Poly1305 `v2` 密文信封（非便携模式优先 macOS Keychain / Windows DPAPI，便携模式与 Linux 使用受限权限 `0o600` 密钥文件），兼容旧版 `v1` 明文库读时自动无感升级。
 

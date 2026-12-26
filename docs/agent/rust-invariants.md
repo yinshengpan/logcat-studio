@@ -34,7 +34,7 @@
 - 禁止在 `async fn` 内跨 `.await` 持有 `>= 4 KiB` 的栈数组（如 `[0u8; 16 * 1024]`），一律改为 `vec![0u8; ...]`，多路 `tokio::join!` 必要时使用 `Box::pin`，防范 Windows 1 MB 默认线程栈溢出。
 - 所有 spawned 子进程设置 `.kill_on_drop(true)`，并排空或丢弃 `stderr`（防止管道填满导致死锁）。
 - Windows 内置 `adb.exe` 依赖同目录的 `AdbWinApi.dll` 与 `AdbWinUsbApi.dll`；传递给 Windows API 或 `adb` 前需剥离 `\\?\` 逐字前缀（保留 `\\?\UNC\`）；保留 `adb pull` 的纯 ASCII 临时目录回退逻辑。
-- `AppState::resource_dir` 必须在 `lib.rs` 的 `setup()` 中、窗口 `build()?` **之前**初始化；变更 ADB 路径时统一通过 `state.invalidate_adb_cache().await` 递增 `adb_cache_gen`，防止旧探测结果回写覆盖。
+- `AdbService::resource_dir` 必须在 `lib.rs` 的 `setup()` 中、窗口 `build()?` **之前**初始化；变更 ADB 路径时统一通过 `state.invalidate_adb_cache().await` 递增 `adb_cache_gen`，防止旧探测结果回写覆盖。
 
 ## 5. 查询引擎、序列化契约与精度
 
