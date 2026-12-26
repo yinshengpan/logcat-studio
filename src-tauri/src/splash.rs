@@ -23,9 +23,9 @@ use std::time::{Duration, Instant};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use tauri::Manager;
 
-/// 小屏启动卡最短展示时长（ms），确保启动卡片清晰可见且避免热启动闪屏。
+/// 小屏启动卡最短展示时长（ms），确保启动卡片清晰可见且不拖慢冷启动体感。
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-const MIN_NATIVE_SPLASH_MS: u64 = 3000;
+const MIN_NATIVE_SPLASH_MS: u64 = 900;
 /// 小屏启动卡宽度（pt / 逻辑像素，16:10 宽屏比例）。
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const SPLASH_CARD_WIDTH: f64 = 600.0;
@@ -114,7 +114,8 @@ pub fn attach_main_window_splash(window: &tauri::WebviewWindow, state: &StartupS
         NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
     };
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-    use objc2_foundation::{NSArray, NSData, NSString};
+    use objc2_foundation::{NSArray, NSData, NSNumber, NSString};
+    use objc2_quartz_core::CAGradientLayer;
 
     let Some(mtm) = MainThreadMarker::new() else {
         return;
@@ -226,6 +227,41 @@ pub fn attach_main_window_splash(window: &tauri::WebviewWindow, state: &StartupS
         art_view.setImageScaling(NSImageScaling::ScaleAxesIndependently);
         card.addSubview(&art_view);
     }
+
+    // 左侧深色渐变底衬（与 Windows splash.html .splash-scrim 1:1 对齐，保证文字对比度）
+    let scrim_view = NSView::initWithFrame(NSView::alloc(mtm), card_rect);
+    scrim_view.setWantsLayer(true);
+    let scrim_layer = CAGradientLayer::layer();
+    scrim_layer.setFrame(card_rect);
+    scrim_layer.setStartPoint(CGPoint::new(0.0, 0.5));
+    scrim_layer.setEndPoint(CGPoint::new(1.0, 0.5));
+    let scrim_c0 =
+        NSColor::colorWithSRGBRed_green_blue_alpha(19.0 / 255.0, 22.0 / 255.0, 27.0 / 255.0, 0.55)
+            .CGColor();
+    let scrim_c1 =
+        NSColor::colorWithSRGBRed_green_blue_alpha(19.0 / 255.0, 22.0 / 255.0, 27.0 / 255.0, 0.18)
+            .CGColor();
+    let scrim_c2 =
+        NSColor::colorWithSRGBRed_green_blue_alpha(19.0 / 255.0, 22.0 / 255.0, 27.0 / 255.0, 0.0)
+            .CGColor();
+    let scrim_colors: Retained<NSArray<objc2::runtime::AnyObject>> = unsafe {
+        NSArray::from_slice(&[
+            &*(&*scrim_c0 as *const _ as *const objc2::runtime::AnyObject),
+            &*(&*scrim_c1 as *const _ as *const objc2::runtime::AnyObject),
+            &*(&*scrim_c2 as *const _ as *const objc2::runtime::AnyObject),
+        ])
+    };
+    let loc0 = NSNumber::new_f64(0.0);
+    let loc1 = NSNumber::new_f64(0.42);
+    let loc2 = NSNumber::new_f64(0.64);
+    let scrim_locations = NSArray::from_slice(&[&*loc0, &*loc1, &*loc2]);
+    // SAFETY: `scrim_colors` 的元素均为有效的 `CGColor` 引用，`scrim_locations` 为升序 `NSNumber`。
+    unsafe {
+        scrim_layer.setColors(Some(&scrim_colors));
+    }
+    scrim_layer.setLocations(Some(&scrim_locations));
+    scrim_view.setLayer(Some(&scrim_layer));
+    card.addSubview(&scrim_view);
 
     // 左上真实应用图标（64×64pt，距左/顶 38pt）
     let icon_data = NSData::with_bytes(APP_ICON_PNG);
