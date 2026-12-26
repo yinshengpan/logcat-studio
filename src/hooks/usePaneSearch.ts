@@ -66,10 +66,15 @@ export function resolveFindAnchorPos(
     return { activePos: -1, nextAnchor: null };
   }
   if (anchor !== null) {
-    const exactIdx = hits.indexOf(anchor);
-    if (exactIdx >= 0) return { activePos: exactIdx, nextAnchor: anchor };
-    const nextIdx = hits.findIndex((h) => h >= anchor);
-    const resolved = nextIdx >= 0 ? nextIdx : hits.length - 1;
+    // 命中数组严格升序，二分查找将大命中集（数万行）的锚点定位降至 O(log H)
+    let lo = 0;
+    let hi = hits.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (hits[mid] < anchor) lo = mid + 1;
+      else hi = mid;
+    }
+    const resolved = lo < hits.length ? lo : hits.length - 1;
     return { activePos: resolved, nextAnchor: hits[resolved] };
   }
   const resolved = prevPos < 0 ? 0 : Math.min(prevPos, hits.length - 1);

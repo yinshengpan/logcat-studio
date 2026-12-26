@@ -93,6 +93,20 @@ describe("sanitizeImportedConfig", () => {
     ]);
   });
 
+  it("preserves valid Rust fold regex syntax and rejects lookaround during sanitization", () => {
+    const out = sanitizeImportedConfig({
+      foldRules: [
+        { id: "r1", kind: "regex", pattern: "(?-i)Foo", enabled: true },
+        { id: "r2", kind: "regex", pattern: "(?P<tag>\\w+)", enabled: true },
+        { id: "r3", kind: "regex", pattern: "(?=foo)", enabled: true },
+      ],
+    });
+    expect(out.foldRules).toEqual([
+      { id: "r1", kind: "regex", pattern: "(?-i)Foo", enabled: true },
+      { id: "r2", kind: "regex", pattern: "(?P<tag>\\w+)", enabled: true },
+    ]);
+  });
+
   it("rejects prototype pollution keys in aliases and validates color scheme hex values", () => {
     const polluted = JSON.parse(
       '{"aliases":{"__proto__":["com.evil"],"constructor":["com.evil"],"toString":["com.evil"],"safe":["com.ok"]},"settings":{"darkColors":{"VERBOSE":{"fg":"javascript:alert(1)","badgeBg":"#111","badgeFg":"#fff"},"DEBUG":{"fg":"#222","badgeBg":"#111","badgeFg":"#fff"},"INFO":{"fg":"#333","badgeBg":"#111","badgeFg":"#fff"},"WARN":{"fg":"#444","badgeBg":"#111","badgeFg":"#fff"},"ERROR":{"fg":"#555","badgeBg":"#111","badgeFg":"#fff"},"ASSERT":{"fg":"#666","badgeBg":"#111","badgeFg":"#fff"}}}}'

@@ -393,8 +393,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const hasActiveStream = isLiveDeviceOnline || (isOfflineFile && Boolean(streamKey));
 
   /** 需要在线设备才能使用的工具栏按钮：置灰时在提示中说明原因 */
-  const needOnline = (label: string) =>
-    isLiveDeviceOnline ? label : `${label}${t.requiresOnlineDevice}`;
+  const needOnline = useCallback(
+    (label: string) => (isLiveDeviceOnline ? label : `${label}${t.requiresOnlineDevice}`),
+    [isLiveDeviceOnline, t.requiresOnlineDevice]
+  );
   const clearBtnTooltip =
     settings.clearDeviceOnClear && !isLiveDeviceOnline
       ? withShortcutTooltip(
@@ -1143,7 +1145,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           isLiveDeviceOnline={isLiveDeviceOnline}
           isPaused={pane.isPaused}
           autoScroll={pane.autoScroll}
-          filteredCount={evalRes.filteredCount}
+          hasFilteredLogs={evalRes.filteredCount > 0}
           crashCount={evalRes.crashCount}
           formatting={pane.formatting}
           bottomTab={bottomTab}

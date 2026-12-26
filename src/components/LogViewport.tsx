@@ -667,22 +667,38 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   }, [highlightRules]);
 
   const bookmarkSet = useMemo(() => new Set(bookmarkedIds), [bookmarkedIds]);
+  // 按编译后高亮规则重建 WeakMap 缓存，避免每 110ms 流刷新对已渲染行重复 .toLowerCase()/regex 扫描
+  const highlightCache = useMemo(
+    () => new WeakMap<LogEntry, string | null>(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [compiledHighlightRules]
+  );
 
   const matchHighlightColor = useCallback(
     (entry: LogEntry): string | null => {
       if (entry.entryType !== "log" || compiledHighlightRules.length === 0) return null;
+      if (highlightCache.has(entry)) {
+        return highlightCache.get(entry) ?? null;
+      }
+      let matched: string | null = null;
       for (const r of compiledHighlightRules) {
-        if (r.kind === "tag" && entry.tag.toLowerCase() === r.lower) return r.bgColor;
+        if (r.kind === "tag" && entry.tag.toLowerCase() === r.lower) {
+          matched = r.bgColor;
+          break;
+        }
         if (r.kind === "message_contains" && entry.message.toLowerCase().includes(r.lower)) {
-          return r.bgColor;
+          matched = r.bgColor;
+          break;
         }
         if (r.kind === "regex" && r.regex && (r.regex.test(entry.message) || r.regex.test(entry.tag))) {
-          return r.bgColor;
+          matched = r.bgColor;
+          break;
         }
       }
-      return null;
+      highlightCache.set(entry, matched);
+      return matched;
     },
-    [compiledHighlightRules]
+    [compiledHighlightRules, highlightCache]
   );
 
   // 当选区变化时，向父组件上报当前焦点条目及多选时间差（Δ Time）
@@ -898,9 +914,12 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     showToast(res.status === "opened" ? t.toastOpenedEditor(res.label) : t.toastCopied(res.label));
   };
 
-  /** 渲染日志消息正文：依次处理分片 `{JSON · N片}` / 单行 `{JSON}` 快捷按钮、查找关键词高亮与堆栈源码可点击链接 */
+  /** 渲染日志消息正文：依次处理分片 `{JSON · N片}` / 单行 `{JSON}` 快捷按钮、超长行展示截断保护、查找关键词高亮与堆栈源码可点击链接 */
+  const MAX_VIEWPORT_MSG_CHARS = 16_384;
   const renderMessageContent = (entry: LogEntry, isActiveHit: boolean) => {
     const text = entry.message;
+    const isViewportTruncated = text.length > MAX_VIEWPORT_MSG_CHARS;
+    const displayText = isViewportTruncated ? text.slice(0, MAX_VIEWPORT_MSG_CHARS) : text;
     const chunkHeader = getCachedChunkHeader(entry);
     const chunkStart = chunkHeader ? getCachedChunkJsonStart(entry) : null;
     // 分片行（含 2/N..N/N 中间片）不再回退到单行 JSON 检测，避免误亮碎片子对象按钮
@@ -1001,7 +1020,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
             </button>
           )
         )}
-        {renderParts(text, `e-${entry.id}`)}
+        {renderParts(displayText, `e-${entry.id}`)}
+        {isViewportTruncated && (
+          <span style={{ opacity: 0.65 }}>{` … (+${(text.length - MAX_VIEWPORT_MSG_CHARS).toLocaleString()} chars)`}</span>
+        )}
       </>
     );
   };

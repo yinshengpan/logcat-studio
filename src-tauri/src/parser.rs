@@ -178,20 +178,21 @@ fn resolve_mm_dd_time_with_now(
     Some((ts, nanos))
 }
 
-/// 将小数秒数字字符串（最多取前 9 位）右侧补零对齐到纳秒精度（9 位整数）。
+/// 将小数秒数字字符串（最多取前 9 位）右侧补零对齐到纳秒精度（纯整数运算，零堆分配）。
 fn parse_frac_nanos(frac_s: &str) -> Option<u32> {
-    let mut padded = String::with_capacity(9);
-    for c in frac_s.chars().take(9) {
-        if c.is_ascii_digit() {
-            padded.push(c);
-        } else {
+    let mut val = 0u32;
+    let mut digits = 0usize;
+    for b in frac_s.bytes().take(9) {
+        if !b.is_ascii_digit() {
             return None;
         }
+        val = val * 10 + (b - b'0') as u32;
+        digits += 1;
     }
-    while padded.len() < 9 {
-        padded.push('0');
+    for _ in digits..9 {
+        val *= 10;
     }
-    padded.parse().ok()
+    Some(val)
 }
 
 /// 解析 Unix Epoch 秒数字符串（支持 `sec` 或 `sec.frac` 两种形式）为 `(秒, 纳秒)`。

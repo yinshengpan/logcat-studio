@@ -14,7 +14,7 @@ import {
   ShortcutActionId,
 } from "../types";
 import { isValidAliasName } from "./aliases";
-import { dedupeFoldRules } from "./foldRules";
+import { dedupeFoldRules, validateRustFoldRegex } from "./foldRules";
 import {
   DEFAULT_KEYMAP,
   findShortcutConflict,
@@ -84,11 +84,15 @@ function sanitizeRuleBase(
   if (typeof item.pattern !== "string" || !item.pattern.trim()) return null;
   const pattern = item.pattern.trim();
   if (item.kind === "regex") {
-    try {
-      // 校验正则语法合法性，避免导入非法正则规则导致静默失效
-      new RegExp(pattern);
-    } catch {
-      return null;
+    if (prefix === "fold") {
+      // 折叠规则由后端 Rust regex crate 执行，必须使用与设置页一致的校验避免误删 (?i)/(?P<...>)
+      if (!validateRustFoldRegex(pattern).ok) return null;
+    } else {
+      try {
+        new RegExp(pattern);
+      } catch {
+        return null;
+      }
     }
   }
   return {

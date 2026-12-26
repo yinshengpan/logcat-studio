@@ -69,8 +69,12 @@ export function useWorkspaceTabs({
     (overrideDevice?: string, overrideQuery?: string, overrideTitle?: string) => {
       const tabId = makeId("tab");
       const paneId = makeId("pane");
+      const curPanes = panesRef.current;
+      const curTabs = tabsRef.current;
+      const activeTab = curTabs.find((t) => t.id === activeTabIdRef.current);
+      const refPane = activeTab ? curPanes[activeTab.activePaneId] : activePane;
       const fallbackSerial =
-        activePane?.deviceSerial ||
+        refPane?.deviceSerial ||
         devices.find((d) => !d.isOfflineFile && d.state === "device")?.serial ||
         devices[0]?.serial ||
         "";
@@ -83,23 +87,28 @@ export function useWorkspaceTabs({
         isPaused: false,
         pausedMaxId: null,
         autoScroll: true,
-        formatting: activePane ? { ...activePane.formatting } : { ...STANDARD_FORMATTING },
+        formatting: refPane ? { ...refPane.formatting } : { ...STANDARD_FORMATTING },
         findOpen: false,
         findQuery: "",
         findRegex: false,
         findCaseSensitive: false,
       };
-      setPanes((prev) => ({ ...prev, [paneId]: newPane }));
-      setTabs((prev) => [
-        ...prev,
+      const nextPanes = { ...curPanes, [paneId]: newPane };
+      panesRef.current = nextPanes;
+      setPanes(nextPanes);
+      const nextTabs: LogcatTab[] = [
+        ...curTabs,
         {
           id: tabId,
-          title: overrideTitle || `Logcat ${prev.length + 1}`,
+          title: overrideTitle || `Logcat ${curTabs.length + 1}`,
           customTitle: Boolean(overrideTitle),
           root: { type: "leaf", paneId },
           activePaneId: paneId,
         },
-      ]);
+      ];
+      tabsRef.current = nextTabs;
+      setTabs(nextTabs);
+      activeTabIdRef.current = tabId;
       setActiveTabId(tabId);
     },
     [activePane, devices, defaultNewTabQuery, setActiveTabId, setPanes, setTabs]
@@ -176,13 +185,15 @@ export function useWorkspaceTabs({
         autoScroll: true,
       };
     }
-    setPanes((prev) => ({ ...prev, ...restoredPanes }));
-    setTabs((prev) => {
-      const next = [...prev];
-      const insertAt = Math.max(0, Math.min(entry.index, next.length));
-      next.splice(insertAt, 0, entry.tab);
-      return next;
-    });
+    const nextPanes = { ...panesRef.current, ...restoredPanes };
+    panesRef.current = nextPanes;
+    setPanes(nextPanes);
+    const nextTabs = [...tabsRef.current];
+    const insertAt = Math.max(0, Math.min(entry.index, nextTabs.length));
+    nextTabs.splice(insertAt, 0, entry.tab);
+    tabsRef.current = nextTabs;
+    setTabs(nextTabs);
+    activeTabIdRef.current = entry.tab.id;
     setActiveTabId(entry.tab.id);
     showAppToast(tRef.current.toastTabRestored(entry.tab.title), 2200);
   }, [devices, setPanes, setTabs, setActiveTabId, showAppToast, tRef]);
@@ -190,7 +201,7 @@ export function useWorkspaceTabs({
   /** 沿指定方向拆分目标窗格，复制源窗格配置并将焦点切换至新窗格 */
   const splitPane = useCallback(
     (tabId: string, targetPaneId: string, direction: "horizontal" | "vertical") => {
-      const src = panes[targetPaneId];
+      const src = panesRef.current[targetPaneId];
       if (!src) return;
       const newPaneId = makeId("pane");
       const newPane: PaneState = {
@@ -199,20 +210,22 @@ export function useWorkspaceTabs({
         findOpen: false,
         findQuery: "",
       };
-      setPanes((prev) => ({ ...prev, [newPaneId]: newPane }));
-      setTabs((prev) =>
-        prev.map((t) =>
-          t.id === tabId
-            ? {
-                ...t,
-                root: splitTreeInsert(t.root, targetPaneId, newPaneId, direction),
-                activePaneId: newPaneId,
-              }
-            : t
-        )
+      const nextPanes = { ...panesRef.current, [newPaneId]: newPane };
+      panesRef.current = nextPanes;
+      setPanes(nextPanes);
+      const nextTabs = tabsRef.current.map((t) =>
+        t.id === tabId
+          ? {
+              ...t,
+              root: splitTreeInsert(t.root, targetPaneId, newPaneId, direction),
+              activePaneId: newPaneId,
+            }
+          : t
       );
+      tabsRef.current = nextTabs;
+      setTabs(nextTabs);
     },
-    [panes, setPanes, setTabs]
+    [setPanes, setTabs]
   );
 
   /** 关闭指定分屏窗格，必要时回退焦点至首个剩余窗格，并通知后端释放资源 */
@@ -298,13 +311,13 @@ export function useWorkspaceTabs({
   /** 复制指定标签页（继承首窗格设备与查询条件） */
   const duplicateTab = useCallback(
     (tabId: string) => {
-      const srcTab = tabs.find((t) => t.id === tabId);
+      const srcTab = tabsRef.current.find((t) => t.id === tabId);
       if (!srcTab) return;
-      const srcPane = panes[collectPaneIds(srcTab.root)[0]];
+      const srcPane = panesRef.current[collectPaneIds(srcTab.root)[0]];
       if (!srcPane) return;
       createNewTab(srcPane.deviceSerial, srcPane.query, undefined);
     },
-    [tabs, panes, createNewTab]
+    [createNewTab]
   );
 
   return {

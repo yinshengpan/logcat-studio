@@ -142,26 +142,46 @@ pub async fn sync_pane_query(
             .entries
             .front()
             .is_some_and(|f| cache.matched_ids.front().is_some_and(|&id| id < f.id));
-        let likely_heavy_eval = scan_len >= HEAVY_SCAN_THRESHOLD
-            && (cache.stream_key != stream_key
-                || cache.query_str != query
-                || cache.case_sensitive != case_sensitive
-                || cache.min_entry_id != min_entry_id
-                || cache.max_entry_id != max_entry_id
-                || cache.aliases_version != aliases_ver
-                || (!can_reuse_paused && cache.backfill_version != store.backfill_version)
-                || fold_rules_changed
-                || age_reeval_due
-                || time_anchor_changed
-                || markers_rebuild_due
-                || eviction_pending);
+        let has_fold_rules = match fold_rules.as_deref() {
+            Some(rules) => !rules.is_empty(),
+            None => !cache.compiled_folds.is_empty(),
+        };
+        let needs_full_eval = cache.stream_key != stream_key
+            || cache.query_str != query
+            || cache.case_sensitive != case_sensitive
+            || cache.min_entry_id != min_entry_id
+            || cache.max_entry_id != max_entry_id
+            || cache.aliases_version != aliases_ver
+            || (!can_reuse_paused && cache.backfill_version != store.backfill_version)
+            || cache.compiled.is_none()
+            || fold_rules_changed
+            || age_reeval_due
+            || time_anchor_changed
+            || (has_fold_rules && eviction_pending)
+            || (!has_fold_rules && cache.display_slots.len() != cache.matched_ids.len());
+        let delta_skip = store.entries.front().map_or(0, |f| {
+            cache
+                .last_scanned_id
+                .max(min_entry_id.saturating_sub(1))
+                .saturating_add(1)
+                .saturating_sub(f.id) as usize
+        });
+        let delta_has_crash =
+            !can_reuse_paused && store.entries.iter().skip(delta_skip).any(|e| e.is_crash);
+        let needs_incremental_offload = markers_rebuild_due || eviction_pending || delta_has_crash;
+        let likely_heavy_eval =
+            scan_len >= HEAVY_SCAN_THRESHOLD && (needs_full_eval || needs_incremental_offload);
         let res = if likely_heavy_eval {
-            // 大缓冲全量重算前先做廉价 `Arc` 指针快照（暂停态复用快照时仅采集元信息）并立即释放 `StreamStore` 锁，
-            // 避免阻塞后台实时日志入队（commit_batch）与同流其他分屏读取。
+            // 大缓冲重算脱离 `StreamStore` 锁：稳态增量仅克隆 delta/尾 100/按需崩溃条目，避免 30 Hz 百万级 `Arc` 克隆。
             let eval_snap = if can_reuse_paused {
                 EvalStoreSnapshot::metadata_only(&store)
-            } else {
+            } else if needs_full_eval {
                 EvalStoreSnapshot::from_store(&store)
+            } else {
+                let include_crashes = delta_has_crash
+                    || (eviction_pending
+                        && cache.stats.as_ref().is_some_and(|s| s.has_crash_in_window));
+                EvalStoreSnapshot::from_incremental(&store, cache, min_entry_id, include_crashes)
             };
             drop(store);
             run_cpu_bound(|| {
@@ -697,21 +717,30 @@ pub async fn resolve_entry_indices(
     if entry_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let targets: HashSet<u64> = entry_ids.into_iter().collect();
+    let targets: Vec<u64> = entry_ids
+        .into_iter()
+        .collect::<HashSet<u64>>()
+        .into_iter()
+        .collect();
     let Some(cache_arc) = state.get_pane_cache(&pane_id).await else {
         return Ok(Vec::new());
     };
     let cache = cache_arc.lock().await;
     let mut out = Vec::with_capacity(targets.len());
-    for (idx, slot) in cache.display_slots.iter().enumerate() {
-        if slot.folded_expanded {
-            continue;
-        }
-        if targets.contains(&slot.entry_id) {
-            out.push((slot.entry_id, idx));
-            if out.len() == targets.len() {
+    // `display_slots` 按 `entry_id` 严格非递减有序，使用二分查找将存在已淘汰 ID 时的开销降至 O(K log N)
+    for target_id in targets {
+        let mut idx = cache
+            .display_slots
+            .partition_point(|s| s.entry_id < target_id);
+        while let Some(slot) = cache.display_slots.get(idx) {
+            if slot.entry_id != target_id {
                 break;
             }
+            if !slot.folded_expanded {
+                out.push((target_id, idx));
+                break;
+            }
+            idx += 1;
         }
     }
     Ok(out)

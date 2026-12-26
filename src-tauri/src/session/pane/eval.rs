@@ -207,7 +207,7 @@ fn prepare_eval_snapshot_and_matches(
         cache.time_anchor_date = time_anchor_date;
     }
 
-    // 对含 `age:` 的查询每秒最多执行一次增量重算，避免同一秒内重复全量或重编译查询
+    // 对含 `age:` 的查询每秒最多执行一次增量重算；纯前部过期仅走增量裁剪，0 条过期时不置脏避免全量重建
     let mut age_full_invalidate = false;
     if !needs_full_rebuild
         && cache.last_age_eval_sec != eval_now_sec
@@ -215,18 +215,19 @@ fn prepare_eval_snapshot_and_matches(
         && compiled.has_age_filter
     {
         cache.last_age_eval_sec = eval_now_sec;
-        slots_dirty = true;
         if compiled.has_negated_age {
             // 否定形式的 `-age:` 会随时间推移让原本不匹配的旧日志重新变成匹配，重置游标并通知前端全量清缓存
+            slots_dirty = true;
             cache.matched_ids.clear();
             cache.display_slots.clear();
             cache.last_scanned_id = 0;
             age_full_invalidate = true;
         } else {
+            let bound = compiled.bind_time_anchor(time_anchor_date);
             let prev_ids: Vec<u64> = cache.matched_ids.iter().copied().collect();
             cache.matched_ids.retain(|&id| {
                 source.get_by_id(id).is_some_and(|e| {
-                    compiled.matches_with_anchor(e, aliases, eval_now_sec, time_anchor_date)
+                    bound.matches_with_anchor(e, aliases, eval_now_sec, time_anchor_date)
                 })
             });
             // 检查被移除的 ID 是否严格构成前部连续前缀；若涉及中间移除（如 `tag:Foo | age:30s`），触发全量缓存失效
@@ -241,6 +242,7 @@ fn prepare_eval_snapshot_and_matches(
             if prefix_only {
                 front_evicted_raw += removed;
             } else {
+                slots_dirty = true;
                 age_full_invalidate = true;
             }
         }
@@ -251,6 +253,7 @@ fn prepare_eval_snapshot_and_matches(
     if let Some(ref compiled) = cache.compiled
         && let Some(front_id) = source.front_id()
     {
+        let bound = compiled.bind_time_anchor(time_anchor_date);
         let start_scan_id = cache.last_scanned_id.max(min_entry_id.saturating_sub(1));
         let skip_count = start_scan_id.saturating_add(1).saturating_sub(front_id) as usize;
         source.for_each_from_skip(skip_count, |entry| {
@@ -259,7 +262,7 @@ fn prepare_eval_snapshot_and_matches(
             {
                 return false;
             }
-            if compiled.matches_with_anchor(entry, aliases, eval_now_sec, time_anchor_date) {
+            if bound.matches_with_anchor(entry, aliases, eval_now_sec, time_anchor_date) {
                 cache.matched_ids.push_back(entry.id);
             }
             cache.last_scanned_id = entry.id;
@@ -315,7 +318,7 @@ fn update_display_slots(
     let mut used_incremental_slots = false;
     let mut incremental_tail_start_slot = prev_slots_len;
     let mut fallback_full_slots = false;
-    let mut mutated_expanded_header_idx: Option<usize> = None;
+    let mut mutated_fold_header_idx: Option<usize> = None;
 
     if compiled_folds.is_empty() {
         // 未启用折叠规则时，display_slots 与 matched_ids 保持 1:1 映射，可直接走头部裁剪 + 尾部追加的增量路径
@@ -442,9 +445,8 @@ fn update_display_slots(
                         && hdr.folded_label.as_deref() == Some(label)
                     {
                         hdr.folded_count += 1;
-                        mutated_expanded_header_idx = Some(
-                            mutated_expanded_header_idx.map_or(hdr_idx, |prev| prev.min(hdr_idx)),
-                        );
+                        mutated_fold_header_idx =
+                            Some(mutated_fold_header_idx.map_or(hdr_idx, |prev| prev.min(hdr_idx)));
                         cache.display_slots.push_back(DisplaySlot {
                             entry_id: eid,
                             folded_count: 1,
@@ -460,6 +462,10 @@ fn update_display_slots(
                         && last_slot.folded_label.as_deref() == Some(label)
                     {
                         last_slot.folded_count += 1;
+                        let last_idx = cache.display_slots.len() - 1;
+                        mutated_fold_header_idx = Some(
+                            mutated_fold_header_idx.map_or(last_idx, |prev| prev.min(last_idx)),
+                        );
                         tail_expanded_hdr = None;
                         continue;
                     }
@@ -484,9 +490,8 @@ fn update_display_slots(
                                     && slot.folded_count == members_after
                                 {
                                     cache.display_slots[idx].folded_count += 1;
-                                    mutated_expanded_header_idx = Some(
-                                        mutated_expanded_header_idx
-                                            .map_or(idx, |prev| prev.min(idx)),
+                                    mutated_fold_header_idx = Some(
+                                        mutated_fold_header_idx.map_or(idx, |prev| prev.min(idx)),
                                     );
                                     cache.display_slots.push_back(DisplaySlot {
                                         entry_id: eid,
@@ -615,8 +620,8 @@ fn update_display_slots(
     let new_first_slot_id = cache.display_slots.front().map(|s| s.entry_id);
     let entered_snapshot_changed = prep.entered_snapshot
         && (prev_first_slot_id != new_first_slot_id || prev_slots_len != cache.display_slots.len());
-    // 若增量路径修改了位于末尾 100 行随路窗口之前的已展开折叠组标题计数，前端无法靠 tail_entries 自动覆盖，须全量失效
-    let mutated_header_before_tail = mutated_expanded_header_idx
+    // 若增量路径修改了位于末尾 100 行随路窗口之前的折叠组标题计数（展开态或收起态），前端无法靠 tail_entries 自动覆盖，须全量失效
+    let mutated_header_before_tail = mutated_fold_header_idx
         .is_some_and(|hdr_idx| hdr_idx < cache.display_slots.len().saturating_sub(100));
     let front_evicted = if prep.age_full_invalidate
         || fallback_full_slots

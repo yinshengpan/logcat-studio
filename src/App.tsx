@@ -1079,14 +1079,25 @@ export function App() {
       const startX = e.clientX;
       const startWidth = explorerDockWidth;
       let latestWidth = startWidth;
+      let rafId = 0;
       setIsDraggingExplorerDock(true);
       document.body.classList.add("resizing-explorer-dock");
       const onMove = (ev: MouseEvent) => {
         latestWidth = clampExplorerDockWidth(startWidth + (startX - ev.clientX), window.innerWidth);
-        setExplorerDockWidth(latestWidth);
+        if (rafId === 0) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = 0;
+            setExplorerDockWidth(latestWidth);
+          });
+        }
       };
       const finish = (persist: boolean) => {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
         explorerDragCleanupRef.current = null;
+        setExplorerDockWidth(latestWidth);
         setIsDraggingExplorerDock(false);
         document.body.classList.remove("resizing-explorer-dock");
         window.removeEventListener("mousemove", onMove);

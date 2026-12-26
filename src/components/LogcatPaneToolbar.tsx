@@ -50,7 +50,7 @@ export interface LogcatPaneToolbarProps {
   isLiveDeviceOnline: boolean;
   isPaused: boolean;
   autoScroll: boolean;
-  filteredCount: number;
+  hasFilteredLogs: boolean;
   crashCount: number;
   formatting: FormattingOptions;
   bottomTab: BottomToolTab | null;
@@ -140,7 +140,7 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
     isLiveDeviceOnline,
     isPaused,
     autoScroll,
-    filteredCount,
+    hasFilteredLogs,
     crashCount,
     formatting,
     bottomTab,
@@ -399,7 +399,7 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           className={`icon-btn ${autoScroll ? "active" : ""}`}
           title={autoScroll ? t.scrollToEndAutoOn : t.scrollToEndAutoOff}
           aria-label={autoScroll ? t.scrollToEndAutoOn : t.scrollToEndAutoOff}
-          disabled={!hasActiveStream || filteredCount === 0}
+          disabled={!hasActiveStream || !hasFilteredLogs}
           onClick={onJumpToLatest}
         >
           <ScrollEndIcon />
@@ -833,22 +833,22 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
               <div
                 role="menuitem"
                 tabIndex={-1}
-                aria-disabled={!hasActiveStream || filteredCount === 0}
+                aria-disabled={!hasActiveStream || !hasFilteredLogs}
                 className={`popup-item ${
-                  !hasActiveStream || filteredCount === 0 ? "disabled" : ""
+                  !hasActiveStream || !hasFilteredLogs ? "disabled" : ""
                 }`}
-                onClick={() => hasActiveStream && filteredCount > 0 && onExport("logcat")}
+                onClick={() => hasActiveStream && hasFilteredLogs && onExport("logcat")}
               >
                 {t.exportLogcat}
               </div>
               <div
                 role="menuitem"
                 tabIndex={-1}
-                aria-disabled={!hasActiveStream || filteredCount === 0}
+                aria-disabled={!hasActiveStream || !hasFilteredLogs}
                 className={`popup-item ${
-                  !hasActiveStream || filteredCount === 0 ? "disabled" : ""
+                  !hasActiveStream || !hasFilteredLogs ? "disabled" : ""
                 }`}
-                onClick={() => hasActiveStream && filteredCount > 0 && onExport("txt")}
+                onClick={() => hasActiveStream && hasFilteredLogs && onExport("txt")}
               >
                 {t.exportTxt}
               </div>

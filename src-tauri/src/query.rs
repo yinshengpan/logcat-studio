@@ -846,7 +846,53 @@ fn inspect_expr_flags(expr: &Expr, negated: bool) -> (bool, bool, bool) {
     }
 }
 
+/// 递归克隆并预解析表达式 AST 中所有 `TimeBound::TimeOfDay` 为绝对 Unix 秒时间戳，
+/// 避免大缓冲循环对每条日志重复执行 OS 本地时区转换。
+fn bind_expr_time_anchor(expr: &Expr, anchor_date: Option<chrono::NaiveDate>) -> Expr {
+    match expr {
+        Expr::True => Expr::True,
+        Expr::Not(inner) => Expr::Not(Box::new(bind_expr_time_anchor(inner, anchor_date))),
+        Expr::And(items) => Expr::And(
+            items
+                .iter()
+                .map(|e| bind_expr_time_anchor(e, anchor_date))
+                .collect(),
+        ),
+        Expr::Or(items) => Expr::Or(
+            items
+                .iter()
+                .map(|e| bind_expr_time_anchor(e, anchor_date))
+                .collect(),
+        ),
+        Expr::Atom(Predicate::FromTime { bound }) => Expr::Atom(Predicate::FromTime {
+            bound: TimeBound::Absolute(bound.resolve_sec(anchor_date)),
+        }),
+        Expr::Atom(Predicate::ToTime { bound }) => Expr::Atom(Predicate::ToTime {
+            bound: TimeBound::Absolute(bound.resolve_sec(anchor_date)),
+        }),
+        Expr::Atom(other) => Expr::Atom(other.clone()),
+    }
+}
+
 impl CompiledQuery {
+    /// 将查询中所有纯 `HH:MM:SS` 时间边界一次性绑定为绝对 Unix 秒时间戳（不含时分秒边界时零拷贝借用 `self`）。
+    pub fn bind_time_anchor(
+        &self,
+        anchor_date: Option<chrono::NaiveDate>,
+    ) -> std::borrow::Cow<'_, CompiledQuery> {
+        if !self.has_time_of_day_filter {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        std::borrow::Cow::Owned(CompiledQuery {
+            expr: bind_expr_time_anchor(&self.expr, anchor_date),
+            case_sensitive: self.case_sensitive,
+            name: self.name.clone(),
+            has_age_filter: self.has_age_filter,
+            has_negated_age: self.has_negated_age,
+            has_time_of_day_filter: false,
+        })
+    }
+
     /// 判断单条 `LogEntry` 在给定包名别名表 `aliases` 和当前参考时间戳 `now_sec` 下是否命中查询（不指定日期锚点，供单测使用）。
     #[cfg(test)]
     pub fn matches(&self, entry: &LogEntry, aliases: &PackageAliasMap, now_sec: i64) -> bool {
