@@ -251,7 +251,7 @@ fn set_window_theme(
 }
 
 /// 进程内缓存的绿色便携数据目录探测结果（仅在首次调用时访问磁盘，避免在 Tokio worker / UI 线程重复 stat）。
-#[cfg(not(target_os = "linux"))]
+/// 跨全平台可用：macOS/Windows 用于隔离 WebView 数据目录，全平台（含 Linux）用于定位便携 Xlog 凭据库目录。
 pub(crate) fn cached_portable_data_dir() -> Option<std::path::PathBuf> {
     static CACHED: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     CACHED
