@@ -2,7 +2,7 @@
  * @file 全局设置 - 录屏参数与配置备份恢复分区组件
  */
 import React from "react";
-import { Download, Upload } from "lucide-react";
+import { Download, FileArchive, Upload } from "lucide-react";
 import { AppSettings } from "../../../types";
 import { I18nMessages } from "../../../i18n";
 
@@ -12,6 +12,7 @@ export interface SettingsMediaSectionProps {
   setDraft: React.Dispatch<React.SetStateAction<AppSettings>>;
   onExportConfig?: () => Promise<void> | void;
   onImportConfig?: () => Promise<void> | void;
+  onExportDiagnostics?: () => Promise<void> | void;
 }
 
 export const SettingsMediaSection: React.FC<SettingsMediaSectionProps> = ({
@@ -20,6 +21,7 @@ export const SettingsMediaSection: React.FC<SettingsMediaSectionProps> = ({
   setDraft,
   onExportConfig,
   onImportConfig,
+  onExportDiagnostics,
 }) => (
   <>
     <div className="settings-page-title">{t.settingsNavMedia}</div>
@@ -117,6 +119,30 @@ export const SettingsMediaSection: React.FC<SettingsMediaSectionProps> = ({
                 <span>{t.exportConfigBtn}</span>
               </button>
             )}
+          </div>
+        </div>
+      </>
+    )}
+
+    {/* 脱敏诊断信息包 */}
+    {onExportDiagnostics && (
+      <>
+        <div className="settings-divider-title">{t.diagnosticsBundleLabel}</div>
+        <div className="settings-section-card">
+          <div
+            style={{
+              fontSize: 11.5,
+              color: "var(--text-secondary)",
+              lineHeight: 1.5,
+            }}
+          >
+            {t.diagnosticsBundleDesc}
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button type="button" className="ij-btn" onClick={() => onExportDiagnostics()}>
+              <FileArchive size={13} strokeWidth={1.5} aria-hidden="true" />
+              <span>{t.exportDiagnosticsBtn}</span>
+            </button>
           </div>
         </div>
       </>

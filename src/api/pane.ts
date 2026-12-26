@@ -11,6 +11,7 @@ import type {
   DisplayRow,
   FoldRule,
   QueryEvalResult,
+  TimestampMatchResult,
 } from "../types";
 
 /** 已加载的 R8/ProGuard mapping.txt 统计信息 */
@@ -108,14 +109,14 @@ export function findInPane(params: {
   return invoke<number[]>("find_in_pane", params);
 }
 
-/** 根据目标时间戳在窗格中查找最接近的行索引 */
+/** 根据目标时间戳在窗格中查找最接近的行索引及有符号毫秒偏差 */
 export function findIndexByTimestamp(params: {
   paneId: string;
   streamKey: string;
   targetSec: number;
   targetNanos: number;
-}): Promise<number | null> {
-  return invoke<number | null>("find_index_by_timestamp", params);
+}): Promise<TimestampMatchResult | null> {
+  return invoke<TimestampMatchResult | null>("find_index_by_timestamp", params);
 }
 
 /** 获取指定日志流中出现过的 Tag / 包名 / 进程名自动补全候选 */

@@ -281,6 +281,108 @@
   background: color-mix(in srgb, var(--row-hl-bg) 70%, var(--marker-bookmark) 10%);
 }
 
+/* 标尺/时间轴联动提示浮标、耗时差列与基准行、书签备注 */
+.timeline-sync-badge {
+  position: absolute;
+  top: 8px;
+  right: 18px;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--bg-surface) 92%, var(--accent-soft));
+  border: 1px solid var(--accent-border-soft);
+  box-shadow: var(--shadow-popup);
+  pointer-events: none;
+}
+
+.timeline-sync-badge.warn {
+  color: var(--marker-warn);
+  background: color-mix(in srgb, var(--bg-surface) 92%, var(--warn-soft));
+  border-color: var(--marker-warn);
+}
+
+.log-row.timeline-synced-flash {
+  box-shadow: inset 3px 0 0 var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 75%, transparent);
+}
+
+.log-col-delta {
+  text-align: right;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.log-col-delta.delta-slow-warn {
+  color: var(--marker-warn);
+  font-weight: 600;
+}
+
+.log-col-delta.delta-slow-err {
+  color: var(--marker-error);
+  font-weight: 600;
+}
+
+.delta-base-tag {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.log-row.delta-base-row:not(.selected) {
+  box-shadow: inset 3px 0 0 var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 35%, transparent);
+}
+
+.delta-base-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 10px;
+  font-size: 11px;
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-toolbar));
+  border-bottom: 1px solid var(--accent-border-soft);
+  flex-shrink: 0;
+}
+
+.bookmark-note-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0 1px 28px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.bookmark-note-text {
+  padding: 1px 6px;
+  border-left: 2px solid var(--marker-bookmark);
+  background: var(--bg-surface);
+  border-radius: 0 3px 3px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.bookmark-note-input {
+  flex: 1;
+  min-width: 120px;
+  height: 22px;
+  font-size: 11px;
+  padding: 0 6px;
+}
+
 .log-row.hl-matched:not(.selected):hover {
   background: color-mix(in srgb, var(--row-hl-bg) 65%, var(--bg-hover) 55%);
 }

@@ -46,6 +46,8 @@ interface SettingsModalProps {
   onExportConfig?: () => Promise<void> | void;
   /** 导入完整配置 JSON 备份回调。 */
   onImportConfig?: () => Promise<void> | void;
+  /** 导出脱敏诊断信息包回调。 */
+  onExportDiagnostics?: () => Promise<void> | void;
   /** 当前后端实际探测/生效的 ADB 可执行文件路径（未就绪时为 null）。 */
   adbPathResolved?: string | null;
   /** 当前后端精确上报的 ADB 来源分类（手动指定 / 系统 SDK / 内置 ADB）。 */
@@ -92,6 +94,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   onSaveHighlightRules,
   onExportConfig,
   onImportConfig,
+  onExportDiagnostics,
   adbPathResolved = null,
   adbSourceResolved = null,
   importRevision = 0,
@@ -191,7 +194,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
           label: t.settingsNavMedia,
           icon: Video,
           keywords:
-            "record 录屏 recording resolution bitrate mbps touches backup 备份 restore export 导出 import 导入 json config",
+            "record 录屏 recording resolution bitrate mbps touches backup 备份 restore export 导出 import 导入 json config diagnostics 诊断 排障 bug report 脱敏",
         },
       ] as const,
     [
@@ -441,6 +444,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 setDraft={setDraft}
                 onExportConfig={onExportConfig}
                 onImportConfig={onImportConfig}
+                onExportDiagnostics={onExportDiagnostics}
               />
             )}
           </div>

@@ -1,14 +1,28 @@
 /**
  * @file 底部书签抽屉面板组件（BookmarksDrawer）。
- * 展示当前窗格已添加的书签列表、相邻书签间的时间间隔（Δ）、被当前过滤条件隐藏的数量提示，
- * 并支持一键跳转到目标行、上/下一个循环跳转、移除单条与清空全部书签。
+ * 展示当前窗格已添加的书签列表、相邻书签间的时间间隔（Δ）、书签备注编辑、
+ * 被当前过滤条件隐藏的数量提示，并支持一键跳转、移除/清空以及导出 Markdown / 纯文本排障时间线。
  */
-import React, { useEffect, useMemo, useState } from "react";
-import { BookmarkX, ChevronDown, ChevronUp, LocateFixed, Trash2 } from "lucide-react";
-import { getPaneSlice } from "../api/tauri";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+import {
+  BookmarkX,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  LocateFixed,
+  Pencil,
+  Trash2,
+} from "lucide-react";
+import { getPaneSlice, writeTextFile } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
 import type { LogEntry } from "../types";
-import { formatTimestamp } from "../utils/formatters";
+import {
+  formatBookmarkTimelineMarkdown,
+  formatBookmarkTimelineText,
+  type BookmarkTimelineItem,
+} from "../utils/bookmarkTimeline";
+import { formatDeltaTime, formatTimestamp } from "../utils/formatters";
 
 interface BookmarksDrawerProps {
   /** 国际化文案字典 */
@@ -23,6 +37,16 @@ interface BookmarksDrawerProps {
   bookmarkedIds: number[];
   /** 当前过滤结果中可见书签的行下标列表 */
   bookmarkIndices: number[];
+  /** 各书签条目对应的可选备注文本 */
+  bookmarkNotes?: Record<number, string>;
+  /** 更新单条书签备注回调 */
+  onUpdateNote?: (entryId: number, note: string) => void;
+  /** 当前窗格设备显示名（导出时间线头信息） */
+  deviceLabel?: string;
+  /** 当前窗格过滤表达式（导出时间线头信息） */
+  query?: string;
+  /** 提示反馈回调 */
+  onShowToast?: (msg: string) => void;
   /** 时间戳显示格式 */
   timestampFormat: "datetime" | "time";
   /** 跳转到指定过滤行下标 */
@@ -45,14 +69,6 @@ interface ResolvedBookmarkRow {
 const MAX_FETCH_BOOKMARKS = 200;
 const FETCH_BATCH_SIZE = 16;
 
-function formatDeltaMs(ms: number): string {
-  const abs = Math.abs(ms);
-  const sign = ms < 0 ? "-" : "+";
-  if (abs >= 60_000) return `${sign}${(abs / 1000).toFixed(1)} s`;
-  if (abs >= 1000) return `${sign}${(abs / 1000).toFixed(2)} s`;
-  return `${sign}${Math.round(abs)} ms`;
-}
-
 function entryTimeMs(entry: LogEntry): number {
   return entry.timestampSec * 1000 + entry.timestampNanos / 1_000_000;
 }
@@ -64,6 +80,11 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
   cacheResetKey,
   bookmarkedIds,
   bookmarkIndices,
+  bookmarkNotes = {},
+  onUpdateNote,
+  deviceLabel = "",
+  query = "",
+  onShowToast,
   timestampFormat,
   onJumpToIndex,
   onJumpStep,
@@ -73,6 +94,17 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
 }) => {
   const [rows, setRows] = useState<ResolvedBookmarkRow[]>([]);
   const [loading, setLoading] = useState(false);
+  const [editingEntryId, setEditingEntryId] = useState<number | null>(null);
+  const [editingDraft, setEditingDraft] = useState("");
+  const pickingDialogRef = useRef(false);
+  const mountedRef = useRef(true);
+  const cancelEditRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const hiddenCount = Math.max(0, bookmarkedIds.length - bookmarkIndices.length);
 
@@ -125,11 +157,70 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
   }, [paneId, streamKey, cacheResetKey, bookmarkIndices]);
 
   const rowsWithDelta = useMemo(() => {
+    const firstMs = rows.length > 0 ? entryTimeMs(rows[0].entry) : 0;
     return rows.map((row, i) => {
-      const deltaMs = i > 0 ? entryTimeMs(row.entry) - entryTimeMs(rows[i - 1].entry) : null;
-      return { ...row, deltaMs };
+      const curMs = entryTimeMs(row.entry);
+      const deltaMs = i > 0 ? curMs - entryTimeMs(rows[i - 1].entry) : null;
+      const deltaFromFirstMs = i > 0 ? curMs - firstMs : 0;
+      return { ...row, deltaMs, deltaFromFirstMs };
     });
   }, [rows]);
+
+  const commitNoteEdit = (entryId: number) => {
+    if (cancelEditRef.current) {
+      cancelEditRef.current = false;
+      return;
+    }
+    onUpdateNote?.(entryId, editingDraft.trim());
+    setEditingEntryId(null);
+    setEditingDraft("");
+  };
+
+  const handleExportTimeline = async (format: "md" | "txt") => {
+    if (rowsWithDelta.length === 0 || pickingDialogRef.current) return;
+    pickingDialogRef.current = true;
+    try {
+      const ext = format === "md" ? "md" : "txt";
+      const filePath = await saveDialog({
+        defaultPath: `logcat-timeline-${Date.now()}.${ext}`,
+        filters: [
+          {
+            name: format === "md" ? "Markdown" : "Plain Text",
+            extensions: [ext],
+          },
+        ],
+      });
+      if (!filePath || !mountedRef.current) return;
+      const items: BookmarkTimelineItem[] = rowsWithDelta.map((r) => ({
+        entry: r.entry,
+        note: bookmarkNotes[r.entry.id],
+        deltaFromPrevMs: r.deltaMs,
+        deltaFromFirstMs: r.deltaFromFirstMs,
+      }));
+      const meta = {
+        deviceLabel,
+        query,
+        exportedAt: new Date().toLocaleString(),
+        totalBookmarks: bookmarkedIds.length,
+        hiddenCount,
+        timestampFormat,
+      };
+      const content =
+        format === "md"
+          ? formatBookmarkTimelineMarkdown(items, meta)
+          : formatBookmarkTimelineText(items, meta);
+      await writeTextFile(filePath, content);
+      if (mountedRef.current) {
+        onShowToast?.(t.bookmarkTimelineExported(items.length));
+      }
+    } catch (e) {
+      if (mountedRef.current) {
+        onShowToast?.(t.toastActionFailed(String(e)));
+      }
+    } finally {
+      pickingDialogRef.current = false;
+    }
+  };
 
   return (
     <div className={`crash-drawer ${embedded ? "embedded" : ""}`}>
@@ -151,6 +242,30 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
         </div>
 
         <div className="crash-drawer-actions">
+          <button
+            type="button"
+            className="ij-btn"
+            style={{ height: 22, fontSize: 10.5, padding: "0 6px" }}
+            title={t.exportTimelineMdTip}
+            aria-label={t.exportTimelineMdTip}
+            disabled={rowsWithDelta.length === 0}
+            onClick={() => void handleExportTimeline("md")}
+          >
+            <Download size={11} strokeWidth={1.6} aria-hidden="true" />
+            <span>MD</span>
+          </button>
+          <button
+            type="button"
+            className="ij-btn"
+            style={{ height: 22, fontSize: 10.5, padding: "0 6px" }}
+            title={t.exportTimelineTxtTip}
+            aria-label={t.exportTimelineTxtTip}
+            disabled={rowsWithDelta.length === 0}
+            onClick={() => void handleExportTimeline("txt")}
+          >
+            <Download size={11} strokeWidth={1.6} aria-hidden="true" />
+            <span>TXT</span>
+          </button>
           <button
             type="button"
             className="icon-btn"
@@ -197,81 +312,137 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
         ) : loading && rowsWithDelta.length === 0 ? (
           <div className="crash-drawer-empty">{t.storageLoading}</div>
         ) : (
-          rowsWithDelta.map(({ filteredIndex, entry, deltaMs }) => (
-            <div
-              key={entry.id}
-              role="button"
-              tabIndex={0}
-              className="crash-item"
-              onClick={() => onJumpToIndex(filteredIndex)}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  onJumpToIndex(filteredIndex);
-                }
-              }}
-            >
-              <div className="crash-item-top">
-                <span
-                  className="crash-item-meta mono"
-                  style={{ color: "var(--marker-bookmark)", fontWeight: 600, minWidth: 26 }}
-                >
-                  {entry.level}
-                </span>
-                <span className="crash-item-meta mono">
-                  {formatTimestamp(entry.timestampSec, entry.timestampNanos, timestampFormat)}
-                </span>
-                {deltaMs !== null && (
+          rowsWithDelta.map(({ filteredIndex, entry, deltaMs }) => {
+            const noteText = bookmarkNotes[entry.id] ?? "";
+            const isEditing = editingEntryId === entry.id;
+            return (
+              <div
+                key={entry.id}
+                role="button"
+                tabIndex={0}
+                className="crash-item"
+                onClick={() => onJumpToIndex(filteredIndex)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onJumpToIndex(filteredIndex);
+                  }
+                }}
+              >
+                <div className="crash-item-top">
                   <span
                     className="crash-item-meta mono"
-                    style={{
-                      color: "var(--accent)",
-                      padding: "0 5px",
-                      borderRadius: 3,
-                      background: "var(--accent-soft)",
-                    }}
+                    style={{ color: "var(--marker-bookmark)", fontWeight: 600, minWidth: 26 }}
                   >
-                    Δ {formatDeltaMs(deltaMs)}
+                    {entry.level}
                   </span>
-                )}
-                {entry.tag && (
-                  <span className="crash-item-pkg mono" title={entry.tag}>
-                    {entry.tag}
+                  <span className="crash-item-meta mono">
+                    {formatTimestamp(entry.timestampSec, entry.timestampNanos, timestampFormat)}
                   </span>
-                )}
-                <span className="crash-item-summary mono" title={entry.message}>
-                  {entry.message.split(/\r?\n/)[0]}
-                </span>
-                <div className="crash-item-btns">
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title={t.bookmarkJumpTip}
-                    aria-label={t.bookmarkJumpTip}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onJumpToIndex(filteredIndex);
-                    }}
-                  >
-                    <LocateFixed size={13} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title={t.bookmarkRemoveTip}
-                    aria-label={t.bookmarkRemoveTip}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRemoveBookmark(entry.id);
-                    }}
-                  >
-                    <Trash2 size={13} aria-hidden="true" />
-                  </button>
+                  {deltaMs !== null && (
+                    <span
+                      className="crash-item-meta mono"
+                      style={{
+                        color: "var(--accent)",
+                        padding: "0 5px",
+                        borderRadius: 3,
+                        background: "var(--accent-soft)",
+                      }}
+                    >
+                      Δ {formatDeltaTime(deltaMs)}
+                    </span>
+                  )}
+                  {entry.tag && (
+                    <span className="crash-item-pkg mono" title={entry.tag}>
+                      {entry.tag}
+                    </span>
+                  )}
+                  <span className="crash-item-summary mono" title={entry.message}>
+                    {entry.message.split(/\r?\n/)[0]}
+                  </span>
+                  <div className="crash-item-btns">
+                    {onUpdateNote && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title={t.bookmarkEditNoteTip}
+                        aria-label={t.bookmarkEditNoteTip}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          cancelEditRef.current = false;
+                          setEditingEntryId(entry.id);
+                          setEditingDraft(noteText);
+                        }}
+                      >
+                        <Pencil size={12} aria-hidden="true" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={t.bookmarkJumpTip}
+                      aria-label={t.bookmarkJumpTip}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onJumpToIndex(filteredIndex);
+                      }}
+                    >
+                      <LocateFixed size={13} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={t.bookmarkRemoveTip}
+                      aria-label={t.bookmarkRemoveTip}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveBookmark(entry.id);
+                      }}
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
+
+                {isEditing ? (
+                  <div
+                    className="bookmark-note-row"
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
+                  >
+                    <input
+                      type="text"
+                      autoFocus
+                      className="ij-input bookmark-note-input"
+                      placeholder={t.bookmarkNotePlaceholder}
+                      aria-label={t.bookmarkNotePlaceholder}
+                      value={editingDraft}
+                      onChange={(e) => setEditingDraft(e.target.value)}
+                      onBlur={() => commitNoteEdit(entry.id)}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          commitNoteEdit(entry.id);
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          cancelEditRef.current = true;
+                          setEditingEntryId(null);
+                          setEditingDraft("");
+                        }
+                      }}
+                    />
+                  </div>
+                ) : noteText ? (
+                  <div className="bookmark-note-row">
+                    <span className="bookmark-note-text">{noteText}</span>
+                  </div>
+                ) : null}
               </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
     </div>

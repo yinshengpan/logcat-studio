@@ -71,6 +71,9 @@ export interface LogContextMenuProps {
   onClearViewOnly: () => void;
   onClearDeviceBuffer: () => void;
   onOpenStorageForPackage?: (pkg: string) => void;
+  deltaBaseEntryId?: number | null;
+  onSetDeltaBase?: (entry: LogEntry) => void;
+  onClearDeltaBase?: () => void;
   keymap?: Record<ShortcutActionId, string>;
   onSyncAllToTimestamp?: (sec: number, nanos: number) => void;
   onShowToast: (msg: string) => void;
@@ -103,6 +106,9 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
   onClearViewOnly,
   onClearDeviceBuffer,
   onOpenStorageForPackage,
+  deltaBaseEntryId = null,
+  onSetDeltaBase,
+  onClearDeltaBase,
   keymap = DEFAULT_KEYMAP,
   onSyncAllToTimestamp,
   onShowToast,
@@ -560,6 +566,33 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
           >
             {t.ctxTimeAround}
           </div>
+          {onSetDeltaBase && onClearDeltaBase && (
+            deltaBaseEntryId === entry.id ? (
+              <div
+                role="menuitem"
+                tabIndex={-1}
+                className="popup-item"
+                onClick={() => {
+                  onClearDeltaBase();
+                  closeAndRestoreFocus();
+                }}
+              >
+                {t.ctxClearDeltaBase}
+              </div>
+            ) : (
+              <div
+                role="menuitem"
+                tabIndex={-1}
+                className="popup-item"
+                onClick={() => {
+                  onSetDeltaBase(entry);
+                  closeAndRestoreFocus();
+                }}
+              >
+                {t.ctxSetDeltaBase}
+              </div>
+            )
+          )}
         </>
       )}
 

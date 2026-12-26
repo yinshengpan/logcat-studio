@@ -48,6 +48,7 @@ import { ConfirmModal } from "./modals/ConfirmModal";
 import {
   extractJsonFromChunks,
   findFirstJsonSlice,
+  formatDeltaTime,
   formatJsonSlice,
   type ChunkHeaderInfo,
   type JsonPayloadSlice,
@@ -119,7 +120,12 @@ interface LogViewportProps {
   /** 当前激活的高亮命中项在 `findHitIndices` 中的下标 */
   activeFindHitPos: number;
   /** 外部发起的跳转至指定行请求（通过 `nonce` 区分重复跳转同一行的请求） */
-  scrollToIndexRequest: { index: number; nonce: number; alignEnd?: boolean } | null;
+  scrollToIndexRequest: {
+    index: number;
+    nonce: number;
+    alignEnd?: boolean;
+    isTimelineSync?: boolean;
+  } | null;
   /** 全局包名别名映射（用于右键菜单快速绑定包名到别名） */
   aliases: PackageAliases;
   /** 外部编辑器启动命令模板（点击堆栈源码位置时使用） */
@@ -160,6 +166,12 @@ interface LogViewportProps {
   onToggleBookmark?: (entryId: number) => void;
   /** 一键清空全部书签 */
   onClearBookmarks?: () => void;
+  /** 耗时差（+Δt）计算的自定义基准日志行 */
+  deltaBaseEntry?: { id: number; timestampSec: number; timestampNanos: number } | null;
+  /** 设为耗时基准行回调 */
+  onSetDeltaBase?: (entry: LogEntry) => void;
+  /** 清除耗时基准行回调 */
+  onClearDeltaBase?: () => void;
   /** 选中行变化回调（用于详情检查器与状态栏 Δ Time 测量） */
   onSelectionChange?: (entry: LogEntry | null, info: SelectionInfo | null) => void;
   /** 双击某条日志打开详情检查器 */
@@ -236,6 +248,9 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   bookmarkIndices = [],
   onToggleBookmark,
   onClearBookmarks,
+  deltaBaseEntry = null,
+  onSetDeltaBase,
+  onClearDeltaBase,
   onSelectionChange,
   onOpenDetail,
   adbReady = true,
@@ -269,6 +284,8 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const [syncedFlashIndex, setSyncedFlashIndex] = useState<number | null>(null);
+  const syncedFlashTimerRef = useRef<number | null>(null);
   /** 程序触发跳转滚动后的时间轴广播抑制截止时间戳，防止自身跳转再次反向触发同步循环 */
   const suppressSyncUntilRef = useRef<number>(0);
   /** 程序贴底滚动抑制截止时间：防止动态测高撑大 scrollHeight 触发 scroll 被误判为用户上滚 */
@@ -290,6 +307,9 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     return () => {
       mountedRef.current = false;
       colResizeCleanupRef.current?.();
+      if (syncedFlashTimerRef.current !== null) {
+        window.clearTimeout(syncedFlashTimerRef.current);
+      }
     };
   }, []);
 
@@ -435,6 +455,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     formatting.packageWidth,
     formatting.showTimestamp,
     formatting.timestampFormat,
+    formatting.showDeltaTime,
     formatting.showPid,
     formatting.showTid,
     formatting.showTag,
@@ -502,8 +523,9 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     if (filteredCount === 0 || lastHandledScrollReqRef.current === scrollToIndexRequest) return;
     lastHandledScrollReqRef.current = scrollToIndexRequest;
     const clamped = Math.max(0, Math.min(filteredCount - 1, scrollToIndexRequest.index));
-    // 跳转后 300ms 内抑制时间轴锚点广播，避免多窗格之间产生回弹循环
-    suppressSyncUntilRef.current = Date.now() + 300;
+    // 时间轴联动跳转延长抑制窗口以覆盖动态测高后的二次滚动，防止多窗格回弹循环
+    suppressSyncUntilRef.current =
+      Date.now() + (scrollToIndexRequest.isTimelineSync ? 550 : 300);
     if (scrollToIndexRequest.alignEnd) {
       suppressAutoScrollReengageRef.current = false;
       virtualizer.scrollToIndex(clamped, { align: "end" });
@@ -511,6 +533,26 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       suppressAutoScrollReengageRef.current = true;
       onAutoScrollChange(false);
       virtualizer.scrollToIndex(clamped, { align: "center" });
+    }
+    if (scrollToIndexRequest.isTimelineSync) {
+      const targetRow = getRowRef.current(clamped);
+      const entryMs = targetRow
+        ? targetRow.entry.timestampSec * 1000 + targetRow.entry.timestampNanos / 1_000_000
+        : null;
+      anchorIdxRef.current = clamped;
+      activeIdxRef.current = clamped;
+      anchorTimestampMsRef.current = entryMs;
+      activeTimestampMsRef.current = entryMs;
+      setSelAnchor(clamped);
+      setSelEnd(clamped);
+      setSyncedFlashIndex(clamped);
+      if (syncedFlashTimerRef.current !== null) {
+        window.clearTimeout(syncedFlashTimerRef.current);
+      }
+      syncedFlashTimerRef.current = window.setTimeout(() => {
+        syncedFlashTimerRef.current = null;
+        if (mountedRef.current) setSyncedFlashIndex(null);
+      }, 1600);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scrollToIndexRequest, filteredCount]);
@@ -776,6 +818,9 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       suppressAutoScrollReengageRef.current = true;
       onAutoScrollChange(false);
       virtualizer.scrollToIndex(next, { align: "auto" });
+      if (onTimelineAnchor && nextRow && nextRow.entry.timestampSec > 0 && Date.now() > suppressSyncUntilRef.current) {
+        onTimelineAnchor(nextRow.entry.timestampSec, nextRow.entry.timestampNanos);
+      }
     }
   };
 
@@ -821,7 +866,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         // 取视口中部的日志时间戳作为同步锚点，比首行更贴合用户当前阅读焦点
         const midItem = items[Math.floor(items.length / 2)] || items[0];
         const row = midItem ? getRowRef.current(midItem.index) : undefined;
-        if (row) {
+        if (row && row.entry.timestampSec > 0) {
           lastSyncEmitRef.current = now;
           onTimelineAnchor(row.entry.timestampSec, row.entry.timestampNanos);
         }
@@ -1092,8 +1137,29 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+      {formatting.showDeltaTime && deltaBaseEntry && onClearDeltaBase && (
+        <div className="delta-base-banner">
+          <span className="mono">
+            {t.deltaBaseActive(
+              formatTimestamp(
+                deltaBaseEntry.timestampSec,
+                deltaBaseEntry.timestampNanos,
+                formatting.timestampFormat
+              )
+            )}
+          </span>
+          <button
+            type="button"
+            className="ij-btn"
+            style={{ height: 20, fontSize: 10.5, padding: "0 8px" }}
+            onClick={onClearDeltaBase}
+          >
+            {t.clearDeltaBaseBtn}
+          </button>
+        </div>
+      )}
       {/* 可拖拽调节列宽的吸顶列表头（使用显式 ch 宽度与正文列严格对齐，兼容中文全角表头与任意字号缩放） */}
-      {(formatting.showTag || formatting.showPackage) && (
+      {(formatting.showTag || formatting.showPackage || formatting.showDeltaTime) && (
         <div
           className="log-col-header mono"
           style={{ fontSize }}
@@ -1105,6 +1171,14 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
               style={{ width: `${tsWidthChars}ch` }}
             >
               <span className="log-col-header-text">{t.colTime}</span>
+            </span>
+          )}
+          {formatting.showDeltaTime && (
+            <span
+              className="log-col-header-cell"
+              style={{ width: "10ch", justifyContent: "flex-end" }}
+            >
+              <span className="log-col-header-text">{t.colDeltaTime}</span>
             </span>
           )}
           {formatting.showPid && (
@@ -1439,15 +1513,35 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                   : String(entry.pid).padStart(5, " ");
 
                 const isActiveHit = vItem.index === activeFindIndex;
+                const isSyncedFlash = vItem.index === syncedFlashIndex;
                 const hlColor = !isRowSelected ? matchHighlightColor(entry) : null;
                 const isBookmarked = bookmarkSet.has(entry.id);
+                const isDeltaBase = Boolean(deltaBaseEntry && entry.id === deltaBaseEntry.id);
+                let deltaMsVal: number | null = null;
+                if (formatting.showDeltaTime && entry.timestampSec > 0 && !isDeltaBase) {
+                  const curMs = entry.timestampSec * 1000 + entry.timestampNanos / 1_000_000;
+                  if (deltaBaseEntry && deltaBaseEntry.timestampSec > 0) {
+                    const baseMs =
+                      deltaBaseEntry.timestampSec * 1000 + deltaBaseEntry.timestampNanos / 1_000_000;
+                    deltaMsVal = curMs - baseMs;
+                  } else if (prevEntry && prevEntry.timestampSec > 0) {
+                    const prevMs = prevEntry.timestampSec * 1000 + prevEntry.timestampNanos / 1_000_000;
+                    deltaMsVal = curMs - prevMs;
+                  }
+                }
+                const deltaToneClass =
+                  deltaMsVal !== null && Math.abs(deltaMsVal) >= 5000
+                    ? "delta-slow-err"
+                    : deltaMsVal !== null && Math.abs(deltaMsVal) >= 1000
+                      ? "delta-slow-warn"
+                      : "";
 
                 return (
                   <div
                     key={vItem.key}
                     data-index={vItem.index}
                     ref={virtualizer.measureElement}
-                    className={`log-row ${isRowSelected ? "selected" : ""} ${isBookmarked ? "bookmarked" : ""} ${hlColor ? "hl-matched" : ""}`}
+                    className={`log-row ${isRowSelected ? "selected" : ""} ${isBookmarked ? "bookmarked" : ""} ${hlColor ? "hl-matched" : ""} ${isSyncedFlash ? "timeline-synced-flash" : ""} ${isDeltaBase ? "delta-base-row" : ""}`}
                     style={
                       {
                         position: "absolute",
@@ -1485,7 +1579,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                       if (!window.getSelection()?.toString()) {
                         viewportWrapperRef.current?.focus({ preventScroll: true });
                       }
-                      if (onTimelineAnchor) {
+                      if (onTimelineAnchor && entry.timestampSec > 0) {
                         onTimelineAnchor(entry.timestampSec, entry.timestampNanos);
                       }
                     }}
@@ -1524,6 +1618,21 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                           entry.timestampSec,
                           entry.timestampNanos,
                           formatting.timestampFormat
+                        )}
+                      </span>
+                    )}
+
+                    {formatting.showDeltaTime && (
+                      <span
+                        className={`log-col log-col-delta ${deltaToneClass}`}
+                        style={{ width: "10ch" }}
+                      >
+                        {isDeltaBase ? (
+                          <span className="delta-base-tag">BASE</span>
+                        ) : deltaMsVal !== null ? (
+                          formatDeltaTime(deltaMsVal)
+                        ) : (
+                          "—"
                         )}
                       </span>
                     )}
@@ -1698,6 +1807,9 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           onClearViewOnly={onClearViewOnly}
           onClearDeviceBuffer={onClearDeviceBuffer}
           onOpenStorageForPackage={onOpenStorageForPackage}
+          deltaBaseEntryId={deltaBaseEntry?.id ?? null}
+          onSetDeltaBase={onSetDeltaBase}
+          onClearDeltaBase={onClearDeltaBase}
           keymap={keymap}
           onSyncAllToTimestamp={onSyncAllToTimestamp}
           onShowToast={showToast}

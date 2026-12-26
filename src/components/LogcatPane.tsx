@@ -7,32 +7,24 @@
  * 3. 状态横幅与查找：Cmd+F 页内查找栏、查询语法错误提示、USB 未授权/离线警告、流重连状态提示（`streamStatus`）；
  * 4. 查询同步与事件联动：采用单飞合并（single-flight coalescing）防抖/节流机制调用 `sync_pane_query`，并联动 `LogViewport` 与非模态 `CrashSummaryDrawer` 以及多窗格时间轴同步。
  */
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { formatBackendError } from "../utils/errorMessages";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  adbPullDeviceClipboard,
-  adbPushDeviceClipboard,
-  exportPaneLogs,
   findIndexByTimestamp,
   getAutocompleteSuggestions,
   getForegroundPackage,
   getPaneCrashes,
-  importLogcatFile,
-  launchScrcpy,
   listConnectedDevices,
   openStorageWindow,
   removeOfflineDevice,
   resolveEntryIndices,
-  takeDeviceScreenshot,
   type ScrcpyStatus,
 } from "../api/tauri";
 import { usePaneStreamSync } from "../hooks/usePaneStreamSync";
 import { usePaneRecording } from "../hooks/usePaneRecording";
 import { usePaneSearch } from "../hooks/usePaneSearch";
-import { getModalStackSize } from "../hooks/useFocusTrap";
-import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { Bookmark, BookmarkX, ChevronDown, ChevronUp, ClipboardCopy, ClipboardPaste, Columns2, Crosshair, FileCode2, FileText, Filter, Loader2, MonitorSmartphone, Rows2, Search, SlidersHorizontal, Wifi, X } from "lucide-react";
-import { formatMappingDisplayLabel } from "../utils/mappingHistory";
+import { usePaneMediaActions } from "../hooks/usePaneMediaActions";
+import { formatDeltaTime } from "../utils/formatters";
+import { ChevronDown, ChevronUp, Columns2, Crosshair, Filter, Rows2, SlidersHorizontal, Wifi, X } from "lucide-react";
 import { isRecordableFilterQuery } from "../utils/filterHistory";
 import {
   applyQuickLevelQuery,
@@ -45,7 +37,6 @@ import {
 import {
   AppSettings,
   AutocompleteSuggestions,
-  COMPACT_FORMATTING,
   CrashSummaryItem,
   DeviceInfo,
   FilterHistoryItem,
@@ -58,22 +49,9 @@ import {
   PaneState,
   SelectionInfo,
   ShortcutActionId,
-  STANDARD_FORMATTING,
 } from "../types";
 import { I18nMessages } from "../i18n";
-import {
-  ClearIcon,
-  CrashSummaryIcon,
-  ExportImportIcon,
-  FormattingIcon,
-  PauseIcon,
-  RecordIcon,
-  RestartIcon,
-  ResumeIcon,
-  ScreenshotIcon,
-  ScrollEndIcon,
-  SoftWrapIcon,
-} from "./Icons";
+import { LogcatPaneToolbar } from "./LogcatPaneToolbar";
 import { LogViewport, type LogViewportActions } from "./LogViewport";
 import { QueryBar } from "./QueryBar";
 import { parseTooltipContent } from "./GlobalTooltip";
@@ -291,30 +269,21 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     index: number;
     nonce: number;
     alignEnd?: boolean;
+    isTimelineSync?: boolean;
   } | null>(null);
-  const [showFmtMenu, setShowFmtMenu] = useState(false);
-  const [fmtMenuPos, setFmtMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [timelineSyncNotice, setTimelineSyncNotice] = useState<{
+    deltaMs: number;
+    nonce: number;
+  } | null>(null);
+  const timelineSyncNoticeTimerRef = useRef<number | null>(null);
+  const [deltaBaseEntry, setDeltaBaseEntry] = useState<{
+    id: number;
+    timestampSec: number;
+    timestampNanos: number;
+  } | null>(null);
   const [showIoMenu, setShowIoMenu] = useState(false);
-  const [ioMenuPos, setIoMenuPos] = useState<{ left: number; top: number } | null>(null);
-  const [showMappingMenu, setShowMappingMenu] = useState(false);
-  const [mappingMenuPos, setMappingMenuPos] = useState<{ left: number; top: number } | null>(null);
-  const fmtMenuWrapRef = useRef<HTMLDivElement>(null);
-  const ioMenuWrapRef = useRef<HTMLDivElement>(null);
-  const mappingMenuWrapRef = useRef<HTMLDivElement>(null);
-  const fmtBtnRef = useRef<HTMLButtonElement>(null);
-  const ioBtnRef = useRef<HTMLButtonElement>(null);
-  const mappingBtnRef = useRef<HTMLButtonElement>(null);
-  const fmtMenuRef = useRef<HTMLDivElement>(null);
-  const ioMenuRef = useRef<HTMLDivElement>(null);
-  const mappingMenuRef = useRef<HTMLDivElement>(null);
-  const [isTakingScreenshot, setIsTakingScreenshot] = useState(false);
-  const screenshotSeqRef = useRef(0);
-  const [isLaunchingScrcpy, setIsLaunchingScrcpy] = useState(false);
-  const launchingScrcpyRef = useRef(false);
-  const scrcpySeqRef = useRef(0);
+  const handleCloseIoMenu = useCallback(() => setShowIoMenu(false), []);
   const fgPkgSeqRef = useRef(0);
-  const [clipboardSyncing, setClipboardSyncing] = useState<"pull" | "push" | null>(null);
-  const clipSyncSeqRef = useRef(0);
   const paneMountedRef = useRef(true);
   useEffect(() => {
     paneMountedRef.current = true;
@@ -323,6 +292,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     };
   }, []);
   const [bookmarkedIds, setBookmarkedIds] = useState<number[]>([]);
+  const bookmarkedIdsRef = useRef<number[]>(bookmarkedIds);
+  bookmarkedIdsRef.current = bookmarkedIds;
+  const [bookmarkNotes, setBookmarkNotes] = useState<Record<number, string>>({});
   const [bookmarkIndices, setBookmarkIndices] = useState<number[]>([]);
   const [bookmarkCursor, setBookmarkCursor] = useState(-1);
   const [selectedEntry, setSelectedEntry] = useState<LogEntry | null>(null);
@@ -337,6 +309,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   useEffect(
     () => () => {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      if (timelineSyncNoticeTimerRef.current !== null) {
+        window.clearTimeout(timelineSyncNoticeTimerRef.current);
+      }
     },
     []
   );
@@ -359,22 +334,24 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     selectedDevice && !selectedDevice.isOfflineFile && selectedDevice.state === "device"
   );
 
+  const resetMediaActionsRef = useRef<() => void>(() => {});
   const handleStreamReset = useCallback(() => {
     setExpandedFoldIds([]);
     setBookmarkedIds([]);
+    setBookmarkNotes({});
     setSelectedEntry(null);
     setCrashItems([]);
     setBookmarkIndices([]);
     setBookmarkCursor(-1);
     setScrollToReq(null);
-    clipSyncSeqRef.current += 1;
-    screenshotSeqRef.current += 1;
-    scrcpySeqRef.current += 1;
-    launchingScrcpyRef.current = false;
+    setDeltaBaseEntry(null);
+    setTimelineSyncNotice(null);
+    if (timelineSyncNoticeTimerRef.current !== null) {
+      window.clearTimeout(timelineSyncNoticeTimerRef.current);
+      timelineSyncNoticeTimerRef.current = null;
+    }
     fgPkgSeqRef.current += 1;
-    setClipboardSyncing(null);
-    setIsTakingScreenshot(false);
-    setIsLaunchingScrcpy(false);
+    resetMediaActionsRef.current();
   }, []);
 
   const {
@@ -554,155 +531,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     }
   }, [devices, pane.deviceSerial, onUpdatePane]);
 
-  // 点击外部区域、按 Esc 或 Tab 时自动关闭工具栏的格式化 / 导入导出 / Mapping 菜单并归还焦点
-  useEffect(() => {
-    if (!showFmtMenu && !showIoMenu && !showMappingMenu) return;
-    const onDocDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (showFmtMenu && fmtMenuWrapRef.current && !fmtMenuWrapRef.current.contains(target)) {
-        setShowFmtMenu(false);
-      }
-      if (showIoMenu && ioMenuWrapRef.current && !ioMenuWrapRef.current.contains(target)) {
-        setShowIoMenu(false);
-      }
-      if (
-        showMappingMenu &&
-        mappingMenuWrapRef.current &&
-        !mappingMenuWrapRef.current.contains(target)
-      ) {
-        setShowMappingMenu(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229 || getModalStackSize() > 0) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        const restoreBtn = showFmtMenu
-          ? fmtBtnRef.current
-          : showIoMenu
-          ? ioBtnRef.current
-          : mappingBtnRef.current;
-        setShowFmtMenu(false);
-        setShowIoMenu(false);
-        setShowMappingMenu(false);
-        requestAnimationFrame(() => restoreBtn?.focus({ preventScroll: true }));
-      } else if (e.key === "Tab") {
-        setShowFmtMenu(false);
-        setShowIoMenu(false);
-        setShowMappingMenu(false);
-      }
-    };
-    const closeAllMenus = () => {
-      setShowFmtMenu(false);
-      setShowIoMenu(false);
-      setShowMappingMenu(false);
-    };
-    const onResize = () => closeAllMenus();
-    const toolbarEl = fmtMenuWrapRef.current?.closest(".left-toolbar");
-    const onToolbarScroll = () => closeAllMenus();
-    document.addEventListener("mousedown", onDocDown);
-    window.addEventListener("keydown", onKey, true);
-    window.addEventListener("resize", onResize);
-    toolbarEl?.addEventListener("scroll", onToolbarScroll, { passive: true });
-    return () => {
-      document.removeEventListener("mousedown", onDocDown);
-      window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("resize", onResize);
-      toolbarEl?.removeEventListener("scroll", onToolbarScroll);
-    };
-  }, [showFmtMenu, showIoMenu, showMappingMenu]);
-
-  /** 计算工具栏锚点弹出菜单在视口内的安全初始坐标（统一 3 套工具栏浮层定位）。 */
-  const computeAnchoredPopupPos = (
-    anchor: HTMLElement,
-    menuWidth: number,
-    menuHeight: number,
-    minTop = 0
-  ): { left: number; top: number } => {
-    const rect = anchor.getBoundingClientRect();
-    return {
-      left: Math.min(rect.right + 4, window.innerWidth - menuWidth),
-      top: Math.max(minTop, Math.min(rect.top, window.innerHeight - menuHeight)),
-    };
-  };
-
-  // 菜单初次打开时基于整数 offsetWidth/offsetHeight 夹逼至视口（1px 容差防震荡），且仅聚焦一次
-  const clampToolbarMenuToViewport = (
-    el: HTMLDivElement | null,
-    pos: { left: number; top: number } | null,
-    setPos: React.Dispatch<React.SetStateAction<{ left: number; top: number } | null>>
-  ) => {
-    if (!el || !pos) return;
-    const pad = 8;
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    const nextLeft = Math.round(Math.max(pad, Math.min(pos.left, window.innerWidth - w - pad)));
-    const nextTop = Math.round(Math.max(pad, Math.min(pos.top, window.innerHeight - h - pad)));
-    if (Math.abs(nextLeft - pos.left) > 1 || Math.abs(nextTop - pos.top) > 1) {
-      setPos({ left: nextLeft, top: nextTop });
-    }
-  };
-
-  useLayoutEffect(() => {
-    if (!showFmtMenu) return;
-    clampToolbarMenuToViewport(fmtMenuRef.current, fmtMenuPos, setFmtMenuPos);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showFmtMenu]);
-  useLayoutEffect(() => {
-    if (!showIoMenu) return;
-    clampToolbarMenuToViewport(ioMenuRef.current, ioMenuPos, setIoMenuPos);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showIoMenu]);
-  useLayoutEffect(() => {
-    if (!showMappingMenu) return;
-    clampToolbarMenuToViewport(mappingMenuRef.current, mappingMenuPos, setMappingMenuPos);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showMappingMenu]);
-
-  useEffect(() => {
-    if (showFmtMenu) fmtMenuRef.current?.focus({ preventScroll: true });
-  }, [showFmtMenu]);
-  useEffect(() => {
-    if (showIoMenu) ioMenuRef.current?.focus({ preventScroll: true });
-  }, [showIoMenu]);
-  useEffect(() => {
-    if (showMappingMenu) mappingMenuRef.current?.focus({ preventScroll: true });
-  }, [showMappingMenu]);
-
-  const handleToolbarMenuKeyDown = (
-    e: React.KeyboardEvent<HTMLDivElement>,
-    container: HTMLDivElement | null
-  ) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229 || !container) return;
-    const items = Array.from(
-      container.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')
-    );
-    if (items.length === 0) return;
-    const currentIdx = items.indexOf(document.activeElement as HTMLElement);
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      e.stopPropagation();
-      items[currentIdx < 0 ? 0 : (currentIdx + 1) % items.length].focus({ preventScroll: true });
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      e.stopPropagation();
-      items[currentIdx <= 0 ? items.length - 1 : currentIdx - 1].focus({ preventScroll: true });
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      e.stopPropagation();
-      items[0].focus({ preventScroll: true });
-    } else if (e.key === "End") {
-      e.preventDefault();
-      e.stopPropagation();
-      items[items.length - 1].focus({ preventScroll: true });
-    } else if ((e.key === "Enter" || e.key === " ") && currentIdx >= 0) {
-      e.preventDefault();
-      e.stopPropagation();
-      items[currentIdx].click();
-    }
-  };
-
   // 实时流定时（每 3.5 秒）拉取当前流的 Tag/包名/进程名自动补全候选词；暂停或离线时停止轮询且做浅比较防无效重渲染
   useEffect(() => {
     if (!streamKey) return;
@@ -756,7 +584,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     };
   }, [bottomTab, streamKey, pane.id, cacheResetKey, evalRes.crashCount, evictTick]);
 
-  // 监听来自其他分屏窗格的时间轴同步广播，查找最接近目标时间戳的日志行并滚动居中
+  // 监听来自其他分屏窗格的时间轴同步广播，查找最接近目标时间戳的日志行并滚动居中（带防循环标记与偏差浮标）
   useEffect(() => {
     if (!timelineSyncTarget || !streamKey) return;
     // 跳过自己发出的同步事件，防止自身重复滚动
@@ -768,9 +596,21 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       targetSec: timelineSyncTarget.timestampSec,
       targetNanos: timelineSyncTarget.timestampNanos,
     })
-      .then((idx) => {
-        if (cancelled || idx === null || idx === undefined) return;
-        setScrollToReq({ index: idx, nonce: timelineSyncTarget.nonce });
+      .then((res) => {
+        if (cancelled || !res) return;
+        setScrollToReq({
+          index: res.index,
+          nonce: timelineSyncTarget.nonce,
+          isTimelineSync: true,
+        });
+        setTimelineSyncNotice({ deltaMs: res.deltaMs, nonce: timelineSyncTarget.nonce });
+        if (timelineSyncNoticeTimerRef.current !== null) {
+          window.clearTimeout(timelineSyncNoticeTimerRef.current);
+        }
+        timelineSyncNoticeTimerRef.current = window.setTimeout(() => {
+          timelineSyncNoticeTimerRef.current = null;
+          if (paneMountedRef.current) setTimelineSyncNotice(null);
+        }, 2800);
       })
       .catch(() => {});
     return () => {
@@ -778,252 +618,36 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     };
   }, [timelineSyncTarget, pane.id, streamKey]);
 
-  const isScrcpyRunning = Boolean(
-    isLiveDeviceOnline && pane.deviceSerial && activeScrcpySerials.includes(pane.deviceSerial)
-  );
-
-  /** 启动当前窗格在线设备的 scrcpy 投屏（支持多设备并发、单设备运行中自动防重与跨设备切换竞态保护） */
-  const handleLaunchScrcpy = async () => {
-    if (
-      !isLiveDeviceOnline ||
-      !pane.deviceSerial ||
-      launchingScrcpyRef.current ||
-      isLaunchingScrcpy ||
-      isScrcpyRunning
-    ) {
-      return;
-    }
-    const capturedSerial = pane.deviceSerial;
-    const capturedModel = selectedDevice?.model || capturedSerial;
-    const capturedApi = selectedDevice?.apiLevel ?? null;
-    const seq = ++scrcpySeqRef.current;
-    launchingScrcpyRef.current = true;
-    setIsLaunchingScrcpy(true);
-    try {
-      await launchScrcpy(capturedSerial, capturedModel, capturedApi);
-      if (
-        !paneMountedRef.current ||
-        scrcpySeqRef.current !== seq ||
-        paneRef.current.deviceSerial !== capturedSerial
-      ) {
-        return;
-      }
-      showPaneToast(t.scrcpyLaunchedToast(capturedModel));
-    } catch (e) {
-      if (
-        !paneMountedRef.current ||
-        scrcpySeqRef.current !== seq ||
-        paneRef.current.deviceSerial !== capturedSerial
-      ) {
-        return;
-      }
-      const msg = String(e);
-      showPaneToast(t.scrcpyLaunchFailed(msg));
-      if (msg.toLowerCase().includes("scrcpy not found")) {
-        onRefreshScrcpy?.(true);
-      }
-    } finally {
-      if (scrcpySeqRef.current === seq) {
-        launchingScrcpyRef.current = false;
-        if (paneMountedRef.current) {
-          setIsLaunchingScrcpy(false);
-        }
-      }
-    }
-  };
-
-  /** 抓取当前在线设备屏幕截图并打开预览弹窗（带防连点加载态与跨设备竞态保护） */
-  const handleScreenshot = async () => {
-    if (!isLiveDeviceOnline || !pane.deviceSerial || isTakingScreenshot) return;
-    const capturedSerial = pane.deviceSerial;
-    const capturedModel = selectedDevice?.model || capturedSerial;
-    const seq = ++screenshotSeqRef.current;
-    setIsTakingScreenshot(true);
-    try {
-      const dataUrl = await takeDeviceScreenshot(capturedSerial);
-      if (
-        !paneMountedRef.current ||
-        screenshotSeqRef.current !== seq ||
-        paneRef.current.deviceSerial !== capturedSerial
-      ) {
-        return;
-      }
-      onOpenScreenshot(dataUrl, capturedModel);
-    } catch (e) {
-      if (
-        !paneMountedRef.current ||
-        screenshotSeqRef.current !== seq ||
-        paneRef.current.deviceSerial !== capturedSerial
-      ) {
-        return;
-      }
-      showPaneToast(t.toastActionFailed(`${t.errPrefixScreenshot}: ${e}`));
-    } finally {
-      if (paneMountedRef.current && screenshotSeqRef.current === seq) {
-        setIsTakingScreenshot(false);
-      }
-    }
-  };
-
-  /** 将剪贴板文本压缩为单行短预览（按 Unicode 码点最多 40 字符，避免截断 Emoji 代理对） */
-  const formatClipboardPreview = (text: string): string => {
-    const singleLine = text.replace(/\s+/g, " ").trim();
-    if (!singleLine) return t.clipWhitespaceSummary(text.length);
-    const chars = Array.from(singleLine);
-    return chars.length > 40 ? `${chars.slice(0, 40).join("")}…` : singleLine;
-  };
-
-  /** 从当前在线设备读取剪贴板文本并直接写入电脑系统剪贴板 */
-  const handlePullDeviceClipboard = async () => {
-    if (!isLiveDeviceOnline || !pane.deviceSerial || clipboardSyncing) return;
-    const capturedSerial = pane.deviceSerial;
-    const seq = ++clipSyncSeqRef.current;
-    setClipboardSyncing("pull");
-    try {
-      const text = await adbPullDeviceClipboard(capturedSerial);
-      if (
-        !paneMountedRef.current ||
-        clipSyncSeqRef.current !== seq ||
-        paneRef.current.deviceSerial !== capturedSerial
-      ) {
-        return;
-      }
-      if (!text) {
-        showPaneToast(t.toastClipDeviceEmpty);
-      } else {
-        showPaneToast(t.toastClipPulled(formatClipboardPreview(text)));
-      }
-    } catch (e) {
-      if (
-        !paneMountedRef.current ||
-        clipSyncSeqRef.current !== seq ||
-        paneRef.current.deviceSerial !== capturedSerial
-      ) {
-        return;
-      }
-      showPaneToast(t.toastActionFailed(`${t.errPrefixClipboard}: ${formatBackendError(e, t)}`));
-    } finally {
-      if (paneMountedRef.current && clipSyncSeqRef.current === seq) {
-        setClipboardSyncing(null);
-      }
-    }
-  };
-
-  /** 读取电脑系统剪贴板文本并发送到当前在线设备剪贴板 */
-  const handlePushDeviceClipboard = async () => {
-    if (!isLiveDeviceOnline || !pane.deviceSerial || clipboardSyncing) return;
-    const capturedSerial = pane.deviceSerial;
-    const seq = ++clipSyncSeqRef.current;
-    setClipboardSyncing("push");
-    try {
-      const text = await adbPushDeviceClipboard(capturedSerial);
-      if (
-        !paneMountedRef.current ||
-        clipSyncSeqRef.current !== seq ||
-        paneRef.current.deviceSerial !== capturedSerial
-      ) {
-        return;
-      }
-      if (!text) {
-        showPaneToast(t.toastClipHostEmpty);
-      } else {
-        showPaneToast(t.toastClipPushed(formatClipboardPreview(text)));
-      }
-    } catch (e) {
-      if (
-        !paneMountedRef.current ||
-        clipSyncSeqRef.current !== seq ||
-        paneRef.current.deviceSerial !== capturedSerial
-      ) {
-        return;
-      }
-      showPaneToast(t.toastActionFailed(`${t.errPrefixClipboard}: ${formatBackendError(e, t)}`));
-    } finally {
-      if (paneMountedRef.current && clipSyncSeqRef.current === seq) {
-        setClipboardSyncing(null);
-      }
-    }
-  };
-
-  /** 将当前窗格过滤后的日志导出为 Android Studio `.logcat` 格式或纯文本 `.txt` 文件 */
-  const handleExport = async (format: "logcat" | "txt") => {
-    setShowIoMenu(false);
-    if (!streamKey || pickingDialogRef.current) return;
-    pickingDialogRef.current = true;
-    const ext = format === "logcat" ? "logcat" : "txt";
-    try {
-      let filePath: string | null;
-      try {
-        filePath = await saveDialog({
-          defaultPath: `logcat-${Date.now()}.${ext}`,
-          filters: [
-            {
-              name: format === "logcat" ? "Android Studio Logcat" : "Plain Text",
-              extensions: [ext],
-            },
-          ],
-        });
-      } catch (e) {
-        if (paneMountedRef.current) {
-          showPaneToast(t.toastActionFailed(`${t.errPrefixExport}: ${e}`));
-        }
-        return;
-      }
-      if (!filePath || !paneMountedRef.current) return;
-      try {
-        const count = await exportPaneLogs({
-          paneId: pane.id,
-          streamKey,
-          filePath,
-          format,
-          device: selectedDevice || null,
-        });
-        if (paneMountedRef.current) {
-          showPaneToast(t.toastExportedLines(count));
-        }
-      } catch (e) {
-        if (paneMountedRef.current) {
-          showPaneToast(t.toastActionFailed(`${t.errPrefixExport}: ${e}`));
-        }
-      }
-    } finally {
-      pickingDialogRef.current = false;
-    }
-  };
-
-  /** 导入外部 `.logcat` / `.json` / `.txt` / `.log` 日志文件作为离线设备流并切换当前窗格 */
-  const handleImport = useCallback(async () => {
-    setShowIoMenu(false);
-    if (pickingDialogRef.current) return;
-    pickingDialogRef.current = true;
-    try {
-      let picked: string | string[] | null;
-      try {
-        picked = await openDialog({
-          multiple: false,
-          filters: [{ name: "Logcat Files", extensions: ["logcat", "json", "txt", "log"] }],
-        });
-      } catch (e) {
-        if (paneMountedRef.current) {
-          showPaneToast(t.toastActionFailed(`${t.errPrefixImport}: ${e}`));
-        }
-        return;
-      }
-      if (typeof picked !== "string" || !paneMountedRef.current) return;
-      try {
-        const [devInfo, serial, filterHint] = await importLogcatFile(picked);
-        if (paneMountedRef.current) {
-          onImportedFileDevice(serial, filterHint, devInfo);
-        }
-      } catch (e) {
-        if (paneMountedRef.current) {
-          showPaneToast(t.toastActionFailed(`${t.errPrefixImport}: ${e}`));
-        }
-      }
-    } finally {
-      pickingDialogRef.current = false;
-    }
-  }, [onImportedFileDevice, t, showPaneToast]);
+  const {
+    isTakingScreenshot,
+    isLaunchingScrcpy,
+    isScrcpyRunning,
+    clipboardSyncing,
+    resetMediaActions,
+    handleLaunchScrcpy,
+    handleScreenshot,
+    handlePullDeviceClipboard,
+    handlePushDeviceClipboard,
+    handleExport,
+    handleImport,
+  } = usePaneMediaActions({
+    paneId: pane.id,
+    deviceSerial: pane.deviceSerial,
+    streamKey,
+    selectedDevice,
+    isLiveDeviceOnline,
+    activeScrcpySerials,
+    t,
+    paneRef,
+    paneMountedRef,
+    pickingDialogRef,
+    showPaneToast,
+    onOpenScreenshot,
+    onImportedFileDevice,
+    onRefreshScrcpy,
+    onCloseIoMenu: handleCloseIoMenu,
+  });
+  resetMediaActionsRef.current = resetMediaActions;
 
   const handleChangeQuery = useCallback(
     (q: string) => onUpdatePane({ query: q }),
@@ -1032,6 +656,35 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const handleToggleCaseSensitive = useCallback(
     () => onUpdatePane({ caseSensitive: !paneRef.current.caseSensitive }),
     [onUpdatePane]
+  );
+
+  const mediaActionsRef = useRef({
+    handleScreenshot,
+    handleLaunchScrcpy,
+    handlePullDeviceClipboard,
+    handlePushDeviceClipboard,
+    handleExport,
+  });
+  mediaActionsRef.current = {
+    handleScreenshot,
+    handleLaunchScrcpy,
+    handlePullDeviceClipboard,
+    handlePushDeviceClipboard,
+    handleExport,
+  };
+  const onScreenshotStable = useCallback(() => void mediaActionsRef.current.handleScreenshot(), []);
+  const onLaunchScrcpyStable = useCallback(() => void mediaActionsRef.current.handleLaunchScrcpy(), []);
+  const onPullClipboardStable = useCallback(
+    () => void mediaActionsRef.current.handlePullDeviceClipboard(),
+    []
+  );
+  const onPushClipboardStable = useCallback(
+    () => void mediaActionsRef.current.handlePushDeviceClipboard(),
+    []
+  );
+  const onExportStable = useCallback(
+    (fmt: "logcat" | "txt") => void mediaActionsRef.current.handleExport(fmt),
+    []
   );
 
   const handleViewportAutoScrollChange = useCallback(
@@ -1113,18 +766,77 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     }
   };
 
-  /** 切换当前窗格某条日志的书签状态 */
+  /** 切换当前窗格某条日志的书签状态（平级更新列表与备注，保持 React 19 StrictMode updater 纯净） */
   const handleToggleBookmark = useCallback((entryId: number) => {
-    setBookmarkedIds((prev) =>
-      prev.includes(entryId) ? prev.filter((id) => id !== entryId) : [...prev, entryId].sort((a, b) => a - b)
-    );
+    const exists = bookmarkedIdsRef.current.includes(entryId);
+    if (exists) {
+      setBookmarkedIds((prev) => prev.filter((id) => id !== entryId));
+      setBookmarkNotes((notes) => {
+        if (!(entryId in notes)) return notes;
+        const copy = { ...notes };
+        delete copy[entryId];
+        return copy;
+      });
+    } else {
+      setBookmarkedIds((prev) =>
+        prev.includes(entryId) ? prev : [...prev, entryId].sort((a, b) => a - b)
+      );
+    }
+  }, []);
+
+  // 用户手动关闭 +Δt 列时自动清除残留的基准行横幅
+  useEffect(() => {
+    if (!pane.formatting.showDeltaTime && deltaBaseEntry !== null) {
+      setDeltaBaseEntry(null);
+    }
+  }, [pane.formatting.showDeltaTime, deltaBaseEntry]);
+
+  /** 更新单条书签备注（空字符串自动删除键） */
+  const handleUpdateBookmarkNote = useCallback((entryId: number, note: string) => {
+    const trimmed = note.trim();
+    setBookmarkNotes((prev) => {
+      if (!trimmed) {
+        if (!(entryId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[entryId];
+        return copy;
+      }
+      if (prev[entryId] === trimmed) return prev;
+      return { ...prev, [entryId]: trimmed };
+    });
   }, []);
 
   /** 一键清空当前窗格全部书签 */
   const handleClearBookmarks = useCallback(() => {
     setBookmarkedIds([]);
+    setBookmarkNotes({});
     setBookmarkIndices([]);
     setBookmarkCursor(-1);
+  }, []);
+
+  /** 设置行级耗时差（+Δt）基准行并自动展开 +Δt 列 */
+  const handleSetDeltaBase = useCallback(
+    (entry: LogEntry) => {
+      setDeltaBaseEntry({
+        id: entry.id,
+        timestampSec: entry.timestampSec,
+        timestampNanos: entry.timestampNanos,
+      });
+      if (!paneRef.current.formatting.showDeltaTime) {
+        onUpdatePane({
+          formatting: {
+            ...paneRef.current.formatting,
+            showDeltaTime: true,
+            preset: "custom",
+          },
+        });
+      }
+    },
+    [onUpdatePane]
+  );
+
+  const handleClearDeltaBase = useCallback(() => {
+    setDeltaBaseEntry(null);
   }, []);
 
   // 仅在书签集合、过滤条件/流或发生淘汰（节流 evictTick）时重算书签下标，尾部追加不改变已有下标
@@ -1195,10 +907,27 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     applyAndRecordQuery(togglePackageAliasQuery(pane.query, aliasKey));
   };
 
-  const setFormatting = (fmt: FormattingOptions) => {
-    onUpdatePane({ formatting: fmt });
-    setShowFmtMenu(false);
-  };
+  const handleToggleFind = useCallback(() => {
+    const nextOpen = !paneRef.current.findOpen;
+    onUpdatePane({ findOpen: nextOpen });
+    if (nextOpen) {
+      requestAnimationFrame(() => findInputRef.current?.focus());
+    }
+  }, [onUpdatePane, findInputRef]);
+
+  const handleClearDefault = useCallback(() => {
+    void handleClear();
+  }, [handleClear]);
+
+  const handleUpdateFormatting = useCallback(
+    (next: FormattingOptions) => onUpdatePane({ formatting: next }),
+    [onUpdatePane]
+  );
+
+  const handleToggleBottomTab = useCallback(
+    (tab: BottomToolTab) => setBottomTab((cur) => (cur === tab ? null : tab)),
+    []
+  );
 
   return (
     <div
@@ -1396,554 +1125,62 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
       {/* 窗格主体：左侧垂直操作工具栏 + 右侧查找栏/状态横幅/日志视口/崩溃抽屉 */}
       <div className="pane-body">
-        <div className="left-toolbar">
-          <button
-            type="button"
-            className={`icon-btn ${pane.findOpen ? "active" : ""}`}
-            title={findBtnTooltip}
-            aria-label={findBtnTooltip}
-            aria-pressed={pane.findOpen}
-            disabled={!hasActiveStream}
-            onClick={() => {
-              const nextOpen = !pane.findOpen;
-              onUpdatePane({ findOpen: nextOpen });
-              if (nextOpen) {
-                requestAnimationFrame(() => findInputRef.current?.focus());
-              }
-            }}
-          >
-            <Search size={14} strokeWidth={1.5} aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={clearBtnTooltip}
-            aria-label={clearBtnTooltip}
-            disabled={!hasActiveStream || (settings.clearDeviceOnClear && !isLiveDeviceOnline)}
-            onClick={() => void handleClear()}
-          >
-            <ClearIcon />
-          </button>
-
-          <button
-            type="button"
-            className={`icon-btn ${pane.isPaused ? "active" : ""}`}
-            title={needOnline(pane.isPaused ? t.resumeLogcat : t.pauseLogcat)}
-            aria-label={needOnline(pane.isPaused ? t.resumeLogcat : t.pauseLogcat)}
-            disabled={!isLiveDeviceOnline}
-            onClick={handleTogglePause}
-          >
-            {pane.isPaused ? <ResumeIcon /> : <PauseIcon />}
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={needOnline(t.restartLogcat)}
-            aria-label={needOnline(t.restartLogcat)}
-            disabled={!isLiveDeviceOnline}
-            onClick={handleRestart}
-          >
-            <RestartIcon />
-          </button>
-
-          <button
-            type="button"
-            className={`icon-btn ${pane.autoScroll ? "active" : ""}`}
-            title={pane.autoScroll ? t.scrollToEndAutoOn : t.scrollToEndAutoOff}
-            aria-label={pane.autoScroll ? t.scrollToEndAutoOn : t.scrollToEndAutoOff}
-            disabled={!hasActiveStream || evalRes.filteredCount === 0}
-            onClick={handleJumpToLatest}
-          >
-            <ScrollEndIcon />
-          </button>
-
-          <div className="toolbar-sep" />
-
-          <button
-            type="button"
-            className={`icon-btn ${pane.formatting.softWrap ? "active" : ""}`}
-            title={t.softWrap}
-            aria-label={t.softWrap}
-            onClick={() =>
-              onUpdatePane({
-                formatting: {
-                  ...pane.formatting,
-                  softWrap: !pane.formatting.softWrap,
-                },
-              })
-            }
-          >
-            <SoftWrapIcon />
-          </button>
-
-          <div ref={fmtMenuWrapRef} style={{ position: "relative" }}>
-            <button
-              ref={fmtBtnRef}
-              type="button"
-              className={`icon-btn ${showFmtMenu ? "active" : ""}`}
-              title={t.formattingOptions}
-              aria-label={t.formattingOptions}
-              aria-haspopup="menu"
-              aria-expanded={showFmtMenu}
-              onClick={(e) => {
-                setFmtMenuPos(computeAnchoredPopupPos(e.currentTarget, 220, 130));
-                setShowFmtMenu((v) => !v);
-                setShowIoMenu(false);
-                setShowMappingMenu(false);
-              }}
-            >
-              <FormattingIcon />
-            </button>
-            {showFmtMenu && fmtMenuPos && (
-              <div
-                ref={fmtMenuRef}
-                role="menu"
-                tabIndex={-1}
-                aria-label={t.formattingOptions}
-                className="popup-menu"
-                style={{ position: "fixed", left: fmtMenuPos.left, top: fmtMenuPos.top, width: 210 }}
-                onKeyDown={(e) => handleToolbarMenuKeyDown(e, fmtMenuRef.current)}
-              >
-                <div
-                  role="menuitem"
-                  tabIndex={-1}
-                  className="popup-item"
-                  onClick={() =>
-                    setFormatting({
-                      ...STANDARD_FORMATTING,
-                      softWrap: pane.formatting.softWrap,
-                    })
-                  }
-                >
-                  <span>{t.standardView}</span>
-                  {pane.formatting.preset === "standard" && <span aria-hidden="true">✓</span>}
-                </div>
-                <div
-                  role="menuitem"
-                  tabIndex={-1}
-                  className="popup-item"
-                  onClick={() =>
-                    setFormatting({
-                      ...COMPACT_FORMATTING,
-                      softWrap: pane.formatting.softWrap,
-                    })
-                  }
-                >
-                  <span>{t.compactView}</span>
-                  {pane.formatting.preset === "compact" && <span aria-hidden="true">✓</span>}
-                </div>
-                <div role="separator" className="popup-divider" />
-                <div
-                  role="menuitem"
-                  tabIndex={-1}
-                  className="popup-item"
-                  onClick={() => {
-                    setShowFmtMenu(false);
-                    onOpenModifyViews();
-                  }}
-                >
-                  <span>{t.modifyViews}</span>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="toolbar-sep" />
-
-          <button
-            type="button"
-            className={`icon-btn ${bottomTab === "crash" ? "active" : ""}`}
-            style={{ position: "relative" }}
-            title={t.crashSummaryBtn}
-            aria-label={t.crashSummaryBtn}
-            disabled={!hasActiveStream}
-            onClick={() => setBottomTab((cur) => (cur === "crash" ? null : "crash"))}
-          >
-            <CrashSummaryIcon />
-            {evalRes.crashCount > 0 && (
-              <span className="toolbar-badge">
-                {evalRes.crashCount > 99 ? "99+" : evalRes.crashCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            className={`icon-btn ${bottomTab === "detail" ? "active" : ""}`}
-            title={t.detailInspectorBtn}
-            aria-label={t.detailInspectorBtn}
-            onClick={() => setBottomTab((cur) => (cur === "detail" ? null : "detail"))}
-          >
-            <FileText size={14} strokeWidth={1.5} aria-hidden="true" />
-          </button>
-
-          {onChangeMappingPath && (
-            <div ref={mappingMenuWrapRef} style={{ position: "relative" }}>
-              <button
-                ref={mappingBtnRef}
-                type="button"
-                className={`icon-btn ${showMappingMenu || mappingInfo ? "active" : ""}`}
-                style={{ position: "relative" }}
-                title={
-                  mappingInfo
-                    ? `${t.mappingToolbarBtn} — ${formatMappingDisplayLabel(settings.mappingPath).fileName || settings.mappingPath}`
-                    : t.mappingToolbarBtn
-                }
-                aria-label={t.mappingToolbarBtn}
-                aria-haspopup="menu"
-                aria-expanded={showMappingMenu}
-                onClick={(e) => {
-                  setMappingMenuPos(computeAnchoredPopupPos(e.currentTarget, 300, 320, 8));
-                  setShowMappingMenu((v) => !v);
-                  setShowFmtMenu(false);
-                  setShowIoMenu(false);
-                }}
-              >
-                <FileCode2 size={14} strokeWidth={1.5} aria-hidden="true" />
-                {mappingInfo && <span className="toolbar-dot-ok" aria-hidden="true" />}
-              </button>
-              {showMappingMenu && mappingMenuPos && (
-                <div
-                  ref={mappingMenuRef}
-                  role="menu"
-                  tabIndex={-1}
-                  aria-label={t.mappingToolbarBtn}
-                  className="popup-menu"
-                  style={{
-                    position: "fixed",
-                    left: mappingMenuPos.left,
-                    top: mappingMenuPos.top,
-                    width: 290,
-                  }}
-                  onKeyDown={(e) => handleToolbarMenuKeyDown(e, mappingMenuRef.current)}
-                >
-                  <div className="mapping-menu-header">
-                    <span className="mapping-menu-title" title={settings.mappingPath || undefined}>
-                      {settings.mappingPath
-                        ? formatMappingDisplayLabel(settings.mappingPath).fileName ||
-                          settings.mappingPath
-                        : t.mappingToolbarBtn}
-                    </span>
-                    <span className="mapping-menu-meta">
-                      {mappingInfo
-                        ? t.mappingMenuLoaded(mappingInfo.classes, mappingInfo.methods)
-                        : t.mappingMenuEmpty}
-                    </span>
-                  </div>
-                  <div role="separator" className="popup-divider" />
-                  <div
-                    role="menuitem"
-                    tabIndex={-1}
-                    className="popup-item"
-                    onClick={async () => {
-                      setShowMappingMenu(false);
-                      if (pickingDialogRef.current) return;
-                      pickingDialogRef.current = true;
-                      try {
-                        const picked = await openDialog({
-                          multiple: false,
-                          title: t.selectMappingDialogTitle,
-                          filters: [{ name: "Mapping", extensions: ["txt", "map"] }],
-                        });
-                        if (typeof picked === "string" && paneMountedRef.current) {
-                          onChangeMappingPath(picked);
-                        }
-                      } catch (e) {
-                        if (paneMountedRef.current) {
-                          showPaneToast(t.toastActionFailed(String(e)));
-                        }
-                      } finally {
-                        pickingDialogRef.current = false;
-                      }
-                    }}
-                  >
-                    {t.mappingMenuSelect}
-                  </div>
-                  {settings.mappingPath && (
-                    <>
-                      {onReloadMapping && (
-                        <div
-                          role="menuitem"
-                          tabIndex={-1}
-                          className="popup-item"
-                          onClick={() => {
-                            setShowMappingMenu(false);
-                            onReloadMapping();
-                          }}
-                        >
-                          {t.mappingMenuReload}
-                        </div>
-                      )}
-                      <div
-                        role="menuitem"
-                        tabIndex={-1}
-                        className="popup-item danger"
-                        onClick={() => {
-                          setShowMappingMenu(false);
-                          onChangeMappingPath("");
-                        }}
-                      >
-                        {t.mappingMenuClear}
-                      </div>
-                    </>
-                  )}
-                  {recentMappings.length > 0 && (
-                    <>
-                      <div role="separator" className="popup-divider" />
-                      <div className="mapping-menu-section-label">{t.mappingMenuRecent}</div>
-                      {recentMappings.map((p) => {
-                        const { fileName, parentDir } = formatMappingDisplayLabel(p);
-                        const isActive = p === settings.mappingPath;
-                        return (
-                          <div
-                            key={p}
-                            role="menuitem"
-                            tabIndex={-1}
-                            className="popup-item"
-                            title={p}
-                            onClick={() => {
-                              setShowMappingMenu(false);
-                              onChangeMappingPath(p);
-                            }}
-                          >
-                            <span className="mapping-menu-item-main">
-                              <span
-                                className="mono"
-                                style={{
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                {fileName}
-                              </span>
-                              {parentDir && <span className="mapping-menu-parent">{parentDir}</span>}
-                            </span>
-                            {isActive && <span aria-hidden="true">✓</span>}
-                          </div>
-                        );
-                      })}
-                      {onClearRecentMappings && (
-                        <>
-                          <div role="separator" className="popup-divider" />
-                          <div
-                            role="menuitem"
-                            tabIndex={-1}
-                            className="popup-item"
-                            onClick={() => {
-                              setShowMappingMenu(false);
-                              onClearRecentMappings();
-                            }}
-                          >
-                            {t.mappingMenuClearRecent}
-                          </div>
-                        </>
-                      )}
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {(() => {
-            const hasHidden =
-              bookmarkedIds.length > 0 && bookmarkIndices.length < bookmarkedIds.length;
-            const tip = hasHidden
-              ? t.bookmarkBtnHiddenTip(bookmarkIndices.length, bookmarkedIds.length)
-              : t.bookmarksTabTitle;
-            const badgeText = hasHidden
-              ? `${bookmarkIndices.length}/${bookmarkedIds.length}`
-              : bookmarkedIds.length > 99
-                ? "99+"
-                : String(bookmarkedIds.length);
-            return (
-              <button
-                type="button"
-                className={`icon-btn ${bottomTab === "bookmarks" ? "active" : ""}`}
-                style={{ position: "relative" }}
-                title={tip}
-                aria-label={tip}
-                onClick={() =>
-                  setBottomTab((cur) => (cur === "bookmarks" ? null : "bookmarks"))
-                }
-              >
-                <Bookmark size={14} strokeWidth={1.5} aria-hidden="true" />
-                {bookmarkedIds.length > 0 && (
-                  <span
-                    className="toolbar-badge"
-                    style={{
-                      background: hasHidden ? "var(--marker-warn)" : "var(--marker-bookmark)",
-                    }}
-                  >
-                    {badgeText}
-                  </span>
-                )}
-              </button>
-            );
-          })()}
-
-          {bookmarkedIds.length > 0 && (
-            <button
-              type="button"
-              className="icon-btn"
-              title={t.clearBookmarksTip}
-              aria-label={t.clearBookmarksTip}
-              onClick={handleClearBookmarks}
-            >
-              <BookmarkX size={14} strokeWidth={1.5} aria-hidden="true" />
-            </button>
-          )}
-
-          <div className="toolbar-sep" />
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={isTakingScreenshot ? t.takingScreenshot : needOnline(t.takeScreenshot)}
-            aria-label={isTakingScreenshot ? t.takingScreenshot : needOnline(t.takeScreenshot)}
-            disabled={!isLiveDeviceOnline || isTakingScreenshot}
-            onClick={handleScreenshot}
-          >
-            {isTakingScreenshot ? (
-              <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
-            ) : (
-              <ScreenshotIcon />
-            )}
-          </button>
-
-          <button
-            type="button"
-            className={`icon-btn ${isRecording ? "active" : ""}`}
-            title={isRecording ? t.stopRecordScreen : needOnline(t.recordScreen)}
-            aria-label={isRecording ? `${t.stopRecordScreen} (${formattedRecordTimer})` : needOnline(t.recordScreen)}
-            disabled={(!isLiveDeviceOnline && !isRecording) || isStartingRecord || isStoppingRecord}
-            onClick={handleToggleRecord}
-          >
-            <RecordIcon recording={isRecording} />
-          </button>
-
-          {scrcpyStatus?.path && (() => {
-            const devModel = selectedDevice?.model || pane.deviceSerial;
-            const scrcpyTitle = isLaunchingScrcpy
-              ? t.scrcpyLaunching
-              : isScrcpyRunning
-                ? t.scrcpyRunningTip(devModel)
-                : !isLiveDeviceOnline
-                  ? needOnline(t.scrcpyBtnTitle)
-                  : t.scrcpyBtnTitleWithDevice(devModel, scrcpyStatus.version ?? "");
-            return (
-              <button
-                type="button"
-                className={`icon-btn ${isScrcpyRunning ? "active" : ""}`}
-                title={scrcpyTitle}
-                aria-label={scrcpyTitle}
-                disabled={!isLiveDeviceOnline || isLaunchingScrcpy || isScrcpyRunning}
-                onClick={() => void handleLaunchScrcpy()}
-              >
-                {isLaunchingScrcpy ? (
-                  <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
-                ) : (
-                  <MonitorSmartphone size={14} strokeWidth={1.5} aria-hidden="true" />
-                )}
-              </button>
-            );
-          })()}
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={clipboardSyncing === "pull" ? t.syncingClipboard : needOnline(t.pullDeviceClipboard)}
-            aria-label={clipboardSyncing === "pull" ? t.syncingClipboard : needOnline(t.pullDeviceClipboard)}
-            disabled={!isLiveDeviceOnline || clipboardSyncing !== null}
-            onClick={() => void handlePullDeviceClipboard()}
-          >
-            {clipboardSyncing === "pull" ? (
-              <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
-            ) : (
-              <ClipboardCopy size={14} strokeWidth={1.5} aria-hidden="true" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={clipboardSyncing === "push" ? t.syncingClipboard : needOnline(t.pushDeviceClipboard)}
-            aria-label={clipboardSyncing === "push" ? t.syncingClipboard : needOnline(t.pushDeviceClipboard)}
-            disabled={!isLiveDeviceOnline || clipboardSyncing !== null}
-            onClick={() => void handlePushDeviceClipboard()}
-          >
-            {clipboardSyncing === "push" ? (
-              <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
-            ) : (
-              <ClipboardPaste size={14} strokeWidth={1.5} aria-hidden="true" />
-            )}
-          </button>
-
-          <div ref={ioMenuWrapRef} style={{ position: "relative" }}>
-            <button
-              ref={ioBtnRef}
-              type="button"
-              className={`icon-btn ${showIoMenu ? "active" : ""}`}
-              title={t.exportImport}
-              aria-label={t.exportImport}
-              aria-haspopup="menu"
-              aria-expanded={showIoMenu}
-              onClick={(e) => {
-                setIoMenuPos(computeAnchoredPopupPos(e.currentTarget, 250, 140));
-                setShowIoMenu((v) => !v);
-                setShowFmtMenu(false);
-                setShowMappingMenu(false);
-              }}
-            >
-              <ExportImportIcon />
-            </button>
-            {showIoMenu && ioMenuPos && (
-              <div
-                ref={ioMenuRef}
-                role="menu"
-                tabIndex={-1}
-                aria-label={t.exportImport}
-                className="popup-menu"
-                style={{ position: "fixed", left: ioMenuPos.left, top: ioMenuPos.top, width: 240 }}
-                onKeyDown={(e) => handleToolbarMenuKeyDown(e, ioMenuRef.current)}
-              >
-                <div
-                  role="menuitem"
-                  tabIndex={-1}
-                  aria-disabled={!hasActiveStream || evalRes.filteredCount === 0}
-                  className={`popup-item ${
-                    !hasActiveStream || evalRes.filteredCount === 0 ? "disabled" : ""
-                  }`}
-                  onClick={() =>
-                    hasActiveStream && evalRes.filteredCount > 0 && handleExport("logcat")
-                  }
-                >
-                  {t.exportLogcat}
-                </div>
-                <div
-                  role="menuitem"
-                  tabIndex={-1}
-                  aria-disabled={!hasActiveStream || evalRes.filteredCount === 0}
-                  className={`popup-item ${
-                    !hasActiveStream || evalRes.filteredCount === 0 ? "disabled" : ""
-                  }`}
-                  onClick={() =>
-                    hasActiveStream && evalRes.filteredCount > 0 && handleExport("txt")
-                  }
-                >
-                  {t.exportTxt}
-                </div>
-                <div role="separator" className="popup-divider" />
-                <div role="menuitem" tabIndex={-1} className="popup-item" onClick={handleImport}>
-                  {t.importLogcat}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
+        <LogcatPaneToolbar
+          t={t}
+          findOpen={pane.findOpen}
+          findBtnTooltip={findBtnTooltip}
+          clearBtnTooltip={clearBtnTooltip}
+          hasActiveStream={hasActiveStream}
+          clearDeviceOnClear={settings.clearDeviceOnClear}
+          isLiveDeviceOnline={isLiveDeviceOnline}
+          isPaused={pane.isPaused}
+          autoScroll={pane.autoScroll}
+          filteredCount={evalRes.filteredCount}
+          crashCount={evalRes.crashCount}
+          formatting={pane.formatting}
+          bottomTab={bottomTab}
+          bookmarkedCount={bookmarkedIds.length}
+          visibleBookmarkCount={bookmarkIndices.length}
+          deviceModel={selectedDevice?.model ?? ""}
+          deviceSerial={pane.deviceSerial}
+          mappingPath={settings.mappingPath}
+          mappingInfo={mappingInfo}
+          recentMappings={recentMappings}
+          isTakingScreenshot={isTakingScreenshot}
+          isRecording={isRecording}
+          isStartingRecord={isStartingRecord}
+          isStoppingRecord={isStoppingRecord}
+          formattedRecordTimer={formattedRecordTimer}
+          scrcpyStatus={scrcpyStatus}
+          isLaunchingScrcpy={isLaunchingScrcpy}
+          isScrcpyRunning={isScrcpyRunning}
+          clipboardSyncing={clipboardSyncing}
+          pickingDialogRef={pickingDialogRef}
+          paneMountedRef={paneMountedRef}
+          showIoMenu={showIoMenu}
+          setShowIoMenu={setShowIoMenu}
+          needOnline={needOnline}
+          onToggleFind={handleToggleFind}
+          onClear={handleClearDefault}
+          onTogglePause={handleTogglePause}
+          onRestart={handleRestart}
+          onJumpToLatest={handleJumpToLatest}
+          onUpdateFormatting={handleUpdateFormatting}
+          onOpenModifyViews={onOpenModifyViews}
+          onToggleBottomTab={handleToggleBottomTab}
+          onChangeMappingPath={onChangeMappingPath}
+          onReloadMapping={onReloadMapping}
+          onClearRecentMappings={onClearRecentMappings}
+          onClearBookmarks={handleClearBookmarks}
+          onScreenshot={onScreenshotStable}
+          onToggleRecord={handleToggleRecord}
+          onLaunchScrcpy={onLaunchScrcpyStable}
+          onPullClipboard={onPullClipboardStable}
+          onPushClipboard={onPushClipboardStable}
+          onExport={onExportStable}
+          onImport={handleImport}
+          onShowToast={showPaneToast}
+        />
 
         <div className="log-area-col">
           {/* 内联页内查找栏（Cmd+F） */}
@@ -2170,6 +1407,22 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           )}
 
           {/* 日志视口：cacheResetKey 覆盖影响行集合或映射关系的条件；仅焦点窗格且开启联动时向外广播时间轴锚点 */}
+          <div style={{ position: "relative", display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+            {timelineSyncNotice && (
+              <div
+                key={timelineSyncNotice.nonce}
+                role="status"
+                className={`timeline-sync-badge mono ${
+                  Math.abs(timelineSyncNotice.deltaMs) > 2000 ? "warn" : ""
+                }`}
+              >
+                {Math.abs(timelineSyncNotice.deltaMs) <= 5
+                  ? t.timelineSyncExact
+                  : Math.abs(timelineSyncNotice.deltaMs) > 2000
+                    ? t.timelineSyncLargeOffset(formatDeltaTime(timelineSyncNotice.deltaMs))
+                    : t.timelineSyncOffset(formatDeltaTime(timelineSyncNotice.deltaMs))}
+              </div>
+            )}
           <LogViewport
             t={t}
             paneId={pane.id}
@@ -2225,6 +1478,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             bookmarkIndices={bookmarkIndices}
             onToggleBookmark={handleToggleBookmark}
             onClearBookmarks={handleClearBookmarks}
+            deltaBaseEntry={deltaBaseEntry}
+            onSetDeltaBase={handleSetDeltaBase}
+            onClearDeltaBase={handleClearDeltaBase}
             onSelectionChange={handleViewportSelectionChange}
             onOpenDetail={handleViewportOpenDetail}
             adbReady={adbReady}
@@ -2235,6 +1491,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             onOpenWifi={onOpenWifiModal}
             onImportFile={handleImport}
           />
+          </div>
 
           {/* 统一可拖拽调高的底部 Tool Window（Crash / ANR、Log Detail 与 Bookmarks 切换） */}
           {bottomTab && (
@@ -2272,6 +1529,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                   cacheResetKey={cacheResetKey}
                   bookmarkedIds={bookmarkedIds}
                   bookmarkIndices={bookmarkIndices}
+                  bookmarkNotes={bookmarkNotes}
+                  onUpdateNote={handleUpdateBookmarkNote}
+                  deviceLabel={selectedDevice?.model || pane.deviceSerial}
+                  query={pane.query}
+                  onShowToast={showPaneToast}
                   timestampFormat={pane.formatting.timestampFormat}
                   onJumpToIndex={(idx) => {
                     onUpdatePane({ autoScroll: false });

@@ -4,18 +4,19 @@
  * Rust 后端配置与设备列表同步、分屏时间轴联动以及各类全局弹窗编排。
  */
 
-import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getModalStackSize } from "./hooks/useFocusTrap";
-import { getPaneQueryName, removePaneRuntime } from "./stores/paneRuntimeStore";
+import { getPaneQueryName } from "./stores/paneRuntimeStore";
 import { STORAGE_KEYS } from "./utils/storageKeys";
 import {
   StatusBarStatsGroup,
   StatusBarStreamBadges,
   TabTitleLabel,
 } from "./components/AppStatusBar";
+import { AppModals, ModalErrorBoundary } from "./components/AppModals";
+import { useWorkspaceTabs } from "./hooks/useWorkspaceTabs";
 import {
-  disposePanes,
+  collectDiagnosticsInfo,
   importLogcatFile,
   loadMappingFile,
   onAdbToolsFilterPackage,
@@ -31,14 +32,19 @@ import {
   setMaxBufferMb,
   setPackageAliases,
   setWindowTheme,
+  writeTextFile,
 } from "./api/tauri";
+import {
+  buildDiagnosticsBundle,
+  recordClientDiagnosticError,
+} from "./utils/diagnostics";
 import { dismissAppSplash, revealMainWindowOnce } from "./utils/startupSplash";
 import { useWorkspacePersistence } from "./hooks/useWorkspacePersistence";
 import { useDeviceEvents } from "./hooks/useDeviceEvents";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getVersion } from "@tauri-apps/api/app";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { BookOpen, CircleArrowUp, Database, FolderTree, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, Wrench, X } from "lucide-react";
 import {
   type BugreportProgressEvent,
@@ -46,7 +52,6 @@ import {
   FoldRule,
   LogcatTab,
   PaneState,
-  STANDARD_FORMATTING,
   type StorageKind,
 } from "./types";
 import { LogcatPane } from "./components/LogcatPane";
@@ -64,65 +69,20 @@ import {
 import { formatShortcutForTooltip, resolveKeymap, withShortcutTooltip } from "./utils/keymap";
 import { extractSinglePackageFromQuery } from "./utils/querySyntax";
 import type { SettingsSectionId } from "./components/modals/SettingsModal";
-import { ConfirmModal } from "./components/modals/ConfirmModal";
 import { checkForUpdate, GITHUB_REPO_URL, type UpdateCheckResult } from "./utils/updateCheck";
 import { IS_MAC } from "./utils/platform";
 import { applyQuickLevelQuery, setPackageFilterQuery } from "./utils/querySyntax";
 import {
   collectPaneIds,
   makeLocalId as makeId,
-  splitTreeInsert,
-  splitTreeRemove,
   splitTreeUpdateRatio,
 } from "./utils/splitTree";
 import { I18N, resolveLanguage } from "./i18n";
 
-// 全局业务弹窗按需懒加载：拆分主包体积，首次打开对应弹窗时才下载其代码块
-const SettingsModal = lazy(() =>
-  import("./components/modals/SettingsModal").then((m) => ({ default: m.SettingsModal }))
-);
+// 设备文件浏览器停靠面板按需懒加载：首次打开时才下载其代码块
 const DeviceExplorerDock = lazy(() =>
   import("./components/DeviceExplorerDock").then((m) => ({ default: m.DeviceExplorerDock }))
 );
-const GuideModal = lazy(() =>
-  import("./components/modals/GuideModal").then((m) => ({ default: m.GuideModal }))
-);
-const PackageAliasesModal = lazy(() =>
-  import("./components/modals/PackageAliasesModal").then((m) => ({
-    default: m.PackageAliasesModal,
-  }))
-);
-const WifiAdbModal = lazy(() =>
-  import("./components/modals/WifiAdbModal").then((m) => ({ default: m.WifiAdbModal }))
-);
-const ModifyViewsModal = lazy(() =>
-  import("./components/modals/ModifyViewsModal").then((m) => ({ default: m.ModifyViewsModal }))
-);
-const ScreenshotModal = lazy(() =>
-  import("./components/modals/ScreenshotModal").then((m) => ({ default: m.ScreenshotModal }))
-);
-const JsonViewerModal = lazy(() =>
-  import("./components/modals/JsonViewerModal").then((m) => ({ default: m.JsonViewerModal }))
-);
-
-/** 懒加载弹窗局部错误边界：任一弹窗 chunk 异常或渲染错误时安全收起并提示，避免击穿整站 */
-class ModalErrorBoundary extends Component<
-  { children: ReactNode; onError: (msg: string) => void },
-  { hasError: boolean }
-> {
-  state = { hasError: false };
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-  componentDidCatch(error: Error) {
-    this.props.onError(error.message || String(error));
-    // 下一拍自动复位，确保用户下次仍可重新打开弹窗
-    window.setTimeout(() => this.setState({ hasError: false }), 0);
-  }
-  render() {
-    return this.state.hasError ? null : this.props.children;
-  }
-}
 
 /**
  * Logcat Studio 根应用组件。
@@ -663,50 +623,7 @@ export function App() {
     };
   }, [aliases]);
 
-  /** 新建标签页并自动继承当前活动窗格设备/格式或回退至首台在线设备 */
-  const createNewTab = useCallback(
-    (overrideDevice?: string, overrideQuery?: string, overrideTitle?: string) => {
-      const paneId = makeId("pane");
-      const tabId = makeId("tab");
-      const baseSerial =
-        overrideDevice ??
-        activePane?.deviceSerial ??
-        devices.find((d) => d.state === "device")?.serial ??
-        "";
-      const newPane: PaneState = {
-        id: paneId,
-        deviceSerial: baseSerial,
-        query: overrideQuery ?? settings.defaultNewTabQuery,
-        caseSensitive: false,
-        minEntryId: 0,
-        isPaused: false,
-        pausedMaxId: null,
-        autoScroll: true,
-        formatting: activePane?.formatting
-          ? { ...activePane.formatting }
-          : { ...STANDARD_FORMATTING },
-        findOpen: false,
-        findQuery: "",
-        findRegex: false,
-        findCaseSensitive: false,
-      };
-      setPanes((prev) => ({ ...prev, [paneId]: newPane }));
-      setTabs((prev) => [
-        ...prev,
-        {
-          id: tabId,
-          title: overrideTitle || `Logcat ${prev.length + 1}`,
-          customTitle: Boolean(overrideTitle),
-          root: { type: "leaf", paneId },
-          activePaneId: paneId,
-        },
-      ]);
-      setActiveTabId(tabId);
-    },
-    [activePane, devices, settings.defaultNewTabQuery, setActiveTabId, setPanes, setTabs]
-  );
-
-  // 按 paneId 缓存稳定的分屏回调集合（声明在 cleanupRemovedPanes 之前以便关闭窗格时同步释放引用）
+  // 按 paneId 缓存稳定的分屏回调集合（声明在 useWorkspaceTabs 之前以便关闭窗格时同步释放引用）
   const paneCallbacksCacheRef = useRef<
     Map<
       string,
@@ -722,197 +639,33 @@ export function App() {
     >
   >(new Map());
 
-  /** 统一释放被关闭窗格的后端缓存与前端映射状态，防止内存泄漏 */
-  const cleanupRemovedPanes = useCallback((idsToRemove: string[]) => {
-    if (idsToRemove.length === 0) return;
+  const handleRemovePaneCallbacks = useCallback((idsToRemove: string[]) => {
     for (const pid of idsToRemove) paneCallbacksCacheRef.current.delete(pid);
-    disposePanes(idsToRemove).catch(() => {});
-    removePaneRuntime(idsToRemove);
-    setPanes((prev) => {
-      const copy = { ...prev };
-      for (const pid of idsToRemove) delete copy[pid];
-      return copy;
-    });
-  }, [setPanes]);
+  }, []);
 
-  /** 最近关闭的标签页快照栈（最多保留 10 个，支持 Cmd/Ctrl+Shift+T 撤销关闭） */
-  const closedTabsRef = useRef<
-    Array<{ tab: LogcatTab; panes: Record<string, PaneState>; index: number }>
-  >([]);
-
-  /** 关闭指定标签页（至少保留一个标签页），激活相邻标签页，并通知后端释放其关联的所有窗格资源 */
-  const closeTab = useCallback(
-    (tabId: string) => {
-      if (tabs.length <= 1) return;
-      const closedIdx = tabs.findIndex((t) => t.id === tabId);
-      if (closedIdx < 0) return;
-      const target = tabs[closedIdx];
-      const paneIds = collectPaneIds(target.root);
-      const savedPanes: Record<string, PaneState> = {};
-      for (const pid of paneIds) {
-        if (panes[pid]) savedPanes[pid] = { ...panes[pid] };
-      }
-      closedTabsRef.current = [
-        ...closedTabsRef.current.slice(-9),
-        { tab: target, panes: savedPanes, index: closedIdx },
-      ];
-      const nextTabs = tabs.filter((t) => t.id !== tabId);
-      setTabs(nextTabs);
-      cleanupRemovedPanes(paneIds);
-      if (activeTabId === tabId) {
-        const nextActive = nextTabs[Math.min(closedIdx, nextTabs.length - 1)];
-        setActiveTabId(nextActive.id);
-      }
-    },
-    [tabs, panes, activeTabId, cleanupRemovedPanes, setActiveTabId, setTabs]
-  );
-
-  /** 恢复最近关闭的标签页（Cmd/Ctrl+Shift+T）：重置瞬态游标并清理已失效的离线文件引用 */
-  const reopenClosedTab = useCallback(() => {
-    const entry = closedTabsRef.current.pop();
-    if (!entry) return;
-    const offlineSet = new Set(
-      devices.filter((d) => d.isOfflineFile).map((d) => d.serial)
-    );
-    const fallbackSerial =
-      devices.find((d) => !d.isOfflineFile && d.state === "device")?.serial ??
-      devices.find((d) => !d.isOfflineFile)?.serial ??
-      "";
-    const restoredPanes: Record<string, PaneState> = {};
-    for (const [id, p] of Object.entries(entry.panes)) {
-      const staleOffline =
-        p.deviceSerial.startsWith("offline://") && !offlineSet.has(p.deviceSerial);
-      restoredPanes[id] = {
-        ...p,
-        deviceSerial: staleOffline ? fallbackSerial : p.deviceSerial,
-        minEntryId: 0,
-        pausedMaxId: null,
-        isPaused: false,
-        autoScroll: true,
-      };
-    }
-    setPanes((prev) => ({ ...prev, ...restoredPanes }));
-    setTabs((prev) => {
-      const next = [...prev];
-      const insertAt = Math.max(0, Math.min(entry.index, next.length));
-      next.splice(insertAt, 0, entry.tab);
-      return next;
-    });
-    setActiveTabId(entry.tab.id);
-    showAppToast(tRef.current.toastTabRestored(entry.tab.title), 2200);
-  }, [devices, setPanes, setTabs, setActiveTabId, showAppToast]);
-
-  /** 沿指定方向拆分目标窗格，复制源窗格配置并将焦点切换至新窗格 */
-  const splitPane = useCallback(
-    (tabId: string, targetPaneId: string, direction: "horizontal" | "vertical") => {
-      const src = panes[targetPaneId];
-      if (!src) return;
-      const newPaneId = makeId("pane");
-      const newPane: PaneState = {
-        ...src,
-        id: newPaneId,
-        findOpen: false,
-        findQuery: "",
-      };
-      setPanes((prev) => ({ ...prev, [newPaneId]: newPane }));
-      setTabs((prev) =>
-        prev.map((t) =>
-          t.id === tabId
-            ? {
-                ...t,
-                root: splitTreeInsert(t.root, targetPaneId, newPaneId, direction),
-                activePaneId: newPaneId,
-              }
-            : t
-        )
-      );
-    },
-    [panes, setPanes, setTabs]
-  );
-
-  /** 关闭指定分屏窗格，必要时回退焦点至首个剩余窗格，并通知后端释放资源 */
-  const closeSplitPane = useCallback(
-    (tabId: string, targetPaneId: string) => {
-      const tab = tabs.find((t) => t.id === tabId);
-      if (!tab) return;
-      const nextRoot = splitTreeRemove(tab.root, targetPaneId);
-      if (!nextRoot) return;
-      const remainingIds = collectPaneIds(nextRoot);
-      setTabs((prev) =>
-        prev.map((t) =>
-          t.id === tabId
-            ? {
-                ...t,
-                root: nextRoot,
-                activePaneId: remainingIds.includes(t.activePaneId)
-                  ? t.activePaneId
-                  : remainingIds[0],
-              }
-            : t
-        )
-      );
-      cleanupRemovedPanes([targetPaneId]);
-    },
-    [tabs, cleanupRemovedPanes, setTabs]
-  );
-
-  /** 关闭除指定标签页外的所有其他标签页，压入撤销栈并释放其关联窗格资源 */
-  const closeOtherTabs = useCallback(
-    (keepTabId: string) => {
-      const removedWithIdx = tabs
-        .map((tab, index) => ({ tab, index }))
-        .filter(({ tab }) => tab.id !== keepTabId);
-      if (removedWithIdx.length === 0) return;
-      const savedEntries = removedWithIdx.map(({ tab, index }) => {
-        const savedPanes: Record<string, PaneState> = {};
-        for (const pid of collectPaneIds(tab.root)) {
-          if (panes[pid]) savedPanes[pid] = { ...panes[pid] };
-        }
-        return { tab, panes: savedPanes, index };
-      });
-      closedTabsRef.current = [...closedTabsRef.current, ...savedEntries].slice(-10);
-      cleanupRemovedPanes(removedWithIdx.flatMap(({ tab }) => collectPaneIds(tab.root)));
-      setTabs(tabs.filter((t) => t.id === keepTabId));
-      setActiveTabId(keepTabId);
-    },
-    [tabs, panes, cleanupRemovedPanes, setActiveTabId, setTabs]
-  );
-
-  /** 关闭指定标签页右侧的所有标签页并压入撤销栈 */
-  const closeTabsToRight = useCallback(
-    (tabId: string) => {
-      const idx = tabs.findIndex((t) => t.id === tabId);
-      if (idx === -1 || idx === tabs.length - 1) return;
-      const removed = tabs.slice(idx + 1);
-      const savedEntries = removed.map((tab, offset) => {
-        const savedPanes: Record<string, PaneState> = {};
-        for (const pid of collectPaneIds(tab.root)) {
-          if (panes[pid]) savedPanes[pid] = { ...panes[pid] };
-        }
-        return { tab, panes: savedPanes, index: idx + 1 + offset };
-      });
-      closedTabsRef.current = [...closedTabsRef.current, ...savedEntries].slice(-10);
-      cleanupRemovedPanes(removed.flatMap((t) => collectPaneIds(t.root)));
-      const kept = tabs.slice(0, idx + 1);
-      setTabs(kept);
-      if (!kept.some((t) => t.id === activeTabId)) {
-        setActiveTabId(kept[kept.length - 1].id);
-      }
-    },
-    [tabs, panes, activeTabId, cleanupRemovedPanes, setActiveTabId, setTabs]
-  );
-
-  /** 复制指定标签页（继承首窗格设备与查询条件） */
-  const duplicateTab = useCallback(
-    (tabId: string) => {
-      const srcTab = tabs.find((t) => t.id === tabId);
-      if (!srcTab) return;
-      const srcPane = panes[collectPaneIds(srcTab.root)[0]];
-      if (!srcPane) return;
-      createNewTab(srcPane.deviceSerial, srcPane.query, undefined);
-    },
-    [tabs, panes, createNewTab]
-  );
+  const {
+    createNewTab,
+    closeTab,
+    reopenClosedTab,
+    splitPane,
+    closeSplitPane,
+    closeOtherTabs,
+    closeTabsToRight,
+    duplicateTab,
+  } = useWorkspaceTabs({
+    tabs,
+    panes,
+    activeTabId,
+    activePane,
+    devices,
+    defaultNewTabQuery: settings.defaultNewTabQuery,
+    setTabs,
+    setPanes,
+    setActiveTabId,
+    onRemovePaneCallbacks: handleRemovePaneCallbacks,
+    showAppToast,
+    tRef,
+  });
 
   const handleCloseAllModals = useCallback(() => {
     setModifyViewsPaneId(null);
@@ -1032,14 +785,78 @@ export function App() {
     [activeTabId, setTabs]
   );
   const handleModalBoundaryError = useCallback((msg: string) => {
+    recordClientDiagnosticError("modal", msg);
     closeAllModalsRef.current();
     showAppToastRef.current(tRef.current.toastActionFailed(msg), 4000);
   }, []);
   const handleExplorerDockError = useCallback((msg: string) => {
+    recordClientDiagnosticError("explorer", msg);
     setShowExplorerDock(false);
     setHasOpenedExplorerDock(false);
     showAppToastRef.current(tRef.current.toastActionFailed(msg), 4000);
   }, []);
+  const diagnosticsCtxRef = useRef({
+    aliases,
+    devices,
+    foldRulesLen: foldRules.length,
+    highlightRulesLen: highlightRules.length,
+    panes,
+    scrcpyStatus,
+    buffers: settings.buffers,
+    language: settings.language,
+    themeMode: settings.themeMode,
+    tabsLen: tabs.length,
+  });
+  diagnosticsCtxRef.current = {
+    aliases,
+    devices,
+    foldRulesLen: foldRules.length,
+    highlightRulesLen: highlightRules.length,
+    panes,
+    scrcpyStatus,
+    buffers: settings.buffers,
+    language: settings.language,
+    themeMode: settings.themeMode,
+    tabsLen: tabs.length,
+  };
+  const exportingDiagnosticsRef = useRef(false);
+  const handleExportDiagnosticsStable = useCallback(async () => {
+    if (exportingDiagnosticsRef.current) return;
+    exportingDiagnosticsRef.current = true;
+    try {
+      const filePath = await saveDialog({
+        defaultPath: `logcat-studio-diagnostics-${Date.now()}.json`,
+        filters: [{ name: "JSON", extensions: ["json"] }],
+      });
+      if (!filePath) return;
+      const [backend, appVersion] = await Promise.all([
+        collectDiagnosticsInfo(),
+        getVersion().catch(() => ""),
+      ]);
+      const ctx = diagnosticsCtxRef.current;
+      const bundle = buildDiagnosticsBundle({
+        appVersion,
+        language: ctx.language,
+        themeMode: ctx.themeMode,
+        backend,
+        scrcpyStatus: ctx.scrcpyStatus,
+        devices: ctx.devices,
+        tabCount: ctx.tabsLen,
+        paneCount: Object.keys(ctx.panes).length,
+        buffers: ctx.buffers,
+        foldRuleCount: ctx.foldRulesLen,
+        highlightRuleCount: ctx.highlightRulesLen,
+        aliasGroupCount: Object.keys(ctx.aliases).length,
+      });
+      await writeTextFile(filePath, JSON.stringify(bundle, null, 2));
+      showAppToastRef.current(tRef.current.diagnosticsExported, 3000);
+    } catch (e) {
+      showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 4000);
+    } finally {
+      exportingDiagnosticsRef.current = false;
+    }
+  }, []);
+  const handleClearUpdateInfo = useCallback(() => setUpdateInfo(null), []);
   const handleOpenKeymapFromGuide = useCallback(() => {
     setShowGuideModal(false);
     setSettingsInitialSection("keymap");
@@ -1942,115 +1759,56 @@ export function App() {
         </div>
       </div>
 
-      {/* 全局业务弹窗（视图格式、包名别名、应用设置、Wi-Fi ADB、截屏、JSON/R8 堆栈还原、使用指南） */}
-      <ModalErrorBoundary onError={handleModalBoundaryError}>
-      <Suspense fallback={null}>
-        {modifyViewsPaneId && panes[modifyViewsPaneId] && (
-          <ModifyViewsModal
-            t={t}
-            formatting={panes[modifyViewsPaneId].formatting}
-            onApply={handleApplyModifyViews}
-            onClose={handleCloseModifyViews}
-          />
-        )}
-
-        {showAliasesModal && (
-          <PackageAliasesModal
-            t={t}
-            aliases={aliases}
-            activeDevice={aliasesActiveDevice}
-            seenPackages={seenPackages}
-            onSave={setAliases}
-            onApplyAliasFilter={handleApplyAliasFilter}
-            onClose={handleCloseAliases}
-          />
-        )}
-
-        {showSettingsModal && (
-          <SettingsModal
-            t={t}
-            settings={settings}
-            foldRules={foldRules}
-            highlightRules={highlightRules}
-            adbPathResolved={adbPathResolved}
-            adbSourceResolved={adbSourceResolved}
-            importRevision={configImportRevision}
-            onSaveSettings={setSettings}
-            onSaveFoldRules={setFoldRules}
-            onSaveHighlightRules={setHighlightRules}
-            onExportConfig={handleExportConfigStable}
-            onImportConfig={handleImportConfigStable}
-            initialSection={settingsInitialSection}
-            onClose={handleCloseSettings}
-          />
-        )}
-
-        {showWifiModal && (
-          <WifiAdbModal
-            t={t}
-            devices={devices}
-            onRefreshDevices={handleRefreshDevices}
-            onSelectDevice={handleSelectWifiDevice}
-            onClose={handleCloseWifi}
-          />
-        )}
-
-        {screenshotData && (
-          <ScreenshotModal
-            t={t}
-            dataUrl={screenshotData.dataUrl}
-            deviceModel={screenshotData.model}
-            onClose={handleCloseScreenshot}
-          />
-        )}
-
-        {jsonModal && (
-          <JsonViewerModal
-            t={t}
-            jsonText={jsonModal.text}
-            title={jsonModal.title}
-            onClose={handleCloseJson}
-          />
-        )}
-
-        {retraceModalText !== null && (
-          <JsonViewerModal
-            t={t}
-            jsonText={retraceModalText}
-            title={t.retraceModalTitle}
-            enableStackLinks
-            externalEditorCmd={settings.externalEditorCmd}
-            projectRoot={settings.projectRoot || ""}
-            onToast={showAppToast}
-            onClose={handleCloseRetrace}
-          />
-        )}
-
-        {showGuideModal && (
-          <GuideModal
-            t={t}
-            lang={resolvedLang}
-            keymap={resolvedKeymap}
-            onOpenKeymapSettings={handleOpenKeymapFromGuide}
-            onClose={handleCloseGuide}
-          />
-        )}
-      </Suspense>
-      </ModalErrorBoundary>
-
-      {updateInfo && (
-        <ConfirmModal
-          title={t.updateAvailableTitle}
-          message={t.updateAvailableMessage(updateInfo.latest, updateInfo.current)}
-          confirmLabel={t.updateOpenPage}
-          cancelLabel={t.updateLater}
-          onConfirm={() => {
-            void openExternalUrl(updateInfo.url).catch((e) => showAppToast(t.toastActionFailed(String(e)), 4000));
-            setUpdateInfo(null);
-          }}
-          onCancel={() => setUpdateInfo(null)}
-        />
-      )}
+      {/* 全局业务弹窗（视图格式、包名别名、应用设置、Wi-Fi ADB、截屏、JSON/R8 堆栈还原、使用指南、更新确认） */}
+      <AppModals
+        t={t}
+        resolvedLang={resolvedLang}
+        resolvedKeymap={resolvedKeymap}
+        modifyViewsPaneId={modifyViewsPaneId}
+        panes={panes}
+        showAliasesModal={showAliasesModal}
+        aliases={aliases}
+        aliasesActiveDevice={aliasesActiveDevice}
+        seenPackages={seenPackages}
+        showSettingsModal={showSettingsModal}
+        settings={settings}
+        foldRules={foldRules}
+        highlightRules={highlightRules}
+        adbPathResolved={adbPathResolved}
+        adbSourceResolved={adbSourceResolved}
+        configImportRevision={configImportRevision}
+        settingsInitialSection={settingsInitialSection}
+        showWifiModal={showWifiModal}
+        devices={devices}
+        screenshotData={screenshotData}
+        jsonModal={jsonModal}
+        retraceModalText={retraceModalText}
+        showGuideModal={showGuideModal}
+        updateInfo={updateInfo}
+        onModalBoundaryError={handleModalBoundaryError}
+        onApplyModifyViews={handleApplyModifyViews}
+        onCloseModifyViews={handleCloseModifyViews}
+        onSaveAliases={setAliases}
+        onApplyAliasFilter={handleApplyAliasFilter}
+        onCloseAliases={handleCloseAliases}
+        onSaveSettings={setSettings}
+        onSaveFoldRules={setFoldRules}
+        onSaveHighlightRules={setHighlightRules}
+        onExportConfig={handleExportConfigStable}
+        onImportConfig={handleImportConfigStable}
+        onExportDiagnostics={handleExportDiagnosticsStable}
+        onCloseSettings={handleCloseSettings}
+        onRefreshDevices={handleRefreshDevices}
+        onSelectWifiDevice={handleSelectWifiDevice}
+        onCloseWifi={handleCloseWifi}
+        onCloseScreenshot={handleCloseScreenshot}
+        onCloseJson={handleCloseJson}
+        onCloseRetrace={handleCloseRetrace}
+        onOpenKeymapFromGuide={handleOpenKeymapFromGuide}
+        onCloseGuide={handleCloseGuide}
+        onClearUpdateInfo={handleClearUpdateInfo}
+        showAppToast={showAppToast}
+      />
 
       {isDraggingFile && <div className="drop-overlay">{t.dropFileHint}</div>}
 

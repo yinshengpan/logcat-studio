@@ -36,6 +36,30 @@ export interface MdnsService {
   address: string;
 }
 
+/** 后端纯内存采集的脱敏诊断摘要（严禁读取凭据/私钥/Vault） */
+export interface DiagnosticsInfo {
+  appVersion: string;
+  os: string;
+  arch: string;
+  portableMode: boolean;
+  adbReady: boolean;
+  adbSource: string | null;
+  adbPathRedacted: string | null;
+  activeStreamCount: number;
+  activePaneCacheCount: number;
+  maxBufferMb: number;
+  totalBufferedBytes: number;
+  activeRecordingCount: number;
+  activeScrcpyCount: number;
+  mappingLoaded: boolean;
+  recentBackendErrors: string[];
+}
+
+/** 采集后端运行时脱敏诊断信息（纯内存只读，不触发 ADB 命令） */
+export function collectDiagnosticsInfo(): Promise<DiagnosticsInfo> {
+  return invoke<DiagnosticsInfo>("collect_diagnostics_info");
+}
+
 /** 设备应用调试动作类型 */
 export type ProcessDebugAction =
   | "force_stop"

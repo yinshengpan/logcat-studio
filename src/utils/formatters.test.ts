@@ -10,6 +10,7 @@ import {
   findFirstJsonSlice,
   findLargestJsonInChunks,
   formatBytes,
+  formatDeltaTime,
   formatJsonSlice,
   formatLogEntryAsText,
   formatMissingChunkIndices,
@@ -171,6 +172,17 @@ describe("formatters", () => {
     expect(sanitizeDownloadFilename("CON.txt")).toBe("_CON.txt");
     expect(sanitizeDownloadFilename("nul")).toBe("_nul");
     expect(sanitizeDownloadFilename("...")).toBe("device_file");
+  });
+
+  // 意图：验证紧凑耗时差格式化（0、正负毫秒、秒、分秒与小时）
+  it("formats signed delta times compactly", () => {
+    expect(formatDeltaTime(0)).toBe("+0 ms");
+    expect(formatDeltaTime(128.4)).toBe("+128 ms");
+    expect(formatDeltaTime(-42)).toBe("-42 ms");
+    expect(formatDeltaTime(1450)).toBe("+1.45 s");
+    expect(formatDeltaTime(-3200)).toBe("-3.20 s");
+    expect(formatDeltaTime(125_000)).toBe("+2m 05s");
+    expect(formatDeltaTime(5_400_000)).toBe("+1.5 h");
   });
 });
 

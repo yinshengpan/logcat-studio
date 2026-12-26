@@ -75,14 +75,26 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
             <button
               type="button"
               className={`ij-btn ${draft.preset === "standard" ? "primary" : ""}`}
-              onClick={() => setDraft({ ...STANDARD_FORMATTING, softWrap: draft.softWrap })}
+              onClick={() =>
+                setDraft({
+                  ...STANDARD_FORMATTING,
+                  softWrap: draft.softWrap,
+                  showDeltaTime: draft.showDeltaTime,
+                })
+              }
             >
               {t.standardView}
             </button>
             <button
               type="button"
               className={`ij-btn ${draft.preset === "compact" ? "primary" : ""}`}
-              onClick={() => setDraft({ ...COMPACT_FORMATTING, softWrap: draft.softWrap })}
+              onClick={() =>
+                setDraft({
+                  ...COMPACT_FORMATTING,
+                  softWrap: draft.softWrap,
+                  showDeltaTime: draft.showDeltaTime,
+                })
+              }
             >
               {t.compactView}
             </button>
@@ -119,6 +131,14 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
                 <option value="datetime">{t.tsDateTime}</option>
                 <option value="time">{t.tsTimeOnly}</option>
               </select>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, paddingLeft: 18 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.showDeltaTime)}
+                  onChange={(e) => update({ showDeltaTime: e.target.checked })}
+                />
+                {t.showDeltaTimeLabel}
+              </label>
             </div>
 
             {/* 进程与线程 ID 列配置 */}
@@ -248,6 +268,7 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
                     ? "2026-12-18 14:20:05.128"
                     : "14:20:05.128"
                   : null,
+                draft.showDeltaTime ? "   +128 ms" : null,
                 draft.showPid ? (draft.showTid ? "14820-14820" : "14820") : null,
                 draft.showTag
                   ? "MainActivity"

@@ -6,6 +6,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { reportFrontendError } from "./api/tauri";
+import { recordClientDiagnosticError } from "./utils/diagnostics";
 import { STORAGE_KEYS } from "./utils/storageKeys";
 import {
   dismissAppSplash,
@@ -65,6 +66,7 @@ const XlogDecodeApp = React.lazy(
  * @returns 无返回值
  */
 function reportError(msg: string) {
+  recordClientDiagnosticError("frontend", msg);
   try {
     reportFrontendError(msg).catch(() => {});
   } catch {

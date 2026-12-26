@@ -39,6 +39,26 @@ export function formatTimestamp(
 }
 
 /**
+ * 将毫秒耗时差格式化为紧凑可读字符串（用于 `+Δt` 列、书签间隔与时间轴偏差提示）。
+ * @param deltaMs 有符号毫秒差
+ * @returns 紧凑带符号耗时文本，如 `+0 ms`、`+128 ms`、`-1.45 s`、`+2m 05s`、`+1.2 h`
+ */
+export function formatDeltaTime(deltaMs: number): string {
+  const abs = Math.abs(deltaMs);
+  const sign = deltaMs < 0 ? "-" : "+";
+  if (abs < 1000) return `${sign}${Math.round(abs)} ms`;
+  if (abs < 60_000) return `${sign}${(abs / 1000).toFixed(2)} s`;
+  if (abs < 3_600_000) {
+    const mins = Math.floor(abs / 60_000);
+    const secs = Math.floor((abs % 60_000) / 1000)
+      .toString()
+      .padStart(2, "0");
+    return `${sign}${mins}m ${secs}s`;
+  }
+  return `${sign}${(abs / 3_600_000).toFixed(1)} h`;
+}
+
+/**
  * 将字节数转换为人类可读的 B / KB / MB 文本。
  * @param bytes 字节大小
  * @returns 带单位的大小字符串

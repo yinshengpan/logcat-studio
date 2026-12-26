@@ -90,6 +90,18 @@ export interface MarkerTick {
   level: number;
 }
 
+/** 按目标时间戳在窗格中定位最接近行时的结果（含命中时间戳与有符号毫秒偏差） */
+export interface TimestampMatchResult {
+  /** 在当前窗格过滤槽位中的行索引 */
+  index: number;
+  /** 命中行时间戳（秒） */
+  matchedSec: number;
+  /** 命中行时间戳（纳秒偏移） */
+  matchedNanos: number;
+  /** 命中行时间戳减去目标时间戳的有符号毫秒差（`matched - target`） */
+  deltaMs: number;
+}
+
 /** 后端执行查询过滤后的汇总结果与尾部预览数据 */
 export interface QueryEvalResult {
   /** 当前缓冲区中保留的日志总条数 */
@@ -167,6 +179,8 @@ export interface FormattingOptions {
   showTimestamp: boolean;
   /** 时间戳格式：完整日期时间或仅时分秒毫秒 */
   timestampFormat: "datetime" | "time";
+  /** 是否显示行级耗时差（`+Δt`）列 */
+  showDeltaTime?: boolean;
   /** 是否显示进程 PID 列 */
   showPid: boolean;
   /** 是否在 PID 后同时显示线程 TID */
@@ -192,6 +206,7 @@ export const STANDARD_FORMATTING: FormattingOptions = {
   preset: "standard",
   showTimestamp: true,
   timestampFormat: "datetime",
+  showDeltaTime: false,
   showPid: true,
   showTid: true,
   showTag: true,
@@ -208,6 +223,7 @@ export const COMPACT_FORMATTING: FormattingOptions = {
   preset: "compact",
   showTimestamp: true,
   timestampFormat: "time",
+  showDeltaTime: false,
   showPid: false,
   showTid: false,
   showTag: false,

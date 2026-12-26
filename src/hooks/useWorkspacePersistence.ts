@@ -68,6 +68,7 @@ export function sanitizePersistedPane(id: string, raw: unknown): PaneState | nul
     preset === "standard"
       ? {
           ...STANDARD_FORMATTING,
+          showDeltaTime: Boolean(rawFmt?.showDeltaTime),
           softWrap: Boolean(rawFmt?.softWrap),
         }
       : {
@@ -81,6 +82,10 @@ export function sanitizePersistedPane(id: string, raw: unknown): PaneState | nul
             rawFmt?.timestampFormat === "time" || rawFmt?.timestampFormat === "datetime"
               ? rawFmt.timestampFormat
               : baseFmt.timestampFormat,
+          showDeltaTime:
+            typeof rawFmt?.showDeltaTime === "boolean"
+              ? rawFmt.showDeltaTime
+              : Boolean(baseFmt.showDeltaTime),
           showPid: typeof rawFmt?.showPid === "boolean" ? rawFmt.showPid : baseFmt.showPid,
           showTid: typeof rawFmt?.showTid === "boolean" ? rawFmt.showTid : baseFmt.showTid,
           showTag: typeof rawFmt?.showTag === "boolean" ? rawFmt.showTag : baseFmt.showTag,
