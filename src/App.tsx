@@ -7,6 +7,13 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { getModalStackSize } from "./hooks/useFocusTrap";
+import { getPaneQueryName, removePaneRuntime } from "./stores/paneRuntimeStore";
+import { STORAGE_KEYS } from "./utils/storageKeys";
+import {
+  StatusBarStatsGroup,
+  StatusBarStreamBadges,
+  TabTitleLabel,
+} from "./components/AppStatusBar";
 import {
   disposePanes,
   importLogcatFile,
@@ -39,8 +46,6 @@ import {
   FoldRule,
   LogcatTab,
   PaneState,
-  QueryEvalResult,
-  SelectionInfo,
   STANDARD_FORMATTING,
   type StorageKind,
 } from "./types";
@@ -61,7 +66,6 @@ import { extractSinglePackageFromQuery } from "./utils/querySyntax";
 import type { SettingsSectionId } from "./components/modals/SettingsModal";
 import { ConfirmModal } from "./components/modals/ConfirmModal";
 import { checkForUpdate, GITHUB_REPO_URL, type UpdateCheckResult } from "./utils/updateCheck";
-import { formatBytes } from "./utils/formatters";
 import { IS_MAC } from "./utils/platform";
 import { applyQuickLevelQuery, setPackageFilterQuery } from "./utils/querySyntax";
 import {
@@ -165,20 +169,12 @@ export function App() {
     handleImportConfigStable,
   } = useWorkspacePersistence(showAppToast);
 
-  const [paneSelections, setPaneSelections] = useState<Record<string, SelectionInfo | null>>({});
-  const [paneRecordings, setPaneRecordings] = useState<Record<string, number | null>>({});
-  const [paneStreamIssues, setPaneStreamIssues] = useState<
-    Record<string, { state: string; attempt: number } | null>
-  >({});
   const [tabCtxMenu, setTabCtxMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
   const tabCtxMenuRef = useRef<HTMLDivElement>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     window.matchMedia("(prefers-color-scheme: dark)").matches
   );
-  const [paneStats, setPaneStats] = useState<
-    Record<string, { evalRes: QueryEvalResult; streamKey: string }>
-  >({});
   const [seenPackages, setSeenPackages] = useState<string[]>([]);
   // 多分屏时间轴同步开关及锚点消息；附加 nonce 确保重复点击相同时间戳日志也能再次触发同步
   const [timelineSyncEnabled, setTimelineSyncEnabled] = useState(false);
@@ -217,7 +213,7 @@ export function App() {
   };
   const [explorerDockWidth, setExplorerDockWidth] = useState<number>(() => {
     try {
-      const saved = Number(localStorage.getItem("logcat_studio_explorer_width_v1"));
+      const saved = Number(localStorage.getItem(STORAGE_KEYS.EXPLORER_DOCK_WIDTH));
       if (Number.isFinite(saved) && saved >= EXPLORER_DOCK_MIN_WIDTH) {
         return clampExplorerDockWidth(saved, window.innerWidth);
       }
@@ -308,7 +304,6 @@ export function App() {
     adbPath: settings.adbPath,
     panes,
     setPanes,
-    setPaneStats,
     activePaneIdRef,
     updatePane,
     onCloseWifiModal: handleCloseWifi,
@@ -732,27 +727,8 @@ export function App() {
     if (idsToRemove.length === 0) return;
     for (const pid of idsToRemove) paneCallbacksCacheRef.current.delete(pid);
     disposePanes(idsToRemove).catch(() => {});
+    removePaneRuntime(idsToRemove);
     setPanes((prev) => {
-      const copy = { ...prev };
-      for (const pid of idsToRemove) delete copy[pid];
-      return copy;
-    });
-    setPaneStats((prev) => {
-      const copy = { ...prev };
-      for (const pid of idsToRemove) delete copy[pid];
-      return copy;
-    });
-    setPaneSelections((prev) => {
-      const copy = { ...prev };
-      for (const pid of idsToRemove) delete copy[pid];
-      return copy;
-    });
-    setPaneRecordings((prev) => {
-      const copy = { ...prev };
-      for (const pid of idsToRemove) delete copy[pid];
-      return copy;
-    });
-    setPaneStreamIssues((prev) => {
       const copy = { ...prev };
       for (const pid of idsToRemove) delete copy[pid];
       return copy;
@@ -1083,26 +1059,6 @@ export function App() {
   const handleCloseJson = useCallback(() => setJsonModal(null), []);
   const handleCloseRetrace = useCallback(() => setRetraceModalText(null), []);
   const handleCloseGuide = useCallback(() => setShowGuideModal(false), []);
-  const handleSelectionInfoChange = useCallback((pid: string, info: SelectionInfo | null) => {
-    setPaneSelections((prev) => {
-      const old = prev[pid];
-      if (old?.count === info?.count && old?.deltaMs === info?.deltaMs) return prev;
-      return { ...prev, [pid]: info };
-    });
-  }, []);
-  const handleRecordingStatusChange = useCallback((pid: string, sec: number | null) => {
-    setPaneRecordings((prev) => (prev[pid] === sec ? prev : { ...prev, [pid]: sec }));
-  }, []);
-  const handleStreamStatusChange = useCallback(
-    (pid: string, status: { state: string; attempt: number } | null) => {
-      setPaneStreamIssues((prev) => {
-        const cur = prev[pid] ?? null;
-        if (cur?.state === status?.state && cur?.attempt === status?.attempt) return prev;
-        return { ...prev, [pid]: status };
-      });
-    },
-    []
-  );
   const handleSuggestionsUpdated = useCallback((pkgs: string[]) => {
     setSeenPackages((prev) => {
       let hasNew = false;
@@ -1308,7 +1264,7 @@ export function App() {
         window.removeEventListener("blur", onBlur);
         if (persist) {
           try {
-            localStorage.setItem("logcat_studio_explorer_width_v1", String(Math.round(latestWidth)));
+            localStorage.setItem(STORAGE_KEYS.EXPLORER_DOCK_WIDTH, String(Math.round(latestWidth)));
           } catch {
             // 忽略受限存储异常
           }
@@ -1374,26 +1330,20 @@ export function App() {
     },
     []
   );
-  const handleReportStats = useCallback(
-    (paneId: string, evalRes: QueryEvalResult, sk: string) => {
-      setPaneStats((prev) => {
-        const cur = prev[paneId];
-        if (
-          cur &&
-          cur.streamKey === sk &&
-          cur.evalRes.filteredCount === evalRes.filteredCount &&
-          cur.evalRes.totalBuffered === evalRes.totalBuffered &&
-          cur.evalRes.errorCount === evalRes.errorCount &&
-          cur.evalRes.warnCount === evalRes.warnCount &&
-          cur.evalRes.bufferBytes === evalRes.bufferBytes &&
-          cur.evalRes.queryName === evalRes.queryName
-        ) {
-          return prev;
-        }
-        return { ...prev, [paneId]: { evalRes, streamKey: sk } };
+  const handleQuickLevelFilter = useCallback(
+    (level: "error" | "warn") => {
+      const pid = activePaneIdRef.current;
+      if (!pid) return;
+      setPanes((prev) => {
+        const cur = prev[pid];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [pid]: { ...cur, query: applyQuickLevelQuery(cur.query, level, true) },
+        };
       });
     },
-    []
+    [setPanes]
   );
   const aliasesActiveDevice = useMemo(
     () => devices.find((d) => d.serial === activePane?.deviceSerial),
@@ -1439,23 +1389,26 @@ export function App() {
     return entry;
   }, []);
 
-  const activeStats = activePane ? paneStats[activePane.id]?.evalRes : undefined;
-  const activeSelInfo = activePane ? paneSelections[activePane.id] : null;
-  const formatDeltaTime = (ms: number) =>
-    ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`;
   const activeColors =
     resolvedTheme === "dark" ? settings.darkColors : settings.lightColors;
 
-  /** 计算标签页展示标题，优先级：用户自定义重命名 > 查询中的 name: 命名 > 已选设备型号 > 默认标题 */
-  const getTabDisplayTitle = (tab: LogcatTab) => {
+  /** 计算标签页展示标题兜底值（优先级：自定义重命名 > 设备型号 > 默认标题；`queryName` 由 `TabTitleLabel` 细粒度订阅） */
+  const getTabFallbackTitle = (tab: LogcatTab) => {
     if (tab.customTitle) return tab.title;
     const firstPaneId = collectPaneIds(tab.root)[0];
     const p = panes[firstPaneId];
     if (!p) return tab.title;
-    const statsName = paneStats[firstPaneId]?.evalRes.queryName;
-    if (statsName) return statsName;
     const dev = devices.find((d) => d.serial === p.deviceSerial);
     return dev ? dev.model : tab.title;
+  };
+
+  /** 双击重命名时按需读取包含 `queryName` 的完整展示标题 */
+  const getTabDisplayTitle = (tab: LogcatTab) => {
+    if (tab.customTitle) return tab.title;
+    const firstPaneId = collectPaneIds(tab.root)[0];
+    const statsName = getPaneQueryName(firstPaneId);
+    if (statsName) return statsName;
+    return getTabFallbackTitle(tab);
   };
 
   return (
@@ -1468,7 +1421,8 @@ export function App() {
         <div className="tabs-scroll" role="tablist">
           {tabs.map((tab, tabIdx) => {
             const isActive = tab.id === activeTab?.id;
-            const label = getTabDisplayTitle(tab);
+            const firstPaneId = collectPaneIds(tab.root)[0];
+            const fallbackLabel = getTabFallbackTitle(tab);
             return (
               <div
                 key={tab.id}
@@ -1566,7 +1520,7 @@ export function App() {
                 }}
                 onDoubleClick={() => {
                   setEditingTabId(tab.id);
-                  setEditingTabTitle(label);
+                  setEditingTabTitle(getTabDisplayTitle(tab));
                 }}
               >
                 {editingTabId === tab.id ? (
@@ -1596,7 +1550,11 @@ export function App() {
                     }}
                   />
                 ) : (
-                  <span className="tab-title">{label}</span>
+                  <TabTitleLabel
+                    paneId={firstPaneId}
+                    customTitle={tab.customTitle}
+                    fallbackTitle={fallbackLabel}
+                  />
                 )}
                 {tabs.length > 1 && (
                   <button
@@ -1842,14 +1800,12 @@ export function App() {
                     canCloseSplit={paneCount > 1}
                     devices={devices}
                     settings={settings}
+                    resolvedKeymap={resolvedKeymap}
                     colors={activeColors}
                     aliases={aliases}
                     history={history}
                     foldRules={foldRules}
                     highlightRules={highlightRules}
-                    onSelectionInfoChange={handleSelectionInfoChange}
-                    onRecordingStatusChange={handleRecordingStatusChange}
-                    onStreamStatusChange={handleStreamStatusChange}
                     scrcpyStatus={scrcpyStatus}
                     activeScrcpySerials={activeScrcpySerials}
                     onRefreshScrcpy={refreshScrcpy}
@@ -1880,7 +1836,6 @@ export function App() {
                     onImportedFileDevice={handleImportedFileDevice}
                     onRemoveOfflineDevice={handleRemoveOfflineDevice}
                     onRefreshDevices={handleRefreshDevices}
-                    onReportStats={handleReportStats}
                     timelineSyncEnabled={timelineSyncEnabled}
                     timelineSyncTarget={timelineSyncTarget}
                     onEmitTimelineAnchor={pcb.onEmitTimelineAnchor}
@@ -1951,87 +1906,16 @@ export function App() {
           {activePane?.isPaused && (
             <span style={{ color: "var(--syn-name)", fontWeight: 600 }}>{t.pausedBadge}</span>
           )}
-          {(() => {
-            const issue = activePane ? paneStreamIssues[activePane.id] : null;
-            if (!issue) return null;
-            const isError = issue.state === "error";
-            return (
-              <span
-                style={{
-                  color: isError ? "var(--marker-error)" : "var(--marker-warn)",
-                  fontWeight: 600,
-                }}
-              >
-                {isError
-                  ? t.streamErrorBadge(issue.attempt)
-                  : t.streamReconnectingBadge(issue.attempt)}
-              </span>
-            );
-          })()}
-          {(() => {
-            const recSec = activePane ? paneRecordings[activePane.id] : null;
-            if (recSec === null || recSec === undefined) return null;
-            const mm = String(Math.floor(recSec / 60)).padStart(2, "0");
-            const ss = String(recSec % 60).padStart(2, "0");
-            return (
-              <span style={{ color: "var(--marker-error)", fontWeight: 600 }} className="mono">
-                ● {t.recordingBadge(`${mm}:${ss}`)}
-              </span>
-            );
-          })()}
+          <StatusBarStreamBadges paneId={activePane?.id} t={t} />
         </div>
 
         <div className="status-group">
-          {activeSelInfo && activeSelInfo.count >= 2 && (
-            <span style={{ color: "var(--accent)", fontWeight: 600 }}>
-              {activeSelInfo.deltaMs !== null
-                ? t.selectionDeltaStats(activeSelInfo.count, formatDeltaTime(activeSelInfo.deltaMs))
-                : t.selectionCountOnly(activeSelInfo.count)}
-            </span>
-          )}
-          {activeStats && (
-            <>
-              <span>
-                {t.filteredStats(
-                  activeStats.filteredCount.toLocaleString(),
-                  activeStats.totalBuffered.toLocaleString()
-                )}
-              </span>
-              <button
-                type="button"
-                className="status-action"
-                style={{ color: "var(--marker-error)" }}
-                title={t.statusClickFilterTip("E+")}
-                aria-label={t.statusClickFilterTip("E+")}
-                onClick={() =>
-                  activePane &&
-                  updatePane(activePane.id, {
-                    query: applyQuickLevelQuery(activePane.query, "error", true),
-                  })
-                }
-              >
-                E: {activeStats.errorCount}
-              </button>
-              <button
-                type="button"
-                className="status-action"
-                style={{ color: "var(--marker-warn)" }}
-                title={t.statusClickFilterTip("W+")}
-                aria-label={t.statusClickFilterTip("W+")}
-                onClick={() =>
-                  activePane &&
-                  updatePane(activePane.id, {
-                    query: applyQuickLevelQuery(activePane.query, "warn", true),
-                  })
-                }
-              >
-                W: {activeStats.warnCount}
-              </button>
-              <span>
-                {t.bufferStats(formatBytes(activeStats.bufferBytes), settings.maxBufferMb)}
-              </span>
-            </>
-          )}
+          <StatusBarStatsGroup
+            paneId={activePane?.id}
+            maxBufferMb={settings.maxBufferMb}
+            t={t}
+            onQuickLevelFilter={handleQuickLevelFilter}
+          />
           <span>{t.themeStatus(themeModeLabel)}</span>
           <button
             type="button"

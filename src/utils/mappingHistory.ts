@@ -3,8 +3,10 @@
  * 仅保存在本机 `localStorage`（不随配置 JSON 导出），方便用户在多个版本间快速切换 `mapping.txt`。
  */
 
+import { STORAGE_KEYS } from "./storageKeys";
+
 /** 最近使用的 Mapping 文件本地存储键名 */
-export const RECENT_MAPPINGS_STORAGE_KEY = "logcat_studio_recent_mappings_v1";
+export const RECENT_MAPPINGS_STORAGE_KEY = STORAGE_KEYS.RECENT_MAPPINGS;
 
 /** 最近使用的 Mapping 文件保留上限 */
 export const MAX_RECENT_MAPPINGS = 6;

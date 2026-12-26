@@ -4,6 +4,7 @@
  */
 import { useEffect } from "react";
 import type { AppSettings, LogcatTab, PaneState, ShortcutActionId } from "../types";
+import { emitAppEvent } from "../utils/appEvents";
 import { isBrowserDefaultShortcut, matchesShortcut } from "../utils/keymap";
 import { IS_MAC } from "../utils/platform";
 import { collectPaneIds } from "../utils/splitTree";
@@ -118,27 +119,21 @@ export function useGlobalShortcuts({
             activePane.id,
             canSeed ? { findOpen: true, findQuery: selText } : { findOpen: true }
           );
-          window.dispatchEvent(
-            new CustomEvent("logcat-focus-find", { detail: activePane.id })
-          );
+          emitAppEvent("logcat-focus-find", activePane.id);
         }
         return;
       }
       if (matchesShortcut(e, keymap.focusQuery)) {
         e.preventDefault();
         if (activePane) {
-          window.dispatchEvent(
-            new CustomEvent("logcat-focus-query", { detail: activePane.id })
-          );
+          emitAppEvent("logcat-focus-query", activePane.id);
         }
         return;
       }
       if (matchesShortcut(e, keymap.clearLogcat)) {
         e.preventDefault();
         if (activePane) {
-          window.dispatchEvent(
-            new CustomEvent("logcat-clear-pane", { detail: activePane.id })
-          );
+          emitAppEvent("logcat-clear-pane", activePane.id);
         }
         return;
       }

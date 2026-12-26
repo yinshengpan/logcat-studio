@@ -4,6 +4,7 @@
  */
 
 import { PackageAliases } from "../types";
+import { STORAGE_KEYS } from "./storageKeys";
 
 /** 禁止作为包名别名键的 JS 原型保留名，防止原型污染或访问到函数对象导致运行时崩溃 */
 export const FORBIDDEN_ALIAS_KEYS: ReadonlySet<string> = new Set([
@@ -21,7 +22,7 @@ export function isValidAliasName(name: string): boolean {
 }
 
 /** 在 localStorage 中记录上次已执行过自动探测的项目根目录路径 */
-export const MINE_ROOT_STORAGE_KEY = "logcat_studio_mine_root";
+export const MINE_ROOT_STORAGE_KEY = STORAGE_KEYS.MINE_ROOT;
 
 /**
  * 将自动探测到的 applicationId 列表合并到 `mine` 别名中，保留用户已有配置并去重。

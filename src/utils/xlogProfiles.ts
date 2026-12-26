@@ -4,9 +4,10 @@
  */
 
 import { XlogAppProfile } from "../types";
+import { STORAGE_KEYS } from "./storageKeys";
 
-export const XLOG_PROFILES_STORAGE_KEY = "logcat_studio_xlog_profiles_v1";
-export const XLOG_LAST_APP_STORAGE_KEY = "logcat_studio_xlog_last_app_v1";
+export const XLOG_PROFILES_STORAGE_KEY = STORAGE_KEYS.XLOG_PROFILES;
+export const XLOG_LAST_APP_STORAGE_KEY = STORAGE_KEYS.XLOG_LAST_APP;
 export const XLOG_NO_KEY_ID = "__plain__";
 
 export type XlogProfileValidationError =

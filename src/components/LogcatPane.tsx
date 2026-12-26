@@ -8,6 +8,7 @@
  * 4. 查询同步与事件联动：采用单飞合并（single-flight coalescing）防抖/节流机制调用 `sync_pane_query`，并联动 `LogViewport` 与非模态 `CrashSummaryDrawer` 以及多窗格时间轴同步。
  */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { formatBackendError } from "../utils/errorMessages";
 import {
   adbPullDeviceClipboard,
   adbPushDeviceClipboard,
@@ -55,8 +56,8 @@ import {
   LogEntry,
   PackageAliases,
   PaneState,
-  QueryEvalResult,
   SelectionInfo,
+  ShortcutActionId,
   STANDARD_FORMATTING,
 } from "../types";
 import { I18nMessages } from "../i18n";
@@ -76,6 +77,12 @@ import {
 import { LogViewport, type LogViewportActions } from "./LogViewport";
 import { QueryBar } from "./QueryBar";
 import { parseTooltipContent } from "./GlobalTooltip";
+import {
+  setPaneRuntimeRecording,
+  setPaneRuntimeSelection,
+  setPaneRuntimeStats,
+  setPaneRuntimeStreamIssue,
+} from "../stores/paneRuntimeStore";
 import { matchesShortcut, resolveKeymap, withShortcutTooltip } from "../utils/keymap";
 import { BookmarksDrawer } from "./BookmarksDrawer";
 import { CrashSummaryDrawer } from "./CrashSummaryDrawer";
@@ -99,6 +106,8 @@ interface LogcatPaneProps {
   devices: DeviceInfo[];
   /** 全局应用设置（字号、ADB 缓冲区、外部编辑器、清空策略等） */
   settings: AppSettings;
+  /** 由主容器单次计算的快捷键映射（透传复用，避免每个分屏窗格重复调用 `resolveKeymap`） */
+  resolvedKeymap?: Record<ShortcutActionId, string>;
   /** 当前主题的日志级别配色方案 */
   colors: LogColorScheme;
   /** 全局包名别名映射（如 `mine -> com.example.app`） */
@@ -109,15 +118,6 @@ interface LogcatPaneProps {
   foldRules: FoldRule[];
   /** 全局关键词高亮规则列表 */
   highlightRules?: HighlightRule[];
-  /** 向父组件上报当前窗格选区统计与时间差 */
-  onSelectionInfoChange?: (paneId: string, info: SelectionInfo | null) => void;
-  /** 向父组件上报当前窗格录屏秒数（未录制时为 null） */
-  onRecordingStatusChange?: (paneId: string, elapsedSec: number | null) => void;
-  /** 向父组件上报当前窗格日志流异常状态（重连/出错，正常时为 null），供状态栏展示 */
-  onStreamStatusChange?: (
-    paneId: string,
-    status: { state: string; attempt: number } | null
-  ) => void;
   /** 本机 scrcpy 探测状态（未安装或未探测到时不渲染投屏按钮） */
   scrcpyStatus?: ScrcpyStatus | null;
   /** 当前正在运行 scrcpy 投屏的设备序列号列表 */
@@ -182,8 +182,6 @@ interface LogcatPaneProps {
   onRemoveOfflineDevice?: (serial: string) => Promise<void> | void;
   /** 手动刷新在线设备列表（用于未授权/离线横幅重试按钮） */
   onRefreshDevices?: () => Promise<DeviceInfo[]> | void;
-  /** 向主界面状态栏上报当前窗格的缓冲区统计信息与流标识 */
-  onReportStats: (paneId: string, evalRes: QueryEvalResult, streamKey: string) => void;
   /** 更新全局可用包名补全列表回调 */
   onSuggestionsUpdated: (pkgs: string[]) => void;
   /** 是否开启多窗格时间轴联动同步 */
@@ -209,14 +207,12 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   canCloseSplit,
   devices,
   settings,
+  resolvedKeymap: resolvedKeymapProp,
   colors,
   aliases,
   history,
   foldRules,
   highlightRules = [],
-  onSelectionInfoChange,
-  onRecordingStatusChange,
-  onStreamStatusChange,
   scrcpyStatus = null,
   activeScrcpySerials = [],
   onRefreshScrcpy,
@@ -247,13 +243,16 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   onImportedFileDevice,
   onRemoveOfflineDevice,
   onRefreshDevices,
-  onReportStats,
   onSuggestionsUpdated,
   timelineSyncEnabled = false,
   timelineSyncTarget = null,
   onEmitTimelineAnchor,
 }) => {
-  const resolvedKeymap = useMemo(() => resolveKeymap(settings.keymap), [settings.keymap]);
+  const fallbackKeymap = useMemo(
+    () => (resolvedKeymapProp ? null : resolveKeymap(settings.keymap)),
+    [resolvedKeymapProp, settings.keymap]
+  );
+  const resolvedKeymap = resolvedKeymapProp ?? fallbackKeymap!;
   const clearLogcatTooltip = useMemo(
     () => withShortcutTooltip(parseTooltipContent(t.clearLogcat).label, resolvedKeymap.clearLogcat),
     [t.clearLogcat, resolvedKeymap.clearLogcat]
@@ -406,7 +405,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     expandedFoldIds,
     t,
     onUpdatePane,
-    onReportStats,
+    onReportStats: setPaneRuntimeStats,
     onScrollToIndex: setScrollToReq,
     onStreamReset: handleStreamReset,
     showPaneToast,
@@ -438,11 +437,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
         : undefined;
 
   useEffect(() => {
-    onStreamStatusChange?.(
+    setPaneRuntimeStreamIssue(
       pane.id,
       streamStatus ? { state: streamStatus.state, attempt: streamStatus.attempt } : null
     );
-  }, [pane.id, streamStatus, onStreamStatusChange]);
+  }, [pane.id, streamStatus]);
 
   const {
     isRecording,
@@ -458,7 +457,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     settings,
     t,
     showPaneToast,
-    onRecordingStatusChange,
+    onRecordingStatusChange: setPaneRuntimeRecording,
   });
 
   const { findInputRef, findHits, activeFindPos, findError, jumpFindHit } = usePaneSearch({
@@ -903,7 +902,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       ) {
         return;
       }
-      showPaneToast(t.toastActionFailed(`${t.errPrefixClipboard}: ${e}`));
+      showPaneToast(t.toastActionFailed(`${t.errPrefixClipboard}: ${formatBackendError(e, t)}`));
     } finally {
       if (paneMountedRef.current && clipSyncSeqRef.current === seq) {
         setClipboardSyncing(null);
@@ -939,7 +938,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       ) {
         return;
       }
-      showPaneToast(t.toastActionFailed(`${t.errPrefixClipboard}: ${e}`));
+      showPaneToast(t.toastActionFailed(`${t.errPrefixClipboard}: ${formatBackendError(e, t)}`));
     } finally {
       if (paneMountedRef.current && clipSyncSeqRef.current === seq) {
         setClipboardSyncing(null);
@@ -1078,9 +1077,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           ? prev
           : entry
       );
-      if (onSelectionInfoChange) onSelectionInfoChange(paneRef.current.id, info);
+      setPaneRuntimeSelection(paneRef.current.id, info);
     },
-    [onSelectionInfoChange]
+    []
   );
   const handleViewportOpenDetail = useCallback((entry: LogEntry) => {
     setSelectedEntry(entry);

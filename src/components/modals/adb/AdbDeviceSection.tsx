@@ -8,8 +8,9 @@ import { adbGetDeviceOverview, adbQuickAction, adbSetDevToggle } from "../../../
 import type { AdbDeviceOverview, AdbDevToggleKind } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 import { copyText } from "../../../utils/clipboard";
+import { STORAGE_KEYS } from "../../../utils/storageKeys";
 
-const RECENT_PROXIES_KEY = "logcat_studio_recent_proxies_v1";
+const RECENT_PROXIES_KEY = STORAGE_KEYS.RECENT_PROXIES;
 const MAX_RECENT_PROXIES = 4;
 
 function loadRecentProxies(): string[] {

@@ -933,6 +933,33 @@ export const I18N = {
     ctxClearDeviceBuffer: "Clear Device Buffer",
     softClearedBanner: "View cleared — earlier logs are still kept in buffer.",
     softClearedRestoreBtn: "Show Earlier Logs",
+    errClipboardTooLarge:
+      "Clipboard text is too large for Android Binder transfer. Shorten the content and try again.",
+    errClipboardAccessDenied:
+      "Device denied clipboard access (on Xiaomi/OPPO devices, enable 'USB debugging (Security settings)' in Developer options and retry).",
+    errRunAsNotDebuggable: (pkg: string) =>
+      `App "${pkg}" is not debuggable; non-root access to its private directory is blocked by Android.`,
+    errRunAsPackageUnknown: (pkg: string) => `Package "${pkg}" was not found on the device.`,
+    errRunAsDirPullUnsupported:
+      "App sandbox (run-as) mode does not support pulling an entire directory directly. Open the folder and download individual files.",
+    errRunAsShellTUnsupported:
+      "This device or ADB version does not support binary shell -T channels required for safe upload to app sandbox (run-as) directories.",
+    errScreenRecordEmpty: "Recording failed: generated video file is empty (0 bytes).",
+    errScreenRecordFinalizeTimeout:
+      "Recording did not finish finalizing within 8s (MP4 index missing). Try a lower resolution or shorter duration.",
+    errScreenRecordInterrupted:
+      "Recording was interrupted by the device (e.g., orientation change, busy encoder, or unsupported resolution) before writing the MP4 index.",
+    errScreenRecordMissingMoov:
+      "Recorded file is missing its MP4 index (moov atom), likely because finalization did not complete or the device interrupted recording.",
+    errScreenRecordZeroDuration:
+      "Recorded video has 0s duration (screen stayed completely static, orientation changed, or encoder failed).",
+    errScreenRecordAbnormal: "Screen recording failed abnormally.",
+    errDeviceOutputSuffix: (output: string) => ` (Device output: ${output})`,
+    errEncryptedOrInvalidSqlite:
+      "File is encrypted (e.g. SQLCipher/WCDB) or not a standard SQLite database.",
+    errEntryEvicted: "Log entry is no longer in the ring buffer.",
+    errNotChunked: "Log entry is not part of a chunked JSON message.",
+    errNoMapping: "No mapping.txt file is currently loaded.",
   },
   zh: {
     // 顶部标签栏
@@ -1842,6 +1869,32 @@ export const I18N = {
     ctxClearDeviceBuffer: "清空设备日志缓冲",
     softClearedBanner: "已清空当前视图，历史日志仍保留在缓存中。",
     softClearedRestoreBtn: "恢复显示历史",
+    errClipboardTooLarge: "剪贴板文本过大，超出 Android Binder 传输上限，请缩短内容后重试",
+    errClipboardAccessDenied:
+      "设备拒绝访问剪贴板（小米/OPPO 等机型请在开发者选项开启「USB 调试（安全设置）」后重试）",
+    errRunAsNotDebuggable: (pkg: string) =>
+      `应用「${pkg}」未开启 debuggable，系统禁止非 Root 访问其私有目录`,
+    errRunAsPackageUnknown: (pkg: string) => `设备上未找到包名「${pkg}」`,
+    errRunAsDirPullUnsupported:
+      "应用沙盒 (run-as) 模式暂不支持直接拉取整个目录，请进入目录选择文件下载",
+    errRunAsShellTUnsupported:
+      "当前设备/ADB 不支持 shell -T 二进制通道，无法安全上传到应用沙盒 (run-as) 目录",
+    errScreenRecordEmpty: "录制失败：生成的视频为空文件（0 字节）",
+    errScreenRecordFinalizeTimeout:
+      "录制未完成封尾（等待 8 秒后仍未写入索引），请降低分辨率或缩短录制时长后重试",
+    errScreenRecordInterrupted:
+      "录制途中被设备中断（如横竖屏切换、编码器被占用或分辨率不支持），视频未能写入索引",
+    errScreenRecordMissingMoov:
+      "录制文件缺少 MP4 索引（moov atom），可能是停止封尾未完成或设备中断",
+    errScreenRecordZeroDuration:
+      "录制视频时长为 0 秒：可能是录制期间画面完全静止无新帧、横竖屏切换中断或编码器异常",
+    errScreenRecordAbnormal: "录制异常",
+    errDeviceOutputSuffix: (output: string) => `（设备输出：${output}）`,
+    errEncryptedOrInvalidSqlite:
+      "该文件已加密（如 SQLCipher/WCDB）或不是标准 SQLite 数据库",
+    errEntryEvicted: "该日志条目已从环形缓冲区中淘汰",
+    errNotChunked: "该日志条目不是分片 JSON 日志",
+    errNoMapping: "尚未加载 mapping.txt 混淆映射文件",
   },
 };
 

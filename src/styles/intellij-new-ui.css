@@ -1,9 +1,10 @@
 /**
  * @file IntelliJ New UI 风格主样式入口。
- * 按严格层叠顺序导入 tokens / layout / viewport / modals / storage 五个子模块。
+ * 按严格层叠顺序导入 tokens / layout / viewport / modals / tool-window / storage 六个子模块。
  */
 @import "./tokens.css";
 @import "./layout.css";
 @import "./viewport.css";
 @import "./modals.css";
+@import "./tool-window.css";
 @import "./storage.css";

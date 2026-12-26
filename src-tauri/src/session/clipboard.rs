@@ -203,14 +203,14 @@ fn format_clip_bridge_error(out: &str, err: &str) -> String {
     });
     let lower = detail.to_ascii_lowercase();
     if lower.contains("transactiontoolargeexception") {
-        return "剪贴板文本过大，超出 Android Binder 传输上限，请缩短内容后重试".to_string();
+        return "ERR_CODE:CLIPBOARD_TOO_LARGE".to_string();
     }
     if lower.contains("securityexception")
         || lower.contains("read_clipboard")
         || lower.contains("write_clipboard")
         || lower.contains("permission denial")
     {
-        return "设备拒绝访问剪贴板（小米/OPPO 等机型请在开发者选项开启「USB 调试（安全设置）」后重试）".to_string();
+        return "ERR_CODE:CLIPBOARD_ACCESS_DENIED".to_string();
     }
     detail
 }
@@ -547,7 +547,7 @@ mod tests {
 
         let denied = b"__CLIP_ERR__:SecurityException: READ_CLIPBOARD denied\n";
         let err = parse_clip_get_output(b"", denied).unwrap_err();
-        assert!(err.contains("USB 调试（安全设置）"));
+        assert_eq!(err, "ERR_CODE:CLIPBOARD_ACCESS_DENIED");
     }
 
     #[test]
@@ -555,10 +555,9 @@ mod tests {
         assert!(parse_clip_set_output(b"noise\r\n__CLIP_SET_OK__\r\n", b"").is_ok());
 
         let denied = b"__CLIP_ERR__:SecurityException: WRITE_CLIPBOARD denied\n";
-        assert!(
-            parse_clip_set_output(b"", denied)
-                .unwrap_err()
-                .contains("USB 调试（安全设置）")
+        assert_eq!(
+            parse_clip_set_output(b"", denied).unwrap_err(),
+            "ERR_CODE:CLIPBOARD_ACCESS_DENIED"
         );
         assert!(parse_clip_set_output(b"unexpected output", b"").is_err());
 
@@ -590,9 +589,12 @@ mod tests {
         assert!(check_clipboard_binder_limit(&ascii_500k, "PC").is_err());
         let ascii_400k = "a".repeat(400 * 1024);
         assert!(check_clipboard_binder_limit(&ascii_400k, "PC").is_ok());
-        assert!(
-            format_clip_bridge_error("", "__CLIP_ERR__:TransactionTooLargeException: data parcel size")
-                .contains("Binder")
+        assert_eq!(
+            format_clip_bridge_error(
+                "",
+                "__CLIP_ERR__:TransactionTooLargeException: data parcel size"
+            ),
+            "ERR_CODE:CLIPBOARD_TOO_LARGE"
         );
     }
 

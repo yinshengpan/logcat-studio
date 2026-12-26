@@ -170,7 +170,7 @@ pub fn validate_sqlite_magic(path: &Path) -> Result<u64, String> {
         .map_err(|e| format!("Failed to read database header: {e}"))?;
     if n < 16 || &header != SQLITE_MAGIC {
         return Err(
-            "ENCRYPTED_OR_INVALID_SQLITE: 该文件已加密（如 SQLCipher/WCDB）或不是标准 SQLite 数据库"
+            "ENCRYPTED_OR_INVALID_SQLITE: File is encrypted (e.g. SQLCipher/WCDB) or not a standard SQLite database"
                 .to_string(),
         );
     }

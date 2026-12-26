@@ -14,15 +14,14 @@ import {
   type ScrcpyStatus,
 } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
-import type { DeviceInfo, PaneState, QueryEvalResult } from "../types";
+import { clearPaneRuntimeStats } from "../stores/paneRuntimeStore";
+import type { DeviceInfo, PaneState } from "../types";
+import { emitAppEvent } from "../utils/appEvents";
 
 export interface UseDeviceEventsParams {
   adbPath: string;
   panes: Record<string, PaneState>;
   setPanes: React.Dispatch<React.SetStateAction<Record<string, PaneState>>>;
-  setPaneStats: React.Dispatch<
-    React.SetStateAction<Record<string, { evalRes: QueryEvalResult; streamKey: string }>>
-  >;
   activePaneIdRef: React.RefObject<string | undefined>;
   updatePane: (paneId: string, patch: Partial<PaneState>) => void;
   onCloseWifiModal: () => void;
@@ -34,7 +33,6 @@ export function useDeviceEvents({
   adbPath,
   panes,
   setPanes,
-  setPaneStats,
   activePaneIdRef,
   updatePane,
   onCloseWifiModal,
@@ -73,7 +71,7 @@ export function useDeviceEvents({
         setAdbPathResolved(res.path);
         setAdbSourceResolved(res.source);
         if (res.streamsRestarted) {
-          window.dispatchEvent(new CustomEvent("logcat-adb-restarted"));
+          emitAppEvent("logcat-adb-restarted");
         }
         if (res.path) {
           const seq = pushSeqRef.current;
@@ -215,13 +213,9 @@ export function useDeviceEvents({
       return changed ? next : prev;
     });
     if (!fallback) {
-      setPaneStats((prev) => {
-        const copy = { ...prev };
-        for (const id of resetToEmptyIds) delete copy[id];
-        return copy;
-      });
+      clearPaneRuntimeStats(resetToEmptyIds);
     }
-  }, [devices, devicesLoaded, setPanes, setPaneStats]);
+  }, [devices, devicesLoaded, setPanes]);
 
   const handleRefreshDevices = useCallback(async () => {
     const reqSeq = ++refreshSeqRef.current;
@@ -300,17 +294,13 @@ export function useDeviceEvents({
           return changed ? next : prev;
         });
         if (!fallback && affectedIds.length > 0) {
-          setPaneStats((prev) => {
-            const copy = { ...prev };
-            for (const id of affectedIds) delete copy[id];
-            return copy;
-          });
+          clearPaneRuntimeStats(affectedIds);
         }
       } catch (e) {
         showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
       }
     },
-    [setPanes, setPaneStats, showAppToast, tRef]
+    [setPanes, showAppToast, tRef]
   );
 
   /** 同步注册导入的离线日志设备，消除 `importLogcatFile` 返回早于 `devices-changed` 推送导致被误清空的竞态 */

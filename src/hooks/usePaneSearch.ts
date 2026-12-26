@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { findInPane } from "../api/tauri";
+import { onAppEvent } from "../utils/appEvents";
 
 export interface UsePaneSearchParams {
   paneId: string;
@@ -290,16 +291,14 @@ export function usePaneSearch({
 
   // 重复按 Cmd/Ctrl+F 时重新聚焦并全选
   useEffect(() => {
-    const onFocusFind = (ev: Event) => {
-      if ((ev as CustomEvent<string>).detail === paneId) {
+    return onAppEvent("logcat-focus-find", (targetPaneId) => {
+      if (targetPaneId === paneId) {
         requestAnimationFrame(() => {
           findInputRef.current?.focus();
           findInputRef.current?.select();
         });
       }
-    };
-    window.addEventListener("logcat-focus-find", onFocusFind);
-    return () => window.removeEventListener("logcat-focus-find", onFocusFind);
+    });
   }, [paneId]);
 
   const jumpFindHit = useCallback(

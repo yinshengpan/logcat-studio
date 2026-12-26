@@ -19,7 +19,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_opener::OpenerExt;
 
 const MAX_BLOCK_COMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DECODED_BYTES_PER_FILE: usize = 256 * 1024 * 1024;
@@ -1166,104 +1165,6 @@ pub async fn decode_xlog_files(
     join_res.map_err(|e| format!("Decode task failed: {e}"))?
 }
 
-/// 规范化待在系统文件管理器中定位的路径：
-/// 去除首尾空白、剥离非 UNC 形态的 Windows 扩展长度前缀 `\\?\`、清理非根目录末尾分隔符，
-/// 并在 Windows 上将 `/` 统一为 `\` 以适配 `SHOpenFolderAndSelectItems`。
-fn normalize_reveal_path(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let stripped = if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
-        if rest
-            .as_bytes()
-            .get(..4)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(br"UNC\"))
-        {
-            trimmed
-        } else {
-            rest
-        }
-    } else {
-        trimmed
-    };
-    #[cfg(target_os = "windows")]
-    let mut normalized = stripped.replace('/', r"\");
-    #[cfg(not(target_os = "windows"))]
-    let mut normalized = stripped.to_string();
-
-    // 去除非根目录末尾多余的路径分隔符（保留 Unix `/`、Windows 盘符根如 `C:\` 与 UNC 根）
-    while normalized.len() > 1
-        && (normalized.ends_with('/') || normalized.ends_with('\\'))
-    {
-        let bytes = normalized.as_bytes();
-        // 保留 Windows 盘符根目录（如 `C:\` 或 `C:/`）
-        if bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-            break;
-        }
-        // 保留 `\\?\UNC\server\share` 这类 UNC 前缀本身（至少包含服务器与共享名时不截断前缀）
-        if normalized
-            .get(..8)
-            .is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\"))
-            && normalized.len() <= 8
-        {
-            break;
-        }
-        normalized.pop();
-    }
-    normalized
-}
-
-/// 在系统文件管理器（Finder / Explorer / Linux 文件管理器）中定位并高亮显示解密后的文件或目录。
-///
-/// 使用 `spawn_blocking` 避免同步外壳调用阻塞主 UI 线程；
-/// Linux 便携模式下改为调用还原宿主 `XDG_*` 环境的 `xdg-open`，防止污染用户文件管理器配置。
-#[tauri::command]
-pub async fn reveal_in_file_manager(app: AppHandle, path: String) -> Result<(), String> {
-    let normalized = normalize_reveal_path(&path);
-    if normalized.is_empty() || normalized.starts_with('-') {
-        return Err("Invalid reveal path".to_string());
-    }
-    #[cfg(target_os = "linux")]
-    if crate::is_linux_portable_xdg_active() {
-        let normalized_for_fs = normalized.clone();
-        let dir_to_open = tokio::task::spawn_blocking(move || {
-            let raw = std::path::PathBuf::from(&normalized_for_fs);
-            let target = std::fs::canonicalize(&raw).unwrap_or(raw);
-            if target.is_dir() {
-                target
-            } else {
-                target
-                    .parent()
-                    .map(std::path::Path::to_path_buf)
-                    .unwrap_or(target)
-            }
-        })
-        .await
-        .map_err(|e| format!("Reveal path resolution failed: {e}"))?;
-        if dir_to_open.to_string_lossy().starts_with('-') {
-            return Err("Invalid reveal directory".to_string());
-        }
-        let mut cmd = tokio::process::Command::new("xdg-open");
-        cmd.arg(&dir_to_open)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        crate::restore_host_xdg_env(&mut cmd);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to launch xdg-open: {e}"))?;
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-        });
-        return Ok(());
-    }
-    tokio::task::spawn_blocking(move || {
-        app.opener()
-            .reveal_item_in_dir(&normalized)
-            .map_err(|e| format!("Failed to reveal path: {e}"))
-    })
-    .await
-    .map_err(|e| format!("Reveal task failed: {e}"))?
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1518,54 +1419,6 @@ mod tests {
             decode_xlog_bytes_cancellable(&valid, None, Some(&cancelled)).unwrap_err(),
             "CANCELLED"
         );
-    }
-
-    #[test]
-    fn test_normalize_reveal_path() {
-        assert_eq!(
-            normalize_reveal_path(r"  \\?\C:\Users\demo\out.log  "),
-            r"C:\Users\demo\out.log"
-        );
-        assert_eq!(
-            normalize_reveal_path(r"  \\?\UNC\server\share\out.log  "),
-            r"\\?\UNC\server\share\out.log"
-        );
-        assert_eq!(
-            normalize_reveal_path(r"\\?\unc\server\share\out.log"),
-            r"\\?\unc\server\share\out.log"
-        );
-        assert_eq!(
-            normalize_reveal_path(r"\\?\中文\out.log"),
-            r"中文\out.log"
-        );
-        #[cfg(target_os = "windows")]
-        {
-            assert_eq!(
-                normalize_reveal_path("  C:/Users/demo/out.log  "),
-                r"C:\Users\demo\out.log"
-            );
-            assert_eq!(
-                normalize_reveal_path(r"\\?\C:/Users/demo/out.log"),
-                r"C:\Users\demo\out.log"
-            );
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            assert_eq!(
-                normalize_reveal_path("  /Users/demo/out.log  "),
-                "/Users/demo/out.log"
-            );
-            assert_eq!(
-                normalize_reveal_path("/Users/demo/out/"),
-                "/Users/demo/out"
-            );
-            assert_eq!(normalize_reveal_path("/"), "/");
-        }
-        assert_eq!(
-            normalize_reveal_path(r"C:\Users\demo\out_decoded\"),
-            r"C:\Users\demo\out_decoded"
-        );
-        assert_eq!(normalize_reveal_path(r"C:\"), r"C:\");
     }
 
     /// 回归测试：`collect_xlog_files` 遇到指向父目录的符号链接时不得死循环。

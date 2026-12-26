@@ -1,0 +1,77 @@
+/**
+ * @file 后端 IPC 错误码标准化翻译工具
+ * 统一解析 Rust 后端返回的结构化错误码（`ERR_CODE:<CODE>[|<detail>]`）及既有兼容前缀
+ * （`ENCRYPTED_OR_INVALID_SQLITE:`、`ENTRY_EVICTED:`、`NOT_CHUNKED:`、`NO_MAPPING`），
+ * 按当前前端国际化字典转换为用户可读提示；对未知错误保持原样降级展示。
+ */
+import type { I18nMessages } from "../i18n";
+
+const ERR_CODE_RE = /ERR_CODE:([A-Z0-9_]+)(?:\|([\s\S]*))?$/;
+
+/** 将任意捕获的异常对象标准化为字符串文本 */
+export function extractErrorMessage(err: unknown): string {
+  if (typeof err === "string") return err;
+  if (err instanceof Error) return err.message || String(err);
+  return String(err ?? "");
+}
+
+/**
+ * 将后端返回的错误对象/字符串翻译为当前界面语言文案。
+ * 支持 `ERR_CODE:<CODE>[|<detail>]` 协议及历史错误前缀；未识别的错误原样返回。
+ */
+export function formatBackendError(err: unknown, t: I18nMessages): string {
+  const raw = extractErrorMessage(err).trim();
+  if (!raw) return "";
+
+  const match = ERR_CODE_RE.exec(raw);
+  if (match) {
+    const code = match[1];
+    const detail = (match[2] ?? "").trim();
+    const withOutput = (base: string) =>
+      detail ? `${base}${t.errDeviceOutputSuffix(detail)}` : base;
+
+    switch (code) {
+      case "CLIPBOARD_TOO_LARGE":
+        return t.errClipboardTooLarge;
+      case "CLIPBOARD_ACCESS_DENIED":
+        return t.errClipboardAccessDenied;
+      case "RUN_AS_NOT_DEBUGGABLE":
+        return t.errRunAsNotDebuggable(detail);
+      case "RUN_AS_PACKAGE_UNKNOWN":
+        return t.errRunAsPackageUnknown(detail);
+      case "RUN_AS_DIR_PULL_UNSUPPORTED":
+        return t.errRunAsDirPullUnsupported;
+      case "RUN_AS_SHELL_T_UNSUPPORTED":
+        return t.errRunAsShellTUnsupported;
+      case "SCREEN_RECORD_EMPTY":
+        return withOutput(t.errScreenRecordEmpty);
+      case "SCREEN_RECORD_FINALIZE_TIMEOUT":
+        return withOutput(t.errScreenRecordFinalizeTimeout);
+      case "SCREEN_RECORD_INTERRUPTED":
+        return withOutput(t.errScreenRecordInterrupted);
+      case "SCREEN_RECORD_MISSING_MOOV":
+        return withOutput(t.errScreenRecordMissingMoov);
+      case "SCREEN_RECORD_ZERO_DURATION":
+        return withOutput(t.errScreenRecordZeroDuration);
+      case "SCREEN_RECORD_ABNORMAL":
+        return withOutput(t.errScreenRecordAbnormal);
+      default:
+        return raw;
+    }
+  }
+
+  if (raw.includes("ENCRYPTED_OR_INVALID_SQLITE:")) {
+    return t.errEncryptedOrInvalidSqlite;
+  }
+  if (raw.includes("ENTRY_EVICTED:")) {
+    return t.errEntryEvicted;
+  }
+  if (raw.includes("NOT_CHUNKED:")) {
+    return t.errNotChunked;
+  }
+  if (raw === "NO_MAPPING" || /\bNO_MAPPING\b/.test(raw)) {
+    return t.errNoMapping;
+  }
+
+  return raw;
+}

@@ -50,19 +50,10 @@ pub async fn export_pane_logs(
 
     // 持锁期间仅收集零拷贝 `Arc<LogEntry>` 引用并立即放锁，避免大缓冲导出时阻塞日志写入
     let entries: Vec<Arc<LogEntry>> = if let Some(snap) = snapshot {
-        ids.iter().filter_map(|id| snap.entries.get((id.saturating_sub(snap.front_id().unwrap_or(0))) as usize).filter(|e| e.id == *id).cloned()).collect()
+        ids.iter().filter_map(|id| snap.get_arc_by_id(*id)).collect()
     } else {
         let store = store_arc.lock().await;
-        let front_id = store.entries.front().map(|e| e.id);
-        ids.iter()
-            .filter_map(|id| {
-                let fid = front_id?;
-                if *id < fid {
-                    return None;
-                }
-                store.entries.get((*id - fid) as usize).cloned()
-            })
-            .collect()
+        ids.iter().filter_map(|id| store.get_arc_by_id(*id)).collect()
     };
     let clean_path = file_path.trim();
     if clean_path.is_empty() || clean_path.starts_with('-') {

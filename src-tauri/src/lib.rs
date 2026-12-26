@@ -30,7 +30,8 @@ use session::{
     get_installed_packages, get_latest_entry_id, get_pane_crashes, get_pane_slice,
     import_logcat_file, launch_scrcpy, list_connected_devices, list_mdns_devices, load_mapping_file,
     open_in_external_editor, process_debug_action, read_text_file, remove_offline_device,
-    resolve_chunked_json, resolve_entry_indices, restart_device_stream, retrace_text, save_base64_png, set_adb_path,
+    resolve_chunked_json, resolve_entry_indices, restart_device_stream, retrace_text,
+    reveal_in_file_manager, save_base64_png, set_adb_path,
     set_max_buffer_mb, set_package_aliases, start_device_stream, start_device_watcher,
     start_screen_record, stop_screen_record, storage_exec_sqlite_sql, storage_export_file,
     storage_list_app_files, storage_open_sqlite, storage_query_sqlite_table, storage_read_kv_file,
@@ -163,6 +164,25 @@ pub(crate) fn is_allowed_external_url(raw: &str) -> bool {
     trimmed == REPO_URL || trimmed.starts_with(REPO_PREFIX)
 }
 
+/// Linux 便携模式下使用还原宿主 `XDG_*` 环境的 `xdg-open` 启动外部目标（URL 或目录），
+/// 并在后台回收子进程，避免污染用户宿主配置或留下僵尸进程。
+#[cfg(target_os = "linux")]
+pub(crate) fn spawn_linux_xdg_open(target: &std::ffi::OsStr) -> Result<(), String> {
+    let mut cmd = tokio::process::Command::new("xdg-open");
+    cmd.arg(target)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    restore_host_xdg_env(&mut cmd);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to launch xdg-open: {e}"))?;
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+    });
+    Ok(())
+}
+
 /// 使用系统默认浏览器打开受白名单约束的外部链接；
 /// 在 Linux 便携模式下使用还原宿主 `XDG_*` 环境的 `xdg-open` 拉起，避免污染用户浏览器 Profile 与缓存。
 #[tauri::command]
@@ -173,19 +193,7 @@ async fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), Str
     }
     #[cfg(target_os = "linux")]
     if is_linux_portable_xdg_active() {
-        let mut cmd = tokio::process::Command::new("xdg-open");
-        cmd.arg(&trimmed)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        restore_host_xdg_env(&mut cmd);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to launch xdg-open: {e}"))?;
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-        });
-        return Ok(());
+        return spawn_linux_xdg_open(std::ffi::OsStr::new(&trimmed));
     }
     tokio::task::spawn_blocking(move || {
         use tauri_plugin_opener::OpenerExt;
@@ -256,8 +264,18 @@ pub(crate) fn cached_portable_data_dir() -> Option<std::path::PathBuf> {
         .clone()
 }
 
-/// 独立工具窗口静态配置描述符，供泛型 `open_tool_window_impl` 统一复用。
+/// 独立工具窗口类型枚举，用于表驱动分派槽位清理与关闭拦截。
+#[derive(Clone, Copy)]
+enum ToolWindowKind {
+    Storage,
+    AdbTools,
+    Xlog,
+}
+
+/// 独立工具窗口静态配置描述符，供泛型 `open_tool_window_impl` 与主窗口联动关闭统一复用。
+#[derive(Clone, Copy)]
 struct ToolWindowSpec {
+    kind: ToolWindowKind,
     label: &'static str,
     url: &'static str,
     title: &'static str,
@@ -265,6 +283,68 @@ struct ToolWindowSpec {
     init_size: (f64, f64),
     min_size: (f64, f64),
     create_err_label: &'static str,
+}
+
+/// 应用存储检查器窗口描述符。
+const STORAGE_WINDOW_SPEC: ToolWindowSpec = ToolWindowSpec {
+    kind: ToolWindowKind::Storage,
+    label: "storage",
+    url: "index.html?window=storage",
+    title: "App Storage Inspector — Logcat Studio",
+    event_name: "storage-open-target",
+    init_size: (1160.0, 740.0),
+    min_size: (820.0, 520.0),
+    create_err_label: "storage inspector",
+};
+
+/// ADB 工具箱窗口描述符。
+const ADB_TOOLS_WINDOW_SPEC: ToolWindowSpec = ToolWindowSpec {
+    kind: ToolWindowKind::AdbTools,
+    label: "adb-tools",
+    url: "index.html?window=adb-tools",
+    title: "ADB Tools — Logcat Studio",
+    event_name: "adb-tools-open-target",
+    init_size: (980.0, 680.0),
+    min_size: (760.0, 500.0),
+    create_err_label: "ADB Tools",
+};
+
+/// Xlog 解密窗口描述符。
+const XLOG_WINDOW_SPEC: ToolWindowSpec = ToolWindowSpec {
+    kind: ToolWindowKind::Xlog,
+    label: "xlog",
+    url: "index.html?window=xlog",
+    title: "Decrypt Xlog — Logcat Studio",
+    event_name: "xlog-open-target",
+    init_size: (680.0, 620.0),
+    min_size: (560.0, 480.0),
+    create_err_label: "Xlog decrypt",
+};
+
+/// 所有受托管独立工具窗口的静态标签列表（用于主窗口销毁时联动关闭）。
+pub(crate) const TOOL_WINDOW_LABELS: &[&str] = &[
+    STORAGE_WINDOW_SPEC.label,
+    ADB_TOOLS_WINDOW_SPEC.label,
+    XLOG_WINDOW_SPEC.label,
+];
+
+/// 在窗口销毁后若确认已无同名活跃窗口，则原子重置对应槽位并执行清理钩子。
+async fn reset_slot_on_destroy<T, F>(
+    app: &tauri::AppHandle,
+    label: &str,
+    slot: &session::ToolWindowSlot<T>,
+    extra_fut: F,
+) where
+    F: std::future::Future<Output = ()>,
+{
+    use tauri::Manager;
+    let _guard = slot.lock.lock().await;
+    if app.get_webview_window(label).is_none() {
+        let mut s = slot.state.lock().await;
+        *s = (false, None);
+        drop(s);
+        extra_fut.await;
+    }
 }
 
 /// 原子消费指定独立工具窗口槽位的初始启动载荷，并同步将 `ready` 置为 `true`。
@@ -358,14 +438,10 @@ where
 
     let app_for_close = app.clone();
     let label = spec.label;
-    let get_slot = match label {
-        "storage" => WindowSlotKind::Storage,
-        "adb-tools" => WindowSlotKind::AdbTools,
-        _ => WindowSlotKind::Xlog,
-    };
+    let window_kind = spec.kind;
     win.on_window_event(move |ev| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = ev
-            && matches!(get_slot, WindowSlotKind::Storage)
+            && matches!(window_kind, ToolWindowKind::Storage)
         {
             let st = app_for_close.state::<AppState>();
             let dirty = st.storage_kv_dirty.load(std::sync::atomic::Ordering::SeqCst);
@@ -373,7 +449,7 @@ where
             let has_main = app_for_close.get_webview_window("main").is_some();
             if dirty && !quitting && has_main {
                 api.prevent_close();
-                if let Some(storage_win) = app_for_close.get_webview_window("storage") {
+                if let Some(storage_win) = app_for_close.get_webview_window(STORAGE_WINDOW_SPEC.label) {
                     let _ = storage_win.emit("storage-close-requested", ());
                     let _ = storage_win.unminimize();
                     let _ = storage_win.set_focus();
@@ -386,35 +462,17 @@ where
             let extra_fut = on_destroyed_extra(app_for_close.clone());
             tauri::async_runtime::spawn(async move {
                 let st = app_c.state::<AppState>();
-                match get_slot {
-                    WindowSlotKind::Storage => {
+                match window_kind {
+                    ToolWindowKind::Storage => {
                         st.storage_kv_dirty
                             .store(false, std::sync::atomic::Ordering::SeqCst);
-                        let _guard = st.storage_window.lock.lock().await;
-                        if app_c.get_webview_window(label).is_none() {
-                            let mut s = st.storage_window.state.lock().await;
-                            *s = (false, None);
-                            drop(s);
-                            extra_fut.await;
-                        }
+                        reset_slot_on_destroy(&app_c, label, &st.storage_window, extra_fut).await;
                     }
-                    WindowSlotKind::AdbTools => {
-                        let _guard = st.adb_tools_window.lock.lock().await;
-                        if app_c.get_webview_window(label).is_none() {
-                            let mut s = st.adb_tools_window.state.lock().await;
-                            *s = (false, None);
-                            drop(s);
-                            extra_fut.await;
-                        }
+                    ToolWindowKind::AdbTools => {
+                        reset_slot_on_destroy(&app_c, label, &st.adb_tools_window, extra_fut).await;
                     }
-                    WindowSlotKind::Xlog => {
-                        let _guard = st.xlog_window.lock.lock().await;
-                        if app_c.get_webview_window(label).is_none() {
-                            let mut s = st.xlog_window.state.lock().await;
-                            *s = (false, None);
-                            drop(s);
-                            extra_fut.await;
-                        }
+                    ToolWindowKind::Xlog => {
+                        reset_slot_on_destroy(&app_c, label, &st.xlog_window, extra_fut).await;
                     }
                 }
             });
@@ -432,13 +490,6 @@ where
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum WindowSlotKind {
-    Storage,
-    AdbTools,
-    Xlog,
-}
-
 /// 同步独立「应用存储检查器」窗口是否存在未保存的 KV 草稿，用于拦截系统关窗按钮。
 #[tauri::command]
 fn set_storage_window_dirty(state: tauri::State<'_, AppState>, dirty: bool) {
@@ -453,7 +504,7 @@ fn close_storage_window(
     window: tauri::Window,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
-    if window.label() == "storage" {
+    if window.label() == STORAGE_WINDOW_SPEC.label {
         state
             .storage_kv_dirty
             .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -480,15 +531,7 @@ pub(crate) async fn open_storage_window_impl(
     open_tool_window_impl(
         app.clone(),
         &state.storage_window,
-        ToolWindowSpec {
-            label: "storage",
-            url: "index.html?window=storage",
-            title: "App Storage Inspector — Logcat Studio",
-            event_name: "storage-open-target",
-            init_size: (1160.0, 740.0),
-            min_size: (820.0, 520.0),
-            create_err_label: "storage inspector",
-        },
+        STORAGE_WINDOW_SPEC,
         launch,
         |app_c| async move {
             let st = app_c.state::<AppState>();
@@ -510,7 +553,7 @@ async fn open_storage_window(
 /// 关闭独立「ADB 工具箱」窗口（仅允许关闭 `adb-tools` 标签窗口）。
 #[tauri::command]
 fn close_adb_tools_window(window: tauri::Window) -> Result<(), String> {
-    if window.label() == "adb-tools" {
+    if window.label() == ADB_TOOLS_WINDOW_SPEC.label {
         window.close().map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -534,15 +577,7 @@ pub(crate) async fn open_adb_tools_window_impl(
     open_tool_window_impl(
         app.clone(),
         &state.adb_tools_window,
-        ToolWindowSpec {
-            label: "adb-tools",
-            url: "index.html?window=adb-tools",
-            title: "ADB Tools — Logcat Studio",
-            event_name: "adb-tools-open-target",
-            init_size: (980.0, 680.0),
-            min_size: (760.0, 500.0),
-            create_err_label: "ADB Tools",
-        },
+        ADB_TOOLS_WINDOW_SPEC,
         launch,
         |_| async {},
     )
@@ -579,7 +614,7 @@ fn filter_package_in_main(app: tauri::AppHandle, package_name: String) -> Result
 /// 关闭独立「Xlog 解密」窗口（仅允许关闭 `xlog` 标签窗口）。
 #[tauri::command]
 fn close_xlog_window(window: tauri::Window) -> Result<(), String> {
-    if window.label() == "xlog" {
+    if window.label() == XLOG_WINDOW_SPEC.label {
         window.close().map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -603,15 +638,7 @@ pub(crate) async fn open_xlog_window_impl(
     open_tool_window_impl(
         app.clone(),
         &state.xlog_window,
-        ToolWindowSpec {
-            label: "xlog",
-            url: "index.html?window=xlog",
-            title: "Decrypt Xlog — Logcat Studio",
-            event_name: "xlog-open-target",
-            init_size: (680.0, 620.0),
-            min_size: (560.0, 480.0),
-            create_err_label: "Xlog decrypt",
-        },
+        XLOG_WINDOW_SPEC,
         launch,
         |app_c| async move {
             app_c.state::<xlog::XlogJobRegistry>().cancel_all();
@@ -771,7 +798,7 @@ pub fn run() {
                             .state::<AppState>()
                             .storage_kv_dirty
                             .store(false, std::sync::atomic::Ordering::SeqCst);
-                        for label in ["storage", "adb-tools", "xlog"] {
+                        for &label in TOOL_WINDOW_LABELS {
                             if let Some(sub_win) = app_handle_for_close.get_webview_window(label) {
                                 let _ = sub_win.close();
                             }
@@ -961,7 +988,7 @@ pub fn run() {
             xlog::scan_xlog_target,
             xlog::decode_xlog_files,
             xlog::cancel_xlog_decode,
-            xlog::reveal_in_file_manager,
+            reveal_in_file_manager,
             update::fetch_latest_release_tag,
         ])
         .build(tauri::generate_context!())

@@ -28,9 +28,10 @@ import {
 import { dedupeFoldRules } from "../utils/foldRules";
 import { mergeImportedFavorites, normalizeFilterHistory } from "../utils/filterHistory";
 import { collectPaneIds, makeLocalId as makeId, pruneSplitTree } from "../utils/splitTree";
+import { STORAGE_KEYS } from "../utils/storageKeys";
 
 /** 工作区持久化在 localStorage 中的存储键名 */
-const STORAGE_KEY = "logcat_studio_workspace_v1";
+const STORAGE_KEY = STORAGE_KEYS.WORKSPACE;
 
 /** 持久化到本地存储的完整工作区快照结构 */
 interface PersistedState {

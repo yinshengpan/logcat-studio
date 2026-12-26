@@ -6,6 +6,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { reportFrontendError } from "./api/tauri";
+import { STORAGE_KEYS } from "./utils/storageKeys";
 import {
   dismissAppSplash,
   hasNativeStartupSplash,
@@ -17,7 +18,7 @@ import "./styles/intellij-new-ui.css";
 
 // 首帧挂载前同步读取本地主题偏好并写入 data-theme，消除冷启亮暗闪烁
 try {
-  const raw = localStorage.getItem("logcat_studio_workspace_v1");
+  const raw = localStorage.getItem(STORAGE_KEYS.WORKSPACE);
   const parsed = raw ? (JSON.parse(raw) as { settings?: { themeMode?: string } }) : null;
   const mode = parsed?.settings?.themeMode;
   const resolved =
@@ -168,7 +169,7 @@ class RootErrorBoundary extends React.Component<
                   type="button"
                   onClick={() => {
                     try {
-                      localStorage.removeItem("logcat_studio_workspace_v1");
+                      localStorage.removeItem(STORAGE_KEYS.WORKSPACE);
                     } catch {
                       // ignore
                     }

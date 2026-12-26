@@ -4,8 +4,8 @@
 
 ## 1. IPC 与测试环境隔离
 
-- `invoke`、`listen`、`@tauri-apps/api/core`、`@tauri-apps/api/event` 仅允许出现在 `src/api/tauri.ts`。
-- 保持 `src/api/tauri.ts` 无顶层副作用（不自动注册监听器或读取 `window`），确保 Node Vitest 可安全导入依赖它的模块。
+- `invoke`、`listen`、`@tauri-apps/api/core`、`@tauri-apps/api/event` 仅允许出现在 `src/api/` 目录（按域拆分并由 `src/api/tauri.ts` 统一重导出）。
+- 保持 `src/api/*` 无顶层副作用（不自动注册监听器或读取 `window`），确保 Node Vitest 可安全导入依赖它的模块。
 - 插件 API（`@tauri-apps/plugin-dialog`、`@tauri-apps/plugin-opener`、`@tauri-apps/api/webview`、`@tauri-apps/api/app`）可在业务组件或 Hook 中按需调用。
 
 ## 2. `GlobalTooltip` 与动态快捷键 Tooltip

@@ -25,8 +25,9 @@ import {
 import type { AdbReverseRule, AdbTopActivity } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 import { copyText } from "../../../utils/clipboard";
+import { STORAGE_KEYS } from "../../../utils/storageKeys";
 
-const RECENT_DEEPLINKS_KEY = "logcat_studio_recent_deeplinks_v1";
+const RECENT_DEEPLINKS_KEY = STORAGE_KEYS.RECENT_DEEPLINKS;
 const MAX_RECENT_DEEPLINKS = 6;
 
 function loadRecentDeeplinks(): string[] {

@@ -7,6 +7,7 @@ import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { finishScreenRecord, startScreenRecord, stopScreenRecord } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
 import type { AppSettings } from "../types";
+import { formatBackendError } from "../utils/errorMessages";
 
 export interface UsePaneRecordingParams {
   paneId: string;
@@ -158,7 +159,9 @@ export function usePaneRecording({
         setIsRecording(true);
       } catch (e) {
         if (mountedRef.current && deviceSerialRef.current === capturedSerial) {
-          showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixScreenrecord}: ${e}`));
+          showPaneToastRef.current(
+            t.toastActionFailed(`${t.errPrefixScreenrecord}: ${formatBackendError(e, t)}`)
+          );
         }
       } finally {
         startingRecordRef.current = false;
@@ -187,7 +190,9 @@ export function usePaneRecording({
       } catch (e) {
         await stopScreenRecord(serial, null).catch(() => {});
         if (mountedRef.current) {
-          showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixSaveRecording}: ${e}`));
+          showPaneToastRef.current(
+            t.toastActionFailed(`${t.errPrefixSaveRecording}: ${formatBackendError(e, t)}`)
+          );
         }
       } finally {
         stoppingRecordRef.current = false;

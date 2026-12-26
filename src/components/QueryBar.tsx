@@ -13,7 +13,9 @@ import {
 } from "../types";
 import { I18nMessages } from "../i18n";
 import { getModalStackSize } from "../hooks/useFocusTrap";
+import { onAppEvent } from "../utils/appEvents";
 import { DEFAULT_KEYMAP, matchesShortcut } from "../utils/keymap";
+import { STORAGE_KEYS } from "../utils/storageKeys";
 import {
   AutocompleteItem,
   computeAutocomplete,
@@ -28,7 +30,7 @@ import { FilterFunnelIcon } from "./Icons";
 /** 用户停止输入筛选条件后自动写入历史记录的防抖间隔（毫秒） */
 const HISTORY_RECORD_DEBOUNCE_MS = 1000;
 /** 本地持久化筛选历史面板分组（收藏 / 最近筛选）展开收起状态的存储键 */
-const FILTER_SECTIONS_STORAGE_KEY = "logcat_studio_filter_sections_v1";
+const FILTER_SECTIONS_STORAGE_KEY = STORAGE_KEYS.FILTER_SECTIONS;
 
 interface FilterSectionsCollapsed {
   favorites: boolean;
@@ -265,14 +267,12 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
   // 监听 Cmd/Ctrl+L 聚焦筛选框事件，聚焦并全选当前查询内容
   useEffect(() => {
     if (!paneId) return;
-    const onFocusQuery = (ev: Event) => {
-      if ((ev as CustomEvent<string>).detail === paneId) {
+    return onAppEvent("logcat-focus-query", (targetPaneId) => {
+      if (targetPaneId === paneId) {
         inputRef.current?.focus();
         inputRef.current?.select();
       }
-    };
-    window.addEventListener("logcat-focus-query", onFocusQuery);
-    return () => window.removeEventListener("logcat-focus-query", onFocusQuery);
+    });
   }, [paneId]);
 
   // 监听文档级 mousedown，点击查询栏及 Portal 弹层外部时收起自动补全与历史下拉面板

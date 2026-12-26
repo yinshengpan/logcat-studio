@@ -21,8 +21,9 @@ import {
   resolveKeymap,
 } from "../utils/keymap";
 import { IS_MAC } from "../utils/platform";
+import { STORAGE_KEYS } from "../utils/storageKeys";
 
-export const WORKSPACE_STORAGE_KEY = "logcat_studio_workspace_v1";
+export const WORKSPACE_STORAGE_KEY = STORAGE_KEYS.WORKSPACE;
 
 export interface ToolWindowPrefs {
   themeMode: ThemeMode;

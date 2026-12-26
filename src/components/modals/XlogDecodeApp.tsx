@@ -8,13 +8,11 @@ import React, {
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   AlertCircle,
@@ -43,12 +41,16 @@ import {
   scanXlogTarget,
   takePendingXlogLaunch,
 } from "../../api/tauri";
+import { useAnchoredPopup } from "../../hooks/useAnchoredPopup";
+import { useSingleFlightLaunch } from "../../hooks/useSingleFlightLaunch";
+import { useTauriFileDrop } from "../../hooks/useTauriFileDrop";
 import { useToolWindowEnv } from "../../hooks/useToolWindowEnv";
 import type {
   XlogAppProfile,
   XlogDecodeProgress,
   XlogDecodeResult,
   XlogScanResult,
+  XlogWindowLaunch,
 } from "../../types";
 import { copyText } from "../../utils/clipboard";
 import { extractBaseName, formatBytes } from "../../utils/formatters";
@@ -61,15 +63,6 @@ import {
   XLOG_NO_KEY_ID,
 } from "../../utils/xlogProfiles";
 import { ToolWindowShell } from "../window/ToolWindowShell";
-
-/** 模块级单飞缓存，确保 React 19 StrictMode 双挂载共享同一次冷启动载荷拉取结果 */
-let initialXlogLaunchPromise: ReturnType<typeof takePendingXlogLaunch> | null = null;
-function getInitialXlogLaunch() {
-  if (!initialXlogLaunchPromise) {
-    initialXlogLaunchPromise = takePendingXlogLaunch().catch(() => null);
-  }
-  return initialXlogLaunchPromise;
-}
 
 /**
  * 独立「Xlog 解密」单栏工具窗口主组件。
@@ -107,13 +100,6 @@ export const XlogDecodeApp: React.FC = () => {
   // 自绘 App 下拉菜单状态（通过 Portal 脱离滚动容器防裁剪）
   const [appMenuOpen, setAppMenuOpen] = useState(false);
   const [appMenuIdx, setAppMenuIdx] = useState(0);
-  const [appMenuRect, setAppMenuRect] = useState<{
-    left: number;
-    top?: number;
-    bottom?: number;
-    width: number;
-    openUpward: boolean;
-  } | null>(null);
   const appMenuIdxRef = useRef(0);
   appMenuIdxRef.current = appMenuIdx;
   const scrollBodyRef = useRef<HTMLDivElement>(null);
@@ -135,7 +121,6 @@ export const XlogDecodeApp: React.FC = () => {
   const [recursive, setRecursive] = useState(true);
   const [scan, setScan] = useState<XlogScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
-  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const immediateScanRef = useRef(false);
 
   // 解密任务与错误横幅状态
@@ -195,55 +180,20 @@ export const XlogDecodeApp: React.FC = () => {
   }, []);
 
   // 先订阅后续跨窗口投递事件，再通过模块级单飞消费初始启动载荷（兼容 React StrictMode 双挂载）
-  useEffect(() => {
-    let disposed = false;
-    let receivedHotLaunch = false;
-    const unlistenP = onXlogOpenTarget((payload) => {
-      if (!disposed && payload?.path) {
-        receivedHotLaunch = true;
-        applyTargetPath(payload.path);
-      }
-    });
-
-    getInitialXlogLaunch().then((payload) => {
-      if (!disposed && !receivedHotLaunch && payload?.path) {
-        applyTargetPath(payload.path);
-      }
-    });
-
-    return () => {
-      disposed = true;
-      unlistenP.then((fn) => fn()).catch(() => {});
-    };
-  }, [applyTargetPath]);
+  useSingleFlightLaunch<XlogWindowLaunch>({
+    key: "xlog",
+    takePending: takePendingXlogLaunch,
+    onHotTarget: onXlogOpenTarget,
+    onLaunch: (payload) => {
+      if (payload?.path) applyTargetPath(payload.path);
+    },
+  });
 
   // 支持直接将本地 .xlog 文件或目录拖入窗口并展示全窗虚线遮罩
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    getCurrentWebview()
-      .onDragDropEvent((ev) => {
-        if (disposed) return;
-        if (ev.payload.type === "over") {
-          setIsDraggingFile(true);
-        } else if (ev.payload.type === "leave") {
-          setIsDraggingFile(false);
-        } else if (ev.payload.type === "drop") {
-          setIsDraggingFile(false);
-          const first = ev.payload.paths[0];
-          if (first) applyTargetPath(first);
-        }
-      })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlisten = fn;
-      })
-      .catch(() => {});
-    return () => {
-      disposed = true;
-      if (unlisten) unlisten();
-    };
-  }, [applyTargetPath]);
+  const isDraggingFile = useTauriFileDrop((paths) => {
+    const first = paths[0];
+    if (first) applyTargetPath(first);
+  });
 
   // 源文件或递归选项变更时扫描目标路径（手动输入防抖 200ms，浏览/拖放/切换递归立即执行）
   useEffect(() => {
@@ -304,61 +254,21 @@ export const XlogDecodeApp: React.FC = () => {
     };
   }, []);
 
-  // 计算 Portal 下拉菜单的视口定位（下方空间不足时自动向上翻转）
-  const updateAppMenuRect = useCallback(() => {
-    const trigger = appTriggerRef.current;
-    if (!trigger) return;
-    const rect = trigger.getBoundingClientRect();
-    const estHeight = Math.min(240, appOptions.length * 32 + 48);
-    const spaceBelow = window.innerHeight - rect.bottom - 10;
-    const openUpward = spaceBelow < estHeight && rect.top > spaceBelow;
-    setAppMenuRect(
-      openUpward
-        ? {
-            left: rect.left,
-            bottom: Math.max(8, window.innerHeight - rect.top + 4),
-            width: rect.width,
-            openUpward,
-          }
-        : {
-            left: rect.left,
-            top: Math.max(8, rect.bottom + 4),
-            width: rect.width,
-            openUpward,
-          }
-    );
-  }, [appOptions.length]);
+  const closeAppMenu = useCallback(() => setAppMenuOpen(false), []);
+  const appMenuRect = useAnchoredPopup({
+    open: appMenuOpen,
+    onClose: closeAppMenu,
+    triggerRef: appTriggerRef,
+    popupRef: appDropdownRef,
+    containerRef: appSelectWrapRef,
+    scrollContainerRef: scrollBodyRef,
+    estimatedHeight: Math.min(240, appOptions.length * 32 + 48),
+  });
 
-  useLayoutEffect(() => {
-    if (!appMenuOpen) {
-      setAppMenuRect(null);
-      return;
-    }
-    updateAppMenuRect();
-    const scrollBody = scrollBodyRef.current;
-    window.addEventListener("resize", updateAppMenuRect);
-    scrollBody?.addEventListener("scroll", updateAppMenuRect, { passive: true });
-    return () => {
-      window.removeEventListener("resize", updateAppMenuRect);
-      scrollBody?.removeEventListener("scroll", updateAppMenuRect);
-    };
-  }, [appMenuOpen, updateAppMenuRect]);
-
-  // 点击外部关闭自绘 App 下拉框（兼容触发器与 Portal 菜单两个 DOM 子树）
   useEffect(() => {
     if (!appMenuOpen) return;
     const idx = appOptions.findIndex((o) => o.id === selectedAppId);
     setAppMenuIdx(idx >= 0 ? idx : 0);
-    const onDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      const insideTrigger = appSelectWrapRef.current?.contains(target) ?? false;
-      const insideDropdown = appDropdownRef.current?.contains(target) ?? false;
-      if (!insideTrigger && !insideDropdown) {
-        setAppMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appMenuOpen]);
 

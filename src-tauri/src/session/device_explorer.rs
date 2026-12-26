@@ -456,14 +456,14 @@ fn synthetic_dir_entry(parent: &str, name: &str, permissions: &str) -> DeviceFil
     }
 }
 
-/// 将 `run-as` 常见权限/不可调试错误转为更清晰的提示。
+/// 将 `run-as` 常见权限/不可调试错误转为结构化错误码，交由前端按当前界面语言本地化展示。
 fn format_run_as_error(err: String, run_as_pkg: Option<&str>) -> String {
     if let Some(pkg) = run_as_pkg {
         if err.contains("not debuggable") {
-            return format!("应用「{pkg}」未开启 debuggable，系统禁止非 Root 访问其私有目录");
+            return format!("ERR_CODE:RUN_AS_NOT_DEBUGGABLE|{pkg}");
         }
         if err.contains("is unknown") {
-            return format!("设备上未找到包名「{pkg}」");
+            return format!("ERR_CODE:RUN_AS_PACKAGE_UNKNOWN|{pkg}");
         }
     }
     err
@@ -1474,9 +1474,7 @@ pub async fn adb_fs_pull(
             {
                 return Ok(target_str);
             }
-            return Err(
-                "应用沙盒 (run-as) 模式暂不支持直接拉取整个目录，请进入目录选择文件下载".to_string(),
-            );
+            return Err("ERR_CODE:RUN_AS_DIR_PULL_UNSUPPORTED".to_string());
         }
         let remote_cmd = wrap_shell_cmd(
             format!("cat -- {}", shell_single_quote(&norm_remote)),
@@ -1536,6 +1534,160 @@ async fn direct_adb_push(
     .map(|_| ())
 }
 
+/// `run-as` 流式上传数据源：本地文件路径或内存字节切片。
+enum RunAsPushSource<'a> {
+    File(&'a Path),
+    Bytes(&'a [u8]),
+}
+
+/// `run-as` 流式上传失败类型：区分可回退至 `adb push` / Root 中转的错误与不可回退的致命错误。
+enum RunAsPushError {
+    FallbackEligible(String),
+    Fatal(String),
+}
+
+/// 通过 `adb shell -T <run-as 写入命令>` 流式写入本地文件或内存字节，
+/// 统一处理写入超时、`BrokenPipe` 下优先收集子进程真实 `stderr` 以及可回退判定。
+async fn push_via_run_as_stream(
+    adb: &Path,
+    serial: &str,
+    run_as_target: &RunAsTarget,
+    remote_target: &str,
+    source: RunAsPushSource<'_>,
+    timeout: Duration,
+) -> Result<(), RunAsPushError> {
+    let remote_cmd = build_run_as_write_cmd(run_as_target, remote_target);
+    let mut cmd = Command::new(adb);
+    cmd.args(["-s", serial, "shell", "-T", &remote_cmd])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    configure_background_command(&mut cmd);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| RunAsPushError::Fatal(format!("Failed to start push stream: {e}")))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| RunAsPushError::Fatal("Failed to open device stdin".to_string()))?;
+    let stderr_task = spawn_stderr_drain(child.stderr.take());
+
+    let write_res = match source {
+        RunAsPushSource::File(src_path) => {
+            let mut file = match tokio::fs::File::open(src_path).await {
+                Ok(f) => f,
+                Err(e) => {
+                    let _ = child.kill().await;
+                    let _ = finish_stderr_drain(stderr_task).await;
+                    return Err(RunAsPushError::Fatal(format!("Failed to open local file: {e}")));
+                }
+            };
+            tokio::time::timeout(timeout, async {
+                // 使用堆缓冲，避免 async 状态机跨 .await 持有 32 KiB 栈数组导致 Windows 1 MB 默认线程栈溢出
+                let mut buf = vec![0u8; 32 * 1024];
+                loop {
+                    let n = file
+                        .read(&mut buf)
+                        .await
+                        .map_err(|e| format!("Failed to read local file: {e}"))?;
+                    if n == 0 {
+                        break;
+                    }
+                    stdin
+                        .write_all(&buf[..n])
+                        .await
+                        .map_err(|e| format!("Push stream write error: {e}"))?;
+                }
+                stdin
+                    .shutdown()
+                    .await
+                    .map_err(|e| format!("Failed to finish push stream: {e}"))?;
+                Ok::<(), String>(())
+            })
+            .await
+        }
+        RunAsPushSource::Bytes(bytes) => {
+            tokio::time::timeout(timeout, async {
+                stdin
+                    .write_all(bytes)
+                    .await
+                    .map_err(|e| format!("Push stream write error: {e}"))?;
+                stdin
+                    .shutdown()
+                    .await
+                    .map_err(|e| format!("Failed to finish push stream: {e}"))?;
+                Ok::<(), String>(())
+            })
+            .await
+        }
+    };
+
+    drop(stdin);
+    let status = match write_res {
+        Ok(Ok(())) => match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
+            Ok(Ok(st)) => st,
+            Ok(Err(e)) => {
+                let _ = finish_stderr_drain(stderr_task).await;
+                return Err(RunAsPushError::Fatal(format!("Failed to wait push process: {e}")));
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = finish_stderr_drain(stderr_task).await;
+                return Err(RunAsPushError::Fatal("Push finish timed out".to_string()));
+            }
+        },
+        Ok(Err(write_err)) => {
+            // 如遇 BrokenPipe，优先等待子进程自然退出以取回真实 run-as stderr
+            if tokio::time::timeout(Duration::from_secs(2), child.wait())
+                .await
+                .is_err()
+            {
+                let _ = child.kill().await;
+            }
+            let err_buf = finish_stderr_drain(stderr_task).await;
+            let err_str = String::from_utf8_lossy(&err_buf).trim().to_string();
+            let combined = if err_str.is_empty() { write_err } else { err_str };
+            return if is_run_as_fallback_err(&combined) {
+                Err(RunAsPushError::FallbackEligible(combined))
+            } else {
+                Err(RunAsPushError::Fatal(format_run_as_error(
+                    combined,
+                    Some(&run_as_target.package),
+                )))
+            };
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = finish_stderr_drain(stderr_task).await;
+            return Err(RunAsPushError::Fatal(format!(
+                "Push timed out ({}s)",
+                timeout.as_secs()
+            )));
+        }
+    };
+
+    let err_buf = finish_stderr_drain(stderr_task).await;
+    if status.success() {
+        return Ok(());
+    }
+    let err_str = String::from_utf8_lossy(&err_buf).trim().to_string();
+    let detail = if err_str.is_empty() {
+        format!("Push failed ({status})")
+    } else {
+        err_str
+    };
+    if is_run_as_fallback_err(&detail) {
+        Err(RunAsPushError::FallbackEligible(detail))
+    } else {
+        Err(RunAsPushError::Fatal(format_run_as_error(
+            detail,
+            Some(&run_as_target.package),
+        )))
+    }
+}
+
 /// 将本地文件上传到设备目标目录（支持公共存储与多用户 `run-as` 应用沙盒流式写入）。
 #[tauri::command]
 pub async fn adb_fs_push(
@@ -1587,123 +1739,31 @@ pub async fn adb_fs_push(
             {
                 return Ok(remote_target);
             }
-            return Err(
-                "当前设备/ADB 不支持 shell -T 二进制通道，无法安全上传到应用沙盒 (run-as) 目录".to_string(),
-            );
+            return Err("ERR_CODE:RUN_AS_SHELL_T_UNSUPPORTED".to_string());
         }
-        let remote_cmd = build_run_as_write_cmd(run_as_target, &remote_target);
-        let mut cmd = Command::new(&adb);
-        cmd.args(["-s", &serial, "shell", "-T", &remote_cmd])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        configure_background_command(&mut cmd);
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to start push stream: {e}"))?;
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "Failed to open device stdin".to_string())?;
-        let stderr_task = spawn_stderr_drain(child.stderr.take());
-        let mut file = match tokio::fs::File::open(&src_path).await {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = child.kill().await;
-                let _ = finish_stderr_drain(stderr_task).await;
-                return Err(format!("Failed to open local file: {e}"));
-            }
-        };
-
-        let write_res = tokio::time::timeout(Duration::from_secs(120), async {
-            // 改用堆缓冲，避免 async 状态机跨 .await 持有 32 KiB 栈数组导致 Windows 1 MB 默认线程栈溢出
-            let mut buf = vec![0u8; 32 * 1024];
-            loop {
-                let n = file
-                    .read(&mut buf)
-                    .await
-                    .map_err(|e| format!("Failed to read local file: {e}"))?;
-                if n == 0 {
-                    break;
-                }
-                stdin
-                    .write_all(&buf[..n])
-                    .await
-                    .map_err(|e| format!("Push stream write error: {e}"))?;
-            }
-            stdin
-                .shutdown()
-                .await
-                .map_err(|e| format!("Failed to finish push stream: {e}"))?;
-            Ok::<(), String>(())
-        })
-        .await;
-
-        drop(stdin);
-        let status = match write_res {
-            Ok(Ok(())) => match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
-                Ok(Ok(st)) => st,
-                Ok(Err(e)) => {
-                    let _ = finish_stderr_drain(stderr_task).await;
-                    return Err(format!("Failed to wait push process: {e}"));
-                }
-                Err(_) => {
-                    let _ = child.kill().await;
-                    let _ = finish_stderr_drain(stderr_task).await;
-                    return Err("Push wait timed out".to_string());
-                }
-            },
-            Ok(Err(write_err)) => {
-                // 如遇 BrokenPipe，优先等待子进程自然退出以取回真实 run-as stderr
-                let exited = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-                if exited.is_err() {
-                    let _ = child.kill().await;
-                }
-                let err_buf = finish_stderr_drain(stderr_task).await;
-                let err_str = String::from_utf8_lossy(&err_buf).trim().to_string();
-                let combined = if err_str.is_empty() {
-                    write_err
-                } else {
-                    err_str
-                };
+        match push_via_run_as_stream(
+            &adb,
+            &serial,
+            run_as_target,
+            &remote_target,
+            RunAsPushSource::File(&src_path),
+            Duration::from_secs(120),
+        )
+        .await
+        {
+            Ok(()) => return Ok(remote_target),
+            Err(RunAsPushError::FallbackEligible(detail)) => {
                 if !has_explicit
-                    && is_run_as_fallback_err(&combined)
                     && direct_adb_push(&adb, &serial, &src_path, &src_trimmed, &remote_target)
                         .await
                         .is_ok()
                 {
                     return Ok(remote_target);
                 }
-                return Err(format_run_as_error(combined, Some(&run_as_target.package)));
+                return Err(format_run_as_error(detail, Some(&run_as_target.package)));
             }
-            Err(_) => {
-                let _ = child.kill().await;
-                let _ = finish_stderr_drain(stderr_task).await;
-                return Err("Push timed out (120s)".to_string());
-            }
-        };
-
-        let err_buf = finish_stderr_drain(stderr_task).await;
-        if !status.success() {
-            let err_str = String::from_utf8_lossy(&err_buf).trim().to_string();
-            let detail = if err_str.is_empty() {
-                format!("Push failed ({status})")
-            } else {
-                err_str
-            };
-            if !has_explicit
-                && is_run_as_fallback_err(&detail)
-                && direct_adb_push(&adb, &serial, &src_path, &src_trimmed, &remote_target)
-                    .await
-                    .is_ok()
-            {
-                return Ok(remote_target);
-            }
-            return Err(format_run_as_error(detail, Some(&run_as_target.package)));
+            Err(RunAsPushError::Fatal(err)) => return Err(err),
         }
-        return Ok(remote_target);
     }
 
     direct_adb_push(&adb, &serial, &src_path, &src_trimmed, &remote_target).await?;
@@ -1811,87 +1871,24 @@ pub(super) async fn push_bytes_to_device_file_internal(
     if let Some(ref run_as_target) = target
         && is_shell_t_binary_safe_cached(state, &adb, serial).await
     {
-        let remote_cmd = build_run_as_write_cmd(run_as_target, &norm_path);
-        let mut cmd = Command::new(&adb);
-        cmd.args(["-s", serial, "shell", "-T", &remote_cmd])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        configure_background_command(&mut cmd);
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to start push stream: {e}"))?;
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "Failed to open device stdin".to_string())?;
-        let stderr_task = spawn_stderr_drain(child.stderr.take());
-        let write_res = tokio::time::timeout(Duration::from_secs(30), async {
-            stdin
-                .write_all(bytes)
-                .await
-                .map_err(|e| format!("Push stream write error: {e}"))?;
-            stdin
-                .shutdown()
-                .await
-                .map_err(|e| format!("Failed to finish push stream: {e}"))?;
-            Ok::<(), String>(())
-        })
-        .await;
-        drop(stdin);
-        let status = match write_res {
-            Ok(Ok(())) => match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
-                Ok(Ok(st)) => st,
-                Ok(Err(e)) => {
-                    let _ = finish_stderr_drain(stderr_task).await;
-                    return Err(format!("Failed to wait push process: {e}"));
-                }
-                Err(_) => {
-                    let _ = child.kill().await;
-                    let _ = finish_stderr_drain(stderr_task).await;
-                    return Err("Push finish timed out".to_string());
-                }
-            },
-            Ok(Err(write_err)) => {
-                // 如遇 BrokenPipe，优先等待子进程自然退出以取回真实 run-as stderr
-                let exited = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-                if exited.is_err() {
-                    let _ = child.kill().await;
-                }
-                let err_buf = finish_stderr_drain(stderr_task).await;
-                let err_str = String::from_utf8_lossy(&err_buf).trim().to_string();
-                let combined = if err_str.is_empty() { write_err } else { err_str };
-                if is_run_as_fallback_err(&combined) {
-                    return push_bytes_via_root_staging(state, &adb, serial, &norm_path, bytes)
-                        .await
-                        .map_err(|_| format_run_as_error(combined, Some(&run_as_target.package)));
-                }
-                return Err(format_run_as_error(combined, Some(&run_as_target.package)));
+        return match push_via_run_as_stream(
+            &adb,
+            serial,
+            run_as_target,
+            &norm_path,
+            RunAsPushSource::Bytes(bytes),
+            Duration::from_secs(30),
+        )
+        .await
+        {
+            Ok(()) => Ok(()),
+            Err(RunAsPushError::FallbackEligible(detail)) => {
+                push_bytes_via_root_staging(state, &adb, serial, &norm_path, bytes)
+                    .await
+                    .map_err(|_| format_run_as_error(detail, Some(&run_as_target.package)))
             }
-            Err(_) => {
-                let _ = child.kill().await;
-                let _ = finish_stderr_drain(stderr_task).await;
-                return Err("Push timed out (30s)".to_string());
-            }
+            Err(RunAsPushError::Fatal(err)) => Err(err),
         };
-        let err_buf = finish_stderr_drain(stderr_task).await;
-        if status.success() {
-            return Ok(());
-        }
-        let err_str = String::from_utf8_lossy(&err_buf).trim().to_string();
-        let detail = if err_str.is_empty() {
-            format!("Push failed ({status})")
-        } else {
-            err_str
-        };
-        if !is_run_as_fallback_err(&detail) {
-            return Err(format_run_as_error(detail, Some(&run_as_target.package)));
-        }
-        return push_bytes_via_root_staging(state, &adb, serial, &norm_path, bytes)
-            .await
-            .map_err(|_| format_run_as_error(detail, Some(&run_as_target.package)));
     }
 
     if is_sandbox {

@@ -117,7 +117,7 @@
 
 ### 批次二（P1 · 降耦合、消重复与性能结构升级）
 
-#### - [ ] A6. 后端独立工具窗口表驱动注册、公共工具归位与 `device_explorer.rs` 去重
+#### - [x] A6. 后端独立工具窗口表驱动注册、公共工具归位与 `device_explorer.rs` 去重
 
 - **实施步骤**：
   1. **工具窗口表驱动化**（`src-tauri/src/lib.rs`、`session/mod.rs`）：抽取统一的 `TOOL_WINDOW_LABELS: &[&str]` 常量与通用 `ToolWindowSpec`（label、title、尺寸、URL query、对应槽位），消除 `lib.rs:756` 硬编码数组与 `open_tool_window_impl` 中的重复分支。
@@ -125,14 +125,14 @@
   3. **消除 `device_explorer.rs` 与 `io.rs` 重复代码**：将 `adb_fs_push` 与 `push_bytes_to_device_file_internal` 合并至共享流式 `run-as` / Root 回退上传助手（消除 ~100 行重复）；`session/io.rs:50-63` 改调 `PauseSnapshot::get_arc_by_id` 与 `StreamStore::get_arc_by_id`。
 - **验收**：`cargo test` 与 `cargo clippy --all-targets -- -D warnings` 全绿，行为 100% 兼容。
 
-#### - [ ] A7. 后端 IPC 错误码标准化与前后端多语言翻译闭环
+#### - [x] A7. 后端 IPC 错误码标准化与前后端多语言翻译闭环
 
 - **实施步骤**：
   1. 梳理后端所有面向用户的中文报错与前缀码（`media.rs`、`storage.rs`、`clipboard.rs`、`device_explorer.rs`、`retrace.rs`、`session/io.rs`），统一约定可机读错误码前缀（如 `ERR_CODE:<CODE>|<detail>` 或结构化序列化错误），移除后端硬编码中文。
   2. 前端新增 `src/utils/errorMessages.ts` 将已知错误码映射到 `src/i18n.ts`（`en` / `zh` 同步），未知错误原样降级展示；为 `errorMessages.ts` 补充单测并确保 `src/i18n.test.ts` 通过。
 - **验收**：英文模式下所有后端错误提示均以英文呈现，无中文泄漏；`pnpm check` 全绿。
 
-#### - [ ] A8. 前端高频状态解耦（消除 9Hz 根重渲染）、强类型事件总线与 `api/tauri.ts` 分域
+#### - [x] A8. 前端高频状态解耦（消除 9Hz 根重渲染）、强类型事件总线与 `api/tauri.ts` 分域
 
 - **实施步骤**：
   1. **高频状态外置**：新建 `src/stores/paneRuntimeStore.ts`（基于 React 19 `useSyncExternalStore`），承载 `paneStats`、`paneSelections`、`paneRecordings`、`paneStreamIssues`。`LogcatPane` 直接向 Store 写入，仅底部状态栏独立订阅展示，彻底消除实时流 110ms 周期触发 `App.tsx` 全树重渲染。
@@ -141,7 +141,7 @@
   4. **`src/api/tauri.ts` 按域拆分子文件 + 统一 `storageKeys.ts`**：将 `src/api/tauri.ts` 拆分为 `src/api/{device,pane,storage,adbTools,xlog,window}.ts`，由 `src/api/tauri.ts` 统一 barrel 重导出（业务层仍只从 `src/api/tauri` 导入，保持单一 IPC 契约与零顶层副作用）；所有 `logcat_studio_*` 键名收敛至 `src/utils/storageKeys.ts`。
 - **验收**：`pnpm check` 全绿；确认非 `src/api/*` 模块零导入 `@tauri-apps/api/(core|event)`。
 
-#### - [ ] A9. 拆解 `StorageInspectorApp.tsx`、沉淀跨窗口通用 Hooks 与理顺副窗口 CSS 分层
+#### - [x] A9. 拆解 `StorageInspectorApp.tsx`、沉淀跨窗口通用 Hooks 与理顺副窗口 CSS 分层
 
 - **实施步骤**：
   1. **拆解 `StorageInspectorApp.tsx`（2,656 行）**：

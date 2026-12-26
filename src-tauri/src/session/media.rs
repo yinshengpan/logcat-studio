@@ -431,34 +431,32 @@ fn inspect_mp4_integrity(path: &std::path::Path) -> Result<Mp4Integrity, String>
     }
 }
 
-/// 将 MP4 校验失败结果结合诊断输出格式化为清晰中文错误文案。
+/// 将 MP4 校验失败结果结合诊断输出格式化为结构化错误码，交由前端按当前界面语言翻译展示。
 fn format_invalid_recording_error(
     integrity: &Mp4Integrity,
     output_tail: &str,
     exited_early: bool,
     timed_out_finalize: bool,
 ) -> String {
-    let base = match integrity {
-        Mp4Integrity::Empty => "录制失败：生成的视频为空文件（0 字节）",
+    let code = match integrity {
+        Mp4Integrity::Empty => "ERR_CODE:SCREEN_RECORD_EMPTY",
         Mp4Integrity::MissingMoov => {
             if timed_out_finalize {
-                "录制未完成封尾（等待 8 秒后仍未写入索引），请降低分辨率或缩短录制时长后重试"
+                "ERR_CODE:SCREEN_RECORD_FINALIZE_TIMEOUT"
             } else if exited_early {
-                "录制途中被设备中断（如横竖屏切换、编码器被占用或分辨率不支持），视频未能写入索引"
+                "ERR_CODE:SCREEN_RECORD_INTERRUPTED"
             } else {
-                "录制文件缺少 MP4 索引（moov atom），可能是停止封尾未完成或设备中断"
+                "ERR_CODE:SCREEN_RECORD_MISSING_MOOV"
             }
         }
-        Mp4Integrity::ZeroDuration => {
-            "录制视频时长为 0 秒：可能是录制期间画面完全静止无新帧、横竖屏切换中断或编码器异常"
-        }
-        Mp4Integrity::Valid { .. } => "录制异常",
+        Mp4Integrity::ZeroDuration => "ERR_CODE:SCREEN_RECORD_ZERO_DURATION",
+        Mp4Integrity::Valid { .. } => "ERR_CODE:SCREEN_RECORD_ABNORMAL",
     };
     if !output_tail.is_empty() {
         let short: String = output_tail.chars().take(240).collect();
-        format!("{base}（设备输出：{short}）")
+        format!("{code}|{short}")
     } else {
-        base.to_string()
+        code.to_string()
     }
 }
 

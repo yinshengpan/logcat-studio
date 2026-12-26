@@ -14,6 +14,7 @@ import {
   syncPaneQuery,
 } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
+import { emitAppEvent, onAppEvent } from "../utils/appEvents";
 import { isEvalResultEquivalent } from "../utils/evalResult";
 import type {
   DeviceInfo,
@@ -302,18 +303,14 @@ export function usePaneStreamSync({
         autoScroll: true,
       });
     };
-    const onStreamRestarted = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ streamKey: string; sourcePaneId: string }>).detail;
+    const offRestarted = onAppEvent("logcat-stream-restarted", (detail) => {
       if (!detail || detail.streamKey !== streamKey || detail.sourcePaneId === pane.id) return;
       resetStreamView();
-    };
-    const onAdbRestarted = () => {
+    });
+    const offAdbRestarted = onAppEvent("logcat-adb-restarted", () => {
       resetStreamView();
-    };
-    const onStreamCleared = (ev: Event) => {
-      const detail = (
-        ev as CustomEvent<{ streamKey: string; sourcePaneId: string; nextId: number }>
-      ).detail;
+    });
+    const offStreamCleared = onAppEvent("logcat-stream-cleared", (detail) => {
       if (!detail || detail.streamKey !== streamKey || detail.sourcePaneId === pane.id) return;
       onStreamResetRef.current();
       syncSeqRef.current += 1;
@@ -328,14 +325,11 @@ export function usePaneStreamSync({
         isPaused: false,
         autoScroll: true,
       });
-    };
-    window.addEventListener("logcat-stream-restarted", onStreamRestarted);
-    window.addEventListener("logcat-adb-restarted", onAdbRestarted);
-    window.addEventListener("logcat-stream-cleared", onStreamCleared);
+    });
     return () => {
-      window.removeEventListener("logcat-stream-restarted", onStreamRestarted);
-      window.removeEventListener("logcat-adb-restarted", onAdbRestarted);
-      window.removeEventListener("logcat-stream-cleared", onStreamCleared);
+      offRestarted();
+      offAdbRestarted();
+      offStreamCleared();
     };
   }, [streamKey, pane.id, onUpdatePane]);
 
@@ -619,11 +613,11 @@ export function usePaneStreamSync({
       didAdvanceMinId = nextId !== paneMinEntryIdRef.current;
       if (shouldClearDevice && !capturedStreamKey.startsWith("offline://")) {
         onStreamResetRef.current();
-        window.dispatchEvent(
-          new CustomEvent("logcat-stream-cleared", {
-            detail: { streamKey: capturedStreamKey, sourcePaneId: pane.id, nextId },
-          })
-        );
+        emitAppEvent("logcat-stream-cleared", {
+          streamKey: capturedStreamKey,
+          sourcePaneId: pane.id,
+          nextId,
+        });
       }
       onUpdatePane({
         minEntryId: nextId,
@@ -666,14 +660,11 @@ export function usePaneStreamSync({
 
   // 响应应用级全局快捷键派发的清屏事件
   useEffect(() => {
-    const onClearEv = (ev: Event) => {
-      const detail = (ev as CustomEvent<string>).detail;
-      if (detail === pane.id) {
+    return onAppEvent("logcat-clear-pane", (targetPaneId) => {
+      if (targetPaneId === pane.id) {
         handleClear();
       }
-    };
-    window.addEventListener("logcat-clear-pane", onClearEv);
-    return () => window.removeEventListener("logcat-clear-pane", onClearEv);
+    });
   }, [pane.id, handleClear]);
 
   const handleTogglePause = async () => {
@@ -750,11 +741,10 @@ export function usePaneStreamSync({
       }
       setStreamKey(key);
       // 通知绑定同一设备流的兄弟窗格同步重置 minEntryId，防止 ID 归零后兄弟窗格永久过滤新日志
-      window.dispatchEvent(
-        new CustomEvent("logcat-stream-restarted", {
-          detail: { streamKey: key, sourcePaneId: pane.id },
-        })
-      );
+      emitAppEvent("logcat-stream-restarted", {
+        streamKey: key,
+        sourcePaneId: pane.id,
+      });
       if (restartSyncTimerRef.current !== null) {
         window.clearTimeout(restartSyncTimerRef.current);
       }

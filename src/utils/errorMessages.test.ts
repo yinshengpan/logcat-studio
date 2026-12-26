@@ -1,0 +1,81 @@
+/**
+ * @file 后端 IPC 错误码翻译工具单元测试
+ */
+import { describe, expect, it } from "vitest";
+import { I18N } from "../i18n";
+import { formatBackendError } from "./errorMessages";
+
+describe("formatBackendError", () => {
+  it("translates structured ERR_CODE errors in both English and Chinese", () => {
+    expect(formatBackendError("ERR_CODE:CLIPBOARD_TOO_LARGE", I18N.en)).toBe(
+      I18N.en.errClipboardTooLarge
+    );
+    expect(formatBackendError("ERR_CODE:CLIPBOARD_TOO_LARGE", I18N.zh)).toBe(
+      I18N.zh.errClipboardTooLarge
+    );
+
+    expect(formatBackendError("ERR_CODE:CLIPBOARD_ACCESS_DENIED", I18N.en)).toContain(
+      "USB debugging (Security settings)"
+    );
+    expect(formatBackendError("ERR_CODE:CLIPBOARD_ACCESS_DENIED", I18N.zh)).toContain(
+      "USB 调试（安全设置）"
+    );
+
+    expect(
+      formatBackendError("ERR_CODE:RUN_AS_NOT_DEBUGGABLE|com.demo.app", I18N.en)
+    ).toContain("com.demo.app");
+    expect(
+      formatBackendError("ERR_CODE:RUN_AS_NOT_DEBUGGABLE|com.demo.app", I18N.zh)
+    ).toBe("应用「com.demo.app」未开启 debuggable，系统禁止非 Root 访问其私有目录");
+
+    expect(
+      formatBackendError("ERR_CODE:RUN_AS_PACKAGE_UNKNOWN|com.missing.app", I18N.en)
+    ).toContain("com.missing.app");
+    expect(formatBackendError("ERR_CODE:RUN_AS_DIR_PULL_UNSUPPORTED", I18N.en)).toBe(
+      I18N.en.errRunAsDirPullUnsupported
+    );
+    expect(formatBackendError("ERR_CODE:RUN_AS_SHELL_T_UNSUPPORTED", I18N.en)).toBe(
+      I18N.en.errRunAsShellTUnsupported
+    );
+  });
+
+  it("appends localized device output suffix for screenrecord error codes with detail", () => {
+    const enMsg = formatBackendError(
+      "ERR_CODE:SCREEN_RECORD_FINALIZE_TIMEOUT|encoder stalled",
+      I18N.en
+    );
+    expect(enMsg).toContain(I18N.en.errScreenRecordFinalizeTimeout);
+    expect(enMsg).toContain("Device output: encoder stalled");
+    expect(enMsg).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const zhMsg = formatBackendError(
+      new Error("ERR_CODE:SCREEN_RECORD_INTERRUPTED|rotation changed"),
+      I18N.zh
+    );
+    expect(zhMsg).toContain(I18N.zh.errScreenRecordInterrupted);
+    expect(zhMsg).toContain("设备输出：rotation changed");
+
+    expect(formatBackendError("ERR_CODE:SCREEN_RECORD_EMPTY", I18N.en)).toBe(
+      I18N.en.errScreenRecordEmpty
+    );
+  });
+
+  it("handles legacy backend error prefixes and falls back for unknown messages", () => {
+    expect(
+      formatBackendError(
+        "ENCRYPTED_OR_INVALID_SQLITE: File is encrypted or not a standard SQLite database",
+        I18N.en
+      )
+    ).toBe(I18N.en.errEncryptedOrInvalidSqlite);
+    expect(
+      formatBackendError("ENCRYPTED_OR_INVALID_SQLITE: invalid", I18N.zh)
+    ).toBe(I18N.zh.errEncryptedOrInvalidSqlite);
+    expect(formatBackendError("ENTRY_EVICTED: gone", I18N.en)).toBe(I18N.en.errEntryEvicted);
+    expect(formatBackendError("NOT_CHUNKED: nope", I18N.zh)).toBe(I18N.zh.errNotChunked);
+    expect(formatBackendError("NO_MAPPING", I18N.en)).toBe(I18N.en.errNoMapping);
+    expect(formatBackendError("adb: device offline", I18N.en)).toBe("adb: device offline");
+    expect(formatBackendError("ERR_CODE:FUTURE_UNKNOWN|x", I18N.en)).toBe(
+      "ERR_CODE:FUTURE_UNKNOWN|x"
+    );
+  });
+});

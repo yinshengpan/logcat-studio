@@ -33,6 +33,7 @@ import {
   adbFsReadPreview,
   getForegroundPackage,
 } from "../../../api/tauri";
+import { formatBackendError } from "../../../utils/errorMessages";
 import type { DeviceFileEntry, DeviceFilePreview, StorageKind } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 import { copyText } from "../../../utils/clipboard";
@@ -511,7 +512,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
             key: `err:${parentPath}`,
             depth,
             parentPath,
-            statusText: err,
+            statusText: formatBackendError(err, t),
             isError: true,
           });
         }
