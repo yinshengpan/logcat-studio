@@ -38,6 +38,11 @@ pub(super) fn next_temp_seq() -> u64 {
     SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
+/// 暴露给同 crate 模块（如 `xlog.rs` 临时文件命名）使用的进程内唯一序号生成器。
+pub(crate) fn next_temp_seq_pub() -> u64 {
+    next_temp_seq()
+}
+
 /// 生成仅当前所有者可访问的私有目录（Unix 下收紧权限为 `0o700`）。
 pub(super) fn create_private_dir_sync(path: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(path).map_err(|e| format!("Failed to create temp dir: {e}"))?;

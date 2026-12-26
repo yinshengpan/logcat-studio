@@ -73,6 +73,7 @@ impl XlogJobRegistry {
 
 /// 单个文件的解码输出与块级失败计数。
 #[derive(Debug, Clone)]
+#[cfg(test)]
 pub struct DecodedXlog {
     pub bytes: Vec<u8>,
     pub failed_blocks: usize,
@@ -167,6 +168,29 @@ fn ecdh_tea_key(
         let base = i * 4;
         *slot = u32::from_le_bytes([raw[base], raw[base + 1], raw[base + 2], raw[base + 3]]);
     }
+    Ok(key)
+}
+
+/// 按 64 字节客户端公钥缓存派生后的 TEA 会话密钥（自动 `Zeroizing`），避免同会话多块重复执行 `secp256k1` 标量乘。
+type EcdhKeyCache = Option<([u8; 64], Zeroizing<[u32; 4]>)>;
+
+fn resolve_tea_key_cached(
+    secret: &SecretKey,
+    client_pubkey_64: &[u8],
+    cache: &mut EcdhKeyCache,
+) -> Result<Zeroizing<[u32; 4]>, String> {
+    if client_pubkey_64.len() != 64 {
+        return Err("Invalid client public key length in xlog header".to_string());
+    }
+    if let Some((cached_pub, cached_key)) = cache.as_ref()
+        && cached_pub.as_slice() == client_pubkey_64
+    {
+        return Ok(cached_key.clone());
+    }
+    let key = ecdh_tea_key(secret, client_pubkey_64)?;
+    let mut pub_arr = [0u8; 64];
+    pub_arr.copy_from_slice(client_pubkey_64);
+    *cache = Some((pub_arr, key.clone()));
     Ok(key)
 }
 
@@ -409,20 +433,39 @@ fn find_log_start(buf: &[u8], start: usize, cancel_flag: Option<&AtomicBool>) ->
     first_single
 }
 
-/// 向输出缓冲追加诊断占位行并严格执行体积上限，避免畸形输入触发错误行内存放大。
+/// 向流式输出写入诊断占位行并严格执行体积上限，避免畸形输入触发错误行内存放大。
+fn write_diagnostic_line<W: Write>(
+    writer: &mut W,
+    written_bytes: &mut usize,
+    args: std::fmt::Arguments<'_>,
+    max_bytes: usize,
+) -> Result<(), String> {
+    if *written_bytes >= max_bytes {
+        return Err("Decoded file exceeded maximum allowed size (256 MB)".to_string());
+    }
+    let mut line = String::new();
+    let _ = std::fmt::Write::write_fmt(&mut line, args);
+    line.push('\n');
+    let next = written_bytes.saturating_add(line.len());
+    if next > max_bytes {
+        return Err("Decoded file exceeded maximum allowed size (256 MB)".to_string());
+    }
+    writer
+        .write_all(line.as_bytes())
+        .map_err(|e| format!("Failed to write decoded output: {e}"))?;
+    *written_bytes = next;
+    Ok(())
+}
+
+/// 向内存缓冲追加诊断占位行（供单测与内存路径复用）。
+#[cfg(test)]
 fn push_diagnostic_line(
     out: &mut Vec<u8>,
     args: std::fmt::Arguments<'_>,
     max_bytes: usize,
 ) -> Result<(), String> {
-    if out.len() >= max_bytes {
-        return Err("Decoded file exceeded maximum allowed size (256 MB)".to_string());
-    }
-    let _ = writeln!(out, "{args}");
-    if out.len() > max_bytes {
-        return Err("Decoded file exceeded maximum allowed size (256 MB)".to_string());
-    }
-    Ok(())
+    let mut written = out.len();
+    write_diagnostic_line(out, &mut written, args, max_bytes)
 }
 
 /// 校验文件尾部被截断的 Xlog 块头（常见于 App 崩溃瞬间尚未写完尾标 `MAGIC_END` 的最后一块）。
@@ -459,12 +502,14 @@ fn try_parse_truncated_tail_header(buf: &[u8], offset: usize) -> Option<(u8, u16
 }
 
 /// 尽最大努力挽救文件尾部截断块中的可读日志正文（支持无压缩、raw deflate/zstd 与 8 字节对齐的加密块前缀）。
+#[allow(clippy::too_many_arguments)]
 fn recover_truncated_tail_block(
     buf: &[u8],
     offset: usize,
     magic: u8,
     header_len: usize,
     secret_key: Option<&SecretKey>,
+    ecdh_cache: &mut EcdhKeyCache,
     remaining_budget: usize,
     cancel_flag: Option<&AtomicBool>,
 ) -> Option<Vec<u8>> {
@@ -497,7 +542,8 @@ fn recover_truncated_tail_block(
             if aligned_len == 0 {
                 return None;
             }
-            let tea_key = ecdh_tea_key(sk, &buf[offset + 9..offset + 73]).ok()?;
+            let tea_key =
+                resolve_tea_key_cached(sk, &buf[offset + 9..offset + 73], ecdh_cache).ok()?;
             let decrypted = tea_decrypt(&payload[..aligned_len], &tea_key);
             decompress_raw_deflate(&decrypted, remaining_budget, cancel_flag).ok()?
         }
@@ -507,7 +553,8 @@ fn recover_truncated_tail_block(
             if aligned_len == 0 {
                 return None;
             }
-            let tea_key = ecdh_tea_key(sk, &buf[offset + 9..offset + 73]).ok()?;
+            let tea_key =
+                resolve_tea_key_cached(sk, &buf[offset + 9..offset + 73], ecdh_cache).ok()?;
             let decrypted = tea_decrypt(&payload[..aligned_len], &tea_key);
             decompress_zstd(&decrypted, remaining_budget, cancel_flag).ok()?
         }
@@ -544,6 +591,7 @@ fn is_same_file_path(src: &Path, dst: &Path) -> bool {
 }
 
 /// 解密并解压整份 Mars Xlog 二进制内容（支持取消令牌与块级成功/失败计数）。
+#[cfg(test)]
 pub fn decode_xlog_bytes_cancellable(
     buf: &[u8],
     secret_key: Option<&SecretKey>,
@@ -552,18 +600,38 @@ pub fn decode_xlog_bytes_cancellable(
     decode_xlog_bytes_with_limit(buf, secret_key, cancel_flag, MAX_DECODED_BYTES_PER_FILE)
 }
 
-/// 内部解码入口（允许单测以较小上限验证解压炸弹超限立即中止行为）。
+/// 解密并解压整份 Mars Xlog 二进制内容（内存模式，供单测与离线解析复用）。
+#[cfg(test)]
 fn decode_xlog_bytes_with_limit(
     buf: &[u8],
     secret_key: Option<&SecretKey>,
     cancel_flag: Option<&AtomicBool>,
     max_decoded_bytes: usize,
 ) -> Result<DecodedXlog, String> {
+    let mut out = Vec::with_capacity(
+        buf.len()
+            .saturating_mul(2)
+            .min(16 * 1024 * 1024)
+            .min(max_decoded_bytes.max(1)),
+    );
+    let failed_blocks =
+        decode_xlog_bytes_to_writer(buf, secret_key, cancel_flag, max_decoded_bytes, &mut out)?;
+    Ok(DecodedXlog {
+        bytes: out,
+        failed_blocks,
+    })
+}
+
+/// 流式解密并解压 Mars Xlog 二进制内容到任意 `Write`（避免数百 MB 中间 `Vec<u8>` 驻留内存），返回 `failed_blocks` 计数。
+fn decode_xlog_bytes_to_writer<W: Write>(
+    buf: &[u8],
+    secret_key: Option<&SecretKey>,
+    cancel_flag: Option<&AtomicBool>,
+    max_decoded_bytes: usize,
+    writer: &mut W,
+) -> Result<usize, String> {
     if buf.is_empty() {
-        return Ok(DecodedXlog {
-            bytes: Vec::new(),
-            failed_blocks: 0,
-        });
+        return Ok(0);
     }
     let mut offset = match find_log_start(buf, 0, cancel_flag) {
         Some(off) => off,
@@ -582,15 +650,11 @@ fn decode_xlog_bytes_with_limit(
             truncated_off.ok_or_else(|| "No valid Mars xlog header found in file".to_string())?
         }
     };
-    let mut out = Vec::with_capacity(
-        buf.len()
-            .saturating_mul(2)
-            .min(16 * 1024 * 1024)
-            .min(max_decoded_bytes.max(1)),
-    );
+    let mut written_bytes = 0usize;
     let mut last_seq: u16 = 0;
     let mut decoded_blocks = 0usize;
     let mut failed_blocks = 0usize;
+    let mut ecdh_cache: EcdhKeyCache = None;
 
     while offset < buf.len() {
         if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
@@ -598,8 +662,9 @@ fn decode_xlog_bytes_with_limit(
         }
         if !is_good_log_buffer(buf, offset, 1) {
             if let Some(next_start) = find_log_start(buf, offset + 1, cancel_flag) {
-                push_diagnostic_line(
-                    &mut out,
+                write_diagnostic_line(
+                    writer,
+                    &mut written_bytes,
                     format_args!(
                         "[F]decode error: skipped {} corrupted byte(s) between offset {} and {}",
                         next_start - offset,
@@ -613,26 +678,31 @@ fn decode_xlog_bytes_with_limit(
             }
             if let Some((magic, seq, header_len, _)) = try_parse_truncated_tail_header(buf, offset)
             {
-                let remaining_budget = max_decoded_bytes.saturating_sub(out.len());
+                let remaining_budget = max_decoded_bytes.saturating_sub(written_bytes);
                 if let Some(recovered) = recover_truncated_tail_block(
                     buf,
                     offset,
                     magic,
                     header_len,
                     secret_key,
+                    &mut ecdh_cache,
                     remaining_budget,
                     cancel_flag,
                 ) {
-                    if out.len().saturating_add(recovered.len()) > max_decoded_bytes {
+                    if written_bytes.saturating_add(recovered.len()) > max_decoded_bytes {
                         return Err(
                             "Decoded file exceeded maximum allowed size (256 MB)".to_string()
                         );
                     }
-                    out.extend_from_slice(&recovered);
+                    writer
+                        .write_all(&recovered)
+                        .map_err(|e| format!("Failed to write decoded output: {e}"))?;
+                    written_bytes += recovered.len();
                     decoded_blocks += 1;
                     failed_blocks += 1;
-                    push_diagnostic_line(
-                        &mut out,
+                    write_diagnostic_line(
+                        writer,
+                        &mut written_bytes,
                         format_args!(
                             "[W]recovered truncated tail block seq {seq} ({} byte(s))",
                             recovered.len()
@@ -641,8 +711,9 @@ fn decode_xlog_bytes_with_limit(
                     )?;
                 } else {
                     failed_blocks += 1;
-                    push_diagnostic_line(
-                        &mut out,
+                    write_diagnostic_line(
+                        writer,
+                        &mut written_bytes,
                         format_args!(
                             "[F]decode error: truncated tail block seq {seq} could not be recovered"
                         ),
@@ -667,8 +738,9 @@ fn decode_xlog_bytes_with_limit(
         let payload = &buf[payload_start..payload_end];
 
         if seq != 0 && seq != 1 && last_seq != 0 && seq != last_seq.wrapping_add(1) {
-            push_diagnostic_line(
-                &mut out,
+            write_diagnostic_line(
+                writer,
+                &mut written_bytes,
                 format_args!(
                     "[F]log seq:{}-{} is missing!",
                     last_seq.wrapping_add(1),
@@ -681,7 +753,7 @@ fn decode_xlog_bytes_with_limit(
             last_seq = seq;
         }
 
-        let remaining_budget = max_decoded_bytes.saturating_sub(out.len());
+        let remaining_budget = max_decoded_bytes.saturating_sub(written_bytes);
         // 使用局部闭包隔离单块内的 `?`，确保单块公钥头损坏或解压失败仅计入 failed_blocks 并继续恢复后续块；
         // 但超限、取消与缺私钥等致命错误必须立即中止整文件解码。
         let decoded_res: Result<Vec<u8>, BlockDecodeError> = (|| match magic {
@@ -706,8 +778,9 @@ fn decode_xlog_bytes_with_limit(
                             .to_string(),
                     )
                 })?;
-                let tea_key = ecdh_tea_key(sk, &buf[offset + 9..offset + 73])
-                    .map_err(BlockDecodeError::Recoverable)?;
+                let tea_key =
+                    resolve_tea_key_cached(sk, &buf[offset + 9..offset + 73], &mut ecdh_cache)
+                        .map_err(BlockDecodeError::Recoverable)?;
                 let decrypted = tea_decrypt(payload, &tea_key);
                 decompress_raw_deflate(&decrypted, remaining_budget, cancel_flag)
             }
@@ -718,8 +791,9 @@ fn decode_xlog_bytes_with_limit(
                             .to_string(),
                     )
                 })?;
-                let tea_key = ecdh_tea_key(sk, &buf[offset + 9..offset + 73])
-                    .map_err(BlockDecodeError::Recoverable)?;
+                let tea_key =
+                    resolve_tea_key_cached(sk, &buf[offset + 9..offset + 73], &mut ecdh_cache)
+                        .map_err(BlockDecodeError::Recoverable)?;
                 let decrypted = tea_decrypt(payload, &tea_key);
                 decompress_zstd(&decrypted, remaining_budget, cancel_flag)
             }
@@ -728,10 +802,13 @@ fn decode_xlog_bytes_with_limit(
 
         match decoded_res {
             Ok(bytes) => {
-                if out.len().saturating_add(bytes.len()) > max_decoded_bytes {
+                if written_bytes.saturating_add(bytes.len()) > max_decoded_bytes {
                     return Err("Decoded file exceeded maximum allowed size (256 MB)".to_string());
                 }
-                out.extend_from_slice(&bytes);
+                writer
+                    .write_all(&bytes)
+                    .map_err(|e| format!("Failed to write decoded output: {e}"))?;
+                written_bytes += bytes.len();
                 decoded_blocks += 1;
             }
             Err(BlockDecodeError::Fatal(err)) => {
@@ -739,8 +816,9 @@ fn decode_xlog_bytes_with_limit(
             }
             Err(BlockDecodeError::Recoverable(err)) => {
                 failed_blocks += 1;
-                push_diagnostic_line(
-                    &mut out,
+                write_diagnostic_line(
+                    writer,
+                    &mut written_bytes,
                     format_args!("[F]decode error at seq {seq}: {err}"),
                     max_decoded_bytes,
                 )?;
@@ -758,10 +836,59 @@ fn decode_xlog_bytes_with_limit(
         );
     }
 
-    Ok(DecodedXlog {
-        bytes: out,
-        failed_blocks,
-    })
+    Ok(failed_blocks)
+}
+
+/// 将单个 Xlog 文件流式解密写入同级临时文件后再原子替换 `dst`（出错或取消自动清理临时文件）。
+fn decode_xlog_file_streaming(
+    src: &Path,
+    dst: &Path,
+    secret_key: Option<&SecretKey>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<usize, String> {
+    let raw = crate::logcat_io::read_regular_file_bounded(
+        src,
+        MAX_XLOG_SOURCE_FILE_BYTES,
+        "Source xlog file is too large (> 256 MB)",
+    )
+    .map_err(|e| format!("Failed to read source file: {e}"))?;
+    if let Some(parent) = dst.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create output directory: {e}"))?;
+    }
+    let file_name = dst
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "decoded.log".to_string());
+    let seq = crate::session::next_temp_seq_pub();
+    let tmp_dst = dst.with_file_name(format!(
+        ".{file_name}.lc_xlog.{}.{seq}.tmp",
+        std::process::id()
+    ));
+    let res = (|| -> Result<usize, String> {
+        let file = File::create(&tmp_dst)
+            .map_err(|e| format!("Failed to create decoded temp file: {e}"))?;
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+        let failed = decode_xlog_bytes_to_writer(
+            &raw,
+            secret_key,
+            cancel_flag,
+            MAX_DECODED_BYTES_PER_FILE,
+            &mut writer,
+        )?;
+        writer
+            .flush()
+            .map_err(|e| format!("Failed to flush decoded file: {e}"))?;
+        drop(writer);
+        fs::rename(&tmp_dst, dst).map_err(|e| format!("Failed to finalize decoded file: {e}"))?;
+        Ok(failed)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp_dst);
+    }
+    res
 }
 
 /// 解密并解压整份 Mars Xlog 二进制内容。
@@ -1212,18 +1339,13 @@ pub async fn decode_xlog_files(
                     file_name,
                 },
             );
-            let raw = crate::logcat_io::read_regular_file_bounded(
+            let warning_blocks_single = match decode_xlog_file_streaming(
                 &src,
-                MAX_XLOG_SOURCE_FILE_BYTES,
-                "Source xlog file is too large (> 256 MB)",
-            )
-            .map_err(|e| format!("Failed to read source file: {e}"))?;
-            let decoded = match decode_xlog_bytes_cancellable(
-                &raw,
+                &dst,
                 secret_key.as_ref(),
                 Some(&cancel_flag_bg),
             ) {
-                Ok(d) => d,
+                Ok(warns) => warns,
                 Err(e) if e == "CANCELLED" => {
                     return Ok(XlogDecodeResult {
                         total: 1,
@@ -1239,20 +1361,12 @@ pub async fn decode_xlog_files(
                 }
                 Err(e) => return Err(e),
             };
-            if let Some(parent) = dst.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create output directory: {e}"))?;
-            }
-            fs::write(&dst, &decoded.bytes)
-                .map_err(|e| format!("Failed to write decoded file: {e}"))?;
             let dst_str = dst.to_string_lossy().to_string();
             return Ok(XlogDecodeResult {
                 total: 1,
                 succeeded: 1,
                 failed: 0,
-                warning_blocks: decoded.failed_blocks,
+                warning_blocks: warning_blocks_single,
                 cancelled: false,
                 output_path: dst_str.clone(),
                 output_files: vec![dst_str],
@@ -1320,27 +1434,13 @@ pub async fn decode_xlog_files(
             };
 
             let res = (|| -> Result<(String, usize), String> {
-                let raw = crate::logcat_io::read_regular_file_bounded(
+                let warns = decode_xlog_file_streaming(
                     file_path,
-                    MAX_XLOG_SOURCE_FILE_BYTES,
-                    "Source xlog file is too large (> 256 MB)",
-                )
-                .map_err(|e| format!("Read failed: {e}"))?;
-                let decoded = decode_xlog_bytes_cancellable(
-                    &raw,
+                    &out_file,
                     secret_key.as_ref(),
                     Some(&cancel_flag_bg),
                 )?;
-                if let Some(p) = out_file.parent()
-                    && !p.as_os_str().is_empty()
-                {
-                    fs::create_dir_all(p).map_err(|e| format!("Create dir failed: {e}"))?;
-                }
-                fs::write(&out_file, &decoded.bytes).map_err(|e| format!("Write failed: {e}"))?;
-                Ok((
-                    out_file.to_string_lossy().to_string(),
-                    decoded.failed_blocks,
-                ))
+                Ok((out_file.to_string_lossy().to_string(), warns))
             })();
 
             match res {
@@ -1663,8 +1763,13 @@ mod tests {
     fn test_push_diagnostic_line_enforces_max_bytes() {
         let mut out = Vec::new();
         assert!(push_diagnostic_line(&mut out, format_args!("hello"), 16).is_ok());
+        assert_eq!(out.len(), 6);
         assert!(push_diagnostic_line(&mut out, format_args!("123456789012"), 16).is_err());
+        assert_eq!(out.len(), 6);
+        assert!(push_diagnostic_line(&mut out, format_args!("123456789"), 16).is_ok());
+        assert_eq!(out.len(), 16);
         assert!(push_diagnostic_line(&mut out, format_args!("x"), 16).is_err());
+        assert_eq!(out.len(), 16);
     }
 
     /// 回归测试：单个加密块公钥头损坏时应记录 failed_blocks 并继续恢复后续正常日志块；无私钥仍早退报错。
@@ -1831,5 +1936,42 @@ mod tests {
         let text_c = String::from_utf8_lossy(&decoded_c.bytes);
         assert!(text_c.contains("ANR in com.demo.app"));
         assert_eq!(decoded_c.failed_blocks, 1);
+    }
+
+    #[test]
+    fn test_ecdh_cache_handles_repeated_and_rotated_pubkeys() {
+        let server_sk = SecretKey::from_slice(&[0x11; 32]).unwrap();
+        let client1_sk = SecretKey::from_slice(&[0x22; 32]).unwrap();
+        let client2_sk = SecretKey::from_slice(&[0x33; 32]).unwrap();
+        let pub1 = client1_sk.public_key().to_encoded_point(false);
+        let pub2 = client2_sk.public_key().to_encoded_point(false);
+        let pub1_64: &[u8; 64] = pub1.as_bytes()[1..65].try_into().unwrap();
+        let pub2_64: &[u8; 64] = pub2.as_bytes()[1..65].try_into().unwrap();
+
+        let mut cache: EcdhKeyCache = None;
+        let k1a = resolve_tea_key_cached(&server_sk, pub1_64, &mut cache).unwrap();
+        let k1b = resolve_tea_key_cached(&server_sk, pub1_64, &mut cache).unwrap();
+        let k2 = resolve_tea_key_cached(&server_sk, pub2_64, &mut cache).unwrap();
+        assert_eq!(&*k1a, &*k1b);
+        assert_ne!(&*k1a, &*k2);
+
+        let p1 = tea_encrypt(&raw_deflate_sync(b"block1\n"), &k1a);
+        let p2 = tea_encrypt(&raw_deflate_sync(b"block2\n"), &k1b);
+        let p3 = tea_encrypt(&raw_deflate_sync(b"block3\n"), &k2);
+        let mut combined = wrap_block(MAGIC_COMPRESS_START2, 1, pub1_64, &p1);
+        combined.extend_from_slice(&wrap_block(MAGIC_COMPRESS_START2, 2, pub1_64, &p2));
+        combined.extend_from_slice(&wrap_block(MAGIC_COMPRESS_START2, 3, pub2_64, &p3));
+
+        let mut out = Vec::new();
+        let failed = decode_xlog_bytes_to_writer(
+            &combined,
+            Some(&server_sk),
+            None,
+            MAX_DECODED_BYTES_PER_FILE,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(failed, 0);
+        assert_eq!(String::from_utf8_lossy(&out), "block1\nblock2\nblock3\n");
     }
 }
