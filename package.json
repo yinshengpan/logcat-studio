@@ -10,7 +10,7 @@
     "dev": "vite",
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && vite build",
     "preview": "vite preview",
-    "lint": "eslint src scripts",
+    "lint": "eslint src scripts website",
     "fmt:check": "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
     "test": "vitest run",
     "test:scripts": "vitest run scripts/sync-version.test.mjs scripts/generate-site-release-manifest.test.mjs",

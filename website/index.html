@@ -14,13 +14,46 @@
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Logcat Studio" />
     <meta property="og:url" content="https://logcat.pc.ci/" />
-    <meta property="og:title" content="Logcat Studio" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:title" content="Logcat Studio — 更轻，更快，更顺手的 Android Logcat" />
     <meta
       property="og:description"
-      content="IntelliJ New UI feel, 1:1 Android Studio query syntax, bundled ADB, pure-Rust Mars Xlog decryption, and App Storage Inspector."
+      content="基于 Tauri v2 与 Rust 的跨平台 Android Logcat 桌面分析工具：1:1 Android Studio 查询语法、零配置内置 ADB、纯 Rust Mars Xlog 解密、Retrace 堆栈还原与应用存储检查器。"
     />
-    <meta property="og:image" content="https://logcat.pc.ci/assets/screenshot.png" />
+    <meta property="og:image" content="https://logcat.pc.ci/assets/og-cover.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Logcat Studio — cross-platform Android Logcat viewer built with Tauri v2 and Rust" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Logcat Studio — 更轻，更快，更顺手的 Android Logcat" />
+    <meta
+      name="twitter:description"
+      content="基于 Tauri v2 与 Rust 的跨平台 Android Logcat 桌面分析工具：1:1 Android Studio 查询语法、零配置内置 ADB、纯 Rust Mars Xlog 解密、Retrace 堆栈还原与应用存储检查器。"
+    />
+    <meta name="twitter:image" content="https://logcat.pc.ci/assets/og-cover.png" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Logcat Studio",
+        "description": "Cross-platform desktop Android Logcat viewer and Mars Xlog analyzer built with Tauri v2 and Rust. Features 1:1 Android Studio query syntax, bundled ADB, Retrace, and App Storage Inspector.",
+        "url": "https://logcat.pc.ci/",
+        "downloadUrl": "https://github.com/yinshengpan/logcat-studio/releases/latest",
+        "softwareVersion": "0.9.0",
+        "operatingSystem": "macOS, Windows, Linux",
+        "applicationCategory": "DeveloperApplication",
+        "license": "https://github.com/yinshengpan/logcat-studio/blob/main/LICENSE",
+        "codeRepository": "https://github.com/yinshengpan/logcat-studio",
+        "image": "https://logcat.pc.ci/assets/og-cover.png",
+        "screenshot": "https://logcat.pc.ci/assets/screenshot.png",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
     <link rel="icon" type="image/png" href="assets/favicon.png" />
     <link rel="apple-touch-icon" href="assets/icon.png" />
     <script>
@@ -37,20 +70,34 @@
           var metaTheme = document.querySelector('meta[name="theme-color"]');
           if (metaTheme) metaTheme.content = theme === "dark" ? "#0b0c0e" : "#f7f6f1";
 
+          var urlLang = null;
+          try {
+            var qLang = new URLSearchParams(window.location.search).get("lang");
+            if (qLang === "zh" || qLang === "en") urlLang = qLang;
+          } catch (_err) {
+            /* ignore URL parsing errors */
+          }
           var savedLang = localStorage.getItem("logcat-site-lang");
-          var lang =
-            savedLang === "zh" || savedLang === "en"
+          var lang = urlLang
+            ? urlLang
+            : savedLang === "zh" || savedLang === "en"
               ? savedLang
               : (navigator.language || "").toLowerCase().indexOf("zh") === 0
                 ? "zh"
                 : "en";
           document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+          if (lang === "en") {
+            document.documentElement.classList.add("i18n-pending");
+            window.setTimeout(function () {
+              document.documentElement.classList.remove("i18n-pending");
+            }, 300);
+          }
         } catch (_err) {
           /* ignore storage errors */
         }
       })();
     </script>
-    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="styles.css?v=0.9.0" />
   </head>
   <body>
     <div class="page-hatch" aria-hidden="true"></div>
@@ -75,6 +122,13 @@
           <span class="header-divider" aria-hidden="true"></span>
 
           <div class="header-actions">
+            <a
+              class="btn btn-primary btn-xs mobile-download-btn"
+              href="#download"
+              data-i18n="nav.download"
+            >
+              下载
+            </a>
             <button
               type="button"
               class="icon-btn lang-btn"
@@ -176,35 +230,38 @@
                 GitHub 仓库
               </a>
             </div>
+            <p id="hero-download-meta" class="hero-download-meta"></p>
           </div>
 
           <div id="preview" class="stage-section">
-            <div class="stage-switcher" role="tablist" aria-label="Preview mode">
-              <button
-                type="button"
-                class="stage-switch-btn is-active"
-                role="tab"
-                id="stage-tab-interactive"
-                aria-selected="true"
-                aria-controls="stage-interactive"
-                data-stage-mode="interactive"
-                data-i18n="preview.modeInteractive"
-              >
-                交互体验
-              </button>
-              <button
-                type="button"
-                class="stage-switch-btn"
-                role="tab"
-                id="stage-tab-screenshot"
-                aria-selected="false"
-                aria-controls="stage-screenshot"
-                tabindex="-1"
-                data-stage-mode="screenshot"
-                data-i18n="preview.modeScreenshot"
-              >
-                实机截图
-              </button>
+            <div class="stage-switcher-wrap">
+              <div class="stage-switcher" role="tablist" aria-label="Preview mode">
+                <button
+                  type="button"
+                  class="stage-switch-btn is-active"
+                  role="tab"
+                  id="stage-tab-interactive"
+                  aria-selected="true"
+                  aria-controls="stage-interactive"
+                  data-stage-mode="interactive"
+                  data-i18n="preview.modeInteractive"
+                >
+                  交互体验
+                </button>
+                <button
+                  type="button"
+                  class="stage-switch-btn"
+                  role="tab"
+                  id="stage-tab-screenshot"
+                  aria-selected="false"
+                  aria-controls="stage-screenshot"
+                  tabindex="-1"
+                  data-stage-mode="screenshot"
+                  data-i18n="preview.modeScreenshot"
+                >
+                  实机截图
+                </button>
+              </div>
             </div>
 
             <!-- Interactive Logcat Studio Window -->
@@ -221,17 +278,23 @@
                     type="button"
                     class="studio-tab is-active"
                     role="tab"
+                    id="demo-tab-live"
                     aria-selected="true"
+                    aria-controls="demo-log-list"
+                    tabindex="0"
                     data-demo-session="live"
                   >
-                    <span class="tab-state-dot" aria-hidden="true"></span>
-                    <span>Pixel 8 Pro · Live</span>
+                    <span class="tab-state-dot" id="demo-live-dot" aria-hidden="true"></span>
+                    <span id="demo-live-tab-label">Pixel 8 Pro · Live</span>
                   </button>
                   <button
                     type="button"
                     class="studio-tab"
                     role="tab"
+                    id="demo-tab-xlog"
                     aria-selected="false"
+                    aria-controls="demo-log-list"
+                    tabindex="-1"
                     data-demo-session="xlog"
                   >
                     <span>session_2026.xlog</span>
@@ -241,8 +304,9 @@
                 <div class="studio-titlebar-right">
                   <label class="sr-only" for="demo-device-select" data-i18n="preview.deviceLabel">切换设备</label>
                   <select id="demo-device-select" class="studio-select mono" aria-label="Select device">
-                    <option value="live">Pixel 8 Pro · API 35</option>
-                    <option value="xlog">Xiaomi 14 · Wi-Fi</option>
+                    <option value="pixel">Pixel 8 Pro · API 35</option>
+                    <option value="xiaomi">Xiaomi 14 · Wi-Fi</option>
+                    <option value="xlog">Offline · session_2026.xlog</option>
                   </select>
                 </div>
               </div>
@@ -278,7 +342,7 @@
                 <div class="studio-toolbar-actions">
                   <button type="button" class="tool-pill mono" id="demo-delta-toggle" aria-pressed="true">+Δt</button>
                   <button type="button" class="tool-pill" id="demo-pause-toggle" aria-pressed="false" data-i18n="preview.pause">暂停</button>
-                  <span id="demo-match-count" class="match-count mono">0 / 0</span>
+                  <span id="demo-match-count" class="match-count mono" aria-live="polite" aria-atomic="true">0 / 0</span>
                 </div>
               </div>
 
@@ -295,12 +359,12 @@
                 <div class="studio-log-pane">
                   <div class="studio-log-header mono">
                     <span class="col-time" data-i18n="preview.colTime">时间</span>
-                    <span class="col-delta" data-delta-col>+Δt</span>
+                    <span class="col-delta" data-delta-col title="点击任意行的耗时差可设为基准" data-i18n-title="preview.deltaHint">+Δt</span>
                     <span class="col-lvl">L</span>
                     <span class="col-tag">Tag</span>
-                    <span class="col-msg" data-i18n="preview.colMsg">日志正文（点击 {JSON} 可展开）</span>
+                    <span class="col-msg" data-i18n="preview.colMsg">日志正文（点击 {JSON} 展开，点击 +Δt 设为基准）</span>
                   </div>
-                  <div id="demo-log-list" class="studio-log-list mono" role="log" aria-live="polite"></div>
+                  <div id="demo-log-list" class="studio-log-list mono" role="log"></div>
                   <div id="demo-empty-state" class="studio-empty" hidden>
                     <p data-i18n="preview.empty">没有匹配的日志行，试试清空筛选条件或点击上方快捷筛选。</p>
                   </div>
@@ -443,13 +507,18 @@ at com.example.shop.ui.PayActivity.onClick</pre>
 
             <!-- Real Desktop Screenshot -->
             <div id="stage-screenshot" role="tabpanel" aria-labelledby="stage-tab-screenshot" class="screenshot-stage" hidden>
-              <img
-                src="assets/screenshot.png"
-                alt="Logcat Studio showing live Android logs from a connected device"
-                data-i18n-alt="hero.screenshotAlt"
-                decoding="async"
-                fetchpriority="high"
-              />
+              <picture>
+                <source srcset="assets/screenshot.webp" type="image/webp" />
+                <img
+                  src="assets/screenshot.png"
+                  width="2720"
+                  height="1720"
+                  alt="Logcat Studio showing live Android logs from a connected device"
+                  data-i18n-alt="hero.screenshotAlt"
+                  loading="lazy"
+                  decoding="async"
+                />
+              </picture>
             </div>
 
             <p class="stage-caption" data-i18n="preview.caption">
@@ -783,7 +852,7 @@ at a.b.e.f(Unknown Source:19)
               <div class="first-run-box">
                 <h3 data-i18n="download.macosNoteTitle">首次打开提示「已损坏，无法打开」</h3>
                 <p data-i18n="download.macosNoteBody">
-                  应用暂未使用 Apple Developer ID 签名与公证，Gatekeeper 会显示误导性提示。文件并未损坏，请勿移到废纸篓；点击取消后将应用拖入应用程序目录，再在终端执行以下命令：
+                  应用由 GitHub Actions 基于公开源码自动构建，暂未使用 Apple Developer ID 签名与公证，Gatekeeper 会显示误导性提示。文件并未损坏，请勿移到废纸篓；点击取消后将应用拖入应用程序目录，再在终端执行以下命令：
                 </p>
                 <div class="command-bar mono">
                   <code>xattr -cr "/Applications/Logcat Studio.app"</code>
@@ -809,7 +878,7 @@ at a.b.e.f(Unknown Source:19)
                   <div class="asset-info">
                     <div class="asset-name-row">
                       <span class="asset-name" data-i18n="download.winInstallerTitle">Windows 安装包</span>
-                      <span class="asset-badge mono">x64 · .exe / .msi</span>
+                      <span class="asset-badge mono">x64 · .exe</span>
                     </div>
                     <p class="asset-desc" data-i18n="download.winInstallerDesc">推荐安装方式，包含桌面快捷方式与内置 ADB</p>
                   </div>
@@ -823,6 +892,28 @@ at a.b.e.f(Unknown Source:19)
                       rel="noopener noreferrer"
                     >
                       <span data-asset-cta="windowsInstaller" data-i18n="download.fallbackBtn">前往 Releases 下载</span>
+                    </a>
+                  </div>
+                </div>
+
+                <div class="asset-row" data-asset-slot="windowsMsi">
+                  <div class="asset-info">
+                    <div class="asset-name-row">
+                      <span class="asset-name" data-i18n="download.winMsiTitle">Windows MSI 安装包</span>
+                      <span class="asset-badge mono">x64 · .msi</span>
+                    </div>
+                    <p class="asset-desc" data-i18n="download.winMsiDesc">适合企业批量部署与静默安装</p>
+                  </div>
+                  <div class="asset-action">
+                    <span class="asset-size mono" data-asset-size="windowsMsi"></span>
+                    <a
+                      class="btn btn-secondary btn-sm"
+                      data-asset-link="windowsMsi"
+                      href="https://github.com/yinshengpan/logcat-studio/releases/latest"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span data-asset-cta="windowsMsi" data-i18n="download.fallbackBtn">前往 Releases 下载</span>
                     </a>
                   </div>
                 </div>
@@ -853,7 +944,7 @@ at a.b.e.f(Unknown Source:19)
               <div class="first-run-box">
                 <h3 data-i18n="download.winNoteTitle">首次运行提示 SmartScreen 拦截</h3>
                 <p data-i18n="download.winNoteBody">
-                  若提示「Windows 已保护你的电脑」，点击「更多信息」然后选择「仍要运行」即可启动应用。
+                  应用由 GitHub Actions 基于公开源码自动构建，暂未购买代码签名证书。若提示「Windows 已保护你的电脑」，点击「更多信息」然后选择「仍要运行」即可启动应用。
                 </p>
               </div>
             </div>
@@ -984,6 +1075,18 @@ at a.b.e.f(Unknown Source:19)
             >
               查看全部 GitHub Releases
             </a>
+            <span id="checksums-slot" hidden>
+              <span class="footer-sep" aria-hidden="true"> · </span>
+              <a
+                id="checksums-link"
+                href="https://github.com/yinshengpan/logcat-studio/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-i18n="download.checksumsLink"
+              >
+                下载 SHA-256 校验和
+              </a>
+            </span>
           </p>
         </div>
       </section>
@@ -1029,6 +1132,6 @@ at a.b.e.f(Unknown Source:19)
       </div>
     </footer>
 
-    <script src="app.js" defer></script>
+    <script src="app.js?v=0.9.0" defer></script>
   </body>
 </html>

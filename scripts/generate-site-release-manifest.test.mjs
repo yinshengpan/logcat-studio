@@ -27,22 +27,36 @@ describe("generate-site-release-manifest", () => {
       { name: "Logcat Studio_0.9.0_aarch64.dmg", browser_download_url: `${base}/Logcat.Studio_0.9.0_aarch64.dmg`, size: 12000000 },
       { name: "Logcat.Studio_0.9.0_x64.dmg", browser_download_url: `${base}/Logcat.Studio_0.9.0_x64.dmg`, size: 12500000 },
       { name: "Logcat Studio_0.9.0_x64-setup.exe", browser_download_url: `${base}/Logcat.Studio_0.9.0_x64-setup.exe`, size: 14000000 },
+      { name: "Logcat-Studio-0.9.0-windows-x64.msi", browser_download_url: `${base}/Logcat-Studio-0.9.0-windows-x64.msi`, size: 14500000 },
       { name: "Logcat-Studio-0.9.0-windows-x64-portable.zip", browser_download_url: `${base}/Logcat-Studio-0.9.0-windows-x64-portable.zip`, size: 15000000 },
       { name: "logcat-studio_0.9.0_amd64.AppImage", browser_download_url: `${base}/logcat-studio_0.9.0_amd64.AppImage`, size: 90000000 },
       { name: "logcat-studio_0.9.0_amd64.deb", browser_download_url: `${base}/logcat-studio_0.9.0_amd64.deb`, size: 16000000 },
       { name: "logcat-studio-0.9.0-1.x86_64.rpm", browser_download_url: `${base}/logcat-studio-0.9.0-1.x86_64.rpm`, size: 17000000 },
       { name: "logcat-studio_0.9.0_amd64_portable.tar.gz", browser_download_url: `${base}/logcat-studio_0.9.0_amd64_portable.tar.gz`, size: 15500000 },
+      { name: "SHA256SUMS.txt", browser_download_url: `${base}/SHA256SUMS.txt`, size: 1024 },
       { name: "unsafe.dmg", browser_download_url: "javascript:alert(1)", size: 10 },
     ]);
 
     expect(assets.macosArm64?.name).toBe("Logcat Studio_0.9.0_aarch64.dmg");
     expect(assets.macosX64?.name).toBe("Logcat.Studio_0.9.0_x64.dmg");
     expect(assets.windowsInstaller?.name).toBe("Logcat Studio_0.9.0_x64-setup.exe");
+    expect(assets.windowsMsi?.name).toBe("Logcat-Studio-0.9.0-windows-x64.msi");
     expect(assets.windowsPortable?.name).toBe("Logcat-Studio-0.9.0-windows-x64-portable.zip");
     expect(assets.linuxAppImage?.name).toBe("logcat-studio_0.9.0_amd64.AppImage");
     expect(assets.linuxDeb?.name).toBe("logcat-studio_0.9.0_amd64.deb");
     expect(assets.linuxRpm?.name).toBe("logcat-studio-0.9.0-1.x86_64.rpm");
     expect(assets.linuxPortable?.name).toBe("logcat-studio_0.9.0_amd64_portable.tar.gz");
+    expect(assets.checksums?.name).toBe("SHA256SUMS.txt");
+  });
+
+  it("falls back windowsInstaller to msi when setup exe is absent", () => {
+    const base = "https://github.com/yinshengpan/logcat-studio/releases/download/v0.9.0";
+    const assets = classifyReleaseAssets([
+      { name: "Logcat-Studio-0.9.0-windows-x64.msi", browser_download_url: `${base}/Logcat-Studio-0.9.0-windows-x64.msi`, size: 11464704 },
+    ]);
+
+    expect(assets.windowsInstaller?.name).toBe("Logcat-Studio-0.9.0-windows-x64.msi");
+    expect(assets.windowsMsi?.name).toBe("Logcat-Studio-0.9.0-windows-x64.msi");
   });
 
   it("falls back cleanly when release payload is absent or empty", () => {

@@ -10,10 +10,12 @@
     "macosArm64": null,
     "macosX64": null,
     "windowsInstaller": null,
+    "windowsMsi": null,
     "windowsPortable": null,
     "linuxAppImage": null,
     "linuxDeb": null,
     "linuxRpm": null,
-    "linuxPortable": null
+    "linuxPortable": null,
+    "checksums": null
   }
 }

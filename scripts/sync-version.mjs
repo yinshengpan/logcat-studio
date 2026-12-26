@@ -109,14 +109,15 @@ export function replaceCargoLockVersion(content, nextVersion) {
 }
 
 /**
- * 替换 `website/index.html` 中 `#hero-version-label` 与 `#release-version-label` 的兜底版本号。
+ * 替换 `website/index.html` 中 `#hero-version-label`、`#release-version-label` 的兜底版本号，
+ * 并同步可选的 JSON-LD `softwareVersion` 与静态资源缓存版本串（`styles.css?v=`、`app.js?v=`）。
  * @param {string} content HTML 原文本
  * @param {string} nextVersion 目标版本号
  * @returns {string} 替换后的文本
  */
 export function replaceWebsiteHtmlVersion(content, nextVersion) {
   let replaced = 0;
-  const next = content.replace(
+  let next = content.replace(
     /(id="(?:hero|release)-version-label"[^>]*>)v\d+\.\d+\.\d+(<\/span>)/g,
     (_, open, close) => {
       replaced += 1;
@@ -126,6 +127,8 @@ export function replaceWebsiteHtmlVersion(content, nextVersion) {
   if (replaced < 2) {
     throw new Error("Could not locate hero/release fallback version labels in website/index.html");
   }
+  next = next.replace(/("softwareVersion"\s*:\s*")\d+\.\d+\.\d+(")/g, `$1${nextVersion}$2`);
+  next = next.replace(/((?:styles\.css|app\.js)\?v=)\d+\.\d+\.\d+/g, `$1${nextVersion}`);
   return next;
 }
 
@@ -167,8 +170,17 @@ export function extractVersionsFromRepo(rootDir = REPO_ROOT) {
     websiteHtmlRaw.match(/id="hero-version-label"[^>]*>v(\d+\.\d+\.\d+)<\/span>/)?.[1] ?? null;
   const websiteReleaseVer =
     websiteHtmlRaw.match(/id="release-version-label"[^>]*>v(\d+\.\d+\.\d+)<\/span>/)?.[1] ?? null;
+  const websiteLdVer =
+    websiteHtmlRaw.match(/"softwareVersion"\s*:\s*"(\d+\.\d+\.\d+)"/)?.[1] ?? null;
+  const websiteCssVer = websiteHtmlRaw.match(/styles\.css\?v=(\d+\.\d+\.\d+)/)?.[1] ?? null;
+  const websiteJsVer = websiteHtmlRaw.match(/app\.js\?v=(\d+\.\d+\.\d+)/)?.[1] ?? null;
+  const optionalHtmlVers = [websiteLdVer, websiteCssVer, websiteJsVer].filter(Boolean);
   const websiteHtmlVer =
-    websiteHeroVer && websiteHeroVer === websiteReleaseVer ? websiteHeroVer : null;
+    websiteHeroVer &&
+    websiteHeroVer === websiteReleaseVer &&
+    optionalHtmlVers.every((v) => v === websiteHeroVer)
+      ? websiteHeroVer
+      : null;
   const appManifestVer = websiteAppJsRaw.match(/^[ \t]*version:\s*"(\d+\.\d+\.\d+)"/m)?.[1] ?? null;
   const appTagVer = websiteAppJsRaw.match(/^[ \t]*tagName:\s*"v(\d+\.\d+\.\d+)"/m)?.[1] ?? null;
   const appFallbackVer = websiteAppJsRaw.match(/m\.version\s*\|\|\s*"(\d+\.\d+\.\d+)"/)?.[1] ?? null;

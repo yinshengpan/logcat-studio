@@ -67,11 +67,13 @@ function toManifestAsset(raw) {
  *   macosArm64: { name: string, url: string, size: number } | null,
  *   macosX64: { name: string, url: string, size: number } | null,
  *   windowsInstaller: { name: string, url: string, size: number } | null,
+ *   windowsMsi: { name: string, url: string, size: number } | null,
  *   windowsPortable: { name: string, url: string, size: number } | null,
  *   linuxAppImage: { name: string, url: string, size: number } | null,
  *   linuxDeb: { name: string, url: string, size: number } | null,
  *   linuxRpm: { name: string, url: string, size: number } | null,
- *   linuxPortable: { name: string, url: string, size: number } | null
+ *   linuxPortable: { name: string, url: string, size: number } | null,
+ *   checksums: { name: string, url: string, size: number } | null
  * }}
  */
 export function classifyReleaseAssets(assets) {
@@ -79,11 +81,13 @@ export function classifyReleaseAssets(assets) {
     macosArm64: null,
     macosX64: null,
     windowsInstaller: null,
+    windowsMsi: null,
     windowsPortable: null,
     linuxAppImage: null,
     linuxDeb: null,
     linuxRpm: null,
     linuxPortable: null,
+    checksums: null,
   };
 
   if (!Array.isArray(assets)) {
@@ -112,8 +116,13 @@ export function classifyReleaseAssets(assets) {
       continue;
     }
 
-    if (/\.msi$/i.test(name) && !windowsMsiFallback) {
-      windowsMsiFallback = asset;
+    if (/\.msi$/i.test(name)) {
+      if (!result.windowsMsi) {
+        result.windowsMsi = asset;
+      }
+      if (!windowsMsiFallback) {
+        windowsMsiFallback = asset;
+      }
       continue;
     }
 
@@ -144,6 +153,11 @@ export function classifyReleaseAssets(assets) {
 
     if (/portable.*\.tar\.gz$/i.test(name) && !result.linuxPortable) {
       result.linuxPortable = asset;
+      continue;
+    }
+
+    if (/(sha256|checksum).*\.(txt|sha256)$/i.test(name) && !result.checksums) {
+      result.checksums = asset;
     }
   }
 

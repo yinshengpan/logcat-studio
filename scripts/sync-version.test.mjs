@@ -24,11 +24,18 @@ describe("sync-version", () => {
   });
 
   it("updates website fallback versions cleanly", () => {
-    const htmlSample =
-      '<span id="hero-version-label">v0.9.0</span><span id="release-version-label" class="pill">v0.9.0</span>';
-    expect(replaceWebsiteHtmlVersion(htmlSample, "1.0.0")).toBe(
-      '<span id="hero-version-label">v1.0.0</span><span id="release-version-label" class="pill">v1.0.0</span>'
-    );
+    const htmlSample = [
+      '<script type="application/ld+json">{"softwareVersion":"0.9.0"}</script>',
+      '<link rel="stylesheet" href="styles.css?v=0.9.0" />',
+      '<span id="hero-version-label">v0.9.0</span><span id="release-version-label" class="pill">v0.9.0</span>',
+      '<script src="app.js?v=0.9.0" defer></script>',
+    ].join("\n");
+    const htmlNext = replaceWebsiteHtmlVersion(htmlSample, "1.0.0");
+    expect(htmlNext).toContain('"softwareVersion":"1.0.0"');
+    expect(htmlNext).toContain('href="styles.css?v=1.0.0"');
+    expect(htmlNext).toContain('src="app.js?v=1.0.0"');
+    expect(htmlNext).toContain('<span id="hero-version-label">v1.0.0</span>');
+    expect(htmlNext).toContain('<span id="release-version-label" class="pill">v1.0.0</span>');
 
     const jsSample = [
       '      version: "0.9.0",',

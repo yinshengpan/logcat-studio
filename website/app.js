@@ -16,7 +16,7 @@
   var I18N = {
     zh: {
       "meta.title": "Logcat Studio | 更轻，更快，更顺手的 Android Logcat",
-      "meta.desc": "基于 Tauri v2 与 Rust 的跨平台 Android Logcat 桌面分析工具：1:1 Android Studio 查询语法、内置 ADB、纯 Rust Mars Xlog 解密与 Retrace 堆栈还原。",
+      "meta.desc": "基于 Tauri v2 与 Rust 的跨平台 Android Logcat 桌面分析工具：1:1 Android Studio 查询语法、零配置内置 ADB、纯 Rust Mars Xlog 解密、Retrace 堆栈还原与应用存储检查器。",
       "nav.skip": "跳转到主要内容",
       "nav.preview": "预览",
       "nav.specs": "架构",
@@ -26,10 +26,13 @@
       "hero.title": "更轻，更快，更顺手的 Logcat",
       "hero.subtitle": "IntelliJ New UI 体验、1:1 Android Studio 查询语法、内置 ADB 与纯 Rust Mars Xlog 解密。",
       "hero.downloadDefault": "下载最新版",
+      "hero.downloadMac": "下载 macOS 版",
       "hero.downloadMacArm": "下载 macOS (Apple Silicon)",
       "hero.downloadMacX64": "下载 macOS (Intel)",
       "hero.downloadWindows": "下载 Windows 版",
       "hero.downloadLinux": "下载 Linux 版",
+      "hero.allPlatforms": "全部平台",
+      "hero.archHintMac": "支持 Apple Silicon 与 Intel",
       "hero.github": "GitHub 仓库",
       "hero.screenshotAlt": "Logcat Studio 显示已连接 Android 设备的实时日志界面",
       "preview.modeInteractive": "交互体验",
@@ -41,10 +44,15 @@
       "preview.quickFilter": "快捷筛选",
       "preview.presetAll": "全部",
       "preview.colTime": "时间",
-      "preview.colMsg": "日志正文（点击 {JSON} 可展开）",
+      "preview.colMsg": "日志正文（点击 {JSON} 展开，点击 +Δt 设为基准）",
+      "preview.deltaHint": "点击任意行的耗时差可设为基准",
       "preview.empty": "没有匹配的日志行，试试清空筛选条件或点击上方快捷筛选。",
       "preview.crashSummary": "已去重 Java Crash 与 ANR",
+      "preview.crashSummaryXlog": "离线 Xlog 崩溃还原",
       "preview.anrNote": "已归并 ActivityManager 与 InputDispatcher 重复上报",
+      "preview.xlogNote": "已从崩溃尾块完整恢复堆栈与上下文",
+      "preview.xlogSummaryTag": "XLOG TAIL",
+      "preview.xlogSummaryMsg": "Recovered 248 blocks (zstd)",
       "preview.sqliteSnapshot": "只读快照 · 含 -wal",
       "preview.sqliteHint": "自动重放 -wal 至临时快照，绝不修改原始数据库文件。",
       "preview.caption": "上方为模拟日志数据，支持实时筛选、点击 {JSON} 展开与切换 Retrace；点击「实机截图」查看真实桌面端界面。",
@@ -84,13 +92,15 @@
       "download.macosArmDesc": "适用于 M1 / M2 / M3 / M4 系列芯片 Mac",
       "download.macosX64Desc": "适用于 Intel 处理器 Mac",
       "download.macosNoteTitle": "首次打开提示「已损坏，无法打开」",
-      "download.macosNoteBody": "应用暂未使用 Apple Developer ID 签名与公证，Gatekeeper 会显示误导性提示。文件并未损坏，请勿移到废纸篓；点击取消后将应用拖入应用程序目录，再在终端执行以下命令：",
+      "download.macosNoteBody": "应用由 GitHub Actions 基于公开源码自动构建，暂未使用 Apple Developer ID 签名与公证，Gatekeeper 会显示误导性提示。文件并未损坏，请勿移到废纸篓；点击取消后将应用拖入应用程序目录，再在终端执行以下命令：",
       "download.winInstallerTitle": "Windows 安装包",
       "download.winInstallerDesc": "推荐安装方式，包含桌面快捷方式与内置 ADB",
+      "download.winMsiTitle": "Windows MSI 安装包",
+      "download.winMsiDesc": "适合企业批量部署与静默安装",
       "download.winPortableTitle": "Windows 便携版",
       "download.winPortableDesc": "免安装绿色压缩包，解压即用",
       "download.winNoteTitle": "首次运行提示 SmartScreen 拦截",
-      "download.winNoteBody": "若提示「Windows 已保护你的电脑」，点击「更多信息」然后选择「仍要运行」即可启动应用。",
+      "download.winNoteBody": "应用由 GitHub Actions 基于公开源码自动构建，暂未购买代码签名证书。若提示「Windows 已保护你的电脑」，点击「更多信息」然后选择「仍要运行」即可启动应用。",
       "download.linuxAppImageDesc": "跨发行版免安装包，含内置 x86_64 ADB",
       "download.linuxDebDesc": "适用于 Ubuntu、Debian 与 Linux Mint",
       "download.linuxRpmDesc": "适用于 Fedora 与 RHEL 系发行版",
@@ -100,12 +110,13 @@
       "download.linuxNoteBody": "Ubuntu 24.04+ 直接运行 .AppImage 需要 FUSE 2（安装 libfuse2t64；Ubuntu 22.04 使用 libfuse2，或附加 --appimage-extract-and-run）。真机 USB 调试请安装 android-sdk-platform-tools-common 或配置 udev 规则；arm64 环境将回退使用系统 adb。",
       "download.allReleasesPrefix": "需要历史版本或校验和？",
       "download.allReleasesLink": "查看全部 GitHub Releases",
+      "download.checksumsLink": "下载 SHA-256 校验和",
       "common.copy": "复制",
       "common.copied": "已复制",
     },
     en: {
       "meta.title": "Logcat Studio | Lighter, faster, sharper Android Logcat",
-      "meta.desc": "Cross-platform desktop Android Logcat viewer and Mars Xlog analyzer built with Tauri v2 and Rust. 1:1 Android Studio query syntax, bundled ADB, and Retrace.",
+      "meta.desc": "Cross-platform desktop Android Logcat viewer and Mars Xlog analyzer built with Tauri v2 and Rust. 1:1 Android Studio query syntax, bundled ADB, Retrace, and App Storage Inspector.",
       "nav.skip": "Skip to main content",
       "nav.preview": "Preview",
       "nav.specs": "Architecture",
@@ -115,10 +126,13 @@
       "hero.title": "Lighter, faster, sharper Logcat",
       "hero.subtitle": "IntelliJ New UI feel, 1:1 Android Studio query syntax, bundled ADB, and native Rust Mars Xlog decryption.",
       "hero.downloadDefault": "Download Latest",
+      "hero.downloadMac": "Download for macOS",
       "hero.downloadMacArm": "Download for macOS (Apple Silicon)",
       "hero.downloadMacX64": "Download for macOS (Intel)",
       "hero.downloadWindows": "Download for Windows",
       "hero.downloadLinux": "Download for Linux",
+      "hero.allPlatforms": "All platforms",
+      "hero.archHintMac": "Apple Silicon & Intel",
       "hero.github": "View on GitHub",
       "hero.screenshotAlt": "Logcat Studio showing live Android logs from a connected device",
       "preview.modeInteractive": "Interactive Preview",
@@ -130,10 +144,15 @@
       "preview.quickFilter": "Quick filters",
       "preview.presetAll": "All",
       "preview.colTime": "Time",
-      "preview.colMsg": "Message (click {JSON} to expand)",
+      "preview.colMsg": "Message (click {JSON} to expand, click +Δt to set base)",
+      "preview.deltaHint": "Click any row delta to set it as the baseline",
       "preview.empty": "No matching log lines. Clear the query or pick a quick filter above.",
       "preview.crashSummary": "Deduplicated Java Crash & ANR",
+      "preview.crashSummaryXlog": "Offline Xlog Crash Retrace",
       "preview.anrNote": "Merged duplicate ActivityManager and InputDispatcher reports",
+      "preview.xlogNote": "Stack trace recovered cleanly from the truncated crash tail",
+      "preview.xlogSummaryTag": "XLOG TAIL",
+      "preview.xlogSummaryMsg": "Recovered 248 blocks (zstd)",
       "preview.sqliteSnapshot": "Read-only snapshot · +WAL",
       "preview.sqliteHint": "Replays sibling -wal in a temporary snapshot without modifying the original file.",
       "preview.caption": "Simulated log data above. Try live filtering, expanding {JSON}, or toggling Retrace. Switch to Real Screenshot to inspect the desktop app.",
@@ -173,13 +192,15 @@
       "download.macosArmDesc": "For Macs with M1, M2, M3, or M4 chips",
       "download.macosX64Desc": "For Intel-based Macs",
       "download.macosNoteTitle": "First launch says the app is damaged",
-      "download.macosNoteBody": "The app is not yet signed or notarized with an Apple Developer ID, so Gatekeeper shows a misleading alert. The file is intact. Do not move it to Trash. Click Cancel, move it to Applications, and run:",
+      "download.macosNoteBody": "Built transparently from public source via GitHub Actions, not yet signed or notarized with an Apple Developer ID, so Gatekeeper shows a misleading alert. The file is intact. Do not move it to Trash. Click Cancel, move it to Applications, and run:",
       "download.winInstallerTitle": "Windows Installer",
       "download.winInstallerDesc": "Recommended installer with shortcuts and bundled ADB",
+      "download.winMsiTitle": "Windows MSI Installer",
+      "download.winMsiDesc": "Enterprise-friendly package for silent deployment",
       "download.winPortableTitle": "Windows Portable",
       "download.winPortableDesc": "Standalone ZIP archive, extract and run",
       "download.winNoteTitle": "SmartScreen prompt on first launch",
-      "download.winNoteBody": "If Windows shows 'Windows protected your PC', click 'More info' and then choose 'Run anyway'.",
+      "download.winNoteBody": "Built transparently from public source via GitHub Actions without a commercial code-signing certificate yet. If Windows shows 'Windows protected your PC', click 'More info' and then choose 'Run anyway'.",
       "download.linuxAppImageDesc": "Cross-distro portable package with bundled x86_64 ADB",
       "download.linuxDebDesc": "For Ubuntu, Debian, and Linux Mint",
       "download.linuxRpmDesc": "For Fedora and RHEL-based distributions",
@@ -189,6 +210,7 @@
       "download.linuxNoteBody": "On Ubuntu 24.04+, running .AppImage requires FUSE 2 (install libfuse2t64; use libfuse2 on Ubuntu 22.04, or --appimage-extract-and-run). Install android-sdk-platform-tools-common or add udev rules for USB debugging. arm64 uses system adb.",
       "download.allReleasesPrefix": "Looking for older builds or checksums?",
       "download.allReleasesLink": "Browse all GitHub Releases",
+      "download.checksumsLink": "Download SHA-256 checksums",
       "common.copy": "Copy",
       "common.copied": "Copied",
     },
@@ -210,27 +232,27 @@
   };
 
   var DEMO_DATASETS = {
-    live: [
+    pixel: [
       { type: "divider", text: "▶ PROCESS STARTED (14820) com.example.shop" },
-      { id: "l1", time: "14:21:08.120", delta: "BASE", level: "I", pkg: "com.example.shop", tag: "ActivityTask", msg: "Displayed com.example.shop/.MainActivity: +142ms" },
-      { id: "l2", time: "14:21:08.138", delta: "+18ms", level: "V", pkg: "system_server", tag: "Choreographer", msg: "Skipped 1 frame on display 0" },
-      { id: "l3", time: "14:21:08.262", delta: "+142ms", level: "D", pkg: "com.example.shop", tag: "SessionStore", msg: "Hydrated cart items=3 from SQLite WAL snapshot" },
+      { id: "l1", ts: 0, time: "14:21:08.120", level: "I", pkg: "com.example.shop", tag: "ActivityTask", msg: "Displayed com.example.shop/.MainActivity: +142ms" },
+      { id: "l2", ts: 18, time: "14:21:08.138", level: "V", pkg: "system_server", tag: "Choreographer", msg: "Skipped 1 frame on display 0" },
+      { id: "l3", ts: 142, time: "14:21:08.262", level: "D", pkg: "com.example.shop", tag: "SessionStore", msg: "Hydrated cart items=3 from SQLite WAL snapshot" },
       {
         id: "l4",
+        ts: 365,
         time: "14:21:08.485",
-        delta: "+365ms",
         level: "I",
         pkg: "com.example.shop",
         tag: "OkHttp",
         msg: "POST /v2/checkout 200 (118ms)",
         json: { orderId: "ORD-1042", status: "PAID", latencyMs: 118, items: 3, retry: false },
       },
-      { id: "l5", time: "14:21:08.610", delta: "+490ms", level: "W", pkg: "com.example.shop", tag: "ImageLoader", msg: "Cache miss for hero_banner_hd.webp, falling back to disk" },
-      { id: "l6", time: "14:21:08.744", delta: "+624ms", level: "D", pkg: "system_server", tag: "Choreographer", msg: "Frame budget nominal: 6.2ms" },
+      { id: "l5", ts: 490, time: "14:21:08.610", level: "W", pkg: "com.example.shop", tag: "ImageLoader", msg: "Cache miss for hero_banner_hd.webp, falling back to disk" },
+      { id: "l6", ts: 624, time: "14:21:08.744", level: "D", pkg: "system_server", tag: "Choreographer", msg: "Frame budget nominal: 6.2ms" },
       {
         id: "l7",
+        ts: 892,
         time: "14:21:09.012",
-        delta: "+892ms",
         level: "E",
         pkg: "com.example.shop",
         tag: "AndroidRuntime",
@@ -238,27 +260,55 @@
         crash: true,
         stackLink: "(SessionManager.kt:142)",
       },
-      { id: "l8", time: "14:21:09.205", delta: "+1.08s", level: "W", pkg: "com.example.shop", tag: "InputDispatcher", msg: "Input dispatching timed out waiting for focus window (5000ms)", crash: true },
+      { id: "l8", ts: 1085, time: "14:21:09.205", level: "W", pkg: "com.example.shop", tag: "InputDispatcher", msg: "Input dispatching timed out waiting for focus window (5000ms)", crash: true },
+    ],
+    xiaomi: [
+      { type: "divider", text: "▶ WI-FI ATTACHED: Xiaomi 14 (192.168.1.42:5555)" },
+      { id: "m1", ts: 0, time: "14:25:11.004", level: "I", pkg: "com.example.pay", tag: "PayBridge", msg: "Bound payment service on MIUI 15 / Android 15" },
+      { id: "m2", ts: 64, time: "14:25:11.068", level: "W", pkg: "com.example.pay", tag: "Choreographer", msg: "Skipped 2 frames during sheet animation" },
+      {
+        id: "m3",
+        ts: 196,
+        time: "14:25:11.200",
+        level: "W",
+        pkg: "com.example.pay",
+        tag: "OkHttp",
+        msg: "Slow TLS handshake on /v2/prepay (412ms)",
+        json: { host: "api.example.pay", tlsMs: 412, rssi: -64, retry: false },
+      },
+      { id: "m4", ts: 412, time: "14:25:11.416", level: "D", pkg: "com.example.shop", tag: "Router", msg: "Navigating to checkout://confirm?order=1042" },
+      {
+        id: "m5",
+        ts: 720,
+        time: "14:25:11.724",
+        level: "E",
+        pkg: "com.example.shop",
+        tag: "AndroidRuntime",
+        msg: "FATAL EXCEPTION: main · NullPointerException: token is null",
+        crash: true,
+        stackLink: "(SessionManager.kt:142)",
+      },
+      { id: "m6", ts: 940, time: "14:25:11.944", level: "I", pkg: "system_server", tag: "WifiService", msg: "Link speed nominal: 866 Mbps" },
     ],
     xlog: [
       { type: "divider", text: "▶ XLOG DECRYPTED: app_20261226.xlog (ECDH + TEA + zstd)" },
-      { id: "x1", time: "09:14:02.041", delta: "BASE", level: "I", pkg: "com.example.shop", tag: "XlogHeader", msg: "Recovered 248 blocks, 0 corrupted slices dropped" },
-      { id: "x2", time: "09:14:02.119", delta: "+78ms", level: "D", pkg: "com.example.shop", tag: "AuthBridge", msg: "Refreshing session token via TLS 1.3" },
+      { id: "x1", ts: 0, time: "09:14:02.041", level: "I", pkg: "com.example.shop", tag: "XlogHeader", msg: "Recovered 248 blocks, 0 corrupted slices dropped" },
+      { id: "x2", ts: 78, time: "09:14:02.119", level: "D", pkg: "com.example.shop", tag: "AuthBridge", msg: "Refreshing session token via TLS 1.3" },
       {
         id: "x3",
+        ts: 269,
         time: "09:14:02.310",
-        delta: "+269ms",
         level: "W",
         pkg: "com.example.shop",
         tag: "OkHttp",
         msg: "Retry #1 after socket timeout on /v2/sync",
         json: { endpoint: "/v2/sync", attempt: 1, timeoutMs: 5000, wifiRssi: -68 },
       },
-      { id: "x4", time: "09:14:02.455", delta: "+414ms", level: "V", pkg: "system_server", tag: "Choreographer", msg: "vsync skew 0.3ms" },
+      { id: "x4", ts: 414, time: "09:14:02.455", level: "V", pkg: "system_server", tag: "Choreographer", msg: "vsync skew 0.3ms" },
       {
         id: "x5",
+        ts: 849,
         time: "09:14:02.890",
-        delta: "+849ms",
         level: "E",
         pkg: "com.example.shop",
         tag: "AndroidRuntime",
@@ -266,8 +316,29 @@
         crash: true,
         stackLink: "(PayActivity.kt:88)",
       },
-      { id: "x6", time: "09:14:03.102", delta: "+1.06s", level: "I", pkg: "com.example.shop", tag: "CrashGuard", msg: "Saved tombstone metadata for next launch" },
+      { id: "x6", ts: 1061, time: "09:14:03.102", level: "I", pkg: "com.example.shop", tag: "CrashGuard", msg: "Saved tombstone metadata for next launch" },
     ],
+  };
+
+  var LIVE_STREAM_TEMPLATES = {
+    pixel: [
+      { level: "D", pkg: "com.example.shop", tag: "OkHttp", msg: "GET /v2/cart 200 (42ms)" },
+      { level: "V", pkg: "system_server", tag: "Choreographer", msg: "Frame rendered in 5.8ms" },
+      { level: "I", pkg: "com.example.shop", tag: "Telemetry", msg: "Flushed 6 events batch via gzip" },
+      { level: "W", pkg: "com.example.shop", tag: "ImageLoader", msg: "Retrying decode for product_thumb_09.webp" },
+      { level: "D", pkg: "com.example.shop", tag: "SessionStore", msg: "WAL checkpoint skipped (pages=4)" },
+    ],
+    xiaomi: [
+      { level: "I", pkg: "com.example.pay", tag: "PayBridge", msg: "Heartbeat ok (rtt=19ms)" },
+      { level: "D", pkg: "com.example.shop", tag: "OkHttp", msg: "GET /v2/config 304 Not Modified" },
+      { level: "W", pkg: "com.example.pay", tag: "Choreographer", msg: "Skipped 1 frame on display 0" },
+      { level: "I", pkg: "system_server", tag: "WifiService", msg: "RSSI steady at -62 dBm" },
+    ],
+  };
+
+  var DEVICE_LABELS = {
+    pixel: "Pixel 8 Pro · Live",
+    xiaomi: "Xiaomi 14 · Live",
   };
 
   var RETRACE_OBFUSCATED = [
@@ -282,10 +353,22 @@
     "at com.example.shop.ui.PayActivity.onClick(PayActivity.kt:88)",
   ].join("\n");
 
+  var RETRACE_XLOG_OBFUSCATED = [
+    "at c.d.f.a(Unknown Source:17)",
+    "at c.d.g.b(Unknown Source:63)",
+    "at com.example.shop.ui.PayActivity.onResume",
+  ].join("\n");
+
+  var RETRACE_XLOG_RESTORED = [
+    "at com.example.shop.ui.PayFragment.renderResult(PayFragment.kt:114)",
+    "at com.example.shop.vm.PayViewModel.emit(PayViewModel.kt:79)",
+    "at com.example.shop.ui.PayActivity.onResume(PayActivity.kt:88)",
+  ].join("\n");
+
   var state = {
     lang: document.documentElement.lang === "zh-CN" ? "zh" : "en",
     theme: document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light",
-    target: { os: "macos", slot: "macosArm64", labelKey: "hero.downloadDefault" },
+    target: { os: "macos", slot: "macosArm64", labelKey: "hero.downloadDefault", archCertain: true },
     manifest: {
       repo: REPO,
       version: "0.9.0",
@@ -298,9 +381,14 @@
     },
     demo: {
       session: "live",
+      device: "pixel",
       query: "",
       showDelta: true,
       paused: false,
+      baselineId: null,
+      streamIdx: 0,
+      streamTimer: null,
+      streamSeq: 0,
       expandedJson: {},
       retracedHero: false,
       retracedCard: false,
@@ -342,7 +430,8 @@
   function classifyApiAssets(assets) {
     var out = {};
     if (!Array.isArray(assets)) return out;
-    var winMsi = null;
+    var winMsiFallback = null;
+    var genericPortableZipFallback = null;
     for (var i = 0; i < assets.length; i += 1) {
       var item = assets[i];
       if (!item || typeof item.name !== "string" || !isSafeHttpsUrl(item.browser_download_url)) continue;
@@ -352,10 +441,13 @@
         else if (/(x64|x86_64|intel)/i.test(entry.name) && !out.macosX64) out.macosX64 = entry;
       } else if (/-setup\.exe$/i.test(entry.name) && !out.windowsInstaller) {
         out.windowsInstaller = entry;
-      } else if (/\.msi$/i.test(entry.name) && !winMsi) {
-        winMsi = entry;
+      } else if (/\.msi$/i.test(entry.name)) {
+        if (!out.windowsMsi) out.windowsMsi = entry;
+        if (!winMsiFallback) winMsiFallback = entry;
       } else if (/windows.*portable.*\.zip$/i.test(entry.name) && !out.windowsPortable) {
         out.windowsPortable = entry;
+      } else if (/portable.*\.zip$/i.test(entry.name) && !/(mac|darwin|linux)/i.test(entry.name) && !genericPortableZipFallback) {
+        genericPortableZipFallback = entry;
       } else if (/\.AppImage$/i.test(entry.name) && !out.linuxAppImage) {
         out.linuxAppImage = entry;
       } else if (/\.deb$/i.test(entry.name) && !out.linuxDeb) {
@@ -364,9 +456,12 @@
         out.linuxRpm = entry;
       } else if (/portable.*\.tar\.gz$/i.test(entry.name) && !out.linuxPortable) {
         out.linuxPortable = entry;
+      } else if (/(sha256|checksum).*\.(txt|sha256)$/i.test(entry.name) && !out.checksums) {
+        out.checksums = entry;
       }
     }
-    if (!out.windowsInstaller && winMsi) out.windowsInstaller = winMsi;
+    if (!out.windowsInstaller && winMsiFallback) out.windowsInstaller = winMsiFallback;
+    if (!out.windowsPortable && genericPortableZipFallback) out.windowsPortable = genericPortableZipFallback;
     return out;
   }
 
@@ -412,6 +507,12 @@
       if (phKey) phNodes[k].setAttribute("placeholder", t(phKey));
     }
 
+    var titleNodes = document.querySelectorAll("[data-i18n-title]");
+    for (var n = 0; n < titleNodes.length; n += 1) {
+      var titleKey = titleNodes[n].getAttribute("data-i18n-title");
+      if (titleKey) titleNodes[n].setAttribute("title", t(titleKey));
+    }
+
     var langBtn = document.getElementById("lang-toggle");
     if (langBtn) {
       langBtn.textContent = state.lang === "zh" ? "EN" : "中文";
@@ -424,6 +525,30 @@
     }
 
     renderReleaseState();
+    updateInspectorView();
+    document.documentElement.classList.remove("i18n-pending");
+  }
+
+  function renderHeroDownloadMeta(tag, preferredAsset) {
+    var metaEl = document.getElementById("hero-download-meta");
+    if (!metaEl) return;
+    while (metaEl.firstChild) {
+      metaEl.removeChild(metaEl.firstChild);
+    }
+
+    var parts = [tag];
+    if (preferredAsset && state.target.archCertain !== false) {
+      var sizeText = formatBytes(preferredAsset.size);
+      if (sizeText) parts.push(sizeText);
+    } else if (state.target.os === "macos" && state.target.archCertain === false) {
+      parts.push(t("hero.archHintMac"));
+    }
+
+    metaEl.appendChild(document.createTextNode(parts.join(" · ") + " · "));
+    var allLink = document.createElement("a");
+    allLink.setAttribute("href", "#download");
+    allLink.textContent = t("hero.allPlatforms");
+    metaEl.appendChild(allLink);
   }
 
   function renderReleaseState() {
@@ -431,6 +556,7 @@
     var releaseUrl = isSafeHttpsUrl(m.releaseUrl) ? m.releaseUrl : FALLBACK_RELEASE_URL;
     var releasesUrl = isSafeHttpsUrl(m.releasesUrl) ? m.releasesUrl : FALLBACK_RELEASES_URL;
     var tag = m.tagName || "v" + (m.version || "0.9.0");
+    var hasAssets = Boolean(m.hasReleaseAssets);
 
     var versionEl = document.getElementById("release-version-label");
     if (versionEl) versionEl.textContent = tag;
@@ -449,29 +575,52 @@
     var allEl = document.getElementById("all-releases-link");
     if (allEl) allEl.setAttribute("href", releasesUrl);
 
+    var checksumSlot = document.getElementById("checksums-slot");
+    var checksumLink = document.getElementById("checksums-link");
+    var checksumAsset = m.assets && m.assets.checksums ? m.assets.checksums : null;
+    if (checksumSlot && checksumLink) {
+      if (checksumAsset && isSafeHttpsUrl(checksumAsset.url)) {
+        checksumLink.setAttribute("href", checksumAsset.url);
+        checksumSlot.hidden = false;
+      } else {
+        checksumSlot.hidden = true;
+      }
+    }
+
     var slots = [
       "macosArm64",
       "macosX64",
       "windowsInstaller",
+      "windowsMsi",
       "windowsPortable",
       "linuxAppImage",
       "linuxDeb",
       "linuxRpm",
       "linuxPortable",
     ];
+    var installerAsset = m.assets && m.assets.windowsInstaller ? m.assets.windowsInstaller : null;
 
     for (var i = 0; i < slots.length; i += 1) {
       var slot = slots[i];
       var asset = m.assets && m.assets[slot] ? m.assets[slot] : null;
+      var rowEl = document.querySelector('.asset-row[data-asset-slot="' + slot + '"]');
       var linkEl = document.querySelector('[data-asset-link="' + slot + '"]');
       var ctaEl = document.querySelector('[data-asset-cta="' + slot + '"]');
       var sizeEl = document.querySelector('[data-asset-size="' + slot + '"]');
 
-      if (asset && isSafeHttpsUrl(asset.url)) {
+      var isDuplicateMsi =
+        slot === "windowsMsi" &&
+        asset &&
+        installerAsset &&
+        asset.url === installerAsset.url;
+
+      if (asset && isSafeHttpsUrl(asset.url) && !isDuplicateMsi) {
+        if (rowEl) rowEl.hidden = false;
         if (linkEl) linkEl.setAttribute("href", asset.url);
         if (ctaEl) ctaEl.textContent = t("download.directBtn");
         if (sizeEl) sizeEl.textContent = formatBytes(asset.size);
       } else {
+        if (rowEl) rowEl.hidden = hasAssets;
         if (linkEl) linkEl.setAttribute("href", releaseUrl);
         if (ctaEl) ctaEl.textContent = t("download.fallbackBtn");
         if (sizeEl) sizeEl.textContent = "";
@@ -480,7 +629,10 @@
 
     var heroBtn = document.getElementById("hero-download-btn");
     var heroLabel = document.getElementById("hero-download-label");
-    var preferredAsset = m.assets && state.target.slot ? m.assets[state.target.slot] : null;
+    var preferredAsset =
+      state.target.archCertain !== false && m.assets && state.target.slot
+        ? m.assets[state.target.slot]
+        : null;
     if (heroLabel) heroLabel.textContent = t(state.target.labelKey);
     if (heroBtn) {
       if (preferredAsset && isSafeHttpsUrl(preferredAsset.url)) {
@@ -491,6 +643,8 @@
         heroBtn.removeAttribute("rel");
       }
     }
+
+    renderHeroDownloadMeta(tag, preferredAsset);
   }
 
   function setupTabGroup(tabSelector, panelSelector, dataAttr, panelAttr) {
@@ -537,42 +691,231 @@
     return activate;
   }
 
-  function matchesDemoQuery(row, rawQuery) {
-    if (row.type === "divider") return true;
-    var trimmed = rawQuery.trim();
-    if (!trimmed) return true;
-    var tokens = trimmed.split(/\s+/);
-    for (var i = 0; i < tokens.length; i += 1) {
-      var token = tokens[i];
-      var negate = false;
-      if (token.charAt(0) === "-" && token.length > 1) {
-        negate = true;
-        token = token.slice(1);
+  function tokenizeQuery(rawQuery) {
+    var tokens = [];
+    var i = 0;
+    var len = rawQuery.length;
+    while (i < len) {
+      var ch = rawQuery.charAt(i);
+      if (/\s/.test(ch)) {
+        i += 1;
+        continue;
       }
-      var lower = token.toLowerCase();
-      var hit = true;
-      if (lower.indexOf("package:") === 0) {
-        var pkgVal = lower.slice(8);
-        if (pkgVal === "mine") hit = row.pkg === "com.example.shop";
-        else hit = row.pkg.toLowerCase().indexOf(pkgVal) >= 0;
-      } else if (lower.indexOf("tag:") === 0) {
-        var tagVal = lower.slice(4);
-        hit = row.tag.toLowerCase().indexOf(tagVal) >= 0;
-      } else if (lower.indexOf("level:") === 0) {
-        var lvlVal = lower.slice(6);
-        var minRank = Object.prototype.hasOwnProperty.call(LEVEL_WORD_MAP, lvlVal)
-          ? LEVEL_WORD_MAP[lvlVal]
+      if (ch === "(" || ch === ")" || ch === "|") {
+        tokens.push({ type: ch, value: ch });
+        i += 1;
+        continue;
+      }
+      var start = i;
+      var inQuote = "";
+      while (i < len) {
+        var c = rawQuery.charAt(i);
+        if (inQuote) {
+          if (c === "\\" && i + 1 < len) {
+            i += 2;
+            continue;
+          }
+          if (c === inQuote) inQuote = "";
+          i += 1;
+        } else if (c === '"' || c === "'") {
+          inQuote = c;
+          i += 1;
+        } else if (/\s/.test(c) || c === "(" || c === ")" || c === "|") {
+          break;
+        } else {
+          i += 1;
+        }
+      }
+      tokens.push({ type: "TERM", value: rawQuery.slice(start, i) });
+    }
+    return tokens;
+  }
+
+  function stripOuterQuotes(val) {
+    if (val.length >= 2) {
+      var first = val.charAt(0);
+      var last = val.charAt(val.length - 1);
+      if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+        return val.slice(1, -1);
+      }
+    }
+    return val;
+  }
+
+  function matchesRegexOrText(haystack, pattern, isRegex) {
+    if (isRegex) {
+      try {
+        return new RegExp(pattern, "i").test(haystack);
+      } catch (_err) {
+        return false;
+      }
+    }
+    return haystack.toLowerCase().indexOf(pattern.toLowerCase()) >= 0;
+  }
+
+  function evalQueryTerm(row, rawTerm, refNowMs) {
+    var term = rawTerm;
+    var negate = false;
+    if (term.charAt(0) === "-" && term.length > 1) {
+      negate = true;
+      term = term.slice(1);
+    }
+
+    var hit;
+    var colonIdx = term.indexOf(":");
+    if (colonIdx > 0) {
+      var rawKey = term.slice(0, colonIdx).toLowerCase();
+      var isRegex = rawKey.charAt(rawKey.length - 1) === "~";
+      var key = isRegex ? rawKey.slice(0, -1) : rawKey;
+      var val = stripOuterQuotes(term.slice(colonIdx + 1));
+      var valLower = val.toLowerCase();
+
+      if (key === "package") {
+        if (!isRegex && valLower === "mine") {
+          hit = row.pkg === "com.example.shop";
+        } else {
+          hit = matchesRegexOrText(row.pkg, val, isRegex);
+        }
+      } else if (key === "tag") {
+        hit = matchesRegexOrText(row.tag, val, isRegex);
+      } else if (key === "message") {
+        hit = matchesRegexOrText(row.msg, val, isRegex);
+      } else if (key === "level") {
+        var minRank = Object.prototype.hasOwnProperty.call(LEVEL_WORD_MAP, valLower)
+          ? LEVEL_WORD_MAP[valLower]
           : 0;
         hit = (LEVEL_RANK[row.level] || 0) >= minRank;
-      } else if (lower === "is:crash") {
+      } else if (key === "is" && valLower === "crash") {
         hit = Boolean(row.crash);
+      } else if (key === "age") {
+        var ageMatch = valLower.match(/^(\d+(?:\.\d+)?)(ms|s|m|h|d)?$/);
+        if (ageMatch) {
+          var num = Number(ageMatch[1]);
+          var unit = ageMatch[2] || "s";
+          var mult = unit === "ms" ? 1 : unit === "s" ? 1000 : unit === "m" ? 60000 : unit === "h" ? 3600000 : 86400000;
+          var rowTs = typeof row.ts === "number" ? row.ts : refNowMs;
+          hit = refNowMs - rowTs <= num * mult;
+        } else {
+          hit = false;
+        }
       } else {
-        var haystack = (row.pkg + " " + row.tag + " " + row.msg).toLowerCase();
-        hit = haystack.indexOf(lower) >= 0;
+        hit = matchesRegexOrText(row.pkg + " " + row.tag + " " + row.msg, term, false);
       }
-      if (negate ? hit : !hit) return false;
+    } else {
+      var clean = stripOuterQuotes(term);
+      hit = matchesRegexOrText(row.pkg + " " + row.tag + " " + row.msg, clean, false);
     }
-    return true;
+
+    return negate ? !hit : hit;
+  }
+
+  function compileDemoQuery(rawQuery) {
+    var trimmed = rawQuery.trim();
+    if (!trimmed) {
+      return function () {
+        return true;
+      };
+    }
+    var tokens = tokenizeQuery(trimmed);
+    if (!tokens.length) {
+      return function () {
+        return true;
+      };
+    }
+
+    var pos = 0;
+
+    function peek() {
+      return pos < tokens.length ? tokens[pos] : null;
+    }
+
+    function parseOr() {
+      var branches = [parseAnd()];
+      while (peek() && peek().type === "|") {
+        pos += 1;
+        branches.push(parseAnd());
+      }
+      if (branches.length === 1) return branches[0];
+      return function (row, refNowMs) {
+        for (var i = 0; i < branches.length; i += 1) {
+          if (branches[i](row, refNowMs)) return true;
+        }
+        return false;
+      };
+    }
+
+    function parseAnd() {
+      var factors = [];
+      while (peek() && peek().type !== ")" && peek().type !== "|") {
+        var factor = parsePrimary();
+        if (factor) factors.push(factor);
+      }
+      if (!factors.length) {
+        return function () {
+          return true;
+        };
+      }
+      if (factors.length === 1) return factors[0];
+      return function (row, refNowMs) {
+        for (var i = 0; i < factors.length; i += 1) {
+          if (!factors[i](row, refNowMs)) return false;
+        }
+        return true;
+      };
+    }
+
+    function parsePrimary() {
+      var tok = peek();
+      if (!tok) return null;
+      if (tok.type === "(") {
+        pos += 1;
+        var inner = parseOr();
+        if (peek() && peek().type === ")") pos += 1;
+        return inner;
+      }
+      if (tok.type === "TERM") {
+        pos += 1;
+        var termVal = tok.value;
+        return function (row, refNowMs) {
+          return evalQueryTerm(row, termVal, refNowMs);
+        };
+      }
+      pos += 1;
+      return null;
+    }
+
+    var root = parseOr();
+    return function (row, refNowMs) {
+      if (row.type === "divider") return true;
+      return root(row, refNowMs);
+    };
+  }
+
+  function formatDeltaMs(diffMs) {
+    if (diffMs === 0) return "BASE";
+    var sign = diffMs > 0 ? "+" : "-";
+    var abs = Math.abs(diffMs);
+    if (abs >= 1000) return sign + (abs / 1000).toFixed(2) + "s";
+    return sign + abs + "ms";
+  }
+
+  function formatClockFromTs(baseClock, baseTs, currentTs) {
+    var parts = baseClock.split(":");
+    var h = Number(parts[0]) || 0;
+    var m = Number(parts[1]) || 0;
+    var secParts = (parts[2] || "0").split(".");
+    var s = Number(secParts[0]) || 0;
+    var ms = Number(secParts[1]) || 0;
+    var totalMs = (((h * 60 + m) * 60 + s) * 1000 + ms + (currentTs - baseTs)) % 86400000;
+    var hh = String(Math.floor(totalMs / 3600000)).padStart(2, "0");
+    var mm = String(Math.floor((totalMs % 3600000) / 60000)).padStart(2, "0");
+    var ss = String(Math.floor((totalMs % 60000) / 1000)).padStart(2, "0");
+    var mmm = String(totalMs % 1000).padStart(3, "0");
+    return hh + ":" + mm + ":" + ss + "." + mmm;
+  }
+
+  function getActiveDatasetKey() {
+    return state.demo.session === "xlog" ? "xlog" : state.demo.device;
   }
 
   function renderHighlightedJsonPre(obj) {
@@ -615,12 +958,34 @@
     var countEl = document.getElementById("demo-match-count");
     var clearBtn = document.getElementById("demo-query-clear");
     var paneEl = document.querySelector(".studio-log-pane");
+    var liveLabel = document.getElementById("demo-live-tab-label");
+    var liveDot = document.getElementById("demo-live-dot");
+    var pauseBtn = document.getElementById("demo-pause-toggle");
     if (!listEl) return;
 
     if (paneEl) paneEl.classList.toggle("hide-delta", !state.demo.showDelta);
     if (clearBtn) clearBtn.hidden = state.demo.query.length === 0;
+    if (liveLabel) liveLabel.textContent = DEVICE_LABELS[state.demo.device] || DEVICE_LABELS.pixel;
+    if (liveDot) liveDot.classList.toggle("is-paused", state.demo.paused || state.demo.session === "xlog");
+    if (pauseBtn) pauseBtn.hidden = state.demo.session === "xlog";
 
-    var dataset = DEMO_DATASETS[state.demo.session] || DEMO_DATASETS.live;
+    var datasetKey = getActiveDatasetKey();
+    var dataset = DEMO_DATASETS[datasetKey] || DEMO_DATASETS.pixel;
+    var matcher = compileDemoQuery(state.demo.query);
+    var refNowMs = 0;
+    var firstRow = null;
+    var baselineRow = null;
+    for (var rIdx = 0; rIdx < dataset.length; rIdx += 1) {
+      var candidate = dataset[rIdx];
+      if (candidate.type === "divider") continue;
+      if (!firstRow) firstRow = candidate;
+      if (candidate.id === state.demo.baselineId) baselineRow = candidate;
+      if (typeof candidate.ts === "number" && candidate.ts > refNowMs) refNowMs = candidate.ts;
+    }
+    if (!baselineRow) baselineRow = firstRow;
+    var baselineTs = baselineRow && typeof baselineRow.ts === "number" ? baselineRow.ts : 0;
+
+    var wasNearBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 28;
     var totalLines = 0;
     var matchedLines = 0;
 
@@ -639,7 +1004,7 @@
       }
 
       totalLines += 1;
-      if (!matchesDemoQuery(row, state.demo.query)) continue;
+      if (!matcher(row, refNowMs)) continue;
       matchedLines += 1;
 
       var wrap = document.createElement("div");
@@ -654,10 +1019,21 @@
       el.appendChild(timeSpan);
 
       if (state.demo.showDelta) {
-        var deltaSpan = document.createElement("span");
-        deltaSpan.className = "log-delta" + (row.delta === "BASE" ? " is-base" : "");
-        deltaSpan.textContent = row.delta;
-        el.appendChild(deltaSpan);
+        var isBase = baselineRow && row.id === baselineRow.id;
+        var diffMs = isBase ? 0 : (typeof row.ts === "number" ? row.ts : 0) - baselineTs;
+        var deltaBtn = document.createElement("button");
+        deltaBtn.type = "button";
+        deltaBtn.className = "log-delta" + (isBase ? " is-base" : "");
+        deltaBtn.setAttribute("title", t("preview.deltaHint"));
+        deltaBtn.setAttribute("aria-pressed", isBase ? "true" : "false");
+        deltaBtn.textContent = isBase ? "BASE" : formatDeltaMs(diffMs);
+        (function (rowId) {
+          deltaBtn.addEventListener("click", function () {
+            state.demo.baselineId = rowId;
+            renderDemoLogs();
+          });
+        })(row.id);
+        el.appendChild(deltaBtn);
       }
 
       var lvlSpan = document.createElement("span");
@@ -702,6 +1078,12 @@
           if (crashTab) crashTab.click();
           state.demo.retracedHero = true;
           updateRetraceViews();
+          if (window.matchMedia && window.matchMedia("(max-width: 980px)").matches) {
+            var inspEl = document.getElementById("demo-inspector");
+            if (inspEl && typeof inspEl.scrollIntoView === "function") {
+              inspEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            }
+          }
         });
         msgSpan.appendChild(linkBtn);
       }
@@ -718,6 +1100,9 @@
 
     if (emptyEl) emptyEl.hidden = matchedLines > 0;
     if (countEl) countEl.textContent = matchedLines + " / " + totalLines;
+    if (wasNearBottom && state.demo.streamSeq > 0) {
+      listEl.scrollTop = listEl.scrollHeight;
+    }
   }
 
   function updatePresetActiveState() {
@@ -729,11 +1114,42 @@
     }
   }
 
+  function updateInspectorView() {
+    var panel = document.getElementById("insp-panel-crash");
+    if (!panel) return;
+    var isXlog = state.demo.session === "xlog";
+    var titleEl = panel.querySelector(".inspector-title");
+    var badgeEl = panel.querySelector(".inspector-badge");
+    var items = panel.querySelectorAll(".crash-item");
+    if (titleEl) titleEl.textContent = t(isXlog ? "preview.crashSummaryXlog" : "preview.crashSummary");
+    if (badgeEl) badgeEl.textContent = isXlog ? "1" : "2";
+    if (items[0]) {
+      var c0Count = items[0].querySelector(".crash-count");
+      var c0Msg = items[0].querySelector(".crash-msg");
+      if (c0Count) c0Count.textContent = isXlog ? "×1" : "×3";
+      if (c0Msg) c0Msg.textContent = isXlog ? "IllegalStateException: Fragment detached" : "NullPointerException: token is null";
+    }
+    if (items[1]) {
+      var c1Type = items[1].querySelector(".crash-type");
+      var c1Count = items[1].querySelector(".crash-count");
+      var c1Msg = items[1].querySelector(".crash-msg");
+      var c1Sub = items[1].querySelector(".crash-sub");
+      if (c1Type) c1Type.textContent = isXlog ? t("preview.xlogSummaryTag") : "ANR";
+      if (c1Count) c1Count.textContent = isXlog ? "OK" : "×2";
+      if (c1Msg) c1Msg.textContent = isXlog ? t("preview.xlogSummaryMsg") : "Input dispatching timed out (5000ms)";
+      if (c1Sub) c1Sub.textContent = t(isXlog ? "preview.xlogNote" : "preview.anrNote");
+    }
+    updateRetraceViews();
+  }
+
   function updateRetraceViews() {
+    var isXlog = state.demo.session === "xlog";
     var heroStack = document.getElementById("hero-retrace-stack");
     var heroBtn = document.querySelector('[data-retrace-toggle="hero"]');
     if (heroStack) {
-      heroStack.textContent = state.demo.retracedHero ? RETRACE_RESTORED : RETRACE_OBFUSCATED;
+      var obf = isXlog ? RETRACE_XLOG_OBFUSCATED : RETRACE_OBFUSCATED;
+      var res = isXlog ? RETRACE_XLOG_RESTORED : RETRACE_RESTORED;
+      heroStack.textContent = state.demo.retracedHero ? res : obf;
       heroStack.classList.toggle("is-retraced", state.demo.retracedHero);
     }
     if (heroBtn) {
@@ -751,37 +1167,111 @@
     }
   }
 
+  function appendSimulatedLogTick() {
+    if (state.demo.session === "xlog" || state.demo.paused || document.hidden) return;
+    var key = state.demo.device;
+    var list = DEMO_DATASETS[key];
+    var templates = LIVE_STREAM_TEMPLATES[key];
+    if (!list || !templates || !templates.length) return;
+
+    var lastRow = list[list.length - 1];
+    var baseTs = lastRow && typeof lastRow.ts === "number" ? lastRow.ts : 0;
+    var baseClock = lastRow && lastRow.time ? lastRow.time : "14:21:09.205";
+    var tpl = templates[state.demo.streamIdx % templates.length];
+    var deltaStep = 420 + (state.demo.streamIdx % 4) * 190;
+    var nextTs = baseTs + deltaStep;
+    state.demo.streamIdx += 1;
+    state.demo.streamSeq += 1;
+
+    list.push({
+      id: "s" + key + "-" + state.demo.streamSeq,
+      ts: nextTs,
+      time: formatClockFromTs(baseClock, baseTs, nextTs),
+      level: tpl.level,
+      pkg: tpl.pkg,
+      tag: tpl.tag,
+      msg: tpl.msg,
+    });
+
+    while (list.length > 24) {
+      if (list[1] && list[0] && list[0].type === "divider") list.splice(1, 1);
+      else list.shift();
+    }
+
+    renderDemoLogs();
+  }
+
+  function syncLiveStreamTimer() {
+    if (state.demo.streamTimer) {
+      window.clearInterval(state.demo.streamTimer);
+      state.demo.streamTimer = null;
+    }
+    var reduced =
+      window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced || state.demo.paused || state.demo.session === "xlog") return;
+    state.demo.streamTimer = window.setInterval(appendSimulatedLogTick, 3500);
+  }
+
   function initDemoPreview() {
     var queryInput = document.getElementById("demo-query-input");
     var clearBtn = document.getElementById("demo-query-clear");
     var deltaBtn = document.getElementById("demo-delta-toggle");
     var pauseBtn = document.getElementById("demo-pause-toggle");
     var deviceSelect = document.getElementById("demo-device-select");
-    var sessionTabs = document.querySelectorAll("[data-demo-session]");
+    var sessionTabs = Array.prototype.slice.call(document.querySelectorAll("[data-demo-session]"));
     var presetChips = document.querySelectorAll("[data-demo-preset]");
     var retraceBtns = document.querySelectorAll("[data-retrace-toggle]");
     var treeToggles = document.querySelectorAll("[data-tree-toggle]");
 
-    function setSession(sessionKey) {
-      state.demo.session = sessionKey === "xlog" ? "xlog" : "live";
-      if (deviceSelect) deviceSelect.value = state.demo.session;
-      for (var i = 0; i < sessionTabs.length; i += 1) {
-        var active = sessionTabs[i].getAttribute("data-demo-session") === state.demo.session;
-        sessionTabs[i].classList.toggle("is-active", active);
-        sessionTabs[i].setAttribute("aria-selected", active ? "true" : "false");
+    function setSession(targetKey, shouldFocus) {
+      if (targetKey === "xlog") {
+        state.demo.session = "xlog";
+      } else {
+        state.demo.session = "live";
+        if (targetKey === "pixel" || targetKey === "xiaomi") {
+          state.demo.device = targetKey;
+        }
       }
+      state.demo.baselineId = null;
+      if (deviceSelect) {
+        deviceSelect.value = state.demo.session === "xlog" ? "xlog" : state.demo.device;
+      }
+      for (var i = 0; i < sessionTabs.length; i += 1) {
+        var tab = sessionTabs[i];
+        var active = tab.getAttribute("data-demo-session") === state.demo.session;
+        tab.classList.toggle("is-active", active);
+        tab.setAttribute("aria-selected", active ? "true" : "false");
+        tab.setAttribute("tabindex", active ? "0" : "-1");
+        if (active && shouldFocus) tab.focus();
+      }
+      syncLiveStreamTimer();
       renderDemoLogs();
+      updateInspectorView();
     }
 
     for (var i = 0; i < sessionTabs.length; i += 1) {
-      sessionTabs[i].addEventListener("click", function () {
-        setSession(this.getAttribute("data-demo-session"));
-      });
+      (function (index) {
+        var tab = sessionTabs[index];
+        tab.addEventListener("click", function () {
+          setSession(tab.getAttribute("data-demo-session"), false);
+        });
+        tab.addEventListener("keydown", function (event) {
+          var nextIndex = -1;
+          if (event.key === "ArrowRight") nextIndex = (index + 1) % sessionTabs.length;
+          else if (event.key === "ArrowLeft") nextIndex = (index - 1 + sessionTabs.length) % sessionTabs.length;
+          else if (event.key === "Home") nextIndex = 0;
+          else if (event.key === "End") nextIndex = sessionTabs.length - 1;
+          if (nextIndex >= 0) {
+            event.preventDefault();
+            setSession(sessionTabs[nextIndex].getAttribute("data-demo-session"), true);
+          }
+        });
+      })(i);
     }
 
     if (deviceSelect) {
       deviceSelect.addEventListener("change", function () {
-        setSession(deviceSelect.value);
+        setSession(deviceSelect.value, false);
       });
     }
 
@@ -828,6 +1318,8 @@
         state.demo.paused = !state.demo.paused;
         pauseBtn.setAttribute("aria-pressed", state.demo.paused ? "true" : "false");
         pauseBtn.textContent = t(state.demo.paused ? "preview.resume" : "preview.pause");
+        syncLiveStreamTimer();
+        renderDemoLogs();
       });
     }
 
@@ -853,26 +1345,60 @@
     }
 
     renderDemoLogs();
-    updateRetraceViews();
+    updateInspectorView();
+    syncLiveStreamTimer();
+  }
+
+  function detectMacArchFromWebGL() {
+    try {
+      var canvas = document.createElement("canvas");
+      var gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
+      if (!gl) return "unknown";
+      var ext = gl.getExtension("WEBGL_debug_renderer_info");
+      if (!ext) return "unknown";
+      var renderer = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || "").toLowerCase();
+      if (!renderer) return "unknown";
+      if (renderer.indexOf("intel") >= 0 || renderer.indexOf("amd") >= 0 || renderer.indexOf("radeon") >= 0) {
+        return "x64";
+      }
+      if (renderer.indexOf("apple m") >= 0) {
+        return "arm64";
+      }
+      return "unknown";
+    } catch (_err) {
+      return "unknown";
+    }
   }
 
   function detectVisitorPlatform(onDetected) {
     var ua = (navigator.userAgent || "").toLowerCase();
     var platform = (navigator.platform || "").toLowerCase();
 
-    function finish(os, slot, labelKey) {
-      state.target = { os: os, slot: slot, labelKey: labelKey };
+    function finish(os, slot, labelKey, archCertain) {
+      state.target = {
+        os: os,
+        slot: slot,
+        labelKey: labelKey,
+        archCertain: archCertain !== false,
+      };
       onDetected(os);
       renderReleaseState();
     }
 
     function fallbackDetect() {
       if (platform.indexOf("win") >= 0 || ua.indexOf("windows") >= 0) {
-        finish("windows", "windowsInstaller", "hero.downloadWindows");
+        finish("windows", "windowsInstaller", "hero.downloadWindows", true);
       } else if (platform.indexOf("linux") >= 0 || (ua.indexOf("linux") >= 0 && ua.indexOf("android") < 0)) {
-        finish("linux", "linuxAppImage", "hero.downloadLinux");
+        finish("linux", "linuxAppImage", "hero.downloadLinux", true);
       } else if (platform.indexOf("mac") >= 0 || ua.indexOf("macintosh") >= 0) {
-        finish("macos", "macosArm64", "hero.downloadMacArm");
+        var macArch = detectMacArchFromWebGL();
+        if (macArch === "x64") {
+          finish("macos", "macosX64", "hero.downloadMacX64", true);
+        } else if (macArch === "arm64") {
+          finish("macos", "macosArm64", "hero.downloadMacArm", true);
+        } else {
+          finish("macos", null, "hero.downloadMac", false);
+        }
       }
     }
 
@@ -883,14 +1409,16 @@
           var p = String(hints.platform || "").toLowerCase();
           var arch = String(hints.architecture || "").toLowerCase();
           if (p.indexOf("win") >= 0) {
-            finish("windows", "windowsInstaller", "hero.downloadWindows");
+            finish("windows", "windowsInstaller", "hero.downloadWindows", true);
           } else if (p.indexOf("linux") >= 0) {
-            finish("linux", "linuxAppImage", "hero.downloadLinux");
+            finish("linux", "linuxAppImage", "hero.downloadLinux", true);
           } else if (p.indexOf("mac") >= 0) {
             if (arch === "x86" || arch === "x86_64") {
-              finish("macos", "macosX64", "hero.downloadMacX64");
+              finish("macos", "macosX64", "hero.downloadMacX64", true);
+            } else if (arch === "arm" || arch === "arm64") {
+              finish("macos", "macosArm64", "hero.downloadMacArm", true);
             } else {
-              finish("macos", "macosArm64", "hero.downloadMacArm");
+              finish("macos", null, "hero.downloadMac", false);
             }
           }
         })
@@ -979,7 +1507,7 @@
   function loadReleaseManifest() {
     if (typeof window.fetch !== "function") return;
     window
-      .fetch("./release-manifest.json", { cache: "no-store" })
+      .fetch("./release-manifest.json")
       .then(function (res) {
         if (!res.ok) return null;
         return res.json();
@@ -998,6 +1526,54 @@
       .catch(function () {
         tryLiveApiFallback();
       });
+  }
+
+  function initScrollspy() {
+    if (typeof window.IntersectionObserver !== "function") return;
+    var navLinks = Array.prototype.slice.call(document.querySelectorAll('.site-nav a[href^="#"]'));
+    if (!navLinks.length) return;
+
+    var sections = [];
+    var linkById = {};
+    for (var i = 0; i < navLinks.length; i += 1) {
+      var id = navLinks[i].getAttribute("href").slice(1);
+      var el = id ? document.getElementById(id) : null;
+      if (el) {
+        sections.push(el);
+        linkById[id] = navLinks[i];
+      }
+    }
+    if (!sections.length) return;
+
+    function setActive(activeId) {
+      for (var j = 0; j < navLinks.length; j += 1) {
+        var isCurrent = navLinks[j] === linkById[activeId];
+        navLinks[j].classList.toggle("is-current", isCurrent);
+        if (isCurrent) navLinks[j].setAttribute("aria-current", "location");
+        else navLinks[j].removeAttribute("aria-current");
+      }
+    }
+
+    var observer = new window.IntersectionObserver(
+      function (entries) {
+        var best = null;
+        for (var k = 0; k < entries.length; k += 1) {
+          if (entries[k].isIntersecting) {
+            if (!best || entries[k].intersectionRatio > best.intersectionRatio) {
+              best = entries[k];
+            }
+          }
+        }
+        if (best && best.target && best.target.id) {
+          setActive(best.target.id);
+        }
+      },
+      { rootMargin: "-20% 0px -65% 0px", threshold: [0.1, 0.35, 0.6] }
+    );
+
+    for (var s = 0; s < sections.length; s += 1) {
+      observer.observe(sections[s]);
+    }
   }
 
   function init() {
@@ -1071,6 +1647,7 @@
     applyTheme(state.theme);
     applyTranslations();
     initDemoPreview();
+    initScrollspy();
     detectVisitorPlatform(function (os) {
       activateOsTab(os, false);
     });
