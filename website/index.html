@@ -1,21 +1,23 @@
 <!doctype html>
-<!-- @file Logcat Studio 静态介绍与下载站点入口页面（中英双语、深浅主题、自动识别系统架构）。 -->
-<html lang="zh-CN" data-theme="dark">
+<!-- @file Logcat Studio 官网与交互式预览页（暖纸编辑排版、实机风格交互窗、中英双语与自动识别下载）。 -->
+<html lang="zh-CN" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Logcat Studio | Android Logcat &amp; Mars Xlog Desktop Viewer</title>
+    <title>Logcat Studio | 更轻，更快，更顺手的 Android Logcat</title>
     <meta
       name="description"
-      content="Modern cross-platform desktop Android Logcat viewer and Mars Xlog analyzer with IntelliJ New UI design, 1:1 Android Studio query syntax, and bundled ADB."
+      content="基于 Tauri v2 与 Rust 的跨平台 Android Logcat 桌面分析工具：1:1 Android Studio 查询语法、零配置内置 ADB、纯 Rust Mars Xlog 解密、Retrace 堆栈还原与应用存储检查器。"
     />
+    <meta name="theme-color" content="#f7f6f1" />
     <link rel="canonical" href="https://logcat.pc.ci/" />
     <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Logcat Studio" />
     <meta property="og:url" content="https://logcat.pc.ci/" />
     <meta property="og:title" content="Logcat Studio" />
     <meta
       property="og:description"
-      content="IntelliJ New UI feel, 1:1 Android Studio query syntax, bundled ADB, and native Rust Xlog decryption."
+      content="IntelliJ New UI feel, 1:1 Android Studio query syntax, bundled ADB, pure-Rust Mars Xlog decryption, and App Storage Inspector."
     />
     <meta property="og:image" content="https://logcat.pc.ci/assets/screenshot.png" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -28,10 +30,12 @@
           var theme =
             savedTheme === "light" || savedTheme === "dark"
               ? savedTheme
-              : window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches
-                ? "light"
-                : "dark";
+              : window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+                ? "dark"
+                : "light";
           document.documentElement.setAttribute("data-theme", theme);
+          var metaTheme = document.querySelector('meta[name="theme-color"]');
+          if (metaTheme) metaTheme.content = theme === "dark" ? "#0b0c0e" : "#f7f6f1";
 
           var savedLang = localStorage.getItem("logcat-site-lang");
           var lang =
@@ -49,104 +53,103 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
+    <div class="page-hatch" aria-hidden="true"></div>
     <a class="skip-link" href="#main" data-i18n="nav.skip">跳转到主要内容</a>
 
     <header class="site-header">
-      <div class="container header-inner">
+      <div class="wrap header-inner">
         <a class="brand" href="#top" aria-label="Logcat Studio">
-          <img src="assets/icon.png" width="26" height="26" alt="Logcat Studio icon" />
+          <img src="assets/icon.png" width="24" height="24" alt="Logcat Studio icon" />
           <span class="brand-name">Logcat Studio</span>
         </a>
 
-        <nav class="site-nav" aria-label="Primary navigation">
-          <a href="#features" data-i18n="nav.features">核心能力</a>
-          <a href="#workbench" data-i18n="nav.workbench">工作流</a>
-          <a href="#download" data-i18n="nav.download">下载</a>
-        </nav>
+        <div class="header-tools">
+          <nav class="site-nav" aria-label="Primary navigation">
+            <a href="#preview" data-i18n="nav.preview">预览</a>
+            <a href="#specs" data-i18n="nav.specs">架构</a>
+            <a href="#features" data-i18n="nav.features">能力</a>
+            <a href="#themes" data-i18n="nav.themes">主题</a>
+            <a href="#download" data-i18n="nav.download">下载</a>
+          </nav>
 
-        <div class="header-actions">
-          <button
-            type="button"
-            class="icon-btn lang-btn"
-            id="lang-toggle"
-            aria-label="Switch language"
-          >
-            EN
-          </button>
-          <button
-            type="button"
-            class="icon-btn"
-            id="theme-toggle"
-            aria-label="Toggle color theme"
-          >
-            <svg
-              class="icon icon-sun"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
+          <span class="header-divider" aria-hidden="true"></span>
+
+          <div class="header-actions">
+            <button
+              type="button"
+              class="icon-btn lang-btn"
+              id="lang-toggle"
+              aria-label="Switch language"
             >
-              <circle cx="12" cy="12" r="4" />
-              <path d="M12 2v2" />
-              <path d="M12 20v2" />
-              <path d="m4.93 4.93 1.41 1.41" />
-              <path d="m17.66 17.66 1.41 1.41" />
-              <path d="M2 12h2" />
-              <path d="M20 12h2" />
-              <path d="m6.34 17.66-1.41 1.41" />
-              <path d="m19.07 4.93-1.41 1.41" />
-            </svg>
-            <svg
-              class="icon icon-moon"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
+              EN
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              id="theme-toggle"
+              aria-label="Toggle color theme"
             >
-              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
-            </svg>
-          </button>
-          <a
-            class="icon-btn github-nav-link"
-            href="https://github.com/yinshengpan/logcat-studio"
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="GitHub repository"
-          >
-            <svg
-              class="icon"
-              viewBox="0 0 24 24"
-              fill="currentColor"
-              aria-hidden="true"
+              <svg
+                class="icon icon-sun"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2" />
+                <path d="M12 20v2" />
+                <path d="m4.93 4.93 1.41 1.41" />
+                <path d="m17.66 17.66 1.41 1.41" />
+                <path d="M2 12h2" />
+                <path d="M20 12h2" />
+                <path d="m6.34 17.66-1.41 1.41" />
+                <path d="m19.07 4.93-1.41 1.41" />
+              </svg>
+              <svg
+                class="icon icon-moon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+              </svg>
+            </button>
+            <a
+              class="icon-btn"
+              href="https://github.com/yinshengpan/logcat-studio"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="GitHub repository"
             >
-              <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
-            </svg>
-          </a>
+              <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+              </svg>
+            </a>
+          </div>
         </div>
       </div>
     </header>
 
     <main id="main">
-      <!-- 1. Hero: Asymmetric Split -->
+      <!-- 1. Hero + Live Interactive Preview Stage -->
       <section id="top" class="hero">
-        <div class="container hero-grid">
+        <div class="wrap">
           <div class="hero-copy">
-            <h1 class="hero-title" data-i18n="hero.title">面向 Android 开发者的现代 Logcat 桌面工具</h1>
+            <p class="hero-kicker mono">Logcat Studio · <span id="hero-version-label">v0.9.0</span></p>
+            <h1 class="hero-title" data-i18n="hero.title">更轻，更快，更顺手的 Logcat</h1>
             <p class="hero-subtitle" data-i18n="hero.subtitle">
-              IntelliJ New UI 体验、1:1 Android Studio 查询语法、内置 ADB 与纯 Rust Xlog 解密。
+              IntelliJ New UI 体验、1:1 Android Studio 查询语法、内置 ADB 与纯 Rust Mars Xlog 解密。
             </p>
             <div class="hero-actions">
-              <a
-                id="hero-download-btn"
-                class="btn btn-primary"
-                href="#download"
-              >
+              <a id="hero-download-btn" class="btn btn-primary" href="#download">
                 <svg
                   class="icon"
                   viewBox="0 0 24 24"
@@ -175,8 +178,271 @@
             </div>
           </div>
 
-          <div class="hero-media">
-            <div class="screenshot-frame">
+          <div id="preview" class="stage-section">
+            <div class="stage-switcher" role="tablist" aria-label="Preview mode">
+              <button
+                type="button"
+                class="stage-switch-btn is-active"
+                role="tab"
+                id="stage-tab-interactive"
+                aria-selected="true"
+                aria-controls="stage-interactive"
+                data-stage-mode="interactive"
+                data-i18n="preview.modeInteractive"
+              >
+                交互体验
+              </button>
+              <button
+                type="button"
+                class="stage-switch-btn"
+                role="tab"
+                id="stage-tab-screenshot"
+                aria-selected="false"
+                aria-controls="stage-screenshot"
+                tabindex="-1"
+                data-stage-mode="screenshot"
+                data-i18n="preview.modeScreenshot"
+              >
+                实机截图
+              </button>
+            </div>
+
+            <!-- Interactive Logcat Studio Window -->
+            <div id="stage-interactive" role="tabpanel" aria-labelledby="stage-tab-interactive" class="studio-window">
+              <div class="studio-titlebar">
+                <div class="traffic-lights" aria-hidden="true">
+                  <span class="tl-dot dot-red"></span>
+                  <span class="tl-dot dot-yellow"></span>
+                  <span class="tl-dot dot-green"></span>
+                </div>
+
+                <div class="studio-tabs" role="tablist" aria-label="Workspace tabs">
+                  <button
+                    type="button"
+                    class="studio-tab is-active"
+                    role="tab"
+                    aria-selected="true"
+                    data-demo-session="live"
+                  >
+                    <span class="tab-state-dot" aria-hidden="true"></span>
+                    <span>Pixel 8 Pro · Live</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="studio-tab"
+                    role="tab"
+                    aria-selected="false"
+                    data-demo-session="xlog"
+                  >
+                    <span>session_2026.xlog</span>
+                  </button>
+                </div>
+
+                <div class="studio-titlebar-right">
+                  <label class="sr-only" for="demo-device-select" data-i18n="preview.deviceLabel">切换设备</label>
+                  <select id="demo-device-select" class="studio-select mono" aria-label="Select device">
+                    <option value="live">Pixel 8 Pro · API 35</option>
+                    <option value="xlog">Xiaomi 14 · Wi-Fi</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="studio-toolbar">
+                <div class="studio-query-wrap">
+                  <svg class="icon icon-sm query-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8" />
+                    <path d="m21 21-4.3-4.3" />
+                  </svg>
+                  <input
+                    id="demo-query-input"
+                    class="studio-query-input mono"
+                    type="text"
+                    spellcheck="false"
+                    autocomplete="off"
+                    placeholder="package:mine level:warn -tag:Choreographer"
+                    data-i18n-placeholder="preview.queryPlaceholder"
+                    aria-label="Filter logs"
+                  />
+                  <button
+                    type="button"
+                    id="demo-query-clear"
+                    class="query-clear-btn"
+                    aria-label="Clear filter"
+                    title="Clear"
+                    hidden
+                  >
+                    ×
+                  </button>
+                </div>
+
+                <div class="studio-toolbar-actions">
+                  <button type="button" class="tool-pill mono" id="demo-delta-toggle" aria-pressed="true">+Δt</button>
+                  <button type="button" class="tool-pill" id="demo-pause-toggle" aria-pressed="false" data-i18n="preview.pause">暂停</button>
+                  <span id="demo-match-count" class="match-count mono">0 / 0</span>
+                </div>
+              </div>
+
+              <div class="studio-presets">
+                <span class="presets-label" data-i18n="preview.quickFilter">快捷筛选</span>
+                <button type="button" class="preset-chip mono is-active" data-demo-preset="" data-i18n="preview.presetAll">全部</button>
+                <button type="button" class="preset-chip mono" data-demo-preset="package:mine">package:mine</button>
+                <button type="button" class="preset-chip mono" data-demo-preset="level:warn">level:warn</button>
+                <button type="button" class="preset-chip mono" data-demo-preset="is:crash">is:crash</button>
+                <button type="button" class="preset-chip mono" data-demo-preset="-tag:Choreographer">-tag:Choreographer</button>
+              </div>
+
+              <div class="studio-body">
+                <div class="studio-log-pane">
+                  <div class="studio-log-header mono">
+                    <span class="col-time" data-i18n="preview.colTime">时间</span>
+                    <span class="col-delta" data-delta-col>+Δt</span>
+                    <span class="col-lvl">L</span>
+                    <span class="col-tag">Tag</span>
+                    <span class="col-msg" data-i18n="preview.colMsg">日志正文（点击 {JSON} 可展开）</span>
+                  </div>
+                  <div id="demo-log-list" class="studio-log-list mono" role="log" aria-live="polite"></div>
+                  <div id="demo-empty-state" class="studio-empty" hidden>
+                    <p data-i18n="preview.empty">没有匹配的日志行，试试清空筛选条件或点击上方快捷筛选。</p>
+                  </div>
+                </div>
+
+                <aside id="demo-inspector" class="studio-inspector" aria-label="Inspector panel">
+                  <div class="inspector-tabs" role="tablist" aria-label="Inspector views">
+                    <button
+                      type="button"
+                      class="inspector-tab is-active"
+                      role="tab"
+                      id="insp-tab-crash"
+                      aria-selected="true"
+                      aria-controls="insp-panel-crash"
+                      data-inspector-tab="crash"
+                    >
+                      Crash / Retrace
+                    </button>
+                    <button
+                      type="button"
+                      class="inspector-tab"
+                      role="tab"
+                      id="insp-tab-explorer"
+                      aria-selected="false"
+                      aria-controls="insp-panel-explorer"
+                      tabindex="-1"
+                      data-inspector-tab="explorer"
+                    >
+                      Explorer
+                    </button>
+                    <button
+                      type="button"
+                      class="inspector-tab"
+                      role="tab"
+                      id="insp-tab-sqlite"
+                      aria-selected="false"
+                      aria-controls="insp-panel-sqlite"
+                      tabindex="-1"
+                      data-inspector-tab="sqlite"
+                    >
+                      SQLite
+                    </button>
+                  </div>
+
+                  <!-- Crash / Retrace -->
+                  <div class="inspector-panel" role="tabpanel" id="insp-panel-crash" aria-labelledby="insp-tab-crash" data-inspector-panel="crash">
+                    <div class="inspector-head">
+                      <span class="inspector-badge badge-err mono">2</span>
+                      <span class="inspector-title" data-i18n="preview.crashSummary">已去重 Java Crash 与 ANR</span>
+                      <button type="button" class="retrace-btn mono" data-retrace-toggle="hero" aria-pressed="false">
+                        Retrace
+                      </button>
+                    </div>
+                    <div class="crash-item">
+                      <div class="crash-meta">
+                        <span class="crash-type crash-java mono">JAVA CRASH</span>
+                        <span class="crash-count mono">×3</span>
+                      </div>
+                      <div class="crash-msg mono">NullPointerException: token is null</div>
+                      <pre class="crash-stack mono" id="hero-retrace-stack">at a.b.c.d(Unknown Source:42)
+at a.b.e.f(Unknown Source:19)
+at com.example.shop.ui.PayActivity.onClick</pre>
+                    </div>
+                    <div class="crash-item">
+                      <div class="crash-meta">
+                        <span class="crash-type crash-anr mono">ANR</span>
+                        <span class="crash-count mono">×2</span>
+                      </div>
+                      <div class="crash-msg mono">Input dispatching timed out (5000ms)</div>
+                      <div class="crash-sub" data-i18n="preview.anrNote">已归并 ActivityManager 与 InputDispatcher 重复上报</div>
+                    </div>
+                  </div>
+
+                  <!-- Explorer -->
+                  <div class="inspector-panel" role="tabpanel" id="insp-panel-explorer" aria-labelledby="insp-tab-explorer" data-inspector-panel="explorer" hidden>
+                    <div class="inspector-head">
+                      <span class="inspector-title mono">run-as com.example.shop</span>
+                    </div>
+                    <ul class="explorer-tree mono">
+                      <li>
+                        <button type="button" class="tree-toggle" data-tree-toggle="xlog" aria-expanded="true">
+                          <span class="tree-caret">▾</span>
+                          <span>files/xlog/</span>
+                        </button>
+                        <ul class="tree-children" data-tree-group="xlog">
+                          <li class="tree-file"><span>app_20261226.xlog</span><span class="tree-size">1.4M</span></li>
+                          <li class="tree-file"><span>net_20261226.log</span><span class="tree-size">380K</span></li>
+                        </ul>
+                      </li>
+                      <li>
+                        <button type="button" class="tree-toggle" data-tree-toggle="db" aria-expanded="true">
+                          <span class="tree-caret">▾</span>
+                          <span>databases/</span>
+                        </button>
+                        <ul class="tree-children" data-tree-group="db">
+                          <li class="tree-file"><span>orders.db</span><span class="tree-size">240K</span></li>
+                          <li class="tree-file"><span>orders.db-wal</span><span class="tree-size">64K</span></li>
+                        </ul>
+                      </li>
+                      <li>
+                        <button type="button" class="tree-toggle" data-tree-toggle="prefs" aria-expanded="false">
+                          <span class="tree-caret">▸</span>
+                          <span>shared_prefs/</span>
+                        </button>
+                        <ul class="tree-children" data-tree-group="prefs" hidden>
+                          <li class="tree-file"><span>user_cfg.xml</span><span class="tree-size">2.1K</span></li>
+                          <li class="tree-file"><span>flags.preferences_pb</span><span class="tree-size">812B</span></li>
+                        </ul>
+                      </li>
+                    </ul>
+                  </div>
+
+                  <!-- SQLite -->
+                  <div class="inspector-panel" role="tabpanel" id="insp-panel-sqlite" aria-labelledby="insp-tab-sqlite" data-inspector-panel="sqlite" hidden>
+                    <div class="inspector-head">
+                      <span class="inspector-title mono">orders.db</span>
+                      <span class="inspector-chip mono" data-i18n="preview.sqliteSnapshot">只读快照 · 含 -wal</span>
+                    </div>
+                    <div class="sqlite-table-wrap">
+                      <table class="sqlite-table mono">
+                        <thead>
+                          <tr>
+                            <th>id</th>
+                            <th>status</th>
+                            <th>amount</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr><td>1042</td><td class="st-ok">PAID</td><td>128.00</td></tr>
+                          <tr><td>1043</td><td class="st-warn">PENDING</td><td>59.50</td></tr>
+                          <tr><td>1044</td><td class="st-err">TIMEOUT</td><td>219.00</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+                    <p class="sqlite-hint" data-i18n="preview.sqliteHint">自动重放 -wal 至临时快照，绝不修改原始数据库文件。</p>
+                  </div>
+                </aside>
+              </div>
+            </div>
+
+            <!-- Real Desktop Screenshot -->
+            <div id="stage-screenshot" role="tabpanel" aria-labelledby="stage-tab-screenshot" class="screenshot-stage" hidden>
               <img
                 src="assets/screenshot.png"
                 alt="Logcat Studio showing live Android logs from a connected device"
@@ -185,352 +451,233 @@
                 fetchpriority="high"
               />
             </div>
+
+            <p class="stage-caption" data-i18n="preview.caption">
+              上方为模拟日志数据，支持实时筛选、点击 {JSON} 展开与切换 Retrace；点击「实机截图」查看真实桌面端界面。
+            </p>
           </div>
         </div>
       </section>
 
-      <!-- 2. Features: Asymmetric 4-Cell Bento Grid (Row 1: 2+1, Row 2: 1+2) -->
+      <!-- 2. Architectural Specs (2x2 editorial figures, factual capabilities only) -->
+      <section id="specs" class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="section-kicker" data-i18n="specs.kicker">架构</p>
+            <h2 data-i18n="specs.title">克制，且可靠</h2>
+            <p data-i18n="specs.subtitle">不虚构跑分数据，每一项参数均来自 Logcat Studio 实际实现的默认配置与边界。</p>
+          </div>
+
+          <dl class="specs-grid">
+            <div class="spec-card spec-accent">
+              <dt>
+                <span class="spec-tag mono">01 · BUFFER</span>
+                <span class="spec-value">
+                  <span class="spec-n">20</span>
+                  <span class="spec-unit">MB</span>
+                </span>
+              </dt>
+              <dd data-i18n="specs.bufferDesc">每台设备默认环形字节缓冲，可在设置中调整为 1 至 256 MB；配合 Rust VecDeque 增量过滤与虚拟滚动。</dd>
+            </div>
+
+            <div class="spec-card">
+              <dt>
+                <span class="spec-tag mono">02 · RETRACE</span>
+                <span class="spec-value">
+                  <span class="spec-n">2</span>
+                  <span class="spec-unit">GiB</span>
+                </span>
+              </dt>
+              <dd data-i18n="specs.retraceDesc">流式类偏移索引与按需单类解析，最高支持 2 GiB 的 R8 / ProGuard mapping.txt 并自动感知文件外部变更。</dd>
+            </div>
+
+            <div class="spec-card">
+              <dt>
+                <span class="spec-tag mono">03 · XLOG</span>
+                <span class="spec-value">
+                  <span class="spec-n">Rust</span>
+                  <span class="spec-unit">native</span>
+                </span>
+              </dt>
+              <dd data-i18n="specs.xlogDesc">纯 Rust 实现 secp256k1 ECDH 与 16 轮 TEA 解密、zlib/zstd 解压，支持损坏块滑窗恢复，私钥仅保存在本机。</dd>
+            </div>
+
+            <div class="spec-card">
+              <dt>
+                <span class="spec-tag mono">04 · ADB</span>
+                <span class="spec-value">
+                  <span class="spec-n">:5037</span>
+                  <span class="spec-unit">shared</span>
+                </span>
+              </dt>
+              <dd data-i18n="specs.adbDesc">优先复用本机 Android SDK，未安装时回退随包官方精简 platform-tools，默认共享 5037 端口与 Android Studio 共存。</dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      <!-- 3. Feature Gallery (2-column cards with mini interactive / code previews) -->
       <section id="features" class="section">
-        <div class="container">
-          <div class="section-header">
-            <h2 data-i18n="features.title">为高频排障而设计的核心能力</h2>
-            <p data-i18n="features.subtitle">
-              从实时抓日志、语义筛选到崩溃还原与数据库检视，一站式完成桌面端分析。
-            </p>
+        <div class="wrap">
+          <div class="section-head">
+            <p class="section-kicker" data-i18n="features.kicker">能力</p>
+            <h2 data-i18n="features.title">好用，藏在细节里</h2>
+            <p data-i18n="features.subtitle">从语法高亮筛选、堆栈还原到设备沙盒与存储检查，围绕高频排障打磨的每一处交互。</p>
           </div>
 
-          <div class="bento-grid">
-            <article class="bento-card bento-wide bento-tinted">
-              <div class="bento-head">
-                <svg class="icon bento-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polyline points="4 17 10 11 4 5" />
-                  <line x1="12" x2="20" y1="19" y2="19" />
-                </svg>
-                <h3 data-i18n="features.query.title">1:1 Android Studio 查询语法</h3>
-              </div>
-              <p data-i18n="features.query.desc">
-                双层语义高亮输入与 Ctrl+Space 智能补全，支持收藏与最近 20 条去重历史，内置 package:mine 与 Gradle applicationId 自动探测。
-              </p>
-              <div class="query-preview mono" aria-hidden="true">
-                <span class="syn-key">package:</span><span class="syn-alias">mine</span>
-                <span class="syn-key">level:</span><span class="syn-val">error</span>
-                <span class="syn-op">-</span><span class="syn-key">tag~:</span><span class="syn-regex">^Choreographer$</span>
-                <span class="syn-key">age:</span><span class="syn-name">10m</span>
-                <span class="syn-op">&amp;</span>
-                <span class="syn-key">message:</span><span class="syn-str">"timeout"</span>
-              </div>
-            </article>
-
-            <article class="bento-card">
-              <div class="bento-head">
-                <svg class="icon bento-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect width="16" height="16" x="4" y="4" rx="2" />
-                  <rect width="6" height="6" x="9" y="9" rx="1" />
-                  <path d="M15 2v2" />
-                  <path d="M15 20v2" />
-                  <path d="M2 15h2" />
-                  <path d="M2 9h2" />
-                  <path d="M20 15h2" />
-                  <path d="M20 9h2" />
-                  <path d="M9 2v2" />
-                  <path d="M9 20v2" />
-                </svg>
-                <h3 data-i18n="features.adb.title">零配置内置 ADB 与设备工具</h3>
-              </div>
-              <p data-i18n="features.adb.desc">
-                优先复用本机 SDK 并回退随包 platform-tools，共享 5037 端口；内置 Wi-Fi 无线配对、设备文件浏览器、ADB 工具箱与 scrcpy 自动探测。
-              </p>
-            </article>
-
-            <article class="bento-card">
-              <div class="bento-head">
-                <svg class="icon bento-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
-                  <path d="M12 8v4" />
-                  <path d="M12 16h.01" />
-                </svg>
-                <h3 data-i18n="features.xlog.title">纯 Rust Mars Xlog 与 Retrace</h3>
-              </div>
-              <p data-i18n="features.xlog.desc">
-                原生实现 secp256k1 ECDH + TEA 解密与 zlib/zstd 解压，流式索引最高支持 2 GiB R8/ProGuard mapping.txt。
-              </p>
-            </article>
-
-            <article class="bento-card bento-wide">
-              <div class="bento-head">
-                <svg class="icon bento-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
-                  <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" />
-                  <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" />
-                </svg>
-                <h3 data-i18n="features.workspace.title">多窗格分屏、崩溃汇总与存储检查器</h3>
-              </div>
-              <p data-i18n="features.workspace.desc">
-                支持递归分屏与时间轴联动、+Δt 耗时差列、书签 Markdown 时间线导出、Crash/ANR 自动去重，以及 SQLite、SharedPreferences 与 DataStore 检视。
-              </p>
-              <div class="timeline-strip mono" aria-hidden="true">
-                <div class="timeline-row">
-                  <span class="tl-time">14:21:08.120</span>
-                  <span class="tl-delta tl-base">BASE</span>
-                  <span class="tl-tag">ActivityTask</span>
-                  <span class="tl-msg">Displayed com.example/.MainActivity</span>
+          <div class="features-grid">
+            <article class="feature-card">
+              <div class="feature-visual mono">
+                <div class="mini-bar">
+                  <span class="mini-label">Query</span>
+                  <button
+                    type="button"
+                    class="copy-btn copy-btn-xs"
+                    data-copy-text='(package:mine | package:com.example.pay) level:warn -tag~:^Choreographer$ age:15m'
+                  >
+                    <span data-i18n="common.copy">复制</span>
+                  </button>
                 </div>
-                <div class="timeline-row">
-                  <span class="tl-time">14:21:08.485</span>
-                  <span class="tl-delta">+365ms</span>
-                  <span class="tl-tag tl-warn">OkHttp</span>
-                  <span class="tl-msg">POST /v2/sync completed (200)</span>
-                </div>
-                <div class="timeline-row">
-                  <span class="tl-time">14:21:09.012</span>
-                  <span class="tl-delta">+892ms</span>
-                  <span class="tl-tag tl-err">AndroidRuntime</span>
-                  <span class="tl-msg">FATAL EXCEPTION: main [Retrace ready]</span>
+                <div class="mini-code">
+                  <span class="syn-op">(</span><span class="syn-key">package:</span><span class="syn-alias">mine</span>
+                  <span class="syn-op">|</span>
+                  <span class="syn-key">package:</span><span class="syn-val">com.example.pay</span><span class="syn-op">)</span><br />
+                  <span class="syn-key">level:</span><span class="syn-val">warn</span>
+                  <span class="syn-op">-</span><span class="syn-key">tag~:</span><span class="syn-regex">^Choreographer$</span>
+                  <span class="syn-key">age:</span><span class="syn-name">15m</span>
                 </div>
               </div>
+              <h3 data-i18n="features.f1Title">1:1 Android Studio 查询语法</h3>
+              <p data-i18n="features.f1Desc">双层语义高亮输入与 Ctrl+Space 补全，收藏全量保留与最近 20 条去重历史，自动探测 build.gradle 中的 applicationId。</p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-visual mono">
+                <div class="mini-bar">
+                  <span class="mini-label">R8 / ProGuard</span>
+                  <button type="button" class="retrace-btn mono" data-retrace-toggle="card" aria-pressed="false">
+                    Retrace
+                  </button>
+                </div>
+                <pre class="mini-pre" id="card-retrace-stack">at a.b.c.d(Unknown Source:42)
+at a.b.e.f(Unknown Source:19)
+<span class="lvl-muted">mapping.txt · streaming index</span></pre>
+              </div>
+              <h3 data-i18n="features.f2Title">崩溃 / ANR 自动去重与 Retrace</h3>
+              <p data-i18n="features.f2Desc">覆盖 Java Crash、tombstone / Scudo / ART Abort 与重复 ANR 归并；右键或抽屉内一键还原，点击蓝色栈帧跳转外部编辑器。</p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-visual mono">
+                <div class="mini-json-line">
+                  <span class="lvl-muted">14:21:08.120</span>
+                  <span class="delta-badge">BASE</span>
+                  <span class="json-pill-static">{JSON}</span>
+                  <span>POST /v2/checkout 200</span>
+                </div>
+                <div class="mini-json-line">
+                  <span class="lvl-muted">14:21:08.485</span>
+                  <span class="delta-badge">+365ms</span>
+                  <span class="syn-key">"latencyMs"</span>: <span class="syn-name">365</span>, <span class="syn-key">"retry"</span>: <span class="syn-alias">false</span>
+                </div>
+              </div>
+              <h3 data-i18n="features.f3Title">智能 {JSON} 预览与 +Δt 耗时差</h3>
+              <p data-i18n="features.f3Desc">自动拼装 ChunkedDebugTree 分片 JSON，标签固定行首且不污染复制；右键任意行设为基准查看相对耗时差。</p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-visual mono">
+                <div class="mini-bar">
+                  <span class="mini-label">ADB Tools &amp; Explorer</span>
+                  <button
+                    type="button"
+                    class="copy-btn copy-btn-xs"
+                    data-copy-text="adb reverse tcp:8080 tcp:8080"
+                  >
+                    <span data-i18n="common.copy">复制</span>
+                  </button>
+                </div>
+                <div class="mini-code">
+                  <span class="syn-val">$</span> adb reverse tcp:8080 tcp:8080<br />
+                  <span class="lvl-muted">Wi-Fi pair · run-as · Bugreport .zip · scrcpy</span>
+                </div>
+              </div>
+              <h3 data-i18n="features.f4Title">设备文件浏览器与 ADB 工具箱</h3>
+              <p data-i18n="features.f4Desc">支持多用户 run-as 沙盒浏览与右键直接打开 .log / .xlog；内置应用管理、DeepLink、按键、端口转发与免 APK 双向剪贴板同步。</p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-visual mono">
+                <div class="mini-file-list">
+                  <div><span class="syn-op">.db / .sqlite</span><span class="lvl-muted">Read-only snapshot + -wal</span></div>
+                  <div><span class="syn-alias">.xml / .preferences_pb</span><span class="lvl-muted">Force-stop transactional edit</span></div>
+                  <div><span class="syn-name">.xlog</span><span class="lvl-muted">ECDH + TEA + zlib / zstd</span></div>
+                </div>
+              </div>
+              <h3 data-i18n="features.f5Title">应用存储检查器与 Xlog 解密</h3>
+              <p data-i18n="features.f5Desc">支持拖入本地文件检视；只读 SQL 带 12 秒超时保护，Preferences XML 与 DataStore 写入前自动强停防内存覆写。</p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-visual mono">
+                <div class="mini-split">
+                  <div class="mini-pane"><span class="lvl-i">I</span> Pixel 8 · synced</div>
+                  <div class="mini-pane"><span class="lvl-w">W</span> Xiaomi 14 · +4ms</div>
+                </div>
+                <div class="mini-sub mono">Bookmarks (Cmd/Ctrl+B) -> timeline.md</div>
+              </div>
+              <h3 data-i18n="features.f6Title">递归分屏、时间轴同步与双语体验</h3>
+              <p data-i18n="features.f6Desc">横纵无限递归分屏与防循环时间轴对齐，书签抽屉支持备注与导出 Markdown 时间线；支持系统托盘与脱敏诊断包导出。</p>
             </article>
           </div>
         </div>
       </section>
 
-      <!-- 3. Interactive Workflow Workbench: Tabbed Showcase -->
-      <section id="workbench" class="section">
-        <div class="container">
-          <div class="section-header">
-            <h2 data-i18n="workbench.title">贴近日常排障的工作流</h2>
-            <p data-i18n="workbench.subtitle">
-              切换场景查看查询语法、崩溃还原、设备工具与存储检视的常用操作。
-            </p>
+      <!-- 4. Theme Pair Showcase (Exact tokens from src/styles/tokens.css) -->
+      <section id="themes" class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="section-kicker" data-i18n="themes.kicker">主题</p>
+            <h2 data-i18n="themes.title">深浅两套，各有其时</h2>
+            <p data-i18n="themes.subtitle">对齐 IntelliJ IDEA New UI 的深色与浅色语义令牌，点击下方任意预览卡片即可切换当前页面主题。</p>
           </div>
 
-          <div class="workbench-shell">
-            <div class="workbench-tabs" role="tablist" aria-label="Workflow tabs">
-              <button
-                type="button"
-                class="workbench-tab is-active"
-                role="tab"
-                id="tab-query"
-                aria-selected="true"
-                aria-controls="panel-query"
-                data-workbench-tab="query"
-                data-i18n="workbench.tabs.query"
-              >
-                查询语法
-              </button>
-              <button
-                type="button"
-                class="workbench-tab"
-                role="tab"
-                id="tab-crash"
-                aria-selected="false"
-                aria-controls="panel-crash"
-                tabindex="-1"
-                data-workbench-tab="crash"
-                data-i18n="workbench.tabs.crash"
-              >
-                崩溃与 Retrace
-              </button>
-              <button
-                type="button"
-                class="workbench-tab"
-                role="tab"
-                id="tab-adb"
-                aria-selected="false"
-                aria-controls="panel-adb"
-                tabindex="-1"
-                data-workbench-tab="adb"
-                data-i18n="workbench.tabs.adb"
-              >
-                设备与 ADB
-              </button>
-              <button
-                type="button"
-                class="workbench-tab"
-                role="tab"
-                id="tab-storage"
-                aria-selected="false"
-                aria-controls="panel-storage"
-                tabindex="-1"
-                data-workbench-tab="storage"
-                data-i18n="workbench.tabs.storage"
-              >
-                存储与 Xlog
-              </button>
-            </div>
+          <div class="themes-grid">
+            <button type="button" class="theme-card theme-preview-dark" data-select-theme="dark" aria-pressed="false">
+              <div class="theme-card-head">
+                <span class="theme-name" data-i18n="themes.darkTitle">深色 · Dark</span>
+                <span class="theme-hex mono">#1e1f22</span>
+              </div>
+              <div class="theme-sample mono">
+                <div><span class="ts-time">14:21:08.120</span> <span class="ts-d">D</span> <span class="ts-tag">LogcatStream</span> <span>attached Pixel_8_Pro</span></div>
+                <div><span class="ts-time">14:21:08.294</span> <span class="ts-i">I</span> <span class="ts-tag">XlogDecoder</span> <span>zlib block ok (142 KB)</span></div>
+                <div><span class="ts-time">14:21:08.485</span> <span class="ts-w">W</span> <span class="ts-tag">OkHttp</span> <span>retry #1 timeout=5000ms</span></div>
+                <div><span class="ts-time">14:21:09.012</span> <span class="ts-e">E</span> <span class="ts-tag">AndroidRuntime</span> <span>FATAL EXCEPTION: main</span></div>
+              </div>
+            </button>
 
-            <div class="workbench-panel" role="tabpanel" id="panel-query" aria-labelledby="tab-query" data-workbench-panel="query">
-              <div class="panel-info">
-                <h3 data-i18n="workbench.query.title">精准筛选，保留排障上下文</h3>
-                <p data-i18n="workbench.query.desc">
-                  支持逻辑组合、否定条件、正则匹配、时间范围与自定义包名别名。点击别名芯片或前台应用按钮时自动替换旧的正向 package: 条件。
-                </p>
-                <div class="shortcut-row">
-                  <span class="kbd">Ctrl+Space</span>
-                  <span data-i18n="workbench.query.k1">补全键名与历史值</span>
-                </div>
-                <div class="shortcut-row">
-                  <span class="kbd">Cmd/Ctrl+F</span>
-                  <span data-i18n="workbench.query.k2">视图内查找并可一键转为筛选条件</span>
-                </div>
-                <div class="shortcut-row">
-                  <span class="kbd">Cmd/Ctrl+B</span>
-                  <span data-i18n="workbench.query.k3">打开书签抽屉并导出 Markdown 时间线</span>
-                </div>
+            <button type="button" class="theme-card theme-preview-light" data-select-theme="light" aria-pressed="true">
+              <div class="theme-card-head">
+                <span class="theme-name" data-i18n="themes.lightTitle">浅色 · Light</span>
+                <span class="theme-hex mono">#ffffff</span>
               </div>
-              <div class="panel-code">
-                <div class="code-toolbar">
-                  <span class="code-label mono">Logcat Query</span>
-                  <button
-                    type="button"
-                    class="copy-btn"
-                    data-copy-text='(package:mine | package:com.example.pay) level:warn -tag~:^RenderThread$ age:15m'
-                  >
-                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-                      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-                    </svg>
-                    <span data-i18n="common.copy">复制</span>
-                  </button>
-                </div>
-                <pre class="code-block mono"><code><span class="syn-op">(</span><span class="syn-key">package:</span><span class="syn-alias">mine</span> <span class="syn-op">|</span> <span class="syn-key">package:</span><span class="syn-val">com.example.pay</span><span class="syn-op">)</span>
-  <span class="syn-key">level:</span><span class="syn-val">warn</span>
-  <span class="syn-op">-</span><span class="syn-key">tag~:</span><span class="syn-regex">^RenderThread$</span>
-  <span class="syn-key">age:</span><span class="syn-name">15m</span>
-  <span class="syn-key">buffer:</span><span class="syn-val">main</span> <span class="syn-key">is:</span><span class="syn-val">crash</span></code></pre>
+              <div class="theme-sample mono">
+                <div><span class="ts-time">14:21:08.120</span> <span class="ts-d">D</span> <span class="ts-tag">LogcatStream</span> <span>attached Pixel_8_Pro</span></div>
+                <div><span class="ts-time">14:21:08.294</span> <span class="ts-i">I</span> <span class="ts-tag">XlogDecoder</span> <span>zlib block ok (142 KB)</span></div>
+                <div><span class="ts-time">14:21:08.485</span> <span class="ts-w">W</span> <span class="ts-tag">OkHttp</span> <span>retry #1 timeout=5000ms</span></div>
+                <div><span class="ts-time">14:21:09.012</span> <span class="ts-e">E</span> <span class="ts-tag">AndroidRuntime</span> <span>FATAL EXCEPTION: main</span></div>
               </div>
-            </div>
-
-            <div class="workbench-panel" role="tabpanel" id="panel-crash" aria-labelledby="tab-crash" data-workbench-panel="crash" hidden>
-              <div class="panel-info">
-                <h3 data-i18n="workbench.crash.title">自动合并碎片崩溃，按需秒级还原</h3>
-                <p data-i18n="workbench.crash.desc">
-                  底部抽屉实时归并 Java Crash、Native Crash 与重复 ANR 上报；左侧 Mapping 按钮管理多版本 mapping.txt，流式偏移索引不占多余内存。
-                </p>
-                <div class="shortcut-row">
-                  <span class="kbd">Java / Native / ANR</span>
-                  <span data-i18n="workbench.crash.k1">自动识别 tombstone、Scudo 与 ART Abort</span>
-                </div>
-                <div class="shortcut-row">
-                  <span class="kbd">≤ 2 GiB</span>
-                  <span data-i18n="workbench.crash.k2">mapping.txt 按需单类解析与变更重载</span>
-                </div>
-                <div class="shortcut-row">
-                  <span class="kbd">Click</span>
-                  <span data-i18n="workbench.crash.k3">点击堆栈蓝色文件名行号直达外部编辑器</span>
-                </div>
-              </div>
-              <div class="panel-code">
-                <div class="code-toolbar">
-                  <span class="code-label mono">Retrace Preview</span>
-                  <button
-                    type="button"
-                    class="copy-btn"
-                    data-copy-text="at com.example.auth.SessionManager.refreshToken(SessionManager.kt:142)"
-                  >
-                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-                      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-                    </svg>
-                    <span data-i18n="common.copy">复制</span>
-                  </button>
-                </div>
-                <pre class="code-block mono"><code><span class="tl-muted"># Obfuscated</span>
-at a.b.c.d(Unknown Source:42)
-
-<span class="syn-val"># Restored with mapping.txt</span>
-at com.example.auth.SessionManager.refreshToken(SessionManager.kt:142)
-at com.example.net.AuthInterceptor.intercept(AuthInterceptor.kt:58)</code></pre>
-              </div>
-            </div>
-
-            <div class="workbench-panel" role="tabpanel" id="panel-adb" aria-labelledby="tab-adb" data-workbench-panel="adb" hidden>
-              <div class="panel-info">
-                <h3 data-i18n="workbench.adb.title">不离开窗口完成日常设备操作</h3>
-                <p data-i18n="workbench.adb.desc">
-                  右侧停靠式设备文件浏览器支持 run-as 多用户沙盒浏览与右键打开 .log/.xlog；独立 ADB 工具箱集成应用管理、DeepLink、按键、端口转发与 Bugreport。
-                </p>
-                <div class="shortcut-row">
-                  <span class="kbd">5037</span>
-                  <span data-i18n="workbench.adb.k1">共享 ADB 服务端口，与 Android Studio 共存</span>
-                </div>
-                <div class="shortcut-row">
-                  <span class="kbd">Clipboard</span>
-                  <span data-i18n="workbench.adb.k2">免装辅助 APK 的设备与电脑双向剪贴板同步</span>
-                </div>
-                <div class="shortcut-row">
-                  <span class="kbd">scrcpy</span>
-                  <span data-i18n="workbench.adb.k3">自动探测本机 scrcpy 并复用当前 ADB 投屏</span>
-                </div>
-              </div>
-              <div class="panel-code">
-                <div class="code-toolbar">
-                  <span class="code-label mono">ADB Reverse &amp; Explorer</span>
-                  <button type="button" class="copy-btn" data-copy-text="adb reverse tcp:8080 tcp:8080">
-                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-                      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-                    </svg>
-                    <span data-i18n="common.copy">复制</span>
-                  </button>
-                </div>
-                <pre class="code-block mono"><code><span class="tl-muted"># Supported drag-and-drop files</span>
-.apk              <span class="syn-val">-&gt; ADB Tools App Manager</span>
-.logcat / .json   <span class="syn-val">-&gt; Offline Logcat pane</span>
-.xlog             <span class="syn-val">-&gt; Mars Xlog Decryptor</span>
-.db / .sqlite     <span class="syn-val">-&gt; App Storage Inspector</span>
-.xml / .pb        <span class="syn-val">-&gt; Prefs &amp; DataStore Editor</span></code></pre>
-              </div>
-            </div>
-
-            <div class="workbench-panel" role="tabpanel" id="panel-storage" aria-labelledby="tab-storage" data-workbench-panel="storage" hidden>
-              <div class="panel-info">
-                <h3 data-i18n="workbench.storage.title">安全检查应用存储与离线 Xlog 日志</h3>
-                <p data-i18n="workbench.storage.desc">
-                  SQLite 自动连带 -wal 重放于独立临时快照且绝不修改原文件；Preferences XML 与 DataStore 写入前强停应用防内存覆写，Xlog 私钥仅存本机。
-                </p>
-                <div class="shortcut-row">
-                  <span class="kbd">SQLite</span>
-                  <span data-i18n="workbench.storage.k1">只读 SQL（12s 超时保护）、Schema DDL 与 CSV/JSON 导出</span>
-                </div>
-                <div class="shortcut-row">
-                  <span class="kbd">DataStore</span>
-                  <span data-i18n="workbench.storage.k2">支持 .preferences_pb 强停事务编辑与通用 Proto 解码</span>
-                </div>
-                <div class="shortcut-row">
-                  <span class="kbd">Mars Xlog</span>
-                  <span data-i18n="workbench.storage.k3">单文件/目录批量解密、损坏块滑窗恢复与进度取消</span>
-                </div>
-              </div>
-              <div class="panel-code">
-                <div class="code-toolbar">
-                  <span class="code-label mono">Read-only SQL Snapshot</span>
-                  <button
-                    type="button"
-                    class="copy-btn"
-                    data-copy-text="SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name;"
-                  >
-                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-                      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-                    </svg>
-                    <span data-i18n="common.copy">复制</span>
-                  </button>
-                </div>
-                <pre class="code-block mono"><code><span class="syn-key">SELECT</span> name, type
-<span class="syn-key">FROM</span> sqlite_master
-<span class="syn-key">WHERE</span> type <span class="syn-key">IN</span> (<span class="syn-str">'table'</span>, <span class="syn-str">'view'</span>)
-<span class="syn-key">ORDER BY</span> name;</code></pre>
-              </div>
-            </div>
+            </button>
           </div>
         </div>
       </section>
 
-      <!-- 4. Download & First-Run Guide: OS-Tabbed Matrix -->
+      <!-- 5. Download & First-Run Guide -->
       <section id="download" class="section">
-        <div class="container">
-          <div class="section-header">
-            <h2 data-i18n="download.title">下载 Logcat Studio</h2>
+        <div class="wrap">
+          <div class="section-head">
+            <p class="section-kicker" data-i18n="download.kicker">下载</p>
+            <h2 data-i18n="download.title">开始使用 Logcat Studio</h2>
             <p class="download-meta">
               <span id="release-version-label" class="version-pill mono">v0.9.0</span>
               <span id="release-date-label" class="release-date"></span>
@@ -843,7 +990,7 @@ at com.example.net.AuthInterceptor.intercept(AuthInterceptor.kt:58)</code></pre>
     </main>
 
     <footer class="site-footer">
-      <div class="container footer-inner">
+      <div class="wrap footer-inner">
         <div class="footer-brand">
           <img src="assets/favicon.png" width="18" height="18" alt="" aria-hidden="true" />
           <span>Logcat Studio</span>
