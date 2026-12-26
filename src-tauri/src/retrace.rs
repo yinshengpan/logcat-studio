@@ -159,7 +159,8 @@ impl Mapping {
     /// 逐行还原 `text` 中的混淆堆栈与类名（失败时回退保留原文本，供同步内存单测使用）。
     #[cfg(test)]
     pub fn retrace(&self, text: &str) -> String {
-        self.retrace_checked(text).unwrap_or_else(|_| text.to_string())
+        self.retrace_checked(text)
+            .unwrap_or_else(|_| text.to_string())
     }
 
     /// 逐行还原 `text` 中的混淆堆栈与类名：标准堆栈帧会还原为原始类名、方法名与源码行号（支持内联帧展开），
@@ -872,7 +873,10 @@ untouched line";
         assert_eq!(n1, 129);
         let (n2, trunc2) = read_bounded_line(&mut cursor, &mut buf, 32).unwrap();
         assert!(!trunc2);
-        assert_eq!(String::from_utf8_lossy(&buf[..n2]), "com.example.After -> x.y:\n");
+        assert_eq!(
+            String::from_utf8_lossy(&buf[..n2]),
+            "com.example.After -> x.y:\n"
+        );
 
         let mut cache = LruClassCache::default();
         let mk = |name: &str| {
@@ -921,8 +925,13 @@ com.example.Box -> x.b:
     void overloadTwo() -> ov
 ";
         let mem = parse_mapping(MAP);
-        let out_dash = mem.retrace_checked("\tat x.b.a-impl(SourceFile:5)").unwrap();
-        assert!(out_dash.contains("com.example.Box.getValue-d1pmJ48"), "got: {out_dash}");
+        let out_dash = mem
+            .retrace_checked("\tat x.b.a-impl(SourceFile:5)")
+            .unwrap();
+        assert!(
+            out_dash.contains("com.example.Box.getValue-d1pmJ48"),
+            "got: {out_dash}"
+        );
 
         // 无行号且存在多个同名无行号重载时，不应展开成伪内联多层栈帧
         let out_amb = mem.retrace_checked("\tat x.b.ov(Unknown Source)").unwrap();

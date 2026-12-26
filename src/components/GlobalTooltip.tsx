@@ -226,8 +226,8 @@ export const GlobalTooltip: React.FC = () => {
     const margin = 8;
     const gap = 7;
 
-    let left = 0;
-    let top = 0;
+    let left: number;
+    let top: number;
     if (tip.preferRight) {
       left = tip.rect.right + gap;
       top = tip.rect.top + (tip.rect.height - h) / 2;

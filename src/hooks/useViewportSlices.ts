@@ -219,6 +219,7 @@ export function useViewportSlices({
     }
   }, [evalVersion, cacheResetKey, frontEvicted, tailStartIndex, tailEntries]);
 
+  const pendingEvictCount = pendingAction.kind === "evict" ? pendingAction.count : 0;
   const getRow = useCallback(
     (index: number): DisplayRow | undefined => {
       // 调用时实时核对 useLayoutEffect 是否已完成本轮 cacheRef 迁移，
@@ -243,7 +244,7 @@ export function useViewportSlices({
       tailStartIndex,
       tailEntries,
       pendingAction.kind,
-      pendingAction.kind === "evict" ? pendingAction.count : 0,
+      pendingEvictCount,
       renderTick,
     ]
   );

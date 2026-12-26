@@ -115,7 +115,11 @@ fn join_device_path(base_dir: &str, name: &str) -> String {
 
 /// 校验并清理可选的 `run-as` 包名。
 fn validate_optional_run_as(run_as_pkg: Option<String>) -> Result<Option<String>, String> {
-    match run_as_pkg.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    match run_as_pkg
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         None => Ok(None),
         Some(pkg) => {
             if !is_valid_package_name(pkg) {
@@ -217,7 +221,11 @@ pub(super) fn build_run_as_write_cmd(target: &RunAsTarget, remote_target: &str) 
     let inner = format!(
         "cat > {q_part} && {{ if [ -e {q_dst} ]; then chmod --reference={q_dst} {q_part} 2>/dev/null || chmod 0660 {q_part} 2>/dev/null || true; fi; mv -f -- {q_part} {q_dst}; }} || {{ rm -f -- {q_part}; exit 1; }}"
     );
-    format!("{} sh -c {}", run_as_prefix(target), shell_single_quote(&inner))
+    format!(
+        "{} sh -c {}",
+        run_as_prefix(target),
+        shell_single_quote(&inner)
+    )
 }
 
 /// 判断 token 是否为 `HH:MM` 或 4 位年份（用于收紧 POSIX `ls -la` 月份格式识别）。
@@ -357,13 +365,12 @@ pub(super) fn parse_ls_la_output(raw: &str, base_dir: &str) -> Vec<DeviceFileEnt
             continue;
         }
         let raw_name = &rest[name_start..];
-        let (name, link_target) = if is_symlink
-            && let Some((n, target)) = raw_name.split_once(" -> ")
-        {
-            (n.to_string(), Some(target.to_string()))
-        } else {
-            (raw_name.to_string(), None)
-        };
+        let (name, link_target) =
+            if is_symlink && let Some((n, target)) = raw_name.split_once(" -> ") {
+                (n.to_string(), Some(target.to_string()))
+            } else {
+                (raw_name.to_string(), None)
+            };
         if name.is_empty() || name == "." || name == ".." {
             continue;
         }
@@ -380,9 +387,11 @@ pub(super) fn parse_ls_la_output(raw: &str, base_dir: &str) -> Vec<DeviceFileEnt
     }
 
     entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        b.is_dir.cmp(&a.is_dir).then_with(|| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+        })
     });
     entries
 }
@@ -413,7 +422,9 @@ pub(super) fn infer_run_as_target(normalized_path: &str) -> Option<RunAsTarget> 
             let mut parts = rest.split('/');
             let uid = parts.next().unwrap_or("");
             let pkg = parts.next().unwrap_or("");
-            if !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit()) && is_valid_package_name(pkg)
+            if !uid.is_empty()
+                && uid.bytes().all(|b| b.is_ascii_digit())
+                && is_valid_package_name(pkg)
             {
                 return Some(RunAsTarget {
                     user_id: if uid == "0" {
@@ -514,9 +525,7 @@ async fn run_ls_once(
             None => return Err(last_err),
         }
     };
-    if stdout_truncated
-        && let Some(last_nl) = stdout_bytes.iter().rposition(|&b| b == b'\n')
-    {
+    if stdout_truncated && let Some(last_nl) = stdout_bytes.iter().rposition(|&b| b == b'\n') {
         stdout_bytes.truncate(last_nl + 1);
     }
     let stdout = String::from_utf8_lossy(&stdout_bytes);
@@ -610,15 +619,10 @@ async fn check_remote_file_size_limit(
     max_bytes: u64,
 ) -> Result<(), String> {
     let q_path = shell_single_quote(norm_remote);
-    let cmd = format!(
-        "stat -L -c %s -- {q_path} 2>/dev/null || stat -c %s -- {q_path} 2>/dev/null"
-    );
-    if let Ok(out) = run_adb_capture_timeout(
-        adb,
-        &["-s", serial, "shell", &cmd],
-        Duration::from_secs(5),
-    )
-    .await
+    let cmd =
+        format!("stat -L -c %s -- {q_path} 2>/dev/null || stat -c %s -- {q_path} 2>/dev/null");
+    if let Ok(out) =
+        run_adb_capture_timeout(adb, &["-s", serial, "shell", &cmd], Duration::from_secs(5)).await
         && let Ok(size) = out.trim().parse::<u64>()
         && size > max_bytes
     {
@@ -799,7 +803,11 @@ pub async fn adb_fs_list(
             ]);
         }
         "/data/local" => {
-            return Ok(vec![synthetic_dir_entry("/data/local", "tmp", "drwxrwx--x")]);
+            return Ok(vec![synthetic_dir_entry(
+                "/data/local",
+                "tmp",
+                "drwxrwx--x",
+            )]);
         }
         "/data/user" => {
             return Ok(vec![synthetic_dir_entry("/data/user", "0", "drwxrwx--x")]);
@@ -1090,7 +1098,11 @@ async fn probe_shell_t_binary_safe(adb: &Path, serial: &str) -> Option<bool> {
 }
 
 /// 读取或探测并按 `(adb_path, serial)` 缓存 `shell -T` 二进制通道支持能力。
-pub(super) async fn is_shell_t_binary_safe_cached(state: &AppState, adb: &Path, serial: &str) -> bool {
+pub(super) async fn is_shell_t_binary_safe_cached(
+    state: &AppState,
+    adb: &Path,
+    serial: &str,
+) -> bool {
     let key = (adb.to_path_buf(), serial.to_string());
     if let Some(cached) = state.adb.shell_t_cache.lock().await.get(&key).copied() {
         return cached;
@@ -1372,12 +1384,14 @@ async fn direct_adb_pull(
                 return Err(first_err);
             }
             let seq = super::next_temp_seq();
-            let tmp_parent = super::select_ascii_pull_temp_dir_async().await.join(format!(
-                "logcat_studio_fs_dir_{}_{}_{}",
-                std::process::id(),
-                chrono::Utc::now().timestamp_millis(),
-                seq
-            ));
+            let tmp_parent = super::select_ascii_pull_temp_dir_async()
+                .await
+                .join(format!(
+                    "logcat_studio_fs_dir_{}_{}_{}",
+                    std::process::id(),
+                    chrono::Utc::now().timestamp_millis(),
+                    seq
+                ));
             if tokio::fs::create_dir_all(&tmp_parent).await.is_err() {
                 return Err(first_err);
             }
@@ -1439,7 +1453,11 @@ pub async fn adb_fs_pull(
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
 
-    let target_path = match local_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let target_path = match local_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(p) => {
             if p.starts_with('-') {
                 return Err("Invalid local save path".to_string());
@@ -1581,7 +1599,9 @@ async fn push_via_run_as_stream(
                 Err(e) => {
                     let _ = child.kill().await;
                     let _ = finish_stderr_drain(stderr_task).await;
-                    return Err(RunAsPushError::Fatal(format!("Failed to open local file: {e}")));
+                    return Err(RunAsPushError::Fatal(format!(
+                        "Failed to open local file: {e}"
+                    )));
                 }
             };
             tokio::time::timeout(timeout, async {
@@ -1630,7 +1650,9 @@ async fn push_via_run_as_stream(
             Ok(Ok(st)) => st,
             Ok(Err(e)) => {
                 let _ = finish_stderr_drain(stderr_task).await;
-                return Err(RunAsPushError::Fatal(format!("Failed to wait push process: {e}")));
+                return Err(RunAsPushError::Fatal(format!(
+                    "Failed to wait push process: {e}"
+                )));
             }
             Err(_) => {
                 let _ = child.kill().await;
@@ -1648,7 +1670,11 @@ async fn push_via_run_as_stream(
             }
             let err_buf = finish_stderr_drain(stderr_task).await;
             let err_str = String::from_utf8_lossy(&err_buf).trim().to_string();
-            let combined = if err_str.is_empty() { write_err } else { err_str };
+            let combined = if err_str.is_empty() {
+                write_err
+            } else {
+                err_str
+            };
             return if is_run_as_fallback_err(&combined) {
                 Err(RunAsPushError::FallbackEligible(combined))
             } else {
@@ -1834,7 +1860,8 @@ async fn push_bytes_via_root_staging(
          && rm -f -- {q_stage} \
          || {{ rc=$?; rm -f -- {q_part} {q_stage}; exit $rc; }}"
     );
-    let install_res = run_shell_mutation(state, adb, serial, &install_cmd, Duration::from_secs(15)).await;
+    let install_res =
+        run_shell_mutation(state, adb, serial, &install_cmd, Duration::from_secs(15)).await;
     if install_res.is_err() {
         let cleanup_cmd = format!("rm -f -- {q_part} {q_stage}");
         let _ = run_adb_capture_timeout(
@@ -2003,9 +2030,7 @@ async fn run_shell_mutation(
         run_adb_capture_timeout(adb, &["-s", serial, "shell", "-T", cmd], timeout).await?;
         Ok(())
     } else {
-        let wrapped = format!(
-            "({cmd}) && echo '{LEGACY_OK_MARKER}' || echo '{LEGACY_ERR_MARKER}'"
-        );
+        let wrapped = format!("({cmd}) && echo '{LEGACY_OK_MARKER}' || echo '{LEGACY_ERR_MARKER}'");
         let out = run_adb_capture_timeout(adb, &["-s", serial, "shell", &wrapped], timeout).await?;
         parse_legacy_mutation_output(&out)
     }
@@ -2039,9 +2064,15 @@ pub async fn adb_fs_mkdir(
             Err(err) => {
                 if !has_explicit
                     && is_run_as_fallback_err(&err)
-                    && run_shell_mutation(&state, &adb, &serial, &direct_cmd, Duration::from_secs(10))
-                        .await
-                        .is_ok()
+                    && run_shell_mutation(
+                        &state,
+                        &adb,
+                        &serial,
+                        &direct_cmd,
+                        Duration::from_secs(10),
+                    )
+                    .await
+                    .is_ok()
                 {
                     return Ok(());
                 }
@@ -2086,9 +2117,15 @@ pub async fn adb_fs_delete(
             Err(err) => {
                 if !has_explicit
                     && is_run_as_fallback_err(&err)
-                    && run_shell_mutation(&state, &adb, &serial, &direct_cmd, Duration::from_secs(15))
-                        .await
-                        .is_ok()
+                    && run_shell_mutation(
+                        &state,
+                        &adb,
+                        &serial,
+                        &direct_cmd,
+                        Duration::from_secs(15),
+                    )
+                    .await
+                    .is_ok()
                 {
                     return Ok(());
                 }
@@ -2148,7 +2185,8 @@ mod tests {
 
         assert!(parse_legacy_mutation_output(&format!("\n{LEGACY_OK_MARKER}\n")).is_ok());
         assert_eq!(
-            parse_legacy_mutation_output(&format!("rm: Permission denied\n{LEGACY_ERR_MARKER}")).unwrap_err(),
+            parse_legacy_mutation_output(&format!("rm: Permission denied\n{LEGACY_ERR_MARKER}"))
+                .unwrap_err(),
             "rm: Permission denied"
         );
         assert!(parse_legacy_mutation_output("").is_err());
@@ -2284,9 +2322,10 @@ crw-rw-rw-  1 root    root      1,   3 2026-12-20 12:30 null
 
     #[test]
     fn remove_file_cmd_works_under_run_as_without_shell_keywords() {
-        let target = infer_run_as_target("/data/data/com.demo.app/shared_prefs/prefs.xml.bak")
-            .unwrap();
-        let direct = build_remove_file_if_exists_cmd("/data/data/com.demo.app/shared_prefs/prefs.xml.bak");
+        let target =
+            infer_run_as_target("/data/data/com.demo.app/shared_prefs/prefs.xml.bak").unwrap();
+        let direct =
+            build_remove_file_if_exists_cmd("/data/data/com.demo.app/shared_prefs/prefs.xml.bak");
         let wrapped = wrap_shell_cmd(direct.clone(), Some(&target));
         assert_eq!(
             wrapped,

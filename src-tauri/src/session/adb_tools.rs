@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::adb::run_adb_raw_timeout;
-use crate::apk_label::{parse_axml_app_label, resolve_arsc_string, AxmlLabel};
+use crate::apk_label::{AxmlLabel, parse_axml_app_label, resolve_arsc_string};
 use crate::models::{AdbDeviceOverview, AdbPackageInfo, AdbTopActivity};
 
 /// 静态设备概览采集脚本（不含任何外部输入插值，单次往返拉齐属性、开关与硬件状态）。
@@ -51,9 +51,7 @@ pub(super) fn is_valid_http_proxy(raw: &str) -> bool {
     if !host_ok {
         return false;
     }
-    port_str
-        .parse::<u16>()
-        .is_ok_and(|port| port > 0)
+    port_str.parse::<u16>().is_ok_and(|port| port > 0)
 }
 
 /// 校验 DeepLink / URI 格式：须含合法 `scheme://` 且不含空白或控制字符。
@@ -62,10 +60,7 @@ pub(super) fn is_valid_deeplink_uri(raw: &str) -> bool {
     if trimmed.is_empty() || trimmed.len() > 2048 {
         return false;
     }
-    if trimmed
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control())
-    {
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;
     }
     let Some((scheme, rest)) = trimmed.split_once("://") else {
@@ -133,8 +128,8 @@ pub(super) fn encode_adb_input_text(raw: &str) -> Result<String, String> {
     for ch in raw.chars() {
         match ch {
             ' ' => out.push_str("%s"),
-            '\\' | '"' | '\'' | '&' | '|' | ';' | '<' | '>' | '(' | ')' | '$' | '`' | '*'
-            | '?' | '[' | ']' | '#' | '~' | '!' | '{' | '}' => {
+            '\\' | '"' | '\'' | '&' | '|' | ';' | '<' | '>' | '(' | ')' | '$' | '`' | '*' | '?'
+            | '[' | ']' | '#' | '~' | '!' | '{' | '}' => {
                 out.push('\\');
                 out.push(ch);
             }
@@ -175,10 +170,7 @@ fn pick_base_apk_path(pm_path: &str) -> Option<String> {
 
 /// 检查 `am start` 输出是否包含 `Error:` 行（`am start` 无法解析 Intent 时仍返回退出码 0）。
 fn check_am_start_output(out: &str) -> Result<(), String> {
-    if out
-        .lines()
-        .any(|l| l.trim_start().starts_with("Error:"))
-    {
+    if out.lines().any(|l| l.trim_start().starts_with("Error:")) {
         return Err(out.trim().to_string());
     }
     Ok(())
@@ -476,7 +468,11 @@ pub(super) fn parse_device_overview(raw: &str) -> AdbDeviceOverview {
             }
             "df" => {
                 if trimmed.starts_with("Filesystem") {
-                    df_block_bytes = if trimmed.contains("512-blocks") { 512 } else { 1024 };
+                    df_block_bytes = if trimmed.contains("512-blocks") {
+                        512
+                    } else {
+                        1024
+                    };
                 } else {
                     let cols: Vec<&str> = trimmed.split_whitespace().collect();
                     // 按 `%` 列相对定位，兼容长设备路径导致的折行或不同列数输出
@@ -800,7 +796,8 @@ pub async fn adb_get_app_labels(
         let label_cache = state.adb.app_label_cache.lock().await;
         for (pkg, cached_apk) in candidates {
             if let Some(ref apk) = cached_apk
-                && let Some(cached_entry) = label_cache.get(&(serial.clone(), apk.clone(), prefer_zh))
+                && let Some(cached_entry) =
+                    label_cache.get(&(serial.clone(), apk.clone(), prefer_zh))
             {
                 // 命中正缓存直接返回，命中负缓存（None）直接跳过不再重复解压 APK
                 if let Some(label) = cached_entry {
@@ -919,7 +916,8 @@ pub async fn adb_get_package_info(
     )
     .await?;
     let cached_apk = state
-        .adb.pkg_apk_cache
+        .adb
+        .pkg_apk_cache
         .lock()
         .await
         .get(&(serial.clone(), package_name.clone()))
@@ -1048,7 +1046,8 @@ pub async fn adb_uninstall_package(
         return Err(out.trim().to_string());
     }
     let old_apk = state
-        .adb.pkg_apk_cache
+        .adb
+        .pkg_apk_cache
         .lock()
         .await
         .remove(&(serial.clone(), package_name.clone()));
@@ -1203,27 +1202,61 @@ pub async fn adb_set_dev_toggle(
             // 通知 ActivityManager 刷新系统属性，避免必须手动切后台才生效
             let _ = run_adb_capture_timeout(
                 &adb,
-                &["-s", &serial, "shell", "service", "call", "activity", "1599295570"],
+                &[
+                    "-s",
+                    &serial,
+                    "shell",
+                    "service",
+                    "call",
+                    "activity",
+                    "1599295570",
+                ],
                 Duration::from_secs(10),
             )
             .await;
             Ok(())
         }
         "show_touches" => {
-            let v = if value == "true" || value == "1" { "1" } else { "0" };
+            let v = if value == "true" || value == "1" {
+                "1"
+            } else {
+                "0"
+            };
             run_adb_capture_timeout(
                 &adb,
-                &["-s", &serial, "shell", "settings", "put", "system", "show_touches", v],
+                &[
+                    "-s",
+                    &serial,
+                    "shell",
+                    "settings",
+                    "put",
+                    "system",
+                    "show_touches",
+                    v,
+                ],
                 Duration::from_secs(10),
             )
             .await?;
             Ok(())
         }
         "pointer_location" => {
-            let v = if value == "true" || value == "1" { "1" } else { "0" };
+            let v = if value == "true" || value == "1" {
+                "1"
+            } else {
+                "0"
+            };
             run_adb_capture_timeout(
                 &adb,
-                &["-s", &serial, "shell", "settings", "put", "system", "pointer_location", v],
+                &[
+                    "-s",
+                    &serial,
+                    "shell",
+                    "settings",
+                    "put",
+                    "system",
+                    "pointer_location",
+                    v,
+                ],
                 Duration::from_secs(10),
             )
             .await?;
@@ -1243,7 +1276,15 @@ pub async fn adb_set_dev_toggle(
             .await?;
             let _ = run_adb_capture_timeout(
                 &adb,
-                &["-s", &serial, "shell", "service", "call", "activity", "1599295570"],
+                &[
+                    "-s",
+                    &serial,
+                    "shell",
+                    "service",
+                    "call",
+                    "activity",
+                    "1599295570",
+                ],
                 Duration::from_secs(10),
             )
             .await;
@@ -1251,7 +1292,11 @@ pub async fn adb_set_dev_toggle(
         }
         "stay_awake" => {
             // 7 = AC(1) | USB(2) | Wireless(4)
-            let v = if value == "true" || value == "1" { "7" } else { "0" };
+            let v = if value == "true" || value == "1" {
+                "7"
+            } else {
+                "0"
+            };
             run_adb_capture_timeout(
                 &adb,
                 &[
@@ -1290,14 +1335,25 @@ pub async fn adb_set_dev_toggle(
         }
         "http_proxy" => {
             if !is_valid_http_proxy(&value) {
-                return Err("Invalid proxy format (expected host:port or empty to clear)".to_string());
+                return Err(
+                    "Invalid proxy format (expected host:port or empty to clear)".to_string(),
+                );
             }
             let trimmed = value.trim();
             if trimmed.is_empty() || trimmed == ":0" {
                 // 先写 :0 触发旧版 Android 的 PROXY_CHANGE_ACTION 广播，再清理残留全局代理键
                 run_adb_capture_timeout(
                     &adb,
-                    &["-s", &serial, "shell", "settings", "put", "global", "http_proxy", ":0"],
+                    &[
+                        "-s",
+                        &serial,
+                        "shell",
+                        "settings",
+                        "put",
+                        "global",
+                        "http_proxy",
+                        ":0",
+                    ],
                     Duration::from_secs(10),
                 )
                 .await?;
@@ -1539,8 +1595,12 @@ async fn list_reverse_inner(
     adb: &std::path::Path,
     serial: &str,
 ) -> Result<Vec<crate::models::AdbReverseRule>, String> {
-    let out = run_adb_capture_timeout(adb, &["-s", serial, "reverse", "--list"], Duration::from_secs(8))
-        .await?;
+    let out = run_adb_capture_timeout(
+        adb,
+        &["-s", serial, "reverse", "--list"],
+        Duration::from_secs(8),
+    )
+    .await?;
     Ok(parse_adb_reverse_list(&out))
 }
 
@@ -1643,7 +1703,9 @@ mod tests {
         assert!(!is_valid_http_proxy("192.168.1.5:99999"));
         assert!(!is_valid_http_proxy("192.168.1.5:8888;id"));
 
-        assert!(is_valid_deeplink_uri("myapp://order/detail?id=42&from=push"));
+        assert!(is_valid_deeplink_uri(
+            "myapp://order/detail?id=42&from=push"
+        ));
         assert!(is_valid_deeplink_uri("https://example.com/a/b"));
         assert!(!is_valid_deeplink_uri(""));
         assert!(!is_valid_deeplink_uri("javascript:alert(1)"));
@@ -1653,7 +1715,10 @@ mod tests {
 
     #[test]
     fn encodes_adb_input_text_safely() {
-        assert_eq!(encode_adb_input_text("hello world").unwrap(), "hello%sworld");
+        assert_eq!(
+            encode_adb_input_text("hello world").unwrap(),
+            "hello%sworld"
+        );
         assert_eq!(encode_adb_input_text("a&b;c").unwrap(), r"a\&b\;c");
         assert!(encode_adb_input_text("").is_err());
         assert!(encode_adb_input_text("-flag").is_err());
@@ -1710,7 +1775,9 @@ package:/data/app/~~xyz/com.demo.app/base.apk
         let top = parse_top_activity(top_out).unwrap();
         assert_eq!(top.package_name, "com.demo.app");
         assert_eq!(top.activity_name, "com.demo.app.MainActivity");
-        assert!(check_am_start_output("Error: Activity not started, unable to resolve Intent").is_err());
+        assert!(
+            check_am_start_output("Error: Activity not started, unable to resolve Intent").is_err()
+        );
         assert!(check_am_start_output("Starting: Intent { dat=myapp://home }").is_ok());
 
         // `pm list packages -f` 解析（含 APK 路径中可能出现的 `=`）

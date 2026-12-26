@@ -431,7 +431,7 @@ export const XlogDecodeApp: React.FC = () => {
     }
 
     pickingDialogRef.current = true;
-    let targetOut: string | string[] | null = null;
+    let targetOut: string | string[] | null;
     try {
       targetOut = scan.isDir
         ? await openDialog({

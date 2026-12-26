@@ -589,7 +589,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         showToast(t.toastActionFailed(String(e)));
       }
     }
-  }, [selectedRange, streamKey, cacheResetKey, paneId, formatting, t]);
+  }, [selectedRange, streamKey, cacheResetKey, paneId, formatting, t, cacheRef, showToast]);
 
   // 预编译已启用的关键词高亮规则，避免逐行渲染重复构造 RegExp
   const compiledHighlightRules = useMemo(() => {

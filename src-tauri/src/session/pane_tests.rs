@@ -101,15 +101,27 @@ fn incremental_display_slots_match_full_rebuild() {
                 let full = eval(&mut fresh, &store, query, folds);
 
                 let ctx = format!("query={query:?} batch={batch} step={i}");
-                assert_eq!(snapshot(&incremental), snapshot(&fresh), "slots differ: {ctx}");
+                assert_eq!(
+                    snapshot(&incremental),
+                    snapshot(&fresh),
+                    "slots differ: {ctx}"
+                );
                 assert_eq!(inc.filtered_count, full.filtered_count, "{ctx}");
                 assert_eq!(inc.error_count, full.error_count, "{ctx}");
                 assert_eq!(inc.warn_count, full.warn_count, "{ctx}");
                 assert_eq!(inc.first_entry_id, full.first_entry_id, "{ctx}");
-                let ids = |r: &QueryEvalResult| r.tail_entries.iter().map(|e| e.entry.id).collect::<Vec<_>>();
+                let ids = |r: &QueryEvalResult| {
+                    r.tail_entries
+                        .iter()
+                        .map(|e| e.entry.id)
+                        .collect::<Vec<_>>()
+                };
                 assert_eq!(ids(&inc), ids(&full), "tail differs: {ctx}");
             }
-            assert!(store.entries.len() < 250, "ring buffer should have evicted entries");
+            assert!(
+                store.entries.len() < 250,
+                "ring buffer should have evicted entries"
+            );
         }
     }
 }
@@ -199,7 +211,9 @@ fn crash_summary_classifies_summarizes_and_collects() {
     let mut anr = entry(2);
     anr.level = LogLevel::Error;
     anr.tag = "ActivityManager".into();
-    anr.message = "ANR in com.demo (com.demo/.MainActivity)\nPID: 100\nReason: Input dispatching timed out".into();
+    anr.message =
+        "ANR in com.demo (com.demo/.MainActivity)\nPID: 100\nReason: Input dispatching timed out"
+            .into();
     anr.is_crash = true;
     anr.is_stacktrace = true;
     store.push_entry(anr);
@@ -317,13 +331,48 @@ fn expand_and_collapse_fold_group_slots() {
 #[test]
 fn compile_fold_rules_deduplicates_matching_entries_and_preserves_regex_case() {
     let rules = vec![
-        FoldRuleInput { id: "1".into(), kind: "tag".into(), pattern: " OkHttp ".into(), enabled: true },
-        FoldRuleInput { id: "2".into(), kind: "tag".into(), pattern: "okhttp".into(), enabled: true },
-        FoldRuleInput { id: "3".into(), kind: "message_contains".into(), pattern: "Ping".into(), enabled: true },
-        FoldRuleInput { id: "4".into(), kind: "message_contains".into(), pattern: "PING".into(), enabled: true },
-        FoldRuleInput { id: "5".into(), kind: "regex".into(), pattern: r"\d+".into(), enabled: true },
-        FoldRuleInput { id: "6".into(), kind: "regex".into(), pattern: r"\D+".into(), enabled: true },
-        FoldRuleInput { id: "7".into(), kind: "regex".into(), pattern: r"\d+".into(), enabled: true },
+        FoldRuleInput {
+            id: "1".into(),
+            kind: "tag".into(),
+            pattern: " OkHttp ".into(),
+            enabled: true,
+        },
+        FoldRuleInput {
+            id: "2".into(),
+            kind: "tag".into(),
+            pattern: "okhttp".into(),
+            enabled: true,
+        },
+        FoldRuleInput {
+            id: "3".into(),
+            kind: "message_contains".into(),
+            pattern: "Ping".into(),
+            enabled: true,
+        },
+        FoldRuleInput {
+            id: "4".into(),
+            kind: "message_contains".into(),
+            pattern: "PING".into(),
+            enabled: true,
+        },
+        FoldRuleInput {
+            id: "5".into(),
+            kind: "regex".into(),
+            pattern: r"\d+".into(),
+            enabled: true,
+        },
+        FoldRuleInput {
+            id: "6".into(),
+            kind: "regex".into(),
+            pattern: r"\D+".into(),
+            enabled: true,
+        },
+        FoldRuleInput {
+            id: "7".into(),
+            kind: "regex".into(),
+            pattern: r"\d+".into(),
+            enabled: true,
+        },
     ];
     let compiled = compile_fold_rules(&rules);
     assert_eq!(compiled.len(), 4);
@@ -379,7 +428,10 @@ fn age_filter_rebuilds_when_window_expires_and_timestamp_search_handles_disorder
 
     // 验证乱序时间戳（如混入旧 crash 缓冲区或 NTP 回拨）仍能精确定位最近邻
     let disordered = [500i128, 600, 100, 520, 700];
-    assert_eq!(find_closest_slot_index(disordered.len(), 105, |i| disordered[i]), 2);
+    assert_eq!(
+        find_closest_slot_index(disordered.len(), 105, |i| disordered[i]),
+        2
+    );
 }
 
 /// 验证暂停快照在实时环形缓冲发生全量淘汰后仍完整可读、支持重过滤与崩溃汇总，
@@ -421,7 +473,10 @@ fn pause_snapshot_survives_live_ring_eviction_and_resumes_cleanly() {
         None,
     );
     assert_eq!(paused_res.filtered_count, 8);
-    let snap = cache.paused_snapshot.clone().expect("snapshot should be captured on pause");
+    let snap = cache
+        .paused_snapshot
+        .clone()
+        .expect("snapshot should be captured on pause");
     assert_eq!(snap.entries.len(), 8);
 
     // 实时流继续写入并彻底淘汰前 8 条日志
@@ -508,7 +563,10 @@ fn pause_snapshot_anchors_age_filter_to_capture_time() {
         None,
     );
     assert_eq!(r1.filtered_count, 3);
-    assert_eq!(cache.paused_snapshot.as_ref().unwrap().captured_at_sec, paused_at);
+    assert_eq!(
+        cache.paused_snapshot.as_ref().unwrap().captured_at_sec,
+        paused_at
+    );
 
     // 墙钟推进 990 秒（远超 30s），仍在暂停态修改筛选条件，必须保留匹配快照条目
     let r2 = evaluate_pane(
@@ -626,8 +684,15 @@ fn incremental_folded_eviction_matches_full_rebuild() {
     assert_eq!(r_inc.error_count, r_full.error_count);
     assert_eq!(r_inc.warn_count, r_full.warn_count);
     assert_eq!(r_inc.first_entry_id, r_full.first_entry_id);
-    assert_eq!(inc_cache.display_slots.len(), fresh_cache.display_slots.len());
-    for (a, b) in inc_cache.display_slots.iter().zip(fresh_cache.display_slots.iter()) {
+    assert_eq!(
+        inc_cache.display_slots.len(),
+        fresh_cache.display_slots.len()
+    );
+    for (a, b) in inc_cache
+        .display_slots
+        .iter()
+        .zip(fresh_cache.display_slots.iter())
+    {
         assert_eq!(a.entry_id, b.entry_id);
         assert_eq!(a.folded_count, b.folded_count);
         assert_eq!(a.folded_label, b.folded_label);
@@ -640,9 +705,21 @@ fn incremental_folded_eviction_matches_full_rebuild() {
 #[tokio::test]
 async fn test_prune_orphan_live_streams_waits_brief_lock_and_keeps_offline() {
     let state = AppState::new();
-    let live_orphan = Arc::new(Mutex::new(StreamStore::new("dev1".into(), false, 1024 * 1024)));
-    let live_active = Arc::new(Mutex::new(StreamStore::new("dev2".into(), false, 1024 * 1024)));
-    let offline_store = Arc::new(Mutex::new(StreamStore::new("offline://1".into(), true, 1024 * 1024)));
+    let live_orphan = Arc::new(Mutex::new(StreamStore::new(
+        "dev1".into(),
+        false,
+        1024 * 1024,
+    )));
+    let live_active = Arc::new(Mutex::new(StreamStore::new(
+        "dev2".into(),
+        false,
+        1024 * 1024,
+    )));
+    let offline_store = Arc::new(Mutex::new(StreamStore::new(
+        "offline://1".into(),
+        true,
+        1024 * 1024,
+    )));
     {
         let mut s = live_orphan.lock().await;
         s.created_at = std::time::Instant::now() - Duration::from_secs(12);
@@ -672,9 +749,18 @@ async fn test_prune_orphan_live_streams_waits_brief_lock_and_keeps_offline() {
     release_task.await.unwrap();
 
     let streams = state.log_streams.streams.lock().await;
-    assert!(!streams.contains_key("live:dev1:main"), "孤儿实时流应被可靠回收");
-    assert!(streams.contains_key("live:dev2:main"), "被窗格引用的实时流应保留");
-    assert!(streams.contains_key("offline://1"), "离线流不应被按孤儿流回收");
+    assert!(
+        !streams.contains_key("live:dev1:main"),
+        "孤儿实时流应被可靠回收"
+    );
+    assert!(
+        streams.contains_key("live:dev2:main"),
+        "被窗格引用的实时流应保留"
+    );
+    assert!(
+        streams.contains_key("offline://1"),
+        "离线流不应被按孤儿流回收"
+    );
 }
 
 /// 回归测试（R1）：当窗格切向尚未就绪的目标流时，应清空旧 `stream_key` 与 `paused_snapshot`
@@ -711,11 +797,13 @@ async fn test_detach_pane_cache_on_missing_stream_releases_old_ref() {
         cache.last_scanned_id = 1;
     }
 
-    let should_prune =
-        detach_pane_cache_on_missing_stream(&state, "p1", "live:dev2:main").await;
+    let should_prune = detach_pane_cache_on_missing_stream(&state, "p1", "live:dev2:main").await;
     assert!(should_prune);
     let cache = pane_arc.lock().await;
-    assert!(cache.stream_key.is_empty(), "stream_key 应归为空串以保证后续完整重建");
+    assert!(
+        cache.stream_key.is_empty(),
+        "stream_key 应归为空串以保证后续完整重建"
+    );
     assert!(cache.paused_snapshot.is_none(), "旧暂停快照应被释放");
     assert!(cache.matched_ids.is_empty());
     assert_eq!(cache.last_scanned_id, 0);
@@ -898,8 +986,17 @@ fn test_incremental_fold_with_expanded_groups_matches_full_rebuild() {
 async fn test_prune_orphan_streams_protects_aba_and_inflight_bind() {
     let state = AppState::new();
     let key = "live:dev-aba:main".to_string();
-    let store_s1 = Arc::new(Mutex::new(StreamStore::new("dev-aba".into(), false, 1024 * 1024)));
-    state.log_streams.streams.lock().await.insert(key.clone(), Arc::clone(&store_s1));
+    let store_s1 = Arc::new(Mutex::new(StreamStore::new(
+        "dev-aba".into(),
+        false,
+        1024 * 1024,
+    )));
+    state
+        .log_streams
+        .streams
+        .lock()
+        .await
+        .insert(key.clone(), Arc::clone(&store_s1));
 
     // 1) 存在在途绑定守卫时，即便 pane_caches 尚未写入 stream_key，也不得回收该流
     {
@@ -916,8 +1013,17 @@ async fn test_prune_orphan_streams_protects_aba_and_inflight_bind() {
     assert!(!state.log_streams.streams.lock().await.contains_key(&key));
 
     // 3) 模拟 ABA：将同键换为 S2 并绑定到窗格，验证回收不会误杀 S2
-    let store_s2 = Arc::new(Mutex::new(StreamStore::new("dev-aba".into(), false, 1024 * 1024)));
-    state.log_streams.streams.lock().await.insert(key.clone(), Arc::clone(&store_s2));
+    let store_s2 = Arc::new(Mutex::new(StreamStore::new(
+        "dev-aba".into(),
+        false,
+        1024 * 1024,
+    )));
+    state
+        .log_streams
+        .streams
+        .lock()
+        .await
+        .insert(key.clone(), Arc::clone(&store_s2));
     let pane = state.get_or_create_pane_cache("p-aba").await;
     pane.lock().await.stream_key = key.clone();
     tools::prune_orphan_live_streams_with_grace(&state, Duration::ZERO).await;

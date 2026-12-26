@@ -86,6 +86,14 @@ export default defineConfig(() => ({
               name: "vendor-virtual",
               test: /[\\/]node_modules[\\/]@tanstack[\\/]/,
             },
+            {
+              name: "vendor-icons",
+              test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+            },
+            {
+              name: "app-i18n",
+              test: /[\\/]src[\\/]i18n\.ts$/,
+            },
           ],
         },
       },

@@ -78,7 +78,10 @@ pub(super) fn compile_fold_rules(rules: &[FoldRuleInput]) -> Vec<CompiledFoldRul
 /// 判断单条日志是否命中已编译的折叠规则，命中时返回首条匹配规则的展示标签。
 ///
 /// 仅对普通日志条目（`EntryType::Log`）生效，系统分隔行等非日志条目不参与折叠。
-pub(super) fn match_fold_rule<'a>(entry: &LogEntry, compiled: &'a [CompiledFoldRule]) -> Option<&'a str> {
+pub(super) fn match_fold_rule<'a>(
+    entry: &LogEntry,
+    compiled: &'a [CompiledFoldRule],
+) -> Option<&'a str> {
     if entry.entry_type != EntryType::Log {
         return None;
     }
@@ -152,7 +155,10 @@ impl EvalStoreSnapshot {
             return None;
         }
         let idx = (id - first_id) as usize;
-        self.entries.get(idx).filter(|e| e.id == id).map(Arc::as_ref)
+        self.entries
+            .get(idx)
+            .filter(|e| e.id == id)
+            .map(Arc::as_ref)
     }
 
     fn get_arc_by_id(&self, id: u64) -> Option<Arc<LogEntry>> {
@@ -256,7 +262,9 @@ impl<'a> LogSource<'a> {
         captured_at_sec: i64,
     ) -> PauseSnapshot {
         match self {
-            Self::Live(s) => s.snapshot_range(stream_key, min_entry_id, max_entry_id, captured_at_sec),
+            Self::Live(s) => {
+                s.snapshot_range(stream_key, min_entry_id, max_entry_id, captured_at_sec)
+            }
             Self::EvalSnapshot(s) => {
                 s.snapshot_range(stream_key, min_entry_id, max_entry_id, captured_at_sec)
             }
@@ -284,9 +292,21 @@ impl<'a> LogSource<'a> {
                 .map(|dt| dt.with_timezone(&chrono::Local).date_naive())
         };
         match self {
-            Self::Live(s) => s.entries.iter().rev().find_map(|e| rev_find(e.timestamp_sec)),
-            Self::Snapshot(s) => s.entries.iter().rev().find_map(|e| rev_find(e.timestamp_sec)),
-            Self::EvalSnapshot(s) => s.entries.iter().rev().find_map(|e| rev_find(e.timestamp_sec)),
+            Self::Live(s) => s
+                .entries
+                .iter()
+                .rev()
+                .find_map(|e| rev_find(e.timestamp_sec)),
+            Self::Snapshot(s) => s
+                .entries
+                .iter()
+                .rev()
+                .find_map(|e| rev_find(e.timestamp_sec)),
+            Self::EvalSnapshot(s) => s
+                .entries
+                .iter()
+                .rev()
+                .find_map(|e| rev_find(e.timestamp_sec)),
         }
     }
 
@@ -368,7 +388,13 @@ pub async fn sync_pane_query(
     expanded_fold_ids: Option<Vec<u64>>,
 ) -> Result<QueryEvalResult, String> {
     let _bind_guard = state.begin_stream_bind(&stream_key);
-    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state
+        .log_streams
+        .streams
+        .lock()
+        .await
+        .get(&stream_key)
+        .cloned();
     let Some(store_arc) = store_opt else {
         drop(_bind_guard);
         if detach_pane_cache_on_missing_stream(&state, &pane_id, &stream_key).await {
@@ -639,14 +665,13 @@ fn prepare_eval_snapshot_and_matches(
     let had_snapshot = cache.paused_snapshot.is_some();
     let active_snapshot: Option<Arc<PauseSnapshot>> = if let Some(max_id) = max_entry_id {
         let reuse = cache.paused_snapshot.as_ref().is_some_and(|s| {
-            s.stream_key == stream_key
-                && s.max_entry_id == max_id
-                && s.min_entry_id <= min_entry_id
+            s.stream_key == stream_key && s.max_entry_id == max_id && s.min_entry_id <= min_entry_id
         });
         if reuse {
             cache.paused_snapshot.clone()
         } else {
-            let snap = Arc::new(base_source.snapshot_range(&stream_key, min_entry_id, max_id, now_sec));
+            let snap =
+                Arc::new(base_source.snapshot_range(&stream_key, min_entry_id, max_id, now_sec));
             cache.paused_snapshot = Some(Arc::clone(&snap));
             Some(snap)
         }
@@ -796,9 +821,7 @@ fn prepare_eval_snapshot_and_matches(
         && let Some(front_id) = source.front_id()
     {
         let start_scan_id = cache.last_scanned_id.max(min_entry_id.saturating_sub(1));
-        let skip_count = start_scan_id
-            .saturating_add(1)
-            .saturating_sub(front_id) as usize;
+        let skip_count = start_scan_id.saturating_add(1).saturating_sub(front_id) as usize;
         source.for_each_from_skip(skip_count, |entry| {
             if let Some(max_id) = max_entry_id
                 && entry.id > max_id
@@ -917,7 +940,8 @@ fn update_display_slots(
         // 启用折叠规则（包含已展开折叠组）时：若头部淘汰未触及展开态折叠组，走 O(淘汰量 + 新增量) 增量路径；
         // 若头部淘汰触及展开态折叠组（罕见边界），安全回退全量重建以保证计数与成员槽位 100% 精确一致。
         let can_try_incremental_fold = !prep.slots_dirty && !folds_changed;
-        let front_eviction_hits_expanded = if can_try_incremental_fold && prep.front_evicted_raw > 0 {
+        let front_eviction_hits_expanded = if can_try_incremental_fold && prep.front_evicted_raw > 0
+        {
             let mut rem_check = prep.front_evicted_raw;
             let mut hits = false;
             for slot in &cache.display_slots {
@@ -1012,9 +1036,9 @@ fn update_display_slots(
                     let mut appended_to_expanded = false;
                     if let Some(last_slot) = cache.display_slots.back()
                         && last_slot.folded_label.is_none()
-                        && source
-                            .get_by_id(last_slot.entry_id)
-                            .is_some_and(|prev| match_fold_rule(prev, compiled_folds) == Some(label))
+                        && source.get_by_id(last_slot.entry_id).is_some_and(|prev| {
+                            match_fold_rule(prev, compiled_folds) == Some(label)
+                        })
                     {
                         let mut members_after = 0usize;
                         let mut idx = cache.display_slots.len();
@@ -1372,12 +1396,15 @@ fn build_eval_tail_result(
         .display_slots
         .range(tail_start_index..)
         .filter_map(|slot| {
-            source.get_by_id(slot.entry_id).cloned().map(|entry| DisplayRow {
-                entry,
-                folded_count: slot.folded_count,
-                folded_label: slot.folded_label.clone(),
-                folded_expanded: slot.folded_expanded,
-            })
+            source
+                .get_by_id(slot.entry_id)
+                .cloned()
+                .map(|entry| DisplayRow {
+                    entry,
+                    folded_count: slot.folded_count,
+                    folded_label: slot.folded_label.clone(),
+                    folded_expanded: slot.folded_expanded,
+                })
         })
         .collect();
 
@@ -1494,7 +1521,13 @@ pub async fn get_pane_slice(
         return Ok(out);
     }
 
-    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state
+        .log_streams
+        .streams
+        .lock()
+        .await
+        .get(&stream_key)
+        .cloned();
     let Some(store_arc) = store_opt else {
         return Ok(Vec::new());
     };
@@ -1524,7 +1557,13 @@ pub async fn find_index_by_timestamp(
     target_sec: i64,
     target_nanos: u32,
 ) -> Result<Option<usize>, String> {
-    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state
+        .log_streams
+        .streams
+        .lock()
+        .await
+        .get(&stream_key)
+        .cloned();
     let Some(store_arc) = store_opt else {
         return Ok(None);
     };
@@ -1656,7 +1695,13 @@ pub async fn get_latest_entry_id(
     state: tauri::State<'_, AppState>,
     stream_key: String,
 ) -> Result<u64, String> {
-    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state
+        .log_streams
+        .streams
+        .lock()
+        .await
+        .get(&stream_key)
+        .cloned();
     if let Some(store_arc) = store_opt {
         let store = store_arc.lock().await;
         return Ok(store.next_id.saturating_sub(1));
@@ -1679,7 +1724,13 @@ pub async fn find_in_pane(
     if pattern.is_empty() {
         return Ok(Vec::new());
     }
-    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state
+        .log_streams
+        .streams
+        .lock()
+        .await
+        .get(&stream_key)
+        .cloned();
     let Some(store_arc) = store_opt else {
         return Ok(Vec::new());
     };
@@ -1774,7 +1825,13 @@ pub async fn get_autocomplete_suggestions(
     state: tauri::State<'_, AppState>,
     stream_key: String,
 ) -> Result<AutocompleteSuggestions, String> {
-    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state
+        .log_streams
+        .streams
+        .lock()
+        .await
+        .get(&stream_key)
+        .cloned();
     let Some(store_arc) = store_opt else {
         return Ok(AutocompleteSuggestions {
             tags: Vec::new(),
@@ -2055,7 +2112,9 @@ fn build_marker_ticks(slots: &VecDeque<DisplaySlot>, max_buckets: usize) -> Vec<
 }
 
 /// 从已筛选的 `(filtered_index, Arc<LogEntry>)` 崩溃候选列表汇总并去重合并为 [`CrashSummaryItem`]。
-fn build_crash_summaries(candidates: impl IntoIterator<Item = (usize, Arc<LogEntry>)>) -> Vec<CrashSummaryItem> {
+fn build_crash_summaries(
+    candidates: impl IntoIterator<Item = (usize, Arc<LogEntry>)>,
+) -> Vec<CrashSummaryItem> {
     let mut out: Vec<CrashSummaryItem> = Vec::new();
     for (idx, entry) in candidates {
         let kind = crate::parser::detect_crash_kind(&entry.tag, entry.level, &entry.message)
@@ -2085,23 +2144,30 @@ fn build_crash_summaries(candidates: impl IntoIterator<Item = (usize, Arc<LogEnt
 /// 遍历窗格当前的 `display_slots`，汇总所有未折叠的崩溃/ANR 条目及其在窗格中的跳转索引，
 /// 并对短时间窗口内拆分为多条日志的 Native Crash 与 ANR 事件执行去重合并。
 #[cfg(test)]
-pub(super) fn collect_pane_crashes(cache: &PaneCache, store: &StreamStore) -> Vec<CrashSummaryItem> {
+pub(super) fn collect_pane_crashes(
+    cache: &PaneCache,
+    store: &StreamStore,
+) -> Vec<CrashSummaryItem> {
     let source = match cache.paused_snapshot.as_deref() {
         Some(s) => LogSource::Snapshot(s),
         None => LogSource::Live(store),
     };
-    let candidates = cache.display_slots.iter().enumerate().filter_map(|(idx, slot)| {
-        // 折叠组汇总行不作为独立崩溃条目上报，保持与上方统计计数口径一致
-        if slot.folded_label.is_some() || slot.level_flags & SLOT_FLAG_CRASH == 0 {
-            return None;
-        }
-        let entry = source.get_arc_by_id(slot.entry_id)?;
-        if entry.entry_type == EntryType::Log && entry.is_crash {
-            Some((idx, entry))
-        } else {
-            None
-        }
-    });
+    let candidates = cache
+        .display_slots
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, slot)| {
+            // 折叠组汇总行不作为独立崩溃条目上报，保持与上方统计计数口径一致
+            if slot.folded_label.is_some() || slot.level_flags & SLOT_FLAG_CRASH == 0 {
+                return None;
+            }
+            let entry = source.get_arc_by_id(slot.entry_id)?;
+            if entry.entry_type == EntryType::Log && entry.is_crash {
+                Some((idx, entry))
+            } else {
+                None
+            }
+        });
     build_crash_summaries(candidates)
 }
 
@@ -2142,7 +2208,13 @@ pub async fn get_pane_crashes(
     pane_id: String,
     stream_key: String,
 ) -> Result<Vec<CrashSummaryItem>, String> {
-    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state
+        .log_streams
+        .streams
+        .lock()
+        .await
+        .get(&stream_key)
+        .cloned();
     let Some(store_arc) = store_opt else {
         return Ok(Vec::new());
     };
@@ -2339,7 +2411,11 @@ mod tests {
         assert_eq!(crashes[0].kind, "anr");
         assert_eq!(crashes[0].package_name, "com.demo");
         assert!(crashes[0].summary.starts_with("ANR in com.demo"));
-        assert!(crashes[0].message.contains("Application is not responding:"));
+        assert!(
+            crashes[0]
+                .message
+                .contains("Application is not responding:")
+        );
         assert!(crashes[0].message.contains("ANR in com.demo"));
     }
 

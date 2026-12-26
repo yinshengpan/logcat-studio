@@ -591,7 +591,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       if (expanded) visit(rootPath, 1);
     }
     return out;
-  }, [childrenByPath, expandedPaths, loadingPaths, errorByPath, pinnedRoots, filterText, t.explorerEmptyDir, t.explorerLoadingNode]);
+  }, [childrenByPath, expandedPaths, loadingPaths, errorByPath, pinnedRoots, filterText, t]);
 
   const refreshTarget = useMemo(() => {
     if (!selectedPath || selectedPath === "/") return "/";
@@ -630,7 +630,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     if (!serial || pickingDialogRef.current) return;
     const epoch = serialEpochRef.current;
     pickingDialogRef.current = true;
-    let dst: string | null = null;
+    let dst: string | null;
     try {
       dst = await saveDialog({
         title: t.explorerDownloadTip,
@@ -710,7 +710,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
     if (!serial || pickingDialogRef.current) return;
     const epoch = serialEpochRef.current;
     pickingDialogRef.current = true;
-    let picked: string | string[] | null = null;
+    let picked: string | string[] | null;
     try {
       picked = await openDialog({
         multiple: true,

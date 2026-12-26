@@ -23,7 +23,13 @@ pub async fn export_pane_logs(
     format: String,
     device: Option<DeviceInfo>,
 ) -> Result<usize, String> {
-    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state
+        .log_streams
+        .streams
+        .lock()
+        .await
+        .get(&stream_key)
+        .cloned();
     let Some(store_arc) = store_opt else {
         return Err("Stream not active".to_string());
     };
@@ -50,10 +56,14 @@ pub async fn export_pane_logs(
 
     // 持锁期间仅收集零拷贝 `Arc<LogEntry>` 引用并立即放锁，避免大缓冲导出时阻塞日志写入
     let entries: Vec<Arc<LogEntry>> = if let Some(snap) = snapshot {
-        ids.iter().filter_map(|id| snap.get_arc_by_id(*id)).collect()
+        ids.iter()
+            .filter_map(|id| snap.get_arc_by_id(*id))
+            .collect()
     } else {
         let store = store_arc.lock().await;
-        ids.iter().filter_map(|id| store.get_arc_by_id(*id)).collect()
+        ids.iter()
+            .filter_map(|id| store.get_arc_by_id(*id))
+            .collect()
     };
     let clean_path = file_path.trim();
     if clean_path.is_empty() || clean_path.starts_with('-') {
@@ -63,7 +73,12 @@ pub async fn export_pane_logs(
     let ext_ok = path
         .extension()
         .and_then(|s| s.to_str())
-        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "logcat" | "json" | "txt" | "log"));
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "logcat" | "json" | "txt" | "log"
+            )
+        });
     if !ext_ok {
         return Err("Only .logcat, .json, .txt, or .log export paths are allowed".to_string());
     }
@@ -206,7 +221,12 @@ pub async fn import_logcat_file(
         )?;
         streams.insert(serial.clone(), Arc::new(Mutex::new(store)));
     }
-    state.log_streams.offline_devices.lock().await.push(dev.clone());
+    state
+        .log_streams
+        .offline_devices
+        .lock()
+        .await
+        .push(dev.clone());
 
     let devs = list_connected_devices_inner(&state).await;
     let _ = app.emit("devices-changed", &devs);
@@ -276,8 +296,8 @@ pub async fn read_text_file(file_path: String) -> Result<String, String> {
         let content =
             String::from_utf8(bytes).map_err(|e| format!("Invalid UTF-8 config file: {e}"))?;
         let clean = content.trim_start_matches('\u{feff}');
-        let _: serde_json::Value = serde_json::from_str(clean)
-            .map_err(|e| format!("Invalid JSON config file: {e}"))?;
+        let _: serde_json::Value =
+            serde_json::from_str(clean).map_err(|e| format!("Invalid JSON config file: {e}"))?;
         Ok(clean.to_string())
     })
     .await

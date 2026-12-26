@@ -301,7 +301,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
         chunkTimerRef.current = null;
       }
     };
-  }, [streamKey, entry?.id, chunkGroupKey, chunkHeader]);
+  }, [streamKey, entry, chunkGroupKey, chunkHeader]);
 
   const activeChunkInfo =
     entry &&
@@ -332,7 +332,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
 
   const singleJsonPayload = useMemo(
     () => (entry && !chunkHeader ? extractFirstJsonPayload(entry.message) : null),
-    [entry?.id, entry?.message, chunkHeader]
+    [entry, chunkHeader]
   );
 
   const hasMergedView = activeChunkInfo?.status === "assembled";

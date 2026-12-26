@@ -93,7 +93,7 @@ export function useDeviceEvents({
     return () => {
       cancelled = true;
     };
-  }, [adbPath]);
+  }, [adbPath, showAppToast, tRef]);
 
   /** 重新探测本机 scrcpy（带单飞保护与 1.5s 节流，避免窗口频繁切回时重复拉起探测子进程） */
   const refreshScrcpy = useCallback(async (force = false) => {

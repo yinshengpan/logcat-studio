@@ -77,7 +77,12 @@ fn known_scrcpy_dirs() -> Vec<PathBuf> {
             dirs.push(p.join("scoop").join("shims"));
         }
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            dirs.push(PathBuf::from(local).join("Microsoft").join("WinGet").join("Links"));
+            dirs.push(
+                PathBuf::from(local)
+                    .join("Microsoft")
+                    .join("WinGet")
+                    .join("Links"),
+            );
         }
         if let Ok(pf) = std::env::var("ProgramFiles") {
             let p = PathBuf::from(pf);
@@ -164,7 +169,11 @@ pub(super) fn parse_scrcpy_version(out: &str) -> Option<String> {
         let Some(rest) = line.strip_prefix("scrcpy") else {
             continue;
         };
-        let Some(token) = rest.split_whitespace().next().map(|t| t.trim_start_matches('v')) else {
+        let Some(token) = rest
+            .split_whitespace()
+            .next()
+            .map(|t| t.trim_start_matches('v'))
+        else {
             continue;
         };
         if token.chars().next().is_some_and(|c| c.is_ascii_digit()) {
@@ -272,7 +281,11 @@ async fn probe_scrcpy_version(path: &std::path::Path) -> Option<String> {
 
 /// 提取输出文本中最有价值的几行错误摘要（优先 `ERROR` 行，否则取末尾几行）。
 fn summarize_scrcpy_output(raw: &str) -> String {
-    let lines: Vec<&str> = raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let lines: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
     let errors: Vec<&str> = lines
         .iter()
         .copied()
@@ -691,7 +704,9 @@ pub async fn launch_scrcpy(
     });
 
     let title = format_window_title(&serial, device_label.as_deref());
-    let can_no_audio = version.as_deref().is_some_and(|v| version_at_least(v, (2, 0)));
+    let can_no_audio = version
+        .as_deref()
+        .is_some_and(|v| version_at_least(v, (2, 0)));
     let mut opts = ScrcpyLaunchOptions {
         use_uhid: should_use_uhid(version.as_deref(), sdk, &serial),
         no_audio: false,
@@ -815,7 +830,9 @@ mod tests {
     #[test]
     fn parses_version_with_leading_noise() {
         assert_eq!(
-            parse_scrcpy_version("scrcpy 3.1 <https://github.com/Genymobile/scrcpy>\n\nDependencies:"),
+            parse_scrcpy_version(
+                "scrcpy 3.1 <https://github.com/Genymobile/scrcpy>\n\nDependencies:"
+            ),
             Some("3.1".to_string())
         );
         assert_eq!(
@@ -873,13 +890,19 @@ mod tests {
         assert!(full.contains(&"--keyboard=uhid".to_string()));
         assert!(full.contains(&"--no-audio".to_string()));
         assert!(full.windows(2).any(|w| w == ["-m", "1920"]));
-        assert!(!full.iter().any(|a| a.contains("clipboard") || a == "--no-control"));
+        assert!(
+            !full
+                .iter()
+                .any(|a| a.contains("clipboard") || a == "--no-control")
+        );
     }
 
     /// 测试意图：能识别 `/dev/uhid` 与 UHID 运行期静默失效文案，同时不误判普通日志。
     #[test]
     fn detects_uhid_runtime_failure() {
-        assert!(has_uhid_runtime_failure("ERROR: Could not open /dev/uhid: Permission denied"));
+        assert!(has_uhid_runtime_failure(
+            "ERROR: Could not open /dev/uhid: Permission denied"
+        ));
         assert!(has_uhid_runtime_failure("WARN: UHID keyboard disabled"));
         assert!(!has_uhid_runtime_failure("INFO: UHID keyboard initialized"));
         assert!(!has_uhid_runtime_failure("INFO: Texture: 1080x2400"));
@@ -893,11 +916,19 @@ mod tests {
             no_audio: false,
             max_size: None,
         };
-        assert!(is_non_retryable_scrcpy_error("ERROR: Could not find any ADB device"));
+        assert!(is_non_retryable_scrcpy_error(
+            "ERROR: Could not find any ADB device"
+        ));
         assert!(is_non_retryable_scrcpy_error("adb: device not found"));
         assert!(is_non_retryable_scrcpy_error("scrcpy launch cancelled"));
-        assert_eq!(next_fallback_attempt(base, true, "adb: device offline"), None);
-        assert_eq!(next_fallback_attempt(base, true, "scrcpy launch cancelled"), None);
+        assert_eq!(
+            next_fallback_attempt(base, true, "adb: device offline"),
+            None
+        );
+        assert_eq!(
+            next_fallback_attempt(base, true, "scrcpy launch cancelled"),
+            None
+        );
         // 含 "not found" 但属于设备端 UHID/编码器缺失的错误，仍应触发降级而非被误杀
         assert_eq!(
             next_fallback_attempt(base, true, "ERROR: /dev/uhid: File not found"),
@@ -948,7 +979,10 @@ mod tests {
             }
         );
         // 全部兜底已用尽
-        assert_eq!(next_fallback_attempt(after_uhid, true, "ERROR: unknown"), None);
+        assert_eq!(
+            next_fallback_attempt(after_uhid, true, "ERROR: unknown"),
+            None
+        );
     }
 
     /// 测试意图：窗口标题会清洗控制字符、限制长度，标签为空时回退至序列号。
@@ -962,14 +996,20 @@ mod tests {
             format_window_title("abc-123", Some("  \n\t  ")),
             "Logcat Studio · abc-123"
         );
-        assert_eq!(format_window_title("abc-123", None), "Logcat Studio · abc-123");
+        assert_eq!(
+            format_window_title("abc-123", None),
+            "Logcat Studio · abc-123"
+        );
         assert_eq!(
             format_window_title("abc-123", Some("Pix\x00el\n9")),
             "Logcat Studio · Pixel9"
         );
         let long = "a".repeat(100);
         let formatted = format_window_title("abc-123", Some(&long));
-        assert_eq!(formatted.chars().count(), "Logcat Studio · ".chars().count() + 64);
+        assert_eq!(
+            formatted.chars().count(),
+            "Logcat Studio · ".chars().count() + 64
+        );
     }
 
     /// 测试意图：错误摘要优先保留 `ERROR` 行，缺失时回退末尾几行。

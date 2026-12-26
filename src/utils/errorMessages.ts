@@ -43,6 +43,10 @@ export function formatBackendError(err: unknown, t: I18nMessages): string {
         return t.errRunAsDirPullUnsupported;
       case "RUN_AS_SHELL_T_UNSUPPORTED":
         return t.errRunAsShellTUnsupported;
+      case "XLOG_VAULT_KEYCHAIN_UNAVAILABLE":
+        return t.errXlogVaultKeychainUnavailable(detail);
+      case "XLOG_VAULT_DECRYPT_FAILED":
+        return t.errXlogVaultDecryptFailed;
       case "SCREEN_RECORD_EMPTY":
         return withOutput(t.errScreenRecordEmpty);
       case "SCREEN_RECORD_FINALIZE_TIMEOUT":

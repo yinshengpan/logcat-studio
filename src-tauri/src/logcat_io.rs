@@ -2,7 +2,7 @@
 
 use crate::models::{DeviceInfo, EntryType, LogEntry, LogLevel};
 use crate::parser::{
-    detect_crash_and_stack, local_naive_to_timestamp, parse_epoch_header, LogcatStreamAssembler,
+    LogcatStreamAssembler, detect_crash_and_stack, local_naive_to_timestamp, parse_epoch_header,
 };
 use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime};
 use regex::Regex;
@@ -212,7 +212,8 @@ const MAX_IMPORT_FILE_BYTES: u64 = 256 * 1024 * 1024;
 /// 参数 `path` 为输出路径，`entries` 为待导出条目切片；返回导出的总行数（含进程启停和系统提示行）。
 pub fn export_plain_text(path: &Path, entries: &[&LogEntry]) -> Result<usize, String> {
     use std::io::{BufWriter, Write};
-    let file = std::fs::File::create(path).map_err(|e| format!("Failed to create text file: {e}"))?;
+    let file =
+        std::fs::File::create(path).map_err(|e| format!("Failed to create text file: {e}"))?;
     let mut writer = BufWriter::with_capacity(64 * 1024, file);
     for e in entries {
         let ts = format_epoch_local(e.timestamp_sec, e.timestamp_nanos);
@@ -259,7 +260,9 @@ pub(crate) fn read_regular_file_bounded(
 ) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|e| format!("Failed to open file: {e}"))?;
-    let meta = file.metadata().map_err(|e| format!("Failed to stat file: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Failed to stat file: {e}"))?;
     if !meta.is_file() {
         return Err("Target path is not a regular file".to_string());
     }
@@ -284,7 +287,9 @@ const OFFLINE_TRUNCATED_SUFFIX: &str = "\n... [truncated]";
 /// 从磁盘读取并自动识别 `.logcat` JSON 或常见纯文本日志格式（`.txt`/`.log`）。
 ///
 /// 非 JSON 纯文本采用 `BufReader` 逐行流式解析，避免 256 MB 大文件同时持有原始字节与完整字符串副本导致 3~4x 峰值内存。
-pub fn import_logcat_auto(path: &Path) -> Result<(Option<LogcatFileMetadata>, Vec<LogEntry>), String> {
+pub fn import_logcat_auto(
+    path: &Path,
+) -> Result<(Option<LogcatFileMetadata>, Vec<LogEntry>), String> {
     use std::io::{BufReader, Read, Seek, SeekFrom};
     let ext = path
         .extension()
@@ -296,7 +301,9 @@ pub fn import_logcat_auto(path: &Path) -> Result<(Option<LogcatFileMetadata>, Ve
     }
 
     let mut file = std::fs::File::open(path).map_err(|e| format!("Failed to open file: {e}"))?;
-    let meta = file.metadata().map_err(|e| format!("Failed to stat file: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Failed to stat file: {e}"))?;
     if !meta.is_file() {
         return Err("Target path is not a regular file".to_string());
     }
@@ -309,7 +316,9 @@ pub fn import_logcat_auto(path: &Path) -> Result<(Option<LogcatFileMetadata>, Ve
     let n = file
         .read(&mut head)
         .map_err(|e| format!("Failed to read file header: {e}"))?;
-    let head_slice = head[..n].strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&head[..n]);
+    let head_slice = head[..n]
+        .strip_prefix(&[0xEF, 0xBB, 0xBF])
+        .unwrap_or(&head[..n]);
     let looks_like_json = head_slice
         .iter()
         .copied()
@@ -326,12 +335,18 @@ pub fn import_logcat_auto(path: &Path) -> Result<(Option<LogcatFileMetadata>, Ve
         if let Ok(parsed) = parse_logcat_json_str(trimmed) {
             return Ok(parsed);
         }
-        return Ok((None, parse_plain_text_logcat(raw.trim_start_matches('\u{feff}'))));
+        return Ok((
+            None,
+            parse_plain_text_logcat(raw.trim_start_matches('\u{feff}')),
+        ));
     }
 
     file.seek(SeekFrom::Start(0))
         .map_err(|e| format!("Failed to rewind file: {e}"))?;
-    let reader = BufReader::with_capacity(64 * 1024, file.take(MAX_IMPORT_FILE_BYTES.saturating_add(1)));
+    let reader = BufReader::with_capacity(
+        64 * 1024,
+        file.take(MAX_IMPORT_FILE_BYTES.saturating_add(1)),
+    );
     let entries = parse_plain_text_logcat_reader(reader, MAX_IMPORT_FILE_BYTES)?;
     Ok((None, entries))
 }
@@ -553,7 +568,8 @@ fn parse_local_datetime(year_opt: Option<&str>, mm_dd: &str, hms_frac: &str) -> 
 /// 解析多种常见纯文本 Android Logcat 日志（兼容 `long`、`threadtime`、`time`、`brief`、Mars Xlog 及本工具导出 `.txt`）。
 /// 无法识别头行的连续文本会自动有界拼接为上一条日志的多行正文，保持异常堆栈完整性。
 pub fn parse_plain_text_logcat(raw: &str) -> Vec<LogEntry> {
-    parse_plain_text_logcat_reader(std::io::Cursor::new(raw.as_bytes()), u64::MAX).unwrap_or_default()
+    parse_plain_text_logcat_reader(std::io::Cursor::new(raw.as_bytes()), u64::MAX)
+        .unwrap_or_default()
 }
 
 /// 基于 `BufRead` 的流式纯文本日志解析实现，避免导入大文件时整文件驻留内存。
@@ -581,8 +597,8 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
         }
         let mut saw_any = false;
         let mut truncated = false;
-        let cap_limit = MAX_OFFLINE_ENTRY_MESSAGE_BYTES
-            .saturating_sub(OFFLINE_TRUNCATED_SUFFIX.len());
+        let cap_limit =
+            MAX_OFFLINE_ENTRY_MESSAGE_BYTES.saturating_sub(OFFLINE_TRUNCATED_SUFFIX.len());
         loop {
             let available = reader
                 .fill_buf()
@@ -591,11 +607,11 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
                 break;
             }
             saw_any = true;
-            let (found_nl, consume_len, content_len) = match available.iter().position(|&b| b == b'\n')
-            {
-                Some(pos) => (true, pos + 1, pos),
-                None => (false, available.len(), available.len()),
-            };
+            let (found_nl, consume_len, content_len) =
+                match available.iter().position(|&b| b == b'\n') {
+                    Some(pos) => (true, pos + 1, pos),
+                    None => (false, available.len(), available.len()),
+                };
             *total_read = total_read.saturating_add(consume_len as u64);
             if *total_read > max_bytes {
                 return Err("Log file is too large (> 256 MB)".to_string());
@@ -645,7 +661,12 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
     };
 
     while probe_lines.len() < 40 {
-        match read_next_line(&mut reader, &mut line_buf, &mut total_read, &mut is_first_line)? {
+        match read_next_line(
+            &mut reader,
+            &mut line_buf,
+            &mut total_read,
+            &mut is_first_line,
+        )? {
             Some(line) => probe_lines.push(line),
             None => break,
         }
@@ -661,9 +682,12 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
                 entries.push(e);
             }
         }
-        while let Some(line) =
-            read_next_line(&mut reader, &mut line_buf, &mut total_read, &mut is_first_line)?
-        {
+        while let Some(line) = read_next_line(
+            &mut reader,
+            &mut line_buf,
+            &mut total_read,
+            &mut is_first_line,
+        )? {
             if let Some(mut e) = asm.push_line(&line) {
                 e.id = (entries.len() + 1) as u64;
                 entries.push(e);
@@ -685,47 +709,49 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
         e.line_count = e.message.lines().count().max(1);
     };
 
-    let push_parsed = |entries: &mut Vec<LogEntry>,
-                       fallback_lines: &mut Vec<String>,
-                       mut entry: LogEntry| {
-        // 若文件开头存在未被头行规则匹配的备注/Banner 行，在首个正式头行到达前保留为 INFO 条目，避免静默丢弃
-        if entries.is_empty() && !fallback_lines.is_empty() {
-            for line in fallback_lines.drain(..) {
-                let mut fb = LogEntry {
-                    id: (entries.len() + 1) as u64,
-                    entry_type: EntryType::Log,
-                    timestamp_sec: 0,
-                    timestamp_nanos: 0,
-                    pid: 0,
-                    tid: 0,
-                    uid: None,
-                    level: LogLevel::Info,
-                    tag: String::new(),
-                    package_name: String::new(),
-                    process_name: String::new(),
-                    message: line,
-                    is_crash: false,
-                    is_stacktrace: false,
-                    line_count: 1,
-                    buffer: String::new(),
-                };
-                finalize(&mut fb);
-                entries.push(fb);
+    let push_parsed =
+        |entries: &mut Vec<LogEntry>, fallback_lines: &mut Vec<String>, mut entry: LogEntry| {
+            // 若文件开头存在未被头行规则匹配的备注/Banner 行，在首个正式头行到达前保留为 INFO 条目，避免静默丢弃
+            if entries.is_empty() && !fallback_lines.is_empty() {
+                for line in fallback_lines.drain(..) {
+                    let mut fb = LogEntry {
+                        id: (entries.len() + 1) as u64,
+                        entry_type: EntryType::Log,
+                        timestamp_sec: 0,
+                        timestamp_nanos: 0,
+                        pid: 0,
+                        tid: 0,
+                        uid: None,
+                        level: LogLevel::Info,
+                        tag: String::new(),
+                        package_name: String::new(),
+                        process_name: String::new(),
+                        message: line,
+                        is_crash: false,
+                        is_stacktrace: false,
+                        line_count: 1,
+                        buffer: String::new(),
+                    };
+                    finalize(&mut fb);
+                    entries.push(fb);
+                }
             }
-        }
-        if let Some(prev) = entries.last_mut() {
-            finalize(prev);
-        }
-        entry.id = (entries.len() + 1) as u64;
-        entries.push(entry);
-    };
+            if let Some(prev) = entries.last_mut() {
+                finalize(prev);
+            }
+            entry.id = (entries.len() + 1) as u64;
+            entries.push(entry);
+        };
 
     let mut process_line = |line: &str| {
         if line.starts_with("--------- beginning of ") || line.starts_with("--------- switch to ") {
             return;
         }
 
-        if let Some(c) = STUDIO_TXT_RE.captures(line).or_else(|| STUDIO_TXT_SINGLE_RE.captures(line)) {
+        if let Some(c) = STUDIO_TXT_RE
+            .captures(line)
+            .or_else(|| STUDIO_TXT_SINGLE_RE.captures(line))
+        {
             let date = &c[1];
             let (year, mm_dd) = date.split_once('-').unwrap_or((date, ""));
             let (ts, nanos) = parse_local_datetime(Some(year), mm_dd, &c[2]).unwrap_or((0, 0));
@@ -756,7 +782,8 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
         }
 
         if let Some(c) = THREADTIME_RE.captures(line) {
-            let (ts, nanos) = parse_local_datetime(c.get(1).map(|m| m.as_str()), &c[2], &c[3]).unwrap_or((0, 0));
+            let (ts, nanos) =
+                parse_local_datetime(c.get(1).map(|m| m.as_str()), &c[2], &c[3]).unwrap_or((0, 0));
             push_parsed(
                 &mut entries,
                 &mut fallback_lines,
@@ -783,7 +810,8 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
         }
 
         if let Some(c) = TIME_RE.captures(line) {
-            let (ts, nanos) = parse_local_datetime(c.get(1).map(|m| m.as_str()), &c[2], &c[3]).unwrap_or((0, 0));
+            let (ts, nanos) =
+                parse_local_datetime(c.get(1).map(|m| m.as_str()), &c[2], &c[3]).unwrap_or((0, 0));
             let pid: u32 = c[6].parse().unwrap_or(0);
             push_parsed(
                 &mut entries,
@@ -880,9 +908,12 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
         process_line(line);
     }
     drop(probe_lines);
-    while let Some(line) =
-        read_next_line(&mut reader, &mut line_buf, &mut total_read, &mut is_first_line)?
-    {
+    while let Some(line) = read_next_line(
+        &mut reader,
+        &mut line_buf,
+        &mut total_read,
+        &mut is_first_line,
+    )? {
         process_line(&line);
     }
 
@@ -932,10 +963,7 @@ fn parse_logcat_json_str(raw: &str) -> Result<(Option<LogcatFileMetadata>, Vec<L
             .application_id
             .or(item.header.package_name)
             .unwrap_or_default();
-        let proc_name = item
-            .header
-            .process_name
-            .unwrap_or_else(|| pkg.clone());
+        let proc_name = item.header.process_name.unwrap_or_else(|| pkg.clone());
         // 重新检测崩溃与堆栈特征，确保导入离线文件后崩溃抽屉和标记刻度同样可用
         let (is_crash, is_stacktrace) =
             detect_crash_and_stack(&item.header.tag, level, &item.message);
@@ -965,7 +993,9 @@ fn parse_logcat_json_str(raw: &str) -> Result<(Option<LogcatFileMetadata>, Vec<L
 /// 从磁盘读取并解析 `.logcat` JSON 文件，还原可选的元数据与 `LogEntry` 列表。
 /// 参数 `path` 为 `.logcat` 文件路径；返回 `(metadata, entries)` 元组。
 /// 注意点：导入时会重新执行崩溃与堆栈识别，并优先读取 `application_id` 再回退到 `package_name`。
-pub fn import_logcat_json(path: &Path) -> Result<(Option<LogcatFileMetadata>, Vec<LogEntry>), String> {
+pub fn import_logcat_json(
+    path: &Path,
+) -> Result<(Option<LogcatFileMetadata>, Vec<LogEntry>), String> {
     let bytes = read_regular_file_bounded(
         path,
         MAX_IMPORT_FILE_BYTES,
@@ -1014,7 +1044,14 @@ mod tests {
             line_count: 2,
             buffer: String::new(),
         };
-        let written = export_logcat_json(&path, None, "package:eu", vec!["com.acme.eu".into()], &[&entry]).unwrap();
+        let written = export_logcat_json(
+            &path,
+            None,
+            "package:eu",
+            vec!["com.acme.eu".into()],
+            &[&entry],
+        )
+        .unwrap();
         assert_eq!(written, 1);
         let (meta, entries) = import_logcat_json(&path).unwrap();
         assert_eq!(entries.len(), 1);
@@ -1061,7 +1098,8 @@ mod tests {
         assert_eq!(e5[0].pid, 55);
         assert_eq!(e5[0].tid, 66);
 
-        let mx = "[I][2026-12-19 +8.0 12:00:00.123][1234, 5678*][NetTag][Net.cc, send, 42][request ok\n";
+        let mx =
+            "[I][2026-12-19 +8.0 12:00:00.123][1234, 5678*][NetTag][Net.cc, send, 42][request ok\n";
         let e6 = parse_plain_text_logcat(mx);
         assert_eq!(e6.len(), 1);
         assert_eq!(e6[0].level, LogLevel::Info);

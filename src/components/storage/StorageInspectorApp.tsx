@@ -801,7 +801,10 @@ export const StorageInspectorApp: React.FC = () => {
   const tableJsonSlices = useMemo(() => computeResultJsonSlices(tableResult), [tableResult]);
   const sqlJsonSlices = useMemo(() => computeResultJsonSlices(sqlResult), [sqlResult]);
 
-  const effectiveKvEntries = kvDraftEntries ?? kvContent?.entries ?? [];
+  const effectiveKvEntries = useMemo(
+    () => kvDraftEntries ?? kvContent?.entries ?? [],
+    [kvDraftEntries, kvContent?.entries]
+  );
 
   const kvPendingChangeCount = useMemo(() => {
     if (!kvDraftEntries || !kvContent) return 0;

@@ -174,22 +174,13 @@ pub enum Predicate {
         mode: MatchMode,
     },
     /// 日志级别过滤（默认 `>= level`，带 `=` 时为精确等于）
-    Level {
-        level: LogLevel,
-        exact: bool,
-    },
+    Level { level: LogLevel, exact: bool },
     /// 最近 N 秒时间窗口过滤（`age:30s`）
-    Age {
-        max_age_secs: i64,
-    },
+    Age { max_age_secs: i64 },
     /// 时间下界过滤（`from:HH:MM:SS[.mmm]` / `from:YYYY-MM-DD_HH:MM:SS[.mmm]` / Unix 秒）
-    FromTime {
-        bound: TimeBound,
-    },
+    FromTime { bound: TimeBound },
     /// 时间上界过滤（`to:HH:MM:SS[.mmm]` / `to:YYYY-MM-DD_HH:MM:SS[.mmm]` / Unix 秒）
-    ToTime {
-        bound: TimeBound,
-    },
+    ToTime { bound: TimeBound },
     /// 语义特征快捷过滤（`is:crash` 等）
     Is(IsKind),
     /// 精确匹配进程 PID
@@ -260,7 +251,10 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
             continue;
         }
         if tokens.len() >= MAX_QUERY_TOKENS {
-            return Err(format!("Query has too many tokens (> {})", MAX_QUERY_TOKENS));
+            return Err(format!(
+                "Query has too many tokens (> {})",
+                MAX_QUERY_TOKENS
+            ));
         }
         match chars[i] {
             '(' => {
@@ -408,7 +402,8 @@ fn read_term(chars: &[char], start: usize) -> Result<(Token, usize), String> {
         ));
     }
 
-    if i < chars.len() && chars[i] == '/'
+    if i < chars.len()
+        && chars[i] == '/'
         && let Some((val, next_i)) = read_regex_literal(chars, i)
     {
         return Ok((
@@ -429,7 +424,14 @@ fn read_term(chars: &[char], start: usize) -> Result<(Token, usize), String> {
     let mut found_colon = None;
     while probe < chars.len() {
         let c = chars[probe];
-        if c.is_whitespace() || c == '(' || c == ')' || c == '&' || c == '|' || c == '"' || c == '\'' {
+        if c.is_whitespace()
+            || c == '('
+            || c == ')'
+            || c == '&'
+            || c == '|'
+            || c == '"'
+            || c == '\''
+        {
             break;
         }
         if c == ':' {
@@ -664,7 +666,7 @@ impl Parser {
                     _ => {
                         return Err(format!(
                             "Unknown qualifier 'is:{value}' (expected crash, stacktrace, firebase)"
-                        ))
+                        ));
                     }
                 };
                 Predicate::Is(kind)
@@ -722,7 +724,9 @@ fn parse_time_bound(raw: &str) -> Result<TimeBound, String> {
     let normalized = t.replace(['T', '_'], " ");
     let without_frac = strip_optional_fractional_secs(&normalized);
     if let Ok(ndt) = NaiveDateTime::parse_from_str(without_frac, "%Y-%m-%d %H:%M:%S") {
-        return Ok(TimeBound::Absolute(crate::parser::local_naive_to_timestamp(ndt)));
+        return Ok(TimeBound::Absolute(
+            crate::parser::local_naive_to_timestamp(ndt),
+        ));
     }
     if let Ok(nt) = NaiveTime::parse_from_str(without_frac, "%H:%M:%S") {
         return Ok(TimeBound::TimeOfDay(nt));
@@ -737,11 +741,15 @@ fn parse_age_secs(raw: &str) -> Result<i64, String> {
     let trimmed = raw.trim();
     let mut chars = trimmed.chars();
     let Some(unit) = chars.next_back() else {
-        return Err(format!("Invalid age '{raw}' (expected e.g. 30s, 5m, 2h, 1d)"));
+        return Err(format!(
+            "Invalid age '{raw}' (expected e.g. 30s, 5m, 2h, 1d)"
+        ));
     };
     let num_str = chars.as_str();
     if num_str.is_empty() {
-        return Err(format!("Invalid age '{raw}' (expected e.g. 30s, 5m, 2h, 1d)"));
+        return Err(format!(
+            "Invalid age '{raw}' (expected e.g. 30s, 5m, 2h, 1d)"
+        ));
     }
     let num: i64 = num_str
         .parse()
@@ -797,7 +805,8 @@ pub fn compile_query(query: &str, case_sensitive: bool) -> Result<CompiledQuery,
     if parser.peek().is_some() {
         return Err("Unexpected trailing token in query".to_string());
     }
-    let (has_age_filter, has_negated_age, has_time_of_day_filter) = inspect_expr_flags(&expr, false);
+    let (has_age_filter, has_negated_age, has_time_of_day_filter) =
+        inspect_expr_flags(&expr, false);
     Ok(CompiledQuery {
         expr,
         case_sensitive,
@@ -840,12 +849,7 @@ fn inspect_expr_flags(expr: &Expr, negated: bool) -> (bool, bool, bool) {
 impl CompiledQuery {
     /// 判断单条 `LogEntry` 在给定包名别名表 `aliases` 和当前参考时间戳 `now_sec` 下是否命中查询（不指定日期锚点，供单测使用）。
     #[cfg(test)]
-    pub fn matches(
-        &self,
-        entry: &LogEntry,
-        aliases: &PackageAliasMap,
-        now_sec: i64,
-    ) -> bool {
+    pub fn matches(&self, entry: &LogEntry, aliases: &PackageAliasMap, now_sec: i64) -> bool {
         self.matches_with_anchor(entry, aliases, now_sec, None)
     }
 
@@ -912,7 +916,9 @@ fn eval_pred(
                 entry.level >= *level
             }
         }
-        Predicate::Age { max_age_secs } => entry.timestamp_sec >= now_sec.saturating_sub(*max_age_secs),
+        Predicate::Age { max_age_secs } => {
+            entry.timestamp_sec >= now_sec.saturating_sub(*max_age_secs)
+        }
         Predicate::FromTime { bound } => entry.timestamp_sec >= bound.resolve_sec(anchor_date),
         Predicate::ToTime { bound } => entry.timestamp_sec <= bound.resolve_sec(anchor_date),
         Predicate::Pid(p) => entry.pid == *p,
@@ -955,14 +961,14 @@ fn eval_pred(
                     && let Some((_, targets)) = aliases
                         .iter()
                         .find(|(k, _)| k.eq_ignore_ascii_case(raw_value))
-                    {
-                        return match_alias_targets(
-                            targets,
-                            &entry.package_name,
-                            &entry.process_name,
-                            *mode == MatchMode::Exact,
-                        );
-                    }
+                {
+                    return match_alias_targets(
+                        targets,
+                        &entry.package_name,
+                        &entry.process_name,
+                        *mode == MatchMode::Exact,
+                    );
+                }
                 // 若未能解析出应用包名（例如原生/系统守护进程），回退使用进程名参与包名过滤
                 let pkg = if entry.package_name.is_empty() {
                     &entry.process_name
@@ -1151,14 +1157,35 @@ mod tests {
     #[test]
     fn test_level_filter_keeps_lifecycle_banners() {
         let aliases = PackageAliasMap::new();
-        let mut e = sample_entry("", "com.demo", LogLevel::Info, "PROCESS ENDED (1) for package com.demo");
+        let mut e = sample_entry(
+            "",
+            "com.demo",
+            LogLevel::Info,
+            "PROCESS ENDED (1) for package com.demo",
+        );
         e.entry_type = EntryType::ProcessEnded;
-        assert!(compile_query("level:error", false).unwrap().matches(&e, &aliases, 0));
-        assert!(compile_query("package:com.demo level:error", false).unwrap().matches(&e, &aliases, 0));
-        assert!(!compile_query("package:other level:error", false).unwrap().matches(&e, &aliases, 0));
+        assert!(
+            compile_query("level:error", false)
+                .unwrap()
+                .matches(&e, &aliases, 0)
+        );
+        assert!(
+            compile_query("package:com.demo level:error", false)
+                .unwrap()
+                .matches(&e, &aliases, 0)
+        );
+        assert!(
+            !compile_query("package:other level:error", false)
+                .unwrap()
+                .matches(&e, &aliases, 0)
+        );
         // 同样的级别过滤条件仍然会排除普通的 Info 级别日志。
         let log = sample_entry("Net", "com.demo", LogLevel::Info, "hello");
-        assert!(!compile_query("level:error", false).unwrap().matches(&log, &aliases, 0));
+        assert!(
+            !compile_query("level:error", false)
+                .unwrap()
+                .matches(&log, &aliases, 0)
+        );
     }
 
     /// 测试 `pid:`、`tid:`、`buffer:` 过滤及非法数字参数时的报错行为。
@@ -1169,10 +1196,26 @@ mod tests {
         e.pid = 4242;
         e.tid = 77;
         e.buffer = "crash".to_string();
-        assert!(compile_query("pid:4242 tid:77 buffer:crash", false).unwrap().matches(&e, &aliases, 0));
-        assert!(!compile_query("pid:1", false).unwrap().matches(&e, &aliases, 0));
-        assert!(!compile_query("buffer:main", false).unwrap().matches(&e, &aliases, 0));
-        assert!(compile_query("-pid:1", false).unwrap().matches(&e, &aliases, 0));
+        assert!(
+            compile_query("pid:4242 tid:77 buffer:crash", false)
+                .unwrap()
+                .matches(&e, &aliases, 0)
+        );
+        assert!(
+            !compile_query("pid:1", false)
+                .unwrap()
+                .matches(&e, &aliases, 0)
+        );
+        assert!(
+            !compile_query("buffer:main", false)
+                .unwrap()
+                .matches(&e, &aliases, 0)
+        );
+        assert!(
+            compile_query("-pid:1", false)
+                .unwrap()
+                .matches(&e, &aliases, 0)
+        );
         assert!(compile_query("pid:abc", false).is_err());
     }
 
@@ -1193,15 +1236,21 @@ mod tests {
     fn test_from_to_time_filters() {
         let aliases = PackageAliasMap::new();
         let e = sample_entry("Net", "com.demo", LogLevel::Info, "ping");
-        assert!(compile_query("from:1699999990 to:1700000010", false)
-            .unwrap()
-            .matches(&e, &aliases, 1700000020));
-        assert!(!compile_query("from:1700000005", false)
-            .unwrap()
-            .matches(&e, &aliases, 1700000020));
-        assert!(!compile_query("to:1699999999", false)
-            .unwrap()
-            .matches(&e, &aliases, 1700000020));
+        assert!(
+            compile_query("from:1699999990 to:1700000010", false)
+                .unwrap()
+                .matches(&e, &aliases, 1700000020)
+        );
+        assert!(
+            !compile_query("from:1700000005", false)
+                .unwrap()
+                .matches(&e, &aliases, 1700000020)
+        );
+        assert!(
+            !compile_query("to:1699999999", false)
+                .unwrap()
+                .matches(&e, &aliases, 1700000020)
+        );
         assert!(compile_query("from:2026-12-18_10:00:00", false).is_ok());
         assert!(compile_query("from:not-a-time", false).is_err());
     }
@@ -1210,7 +1259,12 @@ mod tests {
     #[test]
     fn test_name_and_is_crash() {
         let aliases = PackageAliasMap::new();
-        let e = sample_entry("AndroidRuntime", "com.demo", LogLevel::Error, "FATAL EXCEPTION: main");
+        let e = sample_entry(
+            "AndroidRuntime",
+            "com.demo",
+            LogLevel::Error,
+            "FATAL EXCEPTION: main",
+        );
         let q = compile_query("name:\"Crash Watch\" is:crash", false).unwrap();
         assert_eq!(q.name.as_deref(), Some("Crash Watch"));
         assert!(q.matches(&e, &aliases, 1700000010));
@@ -1244,7 +1298,10 @@ mod tests {
         assert!(compile_query(&deep, false).is_err());
         assert!(compile_query(&"a".repeat(MAX_QUERY_BYTES + 10), false).is_err());
 
-        let many_terms = (0..200).map(|i| format!("msg{i}")).collect::<Vec<_>>().join(" ");
+        let many_terms = (0..200)
+            .map(|i| format!("msg{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
         assert!(compile_query(&many_terms, false).is_ok());
     }
 
@@ -1319,12 +1376,16 @@ mod tests {
     #[test]
     fn test_line_matches_full_fields_and_time_bounds_support_ms_and_anchor_date() {
         let aliases = PackageAliasMap::new();
-        let mut e = sample_entry("PaymentTag", "com.acme.pay", LogLevel::Info, "order created");
+        let mut e = sample_entry(
+            "PaymentTag",
+            "com.acme.pay",
+            LogLevel::Info,
+            "order created",
+        );
         // 锚定历史日期 2024-06-15 14:20:05 本地时间
         let hist_date = chrono::NaiveDate::from_ymd_opt(2024, 6, 15).unwrap();
-        let hist_ts = crate::parser::local_naive_to_timestamp(
-            hist_date.and_hms_opt(14, 20, 5).unwrap(),
-        );
+        let hist_ts =
+            crate::parser::local_naive_to_timestamp(hist_date.and_hms_opt(14, 20, 5).unwrap());
         e.timestamp_sec = hist_ts;
 
         // line: 检索整行（含 tag / package / process / message），而 message: 仅检索正文
@@ -1336,7 +1397,11 @@ mod tests {
         assert!(!q_msg_tag.matches(&e, &aliases, 0));
 
         // from:/to: 兼容毫秒后缀，且纯 HH:MM:SS.mmm 支持按离线历史日期锚定
-        let q_ms_abs = compile_query(r#"from:"2024-06-15 14:20:05.128" to:"2024-06-15 14:20:06.999""#, false).unwrap();
+        let q_ms_abs = compile_query(
+            r#"from:"2024-06-15 14:20:05.128" to:"2024-06-15 14:20:06.999""#,
+            false,
+        )
+        .unwrap();
         assert!(q_ms_abs.matches(&e, &aliases, 0));
 
         let q_tod = compile_query("from:14:20:00.500 to:14:21:00.000", false).unwrap();

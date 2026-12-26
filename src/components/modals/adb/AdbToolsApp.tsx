@@ -169,7 +169,7 @@ export const AdbToolsApp: React.FC = () => {
       disposed = true;
       unlistenP.then((fn) => fn()).catch(() => {});
     };
-  }, [showToast]);
+  }, [showToast, devicesRef]);
 
   // 支持直接将本地 .apk 拖入独立 ADB 工具箱窗口并展示全窗虚线高亮遮罩
   const isDraggingApk = useTauriFileDrop((paths) => {

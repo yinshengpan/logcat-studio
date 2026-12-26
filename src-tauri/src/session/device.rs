@@ -200,7 +200,10 @@ pub async fn wifi_adb_pair(
     if !is_valid_wifi_addr(addr) {
         return Err(format!("Invalid Wi-Fi ADB pairing address: {addr}"));
     }
-    if trimmed_code.is_empty() || trimmed_code.len() > 16 || !trimmed_code.chars().all(|c| c.is_ascii_digit()) {
+    if trimmed_code.is_empty()
+        || trimmed_code.len() > 16
+        || !trimmed_code.chars().all(|c| c.is_ascii_digit())
+    {
         return Err("Invalid pairing code (digits expected)".to_string());
     }
     let adb = state
@@ -322,7 +325,13 @@ pub async fn clear_stream_buffer(
     stream_key: String,
     clear_device: bool,
 ) -> Result<u64, String> {
-    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state
+        .log_streams
+        .streams
+        .lock()
+        .await
+        .get(&stream_key)
+        .cloned();
     let Some(store_arc) = store_opt else {
         return Ok(0);
     };
@@ -525,16 +534,23 @@ pub async fn switch_usb_to_wifi(
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
-    let wlan_out = run_adb_capture(&adb, &["-s", &serial, "shell", "ip", "-f", "inet", "addr", "show", "wlan0"])
-        .await
-        .unwrap_or_default();
+    let wlan_out = run_adb_capture(
+        &adb,
+        &[
+            "-s", &serial, "shell", "ip", "-f", "inet", "addr", "show", "wlan0",
+        ],
+    )
+    .await
+    .unwrap_or_default();
     let ip = match parse_wlan_ip(&wlan_out) {
         Some(v) => v,
         None => {
             let route_out = run_adb_capture(&adb, &["-s", &serial, "shell", "ip", "route"])
                 .await
                 .map_err(|e| format!("Failed to read device IP: {e}"))?;
-            parse_wlan_ip(&route_out).ok_or_else(|| "Device Wi-Fi IPv4 address not found (check Wi-Fi connection)".to_string())?
+            parse_wlan_ip(&route_out).ok_or_else(|| {
+                "Device Wi-Fi IPv4 address not found (check Wi-Fi connection)".to_string()
+            })?
         }
     };
     run_adb_capture(&adb, &["-s", &serial, "tcpip", "5555"]).await?;
@@ -554,7 +570,11 @@ mod tests {
             parse_live_stream_key("live:emulator-5554:crash,main,system"),
             Some((
                 "emulator-5554".to_string(),
-                vec!["crash".to_string(), "main".to_string(), "system".to_string()]
+                vec![
+                    "crash".to_string(),
+                    "main".to_string(),
+                    "system".to_string()
+                ]
             ))
         );
         assert_eq!(

@@ -7,10 +7,10 @@
 //!
 //! 所有函数均为纯同步函数，由 `session::storage_inspector` 在 `tokio::task::spawn_blocking` 中调用。
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use quick_xml::events::Event;
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use quick_xml::Reader;
-use rusqlite::{types::ValueRef, Connection, OpenFlags};
+use quick_xml::events::Event;
+use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
@@ -107,9 +107,15 @@ pub enum SqliteCellValue {
     Null,
     Integer(i64),
     Real(f64),
-    Text { text: String, truncated: bool },
+    Text {
+        text: String,
+        truncated: bool,
+    },
     #[serde(rename_all = "camelCase")]
-    Blob { size: usize, hex_preview: String },
+    Blob {
+        size: usize,
+        hex_preview: String,
+    },
 }
 
 /// SQLite 分页表查询或自定义只读 SQL 的返回结果。
@@ -163,7 +169,8 @@ pub fn validate_sqlite_magic(path: &Path) -> Result<u64, String> {
     if len == 0 {
         return Ok(0);
     }
-    let mut f = std::fs::File::open(path).map_err(|e| format!("Failed to open database file: {e}"))?;
+    let mut f =
+        std::fs::File::open(path).map_err(|e| format!("Failed to open database file: {e}"))?;
     let mut header = [0u8; 16];
     let n = f
         .read(&mut header)
@@ -185,7 +192,10 @@ pub fn quote_sqlite_ident(name: &str) -> String {
 /// 打开只读 SQLite 连接：
 /// - `is_temp_snapshot == true`：以常规读写句柄打开本机临时副本以便 SQLite 正确重放同目录 `-wal`，随后立即启用 `PRAGMA query_only = ON`；
 /// - `is_temp_snapshot == false`：直接以 `SQLITE_OPEN_READ_ONLY` 打开用户原文件，确保绝不修改原文件。
-pub fn open_sqlite_readonly_conn(db_path: &Path, is_temp_snapshot: bool) -> Result<Connection, String> {
+pub fn open_sqlite_readonly_conn(
+    db_path: &Path,
+    is_temp_snapshot: bool,
+) -> Result<Connection, String> {
     let conn = if is_temp_snapshot {
         Connection::open_with_flags(
             db_path,
@@ -205,7 +215,10 @@ pub fn open_sqlite_readonly_conn(db_path: &Path, is_temp_snapshot: bool) -> Resu
     .map_err(|e| format!("Failed to configure read-only SQLite session: {e}"))?;
     let _ = conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
     // 限制单个值/字符串/BLOB 分配上限为 16 MiB，SQL 文本上限为 256 KiB
-    let _ = conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024);
+    let _ = conn.set_limit(
+        rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
+        16 * 1024 * 1024,
+    );
     let _ = conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_SQL_LENGTH, 256 * 1024);
     // 禁止 ATTACH 附加其他本地文件，并收敛表达式嵌套深度防范递归 DoS
     let _ = conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0);
@@ -498,7 +511,12 @@ where
     let where_clause = if filter.is_some() && !columns.is_empty() {
         let parts: Vec<String> = columns
             .iter()
-            .map(|c| format!("CAST({} AS TEXT) LIKE ?1 ESCAPE '\\'", quote_sqlite_ident(c)))
+            .map(|c| {
+                format!(
+                    "CAST({} AS TEXT) LIKE ?1 ESCAPE '\\'",
+                    quote_sqlite_ident(c)
+                )
+            })
             .collect();
         format!(" WHERE {}", parts.join(" OR "))
     } else {
@@ -570,7 +588,8 @@ where
     }
 
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-    let truncated = safe_offset.saturating_add(rows.len() as i64) < i64::try_from(total_rows).unwrap_or(i64::MAX);
+    let truncated = safe_offset.saturating_add(rows.len() as i64)
+        < i64::try_from(total_rows).unwrap_or(i64::MAX);
 
     Ok(SqliteQueryResult {
         columns: result_cols,
@@ -829,10 +848,7 @@ where
 }
 
 /// 读取 `quick-xml` 属性值并按 XML 实体规则解码。
-fn xml_attr_string(
-    e: &quick_xml::events::BytesStart<'_>,
-    attr_name: &[u8],
-) -> Option<String> {
+fn xml_attr_string(e: &quick_xml::events::BytesStart<'_>, attr_name: &[u8]) -> Option<String> {
     for attr in e.attributes().flatten() {
         if attr.key.as_ref() == attr_name {
             return attr.unescape_value().ok().map(|v| v.into_owned());
@@ -963,7 +979,8 @@ pub fn parse_shared_prefs_xml(bytes: &[u8]) -> Result<Vec<KvEntry>, String> {
                 }
                 b"set" => {
                     if let Some(key) = cur_set_key.take() {
-                        let json = serde_json::to_string(&cur_set_items).unwrap_or_else(|_| "[]".to_string());
+                        let json = serde_json::to_string(&cur_set_items)
+                            .unwrap_or_else(|_| "[]".to_string());
                         entries.push(KvEntry {
                             key,
                             value_type: "string_set".to_string(),
@@ -994,9 +1011,10 @@ pub fn parse_shared_prefs_xml(bytes: &[u8]) -> Result<Vec<KvEntry>, String> {
 
 /// 判断 `SharedPreferences` 条目是否包含 AndroidX `EncryptedSharedPreferences` 加密元数据键。
 pub fn is_encrypted_shared_prefs(entries: &[KvEntry]) -> bool {
-    entries
-        .iter()
-        .any(|e| e.key.starts_with("__androidx_security_crypto_encrypted_prefs_"))
+    entries.iter().any(|e| {
+        e.key
+            .starts_with("__androidx_security_crypto_encrypted_prefs_")
+    })
 }
 
 /// 校验字符串仅包含 XML 1.0 合法字符（拒绝会导致 Android `XmlPullParser` 解析崩溃的控制字符与非字符）。
@@ -1097,19 +1115,15 @@ pub fn serialize_shared_prefs_xml(entries: &[KvEntry]) -> Result<Vec<u8>, String
                     ));
                 }
                 "int" => {
-                    let v: i32 = e
-                        .value
-                        .trim()
-                        .parse()
-                        .map_err(|_| format!("Invalid int value for key '{}': {}", e.key, e.value))?;
+                    let v: i32 = e.value.trim().parse().map_err(|_| {
+                        format!("Invalid int value for key '{}': {}", e.key, e.value)
+                    })?;
                     xml.push_str(&format!("    <int name=\"{name}\" value=\"{v}\" />\n"));
                 }
                 "long" => {
-                    let v: i64 = e
-                        .value
-                        .trim()
-                        .parse()
-                        .map_err(|_| format!("Invalid long value for key '{}': {}", e.key, e.value))?;
+                    let v: i64 = e.value.trim().parse().map_err(|_| {
+                        format!("Invalid long value for key '{}': {}", e.key, e.value)
+                    })?;
                     xml.push_str(&format!("    <long name=\"{name}\" value=\"{v}\" />\n"));
                 }
                 "float" => {
@@ -1118,12 +1132,14 @@ pub fn serialize_shared_prefs_xml(entries: &[KvEntry]) -> Result<Vec<u8>, String
                         "NaN" => f32::NAN,
                         "Infinity" | "+Infinity" => f32::INFINITY,
                         "-Infinity" => f32::NEG_INFINITY,
-                        _ => raw
-                            .parse()
-                            .map_err(|_| format!("Invalid float value for key '{}': {}", e.key, e.value))?,
+                        _ => raw.parse().map_err(|_| {
+                            format!("Invalid float value for key '{}': {}", e.key, e.value)
+                        })?,
                     };
                     let formatted = format_java_float(v);
-                    xml.push_str(&format!("    <float name=\"{name}\" value=\"{formatted}\" />\n"));
+                    xml.push_str(&format!(
+                        "    <float name=\"{name}\" value=\"{formatted}\" />\n"
+                    ));
                 }
                 "boolean" => {
                     let v = match e.value.trim() {
@@ -1302,29 +1318,27 @@ pub fn serialize_preferences_datastore(
                     "NaN" => f32::NAN,
                     "Infinity" | "+Infinity" => f32::INFINITY,
                     "-Infinity" => f32::NEG_INFINITY,
-                    _ => raw
-                        .parse()
-                        .map_err(|_| format!("Invalid float value for key '{}': {}", e.key, e.value))?,
+                    _ => raw.parse().map_err(|_| {
+                        format!("Invalid float value for key '{}': {}", e.key, e.value)
+                    })?,
                 };
                 encode_varint((2 << 3) | 5, &mut val_buf);
                 val_buf.extend_from_slice(&v.to_le_bytes());
             }
             "int" => {
-                let v: i32 = e
-                    .value
-                    .trim()
-                    .parse()
-                    .map_err(|_| format!("Invalid int value for key '{}': {}", e.key, e.value))?;
+                let v: i32 =
+                    e.value.trim().parse().map_err(|_| {
+                        format!("Invalid int value for key '{}': {}", e.key, e.value)
+                    })?;
                 encode_varint(3 << 3, &mut val_buf);
                 // Protobuf int32 负数按 64 位补码 varint 编码，与 decode_pref_value 的 `as i32` 互逆
                 encode_varint((v as i64) as u64, &mut val_buf);
             }
             "long" => {
-                let v: i64 = e
-                    .value
-                    .trim()
-                    .parse()
-                    .map_err(|_| format!("Invalid long value for key '{}': {}", e.key, e.value))?;
+                let v: i64 =
+                    e.value.trim().parse().map_err(|_| {
+                        format!("Invalid long value for key '{}': {}", e.key, e.value)
+                    })?;
                 encode_varint(4 << 3, &mut val_buf);
                 encode_varint(v as u64, &mut val_buf);
             }
@@ -1350,9 +1364,9 @@ pub fn serialize_preferences_datastore(
                     "NaN" => f64::NAN,
                     "Infinity" | "+Infinity" => f64::INFINITY,
                     "-Infinity" => f64::NEG_INFINITY,
-                    _ => raw
-                        .parse()
-                        .map_err(|_| format!("Invalid double value for key '{}': {}", e.key, e.value))?,
+                    _ => raw.parse().map_err(|_| {
+                        format!("Invalid double value for key '{}': {}", e.key, e.value)
+                    })?,
                 };
                 encode_varint((7 << 3) | 1, &mut val_buf);
                 val_buf.extend_from_slice(&v.to_le_bytes());
@@ -1517,10 +1531,19 @@ fn decode_pref_value(data: &[u8]) -> Option<(String, String)> {
                 const MAX_DS_BYTES_PREVIEW: usize = 4096;
                 let slice = read_len_delimited(data, &mut pos)?;
                 let preview_len = slice.len().min(MAX_DS_BYTES_PREVIEW);
-                let suffix = if slice.len() > preview_len { " …" } else { "" };
+                let suffix = if slice.len() > preview_len {
+                    " …"
+                } else {
+                    ""
+                };
                 result = Some((
                     "bytes".to_string(),
-                    format!("<{} B> {}{}", slice.len(), BASE64.encode(&slice[..preview_len]), suffix),
+                    format!(
+                        "<{} B> {}{}",
+                        slice.len(),
+                        BASE64.encode(&slice[..preview_len]),
+                        suffix
+                    ),
                 ));
             }
             _ => {
@@ -1639,7 +1662,11 @@ fn decode_proto_wire_to_json(
                 {
                     serde_json::Value::Object(nested)
                 } else {
-                    serde_json::Value::String(format!("<{} B> {}", slice.len(), BASE64.encode(&slice[..slice.len().min(48)])))
+                    serde_json::Value::String(format!(
+                        "<{} B> {}",
+                        slice.len(),
+                        BASE64.encode(&slice[..slice.len().min(48)])
+                    ))
                 }
             }
             _ => return None,
@@ -1690,7 +1717,11 @@ fn decode_proto_wire_entries(data: &[u8]) -> Result<Vec<KvEntry>, String> {
                 pos = end;
                 (
                     "fixed64".to_string(),
-                    format!("{} (0x{:016x})", u64::from_le_bytes(b), u64::from_le_bytes(b)),
+                    format!(
+                        "{} (0x{:016x})",
+                        u64::from_le_bytes(b),
+                        u64::from_le_bytes(b)
+                    ),
                 )
             }
             5 => {
@@ -1705,7 +1736,11 @@ fn decode_proto_wire_entries(data: &[u8]) -> Result<Vec<KvEntry>, String> {
                 pos = end;
                 (
                     "fixed32".to_string(),
-                    format!("{} (0x{:08x})", u32::from_le_bytes(b), u32::from_le_bytes(b)),
+                    format!(
+                        "{} (0x{:08x})",
+                        u32::from_le_bytes(b),
+                        u32::from_le_bytes(b)
+                    ),
                 )
             }
             2 => {
@@ -1729,7 +1764,11 @@ fn decode_proto_wire_entries(data: &[u8]) -> Result<Vec<KvEntry>, String> {
                         )
                     } else {
                         let preview_len = slice.len().min(4096);
-                        let suffix = if slice.len() > preview_len { " …" } else { "" };
+                        let suffix = if slice.len() > preview_len {
+                            " …"
+                        } else {
+                            ""
+                        };
                         (
                             "bytes".to_string(),
                             format!(
@@ -1757,7 +1796,10 @@ fn decode_proto_wire_entries(data: &[u8]) -> Result<Vec<KvEntry>, String> {
 
 /// 解析 Jetpack DataStore 文件（`.preferences_pb` 精确解码 + 自定义 `.pb` 通用 Proto Wire 回退）。
 /// 返回 `(detected_schema, entries)`，其中 `detected_schema` 为 `"preferences_datastore"` 或 `"proto_wire"`。
-pub fn parse_datastore_bytes(bytes: &[u8], file_name: &str) -> Result<(String, Vec<KvEntry>), String> {
+pub fn parse_datastore_bytes(
+    bytes: &[u8],
+    file_name: &str,
+) -> Result<(String, Vec<KvEntry>), String> {
     if bytes.len() as u64 > MAX_KV_FILE_BYTES {
         return Err("DataStore file exceeds 8 MiB limit".to_string());
     }
@@ -1918,7 +1960,8 @@ mod tests {
 
     #[test]
     fn test_sqlite_inspect_query_and_readonly_sql() {
-        let tmp_dir = std::env::temp_dir().join(format!("logcat_studio_sqlite_test_{}", std::process::id()));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("logcat_studio_sqlite_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp_dir);
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let db_path = tmp_dir.join("demo.db");
@@ -1964,7 +2007,10 @@ mod tests {
         assert_eq!(page.total_rows, 2);
         assert_eq!(page.rows.len(), 2);
         assert!(matches!(page.rows[0][0], SqliteCellValue::Integer(3)));
-        assert!(matches!(page.rows[1][3], SqliteCellValue::Blob { size: 4, .. }));
+        assert!(matches!(
+            page.rows[1][3],
+            SqliteCellValue::Blob { size: 4, .. }
+        ));
         // 验证 BLOB 变体序列化键名为 camelCase 的 hexPreview
         let blob_json = serde_json::to_value(&page.rows[1][3]).unwrap();
         assert_eq!(blob_json["kind"], "blob");
@@ -1984,8 +2030,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ok_res.rows.len(), 3);
-        assert!(exec_readonly_sqlite_sql_with_interrupt(&db_path, false, "PRAGMA table_info(users)", 10, |_| {}).is_ok());
-        assert!(exec_readonly_sqlite_sql_with_interrupt(&db_path, false, "PRAGMA user_version", 10, |_| {}).is_ok());
+        assert!(
+            exec_readonly_sqlite_sql_with_interrupt(
+                &db_path,
+                false,
+                "PRAGMA table_info(users)",
+                10,
+                |_| {}
+            )
+            .is_ok()
+        );
+        assert!(
+            exec_readonly_sqlite_sql_with_interrupt(
+                &db_path,
+                false,
+                "PRAGMA user_version",
+                10,
+                |_| {}
+            )
+            .is_ok()
+        );
         assert!(validate_readonly_sql("DROP TABLE users").is_err());
         assert!(validate_readonly_sql("SELECT 1; DELETE FROM users").is_err());
         assert!(validate_readonly_sql("PRAGMA query_only = OFF").is_err());
@@ -1998,19 +2062,19 @@ mod tests {
         // 加密/非标准魔数拦截
         let bad_path = tmp_dir.join("encrypted.db");
         std::fs::write(&bad_path, b"not a sqlite file at all!!!").unwrap();
-        assert!(validate_sqlite_magic(&bad_path)
-            .unwrap_err()
-            .contains("ENCRYPTED_OR_INVALID_SQLITE"));
+        assert!(
+            validate_sqlite_magic(&bad_path)
+                .unwrap_err()
+                .contains("ENCRYPTED_OR_INVALID_SQLITE")
+        );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]
     fn sqlite_hardening_skips_view_count_and_blocks_attach() {
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "logcat_studio_storage_hard_{}",
-            std::process::id()
-        ));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("logcat_studio_storage_hard_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp_dir);
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let db_path = tmp_dir.join("h.db");
@@ -2042,7 +2106,10 @@ mod tests {
             .query_row("PRAGMA trusted_schema", [], |r| r.get(0))
             .unwrap();
         assert_eq!(trusted, 0);
-        assert!(conn.execute_batch("ATTACH DATABASE ':memory:' AS other;").is_err());
+        assert!(
+            conn.execute_batch("ATTACH DATABASE ':memory:' AS other;")
+                .is_err()
+        );
 
         let xml = b"<map><string name=\"bad\">a&unknown;b</string></map>";
         let parsed = parse_shared_prefs_xml(xml).unwrap();
@@ -2080,74 +2147,187 @@ mod tests {
 
         // SharedPreferences XML 无损往返 + 加密锁定校验
         let sp_entries = vec![
-            KvEntry { key: "k&<1>".into(), value_type: "string".into(), value: "a<b>&\"'c".into() },
-            KvEntry { key: "n".into(), value_type: "int".into(), value: "-7".into() },
-            KvEntry { key: "big".into(), value_type: "long".into(), value: "9000000000".into() },
-            KvEntry { key: "ratio".into(), value_type: "float".into(), value: "1.5".into() },
-            KvEntry { key: "flag".into(), value_type: "boolean".into(), value: "true".into() },
-            KvEntry { key: "tags".into(), value_type: "string_set".into(), value: r#"["x","y&z"]"#.into() },
-            KvEntry { key: "empty_set".into(), value_type: "string_set".into(), value: "[]".into() },
+            KvEntry {
+                key: "k&<1>".into(),
+                value_type: "string".into(),
+                value: "a<b>&\"'c".into(),
+            },
+            KvEntry {
+                key: "n".into(),
+                value_type: "int".into(),
+                value: "-7".into(),
+            },
+            KvEntry {
+                key: "big".into(),
+                value_type: "long".into(),
+                value: "9000000000".into(),
+            },
+            KvEntry {
+                key: "ratio".into(),
+                value_type: "float".into(),
+                value: "1.5".into(),
+            },
+            KvEntry {
+                key: "flag".into(),
+                value_type: "boolean".into(),
+                value: "true".into(),
+            },
+            KvEntry {
+                key: "tags".into(),
+                value_type: "string_set".into(),
+                value: r#"["x","y&z"]"#.into(),
+            },
+            KvEntry {
+                key: "empty_set".into(),
+                value_type: "string_set".into(),
+                value: "[]".into(),
+            },
         ];
         let sp_xml = serialize_shared_prefs_xml(&sp_entries).unwrap();
         let sp_back = parse_shared_prefs_xml(&sp_xml).unwrap();
         assert_eq!(sp_back.len(), sp_entries.len());
-        assert_eq!(sp_back.iter().find(|e| e.key == "k&<1>").unwrap().value, "a<b>&\"'c");
-        assert_eq!(sp_back.iter().find(|e| e.key == "tags").unwrap().value, r#"["x","y&z"]"#);
-        assert_eq!(sp_back.iter().find(|e| e.key == "empty_set").unwrap().value, "[]");
+        assert_eq!(
+            sp_back.iter().find(|e| e.key == "k&<1>").unwrap().value,
+            "a<b>&\"'c"
+        );
+        assert_eq!(
+            sp_back.iter().find(|e| e.key == "tags").unwrap().value,
+            r#"["x","y&z"]"#
+        );
+        assert_eq!(
+            sp_back.iter().find(|e| e.key == "empty_set").unwrap().value,
+            "[]"
+        );
         assert!(is_encrypted_shared_prefs(&[KvEntry {
             key: "__androidx_security_crypto_encrypted_prefs_key_keyset__".into(),
             value_type: "string".into(),
             value: "abc".into(),
         }]));
-        assert!(serialize_shared_prefs_xml(&[KvEntry {
-            key: "bad".into(),
-            value_type: "double".into(),
-            value: "1.0".into(),
-        }]).is_err());
+        assert!(
+            serialize_shared_prefs_xml(&[KvEntry {
+                key: "bad".into(),
+                value_type: "double".into(),
+                value: "1.0".into(),
+            }])
+            .is_err()
+        );
 
         // Preferences DataStore 无损往返（含负数 int/long 与原始 bytes 保留）
         let mut preserved = std::collections::HashMap::new();
         preserved.insert("raw".to_string(), vec![0u8, 1, 255, 42]);
         let ds_entries = vec![
-            KvEntry { key: "b".into(), value_type: "boolean".into(), value: "false".into() },
-            KvEntry { key: "i".into(), value_type: "int".into(), value: "-42".into() },
-            KvEntry { key: "l".into(), value_type: "long".into(), value: "-9000000000".into() },
-            KvEntry { key: "f".into(), value_type: "float".into(), value: "2.5".into() },
-            KvEntry { key: "d".into(), value_type: "double".into(), value: "3.125".into() },
-            KvEntry { key: "s".into(), value_type: "string".into(), value: "你好".into() },
-            KvEntry { key: "ss".into(), value_type: "string_set".into(), value: r#"["a","b"]"#.into() },
-            KvEntry { key: "raw".into(), value_type: "bytes".into(), value: "<4 B> ignored".into() },
+            KvEntry {
+                key: "b".into(),
+                value_type: "boolean".into(),
+                value: "false".into(),
+            },
+            KvEntry {
+                key: "i".into(),
+                value_type: "int".into(),
+                value: "-42".into(),
+            },
+            KvEntry {
+                key: "l".into(),
+                value_type: "long".into(),
+                value: "-9000000000".into(),
+            },
+            KvEntry {
+                key: "f".into(),
+                value_type: "float".into(),
+                value: "2.5".into(),
+            },
+            KvEntry {
+                key: "d".into(),
+                value_type: "double".into(),
+                value: "3.125".into(),
+            },
+            KvEntry {
+                key: "s".into(),
+                value_type: "string".into(),
+                value: "你好".into(),
+            },
+            KvEntry {
+                key: "ss".into(),
+                value_type: "string_set".into(),
+                value: r#"["a","b"]"#.into(),
+            },
+            KvEntry {
+                key: "raw".into(),
+                value_type: "bytes".into(),
+                value: "<4 B> ignored".into(),
+            },
         ];
         let ds_bytes = serialize_preferences_datastore(&ds_entries, &preserved).unwrap();
         let extracted = extract_datastore_raw_bytes(&ds_bytes);
-        assert_eq!(extracted.get("raw").map(Vec::as_slice), Some(&[0u8, 1, 255, 42][..]));
-        let (schema, ds_back) = parse_datastore_bytes(&ds_bytes, "settings.preferences_pb").unwrap();
+        assert_eq!(
+            extracted.get("raw").map(Vec::as_slice),
+            Some(&[0u8, 1, 255, 42][..])
+        );
+        let (schema, ds_back) =
+            parse_datastore_bytes(&ds_bytes, "settings.preferences_pb").unwrap();
         assert_eq!(schema, "preferences_datastore");
         assert_eq!(ds_back.iter().find(|e| e.key == "i").unwrap().value, "-42");
-        assert_eq!(ds_back.iter().find(|e| e.key == "l").unwrap().value, "-9000000000");
+        assert_eq!(
+            ds_back.iter().find(|e| e.key == "l").unwrap().value,
+            "-9000000000"
+        );
         assert_eq!(ds_back.iter().find(|e| e.key == "s").unwrap().value, "你好");
-        assert_eq!(ds_back.iter().find(|e| e.key == "ss").unwrap().value, r#"["a","b"]"#);
+        assert_eq!(
+            ds_back.iter().find(|e| e.key == "ss").unwrap().value,
+            r#"["a","b"]"#
+        );
 
         // XML \r\n 往返、XML 1.0 非法控制字符拦截、重复键 last-wins 与非有限浮点兼容
         let crlf_entries = vec![
-            KvEntry { key: "crlf".into(), value_type: "string".into(), value: "a\r\nb\rc".into() },
-            KvEntry { key: "nan".into(), value_type: "float".into(), value: "NaN".into() },
-            KvEntry { key: "inf".into(), value_type: "float".into(), value: "Infinity".into() },
-            KvEntry { key: "ninf".into(), value_type: "float".into(), value: "-Infinity".into() },
+            KvEntry {
+                key: "crlf".into(),
+                value_type: "string".into(),
+                value: "a\r\nb\rc".into(),
+            },
+            KvEntry {
+                key: "nan".into(),
+                value_type: "float".into(),
+                value: "NaN".into(),
+            },
+            KvEntry {
+                key: "inf".into(),
+                value_type: "float".into(),
+                value: "Infinity".into(),
+            },
+            KvEntry {
+                key: "ninf".into(),
+                value_type: "float".into(),
+                value: "-Infinity".into(),
+            },
         ];
         let crlf_xml = serialize_shared_prefs_xml(&crlf_entries).unwrap();
         let crlf_xml_str = std::str::from_utf8(&crlf_xml).unwrap();
         assert!(crlf_xml_str.contains("&#13;"));
         let crlf_back = parse_shared_prefs_xml(&crlf_xml).unwrap();
-        assert_eq!(crlf_back.iter().find(|e| e.key == "crlf").unwrap().value, "a\r\nb\rc");
-        assert_eq!(crlf_back.iter().find(|e| e.key == "nan").unwrap().value, "NaN");
-        assert_eq!(crlf_back.iter().find(|e| e.key == "inf").unwrap().value, "Infinity");
-        assert_eq!(crlf_back.iter().find(|e| e.key == "ninf").unwrap().value, "-Infinity");
-        assert!(serialize_shared_prefs_xml(&[KvEntry {
-            key: "ctrl".into(),
-            value_type: "string".into(),
-            value: "bad\u{0001}char".into(),
-        }]).is_err());
+        assert_eq!(
+            crlf_back.iter().find(|e| e.key == "crlf").unwrap().value,
+            "a\r\nb\rc"
+        );
+        assert_eq!(
+            crlf_back.iter().find(|e| e.key == "nan").unwrap().value,
+            "NaN"
+        );
+        assert_eq!(
+            crlf_back.iter().find(|e| e.key == "inf").unwrap().value,
+            "Infinity"
+        );
+        assert_eq!(
+            crlf_back.iter().find(|e| e.key == "ninf").unwrap().value,
+            "-Infinity"
+        );
+        assert!(
+            serialize_shared_prefs_xml(&[KvEntry {
+                key: "ctrl".into(),
+                value_type: "string".into(),
+                value: "bad\u{0001}char".into(),
+            }])
+            .is_err()
+        );
         let dup_xml = br#"<?xml version='1.0' encoding='utf-8'?><map><string name="k">first</string><string name="k">second</string></map>"#;
         let dup_parsed = parse_shared_prefs_xml(dup_xml).unwrap();
         assert_eq!(dup_parsed.len(), 1);

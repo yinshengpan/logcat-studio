@@ -301,7 +301,7 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("mousedown", onMouseDown, true);
     };
-  }, [recordingAction, findByShortcut, t.keymapErrModifier, t.keymapErrReserved, updateActionBinding]);
+  }, [recordingAction, findByShortcut, t.keymapErrModifier, t.keymapErrReserved, updateActionBinding, modalRef]);
 
   const filteredGroups = useMemo(() => {
     const tokens = actionSearch

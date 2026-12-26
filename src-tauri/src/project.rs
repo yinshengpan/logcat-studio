@@ -6,7 +6,8 @@ use std::sync::LazyLock;
 
 /// 匹配 Gradle 构建脚本中 `applicationId` 字面量声明（兼容 `=`、空格及函数调用括号形式）的正则。
 static APPLICATION_ID_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"applicationId\s*[=(]?\s*["']([A-Za-z0-9_.]+)["']"#).expect("valid applicationId regex")
+    Regex::new(r#"applicationId\s*[=(]?\s*["']([A-Za-z0-9_.]+)["']"#)
+        .expect("valid applicationId regex")
 });
 
 /// 从单个 Gradle 构建脚本文本中提取字面量形式的 `applicationId` 列表。
@@ -112,6 +113,9 @@ mod tests {
             }
         "#;
         let ids = extract_application_ids(gradle);
-        assert_eq!(ids, vec!["com.demo.app", "com.demo.app.eu", "com.demo.app.us"]);
+        assert_eq!(
+            ids,
+            vec!["com.demo.app", "com.demo.app.eu", "com.demo.app.us"]
+        );
     }
 }

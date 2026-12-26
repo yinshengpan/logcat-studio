@@ -39,7 +39,11 @@ pub async fn fetch_latest_release_tag() -> Result<Option<String>, String> {
     let client = UPDATE_CLIENT
         .as_ref()
         .ok_or_else(|| "Failed to initialize HTTP client".to_string())?;
-    let resp = client.get(LATEST_URL).send().await.map_err(|e| e.to_string())?;
+    let resp = client
+        .get(LATEST_URL)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
     let status = resp.status();
     if status.is_redirection() {
         let loc = resp
@@ -62,19 +66,27 @@ mod tests {
     #[test]
     fn parses_tag_from_location() {
         assert_eq!(
-            parse_tag_from_location("https://github.com/yinshengpan/logcat-studio/releases/tag/v0.2.0"),
+            parse_tag_from_location(
+                "https://github.com/yinshengpan/logcat-studio/releases/tag/v0.2.0"
+            ),
             Some("v0.2.0".to_string())
         );
         assert_eq!(
-            parse_tag_from_location("https://github.com/yinshengpan/logcat-studio/releases/tag/v1.0.0?x=1"),
+            parse_tag_from_location(
+                "https://github.com/yinshengpan/logcat-studio/releases/tag/v1.0.0?x=1"
+            ),
             Some("v1.0.0".to_string())
         );
         assert_eq!(
-            parse_tag_from_location("https://evil.example/yinshengpan/logcat-studio/releases/tag/v9.9.9"),
+            parse_tag_from_location(
+                "https://evil.example/yinshengpan/logcat-studio/releases/tag/v9.9.9"
+            ),
             None
         );
         assert_eq!(
-            parse_tag_from_location("https://github.com/yinshengpan/logcat-studio/releases/tag/v1.0;bad"),
+            parse_tag_from_location(
+                "https://github.com/yinshengpan/logcat-studio/releases/tag/v1.0;bad"
+            ),
             None
         );
         assert_eq!(

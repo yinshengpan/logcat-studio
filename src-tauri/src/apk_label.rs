@@ -235,8 +235,8 @@ pub fn parse_axml_app_label(axml: &[u8]) -> Option<AxmlLabel> {
 
                         let is_res_id_match =
                             res_map.get(a_name_idx as usize) == Some(&ATTR_ID_LABEL);
-                        let is_name_match = !is_res_id_match
-                            && sp.get(a_name_idx).is_some_and(|n| n == "label");
+                        let is_name_match =
+                            !is_res_id_match && sp.get(a_name_idx).is_some_and(|n| n == "label");
                         if !is_res_id_match && !is_name_match {
                             continue;
                         }
@@ -535,7 +535,10 @@ fn resolve_arsc_with_index(
             if end > pkg_chunk.len() {
                 break;
             }
-            if ct == RES_TABLE_TYPE_TYPE && hs >= 24 && pkg_chunk.get(off + 8) == Some(&target_type_id) {
+            if ct == RES_TABLE_TYPE_TYPE
+                && hs >= 24
+                && pkg_chunk.get(off + 8) == Some(&target_type_id)
+            {
                 let type_chunk = &pkg_chunk[off..end];
                 if let Some((data_type, data)) =
                     lookup_type_entry(type_chunk, hs, target_entry_idx, steps_budget)
@@ -740,7 +743,10 @@ mod tests {
             Some(AxmlLabel::Literal("Demo App".to_string()))
         );
         let rf = build_axml_with_app_label(TYPE_REFERENCE, 0x7f01_0000, "");
-        assert_eq!(parse_axml_app_label(&rf), Some(AxmlLabel::ResId(0x7f01_0000)));
+        assert_eq!(
+            parse_axml_app_label(&rf),
+            Some(AxmlLabel::ResId(0x7f01_0000))
+        );
         assert_eq!(parse_axml_app_label(b"corrupt"), None);
     }
 
@@ -768,9 +774,13 @@ mod tests {
         zh_hant[56..60].copy_from_slice(b"Hant");
         let mut zh_hans = build_type_chunk(0, *b"zh", [0, 0], 2, TYPE_STRING, false);
         zh_hans[56..60].copy_from_slice(b"Hans");
-        let mut zh_cn_watch = build_type_chunk(0, *b"zh", *b"CN", 0x0104_0001, TYPE_REFERENCE, false);
+        let mut zh_cn_watch =
+            build_type_chunk(0, *b"zh", *b"CN", 0x0104_0001, TYPE_REFERENCE, false);
         zh_cn_watch[49] = 0x04; // config[29] = uiMode = UI_MODE_TYPE_WATCH
-        let arsc_script = build_arsc(&["Fallback", "繁體應用", "简体应用"], &[zh_hant, zh_hans, zh_cn_watch]);
+        let arsc_script = build_arsc(
+            &["Fallback", "繁體應用", "简体应用"],
+            &[zh_hant, zh_hans, zh_cn_watch],
+        );
         assert_eq!(
             resolve_arsc_string(&arsc_script, 0x7f01_0000, true).as_deref(),
             Some("简体应用")
@@ -824,7 +834,16 @@ mod tests {
         let mut visited = HashSet::new();
         let mut cache = HashMap::new();
         assert_eq!(
-            resolve_arsc_with_index(pool, &[pkg], 0x7f01_0000, true, 0, &mut budget, &mut visited, &mut cache),
+            resolve_arsc_with_index(
+                pool,
+                &[pkg],
+                0x7f01_0000,
+                true,
+                0,
+                &mut budget,
+                &mut visited,
+                &mut cache
+            ),
             None
         );
         // 借助 visited 防环，遍历应仅消耗单层 400 步左右而非 400^3

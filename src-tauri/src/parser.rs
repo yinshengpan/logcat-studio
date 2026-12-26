@@ -8,8 +8,10 @@ use std::sync::LazyLock;
 
 /// 匹配标准 Java/Kotlin 异常堆栈行（`at ...`、`Caused by:`、`Suppressed:`、`... N more`）的正则表达式。
 static STACKTRACE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^\s*(at\s+[\w.$<>]+\([^)]*\)|Caused by:\s+|Suppressed:\s+|\.\.\.\s+\d+\s+more)")
-        .expect("valid stacktrace regex")
+    Regex::new(
+        r"(?m)^\s*(at\s+[\w.$<>]+\([^)]*\)|Caused by:\s+|Suppressed:\s+|\.\.\.\s+\d+\s+more)",
+    )
+    .expect("valid stacktrace regex")
 });
 
 /// 匹配 Native 信号崩溃行（如 `Fatal signal 11 (SIGSEGV)`）的正则表达式。
@@ -347,7 +349,8 @@ impl LogcatStreamAssembler {
         const MAX_PENDING_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
         if let Some(ref mut p) = self.pending {
             if line.is_empty() {
-                if p.message.len().saturating_add(p.trailing_empty_lines) < MAX_PENDING_MESSAGE_BYTES
+                if p.message.len().saturating_add(p.trailing_empty_lines)
+                    < MAX_PENDING_MESSAGE_BYTES
                 {
                     p.trailing_empty_lines += 1;
                 }
@@ -459,9 +462,15 @@ mod tests {
     #[test]
     fn test_assembler_multiline_and_crash() {
         let mut asm = LogcatStreamAssembler::default();
-        assert!(asm.push_line("[ 1700000000.123 100: 100 E/AndroidRuntime ]").is_none());
+        assert!(
+            asm.push_line("[ 1700000000.123 100: 100 E/AndroidRuntime ]")
+                .is_none()
+        );
         assert!(asm.push_line("FATAL EXCEPTION: main").is_none());
-        assert!(asm.push_line("\tat com.demo.MainActivity.onCreate(MainActivity.kt:42)").is_none());
+        assert!(
+            asm.push_line("\tat com.demo.MainActivity.onCreate(MainActivity.kt:42)")
+                .is_none()
+        );
         assert!(asm.push_line("").is_none());
         let entry = asm.flush_if_idle().expect("should flush when idle");
         assert!(entry.is_crash);
@@ -475,10 +484,15 @@ mod tests {
     fn test_assembler_tracks_buffer() {
         let mut asm = LogcatStreamAssembler::default();
         assert!(asm.push_line("--------- beginning of crash").is_none());
-        assert!(asm.push_line("[ 1700000000.123 100: 100 E/AndroidRuntime ]").is_none());
+        assert!(
+            asm.push_line("[ 1700000000.123 100: 100 E/AndroidRuntime ]")
+                .is_none()
+        );
         assert!(asm.push_line("boom").is_none());
         assert!(asm.push_line("").is_none());
-        let first = asm.push_line("--------- switch to main").expect("flushes pending");
+        let first = asm
+            .push_line("--------- switch to main")
+            .expect("flushes pending");
         assert_eq!(first.buffer, "crash");
         assert!(asm.push_line("[ 1700000001.000 100: 100 I/Tag ]").is_none());
         assert!(asm.push_line("hello").is_none());

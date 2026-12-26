@@ -9,7 +9,6 @@
 use flate2::{Decompress, FlushDecompress, Status};
 use k256::ecdh::diffie_hellman;
 use k256::{PublicKey, SecretKey};
-use zeroize::Zeroizing;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -19,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tauri::{AppHandle, Emitter};
+use zeroize::Zeroizing;
 
 const MAX_BLOCK_COMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DECODED_BYTES_PER_FILE: usize = 256 * 1024 * 1024;
@@ -53,7 +53,9 @@ impl XlogJobRegistry {
 
     fn remove(&self, job_id: &str, flag: &Arc<AtomicBool>) {
         if let Ok(mut map) = self.0.lock()
-            && map.get(job_id).is_some_and(|existing| Arc::ptr_eq(existing, flag))
+            && map
+                .get(job_id)
+                .is_some_and(|existing| Arc::ptr_eq(existing, flag))
         {
             map.remove(job_id);
         }
@@ -146,7 +148,10 @@ pub(crate) fn parse_private_key(hex_key: &str) -> Result<SecretKey, String> {
 }
 
 /// 通过 `secp256k1` ECDH 与块头 64 字节未压缩公钥协商生成 16 字节 TEA 会话密钥（退出自动清零）。
-fn ecdh_tea_key(secret: &SecretKey, client_pubkey_64: &[u8]) -> Result<Zeroizing<[u32; 4]>, String> {
+fn ecdh_tea_key(
+    secret: &SecretKey,
+    client_pubkey_64: &[u8],
+) -> Result<Zeroizing<[u32; 4]>, String> {
     if client_pubkey_64.len() != 64 {
         return Err("Invalid client public key length in xlog header".to_string());
     }
@@ -172,14 +177,10 @@ fn tea_decipher(v: [u32; 2], k: &[u32; 4]) -> [u32; 2] {
     let mut sum = TEA_DELTA.wrapping_mul(TEA_ROUNDS);
     for _ in 0..TEA_ROUNDS {
         v1 = v1.wrapping_sub(
-            (v0 << 4).wrapping_add(k[2])
-                ^ v0.wrapping_add(sum)
-                ^ (v0 >> 5).wrapping_add(k[3]),
+            (v0 << 4).wrapping_add(k[2]) ^ v0.wrapping_add(sum) ^ (v0 >> 5).wrapping_add(k[3]),
         );
         v0 = v0.wrapping_sub(
-            (v1 << 4).wrapping_add(k[0])
-                ^ v1.wrapping_add(sum)
-                ^ (v1 >> 5).wrapping_add(k[1]),
+            (v1 << 4).wrapping_add(k[0]) ^ v1.wrapping_add(sum) ^ (v1 >> 5).wrapping_add(k[1]),
         );
         sum = sum.wrapping_sub(TEA_DELTA);
     }
@@ -365,7 +366,10 @@ fn is_good_log_buffer(buf: &[u8], offset: usize, count: usize) -> bool {
     if length == 0 || length > MAX_BLOCK_COMPRESSED_BYTES {
         return false;
     }
-    let Some(end_pos) = offset.checked_add(header_len).and_then(|p| p.checked_add(length)) else {
+    let Some(end_pos) = offset
+        .checked_add(header_len)
+        .and_then(|p| p.checked_add(length))
+    else {
         return false;
     };
     if end_pos >= buf.len() || buf[end_pos] != MAGIC_END {
@@ -535,8 +539,8 @@ fn decode_xlog_bytes_with_limit(
                             .to_string(),
                     )
                 })?;
-                let tea_key =
-                    ecdh_tea_key(sk, &buf[offset + 9..offset + 73]).map_err(BlockDecodeError::Recoverable)?;
+                let tea_key = ecdh_tea_key(sk, &buf[offset + 9..offset + 73])
+                    .map_err(BlockDecodeError::Recoverable)?;
                 let decrypted = tea_decrypt(payload, &tea_key);
                 decompress_raw_deflate(&decrypted, remaining_budget, cancel_flag)
             }
@@ -547,8 +551,8 @@ fn decode_xlog_bytes_with_limit(
                             .to_string(),
                     )
                 })?;
-                let tea_key =
-                    ecdh_tea_key(sk, &buf[offset + 9..offset + 73]).map_err(BlockDecodeError::Recoverable)?;
+                let tea_key = ecdh_tea_key(sk, &buf[offset + 9..offset + 73])
+                    .map_err(BlockDecodeError::Recoverable)?;
                 let decrypted = tea_decrypt(payload, &tea_key);
                 decompress_zstd(&decrypted, remaining_budget, cancel_flag)
             }
@@ -716,7 +720,19 @@ fn is_likely_xlog_file(path: &Path) -> bool {
         }
         if matches!(
             lower.as_str(),
-            "log" | "txt" | "json" | "logcat" | "zip" | "gz" | "png" | "jpg" | "jpeg" | "mp4" | "pdf" | "ds_store" | "md"
+            "log"
+                | "txt"
+                | "json"
+                | "logcat"
+                | "zip"
+                | "gz"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "mp4"
+                | "pdf"
+                | "ds_store"
+                | "md"
         ) {
             return false;
         }
@@ -870,7 +886,8 @@ pub async fn scan_xlog_target(path: String, recursive: bool) -> Result<XlogScanR
             return Err("Selected path does not exist".to_string());
         }
         if p.is_file() {
-            let meta = fs::metadata(&p).map_err(|e| format!("Failed to read file metadata: {e}"))?;
+            let meta =
+                fs::metadata(&p).map_err(|e| format!("Failed to read file metadata: {e}"))?;
             let parent = p.parent().unwrap_or_else(|| Path::new("."));
             let file_name = p
                 .file_name()
@@ -1145,12 +1162,13 @@ pub async fn decode_xlog_files(
                 if let Some(p) = out_file.parent()
                     && !p.as_os_str().is_empty()
                 {
-                    fs::create_dir_all(p)
-                        .map_err(|e| format!("Create dir failed: {e}"))?;
+                    fs::create_dir_all(p).map_err(|e| format!("Create dir failed: {e}"))?;
                 }
-                fs::write(&out_file, &decoded.bytes)
-                    .map_err(|e| format!("Write failed: {e}"))?;
-                Ok((out_file.to_string_lossy().to_string(), decoded.failed_blocks))
+                fs::write(&out_file, &decoded.bytes).map_err(|e| format!("Write failed: {e}"))?;
+                Ok((
+                    out_file.to_string_lossy().to_string(),
+                    decoded.failed_blocks,
+                ))
             })();
 
             match res {
@@ -1203,14 +1221,10 @@ mod tests {
         for _ in 0..TEA_ROUNDS {
             sum = sum.wrapping_add(TEA_DELTA);
             v0 = v0.wrapping_add(
-                (v1 << 4).wrapping_add(k[0])
-                    ^ v1.wrapping_add(sum)
-                    ^ (v1 >> 5).wrapping_add(k[1]),
+                (v1 << 4).wrapping_add(k[0]) ^ v1.wrapping_add(sum) ^ (v1 >> 5).wrapping_add(k[1]),
             );
             v1 = v1.wrapping_add(
-                (v0 << 4).wrapping_add(k[2])
-                    ^ v0.wrapping_add(sum)
-                    ^ (v0 >> 5).wrapping_add(k[3]),
+                (v0 << 4).wrapping_add(k[2]) ^ v0.wrapping_add(sum) ^ (v0 >> 5).wrapping_add(k[3]),
             );
         }
         [v0, v1]
@@ -1233,9 +1247,7 @@ mod tests {
     fn raw_deflate_sync(data: &[u8]) -> Vec<u8> {
         let mut comp = Compress::new(Compression::default(), false);
         let mut out = vec![0u8; data.len() + 128];
-        let _ = comp
-            .compress(data, &mut out, FlushCompress::Sync)
-            .unwrap();
+        let _ = comp.compress(data, &mut out, FlushCompress::Sync).unwrap();
         out.truncate(comp.total_out() as usize);
         out
     }
@@ -1354,7 +1366,8 @@ mod tests {
 
     #[test]
     fn test_collect_xlog_files_filters_properly() {
-        let root = std::env::temp_dir().join(format!("logcat_studio_xlog_scan_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("logcat_studio_xlog_scan_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let sub = root.join("sub");
         fs::create_dir_all(&sub).unwrap();
@@ -1424,15 +1437,28 @@ mod tests {
         bad_hour[3] = 24;
         assert!(!is_good_log_buffer(&bad_hour, 0, 1));
 
-        let root = std::env::temp_dir().join(format!("logcat_studio_xlog_reqkey_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("logcat_studio_xlog_reqkey_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let f_enc = root.join("enc.xlog");
         let f_plain = root.join("plain.xlog");
         let f_zstd_enc = root.join("enc_zstd.xlog");
-        fs::write(&f_enc, wrap_block(MAGIC_COMPRESS_START2, 1, &[0u8; 64], b"12345678")).unwrap();
-        fs::write(&f_zstd_enc, wrap_block(MAGIC_ASYNC_ZSTD_START, 1, &[0u8; 64], b"12345678")).unwrap();
-        fs::write(&f_plain, wrap_block(MAGIC_NO_COMPRESS_START1, 1, &[0u8; 64], b"ok\n")).unwrap();
+        fs::write(
+            &f_enc,
+            wrap_block(MAGIC_COMPRESS_START2, 1, &[0u8; 64], b"12345678"),
+        )
+        .unwrap();
+        fs::write(
+            &f_zstd_enc,
+            wrap_block(MAGIC_ASYNC_ZSTD_START, 1, &[0u8; 64], b"12345678"),
+        )
+        .unwrap();
+        fs::write(
+            &f_plain,
+            wrap_block(MAGIC_NO_COMPRESS_START1, 1, &[0u8; 64], b"ok\n"),
+        )
+        .unwrap();
         assert!(detect_requires_key(&f_enc));
         assert!(detect_requires_key(&f_zstd_enc));
         assert!(!detect_requires_key(&f_plain));
@@ -1450,10 +1476,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_collect_xlog_files_ignores_symlink_cycles() {
-        let root = std::env::temp_dir().join(format!(
-            "logcat_studio_xlog_cycle_{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("logcat_studio_xlog_cycle_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let sub = root.join("sub");
         fs::create_dir_all(&sub).unwrap();
@@ -1504,7 +1528,12 @@ mod tests {
             std::process::id()
         ));
         let mut mixed = wrap_block(MAGIC_NO_COMPRESS_START1, 1, &[0u8; 64], b"plain header\n");
-        mixed.extend_from_slice(&wrap_block(MAGIC_COMPRESS_START2, 2, &[0u8; 64], b"12345678"));
+        mixed.extend_from_slice(&wrap_block(
+            MAGIC_COMPRESS_START2,
+            2,
+            &[0u8; 64],
+            b"12345678",
+        ));
         fs::write(&tmp, &mixed).unwrap();
         assert!(detect_requires_key(&tmp));
 
@@ -1537,7 +1566,12 @@ mod tests {
         ));
         let big_plain = vec![b'A'; 140 * 1024];
         let mut mixed = wrap_block(MAGIC_NO_COMPRESS_START1, 1, &[0u8; 64], &big_plain);
-        mixed.extend_from_slice(&wrap_block(MAGIC_COMPRESS_START2, 2, &[0u8; 64], b"12345678"));
+        mixed.extend_from_slice(&wrap_block(
+            MAGIC_COMPRESS_START2,
+            2,
+            &[0u8; 64],
+            b"12345678",
+        ));
         fs::write(&tmp, &mixed).unwrap();
         assert!(detect_requires_key(&tmp));
 
@@ -1556,7 +1590,12 @@ mod tests {
             &[0u8; 64],
             &vec![b'B'; payload_len],
         );
-        boundary.extend_from_slice(&wrap_block(MAGIC_COMPRESS_START2, 2, &[0u8; 64], b"12345678"));
+        boundary.extend_from_slice(&wrap_block(
+            MAGIC_COMPRESS_START2,
+            2,
+            &[0u8; 64],
+            b"12345678",
+        ));
         fs::write(&tmp, &boundary).unwrap();
         assert!(detect_requires_key(&tmp));
 
@@ -1575,7 +1614,10 @@ mod tests {
             &compressed_bomb,
         ));
         let err = decode_xlog_bytes_with_limit(&bomb_file, None, None, 1024).unwrap_err();
-        assert!(err.contains("exceeded maximum allowed size"), "unexpected err: {err}");
+        assert!(
+            err.contains("exceeded maximum allowed size"),
+            "unexpected err: {err}"
+        );
 
         // 取消标志在解压循环入口生效
         let cancelled = AtomicBool::new(true);

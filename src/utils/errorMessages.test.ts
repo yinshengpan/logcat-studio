@@ -37,6 +37,18 @@ describe("formatBackendError", () => {
     expect(formatBackendError("ERR_CODE:RUN_AS_SHELL_T_UNSUPPORTED", I18N.en)).toBe(
       I18N.en.errRunAsShellTUnsupported
     );
+    expect(
+      formatBackendError("ERR_CODE:XLOG_VAULT_KEYCHAIN_UNAVAILABLE|locked", I18N.en)
+    ).toContain("locked");
+    expect(
+      formatBackendError("ERR_CODE:XLOG_VAULT_KEYCHAIN_UNAVAILABLE|locked", I18N.zh)
+    ).toContain("locked");
+    expect(formatBackendError("ERR_CODE:XLOG_VAULT_DECRYPT_FAILED", I18N.en)).toBe(
+      I18N.en.errXlogVaultDecryptFailed
+    );
+    expect(formatBackendError("ERR_CODE:XLOG_VAULT_DECRYPT_FAILED", I18N.zh)).toBe(
+      I18N.zh.errXlogVaultDecryptFailed
+    );
   });
 
   it("appends localized device output suffix for screenrecord error codes with detail", () => {

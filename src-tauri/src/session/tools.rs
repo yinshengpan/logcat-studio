@@ -30,7 +30,10 @@ pub async fn load_mapping_file(
     let trimmed = path.trim().to_string();
     if trimmed.is_empty() {
         *state.log_streams.mapping.write().await = None;
-        return Ok(MappingStats { classes: 0, methods: 0 });
+        return Ok(MappingStats {
+            classes: 0,
+            methods: 0,
+        });
     }
     let mapping = tokio::task::spawn_blocking(move || -> Result<Mapping, String> {
         index_mapping_file(std::path::Path::new(&trimmed), MAX_MAPPING_FILE_BYTES)
@@ -52,7 +55,10 @@ pub async fn load_mapping_file(
 ///
 /// 若尚未加载任何映射文件，则返回错误码 `"NO_MAPPING"` 供前端提示用户选择映射文件。
 #[tauri::command]
-pub async fn retrace_text(state: tauri::State<'_, AppState>, text: String) -> Result<String, String> {
+pub async fn retrace_text(
+    state: tauri::State<'_, AppState>,
+    text: String,
+) -> Result<String, String> {
     let mapping = state
         .log_streams
         .mapping
@@ -359,8 +365,13 @@ pub(super) fn is_safe_editor_template_program(raw_first_token: &str) -> bool {
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(super) fn build_windows_cmd_raw_arg(program: &str, args: &[String]) -> Result<String, String> {
     let reject_dangerous = |s: &str| -> Result<(), String> {
-        if s.chars().any(|c| matches!(c, '\r' | '\n' | '"' | '%' | '\0')) {
-            return Err("Editor command or file path contains unsupported characters for cmd.exe".to_string());
+        if s.chars()
+            .any(|c| matches!(c, '\r' | '\n' | '"' | '%' | '\0'))
+        {
+            return Err(
+                "Editor command or file path contains unsupported characters for cmd.exe"
+                    .to_string(),
+            );
         }
         Ok(())
     };
@@ -464,11 +475,9 @@ fn resolve_editor_command(program: &str, args: &[String]) -> (String, Vec<String
                 }
                 let pf = std::env::var("ProgramFiles").ok();
                 let local = std::env::var("LOCALAPPDATA").ok();
-                for cand in windows_editor_fallback_candidates(
-                    program,
-                    pf.as_deref(),
-                    local.as_deref(),
-                ) {
+                for cand in
+                    windows_editor_fallback_candidates(program, pf.as_deref(), local.as_deref())
+                {
                     if cand.is_file() {
                         return (cand.to_string_lossy().to_string(), args.to_vec());
                     }
@@ -487,14 +496,13 @@ fn resolve_editor_command(program: &str, args: &[String]) -> (String, Vec<String
             ];
             match program {
                 "code" => candidates.push(
-                    "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code".to_string(),
+                    "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+                        .to_string(),
                 ),
-                "cursor" => candidates.push(
-                    "/Applications/Cursor.app/Contents/Resources/app/bin/cursor".to_string(),
-                ),
-                "studio" => candidates.push(
-                    "/Applications/Android Studio.app/Contents/MacOS/studio".to_string(),
-                ),
+                "cursor" => candidates
+                    .push("/Applications/Cursor.app/Contents/Resources/app/bin/cursor".to_string()),
+                "studio" => candidates
+                    .push("/Applications/Android Studio.app/Contents/MacOS/studio".to_string()),
                 _ => {}
             }
             for cand in candidates {
@@ -586,7 +594,9 @@ pub async fn open_in_external_editor(
         return Ok(false);
     }
     if !is_safe_editor_template_program(&tokens[0]) {
-        return Err("Editor command executable cannot contain {file} or {line} placeholders".to_string());
+        return Err(
+            "Editor command executable cannot contain {file} or {line} placeholders".to_string(),
+        );
     }
 
     let mut args: Vec<String> = tokens
@@ -598,7 +608,9 @@ pub async fn open_in_external_editor(
         .collect();
     let program = args.remove(0);
     if is_blocked_editor_shell(&program) {
-        return Err(format!("Refusing to launch shell interpreter as editor: {program}"));
+        return Err(format!(
+            "Refusing to launch shell interpreter as editor: {program}"
+        ));
     }
     // 将 PATH 遍历、canonicalize 及工程根目录逃逸校验整体移入阻塞线程池，避免慢盘阻塞 Tokio worker
     let program_for_task = program.clone();
@@ -683,7 +695,9 @@ pub async fn open_in_external_editor(
         c
     };
 
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     let mut async_cmd = Command::from(cmd);
     crate::restore_host_xdg_env(&mut async_cmd);
     let mut child = async_cmd
@@ -759,7 +773,10 @@ pub(super) fn find_file_under_root(
                 if score == hint_segments.len() {
                     return Some(path);
                 }
-                if best_match.as_ref().is_none_or(|(best_s, _)| score > *best_s) {
+                if best_match
+                    .as_ref()
+                    .is_none_or(|(best_s, _)| score > *best_s)
+                {
                     best_match = Some((score, path));
                 }
             }
@@ -878,7 +895,14 @@ mod tests {
             .insert("live:dev-fresh:main".to_string(), fresh_store);
 
         prune_orphan_live_streams_with_grace(&state, Duration::from_secs(60)).await;
-        assert!(state.log_streams.streams.lock().await.contains_key("live:dev-fresh:main"));
+        assert!(
+            state
+                .log_streams
+                .streams
+                .lock()
+                .await
+                .contains_key("live:dev-fresh:main")
+        );
         assert!(!*fresh_rx.borrow());
     }
 
@@ -915,13 +939,21 @@ mod tests {
             Some(r"C:\Program Files"),
             Some(r"C:\Users\Demo\AppData\Local"),
         );
-        assert!(studio_cands.iter().any(|p| p.to_string_lossy().contains("studio64.exe")));
+        assert!(
+            studio_cands
+                .iter()
+                .any(|p| p.to_string_lossy().contains("studio64.exe"))
+        );
         let code_cands = windows_editor_fallback_candidates(
             "code",
             Some(r"C:\Program Files"),
             Some(r"C:\Users\Demo\AppData\Local"),
         );
-        assert!(code_cands.iter().any(|p| p.to_string_lossy().contains("code.cmd")));
+        assert!(
+            code_cands
+                .iter()
+                .any(|p| p.to_string_lossy().contains("code.cmd"))
+        );
         assert!(build_windows_cmd_raw_arg("code.cmd", &["a\"&calc&".to_string()]).is_err());
         assert!(build_windows_cmd_raw_arg("code.cmd", &["%COMSPEC%".to_string()]).is_err());
         assert!(build_windows_cmd_raw_arg("code.cmd", &["foo\nbar".to_string()]).is_err());
@@ -958,10 +990,7 @@ mod tests {
             normalize_reveal_path(r"\\?\unc\server\share\out.log"),
             r"\\?\unc\server\share\out.log"
         );
-        assert_eq!(
-            normalize_reveal_path(r"\\?\中文\out.log"),
-            r"中文\out.log"
-        );
+        assert_eq!(normalize_reveal_path(r"\\?\中文\out.log"), r"中文\out.log");
         #[cfg(target_os = "windows")]
         {
             assert_eq!(
@@ -979,10 +1008,7 @@ mod tests {
                 normalize_reveal_path("  /Users/demo/out.log  "),
                 "/Users/demo/out.log"
             );
-            assert_eq!(
-                normalize_reveal_path("/Users/demo/out/"),
-                "/Users/demo/out"
-            );
+            assert_eq!(normalize_reveal_path("/Users/demo/out/"), "/Users/demo/out");
             assert_eq!(normalize_reveal_path("/"), "/");
         }
         assert_eq!(

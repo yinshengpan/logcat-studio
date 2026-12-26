@@ -340,7 +340,7 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
   // 根据配置的源码根目录自动识别项目 applicationId，并合入 package:mine 别名
   useEffect(() => {
     const root = settings.projectRoot;
-    let storedRoot: string | null = null;
+    let storedRoot: string | null;
     try {
       storedRoot = localStorage.getItem(MINE_ROOT_STORAGE_KEY);
     } catch {
@@ -389,27 +389,30 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
   const dirtyRef = useRef(false);
   const lastQuotaToastAtRef = useRef(0);
 
-  const writeWorkspaceToStorage = (payload: PersistedState) => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // 若触发 QuotaExceededError，保留全部收藏并裁剪非收藏历史后重试一次
+  const writeWorkspaceToStorage = useCallback(
+    (payload: PersistedState) => {
       try {
-        const trimmed = {
-          ...payload,
-          history: payload.history.filter((h) => h.starred),
-        };
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
       } catch {
-        // 二次降级仍失败时节流提示用户（每 30 秒最多提示一次），避免配置修改在重启后静默丢失
-        const now = Date.now();
-        if (now - lastQuotaToastAtRef.current >= 30_000) {
-          lastQuotaToastAtRef.current = now;
-          showAppToast(tRef.current.toastStorageQuotaExceeded, 4500);
+        // 若触发 QuotaExceededError，保留全部收藏并裁剪非收藏历史后重试一次
+        try {
+          const trimmed = {
+            ...payload,
+            history: payload.history.filter((h) => h.starred),
+          };
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+        } catch {
+          // 二次降级仍失败时节流提示用户（每 30 秒最多提示一次），避免配置修改在重启后静默丢失
+          const now = Date.now();
+          if (now - lastQuotaToastAtRef.current >= 30_000) {
+            lastQuotaToastAtRef.current = now;
+            showAppToast(tRef.current.toastStorageQuotaExceeded, 4500);
+          }
         }
       }
-    }
-  };
+    },
+    [showAppToast]
+  );
 
   // 独立生命周期刷盘：仅在窗口关闭前或 Hook 卸载时兜底写入未落盘的脏快照
   useEffect(() => {
@@ -423,7 +426,7 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
       window.removeEventListener("beforeunload", flushIfDirty);
       flushIfDirty();
     };
-  }, []);
+  }, [writeWorkspaceToStorage]);
 
   // 防抖 400ms 持久化工作区状态到 localStorage；变更 cleanup 仅取消定时器，避免击键/拖拽每帧同步序列化
   useEffect(() => {
@@ -435,7 +438,17 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
     return () => {
       window.clearTimeout(timer);
     };
-  }, [settings, aliases, history, foldRules, highlightRules, tabs, panes, activeTabId]);
+  }, [
+    settings,
+    aliases,
+    history,
+    foldRules,
+    highlightRules,
+    tabs,
+    panes,
+    activeTabId,
+    writeWorkspaceToStorage,
+  ]);
 
   const pickingDialogRef = useRef(false);
   const mountedRef = useRef(true);

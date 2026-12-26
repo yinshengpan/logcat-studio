@@ -11,7 +11,8 @@ pub(crate) fn is_valid_package_name(s: &str) -> bool {
         && s.len() <= 256
         && !s.starts_with('.')
         && !s.ends_with('.')
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
         && !s.chars().next().is_some_and(|c| c.is_ascii_digit())
 }
 
@@ -20,18 +21,33 @@ pub(crate) fn is_valid_serial(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
         && !s.starts_with('-')
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-' | '[' | ']' | '%'))
+        && s.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-' | '[' | ']' | '%')
+        })
 }
 
 /// 通过 `monkey` 触发应用默认的 `LAUNCHER` 入口 Activity 来启动指定包名的应用。
 ///
 /// 使用 `monkey -c android.intent.category.LAUNCHER 1` 可避免先解析具体入口 Activity 名称的额外查询。
 /// 若输出包含 `"No activities found"`，说明应用无桌面入口，返回错误。
-pub(super) async fn launch_app(adb: &std::path::Path, serial: &str, pkg: &str) -> Result<(), String> {
+pub(super) async fn launch_app(
+    adb: &std::path::Path,
+    serial: &str,
+    pkg: &str,
+) -> Result<(), String> {
     let out = run_adb_capture(
         adb,
-        &["-s", serial, "shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"],
+        &[
+            "-s",
+            serial,
+            "shell",
+            "monkey",
+            "-p",
+            pkg,
+            "-c",
+            "android.intent.category.LAUNCHER",
+            "1",
+        ],
     )
     .await?;
     if out.contains("No activities found") {
@@ -57,15 +73,21 @@ pub(super) fn parse_runtime_permissions(dump: &str, granted: bool) -> Vec<String
             continue;
         }
         if let Some((name, rest)) = trimmed.split_once(": granted=")
-            && name.contains('.') && !name.contains(' ') {
-                let is_granted = rest.starts_with("true");
-                if is_granted == granted && !out.iter().any(|p| p == name) {
-                    out.push(name.to_string());
-                }
-                continue;
+            && name.contains('.')
+            && !name.contains(' ')
+        {
+            let is_granted = rest.starts_with("true");
+            if is_granted == granted && !out.iter().any(|p| p == name) {
+                out.push(name.to_string());
             }
+            continue;
+        }
         // 离开缩进的 runtime permissions 区块后立即终止收集，避免误匹配其他段落中的字段
-        if !line.starts_with(' ') || (!trimmed.is_empty() && !trimmed.contains("granted=") && !trimmed.contains("runtime permissions")) {
+        if !line.starts_with(' ')
+            || (!trimmed.is_empty()
+                && !trimmed.contains("granted=")
+                && !trimmed.contains("runtime permissions"))
+        {
             in_runtime = false;
         }
     }
@@ -104,9 +126,10 @@ pub async fn process_debug_action(
         .filter(|p| !p.is_empty());
     // `adb shell` 会在设备端再次解析参数，因此在命令进入 shell 前必须拦截非标准包名字符串，防止命令注入
     if let Some(p) = clean_pkg
-        && !is_valid_package_name(p) {
-            return Err(format!("Invalid package name: {p}"));
-        }
+        && !is_valid_package_name(p)
+    {
+        return Err(format!("Invalid package name: {p}"));
+    }
 
     match action.as_str() {
         "force_stop" => {
@@ -133,7 +156,8 @@ pub async fn process_debug_action(
         }
         "grant_permissions" | "revoke_permissions" | "revoke_permissions_restart" => {
             let pkg = clean_pkg.ok_or_else(|| "Package name is required".to_string())?;
-            let dump = run_adb_capture(&adb, &["-s", &serial, "shell", "dumpsys", "package", pkg]).await?;
+            let dump =
+                run_adb_capture(&adb, &["-s", &serial, "shell", "dumpsys", "package", pkg]).await?;
             let grant = action == "grant_permissions";
             // 仅筛选状态与目标相反的权限（授权时取未授予项，撤销时取已授予项），避免无意义的 pm 调用
             let perms: Vec<String> = parse_runtime_permissions(&dump, !grant)
@@ -143,7 +167,10 @@ pub async fn process_debug_action(
             let verb = if grant { "grant" } else { "revoke" };
             let mut changed = 0usize;
             for perm in &perms {
-                if run_adb_capture(&adb, &["-s", &serial, "shell", "pm", verb, pkg, perm]).await.is_ok() {
+                if run_adb_capture(&adb, &["-s", &serial, "shell", "pm", verb, pkg, perm])
+                    .await
+                    .is_ok()
+                {
                     changed += 1;
                 }
             }

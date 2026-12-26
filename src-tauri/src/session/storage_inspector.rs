@@ -9,12 +9,12 @@ use super::device_explorer::{
 };
 use super::*;
 use crate::storage::{
+    AppStorageCatalog, KvEntry, KvFileContent, MAX_KV_FILE_BYTES, MAX_SQLITE_FILE_BYTES,
+    SqliteQueryResult, SqliteSnapshotInfo, StorageFileEntry, StorageKind,
     exec_readonly_sqlite_sql_with_interrupt, extract_datastore_raw_bytes,
     inspect_sqlite_db_with_interrupt, is_encrypted_shared_prefs, parse_datastore_bytes,
     parse_shared_prefs_xml, query_sqlite_table_with_interrupt, serialize_preferences_datastore,
-    serialize_shared_prefs_xml, validate_sqlite_magic, AppStorageCatalog, KvEntry, KvFileContent,
-    SqliteQueryResult, SqliteSnapshotInfo, StorageFileEntry, StorageKind, MAX_KV_FILE_BYTES,
-    MAX_SQLITE_FILE_BYTES,
+    serialize_shared_prefs_xml, validate_sqlite_magic,
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -97,11 +97,7 @@ fn is_missing_dir_error(msg: &str) -> bool {
 }
 
 /// 登记新快照并在超出上限时移除最旧登记项（关联临时目录将在最后一个在途查询释放租约后自动删除）。
-async fn register_snapshot(
-    state: &AppState,
-    snapshot_id: String,
-    entry: StorageSnapshotEntry,
-) {
+async fn register_snapshot(state: &AppState, snapshot_id: String, entry: StorageSnapshotEntry) {
     let evicted = {
         let mut map = state.storage.storage_snapshots.lock().await;
         map.insert(snapshot_id, entry);
@@ -329,9 +325,7 @@ pub async fn storage_list_app_files(
         }
     }
 
-    if !any_ok
-        && let Some(err) = fatal_err
-    {
+    if !any_ok && let Some(err) = fatal_err {
         return Err(err);
     }
 
@@ -356,7 +350,8 @@ fn ensure_owner_writable(path: &Path) {
         if let Ok(meta) = std::fs::metadata(path) {
             let mode = meta.permissions().mode();
             if mode & 0o200 == 0 {
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o200));
+                let _ =
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o200));
             }
         }
     }
@@ -480,7 +475,11 @@ async fn probe_remote_sqlite_fingerprint(
         }
         let lines: Vec<&str> = trimmed.lines().map(str::trim).collect();
         // 至少主库首行须给出有效 `<size>:<mtime>`，否则说明 stat 不可用或无权限
-        if lines.first().copied().is_none_or(|l| l.is_empty() || l == "-" || !l.contains(':')) {
+        if lines
+            .first()
+            .copied()
+            .is_none_or(|l| l.is_empty() || l == "-" || !l.contains(':'))
+        {
             return None;
         }
         Some(trimmed.to_string())
@@ -498,9 +497,13 @@ async fn probe_remote_sqlite_fingerprint(
             return Some(fp);
         }
     }
-    let out = run_adb_capture_timeout(&adb, &["-s", serial, "shell", &inner], Duration::from_secs(3))
-        .await
-        .ok()?;
+    let out = run_adb_capture_timeout(
+        &adb,
+        &["-s", serial, "shell", &inner],
+        Duration::from_secs(3),
+    )
+    .await
+    .ok()?;
     is_valid_fp(&out)
 }
 
@@ -533,7 +536,9 @@ async fn run_sqlite_with_interrupt_timeout<T, F>(
 ) -> Result<T, String>
 where
     T: Send + 'static,
-    F: FnOnce(Box<dyn FnOnce(rusqlite::InterruptHandle) + Send>) -> Result<T, String> + Send + 'static,
+    F: FnOnce(Box<dyn FnOnce(rusqlite::InterruptHandle) + Send>) -> Result<T, String>
+        + Send
+        + 'static,
 {
     let (tx, mut rx) = tokio::sync::oneshot::channel::<rusqlite::InterruptHandle>();
     let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -571,13 +576,12 @@ where
 }
 
 /// 在阻塞线程池执行带 `InterruptHandle` 的 SQLite 操作，默认 12 秒超时自动中断。
-async fn run_sqlite_with_interrupt<T, F>(
-    timeout_label: &'static str,
-    task: F,
-) -> Result<T, String>
+async fn run_sqlite_with_interrupt<T, F>(timeout_label: &'static str, task: F) -> Result<T, String>
 where
     T: Send + 'static,
-    F: FnOnce(Box<dyn FnOnce(rusqlite::InterruptHandle) + Send>) -> Result<T, String> + Send + 'static,
+    F: FnOnce(Box<dyn FnOnce(rusqlite::InterruptHandle) + Send>) -> Result<T, String>
+        + Send
+        + 'static,
 {
     run_sqlite_with_interrupt_timeout(timeout_label, Duration::from_secs(12), task).await
 }
@@ -738,15 +742,7 @@ pub async fn storage_open_sqlite(
                 let spath = remote_path.clone();
                 let inspect_res = run_sqlite_with_interrupt("SQLite inspect", move |on_ih| {
                     inspect_sqlite_db_with_interrupt(
-                        &db_clone,
-                        true,
-                        sid,
-                        dname,
-                        spath,
-                        file_size,
-                        has_wal,
-                        wal_size,
-                        on_ih,
+                        &db_clone, true, sid, dname, spath, file_size, has_wal, wal_size, on_ih,
                     )
                 })
                 .await;
@@ -1218,9 +1214,7 @@ pub async fn storage_write_kv_file(
                 .map(str::to_string);
             let inferred = super::device_explorer::infer_run_as_target(&norm_remote);
             let non_default_user = inferred.as_ref().and_then(|t| t.user_id.clone());
-            let pkg = clean_run_as
-                .clone()
-                .or_else(|| inferred.map(|t| t.package));
+            let pkg = clean_run_as.clone().or_else(|| inferred.map(|t| t.package));
 
             // 1. 强停前先做只读预校验，避免用户输入非法值或编辑加密文件时无端强杀应用
             let precheck_bytes = pull_kv_bytes_checked(
@@ -1333,7 +1327,11 @@ pub async fn storage_write_kv_file(
                 tokio::task::spawn_blocking(move || match format {
                     StorageKind::SharedPrefs => {
                         let items = parse_shared_prefs_xml(&serialized)?;
-                        Ok::<_, String>(("shared_prefs".to_string(), "shared_prefs_xml".to_string(), items))
+                        Ok::<_, String>((
+                            "shared_prefs".to_string(),
+                            "shared_prefs_xml".to_string(),
+                            items,
+                        ))
                     }
                     StorageKind::Datastore => {
                         let (schema, items) = parse_datastore_bytes(&serialized, &dname_parse)?;
@@ -1375,81 +1373,93 @@ pub async fn storage_write_kv_file(
             let dname_ser = display_name.clone();
             let source_path = trimmed.to_string();
             let (file_size, format_str, detected_schema, final_entries) =
-                tokio::task::spawn_blocking(move || -> Result<(u64, String, String, Vec<KvEntry>), String> {
-                    let current_bytes = crate::logcat_io::read_regular_file_bounded(
-                        &path,
-                        MAX_KV_FILE_BYTES,
-                        "File exceeds 8 MiB limit",
-                    )?;
-                    let serialized = match format {
-                        StorageKind::SharedPrefs => {
-                            let existing = parse_shared_prefs_xml(&current_bytes)?;
-                            if is_encrypted_shared_prefs(&existing) {
-                                return Err("EncryptedSharedPreferences cannot be edited".to_string());
+                tokio::task::spawn_blocking(
+                    move || -> Result<(u64, String, String, Vec<KvEntry>), String> {
+                        let current_bytes = crate::logcat_io::read_regular_file_bounded(
+                            &path,
+                            MAX_KV_FILE_BYTES,
+                            "File exceeds 8 MiB limit",
+                        )?;
+                        let serialized = match format {
+                            StorageKind::SharedPrefs => {
+                                let existing = parse_shared_prefs_xml(&current_bytes)?;
+                                if is_encrypted_shared_prefs(&existing) {
+                                    return Err(
+                                        "EncryptedSharedPreferences cannot be edited".to_string()
+                                    );
+                                }
+                                serialize_shared_prefs_xml(&entries)?
                             }
-                            serialize_shared_prefs_xml(&entries)?
-                        }
-                        StorageKind::Datastore => {
-                            let (schema, _) = parse_datastore_bytes(&current_bytes, &dname_ser)?;
-                            if schema != "preferences_datastore" {
-                                return Err("Custom Proto DataStore (.pb) is read-only".to_string());
+                            StorageKind::Datastore => {
+                                let (schema, _) =
+                                    parse_datastore_bytes(&current_bytes, &dname_ser)?;
+                                if schema != "preferences_datastore" {
+                                    return Err(
+                                        "Custom Proto DataStore (.pb) is read-only".to_string()
+                                    );
+                                }
+                                let preserved = extract_datastore_raw_bytes(&current_bytes);
+                                serialize_preferences_datastore(&entries, &preserved)?
                             }
-                            let preserved = extract_datastore_raw_bytes(&current_bytes);
-                            serialize_preferences_datastore(&entries, &preserved)?
-                        }
-                        StorageKind::Sqlite => {
-                            return Err("SQLite databases are read-only".to_string());
-                        }
-                    };
-                    // 同目录保留原文件名加唯一后缀，避免同名不同扩展名 KV 并发写入冲突
-                    let file_name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "kv".to_string());
-                    let tmp_path = path.with_file_name(format!(
-                        ".{file_name}.lc_tmp.{}.{}",
-                        std::process::id(),
-                        super::next_temp_seq()
-                    ));
-                    if let Err(e) = std::fs::write(&tmp_path, &serialized) {
-                        let _ = std::fs::remove_file(&tmp_path);
-                        return Err(format!("Failed to write temp file: {e}"));
-                    }
-                    // 针对 Windows 杀软或索引器短暂占用文件做最多 3 次短退避重试
-                    let mut rename_err = None;
-                    for attempt in 0..3 {
-                        match std::fs::rename(&tmp_path, &path) {
-                            Ok(()) => {
-                                rename_err = None;
-                                break;
+                            StorageKind::Sqlite => {
+                                return Err("SQLite databases are read-only".to_string());
                             }
-                            Err(e) => {
-                                rename_err = Some(e);
-                                if attempt < 2 {
-                                    std::thread::sleep(Duration::from_millis(50 * (attempt as u64 + 1)));
+                        };
+                        // 同目录保留原文件名加唯一后缀，避免同名不同扩展名 KV 并发写入冲突
+                        let file_name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "kv".to_string());
+                        let tmp_path = path.with_file_name(format!(
+                            ".{file_name}.lc_tmp.{}.{}",
+                            std::process::id(),
+                            super::next_temp_seq()
+                        ));
+                        if let Err(e) = std::fs::write(&tmp_path, &serialized) {
+                            let _ = std::fs::remove_file(&tmp_path);
+                            return Err(format!("Failed to write temp file: {e}"));
+                        }
+                        // 针对 Windows 杀软或索引器短暂占用文件做最多 3 次短退避重试
+                        let mut rename_err = None;
+                        for attempt in 0..3 {
+                            match std::fs::rename(&tmp_path, &path) {
+                                Ok(()) => {
+                                    rename_err = None;
+                                    break;
+                                }
+                                Err(e) => {
+                                    rename_err = Some(e);
+                                    if attempt < 2 {
+                                        std::thread::sleep(Duration::from_millis(
+                                            50 * (attempt as u64 + 1),
+                                        ));
+                                    }
                                 }
                             }
                         }
-                    }
-                    if let Some(e) = rename_err {
-                        let _ = std::fs::remove_file(&tmp_path);
-                        return Err(format!("Failed to replace file: {e}"));
-                    }
-                    let size = serialized.len() as u64;
-                    match format {
-                        StorageKind::SharedPrefs => Ok((
-                            size,
-                            "shared_prefs".to_string(),
-                            "shared_prefs_xml".to_string(),
-                            parse_shared_prefs_xml(&serialized)?,
-                        )),
-                        StorageKind::Datastore => {
-                            let (schema, items) = parse_datastore_bytes(&serialized, &dname_ser)?;
-                            Ok((size, "datastore".to_string(), schema, items))
+                        if let Some(e) = rename_err {
+                            let _ = std::fs::remove_file(&tmp_path);
+                            return Err(format!("Failed to replace file: {e}"));
                         }
-                        StorageKind::Sqlite => Err("SQLite databases are read-only".to_string()),
-                    }
-                })
+                        let size = serialized.len() as u64;
+                        match format {
+                            StorageKind::SharedPrefs => Ok((
+                                size,
+                                "shared_prefs".to_string(),
+                                "shared_prefs_xml".to_string(),
+                                parse_shared_prefs_xml(&serialized)?,
+                            )),
+                            StorageKind::Datastore => {
+                                let (schema, items) =
+                                    parse_datastore_bytes(&serialized, &dname_ser)?;
+                                Ok((size, "datastore".to_string(), schema, items))
+                            }
+                            StorageKind::Sqlite => {
+                                Err("SQLite databases are read-only".to_string())
+                            }
+                        }
+                    },
+                )
                 .await
                 .map_err(|e| format!("KV write task failed: {e}"))??;
 
@@ -1585,8 +1595,18 @@ mod tests {
         assert!(has_wal);
         assert!(dst_journal.is_file());
         assert!(!std::fs::metadata(&dst_db).unwrap().permissions().readonly());
-        assert!(!std::fs::metadata(&dst_wal).unwrap().permissions().readonly());
-        assert!(!std::fs::metadata(&dst_journal).unwrap().permissions().readonly());
+        assert!(
+            !std::fs::metadata(&dst_wal)
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
+        assert!(
+            !std::fs::metadata(&dst_journal)
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
 
         // 清理临时目录（Unix/Windows 均先恢复源文件可写位以便完整回收测试目录）
         ensure_owner_writable(&src_db);

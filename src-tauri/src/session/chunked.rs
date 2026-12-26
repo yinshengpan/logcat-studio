@@ -32,7 +32,9 @@ pub(crate) fn parse_chunk_prefix(msg: &str) -> Option<(u64, usize, usize, &str)>
     let seq_start = pos;
     let mut seq: u64 = 0;
     while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-        seq = seq.checked_mul(10)?.checked_add((bytes[pos] - b'0') as u64)?;
+        seq = seq
+            .checked_mul(10)?
+            .checked_add((bytes[pos] - b'0') as u64)?;
         pos += 1;
     }
     if pos == seq_start || pos >= bytes.len() || bytes[pos] != b' ' {
@@ -291,7 +293,13 @@ pub async fn resolve_chunked_json(
     stream_key: String,
     entry_id: u64,
 ) -> Result<ChunkedJsonResult, String> {
-    let store_opt = state.log_streams.streams.lock().await.get(&stream_key).cloned();
+    let store_opt = state
+        .log_streams
+        .streams
+        .lock()
+        .await
+        .get(&stream_key)
+        .cloned();
     let Some(store_arc) = store_opt else {
         return Err("Stream not active".to_string());
     };
@@ -378,8 +386,14 @@ mod tests {
 
     #[test]
     fn test_parse_chunk_prefix_valid_and_invalid() {
-        assert_eq!(parse_chunk_prefix("[#1 1/2] {\"a\":1"), Some((1, 1, 2, "{\"a\":1")));
-        assert_eq!(parse_chunk_prefix("[#42 12/1500] "), Some((42, 12, 1500, "")));
+        assert_eq!(
+            parse_chunk_prefix("[#1 1/2] {\"a\":1"),
+            Some((1, 1, 2, "{\"a\":1"))
+        );
+        assert_eq!(
+            parse_chunk_prefix("[#42 12/1500] "),
+            Some((42, 12, 1500, ""))
+        );
         assert_eq!(parse_chunk_prefix("[#7 2/2]"), Some((7, 2, 2, "")));
         assert_eq!(parse_chunk_prefix("[#0 1/2] ok"), Some((0, 1, 2, "ok")));
 
@@ -398,12 +412,60 @@ mod tests {
     fn test_concurrent_interleaved_threads_resolve_from_middle() {
         let mut store = new_store();
         // 高序号 #13 的首片先于 #12 的首片到达，且同 pid/tag/level/buffer/total
-        store.push_entry(make_entry(100, 500, 2, LogLevel::Debug, "Http", "main", "[#13 1/3] B1"));
-        store.push_entry(make_entry(100, 500, 1, LogLevel::Debug, "Http", "main", "[#12 1/3] A1"));
-        store.push_entry(make_entry(100, 500, 2, LogLevel::Debug, "Http", "main", "[#13 2/3] B2"));
-        store.push_entry(make_entry(100, 500, 1, LogLevel::Debug, "Http", "main", "[#12 2/3] A2")); // id=4
-        store.push_entry(make_entry(100, 500, 2, LogLevel::Debug, "Http", "main", "[#13 3/3] B3"));
-        store.push_entry(make_entry(100, 500, 1, LogLevel::Debug, "Http", "main", "[#12 3/3] A3"));
+        store.push_entry(make_entry(
+            100,
+            500,
+            2,
+            LogLevel::Debug,
+            "Http",
+            "main",
+            "[#13 1/3] B1",
+        ));
+        store.push_entry(make_entry(
+            100,
+            500,
+            1,
+            LogLevel::Debug,
+            "Http",
+            "main",
+            "[#12 1/3] A1",
+        ));
+        store.push_entry(make_entry(
+            100,
+            500,
+            2,
+            LogLevel::Debug,
+            "Http",
+            "main",
+            "[#13 2/3] B2",
+        ));
+        store.push_entry(make_entry(
+            100,
+            500,
+            1,
+            LogLevel::Debug,
+            "Http",
+            "main",
+            "[#12 2/3] A2",
+        )); // id=4
+        store.push_entry(make_entry(
+            100,
+            500,
+            2,
+            LogLevel::Debug,
+            "Http",
+            "main",
+            "[#13 3/3] B3",
+        ));
+        store.push_entry(make_entry(
+            100,
+            500,
+            1,
+            LogLevel::Debug,
+            "Http",
+            "main",
+            "[#12 3/3] A3",
+        ));
 
         let res_a = collect_chunked_entries(&store, 4).expect("should collect #12");
         assert!(res_a.complete);
@@ -421,10 +483,42 @@ mod tests {
     #[test]
     fn test_multi_process_same_seq_isolated() {
         let mut store = new_store();
-        store.push_entry(make_entry(100, 1001, 10, LogLevel::Info, "Api", "main", "[#1 1/2] P1-a"));
-        store.push_entry(make_entry(100, 2002, 10, LogLevel::Info, "Api", "main", "[#1 1/2] P2-a"));
-        store.push_entry(make_entry(100, 1001, 10, LogLevel::Info, "Api", "main", "[#1 2/2] P1-b"));
-        store.push_entry(make_entry(100, 2002, 10, LogLevel::Info, "Api", "main", "[#1 2/2] P2-b"));
+        store.push_entry(make_entry(
+            100,
+            1001,
+            10,
+            LogLevel::Info,
+            "Api",
+            "main",
+            "[#1 1/2] P1-a",
+        ));
+        store.push_entry(make_entry(
+            100,
+            2002,
+            10,
+            LogLevel::Info,
+            "Api",
+            "main",
+            "[#1 1/2] P2-a",
+        ));
+        store.push_entry(make_entry(
+            100,
+            1001,
+            10,
+            LogLevel::Info,
+            "Api",
+            "main",
+            "[#1 2/2] P1-b",
+        ));
+        store.push_entry(make_entry(
+            100,
+            2002,
+            10,
+            LogLevel::Info,
+            "Api",
+            "main",
+            "[#1 2/2] P2-b",
+        ));
 
         let r1 = collect_chunked_entries(&store, 1).unwrap();
         let r2 = collect_chunked_entries(&store, 2).unwrap();
@@ -435,9 +529,33 @@ mod tests {
     #[test]
     fn test_missing_chunk_returns_incomplete_without_chunks_payload() {
         let mut store = new_store();
-        store.push_entry(make_entry(100, 1, 1, LogLevel::Debug, "T", "main", "[#5 1/4] c1"));
-        store.push_entry(make_entry(100, 1, 1, LogLevel::Debug, "T", "main", "[#5 2/4] c2"));
-        store.push_entry(make_entry(100, 1, 1, LogLevel::Debug, "T", "main", "[#5 4/4] c4"));
+        store.push_entry(make_entry(
+            100,
+            1,
+            1,
+            LogLevel::Debug,
+            "T",
+            "main",
+            "[#5 1/4] c1",
+        ));
+        store.push_entry(make_entry(
+            100,
+            1,
+            1,
+            LogLevel::Debug,
+            "T",
+            "main",
+            "[#5 2/4] c2",
+        ));
+        store.push_entry(make_entry(
+            100,
+            1,
+            1,
+            LogLevel::Debug,
+            "T",
+            "main",
+            "[#5 4/4] c4",
+        ));
 
         let res = collect_chunked_entries(&store, 2).unwrap();
         assert!(!res.complete);
@@ -449,11 +567,43 @@ mod tests {
     #[test]
     fn test_replant_reused_seq_does_not_bleed() {
         let mut store = new_store();
-        store.push_entry(make_entry(100, 1, 1, LogLevel::Debug, "T", "main", "[#1 1/2] old1"));
-        store.push_entry(make_entry(100, 1, 1, LogLevel::Debug, "T", "main", "[#1 2/2] old2"));
+        store.push_entry(make_entry(
+            100,
+            1,
+            1,
+            LogLevel::Debug,
+            "T",
+            "main",
+            "[#1 1/2] old1",
+        ));
+        store.push_entry(make_entry(
+            100,
+            1,
+            1,
+            LogLevel::Debug,
+            "T",
+            "main",
+            "[#1 2/2] old2",
+        ));
         // 同进程同线程热重 plant，seq 重新从 1 开始
-        store.push_entry(make_entry(101, 1, 1, LogLevel::Debug, "T", "main", "[#1 1/2] new1"));
-        store.push_entry(make_entry(101, 1, 1, LogLevel::Debug, "T", "main", "[#1 2/2] new2"));
+        store.push_entry(make_entry(
+            101,
+            1,
+            1,
+            LogLevel::Debug,
+            "T",
+            "main",
+            "[#1 1/2] new1",
+        ));
+        store.push_entry(make_entry(
+            101,
+            1,
+            1,
+            LogLevel::Debug,
+            "T",
+            "main",
+            "[#1 2/2] new2",
+        ));
 
         let old_res = collect_chunked_entries(&store, 1).unwrap();
         assert_eq!(old_res.chunks, vec!["old1", "old2"]);
@@ -465,15 +615,47 @@ mod tests {
     fn test_time_gap_and_clock_rollback() {
         let mut store = new_store();
         // 允许 1s NTP 时钟微幅回拨
-        store.push_entry(make_entry(100, 1, 1, LogLevel::Debug, "T", "main", "[#2 1/2] a"));
-        store.push_entry(make_entry(99, 1, 1, LogLevel::Debug, "T", "main", "[#2 2/2] b"));
+        store.push_entry(make_entry(
+            100,
+            1,
+            1,
+            LogLevel::Debug,
+            "T",
+            "main",
+            "[#2 1/2] a",
+        ));
+        store.push_entry(make_entry(
+            99,
+            1,
+            1,
+            LogLevel::Debug,
+            "T",
+            "main",
+            "[#2 2/2] b",
+        ));
         let ok = collect_chunked_entries(&store, 1).unwrap();
         assert!(ok.complete);
         assert_eq!(ok.chunks, vec!["a", "b"]);
 
         // 相邻片间隔 > 5s 必须截断
-        store.push_entry(make_entry(200, 1, 1, LogLevel::Debug, "T", "main", "[#3 1/2] x"));
-        store.push_entry(make_entry(206, 1, 1, LogLevel::Debug, "T", "main", "[#3 2/2] y"));
+        store.push_entry(make_entry(
+            200,
+            1,
+            1,
+            LogLevel::Debug,
+            "T",
+            "main",
+            "[#3 1/2] x",
+        ));
+        store.push_entry(make_entry(
+            206,
+            1,
+            1,
+            LogLevel::Debug,
+            "T",
+            "main",
+            "[#3 2/2] y",
+        ));
         let split = collect_chunked_entries(&store, 3).unwrap();
         assert!(!split.complete);
         assert_eq!(split.found_indices, vec![1]);
@@ -484,8 +666,24 @@ mod tests {
     fn test_too_large_triggers_flag_and_clears_chunks() {
         let mut store = new_store();
         let big = "a".repeat(1_100_000);
-        store.push_entry(make_entry(100, 1, 1, LogLevel::Debug, "Big", "main", &format!("[#9 1/2] {big}")));
-        store.push_entry(make_entry(100, 1, 1, LogLevel::Debug, "Big", "main", &format!("[#9 2/2] {big}")));
+        store.push_entry(make_entry(
+            100,
+            1,
+            1,
+            LogLevel::Debug,
+            "Big",
+            "main",
+            &format!("[#9 1/2] {big}"),
+        ));
+        store.push_entry(make_entry(
+            100,
+            1,
+            1,
+            LogLevel::Debug,
+            "Big",
+            "main",
+            &format!("[#9 2/2] {big}"),
+        ));
 
         let res = collect_chunked_entries(&store, 1).unwrap();
         assert!(res.too_large);

@@ -37,8 +37,7 @@ const CLIP_ERR_PREFIX: &str = "__CLIP_ERR__:";
 /// 远端 `app_process` 调用命令（读取与写入；写入前关闭 PTY 回显防止大文本回显挤掉成功哨兵）。
 const REMOTE_CMD_GET: &str =
     "CLASSPATH=/data/local/tmp/logcat_studio_clip_v1.dex app_process / ClipBridge get";
-const REMOTE_CMD_SET: &str =
-    "stty -echo 2>/dev/null; CLASSPATH=/data/local/tmp/logcat_studio_clip_v1.dex app_process / ClipBridge set";
+const REMOTE_CMD_SET: &str = "stty -echo 2>/dev/null; CLASSPATH=/data/local/tmp/logcat_studio_clip_v1.dex app_process / ClipBridge set";
 
 /// 校验剪贴板文本是否处于 Android Binder 事务与 UTF-8 安全上限内。
 fn check_clipboard_binder_limit(text: &str, side: &str) -> Result<(), String> {
@@ -181,15 +180,12 @@ fn is_missing_dex_error(out: &str, err: &str) -> bool {
 
 /// 将 `ClipBridge` 原始输出格式化为用户友好的错误文案（对国产 ROM 权限拦截给出操作提示）。
 fn format_clip_bridge_error(out: &str, err: &str) -> String {
-    let extracted = err
-        .lines()
-        .chain(out.lines())
-        .find_map(|line| {
-            let trimmed = line.trim();
-            trimmed
-                .find(CLIP_ERR_PREFIX)
-                .map(|idx| trimmed[idx + CLIP_ERR_PREFIX.len()..].trim().to_string())
-        });
+    let extracted = err.lines().chain(out.lines()).find_map(|line| {
+        let trimmed = line.trim();
+        trimmed
+            .find(CLIP_ERR_PREFIX)
+            .map(|idx| trimmed[idx + CLIP_ERR_PREFIX.len()..].trim().to_string())
+    });
     let detail = extracted.unwrap_or_else(|| {
         let e = err.trim();
         let o = out.trim();
@@ -273,9 +269,8 @@ where
 {
     #[cfg(target_os = "linux")]
     {
-        static LINUX_CLIPBOARD: std::sync::LazyLock<
-            std::sync::Mutex<Option<arboard::Clipboard>>,
-        > = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+        static LINUX_CLIPBOARD: std::sync::LazyLock<std::sync::Mutex<Option<arboard::Clipboard>>> =
+            std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
 
         let mut guard = LINUX_CLIPBOARD
             .lock()
@@ -450,7 +445,7 @@ pub async fn adb_pull_device_clipboard(
     let text_for_host = text.clone();
     tokio::task::spawn_blocking(move || {
         with_host_clipboard(|clipboard| clipboard.set_text(text_for_host.clone()))
-        .map_err(|e| format!("Failed to copy text: {e}"))
+            .map_err(|e| format!("Failed to copy text: {e}"))
     })
     .await
     .map_err(|e| format!("Clipboard task failed: {e}"))??;
@@ -481,15 +476,13 @@ pub(super) async fn push_text_to_device_clipboard(
     let use_shell_t = super::is_shell_t_binary_safe_cached(state, adb, serial).await;
     let b64 = BASE64.encode(text.as_bytes());
     ensure_clip_bridge_deployed(state, adb, serial, false).await?;
-    let (mut out_bytes, mut err_bytes) =
-        run_clip_set_once(adb, serial, &b64, use_shell_t).await?;
+    let (mut out_bytes, mut err_bytes) = run_clip_set_once(adb, serial, &b64, use_shell_t).await?;
 
     let first_out = String::from_utf8_lossy(&out_bytes).to_string();
     let first_err = String::from_utf8_lossy(&err_bytes).to_string();
     if !first_out.contains(CLIP_SET_OK) && is_missing_dex_error(&first_out, &first_err) {
         ensure_clip_bridge_deployed(state, adb, serial, true).await?;
-        let (retry_out, retry_err) =
-            run_clip_set_once(adb, serial, &b64, use_shell_t).await?;
+        let (retry_out, retry_err) = run_clip_set_once(adb, serial, &b64, use_shell_t).await?;
         out_bytes = retry_out;
         err_bytes = retry_err;
     }
@@ -534,9 +527,8 @@ mod tests {
     fn parses_clip_get_output_with_unicode_warnings_and_crlf() {
         let sample_text = "你好 Logcat Studio 🚀\nline 2";
         let b64 = BASE64.encode(sample_text.as_bytes());
-        let stdout = format!(
-            "WARNING: linker noise\r\n{CLIP_B64_START}{b64}\r\n{CLIP_B64_END}\r\n"
-        );
+        let stdout =
+            format!("WARNING: linker noise\r\n{CLIP_B64_START}{b64}\r\n{CLIP_B64_END}\r\n");
         assert_eq!(
             parse_clip_get_output(stdout.as_bytes(), b"").unwrap(),
             sample_text
@@ -565,7 +557,10 @@ mod tests {
             "",
             "java.lang.ClassNotFoundException: Didn't find class \"ClipBridge\""
         ));
-        assert!(is_missing_dex_error("", "Writable dex file is not allowed."));
+        assert!(is_missing_dex_error(
+            "",
+            "Writable dex file is not allowed."
+        ));
         assert!(!is_missing_dex_error("", "SecurityException: denied"));
     }
 
@@ -602,7 +597,8 @@ mod tests {
     async fn read_stream_tail_capped_keeps_end_marker_after_large_echo() {
         let mut payload = vec![b'A'; 100 * 1024];
         payload.extend_from_slice(format!("\n{CLIP_SET_OK}\n").as_bytes());
-        let tail = read_stream_tail_capped(std::io::Cursor::new(payload), MAX_CLIP_CTRL_BYTES).await;
+        let tail =
+            read_stream_tail_capped(std::io::Cursor::new(payload), MAX_CLIP_CTRL_BYTES).await;
         assert_eq!(tail.len(), MAX_CLIP_CTRL_BYTES);
         assert!(parse_clip_set_output(&tail, b"").is_ok());
     }

@@ -703,7 +703,7 @@ export function App() {
       ]);
       setActiveTabId(tabId);
     },
-    [activePane, devices, settings.defaultNewTabQuery]
+    [activePane, devices, settings.defaultNewTabQuery, setActiveTabId, setPanes, setTabs]
   );
 
   // 按 paneId 缓存稳定的分屏回调集合（声明在 cleanupRemovedPanes 之前以便关闭窗格时同步释放引用）
@@ -733,7 +733,7 @@ export function App() {
       for (const pid of idsToRemove) delete copy[pid];
       return copy;
     });
-  }, []);
+  }, [setPanes]);
 
   /** 最近关闭的标签页快照栈（最多保留 10 个，支持 Cmd/Ctrl+Shift+T 撤销关闭） */
   const closedTabsRef = useRef<
@@ -764,7 +764,7 @@ export function App() {
         setActiveTabId(nextActive.id);
       }
     },
-    [tabs, panes, activeTabId, cleanupRemovedPanes]
+    [tabs, panes, activeTabId, cleanupRemovedPanes, setActiveTabId, setTabs]
   );
 
   /** 恢复最近关闭的标签页（Cmd/Ctrl+Shift+T）：重置瞬态游标并清理已失效的离线文件引用 */
@@ -827,7 +827,7 @@ export function App() {
         )
       );
     },
-    [panes]
+    [panes, setPanes, setTabs]
   );
 
   /** 关闭指定分屏窗格，必要时回退焦点至首个剩余窗格，并通知后端释放资源 */
@@ -853,7 +853,7 @@ export function App() {
       );
       cleanupRemovedPanes([targetPaneId]);
     },
-    [tabs, cleanupRemovedPanes]
+    [tabs, cleanupRemovedPanes, setTabs]
   );
 
   /** 关闭除指定标签页外的所有其他标签页，压入撤销栈并释放其关联窗格资源 */
@@ -875,7 +875,7 @@ export function App() {
       setTabs(tabs.filter((t) => t.id === keepTabId));
       setActiveTabId(keepTabId);
     },
-    [tabs, panes, cleanupRemovedPanes]
+    [tabs, panes, cleanupRemovedPanes, setActiveTabId, setTabs]
   );
 
   /** 关闭指定标签页右侧的所有标签页并压入撤销栈 */
@@ -899,7 +899,7 @@ export function App() {
         setActiveTabId(kept[kept.length - 1].id);
       }
     },
-    [tabs, panes, activeTabId, cleanupRemovedPanes]
+    [tabs, panes, activeTabId, cleanupRemovedPanes, setActiveTabId, setTabs]
   );
 
   /** 复制指定标签页（继承首窗格设备与查询条件） */
@@ -959,7 +959,7 @@ export function App() {
         createId: () => makeId("hist"),
       })
     );
-  }, []);
+  }, [setHistory]);
 
   /** 将指定包名去重追加到对应别名组下 */
   const handleBindPackageToAlias = useCallback((aliasKey: string, pkg: string) => {
@@ -968,17 +968,17 @@ export function App() {
       if (cur.includes(pkg)) return prev;
       return { ...prev, [aliasKey]: [...cur, pkg] };
     });
-  }, []);
+  }, [setAliases]);
 
   const handleToggleStarHistory = useCallback((id: string) => {
     setHistory((prev) => toggleStarFilterHistory(prev, id));
-  }, []);
+  }, [setHistory]);
   const handleDeleteHistory = useCallback((id: string) => {
     setHistory((prev) => prev.filter((h) => h.id !== id));
-  }, []);
+  }, [setHistory]);
   const handleAddFoldRule = useCallback((rule: FoldRule) => {
     setFoldRules((prev) => upsertFoldRule(prev, rule).rules);
-  }, []);
+  }, [setFoldRules]);
   const handleChangeMappingPath = useCallback(
     (nextPath: string) => {
       const cleaned = nextPath.trim();
@@ -1328,7 +1328,7 @@ export function App() {
         };
       });
     },
-    []
+    [setPanes]
   );
   const handleQuickLevelFilter = useCallback(
     (level: "error" | "warn") => {
@@ -1387,7 +1387,7 @@ export function App() {
       paneCallbacksCacheRef.current.set(paneId, entry);
     }
     return entry;
-  }, []);
+  }, [setTabs]);
 
   const activeColors =
     resolvedTheme === "dark" ? settings.darkColors : settings.lightColors;

@@ -5,10 +5,10 @@
 //! 并对外导出流管理、设备控制、面板查询、导入导出、媒体与调试工具等子模块。
 
 use crate::adb::{
-    configure_background_command, fetch_process_map, get_foreground_package as adb_get_foreground_package,
-    list_devices_cached, list_installed_packages, parse_mdns_services, parse_wlan_ip,
-    resolve_adb_info_with_resource, run_adb_bytes,
-    run_adb_capture, run_adb_capture_timeout, AdbSource, MdnsService, ResolvedAdb,
+    AdbSource, MdnsService, ResolvedAdb, configure_background_command, fetch_process_map,
+    get_foreground_package as adb_get_foreground_package, list_devices_cached,
+    list_installed_packages, parse_mdns_services, parse_wlan_ip, resolve_adb_info_with_resource,
+    run_adb_bytes, run_adb_capture, run_adb_capture_timeout,
 };
 use crate::logcat_io::{export_logcat_json, export_plain_text, import_logcat_auto};
 use crate::models::{
@@ -16,10 +16,10 @@ use crate::models::{
     LogEntry, LogLevel, MarkerTick, PackageAliasMap, QueryEvalResult, StreamStatusEvent,
     StreamUpdateEvent,
 };
-use crate::parser::{now_epoch, LogcatStreamAssembler};
-use crate::retrace::{index_mapping_file, Mapping};
-use crate::query::{compile_query, CompiledQuery};
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use crate::parser::{LogcatStreamAssembler, now_epoch};
+use crate::query::{CompiledQuery, compile_query};
+use crate::retrace::{Mapping, index_mapping_file};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use regex::RegexBuilder;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -29,7 +29,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{watch, Mutex, Notify, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock, watch};
 
 /// 生成进程内唯一临时序号，避免同毫秒并发拉取/推送/安装临时文件撞名。
 pub(super) fn next_temp_seq() -> u64 {
@@ -79,8 +79,12 @@ pub(super) async fn adb_pull_file_with_ascii_fallback(
     tmp_prefix: &str,
     tmp_ext: &str,
 ) -> Result<(), String> {
-    match run_adb_capture_timeout(adb, &["-s", serial, "pull", remote_path, local_target], timeout)
-        .await
+    match run_adb_capture_timeout(
+        adb,
+        &["-s", serial, "pull", remote_path, local_target],
+        timeout,
+    )
+    .await
     {
         Ok(_) => Ok(()),
         Err(first_err) => {
@@ -354,11 +358,13 @@ impl StreamStore {
         self.next_id += 1;
 
         // 若原始日志未带包名（常见于早期系统日志或仅含 PID 的格式），尝试用已缓存的 pid_map 即时补全。
-        if entry.package_name.is_empty() && entry.pid > 0
-            && let Some(proc_name) = self.pid_map.get(&entry.pid) {
-                entry.process_name = proc_name.clone();
-                entry.package_name = extract_package_from_process(proc_name);
-            }
+        if entry.package_name.is_empty()
+            && entry.pid > 0
+            && let Some(proc_name) = self.pid_map.get(&entry.pid)
+        {
+            entry.process_name = proc_name.clone();
+            entry.package_name = extract_package_from_process(proc_name);
+        }
 
         if !entry.tag.is_empty() {
             self.known_tags.insert(&entry.tag);
@@ -960,8 +966,9 @@ pub(super) fn is_valid_wifi_addr(addr: &str) -> bool {
     !t.is_empty()
         && t.len() <= 128
         && !t.starts_with('-')
-        && t.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '[' | ']' | '%' | '-' | '_'))
+        && t.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '[' | ']' | '%' | '-' | '_')
+        })
 }
 
 /// 校验离线流或在线设备序列号。
@@ -1017,7 +1024,8 @@ mod tests {
 
     #[test]
     fn test_find_file_under_root_prefers_package_hint() {
-        let root = std::env::temp_dir().join(format!("logcat_studio_find_test_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("logcat_studio_find_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let p1 = root.join("app/src/main/java/com/other/MainActivity.kt");
         let p2 = root.join("app/src/main/java/com/demo/ui/MainActivity.kt");
@@ -1036,15 +1044,35 @@ mod tests {
     #[test]
     fn test_parse_runtime_permissions() {
         let dump = "    runtime permissions:\n      android.permission.CAMERA: granted=true, flags=[ USER_SET]\n      android.permission.RECORD_AUDIO: granted=false, flags=[ ]\n    User 10: ceDataInode=1\n";
-        assert_eq!(parse_runtime_permissions(dump, true), vec!["android.permission.CAMERA"]);
-        assert_eq!(parse_runtime_permissions(dump, false), vec!["android.permission.RECORD_AUDIO"]);
+        assert_eq!(
+            parse_runtime_permissions(dump, true),
+            vec!["android.permission.CAMERA"]
+        );
+        assert_eq!(
+            parse_runtime_permissions(dump, false),
+            vec!["android.permission.RECORD_AUDIO"]
+        );
     }
 
     #[test]
     fn test_input_validation_rejects_shell_metacharacters() {
         assert!(is_valid_package_name("com.example.app"));
-        assert!(is_valid_package_name("android.permission.POST_NOTIFICATIONS"));
-        for bad in ["", "a;rm -rf /", "com.x$(id)", "com x", "a|b", "a&b", "`id`", ".a", "a.", "1abc", "a\nb"] {
+        assert!(is_valid_package_name(
+            "android.permission.POST_NOTIFICATIONS"
+        ));
+        for bad in [
+            "",
+            "a;rm -rf /",
+            "com.x$(id)",
+            "com x",
+            "a|b",
+            "a&b",
+            "`id`",
+            ".a",
+            "a.",
+            "1abc",
+            "a\nb",
+        ] {
             assert!(!is_valid_package_name(bad), "{bad:?} should be rejected");
         }
         assert!(is_valid_serial("emulator-5554"));
@@ -1061,7 +1089,11 @@ mod tests {
             set.insert("RepeatedTag");
         }
         assert_eq!(set.items.len(), 1);
-        assert!(set.order.len() <= 16 * 2 + 1, "order grew to {}", set.order.len());
+        assert!(
+            set.order.len() <= 16 * 2 + 1,
+            "order grew to {}",
+            set.order.len()
+        );
 
         // 插入超过 max_len 的唯一键，应淘汰最早的键
         for i in 0..20 {
@@ -1095,7 +1127,9 @@ mod tests {
             "adb: error: remote object '/sdcard/missing.log' does not exist"
         ));
         assert!(!should_retry_ascii_temp_path("error: device offline"));
-        assert!(!should_retry_ascii_temp_path("Failure [INSTALL_FAILED_VERSION_DOWNGRADE]"));
+        assert!(!should_retry_ascii_temp_path(
+            "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]"
+        ));
         assert!(!should_retry_ascii_temp_path("command timed out"));
     }
 }

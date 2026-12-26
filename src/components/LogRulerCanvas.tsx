@@ -106,7 +106,7 @@ export const LogRulerCanvas: React.FC<LogRulerCanvasProps> = React.memo(({
         ctx.fillRect(0, Math.floor(y), rect.width, 3);
       }
     }
-  }, [markers, findHitIndices, filteredCount, bookmarkIndices, colors]);
+  }, [markers, findHitIndices, filteredCount, bookmarkIndices]);
 
   const drawMarkersRef = useRef(drawMarkers);
   drawMarkersRef.current = drawMarkers;

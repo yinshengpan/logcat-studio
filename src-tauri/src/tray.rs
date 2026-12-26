@@ -8,8 +8,8 @@
 //!   不启用 `tray-icon` 特性亦不引入额外系统库依赖。
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager;
 
 /// 本地窗口/托盘模式持久化配置文件名（用于冷启动早期无闪现读取）。
@@ -144,8 +144,8 @@ fn normalize_tray_config(mut cfg: TrayModeConfig) -> TrayModeConfig {
 
 /// 计算本地 `window-mode.json` 路径（绿色便携模式优先落在 `<exe_dir>/data/`）。
 fn tray_config_path(app: &tauri::AppHandle) -> Option<PathBuf> {
-    if let Some(portable_dir) = crate::resolve_app_base_dir()
-        .and_then(|dir| crate::resolve_portable_data_dir(&dir))
+    if let Some(portable_dir) =
+        crate::resolve_app_base_dir().and_then(|dir| crate::resolve_portable_data_dir(&dir))
     {
         return Some(portable_dir.join(WINDOW_MODE_FILE));
     }
@@ -217,7 +217,9 @@ fn save_persisted_tray_config(app: &tauri::AppHandle, fallback_cfg: &TrayModeCon
     let Some(path) = tray_config_path(app) else {
         return;
     };
-    let _guard = tray_persist_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = tray_persist_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // 在文件锁内读取最新内存快照，确保并发切换乱序到达 `spawn_blocking` 时永远落盘最新状态
     let cfg = app
         .state::<TrayState>()
@@ -300,7 +302,8 @@ fn build_tray_menu(
             )
         };
     let toggle_item = MenuItemBuilder::with_id(MENU_TOGGLE_MAIN, toggle_label).build(app)?;
-    let adb_tools_item = MenuItemBuilder::with_id(MENU_OPEN_ADB_TOOLS, adb_tools_label).build(app)?;
+    let adb_tools_item =
+        MenuItemBuilder::with_id(MENU_OPEN_ADB_TOOLS, adb_tools_label).build(app)?;
     let storage_item = MenuItemBuilder::with_id(MENU_OPEN_STORAGE, storage_label).build(app)?;
     let xlog_item = MenuItemBuilder::with_id(MENU_OPEN_XLOG, xlog_label).build(app)?;
     let settings_item = MenuItemBuilder::with_id(MENU_OPEN_SETTINGS, settings_label).build(app)?;

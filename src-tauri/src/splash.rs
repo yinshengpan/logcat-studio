@@ -14,12 +14,12 @@
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::sync::Mutex;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-use std::time::{Duration, Instant};
 #[cfg(target_os = "windows")]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use std::time::{Duration, Instant};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use tauri::Manager;
 
@@ -130,10 +130,9 @@ pub fn attach_main_window_splash(window: &tauri::WebviewWindow, state: &StartupS
     let main_ns: &NSWindow = unsafe { &*(main_ptr as *const NSWindow) };
 
     // 按当前窗口外观匹配亮/暗色（若匹配失败默认回退至暗色，与全局默认主题一致）。
-    let appearances = NSArray::from_slice(&[
-        unsafe { NSAppearanceNameAqua },
-        unsafe { NSAppearanceNameDarkAqua },
-    ]);
+    let appearances = NSArray::from_slice(&[unsafe { NSAppearanceNameAqua }, unsafe {
+        NSAppearanceNameDarkAqua
+    }]);
     let matched = main_ns
         .effectiveAppearance()
         .bestMatchFromAppearancesWithNames(&appearances);
@@ -145,19 +144,10 @@ pub fn attach_main_window_splash(window: &tauri::WebviewWindow, state: &StartupS
     let main_bg_color = if is_dark {
         NSColor::colorWithSRGBRed_green_blue_alpha(43.0 / 255.0, 45.0 / 255.0, 48.0 / 255.0, 1.0)
     } else {
-        NSColor::colorWithSRGBRed_green_blue_alpha(
-            242.0 / 255.0,
-            243.0 / 255.0,
-            245.0 / 255.0,
-            1.0,
-        )
+        NSColor::colorWithSRGBRed_green_blue_alpha(242.0 / 255.0, 243.0 / 255.0, 245.0 / 255.0, 1.0)
     };
-    let card_bg_color = NSColor::colorWithSRGBRed_green_blue_alpha(
-        22.0 / 255.0,
-        24.0 / 255.0,
-        29.0 / 255.0,
-        1.0,
-    );
+    let card_bg_color =
+        NSColor::colorWithSRGBRed_green_blue_alpha(22.0 / 255.0, 24.0 / 255.0, 29.0 / 255.0, 1.0);
     let border_color = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.14);
     let title_color = NSColor::colorWithSRGBRed_green_blue_alpha(
         245.0 / 255.0,
@@ -177,12 +167,8 @@ pub fn attach_main_window_splash(window: &tauri::WebviewWindow, state: &StartupS
         160.0 / 255.0,
         1.0,
     );
-    let accent_color = NSColor::colorWithSRGBRed_green_blue_alpha(
-        53.0 / 255.0,
-        116.0 / 255.0,
-        240.0 / 255.0,
-        1.0,
-    );
+    let accent_color =
+        NSColor::colorWithSRGBRed_green_blue_alpha(53.0 / 255.0, 116.0 / 255.0, 240.0 / 255.0, 1.0);
     let shadow_color = NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 0.0, 1.0);
 
     // 预热大屏主窗口：完全透明且忽略鼠标事件，但置于非遮挡前置层级使 WKWebView 全速完成首帧合成
@@ -367,7 +353,9 @@ pub fn attach_main_window_splash(window: &tauri::WebviewWindow, state: &StartupS
                     .active
                     .swap(false, Ordering::SeqCst);
                 if was_active
-                    && !app_for_destroy.state::<crate::tray::TrayState>().is_quitting()
+                    && !app_for_destroy
+                        .state::<crate::tray::TrayState>()
+                        .is_quitting()
                     && let Some(main_win) = app_for_destroy.get_webview_window("main")
                 {
                     let _ = main_win.show();
@@ -513,7 +501,8 @@ pub async fn dismiss_main_window_splash(app: tauri::AppHandle, immediate: bool) 
     }
 
     if let Some(main_win) = app.get_webview_window("main") {
-        app.state::<crate::tray::TrayState>().mark_main_window_revealed();
+        app.state::<crate::tray::TrayState>()
+            .mark_main_window_revealed();
         let _ = main_win.unminimize();
         let _ = main_win.show();
         let _ = main_win.set_focus();

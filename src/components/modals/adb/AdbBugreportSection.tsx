@@ -104,7 +104,7 @@ export const AdbBugreportSection: React.FC<AdbBugreportSectionProps> = ({
     const activeSerial = serial;
     const epoch = serialEpochRef.current;
     pickingDialogRef.current = true;
-    let dst: string | null = null;
+    let dst: string | null;
     try {
       dst = await saveDialog({
         title: t.adbToolsBugreportSaveTitle,

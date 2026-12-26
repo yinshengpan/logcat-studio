@@ -16,33 +16,32 @@ mod update;
 mod xlog;
 mod xlog_vault;
 
+use models::{AdbToolsWindowLaunch, XlogWindowLaunch};
 use session::{
-    adb_add_reverse, adb_fs_delete, adb_fs_list, adb_fs_mkdir, adb_fs_pull, adb_fs_push, adb_fs_read_preview,
-    adb_get_app_labels, adb_get_device_overview, adb_get_package_info, adb_get_top_activity,
-    adb_install_apk,
-    adb_list_packages, adb_list_reverse, adb_open_app_settings, adb_pull_apk, adb_pull_device_clipboard,
-    adb_push_device_clipboard, adb_quick_action, adb_remove_reverse, adb_set_dev_toggle,
-    adb_uninstall_package, adb_start_bugreport, adb_cancel_bugreport, adb_get_active_bugreports,
-    cleanup_bugreport_jobs_async, cleanup_bugreport_temp_dir_on_exit, cleanup_explorer_temp_dir_on_exit, cleanup_screen_records_async,
-    cleanup_scrcpy_sessions_async, cleanup_storage_snapshots_async, cleanup_storage_temp_dir_on_exit, clear_stream_buffer,
-    copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_project_packages, detect_scrcpy, dispose_panes,
-    export_pane_logs, find_in_pane, find_index_by_timestamp,
-    finish_screen_record, get_autocomplete_suggestions, get_foreground_package,
-    get_installed_packages, get_latest_entry_id, get_pane_crashes, get_pane_slice,
-    import_logcat_file, launch_scrcpy, list_connected_devices, list_mdns_devices, load_mapping_file,
-    open_in_external_editor, process_debug_action, read_text_file, remove_offline_device,
-    resolve_chunked_json, resolve_entry_indices, restart_device_stream, retrace_text,
-    reveal_in_file_manager, save_base64_png, set_adb_path,
-    set_max_buffer_mb, set_package_aliases, start_device_stream, start_device_watcher,
-    start_screen_record, stop_screen_record, storage_exec_sqlite_sql, storage_export_file,
-    storage_list_app_files, storage_open_sqlite, storage_query_sqlite_table, storage_read_kv_file,
-    storage_write_kv_file, switch_usb_to_wifi,
-    sync_pane_query, take_device_screenshot, wifi_adb_connect, wifi_adb_pair, write_text_file,
     AdbService, AppState, DeviceToolsState, LogStreamService, StorageInspectorState,
-    StorageWindowLaunch,
+    StorageWindowLaunch, adb_add_reverse, adb_cancel_bugreport, adb_fs_delete, adb_fs_list,
+    adb_fs_mkdir, adb_fs_pull, adb_fs_push, adb_fs_read_preview, adb_get_active_bugreports,
+    adb_get_app_labels, adb_get_device_overview, adb_get_package_info, adb_get_top_activity,
+    adb_install_apk, adb_list_packages, adb_list_reverse, adb_open_app_settings, adb_pull_apk,
+    adb_pull_device_clipboard, adb_push_device_clipboard, adb_quick_action, adb_remove_reverse,
+    adb_set_dev_toggle, adb_start_bugreport, adb_uninstall_package, cleanup_bugreport_jobs_async,
+    cleanup_bugreport_temp_dir_on_exit, cleanup_explorer_temp_dir_on_exit,
+    cleanup_scrcpy_sessions_async, cleanup_screen_records_async, cleanup_storage_snapshots_async,
+    cleanup_storage_temp_dir_on_exit, clear_stream_buffer, copy_base64_png_to_clipboard,
+    copy_text_to_clipboard, detect_project_packages, detect_scrcpy, dispose_panes,
+    export_pane_logs, find_in_pane, find_index_by_timestamp, finish_screen_record,
+    get_autocomplete_suggestions, get_foreground_package, get_installed_packages,
+    get_latest_entry_id, get_pane_crashes, get_pane_slice, import_logcat_file, launch_scrcpy,
+    list_connected_devices, list_mdns_devices, load_mapping_file, open_in_external_editor,
+    process_debug_action, read_text_file, remove_offline_device, resolve_chunked_json,
+    resolve_entry_indices, restart_device_stream, retrace_text, reveal_in_file_manager,
+    save_base64_png, set_adb_path, set_max_buffer_mb, set_package_aliases, start_device_stream,
+    start_device_watcher, start_screen_record, stop_screen_record, storage_exec_sqlite_sql,
+    storage_export_file, storage_list_app_files, storage_open_sqlite, storage_query_sqlite_table,
+    storage_read_kv_file, storage_write_kv_file, switch_usb_to_wifi, sync_pane_query,
+    take_device_screenshot, wifi_adb_connect, wifi_adb_pair, write_text_file,
 };
 use std::sync::Arc;
-use models::{AdbToolsWindowLaunch, XlogWindowLaunch};
 #[cfg(target_os = "macos")]
 use tauri::menu::{MenuBuilder, SubmenuBuilder};
 
@@ -95,8 +94,9 @@ pub(crate) fn resolve_portable_data_dir(exe_dir: &std::path::Path) -> Option<std
 
 /// Linux 便携模式启用前保存的原始 `XDG_*` 环境变量快照，供启动外部编辑器 / `scrcpy` 等子进程前还原。
 #[cfg(target_os = "linux")]
-static ORIGINAL_LINUX_XDG_ENV: std::sync::OnceLock<[(&'static str, Option<std::ffi::OsString>); 3]> =
-    std::sync::OnceLock::new();
+static ORIGINAL_LINUX_XDG_ENV: std::sync::OnceLock<
+    [(&'static str, Option<std::ffi::OsString>); 3],
+> = std::sync::OnceLock::new();
 
 /// 返回当前是否处于 Linux 便携模式且已接管 `XDG_*` 环境变量。
 #[allow(dead_code)]
@@ -256,8 +256,8 @@ pub(crate) fn cached_portable_data_dir() -> Option<std::path::PathBuf> {
     static CACHED: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     CACHED
         .get_or_init(|| {
-            let dir = resolve_app_base_dir()
-                .and_then(|exe_dir| resolve_portable_data_dir(&exe_dir))?;
+            let dir =
+                resolve_app_base_dir().and_then(|exe_dir| resolve_portable_data_dir(&exe_dir))?;
             if std::fs::create_dir_all(&dir).is_ok() {
                 Some(dir)
             } else {
@@ -446,7 +446,10 @@ where
         Err(e) => {
             let mut st = slot.state.lock().await;
             *st = (false, None);
-            return Err(format!("Failed to create {} window: {e}", spec.create_err_label));
+            return Err(format!(
+                "Failed to create {} window: {e}",
+                spec.create_err_label
+            ));
         }
     };
 
@@ -465,7 +468,9 @@ where
             let has_main = app_for_close.get_webview_window("main").is_some();
             if dirty && !quitting && has_main {
                 api.prevent_close();
-                if let Some(storage_win) = app_for_close.get_webview_window(STORAGE_WINDOW_SPEC.label) {
+                if let Some(storage_win) =
+                    app_for_close.get_webview_window(STORAGE_WINDOW_SPEC.label)
+                {
                     let _ = storage_win.emit("storage-close-requested", ());
                     let _ = storage_win.unminimize();
                     let _ = storage_win.set_focus();
@@ -1128,17 +1133,14 @@ pub fn run() {
                             let _ = tokio::time::timeout(rem, &mut h).await;
                         }
                     }
-                    let _ = tokio::time::timeout(
-                        std::time::Duration::from_millis(1200),
-                        async {
-                            tokio::join!(
-                                cleanup_screen_records_async(&state),
-                                cleanup_scrcpy_sessions_async(&state),
-                                cleanup_storage_snapshots_async(&state),
-                                cleanup_bugreport_jobs_async(&state),
-                            );
-                        },
-                    )
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(1200), async {
+                        tokio::join!(
+                            cleanup_screen_records_async(&state),
+                            cleanup_scrcpy_sessions_async(&state),
+                            cleanup_storage_snapshots_async(&state),
+                            cleanup_bugreport_jobs_async(&state),
+                        );
+                    })
                     .await;
                 });
                 cleanup_explorer_temp_dir_on_exit();
@@ -1155,7 +1157,8 @@ mod tests {
     /// 测试 `resolve_portable_data_dir` 在无标记、有标记文件及存在 `data/` 目录三种情况下的行为。
     #[test]
     fn test_resolve_portable_data_dir() {
-        let tmp = std::env::temp_dir().join(format!("logcat_studio_portable_dir_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("logcat_studio_portable_dir_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 

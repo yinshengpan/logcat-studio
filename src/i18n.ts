@@ -946,6 +946,12 @@ export const I18N = {
       "App sandbox (run-as) mode does not support pulling an entire directory directly. Open the folder and download individual files.",
     errRunAsShellTUnsupported:
       "This device or ADB version does not support binary shell -T channels required for safe upload to app sandbox (run-as) directories.",
+    errXlogVaultKeychainUnavailable: (detail: string) =>
+      detail
+        ? `System keychain is unavailable, unable to unlock encrypted Xlog vault (${detail}).`
+        : "System keychain is unavailable, unable to unlock encrypted Xlog vault.",
+    errXlogVaultDecryptFailed:
+      "Failed to decrypt Xlog credential vault. The vault file or key may be corrupted or modified.",
     errScreenRecordEmpty: "Recording failed: generated video file is empty (0 bytes).",
     errScreenRecordFinalizeTimeout:
       "Recording did not finish finalizing within 8s (MP4 index missing). Try a lower resolution or shorter duration.",
@@ -1883,6 +1889,12 @@ export const I18N = {
       "应用沙盒 (run-as) 模式暂不支持直接拉取整个目录，请进入目录选择文件下载",
     errRunAsShellTUnsupported:
       "当前设备/ADB 不支持 shell -T 二进制通道，无法安全上传到应用沙盒 (run-as) 目录",
+    errXlogVaultKeychainUnavailable: (detail: string) =>
+      detail
+        ? `系统钥匙串不可用，无法解锁已加密的 Xlog 凭据库（${detail}）`
+        : "系统钥匙串不可用，无法解锁已加密的 Xlog 凭据库",
+    errXlogVaultDecryptFailed:
+      "Xlog 凭据库解密失败，密文文件或密钥可能已损坏或被篡改",
     errScreenRecordEmpty: "录制失败：生成的视频为空文件（0 字节）",
     errScreenRecordFinalizeTimeout:
       "录制未完成封尾（等待 8 秒后仍未写入索引），请降低分辨率或缩短录制时长后重试",

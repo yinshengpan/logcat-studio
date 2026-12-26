@@ -552,7 +552,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
         pausedMaxId: null,
       });
     }
-  }, [devices, pane.deviceSerial]);
+  }, [devices, pane.deviceSerial, onUpdatePane]);
 
   // 点击外部区域、按 Esc 或 Tab 时自动关闭工具栏的格式化 / 导入导出 / Mapping 菜单并归还焦点
   useEffect(() => {
@@ -735,10 +735,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [streamKey, pane.isPaused, isLiveDeviceOnline]);
+  }, [streamKey, pane.isPaused, isLiveDeviceOnline, onSuggestionsUpdated]);
 
   // 汇总面板打开时仅在崩溃数量、过滤条件或淘汰发生（evictTick）时刷新崩溃/ANR 列表
-  const crashRefreshKey = `${bottomTab}|${streamKey}|${pane.id}|${cacheResetKey}|${evalRes.crashCount}|${evictTick}`;
   useEffect(() => {
     if (bottomTab !== "crash" || !streamKey) {
       if (!streamKey) setCrashItems([]);
@@ -755,7 +754,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     return () => {
       cancelled = true;
     };
-  }, [crashRefreshKey]);
+  }, [bottomTab, streamKey, pane.id, cacheResetKey, evalRes.crashCount, evictTick]);
 
   // 监听来自其他分屏窗格的时间轴同步广播，查找最接近目标时间戳的日志行并滚动居中
   useEffect(() => {
@@ -1024,7 +1023,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     } finally {
       pickingDialogRef.current = false;
     }
-  }, [onImportedFileDevice, t]);
+  }, [onImportedFileDevice, t, showPaneToast]);
 
   const handleChangeQuery = useCallback(
     (q: string) => onUpdatePane({ query: q }),

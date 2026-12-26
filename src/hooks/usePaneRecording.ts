@@ -176,7 +176,7 @@ export function usePaneRecording({
       recordingSerialRef.current = null;
       setIsRecording(false);
       setIsStoppingRecord(true);
-      let savePath: string | null = null;
+      let savePath: string | null;
       try {
         await finishScreenRecord(serial);
         savePath = await saveDialog({

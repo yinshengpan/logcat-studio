@@ -3,7 +3,7 @@
  * 用于创建、删除自定义包名别名（默认仅预置 `mine`），并绑定具体的包名或通配符表达式；
  * 支持从在线设备实时拉取已安装应用包名，并与当前日志中出现过的包名合并去重后供快捷勾选。
  */
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { getInstalledPackages } from "../../api/tauri";
 import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { DeviceInfo, PackageAliases } from "../../types";
@@ -81,7 +81,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
 
   // 仅当设备在线且非离线导入文件时，调用 Rust 后端 `pm list packages` 获取完整包名列表
   const pkgReqSeqRef = useRef(0);
-  const loadDevicePackages = async () => {
+  const loadDevicePackages = useCallback(async () => {
     const seq = ++pkgReqSeqRef.current;
     if (!activeDevice || activeDevice.isOfflineFile || activeDevice.state !== "device") {
       setDevicePackages([]);
@@ -98,14 +98,14 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
     } finally {
       if (seq === pkgReqSeqRef.current) setLoadingPkgs(false);
     }
-  };
+  }, [activeDevice]);
 
   useEffect(() => {
     loadDevicePackages();
     return () => {
       pkgReqSeqRef.current += 1;
     };
-  }, [activeDevice?.serial, activeDevice?.state]);
+  }, [loadDevicePackages]);
 
   // 合并日志观测包名与设备已安装包名并按字典序去重排序
   const allKnownPackages = Array.from(

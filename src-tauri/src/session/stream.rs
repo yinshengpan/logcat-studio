@@ -121,7 +121,10 @@ pub async fn ensure_stream_started(
 
     // 读取 ADB 路径前记录世代号，二次加锁入表前复核 `adb_cache_gen`，防止并发 `set_adb_path` 混跑新旧 adb
     for attempt in 0..2 {
-        let adb_gen = state.adb.adb_cache_gen.load(std::sync::atomic::Ordering::SeqCst);
+        let adb_gen = state
+            .adb
+            .adb_cache_gen
+            .load(std::sync::atomic::Ordering::SeqCst);
         let adb_path = state.get_adb_path().await.ok_or_else(|| {
             "ADB executable not found. Configure ADB path in Settings.".to_string()
         })?;
@@ -140,7 +143,12 @@ pub async fn ensure_stream_started(
         if streams.contains_key(&stream_key) {
             return Ok(stream_key);
         }
-        if state.adb.adb_cache_gen.load(std::sync::atomic::Ordering::SeqCst) != adb_gen {
+        if state
+            .adb
+            .adb_cache_gen
+            .load(std::sync::atomic::Ordering::SeqCst)
+            != adb_gen
+        {
             drop(streams);
             if attempt == 0 {
                 continue;
@@ -347,10 +355,9 @@ pub(super) fn spawn_logcat_reader(
             for b in &buffers {
                 cmd.arg("-b").arg(b);
             }
-            let using_since_t = !first_connect && use_epoch && use_since_t && last_seen_epoch.is_some();
-            if using_since_t
-                && let Some((sec, nanos)) = last_seen_epoch
-            {
+            let using_since_t =
+                !first_connect && use_epoch && use_since_t && last_seen_epoch.is_some();
+            if using_since_t && let Some((sec, nanos)) = last_seen_epoch {
                 cmd.arg("-T").arg(format!("{sec}.{:03}", nanos / 1_000_000));
             }
             cmd.arg("-v").arg("long");
@@ -617,8 +624,16 @@ pub(super) fn spawn_logcat_reader(
                 .map(|g| g.clone())
                 .filter(|s| !s.is_empty());
             // 若本次连接曾成功输出过日志（announced），重连计数重置为 1，从最短退避重新开始。
-            attempt = if announced { 1 } else { attempt.saturating_add(1) };
-            let state = if err_msg.is_some() { "error" } else { "reconnecting" };
+            attempt = if announced {
+                1
+            } else {
+                attempt.saturating_add(1)
+            };
+            let state = if err_msg.is_some() {
+                "error"
+            } else {
+                "reconnecting"
+            };
             emit_stream_status(&app, &stream_key, state, err_msg, attempt);
             if cancellable_sleep(&mut cancel_rx, reconnect_delay(attempt)).await {
                 break;
@@ -767,7 +782,14 @@ pub(super) async fn commit_batch(
         }
         let latest_id = guard.next_id.saturating_sub(1);
         let first_id = guard.entries.front().map(|e| e.id).unwrap_or(0);
-        (guard.entries.len(), guard.total_bytes, latest_id, first_id, notify, emit)
+        (
+            guard.entries.len(),
+            guard.total_bytes,
+            latest_id,
+            first_id,
+            notify,
+            emit,
+        )
     };
 
     if let Some(notify) = refresh_notify {
@@ -902,7 +924,8 @@ pub(super) fn spawn_process_tracker(
                         entry.package_name = extract_package_from_process(name);
                         let new_bytes = entry.approx_bytes();
                         byte_delta += new_bytes as isize - old_bytes as isize;
-                        backfilled_names.push((entry.package_name.clone(), entry.process_name.clone()));
+                        backfilled_names
+                            .push((entry.package_name.clone(), entry.process_name.clone()));
                         did_backfill = true;
                     }
                 }
@@ -1137,7 +1160,10 @@ mod tests {
             let mut reader = tokio::io::BufReader::new(std::io::Cursor::new(input));
             let mut buf = Vec::new();
 
-            assert_eq!(read_bounded_line(&mut reader, &mut buf, 64).await.unwrap(), 11);
+            assert_eq!(
+                read_bounded_line(&mut reader, &mut buf, 64).await.unwrap(),
+                11
+            );
             assert_eq!(&buf, b"first line\n");
 
             buf.clear();
@@ -1146,7 +1172,10 @@ mod tests {
             assert_eq!(buf.len(), 8);
 
             buf.clear();
-            assert_eq!(read_bounded_line(&mut reader, &mut buf, 64).await.unwrap(), 4);
+            assert_eq!(
+                read_bounded_line(&mut reader, &mut buf, 64).await.unwrap(),
+                4
+            );
             assert_eq!(&buf, b"tail");
         });
     }

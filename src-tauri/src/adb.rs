@@ -103,7 +103,10 @@ fn user_adb_fallback_dir() -> PathBuf {
         if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
             && !xdg.trim().is_empty()
         {
-            return PathBuf::from(xdg).join("logcat-studio").join("adb").join(ver);
+            return PathBuf::from(xdg)
+                .join("logcat-studio")
+                .join("adb")
+                .join(ver);
         }
         if let Ok(home) = std::env::var("HOME") {
             return PathBuf::from(home)
@@ -455,7 +458,10 @@ pub fn resolve_adb_path(custom_path: Option<&str>) -> Option<PathBuf> {
 
 /// 读取子进程管道并仅保留前 `cap` 字节，返回 `(bytes, truncated)`；
 /// 超出上限后继续排空至 EOF 以防管道阻塞导致死锁。
-pub async fn read_stream_capped<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> (Vec<u8>, bool) {
+pub async fn read_stream_capped<R: AsyncRead + Unpin>(
+    mut reader: R,
+    cap: usize,
+) -> (Vec<u8>, bool) {
     let mut out = Vec::with_capacity(cap.min(64 * 1024));
     // 改用堆缓冲，避免 async 状态机跨 .await 持有 16 KiB 栈数组导致 Windows 1 MB 默认线程栈溢出
     let mut buf = vec![0u8; 16 * 1024];
@@ -496,9 +502,7 @@ pub async fn run_adb_raw_timeout(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     configure_background_command(&mut cmd);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to run adb: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("Failed to run adb: {e}"))?;
     let stdout = child
         .stdout
         .take()
@@ -612,9 +616,7 @@ fn parse_adb_devices_output(stdout: &str) -> Vec<(String, String, String, String
     let mut out = Vec::new();
     for line in stdout.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with('*')
-            || trimmed.starts_with("List of devices")
+        if trimmed.is_empty() || trimmed.starts_with('*') || trimmed.starts_with("List of devices")
         {
             continue;
         }
@@ -674,7 +676,8 @@ pub async fn list_devices_cached(
     adb_path: &Path,
     prop_cache: &tokio::sync::Mutex<HashMap<String, DevicePropTuple>>,
 ) -> Result<Vec<DeviceInfo>, String> {
-    let stdout = run_adb_capture_timeout(adb_path, &["devices", "-l"], Duration::from_secs(6)).await?;
+    let stdout =
+        run_adb_capture_timeout(adb_path, &["devices", "-l"], Duration::from_secs(6)).await?;
     let snapshot: HashMap<String, DevicePropTuple> = {
         let guard = prop_cache.lock().await;
         guard.clone()
@@ -691,16 +694,12 @@ pub async fn list_devices_cached(
             .filter(|(_, state, _, _)| state == "device")
             .map(|(serial, _, _, _)| serial.as_str())
             .collect();
-        let mut backoff = PROP_FAIL_BACKOFF
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut backoff = PROP_FAIL_BACKOFF.lock().unwrap_or_else(|e| e.into_inner());
         backoff.retain(|serial, until| *until > now && online_serials.contains(serial.as_str()));
         parsed_devices
             .iter()
             .filter(|(serial, state, _, _)| {
-                state == "device"
-                    && !snapshot.contains_key(serial)
-                    && !backoff.contains_key(serial)
+                state == "device" && !snapshot.contains_key(serial) && !backoff.contains_key(serial)
             })
             .map(|(serial, _, _, _)| serial.clone())
             .collect()
@@ -719,9 +718,7 @@ pub async fn list_devices_cached(
         }
         while let Some(res) = join_set.join_next().await {
             if let Ok((serial, props)) = res {
-                let mut backoff = PROP_FAIL_BACKOFF
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let mut backoff = PROP_FAIL_BACKOFF.lock().unwrap_or_else(|e| e.into_inner());
                 if props.0.is_empty() && props.1.is_empty() && props.2.is_none() {
                     backoff.insert(serial, std::time::Instant::now() + FAIL_BACKOFF_TTL);
                 } else {
@@ -848,7 +845,9 @@ async fn fetch_device_props(adb_path: &Path, serial: &str) -> (String, String, O
         run_adb_capture_timeout(adb_path, &args_sdk, prop_timeout),
     );
     let model = model_res.map(|s| s.trim().to_string()).unwrap_or_default();
-    let release = release_res.map(|s| s.trim().to_string()).unwrap_or_default();
+    let release = release_res
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
     let sdk = sdk_res.ok().and_then(|s| s.trim().parse::<u32>().ok());
     (model, release, sdk)
 }
@@ -886,7 +885,12 @@ fn parse_process_map_output(out: &str) -> HashMap<u32, String> {
 /// 采集指定设备当前存活进程的 `PID -> 进程名` 映射表，用于在日志解析阶段将 PID 关联到应用包名。
 /// 注意点：优先使用 `ps -A -o PID,NAME`；若失败或旧版 Android（< API 26）exit 0 报错导致解析为空，则回退无参 `ps`。
 pub async fn fetch_process_map(adb_path: &Path, serial: &str) -> HashMap<u32, String> {
-    if let Ok(out) = run_adb_capture(adb_path, &["-s", serial, "shell", "ps", "-A", "-o", "PID,NAME"]).await {
+    if let Ok(out) = run_adb_capture(
+        adb_path,
+        &["-s", serial, "shell", "ps", "-A", "-o", "PID,NAME"],
+    )
+    .await
+    {
         let map = parse_process_map_output(&out);
         if !map.is_empty() {
             return map;
@@ -967,9 +971,10 @@ pub async fn get_foreground_package(adb_path: &Path, serial: &str) -> Result<Str
         vec!["-s", serial, "shell", "dumpsys", "activity", "activities"],
     ] {
         if let Ok(out) = run_adb_capture(adb_path, &args).await
-            && let Some(pkg) = parse_foreground_package(&out) {
-                return Ok(pkg);
-            }
+            && let Some(pkg) = parse_foreground_package(&out)
+        {
+            return Ok(pkg);
+        }
     }
     Err("Could not detect foreground package".to_string())
 }
@@ -988,10 +993,17 @@ pub fn parse_mdns_services(out: &str) -> Vec<MdnsService> {
     let mut services = Vec::new();
     for line in out.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("List of discovered") || trimmed.starts_with('*') {
+        if trimmed.is_empty()
+            || trimmed.starts_with("List of discovered")
+            || trimmed.starts_with('*')
+        {
             continue;
         }
-        let tab_cols: Vec<&str> = trimmed.split('\t').map(str::trim).filter(|s| !s.is_empty()).collect();
+        let tab_cols: Vec<&str> = trimmed
+            .split('\t')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
         let (name, service_type, address) = if tab_cols.len() >= 3 {
             (tab_cols[0], tab_cols[1], tab_cols[2])
         } else {
@@ -1226,7 +1238,8 @@ mod tests {
     /// 测试 `resolve_adb_path` 能正确识别显式传入的 `adb` 可执行文件路径及包含 `adb` 的目录路径。
     #[test]
     fn test_resolve_adb_path_custom_file_and_dir() {
-        let tmp = std::env::temp_dir().join(format!("logcat_studio_adb_test_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("logcat_studio_adb_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         let bin = tmp.join(adb_binary_name());
@@ -1239,7 +1252,8 @@ mod tests {
             std::fs::set_permissions(&bin, perms).unwrap();
         }
 
-        let from_file = resolve_adb_path(Some(&bin.to_string_lossy())).expect("should resolve file");
+        let from_file =
+            resolve_adb_path(Some(&bin.to_string_lossy())).expect("should resolve file");
         assert_eq!(from_file, bin);
 
         let from_dir = resolve_adb_path(Some(&tmp.to_string_lossy())).expect("should resolve dir");
@@ -1251,10 +1265,16 @@ mod tests {
     #[test]
     fn test_parse_foreground_package_and_mdns_and_ip() {
         let win = "  mCurrentFocus=Window{a1b2 u0 com.example.app/com.example.MainActivity}\n";
-        assert_eq!(parse_foreground_package(win).as_deref(), Some("com.example.app"));
+        assert_eq!(
+            parse_foreground_package(win).as_deref(),
+            Some("com.example.app")
+        );
 
         let act = "    topResumedActivity=ActivityRecord{123 u0 com.demo.shop/.HomeActivity t9}\n";
-        assert_eq!(parse_foreground_package(act).as_deref(), Some("com.demo.shop"));
+        assert_eq!(
+            parse_foreground_package(act).as_deref(),
+            Some("com.demo.shop")
+        );
 
         let mdns = "List of discovered mdns services\nadb-123\t_adb-tls-connect._tcp.\t192.168.1.25:38451\n";
         let list = parse_mdns_services(mdns);
@@ -1284,7 +1304,8 @@ mod tests {
     /// 测试 `resolve_adb_near_dir` 能按优先级探测同级、`platform-tools/` 与 `adb/` 目录中的便携 `adb`。
     #[test]
     fn test_resolve_adb_near_dir() {
-        let tmp = std::env::temp_dir().join(format!("logcat_studio_portable_adb_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("logcat_studio_portable_adb_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         // 传入 "adb.exe" 避免在 Unix 下与 `adb/` 子目录名冲突，同时覆盖 Windows 便携包路径优先级
         let bin = "adb.exe";
@@ -1352,7 +1373,8 @@ bad-line-only-one-token
     #[test]
     fn test_resolve_bundled_adb_restores_exec_permission() {
         use std::os::unix::fs::PermissionsExt;
-        let tmp = std::env::temp_dir().join(format!("logcat_studio_bundled_adb_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("logcat_studio_bundled_adb_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let pt_dir = tmp.join("platform-tools");
         std::fs::create_dir_all(&pt_dir).unwrap();
@@ -1467,7 +1489,10 @@ R5CT12345AB            device usb:1-1 product:panther model:Pixel_8 device:panth
         assert_eq!(devs[0].2, "Pixel 8");
 
         let props_out = "WARNING: linker warning\nM=Pixel 8\nR=\nS=34\n";
-        assert_eq!(parse_prefixed_props(props_out), ("Pixel 8".into(), "".into(), Some(34)));
+        assert_eq!(
+            parse_prefixed_props(props_out),
+            ("Pixel 8".into(), "".into(), Some(34))
+        );
 
         let mdns_out = "List of discovered mdns services\nPixel 8\t_adb-tls-connect._tcp.\t192.168.1.20:37099\n";
         let svcs = parse_mdns_services(mdns_out);
@@ -1504,7 +1529,10 @@ wlan0     Link encap:Ethernet  HWaddr aa:bb:cc:dd:ee:ff
         // `cmd wifi status`（AOSP 单行 WifiInfo）与 `getprop dhcp.wlan0.ipaddress`
         let wifi_status = "Wifi is connected to \"Office\"\nWifiInfo: SSID: \"Office\", BSSID: aa:bb, IP: /10.20.30.40, Security type: 2\n";
         assert_eq!(parse_wlan_ip(wifi_status), Some("10.20.30.40".into()));
-        assert_eq!(parse_wlan_ip("192.168.50.66\n"), Some("192.168.50.66".into()));
+        assert_eq!(
+            parse_wlan_ip("192.168.50.66\n"),
+            Some("192.168.50.66".into())
+        );
 
         // BSD/Toybox `ifconfig` 与 `eth0` 并存时仍优先选 `wlan0`
         let ifconfig_mix = "\
