@@ -1,10 +1,9 @@
 /**
  * @file 使用指南弹窗专属样式模块。
- * 涵盖分层文档排版、吸顶导航、功能卡片、命令块与快捷键速查键帽样式。
+ * 涵盖吸顶导航与内嵌搜索、快速上手条、分层卡片、可交互语法示例、命令块与快捷键键帽样式。
  */
-/* 使用指南 Markdown 分层文档、吸顶导航、功能卡片、可复制命令块与快捷键速查 */
 .guide-modal-card {
-  width: 800px;
+  width: 820px;
   max-width: 94vw;
 }
 
@@ -23,25 +22,57 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .guide-external-icon {
   opacity: 0.7;
 }
 
+.guide-copy-toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  color: var(--status-ok);
+  background: var(--bg-surface);
+  border: 1px solid var(--status-ok);
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 吸顶目录与即时搜索条 */
 .guide-toc {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 10px;
   padding: 8px 16px;
   background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.guide-toc::-webkit-scrollbar {
+.guide-toc.is-scrolled {
+  border-bottom-color: var(--border-strong);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+}
+
+.guide-toc-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  min-width: 0;
+}
+
+.guide-toc-pills::-webkit-scrollbar {
   display: none;
 }
 
@@ -79,13 +110,117 @@
   outline-offset: 1px;
 }
 
+.guide-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  width: 210px;
+}
+
+.guide-search-icon {
+  position: absolute;
+  left: 8px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.guide-search-input {
+  width: 100%;
+  height: 25px;
+  padding: 0 24px 0 25px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  outline: none;
+  transition: border-color 0.12s ease;
+}
+
+.guide-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+.guide-search-input:focus {
+  border-color: var(--accent);
+}
+
+.guide-search-clear {
+  position: absolute;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.guide-search-clear:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
 .guide-doc {
   display: flex;
   flex-direction: column;
   gap: 12px;
   font-size: 12px;
-  line-height: 1.55;
+  line-height: 1.6;
   user-select: text;
+}
+
+/* 30 秒快速上手引导条 */
+.guide-quickstart {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.guide-qs-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border-soft);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.guide-qs-num {
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.guide-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 36px 16px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  color: var(--text-secondary);
+  font-size: 12.5px;
 }
 
 .guide-section {
@@ -108,6 +243,7 @@
   gap: 6px;
   padding-bottom: 6px;
   border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
 }
 
 .guide-heading-bare {
@@ -158,6 +294,39 @@
   line-height: 1.45;
 }
 
+.guide-syntax-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.guide-syntax-try {
+  height: 22px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border-radius: 4px;
+  border: 1px solid var(--accent-border-soft);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.guide-syntax-try:hover {
+  border-color: var(--accent);
+}
+
+.guide-syntax-try:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .guide-syntax-copy {
   flex-shrink: 0;
   width: 22px;
@@ -186,11 +355,6 @@
 .guide-syntax-copy:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
-}
-
-.guide-scrcpy-card {
-  gap: 8px;
-  scroll-margin-top: 10px;
 }
 
 .guide-sr-only {
@@ -252,14 +416,38 @@
   flex-wrap: wrap;
 }
 
+.guide-card-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.guide-card-action {
+  margin-top: auto;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.guide-card-action:hover {
+  text-decoration: underline;
+}
+
 .guide-list {
   margin: 0;
   padding-left: 16px;
   display: flex;
   flex-direction: column;
   gap: 5px;
-  font-size: 11.8px;
-  line-height: 1.55;
+  font-size: 12px;
+  line-height: 1.6;
   color: var(--text-secondary);
 }
 
@@ -285,7 +473,7 @@
 
 .guide-scrcpy-desc {
   margin: 0;
-  font-size: 11.8px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--text-secondary);
 }
@@ -305,6 +493,11 @@
   font-weight: 500;
 }
 
+.guide-badge-sm {
+  font-size: 9.5px;
+  padding: 0 5px;
+}
+
 .guide-cmd-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -316,9 +509,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 8px;
+  padding: 7px 9px;
   border-radius: 5px;
-  background: var(--bg-editor);
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   min-width: 0;
 }
@@ -329,6 +522,12 @@
   gap: 2px;
   min-width: 0;
   flex: 1;
+}
+
+.guide-cmd-os-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .guide-cmd-os {
@@ -385,9 +584,26 @@
   outline-offset: 1px;
 }
 
+.guide-other-os {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.guide-other-os summary {
+  cursor: pointer;
+  user-select: none;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.guide-other-os summary:hover {
+  color: var(--text-primary);
+}
+
 .guide-callout {
+  border: 1px solid var(--border-subtle);
   border-left: 3px solid var(--accent);
-  background: var(--bg-editor);
+  background: var(--bg-surface);
   border-radius: 0 5px 5px 0;
   padding: 7px 10px;
   font-size: 11.5px;
@@ -417,20 +633,6 @@
   gap: 8px;
 }
 
-@media (max-width: 740px) {
-  .guide-cmd-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 680px) {
-  .guide-card-grid,
-  .guide-syntax-grid,
-  .guide-shortcut-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
 .guide-shortcut-group {
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
@@ -438,16 +640,15 @@
   background: var(--bg-surface);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
 }
 
-.guide-shortcut-group-title {
+.guide-shortcut-subtitle {
   font-size: 11px;
   font-weight: 600;
   color: var(--text-secondary);
   padding-bottom: 4px;
-  margin-bottom: 2px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -511,13 +712,24 @@
   white-space: nowrap;
 }
 
-.guide-shortcut-tip {
-  font-size: 11px;
-  color: var(--text-secondary);
-  padding: 6px 8px;
-  border-radius: 5px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  line-height: 1.5;
+@media (max-width: 780px) {
+  .guide-toc {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .guide-search-wrap {
+    width: 100%;
+  }
+  .guide-quickstart,
+  .guide-cmd-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
+@media (max-width: 680px) {
+  .guide-card-grid,
+  .guide-syntax-grid,
+  .guide-shortcut-grid {
+    grid-template-columns: 1fr;
+  }
+}

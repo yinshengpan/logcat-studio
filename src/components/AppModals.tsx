@@ -106,6 +106,9 @@ export interface AppModalsProps {
   onCloseJson: () => void;
   onCloseRetrace: () => void;
   onOpenKeymapFromGuide: () => void;
+  onOpenSettingsFromGuide?: (section: SettingsSectionId) => void;
+  onOpenAliasesFromGuide?: () => void;
+  onApplyQueryFromGuide?: (expr: string) => void;
   onCloseGuide: () => void;
   onClearUpdateInfo: () => void;
   showAppToast: (msg: string, ms?: number) => void;
@@ -159,6 +162,9 @@ export const AppModals: React.FC<AppModalsProps> = ({
   onCloseJson,
   onCloseRetrace,
   onOpenKeymapFromGuide,
+  onOpenSettingsFromGuide,
+  onOpenAliasesFromGuide,
+  onApplyQueryFromGuide,
   onCloseGuide,
   onClearUpdateInfo,
   showAppToast,
@@ -254,6 +260,9 @@ export const AppModals: React.FC<AppModalsProps> = ({
             lang={resolvedLang}
             keymap={resolvedKeymap}
             onOpenKeymapSettings={onOpenKeymapFromGuide}
+            onOpenSettingsSection={onOpenSettingsFromGuide}
+            onOpenAliases={onOpenAliasesFromGuide}
+            onApplyQuery={onApplyQueryFromGuide}
             onClose={onCloseGuide}
           />
         )}

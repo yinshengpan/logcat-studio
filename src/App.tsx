@@ -870,11 +870,30 @@ export function App() {
     }
   }, []);
   const handleClearUpdateInfo = useCallback(() => setUpdateInfo(null), []);
-  const handleOpenKeymapFromGuide = useCallback(() => {
+  const handleOpenSettingsFromGuide = useCallback((section: SettingsSectionId) => {
     setShowGuideModal(false);
-    setSettingsInitialSection("keymap");
+    setSettingsInitialSection(section);
     setShowSettingsModal(true);
   }, []);
+  const handleOpenKeymapFromGuide = useCallback(
+    () => handleOpenSettingsFromGuide("keymap"),
+    [handleOpenSettingsFromGuide]
+  );
+  const handleOpenAliasesFromGuide = useCallback(() => {
+    setShowGuideModal(false);
+    setShowAliasesModal(true);
+  }, []);
+  const handleApplyQueryFromGuide = useCallback(
+    (expr: string) => {
+      const pid = activePaneIdRef.current;
+      if (pid) {
+        updatePane(pid, { query: expr });
+      }
+      setShowGuideModal(false);
+      showAppToast(tRef.current.guideAppliedQueryToast(expr), 2200);
+    },
+    [updatePane, showAppToast]
+  );
   const handleOpenAliasesModal = useCallback(() => setShowAliasesModal(true), []);
   const handleOpenWifiModal = useCallback(() => setShowWifiModal(true), []);
   const handleOpenScreenshot = useCallback((dataUrl: string, model: string) => {
@@ -1834,6 +1853,9 @@ export function App() {
         onCloseJson={handleCloseJson}
         onCloseRetrace={handleCloseRetrace}
         onOpenKeymapFromGuide={handleOpenKeymapFromGuide}
+        onOpenSettingsFromGuide={handleOpenSettingsFromGuide}
+        onOpenAliasesFromGuide={handleOpenAliasesFromGuide}
+        onApplyQueryFromGuide={handleApplyQueryFromGuide}
         onCloseGuide={handleCloseGuide}
         onClearUpdateInfo={handleClearUpdateInfo}
         showAppToast={showAppToast}
