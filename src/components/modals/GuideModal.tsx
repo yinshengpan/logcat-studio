@@ -10,6 +10,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Globe,
   Keyboard,
   MonitorSmartphone,
   X,
@@ -19,7 +20,7 @@ import { I18nMessages } from "../../i18n";
 import { copyText } from "../../utils/clipboard";
 import { DEFAULT_KEYMAP, formatShortcutCaps } from "../../utils/keymap";
 import { IS_MAC } from "../../utils/platform";
-import { GITHUB_REPO_URL } from "../../utils/updateCheck";
+import { GITHUB_REPO_URL, OFFICIAL_WEBSITE_URL } from "../../utils/updateCheck";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import { GitHubIcon } from "../Icons";
 
@@ -825,21 +826,38 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         </div>
 
         <div className="modal-footer guide-modal-footer">
-          <button
-            type="button"
-            className="ij-btn"
-            title={GITHUB_REPO_URL}
-            onClick={() => void openExternalUrl(GITHUB_REPO_URL).catch(() => {})}
-          >
-            <GitHubIcon size={13} />
-            <span>{t.guideGithubLink}</span>
-            <ExternalLink
-              size={11}
-              strokeWidth={1.6}
-              aria-hidden="true"
-              className="guide-external-icon"
-            />
-          </button>
+          <div className="guide-footer-links">
+            <button
+              type="button"
+              className="ij-btn"
+              title={OFFICIAL_WEBSITE_URL}
+              onClick={() => void openExternalUrl(OFFICIAL_WEBSITE_URL).catch(() => {})}
+            >
+              <Globe size={13} strokeWidth={1.6} aria-hidden="true" />
+              <span>{t.guideWebsiteLink}</span>
+              <ExternalLink
+                size={11}
+                strokeWidth={1.6}
+                aria-hidden="true"
+                className="guide-external-icon"
+              />
+            </button>
+            <button
+              type="button"
+              className="ij-btn"
+              title={GITHUB_REPO_URL}
+              onClick={() => void openExternalUrl(GITHUB_REPO_URL).catch(() => {})}
+            >
+              <GitHubIcon size={13} />
+              <span>{t.guideGithubLink}</span>
+              <ExternalLink
+                size={11}
+                strokeWidth={1.6}
+                aria-hidden="true"
+                className="guide-external-icon"
+              />
+            </button>
+          </div>
           <button type="button" className="ij-btn primary" onClick={onClose}>
             {t.close}
           </button>

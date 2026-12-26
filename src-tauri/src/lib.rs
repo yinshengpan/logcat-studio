@@ -153,10 +153,12 @@ fn init_linux_portable_xdg_dirs() {
     }
 }
 
-/// 校验外部跳转 URL 是否命中官方 GitHub 仓库白名单（与 `capabilities/main-opener.json` 保持一致）。
+/// 校验外部跳转 URL 是否命中官方 GitHub 仓库或官方网站白名单（与 `capabilities/main-opener.json` 保持一致）。
 pub(crate) fn is_allowed_external_url(raw: &str) -> bool {
     const REPO_URL: &str = "https://github.com/yinshengpan/logcat-studio";
     const REPO_PREFIX: &str = "https://github.com/yinshengpan/logcat-studio/";
+    const WEBSITE_URL: &str = "https://logcat.pc.ci";
+    const WEBSITE_PREFIX: &str = "https://logcat.pc.ci/";
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.starts_with('-')
@@ -164,7 +166,10 @@ pub(crate) fn is_allowed_external_url(raw: &str) -> bool {
     {
         return false;
     }
-    trimmed == REPO_URL || trimmed.starts_with(REPO_PREFIX)
+    trimmed == REPO_URL
+        || trimmed.starts_with(REPO_PREFIX)
+        || trimmed == WEBSITE_URL
+        || trimmed.starts_with(WEBSITE_PREFIX)
 }
 
 /// Linux 便携模式下使用还原宿主 `XDG_*` 环境的 `xdg-open` 启动外部目标（URL 或目录），
@@ -1178,7 +1183,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// 测试外部链接白名单校验（仅放行官方 GitHub 仓库及子路径，拒绝其他域名或控制字符/参数注入）。
+    /// 测试外部链接白名单校验（仅放行官方 GitHub 仓库、官方网站及对应子路径，拒绝其他域名或控制字符/参数注入）。
     #[test]
     fn test_is_allowed_external_url() {
         assert!(is_allowed_external_url(
@@ -1187,9 +1192,14 @@ mod tests {
         assert!(is_allowed_external_url(
             "https://github.com/yinshengpan/logcat-studio/releases/tag/v0.7.0"
         ));
+        assert!(is_allowed_external_url("https://logcat.pc.ci"));
+        assert!(is_allowed_external_url("https://logcat.pc.ci/#download"));
         assert!(!is_allowed_external_url(
             "https://github.com/yinshengpan/logcat-studio-evil"
         ));
+        assert!(!is_allowed_external_url("https://logcat.pc.ci.evil.com"));
+        assert!(!is_allowed_external_url("https://logcat.pc.ci@evil.com"));
+        assert!(!is_allowed_external_url("http://logcat.pc.ci"));
         assert!(!is_allowed_external_url("https://example.com"));
         assert!(!is_allowed_external_url("file:///etc/passwd"));
         assert!(!is_allowed_external_url("--help"));

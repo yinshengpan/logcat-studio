@@ -18,6 +18,13 @@
   justify-content: space-between;
 }
 
+.guide-footer-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .guide-external-icon {
   opacity: 0.7;
 }

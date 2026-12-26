@@ -10,6 +10,8 @@ export const GITHUB_REPO = "yinshengpan/logcat-studio";
 export const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO}`;
 /** Release 列表页（兜底下载页） */
 export const RELEASES_PAGE_URL = `${GITHUB_REPO_URL}/releases`;
+/** 官方网站与在线预览链接 */
+export const OFFICIAL_WEBSITE_URL = "https://logcat.pc.ci";
 
 /** 最新版本信息 */
 export interface LatestRelease {

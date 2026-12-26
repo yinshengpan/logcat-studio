@@ -30,6 +30,7 @@ export const I18N = {
     guideModalTitle: "User Guide",
     githubBtnTitle: "GitHub Repository",
     guideGithubLink: "GitHub · Source & Issues",
+    guideWebsiteLink: "Website · Download & Preview",
     updateBtnTitle: "Check for Updates",
     updateAvailableTitle: "New Version Available",
     updateAvailableMessage: (latest: string, current: string) =>
@@ -998,6 +999,7 @@ export const I18N = {
     guideModalTitle: "使用指南",
     githubBtnTitle: "GitHub 仓库",
     guideGithubLink: "GitHub · 源码与反馈",
+    guideWebsiteLink: "官方网站 · 下载与预览",
     updateBtnTitle: "检查更新",
     updateAvailableTitle: "发现新版本",
     updateAvailableMessage: (latest: string, current: string) =>
