@@ -27,9 +27,9 @@ use session::{
     adb_set_dev_toggle, adb_start_bugreport, adb_uninstall_package, cleanup_bugreport_jobs_async,
     cleanup_bugreport_temp_dir_on_exit, cleanup_explorer_temp_dir_on_exit,
     cleanup_scrcpy_sessions_async, cleanup_screen_records_async, cleanup_storage_snapshots_async,
-    cleanup_storage_temp_dir_on_exit, clear_stream_buffer, copy_base64_png_to_clipboard,
-    copy_text_to_clipboard, detect_project_packages, detect_scrcpy, dispose_panes,
-    export_pane_logs, find_in_pane, find_index_by_timestamp, finish_screen_record,
+    cleanup_storage_temp_dir_on_exit, clear_stream_buffer, collect_diagnostics_info,
+    copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_project_packages, detect_scrcpy,
+    dispose_panes, export_pane_logs, find_in_pane, find_index_by_timestamp, finish_screen_record,
     get_autocomplete_suggestions, get_foreground_package, get_installed_packages,
     get_latest_entry_id, get_pane_crashes, get_pane_slice, import_logcat_file, launch_scrcpy,
     list_connected_devices, list_mdns_devices, load_mapping_file, open_in_external_editor,
@@ -742,8 +742,9 @@ fn show_main_window(
 /// 接收前端上报的运行时错误信息并输出到标准错误流，便于本地调试定位。
 /// 参数 `message` 为前端传入的错误详情文本。
 #[tauri::command]
-fn report_frontend_error(message: String) {
+fn report_frontend_error(tools: tauri::State<'_, Arc<DeviceToolsState>>, message: String) {
     eprintln!("[FRONTEND_ERROR] {message}");
+    tools.record_diagnostic_error(&message);
 }
 
 /// 初始化并启动 Tauri 应用运行时。
@@ -1037,6 +1038,7 @@ pub fn run() {
             xlog_vault::xlog_delete_profile,
             xlog_vault::xlog_migrate_legacy_profiles,
             reveal_in_file_manager,
+            collect_diagnostics_info,
             update::fetch_latest_release_tag,
         ])
         .build(tauri::generate_context!())

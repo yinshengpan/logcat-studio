@@ -836,6 +836,126 @@ pub(super) fn parse_command_args(input: &str) -> Vec<String> {
     out
 }
 
+/// 脱敏诊断文本中的本地用户名路径、长十六进制疑似密钥/Token，并截断至最多 512 个字符。
+pub(crate) fn redact_diagnostic_text(raw: &str) -> String {
+    use std::sync::OnceLock;
+    static USER_PATH_UNIX_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static USER_PATH_WIN_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static IPV4_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static BEARER_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static LONG_HEX_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static SECRET_KV_RE: OnceLock<regex::Regex> = OnceLock::new();
+
+    let unix_re = USER_PATH_UNIX_RE
+        .get_or_init(|| regex::Regex::new(r"/(Users|home)/[^/\s\\:]+").expect("valid unix regex"));
+    let win_re = USER_PATH_WIN_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)([A-Z]:[/\\]Users[/\\])[^\\\s/:]+").expect("valid win regex")
+    });
+    let ipv4_re = IPV4_RE.get_or_init(|| {
+        regex::Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b").expect("valid ipv4 regex")
+    });
+    let bearer_re = BEARER_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)Bearer\s+[A-Za-z0-9._\-+/=]+").expect("valid bearer regex")
+    });
+    let hex_re = LONG_HEX_RE
+        .get_or_init(|| regex::Regex::new(r"\b[0-9a-fA-F]{32,}\b").expect("valid hex regex"));
+    let kv_re = SECRET_KV_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)\b(token|secret|password|apikey|api_key|private_key)\s*([:=])\s*[^\s,;]+",
+        )
+        .expect("valid kv regex")
+    });
+
+    let s = unix_re.replace_all(raw.trim(), "/$1/<user>");
+    let s = win_re.replace_all(&s, "${1}<user>");
+    let s = ipv4_re.replace_all(&s, "<ip>");
+    let s = bearer_re.replace_all(&s, "Bearer <redacted>");
+    let s = kv_re.replace_all(&s, "$1$2<redacted>");
+    let s = hex_re.replace_all(&s, "<redacted-hex>");
+    let mut out = s.into_owned();
+    if out.chars().count() > 512 {
+        out = out.chars().take(512).collect::<String>();
+        out.push('…');
+    }
+    out
+}
+
+/// 纯内存采集后端运行时脱敏诊断摘要（严禁触发 ADB 命令或读取任何凭据/私钥/Vault 文件）。
+#[tauri::command]
+pub async fn collect_diagnostics_info(
+    state: tauri::State<'_, AppState>,
+) -> Result<DiagnosticsInfo, String> {
+    let adb_info = state.get_adb_info().await;
+    let (adb_ready, adb_source, adb_path_redacted) = match adb_info {
+        Some(info) => {
+            let source = match info.source {
+                crate::adb::AdbSource::Custom => "custom",
+                crate::adb::AdbSource::System => "system",
+                crate::adb::AdbSource::Bundled => "bundled",
+            }
+            .to_string();
+            (
+                true,
+                Some(source),
+                Some(redact_diagnostic_text(&info.path.to_string_lossy())),
+            )
+        }
+        None => (false, None, None),
+    };
+
+    let (active_stream_count, total_buffered_bytes) = {
+        let streams = state.log_streams.streams.lock().await;
+        let count = streams.len();
+        let mut total = 0usize;
+        for store_arc in streams.values() {
+            if let Ok(store) = store_arc.try_lock() {
+                total = total.saturating_add(store.total_bytes);
+            }
+        }
+        (count, total)
+    };
+    let active_pane_cache_count = state.log_streams.pane_caches.lock().await.len();
+    let max_buffer_mb = (*state.log_streams.max_buffer_bytes.read().await) / (1024 * 1024);
+    let active_recording_count = state.device_tools.screen_records.lock().await.len();
+    let active_scrcpy_count = state
+        .device_tools
+        .active_scrcpy
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len();
+    let mapping_loaded = state.log_streams.mapping.read().await.is_some();
+    let recent_backend_errors = state
+        .device_tools
+        .recent_errors
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .cloned()
+        .collect();
+    #[cfg(target_os = "linux")]
+    let portable_mode = crate::is_linux_portable_xdg_active();
+    #[cfg(not(target_os = "linux"))]
+    let portable_mode = crate::cached_portable_data_dir().is_some();
+
+    Ok(DiagnosticsInfo {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        portable_mode,
+        adb_ready,
+        adb_source,
+        adb_path_redacted,
+        active_stream_count,
+        active_pane_cache_count,
+        max_buffer_mb,
+        total_buffered_bytes,
+        active_recording_count,
+        active_scrcpy_count,
+        mapping_loaded,
+        recent_backend_errors,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1016,5 +1136,25 @@ mod tests {
             r"C:\Users\demo\out_decoded"
         );
         assert_eq!(normalize_reveal_path(r"C:\"), r"C:\");
+    }
+
+    #[test]
+    fn test_redact_diagnostic_text() {
+        let raw = "Failed at /Users/alice/sdk/adb and /home/bob/bin and C:\\Users\\Charlie\\AppData C:/Users/dave/sdk 192.168.1.50:5555 Bearer abc.def key=0123456789abcdef0123456789abcdef";
+        let out = redact_diagnostic_text(raw);
+        assert!(!out.contains("alice"));
+        assert!(!out.contains("bob"));
+        assert!(!out.contains("Charlie"));
+        assert!(!out.contains("dave"));
+        assert!(!out.contains("192.168.1.50"));
+        assert!(!out.contains("abc.def"));
+        assert!(!out.contains("0123456789abcdef0123456789abcdef"));
+        assert!(out.contains("/Users/<user>/sdk/adb"));
+        assert!(out.contains("/home/<user>/bin"));
+        assert!(out.contains(r"C:\Users\<user>\AppData"));
+        assert!(out.contains("C:/Users/<user>/sdk"));
+        assert!(out.contains("<ip>"));
+        assert!(out.contains("Bearer <redacted>"));
+        assert!(out.contains("<redacted-hex>"));
     }
 }

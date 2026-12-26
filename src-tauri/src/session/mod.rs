@@ -12,9 +12,9 @@ use crate::adb::{
 };
 use crate::logcat_io::{export_logcat_json, export_plain_text, import_logcat_auto};
 use crate::models::{
-    AutocompleteSuggestions, CrashSummaryItem, DeviceInfo, DisplayRow, EntryType, FoldRuleInput,
-    LogEntry, LogLevel, MarkerTick, PackageAliasMap, QueryEvalResult, StreamStatusEvent,
-    StreamUpdateEvent,
+    AutocompleteSuggestions, CrashSummaryItem, DeviceInfo, DiagnosticsInfo, DisplayRow, EntryType,
+    FoldRuleInput, LogEntry, LogLevel, MarkerTick, PackageAliasMap, QueryEvalResult,
+    StreamStatusEvent, StreamUpdateEvent, TimestampMatchResult,
 };
 use crate::parser::{LogcatStreamAssembler, now_epoch};
 use crate::query::{CompiledQuery, compile_query};
@@ -757,6 +757,8 @@ pub struct DeviceToolsState {
     pub xlog_window: ToolWindowSlot<crate::models::XlogWindowLaunch>,
     /// 记录最近一次由前端同步的原生窗口主题，供新建副窗口（如存储检查器）冷启时直接应用
     pub current_window_theme: std::sync::RwLock<Option<tauri::Theme>>,
+    /// 有界脱敏错误摘要缓冲（最多保留 64 条，供诊断信息包导出；叶子锁，严禁跨 `.await` 持锁）
+    pub recent_errors: std::sync::Mutex<VecDeque<String>>,
 }
 
 impl DeviceToolsState {
@@ -769,7 +771,22 @@ impl DeviceToolsState {
             adb_tools_window: ToolWindowSlot::default(),
             xlog_window: ToolWindowSlot::default(),
             current_window_theme: std::sync::RwLock::new(None),
+            recent_errors: std::sync::Mutex::new(VecDeque::with_capacity(64)),
         }
+    }
+
+    /// 追加一条脱敏截断后的错误摘要至有界缓冲（最多保留 64 条）。
+    pub fn record_diagnostic_error(&self, msg: &str) {
+        const MAX_ERRORS: usize = 64;
+        let sanitized = tools::redact_diagnostic_text(msg);
+        if sanitized.is_empty() {
+            return;
+        }
+        let mut guard = self.recent_errors.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= MAX_ERRORS {
+            guard.pop_front();
+        }
+        guard.push_back(sanitized);
     }
 }
 

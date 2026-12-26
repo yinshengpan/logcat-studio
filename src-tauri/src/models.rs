@@ -519,3 +519,53 @@ pub struct ChunkedJsonResult {
     /// 按 `1..=total` 排序并剥离前缀后的分片正文（仅在 `complete == true` 时填充）
     pub chunks: Vec<String>,
 }
+
+/// 按目标时间戳在窗格中定位最接近行时的结果（含命中行时间戳与有符号毫秒偏差）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimestampMatchResult {
+    /// 在当前窗格过滤槽位中的行索引
+    pub index: usize,
+    /// 命中行时间戳（秒）
+    pub matched_sec: i64,
+    /// 命中行时间戳（纳秒偏移）
+    pub matched_nanos: u32,
+    /// 命中行时间戳减去目标时间戳的有符号毫秒差（`matched - target`）
+    pub delta_ms: i64,
+}
+
+/// 脱敏诊断信息包中的后端运行时摘要（纯内存采集，绝不读取凭据/私钥/Vault）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticsInfo {
+    /// 应用版本号
+    pub app_version: String,
+    /// 操作系统标识
+    pub os: String,
+    /// CPU 架构
+    pub arch: String,
+    /// 是否运行在便携模式
+    pub portable_mode: bool,
+    /// ADB 是否可用
+    pub adb_ready: bool,
+    /// ADB 来源分类（custom / system / bundled）
+    pub adb_source: Option<String>,
+    /// 脱敏后的 ADB 路径
+    pub adb_path_redacted: Option<String>,
+    /// 活跃日志流数量
+    pub active_stream_count: usize,
+    /// 活跃窗格缓存数量
+    pub active_pane_cache_count: usize,
+    /// 单设备环形缓冲上限（MB）
+    pub max_buffer_mb: usize,
+    /// 当前可无阻塞读取的已缓冲总字节数
+    pub total_buffered_bytes: usize,
+    /// 活跃录屏会话数量
+    pub active_recording_count: usize,
+    /// 活跃 scrcpy 投屏数量
+    pub active_scrcpy_count: usize,
+    /// 是否已加载 R8 Mapping 文件
+    pub mapping_loaded: bool,
+    /// 最近记录并已脱敏截断的错误摘要
+    pub recent_backend_errors: Vec<String>,
+}
