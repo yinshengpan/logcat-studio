@@ -998,13 +998,8 @@ pub async fn adb_get_package_info(
         let label_cache = state.adb.app_label_cache.lock().await;
         let key_zh = prefer_zh.unwrap_or(true);
         label_cache
-            .get(&(serial.clone(), apk.clone(), key_zh))
+            .get(&(serial.clone(), apk, key_zh))
             .and_then(|opt| opt.as_deref())
-            .or_else(|| {
-                label_cache
-                    .get(&(serial.clone(), apk, !key_zh))
-                    .and_then(|opt| opt.as_deref())
-            })
             .unwrap_or("")
             .to_string()
     } else {

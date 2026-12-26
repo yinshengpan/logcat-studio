@@ -102,11 +102,64 @@ export const AdbToolsApp: React.FC = () => {
     setDeviceQuickInfo(null);
   }, [selectedSerial]);
 
-  // 恢复正在进行的 Bugreport 后台任务并订阅实时进度
+  // 先挂载实时进度监听再拉取在途任务快照，防止两者并发窗口内丢失终态事件导致 UI 永久卡在 running
   useEffect(() => {
     let disposed = false;
-    adbGetActiveBugreports()
-      .then((list) => {
+    let unlistenFn: (() => void) | null = null;
+
+    const setup = async () => {
+      try {
+        const unlisten = await onBugreportProgress((ev) => {
+          if (disposed) return;
+          setBugreportJobs((prev) => ({ ...prev, [ev.serial]: ev }));
+          if (ev.status === "running") {
+            setBugreportStartedAt((prev) =>
+              prev[ev.serial] ? prev : { ...prev, [ev.serial]: ev.startedAtMs ?? Date.now() }
+            );
+          } else {
+            setBugreportStartedAt((prev) => {
+              if (!(ev.serial in prev)) return prev;
+              const next = { ...prev };
+              delete next[ev.serial];
+              return next;
+            });
+            if (ev.status === "done") {
+              const name = ev.outputPath.split(/[\\/]/).pop() || ev.outputPath;
+              const model =
+                devicesRef.current.find((d) => d.serial === ev.serial)?.model || ev.serial;
+              const msg = tRef.current.adbToolsBugreportDoneToast(name);
+              setLastStatus(msg);
+              showToast(msg);
+              setBugreportHistory((prev) => {
+                const item: BugreportHistoryItem = {
+                  serial: ev.serial,
+                  deviceModel: model,
+                  outputPath: ev.outputPath,
+                  fileSizeBytes: ev.fileSizeBytes ?? null,
+                  finishedAt: Date.now(),
+                };
+                return [item, ...prev.filter((x) => x.outputPath !== ev.outputPath)].slice(
+                  0,
+                  MAX_BUGREPORT_HISTORY
+                );
+              });
+            } else if (ev.status === "error" && ev.error) {
+              setErrorMsg(ev.error);
+            }
+          }
+        });
+        if (disposed) {
+          unlisten();
+          return;
+        }
+        unlistenFn = unlisten;
+      } catch {
+        // 监听挂载失败时继续尝试恢复快照
+      }
+
+      if (disposed) return;
+      try {
+        const list = await adbGetActiveBugreports();
         if (disposed || list.length === 0) return;
         setBugreportJobs((prev) => {
           const next = { ...prev };
@@ -122,52 +175,15 @@ export const AdbToolsApp: React.FC = () => {
           }
           return next;
         });
-      })
-      .catch(() => {});
-
-    const unlistenP = onBugreportProgress((ev) => {
-      if (disposed) return;
-      setBugreportJobs((prev) => ({ ...prev, [ev.serial]: ev }));
-      if (ev.status === "running") {
-        setBugreportStartedAt((prev) =>
-          prev[ev.serial] ? prev : { ...prev, [ev.serial]: ev.startedAtMs ?? Date.now() }
-        );
-      } else {
-        setBugreportStartedAt((prev) => {
-          if (!(ev.serial in prev)) return prev;
-          const next = { ...prev };
-          delete next[ev.serial];
-          return next;
-        });
-        if (ev.status === "done") {
-          const name = ev.outputPath.split(/[\\/]/).pop() || ev.outputPath;
-          const model =
-            devicesRef.current.find((d) => d.serial === ev.serial)?.model || ev.serial;
-          const msg = tRef.current.adbToolsBugreportDoneToast(name);
-          setLastStatus(msg);
-          showToast(msg);
-          setBugreportHistory((prev) => {
-            const item: BugreportHistoryItem = {
-              serial: ev.serial,
-              deviceModel: model,
-              outputPath: ev.outputPath,
-              fileSizeBytes: ev.fileSizeBytes ?? null,
-              finishedAt: Date.now(),
-            };
-            return [item, ...prev.filter((x) => x.outputPath !== ev.outputPath)].slice(
-              0,
-              MAX_BUGREPORT_HISTORY
-            );
-          });
-        } else if (ev.status === "error" && ev.error) {
-          setErrorMsg(ev.error);
-        }
+      } catch {
+        // 忽略快照拉取异常
       }
-    });
+    };
 
+    void setup();
     return () => {
       disposed = true;
-      unlistenP.then((fn) => fn()).catch(() => {});
+      if (unlistenFn) unlistenFn();
     };
   }, [showToast, devicesRef]);
 

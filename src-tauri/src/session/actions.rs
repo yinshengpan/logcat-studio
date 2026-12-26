@@ -58,15 +58,30 @@ pub(super) async fn launch_app(
 
 /// 解析 `dumpsys package` 输出中的运行时权限条目（`perm: granted=true|false`）。
 ///
+/// 若输出包含 `User <id>:` 分段（多用户/工作资料/应用分身），仅采集 `User 0:` 下的权限以避免跨用户串扰；
+/// 兼容旧版或裁剪后不含 `User <id>:` 标题的输出。
+///
 /// - `dump`: `dumpsys package <pkg>` 的完整文本输出。
 /// - `granted`: `true` 返回当前已授予的权限列表；`false` 返回当前未授予的权限列表。
 pub(super) fn parse_runtime_permissions(dump: &str, granted: bool) -> Vec<String> {
     let mut in_runtime = false;
+    let mut saw_user_header = false;
+    let mut in_default_user = true;
     let mut out: Vec<String> = Vec::new();
     for line in dump.lines() {
         let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("User ")
+            && let Some((uid, _)) = rest.split_once(':')
+            && !uid.is_empty()
+            && uid.bytes().all(|b| b.is_ascii_digit())
+        {
+            saw_user_header = true;
+            in_default_user = uid == "0";
+            in_runtime = false;
+            continue;
+        }
         if trimmed.ends_with("runtime permissions:") {
-            in_runtime = true;
+            in_runtime = !saw_user_header || in_default_user;
             continue;
         }
         if !in_runtime {
@@ -195,15 +210,13 @@ pub async fn process_debug_action(
             if !perms.is_empty() {
                 for chunk in perms.chunks(20) {
                     let script = build_batch_permission_script(verb, pkg, chunk);
-                    if let Ok(out) = run_adb_capture_timeout(
+                    let out = run_adb_capture_timeout(
                         &adb,
                         &["-s", &serial, "shell", &script],
                         Duration::from_secs(20),
                     )
-                    .await
-                    {
-                        changed += count_batch_permission_ok(&out);
-                    }
+                    .await?;
+                    changed += count_batch_permission_ok(&out);
                 }
             }
             if action == "revoke_permissions_restart" {
@@ -240,5 +253,27 @@ mod tests {
             2
         );
         assert_eq!(count_batch_permission_ok(""), 0);
+    }
+
+    #[test]
+    fn parse_runtime_permissions_scopes_to_default_user() {
+        let dump = "\
+    User 0: ceDataInode=123 installed=true
+      runtime permissions:
+        android.permission.CAMERA: granted=false
+        android.permission.RECORD_AUDIO: granted=true
+    User 10: ceDataInode=456 installed=true
+      runtime permissions:
+        android.permission.ACCESS_FINE_LOCATION: granted=false
+        android.permission.POST_NOTIFICATIONS: granted=true
+";
+        assert_eq!(
+            parse_runtime_permissions(dump, false),
+            vec!["android.permission.CAMERA".to_string()]
+        );
+        assert_eq!(
+            parse_runtime_permissions(dump, true),
+            vec!["android.permission.RECORD_AUDIO".to_string()]
+        );
     }
 }
