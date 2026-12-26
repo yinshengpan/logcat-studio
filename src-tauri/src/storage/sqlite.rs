@@ -38,9 +38,38 @@ pub fn quote_sqlite_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// 构造带 `?immutable=1` 的 SQLite `file:` URI（用于直接只读打开用户本地原库，防止 WAL 模式下生成 `-shm`）。
+/// 兼容 Windows `\\?\` 逐字前缀与路径中的 `%` / `?` / `#` 保留字符。
+fn build_immutable_sqlite_uri(path: &Path) -> Option<String> {
+    let raw = path.to_str()?;
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.to_string()
+    };
+    let slashed = stripped.replace('\\', "/");
+    let mut encoded = String::with_capacity(slashed.len() + 24);
+    for ch in slashed.chars() {
+        match ch {
+            '%' => encoded.push_str("%25"),
+            '?' => encoded.push_str("%3F"),
+            '#' => encoded.push_str("%23"),
+            _ => encoded.push(ch),
+        }
+    }
+    let normalized = if encoded.starts_with('/') {
+        encoded
+    } else {
+        format!("/{encoded}")
+    };
+    Some(format!("file://{normalized}?immutable=1"))
+}
+
 /// 打开只读 SQLite 连接：
 /// - `is_temp_snapshot == true`：以常规读写句柄打开本机临时副本以便 SQLite 正确重放同目录 `-wal`，随后立即启用 `PRAGMA query_only = ON`；
-/// - `is_temp_snapshot == false`：直接以 `SQLITE_OPEN_READ_ONLY` 打开用户原文件，确保绝不修改原文件。
+/// - `is_temp_snapshot == false`：优先使用 `file://...?immutable=1` + `SQLITE_OPEN_READ_ONLY` 打开用户原文件，确保 WAL 模式下绝不在原目录创建 `-shm`。
 pub fn open_sqlite_readonly_conn(
     db_path: &Path,
     is_temp_snapshot: bool,
@@ -49,6 +78,13 @@ pub fn open_sqlite_readonly_conn(
         Connection::open_with_flags(
             db_path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+    } else if let Some(uri) = build_immutable_sqlite_uri(db_path) {
+        Connection::open_with_flags(
+            &uri,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
     } else {
         Connection::open_with_flags(

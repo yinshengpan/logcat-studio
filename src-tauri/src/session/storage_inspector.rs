@@ -1068,7 +1068,10 @@ pub async fn storage_read_kv_file(
             }
             StorageKind::Datastore => {
                 let (schema, items) = parse_datastore_bytes(&bytes, &dname_for_parse)?;
-                let can_edit = schema == "preferences_datastore";
+                let can_edit = schema == "preferences_datastore"
+                    && dname_for_parse
+                        .to_ascii_lowercase()
+                        .ends_with(".preferences_pb");
                 Ok((
                     "datastore".to_string(),
                     schema,
@@ -1166,8 +1169,59 @@ fn validate_and_serialize_kv_bytes(
     }
 }
 
+/// 按三方 diff 将用户草稿（`draft` 相对 `base` 的增删改）合并到最新底层条目（`current`）上，
+/// 防止编辑期间目标应用写入的新键或未修改键在保存时被旧全量快照静默覆写。
+fn merge_kv_entries(base: &[KvEntry], draft: &[KvEntry], current: &[KvEntry]) -> Vec<KvEntry> {
+    let base_map: HashMap<&str, (&str, &str)> = base
+        .iter()
+        .map(|e| (e.key.as_str(), (e.value_type.as_str(), e.value.as_str())))
+        .collect();
+    let draft_map: HashMap<&str, &KvEntry> = draft.iter().map(|e| (e.key.as_str(), e)).collect();
+
+    let mut deleted: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for key in base_map.keys() {
+        if !draft_map.contains_key(key) {
+            deleted.insert(*key);
+        }
+    }
+
+    let mut upserted: HashMap<&str, &KvEntry> = HashMap::new();
+    for entry in draft {
+        let key = entry.key.as_str();
+        let changed = match base_map.get(key) {
+            Some(&(bt, bv)) => bt != entry.value_type.as_str() || bv != entry.value.as_str(),
+            None => true,
+        };
+        if changed {
+            upserted.insert(key, entry);
+        }
+    }
+
+    let mut merged: Vec<KvEntry> = Vec::with_capacity(current.len() + upserted.len());
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for cur in current {
+        let key = cur.key.as_str();
+        if deleted.contains(key) {
+            continue;
+        }
+        seen.insert(key);
+        if let Some(updated) = upserted.get(key) {
+            merged.push((*updated).clone());
+        } else {
+            merged.push(cur.clone());
+        }
+    }
+    for entry in draft {
+        let key = entry.key.as_str();
+        if upserted.contains_key(key) && !seen.contains(key) {
+            merged.push(entry.clone());
+        }
+    }
+    merged
+}
+
 /// 将编辑后的 `SharedPreferences` XML 或 `Preferences DataStore`（`.preferences_pb`）原子写回目标文件。
-/// 设备端沙盒文件会先预校验加密锁定与用户输入，再执行 `am force-stop <pkg>` 并重新拉取最终状态序列化写回，
+/// 设备端沙盒文件会先预校验加密锁定与用户输入，再执行 `am force-stop <pkg>` 并重新拉取最终状态做 diff 合并后写回，
 /// 写入 `SharedPreferences` 后强制清理 `.bak` 防止重启回滚。
 #[tauri::command]
 pub async fn storage_write_kv_file(
@@ -1176,6 +1230,7 @@ pub async fn storage_write_kv_file(
     format: StorageKind,
     entries: Vec<KvEntry>,
     restart_app: bool,
+    base_entries: Option<Vec<KvEntry>>,
 ) -> Result<KvFileContent, String> {
     if matches!(format, StorageKind::Sqlite) {
         return Err("SQLite databases are read-only".to_string());
@@ -1276,15 +1331,23 @@ pub async fn storage_write_kv_file(
                     if is_encrypted_shared_prefs(&existing) {
                         return Err("EncryptedSharedPreferences cannot be edited".to_string());
                     }
-                    serialize_shared_prefs_xml(&entries)
+                    let effective = match base_entries.as_deref() {
+                        Some(base) => merge_kv_entries(base, &entries, &existing),
+                        None => entries,
+                    };
+                    serialize_shared_prefs_xml(&effective)
                 }
                 StorageKind::Datastore => {
-                    let (schema, _) = parse_datastore_bytes(&current_bytes, &dname_for_ser)?;
+                    let (schema, existing) = parse_datastore_bytes(&current_bytes, &dname_for_ser)?;
                     if schema != "preferences_datastore" {
                         return Err("Custom Proto DataStore (.pb) is read-only".to_string());
                     }
+                    let effective = match base_entries.as_deref() {
+                        Some(base) => merge_kv_entries(base, &entries, &existing),
+                        None => entries,
+                    };
                     let preserved = extract_datastore_raw_bytes(&current_bytes);
-                    serialize_preferences_datastore(&entries, &preserved)
+                    serialize_preferences_datastore(&effective, &preserved)
                 }
                 StorageKind::Sqlite => Err("SQLite databases are read-only".to_string()),
             })
@@ -1388,18 +1451,26 @@ pub async fn storage_write_kv_file(
                                         "EncryptedSharedPreferences cannot be edited".to_string()
                                     );
                                 }
-                                serialize_shared_prefs_xml(&entries)?
+                                let effective = match base_entries.as_deref() {
+                                    Some(base) => merge_kv_entries(base, &entries, &existing),
+                                    None => entries,
+                                };
+                                serialize_shared_prefs_xml(&effective)?
                             }
                             StorageKind::Datastore => {
-                                let (schema, _) =
+                                let (schema, existing) =
                                     parse_datastore_bytes(&current_bytes, &dname_ser)?;
                                 if schema != "preferences_datastore" {
                                     return Err(
                                         "Custom Proto DataStore (.pb) is read-only".to_string()
                                     );
                                 }
+                                let effective = match base_entries.as_deref() {
+                                    Some(base) => merge_kv_entries(base, &entries, &existing),
+                                    None => entries,
+                                };
                                 let preserved = extract_datastore_raw_bytes(&current_bytes);
-                                serialize_preferences_datastore(&entries, &preserved)?
+                                serialize_preferences_datastore(&effective, &preserved)?
                             }
                             StorageKind::Sqlite => {
                                 return Err("SQLite databases are read-only".to_string());
@@ -1700,5 +1771,36 @@ mod tests {
         let reparsed = parse_shared_prefs_xml(&bytes).unwrap();
         assert_eq!(reparsed.len(), 1);
         assert_eq!(reparsed[0].value, "42");
+    }
+
+    #[test]
+    fn test_merge_kv_entries_preserves_concurrent_changes() {
+        let kv = |k: &str, t: &str, v: &str| KvEntry {
+            key: k.to_string(),
+            value_type: t.to_string(),
+            value: v.to_string(),
+        };
+        let base = vec![
+            kv("keep", "string", "old"),
+            kv("edit", "int", "1"),
+            kv("del", "boolean", "true"),
+        ];
+        let draft = vec![
+            kv("keep", "string", "old"),
+            kv("edit", "int", "2"),
+            kv("added", "string", "hi"),
+        ];
+        let current = vec![
+            kv("keep", "string", "updated_by_app"),
+            kv("edit", "int", "1"),
+            kv("del", "boolean", "true"),
+            kv("new_by_app", "long", "99"),
+        ];
+        let merged = merge_kv_entries(&base, &draft, &current);
+        assert_eq!(merged.len(), 4);
+        assert_eq!(merged[0].value, "updated_by_app");
+        assert_eq!(merged[1].value, "2");
+        assert_eq!(merged[2].key, "new_by_app");
+        assert_eq!(merged[3].key, "added");
     }
 }

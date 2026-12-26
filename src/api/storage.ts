@@ -95,12 +95,13 @@ export function storageReadKvFile(
   return invoke<KvFileContent>("storage_read_kv_file", { source, format });
 }
 
-/** 将编辑后的 SharedPreferences XML 或 Preferences DataStore 写回目标文件（设备端自动强停应用） */
+/** 将编辑后的 SharedPreferences XML 或 Preferences DataStore 写回目标文件（设备端自动强停应用并按 `baseEntries` 做三方 diff 合并） */
 export function storageWriteKvFile(params: {
   source: StorageOpenSource;
   format: StorageKind;
   entries: KvEntry[];
   restartApp: boolean;
+  baseEntries?: KvEntry[];
 }): Promise<KvFileContent> {
   return invoke<KvFileContent>("storage_write_kv_file", params);
 }

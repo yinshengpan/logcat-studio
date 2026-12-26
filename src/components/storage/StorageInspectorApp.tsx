@@ -789,7 +789,7 @@ export const StorageInspectorApp: React.FC = () => {
         filters: [{ name: "JSON", extensions: ["json"] }],
       });
       if (!path) return;
-      await storageExportFile(path, JSON.stringify(kvContent.entries, null, 2));
+      await storageExportFile(path, JSON.stringify(effectiveKvEntries, null, 2));
       showToast(t.storageExportSaved(path));
     } catch (e) {
       setErrorMsg(String(e));
@@ -990,6 +990,7 @@ export const StorageInspectorApp: React.FC = () => {
         format: activeKvSource.kind,
         entries: entriesToSave,
         restartApp: activeKvSource.source.kind === "device" && kvRestartAfterSave,
+        baseEntries: kvContent?.entries,
       });
       if (openSeqRef.current !== seq) return;
       setKvContent(updated);

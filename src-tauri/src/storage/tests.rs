@@ -517,3 +517,38 @@ fn sqlite_hardening_skips_view_count_and_blocks_attach() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn local_wal_db_readonly_open_does_not_create_shm() {
+    let dir = std::env::temp_dir().join(format!(
+        "logcat_studio_sqlite_wal_imm_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("wal_test.db");
+    let shm_path = dir.join("wal_test.db-shm");
+    let wal_path = dir.join("wal_test.db-wal");
+
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; CREATE TABLE items(id INTEGER PRIMARY KEY, val TEXT); INSERT INTO items(val) VALUES ('ok'); PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .unwrap();
+    }
+    let _ = std::fs::remove_file(&wal_path);
+    let _ = std::fs::remove_file(&shm_path);
+
+    let ro = open_sqlite_readonly_conn(&db_path, false).unwrap();
+    let val: String = ro
+        .query_row("SELECT val FROM items WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(val, "ok");
+    assert!(
+        !shm_path.exists(),
+        "immutable readonly open must not create -shm"
+    );
+    drop(ro);
+    let _ = std::fs::remove_dir_all(&dir);
+}

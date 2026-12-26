@@ -279,30 +279,68 @@ export const KvEditor: React.FC<KvEditorProps> = ({
               </option>
             ))}
           </select>
-          <input
-            type="text"
-            className="ij-input mono"
-            style={{ flex: 1, minWidth: 160 }}
-            placeholder={
-              newKvType === "string_set"
-                ? t.storageKvStringSetHint
-                : t.storageKvValuePlaceholder
-            }
-            aria-label={
-              newKvType === "string_set"
-                ? t.storageKvStringSetHint
-                : t.storageKvValuePlaceholder
-            }
-            value={newKvValue}
-            onChange={(e) => onChangeNewKvValue(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                e.preventDefault();
-                onAddEntry();
+          {newKvType === "boolean" ? (
+            <select
+              className="ij-select mono"
+              style={{ width: 120 }}
+              aria-label={t.storageKvValuePlaceholder}
+              value={newKvValue === "false" ? "false" : "true"}
+              disabled={isSavingKv}
+              onChange={(e) => onChangeNewKvValue(e.target.value)}
+            >
+              <option value="true">true</option>
+              <option value="false">false</option>
+            </select>
+          ) : newKvType === "string" || newKvType === "string_set" ? (
+            <textarea
+              rows={newKvValue.includes("\n") ? Math.min(4, newKvValue.split("\n").length) : 1}
+              className="ij-input mono"
+              style={{ flex: 1, minWidth: 160, resize: "vertical", minHeight: 26, paddingTop: 4, paddingBottom: 4 }}
+              placeholder={
+                newKvType === "string_set"
+                  ? t.storageKvStringSetHint
+                  : t.storageKvValuePlaceholder
               }
-            }}
-          />
-          <button type="button" className="ij-btn primary" onClick={onAddEntry}>
+              aria-label={
+                newKvType === "string_set"
+                  ? t.storageKvStringSetHint
+                  : t.storageKvValuePlaceholder
+              }
+              value={newKvValue}
+              disabled={isSavingKv}
+              onChange={(e) => onChangeNewKvValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  if (!isSavingKv) onAddEntry();
+                }
+              }}
+            />
+          ) : (
+            <input
+              type="text"
+              className="ij-input mono"
+              style={{ flex: 1, minWidth: 160 }}
+              placeholder={t.storageKvValuePlaceholder}
+              aria-label={t.storageKvValuePlaceholder}
+              value={newKvValue}
+              disabled={isSavingKv}
+              onChange={(e) => onChangeNewKvValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault();
+                  if (!isSavingKv) onAddEntry();
+                }
+              }}
+            />
+          )}
+          <button
+            type="button"
+            className="ij-btn primary"
+            disabled={isSavingKv}
+            onClick={onAddEntry}
+          >
             {t.storageKvAddBtn}
           </button>
           <button type="button" className="ij-btn" onClick={onCancelAdd}>
@@ -394,6 +432,33 @@ export const KvEditor: React.FC<KvEditorProps> = ({
                               <option value="true">true</option>
                               <option value="false">false</option>
                             </select>
+                          ) : item.valueType === "string" || item.valueType === "string_set" ? (
+                            <textarea
+                              rows={
+                                editKvValue.includes("\n")
+                                  ? Math.min(6, Math.max(2, editKvValue.split("\n").length))
+                                  : 2
+                              }
+                              className="ij-input mono"
+                              style={{ flex: 1, minWidth: 160, resize: "vertical", minHeight: 38 }}
+                              aria-label={item.key}
+                              autoFocus
+                              value={editKvValue}
+                              onChange={(e) => onChangeEditValue(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                                if (
+                                  e.key === "Enter" &&
+                                  (e.metaKey || e.ctrlKey || (!e.shiftKey && !editKvValue.includes("\n")))
+                                ) {
+                                  e.preventDefault();
+                                  onCommitEdit(item.key, item.valueType);
+                                } else if (e.key === "Escape") {
+                                  e.preventDefault();
+                                  onCancelEdit();
+                                }
+                              }}
+                            />
                           ) : (
                             <input
                               type="text"
