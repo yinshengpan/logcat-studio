@@ -18,6 +18,12 @@ interface ConfirmModalProps {
   cancelLabel: string;
   /** 是否为高危操作（确认按钮标红） */
   danger?: boolean;
+  /** 可选附加复选框（如「保留数据」「完成后重启」） */
+  checkbox?: {
+    label: string;
+    checked: boolean;
+    onChange: (checked: boolean) => void;
+  };
   /** 用户点击确认回调 */
   onConfirm: () => void;
   /** 用户点击取消或按 Esc 回调 */
@@ -30,6 +36,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   confirmLabel,
   cancelLabel,
   danger = false,
+  checkbox,
   onConfirm,
   onCancel,
 }) => {
@@ -73,7 +80,27 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           </button>
         </div>
         <div id={descId} className="modal-body" style={{ fontSize: 12.5, lineHeight: 1.6, whiteSpace: "pre-line" }}>
-          {message}
+          <div>{message}</div>
+          {checkbox && (
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                marginTop: 12,
+                fontSize: 12,
+                color: "var(--text-secondary)",
+                cursor: "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={checkbox.checked}
+                onChange={(e) => checkbox.onChange(e.target.checked)}
+              />
+              <span>{checkbox.label}</span>
+            </label>
+          )}
         </div>
         <div className="modal-footer">
           <button ref={cancelBtnRef} type="button" className="ij-btn" onClick={onCancel}>

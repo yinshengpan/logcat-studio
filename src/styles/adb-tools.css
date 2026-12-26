@@ -76,6 +76,31 @@
   min-width: 0;
 }
 
+.adb-tools-app-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.adb-tools-app-label {
+  color: var(--text-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.adb-tools-proxy-lan-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .adb-tools-app-badges {
   display: inline-flex;
   align-items: center;
@@ -95,6 +120,12 @@
 .adb-tools-badge.accent {
   background: var(--accent-soft);
   color: var(--accent);
+  font-weight: 600;
+}
+
+.adb-tools-badge.ok {
+  background: color-mix(in srgb, var(--status-ok) 16%, transparent);
+  color: var(--status-ok);
   font-weight: 600;
 }
 

@@ -56,6 +56,8 @@ function saveRecentDeeplinks(items: string[]) {
 export interface AdbActionsSectionProps {
   t: I18nMessages;
   serial: string;
+  /** 当前是否处于可见激活 Tab（切入时自动刷新顶层 Activity，首次切入加载 reverse 规则） */
+  isActive?: boolean;
   onFeedback: (msg: string, isError?: boolean) => void;
   onFilterPackage: (pkg: string) => void;
 }
@@ -63,6 +65,7 @@ export interface AdbActionsSectionProps {
 export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
   t,
   serial,
+  isActive = true,
   onFeedback,
   onFilterPackage,
 }) => {
@@ -85,6 +88,7 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
   const serialEpochRef = useRef(0);
   const inspectSeqRef = useRef(0);
   const reverseSeqRef = useRef(0);
+  const loadedReverseSerialRef = useRef("");
 
   useEffect(() => {
     mountedRef.current = true;
@@ -167,6 +171,7 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
         return;
       }
       setReverseRules(list);
+      loadedReverseSerialRef.current = activeSerial;
     } catch (e) {
       if (
         !mountedRef.current ||
@@ -189,19 +194,27 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
     }
   }, [serial, onFeedback]);
 
-  // 切换设备时递增代次并清空旧 Activity 与端口映射后重新抓取
+  // 切换设备时递增代次并清空旧 Activity 与端口映射
   useEffect(() => {
     serialEpochRef.current += 1;
     inspectSeqRef.current += 1;
     reverseSeqRef.current += 1;
+    loadedReverseSerialRef.current = "";
     setTopActivity(null);
     setReverseRules([]);
     setIsInspecting(false);
     setIsLoadingReverse(false);
     setIsBusy(false);
+  }, [serial]);
+
+  // 仅当本分区处于激活态时刷新顶层 Activity，并在当前设备尚未加载时按需拉取 reverse 列表
+  useEffect(() => {
+    if (!isActive || !serial) return;
     void handleInspectTopActivity();
-    void loadReverseRules();
-  }, [handleInspectTopActivity, loadReverseRules]);
+    if (loadedReverseSerialRef.current !== serial) {
+      void loadReverseRules();
+    }
+  }, [isActive, serial, handleInspectTopActivity, loadReverseRules]);
 
   const handleKeyEvent = async (key: string, label: string) => {
     if (!serial || isBusy) return;

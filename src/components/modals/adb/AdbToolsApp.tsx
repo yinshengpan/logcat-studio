@@ -403,6 +403,7 @@ export const AdbToolsApp: React.FC = () => {
             <AdbDeviceSection
               t={t}
               serial={selectedSerial}
+              isActive={activeTab === "device"}
               onOverviewChange={handleOverviewChange}
               onFeedback={handleFeedback}
             />
@@ -411,6 +412,7 @@ export const AdbToolsApp: React.FC = () => {
             <AdbActionsSection
               t={t}
               serial={selectedSerial}
+              isActive={activeTab === "actions"}
               onFeedback={handleFeedback}
               onFilterPackage={handleFilterPackage}
             />

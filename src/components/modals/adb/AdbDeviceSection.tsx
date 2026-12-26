@@ -39,6 +39,8 @@ function saveRecentProxies(items: string[]) {
 export interface AdbDeviceSectionProps {
   t: I18nMessages;
   serial: string;
+  /** 当前是否处于可见激活 Tab（保活挂载下仅首次切入或切设备时按需加载） */
+  isActive?: boolean;
   onOverviewChange?: (overview: AdbDeviceOverview | null) => void;
   onFeedback: (msg: string, isError?: boolean) => void;
 }
@@ -71,9 +73,65 @@ const SwitchRow: React.FC<SwitchRowProps> = ({ label, desc, checked, disabled, o
   </label>
 );
 
+interface SegmentedRowOption {
+  value: string;
+  label: string;
+}
+
+interface SegmentedRowProps {
+  label: string;
+  desc: string;
+  options: readonly SegmentedRowOption[];
+  selectedValue: string;
+  disabled: boolean;
+  numericCompare?: boolean;
+  paddingX?: number;
+  onSelect: (value: string) => void;
+}
+
+const SegmentedRow: React.FC<SegmentedRowProps> = ({
+  label,
+  desc,
+  options,
+  selectedValue,
+  disabled,
+  numericCompare = false,
+  paddingX = 8,
+  onSelect,
+}) => (
+  <div className="adb-tools-toggle-row">
+    <div className="adb-tools-toggle-info">
+      <span className="adb-tools-toggle-label">{label}</span>
+      <span className="adb-tools-toggle-desc">{desc}</span>
+    </div>
+    <div className="ij-segmented" role="radiogroup" aria-label={label}>
+      {options.map((opt) => {
+        const active = numericCompare
+          ? Number(selectedValue) === Number(opt.value)
+          : selectedValue === opt.value;
+        return (
+          <button
+            key={opt.value || "off"}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            className={`ij-segmented-btn ${active ? "active" : ""}`}
+            style={{ height: 22, fontSize: 11, padding: `0 ${paddingX}px` }}
+            disabled={disabled}
+            onClick={() => onSelect(opt.value)}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  </div>
+);
+
 export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
   t,
   serial,
+  isActive = true,
   onOverviewChange,
   onFeedback,
 }) => {
@@ -87,6 +145,7 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
   serialRef.current = serial;
   const serialEpochRef = useRef(0);
   const overviewSeqRef = useRef(0);
+  const loadedSerialRef = useRef("");
   const isProxyEditingRef = useRef(false);
 
   useEffect(() => {
@@ -109,6 +168,7 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
         return;
       }
       setOverview(data);
+      loadedSerialRef.current = activeSerial;
       onOverviewChange?.(data);
       if (!isProxyEditingRef.current) {
         setProxyInput(data.httpProxy);
@@ -129,6 +189,7 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
   useEffect(() => {
     serialEpochRef.current += 1;
     overviewSeqRef.current += 1;
+    loadedSerialRef.current = "";
     isProxyEditingRef.current = false;
     setOverview(null);
     setProxyInput("");
@@ -136,9 +197,11 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
     setIsLoading(false);
   }, [serial]);
 
+  // 仅当本分区处于激活态且当前设备尚未加载过概览时按需发起 ADB 请求
   useEffect(() => {
+    if (!isActive || !serial || loadedSerialRef.current === serial) return;
     void loadOverview();
-  }, [loadOverview]);
+  }, [isActive, serial, loadOverview]);
 
   const applyToggle = async (toggle: AdbDevToggleKind, value: string, successMsg?: string) => {
     if (!serial || isUpdating !== null) return;
@@ -377,64 +440,61 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
               onChange={(on) => void applyToggle("stay_awake", on ? "1" : "0")}
             />
 
-            <div className="adb-tools-toggle-row">
-              <div className="adb-tools-toggle-info">
-                <span className="adb-tools-toggle-label">{t.adbToolsToggleOverdraw}</span>
-                <span className="adb-tools-toggle-desc">{t.adbToolsToggleOverdrawDesc}</span>
-              </div>
-              <div className="ij-segmented" role="radiogroup" aria-label={t.adbToolsToggleOverdraw}>
-                {(
-                  [
-                    { id: "", label: t.adbToolsOverdrawOff },
-                    { id: "show", label: t.adbToolsOverdrawShow },
-                    { id: "show_deuteranomaly", label: t.adbToolsOverdrawDeut },
-                  ] as const
-                ).map((opt) => {
-                  const active = (overview?.overdrawMode || "") === opt.id;
-                  return (
-                    <button
-                      key={opt.id || "off"}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      className={`ij-segmented-btn ${active ? "active" : ""}`}
-                      style={{ height: 22, fontSize: 11, padding: "0 8px" }}
-                      disabled={isUpdating !== null || !overview}
-                      onClick={() => void applyToggle("overdraw", opt.id)}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <SegmentedRow
+              label={t.adbToolsToggleOverdraw}
+              desc={t.adbToolsToggleOverdrawDesc}
+              options={[
+                { value: "", label: t.adbToolsOverdrawOff },
+                { value: "show", label: t.adbToolsOverdrawShow },
+                { value: "show_deuteranomaly", label: t.adbToolsOverdrawDeut },
+              ]}
+              selectedValue={overview?.overdrawMode || ""}
+              disabled={isUpdating !== null || !overview}
+              onSelect={(v) => void applyToggle("overdraw", v)}
+            />
 
-            <div className="adb-tools-toggle-row">
-              <div className="adb-tools-toggle-info">
-                <span className="adb-tools-toggle-label">{t.adbToolsToggleAnim}</span>
-                <span className="adb-tools-toggle-desc">{t.adbToolsToggleAnimDesc}</span>
-              </div>
-              <div className="ij-segmented" role="radiogroup" aria-label={t.adbToolsToggleAnim}>
-                {(["0", "0.5", "1"] as const).map((scale) => {
-                  const cur = overview?.animatorScale || "1";
-                  const active = Number(cur) === Number(scale);
-                  return (
-                    <button
-                      key={scale}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      className={`ij-segmented-btn ${active ? "active" : ""}`}
-                      style={{ height: 22, fontSize: 11, padding: "0 10px" }}
-                      disabled={isUpdating !== null || !overview}
-                      onClick={() => void applyToggle("animator_scale", scale)}
-                    >
-                      {scale}x
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <SegmentedRow
+              label={t.adbToolsToggleAnim}
+              desc={t.adbToolsToggleAnimDesc}
+              options={[
+                { value: "0", label: "0x" },
+                { value: "0.5", label: "0.5x" },
+                { value: "1", label: "1x" },
+              ]}
+              selectedValue={overview?.animatorScale || "1"}
+              numericCompare
+              paddingX={10}
+              disabled={isUpdating !== null || !overview}
+              onSelect={(v) => void applyToggle("animator_scale", v)}
+            />
+
+            <SegmentedRow
+              label={t.adbToolsToggleNight}
+              desc={t.adbToolsToggleNightDesc}
+              options={[
+                { value: "auto", label: t.adbToolsNightAuto },
+                { value: "no", label: t.adbToolsNightLight },
+                { value: "yes", label: t.adbToolsNightDark },
+              ]}
+              selectedValue={overview?.nightMode || ""}
+              disabled={isUpdating !== null || !overview}
+              onSelect={(v) => void applyToggle("night_mode", v)}
+            />
+
+            <SegmentedRow
+              label={t.adbToolsToggleFontScale}
+              desc={t.adbToolsToggleFontScaleDesc}
+              options={[
+                { value: "0.85", label: "0.85x" },
+                { value: "1", label: "1x" },
+                { value: "1.15", label: "1.15x" },
+                { value: "1.3", label: "1.3x" },
+              ]}
+              selectedValue={overview?.fontScale || "1"}
+              numericCompare
+              disabled={isUpdating !== null || !overview}
+              onSelect={(v) => void applyToggle("font_scale", v)}
+            />
           </div>
         </div>
 
@@ -488,6 +548,39 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
               {t.adbToolsProxyClear}
             </button>
           </div>
+
+          {overview?.hostLanIp && (
+            <div className="adb-tools-proxy-lan-row">
+              <span className="mapping-menu-section-label" style={{ padding: 0 }}>
+                {t.adbToolsProxyHostIpLabel}:{" "}
+                <span className="mono">{overview.hostLanIp}</span>
+              </span>
+              <div style={{ display: "inline-flex", flexWrap: "wrap", gap: 4 }}>
+                {["8888", "9090", "8080"].map((port) => {
+                  const candidate = `${overview.hostLanIp}:${port}`;
+                  return (
+                    <button
+                      key={port}
+                      type="button"
+                      className="adb-quick-chip mono"
+                      title={candidate}
+                      disabled={isUpdating !== null}
+                      onClick={() => {
+                        setProxyInput(candidate);
+                        void applyToggle(
+                          "http_proxy",
+                          candidate,
+                          t.adbToolsProxyUpdated(candidate)
+                        );
+                      }}
+                    >
+                      :{port}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {recentProxies.length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
