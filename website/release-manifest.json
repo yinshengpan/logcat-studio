@@ -1,0 +1,19 @@
+{
+  "repo": "yinshengpan/logcat-studio",
+  "version": "0.9.0",
+  "tagName": "v0.9.0",
+  "publishedAt": null,
+  "releaseUrl": "https://github.com/yinshengpan/logcat-studio/releases/latest",
+  "releasesUrl": "https://github.com/yinshengpan/logcat-studio/releases",
+  "hasReleaseAssets": false,
+  "assets": {
+    "macosArm64": null,
+    "macosX64": null,
+    "windowsInstaller": null,
+    "windowsPortable": null,
+    "linuxAppImage": null,
+    "linuxDeb": null,
+    "linuxRpm": null,
+    "linuxPortable": null
+  }
+}

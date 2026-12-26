@@ -12,7 +12,7 @@ IntelliJ IDEA New UI look & feel · 1:1 Android Studio query syntax · Zero-conf
 
 **English** | [简体中文](README.zh-CN.md)
 
-[Features](#features) · [Query Syntax](#query-syntax) · [Shortcuts](#keyboard-shortcuts) · [Development](#development--testing) · [Build & Release](#build--release)
+[Website & Download](https://yinshengpan.github.io/logcat-studio/) · [Features](#features) · [Query Syntax](#query-syntax) · [Shortcuts](#keyboard-shortcuts) · [Development](#development--testing) · [Build & Release](#build--release)
 
 <br />
 
@@ -32,7 +32,7 @@ IntelliJ IDEA New UI look & feel · 1:1 Android Studio query syntax · Zero-conf
 
 ## Installation
 
-Download the latest installer from the [**Releases**](https://github.com/yinshengpan/logcat-studio/releases) page:
+Download the latest installer from the [**Website**](https://yinshengpan.github.io/logcat-studio/) (auto-detects your OS and architecture) or the [**Releases**](https://github.com/yinshengpan/logcat-studio/releases) page (`website/` is deployed automatically via GitHub Pages on pushes to `main` and Release updates):
 
 - **macOS**: `.dmg` (choose `arm64` for Apple Silicon, `x64` for Intel). Open it and drag **Logcat Studio** into **Applications**.
 - **Windows**: `.exe` / `.msi` installer, or the portable `.zip`.

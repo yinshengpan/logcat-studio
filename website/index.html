@@ -1,0 +1,884 @@
+<!doctype html>
+<!-- @file Logcat Studio 静态介绍与下载站点入口页面（中英双语、深浅主题、自动识别系统架构）。 -->
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Logcat Studio | Android Logcat &amp; Mars Xlog Desktop Viewer</title>
+    <meta
+      name="description"
+      content="Modern cross-platform desktop Android Logcat viewer and Mars Xlog analyzer with IntelliJ New UI design, 1:1 Android Studio query syntax, and bundled ADB."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Logcat Studio" />
+    <meta
+      property="og:description"
+      content="IntelliJ New UI feel, 1:1 Android Studio query syntax, bundled ADB, and native Rust Xlog decryption."
+    />
+    <meta property="og:image" content="assets/screenshot.png" />
+    <link rel="icon" type="image/png" href="assets/favicon.png" />
+    <link rel="apple-touch-icon" href="assets/icon.png" />
+    <script>
+      (function () {
+        try {
+          var savedTheme = localStorage.getItem("logcat-site-theme");
+          var theme =
+            savedTheme === "light" || savedTheme === "dark"
+              ? savedTheme
+              : window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches
+                ? "light"
+                : "dark";
+          document.documentElement.setAttribute("data-theme", theme);
+
+          var savedLang = localStorage.getItem("logcat-site-lang");
+          var lang =
+            savedLang === "zh" || savedLang === "en"
+              ? savedLang
+              : (navigator.language || "").toLowerCase().indexOf("zh") === 0
+                ? "zh"
+                : "en";
+          document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+        } catch (_err) {
+          /* ignore storage errors */
+        }
+      })();
+    </script>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main" data-i18n="nav.skip">跳转到主要内容</a>
+
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="#top" aria-label="Logcat Studio">
+          <img src="assets/icon.png" width="26" height="26" alt="Logcat Studio icon" />
+          <span class="brand-name">Logcat Studio</span>
+        </a>
+
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="#features" data-i18n="nav.features">核心能力</a>
+          <a href="#workbench" data-i18n="nav.workbench">工作流</a>
+          <a href="#download" data-i18n="nav.download">下载</a>
+        </nav>
+
+        <div class="header-actions">
+          <button
+            type="button"
+            class="icon-btn lang-btn"
+            id="lang-toggle"
+            aria-label="Switch language"
+          >
+            EN
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            id="theme-toggle"
+            aria-label="Toggle color theme"
+          >
+            <svg
+              class="icon icon-sun"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2" />
+              <path d="M12 20v2" />
+              <path d="m4.93 4.93 1.41 1.41" />
+              <path d="m17.66 17.66 1.41 1.41" />
+              <path d="M2 12h2" />
+              <path d="M20 12h2" />
+              <path d="m6.34 17.66-1.41 1.41" />
+              <path d="m19.07 4.93-1.41 1.41" />
+            </svg>
+            <svg
+              class="icon icon-moon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+          </button>
+          <a
+            class="icon-btn github-nav-link"
+            href="https://github.com/yinshengpan/logcat-studio"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="GitHub repository"
+          >
+            <svg
+              class="icon"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+            </svg>
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main id="main">
+      <!-- 1. Hero: Asymmetric Split -->
+      <section id="top" class="hero">
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <h1 class="hero-title" data-i18n="hero.title">面向 Android 开发者的现代 Logcat 桌面工具</h1>
+            <p class="hero-subtitle" data-i18n="hero.subtitle">
+              IntelliJ New UI 体验、1:1 Android Studio 查询语法、内置 ADB 与纯 Rust Xlog 解密。
+            </p>
+            <div class="hero-actions">
+              <a
+                id="hero-download-btn"
+                class="btn btn-primary"
+                href="#download"
+              >
+                <svg
+                  class="icon"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" x2="12" y1="15" y2="3" />
+                </svg>
+                <span id="hero-download-label" data-i18n="hero.downloadDefault">下载最新版</span>
+              </a>
+              <a
+                class="btn btn-secondary"
+                href="https://github.com/yinshengpan/logcat-studio"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-i18n="hero.github"
+              >
+                GitHub 仓库
+              </a>
+            </div>
+          </div>
+
+          <div class="hero-media">
+            <div class="screenshot-frame">
+              <img
+                src="assets/screenshot.png"
+                alt="Logcat Studio showing live Android logs from a connected device"
+                data-i18n-alt="hero.screenshotAlt"
+                decoding="async"
+                fetchpriority="high"
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Features: Asymmetric 4-Cell Bento Grid (Row 1: 2+1, Row 2: 1+2) -->
+      <section id="features" class="section">
+        <div class="container">
+          <div class="section-header">
+            <h2 data-i18n="features.title">为高频排障而设计的核心能力</h2>
+            <p data-i18n="features.subtitle">
+              从实时抓日志、语义筛选到崩溃还原与数据库检视，一站式完成桌面端分析。
+            </p>
+          </div>
+
+          <div class="bento-grid">
+            <article class="bento-card bento-wide bento-tinted">
+              <div class="bento-head">
+                <svg class="icon bento-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="4 17 10 11 4 5" />
+                  <line x1="12" x2="20" y1="19" y2="19" />
+                </svg>
+                <h3 data-i18n="features.query.title">1:1 Android Studio 查询语法</h3>
+              </div>
+              <p data-i18n="features.query.desc">
+                双层语义高亮输入与 Ctrl+Space 智能补全，支持收藏与最近 20 条去重历史，内置 package:mine 与 Gradle applicationId 自动探测。
+              </p>
+              <div class="query-preview mono" aria-hidden="true">
+                <span class="syn-key">package:</span><span class="syn-alias">mine</span>
+                <span class="syn-key">level:</span><span class="syn-val">error</span>
+                <span class="syn-op">-</span><span class="syn-key">tag~:</span><span class="syn-regex">^Choreographer$</span>
+                <span class="syn-key">age:</span><span class="syn-name">10m</span>
+                <span class="syn-op">&amp;</span>
+                <span class="syn-key">message:</span><span class="syn-str">"timeout"</span>
+              </div>
+            </article>
+
+            <article class="bento-card">
+              <div class="bento-head">
+                <svg class="icon bento-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect width="16" height="16" x="4" y="4" rx="2" />
+                  <rect width="6" height="6" x="9" y="9" rx="1" />
+                  <path d="M15 2v2" />
+                  <path d="M15 20v2" />
+                  <path d="M2 15h2" />
+                  <path d="M2 9h2" />
+                  <path d="M20 15h2" />
+                  <path d="M20 9h2" />
+                  <path d="M9 2v2" />
+                  <path d="M9 20v2" />
+                </svg>
+                <h3 data-i18n="features.adb.title">零配置内置 ADB 与设备工具</h3>
+              </div>
+              <p data-i18n="features.adb.desc">
+                优先复用本机 SDK 并回退随包 platform-tools，共享 5037 端口；内置 Wi-Fi 无线配对、设备文件浏览器、ADB 工具箱与 scrcpy 自动探测。
+              </p>
+            </article>
+
+            <article class="bento-card">
+              <div class="bento-head">
+                <svg class="icon bento-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+                  <path d="M12 8v4" />
+                  <path d="M12 16h.01" />
+                </svg>
+                <h3 data-i18n="features.xlog.title">纯 Rust Mars Xlog 与 Retrace</h3>
+              </div>
+              <p data-i18n="features.xlog.desc">
+                原生实现 secp256k1 ECDH + TEA 解密与 zlib/zstd 解压，流式索引最高支持 2 GiB R8/ProGuard mapping.txt。
+              </p>
+            </article>
+
+            <article class="bento-card bento-wide">
+              <div class="bento-head">
+                <svg class="icon bento-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
+                  <path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65" />
+                  <path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" />
+                </svg>
+                <h3 data-i18n="features.workspace.title">多窗格分屏、崩溃汇总与存储检查器</h3>
+              </div>
+              <p data-i18n="features.workspace.desc">
+                支持递归分屏与时间轴联动、+Δt 耗时差列、书签 Markdown 时间线导出、Crash/ANR 自动去重，以及 SQLite、SharedPreferences 与 DataStore 检视。
+              </p>
+              <div class="timeline-strip mono" aria-hidden="true">
+                <div class="timeline-row">
+                  <span class="tl-time">14:21:08.120</span>
+                  <span class="tl-delta tl-base">BASE</span>
+                  <span class="tl-tag">ActivityTask</span>
+                  <span class="tl-msg">Displayed com.example/.MainActivity</span>
+                </div>
+                <div class="timeline-row">
+                  <span class="tl-time">14:21:08.485</span>
+                  <span class="tl-delta">+365ms</span>
+                  <span class="tl-tag tl-warn">OkHttp</span>
+                  <span class="tl-msg">POST /v2/sync completed (200)</span>
+                </div>
+                <div class="timeline-row">
+                  <span class="tl-time">14:21:09.012</span>
+                  <span class="tl-delta">+892ms</span>
+                  <span class="tl-tag tl-err">AndroidRuntime</span>
+                  <span class="tl-msg">FATAL EXCEPTION: main [Retrace ready]</span>
+                </div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Interactive Workflow Workbench: Tabbed Showcase -->
+      <section id="workbench" class="section">
+        <div class="container">
+          <div class="section-header">
+            <h2 data-i18n="workbench.title">贴近日常排障的工作流</h2>
+            <p data-i18n="workbench.subtitle">
+              切换场景查看查询语法、崩溃还原、设备工具与存储检视的常用操作。
+            </p>
+          </div>
+
+          <div class="workbench-shell">
+            <div class="workbench-tabs" role="tablist" aria-label="Workflow tabs">
+              <button
+                type="button"
+                class="workbench-tab is-active"
+                role="tab"
+                id="tab-query"
+                aria-selected="true"
+                aria-controls="panel-query"
+                data-workbench-tab="query"
+                data-i18n="workbench.tabs.query"
+              >
+                查询语法
+              </button>
+              <button
+                type="button"
+                class="workbench-tab"
+                role="tab"
+                id="tab-crash"
+                aria-selected="false"
+                aria-controls="panel-crash"
+                tabindex="-1"
+                data-workbench-tab="crash"
+                data-i18n="workbench.tabs.crash"
+              >
+                崩溃与 Retrace
+              </button>
+              <button
+                type="button"
+                class="workbench-tab"
+                role="tab"
+                id="tab-adb"
+                aria-selected="false"
+                aria-controls="panel-adb"
+                tabindex="-1"
+                data-workbench-tab="adb"
+                data-i18n="workbench.tabs.adb"
+              >
+                设备与 ADB
+              </button>
+              <button
+                type="button"
+                class="workbench-tab"
+                role="tab"
+                id="tab-storage"
+                aria-selected="false"
+                aria-controls="panel-storage"
+                tabindex="-1"
+                data-workbench-tab="storage"
+                data-i18n="workbench.tabs.storage"
+              >
+                存储与 Xlog
+              </button>
+            </div>
+
+            <div class="workbench-panel" role="tabpanel" id="panel-query" aria-labelledby="tab-query" data-workbench-panel="query">
+              <div class="panel-info">
+                <h3 data-i18n="workbench.query.title">精准筛选，保留排障上下文</h3>
+                <p data-i18n="workbench.query.desc">
+                  支持逻辑组合、否定条件、正则匹配、时间范围与自定义包名别名。点击别名芯片或前台应用按钮时自动替换旧的正向 package: 条件。
+                </p>
+                <div class="shortcut-row">
+                  <span class="kbd">Ctrl+Space</span>
+                  <span data-i18n="workbench.query.k1">补全键名与历史值</span>
+                </div>
+                <div class="shortcut-row">
+                  <span class="kbd">Cmd/Ctrl+F</span>
+                  <span data-i18n="workbench.query.k2">视图内查找并可一键转为筛选条件</span>
+                </div>
+                <div class="shortcut-row">
+                  <span class="kbd">Cmd/Ctrl+B</span>
+                  <span data-i18n="workbench.query.k3">打开书签抽屉并导出 Markdown 时间线</span>
+                </div>
+              </div>
+              <div class="panel-code">
+                <div class="code-toolbar">
+                  <span class="code-label mono">Logcat Query</span>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    data-copy-text='(package:mine | package:com.example.pay) level:warn -tag~:^RenderThread$ age:15m'
+                  >
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                    </svg>
+                    <span data-i18n="common.copy">复制</span>
+                  </button>
+                </div>
+                <pre class="code-block mono"><code><span class="syn-op">(</span><span class="syn-key">package:</span><span class="syn-alias">mine</span> <span class="syn-op">|</span> <span class="syn-key">package:</span><span class="syn-val">com.example.pay</span><span class="syn-op">)</span>
+  <span class="syn-key">level:</span><span class="syn-val">warn</span>
+  <span class="syn-op">-</span><span class="syn-key">tag~:</span><span class="syn-regex">^RenderThread$</span>
+  <span class="syn-key">age:</span><span class="syn-name">15m</span>
+  <span class="syn-key">buffer:</span><span class="syn-val">main</span> <span class="syn-key">is:</span><span class="syn-val">crash</span></code></pre>
+              </div>
+            </div>
+
+            <div class="workbench-panel" role="tabpanel" id="panel-crash" aria-labelledby="tab-crash" data-workbench-panel="crash" hidden>
+              <div class="panel-info">
+                <h3 data-i18n="workbench.crash.title">自动合并碎片崩溃，按需秒级还原</h3>
+                <p data-i18n="workbench.crash.desc">
+                  底部抽屉实时归并 Java Crash、Native Crash 与重复 ANR 上报；左侧 Mapping 按钮管理多版本 mapping.txt，流式偏移索引不占多余内存。
+                </p>
+                <div class="shortcut-row">
+                  <span class="kbd">Java / Native / ANR</span>
+                  <span data-i18n="workbench.crash.k1">自动识别 tombstone、Scudo 与 ART Abort</span>
+                </div>
+                <div class="shortcut-row">
+                  <span class="kbd">≤ 2 GiB</span>
+                  <span data-i18n="workbench.crash.k2">mapping.txt 按需单类解析与变更重载</span>
+                </div>
+                <div class="shortcut-row">
+                  <span class="kbd">Click</span>
+                  <span data-i18n="workbench.crash.k3">点击堆栈蓝色文件名行号直达外部编辑器</span>
+                </div>
+              </div>
+              <div class="panel-code">
+                <div class="code-toolbar">
+                  <span class="code-label mono">Retrace Preview</span>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    data-copy-text="at com.example.auth.SessionManager.refreshToken(SessionManager.kt:142)"
+                  >
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                    </svg>
+                    <span data-i18n="common.copy">复制</span>
+                  </button>
+                </div>
+                <pre class="code-block mono"><code><span class="tl-muted"># Obfuscated</span>
+at a.b.c.d(Unknown Source:42)
+
+<span class="syn-val"># Restored with mapping.txt</span>
+at com.example.auth.SessionManager.refreshToken(SessionManager.kt:142)
+at com.example.net.AuthInterceptor.intercept(AuthInterceptor.kt:58)</code></pre>
+              </div>
+            </div>
+
+            <div class="workbench-panel" role="tabpanel" id="panel-adb" aria-labelledby="tab-adb" data-workbench-panel="adb" hidden>
+              <div class="panel-info">
+                <h3 data-i18n="workbench.adb.title">不离开窗口完成日常设备操作</h3>
+                <p data-i18n="workbench.adb.desc">
+                  右侧停靠式设备文件浏览器支持 run-as 多用户沙盒浏览与右键打开 .log/.xlog；独立 ADB 工具箱集成应用管理、DeepLink、按键、端口转发与 Bugreport。
+                </p>
+                <div class="shortcut-row">
+                  <span class="kbd">5037</span>
+                  <span data-i18n="workbench.adb.k1">共享 ADB 服务端口，与 Android Studio 共存</span>
+                </div>
+                <div class="shortcut-row">
+                  <span class="kbd">Clipboard</span>
+                  <span data-i18n="workbench.adb.k2">免装辅助 APK 的设备与电脑双向剪贴板同步</span>
+                </div>
+                <div class="shortcut-row">
+                  <span class="kbd">scrcpy</span>
+                  <span data-i18n="workbench.adb.k3">自动探测本机 scrcpy 并复用当前 ADB 投屏</span>
+                </div>
+              </div>
+              <div class="panel-code">
+                <div class="code-toolbar">
+                  <span class="code-label mono">ADB Reverse &amp; Explorer</span>
+                  <button type="button" class="copy-btn" data-copy-text="adb reverse tcp:8080 tcp:8080">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                    </svg>
+                    <span data-i18n="common.copy">复制</span>
+                  </button>
+                </div>
+                <pre class="code-block mono"><code><span class="tl-muted"># Supported drag-and-drop files</span>
+.apk              <span class="syn-val">-&gt; ADB Tools App Manager</span>
+.logcat / .json   <span class="syn-val">-&gt; Offline Logcat pane</span>
+.xlog             <span class="syn-val">-&gt; Mars Xlog Decryptor</span>
+.db / .sqlite     <span class="syn-val">-&gt; App Storage Inspector</span>
+.xml / .pb        <span class="syn-val">-&gt; Prefs &amp; DataStore Editor</span></code></pre>
+              </div>
+            </div>
+
+            <div class="workbench-panel" role="tabpanel" id="panel-storage" aria-labelledby="tab-storage" data-workbench-panel="storage" hidden>
+              <div class="panel-info">
+                <h3 data-i18n="workbench.storage.title">安全检查应用存储与离线 Xlog 日志</h3>
+                <p data-i18n="workbench.storage.desc">
+                  SQLite 自动连带 -wal 重放于独立临时快照且绝不修改原文件；Preferences XML 与 DataStore 写入前强停应用防内存覆写，Xlog 私钥仅存本机。
+                </p>
+                <div class="shortcut-row">
+                  <span class="kbd">SQLite</span>
+                  <span data-i18n="workbench.storage.k1">只读 SQL（12s 超时保护）、Schema DDL 与 CSV/JSON 导出</span>
+                </div>
+                <div class="shortcut-row">
+                  <span class="kbd">DataStore</span>
+                  <span data-i18n="workbench.storage.k2">支持 .preferences_pb 强停事务编辑与通用 Proto 解码</span>
+                </div>
+                <div class="shortcut-row">
+                  <span class="kbd">Mars Xlog</span>
+                  <span data-i18n="workbench.storage.k3">单文件/目录批量解密、损坏块滑窗恢复与进度取消</span>
+                </div>
+              </div>
+              <div class="panel-code">
+                <div class="code-toolbar">
+                  <span class="code-label mono">Read-only SQL Snapshot</span>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    data-copy-text="SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name;"
+                  >
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                    </svg>
+                    <span data-i18n="common.copy">复制</span>
+                  </button>
+                </div>
+                <pre class="code-block mono"><code><span class="syn-key">SELECT</span> name, type
+<span class="syn-key">FROM</span> sqlite_master
+<span class="syn-key">WHERE</span> type <span class="syn-key">IN</span> (<span class="syn-str">'table'</span>, <span class="syn-str">'view'</span>)
+<span class="syn-key">ORDER BY</span> name;</code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Download & First-Run Guide: OS-Tabbed Matrix -->
+      <section id="download" class="section">
+        <div class="container">
+          <div class="section-header">
+            <h2 data-i18n="download.title">下载 Logcat Studio</h2>
+            <p class="download-meta">
+              <span id="release-version-label" class="version-pill mono">v0.9.0</span>
+              <span id="release-date-label" class="release-date"></span>
+              <a
+                id="release-notes-link"
+                href="https://github.com/yinshengpan/logcat-studio/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-i18n="download.releaseNotes"
+              >
+                查看发布说明
+              </a>
+            </p>
+          </div>
+
+          <div class="download-card">
+            <div class="os-tabs" role="tablist" aria-label="Operating system downloads">
+              <button
+                type="button"
+                class="os-tab is-active"
+                role="tab"
+                id="os-tab-macos"
+                aria-selected="true"
+                aria-controls="os-panel-macos"
+                data-os-tab="macos"
+              >
+                macOS
+              </button>
+              <button
+                type="button"
+                class="os-tab"
+                role="tab"
+                id="os-tab-windows"
+                aria-selected="false"
+                aria-controls="os-panel-windows"
+                tabindex="-1"
+                data-os-tab="windows"
+              >
+                Windows
+              </button>
+              <button
+                type="button"
+                class="os-tab"
+                role="tab"
+                id="os-tab-linux"
+                aria-selected="false"
+                aria-controls="os-panel-linux"
+                tabindex="-1"
+                data-os-tab="linux"
+              >
+                Linux
+              </button>
+            </div>
+
+            <!-- macOS -->
+            <div class="os-panel" role="tabpanel" id="os-panel-macos" aria-labelledby="os-tab-macos" data-os-panel="macos">
+              <div class="asset-list">
+                <div class="asset-row" data-asset-slot="macosArm64">
+                  <div class="asset-info">
+                    <div class="asset-name-row">
+                      <span class="asset-name">macOS (Apple Silicon)</span>
+                      <span class="asset-badge mono">arm64 · .dmg</span>
+                    </div>
+                    <p class="asset-desc" data-i18n="download.macosArmDesc">适用于 M1 / M2 / M3 / M4 系列芯片 Mac</p>
+                  </div>
+                  <div class="asset-action">
+                    <span class="asset-size mono" data-asset-size="macosArm64"></span>
+                    <a
+                      class="btn btn-primary btn-sm"
+                      data-asset-link="macosArm64"
+                      href="https://github.com/yinshengpan/logcat-studio/releases/latest"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span data-asset-cta="macosArm64" data-i18n="download.fallbackBtn">前往 Releases 下载</span>
+                    </a>
+                  </div>
+                </div>
+
+                <div class="asset-row" data-asset-slot="macosX64">
+                  <div class="asset-info">
+                    <div class="asset-name-row">
+                      <span class="asset-name">macOS (Intel)</span>
+                      <span class="asset-badge mono">x64 · .dmg</span>
+                    </div>
+                    <p class="asset-desc" data-i18n="download.macosX64Desc">适用于 Intel 处理器 Mac</p>
+                  </div>
+                  <div class="asset-action">
+                    <span class="asset-size mono" data-asset-size="macosX64"></span>
+                    <a
+                      class="btn btn-secondary btn-sm"
+                      data-asset-link="macosX64"
+                      href="https://github.com/yinshengpan/logcat-studio/releases/latest"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span data-asset-cta="macosX64" data-i18n="download.fallbackBtn">前往 Releases 下载</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
+
+              <div class="first-run-box">
+                <h3 data-i18n="download.macosNoteTitle">首次打开提示「已损坏，无法打开」</h3>
+                <p data-i18n="download.macosNoteBody">
+                  应用暂未使用 Apple Developer ID 签名与公证，Gatekeeper 会显示误导性提示。文件并未损坏，请勿移到废纸篓；点击取消后将应用拖入应用程序目录，再在终端执行以下命令：
+                </p>
+                <div class="command-bar mono">
+                  <code>xattr -cr "/Applications/Logcat Studio.app"</code>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    data-copy-text='xattr -cr "/Applications/Logcat Studio.app"'
+                  >
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                    </svg>
+                    <span data-i18n="common.copy">复制</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Windows -->
+            <div class="os-panel" role="tabpanel" id="os-panel-windows" aria-labelledby="os-tab-windows" data-os-panel="windows" hidden>
+              <div class="asset-list">
+                <div class="asset-row" data-asset-slot="windowsInstaller">
+                  <div class="asset-info">
+                    <div class="asset-name-row">
+                      <span class="asset-name" data-i18n="download.winInstallerTitle">Windows 安装包</span>
+                      <span class="asset-badge mono">x64 · .exe / .msi</span>
+                    </div>
+                    <p class="asset-desc" data-i18n="download.winInstallerDesc">推荐安装方式，包含桌面快捷方式与内置 ADB</p>
+                  </div>
+                  <div class="asset-action">
+                    <span class="asset-size mono" data-asset-size="windowsInstaller"></span>
+                    <a
+                      class="btn btn-primary btn-sm"
+                      data-asset-link="windowsInstaller"
+                      href="https://github.com/yinshengpan/logcat-studio/releases/latest"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span data-asset-cta="windowsInstaller" data-i18n="download.fallbackBtn">前往 Releases 下载</span>
+                    </a>
+                  </div>
+                </div>
+
+                <div class="asset-row" data-asset-slot="windowsPortable">
+                  <div class="asset-info">
+                    <div class="asset-name-row">
+                      <span class="asset-name" data-i18n="download.winPortableTitle">Windows 便携版</span>
+                      <span class="asset-badge mono">x64 · .zip</span>
+                    </div>
+                    <p class="asset-desc" data-i18n="download.winPortableDesc">免安装绿色压缩包，解压即用</p>
+                  </div>
+                  <div class="asset-action">
+                    <span class="asset-size mono" data-asset-size="windowsPortable"></span>
+                    <a
+                      class="btn btn-secondary btn-sm"
+                      data-asset-link="windowsPortable"
+                      href="https://github.com/yinshengpan/logcat-studio/releases/latest"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span data-asset-cta="windowsPortable" data-i18n="download.fallbackBtn">前往 Releases 下载</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
+
+              <div class="first-run-box">
+                <h3 data-i18n="download.winNoteTitle">首次运行提示 SmartScreen 拦截</h3>
+                <p data-i18n="download.winNoteBody">
+                  若提示「Windows 已保护你的电脑」，点击「更多信息」然后选择「仍要运行」即可启动应用。
+                </p>
+              </div>
+            </div>
+
+            <!-- Linux -->
+            <div class="os-panel" role="tabpanel" id="os-panel-linux" aria-labelledby="os-tab-linux" data-os-panel="linux" hidden>
+              <div class="asset-list">
+                <div class="asset-row" data-asset-slot="linuxAppImage">
+                  <div class="asset-info">
+                    <div class="asset-name-row">
+                      <span class="asset-name">Linux AppImage</span>
+                      <span class="asset-badge mono">x86_64 · .AppImage</span>
+                    </div>
+                    <p class="asset-desc" data-i18n="download.linuxAppImageDesc">跨发行版免安装包，含内置 x86_64 ADB</p>
+                  </div>
+                  <div class="asset-action">
+                    <span class="asset-size mono" data-asset-size="linuxAppImage"></span>
+                    <a
+                      class="btn btn-primary btn-sm"
+                      data-asset-link="linuxAppImage"
+                      href="https://github.com/yinshengpan/logcat-studio/releases/latest"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span data-asset-cta="linuxAppImage" data-i18n="download.fallbackBtn">前往 Releases 下载</span>
+                    </a>
+                  </div>
+                </div>
+
+                <div class="asset-row" data-asset-slot="linuxDeb">
+                  <div class="asset-info">
+                    <div class="asset-name-row">
+                      <span class="asset-name">Debian / Ubuntu</span>
+                      <span class="asset-badge mono">amd64 · .deb</span>
+                    </div>
+                    <p class="asset-desc" data-i18n="download.linuxDebDesc">适用于 Ubuntu、Debian 与 Linux Mint</p>
+                  </div>
+                  <div class="asset-action">
+                    <span class="asset-size mono" data-asset-size="linuxDeb"></span>
+                    <a
+                      class="btn btn-secondary btn-sm"
+                      data-asset-link="linuxDeb"
+                      href="https://github.com/yinshengpan/logcat-studio/releases/latest"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span data-asset-cta="linuxDeb" data-i18n="download.fallbackBtn">前往 Releases 下载</span>
+                    </a>
+                  </div>
+                </div>
+
+                <div class="asset-row" data-asset-slot="linuxRpm">
+                  <div class="asset-info">
+                    <div class="asset-name-row">
+                      <span class="asset-name">Fedora / RHEL</span>
+                      <span class="asset-badge mono">x86_64 · .rpm</span>
+                    </div>
+                    <p class="asset-desc" data-i18n="download.linuxRpmDesc">适用于 Fedora 与 RHEL 系发行版</p>
+                  </div>
+                  <div class="asset-action">
+                    <span class="asset-size mono" data-asset-size="linuxRpm"></span>
+                    <a
+                      class="btn btn-secondary btn-sm"
+                      data-asset-link="linuxRpm"
+                      href="https://github.com/yinshengpan/logcat-studio/releases/latest"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span data-asset-cta="linuxRpm" data-i18n="download.fallbackBtn">前往 Releases 下载</span>
+                    </a>
+                  </div>
+                </div>
+
+                <div class="asset-row" data-asset-slot="linuxPortable">
+                  <div class="asset-info">
+                    <div class="asset-name-row">
+                      <span class="asset-name" data-i18n="download.linuxPortableTitle">Linux 便携包</span>
+                      <span class="asset-badge mono">amd64 · .tar.gz</span>
+                    </div>
+                    <p class="asset-desc" data-i18n="download.linuxPortableDesc">解压后直接运行二进制文件</p>
+                  </div>
+                  <div class="asset-action">
+                    <span class="asset-size mono" data-asset-size="linuxPortable"></span>
+                    <a
+                      class="btn btn-secondary btn-sm"
+                      data-asset-link="linuxPortable"
+                      href="https://github.com/yinshengpan/logcat-studio/releases/latest"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span data-asset-cta="linuxPortable" data-i18n="download.fallbackBtn">前往 Releases 下载</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
+
+              <div class="first-run-box">
+                <h3 data-i18n="download.linuxNoteTitle">Linux 运行与 USB 权限说明</h3>
+                <p data-i18n="download.linuxNoteBody">
+                  Ubuntu 22.04 / 24.04 直接运行 .AppImage 需要 FUSE 2（或使用 --appimage-extract-and-run）。真机 USB 调试请安装 android-sdk-platform-tools-common 或配置 udev 规则；arm64 环境将回退使用系统 adb。
+                </p>
+                <div class="command-bar mono">
+                  <code>sudo apt install libfuse2t64 android-sdk-platform-tools-common</code>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    data-copy-text="sudo apt install libfuse2t64 android-sdk-platform-tools-common"
+                  >
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                    </svg>
+                    <span data-i18n="common.copy">复制</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <p class="download-footnote">
+            <span data-i18n="download.allReleasesPrefix">需要历史版本或校验和？</span>
+            <a
+              id="all-releases-link"
+              href="https://github.com/yinshengpan/logcat-studio/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-i18n="download.allReleasesLink"
+            >
+              查看全部 GitHub Releases
+            </a>
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div class="footer-brand">
+          <img src="assets/favicon.png" width="18" height="18" alt="" aria-hidden="true" />
+          <span>Logcat Studio</span>
+          <span class="footer-sep" aria-hidden="true">·</span>
+          <a
+            href="https://github.com/yinshengpan/logcat-studio/blob/main/LICENSE"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            MIT License
+          </a>
+        </div>
+        <div class="footer-links">
+          <a
+            href="https://github.com/yinshengpan/logcat-studio"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub
+          </a>
+          <a
+            href="https://github.com/yinshengpan/logcat-studio/releases"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Releases
+          </a>
+          <a
+            href="https://github.com/yinshengpan/logcat-studio/issues"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Issues
+          </a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="app.js" defer></script>
+  </body>
+</html>

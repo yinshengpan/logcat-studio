@@ -13,7 +13,7 @@
     "lint": "eslint src scripts",
     "fmt:check": "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
     "test": "vitest run",
-    "test:scripts": "vitest run scripts/sync-version.test.mjs",
+    "test:scripts": "vitest run scripts/sync-version.test.mjs scripts/generate-site-release-manifest.test.mjs",
     "check": "pnpm version:check && pnpm lint && pnpm test && pnpm build && pnpm fmt:check && cargo test --manifest-path src-tauri/Cargo.toml && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
     "tauri": "tauri",
     "package:mac": "bash scripts/package-macos.sh",

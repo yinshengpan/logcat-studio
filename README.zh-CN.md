@@ -12,7 +12,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 
 **简体中文** | [English](README.md)
 
-[核心亮点](#核心亮点) · [查询语法](#查询语法速查) · [快捷键](#常用快捷键速查) · [本地开发](#本地开发与测试) · [打包与发布](#打包与发布)
+[官网与下载](https://yinshengpan.github.io/logcat-studio/) · [核心亮点](#核心亮点) · [查询语法](#查询语法速查) · [快捷键](#常用快捷键速查) · [本地开发](#本地开发与测试) · [打包与发布](#打包与发布)
 
 <br />
 
@@ -32,7 +32,7 @@ IntelliJ IDEA New UI 风格 · 1:1 Android Studio 查询语法 · 零配置内�
 
 ## 安装
 
-前往 [**Releases**](https://github.com/yinshengpan/logcat-studio/releases) 页面下载最新安装包：
+前往 [**项目官网**](https://yinshengpan.github.io/logcat-studio/)（自动识别系统与架构）或 [**Releases**](https://github.com/yinshengpan/logcat-studio/releases) 页面下载最新安装包（`website/` 目录在推送至 `main` 或发布 Release 时由 GitHub Pages 自动部署）：
 
 - **macOS**：`.dmg`（Apple Silicon 选 `arm64`，Intel 选 `x64`），打开后将 **Logcat Studio** 拖入 **应用程序** 文件夹。
 - **Windows**：`.exe` / `.msi` 安装包，或绿色便携版 `.zip`。
