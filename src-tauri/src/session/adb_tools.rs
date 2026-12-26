@@ -1266,27 +1266,16 @@ pub async fn adb_set_dev_toggle(
             } else {
                 "false"
             };
+            // 单次 shell 合并写入属性与 ActivityManager 刷新，减少往返耗时
+            let cmd = format!(
+                "setprop debug.layout {v} && (service call activity 1599295570 >/dev/null 2>&1 || true)"
+            );
             run_adb_capture_timeout(
                 &adb,
-                &["-s", &serial, "shell", "setprop", "debug.layout", v],
+                &["-s", &serial, "shell", &cmd],
                 Duration::from_secs(10),
             )
             .await?;
-            // 通知 ActivityManager 刷新系统属性，避免必须手动切后台才生效
-            let _ = run_adb_capture_timeout(
-                &adb,
-                &[
-                    "-s",
-                    &serial,
-                    "shell",
-                    "service",
-                    "call",
-                    "activity",
-                    "1599295570",
-                ],
-                Duration::from_secs(10),
-            )
-            .await;
             Ok(())
         }
         "show_touches" => {
@@ -1341,26 +1330,15 @@ pub async fn adb_set_dev_toggle(
                 "" | "false" | "off" => "false",
                 _ => return Err(format!("Unsupported overdraw mode: {value}")),
             };
+            let cmd = format!(
+                "setprop debug.hwui.overdraw {v} && (service call activity 1599295570 >/dev/null 2>&1 || true)"
+            );
             run_adb_capture_timeout(
                 &adb,
-                &["-s", &serial, "shell", "setprop", "debug.hwui.overdraw", v],
+                &["-s", &serial, "shell", &cmd],
                 Duration::from_secs(10),
             )
             .await?;
-            let _ = run_adb_capture_timeout(
-                &adb,
-                &[
-                    "-s",
-                    &serial,
-                    "shell",
-                    "service",
-                    "call",
-                    "activity",
-                    "1599295570",
-                ],
-                Duration::from_secs(10),
-            )
-            .await;
             Ok(())
         }
         "stay_awake" => {
@@ -1392,18 +1370,15 @@ pub async fn adb_set_dev_toggle(
                 "0" | "0.5" | "1" | "1.5" | "2" => value.as_str(),
                 _ => return Err(format!("Unsupported animation scale: {value}")),
             };
-            for key in [
-                "window_animation_scale",
-                "transition_animation_scale",
-                "animator_duration_scale",
-            ] {
-                run_adb_capture_timeout(
-                    &adb,
-                    &["-s", &serial, "shell", "settings", "put", "global", key, v],
-                    Duration::from_secs(10),
-                )
-                .await?;
-            }
+            let cmd = format!(
+                "settings put global window_animation_scale {v} && settings put global transition_animation_scale {v} && settings put global animator_duration_scale {v}"
+            );
+            run_adb_capture_timeout(
+                &adb,
+                &["-s", &serial, "shell", &cmd],
+                Duration::from_secs(10),
+            )
+            .await?;
             Ok(())
         }
         "http_proxy" => {
@@ -1414,36 +1389,14 @@ pub async fn adb_set_dev_toggle(
             }
             let trimmed = value.trim();
             if trimmed.is_empty() || trimmed == ":0" {
-                // 先写 :0 触发旧版 Android 的 PROXY_CHANGE_ACTION 广播，再清理残留全局代理键
+                // 单次 shell 先写 :0 触发旧版 Android 的 PROXY_CHANGE_ACTION 广播，再清理残留全局代理键
+                let cmd = "settings put global http_proxy :0 && (settings delete global http_proxy; settings delete global global_http_proxy_host; settings delete global global_http_proxy_port; settings delete global global_http_proxy_exclusion_list; settings delete global global_proxy_pac_url; true) >/dev/null 2>&1";
                 run_adb_capture_timeout(
                     &adb,
-                    &[
-                        "-s",
-                        &serial,
-                        "shell",
-                        "settings",
-                        "put",
-                        "global",
-                        "http_proxy",
-                        ":0",
-                    ],
+                    &["-s", &serial, "shell", cmd],
                     Duration::from_secs(10),
                 )
                 .await?;
-                for key in [
-                    "http_proxy",
-                    "global_http_proxy_host",
-                    "global_http_proxy_port",
-                    "global_http_proxy_exclusion_list",
-                    "global_proxy_pac_url",
-                ] {
-                    let _ = run_adb_capture_timeout(
-                        &adb,
-                        &["-s", &serial, "shell", "settings", "delete", "global", key],
-                        Duration::from_secs(5),
-                    )
-                    .await;
-                }
                 Ok(())
             } else {
                 let quoted_proxy = shell_single_quote(trimmed);

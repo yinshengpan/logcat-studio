@@ -128,6 +128,38 @@ const SegmentedRow: React.FC<SegmentedRowProps> = ({
   </div>
 );
 
+function patchOverviewToggle(
+  prev: AdbDeviceOverview,
+  toggle: AdbDevToggleKind,
+  value: string
+): AdbDeviceOverview {
+  switch (toggle) {
+    case "layout_bounds":
+      return { ...prev, showLayoutBounds: value === "true" || value === "1" };
+    case "show_touches":
+      return { ...prev, showTouches: value === "true" || value === "1" };
+    case "pointer_location":
+      return { ...prev, pointerLocation: value === "true" || value === "1" };
+    case "overdraw":
+      return {
+        ...prev,
+        overdrawMode: value === "show" || value === "show_deuteranomaly" ? value : "",
+      };
+    case "stay_awake":
+      return { ...prev, stayAwake: value === "true" || value === "1" };
+    case "animator_scale":
+      return { ...prev, animatorScale: value };
+    case "http_proxy":
+      return { ...prev, httpProxy: value === ":0" ? "" : value };
+    case "night_mode":
+      return { ...prev, nightMode: value };
+    case "font_scale":
+      return { ...prev, fontScale: value };
+    default:
+      return prev;
+  }
+}
+
 export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
   t,
   serial,
@@ -223,7 +255,13 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
         }
       }
       onFeedback(successMsg ?? t.adbToolsDone, false);
-      await loadOverview();
+      if (overview) {
+        const nextOverview = patchOverviewToggle(overview, toggle, value);
+        setOverview(nextOverview);
+        onOverviewChange?.(nextOverview);
+      } else {
+        await loadOverview();
+      }
     } catch (e) {
       if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);
