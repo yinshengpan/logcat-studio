@@ -4,13 +4,9 @@
  */
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-// @ts-expect-error 未安装 @types/node 包时忽略 Node 内置模块的类型检查错误
 import fs from "node:fs";
-// @ts-expect-error 未安装 @types/node 包时忽略 Node 内置模块的类型检查错误
 import path from "node:path";
-// @ts-expect-error 未安装 @types/node 包时忽略 Node 内置模块的类型检查错误
 import process from "node:process";
-// @ts-expect-error 未安装 @types/node 包时忽略 Node 内置模块的类型检查错误
 import { fileURLToPath } from "node:url";
 
 const host = process.env.TAURI_DEV_HOST;

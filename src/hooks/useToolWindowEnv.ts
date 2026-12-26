@@ -32,8 +32,15 @@ export interface ToolWindowPrefs {
   aliasPackages: string[];
   /** 主窗口实时同步的快捷键映射表 */
   keymap: Record<ShortcutActionId, string>;
-  /** 主窗口实时同步的等宽代码字号（10–20px） */
+  /** 主窗口实时同步的等宽代码字号（10–22px） */
   fontSize: number;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return target.isContentEditable;
 }
 
 /**
@@ -76,7 +83,7 @@ export function readToolWindowPrefs(): ToolWindowPrefs {
     const rawFontSize = parsed.settings?.fontSize;
     const fontSize =
       typeof rawFontSize === "number" && Number.isFinite(rawFontSize)
-        ? Math.max(10, Math.min(20, Math.round(rawFontSize)))
+        ? Math.max(10, Math.min(22, Math.round(rawFontSize)))
         : 12;
     const keymap = resolveKeymap(parsed.settings?.keymap);
     const aliases: PackageAliases =
@@ -195,12 +202,10 @@ export function useToolWindowEnv({
     return () => window.clearTimeout(timer);
   }, []);
 
-  // 独立窗口快捷键守卫：拦截刷新/打印/导航/生产 DevTools，支持 Cmd/Ctrl+W 关闭当前窗口
+  // 独立窗口快捷键守卫：拦截刷新/打印/导航/生产 DevTools，并严格按用户配置的 `closePaneOrTab` 关闭当前窗口
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
-      const keyLower = e.key.toLowerCase();
-      const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (isBrowserDefaultShortcut(e, import.meta.env.PROD)) {
         e.preventDefault();
         // 仅对裸 F5 提前返回，允许绑定在 Mod+R / F3 等组合上的自定义关闭快捷键继续命中
@@ -208,9 +213,20 @@ export function useToolWindowEnv({
           return;
         }
       }
-      const isDefaultClose = meta && !e.altKey && !e.shiftKey && keyLower === "w";
-      const isCustomClose = matchesShortcut(e, prefsRef.current.keymap.closePaneOrTab);
-      if ((isDefaultClose || isCustomClose) && !document.querySelector('[aria-modal="true"]')) {
+      // 输入框内跳过 macOS 仅 Alt（Option 特殊字符）与 Windows AltGr 组合，避免打字误关工具窗口
+      if (
+        isEditableTarget(e.target) &&
+        ((IS_MAC && e.altKey && !e.metaKey && !e.ctrlKey) ||
+          (typeof e.getModifierState === "function" && e.getModifierState("AltGraph")))
+      ) {
+        return;
+      }
+      const closeBinding = prefsRef.current.keymap.closePaneOrTab;
+      if (
+        closeBinding &&
+        matchesShortcut(e, closeBinding) &&
+        !document.querySelector('[aria-modal="true"]')
+      ) {
         e.preventDefault();
         if (onBeforeCloseRef.current && !onBeforeCloseRef.current()) {
           return;

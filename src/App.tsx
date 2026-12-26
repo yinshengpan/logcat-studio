@@ -1024,7 +1024,10 @@ export function App() {
     setRecentMappings([]);
     saveRecentMappingPaths([]);
   }, []);
+  const pickingMappingRef = useRef(false);
   const handlePickMappingFile = useCallback(async () => {
+    if (pickingMappingRef.current) return;
+    pickingMappingRef.current = true;
     try {
       const picked = await openDialog({
         multiple: false,
@@ -1036,6 +1039,8 @@ export function App() {
       }
     } catch (e) {
       showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+    } finally {
+      pickingMappingRef.current = false;
     }
   }, [handleChangeMappingPath]);
   const handleUpdateSplitRatio = useCallback(

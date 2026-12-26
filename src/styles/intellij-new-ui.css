@@ -1,5 +1,5 @@
 /**
- * IntelliJ New UI 风格主样式入口。
+ * @file IntelliJ New UI 风格主样式入口。
  * 按严格层叠顺序导入 tokens / layout / viewport / modals / storage 五个子模块。
  */
 @import "./tokens.css";

@@ -1,5 +1,5 @@
 /**
- * 日志视口组件（LogViewport）
+ * @file 日志视口组件（LogViewport）
  *
  * 负责虚拟化渲染过滤后的日志列表，核心职责包括：
  * 1. 基于 `@tanstack/react-virtual` 实现万级/十万级日志的虚拟滚动渲染与动态行高测量；
@@ -517,11 +517,17 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   /** 复制当前选中的多行日志（优先命中前端缓存，未缓存区间按需向后端拉取最多 5000 行） */
   const getRowRef = useRef(getRow);
   getRowRef.current = getRow;
+  const latestResetKeyRef = useRef(cacheResetKey);
+  latestResetKeyRef.current = cacheResetKey;
+  const latestStreamKeyRef = useRef(streamKey);
+  latestStreamKeyRef.current = streamKey;
 
   const copySelectedRows = useCallback(async () => {
     if (!selectedRange || !streamKey) return;
     const { start, end } = selectedRange;
     const count = end - start + 1;
+    const startResetKey = cacheResetKey;
+    const startStreamKey = streamKey;
     const rows: DisplayRow[] = [];
 
     let allCached = true;
@@ -544,10 +550,18 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           offset: start,
           limit: Math.min(count, 5000),
         });
+        // 异步拉取期间若已切换设备/流/筛选条件，立即丢弃过期数据防止跨流写入剪贴板
+        if (
+          !mountedRef.current ||
+          latestResetKeyRef.current !== startResetKey ||
+          latestStreamKeyRef.current !== startStreamKey
+        ) {
+          return;
+        }
         rows.length = 0;
         rows.push(...fetched.filter((r): r is DisplayRow => r !== null));
       } catch (e) {
-        if (mountedRef.current) {
+        if (mountedRef.current && latestResetKeyRef.current === startResetKey) {
           showToast(t.toastActionFailed(String(e)));
         }
         return;
@@ -574,7 +588,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         showToast(t.toastActionFailed(String(e)));
       }
     }
-  }, [selectedRange, streamKey, paneId, formatting, t]);
+  }, [selectedRange, streamKey, cacheResetKey, paneId, formatting, t]);
 
   // 预编译已启用的关键词高亮规则，避免逐行渲染重复构造 RegExp
   const compiledHighlightRules = useMemo(() => {
@@ -891,6 +905,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                 handleStackLinkClick(p, packageHint);
               }}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   e.stopPropagation();
@@ -1289,13 +1304,18 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                         transform: `translateY(${vItem.start}px)`,
                       }}
                       onClick={() => {
+                        const tsMs =
+                          entry.timestampSec * 1000 + entry.timestampNanos / 1_000_000;
                         anchorIdxRef.current = vItem.index;
                         activeIdxRef.current = vItem.index;
+                        anchorTimestampMsRef.current = tsMs;
+                        activeTimestampMsRef.current = tsMs;
                         setSelAnchor(vItem.index);
                         setSelEnd(vItem.index);
                         onToggleFoldGroup(entry.id);
                       }}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
                           e.stopPropagation();

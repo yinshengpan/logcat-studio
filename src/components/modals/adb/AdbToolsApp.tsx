@@ -477,6 +477,7 @@ export const AdbToolsApp: React.FC = () => {
               preferZh={resolvedLang === "zh"}
               serial={selectedSerial}
               aliases={prefs.aliases}
+              findShortcut={prefs.keymap.findInPane}
               isActive={activeTab === "apps"}
               droppedApk={pendingDroppedApk}
               onConsumeDroppedApk={handleConsumeDroppedApk}

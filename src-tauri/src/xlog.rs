@@ -35,8 +35,11 @@ pub struct XlogJobRegistry(Mutex<HashMap<String, Arc<AtomicBool>>>);
 impl XlogJobRegistry {
     fn register(&self, job_id: &str) -> Arc<AtomicBool> {
         let flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut map) = self.0.lock() {
-            map.insert(job_id.to_string(), flag.clone());
+        if let Ok(mut map) = self.0.lock()
+            && let Some(prev) = map.insert(job_id.to_string(), flag.clone())
+        {
+            // 同 ID 重复登记时主动取消旧令牌，防止旧任务脱管无法再被 cancel_xlog_decode 终止
+            prev.store(true, Ordering::SeqCst);
         }
         flag
     }
@@ -1637,10 +1640,13 @@ mod tests {
     fn test_registry_remove_checks_token_identity() {
         let reg = XlogJobRegistry::default();
         let old_flag = reg.register("job-1");
+        assert!(!old_flag.load(Ordering::Relaxed));
         let new_flag = reg.register("job-1");
+        // 覆盖登记同 ID 时旧令牌应被自动取消，避免旧任务脱管；且旧任务释放 remove 不得误删新令牌
+        assert!(old_flag.load(Ordering::Relaxed));
+        assert!(!new_flag.load(Ordering::Relaxed));
         reg.remove("job-1", &old_flag);
         reg.cancel("job-1");
-        assert!(!old_flag.load(Ordering::Relaxed));
         assert!(new_flag.load(Ordering::Relaxed));
         reg.remove("job-1", &new_flag);
     }

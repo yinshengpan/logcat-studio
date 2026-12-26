@@ -146,6 +146,32 @@ pub async fn import_logcat_file(
         filter_hint = m.filter;
     }
 
+    // 离线文件流累计配额检查：防止连续导入多个大文件导致 RSS 无界膨胀
+    const MAX_OFFLINE_STREAMS: usize = 8;
+    const MAX_TOTAL_OFFLINE_BYTES: usize = 1024 * 1024 * 1024;
+    let (existing_offline_count, existing_offline_bytes) = {
+        let offline_stores: Vec<Arc<Mutex<StreamStore>>> = {
+            let streams = state.streams.lock().await;
+            streams
+                .iter()
+                .filter(|(k, _)| k.starts_with("offline://"))
+                .map(|(_, v)| Arc::clone(v))
+                .collect()
+        };
+        let mut total_bytes = 0usize;
+        for s in &offline_stores {
+            total_bytes = total_bytes.saturating_add(s.lock().await.total_bytes);
+        }
+        (offline_stores.len(), total_bytes)
+    };
+    check_offline_quota(
+        existing_offline_count,
+        existing_offline_bytes,
+        0,
+        MAX_OFFLINE_STREAMS,
+        MAX_TOTAL_OFFLINE_BYTES,
+    )?;
+
     // 离线文件为一次性静态加载，按导入数据估算体积动态扩容（下限 64 MB、上限 512 MB），防止 >45 MB 日志前半段被静默淘汰
     let base_max_bytes = (*state.max_buffer_bytes.read().await).max(64 * 1024 * 1024);
     let serial_for_store = serial.clone();
@@ -164,6 +190,14 @@ pub async fn import_logcat_file(
     })
     .await
     .map_err(|e| format!("Import buffer task failed: {e}"))?;
+
+    check_offline_quota(
+        existing_offline_count,
+        existing_offline_bytes,
+        store.total_bytes,
+        MAX_OFFLINE_STREAMS,
+        MAX_TOTAL_OFFLINE_BYTES,
+    )?;
 
     if dropped_count > 0 {
         dev.offline_truncated_count = Some(dropped_count as u64);
@@ -252,6 +286,28 @@ pub async fn read_text_file(file_path: String) -> Result<String, String> {
     .map_err(|e| format!("Read file task failed: {e}"))?
 }
 
+/// 校验离线导入流数量与累计内存配额，防止多文件连续导入导致进程 RSS 无界增长。
+fn check_offline_quota(
+    existing_count: usize,
+    existing_bytes: usize,
+    incoming_bytes: usize,
+    max_streams: usize,
+    max_total_bytes: usize,
+) -> Result<(), String> {
+    if existing_count >= max_streams {
+        return Err(format!(
+            "Too many open offline log files (limit {max_streams}). Please remove an existing offline file first."
+        ));
+    }
+    if existing_bytes.saturating_add(incoming_bytes) > max_total_bytes {
+        let limit_mb = max_total_bytes / (1024 * 1024);
+        return Err(format!(
+            "Total offline log memory exceeds {limit_mb} MB limit. Please remove an existing offline file first."
+        ));
+    }
+    Ok(())
+}
+
 /// 移除指定的离线导入文件虚拟设备及其内存日志流与窗格缓存，释放大文件占用的内存。
 #[tauri::command]
 pub async fn remove_offline_device(
@@ -264,22 +320,33 @@ pub async fn remove_offline_device(
     }
     state.streams.lock().await.remove(&serial);
     state.offline_devices.lock().await.retain(|d| d.serial != serial);
-    {
-        let snapshot = state.snapshot_all_pane_caches().await;
-        let mut remove_ids = Vec::new();
-        for (pid, cache_arc) in snapshot {
-            if cache_arc.lock().await.stream_key == serial {
-                remove_ids.push(pid);
-            }
-        }
-        if !remove_ids.is_empty() {
-            let mut caches = state.pane_caches.lock().await;
-            for pid in remove_ids {
-                caches.remove(&pid);
-            }
+    // 原地清空仍绑定该离线流的窗格缓存并释放暂停快照引用，避免放锁后再按 pane_id 移除误删并发切向实时流的新缓存
+    let snapshot = state.snapshot_all_pane_caches().await;
+    for (_pid, cache_arc) in snapshot {
+        let mut cache = cache_arc.lock().await;
+        if cache.stream_key == serial {
+            cache.stream_key.clear();
+            cache.paused_snapshot = None;
+            cache.matched_ids.clear();
+            cache.display_slots.clear();
+            cache.stats = None;
+            cache.last_scanned_id = 0;
         }
     }
     let devs = list_connected_devices_inner(&state).await;
     let _ = app.emit("devices-changed", &devs);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_check_offline_quota_enforces_count_and_memory_limits() {
+        let limit = 1024 * 1024 * 1024;
+        assert!(check_offline_quota(0, 0, 100 * 1024 * 1024, 8, limit).is_ok());
+        assert!(check_offline_quota(8, 0, 0, 8, limit).is_err());
+        assert!(check_offline_quota(2, 900 * 1024 * 1024, 200 * 1024 * 1024, 8, limit).is_err());
+    }
 }

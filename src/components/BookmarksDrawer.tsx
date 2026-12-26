@@ -205,6 +205,7 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
               className="crash-item"
               onClick={() => onJumpToIndex(filteredIndex)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   onJumpToIndex(filteredIndex);

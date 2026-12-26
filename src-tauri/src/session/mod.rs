@@ -754,10 +754,11 @@ impl AppState {
     }
 
     /// 解析当前生效的 ADB 可执行文件路径与来源分类（带锁内代次校验缓存，防并发探测覆盖最新 `set_adb_path`）。
+    ///
+    /// 命中内存缓存后直接返回，不在 Tokio 异步工作线程高频执行同步 `stat`/`is_file()`；
+    /// 当用户修改路径或点击重探时通过 [`Self::invalidate_adb_cache`] 刷新缓存。
     pub async fn get_adb_info(&self) -> Option<ResolvedAdb> {
-        if let Some(cached) = self.resolved_adb_cache.read().await.clone()
-            && cached.path.is_file()
-        {
+        if let Some(cached) = self.resolved_adb_cache.read().await.clone() {
             return Some(cached);
         }
         let cache_gen = self.adb_cache_gen.load(std::sync::atomic::Ordering::SeqCst);

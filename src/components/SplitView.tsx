@@ -121,6 +121,7 @@ export const SplitView: React.FC<SplitViewProps> = ({
         onMouseDown={handleMouseDown}
         onDoubleClick={() => onUpdateRatio(node.id, 0.5)}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           const decKey = isHorizontal ? "ArrowLeft" : "ArrowUp";
           const incKey = isHorizontal ? "ArrowRight" : "ArrowDown";
           if (e.key === decKey) {

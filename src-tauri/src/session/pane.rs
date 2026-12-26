@@ -443,7 +443,18 @@ pub async fn sync_pane_query(
         } else {
             store.entries.len()
         };
-        let likely_full_rebuild = scan_len >= HEAVY_SCAN_THRESHOLD
+        let markers_rebuild_due = cache.stats.as_ref().is_none_or(|s| {
+            let interval_elapsed = s
+                .last_markers_at
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(200));
+            interval_elapsed
+                && (s.markers_dirty || cache.last_scanned_id < store.next_id.saturating_sub(1))
+        });
+        let eviction_pending = store
+            .entries
+            .front()
+            .is_some_and(|f| cache.matched_ids.front().is_some_and(|&id| id < f.id));
+        let likely_heavy_eval = scan_len >= HEAVY_SCAN_THRESHOLD
             && (cache.stream_key != stream_key
                 || cache.query_str != query
                 || cache.case_sensitive != case_sensitive
@@ -453,8 +464,10 @@ pub async fn sync_pane_query(
                 || (!can_reuse_paused && cache.backfill_version != store.backfill_version)
                 || fold_rules_changed
                 || age_reeval_due
-                || time_anchor_changed);
-        let res = if likely_full_rebuild {
+                || time_anchor_changed
+                || markers_rebuild_due
+                || eviction_pending);
+        let res = if likely_heavy_eval {
             // 大缓冲全量重算前先做廉价 `Arc` 指针快照（暂停态复用快照时仅采集元信息）并立即释放 `StreamStore` 锁，
             // 避免阻塞后台实时日志入队（commit_batch）与同流其他分屏读取。
             let eval_snap = if can_reuse_paused {
@@ -1366,22 +1379,57 @@ pub async fn find_index_by_timestamp(
     let Some(cache_arc) = state.get_pane_cache(&pane_id).await else {
         return Ok(None);
     };
+    let target = (target_sec as i128) * 1_000_000_000 + (target_nanos as i128);
     let store = store_arc.lock().await;
     let cache = cache_arc.lock().await;
     if cache.stream_key != stream_key {
         return Ok(None);
     }
-    let slots = &cache.display_slots;
-    if slots.is_empty() {
+    let slots_len = cache.display_slots.len();
+    if slots_len == 0 {
         return Ok(None);
+    }
+
+    // 大缓冲场景下脱锁快照并迁出异步工作线程，避免非单调时间戳退化为 O(N) 线性扫描时长期占用 StreamStore 与 PaneCache 双锁
+    if slots_len >= HEAVY_SCAN_THRESHOLD {
+        let slot_ids: Vec<u64> = cache.display_slots.iter().map(|s| s.entry_id).collect();
+        if let Some(snap) = cache.paused_snapshot.clone() {
+            drop(cache);
+            drop(store);
+            let idx = run_cpu_bound(|| {
+                let slot_ts = |i: usize| -> i128 {
+                    snap.get_by_id(slot_ids[i])
+                        .map(|e| {
+                            (e.timestamp_sec as i128) * 1_000_000_000 + (e.timestamp_nanos as i128)
+                        })
+                        .unwrap_or(0)
+                };
+                find_closest_slot_index(slot_ids.len(), target, slot_ts)
+            });
+            return Ok(Some(idx));
+        }
+        let eval_snap = EvalStoreSnapshot::from_store(&store);
+        drop(cache);
+        drop(store);
+        let idx = run_cpu_bound(|| {
+            let slot_ts = |i: usize| -> i128 {
+                eval_snap
+                    .get_by_id(slot_ids[i])
+                    .map(|e| {
+                        (e.timestamp_sec as i128) * 1_000_000_000 + (e.timestamp_nanos as i128)
+                    })
+                    .unwrap_or(0)
+            };
+            find_closest_slot_index(slot_ids.len(), target, slot_ts)
+        });
+        return Ok(Some(idx));
     }
 
     let source = match cache.paused_snapshot.as_deref() {
         Some(s) => LogSource::Snapshot(s),
         None => LogSource::Live(&store),
     };
-    // 统一换算为 i128 纳秒时间戳做比较，避免秒与纳秒跨进位时的边界判断复杂度
-    let target = (target_sec as i128) * 1_000_000_000 + (target_nanos as i128);
+    let slots = &cache.display_slots;
     let slot_ts = |idx: usize| -> i128 {
         source
             .get_by_id(slots[idx].entry_id)

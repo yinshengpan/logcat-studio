@@ -44,6 +44,170 @@ interface PersistedState {
   activeTabId: string;
 }
 
+/** 对持久化恢复的单个窗格执行运行时类型防卫，防止损坏的 localStorage 字段触发首帧渲染异常。 */
+export function sanitizePersistedPane(id: string, raw: unknown): PaneState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const p = raw as Record<string, unknown>;
+  const rawFmt =
+    p.formatting && typeof p.formatting === "object"
+      ? (p.formatting as Record<string, unknown>)
+      : null;
+  const preset: "standard" | "compact" | "custom" =
+    rawFmt?.preset === "compact"
+      ? "compact"
+      : rawFmt?.preset === "custom"
+        ? "custom"
+        : "standard";
+  const baseFmt = preset === "compact" ? COMPACT_FORMATTING : STANDARD_FORMATTING;
+  const clampInt = (v: unknown, min: number, max: number, fallback: number) =>
+    typeof v === "number" && Number.isFinite(v)
+      ? Math.max(min, Math.min(max, Math.round(v)))
+      : fallback;
+  const mergedFmt =
+    preset === "standard"
+      ? {
+          ...STANDARD_FORMATTING,
+          softWrap: Boolean(rawFmt?.softWrap),
+        }
+      : {
+          ...baseFmt,
+          preset,
+          showTimestamp:
+            typeof rawFmt?.showTimestamp === "boolean"
+              ? rawFmt.showTimestamp
+              : baseFmt.showTimestamp,
+          timestampFormat:
+            rawFmt?.timestampFormat === "time" || rawFmt?.timestampFormat === "datetime"
+              ? rawFmt.timestampFormat
+              : baseFmt.timestampFormat,
+          showPid: typeof rawFmt?.showPid === "boolean" ? rawFmt.showPid : baseFmt.showPid,
+          showTid: typeof rawFmt?.showTid === "boolean" ? rawFmt.showTid : baseFmt.showTid,
+          showTag: typeof rawFmt?.showTag === "boolean" ? rawFmt.showTag : baseFmt.showTag,
+          tagWidth: clampInt(rawFmt?.tagWidth, 6, 60, baseFmt.tagWidth),
+          showRepeatedTags:
+            typeof rawFmt?.showRepeatedTags === "boolean"
+              ? rawFmt.showRepeatedTags
+              : baseFmt.showRepeatedTags,
+          showPackage:
+            typeof rawFmt?.showPackage === "boolean" ? rawFmt.showPackage : baseFmt.showPackage,
+          packageWidth: clampInt(rawFmt?.packageWidth, 8, 60, baseFmt.packageWidth),
+          showRepeatedPackages:
+            typeof rawFmt?.showRepeatedPackages === "boolean"
+              ? rawFmt.showRepeatedPackages
+              : baseFmt.showRepeatedPackages,
+          softWrap:
+            typeof rawFmt?.softWrap === "boolean" ? rawFmt.softWrap : baseFmt.softWrap,
+        };
+  return {
+    id: typeof p.id === "string" && p.id.trim() ? p.id : id,
+    deviceSerial: typeof p.deviceSerial === "string" ? p.deviceSerial : "",
+    query: typeof p.query === "string" ? p.query : "",
+    caseSensitive: Boolean(p.caseSensitive),
+    autoScroll: typeof p.autoScroll === "boolean" ? p.autoScroll : true,
+    isPaused: false,
+    pausedMaxId: null,
+    minEntryId: 0,
+    findOpen: Boolean(p.findOpen),
+    findQuery: typeof p.findQuery === "string" ? p.findQuery : "",
+    findRegex: Boolean(p.findRegex),
+    findCaseSensitive: Boolean(p.findCaseSensitive),
+    formatting: mergedFmt,
+  };
+}
+
+/** 对持久化恢复的全局设置执行运行时类型校验、数值夹紧与跨版本迁移。 */
+export function sanitizePersistedSettings(raw: unknown): AppSettings {
+  const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const prevVer = typeof r.settingsVersion === "number" && Number.isFinite(r.settingsVersion) ? r.settingsVersion : 1;
+  const clampInt = (v: unknown, min: number, max: number, fallback: number) =>
+    typeof v === "number" && Number.isFinite(v)
+      ? Math.max(min, Math.min(max, Math.round(v)))
+      : fallback;
+  const safeBuffers = Array.isArray(r.buffers)
+    ? r.buffers.filter((b): b is string => typeof b === "string" && b.length > 0)
+    : DEFAULT_SETTINGS.buffers;
+  const safeLevelColor = (
+    val: unknown,
+    fallback: AppSettings["darkColors"]["INFO"]
+  ) => {
+    if (!val || typeof val !== "object") return { ...fallback };
+    const src = val as Record<string, unknown>;
+    return {
+      fg: typeof src.fg === "string" && src.fg.trim() ? src.fg : fallback.fg,
+      badgeBg:
+        typeof src.badgeBg === "string" && src.badgeBg.trim() ? src.badgeBg : fallback.badgeBg,
+      badgeFg:
+        typeof src.badgeFg === "string" && src.badgeFg.trim() ? src.badgeFg : fallback.badgeFg,
+    };
+  };
+  const safeColors = (val: unknown, fallback: AppSettings["darkColors"]): AppSettings["darkColors"] => {
+    if (!val || typeof val !== "object") return { ...fallback };
+    const src = val as Record<string, unknown>;
+    return {
+      VERBOSE: safeLevelColor(src.VERBOSE, fallback.VERBOSE),
+      DEBUG: safeLevelColor(src.DEBUG, fallback.DEBUG),
+      INFO: safeLevelColor(src.INFO, fallback.INFO),
+      WARN: safeLevelColor(src.WARN, fallback.WARN),
+      ERROR: safeLevelColor(src.ERROR, fallback.ERROR),
+      ASSERT: safeLevelColor(src.ASSERT, fallback.ASSERT),
+    };
+  };
+  const recordBitRateMb =
+    typeof r.recordBitRateMb === "number" && Number.isFinite(r.recordBitRateMb)
+      ? Math.max(1, Math.min(50, Math.round(r.recordBitRateMb)))
+      : DEFAULT_SETTINGS.recordBitRateMb;
+  return normalizeTraySettings({
+    ...DEFAULT_SETTINGS,
+    themeMode:
+      r.themeMode === "dark" || r.themeMode === "light" || r.themeMode === "system"
+        ? r.themeMode
+        : DEFAULT_SETTINGS.themeMode,
+    language:
+      r.language === "zh" || r.language === "en" || r.language === "auto"
+        ? r.language
+        : DEFAULT_SETTINGS.language,
+    fontSize: clampInt(r.fontSize, 10, 22, DEFAULT_SETTINGS.fontSize),
+    maxBufferMb: clampInt(r.maxBufferMb, 1, 256, DEFAULT_SETTINGS.maxBufferMb),
+    buffers: safeBuffers.length > 0 ? safeBuffers : DEFAULT_SETTINGS.buffers,
+    defaultNewTabQuery:
+      typeof r.defaultNewTabQuery === "string"
+        ? r.defaultNewTabQuery
+        : DEFAULT_SETTINGS.defaultNewTabQuery,
+    adbPath: typeof r.adbPath === "string" ? r.adbPath : DEFAULT_SETTINGS.adbPath,
+    projectRoot: typeof r.projectRoot === "string" ? r.projectRoot : DEFAULT_SETTINGS.projectRoot,
+    mappingPath: typeof r.mappingPath === "string" ? r.mappingPath : DEFAULT_SETTINGS.mappingPath,
+    externalEditorCmd:
+      typeof r.externalEditorCmd === "string"
+        ? r.externalEditorCmd
+        : DEFAULT_SETTINGS.externalEditorCmd,
+    clearDeviceOnClear:
+      prevVer < 2
+        ? true
+        : typeof r.clearDeviceOnClear === "boolean"
+          ? r.clearDeviceOnClear
+          : true,
+    recordSize: typeof r.recordSize === "string" ? r.recordSize : DEFAULT_SETTINGS.recordSize,
+    recordBitRateMb,
+    recordShowTouches:
+      typeof r.recordShowTouches === "boolean"
+        ? r.recordShowTouches
+        : DEFAULT_SETTINGS.recordShowTouches,
+    showTrayIcon:
+      typeof r.showTrayIcon === "boolean" ? r.showTrayIcon : DEFAULT_SETTINGS.showTrayIcon,
+    hideDockIcon:
+      typeof r.hideDockIcon === "boolean" ? r.hideDockIcon : DEFAULT_SETTINGS.hideDockIcon,
+    closeToTray:
+      typeof r.closeToTray === "boolean" ? r.closeToTray : DEFAULT_SETTINGS.closeToTray,
+    keymap:
+      r.keymap && typeof r.keymap === "object"
+        ? (r.keymap as AppSettings["keymap"])
+        : undefined,
+    darkColors: safeColors(r.darkColors, DEFAULT_SETTINGS.darkColors),
+    lightColors: safeColors(r.lightColors, DEFAULT_SETTINGS.lightColors),
+    settingsVersion: 3,
+  });
+}
+
 /**
  * 从 localStorage 恢复工作区状态并执行跨版本数据结构迁移；若无缓存或数据损坏则初始化默认单窗格工作区。
  */
@@ -55,28 +219,8 @@ function createInitialWorkspace(): PersistedState {
       if (parsed.tabs?.length > 0 && parsed.panes && parsed.activeTabId) {
         const migratedPanes: Record<string, PaneState> = {};
         for (const [id, pane] of Object.entries(parsed.panes)) {
-          if (!pane || typeof pane !== "object") continue;
-          const baseFmt =
-            pane.formatting?.preset === "compact" ? COMPACT_FORMATTING : STANDARD_FORMATTING;
-          const mergedFmt =
-            pane.formatting?.preset === "standard"
-              ? {
-                  ...STANDARD_FORMATTING,
-                  softWrap: Boolean(pane.formatting.softWrap),
-                }
-              : {
-                  ...baseFmt,
-                  ...(pane.formatting && typeof pane.formatting === "object"
-                    ? pane.formatting
-                    : {}),
-                };
-          migratedPanes[id] = {
-            ...pane,
-            formatting: mergedFmt,
-            minEntryId: 0,
-            isPaused: false,
-            pausedMaxId: null,
-          };
+          const safePane = sanitizePersistedPane(id, pane);
+          if (safePane) migratedPanes[id] = safePane;
         }
         const validPaneIdSet = new Set(Object.keys(migratedPanes));
         const validTabs: LogcatTab[] = [];
@@ -91,6 +235,7 @@ function createInitialWorkspace(): PersistedState {
               : leafIds[0];
           validTabs.push({
             ...tb,
+            title: typeof tb.title === "string" && tb.title.trim() ? tb.title : "Logcat",
             root: prunedRoot,
             activePaneId: safeActivePaneId,
           });
@@ -105,30 +250,12 @@ function createInitialWorkspace(): PersistedState {
           if (migratedPanes[pid]) cleanedPanes[pid] = migratedPanes[pid];
         }
         const rawSettings = parsed.settings ?? ({} as Partial<AppSettings>);
-        const prevVer = rawSettings.settingsVersion ?? 1;
-        const safeBuffers = Array.isArray(rawSettings.buffers)
-          ? rawSettings.buffers.filter((b): b is string => typeof b === "string" && b.length > 0)
-          : DEFAULT_SETTINGS.buffers;
-        const migratedSettings: AppSettings = normalizeTraySettings({
-          ...DEFAULT_SETTINGS,
-          ...rawSettings,
-          buffers: safeBuffers.length > 0 ? safeBuffers : DEFAULT_SETTINGS.buffers,
-          darkColors: {
-            ...DEFAULT_SETTINGS.darkColors,
-            ...(rawSettings.darkColors && typeof rawSettings.darkColors === "object"
-              ? rawSettings.darkColors
-              : {}),
-          },
-          lightColors: {
-            ...DEFAULT_SETTINGS.lightColors,
-            ...(rawSettings.lightColors && typeof rawSettings.lightColors === "object"
-              ? rawSettings.lightColors
-              : {}),
-          },
-          clearDeviceOnClear:
-            prevVer < 2 ? true : rawSettings.clearDeviceOnClear ?? true,
-          settingsVersion: 3,
-        });
+        const prevVer =
+          typeof rawSettings.settingsVersion === "number" &&
+          Number.isFinite(rawSettings.settingsVersion)
+            ? rawSettings.settingsVersion
+            : 1;
+        const migratedSettings = sanitizePersistedSettings(rawSettings);
         const rawAliases: PackageAliases = {
           mine: [],
           ...(parsed.aliases && typeof parsed.aliases === "object" ? parsed.aliases : {}),
@@ -309,105 +436,137 @@ export function useWorkspacePersistence(showAppToast: (msg: string, ms?: number)
     };
   }, [settings, aliases, history, foldRules, highlightRules, tabs, panes, activeTabId]);
 
+  const pickingDialogRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const handleExportConfig = async () => {
-    let path: string | null = null;
+    if (pickingDialogRef.current) return;
+    pickingDialogRef.current = true;
     try {
-      path = await saveDialog({
-        defaultPath: `logcat-studio-config-${Date.now()}.json`,
-        filters: [{ name: "JSON Config", extensions: ["json"] }],
-      });
-    } catch (e) {
-      showAppToast(tRef.current.toastActionFailed(String(e)), 3000);
-      return;
-    }
-    if (!path) return;
-    try {
-      // 导出时同步剥离本机敏感路径与外部命令模板，与导入白名单保持对称；显式导出 keymap 以便还原全默认状态
-      const exportSettings: Partial<AppSettings> = {
-        ...settings,
-        keymap: settings.keymap ?? {},
-      };
-      for (const k of SENSITIVE_SETTING_KEYS) {
-        delete exportSettings[k];
+      let path: string | null = null;
+      try {
+        path = await saveDialog({
+          defaultPath: `logcat-studio-config-${Date.now()}.json`,
+          filters: [{ name: "JSON Config", extensions: ["json"] }],
+        });
+      } catch (e) {
+        if (mountedRef.current) {
+          showAppToast(tRef.current.toastActionFailed(String(e)), 3000);
+        }
+        return;
       }
-      const content = JSON.stringify(
-        {
-          version: 1,
-          settings: exportSettings,
-          aliases,
-          foldRules,
-          highlightRules,
-          favorites: history.filter((h) => h.starred),
-        },
-        null,
-        2
-      );
-      await writeTextFile(path, content);
-      showAppToast(tRef.current.configExportedToast, 2500);
-    } catch (e) {
-      showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+      if (!path || !mountedRef.current) return;
+      try {
+        // 导出时同步剥离本机敏感路径与外部命令模板，与导入白名单保持对称；显式导出 keymap 以便还原全默认状态
+        const exportSettings: Partial<AppSettings> = {
+          ...settings,
+          keymap: settings.keymap ?? {},
+        };
+        for (const k of SENSITIVE_SETTING_KEYS) {
+          delete exportSettings[k];
+        }
+        const content = JSON.stringify(
+          {
+            version: 1,
+            settings: exportSettings,
+            aliases,
+            foldRules,
+            highlightRules,
+            favorites: history.filter((h) => h.starred),
+          },
+          null,
+          2
+        );
+        await writeTextFile(path, content);
+        if (mountedRef.current) {
+          showAppToast(tRef.current.configExportedToast, 2500);
+        }
+      } catch (e) {
+        if (mountedRef.current) {
+          showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+        }
+      }
+    } finally {
+      pickingDialogRef.current = false;
     }
   };
 
   const handleImportConfig = async () => {
-    let picked: string | string[] | null;
+    if (pickingDialogRef.current) return;
+    pickingDialogRef.current = true;
     try {
-      picked = await openDialog({
-        multiple: false,
-        filters: [{ name: "JSON Config", extensions: ["json"] }],
-      });
-    } catch (e) {
-      showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
-      return;
-    }
-    if (typeof picked !== "string") return;
-    try {
-      const raw = await readTextFile(picked);
-      const parsed = sanitizeImportedConfig(JSON.parse(raw));
-      if (parsed.settings) {
-        const importedSettings = parsed.settings;
-        setSettings((prev) => {
-          const next: AppSettings = { ...prev, ...importedSettings };
-          if (
-            "keymap" in importedSettings &&
-            Object.keys(importedSettings.keymap ?? {}).length === 0
-          ) {
-            delete next.keymap;
-          }
-          return normalizeTraySettings(next);
+      let picked: string | string[] | null;
+      try {
+        picked = await openDialog({
+          multiple: false,
+          filters: [{ name: "JSON Config", extensions: ["json"] }],
         });
+      } catch (e) {
+        if (mountedRef.current) {
+          showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+        }
+        return;
       }
-      if (parsed.aliases) {
-        const importedAliases = parsed.aliases;
-        setAliases((prev) => {
-          const next: PackageAliases = { ...prev };
-          for (const [k, v] of Object.entries(importedAliases)) {
-            // 团队模板中的空 `mine: []` 不覆盖本机已自动探测的工程包名
-            if (k === "mine" && v.length === 0 && (prev.mine?.length ?? 0) > 0) {
-              continue;
+      if (typeof picked !== "string" || !mountedRef.current) return;
+      try {
+        const raw = await readTextFile(picked);
+        if (!mountedRef.current) return;
+        const parsed = sanitizeImportedConfig(JSON.parse(raw));
+        if (parsed.settings) {
+          const importedSettings = parsed.settings;
+          setSettings((prev) => {
+            const next: AppSettings = { ...prev, ...importedSettings };
+            if (
+              "keymap" in importedSettings &&
+              Object.keys(importedSettings.keymap ?? {}).length === 0
+            ) {
+              delete next.keymap;
             }
-            next[k] = v;
-          }
-          return next;
-        });
+            return normalizeTraySettings(next);
+          });
+        }
+        if (parsed.aliases) {
+          const importedAliases = parsed.aliases;
+          setAliases((prev) => {
+            const next: PackageAliases = { ...prev };
+            for (const [k, v] of Object.entries(importedAliases)) {
+              // 团队模板中的空 `mine: []` 不覆盖本机已自动探测的工程包名
+              if (k === "mine" && v.length === 0 && (prev.mine?.length ?? 0) > 0) {
+                continue;
+              }
+              next[k] = v;
+            }
+            return next;
+          });
+        }
+        if (parsed.foldRules) {
+          setFoldRules(parsed.foldRules);
+        }
+        if (parsed.highlightRules) {
+          setHighlightRules(parsed.highlightRules);
+        }
+        if (parsed.favorites && parsed.favorites.length > 0) {
+          setHistory((prev) => mergeImportedFavorites(prev, parsed.favorites ?? []));
+        }
+        setConfigImportRevision((v) => v + 1);
+        const notice =
+          parsed.skippedSensitiveKeys.length > 0
+            ? tRef.current.configSkippedSensitiveNotice(parsed.skippedSensitiveKeys.join(", "))
+            : tRef.current.configImportedToast;
+        showAppToast(notice, 3500);
+      } catch (e) {
+        if (mountedRef.current) {
+          showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+        }
       }
-      if (parsed.foldRules) {
-        setFoldRules(parsed.foldRules);
-      }
-      if (parsed.highlightRules) {
-        setHighlightRules(parsed.highlightRules);
-      }
-      if (parsed.favorites && parsed.favorites.length > 0) {
-        setHistory((prev) => mergeImportedFavorites(prev, parsed.favorites ?? []));
-      }
-      setConfigImportRevision((v) => v + 1);
-      const notice =
-        parsed.skippedSensitiveKeys.length > 0
-          ? tRef.current.configSkippedSensitiveNotice(parsed.skippedSensitiveKeys.join(", "))
-          : tRef.current.configImportedToast;
-      showAppToast(notice, 3500);
-    } catch (e) {
-      showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+    } finally {
+      pickingDialogRef.current = false;
     }
   };
 

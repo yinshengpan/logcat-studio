@@ -469,10 +469,15 @@ fn read_bounded_line<R: BufRead>(
     }
     Ok((consumed, truncated))
 }
+/// 流式扫描 R8/ProGuard `mapping.txt` 并构建按类索引，仅将字节偏移量驻留内存。
 ///
-/// 在读取前先校验文件类型与 `max_bytes` 体积上限，并记录文件长度与修改时间用于 Retrace 时检测外部变更。
+/// 先打开文件句柄再校验文件类型与 `max_bytes` 体积上限（避免 stat-then-open TOCTOU），
+/// 并记录文件长度与修改时间用于 Retrace 时检测外部变更。
 pub fn index_mapping_file(path: &Path, max_bytes: u64) -> Result<Mapping, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("Failed to stat mapping file: {e}"))?;
+    let file = File::open(path).map_err(|e| format!("Failed to open mapping file: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Failed to stat mapping file: {e}"))?;
     if !meta.is_file() {
         return Err("Mapping path is not a regular file".to_string());
     }
@@ -484,7 +489,6 @@ pub fn index_mapping_file(path: &Path, max_bytes: u64) -> Result<Mapping, String
         ));
     }
     let modified = meta.modified().ok();
-    let file = File::open(path).map_err(|e| format!("Failed to open mapping file: {e}"))?;
     let mut reader = BufReader::with_capacity(INDEX_READ_BUF_BYTES, file);
     let mut line_buf = Vec::with_capacity(512);
 

@@ -59,15 +59,19 @@ $PortableRootDir = Join-Path $PortableStage $PortableFolderName
 if (Test-Path $PortableStage) {
   Remove-Item $PortableStage -Recurse -Force
 }
-New-Item -ItemType Directory -Path $PortableRootDir -Force | Out-Null
-Copy-Item (Join-Path $ReleaseOut "logcat-studio.exe") -Destination $PortableRootDir -Force
-New-Item -ItemType File -Path (Join-Path $PortableRootDir "portable.flag") -Force | Out-Null
-Copy-Item $WinPt -Destination (Join-Path $PortableRootDir "platform-tools") -Recurse -Force
-
 $PortableZip = Join-Path $ReleasesDir "${PortableFolderName}.zip"
 if (Test-Path $PortableZip) {
   Remove-Item $PortableZip -Force
 }
-Compress-Archive -Path $PortableRootDir -DestinationPath $PortableZip -CompressionLevel Optimal
-Remove-Item $PortableStage -Recurse -Force
+try {
+  New-Item -ItemType Directory -Path $PortableRootDir -Force | Out-Null
+  Copy-Item (Join-Path $ReleaseOut "logcat-studio.exe") -Destination $PortableRootDir -Force
+  New-Item -ItemType File -Path (Join-Path $PortableRootDir "portable.flag") -Force | Out-Null
+  Copy-Item $WinPt -Destination (Join-Path $PortableRootDir "platform-tools") -Recurse -Force
+  Compress-Archive -Path $PortableRootDir -DestinationPath $PortableZip -CompressionLevel Optimal
+} finally {
+  if (Test-Path $PortableStage) {
+    Remove-Item $PortableStage -Recurse -Force
+  }
+}
 Write-Host "Archived Portable ZIP: $PortableZip"

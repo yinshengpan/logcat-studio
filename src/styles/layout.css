@@ -149,7 +149,8 @@
    4. 主工作区与递归分屏容器（扣除顶栏 38px 与状态栏 24px 高度）
    ========================================================================== */
 .workspace-root {
-  height: calc(100vh - 38px - 24px);
+  flex: 1 1 auto;
+  min-height: 0;
   width: 100%;
   display: flex;
   overflow: hidden;

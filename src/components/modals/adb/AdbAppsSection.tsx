@@ -39,7 +39,7 @@ import {
 import type { AdbPackageInfo, PackageAliases } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 import { copyText } from "../../../utils/clipboard";
-import { IS_MAC } from "../../../utils/platform";
+import { DEFAULT_KEYMAP, matchesShortcut } from "../../../utils/keymap";
 import { ConfirmModal } from "../ConfirmModal";
 
 export interface AdbAppsSectionProps {
@@ -47,6 +47,8 @@ export interface AdbAppsSectionProps {
   preferZh?: boolean;
   serial: string;
   aliases: PackageAliases;
+  /** 与主窗口同步的查找快捷键（默认 `Mod+F`） */
+  findShortcut?: string;
   droppedApk?: { path: string; nonce: number } | null;
   /** 当前是否处于可见激活 Tab（保活挂载下仅激活态响应 Cmd/Ctrl+F） */
   isActive?: boolean;
@@ -72,6 +74,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   preferZh = true,
   serial,
   aliases,
+  findShortcut = DEFAULT_KEYMAP.findInPane,
   droppedApk = null,
   isActive = true,
   onConsumeDroppedApk,
@@ -103,14 +106,13 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     };
   }, []);
 
-  // 支持 `Cmd/Ctrl+F` 快捷聚焦应用搜索框（忽略 IME 拼词、模态框存在或非激活 Tab）
+  // 支持与主窗口同步的查找快捷键聚焦应用搜索框（忽略 IME 拼词、模态框存在或非激活 Tab）
   useEffect(() => {
-    if (!isActive) return;
+    if (!isActive || !findShortcut) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (document.querySelector('[aria-modal="true"]')) return;
-      const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      if (meta && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+      if (matchesShortcut(e, findShortcut)) {
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
@@ -118,7 +120,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isActive]);
+  }, [isActive, findShortcut]);
 
   // 支持直接将本地 .apk 文件拖入窗口自动填入安装输入框，并消费掉以防切 Tab 重复覆盖
   useEffect(() => {

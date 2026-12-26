@@ -606,13 +606,15 @@ fn select_ascii_pull_temp_dir_from(default_temp: PathBuf, candidates: &[PathBuf]
     default_temp
 }
 
+/// 进程级缓存的 ASCII `adb pull` 临时目录（首次按需探测，退出清理阶段仅读缓存不触发新探测）。
+static ASCII_PULL_TEMP_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 /// 选择用于 `adb pull` 兜底的纯 ASCII 临时目录。
 ///
 /// 优先使用系统默认临时目录；当默认目录包含非 ASCII 字符（例如 Windows 中文用户名路径）时，
 /// 依次探测纯 ASCII 且可写的候选目录并进程内缓存首次探测结果，避免异步路径重复做同步盘 IO。
 pub(super) fn select_ascii_pull_temp_dir() -> PathBuf {
-    static CACHED_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    CACHED_DIR
+    ASCII_PULL_TEMP_DIR
         .get_or_init(|| {
             let default_temp = std::env::temp_dir();
             #[cfg(target_os = "windows")]
@@ -632,6 +634,11 @@ pub(super) fn select_ascii_pull_temp_dir() -> PathBuf {
             select_ascii_pull_temp_dir_from(default_temp, &candidates)
         })
         .clone()
+}
+
+/// 仅返回进程内已初始化过的 ASCII 临时根目录（供 `RunEvent::Exit` 主线程清理调用，严禁在退出时触发首次磁盘写探测）。
+pub(super) fn cached_ascii_pull_temp_dir_if_initialized() -> Option<PathBuf> {
+    ASCII_PULL_TEMP_DIR.get().cloned()
 }
 
 /// 异步版 `select_ascii_pull_temp_dir`：将首次磁盘探测移入阻塞线程池，避免占用 Tokio async worker。

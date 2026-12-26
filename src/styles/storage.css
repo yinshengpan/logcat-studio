@@ -651,7 +651,7 @@
 
 .xlog-portal-dropdown {
   position: fixed;
-  z-index: 2500;
+  z-index: 950;
   max-height: 240px;
   overflow-y: auto;
 }

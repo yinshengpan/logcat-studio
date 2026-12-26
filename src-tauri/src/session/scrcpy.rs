@@ -262,6 +262,7 @@ async fn probe_scrcpy_version(path: &std::path::Path) -> Option<String> {
         cmd.current_dir(dir);
     }
     configure_background_command(&mut cmd);
+    crate::restore_host_xdg_env(&mut cmd);
     let output = tokio::time::timeout(VERSION_PROBE_TIMEOUT, cmd.output())
         .await
         .ok()?

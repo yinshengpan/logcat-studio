@@ -1,3 +1,7 @@
+/**
+ * @file 崩溃与 ANR 汇总抽屉组件（CrashSummaryDrawer）
+ * 支持展示去重聚合后的崩溃堆栈、一键 R8 Retrace 还原、堆栈源码跳转与定位至日志视口原行。
+ */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { isNoMappingError, retraceText } from "../api/tauri";
 import { ChevronDown, ChevronRight, Copy, LocateFixed, Sparkles, X } from "lucide-react";

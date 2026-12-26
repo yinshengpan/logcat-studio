@@ -91,7 +91,6 @@ export function usePaneStreamSync({
   isLiveDeviceOnline,
   settingsBuffers,
   clearDeviceOnClear,
-  aliases,
   aliasesSyncedTick,
   foldRules,
   expandedFoldIds,
@@ -115,6 +114,8 @@ export function usePaneStreamSync({
   onStreamResetRef.current = onStreamReset;
   const showPaneToastRef = useRef(showPaneToast);
   showPaneToastRef.current = showPaneToast;
+  const tRef = useRef(t);
+  tRef.current = t;
   const evalResRef = useRef(evalRes);
   evalResRef.current = evalRes;
   const paneMinEntryIdRef = useRef(pane.minEntryId);
@@ -271,7 +272,7 @@ export function usePaneStreamSync({
       })
       .catch((e) => {
         if (!cancelled && mountedRef.current) {
-          showPaneToastRef.current(t.toastActionFailed(String(e)));
+          showPaneToastRef.current(tRef.current.toastActionFailed(String(e)));
         }
       });
     return () => {
@@ -410,7 +411,7 @@ export function usePaneStreamSync({
       if (!mountedRef.current || seq !== syncSeqRef.current) return;
       // 离线文件与暂停态窗格后续不会收到 stream-updated 自动恢复，必须显式提示同步异常避免永久白屏
       if (streamKey.startsWith("offline://") || isPausedRef.current) {
-        showPaneToastRef.current(t.toastActionFailed(String(e)));
+        showPaneToastRef.current(tRef.current.toastActionFailed(String(e)));
       }
     } finally {
       syncInflightRef.current = false;
@@ -460,7 +461,7 @@ export function usePaneStreamSync({
     return () => {
       if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
     };
-  }, [runSync, pane.isPaused, aliases, aliasesSyncedTick]);
+  }, [runSync, pane.isPaused, aliasesSyncedTick]);
 
   // 监听后端流增量更新事件（stream-updated）：严格仅依赖 [streamKey]
   useEffect(() => {

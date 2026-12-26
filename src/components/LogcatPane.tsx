@@ -1,5 +1,5 @@
 /**
- * 单个 Logcat 日志窗格组件（LogcatPane）
+ * @file 单个 Logcat 日志窗格组件（LogcatPane）
  *
  * 每个分屏窗格独立管理一条设备或离线日志流，核心职责包括：
  * 1. 顶部栏：设备选择器（支持在线 ADB 设备与离线 `.logcat`/`.json` 文件）、Wi-Fi ADB 入口、快捷包名别名芯片（mine 等）、查询过滤栏（`QueryBar`）与关闭分屏按钮；
@@ -279,6 +279,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     [t.splitDownBtn, resolvedKeymap.splitDown]
   );
   const viewportActionsRef = useRef<LogViewportActions | null>(null);
+  const pickingDialogRef = useRef(false);
 
   /** 查询栏自动补全候选词（Tag / 包名 / 进程名） */
   const [suggestions, setSuggestions] = useState<AutocompleteSuggestions>({
@@ -949,59 +950,91 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   /** 将当前窗格过滤后的日志导出为 Android Studio `.logcat` 格式或纯文本 `.txt` 文件 */
   const handleExport = async (format: "logcat" | "txt") => {
     setShowIoMenu(false);
-    if (!streamKey) return;
+    if (!streamKey || pickingDialogRef.current) return;
+    pickingDialogRef.current = true;
     const ext = format === "logcat" ? "logcat" : "txt";
-    let filePath: string | null;
     try {
-      filePath = await saveDialog({
-        defaultPath: `logcat-${Date.now()}.${ext}`,
-        filters: [
-          {
-            name: format === "logcat" ? "Android Studio Logcat" : "Plain Text",
-            extensions: [ext],
-          },
-        ],
-      });
-    } catch (e) {
-      showPaneToast(t.toastActionFailed(`${t.errPrefixExport}: ${e}`));
-      return;
-    }
-    if (!filePath) return;
-    try {
-      const count = await exportPaneLogs({
-        paneId: pane.id,
-        streamKey,
-        filePath,
-        format,
-        device: selectedDevice || null,
-      });
-      showPaneToast(t.toastExportedLines(count));
-    } catch (e) {
-      showPaneToast(t.toastActionFailed(`${t.errPrefixExport}: ${e}`));
+      let filePath: string | null;
+      try {
+        filePath = await saveDialog({
+          defaultPath: `logcat-${Date.now()}.${ext}`,
+          filters: [
+            {
+              name: format === "logcat" ? "Android Studio Logcat" : "Plain Text",
+              extensions: [ext],
+            },
+          ],
+        });
+      } catch (e) {
+        if (paneMountedRef.current) {
+          showPaneToast(t.toastActionFailed(`${t.errPrefixExport}: ${e}`));
+        }
+        return;
+      }
+      if (!filePath || !paneMountedRef.current) return;
+      try {
+        const count = await exportPaneLogs({
+          paneId: pane.id,
+          streamKey,
+          filePath,
+          format,
+          device: selectedDevice || null,
+        });
+        if (paneMountedRef.current) {
+          showPaneToast(t.toastExportedLines(count));
+        }
+      } catch (e) {
+        if (paneMountedRef.current) {
+          showPaneToast(t.toastActionFailed(`${t.errPrefixExport}: ${e}`));
+        }
+      }
+    } finally {
+      pickingDialogRef.current = false;
     }
   };
 
   /** 导入外部 `.logcat` / `.json` / `.txt` / `.log` 日志文件作为离线设备流并切换当前窗格 */
   const handleImport = useCallback(async () => {
     setShowIoMenu(false);
-    let picked: string | string[] | null;
+    if (pickingDialogRef.current) return;
+    pickingDialogRef.current = true;
     try {
-      picked = await openDialog({
-        multiple: false,
-        filters: [{ name: "Logcat Files", extensions: ["logcat", "json", "txt", "log"] }],
-      });
-    } catch (e) {
-      showPaneToast(t.toastActionFailed(`${t.errPrefixImport}: ${e}`));
-      return;
-    }
-    if (typeof picked !== "string") return;
-    try {
-      const [devInfo, serial, filterHint] = await importLogcatFile(picked);
-      onImportedFileDevice(serial, filterHint, devInfo);
-    } catch (e) {
-      showPaneToast(t.toastActionFailed(`${t.errPrefixImport}: ${e}`));
+      let picked: string | string[] | null;
+      try {
+        picked = await openDialog({
+          multiple: false,
+          filters: [{ name: "Logcat Files", extensions: ["logcat", "json", "txt", "log"] }],
+        });
+      } catch (e) {
+        if (paneMountedRef.current) {
+          showPaneToast(t.toastActionFailed(`${t.errPrefixImport}: ${e}`));
+        }
+        return;
+      }
+      if (typeof picked !== "string" || !paneMountedRef.current) return;
+      try {
+        const [devInfo, serial, filterHint] = await importLogcatFile(picked);
+        if (paneMountedRef.current) {
+          onImportedFileDevice(serial, filterHint, devInfo);
+        }
+      } catch (e) {
+        if (paneMountedRef.current) {
+          showPaneToast(t.toastActionFailed(`${t.errPrefixImport}: ${e}`));
+        }
+      }
+    } finally {
+      pickingDialogRef.current = false;
     }
   }, [onImportedFileDevice, t]);
+
+  const handleChangeQuery = useCallback(
+    (q: string) => onUpdatePane({ query: q }),
+    [onUpdatePane]
+  );
+  const handleToggleCaseSensitive = useCallback(
+    () => onUpdatePane({ caseSensitive: !paneRef.current.caseSensitive }),
+    [onUpdatePane]
+  );
 
   const handleViewportAutoScrollChange = useCallback(
     (enabled: boolean) => onUpdatePane({ autoScroll: enabled }),
@@ -1311,9 +1344,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           paneId={pane.id}
           t={t}
           query={pane.query}
-          onChangeQuery={(q) => onUpdatePane({ query: q })}
+          onChangeQuery={handleChangeQuery}
           caseSensitive={pane.caseSensitive}
-          onToggleCaseSensitive={() => onUpdatePane({ caseSensitive: !pane.caseSensitive })}
+          onToggleCaseSensitive={handleToggleCaseSensitive}
           queryError={evalRes.queryError}
           filteredCount={evalRes.filteredCount}
           aliases={aliases}
@@ -1608,17 +1641,23 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                     className="popup-item"
                     onClick={async () => {
                       setShowMappingMenu(false);
+                      if (pickingDialogRef.current) return;
+                      pickingDialogRef.current = true;
                       try {
                         const picked = await openDialog({
                           multiple: false,
                           title: t.selectMappingDialogTitle,
                           filters: [{ name: "Mapping", extensions: ["txt", "map"] }],
                         });
-                        if (typeof picked === "string") {
+                        if (typeof picked === "string" && paneMountedRef.current) {
                           onChangeMappingPath(picked);
                         }
                       } catch (e) {
-                        showPaneToast(t.toastActionFailed(String(e)));
+                        if (paneMountedRef.current) {
+                          showPaneToast(t.toastActionFailed(String(e)));
+                        }
+                      } finally {
+                        pickingDialogRef.current = false;
                       }
                     }}
                   >

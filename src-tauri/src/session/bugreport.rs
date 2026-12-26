@@ -133,7 +133,11 @@ fn move_temp_bugreport(work_zip: &Path, dst: &Path) -> Result<u64, String> {
     }
 
     if std::fs::rename(&src, dst).is_err() {
-        let part_dst = dst.with_extension(format!("zip.part.{}", std::process::id()));
+        let part_dst = dst.with_extension(format!(
+            "zip.part.{}.{}",
+            std::process::id(),
+            super::next_temp_seq()
+        ));
         if let Err(e) = std::fs::copy(&src, &part_dst) {
             let _ = std::fs::remove_file(&part_dst);
             return Err(format!("Failed to save bugreport zip: {e}"));
@@ -153,14 +157,12 @@ fn move_temp_bugreport(work_zip: &Path, dst: &Path) -> Result<u64, String> {
         .map_err(|e| format!("Failed to read saved bugreport size: {e}"))
 }
 
-/// 返回当前进程专属的 Bugreport 临时目录，避免在公共临时目录暴露敏感诊断包。
-fn bugreport_temp_root() -> PathBuf {
-    super::select_ascii_pull_temp_dir().join(format!("logcat-studio-bugreport-{}", std::process::id()))
-}
-
-/// 应用退出时清理当前进程专属的 Bugreport 临时目录。
+/// 应用退出时清理当前进程专属的 Bugreport 临时目录（仅在运行期初始化过 ASCII 目录时清理，避免退出阶段触发磁盘探测）。
 pub fn cleanup_bugreport_temp_dir_on_exit() {
-    let dir = bugreport_temp_root();
+    let Some(base) = super::cached_ascii_pull_temp_dir_if_initialized() else {
+        return;
+    };
+    let dir = base.join(format!("logcat-studio-bugreport-{}", std::process::id()));
     if dir.exists() {
         let _ = std::fs::remove_dir_all(&dir);
     }

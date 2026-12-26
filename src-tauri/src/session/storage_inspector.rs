@@ -566,6 +566,7 @@ where
     }
 }
 
+/// 打开本地或设备端 SQLite 数据库并创建隔离只读快照（伴随拉取 `-wal`/`-journal` 并做写入撕裂重试），返回表结构与元数据。
 #[tauri::command]
 pub async fn storage_open_sqlite(
     state: tauri::State<'_, AppState>,
@@ -1485,14 +1486,16 @@ pub async fn cleanup_storage_snapshots_async(state: &AppState) {
     }
 }
 
-/// 应用退出时清理当前进程专属的应用存储检查器临时根目录（覆盖本地与 ADB ASCII 两个目录）。
+/// 应用退出时清理当前进程专属的应用存储检查器临时根目录（覆盖本地与已初始化的 ADB ASCII 两个目录）。
 pub fn cleanup_storage_temp_dir_on_exit() {
-    for dir in [
-        storage_local_temp_root(),
-        super::select_ascii_pull_temp_dir().join(format!("logcat-studio-storage-{}", std::process::id())),
-    ] {
-        if dir.exists() {
-            let _ = std::fs::remove_dir_all(&dir);
+    let local = storage_local_temp_root();
+    if local.exists() {
+        let _ = std::fs::remove_dir_all(&local);
+    }
+    if let Some(base) = super::cached_ascii_pull_temp_dir_if_initialized() {
+        let adb_dir = base.join(format!("logcat-studio-storage-{}", std::process::id()));
+        if adb_dir.exists() {
+            let _ = std::fs::remove_dir_all(&adb_dir);
         }
     }
 }

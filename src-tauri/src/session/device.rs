@@ -296,6 +296,8 @@ pub(super) async fn reset_caches_after_clear(
     }
 }
 
+/// 清空指定日志流的内存缓冲（可选联动 `adb logcat -b <buffers> -c` 硬件清屏），或仅推进单窗格软清屏游标。
+///
 /// # 参数
 /// - `pane_id`: 可选面板 ID；传入时将该面板的起始可见游标 `min_entry_id` 推进到当前 `next_id`
 /// - `stream_key`: 目标流标识
@@ -394,7 +396,6 @@ pub async fn set_package_aliases(
     Ok(())
 }
 
-/// 动态调整单路流环形缓冲区的最大内存容量（限制在 1–256 MB），并同步更新所有已运行流。
 /// 应用新的内存缓冲上限到单个 [`StreamStore`]；离线流保留既有上限避免永久截断导入文件，
 /// 在线流若发生头部淘汰则返回待发射的 `stream-updated` 事件载荷。
 fn apply_max_buffer_to_store(

@@ -118,8 +118,18 @@ fn copy_executable_fallback(src: &Path, fallback_dir: &Path) -> Option<PathBuf> 
     static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     let src_meta = std::fs::metadata(src).ok()?;
+    // 拒绝已存在的符号链接目录，且强制 `chmod 0700` 成功（POSIX 下仅目录属主或 root 可改权限，防 `/tmp` 预建抢注）
+    if let Ok(dir_meta) = std::fs::symlink_metadata(fallback_dir)
+        && (dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir())
+    {
+        return None;
+    }
     std::fs::create_dir_all(fallback_dir).ok()?;
-    let _ = std::fs::set_permissions(fallback_dir, std::fs::Permissions::from_mode(0o700));
+    let verified_meta = std::fs::symlink_metadata(fallback_dir).ok()?;
+    if verified_meta.file_type().is_symlink() || !verified_meta.file_type().is_dir() {
+        return None;
+    }
+    std::fs::set_permissions(fallback_dir, std::fs::Permissions::from_mode(0o700)).ok()?;
     let fallback = fallback_dir.join("adb");
 
     if let Ok(fb_meta) = std::fs::symlink_metadata(&fallback)

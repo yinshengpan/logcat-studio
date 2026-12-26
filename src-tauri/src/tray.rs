@@ -441,24 +441,42 @@ pub fn apply_tray_mode(
 }
 
 /// 前端设置变更时动态切换菜单栏/托盘图标、关闭最小化与 macOS Dock 隐藏模式。
+///
+/// 托盘/AppKit UI 变更调度到主线程执行，配置文件持久化移入 `spawn_blocking`，避免在 UI 主线程执行同步磁盘 I/O。
 #[tauri::command]
-pub fn set_app_tray_mode(
+pub async fn set_app_tray_mode(
     app: tauri::AppHandle,
     show_tray_icon: bool,
     hide_dock_icon: bool,
     close_to_tray: bool,
     lang: String,
 ) -> Result<(), String> {
-    apply_tray_mode(
-        &app,
-        TrayModeConfig {
-            show_tray_icon,
-            hide_dock_icon,
-            close_to_tray,
-            lang,
-        },
-        true,
-    )
+    let norm = normalize_tray_config(TrayModeConfig {
+        show_tray_icon,
+        hide_dock_icon,
+        close_to_tray,
+        lang,
+    });
+    let app_for_ui = app.clone();
+    let cfg_for_ui = norm.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        let res = apply_tray_mode(&app_for_ui, cfg_for_ui, false);
+        let _ = tx.send(res);
+    })
+    .map_err(|e| format!("Failed to schedule tray update on main thread: {e}"))?;
+    rx.await
+        .map_err(|_| "Tray update task cancelled".to_string())??;
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let app_for_save = app.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            save_persisted_tray_config(&app_for_save, &norm);
+        })
+        .await;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -2,6 +2,194 @@
 
 ---
 
+## v0.8.0 架构治理、代码质量提升与隐患清零方案（A1–A12）
+
+> 本文档基于 v0.8.0 全仓架构评审（Rust 31 个模块 / ~30.6k LOC + 前端 97 个文件 / ~43.1k LOC + 构建脚本）整理，按 **P0 隐患止血 → P1 降耦去重 → P2 安全与架构演进** 分为三个批次共 **12 项任务（A1–A12）**。每项均附带代码级锚点、确定性实施步骤与验收标准，按批次推进并在每批次交付前执行全量 `pnpm check`（0 错误 0 警告）。
+
+### 总览索引
+
+| 编号 | 批次 | 主题 | 涉及层 | 核心文件 |
+| :--- | :--- | :--- | :--- | :--- |
+| **A1** | P0 | 工具窗口快捷键守卫、工作区反序列化防卫、跨流复制与 `usePaneStreamSync` 闭包修复 | React / Test | `useToolWindowEnv.ts`, `useWorkspacePersistence.ts`, `LogViewport.tsx`, `usePaneStreamSync.ts` |
+| **A2** | P0 | 原生文件弹窗重入锁、z-index 层级、IME 守卫与 `QueryBar` `React.memo` 恢复 | React / CSS | `LogcatPane.tsx`, `App.tsx`, `AdbAppsSection.tsx`, `StorageInspectorApp.tsx`, `storage.css`, `layout.css` |
+| **A3** | P0 | Rust 增量热路径去持锁 O(N) 扫描 & 清除 UI/异步线程同步磁盘 I/O | Rust / Test | `session/pane.rs`, `tray.rs`, `session/mod.rs`, `session/device_explorer.rs`, `session/media.rs` |
+| **A4** | P0 | 离线导入总内存配额、并发竞态与跨平台边界小隐患清零 | Rust / Scripts / Test | `session/io.rs`, `session/bugreport.rs`, `retrace.rs`, `adb.rs`, `xlog.rs`, `splash.rs`, `scrcpy.rs`, `package-windows.ps1` |
+| **A5** | P0 | 注释规范（`@file` / `///`）、文档计数与 `@types/node` 构建配置对齐 | Docs / TS / Rust | `AGENTS.md`, `vite.config.ts`, `package.json`, `tauri.ts`, 4 前端文件 & 3 Rust 文件 |
+| **A6** | P1 | 后端独立工具窗口表驱动注册、公共工具归位与 `device_explorer.rs` 去重 | Rust | `lib.rs`, `session/mod.rs`, `session/tools.rs`, `xlog.rs`, `session/device_explorer.rs`, `session/io.rs` |
+| **A7** | P1 | 后端 IPC 错误码标准化与前后端多语言翻译闭环 | Rust / React / i18n | `session/media.rs`, `storage.rs`, `session/clipboard.rs`, `session/device_explorer.rs`, `src/utils/errorMessages.ts`, `src/i18n.ts` |
+| **A8** | P1 | 前端高频状态 Store 解耦（消除 9Hz 根重渲染）、强类型事件总线与 `api/tauri.ts` 分域 | React / TS | `src/stores/paneRuntimeStore.ts`, `src/utils/appEvents.ts`, `src/utils/storageKeys.ts`, `src/api/*`, `App.tsx` |
+| **A9** | P1 | 拆解 `StorageInspectorApp.tsx`、沉淀跨窗口通用 Hooks 与理顺副窗口 CSS 分层 | React / CSS / Test | `src/components/storage/*`, `src/utils/storageHelpers.ts`, `src/hooks/useToolWindow*.ts`, `src/styles/tool-window.css` |
+| **A10** | P2 | Xlog secp256k1 私钥退出 `localStorage` 明文，迁入受保护后端凭据存储 | Rust / IPC / React | `src-tauri/src/xlog.rs`, `src/api/tauri.ts`, `src/utils/xlogProfiles.ts`, `src/components/modals/XlogDecodeApp.tsx` |
+| **A11** | P2 | 后端 `AppState`（29 字段）领域 Service 拆分与 `evaluate_pane_with_source` 瘦身 | Rust | `src-tauri/src/session/mod.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/session/pane.rs` |
+| **A12** | P2 | 核心状态机与编排层自动化回归测试补齐 | Test (TS + Rust) | `usePaneStreamSync.test.ts`, `usePaneSearch.test.ts`, `useWorkspacePersistence.test.ts`, `session/io.rs`, `storage_inspector.rs` |
+
+---
+
+### 批次一（P0 · 隐患清零、并发/I/O 止血与规范补齐）
+
+#### - [x] A1. 修复前端高危交互隐患（工具窗口快捷键、工作区反序列化、跨流复制与流同步闭包）
+
+- **现状根因**：
+  1. `src/hooks/useToolWindowEnv.ts:209-219`：`isDefaultClose || isCustomClose` 导致解绑/改绑 `closePaneOrTab` 后 `Cmd/Ctrl+W` 仍强制关窗；且缺少 `isEditableTarget` 与 macOS `Option` / Windows `AltGraph` 守卫（若绑定 `Alt+<key>`，在 SQL/KV/Xlog 输入框打字会误关窗）；`useToolWindowEnv.ts:75` 将 `fontSize` 夹紧在 `10–20px`，与主窗口 `10–22px` 不一致。
+  2. `src/hooks/useWorkspacePersistence.ts:54-149`：`JSON.parse(raw) as PersistedState` 直接展开 `...pane` / `...rawSettings`，未校验基础字段类型或夹紧数值范围，持久化字段损坏（如 `query: null`）会导致首帧崩溃。
+  3. `src/components/LogViewport.tsx:535-565, 1291-1298`：`copySelectedRows` 等待异步 `getPaneSlice` 后仅检查 `mountedRef.current`，未校验 `cacheResetKey` / `streamKey`；点击折叠组行未更新/清空 `anchorTimestampMsRef` / `activeTimestampMsRef`。
+  4. `src/hooks/usePaneStreamSync.ts:268, 400-428, 446`：`runSync` 与流启动 `useEffect` 直接捕获 `t` 导致热切换语言后错误提示停留在旧语言；同步 effect deps 同时包含 `aliases` 与 `aliasesSyncedTick`，修改别名时额外触发一次过期查询。
+- **实施步骤**：
+  1. `useToolWindowEnv.ts`：
+     - 将 `fontSize` 夹紧上限改为 `22`（与 `SettingsModal` / `useGlobalShortcuts` / `configBackup` 一致）；
+     - 关闭判断改由 `resolvedKeymap.closePaneOrTab` 单一驱动（未自定义时默认已为 `Mod+W`，解绑为 `""` 时不再误关），并复用 `isEditableTarget` 与 `Option`/`AltGraph` 守卫逻辑。
+  2. `useWorkspacePersistence.ts`：
+     - 抽取 `sanitizePersistedPane` / `sanitizePersistedSettings` 纯函数（对字符串/布尔/数组字段做运行时类型校验，夹紧 `fontSize` `10..22`、`maxBufferMb` `1..256`、`recordBitRateMb` 合法区间）。
+  3. `LogViewport.tsx`：
+     - `copySelectedRows` 发起 `getPaneSlice` 前捕获 `startResetKey = cacheResetKey` 与 `startStreamKey = streamKey`，返回后比对最新 ref，若已切换则静默放弃写剪贴板；
+     - 点击折叠组行时同步更新 `anchorTimestampMsRef` / `activeTimestampMsRef`（取折叠首行时间戳或置 `null`）。
+  4. `usePaneStreamSync.ts`：
+     - 新增 `tRef` 并在流启动 `useEffect` 与 `runSync` 错误分支通过 `tRef.current` 读取最新文案；
+     - 同步 effect 依赖项移除 `aliases`，仅保留 `aliasesSyncedTick`。
+- **验收与单测**：
+  - 在 `useWorkspacePersistence` 对应测试中覆盖损坏字段（`query: null`、`fontSize: 999`）安全回退默认值；
+  - 验证工具窗口解绑 `closePaneOrTab` 后 `Cmd/Ctrl+W` 不再关窗，输入框内按 `Alt` 组合不误关窗。
+
+#### - [x] A2. 修复原生弹窗重入锁、z-index 倒挂、IME 守卫与 `QueryBar` 渲染退化
+
+- **现状根因**：
+  1. `LogcatPane.tsx:937-990, 1615-1627`、`App.tsx:1079-1091`、`useWorkspacePersistence.ts:346-435` 调用原生 `openDialog` / `saveDialog` 缺少重入锁与卸载守卫，双击可叠开多个系统文件弹窗。
+  2. `LogcatPane.tsx:1371-1373` 向 `React.memo(QueryBar)` 传递内联箭头函数 `onChangeQuery` / `onToggleCaseSensitive`，使 `QueryBar` 每次父组件刷新均重渲染。
+  3. `src/styles/storage.css:654` `.xlog-portal-dropdown` 的 `z-index: 2500` 高于 `.tw-drop-overlay`（`1300`）、`.tw-toast`（`1200`）与 `.modal-backdrop`（`1100`）；`src/styles/layout.css:152` `.workspace-root` 硬编码 `calc(100vh - 38px - 24px)`。
+  4. `AdbAppsSection.tsx:108-117` 硬编码 `Mod+F` 忽略自定义 `keymap.findInPane`；`StorageInspectorApp.tsx:1511, 2059`、`BookmarksDrawer.tsx:194`、`SplitView.tsx:117`、`LogViewport.tsx:862, 1299` 缺少 IME 拼词守卫。
+- **实施步骤**：
+  1. 在 `LogcatPane.tsx`、`App.tsx`、`useWorkspacePersistence.ts` 为所有原生文件选择器加上 `pickingDialogRef` 重入防抖与 `mountedRef` 卸载保护。
+  2. 在 `LogcatPane.tsx` 中用 `useCallback` 稳定 `handleChangeQuery` 与 `handleToggleCaseSensitive` 后传入 `QueryBar`。
+  3. 将 `.xlog-portal-dropdown` 的 `z-index` 降至 `950`（低于模态框 `1100`、Toast `1200` 与拖放遮罩 `1300`）；将 `.workspace-root` 高度改为 `flex: 1; min-height: 0;`。
+  4. `AdbAppsSection.tsx` 改用 `matchesShortcut(e, prefs.keymap.findInPane)`；为上述 5 处次级键盘回调补齐 `e.nativeEvent.isComposing || e.keyCode === 229` 守卫。
+- **验收**：`pnpm check` 通过；手动验证 Xlog 下拉打开时拖入文件遮罩位于顶层、双击导出不会叠开多个对话框。
+
+#### - [x] A3. 消除 Rust 异步热路径持锁 O(N) 扫描与 UI/异步线程同步磁盘 I/O
+
+- **现状根因**：
+  1. `src-tauri/src/session/pane.rs:408-455, 1016-1078, 1140-1156, 1388-1457`：增量路径在持 `StreamStore` + `PaneCache` 双锁时于 Tokio worker 执行 `build_marker_ticks`（每 200ms）、`count_pane_crashes` 与 `front_eviction_hits_expanded` 全量重建；`find_index_by_timestamp` 在非单调时间戳下亦持双锁做 O(N) 线性扫描。
+  2. `src-tauri/src/tray.rs:444-460`：`set_app_tray_mode` 为同步命令，在 UI 主线程执行磁盘读写。
+  3. `src-tauri/src/session/mod.rs:762-763`：`AppState::get_adb_info` 在每次 ADB 调用的异步热路径上同步执行 `cached.path.is_file()`。
+  4. `src-tauri/src/session/device_explorer.rs:1419`：`direct_adb_pull` 在 `async fn` 中同步调用 `Path::is_dir()`。
+  5. `src-tauri/src/session/media.rs:568-604`：`RunEvent::Exit` 阶段若 `CACHED_DIR` 尚未初始化，3 个 `cleanup_*_temp_dir_on_exit()` 会在主线程触发同步创建/删除探测文件。
+- **实施步骤**：
+  1. `pane.rs`：
+     - `sync_pane_query` 在大缓冲（`scan_len >= HEAVY_SCAN_THRESHOLD`）且涉及 `markers` 过期刷新、大批量淘汰或展开组命中淘汰时，同样走 `EvalStoreSnapshot` 脱锁 + `run_cpu_bound`；
+     - `find_index_by_timestamp` 对大缓冲场景（`display_slots.len() >= HEAVY_SCAN_THRESHOLD`）先短锁快照必要 `(entry_id, timestamp)` 或 `EvalStoreSnapshot` 后放锁用 `run_cpu_bound` 执行查找，不长时间阻塞 `StreamStore`。
+  2. `tray.rs`：将 `set_app_tray_mode` 改为 `pub async fn`，先更新内存原子态，再通过 `tokio::task::spawn_blocking` 异步落盘 `save_persisted_tray_config`。
+  3. `session/mod.rs`：`AppState::get_adb_info` 命中缓存直接返回 `Some(cached)`（不再每帧同步 `stat`），若实际 spawn 报 `ErrorKind::NotFound` 时触发 `invalidate_adb_cache()` 自动重探。
+  4. `device_explorer.rs`：`direct_adb_pull` 改用 `tokio::fs::metadata(target_str).await.is_ok_and(|m| m.is_dir())`。
+  5. `media.rs`：新增 `pub(super) fn cached_ascii_pull_temp_dir_if_initialized() -> Option<&'static PathBuf>`（仅调用 `CACHED_DIR.get()`），`storage_inspector.rs`、`bugreport.rs`、`device_explorer.rs` 的退出清理函数改调此接口，未初始化过则直接跳过。
+- **验收**：`cargo test` 与 `cargo clippy --all-targets -- -D warnings` 0 警告；确认 `pane_tests.rs` 全部通过。
+
+#### - [x] A4. 离线导入总内存配额、并发竞态与跨平台小隐患清零
+
+- **现状根因**：
+  1. `src-tauri/src/session/io.rs:147-169`：离线文件可无限叠加导入，每路最高 512 MiB，无累计内存或流数上限。
+  2. `src-tauri/src/session/io.rs:269-281`：`remove_offline_device` 放锁后按 `pane_id` 删除缓存，未二次校验 `stream_key == serial`。
+  3. `src-tauri/src/session/bugreport.rs:124`：`move_temp_bugreport` 跨卷临时名缺少 `super::next_temp_seq()`。
+  4. `src-tauri/src/retrace.rs:473-485`：`index_mapping_file` 先 `metadata` 后 `File::open` 存在 TOCTOU。
+  5. `src-tauri/src/adb.rs:103-112`：Unix 无 `HOME` 回退 `/tmp` 目录时未检查符号链接与属主 UID。
+  6. `src-tauri/src/xlog.rs:38-44`：`XlogJobRegistry::register` 覆盖同 `job_id` 时未取消旧任务 token。
+  7. `src-tauri/src/splash.rs:329-358`：Windows `splash` 窗口被用户手动关闭（Alt+F4）时未重置 `state.active`。
+  8. `src-tauri/src/session/scrcpy.rs:254-269`：`probe_scrcpy_version` 漏调 `crate::restore_host_xdg_env(&mut cmd)`。
+  9. `scripts/package-windows.ps1:69`：`$PortableStage` 未使用 `try { ... } finally { ... }` 保证异常清理。
+- **实施步骤**：
+  1. `session/io.rs`：新增离线流总额上限（例如 `MAX_OFFLINE_STREAMS = 8`、`MAX_TOTAL_OFFLINE_BYTES = 1024 * 1024 * 1024`），导入前统计现存 `offline://` 内存总量，超限时返回清晰错误提示引导关闭旧离线文件；`remove_offline_device` 改为先短锁每个候选 `PaneCache` 将 `stream_key == serial` 的置空/重置并回收，仅移除确认仍绑定该离线流的缓存，杜绝误删已切到实时流的新缓存。
+  2. `bugreport.rs`：临时文件命名为 `format!("zip.part.{}.{}", std::process::id(), super::next_temp_seq())`。
+  3. `retrace.rs`：改为先 `File::open(path)` 再检查 `file.metadata()`（`is_file()` 与大小上限）。
+  4. `adb.rs`（Unix）：校验 `/tmp` 回退目录非 symlink 且 `metadata.uid() == current_uid`（否则追加随机/PID 隔离目录或拒绝复用他人目录）。
+  5. `xlog.rs`：`register` 替换旧 entry 时对旧 `AtomicBool` 执行 `store(true, Ordering::SeqCst)`。
+  6. `splash.rs`（Windows）：为 `"splash"` 窗口绑定 `on_window_event`，在 `WindowEvent::Destroyed` 时将 `state.active.store(false, Ordering::SeqCst)`。
+  7. `scrcpy.rs`：`probe_scrcpy_version` 补齐 `crate::restore_host_xdg_env(&mut cmd)`；`package-windows.ps1` 用 `try/finally` 包裹压缩与 `$PortableStage` 清理。
+- **验收**：为 `io.rs` 配额上限与 `xlog.rs` 同 ID 覆盖取消补充 Rust 单测，通过 `pnpm check`。
+
+#### - [x] A5. 代码规范、注释文档与构建配置对齐
+
+- **实施步骤**：
+  1. 前端 4 个文件补齐规范中文 `/** @file ... */` 头注释：`src/components/LogcatPane.tsx`、`src/components/LogViewport.tsx`、`src/components/CrashSummaryDrawer.tsx`、`src/styles/intellij-new-ui.css`。
+  2. Rust 4 处补齐/修正 `///` 文档注释：`session/storage_inspector.rs`（`storage_open_sqlite`）、`retrace.rs`（`index_mapping_file`）、`session/device.rs`（`clear_stream_buffer`、`apply_max_buffer_to_store`）。
+  3. 在 `package.json` `devDependencies` 添加 `@types/node`，移除 `vite.config.ts:6-13` 的 4 处 `@ts-expect-error`。
+  4. 更新 `AGENTS.md` 与 `src/api/tauri.ts` 顶部注释中的命令与事件数量（准确反映最新计数）。
+- **验收**：`pnpm check` 0 错误 0 警告。
+
+---
+
+### 批次二（P1 · 降耦合、消重复与性能结构升级）
+
+#### - [ ] A6. 后端独立工具窗口表驱动注册、公共工具归位与 `device_explorer.rs` 去重
+
+- **实施步骤**：
+  1. **工具窗口表驱动化**（`src-tauri/src/lib.rs`、`session/mod.rs`）：抽取统一的 `TOOL_WINDOW_LABELS: &[&str]` 常量与通用 `ToolWindowSpec`（label、title、尺寸、URL query、对应槽位），消除 `lib.rs:756` 硬编码数组与 `open_tool_window_impl` 中的重复分支。
+  2. **通用 OS 工具归位**：将 `reveal_in_file_manager` 从 `src-tauri/src/xlog.rs` 移入 `src-tauri/src/session/tools.rs`（更新 `lib.rs` `generate_handler!` 引用）；抽取公共 `spawn_linux_xdg_open`（复用于 `open_external_url` 与 `reveal_in_file_manager`）与公共 `strip_windows_verbatim_prefix`（复用于 `adb.rs` 与 `normalize_reveal_path`）。
+  3. **消除 `device_explorer.rs` 与 `io.rs` 重复代码**：将 `adb_fs_push` 与 `push_bytes_to_device_file_internal` 合并至共享流式 `run-as` / Root 回退上传助手（消除 ~100 行重复）；`session/io.rs:50-63` 改调 `PauseSnapshot::get_arc_by_id` 与 `StreamStore::get_arc_by_id`。
+- **验收**：`cargo test` 与 `cargo clippy --all-targets -- -D warnings` 全绿，行为 100% 兼容。
+
+#### - [ ] A7. 后端 IPC 错误码标准化与前后端多语言翻译闭环
+
+- **实施步骤**：
+  1. 梳理后端所有面向用户的中文报错与前缀码（`media.rs`、`storage.rs`、`clipboard.rs`、`device_explorer.rs`、`retrace.rs`、`session/io.rs`），统一约定可机读错误码前缀（如 `ERR_CODE:<CODE>|<detail>` 或结构化序列化错误），移除后端硬编码中文。
+  2. 前端新增 `src/utils/errorMessages.ts` 将已知错误码映射到 `src/i18n.ts`（`en` / `zh` 同步），未知错误原样降级展示；为 `errorMessages.ts` 补充单测并确保 `src/i18n.test.ts` 通过。
+- **验收**：英文模式下所有后端错误提示均以英文呈现，无中文泄漏；`pnpm check` 全绿。
+
+#### - [ ] A8. 前端高频状态解耦（消除 9Hz 根重渲染）、强类型事件总线与 `api/tauri.ts` 分域
+
+- **实施步骤**：
+  1. **高频状态外置**：新建 `src/stores/paneRuntimeStore.ts`（基于 React 19 `useSyncExternalStore`），承载 `paneStats`、`paneSelections`、`paneRecordings`、`paneStreamIssues`。`LogcatPane` 直接向 Store 写入，仅底部状态栏独立订阅展示，彻底消除实时流 110ms 周期触发 `App.tsx` 全树重渲染。
+  2. **透传 `resolvedKeymap`**：`App.tsx` 计算一次 `resolvedKeymap` 并传入 `LogcatPane`，消除每个窗格重复执行 `resolveKeymap(settings.keymap)`。
+  3. **强类型应用事件总线**：新建 `src/utils/appEvents.ts`，为 `logcat-focus-find`、`logcat-focus-query`、`logcat-clear-pane`、`logcat-stream-restarted`、`logcat-adb-restarted`、`logcat-stream-cleared` 定义强类型 `emitAppEvent` / `onAppEvent` 载荷契约。
+  4. **`src/api/tauri.ts` 按域拆分子文件 + 统一 `storageKeys.ts`**：将 `src/api/tauri.ts` 拆分为 `src/api/{device,pane,storage,adbTools,xlog,window}.ts`，由 `src/api/tauri.ts` 统一 barrel 重导出（业务层仍只从 `src/api/tauri` 导入，保持单一 IPC 契约与零顶层副作用）；所有 `logcat_studio_*` 键名收敛至 `src/utils/storageKeys.ts`。
+- **验收**：`pnpm check` 全绿；确认非 `src/api/*` 模块零导入 `@tauri-apps/api/(core|event)`。
+
+#### - [ ] A9. 拆解 `StorageInspectorApp.tsx`、沉淀跨窗口通用 Hooks 与理顺副窗口 CSS 分层
+
+- **实施步骤**：
+  1. **拆解 `StorageInspectorApp.tsx`（2,656 行）**：
+     - 抽出纯逻辑 `src/utils/storageHelpers.ts`（`validateKvValue`、`buildCsv`、`buildJsonRows`、`inferPackageFromDevicePath`、`computeResultJsonSlices`）并补齐 `storageHelpers.test.ts`；
+     - 按职责拆出 `StorageSidebar.tsx`、`SqliteViewer.tsx`、`KvEditor.tsx`，主壳 `StorageInspectorApp.tsx` 收敛至编排层（目标 < 700 行）。
+  2. **沉淀跨窗口复用 Hooks**：
+     - `src/hooks/useToolWindowDevices.ts`（设备列表拉取 + `onDevicesChanged` + 在线回退，供 `AdbToolsApp` / `StorageInspectorApp` 复用）；
+     - `src/hooks/useSingleFlightLaunch.ts`（单飞冷启动 `takePending*` + 热事件防竞态，供 3 个工具窗口复用）；
+     - `src/hooks/useTauriFileDrop.ts`（统一 Tauri 原生文件拖拽监听）；
+     - `src/hooks/useAnchoredPopup.ts`（统一 Portal 锚点定位、视口夹紧、外点关闭与方向键导航，优先替换 `XlogDecodeApp` / `AdbExplorerSection` 重复实现）。
+  3. **理顺副窗口 CSS 分层**：将 `src/styles/storage.css` 中通用的 `.tw-*` 外壳样式抽离至 `src/styles/tool-window.css`，并从 `intellij-new-ui.css` 按层引入，明确 `modals.css` 与 `storage.css` 归属。
+- **验收**：`pnpm check` 全绿，三大工具窗口（存储检查器 / ADB 工具箱 / Xlog 解密）冷启、拖拽、编辑与暗/亮主题视觉无回归。
+
+---
+
+### 批次三（P2 · 安全纵深、领域拆分与核心测试补齐）
+
+#### - [ ] A10. Xlog secp256k1 私钥退出 `localStorage` 明文，迁入受保护后端凭据存储
+
+- **现状根因**：`src/utils/xlogProfiles.ts:75-88` 将 64 位十六进制私钥明文写入 WebView `localStorage`，与 Rust 侧 `Zeroizing` 安全等级不对等。
+- **实施步骤**：
+  1. 在 Rust 侧新增受保护 Xlog Profile 私钥读写命令（优先使用 OS 钥匙串或应用私有目录 `0600` 加密存储，读取后内存中严格 `Zeroizing`，仅返回脱敏摘要/是否存在标记给前端，解密时按 `profileId` 由后端直接取钥不回传明文给前端）。
+  2. 在 `src/utils/xlogProfiles.ts` 与 `XlogDecodeApp.tsx` 实现平滑无感迁移：首次检测到 `localStorage` 旧格式含明文 `privateKey` 时，自动调用后端落盘安全存储并立即擦除 `localStorage` 中的明文私钥字段。
+- **验收**：迁移后 `localStorage` 中不再出现 64 位十六进制私钥；现有 Xlog 解密工作流无感可用；新增迁移与脱敏逻辑单测。
+
+#### - [ ] A11. 后端 `AppState` 领域 Service 拆分与 `evaluate_pane_with_source` 瘦身
+
+- **实施步骤**：
+  1. 将 `session/mod.rs` 中的 29 字段 `AppState` 拆分为 4 个聚焦的 Tauri `.manage()` 状态：`AdbService`、`LogStreamService`、`DeviceToolsState`、`StorageInspectorState`（同步更新 `docs/agent/rust-invariants.md` 锁序文档）。
+  2. 将 `session/pane.rs` 中 ~680 行的 `evaluate_pane_with_source` 拆分为 4 个清晰的私有阶段函数（快照与重建判定 → 匹配与折叠槽位维护 → 统计与滚动条标记维护 → 尾部载荷构建），降低单函数圈复杂度。
+- **验收**：`cargo test`、`cargo clippy --all-targets -- -D warnings` 及全部前端联调无回归。
+
+#### - [ ] A12. 核心状态机与编排层自动化回归测试补齐
+
+- **实施步骤**：
+  1. 前端补齐核心逻辑单测（不写纯 UI 展示测试）：
+     - `src/hooks/usePaneStreamSync.test.ts`（或纯状态转移 helper 测试：单飞合并、清屏水位线、暂停快照、重启防乱序）；
+     - `src/hooks/usePaneSearch.test.ts`（满缓冲淘汰偏移、锚点维持与过期在途响应丢弃）；
+     - `src/hooks/useWorkspacePersistence.test.ts`（v1→v3 迁移、损坏 JSON/字段防卫与孤儿窗格清理）；
+     - `src/hooks/useToolWindowEnv.test.ts`（快捷键解绑、AltGr/输入框守卫、字号夹紧）。
+  2. 后端补齐核心单测：
+     - `session/io.rs`：离线总配额拒收与 `remove_offline_device` 并发安全；
+     - `session/storage_inspector.rs`：SQLite 中断超时与 KV 两阶段写回校验；
+     - `lib.rs`：工具窗口单飞启动与待消费载荷竞态。
+- **验收**：`pnpm check` 全部通过且无 flaky 用例。
+
+---
+
 ## v0.7.0 代码审查与用户体验整改方案（AI 零误差执行规范）
 
 > 本文档为全量代码审查（`src-tauri/` 全部 31 个模块、`scripts/` 全部 5 个脚本、`src/` 全部前端模块与样式）后经**逐符号源码核验**整理的**可执行工程规格说明书**，按三个批次共 **17 项任务（R1–R17）** 拆解。每项均标注精确文件路径、符号名、行号锚点、并发/跨层约束、确定性实现方案与验收标准，供后续迭代由开发者或 AI 严格按条零误差落地。

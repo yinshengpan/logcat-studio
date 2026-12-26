@@ -352,11 +352,21 @@ pub fn attach_main_window_splash(window: &tauri::WebviewWindow, state: &StartupS
         builder = builder.data_directory(data_dir);
     }
 
-    if builder.build().is_ok() {
+    if let Ok(splash_win) = builder.build() {
         state.active.store(true, Ordering::SeqCst);
         if let Ok(mut guard) = state.shown_at.lock() {
             *guard = Some(Instant::now());
         }
+        // 监听手动关闭/销毁（如用户按 Alt+F4），及时清除 active 标记防止阻断主窗口显窗
+        let app_for_destroy = window.app_handle().clone();
+        splash_win.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                app_for_destroy
+                    .state::<StartupSplashState>()
+                    .active
+                    .store(false, Ordering::SeqCst);
+            }
+        });
     }
 }
 

@@ -631,14 +631,13 @@ async fn check_remote_file_size_limit(
     Ok(())
 }
 
-/// 返回当前进程专属的 Device Explorer 临时拉取目录，防止多实例退出互删与公共目录竞态。
-fn explorer_temp_root() -> PathBuf {
-    super::select_ascii_pull_temp_dir().join(format!("logcat-studio-explorer-{}", std::process::id()))
-}
-
 /// 应用退出时清理当前进程专属的 Device Explorer 临时拉取目录 `<temp>/logcat-studio-explorer-<pid>/`。
+/// 仅在进程运行期实际探测过 ASCII 临时目录时清理，避免退出主线程触发磁盘写探测。
 pub fn cleanup_explorer_temp_dir_on_exit() {
-    let dir = explorer_temp_root();
+    let Some(base) = super::cached_ascii_pull_temp_dir_if_initialized() else {
+        return;
+    };
+    let dir = base.join(format!("logcat-studio-explorer-{}", std::process::id()));
     if dir.exists() {
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1354,7 +1353,9 @@ async fn direct_adb_pull(
         .await;
     }
     // 必须在首次 `adb pull` 前记录目标目录是否已存在，避免失败创建的空目录误改变兜底落盘层级
-    let dst_existed_as_dir = Path::new(target_str).is_dir();
+    let dst_existed_as_dir = tokio::fs::metadata(target_str)
+        .await
+        .is_ok_and(|m| m.is_dir());
     match run_adb_capture_timeout(
         adb,
         &["-s", serial, "pull", norm_remote, target_str],
