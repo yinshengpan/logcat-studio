@@ -55,7 +55,7 @@
 - **零配置内置 ADB 与设备工具**：优先复用本机 SDK 并回退随包精简 `platform-tools`（共享 `:5037`），支持 Wi-Fi 配对/mDNS、右侧停靠式设备文件浏览器、独立 ADB 工具箱与 `scrcpy` 自动探测。
 - **多窗格分屏与时间轴分析**：支持横向/纵向递归分屏与防循环时间轴同步、`+Δt` 耗时差列、书签备注与 Markdown 时间线导出，以及智能 `{JSON}` 预览与 `ChunkedDebugTree` 自动拼装。
 - **崩溃 / ANR 去重与 R8 Retrace**：自动汇总并去重 Java Crash、Native Crash（tombstone / Scudo / ART Abort）与重复 ANR；流式索引最高支持 `2 GiB` `mapping.txt`，点击蓝色栈帧跳转外部编辑器。
-- **纯 Rust Mars Xlog 解密**：独立窗口原生实现 `secp256k1` ECDH + 16 轮 TEA 与 `zlib` / `zstd` 解压，支持批量目录解密、损坏块滑窗恢复，私钥档案仅存本机。
+- **纯 Rust Mars Xlog 解密**：独立窗口原生实现 `secp256k1` ECDH（会话密钥缓存）+ 16 轮 TEA 与 `zlib` / `zstd` 解压，采用流式 `BufWriter` 原子输出、支持批量目录解密、损坏块与崩溃尾块挽救，私钥档案仅存本机。
 - **应用存储检查器**：独立窗口提供 SQLite 只读快照检视（自动重放 `-wal`、12s 超时只读 SQL、CSV/JSON 导出），并支持 SharedPreferences XML 与 Jetpack DataStore（`.preferences_pb`）强停事务编辑。
 - **剪贴板桥、媒体录制与诊断包**：内嵌免 APK 的 `app_process` 双向剪贴板同步、一键截屏与加固版 MP4 录屏、拖拽打开 `.logcat` / `.xlog` / `.apk` / `.db` / `.xml` / `.preferences_pb` 与脱敏诊断信息包导出。
 
@@ -66,7 +66,7 @@
 
 - **冷启动与托盘**：macOS 原生 AppKit `600×375` 深色插画启动卡 + 透明预热主窗口 `0.22s` 交叉淡入；Windows 独立无边框零脚本 `splash.html` 窗口；Linux 主窗口平滑淡出遮罩。可选 macOS 顶部菜单栏隐藏 Dock / Windows 系统托盘模式（左键显隐、右键菜单，本地持久化消除启动闪现）。
 - **查询替换与视图交互**：点击包名别名芯片或前台应用按钮自动互斥替换旧正向 `package:` 条件；标签页支持中键关闭、双击空白新建（Windows/Linux；macOS 保留原生双击缩放）、拖拽排序与 `Cmd/Ctrl+Shift+T` 撤销关闭；视图内查找（`Cmd/Ctrl+F`）支持一键转为筛选条件且保留正则转义；软清屏顶部展示恢复历史横幅，大型离线文件超限展示截断提示；自动插入不受级别过滤隐藏的 `▶ PROCESS STARTED` / `■ PROCESS ENDED` 分隔行，向上翻阅出现悬浮「回到底部 / N 条新日志」药丸。
-- **设备文件浏览器与 ADB 工具箱**：右侧停靠式浏览器支持拖拽调宽、收起保留树状态、常用路径快捷跳转、修改时间与大小列（悬停看权限）、多用户 `run-as` 沙盒探测及右键直接打开 `.log`/`.xlog`；独立 ADB 工具箱按 Tab 懒加载并在切回时自动刷新顶层 Activity，含应用管理（虚拟滚动列表与可视区批量解析应用名、拖入 `.apk` 安装含 `-t` testOnly 选项、`可调试`/安装来源标识、卸载保留数据 `-k`、清数据并重启及批量权限变更计数回显）、调试开关（含深色模式、字体缩放与本机局域网 IP 代理快捷端口填充）、DeepLink 与中文/Emoji/多行文本推送、快捷物理按键（`Back`/`Home`/`Recents`/`Power`/`Vol+`/`Vol-`）、`adb reverse` 端口转发及后台 **Bugreport** `.zip` 采集（实时进度与取消）；内置使用指南弹窗底栏同时提供官方网站（`logcat.pc.ci`）直达入口。
+- **设备文件浏览器与 ADB 工具箱**：右侧停靠式浏览器支持拖拽调宽、隐藏态按需探测 ADB、收起保留树状态、虚拟化 TreeTable 渲染、常用路径快捷跳转、路径栏编辑直跳（`Cmd/Ctrl+L`）、行内重命名（`F2`）、修改时间与大小列（悬停看权限）、多用户 `run-as` 沙盒探测及右键直接打开 `.log`/`.xlog`；独立 ADB 工具箱按 Tab 懒加载并在切回时自动刷新顶层 Activity，含应用管理（虚拟滚动列表与可视区批量解析应用名、拖入 `.apk` 安装含 `-t` testOnly 选项、`可调试`/安装来源标识、卸载保留数据 `-k`、清数据并重启及批量权限变更计数回显）、调试开关（含深色模式、字体缩放与本机局域网 IP 代理快捷端口填充）、DeepLink 与中文/Emoji/多行文本推送、快捷物理按键（`Back`/`Home`/`Recents`/`Power`/`Vol+`/`Vol-`）、`adb reverse` 端口转发及后台 **Bugreport** `.zip` 采集（实时进度与取消）；内置使用指南弹窗底栏同时提供官方网站（`logcat.pc.ci`）直达入口。
 - **应用存储安全边界**：SQLite 使用 `rusqlite` bundled，只读 SQL 支持 `Cmd/Ctrl+Enter` 与 PRAGMA 白名单，导出 UTF-8 BOM CSV/JSON；XML 与 `.preferences_pb` 写入前强停应用防内存覆写，保存后可选自动重启，未保存草稿切换/刷新/关窗前二次确认；`EncryptedSharedPreferences`、`bytes` 字段与自定义 Proto `.pb` 保持只读并支持通用 Proto Wire 解码。
 - **双向剪贴板与 `scrcpy`**：剪贴板 DEX 桥兼容 Android 6~17 与三端桌面（小米/OPPO 遇拦截可在开发者选项开启「USB 调试（安全设置）」）；`scrcpy` 自动扫描 `PATH` 与 Homebrew / Scoop / WinGet / Chocolatey（Windows 优先真实目录而非 shims），复用当前 `adb` 并默认开启剪贴板同步，支持多设备并发与防重、随主应用退出关闭、模拟器跳过 UHID 及定向降级重试（`--no-audio`、`-m 1920`、关闭 UHID）。
 - **配置备份、轻量更新与脱敏诊断**：配置导入/导出自动剥离 ADB / 源码目录 / Mapping 等本机路径及外部编辑器命令模板；启动时或手动检查 GitHub 最新 Release（仅提示跳转，不自动下载安装）；**设置 → 媒体与备份** 可导出脱敏 JSON 诊断包（绝不读取凭据、私钥或 Vault 文件）。
