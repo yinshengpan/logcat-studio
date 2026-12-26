@@ -106,11 +106,14 @@ export const AdbToolsApp: React.FC = () => {
   useEffect(() => {
     let disposed = false;
     let unlistenFn: (() => void) | null = null;
+    // 记录监听挂载后已收到实时事件的设备，避免快照晚到时覆盖终态或写入僵尸时间戳
+    const seenEventSerials = new Set<string>();
 
     const setup = async () => {
       try {
         const unlisten = await onBugreportProgress((ev) => {
           if (disposed) return;
+          seenEventSerials.add(ev.serial);
           setBugreportJobs((prev) => ({ ...prev, [ev.serial]: ev }));
           if (ev.status === "running") {
             setBugreportStartedAt((prev) =>
@@ -161,16 +164,18 @@ export const AdbToolsApp: React.FC = () => {
       try {
         const list = await adbGetActiveBugreports();
         if (disposed || list.length === 0) return;
+        const fresh = list.filter((ev) => !seenEventSerials.has(ev.serial));
+        if (fresh.length === 0) return;
         setBugreportJobs((prev) => {
           const next = { ...prev };
-          for (const ev of list) {
+          for (const ev of fresh) {
             if (!next[ev.serial]) next[ev.serial] = ev;
           }
           return next;
         });
         setBugreportStartedAt((prev) => {
           const next = { ...prev };
-          for (const ev of list) {
+          for (const ev of fresh) {
             if (!next[ev.serial]) next[ev.serial] = ev.startedAtMs ?? Date.now();
           }
           return next;

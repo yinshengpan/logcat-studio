@@ -121,7 +121,9 @@ fn build_batch_permission_script(verb: &str, pkg: &str, perms: &[String]) -> Str
     }
     let body = perms
         .iter()
-        .map(|perm| format!("pm {verb} {pkg} {perm} >/dev/null 2>&1 && echo {PERM_OK_MARKER}"))
+        .map(|perm| {
+            format!("pm {verb} --user 0 {pkg} {perm} >/dev/null 2>&1 && echo {PERM_OK_MARKER}")
+        })
         .collect::<Vec<_>>()
         .join("; ");
     format!("{body}; true")
@@ -242,7 +244,7 @@ mod tests {
         let script = build_batch_permission_script("grant", "com.demo.app", &perms);
         assert_eq!(
             script,
-            "pm grant com.demo.app android.permission.CAMERA >/dev/null 2>&1 && echo __PERM_OK__; pm grant com.demo.app android.permission.RECORD_AUDIO >/dev/null 2>&1 && echo __PERM_OK__; true"
+            "pm grant --user 0 com.demo.app android.permission.CAMERA >/dev/null 2>&1 && echo __PERM_OK__; pm grant --user 0 com.demo.app android.permission.RECORD_AUDIO >/dev/null 2>&1 && echo __PERM_OK__; true"
         );
         assert_eq!(
             build_batch_permission_script("grant", "com.demo.app", &[]),

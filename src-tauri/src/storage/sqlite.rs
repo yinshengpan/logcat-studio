@@ -38,16 +38,35 @@ pub fn quote_sqlite_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// 判断字符串是否为 Windows 绝对路径（盘符 `C:\` / `C:/` 或 UNC `\\`）。
+fn is_windows_abs_str(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    raw.starts_with(r"\\")
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/'))
+}
+
 /// 构造带 `?immutable=1` 的 SQLite `file:` URI（用于直接只读打开用户本地原库，防止 WAL 模式下生成 `-shm`）。
-/// 兼容 Windows `\\?\` 逐字前缀与路径中的 `%` / `?` / `#` 保留字符。
-fn build_immutable_sqlite_uri(path: &Path) -> Option<String> {
+/// 兼容 Windows `\\?\` / `\\?\UNC\` / `\\server\share` 路径、相对路径规范化以及 `%` / `?` / `#` 保留字符。
+pub(super) fn build_immutable_sqlite_uri(path: &Path) -> Option<String> {
     let raw = path.to_str()?;
-    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_string()
+    let owned_abs;
+    let effective = if is_windows_abs_str(raw) || raw.starts_with('/') {
+        raw
     } else {
-        raw.to_string()
+        owned_abs = std::env::current_dir().ok()?.join(path);
+        owned_abs.to_str()?
+    };
+    let (is_unc, stripped) = if let Some(rest) = effective.strip_prefix(r"\\?\UNC\") {
+        (true, rest)
+    } else if let Some(rest) = effective.strip_prefix(r"\\?\") {
+        (false, rest)
+    } else if let Some(rest) = effective.strip_prefix(r"\\") {
+        (true, rest)
+    } else {
+        (false, effective)
     };
     let slashed = stripped.replace('\\', "/");
     let mut encoded = String::with_capacity(slashed.len() + 24);
@@ -59,12 +78,16 @@ fn build_immutable_sqlite_uri(path: &Path) -> Option<String> {
             _ => encoded.push(ch),
         }
     }
-    let normalized = if encoded.starts_with('/') {
-        encoded
+    if is_unc {
+        Some(format!("file://{encoded}?immutable=1"))
     } else {
-        format!("/{encoded}")
-    };
-    Some(format!("file://{normalized}?immutable=1"))
+        let normalized = if encoded.starts_with('/') {
+            encoded
+        } else {
+            format!("/{encoded}")
+        };
+        Some(format!("file://{normalized}?immutable=1"))
+    }
 }
 
 /// 打开只读 SQLite 连接：

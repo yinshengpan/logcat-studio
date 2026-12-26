@@ -106,8 +106,18 @@ fn detects_binary_trims_utf8_and_quotes_run_as_write_cmd() {
     let rename_cmd = build_rename_cmd("/sdcard/a b.txt", "/sdcard/c'd.txt");
     assert_eq!(
         rename_cmd,
-        "[ ! -e '/sdcard/c'\\''d.txt' ] && mv -- '/sdcard/a b.txt' '/sdcard/c'\\''d.txt'"
+        "[ ! -e '/sdcard/c'\\''d.txt' ] && [ ! -L '/sdcard/c'\\''d.txt' ] && mv -- '/sdcard/a b.txt' '/sdcard/c'\\''d.txt'"
     );
+    let case_rename_cmd = build_rename_cmd("/sdcard/Readme.md", "/sdcard/readme.md");
+    assert!(case_rename_cmd.contains(" -ef "));
+    assert!(case_rename_cmd.contains("[ ! -L "));
+    let run_as_rename = build_run_as_rename_cmd(
+        &target,
+        "/data/user/10/com.demo.app/files/a.txt",
+        "/data/user/10/com.demo.app/files/b.txt",
+    );
+    assert!(run_as_rename.starts_with("run-as --user 10 com.demo.app sh -c '"));
+    assert!(run_as_rename.contains("mv -- "));
 
     // 截断的 3 字节中文 UTF-8 结尾应被安全修剪
     let mut s = "你好世界".as_bytes().to_vec();

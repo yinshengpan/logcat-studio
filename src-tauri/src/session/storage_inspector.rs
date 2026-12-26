@@ -1220,6 +1220,42 @@ fn merge_kv_entries(base: &[KvEntry], draft: &[KvEntry], current: &[KvEntry]) ->
     merged
 }
 
+/// 校验当前文件内容是否允许编辑，执行三方合并（保留设备端并发修改的新键）并序列化回目标字节格式。
+fn merge_and_serialize_kv(
+    format: StorageKind,
+    current_bytes: &[u8],
+    display_name: &str,
+    base_entries: Option<&[KvEntry]>,
+    entries: Vec<KvEntry>,
+) -> Result<Vec<u8>, String> {
+    match format {
+        StorageKind::SharedPrefs => {
+            let existing = parse_shared_prefs_xml(current_bytes)?;
+            if is_encrypted_shared_prefs(&existing) {
+                return Err("EncryptedSharedPreferences cannot be edited".to_string());
+            }
+            let effective = match base_entries {
+                Some(base) => merge_kv_entries(base, &entries, &existing),
+                None => entries,
+            };
+            serialize_shared_prefs_xml(&effective)
+        }
+        StorageKind::Datastore => {
+            let (schema, existing) = parse_datastore_bytes(current_bytes, display_name)?;
+            if schema != "preferences_datastore" {
+                return Err("Custom Proto DataStore (.pb) is read-only".to_string());
+            }
+            let effective = match base_entries {
+                Some(base) => merge_kv_entries(base, &entries, &existing),
+                None => entries,
+            };
+            let preserved = extract_datastore_raw_bytes(current_bytes);
+            serialize_preferences_datastore(&effective, &preserved)
+        }
+        StorageKind::Sqlite => Err("SQLite databases are read-only".to_string()),
+    }
+}
+
 /// 将编辑后的 `SharedPreferences` XML 或 `Preferences DataStore`（`.preferences_pb`）原子写回目标文件。
 /// 设备端沙盒文件会先预校验加密锁定与用户输入，再执行 `am force-stop <pkg>` 并重新拉取最终状态做 diff 合并后写回，
 /// 写入 `SharedPreferences` 后强制清理 `.bak` 防止重启回滚。
@@ -1325,31 +1361,14 @@ pub async fn storage_write_kv_file(
             .await?;
 
             let dname_for_ser = display_name.clone();
-            let serialized = tokio::task::spawn_blocking(move || match format {
-                StorageKind::SharedPrefs => {
-                    let existing = parse_shared_prefs_xml(&current_bytes)?;
-                    if is_encrypted_shared_prefs(&existing) {
-                        return Err("EncryptedSharedPreferences cannot be edited".to_string());
-                    }
-                    let effective = match base_entries.as_deref() {
-                        Some(base) => merge_kv_entries(base, &entries, &existing),
-                        None => entries,
-                    };
-                    serialize_shared_prefs_xml(&effective)
-                }
-                StorageKind::Datastore => {
-                    let (schema, existing) = parse_datastore_bytes(&current_bytes, &dname_for_ser)?;
-                    if schema != "preferences_datastore" {
-                        return Err("Custom Proto DataStore (.pb) is read-only".to_string());
-                    }
-                    let effective = match base_entries.as_deref() {
-                        Some(base) => merge_kv_entries(base, &entries, &existing),
-                        None => entries,
-                    };
-                    let preserved = extract_datastore_raw_bytes(&current_bytes);
-                    serialize_preferences_datastore(&effective, &preserved)
-                }
-                StorageKind::Sqlite => Err("SQLite databases are read-only".to_string()),
+            let serialized = tokio::task::spawn_blocking(move || {
+                merge_and_serialize_kv(
+                    format,
+                    &current_bytes,
+                    &dname_for_ser,
+                    base_entries.as_deref(),
+                    entries,
+                )
             })
             .await
             .map_err(|e| format!("KV serialize task failed: {e}"))??;
@@ -1443,39 +1462,13 @@ pub async fn storage_write_kv_file(
                             MAX_KV_FILE_BYTES,
                             "File exceeds 8 MiB limit",
                         )?;
-                        let serialized = match format {
-                            StorageKind::SharedPrefs => {
-                                let existing = parse_shared_prefs_xml(&current_bytes)?;
-                                if is_encrypted_shared_prefs(&existing) {
-                                    return Err(
-                                        "EncryptedSharedPreferences cannot be edited".to_string()
-                                    );
-                                }
-                                let effective = match base_entries.as_deref() {
-                                    Some(base) => merge_kv_entries(base, &entries, &existing),
-                                    None => entries,
-                                };
-                                serialize_shared_prefs_xml(&effective)?
-                            }
-                            StorageKind::Datastore => {
-                                let (schema, existing) =
-                                    parse_datastore_bytes(&current_bytes, &dname_ser)?;
-                                if schema != "preferences_datastore" {
-                                    return Err(
-                                        "Custom Proto DataStore (.pb) is read-only".to_string()
-                                    );
-                                }
-                                let effective = match base_entries.as_deref() {
-                                    Some(base) => merge_kv_entries(base, &entries, &existing),
-                                    None => entries,
-                                };
-                                let preserved = extract_datastore_raw_bytes(&current_bytes);
-                                serialize_preferences_datastore(&effective, &preserved)?
-                            }
-                            StorageKind::Sqlite => {
-                                return Err("SQLite databases are read-only".to_string());
-                            }
-                        };
+                        let serialized = merge_and_serialize_kv(
+                            format,
+                            &current_bytes,
+                            &dname_ser,
+                            base_entries.as_deref(),
+                            entries,
+                        )?;
                         // 同目录保留原文件名加唯一后缀，避免同名不同扩展名 KV 并发写入冲突
                         let file_name = path
                             .file_name()

@@ -133,13 +133,31 @@ pub async fn adb_fs_mkdir(
     }
 }
 
-/// 构造安全的设备端重命名命令：先校验目标不存在 `[ ! -e ]`，避免静默覆盖已有文件或移入同名目录。
+/// 构造安全的设备端重命名命令：同时校验 `[ ! -e ]` 与 `[ ! -L ]` 防止覆写已有文件或悬空软链；
+/// 仅大小写不同时额外放行 `[ from -ef to ]` 以兼容 `/sdcard` 等大小写不敏感文件系统。
 pub(super) fn build_rename_cmd(from_path: &str, to_path: &str) -> String {
+    let q_from = shell_single_quote(from_path);
+    let q_to = shell_single_quote(to_path);
+    if from_path.eq_ignore_ascii_case(to_path) {
+        format!(
+            "([ ! -e {q_to} ] && [ ! -L {q_to} ] || [ {q_from} -ef {q_to} ]) && mv -- {q_from} {q_to}"
+        )
+    } else {
+        format!("[ ! -e {q_to} ] && [ ! -L {q_to} ] && mv -- {q_from} {q_to}")
+    }
+}
+
+/// 构造在 `run-as` 沙盒身份下执行的完整重命名命令，用 `sh -c` 包裹复合 `&&` 避免 `mv` 逃逸回 `shell` 身份。
+pub(super) fn build_run_as_rename_cmd(
+    target: &RunAsTarget,
+    from_path: &str,
+    to_path: &str,
+) -> String {
+    let inner = build_rename_cmd(from_path, to_path);
     format!(
-        "[ ! -e {} ] && mv -- {} {}",
-        shell_single_quote(to_path),
-        shell_single_quote(from_path),
-        shell_single_quote(to_path)
+        "{} sh -c {}",
+        run_as_prefix(target),
+        shell_single_quote(&inner)
     )
 }
 
@@ -180,7 +198,7 @@ pub async fn adb_fs_rename(
 
     let direct_cmd = build_rename_cmd(&norm_from, &norm_to);
     if let Some(ref run_as_target) = from_target {
-        let cmd = wrap_shell_cmd(direct_cmd.clone(), Some(run_as_target));
+        let cmd = build_run_as_rename_cmd(run_as_target, &norm_from, &norm_to);
         match run_shell_mutation(&state, &adb, &serial, &cmd, Duration::from_secs(10)).await {
             Ok(()) => Ok(()),
             Err(err) => {

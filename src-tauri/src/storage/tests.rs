@@ -552,3 +552,33 @@ fn local_wal_db_readonly_open_does_not_create_shm() {
     drop(ro);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_immutable_sqlite_uri_handles_platform_and_reserved_chars() {
+    assert_eq!(
+        build_immutable_sqlite_uri(Path::new("/tmp/a%b?c#d.db")).unwrap(),
+        "file:///tmp/a%25b%3Fc%23d.db?immutable=1"
+    );
+    assert_eq!(
+        build_immutable_sqlite_uri(Path::new(r"C:\data\app.db")).unwrap(),
+        "file:///C:/data/app.db?immutable=1"
+    );
+    assert_eq!(
+        build_immutable_sqlite_uri(Path::new(r"\\?\C:\data\app.db")).unwrap(),
+        "file:///C:/data/app.db?immutable=1"
+    );
+    assert_eq!(
+        build_immutable_sqlite_uri(Path::new(r"\\?\UNC\server\share\app.db")).unwrap(),
+        "file://server/share/app.db?immutable=1"
+    );
+    assert_eq!(
+        build_immutable_sqlite_uri(Path::new(r"\\server\share\app.db")).unwrap(),
+        "file://server/share/app.db?immutable=1"
+    );
+    let rel = build_immutable_sqlite_uri(Path::new("rel/test.db")).unwrap();
+    assert!(
+        rel.starts_with("file:///"),
+        "expected file:/// URI, got: {rel}"
+    );
+    assert!(rel.ends_with("/rel/test.db?immutable=1"));
+}

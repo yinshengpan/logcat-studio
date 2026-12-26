@@ -408,14 +408,28 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       } else {
         openOrPreviewFile(entry);
       }
-    } else if (e.key === "F2" && curIdx >= 0) {
+    } else if (
+      e.key === "F2" &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      curIdx >= 0
+    ) {
       const entry = entryRows[curIdx].entry!;
       if (entry.path !== "/") {
         e.preventDefault();
+        e.stopPropagation();
         openRename(entry);
       }
-    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "l") {
+    } else if (
+      (e.metaKey || e.ctrlKey) &&
+      !e.altKey &&
+      !e.shiftKey &&
+      e.key.toLowerCase() === "l"
+    ) {
       e.preventDefault();
+      e.stopPropagation();
       setPathDraft(selectedPath);
       setEditingPath(true);
     }

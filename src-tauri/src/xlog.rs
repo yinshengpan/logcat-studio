@@ -174,6 +174,7 @@ fn ecdh_tea_key(
 /// 按 64 字节客户端公钥缓存派生后的 TEA 会话密钥（自动 `Zeroizing`），避免同会话多块重复执行 `secp256k1` 标量乘。
 type EcdhKeyCache = Option<([u8; 64], Zeroizing<[u32; 4]>)>;
 
+/// 基于单条目公钥缓存获取 TEA 会话密钥；若与缓存公钥一致则直接复用，避免重复 `secp256k1` 标量乘。
 fn resolve_tea_key_cached(
     secret: &SecretKey,
     client_pubkey_64: &[u8],
@@ -338,11 +339,13 @@ fn decompress_zstd(
     Ok(out)
 }
 
-/// 解码 `MAGIC_COMPRESS_START1`（0x05）分块长度前缀的 raw deflate 负载。
+/// 解码 `MAGIC_COMPRESS_START1`（0x05）分块长度前缀的 raw deflate 负载；
+/// `allow_truncated` 为 `true` 时保留末尾被崩溃截断的残余字节以供尽力解压挽救。
 fn decompress_chunked_raw_deflate(
     payload: &[u8],
     max_bytes: usize,
     cancel_flag: Option<&AtomicBool>,
+    allow_truncated: bool,
 ) -> Result<Vec<u8>, BlockDecodeError> {
     let mut combined = Vec::with_capacity(payload.len());
     let mut pos = 0usize;
@@ -353,6 +356,10 @@ fn decompress_chunked_raw_deflate(
         let chunk_len = u16::from_le_bytes([payload[pos], payload[pos + 1]]) as usize;
         pos += 2;
         if pos + chunk_len > payload.len() {
+            if allow_truncated {
+                combined.extend_from_slice(&payload[pos..]);
+                break;
+            }
             return Err(BlockDecodeError::Recoverable(
                 "Truncated chunk in MAGIC_COMPRESS_START1 block".to_string(),
             ));
@@ -468,9 +475,17 @@ fn push_diagnostic_line(
     write_diagnostic_line(out, &mut written, args, max_bytes)
 }
 
+/// 已通过基础合法性校验的文件尾部截断块头信息。
+struct TruncatedTailHeader {
+    offset: usize,
+    magic: u8,
+    seq: u16,
+    header_len: usize,
+}
+
 /// 校验文件尾部被截断的 Xlog 块头（常见于 App 崩溃瞬间尚未写完尾标 `MAGIC_END` 的最后一块）。
-/// 返回 `(magic, seq, header_len, declared_length)`；仅在合法小时范围且确实越过 EOF 时命中。
-fn try_parse_truncated_tail_header(buf: &[u8], offset: usize) -> Option<(u8, u16, usize, usize)> {
+/// 仅在合法小时范围、`length <= MAX_BLOCK_COMPRESSED_BYTES` 且确实越过 EOF 时命中。
+fn try_parse_truncated_tail_header(buf: &[u8], offset: usize) -> Option<TruncatedTailHeader> {
     if offset >= buf.len() {
         return None;
     }
@@ -490,7 +505,7 @@ fn try_parse_truncated_tail_header(buf: &[u8], offset: usize) -> Option<(u8, u16
         buf[offset + 7],
         buf[offset + 8],
     ]) as usize;
-    if length == 0 {
+    if length == 0 || length > MAX_BLOCK_COMPRESSED_BYTES {
         return None;
     }
     let end_pos = offset.checked_add(header_len)?.checked_add(length)?;
@@ -498,96 +513,78 @@ fn try_parse_truncated_tail_header(buf: &[u8], offset: usize) -> Option<(u8, u16
         return None;
     }
     let seq = u16::from_le_bytes([buf[offset + 1], buf[offset + 2]]);
-    Some((magic, seq, header_len, length))
+    Some(TruncatedTailHeader {
+        offset,
+        magic,
+        seq,
+        header_len,
+    })
 }
 
 /// 尽最大努力挽救文件尾部截断块中的可读日志正文（支持无压缩、raw deflate/zstd 与 8 字节对齐的加密块前缀）。
-#[allow(clippy::too_many_arguments)]
+/// 取消、256 MB 超限与加密尾块缺私钥等致命错误会立即向上传播，仅块级损坏/解压失败返回 `Ok(None)`。
 fn recover_truncated_tail_block(
     buf: &[u8],
-    offset: usize,
-    magic: u8,
-    header_len: usize,
+    header: &TruncatedTailHeader,
     secret_key: Option<&SecretKey>,
     ecdh_cache: &mut EcdhKeyCache,
     remaining_budget: usize,
     cancel_flag: Option<&AtomicBool>,
-) -> Option<Vec<u8>> {
-    let payload_start = offset.checked_add(header_len)?;
-    if payload_start >= buf.len() {
-        return None;
-    }
+) -> Result<Option<Vec<u8>>, String> {
+    let payload_start = match header.offset.checked_add(header.header_len) {
+        Some(p) if p < buf.len() => p,
+        _ => return Ok(None),
+    };
     let payload = &buf[payload_start..];
-    let recovered = match magic {
+    let decode_res: Result<Vec<u8>, BlockDecodeError> = match header.magic {
         MAGIC_NO_COMPRESS_START
         | MAGIC_NO_COMPRESS_START1
         | MAGIC_NO_COMPRESS_NO_CRYPT_START
         | MAGIC_SYNC_ZSTD_START
         | MAGIC_SYNC_NO_CRYPT_ZSTD_START => {
             let capped = payload.len().min(remaining_budget);
-            payload[..capped].to_vec()
+            Ok(payload[..capped].to_vec())
         }
         MAGIC_COMPRESS_START | MAGIC_COMPRESS_NO_CRYPT_START => {
-            decompress_raw_deflate(payload, remaining_budget, cancel_flag).ok()?
+            decompress_raw_deflate(payload, remaining_budget, cancel_flag)
         }
         MAGIC_COMPRESS_START1 => {
-            decompress_chunked_raw_deflate(payload, remaining_budget, cancel_flag).ok()?
+            decompress_chunked_raw_deflate(payload, remaining_budget, cancel_flag, true)
         }
-        MAGIC_ASYNC_NO_CRYPT_ZSTD_START => {
-            decompress_zstd(payload, remaining_budget, cancel_flag).ok()?
-        }
-        MAGIC_COMPRESS_START2 => {
-            let sk = secret_key?;
+        MAGIC_ASYNC_NO_CRYPT_ZSTD_START => decompress_zstd(payload, remaining_budget, cancel_flag),
+        MAGIC_COMPRESS_START2 | MAGIC_ASYNC_ZSTD_START => {
+            let Some(sk) = secret_key else {
+                return Err(format!(
+                    "Encrypted xlog block detected (0x{:02x}). Please select an App profile with a valid private key.",
+                    header.magic
+                ));
+            };
             let aligned_len = payload.len() & !7;
             if aligned_len == 0 {
-                return None;
+                return Ok(None);
             }
-            let tea_key =
-                resolve_tea_key_cached(sk, &buf[offset + 9..offset + 73], ecdh_cache).ok()?;
+            let tea_key = match resolve_tea_key_cached(
+                sk,
+                &buf[header.offset + 9..header.offset + 73],
+                ecdh_cache,
+            ) {
+                Ok(k) => k,
+                Err(_) => return Ok(None),
+            };
             let decrypted = tea_decrypt(&payload[..aligned_len], &tea_key);
-            decompress_raw_deflate(&decrypted, remaining_budget, cancel_flag).ok()?
-        }
-        MAGIC_ASYNC_ZSTD_START => {
-            let sk = secret_key?;
-            let aligned_len = payload.len() & !7;
-            if aligned_len == 0 {
-                return None;
+            if header.magic == MAGIC_COMPRESS_START2 {
+                decompress_raw_deflate(&decrypted, remaining_budget, cancel_flag)
+            } else {
+                decompress_zstd(&decrypted, remaining_budget, cancel_flag)
             }
-            let tea_key =
-                resolve_tea_key_cached(sk, &buf[offset + 9..offset + 73], ecdh_cache).ok()?;
-            let decrypted = tea_decrypt(&payload[..aligned_len], &tea_key);
-            decompress_zstd(&decrypted, remaining_budget, cancel_flag).ok()?
         }
-        _ => return None,
+        _ => return Ok(None),
     };
-    if recovered.is_empty() {
-        None
-    } else {
-        Some(recovered)
+    match decode_res {
+        Ok(recovered) if !recovered.is_empty() => Ok(Some(recovered)),
+        Ok(_) | Err(BlockDecodeError::Recoverable(_)) => Ok(None),
+        Err(BlockDecodeError::Fatal(err)) => Err(err),
     }
-}
-
-/// 检查单文件解码源路径与目标路径是否指向同一文件，防止写回时覆盖源文件。
-fn is_same_file_path(src: &Path, dst: &Path) -> bool {
-    if src == dst {
-        return true;
-    }
-    let Ok(src_canon) = fs::canonicalize(src) else {
-        return false;
-    };
-    if let Ok(dst_canon) = fs::canonicalize(dst) {
-        return src_canon == dst_canon;
-    }
-    if let (Some(parent), Some(name)) = (dst.parent(), dst.file_name())
-        && let Ok(parent_canon) = fs::canonicalize(if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        })
-    {
-        return parent_canon.join(name) == src_canon;
-    }
-    false
 }
 
 /// 解密并解压整份 Mars Xlog 二进制内容（支持取消令牌与块级成功/失败计数）。
@@ -639,15 +636,10 @@ fn decode_xlog_bytes_to_writer<W: Write>(
             if cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed)) {
                 return Err("CANCELLED".to_string());
             }
-            // 单块崩溃截断文件可能缺少末尾 MAGIC_END，允许回退定位到合法块头尝试挽救
-            let mut truncated_off = None;
-            for i in 0..buf.len() {
-                if try_parse_truncated_tail_header(buf, i).is_some() {
-                    truncated_off = Some(i);
-                    break;
-                }
-            }
-            truncated_off.ok_or_else(|| "No valid Mars xlog header found in file".to_string())?
+            // 单块崩溃截断文件可能缺少末尾 MAGIC_END，仅在起始偏移 0 匹配合法块头时尝试挽救，避免随机二进制误命中
+            try_parse_truncated_tail_header(buf, 0)
+                .map(|h| h.offset)
+                .ok_or_else(|| "No valid Mars xlog header found in file".to_string())?
         }
     };
     let mut written_bytes = 0usize;
@@ -676,19 +668,17 @@ fn decode_xlog_bytes_to_writer<W: Write>(
                 offset = next_start;
                 continue;
             }
-            if let Some((magic, seq, header_len, _)) = try_parse_truncated_tail_header(buf, offset)
-            {
+            if let Some(header) = try_parse_truncated_tail_header(buf, offset) {
                 let remaining_budget = max_decoded_bytes.saturating_sub(written_bytes);
+                let seq = header.seq;
                 if let Some(recovered) = recover_truncated_tail_block(
                     buf,
-                    offset,
-                    magic,
-                    header_len,
+                    &header,
                     secret_key,
                     &mut ecdh_cache,
                     remaining_budget,
                     cancel_flag,
-                ) {
+                )? {
                     if written_bytes.saturating_add(recovered.len()) > max_decoded_bytes {
                         return Err(
                             "Decoded file exceeded maximum allowed size (256 MB)".to_string()
@@ -766,7 +756,7 @@ fn decode_xlog_bytes_to_writer<W: Write>(
                 decompress_raw_deflate(payload, remaining_budget, cancel_flag)
             }
             MAGIC_COMPRESS_START1 => {
-                decompress_chunked_raw_deflate(payload, remaining_budget, cancel_flag)
+                decompress_chunked_raw_deflate(payload, remaining_budget, cancel_flag, false)
             }
             MAGIC_ASYNC_NO_CRYPT_ZSTD_START => {
                 decompress_zstd(payload, remaining_budget, cancel_flag)
@@ -1109,11 +1099,30 @@ fn collect_xlog_files(dir: &Path, recursive: bool) -> Vec<PathBuf> {
     out
 }
 
-/// 规范化路径分隔用于同级目录比对。
+/// 尽力规范化路径；目标文件尚未创建时规范化其父目录并拼接文件名，避免符号链接/相对路径绕过同路径校验。
+fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return canon;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        let base = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if let Ok(parent_canon) = fs::canonicalize(base) {
+            return parent_canon.join(name);
+        }
+    }
+    path.to_path_buf()
+}
+
+/// 规范化路径分隔与符号链接用于同文件/同级目录比对（兼容尚未创建的目标文件）。
 fn paths_equal_normalized(a: &Path, b: &Path) -> bool {
-    let ca = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
-    let cb = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
-    ca == cb
+    if a == b {
+        return true;
+    }
+    canonicalize_best_effort(a) == canonicalize_best_effort(b)
 }
 
 /// Xlog 目标扫描结果。
@@ -1323,7 +1332,7 @@ pub async fn decode_xlog_files(
             if !valid_ext {
                 return Err("Output file path must end with .log or .txt".to_string());
             }
-            if is_same_file_path(&src, &dst) {
+            if paths_equal_normalized(&src, &dst) {
                 return Err("Output file path cannot be the same as source file".to_string());
             }
             let file_name = src
@@ -1936,6 +1945,18 @@ mod tests {
         let text_c = String::from_utf8_lossy(&decoded_c.bytes);
         assert!(text_c.contains("ANR in com.demo.app"));
         assert_eq!(decoded_c.failed_blocks, 1);
+
+        // 加密截断尾块缺私钥时必须报错，不能静默降级为 Recoverable
+        let mut trunc_enc = wrap_block(MAGIC_COMPRESS_START2, 9, &[0u8; 64], b"12345678");
+        trunc_enc.pop();
+        let err = decode_xlog_bytes_cancellable(&trunc_enc, None, None).unwrap_err();
+        assert!(err.contains("private key"), "unexpected err: {err}");
+
+        // 声明长度超过 MAX_BLOCK_COMPRESSED_BYTES 的伪造尾块必须被拒绝
+        let mut huge_len = wrap_block(MAGIC_NO_COMPRESS_START1, 10, &[0u8; 64], b"x");
+        let huge = (MAX_BLOCK_COMPRESSED_BYTES as u32 + 1).to_le_bytes();
+        huge_len[5..9].copy_from_slice(&huge);
+        assert!(try_parse_truncated_tail_header(&huge_len, 0).is_none());
     }
 
     #[test]

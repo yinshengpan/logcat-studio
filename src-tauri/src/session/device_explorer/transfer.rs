@@ -880,6 +880,24 @@ pub async fn adb_fs_push(
         }
     }
 
+    // 公共存储直传前先探测目标是否为同名目录，阻断 `adb push` 静默把文件塞入目录内
+    let probe_cmd = format!(
+        "[ -d {} ] && echo __LC_IS_DIR__ || true",
+        shell_single_quote(&remote_target)
+    );
+    if let Ok(out) = run_adb_capture_timeout(
+        &adb,
+        &["-s", &serial, "shell", &probe_cmd],
+        Duration::from_secs(8),
+    )
+    .await
+        && out.lines().any(|line| line.trim() == "__LC_IS_DIR__")
+    {
+        return Err(format!(
+            "Cannot overwrite existing directory: {remote_target}"
+        ));
+    }
+
     direct_adb_push(&adb, &serial, &src_path, &src_trimmed, &remote_target).await?;
     Ok(remote_target)
 }

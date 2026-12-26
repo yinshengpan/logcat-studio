@@ -676,6 +676,56 @@ export function useDeviceExplorer({
     setRenameTarget(null);
   }, []);
 
+  /** 裁剪指定路径及其全部子孙的请求序号、加载态、缓存、展开态与预览/新建栏状态（供重命名与删除共用）。 */
+  const pruneSubtreeState = useCallback((rootPath: string) => {
+    for (const key of Array.from(folderReqSeqRef.current.keys())) {
+      if (matchesPathOrChild(key, rootPath)) {
+        folderReqSeqRef.current.set(key, (folderReqSeqRef.current.get(key) ?? 0) + 1);
+      }
+    }
+    setLoadingPaths((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const p of prev) {
+        if (matchesPathOrChild(p, rootPath)) changed = true;
+        else next.add(p);
+      }
+      return changed ? next : prev;
+    });
+    previewSeqRef.current += 1;
+    setIsPreviewLoading(false);
+    const prunedChildren: Record<string, DeviceFileEntry[]> = {};
+    for (const [k, v] of Object.entries(childrenByPathRef.current)) {
+      if (!matchesPathOrChild(k, rootPath)) prunedChildren[k] = v;
+    }
+    childrenByPathRef.current = prunedChildren;
+    setChildrenByPath((prev) => {
+      const next: Record<string, DeviceFileEntry[]> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (!matchesPathOrChild(k, rootPath)) next[k] = v;
+      }
+      return next;
+    });
+    setPinnedRoots((prev) => prev.filter((p) => !matchesPathOrChild(p, rootPath)));
+    setErrorByPath((prev) => {
+      const next: Record<string, string> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (!matchesPathOrChild(k, rootPath)) next[k] = v;
+      }
+      return next;
+    });
+    setExpandedPaths((prev) => {
+      const next = new Set<string>();
+      for (const p of prev) {
+        if (!matchesPathOrChild(p, rootPath)) next.add(p);
+      }
+      next.add("/");
+      return next;
+    });
+    setPreview((cur) => (cur && matchesPathOrChild(cur.path, rootPath) ? null : cur));
+    setMkdirParent((cur) => (cur && matchesPathOrChild(cur, rootPath) ? null : cur));
+  }, []);
+
   const handleRename = async () => {
     if (!renameTarget || isBusy) return;
     const name = renameName.trim();
@@ -695,43 +745,7 @@ export function useDeviceExplorer({
     try {
       await adbFsRename(serial, oldPath, nextPath, null);
       if (serialEpochRef.current !== epoch) return;
-      for (const key of Array.from(folderReqSeqRef.current.keys())) {
-        if (matchesPathOrChild(key, oldPath)) {
-          folderReqSeqRef.current.set(key, (folderReqSeqRef.current.get(key) ?? 0) + 1);
-        }
-      }
-      setLoadingPaths((prev) => {
-        let changed = false;
-        const next = new Set<string>();
-        for (const p of prev) {
-          if (matchesPathOrChild(p, oldPath)) changed = true;
-          else next.add(p);
-        }
-        return changed ? next : prev;
-      });
-      const prunedChildren: Record<string, DeviceFileEntry[]> = {};
-      for (const [k, v] of Object.entries(childrenByPathRef.current)) {
-        if (!matchesPathOrChild(k, oldPath)) prunedChildren[k] = v;
-      }
-      childrenByPathRef.current = prunedChildren;
-      setChildrenByPath(prunedChildren);
-      setPinnedRoots((prev) => prev.filter((p) => !matchesPathOrChild(p, oldPath)));
-      setErrorByPath((prev) => {
-        const next: Record<string, string> = {};
-        for (const [k, v] of Object.entries(prev)) {
-          if (!matchesPathOrChild(k, oldPath)) next[k] = v;
-        }
-        return next;
-      });
-      setExpandedPaths((prev) => {
-        const next = new Set<string>();
-        for (const p of prev) {
-          if (!matchesPathOrChild(p, oldPath)) next.add(p);
-        }
-        next.add("/");
-        return next;
-      });
-      setPreview((cur) => (cur && matchesPathOrChild(cur.path, oldPath) ? null : cur));
+      pruneSubtreeState(oldPath);
       setRenameTarget(null);
       setRenameName("");
       setSelectedPath(nextPath);
@@ -755,57 +769,7 @@ export function useDeviceExplorer({
     adbFsDelete(serial, target.path, target.isDir, null)
       .then(() => {
         if (serialEpochRef.current !== epoch) return;
-        // 递增已删节点及其全部子孙的在途目录请求序号与预览序号，防止旧响应回写“复活”，并清理 loadingPaths 避免永久转圈
-        for (const key of Array.from(folderReqSeqRef.current.keys())) {
-          if (matchesPathOrChild(key, target.path)) {
-            folderReqSeqRef.current.set(key, (folderReqSeqRef.current.get(key) ?? 0) + 1);
-          }
-        }
-        setLoadingPaths((prev) => {
-          let changed = false;
-          const next = new Set<string>();
-          for (const p of prev) {
-            if (matchesPathOrChild(p, target.path)) {
-              changed = true;
-            } else {
-              next.add(p);
-            }
-          }
-          return changed ? next : prev;
-        });
-        previewSeqRef.current += 1;
-        setIsPreviewLoading(false);
-        // 清理被删节点及其全部子孙的缓存、展开态、错误、固定根目录、预览与新建栏状态
-        const prunedChildren: Record<string, DeviceFileEntry[]> = {};
-        for (const [k, v] of Object.entries(childrenByPathRef.current)) {
-          if (!matchesPathOrChild(k, target.path)) prunedChildren[k] = v;
-        }
-        childrenByPathRef.current = prunedChildren;
-        setChildrenByPath((prev) => {
-          const next: Record<string, DeviceFileEntry[]> = {};
-          for (const [k, v] of Object.entries(prev)) {
-            if (!matchesPathOrChild(k, target.path)) next[k] = v;
-          }
-          return next;
-        });
-        setPinnedRoots((prev) => prev.filter((p) => !matchesPathOrChild(p, target.path)));
-        setErrorByPath((prev) => {
-          const next: Record<string, string> = {};
-          for (const [k, v] of Object.entries(prev)) {
-            if (!matchesPathOrChild(k, target.path)) next[k] = v;
-          }
-          return next;
-        });
-        setExpandedPaths((prev) => {
-          const next = new Set<string>();
-          for (const p of prev) {
-            if (!matchesPathOrChild(p, target.path)) next.add(p);
-          }
-          next.add("/");
-          return next;
-        });
-        setPreview((cur) => (cur && matchesPathOrChild(cur.path, target.path) ? null : cur));
-        setMkdirParent((cur) => (cur && matchesPathOrChild(cur, target.path) ? null : cur));
+        pruneSubtreeState(target.path);
         const parent = getParentPath(target.path);
         setSelectedPath((cur) => (matchesPathOrChild(cur, target.path) ? parent : cur));
         onFeedbackRef.current(`${t.adbToolsDone}: ${target.name}`, false);
@@ -820,7 +784,7 @@ export function useDeviceExplorer({
       .finally(() => {
         if (serialEpochRef.current === epoch) endBusy();
       });
-  }, [deleteTarget, serial, beginBusy, endBusy, loadFolder, t.adbToolsDone]);
+  }, [deleteTarget, serial, beginBusy, endBusy, loadFolder, pruneSubtreeState, t.adbToolsDone]);
 
   /** 跳转至指定路径：优先直达加载目标目录，祖先目录静默探查；非 root 不可列举时自动挂载为顶层虚拟节点 */
   const jumpToPath = useCallback(

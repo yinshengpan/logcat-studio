@@ -128,6 +128,10 @@ const SegmentedRow: React.FC<SegmentedRowProps> = ({
   </div>
 );
 
+/**
+ * 根据已成功下发的调试开关值局部修补设备概览快照，避免每次切换触发全量 ADB 重新拉取。
+ * - `http_proxy` 传入 `":0"` 时归一化为空字符串以与后端清除语义一致。
+ */
 function patchOverviewToggle(
   prev: AdbDeviceOverview,
   toggle: AdbDevToggleKind,
@@ -168,6 +172,7 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
   onFeedback,
 }) => {
   const [overview, setOverview] = useState<AdbDeviceOverview | null>(null);
+  const overviewRef = useRef<AdbDeviceOverview | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [proxyInput, setProxyInput] = useState("");
   const [recentProxies, setRecentProxies] = useState<string[]>(() => loadRecentProxies());
@@ -199,6 +204,7 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
       if (!mountedRef.current || serialRef.current !== activeSerial || overviewSeqRef.current !== seq) {
         return;
       }
+      overviewRef.current = data;
       setOverview(data);
       loadedSerialRef.current = activeSerial;
       onOverviewChange?.(data);
@@ -223,6 +229,7 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
     overviewSeqRef.current += 1;
     loadedSerialRef.current = "";
     isProxyEditingRef.current = false;
+    overviewRef.current = null;
     setOverview(null);
     setProxyInput("");
     setIsUpdating(null);
@@ -255,8 +262,12 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
         }
       }
       onFeedback(successMsg ?? t.adbToolsDone, false);
-      if (overview) {
-        const nextOverview = patchOverviewToggle(overview, toggle, value);
+      // 递增概览请求序号以作废在途旧 loadOverview 回包，防止覆盖刚修补的开关状态
+      overviewSeqRef.current += 1;
+      setIsLoading(false);
+      if (overviewRef.current) {
+        const nextOverview = patchOverviewToggle(overviewRef.current, toggle, value);
+        overviewRef.current = nextOverview;
         setOverview(nextOverview);
         onOverviewChange?.(nextOverview);
       } else {

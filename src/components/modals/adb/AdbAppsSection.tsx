@@ -195,6 +195,8 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   const [isLoadingList, setIsLoadingList] = useState(false);
 
   const [selectedPkg, setSelectedPkg] = useState<string>("");
+  const selectedPkgRef = useRef(selectedPkg);
+  selectedPkgRef.current = selectedPkg;
   const [pkgInfo, setPkgInfo] = useState<AdbPackageInfo | null>(null);
   const [selectedAppName, setSelectedAppName] = useState<string | null>(null);
   const [isLoadingLabel, setIsLoadingLabel] = useState(false);
@@ -296,6 +298,11 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     const activePreferZh = preferZh;
     const labelEpoch = labelEpochRef.current;
     const cacheKey = `${activeSerial}:${activePreferZh ? "zh" : "en"}:${targetPkg}`;
+    const isStale = () =>
+      cancelled ||
+      !mountedRef.current ||
+      serialRef.current !== activeSerial ||
+      labelEpochRef.current !== labelEpoch;
 
     const cachedInfo = pkgInfoCacheRef.current.get(cacheKey);
     if (cachedInfo) {
@@ -306,14 +313,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
       setPkgInfo(null);
       adbGetPackageInfo(activeSerial, targetPkg, activePreferZh)
         .then((info) => {
-          if (
-            cancelled ||
-            !mountedRef.current ||
-            serialRef.current !== activeSerial ||
-            labelEpochRef.current !== labelEpoch
-          ) {
-            return;
-          }
+          if (isStale()) return;
           pkgInfoCacheRef.current.set(cacheKey, info);
           setPkgInfo(info);
           if (info.appName) {
@@ -325,23 +325,13 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
           }
         })
         .catch((e) => {
-          if (
-            !cancelled &&
-            mountedRef.current &&
-            serialRef.current === activeSerial &&
-            labelEpochRef.current === labelEpoch
-          ) {
+          if (!isStale()) {
             setPkgInfo(null);
             onFeedback(String(e), true);
           }
         })
         .finally(() => {
-          if (
-            !cancelled &&
-            mountedRef.current &&
-            serialRef.current === activeSerial &&
-            labelEpochRef.current === labelEpoch
-          ) {
+          if (!isStale()) {
             setIsLoadingInfo(false);
           }
         });
@@ -351,6 +341,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
       setSelectedAppName(labelCacheRef.current.get(cacheKey) ?? null);
       setIsLoadingLabel(false);
     } else if (inFlightLabelsRef.current.has(cacheKey)) {
+      setSelectedAppName(null);
       setIsLoadingLabel(true);
     } else {
       setIsLoadingLabel(true);
@@ -358,14 +349,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
       inFlightLabelsRef.current.add(cacheKey);
       adbGetAppLabels(activeSerial, [targetPkg], activePreferZh)
         .then((map) => {
-          if (
-            cancelled ||
-            !mountedRef.current ||
-            serialRef.current !== activeSerial ||
-            labelEpochRef.current !== labelEpoch
-          ) {
-            return;
-          }
+          if (isStale()) return;
           const updates = commitResolvedLabels(activeSerial, activePreferZh, [targetPkg], map);
           const resolved = updates[targetPkg];
           if (resolved) {
@@ -375,12 +359,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
           }
         })
         .catch(() => {
-          if (
-            !cancelled &&
-            mountedRef.current &&
-            serialRef.current === activeSerial &&
-            labelEpochRef.current === labelEpoch
-          ) {
+          if (!isStale()) {
             setSelectedAppName((prev) => prev ?? null);
           }
         })
@@ -388,12 +367,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
           if (labelEpochRef.current === labelEpoch) {
             inFlightLabelsRef.current.delete(cacheKey);
           }
-          if (
-            !cancelled &&
-            mountedRef.current &&
-            serialRef.current === activeSerial &&
-            labelEpochRef.current === labelEpoch
-          ) {
+          if (!isStale()) {
             setIsLoadingLabel(false);
           }
         });
@@ -484,7 +458,12 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
           ) {
             return;
           }
-          commitResolvedLabels(activeSerial, activePreferZh, batch, map);
+          const updates = commitResolvedLabels(activeSerial, activePreferZh, batch, map);
+          const curPkg = selectedPkgRef.current;
+          if (curPkg && batch.includes(curPkg)) {
+            const curKey = `${activeSerial}:${langKey}:${curPkg}`;
+            setSelectedAppName(updates[curPkg] ?? labelCacheRef.current.get(curKey) ?? null);
+          }
         })
         .catch(() => {
           // 忽略可视区预取失败，避免干扰主操作
@@ -495,13 +474,15 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
               inFlightLabelsRef.current.delete(`${activeSerial}:${langKey}:${pkg}`);
             }
           }
-          if (
-            hasMoreUncached &&
+          const stillCurrent =
             mountedRef.current &&
             serialEpochRef.current === epoch &&
             labelEpochRef.current === labelEpoch &&
-            preferZhRef.current === activePreferZh
-          ) {
+            preferZhRef.current === activePreferZh;
+          if (stillCurrent && selectedPkgRef.current && batch.includes(selectedPkgRef.current)) {
+            setIsLoadingLabel(false);
+          }
+          if (hasMoreUncached && stillCurrent) {
             setPrefetchTick((n) => n + 1);
           }
         });
