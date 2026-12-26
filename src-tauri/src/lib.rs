@@ -40,7 +40,7 @@ use session::{
     stop_screen_record, storage_exec_sqlite_sql, storage_export_file, storage_list_app_files,
     storage_open_sqlite, storage_query_sqlite_table, storage_read_kv_file, storage_write_kv_file,
     switch_usb_to_wifi, sync_pane_query, take_device_screenshot, wifi_adb_connect, wifi_adb_pair,
-    write_text_file,
+    write_export_text_file, write_text_file,
 };
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
@@ -1000,6 +1000,7 @@ pub fn run() {
             export_pane_logs,
             import_logcat_file,
             remove_offline_device,
+            write_export_text_file,
             write_text_file,
             read_text_file,
             open_in_external_editor,

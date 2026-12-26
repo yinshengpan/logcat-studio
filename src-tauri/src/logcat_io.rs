@@ -921,10 +921,10 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
         finalize(last);
     }
 
-    // 若文本未命中任何已知头行格式（如自定义纯文本 xlog），回退为逐行 INFO 条目避免打开后空白
+    // 若文本未命中任何已知头行格式（如自定义纯文本 xlog），回退为逐行 INFO 条目避免打开后空白，并执行 finalize 以识别崩溃与堆栈
     if entries.is_empty() {
         for line in fallback_lines {
-            entries.push(LogEntry {
+            let mut entry = LogEntry {
                 id: (entries.len() + 1) as u64,
                 entry_type: EntryType::Log,
                 timestamp_sec: 0,
@@ -941,7 +941,9 @@ fn parse_plain_text_logcat_reader<R: std::io::BufRead>(
                 is_stacktrace: false,
                 line_count: 1,
                 buffer: String::new(),
-            });
+            };
+            finalize(&mut entry);
+            entries.push(entry);
         }
     }
 
@@ -1273,5 +1275,12 @@ mod tests {
         assert_eq!(parsed_pre[0].message, "Session header note");
         assert_eq!(parsed_pre[1].tag, "App");
         assert_eq!(parsed_pre[1].message, "ready");
+
+        // 4) 无标准头行的纯文本回退分支也应识别崩溃与堆栈特征（INFO 级别下识别 tombstone 与栈帧）
+        let headless_crash = "*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***\n    at com.demo.Main.run(Main.kt:12)\n";
+        let parsed_headless = parse_plain_text_logcat(headless_crash);
+        assert_eq!(parsed_headless.len(), 2);
+        assert!(parsed_headless[0].is_crash);
+        assert!(parsed_headless[1].is_stacktrace);
     }
 }

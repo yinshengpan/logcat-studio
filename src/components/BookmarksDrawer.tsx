@@ -14,7 +14,7 @@ import {
   Pencil,
   Trash2,
 } from "lucide-react";
-import { getPaneSlice, writeTextFile } from "../api/tauri";
+import { getPaneSlice, writeExportTextFile } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
 import type { LogEntry } from "../types";
 import {
@@ -211,7 +211,7 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
         format === "md"
           ? formatBookmarkTimelineMarkdown(items, meta)
           : formatBookmarkTimelineText(items, meta);
-      await writeTextFile(filePath, content);
+      await writeExportTextFile(filePath, content);
       if (mountedRef.current) {
         onShowToast?.(t.bookmarkTimelineExported(items.length));
       }

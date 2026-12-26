@@ -166,6 +166,7 @@ interface LogcatPaneProps {
   timelineSyncEnabled?: boolean;
   /** 来自其他窗格的时间轴同步跳转目标（通过 `nonce` 识别新请求） */
   timelineSyncTarget?: {
+    tabId?: string;
     sourcePaneId: string;
     timestampSec: number;
     timestampNanos: number;
@@ -276,6 +277,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     nonce: number;
   } | null>(null);
   const timelineSyncNoticeTimerRef = useRef<number | null>(null);
+  const lastConsumedTimelineNonceRef = useRef<number>(timelineSyncTarget?.nonce ?? 0);
   const [deltaBaseEntry, setDeltaBaseEntry] = useState<{
     id: number;
     timestampSec: number;
@@ -584,11 +586,17 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     };
   }, [bottomTab, streamKey, pane.id, cacheResetKey, evalRes.crashCount, evictTick]);
 
-  // 监听来自其他分屏窗格的时间轴同步广播，查找最接近目标时间戳的日志行并滚动居中（带防循环标记与偏差浮标）
+  // 监听来自其他分屏窗格的时间轴同步广播，查找最接近目标时间戳的日志行并滚动居中（带防循环标记、nonce 去重与偏差浮标）
   useEffect(() => {
     if (!timelineSyncTarget || !streamKey) return;
-    // 跳过自己发出的同步事件，防止自身重复滚动
-    if (timelineSyncTarget.sourcePaneId === pane.id) return;
+    // 跳过自己发出的同步事件或已消费的历史 nonce，防止切标签/切流重复滚动
+    if (
+      timelineSyncTarget.sourcePaneId === pane.id ||
+      timelineSyncTarget.nonce <= lastConsumedTimelineNonceRef.current
+    ) {
+      return;
+    }
+    lastConsumedTimelineNonceRef.current = timelineSyncTarget.nonce;
     let cancelled = false;
     findIndexByTimestamp({
       paneId: pane.id,

@@ -50,6 +50,11 @@ export function lookupViewportRow(
   pendingAction: ViewportCacheAction
 ): DisplayRow | undefined {
   if (index < 0) return undefined;
+  // 同步完成后优先复用 cacheRef 内经内容比对保留的旧对象引用，避免 110ms 刷新刷废 WeakMap 缓存
+  if (synced) {
+    const cached = cache.get(index);
+    if (cached !== undefined) return cached;
+  }
   const tailOffset = index - tailStartIndex;
   if (tailOffset >= 0 && tailOffset < tailEntries.length) {
     return tailEntries[tailOffset];

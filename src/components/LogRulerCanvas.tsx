@@ -34,23 +34,9 @@ export const LogRulerCanvas: React.FC<LogRulerCanvasProps> = React.memo(({
     bookmark: "#38bdf8",
   });
 
-  // Effect 1（必须先于下方 drawMarkers effect）：响应主题切换同步刷新 CSS 变量缓存
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const styles = getComputedStyle(canvas);
-    markerColorsRef.current = {
-      error: styles.getPropertyValue("--marker-error").trim() || "#f75464",
-      warn: styles.getPropertyValue("--marker-warn").trim() || "#e2a83b",
-      find: styles.getPropertyValue("--marker-find").trim() || "#56a8f5",
-      bookmark: styles.getPropertyValue("--marker-bookmark").trim() || "#38bdf8",
-    };
-  }, [colors]);
-
   const lastSizeRef = useRef<{ w: number; h: number; dpr: number }>({ w: 0, h: 0, dpr: 0 });
   const rafRef = useRef<number | null>(null);
 
-  // `colors` 必须保留在依赖数组中，以便主题切换后紧接着重绘 Canvas
   const drawMarkers = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -118,6 +104,20 @@ export const LogRulerCanvas: React.FC<LogRulerCanvasProps> = React.memo(({
       drawMarkersRef.current();
     });
   }, []);
+
+  // Effect 1：响应主题切换同步刷新 CSS 变量缓存并立即安排重绘（确保暂停态/离线日志即时生效）
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const styles = getComputedStyle(canvas);
+    markerColorsRef.current = {
+      error: styles.getPropertyValue("--marker-error").trim() || "#f75464",
+      warn: styles.getPropertyValue("--marker-warn").trim() || "#e2a83b",
+      find: styles.getPropertyValue("--marker-find").trim() || "#56a8f5",
+      bookmark: styles.getPropertyValue("--marker-bookmark").trim() || "#38bdf8",
+    };
+    scheduleDraw();
+  }, [colors, scheduleDraw]);
 
   // Effect 2：合并同帧重绘
   useEffect(() => {

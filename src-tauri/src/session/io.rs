@@ -267,6 +267,37 @@ fn ensure_json_path(file_path: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// 校验导出文本文件路径必须为 `.md` 或 `.txt` 扩展名且非空/非选项前缀。
+fn ensure_export_text_path(file_path: &str) -> Result<PathBuf, String> {
+    let clean = file_path.trim();
+    if clean.is_empty() || clean.starts_with('-') {
+        return Err("Invalid export file path".to_string());
+    }
+    let path = PathBuf::from(clean);
+    let is_allowed = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("txt"));
+    if !is_allowed {
+        return Err("Only .md or .txt export files are allowed".to_string());
+    }
+    Ok(path)
+}
+
+/// 将书签排障时间线等纯文本/Markdown 内容写入指定 `.md` 或 `.txt` 文件（上限 10 MB）。
+#[tauri::command]
+pub async fn write_export_text_file(file_path: String, content: String) -> Result<(), String> {
+    let path = ensure_export_text_path(&file_path)?;
+    if content.len() > 10 * 1024 * 1024 {
+        return Err("Export file is too large (> 10 MB)".to_string());
+    }
+    tokio::task::spawn_blocking(move || {
+        std::fs::write(&path, content).map_err(|e| format!("Failed to write export file: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Write export file task failed: {e}"))?
+}
+
 /// 将 JSON 文本内容写入指定本地 `.json` 文件（用于导出配置备份，上限 10 MB 与读取对称）。
 #[tauri::command]
 pub async fn write_text_file(file_path: String, content: String) -> Result<(), String> {
@@ -415,5 +446,16 @@ mod tests {
         assert_eq!(live_after.stream_key, "live:dev-1:main");
         assert_eq!(live_after.matched_ids.len(), 1);
         assert_eq!(live_after.last_scanned_id, 99);
+    }
+
+    #[test]
+    fn validates_export_text_file_extensions() {
+        assert!(ensure_export_text_path("/tmp/timeline.md").is_ok());
+        assert!(ensure_export_text_path("/tmp/timeline.txt").is_ok());
+        assert!(ensure_export_text_path("/tmp/REPORT.MD").is_ok());
+        assert!(ensure_export_text_path("/tmp/config.json").is_err());
+        assert!(ensure_export_text_path("/tmp/script.sh").is_err());
+        assert!(ensure_export_text_path("-bad.md").is_err());
+        assert!(ensure_export_text_path("   ").is_err());
     }
 }

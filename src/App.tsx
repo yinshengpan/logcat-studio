@@ -136,14 +136,20 @@ export function App() {
     window.matchMedia("(prefers-color-scheme: dark)").matches
   );
   const [seenPackages, setSeenPackages] = useState<string[]>([]);
-  // 多分屏时间轴同步开关及锚点消息；附加 nonce 确保重复点击相同时间戳日志也能再次触发同步
+  // 多分屏时间轴同步开关及锚点消息；绑定 tabId 并使用单调递增 nonce 隔离跨标签页/切流重放
   const [timelineSyncEnabled, setTimelineSyncEnabled] = useState(false);
+  const timelineSyncNonceRef = useRef(0);
   const [timelineSyncTarget, setTimelineSyncTarget] = useState<{
+    tabId: string;
     sourcePaneId: string;
     timestampSec: number;
     timestampNanos: number;
     nonce: number;
   } | null>(null);
+  // 切换标签页或关闭同步时立即清空历史锚点，避免重新挂载的窗格误跳转
+  useEffect(() => {
+    setTimelineSyncTarget(null);
+  }, [activeTabId, timelineSyncEnabled]);
   // 后端完成包名别名同步后的递增版本号，用于通知各窗格立即重新评估当前查询
   const [aliasesSyncedTick, setAliasesSyncedTick] = useState(0);
 
@@ -312,7 +318,14 @@ export function App() {
         if (!cancelled) {
           mappingActionToastRef.current = false;
           setMappingInfo(null);
-          setMappingAppliedTick((n) => n + 1);
+          // 同步清空后端旧映射，避免 UI 显示无映射而 Retrace 仍静默沿用旧版本
+          loadMappingFile("")
+            .catch(() => {})
+            .finally(() => {
+              if (!cancelled) {
+                setMappingAppliedTick((n) => n + 1);
+              }
+            });
           showAppToast(tRef.current.toastActionFailed(`mapping.txt: ${String(e)}`), 4000);
         }
       });
@@ -1195,10 +1208,11 @@ export function App() {
         onOpenModifyViews: () => setModifyViewsPaneId(paneId),
         onEmitTimelineAnchor: (timestampSec, timestampNanos) =>
           setTimelineSyncTarget({
+            tabId: paneActionsRef.current.activeTabId,
             sourcePaneId: paneId,
             timestampSec,
             timestampNanos,
-            nonce: Date.now(),
+            nonce: ++timelineSyncNonceRef.current,
           }),
       };
       paneCallbacksCacheRef.current.set(paneId, entry);
@@ -1654,7 +1668,11 @@ export function App() {
                     onRemoveOfflineDevice={handleRemoveOfflineDevice}
                     onRefreshDevices={handleRefreshDevices}
                     timelineSyncEnabled={timelineSyncEnabled}
-                    timelineSyncTarget={timelineSyncTarget}
+                    timelineSyncTarget={
+                      timelineSyncTarget && timelineSyncTarget.tabId === activeTabId
+                        ? timelineSyncTarget
+                        : null
+                    }
                     onEmitTimelineAnchor={pcb.onEmitTimelineAnchor}
                     onSuggestionsUpdated={handleSuggestionsUpdated}
                   />

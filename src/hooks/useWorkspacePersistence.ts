@@ -160,7 +160,7 @@ export function sanitizePersistedSettings(raw: unknown): AppSettings {
   };
   const recordBitRateMb =
     typeof r.recordBitRateMb === "number" && Number.isFinite(r.recordBitRateMb)
-      ? Math.max(1, Math.min(50, Math.round(r.recordBitRateMb)))
+      ? Math.max(1, Math.min(24, Math.round(r.recordBitRateMb)))
       : DEFAULT_SETTINGS.recordBitRateMb;
   return normalizeTraySettings({
     ...DEFAULT_SETTINGS,

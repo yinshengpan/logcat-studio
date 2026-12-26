@@ -198,6 +198,11 @@ export function writeTextFile(filePath: string, content: string): Promise<void> 
   return invoke<void>("write_text_file", { filePath, content });
 }
 
+/** 将书签排障时间线等文本内容写入指定 `.md` 或 `.txt` 文件 */
+export function writeExportTextFile(filePath: string, content: string): Promise<void> {
+  return invoke<void>("write_export_text_file", { filePath, content });
+}
+
 /** 读取指定 `.json` 配置文件文本内容 */
 export function readTextFile(filePath: string): Promise<string> {
   return invoke<string>("read_text_file", { filePath });

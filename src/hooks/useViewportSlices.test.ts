@@ -65,8 +65,11 @@ describe("lookupViewportRow", () => {
     expect(lookupViewportRow(0, cache, 5, tail, false, { kind: "evict", count: 1 })?.entry.id).toBe(2);
     expect(lookupViewportRow(6, cache, 5, tail, false, { kind: "evict", count: 1 })?.entry.id).toBe(11);
 
-    // 同步完成后直接读 cacheRef
+    // 同步完成后优先复用 cacheRef 中既有对象引用（包括尾部索引），避免刷废 WeakMap 缓存
+    const cachedTailRow = makeRow(10);
+    cache.set(5, cachedTailRow);
     expect(lookupViewportRow(1, cache, 5, tail, true, { kind: "noop" })?.entry.id).toBe(2);
+    expect(lookupViewportRow(5, cache, 5, tail, true, { kind: "noop" })).toBe(cachedTailRow);
   });
 });
 
