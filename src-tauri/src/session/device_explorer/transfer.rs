@@ -833,9 +833,16 @@ pub async fn adb_fs_push(
         }
         if !is_shell_t_binary_safe_cached(&state, &adb, &serial).await {
             if !has_explicit
-                && direct_adb_push(&adb, &serial, &src_path, &src_trimmed, &remote_target)
-                    .await
-                    .is_ok()
+                && stage_and_install_root_file(
+                    &state,
+                    &adb,
+                    &serial,
+                    &src_path,
+                    &src_trimmed,
+                    &remote_target,
+                )
+                .await
+                .is_ok()
             {
                 return Ok(remote_target);
             }
@@ -854,9 +861,16 @@ pub async fn adb_fs_push(
             Ok(()) => return Ok(remote_target),
             Err(RunAsPushError::FallbackEligible(detail)) => {
                 if !has_explicit
-                    && direct_adb_push(&adb, &serial, &src_path, &src_trimmed, &remote_target)
-                        .await
-                        .is_ok()
+                    && stage_and_install_root_file(
+                        &state,
+                        &adb,
+                        &serial,
+                        &src_path,
+                        &src_trimmed,
+                        &remote_target,
+                    )
+                    .await
+                    .is_ok()
                 {
                     return Ok(remote_target);
                 }
@@ -868,6 +882,61 @@ pub async fn adb_fs_push(
 
     direct_adb_push(&adb, &serial, &src_path, &src_trimmed, &remote_target).await?;
     Ok(remote_target)
+}
+
+/// 将本地文件经 `/data/local/tmp` 中转并尽量保留目标（或父目录）属主、权限与 SELinux 上下文后原子替换。
+/// 同时守卫 `[ ! -d {q_dst} ]` 防止目标与同名目录冲突时把 `.part` 移入目录内。
+async fn stage_and_install_root_file(
+    state: &AppState,
+    adb: &Path,
+    serial: &str,
+    src_path: &Path,
+    src_trimmed: &str,
+    norm_path: &str,
+) -> Result<(), String> {
+    let seq = super::next_temp_seq();
+    let pid = std::process::id();
+    let remote_stage = format!("/data/local/tmp/.lc_push_{pid}_{seq}.part");
+    let remote_part = format!("{norm_path}.lc_push_{pid}_{seq}.part");
+    direct_adb_push(adb, serial, src_path, src_trimmed, &remote_stage).await?;
+
+    let q_stage = shell_single_quote(&remote_stage);
+    let q_part = shell_single_quote(&remote_part);
+    let q_dst = shell_single_quote(norm_path);
+    let parent = norm_path
+        .rsplit_once('/')
+        .map(|(p, _)| if p.is_empty() { "/" } else { p })
+        .unwrap_or("/");
+    let q_parent = shell_single_quote(parent);
+    let install_cmd = format!(
+        "[ ! -d {q_dst} ] && cp -- {q_stage} {q_part} \
+         && {{ ref={q_dst}; [ -e \"$ref\" ] || ref={q_parent}; \
+         ug=$(stat -c '%u:%g' \"$ref\" 2>/dev/null || true); \
+         [ -n \"$ug\" ] && chown \"$ug\" {q_part} 2>/dev/null || true; \
+         if [ -e {q_dst} ]; then \
+           md=$(stat -c '%a' {q_dst} 2>/dev/null || true); \
+           [ -n \"$md\" ] && chmod \"$md\" {q_part} 2>/dev/null || chmod 0660 {q_part} 2>/dev/null || true; \
+           chcon --reference={q_dst} {q_part} 2>/dev/null || restorecon {q_part} 2>/dev/null || true; \
+         else \
+           chmod 0660 {q_part} 2>/dev/null || true; \
+           restorecon {q_part} 2>/dev/null || true; \
+         fi; }} \
+         && [ ! -d {q_dst} ] && mv -f -- {q_part} {q_dst} \
+         && rm -f -- {q_stage} \
+         || {{ rc=$?; rm -f -- {q_part} {q_stage}; exit $rc; }}"
+    );
+    let install_res =
+        run_shell_mutation(state, adb, serial, &install_cmd, Duration::from_secs(15)).await;
+    if install_res.is_err() {
+        let cleanup_cmd = format!("rm -f -- {q_part} {q_stage}");
+        let _ = run_adb_capture_timeout(
+            adb,
+            &["-s", serial, "shell", &cleanup_cmd],
+            Duration::from_secs(5),
+        )
+        .await;
+    }
+    install_res
 }
 
 /// 经 `/data/local/tmp` 中转并尽量保留目标（或父目录）属主、权限与 SELinux 上下文后原子 `mv -f` 替换。
@@ -895,50 +964,10 @@ async fn push_bytes_via_root_staging(
     .await
     .map_err(|e| e.to_string())??;
 
-    let remote_stage = format!("/data/local/tmp/.lc_push_{pid}_{seq}.part");
-    let remote_part = format!("{norm_path}.lc_push_{pid}_{seq}.part");
     let tmp_str = tmp_file.to_string_lossy().into_owned();
-    let push_res = direct_adb_push(adb, serial, &tmp_file, &tmp_str, &remote_stage).await;
+    let res = stage_and_install_root_file(state, adb, serial, &tmp_file, &tmp_str, norm_path).await;
     let _ = tokio::fs::remove_file(&tmp_file).await;
-    push_res?;
-
-    let q_stage = shell_single_quote(&remote_stage);
-    let q_part = shell_single_quote(&remote_part);
-    let q_dst = shell_single_quote(norm_path);
-    let parent = norm_path
-        .rsplit_once('/')
-        .map(|(p, _)| if p.is_empty() { "/" } else { p })
-        .unwrap_or("/");
-    let q_parent = shell_single_quote(parent);
-    let install_cmd = format!(
-        "cp -- {q_stage} {q_part} \
-         && {{ ref={q_dst}; [ -e \"$ref\" ] || ref={q_parent}; \
-         ug=$(stat -c '%u:%g' \"$ref\" 2>/dev/null || true); \
-         [ -n \"$ug\" ] && chown \"$ug\" {q_part} 2>/dev/null || true; \
-         if [ -e {q_dst} ]; then \
-           md=$(stat -c '%a' {q_dst} 2>/dev/null || true); \
-           [ -n \"$md\" ] && chmod \"$md\" {q_part} 2>/dev/null || chmod 0660 {q_part} 2>/dev/null || true; \
-           chcon --reference={q_dst} {q_part} 2>/dev/null || restorecon {q_part} 2>/dev/null || true; \
-         else \
-           chmod 0660 {q_part} 2>/dev/null || true; \
-           restorecon {q_part} 2>/dev/null || true; \
-         fi; }} \
-         && mv -f -- {q_part} {q_dst} \
-         && rm -f -- {q_stage} \
-         || {{ rc=$?; rm -f -- {q_part} {q_stage}; exit $rc; }}"
-    );
-    let install_res =
-        run_shell_mutation(state, adb, serial, &install_cmd, Duration::from_secs(15)).await;
-    if install_res.is_err() {
-        let cleanup_cmd = format!("rm -f -- {q_part} {q_stage}");
-        let _ = run_adb_capture_timeout(
-            adb,
-            &["-s", serial, "shell", &cleanup_cmd],
-            Duration::from_secs(5),
-        )
-        .await;
-    }
-    install_res
+    res
 }
 
 /// 将内存字节原子写入设备指定文件路径（沙盒路径优先通过 `run-as` + `shell -T` 写 `.part` 保留权限后 `mv -f`，

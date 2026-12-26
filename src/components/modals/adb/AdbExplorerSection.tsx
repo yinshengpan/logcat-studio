@@ -208,6 +208,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   } = useDeviceExplorer({
     t,
     serial,
+    visible,
     onFeedback,
     onOpenLogFile,
     onOpenXlogFile,

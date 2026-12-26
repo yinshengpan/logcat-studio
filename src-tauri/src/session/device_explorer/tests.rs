@@ -101,6 +101,7 @@ fn detects_binary_trims_utf8_and_quotes_run_as_write_cmd() {
     let cmd = build_run_as_write_cmd(&target, "/data/user/10/com.demo.app/files/a'b c.xml");
     assert!(cmd.starts_with("run-as --user 10 com.demo.app sh -c '"));
     assert!(cmd.contains("cat > "));
+    assert!(cmd.contains("[ ! -d "));
 
     // 截断的 3 字节中文 UTF-8 结尾应被安全修剪
     let mut s = "你好世界".as_bytes().to_vec();

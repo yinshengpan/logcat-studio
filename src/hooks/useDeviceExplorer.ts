@@ -116,6 +116,8 @@ export function matchesPathOrChild(candidate: string, target: string): boolean {
 export interface UseDeviceExplorerParams {
   t: I18nMessages;
   serial: string;
+  /** 当前面板是否可见（为 `false` 时跳过首屏 ADB 探测与 `/` 列举，避免隐藏态后台开销） */
+  visible?: boolean;
   onFeedback: (msg: string, isError?: boolean) => void;
   onOpenLogFile: (localPath: string) => Promise<void> | void;
   onOpenXlogFile: (localPath: string) => void;
@@ -131,6 +133,7 @@ export interface UseDeviceExplorerParams {
 export function useDeviceExplorer({
   t,
   serial,
+  visible = true,
   onFeedback,
   onOpenLogFile,
   onOpenXlogFile,
@@ -167,6 +170,7 @@ export function useDeviceExplorer({
   const jumpSeqRef = useRef(0);
   const folderReqSeqRef = useRef<Map<string, number>>(new Map());
   const previewSeqRef = useRef(0);
+  const loadedRootSerialRef = useRef("");
   const childrenByPathRef = useRef(childrenByPath);
   childrenByPathRef.current = childrenByPath;
   const loadingPathsRef = useRef(loadingPaths);
@@ -269,11 +273,12 @@ export function useDeviceExplorer({
     [serial]
   );
 
-  // 切换设备时递增世代号、重置所有瞬态状态并自动展开根目录 `/`
+  // 切换设备时递增世代号并重置所有瞬态状态
   useEffect(() => {
     serialEpochRef.current += 1;
     folderReqSeqRef.current.clear();
     previewSeqRef.current += 1;
+    loadedRootSerialRef.current = "";
     childrenByPathRef.current = {};
     setChildrenByPath({});
     setExpandedPaths(new Set(["/"]));
@@ -288,10 +293,14 @@ export function useDeviceExplorer({
     setBusyCount(0);
     setDeleteTarget(null);
     setMkdirParent(null);
-    if (serial) {
-      void loadFolder("/");
-    }
-  }, [serial, loadFolder]);
+  }, [serial]);
+
+  // 仅当浏览器处于可见态且当前设备尚未拉取根目录时按需发起 ADB 请求
+  useEffect(() => {
+    if (!visible || !serial || loadedRootSerialRef.current === serial) return;
+    loadedRootSerialRef.current = serial;
+    void loadFolder("/");
+  }, [visible, serial, loadFolder]);
 
   // 纯 updater 切换展开态，在 updater 外部发起懒加载请求以兼容 React 19 StrictMode
   const toggleExpand = useCallback(
@@ -661,12 +670,24 @@ export function useDeviceExplorer({
     adbFsDelete(serial, target.path, target.isDir, null)
       .then(() => {
         if (serialEpochRef.current !== epoch) return;
-        // 递增已删节点及其全部子孙的在途目录请求序号与预览序号，防止旧响应回写“复活”
+        // 递增已删节点及其全部子孙的在途目录请求序号与预览序号，防止旧响应回写“复活”，并清理 loadingPaths 避免永久转圈
         for (const key of Array.from(folderReqSeqRef.current.keys())) {
           if (matchesPathOrChild(key, target.path)) {
             folderReqSeqRef.current.set(key, (folderReqSeqRef.current.get(key) ?? 0) + 1);
           }
         }
+        setLoadingPaths((prev) => {
+          let changed = false;
+          const next = new Set<string>();
+          for (const p of prev) {
+            if (matchesPathOrChild(p, target.path)) {
+              changed = true;
+            } else {
+              next.add(p);
+            }
+          }
+          return changed ? next : prev;
+        });
         previewSeqRef.current += 1;
         setIsPreviewLoading(false);
         // 清理被删节点及其全部子孙的缓存、展开态、错误、固定根目录、预览与新建栏状态

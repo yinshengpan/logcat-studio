@@ -160,7 +160,7 @@ pub(in crate::session) fn build_run_as_write_cmd(
     let q_part = shell_single_quote(&part);
     let q_dst = shell_single_quote(remote_target);
     let inner = format!(
-        "cat > {q_part} && {{ if [ -e {q_dst} ]; then chmod --reference={q_dst} {q_part} 2>/dev/null || chmod 0660 {q_part} 2>/dev/null || true; fi; mv -f -- {q_part} {q_dst}; }} || {{ rm -f -- {q_part}; exit 1; }}"
+        "cat > {q_part} && {{ if [ -e {q_dst} ]; then chmod --reference={q_dst} {q_part} 2>/dev/null || chmod 0660 {q_part} 2>/dev/null || true; fi; [ ! -d {q_dst} ] && mv -f -- {q_part} {q_dst}; }} || {{ rm -f -- {q_part}; exit 1; }}"
     );
     format!(
         "{} sh -c {}",
