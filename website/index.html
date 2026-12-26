@@ -499,7 +499,7 @@ at com.example.shop.ui.PayActivity.onClick</pre>
                   <span class="spec-unit">native</span>
                 </span>
               </dt>
-              <dd data-i18n="specs.xlogDesc">纯 Rust 实现 secp256k1 ECDH 与 16 轮 TEA 解密、zlib/zstd 解压，支持损坏块滑窗恢复，私钥仅保存在本机。</dd>
+              <dd data-i18n="specs.xlogDesc">纯 Rust 实现 secp256k1 ECDH（会话密钥缓存）与 16 轮 TEA 解密、zlib/zstd 解压、流式原子落盘及崩溃尾块挽救；Vault v2 AEAD 加密私钥仅保存在本机。</dd>
             </div>
 
             <div class="spec-card">
@@ -603,7 +603,7 @@ at a.b.e.f(Unknown Source:19)
                 </div>
               </div>
               <h3 data-i18n="features.f4Title">设备文件浏览器与 ADB 工具箱</h3>
-              <p data-i18n="features.f4Desc">支持多用户 run-as 沙盒浏览与右键直接打开 .log / .xlog；内置应用管理、DeepLink、按键、端口转发与免 APK 双向剪贴板同步。</p>
+              <p data-i18n="features.f4Desc">虚拟滚动 TreeTable、Cmd/Ctrl+L 路径直跳、F2 行内重命名与多用户 run-as 沙盒浏览，右键直开 .log / .xlog；内置应用管理、DeepLink、端口转发、Bugreport .zip 与免 APK 双向剪贴板同步。</p>
             </article>
 
             <article class="feature-card">
@@ -615,7 +615,7 @@ at a.b.e.f(Unknown Source:19)
                 </div>
               </div>
               <h3 data-i18n="features.f5Title">应用存储检查器与 Xlog 解密</h3>
-              <p data-i18n="features.f5Desc">支持拖入本地文件检视；只读 SQL 带 12 秒超时保护，Preferences XML 与 DataStore 写入前自动强停防内存覆写。</p>
+              <p data-i18n="features.f5Desc">支持拖入本地文件检视（WAL 只读快照不改原库）；12 秒超时只读 SQL、Preferences XML 与 DataStore 强停三方合并写回，以及 Xlog 流式解密与崩溃尾块挽救。</p>
             </article>
 
             <article class="feature-card">
@@ -953,7 +953,7 @@ at a.b.e.f(Unknown Source:19)
               <div class="first-run-box">
                 <h3 data-i18n="download.linuxNoteTitle">Linux 运行与 USB 权限说明</h3>
                 <p data-i18n="download.linuxNoteBody">
-                  Ubuntu 22.04 / 24.04 直接运行 .AppImage 需要 FUSE 2（或使用 --appimage-extract-and-run）。真机 USB 调试请安装 android-sdk-platform-tools-common 或配置 udev 规则；arm64 环境将回退使用系统 adb。
+                  Ubuntu 24.04+ 直接运行 .AppImage 需要 FUSE 2（安装 libfuse2t64；Ubuntu 22.04 使用 libfuse2，或附加 --appimage-extract-and-run）。真机 USB 调试请安装 android-sdk-platform-tools-common 或配置 udev 规则；arm64 环境将回退使用系统 adb。
                 </p>
                 <div class="command-bar mono">
                   <code>sudo apt install libfuse2t64 android-sdk-platform-tools-common</code>

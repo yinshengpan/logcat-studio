@@ -109,18 +109,73 @@ export function replaceCargoLockVersion(content, nextVersion) {
 }
 
 /**
- * 只读解析仓库 4 个清单文件中的当前版本号。
+ * 替换 `website/index.html` 中 `#hero-version-label` 与 `#release-version-label` 的兜底版本号。
+ * @param {string} content HTML 原文本
+ * @param {string} nextVersion 目标版本号
+ * @returns {string} 替换后的文本
+ */
+export function replaceWebsiteHtmlVersion(content, nextVersion) {
+  let replaced = 0;
+  const next = content.replace(
+    /(id="(?:hero|release)-version-label"[^>]*>)v\d+\.\d+\.\d+(<\/span>)/g,
+    (_, open, close) => {
+      replaced += 1;
+      return `${open}v${nextVersion}${close}`;
+    }
+  );
+  if (replaced < 2) {
+    throw new Error("Could not locate hero/release fallback version labels in website/index.html");
+  }
+  return next;
+}
+
+/**
+ * 替换 `website/app.js` 中 `state.manifest` 兜底 `version` / `tagName` 与 `renderReleaseState` 兜底版本。
+ * @param {string} content JS 原文本
+ * @param {string} nextVersion 目标版本号
+ * @returns {string} 替换后的文本
+ */
+export function replaceWebsiteAppJsVersion(content, nextVersion) {
+  const reVersion = /^([ \t]*version:\s*")\d+\.\d+\.\d+(")/m;
+  const reTag = /^([ \t]*tagName:\s*"v)\d+\.\d+\.\d+(")/m;
+  const reFallback = /(m\.version\s*\|\|\s*")\d+\.\d+\.\d+(")/;
+  if (!reVersion.test(content) || !reTag.test(content) || !reFallback.test(content)) {
+    throw new Error("Could not locate fallback version fields in website/app.js");
+  }
+  return content
+    .replace(reVersion, `$1${nextVersion}$2`)
+    .replace(reTag, `$1${nextVersion}$2`)
+    .replace(reFallback, `$1${nextVersion}$2`);
+}
+
+/**
+ * 只读解析仓库清单与官网兜底文件中的当前版本号。
  * @param {string} rootDir 仓库根目录绝对路径
- * @returns {{ packageJson: string | null, tauriConf: string | null, cargoToml: string | null, cargoLock: string | null }}
+ * @returns {{ packageJson: string | null, tauriConf: string | null, cargoToml: string | null, cargoLock: string | null, websiteHtml: string | null, websiteAppJs: string | null }}
  */
 export function extractVersionsFromRepo(rootDir = REPO_ROOT) {
   const pkgRaw = fs.readFileSync(path.join(rootDir, "package.json"), "utf8");
   const tauriRaw = fs.readFileSync(path.join(rootDir, "src-tauri/tauri.conf.json"), "utf8");
   const cargoTomlRaw = fs.readFileSync(path.join(rootDir, "src-tauri/Cargo.toml"), "utf8");
   const cargoLockRaw = fs.readFileSync(path.join(rootDir, "src-tauri/Cargo.lock"), "utf8");
+  const websiteHtmlRaw = fs.readFileSync(path.join(rootDir, "website/index.html"), "utf8");
+  const websiteAppJsRaw = fs.readFileSync(path.join(rootDir, "website/app.js"), "utf8");
 
   const pkgVer = pkgRaw.match(/^[ \t]{2}"version"\s*:\s*"([^"]+)"/m)?.[1] ?? null;
   const tauriVer = tauriRaw.match(/^[ \t]{2}"version"\s*:\s*"([^"]+)"/m)?.[1] ?? null;
+  const websiteHeroVer =
+    websiteHtmlRaw.match(/id="hero-version-label"[^>]*>v(\d+\.\d+\.\d+)<\/span>/)?.[1] ?? null;
+  const websiteReleaseVer =
+    websiteHtmlRaw.match(/id="release-version-label"[^>]*>v(\d+\.\d+\.\d+)<\/span>/)?.[1] ?? null;
+  const websiteHtmlVer =
+    websiteHeroVer && websiteHeroVer === websiteReleaseVer ? websiteHeroVer : null;
+  const appManifestVer = websiteAppJsRaw.match(/^[ \t]*version:\s*"(\d+\.\d+\.\d+)"/m)?.[1] ?? null;
+  const appTagVer = websiteAppJsRaw.match(/^[ \t]*tagName:\s*"v(\d+\.\d+\.\d+)"/m)?.[1] ?? null;
+  const appFallbackVer = websiteAppJsRaw.match(/m\.version\s*\|\|\s*"(\d+\.\d+\.\d+)"/)?.[1] ?? null;
+  const websiteAppJsVer =
+    appManifestVer && appManifestVer === appTagVer && appManifestVer === appFallbackVer
+      ? appManifestVer
+      : null;
 
   let cargoTomlVer = null;
   let inPackage = false;
@@ -165,6 +220,8 @@ export function extractVersionsFromRepo(rootDir = REPO_ROOT) {
     tauriConf: tauriVer,
     cargoToml: cargoTomlVer,
     cargoLock: cargoLockVer,
+    websiteHtml: websiteHtmlVer,
+    websiteAppJs: websiteAppJsVer,
   };
 }
 
@@ -221,6 +278,8 @@ function main() {
     { rel: "src-tauri/tauri.conf.json", replacer: replaceJsonVersion },
     { rel: "src-tauri/Cargo.toml", replacer: replaceCargoTomlVersion },
     { rel: "src-tauri/Cargo.lock", replacer: replaceCargoLockVersion },
+    { rel: "website/index.html", replacer: replaceWebsiteHtmlVersion },
+    { rel: "website/app.js", replacer: replaceWebsiteAppJsVersion },
   ];
 
   // 先在内存中完成全部 4 个文件的替换校验，避免中途抛错导致部分清单已改写

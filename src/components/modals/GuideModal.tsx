@@ -602,19 +602,19 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                 {isZh ? (
                   <ul className="guide-list">
                     <li>
-                      顶栏<strong>目录树图标</strong>在右侧停靠展开<strong>设备文件浏览器</strong>（保留树状态、悬停看权限、多用户 <code className="guide-code">run-as</code> 探测、一键打开 <code className="guide-code">.log</code> / <code className="guide-code">.xlog</code>）。
+                      顶栏<strong>目录树图标</strong>在右侧停靠展开<strong>设备文件浏览器</strong>（保留树状态、<code className="guide-code">Cmd/Ctrl+L</code> 路径直跳、<code className="guide-code">F2</code> 行内重命名、悬停看权限、多用户 <code className="guide-code">run-as</code> 探测、一键打开 <code className="guide-code">.log</code> / <code className="guide-code">.xlog</code>）。
                     </li>
                     <li>
-                      <strong>扳手图标</strong>打开 ADB 工具箱（应用管理与拖入安装 <code className="guide-code">.apk</code>、代理/开发者开关、DeepLink）；<strong>钥匙图标</strong>或拖入 <code className="guide-code">.xlog</code> 解密。
+                      <strong>扳手图标</strong>打开 ADB 工具箱（应用管理与拖入安装 <code className="guide-code">.apk</code>、代理/开发者开关、DeepLink、故障报告 <code className="guide-code">.zip</code>）；<strong>钥匙图标</strong>或拖入 <code className="guide-code">.xlog</code> 解密。
                     </li>
                   </ul>
                 ) : (
                   <ul className="guide-list">
                     <li>
-                      <strong>Folder-tree icon</strong> docks the <strong>Device Explorer</strong> on the right (keeps tree state, permissions on hover, multi-user <code className="guide-code">run-as</code>, 1-click open for <code className="guide-code">.log</code> / <code className="guide-code">.xlog</code>).
+                      <strong>Folder-tree icon</strong> docks the <strong>Device Explorer</strong> on the right (keeps tree state, <code className="guide-code">Cmd/Ctrl+L</code> path jump, <code className="guide-code">F2</code> inline rename, permissions on hover, multi-user <code className="guide-code">run-as</code>, 1-click open for <code className="guide-code">.log</code> / <code className="guide-code">.xlog</code>).
                     </li>
                     <li>
-                      <strong>Wrench icon</strong> opens ADB Tools (app manager &amp; drag-drop <code className="guide-code">.apk</code> install, proxy/toggles, DeepLink); <strong>Key icon</strong> or drag-drop <code className="guide-code">.xlog</code> to decrypt.
+                      <strong>Wrench icon</strong> opens ADB Tools (app manager &amp; drag-drop <code className="guide-code">.apk</code> install, proxy/toggles, DeepLink, Bugreport <code className="guide-code">.zip</code>); <strong>Key icon</strong> or drag-drop <code className="guide-code">.xlog</code> to decrypt.
                     </li>
                   </ul>
                 )}
