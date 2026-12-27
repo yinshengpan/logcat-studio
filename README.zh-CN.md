@@ -149,7 +149,7 @@ Rust Backend (src-tauri/)
   ├─ apk_analyzer / dex_index    (ZIP/ZIP64 · ELF 16 KB 检查 · AXML 与 ARSC 浏览器 · DEX 64K)
   ├─ proxy                       (hyper + rustls MITM · WS/SSE 嗅探 · CA 安装 · HAR 1.2)
   └─ adb / explorer / bugreport  (6 级探测 · ClipBridge DEX · scrcpy 自动探测)
-            │  Tauri IPC (149 commands · 22 events)
+            │  Tauri IPC (150 commands · 22 events)
             ▼
 React 19 UI (src/)
   └─ Virtual Viewport · QueryBar · SplitView · Crash/Bookmarks · Standalone Tool Windows

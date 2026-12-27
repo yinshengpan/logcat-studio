@@ -362,6 +362,11 @@ export const NetworkProxyApp: React.FC = () => {
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const debugConfigSeqRef = useRef(0);
   const throttleDebounceRef = useRef<number | null>(null);
+  /** 最近一次已被后端确认的调试配置，供 IPC 失败时回滚乐观更新 */
+  const committedDebugConfigRef = useRef<ProxyDebugConfig>(debugConfig);
+  /** 最新展示的调试配置，供防抖回调读取，避免闭包陈旧值 */
+  const debugConfigRef = useRef<ProxyDebugConfig>(debugConfig);
+  debugConfigRef.current = debugConfig;
   const splitRatioRef = useRef(splitRatio);
   splitRatioRef.current = splitRatio;
   const bindModeRef = useRef(bindMode);
@@ -472,6 +477,7 @@ export const NetworkProxyApp: React.FC = () => {
           setUpstream(snap.upstream);
           setUpstreamHostDraft(snap.upstream.hostPort);
           setDebugConfig(snap.debugConfig);
+          committedDebugConfigRef.current = snap.debugConfig;
           if (snap.attachedSerial) {
             selectLaunchedSerial(snap.attachedSerial);
           }
@@ -839,10 +845,15 @@ export const NetworkProxyApp: React.FC = () => {
       setDebugConfig(next);
       try {
         const snap = await proxyUpdateDebugConfig(next);
+        committedDebugConfigRef.current = next;
         if (debugConfigSeqRef.current === seq) {
           syncStatusSnapshot(snap);
         }
       } catch (e) {
+        // 仅在没有更新的请求时回滚，避免覆盖后续成功的配置
+        if (debugConfigSeqRef.current === seq) {
+          setDebugConfig(committedDebugConfigRef.current);
+        }
         const msg = formatBackendError(e, tRef.current);
         setErrorMsg(msg);
         throw e;
@@ -860,7 +871,7 @@ export const NetworkProxyApp: React.FC = () => {
       }
       throttleDebounceRef.current = window.setTimeout(() => {
         throttleDebounceRef.current = null;
-        void applyDebugConfig(nextCfg).catch(() => {});
+        void applyDebugConfig({ ...debugConfigRef.current, throttle: nextThrottle }).catch(() => {});
       }, 250);
     },
     [applyDebugConfig, debugConfig]
@@ -950,7 +961,11 @@ export const NetworkProxyApp: React.FC = () => {
       preset === "custom"
         ? { ...debugConfig.throttle, enabled: true, preset: "custom" }
         : { ...THROTTLE_PRESETS[preset] };
-    void applyDebugConfig({ ...debugConfig, throttle: nextThrottle });
+    if (throttleDebounceRef.current !== null) {
+      window.clearTimeout(throttleDebounceRef.current);
+      throttleDebounceRef.current = null;
+    }
+    void applyDebugConfig({ ...debugConfig, throttle: nextThrottle }).catch(() => {});
   };
 
   const applyPolicyUpdate = useCallback(

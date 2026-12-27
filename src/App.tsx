@@ -225,6 +225,10 @@ export function App() {
   const activePane = panes[activeTab?.activePaneId];
   const activePaneIdRef = useRef<string | undefined>(activePane?.id);
   activePaneIdRef.current = activePane?.id;
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  /** 由 APK 检查器跨窗口写入的 mapping 路径（后端已加载），用于跳过重复的 `loadMappingFile` 反向触发 */
+  const externalMappingPathRef = useRef<string | null>(null);
   const activePaneSerialRef = useRef<string | undefined>(activePane?.deviceSerial);
   activePaneSerialRef.current = activePane?.deviceSerial;
   const panesRef = useRef(panes);
@@ -291,6 +295,10 @@ export function App() {
   useEffect(() => {
     const path = settings.mappingPath;
     let cancelled = false;
+    if (path && externalMappingPathRef.current === path) {
+      externalMappingPathRef.current = null;
+      return;
+    }
     if (!path) {
       setMappingInfo(null);
       loadMappingFile("")
@@ -351,6 +359,12 @@ export function App() {
     onMappingStatusChanged((status) => {
       if (disposed) return;
       setMappingInfo(status.loaded ? { classes: status.classes, methods: status.methods } : null);
+      const nextPath = status.loaded ? (status.path ?? "") : "";
+      setSettings((s) => {
+        if (s.mappingPath === nextPath) return s;
+        if (nextPath) externalMappingPathRef.current = nextPath;
+        return { ...s, mappingPath: nextPath };
+      });
       setMappingAppliedTick((n) => n + 1);
     })
       .then((fn) => {
@@ -362,7 +376,7 @@ export function App() {
       disposed = true;
       unlisten?.();
     };
-  }, []);
+  }, [setSettings]);
 
   const [jadxStatus, setJadxStatus] = useState<JadxStatus | null>(null);
   const showSettingsModalRef = useRef(showSettingsModal);
@@ -666,6 +680,16 @@ export function App() {
         : undefined;
       const pid = matchedPid ?? activePaneIdRef.current;
       if (!pid) return;
+      // 目标窗格位于后台标签页时同步切换标签页与活动窗格
+      const ownerTab = tabsRef.current.find((tb) => collectPaneIds(tb.root).includes(pid));
+      if (ownerTab) {
+        setActiveTabId(ownerTab.id);
+        if (ownerTab.activePaneId !== pid) {
+          setTabs((prev) =>
+            prev.map((tb) => (tb.id === ownerTab.id ? { ...tb, activePaneId: pid } : tb))
+          );
+        }
+      }
       setPanes((prev) => {
         const cur = prev[pid];
         if (!cur) return prev;
@@ -688,7 +712,7 @@ export function App() {
       disposed = true;
       if (unlisten) unlisten();
     };
-  }, [setPanes]);
+  }, [setPanes, setTabs, setActiveTabId]);
 
   const hasRunningBugreport = useMemo(
     () => Object.values(bugreportJobs).some((j) => j.status === "running"),

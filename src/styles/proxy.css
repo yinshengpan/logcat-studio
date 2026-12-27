@@ -1343,7 +1343,7 @@
   background: var(--bg-editor);
 }
 
-.proxy-seg-group .proxy-mini-toggle {
+.proxy-seg-group .proxy-mini-toggle:not(.is-active) {
   border-color: transparent;
   background: transparent;
 }

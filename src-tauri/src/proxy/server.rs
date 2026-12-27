@@ -9,9 +9,9 @@
 
 use super::ca::ProxyCaAuthority;
 use super::rules::{
-    BREAKPOINT_TIMEOUT_SECS, BreakpointHub, build_map_local_payload, compute_pacing_delay,
-    find_matching_breakpoint_rule, find_matching_rewrite_rule, parse_http_url, rewrite_target_url,
-    should_drop_packet,
+    BREAKPOINT_TIMEOUT_SECS, BreakpointGuard, BreakpointHub, build_map_local_payload,
+    compute_pacing_delay, find_matching_breakpoint_rule, find_matching_rewrite_rule,
+    parse_http_url, rewrite_target_url, should_drop_packet,
 };
 use super::store::{
     CapturedFlow, MAX_SINGLE_BODY_BYTES, ProxyFlowStore, decompress_body, header_value, short_mime,
@@ -124,9 +124,33 @@ fn is_loopback_host(host: &str) -> bool {
         return true;
     }
     if let Ok(ip) = clean.parse::<std::net::IpAddr>() {
-        return ip.is_loopback() || ip.is_unspecified();
+        return is_loopback_ip(ip);
     }
     false
+}
+
+/// 将 IPv4 映射的 IPv6（如 `::ffff:127.0.0.1`）归一化为 IPv4。
+fn normalize_ip(ip: std::net::IpAddr) -> std::net::IpAddr {
+    match ip {
+        std::net::IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map_or(std::net::IpAddr::V6(v6), std::net::IpAddr::V4),
+        v4 => v4,
+    }
+}
+
+/// 判断 IP（归一化后）是否为回环或未指定地址。
+fn is_loopback_ip(ip: std::net::IpAddr) -> bool {
+    let ip = normalize_ip(ip);
+    ip.is_loopback() || ip.is_unspecified()
+}
+
+/// 判断 IP（归一化后）是否为链路本地地址（含云元数据 `169.254.169.254`）。
+fn is_link_local_ip(ip: std::net::IpAddr) -> bool {
+    match normalize_ip(ip) {
+        std::net::IpAddr::V4(v4) => v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,
+    }
 }
 
 /// 判断目标 `(host, port)` 是否指向代理自身监听地址（防自代理死循环）。
@@ -173,6 +197,8 @@ pub struct ProxySharedCtx {
     pub listen_info: RwLock<Option<(bool, u16, Option<String>)>>,
     pub shutdown_rx: RwLock<Option<watch::Receiver<bool>>>,
     pub conn_sem: Arc<Semaphore>,
+    /// 升级后的长连接（CONNECT 隧道 / WebSocket）独立信号量，避免与外层连接许可嵌套自饥饿。
+    pub tunnel_sem: Arc<Semaphore>,
 }
 
 /// 运行中的代理服务句柄。
@@ -363,7 +389,12 @@ async fn dial_upstream_tcp(
         .ok()
         .and_then(|g| g.as_ref().map(|x| x.0))
         .unwrap_or(false);
-    if is_lan && (is_loopback_host(host) || port == 5037) {
+    let host_ip = host
+        .trim()
+        .trim_matches(|c| c == '[' || c == ']')
+        .parse::<std::net::IpAddr>()
+        .ok();
+    if is_lan && (is_loopback_host(host) || port == 5037 || host_ip.is_some_and(is_link_local_ip)) {
         return Err(format!(
             "LAN mode blocks forwarding to loopback or ADB port ({host}:{port})"
         ));
@@ -413,7 +444,41 @@ async fn dial_upstream_tcp(
         }
         Ok(stream)
     } else {
-        tokio::time::timeout(timeout, TcpStream::connect((host, port)))
+        // 先解析再校验所有候选 IP，最后按 IP 直连，防止 DNS 指向回环/链路本地/自身的 SSRF 绕过
+        let addrs: Vec<std::net::SocketAddr> =
+            tokio::time::timeout(timeout, tokio::net::lookup_host((host, port)))
+                .await
+                .map_err(|_| format!("DNS lookup timeout: {host}"))?
+                .map_err(|e| format!("DNS lookup failed ({host}): {e}"))?
+                .collect();
+        if addrs.is_empty() {
+            return Err(format!("DNS lookup returned no address: {host}"));
+        }
+        let lan_ip: Option<std::net::IpAddr> = ctx
+            .listen_info
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|x| x.2.clone()))
+            .and_then(|s| s.parse().ok());
+        let listen_port = ctx
+            .listen_info
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|x| x.1));
+        for a in &addrs {
+            let ip = normalize_ip(a.ip());
+            let hits_self = listen_port == Some(a.port())
+                && (is_loopback_ip(ip) || lan_ip.is_some_and(|l| normalize_ip(l) == ip));
+            if hits_self {
+                return Err("Blocked self-proxy loop to listening port".to_string());
+            }
+            if is_lan && (is_loopback_ip(ip) || is_link_local_ip(ip)) {
+                return Err(format!(
+                    "LAN mode blocks forwarding to loopback or link-local address ({host} -> {ip})"
+                ));
+            }
+        }
+        tokio::time::timeout(timeout, TcpStream::connect(&addrs[..]))
             .await
             .map_err(|_| format!("Connect timeout: {host}:{port}"))?
             .map_err(|e| format!("Connect failed ({host}:{port}): {e}"))
@@ -1226,7 +1291,7 @@ async fn handle_connect_tunnel(
             .unwrap_or_else(|_| Response::new(full_body("Bad CONNECT")));
     }
 
-    let Ok(tunnel_permit) = Arc::clone(&ctx.conn_sem).try_acquire_owned() else {
+    let Ok(tunnel_permit) = Arc::clone(&ctx.tunnel_sem).try_acquire_owned() else {
         return Response::builder()
             .status(StatusCode::SERVICE_UNAVAILABLE)
             .body(full_body("Too many concurrent connections"))
@@ -1654,7 +1719,7 @@ where
     ctx.notify.notify_one();
 
     if status_code == 101 {
-        let Ok(ws_permit) = Arc::clone(&ctx.conn_sem).try_acquire_owned() else {
+        let Ok(ws_permit) = Arc::clone(&ctx.tunnel_sem).try_acquire_owned() else {
             return Response::builder()
                 .status(StatusCode::SERVICE_UNAVAILABLE)
                 .body(full_body("Too many concurrent connections"))
@@ -1889,7 +1954,8 @@ async fn await_breakpoint(
     hit: ProxyBreakpointHit,
 ) -> Option<ProxyBreakpointResolution> {
     let (registered, rx) = ctx.breakpoints.register(hit).await;
-    let bp_id = registered.id.clone();
+    // 守卫在任意退出路径（含 future 被取消）同步清理断点条目
+    let _bp_guard = BreakpointGuard::new(Arc::clone(&ctx.breakpoints), registered.id.clone());
     {
         let mut store = ctx.store.lock().await;
         store.mutate_flow(flow_id, |f| {
@@ -1903,10 +1969,7 @@ async fn await_breakpoint(
 
     match tokio::time::timeout(std::time::Duration::from_secs(BREAKPOINT_TIMEOUT_SECS), rx).await {
         Ok(Ok(res)) => Some(res),
-        _ => {
-            ctx.breakpoints.remove(&bp_id).await;
-            None
-        }
+        _ => None,
     }
 }
 
@@ -2084,6 +2147,7 @@ pub fn create_shared_ctx(
         listen_info: RwLock::new(None),
         shutdown_rx: RwLock::new(None),
         conn_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS)),
+        tunnel_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS)),
     })
 }
 

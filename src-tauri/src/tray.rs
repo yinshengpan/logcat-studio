@@ -262,6 +262,17 @@ pub fn show_main_window_and_focus(app: &tauri::AppHandle) {
     }
 }
 
+/// 恢复、展示并聚焦主窗口（Linux 无托盘与启动小屏，直接对 `main` 窗口执行 `unminimize`/`show`/`set_focus`）。
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn show_main_window_and_focus(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        app.state::<TrayState>().mark_main_window_revealed();
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
 /// 左键点击托盘/菜单栏图标时切换主窗口显示或隐藏。
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn toggle_main_window(app: &tauri::AppHandle) {

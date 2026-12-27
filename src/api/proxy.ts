@@ -105,6 +105,11 @@ export function proxyInstallDeviceCa(
   return invoke<string>("proxy_install_device_ca", { serial, mode });
 }
 
+/** 将本机 Root CA 公钥证书导出为本地 `.crt` / `.pem` 文件 */
+export function proxyExportCa(destPath: string): Promise<void> {
+  return invoke<void>("proxy_export_ca", { destPath });
+}
+
 /** 重新生成本机 Root CA 证书 */
 export function proxyResetCa(): Promise<ProxyStatusSnapshot> {
   return invoke<ProxyStatusSnapshot>("proxy_reset_ca");

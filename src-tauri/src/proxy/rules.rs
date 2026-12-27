@@ -14,8 +14,9 @@ use crate::models::{
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::oneshot;
 
 /// Map Local 读取本地文件的最大允许字节数（`4 MiB`）。
 pub const MAX_MAP_LOCAL_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -32,10 +33,37 @@ struct PendingBreakpoint {
     tx: oneshot::Sender<ProxyBreakpointResolution>,
 }
 
+/// 获取断点列表锁（容忍 poison，临界区不会 panic 于持锁状态下破坏数据）。
+fn lock_pending(
+    m: &StdMutex<Vec<PendingBreakpoint>>,
+) -> std::sync::MutexGuard<'_, Vec<PendingBreakpoint>> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// RAII 守卫：future 因客户端断连或停机被取消（`Drop`）时同步移除对应断点，杜绝条目泄漏。
+pub struct BreakpointGuard {
+    hub: Arc<BreakpointHub>,
+    id: String,
+}
+
+impl BreakpointGuard {
+    /// 为指定断点 ID 创建清理守卫。
+    pub fn new(hub: Arc<BreakpointHub>, id: String) -> Self {
+        Self { hub, id }
+    }
+}
+
+impl Drop for BreakpointGuard {
+    fn drop(&mut self) {
+        self.hub.remove(&self.id);
+    }
+}
+
 /// 线程安全的断点挂起与放行枢纽。
 #[derive(Default)]
 pub struct BreakpointHub {
-    pending: Mutex<Vec<PendingBreakpoint>>,
+    /// 叶子 `std::sync::Mutex`：临界区内绝不跨 `.await`，使 [`BreakpointGuard`] 可在 `Drop` 中同步清理。
+    pending: StdMutex<Vec<PendingBreakpoint>>,
     seq: AtomicU64,
 }
 
@@ -43,7 +71,7 @@ impl BreakpointHub {
     /// 创建空断点枢纽。
     pub fn new() -> Self {
         Self {
-            pending: Mutex::new(Vec::new()),
+            pending: StdMutex::new(Vec::new()),
             seq: AtomicU64::new(1),
         }
     }
@@ -60,18 +88,13 @@ impl BreakpointHub {
         hit.id = format!("bp-{num}");
         let (tx, rx) = oneshot::channel();
         let out_hit = hit.clone();
-        self.pending
-            .lock()
-            .await
-            .push(PendingBreakpoint { hit, tx });
+        lock_pending(&self.pending).push(PendingBreakpoint { hit, tx });
         (out_hit, rx)
     }
 
     /// 返回当前全部等待中的断点快照列表。
     pub async fn list(&self) -> Vec<ProxyBreakpointHit> {
-        self.pending
-            .lock()
-            .await
+        lock_pending(&self.pending)
             .iter()
             .map(|p| p.hit.clone())
             .collect()
@@ -79,13 +102,13 @@ impl BreakpointHub {
 
     /// 返回当前挂起断点数。
     pub async fn count(&self) -> usize {
-        self.pending.lock().await.len()
+        lock_pending(&self.pending).len()
     }
 
     /// 按 ID 提交用户决策并唤醒对应挂起任务。
     pub async fn resolve(&self, id: &str, resolution: ProxyBreakpointResolution) -> bool {
         let removed = {
-            let mut list = self.pending.lock().await;
+            let mut list = lock_pending(&self.pending);
             list.iter()
                 .position(|p| p.hit.id == id)
                 .map(|pos| list.remove(pos))
@@ -99,8 +122,8 @@ impl BreakpointHub {
     }
 
     /// 移除已超时的断点记录（若仍在等待列表中）。
-    pub async fn remove(&self, id: &str) {
-        let mut list = self.pending.lock().await;
+    pub fn remove(&self, id: &str) {
+        let mut list = lock_pending(&self.pending);
         if let Some(pos) = list.iter().position(|p| p.hit.id == id) {
             list.remove(pos);
         }
@@ -109,7 +132,7 @@ impl BreakpointHub {
     /// 无条件放行全部挂起中的断点（停止代理、禁用断点或应用退出时调用，防止连接悬挂）。
     pub async fn release_all(&self) {
         let drained: Vec<PendingBreakpoint> = {
-            let mut list = self.pending.lock().await;
+            let mut list = lock_pending(&self.pending);
             std::mem::take(&mut *list)
         };
         for entry in drained {

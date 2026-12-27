@@ -26,10 +26,9 @@ import {
   getForegroundPackage,
   proxyCheckAppTrust,
   proxyCheckDeviceCa,
+  proxyExportCa,
   proxyInstallDeviceCa,
   proxyResetCa,
-  writeTextFile,
-  readTextFile,
 } from "../../api/tauri";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import type { I18nMessages } from "../../i18n";
@@ -342,8 +341,7 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
         filters: [{ name: "X.509 Certificate", extensions: ["crt", "pem"] }],
       });
       if (!dest) return;
-      const pem = await readTextFile(status.caCertPath);
-      await writeTextFile(dest, pem);
+      await proxyExportCa(dest);
       onToast(dest);
     } catch (e) {
       onToast(formatBackendError(e, t));

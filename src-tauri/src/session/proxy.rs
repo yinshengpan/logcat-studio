@@ -157,6 +157,8 @@ async fn cleanup_proxy_locked(proxy_state: &ProxyInspectorState, adb: &AdbServic
     let srv_fut = async {
         if let Some(srv) = server {
             let _ = srv.shutdown_tx.send(true);
+            // 关停信号发出后再次放行，覆盖 release_all 与停机之间新注册的在途断点
+            proxy_state.breakpoints.release_all().await;
             let mut jh = srv.join_handle;
             let _ = tokio::time::timeout(Duration::from_millis(500), &mut jh).await;
             jh.abort();
@@ -469,6 +471,33 @@ pub async fn proxy_install_device_ca(
     } else {
         android::install_user_ca_on_device(&adb_bin, &serial, &ca.cert_path).await
     }
+}
+
+/// 将本机 Root CA 公钥证书（PEM）导出到用户选择的 `.crt` / `.pem` 文件（仅公钥，不含私钥）。
+#[tauri::command]
+pub async fn proxy_export_ca(
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+    dest_path: String,
+) -> Result<(), String> {
+    let clean = dest_path.trim().to_string();
+    if clean.is_empty() || clean.starts_with('-') {
+        return Err("Invalid certificate export path".to_string());
+    }
+    let path = PathBuf::from(&clean);
+    let allowed = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("crt") || ext.eq_ignore_ascii_case("pem"));
+    if !allowed {
+        return Err("Only .crt or .pem certificate files are allowed".to_string());
+    }
+    let ca = proxy_state.get_or_init_ca(false).await?;
+    let pem = ca.cert_pem.clone();
+    tokio::task::spawn_blocking(move || {
+        std::fs::write(&path, pem).map_err(|e| format!("Failed to write certificate: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Export CA task failed: {e}"))?
 }
 
 /// 重新生成本机 Root CA 证书（若代理正在运行则自动切换新 CA 句柄）。

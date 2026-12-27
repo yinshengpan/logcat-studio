@@ -354,7 +354,8 @@ pub async fn install_user_ca_on_device(
 
     let mut opened_action: Option<&'static str> = None;
     for action in user_ca_install_intents(sdk_int) {
-        if let Ok(out) = run_adb_capture_timeout(
+        // Android 7+（shell_v2）下 `am start` 失败信息写入 stderr 且退出码仍为 0，需同时校验两路输出
+        if let Ok((status, stdout, stderr, _)) = run_adb_raw_timeout(
             adb_path,
             &[
                 "-s",
@@ -367,9 +368,12 @@ pub async fn install_user_ca_on_device(
                 action,
             ],
             ADB_FAST_TIMEOUT,
+            64 * 1024,
         )
         .await
-            && am_start_succeeded(&out)
+            && status.success()
+            && am_start_succeeded(&String::from_utf8_lossy(&stdout))
+            && am_start_succeeded(&String::from_utf8_lossy(&stderr))
         {
             opened_action = Some(*action);
             break;
