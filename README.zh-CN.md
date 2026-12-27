@@ -57,6 +57,7 @@
 - **崩溃 / ANR 去重与 R8 Retrace**：自动汇总并去重 Java Crash、Native Crash（tombstone / Scudo / ART Abort）与重复 ANR；流式索引最高支持 `2 GiB` `mapping.txt`，点击蓝色栈帧跳转外部编辑器。
 - **纯 Rust Mars Xlog 解密**：独立窗口原生实现 `secp256k1` ECDH（会话密钥缓存）+ 16 轮 TEA 与 `zlib` / `zstd` 解压，采用流式 `BufWriter` 原子输出、支持批量目录解密、损坏块与崩溃尾块挽救，私钥档案仅存本机。
 - **应用存储检查器**：独立窗口提供 SQLite 只读快照检视（自动重放 `-wal`、12s 超时只读 SQL、CSV/JSON 导出），并支持 SharedPreferences XML 与 Jetpack DataStore（`.preferences_pb`）强停事务编辑。
+- **APK 检查器与反编译（R8 混淆诊断 & JADX）**：独立窗口内置零依赖纯 Rust DEX 符号索引（支持本地 `.apk` / `.aab` / `.dex` 或设备一键拉取），联动 `mapping.txt` 给出「保留 / 已混淆 / 已裁剪 / 成员缺失」四态诊断及建议 `-keep` 规则；支持后台一次性整包 `jadx` 反编译工作区缓存（读盘秒开，保留单类兜底与 `jadx-gui` 直达）、另存 APK 副本，以及复用缓存直接导出的整包源码文件夹。
 - **剪贴板桥、媒体录制与诊断包**：内嵌免 APK 的 `app_process` 双向剪贴板同步、一键截屏与加固版 MP4 录屏、拖拽打开 `.logcat` / `.xlog` / `.apk` / `.db` / `.xml` / `.preferences_pb` 与脱敏诊断信息包导出。
 
 <details>
@@ -69,7 +70,7 @@
 - **设备文件浏览器与 ADB 工具箱**：右侧停靠式浏览器支持拖拽调宽、隐藏态按需探测 ADB、收起保留树状态、虚拟化 TreeTable 渲染、常用路径快捷跳转、路径栏编辑直跳（`Cmd/Ctrl+L`）、行内重命名（`F2`）、修改时间与大小列（悬停看权限）、多用户 `run-as` 沙盒探测及右键直接打开 `.log`/`.xlog`；独立 ADB 工具箱按 Tab 懒加载并在切回时自动刷新顶层 Activity，含应用管理（虚拟滚动列表与可视区批量解析应用名、拖入 `.apk` 安装含 `-t` testOnly 选项、`可调试`/安装来源标识、卸载保留数据 `-k`、清数据并重启及批量权限变更计数回显）、调试开关（含深色模式、字体缩放与本机局域网 IP 代理快捷端口填充）、DeepLink 与中文/Emoji/多行文本推送、快捷物理按键（`Back`/`Home`/`Recents`/`Power`/`Vol+`/`Vol-`）、`adb reverse` 端口转发及后台 **Bugreport** `.zip` 采集（实时进度与取消）；内置使用指南弹窗底栏同时提供官方网站（`logcat.pc.ci`）直达入口。
 - **应用存储安全边界**：SQLite 使用 `rusqlite` bundled，只读 SQL 支持 `Cmd/Ctrl+Enter` 与 PRAGMA 白名单，导出 UTF-8 BOM CSV/JSON；XML 与 `.preferences_pb` 写入前强停应用防内存覆写，保存后可选自动重启，未保存草稿切换/刷新/关窗前二次确认；`EncryptedSharedPreferences`、`bytes` 字段与自定义 Proto `.pb` 保持只读并支持通用 Proto Wire 解码。
 - **双向剪贴板与 `scrcpy`**：剪贴板 DEX 桥兼容 Android 6~17 与三端桌面（小米/OPPO 遇拦截可在开发者选项开启「USB 调试（安全设置）」）；`scrcpy` 自动扫描 `PATH` 与 Homebrew / Scoop / WinGet / Chocolatey（Windows 优先真实目录而非 shims），复用当前 `adb` 并默认开启剪贴板同步，支持多设备并发与防重、随主应用退出关闭、模拟器跳过 UHID 及定向降级重试（`--no-audio`、`-m 1920`、关闭 UHID）。
-- **配置备份、轻量更新与脱敏诊断**：配置导入/导出自动剥离 ADB / 源码目录 / Mapping 等本机路径及外部编辑器命令模板；启动时或手动检查 GitHub 最新 Release（仅提示跳转，不自动下载安装）；**设置 → 媒体与备份** 可导出脱敏 JSON 诊断包（绝不读取凭据、私钥或 Vault 文件）。
+- **配置备份、轻量更新与脱敏诊断**：配置导入/导出自动剥离 ADB / 源码目录 / Mapping / `jadx` 等本机路径及外部编辑器命令模板；启动时或手动检查 GitHub 最新 Release（仅提示跳转，不自动下载安装）；**设置 → 媒体与备份** 可导出脱敏 JSON 诊断包（绝不读取凭据、私钥或 Vault 文件）。
 - **JSON 预览与搜索**：识别正文任意位置具备结构的 JSON 对象/数组，`{JSON}` 标签固定行首不随长行滚出且不污染拖选复制，自动忽略 `[pid]`、空容器与纯标量噪声；详情抽屉与 JSON 弹窗均支持语法高亮与关键词搜索导航。
 
 ### 内置 ADB 6 级探测优先级（`src-tauri/src/adb.rs`）
