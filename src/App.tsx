@@ -17,18 +17,22 @@ import { AppModals, ModalErrorBoundary } from "./components/AppModals";
 import { useWorkspaceTabs } from "./hooks/useWorkspaceTabs";
 import {
   collectDiagnosticsInfo,
+  detectJadx,
   importLogcatFile,
   loadMappingFile,
   onAdbToolsFilterPackage,
   onBugreportProgress,
+  onMappingStatusChanged,
   onTrayOpenSettings,
   onXlogOpenDecodedFile,
   openAdbToolsWindow,
+  openApkInspectorWindow,
   openExternalUrl,
   openStorageWindow,
   openXlogWindow,
   scanXlogTarget,
   setAppTrayMode,
+  setJadxPath,
   setMaxBufferMb,
   setPackageAliases,
   setWindowTheme,
@@ -45,11 +49,12 @@ import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { BookOpen, CircleArrowUp, Database, FolderTree, KeyRound, Languages, Link2, Moon, Plus, Settings, Sun, Wrench, X } from "lucide-react";
+import { BookOpen, CircleArrowUp, Database, FolderTree, KeyRound, Languages, Link2, Moon, PackageSearch, Plus, Settings, Sun, Wrench, X } from "lucide-react";
 import {
   type BugreportProgressEvent,
   type DeviceInfo,
   FoldRule,
+  type JadxStatus,
   LogcatTab,
   PaneState,
   type StorageKind,
@@ -333,6 +338,64 @@ export function App() {
       cancelled = true;
     };
   }, [settings.mappingPath, mappingReloadTick, showAppToast]);
+
+  // 监听跨窗口全局 Mapping 变更事件（如从 APK 检查器加载/清空 mapping.txt），实时同步主窗口状态栏
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    onMappingStatusChanged((status) => {
+      if (disposed) return;
+      setMappingInfo(status.loaded ? { classes: status.classes, methods: status.methods } : null);
+      setMappingAppliedTick((n) => n + 1);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const [jadxStatus, setJadxStatus] = useState<JadxStatus | null>(null);
+  const showSettingsModalRef = useRef(showSettingsModal);
+  showSettingsModalRef.current = showSettingsModal;
+  // 同步用户自定义 jadx 路径至后端探测缓存（留空时自动回退系统 PATH）；冷启动仅同步路径不拉起 JVM
+  useEffect(() => {
+    let cancelled = false;
+    const shouldProbe = showSettingsModalRef.current;
+    if (!shouldProbe) {
+      setJadxStatus(null);
+      setJadxPath(settings.jadxPath || "", false).catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }
+    setJadxPath(settings.jadxPath || "", true)
+      .then((res) => {
+        if (!cancelled) setJadxStatus(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.jadxPath]);
+
+  // 仅当打开全局设置且当前尚无探测结果时按需执行一次 jadx 探测（复用后端缓存）
+  useEffect(() => {
+    if (!showSettingsModal || jadxStatus !== null) return;
+    let cancelled = false;
+    detectJadx(false)
+      .then((res) => {
+        if (!cancelled) setJadxStatus(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [showSettingsModal, jadxStatus]);
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editingTabTitle, setEditingTabTitle] = useState("");
   const draggingTabIdRef = useRef<string | null>(null);
@@ -1538,6 +1601,30 @@ export function App() {
             <Database size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
 
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.apkInspectorBtnTitle}
+            aria-label={t.apkInspectorBtnTitle}
+            onClick={() => {
+              const s = activePane?.deviceSerial;
+              const liveSerial = s && !s.startsWith("offline://") ? s : undefined;
+              const detectedPkg =
+                liveSerial && activePane
+                  ? extractSinglePackageFromQuery(activePane.query, aliases)
+                  : null;
+              openApkInspectorWindow(
+                liveSerial
+                  ? { serial: liveSerial, ...(detectedPkg ? { packageName: detectedPkg } : {}) }
+                  : undefined
+              ).catch((e) => {
+                showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+              });
+            }}
+          >
+            <PackageSearch size={14} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+
           <div className="tabbar-sep" aria-hidden="true" />
 
           <button
@@ -1824,6 +1911,7 @@ export function App() {
         highlightRules={highlightRules}
         adbPathResolved={adbPathResolved}
         adbSourceResolved={adbSourceResolved}
+        jadxStatus={jadxStatus}
         configImportRevision={configImportRevision}
         settingsInitialSection={settingsInitialSection}
         showWifiModal={showWifiModal}

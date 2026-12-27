@@ -562,221 +562,224 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
       ref={containerRef}
       className={`query-bar-outer ${queryError ? "has-error" : ""}`}
     >
-      {/* 筛选历史与收藏按钮 */}
-      <button
-        ref={historyBtnRef}
-        type="button"
-        className={`icon-btn ${showHistory ? "active" : ""}`}
-        title={t.filterHistoryTitle}
-        aria-label={t.filterHistoryTitle}
-        aria-haspopup="listbox"
-        aria-expanded={showHistory}
-        aria-controls={showHistory && totalHistoryCount > 0 ? historyListId : undefined}
-        aria-activedescendant={
-          showHistory && visibleHistory[historyIndex]
-            ? `${historyListId}-opt-${historyIndex}`
-            : undefined
-        }
-        onClick={() => {
-          setShowHistory((v) => !v);
-          setShowAuto(false);
-        }}
-        onKeyDown={(e) => {
-          if (!showHistory && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-            e.preventDefault();
-            setShowHistory(true);
-            setShowAuto(false);
-          }
-        }}
-      >
-        <FilterFunnelIcon size={14} />
-      </button>
-
-      {/* 语法高亮查询输入框（双层叠加：底层为仅视觉着色层，上层为透明原生 input 承载光标与输入法） */}
-      <div className="query-editor-wrap">
-        <div ref={highlightRef} className="query-highlight-layer" aria-hidden="true">
-          {tokens.map((t, i) => (
-            <span key={i} className={`syn-${t.kind}`}>
-              {t.text}
-            </span>
-          ))}
-        </div>
-        <input
-          ref={inputRef}
-          className="query-input-real"
-          role="combobox"
-          aria-autocomplete="list"
-          aria-expanded={showAuto && autoItems.length > 0}
-          aria-controls={showAuto && autoItems.length > 0 ? autoListId : undefined}
+      {/* 内层容器隔离水平溢出裁切与 container query，避免裁切外层绝对定位的语法错误横幅 */}
+      <div className="query-bar-inner">
+        {/* 筛选历史与收藏按钮 */}
+        <button
+          ref={historyBtnRef}
+          type="button"
+          className={`icon-btn ${showHistory ? "active" : ""}`}
+          title={t.filterHistoryTitle}
+          aria-label={t.filterHistoryTitle}
+          aria-haspopup="listbox"
+          aria-expanded={showHistory}
+          aria-controls={showHistory && totalHistoryCount > 0 ? historyListId : undefined}
           aria-activedescendant={
-            showAuto && autoItems[autoIndex] ? `${autoListId}-opt-${autoIndex}` : undefined
+            showHistory && visibleHistory[historyIndex]
+              ? `${historyListId}-opt-${historyIndex}`
+              : undefined
           }
-          aria-invalid={Boolean(queryError)}
-          aria-describedby={queryError ? errorId : undefined}
-          aria-label={t.queryPlaceholder}
-          value={query}
-          spellCheck={false}
-          autoComplete="off"
-          placeholder={t.queryPlaceholder}
-          onPaste={() => {
-            justPastedRef.current = true;
-            if (justPastedRafRef.current !== null) {
-              window.cancelAnimationFrame(justPastedRafRef.current);
-            }
-            // 若粘贴为空或被拦截未触发 onChange，下一帧自动复位标记避免吞掉后续首次键入的补全
-            justPastedRafRef.current = window.requestAnimationFrame(() => {
-              justPastedRafRef.current = null;
-              justPastedRef.current = false;
-            });
-          }}
-          onChange={(e) => {
-            const fromPaste = justPastedRef.current;
-            justPastedRef.current = false;
-            if (justPastedRafRef.current !== null) {
-              window.cancelAnimationFrame(justPastedRafRef.current);
-              justPastedRafRef.current = null;
-            }
-            onChangeQuery(e.target.value);
-            setCursorPos(e.target.selectionStart ?? e.target.value.length);
-            setShowAuto(!fromPaste);
-            setShowHistory(false);
-            pendingEditRef.current = true;
-            schedulePendingRecord();
-            window.requestAnimationFrame(syncScroll);
-          }}
-          onCompositionStart={() => {
-            isComposingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            if (compositionEndTimerRef.current !== null) {
-              window.clearTimeout(compositionEndTimerRef.current);
-            }
-            compositionEndTimerRef.current = window.setTimeout(() => {
-              compositionEndTimerRef.current = null;
-              isComposingRef.current = false;
-              if (pendingEditRef.current) {
-                schedulePendingRecord();
-              }
-            }, 0);
-          }}
-          onBlur={() => {
-            commitPendingQuery();
-          }}
-          onScroll={syncScroll}
-          onFocus={() => {
-            setShowHistory(false);
-          }}
-          onClick={(e) => {
-            setShowHistory(false);
-            setCursorPos(e.currentTarget.selectionStart ?? query.length);
-          }}
-          onKeyUp={(e) => {
-            setCursorPos(e.currentTarget.selectionStart ?? query.length);
-            syncScroll();
+          onClick={() => {
+            setShowHistory((v) => !v);
+            setShowAuto(false);
           }}
           onKeyDown={(e) => {
-            // 输入法拼词期间忽略所有快捷键与 Enter 提交，避免中文/日文等确认上屏时误触补全或历史
-            if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current) {
-              return;
-            }
-            // 按自定义 Keymap 唤起自动补全；默认方案下额外保留纯 Alt+/ 备选以避开 Windows 中文输入法冲突
-            const useDefaultFallback =
-              autocompleteShortcut === DEFAULT_KEYMAP.triggerAutocomplete &&
-              e.altKey &&
-              !e.ctrlKey &&
-              !e.metaKey &&
-              !e.shiftKey &&
-              (e.code === "Slash" || e.key === "/");
-            if (matchesShortcut(e.nativeEvent, autocompleteShortcut) || useDefaultFallback) {
+            if (!showHistory && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
               e.preventDefault();
-              e.stopPropagation();
-              setCursorPos(e.currentTarget.selectionStart ?? query.length);
-              setShowHistory(false);
-              setShowAuto(true);
-              return;
+              setShowHistory(true);
+              setShowAuto(false);
             }
-            // 补全弹窗可见时拦截上下方向键、Tab/Enter 与 Escape 用于导航和确认
-            if (showAuto && autoItems.length > 0) {
-              if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setAutoIndex((i) => (i + 1) % autoItems.length);
-                return;
-              }
-              if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setAutoIndex((i) => (i - 1 + autoItems.length) % autoItems.length);
-                return;
-              }
-              if (e.key === "Tab" || e.key === "Enter") {
-                e.preventDefault();
-                applyAutocomplete(autoItems[autoIndex]);
-                return;
-              }
-              if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                setShowAuto(false);
-                return;
-              }
-            } else if (e.key === "Enter" && query.trim()) {
-              // 未打开补全时按 Enter 立即将当前有效查询记录到筛选历史
-              cancelPendingRecord();
-              pendingEditRef.current = false;
-              if (isRecordableFilterQuery(query, queryError)) {
-                onSaveHistory(query.trim(), false);
-              }
-            }
-          }}
-        />
-      </div>
-
-      {/* 匹配日志条数徽标 */}
-      <span className="query-count-badge" title={t.filteredLinesTip}>
-        {filteredCount.toLocaleString()}
-      </span>
-
-      {/* 区分大小写开关 (Aa) */}
-      <button
-        type="button"
-        className={`icon-btn ${caseSensitive ? "active" : ""}`}
-        title={t.matchCaseTip}
-        aria-label={t.matchCaseTip}
-        aria-pressed={caseSensitive}
-        onClick={onToggleCaseSensitive}
-        style={{ fontSize: 11, fontWeight: 700, width: 24 }}
-      >
-        Aa
-      </button>
-
-      {/* 收藏 / 保存到常用筛选 */}
-      <button
-        type="button"
-        className={`icon-btn ${isStarred ? "active" : ""}`}
-        title={isStarred ? t.savedFavTip : t.saveFavTip}
-        aria-label={isStarred ? t.savedFavTip : t.saveFavTip}
-        aria-pressed={isStarred}
-        disabled={!query.trim()}
-        onClick={() => query.trim() && onSaveHistory(query.trim(), true)}
-      >
-        <Star size={13} strokeWidth={1.5} aria-hidden="true" fill={isStarred ? "currentColor" : "none"} />
-      </button>
-
-      {/* 清空筛选条件按钮 */}
-      {query && (
-        <button
-          type="button"
-          className="icon-btn"
-          title={t.clearFilterTip}
-          aria-label={t.clearFilterTip}
-          onClick={() => {
-            commitPendingQuery();
-            onChangeQuery("");
-            inputRef.current?.focus();
           }}
         >
-          <X size={13} strokeWidth={1.5} aria-hidden="true" />
+          <FilterFunnelIcon size={14} />
         </button>
-      )}
+
+        {/* 语法高亮查询输入框（双层叠加：底层为仅视觉着色层，上层为透明原生 input 承载光标与输入法） */}
+        <div className="query-editor-wrap">
+          <div ref={highlightRef} className="query-highlight-layer" aria-hidden="true">
+            {tokens.map((t, i) => (
+              <span key={i} className={`syn-${t.kind}`}>
+                {t.text}
+              </span>
+            ))}
+          </div>
+          <input
+            ref={inputRef}
+            className="query-input-real"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={showAuto && autoItems.length > 0}
+            aria-controls={showAuto && autoItems.length > 0 ? autoListId : undefined}
+            aria-activedescendant={
+              showAuto && autoItems[autoIndex] ? `${autoListId}-opt-${autoIndex}` : undefined
+            }
+            aria-invalid={Boolean(queryError)}
+            aria-describedby={queryError ? errorId : undefined}
+            aria-label={t.queryPlaceholder}
+            value={query}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder={t.queryPlaceholder}
+            onPaste={() => {
+              justPastedRef.current = true;
+              if (justPastedRafRef.current !== null) {
+                window.cancelAnimationFrame(justPastedRafRef.current);
+              }
+              // 若粘贴为空或被拦截未触发 onChange，下一帧自动复位标记避免吞掉后续首次键入的补全
+              justPastedRafRef.current = window.requestAnimationFrame(() => {
+                justPastedRafRef.current = null;
+                justPastedRef.current = false;
+              });
+            }}
+            onChange={(e) => {
+              const fromPaste = justPastedRef.current;
+              justPastedRef.current = false;
+              if (justPastedRafRef.current !== null) {
+                window.cancelAnimationFrame(justPastedRafRef.current);
+                justPastedRafRef.current = null;
+              }
+              onChangeQuery(e.target.value);
+              setCursorPos(e.target.selectionStart ?? e.target.value.length);
+              setShowAuto(!fromPaste);
+              setShowHistory(false);
+              pendingEditRef.current = true;
+              schedulePendingRecord();
+              window.requestAnimationFrame(syncScroll);
+            }}
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              if (compositionEndTimerRef.current !== null) {
+                window.clearTimeout(compositionEndTimerRef.current);
+              }
+              compositionEndTimerRef.current = window.setTimeout(() => {
+                compositionEndTimerRef.current = null;
+                isComposingRef.current = false;
+                if (pendingEditRef.current) {
+                  schedulePendingRecord();
+                }
+              }, 0);
+            }}
+            onBlur={() => {
+              commitPendingQuery();
+            }}
+            onScroll={syncScroll}
+            onFocus={() => {
+              setShowHistory(false);
+            }}
+            onClick={(e) => {
+              setShowHistory(false);
+              setCursorPos(e.currentTarget.selectionStart ?? query.length);
+            }}
+            onKeyUp={(e) => {
+              setCursorPos(e.currentTarget.selectionStart ?? query.length);
+              syncScroll();
+            }}
+            onKeyDown={(e) => {
+              // 输入法拼词期间忽略所有快捷键与 Enter 提交，避免中文/日文等确认上屏时误触补全或历史
+              if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current) {
+                return;
+              }
+              // 按自定义 Keymap 唤起自动补全；默认方案下额外保留纯 Alt+/ 备选以避开 Windows 中文输入法冲突
+              const useDefaultFallback =
+                autocompleteShortcut === DEFAULT_KEYMAP.triggerAutocomplete &&
+                e.altKey &&
+                !e.ctrlKey &&
+                !e.metaKey &&
+                !e.shiftKey &&
+                (e.code === "Slash" || e.key === "/");
+              if (matchesShortcut(e.nativeEvent, autocompleteShortcut) || useDefaultFallback) {
+                e.preventDefault();
+                e.stopPropagation();
+                setCursorPos(e.currentTarget.selectionStart ?? query.length);
+                setShowHistory(false);
+                setShowAuto(true);
+                return;
+              }
+              // 补全弹窗可见时拦截上下方向键、Tab/Enter 与 Escape 用于导航和确认
+              if (showAuto && autoItems.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setAutoIndex((i) => (i + 1) % autoItems.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setAutoIndex((i) => (i - 1 + autoItems.length) % autoItems.length);
+                  return;
+                }
+                if (e.key === "Tab" || e.key === "Enter") {
+                  e.preventDefault();
+                  applyAutocomplete(autoItems[autoIndex]);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setShowAuto(false);
+                  return;
+                }
+              } else if (e.key === "Enter" && query.trim()) {
+                // 未打开补全时按 Enter 立即将当前有效查询记录到筛选历史
+                cancelPendingRecord();
+                pendingEditRef.current = false;
+                if (isRecordableFilterQuery(query, queryError)) {
+                  onSaveHistory(query.trim(), false);
+                }
+              }
+            }}
+          />
+        </div>
+
+        {/* 匹配日志条数徽标 */}
+        <span className="query-count-badge" title={t.filteredLinesTip}>
+          {filteredCount.toLocaleString()}
+        </span>
+
+        {/* 区分大小写开关 (Aa) */}
+        <button
+          type="button"
+          className={`icon-btn ${caseSensitive ? "active" : ""}`}
+          title={t.matchCaseTip}
+          aria-label={t.matchCaseTip}
+          aria-pressed={caseSensitive}
+          onClick={onToggleCaseSensitive}
+          style={{ fontSize: 11, fontWeight: 700 }}
+        >
+          Aa
+        </button>
+
+        {/* 收藏 / 保存到常用筛选 */}
+        <button
+          type="button"
+          className={`icon-btn ${isStarred ? "active" : ""}`}
+          title={isStarred ? t.savedFavTip : t.saveFavTip}
+          aria-label={isStarred ? t.savedFavTip : t.saveFavTip}
+          aria-pressed={isStarred}
+          disabled={!query.trim()}
+          onClick={() => query.trim() && onSaveHistory(query.trim(), true)}
+        >
+          <Star size={13} strokeWidth={1.5} aria-hidden="true" fill={isStarred ? "currentColor" : "none"} />
+        </button>
+
+        {/* 清空筛选条件按钮 */}
+        {query && (
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.clearFilterTip}
+            aria-label={t.clearFilterTip}
+            onClick={() => {
+              commitPendingQuery();
+              onChangeQuery("");
+              inputRef.current?.focus();
+            }}
+          >
+            <X size={13} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+        )}
+      </div>
 
       {/* 查询语法错误内联提示条（锚定在查询栏正下方，不挤占布局且不拦截输入交互） */}
       {queryError && (

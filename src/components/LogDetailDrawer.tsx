@@ -10,8 +10,9 @@ import {
   resolveChunkedJson,
   retraceText,
 } from "../api/tauri";
-import { ChevronDown, ChevronUp, Copy, Minimize2, Search, Sparkles, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Copy, Minimize2, PackageSearch, Search, Sparkles, X } from "lucide-react";
 import { LogEntry } from "../types";
+import { extractCrashSymbol } from "../utils/crashSymbol";
 import {
   extractFirstJsonPayload,
   findLargestJsonInChunks,
@@ -42,6 +43,13 @@ interface LogDetailDrawerProps {
   externalEditorCmd: string;
   /** 本地源码根目录 */
   projectRoot: string;
+  /** 打开 APK 检查器 / 反编译窗口诊断目标符号 */
+  onOpenApkInspector?: (opts: {
+    packageName?: string;
+    targetClass?: string;
+    targetMember?: string;
+    exceptionSummary?: string;
+  }) => void;
   /** 提示信息回调 */
   onShowToast: (msg: string) => void;
   /** 关闭抽屉回调 */
@@ -108,6 +116,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
   timestampFormat,
   externalEditorCmd,
   projectRoot,
+  onOpenApkInspector,
   onShowToast,
   onClose,
   embedded = false,
@@ -506,6 +515,29 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
                 <Sparkles size={11} style={{ marginRight: 3, verticalAlign: "-1px" }} />
                 {t.detailTabRetrace}
               </button>
+              {onOpenApkInspector && (
+                <button
+                  type="button"
+                  className="crash-filter-tab"
+                  title={t.crashCheckApkTip}
+                  onClick={() => {
+                    const sym = extractCrashSymbol(displayContent);
+                    onOpenApkInspector({
+                      packageName: entry.packageName || undefined,
+                      ...(sym
+                        ? {
+                            targetClass: sym.className,
+                            targetMember: sym.memberName,
+                            exceptionSummary: sym.summary,
+                          }
+                        : {}),
+                    });
+                  }}
+                >
+                  <PackageSearch size={11} style={{ marginRight: 3, verticalAlign: "-1px" }} />
+                  {t.detailCheckApkBtn}
+                </button>
+              )}
             </div>
           )}
         </div>

@@ -196,6 +196,13 @@ interface LogViewportProps {
   keymap?: Record<ShortcutActionId, string>;
   /** 右键打开目标包名的独立应用存储检查器窗口 */
   onOpenStorageForPackage?: (pkg: string) => void;
+  /** 右键打开独立 APK 检查器 / 反编译窗口 */
+  onOpenApkInspector?: (opts: {
+    packageName?: string;
+    targetClass?: string;
+    targetMember?: string;
+    exceptionSummary?: string;
+  }) => void;
   /** 供父级窗格兜底派发复制/书签快捷键的命令句柄 */
   actionsRef?: React.MutableRefObject<LogViewportActions | null>;
 }
@@ -263,6 +270,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   onStaleSlice,
   keymap = DEFAULT_KEYMAP,
   onOpenStorageForPackage,
+  onOpenApkInspector,
   actionsRef,
 }) => {
   const viewportWrapperRef = useRef<HTMLDivElement>(null);
@@ -1834,6 +1842,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           onClearViewOnly={onClearViewOnly}
           onClearDeviceBuffer={onClearDeviceBuffer}
           onOpenStorageForPackage={onOpenStorageForPackage}
+          onOpenApkInspector={onOpenApkInspector}
           deltaBaseEntryId={deltaBaseEntry?.id ?? null}
           onSetDeltaBase={onSetDeltaBase}
           onClearDeltaBase={onClearDeltaBase}

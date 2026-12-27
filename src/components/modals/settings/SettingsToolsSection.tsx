@@ -4,7 +4,7 @@
 import React, { useMemo, useRef } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { FolderOpen, HelpCircle } from "lucide-react";
-import { AppSettings } from "../../../types";
+import { AppSettings, JadxStatus } from "../../../types";
 import { I18nMessages } from "../../../i18n";
 import type { AdbSource } from "../../../api/tauri";
 
@@ -22,6 +22,7 @@ export interface SettingsToolsSectionProps {
   draft: AppSettings;
   setDraft: React.Dispatch<React.SetStateAction<AppSettings>>;
   savedAdbPath: string;
+  jadxStatus: JadxStatus | null;
   adbPathResolved: string | null;
   adbSourceResolved: AdbSource | null;
 }
@@ -31,6 +32,7 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
   draft,
   setDraft,
   savedAdbPath,
+  jadxStatus,
   adbPathResolved,
   adbSourceResolved,
 }) => {
@@ -44,6 +46,21 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
   };
 
   const pickingDialogRef = useRef(false);
+
+  const browseJadx = async () => {
+    if (pickingDialogRef.current) return;
+    pickingDialogRef.current = true;
+    try {
+      const picked = await openDialog({ multiple: false, title: t.apkSelectJadxDialogTitle });
+      if (typeof picked === "string") {
+        setDraft((prev) => ({ ...prev, jadxPath: picked }));
+      }
+    } catch {
+      // 忽略取消或对话框异常
+    } finally {
+      pickingDialogRef.current = false;
+    }
+  };
 
   const browseAdb = async () => {
     if (pickingDialogRef.current) return;
@@ -264,6 +281,55 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
               </button>
             </div>
             <div className="settings-field-hint">{t.mappingPathHint}</div>
+          </div>
+        </div>
+
+        {/* jadx CLI 路径（可选，留空自动探测） */}
+        <div className="settings-row align-top">
+          <span className="settings-row-label">
+            <span>{t.jadxPathLabel}</span>
+            <span className="settings-help-icon" data-tooltip={t.jadxPathTooltip}>
+              <HelpCircle size={12} strokeWidth={1.6} aria-hidden="true" />
+            </span>
+          </span>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+            <div style={{ display: "flex", gap: 6, minWidth: 0 }}>
+              <input
+                className="ij-input mono"
+                style={{ flex: 1, minWidth: 0 }}
+                placeholder={t.jadxPathPlaceholder}
+                value={draft.jadxPath || ""}
+                onChange={(e) => setDraft((prev) => ({ ...prev, jadxPath: e.target.value }))}
+              />
+              <button
+                type="button"
+                className="ij-btn"
+                title={t.apkSelectJadxDialogTitle}
+                aria-label={t.apkSelectJadxDialogTitle}
+                onClick={browseJadx}
+              >
+                <FolderOpen size={13} strokeWidth={1.5} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="settings-adb-status">
+              <span
+                className={`status-dot ${jadxStatus === null ? "" : jadxStatus.available ? "ok" : "warn"}`}
+                aria-hidden="true"
+                style={{ flexShrink: 0, marginRight: 2 }}
+              />
+              <span
+                className="settings-adb-status-text mono"
+                title={jadxStatus?.error ?? undefined}
+              >
+                {jadxStatus === null
+                  ? t.jadxDetecting
+                  : jadxStatus.available && jadxStatus.path
+                    ? t.jadxDetected(jadxStatus.path, jadxStatus.version ?? "")
+                    : jadxStatus.error
+                      ? `${t.jadxNotDetected} (${jadxStatus.error})`
+                      : t.jadxNotDetected}
+              </span>
+            </div>
           </div>
         </div>
       </div>

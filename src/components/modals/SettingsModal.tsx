@@ -14,7 +14,7 @@ import {
   Video,
   X,
 } from "lucide-react";
-import { AppSettings, FoldRule, HighlightRule } from "../../types";
+import { AppSettings, FoldRule, HighlightRule, type JadxStatus } from "../../types";
 import { I18nMessages } from "../../i18n";
 import type { AdbSource } from "../../api/tauri";
 import { dedupeFoldRules } from "../../utils/foldRules";
@@ -52,6 +52,8 @@ interface SettingsModalProps {
   adbPathResolved?: string | null;
   /** 当前后端精确上报的 ADB 来源分类（手动指定 / 系统 SDK / 内置 ADB）。 */
   adbSourceResolved?: AdbSource | null;
+  /** 主窗口统一托管的本机 jadx 探测状态。 */
+  jadxStatus?: JadxStatus | null;
   /** 配置 JSON 导入成功后的递增版本号，用于触发草稿同步刷新避免保存倒灌覆盖。 */
   importRevision?: number;
   /** 打开设置弹窗时默认选中的导航分区。 */
@@ -97,6 +99,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   onExportDiagnostics,
   adbPathResolved = null,
   adbSourceResolved = null,
+  jadxStatus = null,
   importRevision = 0,
   initialSection = "appearance",
   onClose,
@@ -166,7 +169,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
           label: t.settingsNavTools,
           icon: Terminal,
           keywords:
-            "adb sdk path 路径 bundled system custom buffers main crash events radio clear device editor 编辑器 vscode cursor android studio mapping r8 proguard source 源码 root project",
+            "adb sdk path 路径 bundled system custom buffers main crash events radio clear device editor 编辑器 vscode cursor android studio mapping r8 proguard source 源码 root project jadx apk decompile 反编译",
         },
         {
           id: "colors" as const,
@@ -402,6 +405,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 draft={draft}
                 setDraft={setDraft}
                 savedAdbPath={settings.adbPath}
+                jadxStatus={jadxStatus}
                 adbPathResolved={adbPathResolved}
                 adbSourceResolved={adbSourceResolved}
               />

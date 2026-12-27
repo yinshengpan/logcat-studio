@@ -14,6 +14,7 @@ import {
   getForegroundPackage,
   getPaneCrashes,
   listConnectedDevices,
+  openApkInspectorWindow,
   openStorageWindow,
   removeOfflineDevice,
   resolveEntryIndices,
@@ -503,6 +504,30 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     (pkg: string) => {
       if (!isLiveDeviceOnline || !pane.deviceSerial) return;
       openStorageWindow({ serial: pane.deviceSerial, packageName: pkg }).catch((e) => {
+        showPaneToast(t.toastActionFailed(String(e)));
+      });
+    },
+    [isLiveDeviceOnline, pane.deviceSerial, showPaneToast, t]
+  );
+
+  const handleOpenApkInspector = useCallback(
+    (opts: {
+      packageName?: string;
+      targetClass?: string;
+      targetMember?: string;
+      exceptionSummary?: string;
+    }) => {
+      const liveSerial =
+        isLiveDeviceOnline && pane.deviceSerial && !pane.deviceSerial.startsWith("offline://")
+          ? pane.deviceSerial
+          : undefined;
+      openApkInspectorWindow({
+        ...(liveSerial ? { serial: liveSerial } : {}),
+        ...(opts.packageName ? { packageName: opts.packageName } : {}),
+        ...(opts.targetClass ? { targetClass: opts.targetClass } : {}),
+        ...(opts.targetMember ? { targetMember: opts.targetMember } : {}),
+        ...(opts.exceptionSummary ? { exceptionSummary: opts.exceptionSummary } : {}),
+      }).catch((e) => {
         showPaneToast(t.toastActionFailed(String(e)));
       });
     },
@@ -1471,6 +1496,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             onClearViewOnly={handleClearViewOnly}
             onClearDeviceBuffer={handleClearDeviceBuffer}
             onOpenStorageForPackage={handleOpenStorageForPackage}
+            onOpenApkInspector={handleOpenApkInspector}
             actionsRef={viewportActionsRef}
             onOpenJsonModal={onOpenJsonModal}
             onOpenRetraceModal={onOpenRetraceModal}
@@ -1527,6 +1553,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                     setScrollToReq({ index: idx, nonce: Date.now() });
                   }}
                   onOpenRetraceModal={onOpenRetraceModal}
+                  onOpenApkInspector={handleOpenApkInspector}
                   onShowToast={showPaneToast}
                   onClose={() => setBottomTab(null)}
                   embedded
@@ -1567,6 +1594,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                   timestampFormat={pane.formatting.timestampFormat}
                   externalEditorCmd={settings.externalEditorCmd}
                   projectRoot={settings.projectRoot || ""}
+                  onOpenApkInspector={handleOpenApkInspector}
                   onShowToast={showPaneToast}
                   onClose={() => setBottomTab(null)}
                   embedded

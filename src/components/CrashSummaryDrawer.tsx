@@ -4,10 +4,11 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { isNoMappingError, retraceText } from "../api/tauri";
-import { ChevronDown, ChevronRight, Copy, LocateFixed, Sparkles, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, LocateFixed, PackageSearch, Sparkles, X } from "lucide-react";
 import { CrashKind, CrashSummaryItem } from "../types";
 import { formatTimestamp } from "../utils/formatters";
 import { copyText } from "../utils/clipboard";
+import { extractCrashSymbol } from "../utils/crashSymbol";
 import { I18nMessages } from "../i18n";
 import { JsonCodeView } from "./JsonCodeView";
 
@@ -29,6 +30,13 @@ interface CrashSummaryDrawerProps {
   onJumpToIndex: (filteredIndex: number) => void;
   /** 触发 R8 Retrace 还原弹窗回调 */
   onOpenRetraceModal: (text: string) => void;
+  /** 打开 APK 检查器 / 反编译窗口诊断目标符号 */
+  onOpenApkInspector?: (opts: {
+    packageName?: string;
+    targetClass?: string;
+    targetMember?: string;
+    exceptionSummary?: string;
+  }) => void;
   /** 弹出轻量提示信息 */
   onShowToast: (msg: string) => void;
   /** 关闭汇总抽屉 */
@@ -63,6 +71,7 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
   projectRoot = "",
   onJumpToIndex,
   onOpenRetraceModal,
+  onOpenApkInspector,
   onShowToast,
   onClose,
   embedded = false,
@@ -255,6 +264,30 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
                     >
                       <Sparkles size={13} aria-hidden="true" />
                     </button>
+                    {onOpenApkInspector && item.kind === "java_crash" && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title={t.crashCheckApkTip}
+                        aria-label={t.crashCheckApkTip}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const sym = extractCrashSymbol(item.message);
+                          onOpenApkInspector({
+                            packageName: item.packageName || undefined,
+                            ...(sym
+                              ? {
+                                  targetClass: sym.className,
+                                  targetMember: sym.memberName,
+                                  exceptionSummary: sym.summary,
+                                }
+                              : {}),
+                          });
+                        }}
+                      >
+                        <PackageSearch size={13} aria-hidden="true" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="icon-btn"

@@ -7,6 +7,7 @@ import {
   Database,
   Download,
   ExternalLink,
+  PackageSearch,
   Filter,
   Play,
   RotateCw,
@@ -32,6 +33,7 @@ export interface AdbAppDetailPaneProps {
   onForceStop: (pkg: string) => void;
   onFilterPackage: (pkg: string) => void;
   onInspectStorage: (pkg: string) => void;
+  onInspectApk: (pkg: string) => void;
   onOpenAppSettings: (pkg: string) => void;
   onPullApk: () => void;
   onGrantPerms: (pkg: string) => void;
@@ -57,6 +59,7 @@ export const AdbAppDetailPane: React.FC<AdbAppDetailPaneProps> = ({
   onForceStop,
   onFilterPackage,
   onInspectStorage,
+  onInspectApk,
   onOpenAppSettings,
   onPullApk,
   onGrantPerms,
@@ -207,6 +210,14 @@ export const AdbAppDetailPane: React.FC<AdbAppDetailPaneProps> = ({
               >
                 <Database size={12} strokeWidth={1.5} aria-hidden="true" />
                 <span>{t.adbToolsActInspectStorage}</span>
+              </button>
+              <button
+                type="button"
+                className="ij-btn"
+                onClick={() => onInspectApk(selectedPkg)}
+              >
+                <PackageSearch size={12} strokeWidth={1.5} aria-hidden="true" />
+                <span>{t.adbToolsActInspectApk}</span>
               </button>
             </div>
           </div>

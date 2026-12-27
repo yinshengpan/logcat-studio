@@ -8,6 +8,7 @@ import type { ProcessDebugAction } from "../api/tauri";
 import type { FoldRule, FormattingOptions, LogEntry, PackageAliases, ShortcutActionId } from "../types";
 import type { I18nMessages } from "../i18n";
 import { formatLogEntryAsText, type ChunkHeaderInfo } from "../utils/formatters";
+import { extractCrashSymbol } from "../utils/crashSymbol";
 import {
   appendAndCondition,
   quoteQueryValue,
@@ -71,6 +72,12 @@ export interface LogContextMenuProps {
   onClearViewOnly: () => void;
   onClearDeviceBuffer: () => void;
   onOpenStorageForPackage?: (pkg: string) => void;
+  onOpenApkInspector?: (opts: {
+    packageName?: string;
+    targetClass?: string;
+    targetMember?: string;
+    exceptionSummary?: string;
+  }) => void;
   deltaBaseEntryId?: number | null;
   onSetDeltaBase?: (entry: LogEntry) => void;
   onClearDeltaBase?: () => void;
@@ -106,6 +113,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
   onClearViewOnly,
   onClearDeviceBuffer,
   onOpenStorageForPackage,
+  onOpenApkInspector,
   deltaBaseEntryId = null,
   onSetDeltaBase,
   onClearDeltaBase,
@@ -223,6 +231,29 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
   const rawPkg = entry.packageName || entry.processName || "";
   const basePkg = rawPkg.split(":")[0].trim();
   const hasValidPkg = basePkg.includes(".");
+  const crashSym = extractCrashSymbol(entry.message);
+  const openApkInspectorItem = onOpenApkInspector ? (
+    <div
+      role="menuitem"
+      tabIndex={-1}
+      className="popup-item"
+      onClick={() => {
+        onClose();
+        onOpenApkInspector({
+          ...(hasValidPkg ? { packageName: basePkg } : {}),
+          ...(crashSym
+            ? {
+                targetClass: crashSym.className,
+                targetMember: crashSym.memberName,
+                exceptionSummary: crashSym.summary,
+              }
+            : {}),
+        });
+      }}
+    >
+      {t.ctxInspectApk}
+    </div>
+  ) : null;
   const processItems: { action: ProcessDebugAction; label: string; danger?: boolean }[] = [
     { action: "force_stop", label: t.actForceStop },
     { action: "restart", label: t.actRestart },
@@ -441,6 +472,14 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
               {t.ctxInspectStorage}
             </div>
           )}
+          {openApkInspectorItem}
+        </>
+      )}
+
+      {!(isLiveDeviceOnline && hasValidPkg) && onOpenApkInspector && (hasValidPkg || crashSym) && (
+        <>
+          <div role="separator" className="popup-divider" />
+          {openApkInspectorItem}
         </>
       )}
 

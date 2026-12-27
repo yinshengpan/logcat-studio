@@ -12,6 +12,7 @@ import type {
   FoldRule,
   FormattingOptions,
   HighlightRule,
+  JadxStatus,
   PackageAliases,
   PaneState,
   ShortcutActionId,
@@ -77,6 +78,7 @@ export interface AppModalsProps {
   highlightRules: HighlightRule[];
   adbPathResolved: string | null;
   adbSourceResolved: AdbSource | null;
+  jadxStatus: JadxStatus | null;
   configImportRevision: number;
   settingsInitialSection: SettingsSectionId;
   showWifiModal: boolean;
@@ -133,6 +135,7 @@ export const AppModals: React.FC<AppModalsProps> = ({
   highlightRules,
   adbPathResolved,
   adbSourceResolved,
+  jadxStatus,
   configImportRevision,
   settingsInitialSection,
   showWifiModal,
@@ -201,6 +204,7 @@ export const AppModals: React.FC<AppModalsProps> = ({
             highlightRules={highlightRules}
             adbPathResolved={adbPathResolved}
             adbSourceResolved={adbSourceResolved}
+            jadxStatus={jadxStatus}
             importRevision={configImportRevision}
             onSaveSettings={onSaveSettings}
             onSaveFoldRules={onSaveFoldRules}

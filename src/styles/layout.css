@@ -312,7 +312,7 @@ body.resizing-explorer-dock * {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  flex-shrink: 1;
+  flex-shrink: 1.5;
   min-width: 96px;
 }
 
@@ -352,7 +352,7 @@ body.resizing-explorer-dock * {
   max-width: 240px;
   overflow-x: auto;
   scrollbar-width: none;
-  flex-shrink: 1;
+  flex-shrink: 2;
   min-width: 0;
 }
 .alias-pill-group::-webkit-scrollbar {
@@ -390,16 +390,34 @@ body.resizing-explorer-dock * {
    ========================================================================== */
 .query-bar-outer {
   position: relative;
-  flex: 1;
-  min-width: 110px;
+  flex: 1 1 220px;
+  min-width: 120px;
   height: 26px;
   display: flex;
   align-items: center;
   background: var(--bg-input);
   border: 1px solid var(--border-strong);
   border-radius: 5px;
-  padding: 0 4px;
+}
+
+/* 内层承载水平裁切与 inline-size 容器查询，防止窄分屏下控件溢出遮挡右侧分屏按钮，同时不影响外层绝对定位错误横幅 */
+.query-bar-inner {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  padding: 0 3px;
   gap: 2px;
+  border-radius: 4px;
+  overflow: hidden;
+  container-type: inline-size;
+  container-name: query-bar;
+}
+
+.query-bar-inner .icon-btn {
+  width: 22px;
+  height: 22px;
 }
 
 .query-bar-outer:focus-within {
@@ -491,9 +509,17 @@ body.resizing-explorer-dock * {
 .query-count-badge {
   font-size: 11px;
   color: var(--text-muted);
-  padding: 0 6px;
+  padding: 0 4px;
   white-space: nowrap;
   flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 窄分屏下隐藏查询栏内条数徽标（底部状态栏仍持续展示），为输入框与大小写/收藏/清空按钮留出空间 */
+@container query-bar (max-width: 210px) {
+  .query-count-badge {
+    display: none;
+  }
 }
 
 /* ==========================================================================
@@ -962,6 +988,7 @@ body.resizing-explorer-dock * {
 }
 
 .device-trigger-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

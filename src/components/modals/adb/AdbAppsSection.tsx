@@ -18,6 +18,7 @@ import {
   adbQuickAction,
   adbUninstallPackage,
   getForegroundPackage,
+  openApkInspectorWindow,
   openStorageWindow,
   processDebugAction,
 } from "../../../api/tauri";
@@ -901,6 +902,11 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
           onFilterPackage={onFilterPackage}
           onInspectStorage={(pkg) => {
             void openStorageWindow({ serial, packageName: pkg }).catch((e) => {
+              if (mountedRef.current) onFeedback(String(e), true);
+            });
+          }}
+          onInspectApk={(pkg) => {
+            void openApkInspectorWindow({ serial, packageName: pkg }).catch((e) => {
               if (mountedRef.current) onFeedback(String(e), true);
             });
           }}
