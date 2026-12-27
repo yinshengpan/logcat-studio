@@ -79,6 +79,12 @@
   color: var(--marker-warn);
 }
 
+.tw-badge.err {
+  background: var(--error-surface);
+  border-color: color-mix(in srgb, var(--border-error) 55%, transparent);
+  color: var(--marker-error);
+}
+
 .tw-badge.muted {
   color: var(--text-muted);
 }

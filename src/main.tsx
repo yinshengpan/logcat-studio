@@ -62,6 +62,9 @@ const XlogDecodeApp = React.lazy(
 const ApkInspectorApp = React.lazy(
   () => import("./components/apk/ApkInspectorApp")
 );
+const NetworkProxyApp = React.lazy(
+  () => import("./components/proxy/NetworkProxyApp")
+);
 
 /**
  * 将前端运行时错误信息上报给 Tauri Rust 后端记录日志。
@@ -238,6 +241,8 @@ const mountRoot = () => {
             <XlogDecodeApp />
           ) : windowKind === "apk-inspector" ? (
             <ApkInspectorApp />
+          ) : windowKind === "network-proxy" ? (
+            <NetworkProxyApp />
           ) : (
             <App />
           )}

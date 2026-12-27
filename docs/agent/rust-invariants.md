@@ -4,12 +4,13 @@
 
 ## 1. 领域状态拆分、锁层级与异步安全
 
-- **五领域状态服务**：后端核心状态按职责拆分为 5 个独立 Tauri `.manage()` 服务（前 4 个组合于 `AppState` 门面）：
+- **六领域状态服务**：后端核心状态按职责拆分为 6 个独立 Tauri `.manage()` 服务（前 4 个组合于 `AppState` 门面）：
   - `AdbService`（ADB 路径解析、`adb_path_lock`、`prop_cache`、`pkg_apk_cache`、`app_label_cache`、`shell_t_cache`、`clip_bridge_deployed`）；
   - `LogStreamService`（`streams`、`pane_caches`、`aliases_state`、`max_buffer_bytes`、`offline_devices`、`offline_counter`、`in_flight_stream_bindings`、`stream_bind_epoch`、`mapping`、`mapping_rev`、`shutdown_tx`）；
   - `DeviceToolsState`（`screen_records`、`bugreport_jobs`、`active_scrcpy`、`adb_tools_window`、`xlog_window`、`current_window_theme`）；
   - `StorageInspectorState`（`storage_window`、`storage_kv_dirty`、`storage_snapshots`）；
-  - `ApkInspectorState`（`apk_inspector_window`、`custom_jadx_path`、`jadx_cache`、`java_home_cache`、`jadx_cache_gen`、`sessions`、`decompile_cache`、`cache_clock`、`active_decompile_cancel`、`decompile_semaphore`、`active_full_export`、`workspace_cache`、`active_workspace_job`、`workspace_op_lock`）。
+  - `ApkInspectorState`（`apk_inspector_window`、`custom_jadx_path`、`jadx_cache`、`java_home_cache`、`jadx_cache_gen`、`sessions`、`decompile_cache`、`cache_clock`、`active_decompile_cancel`、`decompile_semaphore`、`active_full_export`、`workspace_cache`、`active_workspace_job`、`workspace_op_lock`）；
+  - `ProxyInspectorState`（`proxy_window`、`ca_dir`、`ca_init_lock`、`ca_authority`、`store`、`notify`、`breakpoints`、`lifecycle_lock`、`runtime`；锁顺序：`lifecycle_lock` → `ca_init_lock` / `runtime` / `store` / `breakpoints`）。
 - **严格锁顺序**：`log_streams.streams` → `StreamStore` → `PaneCache`（外层 `log_streams.pane_caches` Map 锁仅瞬时克隆 `Arc` 句柄并立即释放），严禁逆序加锁。从 `PaneCache` 出发的逻辑必须先拷贝所需 ID / 状态并释放 `PaneCache`，再获取 `StreamStore`。
 - 禁止在持有 `StreamStore`、`streams`、`adb.prop_cache`、`device_tools.screen_records` 等锁期间执行任何 ADB、文件、网络或 `.await` 阻塞操作。
 - `adb.*`（`prop_cache` / `pkg_apk_cache` / `app_label_cache` / `shell_t_cache` / `clip_bridge_deployed`）、`log_streams.offline_devices`、`device_tools.*`（`bugreport_jobs` / `active_scrcpy`）与 `storage.storage_snapshots` 均为叶子锁，不与其他业务锁嵌套。
@@ -57,7 +58,7 @@
 
 ## 7. 独立工具窗口、便携目录与托盘生命周期
 
-- 独立工具窗口（`storage` / `adb-tools` / `xlog` / `apk-inspector`）的并发打开与暂存载荷消费统一收敛在 `ToolWindowSlot<T>`（`lock` + `state: Mutex<(bool, Option<T>)>`），由 `open_tool_window_impl` 与 `take_pending_tool_launch` 原子化读写，避免热聚焦与冷启动竞态丢载荷。
+- 独立工具窗口（`storage` / `adb-tools` / `xlog` / `apk-inspector` / `network-proxy`）的并发打开与暂存载荷消费统一收敛在 `ToolWindowSlot<T>`（`lock` + `state: Mutex<(bool, Option<T>)>`），由 `open_tool_window_impl` 与 `take_pending_tool_launch` 原子化读写，避免热聚焦与冷启动竞态丢载荷。
 - 便携版数据目录探测通过 `cached_portable_data_dir()`（`OnceLock`）缓存，避免多窗口重复探测文件系统。
 - Linux 便携版需在启动早期初始化并隔离 XDG 数据/配置目录，在外部拉起子进程或结束时保持/恢复原环境语义，避免污染用户宿主目录。
 - 托盘与隐藏 Dock 状态集中在 `TrayState` 中维护：拦截窗口关闭事件隐藏到托盘前必须检查 `is_quitting` 标志，确保应用退出时可靠释放窗口与子进程而非卡在后台。

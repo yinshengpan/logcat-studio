@@ -133,7 +133,7 @@ pub(super) async fn adb_pull_file_with_ascii_fallback(
 
 /// 执行本地文件传向设备的 `adb install` / `adb push`，在 Windows 非 ASCII 源路径失败时经纯 ASCII 临时文件重试。
 /// 拷贝中途失败时立即删除半成品临时文件，避免残留大体积 `.apk` / `.tmp`。
-pub(super) async fn adb_transfer_local_file_with_ascii_fallback(
+pub(crate) async fn adb_transfer_local_file_with_ascii_fallback(
     adb: &std::path::Path,
     args: &[&str],
     local_arg_index: usize,
@@ -953,7 +953,7 @@ mod media;
 pub use media::*;
 mod actions;
 pub use actions::*;
-mod adb_tools;
+pub(crate) mod adb_tools;
 pub use adb_tools::*;
 mod bugreport;
 pub use bugreport::*;
@@ -969,6 +969,8 @@ mod scrcpy;
 pub use scrcpy::*;
 mod apk_inspector;
 pub use apk_inspector::*;
+mod proxy;
+pub use proxy::*;
 
 /// 校验允许传入 `adb logcat -b` 的缓冲区名称白名单，防止 `-` 参数注入。
 pub(super) fn is_valid_buffer_name(name: &str) -> bool {

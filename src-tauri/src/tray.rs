@@ -30,6 +30,8 @@ const MENU_OPEN_XLOG: &str = "tray-open-xlog";
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const MENU_OPEN_APK_INSPECTOR: &str = "tray-open-apk-inspector";
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+const MENU_OPEN_NETWORK_PROXY: &str = "tray-open-network-proxy";
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const MENU_OPEN_SETTINGS: &str = "tray-open-settings";
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const MENU_QUIT: &str = "tray-quit";
@@ -289,6 +291,7 @@ fn build_tray_menu(
         storage_label,
         xlog_label,
         apk_inspector_label,
+        proxy_label,
         settings_label,
         quit_label,
     ) = if lang == "zh" {
@@ -298,6 +301,7 @@ fn build_tray_menu(
             "打开应用存储检查器",
             "打开 Xlog 解密",
             "打开 APK 检查器",
+            "打开网络抓包",
             "设置...",
             "退出 Logcat Studio",
         )
@@ -308,6 +312,7 @@ fn build_tray_menu(
             "Open App Storage Inspector",
             "Decrypt Xlog",
             "Open APK Inspector",
+            "Open Network Proxy",
             "Settings...",
             "Quit Logcat Studio",
         )
@@ -319,6 +324,7 @@ fn build_tray_menu(
     let xlog_item = MenuItemBuilder::with_id(MENU_OPEN_XLOG, xlog_label).build(app)?;
     let apk_inspector_item =
         MenuItemBuilder::with_id(MENU_OPEN_APK_INSPECTOR, apk_inspector_label).build(app)?;
+    let proxy_item = MenuItemBuilder::with_id(MENU_OPEN_NETWORK_PROXY, proxy_label).build(app)?;
     let settings_item = MenuItemBuilder::with_id(MENU_OPEN_SETTINGS, settings_label).build(app)?;
     let quit_item = MenuItemBuilder::with_id(MENU_QUIT, quit_label).build(app)?;
     MenuBuilder::new(app)
@@ -328,6 +334,7 @@ fn build_tray_menu(
         .item(&storage_item)
         .item(&xlog_item)
         .item(&apk_inspector_item)
+        .item(&proxy_item)
         .separator()
         .item(&settings_item)
         .separator()
@@ -421,6 +428,12 @@ pub fn apply_tray_mode(
                         let app_c = app_handle.clone();
                         tauri::async_runtime::spawn(async move {
                             let _ = crate::open_apk_inspector_window_impl(app_c, None).await;
+                        });
+                    }
+                    MENU_OPEN_NETWORK_PROXY => {
+                        let app_c = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = crate::open_network_proxy_window_impl(app_c, None).await;
                         });
                     }
                     MENU_OPEN_SETTINGS => {

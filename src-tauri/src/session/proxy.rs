@@ -1,0 +1,630 @@
+//! 独立「网络抓包」领域状态服务与全部 Tauri IPC 命令。
+//!
+//! 职责：
+//! - 管理 [`ProxyInspectorState`]（窗口槽位、本机 CA 目录与懒加载实例、抓包缓冲与运行中代理服务）；
+//! - 启停代理、热更新 SSL 策略/上游代理、设备 `adb reverse` 自动接入与关窗/退出自动还原；
+//! - 节流推送 `proxy-flow-updated` 事件、导出标准 HAR 1.2、CA 一键安装与跳转主窗口 Logcat。
+
+use super::*;
+use crate::models::{
+    ProxyAppTrustCheck, ProxyBreakpointHit, ProxyBreakpointResolution, ProxyDebugConfig,
+    ProxyDeviceCaStatus, ProxyFlowDetail, ProxyFlowFilter, ProxyFlowListPage, ProxyFlowUpdateEvent,
+    ProxyJumpLogcatEvent, ProxyReplayRequest, ProxySslPolicy, ProxyStartOptions,
+    ProxyStatusSnapshot, ProxyUpstreamConfig, ProxyWindowLaunch,
+};
+use crate::proxy::android;
+use crate::proxy::ca::{ProxyCaAuthority, ensure_or_load_ca, get_shared_upstream_tls_config};
+use crate::proxy::har::export_flows_to_har;
+use crate::proxy::rules::BreakpointHub;
+use crate::proxy::server::{
+    ProxyServerHandle, ProxySharedCtx, create_shared_ctx, detect_primary_lan_ip,
+    execute_replay_request, start_proxy_server,
+};
+use crate::proxy::store::{ProxyFlowStore, build_flow_detail};
+use chrono::{DateTime, Utc};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::sync::{Mutex, Notify};
+
+const PROXY_EVENT_THROTTLE_MS: u64 = 120;
+const MAX_HAR_EXPORT_BYTES: usize = 256 * 1024 * 1024;
+static HAR_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 代理运行期活跃资源句柄。
+struct ProxyRuntime {
+    server: Option<ProxyServerHandle>,
+    ctx: Option<Arc<ProxySharedCtx>>,
+    emitter_handle: Option<tauri::async_runtime::JoinHandle<()>>,
+    attached_serial: Option<String>,
+    port: u16,
+    bind_mode: String,
+    ssl_policy: ProxySslPolicy,
+    upstream: ProxyUpstreamConfig,
+    debug_config: ProxyDebugConfig,
+}
+
+impl Default for ProxyRuntime {
+    fn default() -> Self {
+        Self {
+            server: None,
+            ctx: None,
+            emitter_handle: None,
+            attached_serial: None,
+            port: 8888,
+            bind_mode: "usb".to_string(),
+            ssl_policy: ProxySslPolicy::default(),
+            upstream: ProxyUpstreamConfig::default(),
+            debug_config: ProxyDebugConfig::default(),
+        }
+    }
+}
+
+/// 独立「网络抓包」领域状态服务（全局 Tauri `.manage()` 单例）。
+///
+/// 锁层级：`lifecycle_lock`（启停/重置/清理串行化）→ `ca_init_lock` / `runtime` / `store` / `breakpoints`。
+pub struct ProxyInspectorState {
+    pub proxy_window: ToolWindowSlot<ProxyWindowLaunch>,
+    ca_dir: PathBuf,
+    ca_init_lock: Mutex<()>,
+    ca_authority: Mutex<Option<Arc<ProxyCaAuthority>>>,
+    store: Arc<Mutex<ProxyFlowStore>>,
+    notify: Arc<Notify>,
+    breakpoints: Arc<BreakpointHub>,
+    lifecycle_lock: Mutex<()>,
+    runtime: Mutex<ProxyRuntime>,
+}
+
+impl ProxyInspectorState {
+    /// 创建抓包领域状态服务，CA 证书与私钥仅保存在私有 `ca_dir` 中。
+    pub fn new(ca_dir: PathBuf) -> Self {
+        Self {
+            proxy_window: ToolWindowSlot::default(),
+            ca_dir,
+            ca_init_lock: Mutex::new(()),
+            ca_authority: Mutex::new(None),
+            store: Arc::new(Mutex::new(ProxyFlowStore::new())),
+            notify: Arc::new(Notify::new()),
+            breakpoints: Arc::new(BreakpointHub::new()),
+            lifecycle_lock: Mutex::new(()),
+            runtime: Mutex::new(ProxyRuntime::default()),
+        }
+    }
+
+    /// 懒加载或重新生成本机 Root CA 证书机构（由 `ca_init_lock` 串行化防止冷启动并发竞写）。
+    async fn get_or_init_ca(
+        &self,
+        force_regenerate: bool,
+    ) -> Result<Arc<ProxyCaAuthority>, String> {
+        if !force_regenerate && let Some(cached) = self.ca_authority.lock().await.clone() {
+            return Ok(cached);
+        }
+        let _init_guard = self.ca_init_lock.lock().await;
+        if !force_regenerate && let Some(cached) = self.ca_authority.lock().await.clone() {
+            return Ok(cached);
+        }
+        let dir = self.ca_dir.clone();
+        let built = tokio::task::spawn_blocking(move || ensure_or_load_ca(&dir, force_regenerate))
+            .await
+            .map_err(|e| format!("CA init task failed: {e}"))??;
+        let arc = Arc::new(built);
+        *self.ca_authority.lock().await = Some(Arc::clone(&arc));
+        Ok(arc)
+    }
+
+    /// 构建当前状态快照（无跨 `.await` 持锁）。
+    async fn snapshot(&self) -> Result<ProxyStatusSnapshot, String> {
+        let ca = self.get_or_init_ca(false).await?;
+        let (flow_count, total_bytes, _) = self.store.lock().await.stats();
+        let pending_breakpoints = self.breakpoints.count().await;
+        let rt = self.runtime.lock().await;
+        Ok(ProxyStatusSnapshot {
+            running: rt.server.is_some(),
+            port: rt.port,
+            bind_mode: rt.bind_mode.clone(),
+            attached_serial: rt.attached_serial.clone(),
+            lan_ip: detect_primary_lan_ip(),
+            ca_cert_path: ca.cert_path.to_string_lossy().to_string(),
+            ca_subject_hash: ca.subject_hash_old.clone(),
+            ca_fingerprint: ca.fingerprint.clone(),
+            flow_count,
+            total_bytes,
+            ssl_policy: rt.ssl_policy.clone(),
+            upstream: rt.upstream.clone(),
+            debug_config: rt.debug_config.clone(),
+            pending_breakpoints,
+        })
+    }
+}
+
+/// 调用方已持有 `lifecycle_lock` 时执行的实际清理：清空 `rt.ctx` 并并行关闭服务与还原设备代理。
+async fn cleanup_proxy_locked(proxy_state: &ProxyInspectorState, adb: &AdbService) {
+    // 先无条件放行全部挂起中的断点，防止停机期间连接任务阻塞
+    proxy_state.breakpoints.release_all().await;
+    let (server, emitter, attached_serial, port) = {
+        let mut rt = proxy_state.runtime.lock().await;
+        rt.ctx = None;
+        (
+            rt.server.take(),
+            rt.emitter_handle.take(),
+            rt.attached_serial.take(),
+            rt.port,
+        )
+    };
+    if let Some(em) = emitter {
+        em.abort();
+    }
+    let srv_fut = async {
+        if let Some(srv) = server {
+            let _ = srv.shutdown_tx.send(true);
+            let mut jh = srv.join_handle;
+            let _ = tokio::time::timeout(Duration::from_millis(500), &mut jh).await;
+            jh.abort();
+        }
+    };
+    let adb_fut = async {
+        if let Some(serial) = attached_serial
+            && let Some(adb_bin) = adb.get_adb_path().await
+        {
+            let _ = android::disable_device_proxy(&adb_bin, &serial, port).await;
+        }
+    };
+    let (_, _) = tokio::join!(srv_fut, adb_fut);
+}
+
+/// 停止抓包代理并尽力自动清理设备 `http_proxy` 与 `adb reverse`（供停止命令、关窗与退出钩子共用）。
+pub async fn cleanup_proxy_async(proxy_state: &ProxyInspectorState, adb: &AdbService) {
+    let _lifecycle = proxy_state.lifecycle_lock.lock().await;
+    cleanup_proxy_locked(proxy_state, adb).await;
+}
+
+/// 获取当前抓包引擎运行状态与本机 CA 信息。
+#[tauri::command]
+pub async fn proxy_get_status(
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+) -> Result<ProxyStatusSnapshot, String> {
+    proxy_state.snapshot().await
+}
+
+/// 启动 HTTP / HTTPS MITM / WebSocket / SSE 抓包代理，并按需为目标设备一键配置 `adb reverse` 与代理。
+#[tauri::command]
+pub async fn proxy_start(
+    app: AppHandle,
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+    adb: tauri::State<'_, Arc<AdbService>>,
+    options: ProxyStartOptions,
+) -> Result<ProxyStatusSnapshot, String> {
+    if options.port == 0 {
+        return Err("Proxy port must be between 1 and 65535".to_string());
+    }
+    let bind_mode = if options.bind_mode == "lan" {
+        "lan".to_string()
+    } else {
+        "usb".to_string()
+    };
+
+    let _lifecycle = proxy_state.lifecycle_lock.lock().await;
+    // 先清理旧会话与设备代理
+    cleanup_proxy_locked(&proxy_state, &adb).await;
+
+    let ca = proxy_state.get_or_init_ca(false).await?;
+    let upstream_tls = get_shared_upstream_tls_config().await?;
+    let app_bp = app.clone();
+    let bp_cb = Arc::new(move |hit: ProxyBreakpointHit| {
+        let _ = app_bp.emit("proxy-breakpoint-hit", hit);
+    });
+    let ctx = create_shared_ctx(
+        Arc::clone(&ca),
+        Some(proxy_state.ca_dir.clone()),
+        upstream_tls,
+        Arc::clone(&proxy_state.store),
+        Arc::clone(&proxy_state.notify),
+        options.ssl_policy.clone(),
+        options.upstream.clone(),
+        options.debug_config.clone(),
+        Arc::clone(&proxy_state.breakpoints),
+        Some(bp_cb),
+    );
+
+    if options.upstream.mode == "system" {
+        let sys_px = super::adb_tools::detect_raw_host_proxy().await;
+        if let Ok(mut g) = ctx.resolved_sys_proxy.write() {
+            *g = sys_px;
+        }
+    }
+
+    let server = start_proxy_server(options.port, &bind_mode, Arc::clone(&ctx)).await?;
+    let actual_port = server.port;
+
+    // 自动接入目标设备
+    let mut attached_serial = None;
+    if let Some(raw_serial) = options.serial.as_deref() {
+        let serial = raw_serial.trim();
+        if !serial.is_empty() && !serial.starts_with("offline://") {
+            let adb_bin = adb
+                .get_adb_path()
+                .await
+                .ok_or_else(|| "ADB not found".to_string())?;
+            let lan_ip = if bind_mode == "lan" {
+                detect_primary_lan_ip()
+            } else {
+                None
+            };
+            if let Err(err) =
+                android::enable_device_proxy(&adb_bin, serial, actual_port, lan_ip.as_deref()).await
+            {
+                let _ = server.shutdown_tx.send(true);
+                let mut jh = server.join_handle;
+                let _ = tokio::time::timeout(Duration::from_millis(300), &mut jh).await;
+                jh.abort();
+                return Err(err);
+            }
+            attached_serial = Some(serial.to_string());
+        }
+    }
+
+    // 启动 120ms 节流前端推送任务
+    let notify = Arc::clone(&proxy_state.notify);
+    let store = Arc::clone(&proxy_state.store);
+    let app_c = app.clone();
+    let emitter_handle = tauri::async_runtime::spawn(async move {
+        loop {
+            notify.notified().await;
+            tokio::time::sleep(Duration::from_millis(PROXY_EVENT_THROTTLE_MS)).await;
+            let (flow_count, total_bytes, latest_id) = store.lock().await.stats();
+            let _ = app_c.emit(
+                "proxy-flow-updated",
+                ProxyFlowUpdateEvent {
+                    flow_count,
+                    total_bytes,
+                    latest_id,
+                },
+            );
+        }
+    });
+
+    {
+        let mut rt = proxy_state.runtime.lock().await;
+        rt.server = Some(server);
+        rt.ctx = Some(ctx);
+        rt.emitter_handle = Some(emitter_handle);
+        rt.attached_serial = attached_serial;
+        rt.port = actual_port;
+        rt.bind_mode = bind_mode;
+        rt.ssl_policy = options.ssl_policy;
+        rt.upstream = options.upstream;
+        rt.debug_config = options.debug_config;
+    }
+
+    proxy_state.snapshot().await
+}
+
+/// 停止抓包代理并自动还原已绑定设备的全局代理与 `adb reverse`。
+#[tauri::command]
+pub async fn proxy_stop(
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+    adb: tauri::State<'_, Arc<AdbService>>,
+) -> Result<ProxyStatusSnapshot, String> {
+    cleanup_proxy_async(&proxy_state, &adb).await;
+    proxy_state.snapshot().await
+}
+
+/// 热更新运行中的 SSL 解密策略与上游二级代理配置。
+#[tauri::command]
+pub async fn proxy_update_policy(
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+    ssl_policy: ProxySslPolicy,
+    upstream: ProxyUpstreamConfig,
+) -> Result<ProxyStatusSnapshot, String> {
+    let sys_px = if upstream.mode == "system" {
+        super::adb_tools::detect_raw_host_proxy().await
+    } else {
+        None
+    };
+    let mut rt = proxy_state.runtime.lock().await;
+    rt.ssl_policy = ssl_policy.clone();
+    rt.upstream = upstream.clone();
+    if let Some(ref ctx) = rt.ctx {
+        if let Ok(mut g) = ctx.ssl_policy.write() {
+            *g = ssl_policy;
+        }
+        if let Ok(mut g) = ctx.upstream.write() {
+            *g = upstream;
+        }
+        if let Ok(mut g) = ctx.resolved_sys_proxy.write() {
+            *g = sys_px;
+        }
+    }
+    drop(rt);
+    proxy_state.snapshot().await
+}
+
+/// 按条件筛选并返回当前内存抓包列表摘要。
+#[tauri::command]
+pub async fn proxy_list_flows(
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+    filter: ProxyFlowFilter,
+) -> Result<ProxyFlowListPage, String> {
+    let store = proxy_state.store.lock().await;
+    Ok(store.list_flows(&filter))
+}
+
+/// 获取单条抓包流的完整解压详情、WebSocket 帧列表与等价 cURL 命令。
+#[tauri::command]
+pub async fn proxy_get_flow_detail(
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+    flow_id: u64,
+) -> Result<ProxyFlowDetail, String> {
+    let flow = proxy_state
+        .store
+        .lock()
+        .await
+        .clone_flow(flow_id)
+        .ok_or_else(|| format!("Flow #{flow_id} no longer exists in buffer"))?;
+    tokio::task::spawn_blocking(move || build_flow_detail(&flow))
+        .await
+        .map_err(|e| format!("Failed to decode flow detail: {e}"))
+}
+
+/// 清空全部抓包缓冲并通知前端。
+#[tauri::command]
+pub async fn proxy_clear_flows(
+    app: AppHandle,
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+) -> Result<(), String> {
+    proxy_state.store.lock().await.clear();
+    let _ = app.emit(
+        "proxy-flow-updated",
+        ProxyFlowUpdateEvent {
+            flow_count: 0,
+            total_bytes: 0,
+            latest_id: 0,
+        },
+    );
+    Ok(())
+}
+
+/// 将当前（或指定 ID 列表）抓包记录原子导出为标准 HAR 1.2 文件。
+#[tauri::command]
+pub async fn proxy_export_har(
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+    dest_path: String,
+    flow_ids: Option<Vec<u64>>,
+) -> Result<usize, String> {
+    let clean = dest_path.trim();
+    if clean.is_empty() || clean.starts_with('-') {
+        return Err("Invalid HAR export path".to_string());
+    }
+    let out_path = PathBuf::from(crate::adb::strip_windows_verbatim_prefix_str(clean));
+    if !out_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("har") || e.eq_ignore_ascii_case("json"))
+    {
+        return Err("Export path must end with .har or .json".to_string());
+    }
+
+    let snapshot = proxy_state
+        .store
+        .lock()
+        .await
+        .snapshot_for_export(flow_ids.as_deref());
+    let count = snapshot.len();
+
+    tokio::task::spawn_blocking(move || {
+        let har_json = export_flows_to_har(&snapshot);
+        let bytes = serde_json::to_vec_pretty(&har_json)
+            .map_err(|e| format!("Failed to serialize HAR: {e}"))?;
+        if bytes.len() > MAX_HAR_EXPORT_BYTES {
+            return Err("HAR export exceeds 256 MiB limit".to_string());
+        }
+        let fname = out_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("export.har");
+        let seq = HAR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = out_path.with_file_name(format!("{fname}.{}.{seq}.tmp", std::process::id()));
+        std::fs::write(&tmp, &bytes).map_err(|e| format!("Failed to write HAR file: {e}"))?;
+        std::fs::rename(&tmp, &out_path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("Failed to finalize HAR file: {e}")
+        })?;
+        Ok::<_, String>(count)
+    })
+    .await
+    .map_err(|e| format!("HAR export task failed: {e}"))?
+}
+
+/// 检测目标在线设备上当前本机 CA 证书的安装状态与 root 能力。
+#[tauri::command]
+pub async fn proxy_check_device_ca(
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+    adb: tauri::State<'_, Arc<AdbService>>,
+    serial: String,
+) -> Result<ProxyDeviceCaStatus, String> {
+    let ca = proxy_state.get_or_init_ca(false).await?;
+    let adb_bin = adb
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    android::check_device_ca_status(&adb_bin, &serial, &ca.subject_hash_old).await
+}
+
+/// 一键向目标设备安装 CA 证书（`mode`: `"user"` 推送并唤起安装器，`"system"` 临时 `tmpfs` overlay 注入）。
+#[tauri::command]
+pub async fn proxy_install_device_ca(
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+    adb: tauri::State<'_, Arc<AdbService>>,
+    serial: String,
+    mode: String,
+) -> Result<String, String> {
+    let ca = proxy_state.get_or_init_ca(false).await?;
+    let adb_bin = adb
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    if mode == "system" {
+        android::install_system_ca_on_device(&adb_bin, &serial, &ca.cert_path, &ca.subject_hash_old)
+            .await
+    } else {
+        android::install_user_ca_on_device(&adb_bin, &serial, &ca.cert_path).await
+    }
+}
+
+/// 重新生成本机 Root CA 证书（若代理正在运行则自动切换新 CA 句柄）。
+#[tauri::command]
+pub async fn proxy_reset_ca(
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+    adb: tauri::State<'_, Arc<AdbService>>,
+) -> Result<ProxyStatusSnapshot, String> {
+    let _lifecycle = proxy_state.lifecycle_lock.lock().await;
+    cleanup_proxy_locked(&proxy_state, &adb).await;
+    let _ = proxy_state.get_or_init_ca(true).await?;
+    proxy_state.snapshot().await
+}
+
+/// 检查目标应用是否配置了 `debuggable` / `networkSecurityConfig` 以判断其是否信任用户 CA。
+#[tauri::command]
+pub async fn proxy_check_app_trust(
+    adb: tauri::State<'_, Arc<AdbService>>,
+    serial: String,
+    package_name: String,
+) -> Result<ProxyAppTrustCheck, String> {
+    let adb_bin = adb
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    android::check_app_trust_config(&adb_bin, &serial, &package_name).await
+}
+
+/// 热更新运行中的主动调试配置（Map Local/Remote、断点规则与弱网限速）；关闭断点总开关时自动放行全部挂起请求。
+#[tauri::command]
+pub async fn proxy_update_debug_config(
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+    debug_config: ProxyDebugConfig,
+) -> Result<ProxyStatusSnapshot, String> {
+    let should_release = !debug_config.breakpoints_enabled;
+    {
+        let mut rt = proxy_state.runtime.lock().await;
+        rt.debug_config = debug_config.clone();
+        if let Some(ref ctx) = rt.ctx
+            && let Ok(mut g) = ctx.debug_config.write()
+        {
+            *g = debug_config;
+        }
+    }
+    if should_release {
+        proxy_state.breakpoints.release_all().await;
+    }
+    proxy_state.snapshot().await
+}
+
+/// 获取当前挂起等待人工处理的全部断点列表。
+#[tauri::command]
+pub async fn proxy_list_breakpoints(
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+) -> Result<Vec<ProxyBreakpointHit>, String> {
+    Ok(proxy_state.breakpoints.list().await)
+}
+
+/// 提交对某条挂起断点的处理决策（继续/放行/中止）。
+#[tauri::command]
+pub async fn proxy_resolve_breakpoint(
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+    breakpoint_id: String,
+    resolution: ProxyBreakpointResolution,
+) -> Result<(), String> {
+    let _ = proxy_state
+        .breakpoints
+        .resolve(&breakpoint_id, resolution)
+        .await;
+    Ok(())
+}
+
+/// 主动重放或手工发送一次 HTTP/HTTPS 请求（即使代理未启动也可复用当前上游配置直接发送）。
+#[tauri::command]
+pub async fn proxy_replay_request(
+    app: AppHandle,
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+    request: ProxyReplayRequest,
+) -> Result<u64, String> {
+    let (existing_ctx, upstream_cfg) = {
+        let rt = proxy_state.runtime.lock().await;
+        (rt.ctx.clone(), rt.upstream.clone())
+    };
+    let is_running = existing_ctx.is_some();
+    let ctx = if let Some(c) = existing_ctx {
+        c
+    } else {
+        let ca = proxy_state.get_or_init_ca(false).await?;
+        let upstream_tls = get_shared_upstream_tls_config().await?;
+        let c = create_shared_ctx(
+            ca,
+            Some(proxy_state.ca_dir.clone()),
+            upstream_tls,
+            Arc::clone(&proxy_state.store),
+            Arc::clone(&proxy_state.notify),
+            ProxySslPolicy::default(),
+            upstream_cfg.clone(),
+            ProxyDebugConfig::default(),
+            Arc::clone(&proxy_state.breakpoints),
+            None,
+        );
+        if upstream_cfg.mode == "system" {
+            let sys_px = super::adb_tools::detect_raw_host_proxy().await;
+            if let Ok(mut g) = c.resolved_sys_proxy.write() {
+                *g = sys_px;
+            }
+        }
+        c
+    };
+
+    let flow_id = execute_replay_request(ctx, request).await?;
+    if !is_running {
+        let (flow_count, total_bytes, latest_id) = proxy_state.store.lock().await.stats();
+        let _ = app.emit(
+            "proxy-flow-updated",
+            ProxyFlowUpdateEvent {
+                flow_count,
+                total_bytes,
+                latest_id,
+            },
+        );
+    }
+    Ok(flow_id)
+}
+
+/// 唤起主窗口并派发按抓包时间段（前后各扩展 2 秒）筛选 Logcat 的跨窗口事件。
+#[tauri::command]
+pub async fn proxy_jump_to_logcat(
+    app: AppHandle,
+    serial: String,
+    started_at_ms: i64,
+    duration_ms: u64,
+    host: String,
+) -> Result<(), String> {
+    if !is_valid_serial(&serial) {
+        return Err("Invalid device serial".to_string());
+    }
+    let from_ms = started_at_ms.saturating_sub(2_000);
+    let dur_i64 = i64::try_from(duration_ms).unwrap_or(i64::MAX);
+    let to_ms = started_at_ms.saturating_add(dur_i64).saturating_add(2_000);
+    let from_dt = DateTime::<Utc>::from_timestamp_millis(from_ms)
+        .unwrap_or_else(Utc::now)
+        .with_timezone(&chrono::Local);
+    let to_dt = DateTime::<Utc>::from_timestamp_millis(to_ms)
+        .unwrap_or_else(Utc::now)
+        .with_timezone(&chrono::Local);
+    let payload = ProxyJumpLogcatEvent {
+        serial,
+        from_time: from_dt.format("%H:%M:%S").to_string(),
+        to_time: to_dt.format("%H:%M:%S").to_string(),
+        host,
+    };
+
+    crate::tray::show_main_window_and_focus(&app);
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.emit("proxy-jump-logcat", payload);
+    }
+    Ok(())
+}

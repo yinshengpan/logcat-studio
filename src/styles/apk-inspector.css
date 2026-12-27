@@ -2122,261 +2122,465 @@ body.resizing-apk-sidebar * {
   display: none;
 }
 
-/* Manifest */
-.apka-manifest-top-bar {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.apka-manifest-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-  gap: 8px;
-}
-
-.apka-meta-v.is-wrap {
-  white-space: normal;
-  word-break: break-word;
-  overflow: visible;
-  text-overflow: clip;
-  line-height: 1.4;
-}
-
-.apka-manifest-chip-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  padding-top: 2px;
-}
-
-.apka-query-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  min-height: 26px;
-  padding: 5px 10px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 40%, transparent);
-  font-size: 11.5px;
-}
-
-.apka-query-row:last-child {
-  border-bottom: none;
-}
-
-.apka-query-row:hover {
-  background: var(--bg-hover);
-}
-
-.apka-query-row:hover .apka-perm-copy-btn {
-  opacity: 1;
-}
-
-.apka-query-kind {
-  flex-shrink: 0;
-  font-size: 10px;
-  margin-top: 1px;
-}
-
-.apka-query-main {
+/* Manifest (IntelliJ IDEA New UI Master-Detail Inspector) */
+.apka-mf-root {
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-}
-
-.apka-query-val {
-  color: var(--text-primary);
-  word-break: break-all;
-  user-select: text;
-}
-
-.apka-query-detail {
-  color: var(--text-secondary);
-  font-size: 10.5px;
-  word-break: break-all;
-  user-select: text;
-}
-
-.apka-meta-kv-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 5px 10px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 40%, transparent);
-  font-size: 11.5px;
-}
-
-.apka-meta-kv-row:last-child {
-  border-bottom: none;
-}
-
-.apka-meta-kv-row:hover {
-  background: var(--bg-hover);
-}
-
-.apka-meta-kv-row:hover .apka-perm-copy-btn {
-  opacity: 1;
-}
-
-.apka-meta-kv-body {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.apka-meta-kv-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.apka-meta-kv-key {
-  color: var(--text-primary);
-  font-weight: 500;
-  word-break: break-all;
-  user-select: text;
-}
-
-.apka-meta-scope {
-  font-size: 10px;
-}
-
-.apka-meta-kv-val {
-  color: var(--text-secondary);
-  font-size: 11px;
-  word-break: break-all;
-  user-select: text;
-}
-
-.apka-meta-v-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-width: 0;
-}
-
-.apka-perm-card {
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-  background: var(--bg-surface);
   overflow: hidden;
+  background: var(--bg-editor);
 }
 
-.apka-perm-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+.apka-mf-toolbar {
   gap: 8px;
-  flex-wrap: wrap;
-  padding: 7px 10px;
+  padding: 6px 12px;
   background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.apka-perm-title-group {
+.apka-mf-toolbar-right {
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-.apka-perm-list {
-  list-style: none;
-  margin: 0;
-  padding: 2px 0;
-  max-height: 280px;
+.apka-mf-split {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.apka-mf-nav {
+  width: 204px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 6px;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border-subtle);
   overflow-y: auto;
 }
 
-.apka-perm-list.is-expanded {
-  max-height: none;
+.apka-mf-tablist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-.apka-perm-row {
+.apka-mf-nav-item {
+  width: 100%;
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 26px;
-  padding: 2px 10px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 40%, transparent);
+  gap: 7px;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+
+.apka-mf-nav-item:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.apka-mf-nav-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.apka-mf-nav-item.is-active {
+  background: var(--bg-nav-active);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.apka-mf-nav-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.apka-mf-nav-count {
+  font-size: 10.5px;
+  line-height: 1.3;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-pill);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.apka-mf-nav-count.is-warn {
+  background: var(--warn-soft);
+  color: var(--marker-warn);
+}
+
+.apka-mf-nav-footer {
+  margin-top: auto;
+  padding: 10px 6px 2px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.apka-mf-nav-kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.apka-mf-nav-kv > span:first-child {
+  color: var(--text-muted);
+}
+
+.apka-mf-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--bg-editor);
+  user-select: text;
+}
+
+/* Overview 视图 */
+.apka-mf-overview {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px 20px;
+}
+
+.apka-mf-overview-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.apka-mf-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.apka-mf-app-name {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.apka-mf-pkg-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.apka-mf-version-pill {
   font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: var(--bg-pill);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  white-space: nowrap;
 }
 
-.apka-perm-row:last-child {
-  border-bottom: none;
+.apka-mf-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.apka-perm-row:hover {
+.apka-mf-sec-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.apka-mf-prop-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-surface);
+  font-size: 12px;
+}
+
+.apka-mf-prop-table tr + tr td,
+.apka-mf-prop-table tr + tr th {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.apka-mf-prop-table th {
+  width: 185px;
+  padding: 7px 12px;
+  font-weight: 500;
+  text-align: left;
+  color: var(--text-secondary);
+  background: var(--bg-toolbar);
+  border-right: 1px solid var(--border-subtle);
+  vertical-align: top;
+}
+
+.apka-mf-prop-table td {
+  padding: 7px 12px;
+  color: var(--text-primary);
+  word-break: break-word;
+  vertical-align: top;
+}
+
+.apka-mf-inline-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.apka-mf-comp-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-surface);
+}
+
+.apka-mf-comp-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 12px;
+}
+
+.apka-mf-comp-cell + .apka-mf-comp-cell {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.apka-mf-comp-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.apka-mf-comp-val {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.apka-mf-jump-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-surface);
+}
+
+.apka-mf-jump-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 12px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.apka-mf-jump-row + .apka-mf-jump-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.apka-mf-jump-row:hover {
   background: var(--bg-hover);
 }
 
-.apka-perm-idx {
-  width: 24px;
-  flex-shrink: 0;
+.apka-mf-jump-row:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.apka-mf-jump-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 500;
+}
+
+/* 列表型 Inspector 表格（单一滚动面 + 粘性表头） */
+.apka-mf-table {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  outline: none;
+}
+
+.apka-mf-thead,
+.apka-mf-row {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  font-size: 11.5px;
+}
+
+.apka-mf-thead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 26px;
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.apka-mf-row {
+  min-height: 28px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 50%, transparent);
+  color: var(--text-primary);
+  cursor: default;
+}
+
+.apka-mf-row:hover {
+  background: var(--bg-hover);
+}
+
+.apka-mf-row.is-selected {
+  background: var(--bg-selected-row);
+}
+
+.apka-mf-grid-perm {
+  grid-template-columns: 32px minmax(180px, 1fr) 82px 24px;
+}
+
+.apka-mf-grid-query {
+  grid-template-columns: 32px 74px minmax(160px, 1.3fr) minmax(100px, 1fr) 24px;
+}
+
+.apka-mf-grid-meta {
+  grid-template-columns: 32px minmax(170px, 1.15fr) 110px minmax(160px, 1.6fr) 24px;
+}
+
+.apka-mf-grid-feat {
+  grid-template-columns: 32px 92px minmax(180px, 1fr) 84px 24px;
+}
+
+.apka-mf-idx {
   text-align: right;
   font-size: 10.5px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 
-.apka-perm-name {
-  flex: 1 1 auto;
+.apka-mf-cell {
   min-width: 0;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  user-select: text;
+  word-break: break-all;
+  line-height: 1.4;
 }
 
-.apka-perm-prefix {
-  color: var(--text-muted);
+.apka-mf-cell.is-key {
+  color: var(--syn-key);
+  font-weight: 500;
 }
 
-.apka-perm-sensitive {
-  flex-shrink: 0;
-  font-size: 10px;
-}
-
-.apka-perm-copy-btn {
-  width: 20px;
-  height: 20px;
-  opacity: 0;
-  flex-shrink: 0;
-  transition: opacity 0.12s ease;
-}
-
-.apka-perm-row:hover .apka-perm-copy-btn,
-.apka-perm-copy-btn:focus-visible {
-  opacity: 1;
-}
-
-.apka-perm-empty {
-  padding: 16px;
-  text-align: center;
-  font-size: 11.5px;
+.apka-mf-cell.is-muted {
   color: var(--text-secondary);
 }
 
-.apka-xml-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.apka-mf-prefix {
+  color: var(--text-muted);
 }
 
-.apka-manifest-xml-actions {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+.apka-mf-copy-btn {
+  width: 22px;
+  height: 22px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.apka-mf-row:hover .apka-mf-copy-btn,
+.apka-mf-row.is-selected .apka-mf-copy-btn,
+.apka-mf-copy-btn:focus-visible {
+  opacity: 1;
+}
+
+.apka-mf-empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 720px) {
+  .apka-mf-split {
+    flex-direction: column;
+  }
+  .apka-mf-nav {
+    width: 100%;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--border-subtle);
+    padding: 6px 8px;
+  }
+  .apka-mf-nav-item {
+    width: auto;
+    flex-shrink: 0;
+  }
+  .apka-mf-nav-footer {
+    display: none;
+  }
+  .apka-mf-comp-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .apka-mf-comp-cell:nth-child(3) {
+    border-left: none;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .apka-mf-comp-cell:nth-child(4) {
+    border-top: 1px solid var(--border-subtle);
+  }
 }
 
 /* Compare */
@@ -2571,10 +2775,6 @@ body.resizing-apk-sidebar * {
   overflow: auto;
   padding: 6px 0;
   user-select: text;
-}
-
-.apka-numbered-code.is-manifest {
-  max-height: 520px;
 }
 
 .apka-code-line {
@@ -3078,6 +3278,18 @@ body.resizing-apk-sidebar * {
 
 .apka-origin-row:hover {
   background: var(--bg-hover);
+}
+
+.apka-perm-copy-btn {
+  width: 20px;
+  height: 20px;
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity 0.12s ease;
+}
+
+.apka-perm-copy-btn:focus-visible {
+  opacity: 1;
 }
 
 .apka-origin-row:hover .apka-perm-copy-btn {

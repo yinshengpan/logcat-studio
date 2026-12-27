@@ -19,16 +19,25 @@ export interface UseToolWindowDevicesResult {
   selectLaunchedSerial: (serial: string) => void;
 }
 
+export interface UseToolWindowDevicesOptions {
+  /** 允许用户主动选择空设备（如网络抓包「仅本机监听」模式），不自动弹回首台在线设备 */
+  allowEmptySelection?: boolean;
+}
+
 /**
  * 订阅在线 ADB 设备列表，并在当前选中设备掉线或未选中时自动回退至首个在线设备。
  */
-export function useToolWindowDevices(): UseToolWindowDevicesResult {
+export function useToolWindowDevices(
+  options?: UseToolWindowDevicesOptions
+): UseToolWindowDevicesResult {
+  const allowEmptySelection = Boolean(options?.allowEmptySelection);
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [devicesLoaded, setDevicesLoaded] = useState(false);
-  const [selectedSerial, setSelectedSerial] = useState("");
+  const [selectedSerial, setSelectedSerialState] = useState("");
   const devicesRef = useRef<DeviceInfo[]>([]);
   devicesRef.current = devices;
   const pendingLaunchSerialRef = useRef<string | null>(null);
+  const userChoseEmptyRef = useRef(false);
   const mountedRef = useRef(true);
 
   const onlineDevices = useMemo(
@@ -36,28 +45,48 @@ export function useToolWindowDevices(): UseToolWindowDevicesResult {
     [devices]
   );
 
-  const resolveNextSerial = useCallback((list: DeviceInfo[], prev: string): string => {
-    const isOnline = (s: string) =>
-      Boolean(s) && list.some((d) => d.serial === s && !d.isOfflineFile && d.state === "device");
-    const pending = pendingLaunchSerialRef.current;
-    if (pending) {
-      if (isOnline(pending)) {
-        pendingLaunchSerialRef.current = null;
-        return pending;
+  const setSelectedSerial: React.Dispatch<React.SetStateAction<string>> = useCallback(
+    (action) => {
+      setSelectedSerialState((prev) => {
+        const next = typeof action === "function" ? action(prev) : action;
+        if (allowEmptySelection) {
+          userChoseEmptyRef.current = next === "";
+        }
+        return next;
+      });
+    },
+    [allowEmptySelection]
+  );
+
+  const resolveNextSerial = useCallback(
+    (list: DeviceInfo[], prev: string): string => {
+      const isOnline = (s: string) =>
+        Boolean(s) && list.some((d) => d.serial === s && !d.isOfflineFile && d.state === "device");
+      const pending = pendingLaunchSerialRef.current;
+      if (pending) {
+        if (isOnline(pending)) {
+          pendingLaunchSerialRef.current = null;
+          return pending;
+        }
+        // 刚投递的启动目标尚待刷新确认时暂不覆盖，交由紧随的 listConnectedDevices 结果裁决
+        if (prev === pending) return prev;
       }
-      // 刚投递的启动目标尚待刷新确认时暂不覆盖，交由紧随的 listConnectedDevices 结果裁决
-      if (prev === pending) return prev;
-    }
-    if (isOnline(prev)) return prev;
-    return list.find((d) => !d.isOfflineFile && d.state === "device")?.serial ?? "";
-  }, []);
+      if (allowEmptySelection && userChoseEmptyRef.current && prev === "") {
+        return "";
+      }
+      if (isOnline(prev)) return prev;
+      return list.find((d) => !d.isOfflineFile && d.state === "device")?.serial ?? "";
+    },
+    [allowEmptySelection]
+  );
 
   const selectLaunchedSerial = useCallback(
     (targetSerial: string) => {
       const clean = targetSerial.trim();
       if (!clean || clean.startsWith("offline://")) return;
+      userChoseEmptyRef.current = false;
       pendingLaunchSerialRef.current = clean;
-      setSelectedSerial(clean);
+      setSelectedSerialState(clean);
       // 立即拉取一次最新设备列表以确认目标是否在线，避免仅靠旧推送误覆盖或永久停留在离线序列号
       listConnectedDevices()
         .then((list) => {
@@ -67,7 +96,7 @@ export function useToolWindowDevices(): UseToolWindowDevicesResult {
           if (pendingLaunchSerialRef.current === clean) {
             pendingLaunchSerialRef.current = null;
           }
-          setSelectedSerial((prev) => resolveNextSerial(list, prev));
+          setSelectedSerialState((prev) => resolveNextSerial(list, prev));
         })
         .catch(() => {
           if (pendingLaunchSerialRef.current === clean) {
@@ -88,7 +117,7 @@ export function useToolWindowDevices(): UseToolWindowDevicesResult {
       receivedPush = true;
       setDevices(list);
       setDevicesLoaded(true);
-      setSelectedSerial((prev) => resolveNextSerial(list, prev));
+      setSelectedSerialState((prev) => resolveNextSerial(list, prev));
     });
 
     listConnectedDevices()
@@ -96,7 +125,7 @@ export function useToolWindowDevices(): UseToolWindowDevicesResult {
         if (disposed || receivedPush) return;
         setDevices(list);
         setDevicesLoaded(true);
-        setSelectedSerial((prev) => resolveNextSerial(list, prev));
+        setSelectedSerialState((prev) => resolveNextSerial(list, prev));
       })
       .catch(() => {
         if (!disposed) setDevicesLoaded(true);
@@ -113,13 +142,16 @@ export function useToolWindowDevices(): UseToolWindowDevicesResult {
   useEffect(() => {
     if (!devicesLoaded || pendingLaunchSerialRef.current) return;
     if (onlineDevices.length === 0) {
-      if (selectedSerial !== "") setSelectedSerial("");
+      if (selectedSerial !== "") setSelectedSerialState("");
+      return;
+    }
+    if (allowEmptySelection && userChoseEmptyRef.current && selectedSerial === "") {
       return;
     }
     if (!onlineDevices.some((d) => d.serial === selectedSerial)) {
-      setSelectedSerial(onlineDevices[0].serial);
+      setSelectedSerialState(onlineDevices[0].serial);
     }
-  }, [devicesLoaded, onlineDevices, selectedSerial]);
+  }, [allowEmptySelection, devicesLoaded, onlineDevices, selectedSerial]);
 
   return {
     devices,

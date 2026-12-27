@@ -616,7 +616,7 @@ export interface AdbReverseRule {
 }
 
 /** ADB 工具箱 - 独立窗口侧边栏分区标识 */
-export type AdbToolsTabId = "apps" | "device" | "actions" | "bugreport";
+export type AdbToolsTabId = "apps" | "device" | "proxy" | "actions" | "bugreport";
 
 /** 独立「ADB 工具箱」窗口启动/聚焦载荷 */
 export interface AdbToolsWindowLaunch {
@@ -1347,4 +1347,250 @@ export interface ApkCompareReport {
   removedCount: number;
   modifiedCount: number;
   files: ApkFileDiffEntry[];
+}
+
+/** 打开独立「网络抓包」窗口时的可选启动载荷 */
+export interface ProxyWindowLaunch {
+  serial?: string;
+  packageName?: string;
+}
+
+/** HTTPS SSL 解密策略配置 */
+export interface ProxySslPolicy {
+  mode: "all" | "allowlist" | "passthrough_all";
+  passthroughHosts: string[];
+  decryptHosts: string[];
+}
+
+/** 上游二级代理配置 */
+export interface ProxyUpstreamConfig {
+  mode: "direct" | "system" | "manual";
+  hostPort: string;
+}
+
+/** Map Local / Map Remote 流量重写规则 */
+export interface ProxyRewriteRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  kind: "map_local" | "map_remote";
+  matchPattern: string;
+  method: string | null;
+  localStatus: number;
+  localContentType: string;
+  localHeaders: ProxyHeaderPair[];
+  localBodySource: "inline" | "file";
+  localBody: string;
+  localFilePath: string;
+  remoteTarget: string;
+}
+
+/** 请求/响应断点规则 */
+export interface ProxyBreakpointRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  matchPattern: string;
+  method: string | null;
+  breakRequest: boolean;
+  breakResponse: boolean;
+}
+
+/** 弱网延迟、带宽限速与丢包模拟配置 */
+export interface ProxyThrottleConfig {
+  enabled: boolean;
+  preset: "off" | "4g_lossy" | "3g" | "edge" | "offline" | "custom";
+  latencyMs: number;
+  downKbps: number;
+  upKbps: number;
+  packetLossPct: number;
+}
+
+/** 主动调试聚合配置 */
+export interface ProxyDebugConfig {
+  rewriteRules: ProxyRewriteRule[];
+  breakpointRules: ProxyBreakpointRule[];
+  breakpointsEnabled: boolean;
+  throttle: ProxyThrottleConfig;
+}
+
+/** 命中的挂起断点快照 */
+export interface ProxyBreakpointHit {
+  id: string;
+  flowId: number;
+  phase: "request" | "response";
+  method: string;
+  url: string;
+  status: number | null;
+  headers: ProxyHeaderPair[];
+  bodyText: string;
+  bodyTruncated: boolean;
+  createdAtMs: number;
+}
+
+/** 对挂起断点的处理决策 */
+export interface ProxyBreakpointResolution {
+  action: "continue" | "passthrough" | "abort";
+  method?: string | null;
+  url?: string | null;
+  status?: number | null;
+  headers?: ProxyHeaderPair[] | null;
+  bodyText?: string | null;
+}
+
+/** 单次重放或手工构造发送请求 */
+export interface ProxyReplayRequest {
+  method: string;
+  url: string;
+  headers: ProxyHeaderPair[];
+  body: string;
+}
+
+/** 启动网络抓包代理选项 */
+export interface ProxyStartOptions {
+  port: number;
+  bindMode: "usb" | "lan";
+  serial: string | null;
+  sslPolicy: ProxySslPolicy;
+  upstream: ProxyUpstreamConfig;
+  debugConfig?: ProxyDebugConfig;
+}
+
+/** 网络抓包引擎运行状态快照 */
+export interface ProxyStatusSnapshot {
+  running: boolean;
+  port: number;
+  bindMode: "usb" | "lan";
+  attachedSerial: string | null;
+  lanIp: string | null;
+  caCertPath: string;
+  caSubjectHash: string;
+  caFingerprint: string;
+  flowCount: number;
+  totalBytes: number;
+  sslPolicy: ProxySslPolicy;
+  upstream: ProxyUpstreamConfig;
+  debugConfig: ProxyDebugConfig;
+  pendingBreakpoints: number;
+}
+
+/** HTTP 请求/响应头键值对 */
+export interface ProxyHeaderPair {
+  name: string;
+  value: string;
+}
+
+/** WebSocket 数据帧记录 */
+export interface ProxyWsFrame {
+  id: number;
+  timestampMs: number;
+  direction: "send" | "recv";
+  opcode: "text" | "binary" | "ping" | "pong" | "close";
+  size: number;
+  payloadText: string | null;
+  isJson: boolean;
+  truncated: boolean;
+}
+
+/** 抓包列表单行摘要 */
+export interface ProxyFlowSummary {
+  id: number;
+  startedAtMs: number;
+  durationMs: number;
+  method: string;
+  scheme: "http" | "https" | "ws" | "wss" | "tunnel";
+  host: string;
+  port: number;
+  path: string;
+  url: string;
+  status: number | null;
+  contentType: string;
+  reqSize: number;
+  resSize: number;
+  state: "pending" | "active" | "paused" | "done" | "error";
+  error: string | null;
+  tlsHandshakeFailed: boolean;
+  wsFrameCount: number;
+  isSse: boolean;
+  rewrittenBy?: "map_local" | "map_remote" | "breakpoint" | "replay" | null;
+}
+
+/** 抓包列表筛选条件 */
+export interface ProxyFlowFilter {
+  query?: string | null;
+  method?: string | null;
+  statusGroup?: string | null;
+  onlyJson?: boolean;
+  host?: string | null;
+}
+
+/** 抓包列表查询页 */
+export interface ProxyFlowListPage {
+  totalCount: number;
+  totalBytes: number;
+  items: ProxyFlowSummary[];
+}
+
+/** 解压解码后的 Body 预览 */
+export interface ProxyDecodedBody {
+  kind: "empty" | "json" | "text" | "image" | "binary";
+  text: string | null;
+  dataUri: string | null;
+  mime: string | null;
+  rawSize: number;
+  decodedSize: number;
+  truncated: boolean;
+  encoding: string | null;
+}
+
+/** 单条抓包流完整详情 */
+export interface ProxyFlowDetail {
+  summary: ProxyFlowSummary;
+  reqHeaders: ProxyHeaderPair[];
+  resHeaders: ProxyHeaderPair[];
+  reqBody: ProxyDecodedBody;
+  resBody: ProxyDecodedBody;
+  wsFrames: ProxyWsFrame[];
+  curl: string;
+}
+
+/** 抓包流量节流更新事件 */
+export interface ProxyFlowUpdateEvent {
+  flowCount: number;
+  totalBytes: number;
+  latestId: number;
+}
+
+/** 设备上 CA 证书安装状态探测结果 */
+export interface ProxyDeviceCaStatus {
+  serial: string;
+  sdkInt: number;
+  caHash: string;
+  userInstalled: boolean;
+  systemInstalled: boolean;
+  canInstallSystem: boolean;
+  isEmulator: boolean;
+  detail: string;
+}
+
+/** 目标应用 Manifest 证书信任配置检查结果 */
+export interface ProxyAppTrustCheck {
+  packageName: string;
+  debuggable: boolean | null;
+  hasNetworkSecurityConfig: boolean;
+  status:
+    | "debuggable_has_nsc"
+    | "debuggable_no_nsc"
+    | "release_has_nsc"
+    | "release_restricted"
+    | "unknown";
+  detail: string;
+}
+
+/** 跨窗口按抓包时间段跳转 Logcat 事件载荷 */
+export interface ProxyJumpLogcatEvent {
+  serial: string;
+  fromTime: string;
+  toTime: string;
+  host: string;
 }

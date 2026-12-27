@@ -10,3 +10,4 @@ export * from "./xlog";
 export * from "./adbTools";
 export * from "./storage";
 export * from "./apkInspector";
+export * from "./proxy";

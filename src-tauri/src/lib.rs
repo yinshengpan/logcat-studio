@@ -8,6 +8,7 @@ mod logcat_io;
 mod models;
 mod parser;
 mod project;
+mod proxy;
 mod query;
 mod retrace;
 mod session;
@@ -18,13 +19,13 @@ mod update;
 mod xlog;
 mod xlog_vault;
 
-use models::{AdbToolsWindowLaunch, ApkInspectorWindowLaunch, XlogWindowLaunch};
+use models::{AdbToolsWindowLaunch, ApkInspectorWindowLaunch, ProxyWindowLaunch, XlogWindowLaunch};
 use session::{
     AdbService, ApkInspectorState, AppState, DeviceToolsState, LogStreamService,
-    StorageInspectorState, StorageWindowLaunch, adb_add_reverse, adb_cancel_bugreport,
-    adb_detect_host_proxy, adb_fs_delete, adb_fs_list, adb_fs_mkdir, adb_fs_pull, adb_fs_push,
-    adb_fs_read_preview, adb_fs_rename, adb_get_active_bugreports, adb_get_app_labels,
-    adb_get_device_overview, adb_get_package_info, adb_get_package_timestamps,
+    ProxyInspectorState, StorageInspectorState, StorageWindowLaunch, adb_add_reverse,
+    adb_cancel_bugreport, adb_detect_host_proxy, adb_fs_delete, adb_fs_list, adb_fs_mkdir,
+    adb_fs_pull, adb_fs_push, adb_fs_read_preview, adb_fs_rename, adb_get_active_bugreports,
+    adb_get_app_labels, adb_get_device_overview, adb_get_package_info, adb_get_package_timestamps,
     adb_get_top_activity, adb_install_apk, adb_list_packages, adb_list_reverse,
     adb_open_app_settings, adb_pull_apk, adb_pull_device_clipboard, adb_push_device_clipboard,
     adb_quick_action, adb_remove_reverse, adb_set_dev_toggle, adb_start_bugreport,
@@ -36,14 +37,19 @@ use session::{
     apk_save_apk, apk_search_classes, apk_start_full_export, apk_start_workspace_decompile,
     cleanup_apk_inspector_async, cleanup_apk_inspector_temp_dir_on_exit,
     cleanup_bugreport_jobs_async, cleanup_bugreport_temp_dir_on_exit,
-    cleanup_explorer_temp_dir_on_exit, cleanup_scrcpy_sessions_async, cleanup_screen_records_async,
-    cleanup_storage_snapshots_async, cleanup_storage_temp_dir_on_exit, clear_stream_buffer,
-    collect_diagnostics_info, copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_jadx,
-    detect_project_packages, detect_scrcpy, dispose_panes, export_pane_logs, find_in_pane,
-    find_index_by_timestamp, finish_screen_record, get_autocomplete_suggestions,
-    get_foreground_package, get_installed_packages, get_latest_entry_id, get_pane_crashes,
-    get_pane_slice, import_logcat_file, launch_scrcpy, list_connected_devices, list_mdns_devices,
-    load_mapping_file, open_in_external_editor, process_debug_action, read_text_file,
+    cleanup_explorer_temp_dir_on_exit, cleanup_proxy_async, cleanup_scrcpy_sessions_async,
+    cleanup_screen_records_async, cleanup_storage_snapshots_async,
+    cleanup_storage_temp_dir_on_exit, clear_stream_buffer, collect_diagnostics_info,
+    copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_jadx, detect_project_packages,
+    detect_scrcpy, dispose_panes, export_pane_logs, find_in_pane, find_index_by_timestamp,
+    finish_screen_record, get_autocomplete_suggestions, get_foreground_package,
+    get_installed_packages, get_latest_entry_id, get_pane_crashes, get_pane_slice,
+    import_logcat_file, launch_scrcpy, list_connected_devices, list_mdns_devices,
+    load_mapping_file, open_in_external_editor, process_debug_action, proxy_check_app_trust,
+    proxy_check_device_ca, proxy_clear_flows, proxy_export_har, proxy_get_flow_detail,
+    proxy_get_status, proxy_install_device_ca, proxy_jump_to_logcat, proxy_list_breakpoints,
+    proxy_list_flows, proxy_replay_request, proxy_reset_ca, proxy_resolve_breakpoint, proxy_start,
+    proxy_stop, proxy_update_debug_config, proxy_update_policy, read_text_file,
     remove_offline_device, resolve_chunked_json, resolve_entry_indices, restart_device_stream,
     retrace_text, reveal_in_file_manager, save_base64_png, set_adb_path, set_jadx_path,
     set_max_buffer_mb, set_package_aliases, start_device_stream, start_device_watcher,
@@ -290,6 +296,7 @@ enum ToolWindowKind {
     AdbTools,
     Xlog,
     ApkInspector,
+    NetworkProxy,
 }
 
 /// 独立工具窗口静态配置描述符，供泛型 `open_tool_window_impl` 与主窗口联动关闭统一复用。
@@ -353,12 +360,25 @@ const APK_INSPECTOR_WINDOW_SPEC: ToolWindowSpec = ToolWindowSpec {
     create_err_label: "APK inspector",
 };
 
+/// 网络抓包窗口描述符。
+const NETWORK_PROXY_WINDOW_SPEC: ToolWindowSpec = ToolWindowSpec {
+    kind: ToolWindowKind::NetworkProxy,
+    label: "network-proxy",
+    url: "index.html?window=network-proxy",
+    title: "Network Proxy — Logcat Studio",
+    event_name: "proxy-open-target",
+    init_size: (1220.0, 780.0),
+    min_size: (880.0, 540.0),
+    create_err_label: "network proxy",
+};
+
 /// 所有受托管独立工具窗口的静态标签列表（用于主窗口销毁时联动关闭）。
 pub(crate) const TOOL_WINDOW_LABELS: &[&str] = &[
     STORAGE_WINDOW_SPEC.label,
     ADB_TOOLS_WINDOW_SPEC.label,
     XLOG_WINDOW_SPEC.label,
     APK_INSPECTOR_WINDOW_SPEC.label,
+    NETWORK_PROXY_WINDOW_SPEC.label,
 ];
 
 /// 在窗口销毁后若确认已无同名活跃窗口，则原子重置对应槽位并执行清理钩子。
@@ -537,6 +557,11 @@ where
                             extra_fut,
                         )
                         .await;
+                    }
+                    ToolWindowKind::NetworkProxy => {
+                        let proxy_st = app_c.state::<Arc<ProxyInspectorState>>();
+                        reset_slot_on_destroy(&app_c, label, &proxy_st.proxy_window, extra_fut)
+                            .await;
                     }
                 }
             });
@@ -762,6 +787,54 @@ pub(crate) async fn open_apk_inspector_window_impl(
     .await
 }
 
+/// 关闭独立「网络抓包」窗口。
+#[tauri::command]
+async fn close_network_proxy_window(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    if let Some(win) = app.get_webview_window(NETWORK_PROXY_WINDOW_SPEC.label) {
+        let _ = win.close();
+    }
+    Ok(())
+}
+
+/// 原子消费独立「网络抓包」窗口挂载时的初始启动目标。
+#[tauri::command]
+async fn take_pending_proxy_launch(
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+) -> Result<Option<ProxyWindowLaunch>, String> {
+    Ok(take_pending_tool_launch(&proxy_state.proxy_window).await)
+}
+
+/// 打开或聚焦独立的「网络抓包」操作系统窗口，并可选投递目标设备/包名载荷（供 IPC 命令与托盘菜单复用）。
+pub(crate) async fn open_network_proxy_window_impl(
+    app: tauri::AppHandle,
+    launch: Option<ProxyWindowLaunch>,
+) -> Result<(), String> {
+    use tauri::Manager;
+    let proxy_state = app.state::<Arc<ProxyInspectorState>>();
+    open_tool_window_impl(
+        app.clone(),
+        &proxy_state.proxy_window,
+        NETWORK_PROXY_WINDOW_SPEC,
+        launch,
+        |app_c| async move {
+            let p_st = app_c.state::<Arc<ProxyInspectorState>>();
+            let adb_st = app_c.state::<Arc<AdbService>>();
+            cleanup_proxy_async(&p_st, &adb_st).await;
+        },
+    )
+    .await
+}
+
+/// 打开或聚焦独立的「网络抓包」操作系统窗口。
+#[tauri::command]
+async fn open_network_proxy_window(
+    app: tauri::AppHandle,
+    launch: Option<ProxyWindowLaunch>,
+) -> Result<(), String> {
+    open_network_proxy_window_impl(app, launch).await
+}
+
 /// 打开或聚焦独立的「APK 检查器 / 反编译」操作系统窗口，并可选投递目标设备/包名/类名载荷。
 #[tauri::command]
 async fn open_apk_inspector_window(
@@ -879,6 +952,14 @@ pub fn run() {
                 {
                     *guard = Some(res_dir);
                 }
+                let ca_base = cached_portable_data_dir()
+                    .or_else(|| app.path().app_data_dir().ok())
+                    .unwrap_or_else(|| {
+                        std::env::temp_dir()
+                            .join(format!("logcat-studio-proxy-ca-{}", std::process::id()))
+                    })
+                    .join("proxy-ca");
+                app.manage(Arc::new(ProxyInspectorState::new(ca_base)));
             }
 
             // 显式创建主窗口，以便在绿色便携模式下于 WebView 初始化前注入同级 `data/` 数据目录，
@@ -1069,6 +1150,26 @@ pub fn run() {
             apk_inspect_arsc_entries,
             apk_inspect_native_origin,
             apk_compare_with_file,
+            open_network_proxy_window,
+            close_network_proxy_window,
+            take_pending_proxy_launch,
+            proxy_get_status,
+            proxy_start,
+            proxy_stop,
+            proxy_update_policy,
+            proxy_update_debug_config,
+            proxy_list_breakpoints,
+            proxy_resolve_breakpoint,
+            proxy_replay_request,
+            proxy_list_flows,
+            proxy_get_flow_detail,
+            proxy_clear_flows,
+            proxy_export_har,
+            proxy_check_device_ca,
+            proxy_install_device_ca,
+            proxy_reset_ca,
+            proxy_check_app_trust,
+            proxy_jump_to_logcat,
             open_log_file_in_main,
             storage_list_app_files,
             storage_open_sqlite,
@@ -1254,6 +1355,8 @@ pub fn run() {
                         }
                     }
                     let apk_state = app_handle.state::<Arc<ApkInspectorState>>();
+                    let proxy_state = app_handle.state::<Arc<ProxyInspectorState>>();
+                    let adb_state = app_handle.state::<Arc<AdbService>>();
                     let _ = tokio::time::timeout(std::time::Duration::from_millis(1200), async {
                         tokio::join!(
                             cleanup_screen_records_async(&state),
@@ -1261,6 +1364,7 @@ pub fn run() {
                             cleanup_storage_snapshots_async(&state),
                             cleanup_bugreport_jobs_async(&state),
                             cleanup_apk_inspector_async(&apk_state),
+                            cleanup_proxy_async(&proxy_state, &adb_state),
                         );
                     })
                     .await;

@@ -1,0 +1,544 @@
+/**
+ * @file 网络抓包 CA 证书一键安装、应用信任检测与 SSL 策略弹窗（ProxyCaModal）
+ * 提供：
+ * - 自动检测当前设备上本机 CA 安装状态（用户区 / 系统区 / root 能力）；
+ * - 非 Root 真机一键推送并唤起安装器，Root/模拟器一键无损 `tmpfs` overlay 注入系统 CA；
+ * - 目标应用 `debuggable` / `networkSecurityConfig` 探测及一键复制 XML 配置片段；
+ * - HTTPS 透传域名与白名单域名规则编辑（实时热生效）。
+ */
+import React, { useEffect, useRef, useState } from "react";
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Copy,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+  X,
+} from "lucide-react";
+import {
+  getForegroundPackage,
+  proxyCheckAppTrust,
+  proxyCheckDeviceCa,
+  proxyInstallDeviceCa,
+  proxyResetCa,
+  writeTextFile,
+  readTextFile,
+} from "../../api/tauri";
+import { useFocusTrap } from "../../hooks/useFocusTrap";
+import type { I18nMessages } from "../../i18n";
+import type {
+  ProxyAppTrustCheck,
+  ProxyDeviceCaStatus,
+  ProxySslPolicy,
+  ProxyStatusSnapshot,
+} from "../../types";
+import { formatBackendError } from "../../utils/errorMessages";
+
+const NSC_SNIPPET = `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+  <debug-overrides>
+    <trust-anchors>
+      <certificates src="system" />
+      <certificates src="user" />
+    </trust-anchors>
+  </debug-overrides>
+  <base-config cleartextTrafficPermitted="true">
+    <trust-anchors>
+      <certificates src="system" />
+    </trust-anchors>
+  </base-config>
+</network-security-config>`;
+
+export interface ProxyCaModalProps {
+  open: boolean;
+  status: ProxyStatusSnapshot | null;
+  sslPolicy: ProxySslPolicy;
+  serial: string;
+  initialPackage?: string;
+  deviceCa: ProxyDeviceCaStatus | null;
+  onDeviceCaChange: (st: ProxyDeviceCaStatus | null) => void;
+  onStatusChange: (st: ProxyStatusSnapshot) => void;
+  onSaveSslPolicy: (policy: ProxySslPolicy) => Promise<void>;
+  onCopy: (text: string) => void;
+  onToast: (msg: string) => void;
+  onClose: () => void;
+  t: I18nMessages;
+}
+
+/** 将多行/逗号分隔的域名文本规整为去重小写数组。 */
+function parseHostList(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[\n,;]+/)) {
+    const clean = part.trim().toLowerCase();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+/** 网络抓包 CA 证书与 SSL 规则弹窗组件。 */
+export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
+  open,
+  status,
+  sslPolicy,
+  serial,
+  initialPackage,
+  deviceCa,
+  onDeviceCaChange,
+  onStatusChange,
+  onSaveSslPolicy,
+  onCopy,
+  onToast,
+  onClose,
+  t,
+}) => {
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(cardRef, open, { onEscape: onClose });
+
+  const [checkingCa, setCheckingCa] = useState(false);
+  const [installingMode, setInstallingMode] = useState<"user" | "system" | null>(null);
+  const [resettingCa, setResettingCa] = useState(false);
+
+  const [pkgInput, setPkgInput] = useState(initialPackage ?? "");
+  const [checkingApp, setCheckingApp] = useState(false);
+  const [appTrust, setAppTrust] = useState<ProxyAppTrustCheck | null>(null);
+
+  const [sslMode, setSslMode] = useState<ProxySslPolicy["mode"]>("all");
+  const [passthroughText, setPassthroughText] = useState("");
+  const [decryptText, setDecryptText] = useState("");
+  const [savingRules, setSavingRules] = useState(false);
+
+  const mountedRef = useRef(true);
+  const wasOpenRef = useRef(false);
+  const serialRef = useRef(serial);
+  serialRef.current = serial;
+  const caOpSeqRef = useRef(0);
+  const appCheckSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      caOpSeqRef.current += 1;
+      appCheckSeqRef.current += 1;
+    };
+  }, []);
+
+  // 仅在弹窗由关闭变为打开时同步草稿，避免打开期间状态刷新覆盖未保存编辑
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      setSslMode(sslPolicy.mode);
+      setPassthroughText(sslPolicy.passthroughHosts.join("\n"));
+      setDecryptText(sslPolicy.decryptHosts.join("\n"));
+    }
+    wasOpenRef.current = open;
+  }, [open, sslPolicy]);
+
+  useEffect(() => {
+    if (open && initialPackage) {
+      setPkgInput((prev) => prev || initialPackage);
+    }
+  }, [initialPackage, open]);
+
+  // 切换设备时递增序列号并清空旧应用信任探测结果
+  useEffect(() => {
+    caOpSeqRef.current += 1;
+    appCheckSeqRef.current += 1;
+    setAppTrust(null);
+    setCheckingCa(false);
+    setCheckingApp(false);
+    setInstallingMode(null);
+  }, [serial]);
+
+  if (!open) return null;
+
+  const handleRefreshCa = async () => {
+    if (!serial) return;
+    const activeSerial = serial;
+    const seq = caOpSeqRef.current + 1;
+    caOpSeqRef.current = seq;
+    setCheckingCa(true);
+    try {
+      const res = await proxyCheckDeviceCa(activeSerial);
+      if (mountedRef.current && serialRef.current === activeSerial && caOpSeqRef.current === seq) {
+        onDeviceCaChange(res);
+      }
+    } catch (e) {
+      if (mountedRef.current && serialRef.current === activeSerial && caOpSeqRef.current === seq) {
+        onToast(formatBackendError(e, t));
+      }
+    } finally {
+      if (mountedRef.current && serialRef.current === activeSerial && caOpSeqRef.current === seq) {
+        setCheckingCa(false);
+      }
+    }
+  };
+
+  const handleInstallCa = async (mode: "user" | "system") => {
+    if (!serial) return;
+    const activeSerial = serial;
+    const seq = caOpSeqRef.current + 1;
+    caOpSeqRef.current = seq;
+    setInstallingMode(mode);
+    try {
+      const msg = await proxyInstallDeviceCa(activeSerial, mode);
+      if (!mountedRef.current || serialRef.current !== activeSerial || caOpSeqRef.current !== seq) {
+        return;
+      }
+      onToast(msg);
+      const res = await proxyCheckDeviceCa(activeSerial);
+      if (mountedRef.current && serialRef.current === activeSerial && caOpSeqRef.current === seq) {
+        onDeviceCaChange(res);
+      }
+    } catch (e) {
+      if (mountedRef.current && serialRef.current === activeSerial && caOpSeqRef.current === seq) {
+        onToast(formatBackendError(e, t));
+      }
+    } finally {
+      if (mountedRef.current && serialRef.current === activeSerial && caOpSeqRef.current === seq) {
+        setInstallingMode(null);
+      }
+    }
+  };
+
+  const handleSaveCertLocal = async () => {
+    if (!status?.caCertPath) return;
+    try {
+      const dest = await saveDialog({
+        defaultPath: "LogcatStudioCA.crt",
+        filters: [{ name: "X.509 Certificate", extensions: ["crt", "pem"] }],
+      });
+      if (!dest) return;
+      const pem = await readTextFile(status.caCertPath);
+      await writeTextFile(dest, pem);
+      onToast(dest);
+    } catch (e) {
+      onToast(formatBackendError(e, t));
+    }
+  };
+
+  const handleResetCa = async () => {
+    setResettingCa(true);
+    try {
+      const next = await proxyResetCa();
+      if (!mountedRef.current) return;
+      onStatusChange(next);
+      onDeviceCaChange(null);
+      onToast(t.proxyModalResetCaHint);
+    } catch (e) {
+      if (mountedRef.current) onToast(formatBackendError(e, t));
+    } finally {
+      if (mountedRef.current) setResettingCa(false);
+    }
+  };
+
+  const handleCheckApp = async () => {
+    if (!serial) return;
+    const activeSerial = serial;
+    const seq = appCheckSeqRef.current + 1;
+    appCheckSeqRef.current = seq;
+    setCheckingApp(true);
+    try {
+      let pkg = pkgInput.trim();
+      if (!pkg) {
+        const fg = await getForegroundPackage(activeSerial);
+        if (!mountedRef.current || serialRef.current !== activeSerial || appCheckSeqRef.current !== seq) {
+          return;
+        }
+        if (fg) {
+          pkg = fg;
+          setPkgInput(fg);
+        }
+      }
+      if (!pkg) return;
+      const res = await proxyCheckAppTrust(activeSerial, pkg);
+      if (mountedRef.current && serialRef.current === activeSerial && appCheckSeqRef.current === seq) {
+        setAppTrust(res);
+      }
+    } catch (e) {
+      if (mountedRef.current && serialRef.current === activeSerial && appCheckSeqRef.current === seq) {
+        onToast(formatBackendError(e, t));
+      }
+    } finally {
+      if (mountedRef.current && serialRef.current === activeSerial && appCheckSeqRef.current === seq) {
+        setCheckingApp(false);
+      }
+    }
+  };
+
+  const handleSaveRules = async () => {
+    setSavingRules(true);
+    try {
+      await onSaveSslPolicy({
+        mode: sslMode,
+        passthroughHosts: parseHostList(passthroughText),
+        decryptHosts: parseHostList(decryptText),
+      });
+      onClose();
+    } catch (e) {
+      onToast(formatBackendError(e, t));
+    } finally {
+      if (mountedRef.current) setSavingRules(false);
+    }
+  };
+
+  const browserUrl = "http://logcat.proxy/ca.crt";
+
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div
+        ref={cardRef}
+        className="modal-card proxy-ca-modal"
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="proxy-ca-modal-title"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <div className="modal-header">
+          <div id="proxy-ca-modal-title" className="proxy-modal-title">
+            <ShieldCheck size={15} aria-hidden="true" />
+            <span>{t.proxyModalTitle}</span>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={t.close}
+            onClick={onClose}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="modal-body proxy-ca-modal-body">
+          {/* 1. CA 证书状态与一键安装 */}
+          <section className="proxy-modal-section">
+            <div className="proxy-modal-sec-head">
+              <strong>{t.proxyModalCaSection}</strong>
+              {serial && (
+                <button
+                  type="button"
+                  className="ij-btn"
+                  style={{ height: 22, fontSize: 11 }}
+                  disabled={checkingCa}
+                  onClick={() => void handleRefreshCa()}
+                >
+                  <RefreshCw
+                    size={11}
+                    className={checkingCa ? "spin-icon" : undefined}
+                    aria-hidden="true"
+                  />
+                  <span>{t.proxyModalRefreshCaBtn}</span>
+                </button>
+              )}
+            </div>
+
+            {status && (
+              <div className="proxy-ca-meta mono">
+                <span>Hash: {status.caSubjectHash}.0</span>
+                <span>FP: {status.caFingerprint}</span>
+              </div>
+            )}
+
+            {deviceCa && (
+              <div
+                className={`proxy-ca-status-box ${
+                  deviceCa.systemInstalled
+                    ? "is-ok"
+                    : deviceCa.userInstalled
+                      ? "is-info"
+                      : "is-warn"
+                }`}
+              >
+                {deviceCa.systemInstalled || deviceCa.userInstalled ? (
+                  <CheckCircle2 size={14} aria-hidden="true" />
+                ) : (
+                  <AlertTriangle size={14} aria-hidden="true" />
+                )}
+                <div className="proxy-ca-status-text">
+                  <div>
+                    API {deviceCa.sdkInt}
+                    {deviceCa.isEmulator ? " · Emulator" : ""} ·{" "}
+                    {deviceCa.systemInstalled
+                      ? t.proxyCaInstalledSystem
+                      : deviceCa.userInstalled
+                        ? t.proxyCaInstalledUser
+                        : t.proxyCaMissing}
+                  </div>
+                  <div className="proxy-ca-detail">{deviceCa.detail}</div>
+                </div>
+              </div>
+            )}
+
+            <div className="proxy-ca-actions">
+              <button
+                type="button"
+                className="ij-btn primary"
+                disabled={!serial || installingMode !== null || !deviceCa?.canInstallSystem}
+                onClick={() => void handleInstallCa("system")}
+              >
+                <Smartphone size={13} aria-hidden="true" />
+                <span>
+                  {installingMode === "system" ? "…" : t.proxyModalInstallSystemBtn}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="ij-btn"
+                disabled={!serial || installingMode !== null}
+                onClick={() => void handleInstallCa("user")}
+              >
+                <Smartphone size={13} aria-hidden="true" />
+                <span>{installingMode === "user" ? "…" : t.proxyModalInstallUserBtn}</span>
+              </button>
+              <button
+                type="button"
+                className="ij-btn"
+                onClick={() => void handleSaveCertLocal()}
+              >
+                <span>{t.proxyModalSaveCertBtn}</span>
+              </button>
+              <button
+                type="button"
+                className="ij-btn"
+                disabled={resettingCa}
+                onClick={() => void handleResetCa()}
+              >
+                <span>{t.proxyModalResetCaBtn}</span>
+              </button>
+            </div>
+
+            <div className="proxy-ca-browser-row">
+              <span className="proxy-muted">{t.proxyModalBrowserUrlLabel}:</span>
+              <code className="mono">{browserUrl}</code>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 20, height: 20 }}
+                aria-label={t.proxyCopyUrlBtn}
+                onClick={() => onCopy(browserUrl)}
+              >
+                <Copy size={11} aria-hidden="true" />
+              </button>
+            </div>
+          </section>
+
+          {/* 2. 目标应用证书信任检测 */}
+          <section className="proxy-modal-section">
+            <div className="proxy-modal-sec-head">
+              <strong>{t.proxyModalAppTrustSection}</strong>
+              <button
+                type="button"
+                className="ij-btn"
+                style={{ height: 22, fontSize: 11 }}
+                onClick={() => onCopy(NSC_SNIPPET)}
+              >
+                <Copy size={11} aria-hidden="true" />
+                <span>{t.proxyModalCopyNscBtn}</span>
+              </button>
+            </div>
+            <div className="proxy-app-check-row">
+              <input
+                type="text"
+                className="ij-input mono"
+                style={{ flex: 1, height: 26, fontSize: 11.5 }}
+                aria-label={t.proxyModalAppTrustSection}
+                placeholder={t.proxyModalAppPkgPlaceholder}
+                value={pkgInput}
+                onChange={(e) => setPkgInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                    e.preventDefault();
+                    if (serial && !checkingApp) {
+                      void handleCheckApp();
+                    }
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="ij-btn"
+                disabled={!serial || checkingApp}
+                onClick={() => void handleCheckApp()}
+              >
+                {checkingApp ? "…" : t.proxyModalCheckAppBtn}
+              </button>
+            </div>
+            {appTrust && (
+              <div
+                className={`proxy-ca-status-box ${
+                  appTrust.status === "release_restricted" ? "is-warn" : "is-info"
+                }`}
+              >
+                <div className="proxy-ca-status-text">
+                  <div className="mono">
+                    {appTrust.packageName} · debuggable={String(appTrust.debuggable)} · nsc=
+                    {String(appTrust.hasNetworkSecurityConfig)}
+                  </div>
+                  <div className="proxy-ca-detail">{appTrust.detail}</div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* 3. SSL 解密域名规则 */}
+          <section className="proxy-modal-section">
+            <div className="proxy-modal-sec-head">
+              <strong>{t.proxyModalSslSection}</strong>
+              <select
+                className="ij-input"
+                style={{ height: 24, fontSize: 11.5 }}
+                aria-label={t.proxyModalSslSection}
+                value={sslMode}
+                onChange={(e) => setSslMode(e.target.value as ProxySslPolicy["mode"])}
+              >
+                <option value="all">{t.proxySslModeAll}</option>
+                <option value="allowlist">{t.proxySslModeAllow}</option>
+                <option value="passthrough_all">{t.proxySslModePass}</option>
+              </select>
+            </div>
+            <label className="proxy-field-label">
+              <span>{t.proxyModalPassthroughLabel}</span>
+              <textarea
+                className="ij-input mono proxy-textarea"
+                rows={3}
+                value={passthroughText}
+                placeholder="*.googleapis.com&#10;*.apple.com"
+                onChange={(e) => setPassthroughText(e.target.value)}
+              />
+            </label>
+            <label className="proxy-field-label">
+              <span>{t.proxyModalAllowlistLabel}</span>
+              <textarea
+                className="ij-input mono proxy-textarea"
+                rows={2}
+                value={decryptText}
+                placeholder="*.example.com"
+                onChange={(e) => setDecryptText(e.target.value)}
+              />
+            </label>
+          </section>
+        </div>
+
+        <div className="modal-footer">
+          <button type="button" className="ij-btn" onClick={onClose}>
+            {t.close}
+          </button>
+          <button
+            type="button"
+            className="ij-btn primary"
+            disabled={savingRules}
+            onClick={() => void handleSaveRules()}
+          >
+            {savingRules ? "…" : t.proxyModalSaveRulesBtn}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

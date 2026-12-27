@@ -4,7 +4,7 @@
  * IntelliJ IDEA New UI 骨架、拖放高亮遮罩、可关闭错误横幅、右下 Toast 与 24px 底部状态栏体验。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppWindow, Cpu, FileArchive, TerminalSquare, Upload, Wrench } from "lucide-react";
+import { AppWindow, Cpu, FileArchive, Globe, TerminalSquare, Upload, Wrench } from "lucide-react";
 import {
   adbGetActiveBugreports,
   closeAdbToolsWindow,
@@ -13,13 +13,13 @@ import {
   onBugreportProgress,
   takePendingAdbToolsLaunch,
 } from "../../../api/tauri";
+import { useAdbDeviceOverview } from "../../../hooks/useAdbDeviceOverview";
 import { useSingleFlightLaunch } from "../../../hooks/useSingleFlightLaunch";
 import { useTauriFileDrop } from "../../../hooks/useTauriFileDrop";
 import { useToolWindowDevices } from "../../../hooks/useToolWindowDevices";
 import { useToolWindowEnv } from "../../../hooks/useToolWindowEnv";
 import { formatBackendError } from "../../../utils/errorMessages";
 import type {
-  AdbDeviceOverview,
   AdbToolsTabId,
   AdbToolsWindowLaunch,
   BugreportProgressEvent,
@@ -27,13 +27,16 @@ import type {
 import { ToolWindowShell } from "../../window/ToolWindowShell";
 import { AdbAppsSection } from "./AdbAppsSection";
 import { AdbDeviceSection } from "./AdbDeviceSection";
+import { AdbProxySection } from "./AdbProxySection";
 import { AdbActionsSection } from "./AdbActionsSection";
 import { AdbBugreportSection, type BugreportHistoryItem } from "./AdbBugreportSection";
 
 const MAX_BUGREPORT_HISTORY = 5;
 
 function isValidTabId(v: unknown): v is AdbToolsTabId {
-  return v === "apps" || v === "device" || v === "actions" || v === "bugreport";
+  return (
+    v === "apps" || v === "device" || v === "proxy" || v === "actions" || v === "bugreport"
+  );
 }
 
 /**
@@ -62,14 +65,21 @@ export const AdbToolsApp: React.FC = () => {
     nonce: number;
   } | null>(null);
   const [pkgCount, setPkgCount] = useState<number | null>(null);
-  const [deviceQuickInfo, setDeviceQuickInfo] = useState<{
-    androidVersion?: string;
-    apiLevel?: string;
-    httpProxy?: string;
-  } | null>(null);
   const [bugreportJobs, setBugreportJobs] = useState<Record<string, BugreportProgressEvent>>({});
   const [bugreportStartedAt, setBugreportStartedAt] = useState<Record<string, number>>({});
   const [bugreportHistory, setBugreportHistory] = useState<BugreportHistoryItem[]>([]);
+
+  const {
+    overview,
+    isLoading: isOverviewLoading,
+    refreshCount: overviewRefreshCount,
+    loadOverview,
+    patchOverview,
+  } = useAdbDeviceOverview({
+    serial: selectedSerial,
+    shouldLoad: activeTab === "device" || activeTab === "proxy",
+    onError: setErrorMsg,
+  });
 
   const applyLaunchPayload = useCallback(
     (payload: AdbToolsWindowLaunch | null | undefined) => {
@@ -99,7 +109,6 @@ export const AdbToolsApp: React.FC = () => {
   useEffect(() => {
     setErrorMsg(null);
     setPkgCount(null);
-    setDeviceQuickInfo(null);
   }, [selectedSerial]);
 
   // 先挂载实时进度监听再拉取在途任务快照，防止两者并发窗口内丢失终态事件导致 UI 永久卡在 running
@@ -225,18 +234,6 @@ export const AdbToolsApp: React.FC = () => {
     });
   }, []);
 
-  const handleOverviewChange = useCallback((overview: AdbDeviceOverview | null) => {
-    if (!overview) {
-      setDeviceQuickInfo(null);
-      return;
-    }
-    setDeviceQuickInfo({
-      androidVersion: overview.androidVersion,
-      apiLevel: overview.apiLevel,
-      httpProxy: overview.httpProxy,
-    });
-  }, []);
-
   const selectedDevice = useMemo(
     () => onlineDevices.find((d) => d.serial === selectedSerial) ?? null,
     [onlineDevices, selectedSerial]
@@ -247,12 +244,12 @@ export const AdbToolsApp: React.FC = () => {
     ? bugreportStartedAt[selectedSerial] ?? null
     : null;
   const hasRunningBugreportForSelected = selectedBugreportJob?.status === "running";
-  const hasActiveProxy = Boolean(deviceQuickInfo?.httpProxy);
+  const hasActiveProxy = Boolean(overview?.httpProxy);
 
   const topbarBadge = selectedDevice ? (
     <span className="tw-badge ok mono">
-      {deviceQuickInfo?.androidVersion || deviceQuickInfo?.apiLevel
-        ? `Android ${deviceQuickInfo.androidVersion || "?"} · API ${deviceQuickInfo.apiLevel || "?"}`
+      {overview?.androidVersion || overview?.apiLevel
+        ? `Android ${overview.androidVersion || "?"} · API ${overview.apiLevel || "?"}`
         : selectedDeviceModel}
     </span>
   ) : (
@@ -308,6 +305,16 @@ export const AdbToolsApp: React.FC = () => {
         >
           <Cpu size={14} strokeWidth={1.5} style={{ flexShrink: 0 }} aria-hidden="true" />
           <span className="tw-nav-label">{t.adbToolsNavDevice}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`tw-nav-item ${activeTab === "proxy" ? "active" : ""}`}
+          aria-current={activeTab === "proxy" ? "page" : undefined}
+          onClick={() => setActiveTab("proxy")}
+        >
+          <Globe size={14} strokeWidth={1.5} style={{ flexShrink: 0 }} aria-hidden="true" />
+          <span className="tw-nav-label">{t.adbToolsNavProxy}</span>
           {hasActiveProxy && (
             <span className="tw-nav-pill ok">{t.adbToolsProxyBadgeOn}</span>
           )}
@@ -424,8 +431,22 @@ export const AdbToolsApp: React.FC = () => {
             <AdbDeviceSection
               t={t}
               serial={selectedSerial}
-              isActive={activeTab === "device"}
-              onOverviewChange={handleOverviewChange}
+              overview={overview}
+              isLoading={isOverviewLoading}
+              onRefreshOverview={loadOverview}
+              onPatchOverview={patchOverview}
+              onFeedback={handleFeedback}
+            />
+          </div>
+          <div style={{ display: activeTab === "proxy" ? "contents" : "none" }}>
+            <AdbProxySection
+              t={t}
+              serial={selectedSerial}
+              overview={overview}
+              isLoading={isOverviewLoading}
+              refreshCount={overviewRefreshCount}
+              onRefreshOverview={loadOverview}
+              onPatchOverview={patchOverview}
               onFeedback={handleFeedback}
             />
           </div>

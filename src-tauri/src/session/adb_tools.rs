@@ -84,7 +84,7 @@ pub(super) fn is_valid_deeplink_uri(raw: &str) -> bool {
 }
 
 /// 将字符串包裹为安全的 POSIX 单引号字面量，供 `adb shell` 远端解析。
-pub(super) fn shell_single_quote(s: &str) -> String {
+pub(crate) fn shell_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
@@ -160,7 +160,7 @@ pub(super) fn parse_pm_list_packages(raw: &str) -> Vec<String> {
 }
 
 /// 从 `pm path <pkg>` 输出中挑选 APK 路径（Split APK 场景优先返回 `/base.apk`）。
-pub(super) fn pick_base_apk_path(pm_path: &str) -> Option<String> {
+pub(crate) fn pick_base_apk_path(pm_path: &str) -> Option<String> {
     let paths: Vec<String> = pm_path
         .lines()
         .filter_map(|l| l.trim().strip_prefix("package:"))
@@ -444,7 +444,7 @@ fn is_loopback_host(host: &str) -> bool {
 }
 
 /// 从 URL 或 `host:port` 字符串提取 HTTP/HTTPS 代理主机与端口（自动剥离凭据与路径，拒绝 SOCKS/FTP）。
-pub(super) fn parse_host_port_value(raw: &str) -> Option<(String, u16)> {
+pub(crate) fn parse_host_port_value(raw: &str) -> Option<(String, u16)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -698,6 +698,44 @@ async fn detect_gnome_proxy() -> Option<(String, u16)> {
             if let Some(parsed) = parse_host_port_value(&formatted) {
                 return Some(parsed);
             }
+        }
+    }
+    None
+}
+
+/// 跨平台探测宿主机当前开启的原始 HTTP(S) 系统代理 `(host, port)`（供代理上游 `system` 模式与设备同步复用）。
+pub(crate) async fn detect_raw_host_proxy() -> Option<(String, u16)> {
+    #[cfg(target_os = "macos")]
+    if let Some(out) = run_host_cmd_capture("scutil", &["--proxy"]).await
+        && let Some(pair) = parse_scutil_proxy(&out)
+    {
+        return Some(pair);
+    }
+
+    #[cfg(target_os = "windows")]
+    if let Some(out) = run_host_cmd_capture(
+        "reg",
+        &[
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        ],
+    )
+    .await
+        && let Some(pair) = parse_windows_reg_proxy(&out)
+    {
+        return Some(pair);
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Some(pair) = detect_gnome_proxy().await {
+        return Some(pair);
+    }
+
+    for var in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+        if let Ok(val) = std::env::var(var)
+            && let Some(pair) = parse_env_proxy_url(&val)
+        {
+            return Some(pair);
         }
     }
     None

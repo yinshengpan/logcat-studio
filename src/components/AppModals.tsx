@@ -20,6 +20,7 @@ import type {
 import type { UpdateCheckResult } from "../utils/updateCheck";
 import { ConfirmModal } from "./modals/ConfirmModal";
 import type { SettingsSectionId } from "./modals/SettingsModal";
+import type { GuideToolWindowId } from "./modals/GuideModal";
 
 const SettingsModal = lazy(() =>
   import("./modals/SettingsModal").then((m) => ({ default: m.SettingsModal }))
@@ -111,6 +112,7 @@ export interface AppModalsProps {
   onOpenSettingsFromGuide?: (section: SettingsSectionId) => void;
   onOpenAliasesFromGuide?: () => void;
   onApplyQueryFromGuide?: (expr: string) => void;
+  onOpenToolWindowFromGuide?: (tool: GuideToolWindowId) => void;
   onCloseGuide: () => void;
   onClearUpdateInfo: () => void;
   showAppToast: (msg: string, ms?: number) => void;
@@ -168,6 +170,7 @@ export const AppModals: React.FC<AppModalsProps> = ({
   onOpenSettingsFromGuide,
   onOpenAliasesFromGuide,
   onApplyQueryFromGuide,
+  onOpenToolWindowFromGuide,
   onCloseGuide,
   onClearUpdateInfo,
   showAppToast,
@@ -267,6 +270,7 @@ export const AppModals: React.FC<AppModalsProps> = ({
             onOpenSettingsSection={onOpenSettingsFromGuide}
             onOpenAliases={onOpenAliasesFromGuide}
             onApplyQuery={onApplyQueryFromGuide}
+            onOpenToolWindow={onOpenToolWindowFromGuide}
             onClose={onCloseGuide}
           />
         )}

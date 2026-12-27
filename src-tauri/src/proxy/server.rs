@@ -1,0 +1,2039 @@
+//! 基于 `hyper` 1.x + `tokio-rustls` 的异步 HTTP/1.1、HTTPS MITM、WebSocket 与 SSE 抓包代理核心。
+//!
+//! 关键特性：
+//! - `CONNECT` 按域名 SSL 策略动态决定透传（`copy_bidirectional`）或 `rcgen` MITM 解密；
+//! - 透明支持 `ws://` 与 `wss://` 的 `101 Switching Protocols` 升级与双向 [`WsFrameTap`] 帧嗅探；
+//! - 支持上游二级代理串联（直连 / 跟随本机系统代理 / 手动 `host:port`）；
+//! - 内置 `http://logcat.proxy/ca.crt` 证书直下载页，方便手机浏览器快速安装；
+//! - 大响应体流式直通转发给设备，仅截断 Tee 前 `2 MiB` 到环形缓冲，防 OOM 与高延迟。
+
+use super::ca::ProxyCaAuthority;
+use super::rules::{
+    BREAKPOINT_TIMEOUT_SECS, BreakpointHub, build_map_local_payload, compute_pacing_delay,
+    find_matching_breakpoint_rule, find_matching_rewrite_rule, parse_http_url, rewrite_target_url,
+    should_drop_packet,
+};
+use super::store::{
+    CapturedFlow, MAX_SINGLE_BODY_BYTES, ProxyFlowStore, decompress_body, header_value, short_mime,
+};
+use super::ws::WsFrameTap;
+use crate::models::{
+    ProxyBreakpointHit, ProxyBreakpointResolution, ProxyDebugConfig, ProxyFlowSummary,
+    ProxyHeaderPair, ProxyReplayRequest, ProxySslPolicy, ProxyUpstreamConfig,
+};
+use bytes::Bytes;
+use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Body, Frame, Incoming};
+use hyper::server::conn::http1 as server_http1;
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
+use rustls_pki_types::ServerName;
+use std::convert::Infallible;
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Mutex, Notify, Semaphore, watch};
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+
+const MAX_CONCURRENT_CONNS: usize = 256;
+const MAX_CONNECT_TIMEOUT_SECS: u64 = 15;
+const MAX_PROXY_REQ_BODY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_BP_RES_BODY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_REPLAY_RES_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+type ProxyBody = BoxBody<Bytes, std::io::Error>;
+
+/// 将字节切片包装为无错误的完整响应/请求体。
+fn full_body(bytes: impl Into<Bytes>) -> ProxyBody {
+    Full::new(bytes.into())
+        .map_err(|never| match never {})
+        .boxed()
+}
+
+/// 在给定字节上限内流式收集 HTTP Body，防止大上传/下载导致 OOM。
+async fn collect_body_limited<B>(mut body: B, max_bytes: usize) -> Result<Bytes, String>
+where
+    B: Body<Data = Bytes> + Unpin,
+    B::Error: std::fmt::Display,
+{
+    let mut out = bytes::BytesMut::new();
+    while let Some(frame_res) = body.frame().await {
+        let frame = frame_res.map_err(|e| format!("Body read failed: {e}"))?;
+        if let Some(chunk) = frame.data_ref() {
+            if out.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(format!("Body exceeded {max_bytes} bytes limit"));
+            }
+            out.extend_from_slice(chunk);
+        }
+    }
+    Ok(out.freeze())
+}
+
+/// 等待可选的停机通知（无通知通道时永久挂起以简化 `tokio::select!` 分支）。
+async fn wait_shutdown(rx: &mut Option<watch::Receiver<bool>>) {
+    if let Some(r) = rx.as_mut() {
+        while !*r.borrow() {
+            if r.changed().await.is_err() {
+                break;
+            }
+        }
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// 逐条安全追加 HTTP 响应头（跳过非法头名/值，避免单条脏头毒化整条响应）。
+fn append_safe_headers(
+    mut builder: http::response::Builder,
+    headers: &[ProxyHeaderPair],
+    skip_hop_by_hop: bool,
+) -> http::response::Builder {
+    for h in headers {
+        let name = h.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if skip_hop_by_hop
+            && matches!(
+                name.to_ascii_lowercase().as_str(),
+                "connection" | "keep-alive" | "transfer-encoding" | "content-length"
+            )
+        {
+            continue;
+        }
+        if let (Ok(hn), Ok(hv)) = (
+            http::header::HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&h.value),
+        ) {
+            builder = builder.header(hn, hv);
+        }
+    }
+    builder
+}
+
+/// 判断主机名是否指向本机回环或未指定地址。
+fn is_loopback_host(host: &str) -> bool {
+    let clean = host
+        .trim()
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    if clean == "localhost" || clean.ends_with(".localhost") {
+        return true;
+    }
+    if let Ok(ip) = clean.parse::<std::net::IpAddr>() {
+        return ip.is_loopback() || ip.is_unspecified();
+    }
+    false
+}
+
+/// 判断目标 `(host, port)` 是否指向代理自身监听地址（防自代理死循环）。
+fn is_self_target(ctx: &ProxySharedCtx, host: &str, port: u16) -> bool {
+    let Some((is_lan, listen_port, lan_ip)) = ctx.listen_info.read().ok().and_then(|g| g.clone())
+    else {
+        return false;
+    };
+    if port != listen_port {
+        return false;
+    }
+    let clean = host
+        .trim()
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    if is_loopback_host(&clean) {
+        return true;
+    }
+    if is_lan
+        && let Some(ref lip) = lan_ip
+        && clean == lip.to_ascii_lowercase()
+    {
+        return true;
+    }
+    false
+}
+
+/// 断点命中通知回调类型。
+pub type BreakpointHitCallback = Arc<dyn Fn(ProxyBreakpointHit) + Send + Sync>;
+
+/// 代理运行期共享上下文。
+pub struct ProxySharedCtx {
+    pub ca: Arc<ProxyCaAuthority>,
+    pub ca_dir: Option<PathBuf>,
+    pub upstream_tls: Arc<rustls::ClientConfig>,
+    pub store: Arc<Mutex<ProxyFlowStore>>,
+    pub notify: Arc<Notify>,
+    pub ssl_policy: RwLock<ProxySslPolicy>,
+    pub upstream: RwLock<ProxyUpstreamConfig>,
+    pub debug_config: RwLock<ProxyDebugConfig>,
+    pub breakpoints: Arc<BreakpointHub>,
+    pub on_breakpoint_hit: Option<BreakpointHitCallback>,
+    pub resolved_sys_proxy: RwLock<Option<(String, u16)>>,
+    pub listen_info: RwLock<Option<(bool, u16, Option<String>)>>,
+    pub shutdown_rx: RwLock<Option<watch::Receiver<bool>>>,
+    pub conn_sem: Arc<Semaphore>,
+}
+
+/// 运行中的代理服务句柄。
+pub struct ProxyServerHandle {
+    pub port: u16,
+    pub shutdown_tx: watch::Sender<bool>,
+    pub join_handle: tokio::task::JoinHandle<()>,
+}
+
+/// 判断主机名是否匹配单个通配模式（支持精确匹配与 `*.example.com`）。
+pub fn host_matches_pattern(host: &str, pattern: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    let p = pattern.trim().to_ascii_lowercase();
+    if h.is_empty() || p.is_empty() {
+        return false;
+    }
+    if let Some(suffix) = p.strip_prefix("*.") {
+        h == suffix || h.ends_with(&format!(".{suffix}"))
+    } else {
+        h == p
+    }
+}
+
+/// 按 SSL 策略判定目标域名是否需要执行 HTTPS MITM 解密。
+pub fn should_decrypt_host(host: &str, policy: &ProxySslPolicy) -> bool {
+    if policy.mode == "passthrough_all" {
+        return false;
+    }
+    if policy
+        .passthrough_hosts
+        .iter()
+        .any(|p| host_matches_pattern(host, p))
+    {
+        return false;
+    }
+    if policy.mode == "allowlist" {
+        return policy
+            .decrypt_hosts
+            .iter()
+            .any(|p| host_matches_pattern(host, p));
+    }
+    true
+}
+
+/// 启动异步代理监听（`usb` 仅绑定 `127.0.0.1`，`lan` 绑定 `0.0.0.0`）。
+pub async fn start_proxy_server(
+    port: u16,
+    bind_mode: &str,
+    ctx: Arc<ProxySharedCtx>,
+) -> Result<ProxyServerHandle, String> {
+    let bind_ip = if bind_mode == "lan" {
+        "0.0.0.0"
+    } else {
+        "127.0.0.1"
+    };
+    let listener = match TcpListener::bind(format!("{bind_ip}:{port}")).await {
+        Ok(l) => l,
+        Err(e) => return Err(format!("Failed to bind proxy on {bind_ip}:{port}: {e}")),
+    };
+    let actual_port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed to read proxy addr: {e}"))?
+        .port();
+
+    let is_lan = bind_mode == "lan";
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    if let Ok(mut g) = ctx.listen_info.write() {
+        *g = Some((is_lan, actual_port, detect_primary_lan_ip()));
+    }
+    if let Ok(mut g) = ctx.shutdown_rx.write() {
+        *g = Some(shutdown_rx.clone());
+    }
+    let join_handle = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                accept_res = listener.accept() => {
+                    let Ok((stream, _peer)) = accept_res else {
+                        continue;
+                    };
+                    let Ok(permit) = Arc::clone(&ctx.conn_sem).try_acquire_owned() else {
+                        continue;
+                    };
+                    let ctx_c = Arc::clone(&ctx);
+                    let conn_rx = shutdown_rx.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let _ = handle_client_connection(stream, ctx_c, conn_rx).await;
+                    });
+                }
+            }
+        }
+    });
+
+    Ok(ProxyServerHandle {
+        port: actual_port,
+        shutdown_tx,
+        join_handle,
+    })
+}
+
+/// 处理单条入站客户端 TCP 连接（监听停机信号以尽快释放长连接）。
+async fn handle_client_connection(
+    stream: TcpStream,
+    ctx: Arc<ProxySharedCtx>,
+    shutdown_rx: watch::Receiver<bool>,
+) -> Result<(), String> {
+    let io = TokioIo::new(stream);
+    let svc = service_fn(move |req| {
+        let ctx_c = Arc::clone(&ctx);
+        async move { Ok::<_, Infallible>(handle_proxy_request(req, ctx_c, "http", None, None).await) }
+    });
+    let mut rx_opt = Some(shutdown_rx);
+    tokio::select! {
+        _ = wait_shutdown(&mut rx_opt) => Ok(()),
+        res = server_http1::Builder::new()
+            .preserve_header_case(true)
+            .title_case_headers(false)
+            .serve_connection(io, svc)
+            .with_upgrades() => res.map_err(|e| e.to_string()),
+    }
+}
+
+/// 拆分 `host:port`（支持 IPv6 `[::1]:443`）。
+fn split_host_port(authority: &str, default_port: u16) -> (String, u16) {
+    let trimmed = authority.trim();
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some((host, tail)) = rest.split_once(']')
+    {
+        let port = tail
+            .strip_prefix(':')
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(default_port);
+        return (host.to_string(), port);
+    }
+    if let Some((host, port_s)) = trimmed.rsplit_once(':')
+        && let Ok(port) = port_s.parse::<u16>()
+    {
+        return (host.to_string(), port);
+    }
+    (trimmed.to_string(), default_port)
+}
+
+/// 提取请求头列表（过滤内部伪头）。
+fn extract_headers(headers: &HeaderMap) -> Vec<ProxyHeaderPair> {
+    headers
+        .iter()
+        .map(|(k, v)| ProxyHeaderPair {
+            name: k.as_str().to_string(),
+            value: String::from_utf8_lossy(v.as_bytes()).into_owned(),
+        })
+        .collect()
+}
+
+/// 获取当前配置的上游 HTTP 代理地址（若指向代理自身则忽略以防递归死循环）。
+fn get_active_upstream_proxy(ctx: &ProxySharedCtx) -> Option<(String, u16)> {
+    let cfg = ctx.upstream.read().ok()?.clone();
+    let pair = match cfg.mode.as_str() {
+        "manual" => crate::session::adb_tools::parse_host_port_value(&cfg.host_port),
+        "system" => ctx.resolved_sys_proxy.read().ok()?.clone(),
+        _ => None,
+    }?;
+    if is_self_target(ctx, &pair.0, pair.1) {
+        return None;
+    }
+    Some(pair)
+}
+
+/// 与目标 `(host, port)` 建立上游 TCP（防 CRLF/自环/LAN SSRF；若配置了上游 HTTP 代理则经 `CONNECT` 建隧）。
+async fn dial_upstream_tcp(
+    ctx: &ProxySharedCtx,
+    host: &str,
+    port: u16,
+) -> Result<TcpStream, String> {
+    if host.is_empty() || host.bytes().any(|b| b <= 0x20 || b == 0x7F) {
+        return Err("Invalid upstream host".to_string());
+    }
+    if is_self_target(ctx, host, port) {
+        return Err("Blocked self-proxy loop to listening port".to_string());
+    }
+    let is_lan = ctx
+        .listen_info
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(|x| x.0))
+        .unwrap_or(false);
+    if is_lan && (is_loopback_host(host) || port == 5037) {
+        return Err(format!(
+            "LAN mode blocks forwarding to loopback or ADB port ({host}:{port})"
+        ));
+    }
+
+    let timeout = std::time::Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS);
+    if let Some((px_host, px_port)) = get_active_upstream_proxy(ctx) {
+        let mut stream =
+            tokio::time::timeout(timeout, TcpStream::connect((px_host.as_str(), px_port)))
+                .await
+                .map_err(|_| format!("Upstream proxy connect timeout: {px_host}:{px_port}"))?
+                .map_err(|e| format!("Upstream proxy connect failed: {e}"))?;
+        let target = if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
+        let req = format!(
+            "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nProxy-Connection: keep-alive\r\n\r\n"
+        );
+        stream
+            .write_all(req.as_bytes())
+            .await
+            .map_err(|e| format!("Upstream CONNECT write failed: {e}"))?;
+        let mut resp_buf = vec![0u8; 4096];
+        let mut filled = 0usize;
+        loop {
+            let n = tokio::time::timeout(timeout, stream.read(&mut resp_buf[filled..]))
+                .await
+                .map_err(|_| "Upstream CONNECT response timeout".to_string())?
+                .map_err(|e| format!("Upstream CONNECT read failed: {e}"))?;
+            if n == 0 {
+                return Err("Upstream proxy closed connection".to_string());
+            }
+            filled += n;
+            if resp_buf[..filled].windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+            if filled >= resp_buf.len() {
+                return Err("Upstream CONNECT header too large".to_string());
+            }
+        }
+        let status_line = String::from_utf8_lossy(&resp_buf[..filled]);
+        if !status_line.starts_with("HTTP/1.1 200") && !status_line.starts_with("HTTP/1.0 200") {
+            let first = status_line.lines().next().unwrap_or("error");
+            return Err(format!("Upstream proxy rejected CONNECT: {first}"));
+        }
+        Ok(stream)
+    } else {
+        tokio::time::timeout(timeout, TcpStream::connect((host, port)))
+            .await
+            .map_err(|_| format!("Connect timeout: {host}:{port}"))?
+            .map_err(|e| format!("Connect failed ({host}:{port}): {e}"))
+    }
+}
+
+/// 生成内置 CA 下载页与 `.crt` 响应。
+fn handle_builtin_ca_page(ctx: &ProxySharedCtx, path: &str) -> Response<ProxyBody> {
+    if path == "/ca.crt" || path == "/cert" || path == "/ssl" {
+        let pem = ctx.ca.cert_pem.clone();
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "application/x-x509-ca-cert")
+            .header(
+                "content-disposition",
+                "attachment; filename=\"LogcatStudioCA.crt\"",
+            )
+            .body(full_body(pem))
+            .unwrap_or_else(|_| Response::new(full_body("error")));
+    }
+    let html = format!(
+        "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Logcat Studio Proxy CA</title></head>\
+        <body style='font-family:system-ui,sans-serif;max-width:460px;margin:40px auto;padding:0 16px;line-height:1.5'>\
+        <h2>Logcat Studio Proxy CA</h2>\
+        <p>Android hash: <code>{}.0</code></p>\
+        <p><a href='/ca.crt' style='display:inline-block;padding:10px 18px;background:#3574f0;color:#fff;text-decoration:none;border-radius:6px'>Download CA Certificate (.crt)</a></p>\
+        <p style='color:#666;font-size:13px'>After downloading, open Settings → Security → Encryption &amp; credentials → Install a certificate → CA certificate.</p>\
+        </body></html>",
+        ctx.ca.subject_hash_old
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/html; charset=utf-8")
+        .body(full_body(html))
+        .unwrap_or_else(|_| Response::new(full_body("ok")))
+}
+
+/// 通过显式 `Box + Send` 打破 `handle_proxy_request` ↔ `handle_connect_tunnel` 的递归 `Send` 自动推导环。
+fn handle_proxy_request_boxed(
+    req: Request<Incoming>,
+    ctx: Arc<ProxySharedCtx>,
+    default_scheme: &'static str,
+    tls_host_override: Option<String>,
+    tls_port_override: Option<u16>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Response<ProxyBody>> + Send>> {
+    Box::pin(handle_proxy_request(
+        req,
+        ctx,
+        default_scheme,
+        tls_host_override,
+        tls_port_override,
+    ))
+}
+
+/// 核心请求分派函数（处理 `CONNECT`、内置 CA 下载页、WebSocket 升级与常规 HTTP/HTTPS 转发）。
+async fn handle_proxy_request(
+    req: Request<Incoming>,
+    ctx: Arc<ProxySharedCtx>,
+    default_scheme: &'static str,
+    tls_host_override: Option<String>,
+    tls_port_override: Option<u16>,
+) -> Response<ProxyBody> {
+    if req.method() == Method::CONNECT {
+        return handle_connect_tunnel(req, ctx).await;
+    }
+
+    let uri = req.uri().clone();
+    let req_headers_raw = req.headers().clone();
+    let host_hdr = req_headers_raw
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+
+    let (host, port) = if let (Some(h), Some(p)) = (tls_host_override.as_ref(), tls_port_override) {
+        (h.clone(), p)
+    } else if let Some(auth) = uri.authority() {
+        split_host_port(
+            auth.as_str(),
+            if default_scheme == "https" { 443 } else { 80 },
+        )
+    } else {
+        split_host_port(host_hdr, if default_scheme == "https" { 443 } else { 80 })
+    };
+
+    let path_and_query = uri
+        .path_and_query()
+        .map(|pq| pq.as_str().to_string())
+        .unwrap_or_else(|| "/".to_string());
+
+    // 内置 CA 证书下载页（手机配置代理后访问 http://logcat.proxy/ca.crt 即可下载）
+    if default_scheme == "http"
+        && (host.eq_ignore_ascii_case("logcat.proxy")
+            || host.eq_ignore_ascii_case("chls.pro")
+            || path_and_query == "/ca.crt" && (host == "127.0.0.1" || host == "localhost"))
+    {
+        return handle_builtin_ca_page(&ctx, &path_and_query);
+    }
+
+    if host.is_empty() {
+        return Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .body(full_body("Missing Host"))
+            .unwrap_or_else(|_| Response::new(full_body("Missing Host")));
+    }
+
+    // 识别 WebSocket 升级请求
+    let is_ws = req_headers_raw
+        .get("upgrade")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    if is_ws {
+        return handle_websocket_upgrade(req, ctx, default_scheme, &host, port, &path_and_query)
+            .await;
+    }
+
+    let scheme = default_scheme;
+    let mut url = format_full_url(scheme, &host, port, &path_and_query);
+    let mut method_str = req.method().as_str().to_string();
+    let mut method = req.method().clone();
+    let started_at_ms = chrono::Utc::now().timestamp_millis();
+    let started_instant = std::time::Instant::now();
+    let mut req_headers_raw = req_headers_raw;
+    let mut req_headers_list = extract_headers(&req_headers_raw);
+    let mut eff_scheme = scheme.to_string();
+    let mut eff_host = host.clone();
+    let mut eff_port = port;
+    let mut eff_path = path_and_query.clone();
+
+    // 读取请求体（受 32 MiB 上限保护防 OOM，抓包缓冲截断至 2 MiB）
+    let mut body_bytes = match collect_body_limited(req.into_body(), MAX_PROXY_REQ_BODY_BYTES).await
+    {
+        Ok(b) => b,
+        Err(e) => {
+            return Response::builder()
+                .status(StatusCode::PAYLOAD_TOO_LARGE)
+                .body(full_body(format!("Failed to read request body: {e}")))
+                .unwrap_or_else(|_| Response::new(full_body("Payload too large")));
+        }
+    };
+    let req_size = body_bytes.len() as u64;
+    let req_truncated = body_bytes.len() > MAX_SINGLE_BODY_BYTES;
+    let captured_req_body = body_bytes[..body_bytes.len().min(MAX_SINGLE_BODY_BYTES)].to_vec();
+
+    let flow_id = {
+        let mut store = ctx.store.lock().await;
+        store.insert_flow(CapturedFlow {
+            summary: ProxyFlowSummary {
+                id: 0,
+                started_at_ms,
+                duration_ms: 0,
+                method: method_str.clone(),
+                scheme: scheme.to_string(),
+                host: host.clone(),
+                port,
+                path: path_and_query.clone(),
+                url: url.clone(),
+                status: None,
+                content_type: String::new(),
+                req_size,
+                res_size: 0,
+                state: "pending".to_string(),
+                error: None,
+                tls_handshake_failed: false,
+                ws_frame_count: 0,
+                is_sse: false,
+                rewritten_by: None,
+            },
+            req_headers: req_headers_list.clone(),
+            res_headers: Vec::new(),
+            req_body: captured_req_body,
+            req_truncated,
+            res_body: Vec::new(),
+            res_truncated: false,
+            ws_frames: Vec::new(),
+            estimated_bytes: 0,
+        })
+    };
+    ctx.notify.notify_one();
+
+    // 读取当前主动调试规则快照（不跨 .await 持锁）
+    let debug_cfg = ctx
+        .debug_config
+        .read()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let down_kbps = if debug_cfg.throttle.enabled {
+        debug_cfg.throttle.down_kbps
+    } else {
+        0
+    };
+
+    // 1. 弱网模拟（丢包、固定延迟、上行带宽限速）
+    if debug_cfg.throttle.enabled {
+        if should_drop_packet(debug_cfg.throttle.packet_loss_pct) {
+            let err = "Simulated packet loss / offline".to_string();
+            record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+            return Response::builder()
+                .status(StatusCode::SERVICE_UNAVAILABLE)
+                .body(full_body(err))
+                .unwrap_or_else(|_| Response::new(full_body("Offline")));
+        }
+        if debug_cfg.throttle.latency_ms > 0 {
+            let delay_ms = debug_cfg.throttle.latency_ms.min(30_000);
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        }
+        if let Some(d) = compute_pacing_delay(body_bytes.len(), debug_cfg.throttle.up_kbps) {
+            tokio::time::sleep(d).await;
+        }
+    }
+
+    // 2. 请求阶段断点拦截
+    if find_matching_breakpoint_rule(&url, &method_str, "request", &debug_cfg).is_some() {
+        let req_enc = header_value(&req_headers_list, "content-encoding");
+        let (dec_req, dec_trunc) = decompress_body(
+            &body_bytes[..body_bytes.len().min(MAX_SINGLE_BODY_BYTES)],
+            req_enc,
+        );
+        let editable_body = String::from_utf8_lossy(&dec_req).into_owned();
+        let hit = ProxyBreakpointHit {
+            id: String::new(),
+            flow_id,
+            phase: "request".to_string(),
+            method: method_str.clone(),
+            url: url.clone(),
+            status: None,
+            headers: req_headers_list.clone(),
+            body_text: editable_body,
+            body_truncated: req_truncated || dec_trunc,
+            created_at_ms: chrono::Utc::now().timestamp_millis(),
+        };
+        if let Some(res) = await_breakpoint(&ctx, flow_id, hit).await {
+            match res.action.as_str() {
+                "abort" => {
+                    let err = "Aborted at request breakpoint".to_string();
+                    record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+                    return Response::builder()
+                        .status(StatusCode::BAD_GATEWAY)
+                        .body(full_body(err))
+                        .unwrap_or_else(|_| Response::new(full_body("Aborted")));
+                }
+                "continue" => {
+                    if let Some(new_m) = res.method.as_deref()
+                        && let Ok(parsed_m) = Method::from_bytes(new_m.trim().as_bytes())
+                    {
+                        method_str = parsed_m.as_str().to_string();
+                        method = parsed_m;
+                    }
+                    if let Some(new_u) = res.url.as_deref()
+                        && let Ok((s, h, p, pq)) = parse_http_url(new_u)
+                    {
+                        eff_scheme = s;
+                        eff_host = h;
+                        eff_port = p;
+                        eff_path = pq;
+                        url = format_full_url(&eff_scheme, &eff_host, eff_port, &eff_path);
+                    }
+                    let body_edited = res.body_text.is_some();
+                    if let Some(new_body) = res.body_text {
+                        body_bytes = Bytes::from(new_body.into_bytes());
+                    }
+                    if let Some(new_headers) = res.headers {
+                        req_headers_raw = build_header_map(&new_headers, body_edited);
+                        req_headers_list = extract_headers(&req_headers_raw);
+                    } else if body_edited {
+                        req_headers_raw.remove("content-encoding");
+                        req_headers_raw.remove("content-length");
+                        req_headers_list = extract_headers(&req_headers_raw);
+                    }
+                    let snap_body =
+                        body_bytes[..body_bytes.len().min(MAX_SINGLE_BODY_BYTES)].to_vec();
+                    let snap_size = body_bytes.len() as u64;
+                    let snap_trunc = body_bytes.len() > MAX_SINGLE_BODY_BYTES;
+                    let mut store = ctx.store.lock().await;
+                    store.mutate_flow(flow_id, |f| {
+                        f.summary.method = method_str.clone();
+                        f.summary.scheme = eff_scheme.clone();
+                        f.summary.host = eff_host.clone();
+                        f.summary.port = eff_port;
+                        f.summary.path = eff_path.clone();
+                        f.summary.url = url.clone();
+                        f.summary.req_size = snap_size;
+                        f.summary.state = "pending".to_string();
+                        f.summary.rewritten_by = Some("breakpoint".to_string());
+                        f.req_headers = req_headers_list.clone();
+                        f.req_body = snap_body;
+                        f.req_truncated = snap_trunc;
+                    });
+                    drop(store);
+                    ctx.notify.notify_one();
+                }
+                _ => {
+                    let mut store = ctx.store.lock().await;
+                    store.mutate_flow(flow_id, |f| {
+                        f.summary.state = "pending".to_string();
+                    });
+                    drop(store);
+                    ctx.notify.notify_one();
+                }
+            }
+        }
+    }
+
+    // 3. Map Local / Map Remote 规则重写
+    if let Some(rule) = find_matching_rewrite_rule(&url, &method_str, &debug_cfg.rewrite_rules) {
+        if rule.kind == "map_local" {
+            let rule_owned = rule.clone();
+            let ca_dir = ctx.ca_dir.clone();
+            let mock_res = tokio::task::spawn_blocking(move || {
+                build_map_local_payload(&rule_owned, ca_dir.as_deref())
+            })
+            .await
+            .map_err(|e| format!("Map Local task failed: {e}"))
+            .and_then(|r| r);
+            match mock_res {
+                Ok((st, headers, mock_body)) => {
+                    let ct_raw = header_value(&headers, "content-type").unwrap_or("");
+                    let content_type = short_mime(ct_raw);
+                    if let Some(d) = compute_pacing_delay(mock_body.len(), down_kbps) {
+                        tokio::time::sleep(d).await;
+                    }
+                    let res_size = mock_body.len() as u64;
+                    let res_trunc = mock_body.len() > MAX_SINGLE_BODY_BYTES;
+                    let captured = mock_body[..mock_body.len().min(MAX_SINGLE_BODY_BYTES)].to_vec();
+                    let mut store = ctx.store.lock().await;
+                    store.mutate_flow(flow_id, |f| {
+                        f.summary.status = Some(st);
+                        f.summary.content_type = content_type;
+                        f.summary.res_size = res_size;
+                        f.summary.duration_ms = started_instant.elapsed().as_millis() as u64;
+                        f.summary.state = "done".to_string();
+                        f.summary.rewritten_by = Some("map_local".to_string());
+                        f.res_headers = headers.clone();
+                        f.res_body = captured;
+                        f.res_truncated = res_trunc;
+                    });
+                    drop(store);
+                    ctx.notify.notify_one();
+
+                    let builder =
+                        append_safe_headers(Response::builder().status(st), &headers, false)
+                            .header("content-length", mock_body.len().to_string());
+                    return builder
+                        .body(full_body(mock_body))
+                        .unwrap_or_else(|_| Response::new(full_body("mock error")));
+                }
+                Err(err) => {
+                    record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+                    return Response::builder()
+                        .status(StatusCode::INTERNAL_SERVER_ERROR)
+                        .body(full_body(err))
+                        .unwrap_or_else(|_| Response::new(full_body("mock error")));
+                }
+            }
+        } else if rule.kind == "map_remote" {
+            match rewrite_target_url(&eff_path, &rule.remote_target) {
+                Ok((new_scheme, new_host, new_port, new_pq)) => {
+                    eff_scheme = new_scheme;
+                    eff_host = new_host;
+                    eff_port = new_port;
+                    eff_path = new_pq;
+                    let host_hdr_val = if (eff_scheme == "http" && eff_port == 80)
+                        || (eff_scheme == "https" && eff_port == 443)
+                    {
+                        eff_host.clone()
+                    } else {
+                        format!("{eff_host}:{eff_port}")
+                    };
+                    if let Ok(hv) = HeaderValue::from_str(&host_hdr_val) {
+                        req_headers_raw.insert("host", hv);
+                    }
+                    let mapped_url = format_full_url(&eff_scheme, &eff_host, eff_port, &eff_path);
+                    let mut store = ctx.store.lock().await;
+                    store.mutate_flow(flow_id, |f| {
+                        f.summary.rewritten_by = Some("map_remote".to_string());
+                        f.req_headers.push(ProxyHeaderPair {
+                            name: "X-Logcat-Studio-Mapped-To".to_string(),
+                            value: mapped_url,
+                        });
+                    });
+                    drop(store);
+                    ctx.notify.notify_one();
+                }
+                Err(err) => {
+                    record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+                    return Response::builder()
+                        .status(StatusCode::BAD_GATEWAY)
+                        .body(full_body(err))
+                        .unwrap_or_else(|_| Response::new(full_body("map remote error")));
+                }
+            }
+        }
+    }
+
+    // 建立上游连接并发送请求
+    let tcp = match dial_upstream_tcp(&ctx, &eff_host, eff_port).await {
+        Ok(s) => s,
+        Err(err) => {
+            record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+            return Response::builder()
+                .status(StatusCode::BAD_GATEWAY)
+                .body(full_body(err))
+                .unwrap_or_else(|_| Response::new(full_body("Bad gateway")));
+        }
+    };
+
+    let upstream_resp = if eff_scheme == "https" {
+        let connector = TlsConnector::from(Arc::clone(&ctx.upstream_tls));
+        let server_name = match ServerName::try_from(eff_host.clone()) {
+            Ok(sn) => sn,
+            Err(e) => {
+                let err = format!("Invalid TLS server name '{eff_host}': {e}");
+                record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+                return Response::builder()
+                    .status(StatusCode::BAD_GATEWAY)
+                    .body(full_body(err))
+                    .unwrap_or_else(|_| Response::new(full_body("Bad gateway")));
+            }
+        };
+        let tls_stream = match connector.connect(server_name, tcp).await {
+            Ok(s) => s,
+            Err(e) => {
+                let err = format!("Upstream TLS failed ({eff_host}): {e}");
+                record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+                return Response::builder()
+                    .status(StatusCode::BAD_GATEWAY)
+                    .body(full_body(err))
+                    .unwrap_or_else(|_| Response::new(full_body("Bad gateway")));
+            }
+        };
+        send_http1_upstream(
+            tls_stream,
+            method,
+            &eff_host,
+            eff_port,
+            &eff_path,
+            &req_headers_raw,
+            body_bytes,
+        )
+        .await
+    } else {
+        send_http1_upstream(
+            tcp,
+            method,
+            &eff_host,
+            eff_port,
+            &eff_path,
+            &req_headers_raw,
+            body_bytes,
+        )
+        .await
+    };
+
+    let resp = match upstream_resp {
+        Ok(r) => r,
+        Err(err) => {
+            record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+            return Response::builder()
+                .status(StatusCode::BAD_GATEWAY)
+                .body(full_body(err))
+                .unwrap_or_else(|_| Response::new(full_body("Bad gateway")));
+        }
+    };
+
+    let status = resp.status();
+    let res_headers_raw = resp.headers().clone();
+    let res_headers_list = extract_headers(&res_headers_raw);
+    let ct_raw = header_value(&res_headers_list, "content-type").unwrap_or("");
+    let content_type = short_mime(ct_raw);
+    let is_sse = content_type.eq_ignore_ascii_case("text/event-stream");
+
+    {
+        let mut store = ctx.store.lock().await;
+        store.mutate_flow(flow_id, |f| {
+            f.summary.status = Some(status.as_u16());
+            f.summary.content_type = content_type.clone();
+            f.summary.is_sse = is_sse;
+            f.summary.state = if is_sse { "active" } else { "pending" }.to_string();
+            f.res_headers = res_headers_list.clone();
+        });
+    }
+    ctx.notify.notify_one();
+
+    // 4. 响应阶段断点拦截（非 SSE 响应受 16 MiB 上限缓冲后交给用户检查/修改）
+    if !is_sse && find_matching_breakpoint_rule(&url, &method_str, "response", &debug_cfg).is_some()
+    {
+        let mut raw_bytes =
+            match collect_body_limited(resp.into_body(), MAX_BP_RES_BODY_BYTES).await {
+                Ok(b) => b.to_vec(),
+                Err(e) => {
+                    let err = format!("Failed to buffer response for breakpoint: {e}");
+                    record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+                    return Response::builder()
+                        .status(StatusCode::BAD_GATEWAY)
+                        .body(full_body(err))
+                        .unwrap_or_else(|_| Response::new(full_body("Bad gateway")));
+                }
+            };
+        let mut out_status = status.as_u16();
+        let mut out_headers = res_headers_list.clone();
+        let mut rewritten = false;
+
+        let res_enc = header_value(&res_headers_list, "content-encoding");
+        let (dec_res, dec_trunc) = decompress_body(
+            &raw_bytes[..raw_bytes.len().min(MAX_SINGLE_BODY_BYTES)],
+            res_enc,
+        );
+        let hit = ProxyBreakpointHit {
+            id: String::new(),
+            flow_id,
+            phase: "response".to_string(),
+            method: method_str.clone(),
+            url: url.clone(),
+            status: Some(out_status),
+            headers: res_headers_list.clone(),
+            body_text: String::from_utf8_lossy(&dec_res).into_owned(),
+            body_truncated: raw_bytes.len() > MAX_SINGLE_BODY_BYTES || dec_trunc,
+            created_at_ms: chrono::Utc::now().timestamp_millis(),
+        };
+
+        if let Some(res) = await_breakpoint(&ctx, flow_id, hit).await {
+            match res.action.as_str() {
+                "abort" => {
+                    let err = "Aborted at response breakpoint".to_string();
+                    record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+                    return Response::builder()
+                        .status(StatusCode::BAD_GATEWAY)
+                        .body(full_body(err))
+                        .unwrap_or_else(|_| Response::new(full_body("Aborted")));
+                }
+                "continue" => {
+                    rewritten = true;
+                    if let Some(new_st) = res.status
+                        && (100..=599).contains(&new_st)
+                    {
+                        out_status = new_st;
+                    }
+                    let body_edited = res.body_text.is_some();
+                    if let Some(new_body) = res.body_text {
+                        raw_bytes = new_body.into_bytes();
+                    }
+                    if let Some(new_headers) = res.headers {
+                        out_headers = new_headers
+                            .into_iter()
+                            .filter(|h| {
+                                let l = h.name.to_ascii_lowercase();
+                                !matches!(
+                                    l.as_str(),
+                                    "connection"
+                                        | "keep-alive"
+                                        | "transfer-encoding"
+                                        | "content-length"
+                                ) && !(body_edited && l == "content-encoding")
+                            })
+                            .collect();
+                    } else if body_edited {
+                        out_headers.retain(|h| {
+                            !matches!(
+                                h.name.to_ascii_lowercase().as_str(),
+                                "content-encoding" | "content-length" | "transfer-encoding"
+                            )
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(d) = compute_pacing_delay(raw_bytes.len(), down_kbps) {
+            tokio::time::sleep(d).await;
+        }
+        let ct_out = short_mime(header_value(&out_headers, "content-type").unwrap_or(""));
+        let res_size = raw_bytes.len() as u64;
+        let res_trunc = raw_bytes.len() > MAX_SINGLE_BODY_BYTES;
+        let captured = raw_bytes[..raw_bytes.len().min(MAX_SINGLE_BODY_BYTES)].to_vec();
+        let mut store = ctx.store.lock().await;
+        store.mutate_flow(flow_id, |f| {
+            f.summary.status = Some(out_status);
+            f.summary.content_type = ct_out;
+            f.summary.res_size = res_size;
+            f.summary.duration_ms = started_instant.elapsed().as_millis() as u64;
+            f.summary.state = "done".to_string();
+            if rewritten {
+                f.summary.rewritten_by = Some("breakpoint".to_string());
+            }
+            f.res_headers = out_headers.clone();
+            f.res_body = captured;
+            f.res_truncated = res_trunc;
+        });
+        drop(store);
+        ctx.notify.notify_one();
+
+        let builder =
+            append_safe_headers(Response::builder().status(out_status), &out_headers, true)
+                .header("content-length", raw_bytes.len().to_string());
+        return builder
+            .body(full_body(raw_bytes))
+            .unwrap_or_else(|_| Response::new(full_body("response error")));
+    }
+
+    // 使用 StreamBody 实现边转发给设备边 Tee 截断采集（支持大文件下载、SSE 流式、下行限速与停机中止）
+    let mut incoming_body = resp.into_body();
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(16);
+    let ctx_tee = Arc::clone(&ctx);
+    let mut tee_shutdown = ctx.shutdown_rx.read().ok().and_then(|g| g.clone());
+    tokio::spawn(async move {
+        let mut captured = Vec::new();
+        let mut total_res = 0u64;
+        let mut res_truncated = false;
+        let mut stream_err: Option<String> = None;
+        let mut last_sse_flush = std::time::Instant::now();
+
+        loop {
+            let frame_opt = tokio::select! {
+                _ = wait_shutdown(&mut tee_shutdown) => {
+                    stream_err = Some("Proxy stopped".to_string());
+                    break;
+                }
+                f = incoming_body.frame() => f,
+            };
+            let Some(frame_res) = frame_opt else {
+                break;
+            };
+            match frame_res {
+                Ok(frame) => {
+                    let mut chunk_len = 0usize;
+                    if let Some(chunk) = frame.data_ref() {
+                        chunk_len = chunk.len();
+                        total_res = total_res.saturating_add(chunk.len() as u64);
+                        if captured.len() < MAX_SINGLE_BODY_BYTES {
+                            let rem = MAX_SINGLE_BODY_BYTES - captured.len();
+                            let take = rem.min(chunk.len());
+                            captured.extend_from_slice(&chunk[..take]);
+                            if take < chunk.len() {
+                                res_truncated = true;
+                            }
+                        } else {
+                            res_truncated = true;
+                        }
+                        if is_sse && last_sse_flush.elapsed().as_millis() >= 180 {
+                            last_sse_flush = std::time::Instant::now();
+                            let snap = captured.clone();
+                            let mut store = ctx_tee.store.lock().await;
+                            store.mutate_flow(flow_id, |f| {
+                                f.summary.res_size = total_res;
+                                f.summary.duration_ms =
+                                    started_instant.elapsed().as_millis() as u64;
+                                f.res_body = snap;
+                                f.res_truncated = res_truncated;
+                            });
+                            drop(store);
+                            ctx_tee.notify.notify_one();
+                        }
+                    }
+                    if let Some(d) = compute_pacing_delay(chunk_len, down_kbps) {
+                        tokio::select! {
+                            _ = wait_shutdown(&mut tee_shutdown) => {
+                                stream_err = Some("Proxy stopped".to_string());
+                                break;
+                            }
+                            _ = tokio::time::sleep(d) => {}
+                        }
+                    }
+                    if tx.send(Ok(frame)).await.is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    stream_err = Some(msg.clone());
+                    let _ = tx.send(Err(std::io::Error::other(msg))).await;
+                    break;
+                }
+            }
+        }
+
+        let mut store = ctx_tee.store.lock().await;
+        store.mutate_flow(flow_id, |f| {
+            f.summary.res_size = total_res;
+            f.summary.duration_ms = started_instant.elapsed().as_millis() as u64;
+            if let Some(err) = stream_err {
+                f.summary.state = "error".to_string();
+                f.summary.error = Some(err);
+            } else {
+                f.summary.state = "done".to_string();
+            }
+            f.res_body = captured;
+            f.res_truncated = res_truncated;
+        });
+        drop(store);
+        ctx_tee.notify.notify_one();
+    });
+
+    let body = MpscFrameBody { rx }.boxed();
+    let mut builder = Response::builder().status(status);
+    for (k, v) in res_headers_raw.iter() {
+        if k.as_str().eq_ignore_ascii_case("connection")
+            || k.as_str().eq_ignore_ascii_case("keep-alive")
+            || k.as_str().eq_ignore_ascii_case("transfer-encoding")
+        {
+            continue;
+        }
+        builder = builder.header(k, v);
+    }
+    builder
+        .body(body)
+        .unwrap_or_else(|_| Response::new(full_body("response error")))
+}
+
+/// 将 `mpsc::Receiver` 直接实现为 `hyper::body::Body`（无需额外 `futures-core` 依赖）。
+struct MpscFrameBody {
+    rx: tokio::sync::mpsc::Receiver<Result<Frame<Bytes>, std::io::Error>>,
+}
+
+impl Body for MpscFrameBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        self.rx.poll_recv(cx)
+    }
+}
+
+/// 在任意异步字节流（TCP 或 TLS）上发送单次 HTTP/1.1 请求并返回上游响应。
+async fn send_http1_upstream<IO>(
+    io: IO,
+    method: Method,
+    host: &str,
+    port: u16,
+    path_and_query: &str,
+    orig_headers: &HeaderMap,
+    body_bytes: Bytes,
+) -> Result<Response<Incoming>, String>
+where
+    IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+        .preserve_header_case(true)
+        .title_case_headers(false)
+        .handshake(TokioIo::new(io))
+        .await
+        .map_err(|e| format!("Upstream handshake failed: {e}"))?;
+
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let origin_uri: Uri = path_and_query
+        .parse()
+        .unwrap_or_else(|_| Uri::from_static("/"));
+    let mut req_builder = Request::builder().method(method).uri(origin_uri);
+    let mut has_host = false;
+    for (k, v) in orig_headers.iter() {
+        let lower = k.as_str().to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "proxy-connection"
+                | "proxy-authorization"
+                | "keep-alive"
+                | "transfer-encoding"
+                | "connection"
+                | "content-length"
+        ) {
+            continue;
+        }
+        if lower == "host" {
+            has_host = true;
+        }
+        req_builder = req_builder.header(k, v);
+    }
+    if !has_host {
+        let h_val = if port == 80 || port == 443 {
+            host.to_string()
+        } else {
+            format!("{host}:{port}")
+        };
+        if let Ok(hv) = HeaderValue::from_str(&h_val) {
+            req_builder = req_builder.header("host", hv);
+        }
+    }
+    if !body_bytes.is_empty() {
+        req_builder = req_builder.header("content-length", body_bytes.len().to_string());
+    }
+    req_builder = req_builder.header("connection", "close");
+
+    let req = req_builder
+        .body(full_body(body_bytes))
+        .map_err(|e| format!("Build upstream request failed: {e}"))?;
+
+    sender
+        .send_request(req)
+        .await
+        .map_err(|e| format!("Upstream send failed: {e}"))
+}
+
+/// 处理 `CONNECT host:port` 隧道（透传或 MITM 动态证书解密）。
+async fn handle_connect_tunnel(
+    req: Request<Incoming>,
+    ctx: Arc<ProxySharedCtx>,
+) -> Response<ProxyBody> {
+    let authority = req.uri().authority().map(|a| a.as_str()).unwrap_or("");
+    let (host, port) = split_host_port(authority, 443);
+    if host.is_empty() {
+        return Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .body(full_body("Invalid CONNECT target"))
+            .unwrap_or_else(|_| Response::new(full_body("Bad CONNECT")));
+    }
+
+    let Ok(tunnel_permit) = Arc::clone(&ctx.conn_sem).try_acquire_owned() else {
+        return Response::builder()
+            .status(StatusCode::SERVICE_UNAVAILABLE)
+            .body(full_body("Too many concurrent connections"))
+            .unwrap_or_else(|_| Response::new(full_body("Busy")));
+    };
+
+    let decrypt = ctx
+        .ssl_policy
+        .read()
+        .map(|p| should_decrypt_host(&host, &p))
+        .unwrap_or(true);
+    let upgrade = hyper::upgrade::on(req);
+    let mut tunnel_shutdown = ctx.shutdown_rx.read().ok().and_then(|g| g.clone());
+
+    tokio::spawn(async move {
+        let _permit = tunnel_permit;
+        let Ok(upgraded) = upgrade.await else {
+            return;
+        };
+        let client_io = TokioIo::new(upgraded);
+
+        if !decrypt {
+            // SSL 透传模式：仅记录隧道条目并零修改双向转发
+            let flow_id = {
+                let mut store = ctx.store.lock().await;
+                store.insert_flow(CapturedFlow {
+                    summary: ProxyFlowSummary {
+                        id: 0,
+                        started_at_ms: chrono::Utc::now().timestamp_millis(),
+                        duration_ms: 0,
+                        method: "CONNECT".to_string(),
+                        scheme: "tunnel".to_string(),
+                        host: host.clone(),
+                        port,
+                        path: format!("{host}:{port}"),
+                        url: format!("tunnel://{host}:{port}"),
+                        status: Some(200),
+                        content_type: "SSL Passthrough".to_string(),
+                        req_size: 0,
+                        res_size: 0,
+                        state: "active".to_string(),
+                        error: None,
+                        tls_handshake_failed: false,
+                        ws_frame_count: 0,
+                        is_sse: false,
+                        rewritten_by: None,
+                    },
+                    req_headers: Vec::new(),
+                    res_headers: Vec::new(),
+                    req_body: Vec::new(),
+                    req_truncated: false,
+                    res_body: Vec::new(),
+                    res_truncated: false,
+                    ws_frames: Vec::new(),
+                    estimated_bytes: 0,
+                })
+            };
+            ctx.notify.notify_one();
+            let started = std::time::Instant::now();
+            match dial_upstream_tcp(&ctx, &host, port).await {
+                Ok(mut up) => {
+                    let mut c = client_io;
+                    let (sent, recv) = tokio::select! {
+                        _ = wait_shutdown(&mut tunnel_shutdown) => (0, 0),
+                        res = tokio::io::copy_bidirectional(&mut c, &mut up) => res.unwrap_or((0, 0)),
+                    };
+                    let mut store = ctx.store.lock().await;
+                    store.mutate_flow(flow_id, |f| {
+                        f.summary.req_size = sent;
+                        f.summary.res_size = recv;
+                        f.summary.duration_ms = started.elapsed().as_millis() as u64;
+                        f.summary.state = "done".to_string();
+                    });
+                    drop(store);
+                    ctx.notify.notify_one();
+                }
+                Err(err) => {
+                    record_flow_error(&ctx, flow_id, started, err, false).await;
+                }
+            }
+            return;
+        }
+
+        // MITM 解密模式
+        let server_cfg = match ctx.ca.sign_leaf_for_host(&host) {
+            Ok(c) => c,
+            Err(err) => {
+                let mut store = ctx.store.lock().await;
+                store.insert_flow(make_tls_error_flow(&host, port, err));
+                drop(store);
+                ctx.notify.notify_one();
+                return;
+            }
+        };
+        let acceptor = TlsAcceptor::from(server_cfg);
+        let tls_stream = match acceptor.accept(client_io).await {
+            Ok(s) => s,
+            Err(e) => {
+                let err_msg = format!(
+                    "TLS handshake rejected by client ({e}). App may not trust User CA or uses SSL Pinning."
+                );
+                let mut store = ctx.store.lock().await;
+                store.insert_flow(make_tls_error_flow(&host, port, err_msg));
+                drop(store);
+                ctx.notify.notify_one();
+                return;
+            }
+        };
+
+        let ctx_inner = Arc::clone(&ctx);
+        let h_clone = host.clone();
+        let svc = service_fn(move |inner_req| {
+            let ctx_c = Arc::clone(&ctx_inner);
+            let h = h_clone.clone();
+            async move {
+                Ok::<_, Infallible>(
+                    handle_proxy_request_boxed(inner_req, ctx_c, "https", Some(h), Some(port))
+                        .await,
+                )
+            }
+        });
+        tokio::select! {
+            _ = wait_shutdown(&mut tunnel_shutdown) => {}
+            _ = server_http1::Builder::new()
+                .preserve_header_case(true)
+                .title_case_headers(false)
+                .serve_connection(TokioIo::new(tls_stream), svc)
+                .with_upgrades() => {}
+        }
+    });
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .body(full_body(Bytes::new()))
+        .unwrap_or_else(|_| Response::new(full_body(Bytes::new())))
+}
+
+/// 处理 `ws://` / `wss://` WebSocket 升级与双向帧窥探中继。
+async fn handle_websocket_upgrade(
+    req: Request<Incoming>,
+    ctx: Arc<ProxySharedCtx>,
+    http_scheme: &str,
+    host: &str,
+    port: u16,
+    path_and_query: &str,
+) -> Response<ProxyBody> {
+    let ws_scheme = if http_scheme == "https" { "wss" } else { "ws" };
+    let url = format_full_url(ws_scheme, host, port, path_and_query);
+    let req_headers_raw = req.headers().clone();
+    let req_headers_list = extract_headers(&req_headers_raw);
+    let started_at_ms = chrono::Utc::now().timestamp_millis();
+    let started = std::time::Instant::now();
+
+    let flow_id = {
+        let mut store = ctx.store.lock().await;
+        store.insert_flow(CapturedFlow {
+            summary: ProxyFlowSummary {
+                id: 0,
+                started_at_ms,
+                duration_ms: 0,
+                method: "GET".to_string(),
+                scheme: ws_scheme.to_string(),
+                host: host.to_string(),
+                port,
+                path: path_and_query.to_string(),
+                url,
+                status: None,
+                content_type: "websocket".to_string(),
+                req_size: 0,
+                res_size: 0,
+                state: "pending".to_string(),
+                error: None,
+                tls_handshake_failed: false,
+                ws_frame_count: 0,
+                is_sse: false,
+                rewritten_by: None,
+            },
+            req_headers: req_headers_list,
+            res_headers: Vec::new(),
+            req_body: Vec::new(),
+            req_truncated: false,
+            res_body: Vec::new(),
+            res_truncated: false,
+            ws_frames: Vec::new(),
+            estimated_bytes: 0,
+        })
+    };
+    ctx.notify.notify_one();
+
+    // 拨号上游并发送原始 HTTP/1.1 Upgrade 请求
+    let tcp = match dial_upstream_tcp(&ctx, host, port).await {
+        Ok(s) => s,
+        Err(err) => {
+            record_flow_error(&ctx, flow_id, started, err.clone(), false).await;
+            return Response::builder()
+                .status(StatusCode::BAD_GATEWAY)
+                .body(full_body(err))
+                .unwrap_or_else(|_| Response::new(full_body("Bad gateway")));
+        }
+    };
+
+    let mut raw_req = format!("GET {path_and_query} HTTP/1.1\r\n");
+    let mut has_host = false;
+    for (k, v) in req_headers_raw.iter() {
+        let lower = k.as_str().to_ascii_lowercase();
+        if matches!(lower.as_str(), "proxy-connection" | "proxy-authorization") {
+            continue;
+        }
+        if lower == "host" {
+            has_host = true;
+        }
+        raw_req.push_str(&format!(
+            "{}: {}\r\n",
+            k.as_str(),
+            String::from_utf8_lossy(v.as_bytes())
+        ));
+    }
+    if !has_host {
+        raw_req.push_str(&format!("Host: {host}:{port}\r\n"));
+    }
+    raw_req.push_str("\r\n");
+
+    let upgrade = hyper::upgrade::on(req);
+
+    if http_scheme == "https" {
+        let connector = TlsConnector::from(Arc::clone(&ctx.upstream_tls));
+        let sn = match ServerName::try_from(host.to_string()) {
+            Ok(s) => s,
+            Err(e) => {
+                let err = format!("Invalid TLS host '{host}': {e}");
+                record_flow_error(&ctx, flow_id, started, err.clone(), false).await;
+                return Response::builder()
+                    .status(StatusCode::BAD_GATEWAY)
+                    .body(full_body(err))
+                    .unwrap_or_else(|_| Response::new(full_body("Invalid TLS host")));
+            }
+        };
+        let up_tls = match connector.connect(sn, tcp).await {
+            Ok(s) => s,
+            Err(e) => {
+                let err = format!("Upstream WSS TLS failed: {e}");
+                record_flow_error(&ctx, flow_id, started, err.clone(), false).await;
+                return Response::builder()
+                    .status(StatusCode::BAD_GATEWAY)
+                    .body(full_body(err))
+                    .unwrap_or_else(|_| Response::new(full_body("WSS error")));
+            }
+        };
+        finish_ws_handshake_and_relay(up_tls, raw_req, upgrade, ctx, flow_id, started).await
+    } else {
+        finish_ws_handshake_and_relay(tcp, raw_req, upgrade, ctx, flow_id, started).await
+    }
+}
+
+/// 完成上游 `101 Switching Protocols` 握手并返回升级响应，后台双向中继并嗅探 RFC 6455 帧。
+async fn finish_ws_handshake_and_relay<IO>(
+    mut up_io: IO,
+    raw_req: String,
+    client_upgrade: hyper::upgrade::OnUpgrade,
+    ctx: Arc<ProxySharedCtx>,
+    flow_id: u64,
+    started: std::time::Instant,
+) -> Response<ProxyBody>
+where
+    IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    if let Err(e) = up_io.write_all(raw_req.as_bytes()).await {
+        let err = format!("WS upgrade write failed: {e}");
+        record_flow_error(&ctx, flow_id, started, err.clone(), false).await;
+        return Response::builder()
+            .status(StatusCode::BAD_GATEWAY)
+            .body(full_body(err))
+            .unwrap_or_else(|_| Response::new(full_body("WS error")));
+    }
+
+    let mut head_buf = Vec::with_capacity(2048);
+    let mut chunk = [0u8; 1024];
+    let header_end = loop {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS),
+            up_io.read(&mut chunk),
+        )
+        .await
+        {
+            Ok(Ok(0)) => {
+                let err = "Upstream closed before WS 101".to_string();
+                record_flow_error(&ctx, flow_id, started, err.clone(), false).await;
+                return Response::builder()
+                    .status(StatusCode::BAD_GATEWAY)
+                    .body(full_body(err))
+                    .unwrap_or_else(|_| Response::new(full_body("WS closed")));
+            }
+            Ok(Ok(n)) => {
+                head_buf.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = head_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos;
+                }
+                if head_buf.len() > 16 * 1024 {
+                    let err = "WS response header too large".to_string();
+                    record_flow_error(&ctx, flow_id, started, err.clone(), false).await;
+                    return Response::builder()
+                        .status(StatusCode::BAD_GATEWAY)
+                        .body(full_body(err))
+                        .unwrap_or_else(|_| Response::new(full_body("WS header")));
+                }
+            }
+            _ => {
+                let err = "WS upgrade response timeout".to_string();
+                record_flow_error(&ctx, flow_id, started, err.clone(), false).await;
+                return Response::builder()
+                    .status(StatusCode::BAD_GATEWAY)
+                    .body(full_body(err))
+                    .unwrap_or_else(|_| Response::new(full_body("WS timeout")));
+            }
+        }
+    };
+
+    let head_str = String::from_utf8_lossy(&head_buf[..header_end]);
+    let leftover = head_buf[header_end + 4..].to_vec();
+    let mut lines = head_str.split("\r\n");
+    let status_line = lines.next().unwrap_or("");
+    let status_code = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(502);
+
+    let mut res_headers = Vec::new();
+    let mut resp_builder = Response::builder().status(status_code);
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let kn = k.trim();
+            let kv = v.trim();
+            res_headers.push(ProxyHeaderPair {
+                name: kn.to_string(),
+                value: kv.to_string(),
+            });
+            if status_code != 101
+                && matches!(
+                    kn.to_ascii_lowercase().as_str(),
+                    "content-length" | "transfer-encoding"
+                )
+            {
+                continue;
+            }
+            if let (Ok(hn), Ok(hv)) = (
+                http::header::HeaderName::from_bytes(kn.as_bytes()),
+                HeaderValue::from_str(kv),
+            ) {
+                resp_builder = resp_builder.header(hn, hv);
+            }
+        }
+    }
+
+    {
+        let mut store = ctx.store.lock().await;
+        store.mutate_flow(flow_id, |f| {
+            f.summary.status = Some(status_code);
+            f.summary.state = if status_code == 101 { "active" } else { "done" }.to_string();
+            f.res_headers = res_headers;
+        });
+    }
+    ctx.notify.notify_one();
+
+    if status_code == 101 {
+        let Ok(ws_permit) = Arc::clone(&ctx.conn_sem).try_acquire_owned() else {
+            return Response::builder()
+                .status(StatusCode::SERVICE_UNAVAILABLE)
+                .body(full_body("Too many concurrent connections"))
+                .unwrap_or_else(|_| Response::new(full_body("Busy")));
+        };
+        let mut ws_shutdown_s = ctx.shutdown_rx.read().ok().and_then(|g| g.clone());
+        let mut ws_shutdown_r = ws_shutdown_s.clone();
+        tokio::spawn(async move {
+            let _permit = ws_permit;
+            let Ok(upgraded) = client_upgrade.await else {
+                return;
+            };
+            let mut client_io = TokioIo::new(upgraded);
+            let mut send_tap = WsFrameTap::new("send");
+            let mut recv_tap = WsFrameTap::new("recv");
+
+            if !leftover.is_empty() {
+                let mut frames = Vec::new();
+                recv_tap.feed(&leftover, |f| frames.push(f));
+                if !frames.is_empty() {
+                    let mut store = ctx.store.lock().await;
+                    for fr in frames {
+                        store.append_ws_frame(flow_id, fr);
+                    }
+                    drop(store);
+                    ctx.notify.notify_one();
+                }
+                if client_io.write_all(&leftover).await.is_err() {
+                    return;
+                }
+            }
+
+            let (mut c_read, mut c_write) = tokio::io::split(client_io);
+            let (mut u_read, mut u_write) = tokio::io::split(up_io);
+
+            let ctx_s = Arc::clone(&ctx);
+            let c2u = async move {
+                let mut buf = vec![0u8; 16 * 1024];
+                let mut total = 0u64;
+                loop {
+                    let read_res = tokio::select! {
+                        _ = wait_shutdown(&mut ws_shutdown_s) => break,
+                        r = c_read.read(&mut buf) => r,
+                    };
+                    let Ok(n) = read_res else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    total = total.saturating_add(n as u64);
+                    let mut frames = Vec::new();
+                    send_tap.feed(&buf[..n], |f| frames.push(f));
+                    if !frames.is_empty() {
+                        let mut store = ctx_s.store.lock().await;
+                        for fr in frames {
+                            store.append_ws_frame(flow_id, fr);
+                        }
+                        store.mutate_flow(flow_id, |f| {
+                            f.summary.req_size = total;
+                            f.summary.duration_ms = started.elapsed().as_millis() as u64;
+                        });
+                        drop(store);
+                        ctx_s.notify.notify_one();
+                    }
+                    if u_write.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+                let _ = u_write.shutdown().await;
+                total
+            };
+
+            let ctx_r = Arc::clone(&ctx);
+            let u2c = async move {
+                let mut buf = vec![0u8; 16 * 1024];
+                let mut total = 0u64;
+                loop {
+                    let read_res = tokio::select! {
+                        _ = wait_shutdown(&mut ws_shutdown_r) => break,
+                        r = u_read.read(&mut buf) => r,
+                    };
+                    let Ok(n) = read_res else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    total = total.saturating_add(n as u64);
+                    let mut frames = Vec::new();
+                    recv_tap.feed(&buf[..n], |f| frames.push(f));
+                    if !frames.is_empty() {
+                        let mut store = ctx_r.store.lock().await;
+                        for fr in frames {
+                            store.append_ws_frame(flow_id, fr);
+                        }
+                        store.mutate_flow(flow_id, |f| {
+                            f.summary.res_size = total;
+                            f.summary.duration_ms = started.elapsed().as_millis() as u64;
+                        });
+                        drop(store);
+                        ctx_r.notify.notify_one();
+                    }
+                    if c_write.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+                let _ = c_write.shutdown().await;
+                total
+            };
+
+            let (sent, recv) = tokio::join!(c2u, u2c);
+            let mut store = ctx.store.lock().await;
+            store.mutate_flow(flow_id, |f| {
+                f.summary.req_size = sent;
+                f.summary.res_size = recv;
+                f.summary.duration_ms = started.elapsed().as_millis() as u64;
+                f.summary.state = "done".to_string();
+            });
+            drop(store);
+            ctx.notify.notify_one();
+        });
+
+        resp_builder
+            .body(full_body(Bytes::new()))
+            .unwrap_or_else(|_| Response::new(full_body(Bytes::new())))
+    } else {
+        let len = leftover.len();
+        resp_builder
+            .header("content-length", len.to_string())
+            .body(full_body(leftover))
+            .unwrap_or_else(|_| Response::new(full_body(Bytes::new())))
+    }
+}
+
+/// 拼装规范化完整 URL（默认端口省略端口号，IPv6 自动加方括号）。
+fn format_full_url(scheme: &str, host: &str, port: u16, path_and_query: &str) -> String {
+    let default_p = match scheme {
+        "https" | "wss" => 443,
+        _ => 80,
+    };
+    let host_disp = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    if port == default_p {
+        format!("{scheme}://{host_disp}{path_and_query}")
+    } else {
+        format!("{scheme}://{host_disp}:{port}{path_and_query}")
+    }
+}
+
+/// 构造表示 TLS 握手失败的抓包记录条目。
+fn make_tls_error_flow(host: &str, port: u16, error: String) -> CapturedFlow {
+    CapturedFlow {
+        summary: ProxyFlowSummary {
+            id: 0,
+            started_at_ms: chrono::Utc::now().timestamp_millis(),
+            duration_ms: 0,
+            method: "CONNECT".to_string(),
+            scheme: "https".to_string(),
+            host: host.to_string(),
+            port,
+            path: format!("{host}:{port}"),
+            url: format!("https://{host}:{port}"),
+            status: None,
+            content_type: "TLS Error".to_string(),
+            req_size: 0,
+            res_size: 0,
+            state: "error".to_string(),
+            error: Some(error),
+            tls_handshake_failed: true,
+            ws_frame_count: 0,
+            is_sse: false,
+            rewritten_by: None,
+        },
+        req_headers: Vec::new(),
+        res_headers: Vec::new(),
+        req_body: Vec::new(),
+        req_truncated: false,
+        res_body: Vec::new(),
+        res_truncated: false,
+        ws_frames: Vec::new(),
+        estimated_bytes: 0,
+    }
+}
+
+/// 将指定流标记为错误态并记录耗时与 TLS 失败标识。
+async fn record_flow_error(
+    ctx: &ProxySharedCtx,
+    flow_id: u64,
+    started: std::time::Instant,
+    err: String,
+    tls_failed: bool,
+) {
+    let mut store = ctx.store.lock().await;
+    store.mutate_flow(flow_id, |f| {
+        f.summary.state = "error".to_string();
+        f.summary.error = Some(err);
+        f.summary.tls_handshake_failed = tls_failed;
+        f.summary.duration_ms = started.elapsed().as_millis() as u64;
+    });
+    drop(store);
+    ctx.notify.notify_one();
+}
+
+/// 将用户编辑后的头列表重建为 `HeaderMap`（正文改写时自动移除旧 `content-encoding`/`content-length`）。
+fn build_header_map(headers: &[ProxyHeaderPair], strip_body_meta: bool) -> HeaderMap {
+    let mut map = HeaderMap::new();
+    for h in headers {
+        let lower = h.name.trim().to_ascii_lowercase();
+        if lower.is_empty()
+            || (strip_body_meta && matches!(lower.as_str(), "content-encoding" | "content-length"))
+        {
+            continue;
+        }
+        if let (Ok(name), Ok(val)) = (
+            http::header::HeaderName::from_bytes(h.name.trim().as_bytes()),
+            HeaderValue::from_str(&h.value),
+        ) {
+            map.append(name, val);
+        }
+    }
+    map
+}
+
+/// 挂起当前流等待用户在断点检查器中处理（超时后自动放行并返回 `None`）。
+async fn await_breakpoint(
+    ctx: &ProxySharedCtx,
+    flow_id: u64,
+    hit: ProxyBreakpointHit,
+) -> Option<ProxyBreakpointResolution> {
+    let (registered, rx) = ctx.breakpoints.register(hit).await;
+    let bp_id = registered.id.clone();
+    {
+        let mut store = ctx.store.lock().await;
+        store.mutate_flow(flow_id, |f| {
+            f.summary.state = "paused".to_string();
+        });
+    }
+    ctx.notify.notify_one();
+    if let Some(ref cb) = ctx.on_breakpoint_hit {
+        cb(registered);
+    }
+
+    match tokio::time::timeout(std::time::Duration::from_secs(BREAKPOINT_TIMEOUT_SECS), rx).await {
+        Ok(Ok(res)) => Some(res),
+        _ => {
+            ctx.breakpoints.remove(&bp_id).await;
+            None
+        }
+    }
+}
+
+/// 主动重放或手工构造发送一次 HTTP/HTTPS 请求，并将结果写入抓包缓冲（标记 `rewritten_by = "replay"`）。
+pub async fn execute_replay_request(
+    ctx: Arc<ProxySharedCtx>,
+    req: ProxyReplayRequest,
+) -> Result<u64, String> {
+    let (scheme, host, port, path_and_query) = parse_http_url(&req.url)?;
+    let method = Method::from_bytes(req.method.trim().as_bytes())
+        .map_err(|_| format!("Invalid HTTP method: {}", req.method))?;
+    let method_str = method.as_str().to_string();
+    let url = format_full_url(&scheme, &host, port, &path_and_query);
+    let body_bytes = Bytes::from(req.body.into_bytes());
+    let req_headers_raw = build_header_map(&req.headers, true);
+    let req_headers_list = extract_headers(&req_headers_raw);
+    let started_at_ms = chrono::Utc::now().timestamp_millis();
+    let started_instant = std::time::Instant::now();
+    let req_size = body_bytes.len() as u64;
+    let req_truncated = body_bytes.len() > MAX_SINGLE_BODY_BYTES;
+    let captured_req = body_bytes[..body_bytes.len().min(MAX_SINGLE_BODY_BYTES)].to_vec();
+
+    let flow_id = {
+        let mut store = ctx.store.lock().await;
+        store.insert_flow(CapturedFlow {
+            summary: ProxyFlowSummary {
+                id: 0,
+                started_at_ms,
+                duration_ms: 0,
+                method: method_str,
+                scheme: scheme.clone(),
+                host: host.clone(),
+                port,
+                path: path_and_query.clone(),
+                url,
+                status: None,
+                content_type: String::new(),
+                req_size,
+                res_size: 0,
+                state: "pending".to_string(),
+                error: None,
+                tls_handshake_failed: false,
+                ws_frame_count: 0,
+                is_sse: false,
+                rewritten_by: Some("replay".to_string()),
+            },
+            req_headers: req_headers_list,
+            res_headers: Vec::new(),
+            req_body: captured_req,
+            req_truncated,
+            res_body: Vec::new(),
+            res_truncated: false,
+            ws_frames: Vec::new(),
+            estimated_bytes: 0,
+        })
+    };
+    ctx.notify.notify_one();
+
+    let tcp = match dial_upstream_tcp(&ctx, &host, port).await {
+        Ok(s) => s,
+        Err(err) => {
+            record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+            return Err(err);
+        }
+    };
+
+    let upstream_resp = if scheme == "https" {
+        let connector = TlsConnector::from(Arc::clone(&ctx.upstream_tls));
+        let sn = match ServerName::try_from(host.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                let err = format!("Invalid TLS server name '{host}': {e}");
+                record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+                return Err(err);
+            }
+        };
+        let tls_stream = match connector.connect(sn, tcp).await {
+            Ok(s) => s,
+            Err(e) => {
+                let err = format!("Upstream TLS failed ({host}): {e}");
+                record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+                return Err(err);
+            }
+        };
+        send_http1_upstream(
+            tls_stream,
+            method,
+            &host,
+            port,
+            &path_and_query,
+            &req_headers_raw,
+            body_bytes,
+        )
+        .await
+    } else {
+        send_http1_upstream(
+            tcp,
+            method,
+            &host,
+            port,
+            &path_and_query,
+            &req_headers_raw,
+            body_bytes,
+        )
+        .await
+    };
+
+    let resp = match upstream_resp {
+        Ok(r) => r,
+        Err(err) => {
+            record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+            return Err(err);
+        }
+    };
+
+    let status = resp.status().as_u16();
+    let res_headers_list = extract_headers(resp.headers());
+    let ct_raw = header_value(&res_headers_list, "content-type").unwrap_or("");
+    let content_type = short_mime(ct_raw);
+    let raw_bytes = match collect_body_limited(resp.into_body(), MAX_REPLAY_RES_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(e) => {
+            let err = format!("Failed to read replay response body: {e}");
+            record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+            return Err(err);
+        }
+    };
+    let res_size = raw_bytes.len() as u64;
+    let res_trunc = raw_bytes.len() > MAX_SINGLE_BODY_BYTES;
+    let captured_res = raw_bytes[..raw_bytes.len().min(MAX_SINGLE_BODY_BYTES)].to_vec();
+
+    let mut store = ctx.store.lock().await;
+    store.mutate_flow(flow_id, |f| {
+        f.summary.status = Some(status);
+        f.summary.content_type = content_type;
+        f.summary.res_size = res_size;
+        f.summary.duration_ms = started_instant.elapsed().as_millis() as u64;
+        f.summary.state = "done".to_string();
+        f.res_headers = res_headers_list;
+        f.res_body = captured_res;
+        f.res_truncated = res_trunc;
+    });
+    drop(store);
+    ctx.notify.notify_one();
+
+    Ok(flow_id)
+}
+
+/// 构造共享代理上下文（由调用方传入已异步缓存的 `upstream_tls` 与私有 `ca_dir`）。
+#[allow(clippy::too_many_arguments)]
+pub fn create_shared_ctx(
+    ca: Arc<ProxyCaAuthority>,
+    ca_dir: Option<PathBuf>,
+    upstream_tls: Arc<rustls::ClientConfig>,
+    store: Arc<Mutex<ProxyFlowStore>>,
+    notify: Arc<Notify>,
+    ssl_policy: ProxySslPolicy,
+    upstream: ProxyUpstreamConfig,
+    debug_config: ProxyDebugConfig,
+    breakpoints: Arc<BreakpointHub>,
+    on_breakpoint_hit: Option<BreakpointHitCallback>,
+) -> Arc<ProxySharedCtx> {
+    Arc::new(ProxySharedCtx {
+        ca,
+        ca_dir,
+        upstream_tls,
+        store,
+        notify,
+        ssl_policy: RwLock::new(ssl_policy),
+        upstream: RwLock::new(upstream),
+        debug_config: RwLock::new(debug_config),
+        breakpoints,
+        on_breakpoint_hit,
+        resolved_sys_proxy: RwLock::new(None),
+        listen_info: RwLock::new(None),
+        shutdown_rx: RwLock::new(None),
+        conn_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS)),
+    })
+}
+
+/// 快速探测本机首选局域网 IPv4 地址（LAN 模式展示用）。
+pub fn detect_primary_lan_ip() -> Option<String> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    let _ = sock.connect("8.8.8.8:80");
+    let ip = sock.local_addr().ok()?.ip();
+    match ip {
+        std::net::IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_unspecified() => {
+            Some(v4.to_string())
+        }
+        _ => None,
+    }
+}

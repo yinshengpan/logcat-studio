@@ -16,12 +16,15 @@ import {
   Database,
   ExternalLink,
   Filter,
-  FolderTree,
   Globe,
+  KeyRound,
   Keyboard,
   MonitorSmartphone,
+  PackageSearch,
   Play,
+  Radio,
   Search,
+  Wrench,
   X,
 } from "lucide-react";
 import type { ShortcutActionId } from "../../types";
@@ -34,7 +37,9 @@ import { useFocusTrap } from "../../hooks/useFocusTrap";
 import { GitHubIcon } from "../Icons";
 import type { SettingsSectionId } from "./SettingsModal";
 
-type TocSectionId = "connect" | "syntax" | "features" | "scrcpy" | "shortcuts";
+export type GuideToolWindowId = "proxy" | "apk" | "storage" | "adb" | "xlog";
+
+type TocSectionId = "connect" | "syntax" | "features" | "tools" | "scrcpy" | "shortcuts";
 
 interface CoreShortcutItem {
   id: string;
@@ -58,9 +63,11 @@ interface SyntaxRow {
 interface GuideCardEntry {
   id: string;
   title: string;
+  tag?: string;
   icon: React.ReactNode;
   keywords: string;
   body: React.ReactNode;
+  action?: { label: string; onClick: () => void };
 }
 
 interface CopyableCommandProps {
@@ -228,6 +235,8 @@ interface GuideModalProps {
   onOpenAliases?: () => void;
   /** 将筛选示例一键填入当前激活窗格并关闭指南。 */
   onApplyQuery?: (expr: string) => void;
+  /** 从指南卡片直接打开对应独立工具窗口。 */
+  onOpenToolWindow?: (tool: GuideToolWindowId) => void;
   /** 关闭弹窗的回调函数。 */
   onClose: () => void;
 }
@@ -243,6 +252,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
   onOpenSettingsSection,
   onOpenAliases,
   onApplyQuery,
+  onOpenToolWindow,
   onClose,
 }) => {
   const isZh = lang === "zh";
@@ -307,14 +317,16 @@ export const GuideModal: React.FC<GuideModalProps> = ({
     ? [
         { id: "connect", label: "连接与别名" },
         { id: "syntax", label: "筛选语法" },
-        { id: "features", label: "核心功能" },
+        { id: "features", label: "日志与分析" },
+        { id: "tools", label: "工具窗口" },
         { id: "scrcpy", label: "scrcpy 投屏" },
         { id: "shortcuts", label: "快捷键" },
       ]
     : [
         { id: "connect", label: "Connection" },
         { id: "syntax", label: "Query Syntax" },
-        { id: "features", label: "Features" },
+        { id: "features", label: "Logcat" },
+        { id: "tools", label: "Tool Suite" },
         { id: "scrcpy", label: "scrcpy" },
         { id: "shortcuts", label: "Shortcuts" },
       ];
@@ -527,7 +539,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
       },
       {
         id: "crash",
-        title: isZh ? "崩溃 / ANR 与堆栈还原" : "Crash / ANR & Retrace",
+        title: isZh ? "崩溃 / ANR 与 R8 堆栈还原" : "Crash / ANR & R8 Retrace",
         icon: <Bug size={13} strokeWidth={1.6} className="guide-card-icon" aria-hidden="true" />,
         keywords: "crash anr native tombstone mapping retrace source 崩溃 堆栈 源码 映射 还原",
         body: isZh ? (
@@ -543,53 +555,19 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         ),
       },
       {
-        id: "explorer",
-        title: isZh ? "设备文件、ADB 工具箱与 Xlog" : "Explorer, ADB Tools & Xlog",
-        icon: <FolderTree size={13} strokeWidth={1.6} className="guide-card-icon" aria-hidden="true" />,
-        keywords: "explorer run-as rename f2 path adb apk proxy deeplink bugreport xlog decrypt 文件 沙盒 重命名 安装 代理 故障报告 解密",
-        body: isZh ? (
-          <ul className="guide-list">
-            <li><strong>目录树</strong>：虚拟化树、<code className="guide-code">Cmd/Ctrl+L</code> 跳转、<code className="guide-code">F2</code> 重命名、多用户 <code className="guide-code">run-as</code> 沙盒、直开 <code className="guide-code">.log</code>/<code className="guide-code">.xlog</code>。</li>
-            <li><strong>扳手</strong>：应用管理、拖入安装 <code className="guide-code">.apk</code>、调试开关、DeepLink 与 <strong>Bugreport</strong>；<strong>钥匙</strong>或拖入 <code className="guide-code">.xlog</code> 流式解密。</li>
-          </ul>
-        ) : (
-          <ul className="guide-list">
-            <li><strong>Explorer</strong>: virtualized tree, <code className="guide-code">Cmd/Ctrl+L</code> jump, <code className="guide-code">F2</code> rename, multi-user <code className="guide-code">run-as</code>, direct <code className="guide-code">.log</code>/<code className="guide-code">.xlog</code> open.</li>
-            <li><strong>ADB Tools</strong>: apps, <code className="guide-code">.apk</code> install, toggles, DeepLinks, <strong>Bugreport</strong>; <strong>Key</strong> icon or drop <code className="guide-code">.xlog</code> to decrypt.</li>
-          </ul>
-        ),
-      },
-      {
-        id: "storage",
-        title: isZh ? "应用存储检查器（独立窗口）" : "App Storage Inspector",
-        icon: <Database size={13} strokeWidth={1.6} className="guide-card-icon" aria-hidden="true" />,
-        keywords: "storage sqlite wal sql xml sharedprefs datastore preferences_pb csv json 存储 数据库 只读",
-        body: isZh ? (
-          <ul className="guide-list">
-            <li>顶栏<strong>数据库图标</strong>，或双击/拖入 <code className="guide-code">.db</code> / <code className="guide-code">.sqlite</code> / <code className="guide-code">.xml</code> / <code className="guide-code">.preferences_pb</code> 独立检视。</li>
-            <li>SQLite 只读快照（重放 <code className="guide-code">-wal</code>、SQL <code className="guide-code">Cmd/Ctrl+Enter</code>、12s 超时、CSV/JSON 导出）；KV 强停三方合并写回。</li>
-          </ul>
-        ) : (
-          <ul className="guide-list">
-            <li>Click the <strong>database icon</strong>, or double-click/drop <code className="guide-code">.db</code> / <code className="guide-code">.sqlite</code> / <code className="guide-code">.xml</code> / <code className="guide-code">.preferences_pb</code>.</li>
-            <li>Read-only SQLite (<code className="guide-code">-wal</code> replay, SQL <code className="guide-code">Cmd/Ctrl+Enter</code>, 12s timeout, CSV/JSON); force-stop 3-way-merge KV editing.</li>
-          </ul>
-        ),
-      },
-      {
         id: "workspace",
-        title: isZh ? "剪贴板与工作区效率" : "Clipboard & Workspace",
+        title: isZh ? "双向剪贴板、分屏与书签" : "Clipboard, Splits & Bookmarks",
         icon: <Clipboard size={13} strokeWidth={1.6} className="guide-card-icon" aria-hidden="true" />,
-        keywords: "clipboard xiaomi oppo split tab bookmark markdown delta 剪贴板 小米 分屏 时间轴 书签 录屏 截屏",
+        keywords: "clipboard xiaomi oppo split tab bookmark markdown delta 剪贴板 小米 分屏 时间轴 书签 录屏 截屏 耗时差",
         body: isZh ? (
           <ul className="guide-list">
-            <li>左栏一键<strong>双向同步设备剪贴板</strong>（免 APK）；小米/OPPO 若被拦请在开发者选项开启「USB 调试（安全设置）」。</li>
-            <li><code className="guide-code">{splitShortcutLabel}</code> 递归分屏与<strong>时间轴同步</strong>；书签备注支持导出 <code className="guide-code">.md</code>/<code className="guide-code">.txt</code>；含截屏与 MP4 录屏。</li>
+            <li>左栏一键<strong>双向同步设备剪贴板</strong>（免 APK）；小米/OPPO 若被拦请开启「USB 调试（安全设置）」。</li>
+            <li><code className="guide-code">{splitShortcutLabel}</code> 递归分屏与<strong>时间轴同步</strong>；视图选项可开行级 <code className="guide-code">+Δt</code>；书签支持导出 <code className="guide-code">.md</code>，含截屏与 MP4 录屏。</li>
           </ul>
         ) : (
           <ul className="guide-list">
             <li>1-click <strong>Device ↔ PC clipboard sync</strong> (no helper APK); enable <em>USB debugging (Security settings)</em> on Xiaomi/OPPO if blocked.</li>
-            <li>Split via <code className="guide-code">{splitShortcutLabel}</code> with <strong>Sync Time</strong>; bookmark timeline <code className="guide-code">.md</code>/<code className="guide-code">.txt</code> export, Screenshot, and MP4 Record.</li>
+            <li>Split via <code className="guide-code">{splitShortcutLabel}</code> with <strong>Sync Time</strong>; toggle row <code className="guide-code">+Δt</code> in Modify Views; export bookmarks to <code className="guide-code">.md</code>, plus Screenshot &amp; MP4 Record.</li>
           </ul>
         ),
       },
@@ -597,7 +575,137 @@ export const GuideModal: React.FC<GuideModalProps> = ({
     [isZh, splitShortcutLabel]
   );
 
-  // 第 4 节 scrcpy 命令（当前平台置顶高亮，其他平台默认折叠）
+  // 第 4 节独立工具窗口套件卡片（支持从指南内直达）
+  const toolSuiteCards: GuideCardEntry[] = useMemo(
+    () => [
+      {
+        id: "tool-proxy",
+        title: isZh ? "网络抓包（HTTP / HTTPS / WS / SSE）" : "Network Proxy (HTTP/HTTPS/WS/SSE)",
+        tag: "MITM · Breakpoints",
+        icon: <Radio size={13} strokeWidth={1.6} className="guide-card-icon" aria-hidden="true" />,
+        keywords:
+          "proxy network capture http https mitm websocket sse ca cert certificate ssl pinning map local remote mock breakpoint replay throttle har curl 抓包 代理 证书 断点 重放 弱网 丢包 限速 透传 关联日志",
+        body: isZh ? (
+          <ul className="guide-list">
+            <li>
+              <strong>一键接入与证书</strong>：USB <code className="guide-code">adb reverse</code> 抓包（停止/退出自动还原代理，不断网）或 Wi-Fi LAN + 上游代理；支持一键装用户 CA / Root <strong>系统 CA</strong> 与 <code className="guide-code">http://logcat.proxy/ca.crt</code>。
+            </li>
+            <li>
+              <strong>主动调试与联动</strong>：<strong>Map Local / Remote</strong>、请求重放与编辑重发、请求/响应<strong>断点拦截</strong>、<strong>弱网延迟/限速/丢包</strong>、HAR 1.2 导出与一键<strong>关联 Logcat (±2s)</strong>。
+            </li>
+          </ul>
+        ) : (
+          <ul className="guide-list">
+            <li>
+              <strong>1-Click Capture &amp; CA</strong>: USB <code className="guide-code">adb reverse</code> (auto-restores device proxy on stop/exit) or Wi-Fi LAN + upstream chaining; 1-click User CA / Root <strong>System CA</strong> &amp; <code className="guide-code">http://logcat.proxy/ca.crt</code>.
+            </li>
+            <li>
+              <strong>Active Debugging</strong>: <strong>Map Local / Remote</strong>, Repeat &amp; Edit-and-Replay, <strong>Request/Response Breakpoints</strong>, <strong>Weak-Network Throttling</strong>, HAR 1.2 export &amp; <strong>View in Logcat (±2s)</strong>.
+            </li>
+          </ul>
+        ),
+        action: onOpenToolWindow
+          ? { label: t.guideOpenProxyBtn, onClick: () => onOpenToolWindow("proxy") }
+          : undefined,
+      },
+      {
+        id: "tool-apk",
+        title: isZh ? "APK 检查器（分析 & 反编译）" : "APK Inspector (Analyze & Decompile)",
+        tag: "16 KB · JADX",
+        icon: <PackageSearch size={13} strokeWidth={1.6} className="guide-card-icon" aria-hidden="true" />,
+        keywords:
+          "apk aab analyzer decompile 16kb so elf jni origin arsc resources manifest permission dex 64k diff jadx r8 mapping keep 反编译 包体分析 对齐 归因 权限 对比 重复文件",
+        body: isZh ? (
+          <ul className="guide-list">
+            <li>
+              <strong>包体分析（纯 Rust）</strong>：体积占比、虚拟化文件树、Native <code className="guide-code">.so</code> <strong>16 KB 对齐检查</strong>与依赖/调用类归因、<code className="guide-code">resources.arsc</code> 浏览器、精简 Manifest 核心清单、DEX 64K、重复文件与双 APK 对比。
+            </li>
+            <li>
+              <strong>代码反编译</strong>：DEX 符号检索、四态 R8 <code className="guide-code">mapping.txt</code> 诊断与 <code className="guide-code">-keep</code> 建议，按需触发整包 <code className="guide-code">jadx</code> 反编译缓存与导出源码。
+            </li>
+          </ul>
+        ) : (
+          <ul className="guide-list">
+            <li>
+              <strong>Analyzer (Pure Rust)</strong>: size breakdown, virtual tree, Native <code className="guide-code">.so</code> <strong>16 KB alignment</strong> + origin/caller attribution, <code className="guide-code">resources.arsc</code> explorer, core Manifest lists, DEX 64K, duplicates &amp; dual-APK diff.
+            </li>
+            <li>
+              <strong>Code Decompile</strong>: DEX symbol search, 4-state R8 <code className="guide-code">mapping.txt</code> diagnosis &amp; <code className="guide-code">-keep</code> suggestions, on-demand <code className="guide-code">jadx</code> cache &amp; export.
+            </li>
+          </ul>
+        ),
+        action: onOpenToolWindow
+          ? { label: t.guideOpenApkBtn, onClick: () => onOpenToolWindow("apk") }
+          : undefined,
+      },
+      {
+        id: "tool-storage",
+        title: isZh ? "应用存储检查器" : "App Storage Inspector",
+        tag: "SQLite · KV",
+        icon: <Database size={13} strokeWidth={1.6} className="guide-card-icon" aria-hidden="true" />,
+        keywords: "storage sqlite wal sql xml sharedprefs datastore preferences_pb csv json 存储 数据库 只读 偏好设置",
+        body: isZh ? (
+          <ul className="guide-list">
+            <li>顶栏<strong>数据库图标</strong>，或拖入 <code className="guide-code">.db</code> / <code className="guide-code">.sqlite</code> / <code className="guide-code">.xml</code> / <code className="guide-code">.preferences_pb</code> 打开。</li>
+            <li>SQLite 只读快照（重放 <code className="guide-code">-wal</code>、SQL <code className="guide-code">Cmd/Ctrl+Enter</code>、12s 超时、CSV/JSON 导出）；KV 强停三方合并安全写回。</li>
+          </ul>
+        ) : (
+          <ul className="guide-list">
+            <li>Click the <strong>database icon</strong>, or drop <code className="guide-code">.db</code> / <code className="guide-code">.sqlite</code> / <code className="guide-code">.xml</code> / <code className="guide-code">.preferences_pb</code>.</li>
+            <li>Read-only SQLite (<code className="guide-code">-wal</code> replay, SQL <code className="guide-code">Cmd/Ctrl+Enter</code>, 12s timeout, CSV/JSON); force-stop 3-way-merge KV editing.</li>
+          </ul>
+        ),
+        action: onOpenToolWindow
+          ? { label: t.guideOpenStorageBtn, onClick: () => onOpenToolWindow("storage") }
+          : undefined,
+      },
+      {
+        id: "tool-adb",
+        title: isZh ? "ADB 工具箱 & 设备文件浏览器" : "ADB Tools & Device Explorer",
+        tag: "ADB · Explorer",
+        icon: <Wrench size={13} strokeWidth={1.6} className="guide-card-icon" aria-hidden="true" />,
+        keywords: "adb explorer run-as rename f2 path apk install toggle proxy deeplink reverse bugreport 文件 沙盒 重命名 安装 调试开关 代理 故障报告",
+        body: isZh ? (
+          <ul className="guide-list">
+            <li><strong>文件浏览器</strong>（右侧停靠）：虚拟化树、<code className="guide-code">Cmd/Ctrl+L</code> 跳转、<code className="guide-code">F2</code> 重命名、多用户 <code className="guide-code">run-as</code>、直开 <code className="guide-code">.log</code>/<code className="guide-code">.xlog</code>。</li>
+            <li><strong>ADB 工具箱</strong>：应用管理、拖入安装 <code className="guide-code">.apk</code>（支持 <code className="guide-code">-t</code>）、设备调试、HTTP 代理同步、DeepLink、端口转发及 <strong>Bugreport</strong>。</li>
+          </ul>
+        ) : (
+          <ul className="guide-list">
+            <li><strong>Device Explorer</strong> (docked): virtualized tree, <code className="guide-code">Cmd/Ctrl+L</code> jump, <code className="guide-code">F2</code> rename, multi-user <code className="guide-code">run-as</code>, direct <code className="guide-code">.log</code>/<code className="guide-code">.xlog</code> open.</li>
+            <li><strong>ADB Tools</strong>: App Manager, drop <code className="guide-code">.apk</code> install (<code className="guide-code">-t</code>), Device Debug, HTTP Proxy sync, DeepLinks, <code className="guide-code">adb reverse</code> &amp; <strong>Bugreport</strong>.</li>
+          </ul>
+        ),
+        action: onOpenToolWindow
+          ? { label: t.guideOpenAdbToolsBtn, onClick: () => onOpenToolWindow("adb") }
+          : undefined,
+      },
+      {
+        id: "tool-xlog",
+        title: isZh ? "Mars Xlog 流式解密" : "Mars Xlog Decryptor",
+        tag: "ECDH · TEA",
+        icon: <KeyRound size={13} strokeWidth={1.6} className="guide-card-icon" aria-hidden="true" />,
+        keywords: "xlog mars decrypt ecdh tea zlib zstd crash tail vault key 解密 私钥 批量 崩溃尾块",
+        body: isZh ? (
+          <ul className="guide-list">
+            <li>纯 Rust 原生实现 <code className="guide-code">secp256k1</code> ECDH + 16 轮 TEA 与 <code className="guide-code">zlib</code>/<code className="guide-code">zstd</code> 流式解密，支持崩溃尾块挽救与批量目录模式。</li>
+            <li>私钥档案加密保存于本机私有目录；点击顶栏<strong>钥匙图标</strong>或直接拖入 <code className="guide-code">.xlog</code> 即可解密查看。</li>
+          </ul>
+        ) : (
+          <ul className="guide-list">
+            <li>Pure-Rust <code className="guide-code">secp256k1</code> ECDH + 16-round TEA &amp; <code className="guide-code">zlib</code>/<code className="guide-code">zstd</code> streaming decryptor with crash-tail recovery and batch folder mode.</li>
+            <li>Key profiles stay encrypted locally; click the <strong>Key icon</strong> or drop <code className="guide-code">.xlog</code> files to decrypt and inspect.</li>
+          </ul>
+        ),
+        action: onOpenToolWindow
+          ? { label: t.guideOpenXlogBtn, onClick: () => onOpenToolWindow("xlog") }
+          : undefined,
+      },
+    ],
+    [isZh, onOpenToolWindow, t]
+  );
+
+  // 第 5 节 scrcpy 命令（当前平台置顶高亮，其他平台默认折叠）
   const scrcpyAllCmds = useMemo(
     () => [
       { id: "mac", match: IS_MAC, osLabel: "macOS (Homebrew)", command: "brew install scrcpy" },
@@ -616,7 +724,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
   const scrcpyOtherMatches = otherScrcpyCmds.filter((c) => matchesQuery(`${c.osLabel} ${c.command}`));
   const showScrcpySection = !q || scrcpyPrimaryMatches || scrcpyOtherMatches.length > 0;
 
-  // 第 5 节快捷键
+  // 第 6 节快捷键
   const isMacView = shortcutOs === "mac";
   const coreShortcuts: CoreShortcutItem[] = useMemo(
     () => [
@@ -670,6 +778,18 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         macKeys: ["Esc"],
         winKeys: ["Esc"],
       },
+      {
+        id: "closeToolWindow",
+        desc: isZh ? "关闭当前独立工具窗口" : "Close active tool window",
+        macKeys: ["⌘", "W"],
+        winKeys: ["Ctrl", "W"],
+      },
+      {
+        id: "inPanelSearch",
+        desc: isZh ? "在指南 / JSON / APK 检查器内搜索" : "Search inside Guide / JSON / APK Inspector",
+        macKeys: ["⌘", "F"],
+        winKeys: ["Ctrl", "F"],
+      },
     ],
     [isZh]
   );
@@ -683,6 +803,12 @@ export const GuideModal: React.FC<GuideModalProps> = ({
   const visibleFeatureCards = featureCards.filter(
     (c) => matchesQuery(c.title) || matchesQuery(c.keywords)
   );
+  const visibleToolCards = toolSuiteCards.filter(
+    (c) =>
+      matchesQuery(c.title) ||
+      matchesQuery(c.keywords) ||
+      (c.tag ? matchesQuery(c.tag) : false)
+  );
   const visibleCoreShortcuts = coreShortcuts.filter(
     (s) =>
       matchesQuery(s.desc) ||
@@ -695,10 +821,19 @@ export const GuideModal: React.FC<GuideModalProps> = ({
       matchesQuery(s.macKeys.join(" ")) ||
       matchesQuery(s.winKeys.join(" "))
   );
+  const totalMatches =
+    visibleConnectCards.length +
+    visibleSyntaxRows.length +
+    visibleFeatureCards.length +
+    visibleToolCards.length +
+    (q && showScrcpySection ? 1 : 0) +
+    visibleCoreShortcuts.length +
+    visibleBuiltInShortcuts.length;
   const hasAnyResults =
     visibleConnectCards.length > 0 ||
     visibleSyntaxRows.length > 0 ||
     visibleFeatureCards.length > 0 ||
+    visibleToolCards.length > 0 ||
     showScrcpySection ||
     visibleCoreShortcuts.length > 0 ||
     visibleBuiltInShortcuts.length > 0;
@@ -754,12 +889,17 @@ export const GuideModal: React.FC<GuideModalProps> = ({
             <input
               ref={searchInputRef}
               type="text"
-              className="guide-search-input"
+              className={`guide-search-input ${searchQuery ? "has-query" : ""}`}
               placeholder={t.guideSearchPlaceholder}
               aria-label={t.guideSearchPlaceholder}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
+            {q && (
+              <span className="guide-search-count mono" aria-live="polite">
+                {t.guideSearchCount(totalMatches)}
+              </span>
+            )}
             {searchQuery && (
               <button
                 type="button"
@@ -789,8 +929,8 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                 <span className="guide-qs-num">1</span>
                 <span>
                   {isZh
-                    ? "连接设备，或拖入 .logcat / .xlog / .db"
-                    : "Connect a device or drop .logcat / .xlog / .db"}
+                    ? "连接设备，或拖入 .logcat / .xlog / .apk / .aab / .db"
+                    : "Connect a device or drop .logcat / .xlog / .apk / .aab / .db"}
                 </span>
               </div>
               <div className="guide-qs-step">
@@ -805,8 +945,8 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                 <span className="guide-qs-num">3</span>
                 <span>
                   {isZh
-                    ? "右键日志行折叠、Retrace 或跳转源码"
-                    : "Right-click rows to fold, Retrace, or open source"}
+                    ? "右键行折叠/Retrace，或打开网络抓包与 APK 检查器"
+                    : "Right-click rows, or open Network Proxy & APK Inspector"}
                 </span>
               </div>
             </div>
@@ -893,7 +1033,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
             </section>
           )}
 
-          {/* 3. 核心功能与高效交互 */}
+          {/* 3. 日志与分析 */}
           {visibleFeatureCards.length > 0 && (
             <section
               ref={(el) => {
@@ -902,7 +1042,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
               className="guide-section"
             >
               <div className="guide-heading">
-                {isZh ? "3. 核心功能与高效交互" : "3. Core Features & Interactions"}
+                {isZh ? "3. 日志与分析" : "3. Logcat & Analysis"}
               </div>
               <div className="guide-card-grid">
                 {visibleFeatureCards.map((card) => (
@@ -918,7 +1058,58 @@ export const GuideModal: React.FC<GuideModalProps> = ({
             </section>
           )}
 
-          {/* 4. scrcpy 实时投屏（独立章节，与吸顶目录 1:1 对应） */}
+          {/* 4. 独立工具窗口套件 */}
+          {visibleToolCards.length > 0 && (
+            <section
+              ref={(el) => {
+                sectionRefs.current.tools = el;
+              }}
+              className="guide-section"
+            >
+              <div className="guide-heading">
+                {isZh ? "4. 独立工具窗口套件" : "4. Standalone Tool Suite"}
+              </div>
+              <div className="guide-card-grid">
+                {visibleToolCards.map((card) => (
+                  <div key={card.id} className="guide-card">
+                    <div className="guide-card-title">
+                      {card.icon}
+                      <span>{card.title}</span>
+                      {card.tag && <span className="guide-card-tag mono">{card.tag}</span>}
+                    </div>
+                    {card.body}
+                    {card.action && (
+                      <button
+                        type="button"
+                        className="guide-card-action"
+                        onClick={card.action.onClick}
+                      >
+                        <span>{card.action.label}</span>
+                        <ArrowRight size={11} strokeWidth={1.8} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <div className="guide-callout">
+                {isZh ? (
+                  <>
+                    <strong>抓包提示：</strong>Android 7+ 应用默认不信任用户 CA；调试包可复制弹窗内{" "}
+                    <code className="guide-code">network_security_config.xml</code>，Root / 模拟器可直接一键安装为系统 CA。停止抓包或退出应用会自动清理设备代理，避免断网；任意独立窗口按{" "}
+                    <code className="guide-code">Cmd/Ctrl+W</code> 仅关闭当前工具窗口。
+                  </>
+                ) : (
+                  <>
+                    <strong>Capture Tip:</strong> Android 7+ apps ignore user CAs by default—use the copyable{" "}
+                    <code className="guide-code">network_security_config.xml</code> for debug builds, or 1-click System CA overlay on Root/Emulators. Device proxy auto-restores on stop or exit; press{" "}
+                    <code className="guide-code">Cmd/Ctrl+W</code> inside any tool window to close only that window.
+                  </>
+                )}
+              </div>
+            </section>
+          )}
+
+          {/* 5. scrcpy 实时投屏（独立章节，与吸顶目录 1:1 对应） */}
           {showScrcpySection && (
             <section
               ref={(el) => {
@@ -928,7 +1119,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
             >
               <div className="guide-heading">
                 <MonitorSmartphone size={14} strokeWidth={1.6} aria-hidden="true" />
-                <span>{isZh ? "4. scrcpy 实时投屏" : "4. scrcpy Screen Mirror"}</span>
+                <span>{isZh ? "5. scrcpy 实时投屏" : "5. scrcpy Screen Mirror"}</span>
                 <span className="guide-badge">
                   {isZh ? "自动探测 · 不随包捆绑" : "Auto-detected · Not bundled"}
                 </span>
@@ -999,7 +1190,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
             </section>
           )}
 
-          {/* 5. 常用快捷键（动态 Keymap + 内置固定键） */}
+          {/* 6. 常用快捷键（动态 Keymap + 内置固定键） */}
           {(visibleCoreShortcuts.length > 0 || visibleBuiltInShortcuts.length > 0) && (
             <section
               ref={(el) => {
@@ -1009,7 +1200,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
             >
               <div className="guide-shortcut-header">
                 <div className="guide-heading guide-heading-bare">
-                  {isZh ? "5. 常用快捷键" : "5. Keyboard Shortcuts"}
+                  {isZh ? "6. 常用快捷键" : "6. Keyboard Shortcuts"}
                 </div>
                 <div className="guide-shortcut-controls">
                   <div

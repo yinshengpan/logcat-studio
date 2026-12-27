@@ -24,4 +24,8 @@ export const STORAGE_KEYS = {
   XLOG_PROFILES: "logcat_studio_xlog_profiles_v1",
   /** Xlog 解密窗口上次选中的 Profile ID */
   XLOG_LAST_APP: "logcat_studio_xlog_last_app_v1",
+  /** 网络抓包窗口轻量偏好（端口、USB/LAN 模式与上游代理） */
+  PROXY_PREFS: "logcat_studio_proxy_prefs_v1",
+  /** 网络抓包主动调试规则（Map Local/Remote、断点规则与弱网限速） */
+  PROXY_DEBUG_RULES: "logcat_studio_proxy_debug_rules_v1",
 } as const;

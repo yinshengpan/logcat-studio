@@ -23,11 +23,13 @@ import {
   onAdbToolsFilterPackage,
   onBugreportProgress,
   onMappingStatusChanged,
+  onProxyJumpLogcat,
   onTrayOpenSettings,
   onXlogOpenDecodedFile,
   openAdbToolsWindow,
   openApkInspectorWindow,
   openExternalUrl,
+  openNetworkProxyWindow,
   openStorageWindow,
   openXlogWindow,
   scanXlogTarget,
@@ -49,7 +51,7 @@ import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { BookOpen, CircleArrowUp, Database, FolderTree, KeyRound, Languages, Link2, Moon, PackageSearch, Plus, Settings, Sun, Wrench, X } from "lucide-react";
+import { BookOpen, CircleArrowUp, Database, FolderTree, KeyRound, Languages, Link2, Moon, PackageSearch, Plus, Radio, Settings, Sun, Wrench, X } from "lucide-react";
 import {
   type BugreportProgressEvent,
   type DeviceInfo,
@@ -74,9 +76,10 @@ import {
 import { formatShortcutForTooltip, resolveKeymap, withShortcutTooltip } from "./utils/keymap";
 import { extractSinglePackageFromQuery } from "./utils/querySyntax";
 import type { SettingsSectionId } from "./components/modals/SettingsModal";
+import type { GuideToolWindowId } from "./components/modals/GuideModal";
 import { checkForUpdate, GITHUB_REPO_URL, type UpdateCheckResult } from "./utils/updateCheck";
 import { IS_MAC } from "./utils/platform";
-import { applyQuickLevelQuery, setPackageFilterQuery } from "./utils/querySyntax";
+import { applyQuickLevelQuery, setPackageFilterQuery, setTimeBoundsQuery } from "./utils/querySyntax";
 import {
   collectPaneIds,
   makeLocalId as makeId,
@@ -224,6 +227,8 @@ export function App() {
   activePaneIdRef.current = activePane?.id;
   const activePaneSerialRef = useRef<string | undefined>(activePane?.deviceSerial);
   activePaneSerialRef.current = activePane?.deviceSerial;
+  const panesRef = useRef(panes);
+  panesRef.current = panes;
   const modifyViewsPaneIdRef = useRef<string | null>(modifyViewsPaneId);
   modifyViewsPaneIdRef.current = modifyViewsPaneId;
   const resolvedLang = resolveLanguage(settings.language);
@@ -649,6 +654,42 @@ export function App() {
     };
   }, [setPanes]);
 
+  // 监听独立「网络抓包」窗口回传的时间段跳转 Logcat 指令
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    onProxyJumpLogcat((ev) => {
+      if (disposed || !ev.fromTime || !ev.toTime) return;
+      const curPanes = panesRef.current;
+      const matchedPid = ev.serial
+        ? Object.keys(curPanes).find((id) => curPanes[id]?.deviceSerial === ev.serial)
+        : undefined;
+      const pid = matchedPid ?? activePaneIdRef.current;
+      if (!pid) return;
+      setPanes((prev) => {
+        const cur = prev[pid];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [pid]: {
+            ...cur,
+            query: setTimeBoundsQuery(cur.query, { from: ev.fromTime, to: ev.toTime }),
+          },
+        };
+      });
+      showAppToastRef.current(tRef.current.proxyJumpLogcatToast(ev.fromTime, ev.toTime), 3200);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, [setPanes]);
+
   const hasRunningBugreport = useMemo(
     () => Object.values(bugreportJobs).some((j) => j.status === "running"),
     [bugreportJobs]
@@ -946,6 +987,36 @@ export function App() {
     setShowGuideModal(false);
     setShowAliasesModal(true);
   }, []);
+  const handleOpenToolWindowFromGuide = useCallback(
+    (tool: GuideToolWindowId) => {
+      setShowGuideModal(false);
+      const pid = activePaneIdRef.current;
+      const pane = pid ? panesRef.current[pid] : undefined;
+      const s = pane?.deviceSerial;
+      const liveSerial = s && !s.startsWith("offline://") ? s : undefined;
+      const detectedPkg =
+        liveSerial && pane
+          ? extractSinglePackageFromQuery(pane.query, aliases)
+          : null;
+      const launchWithPkg = liveSerial
+        ? { serial: liveSerial, ...(detectedPkg ? { packageName: detectedPkg } : {}) }
+        : undefined;
+      const task =
+        tool === "proxy"
+          ? openNetworkProxyWindow(launchWithPkg)
+          : tool === "apk"
+            ? openApkInspectorWindow(launchWithPkg)
+            : tool === "storage"
+              ? openStorageWindow(launchWithPkg)
+              : tool === "adb"
+                ? openAdbToolsWindow(liveSerial ? { serial: liveSerial } : undefined)
+                : openXlogWindow();
+      task.catch((e) => {
+        showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+      });
+    },
+    [aliases, showAppToast]
+  );
   const handleApplyQueryFromGuide = useCallback(
     (expr: string) => {
       const pid = activePaneIdRef.current;
@@ -1015,6 +1086,7 @@ export function App() {
           const droppedPaths = ev.payload.paths;
           const xlogPaths: string[] = [];
           const apkPaths: string[] = [];
+          const aabPaths: string[] = [];
           const storagePaths: string[] = [];
           const logcatPaths: string[] = [];
           const unknownPaths: string[] = [];
@@ -1023,6 +1095,8 @@ export function App() {
               xlogPaths.push(p);
             } else if (/\.apk$/i.test(p)) {
               apkPaths.push(p);
+            } else if (/\.aab$/i.test(p)) {
+              aabPaths.push(p);
             } else if (/\.(db|sqlite|sqlite3|db3|xml|preferences_pb|pb)$/i.test(p)) {
               storagePaths.push(p);
             } else if (/\.(logcat|json|txt|log)$/i.test(p)) {
@@ -1030,6 +1104,11 @@ export function App() {
             } else {
               unknownPaths.push(p);
             }
+          }
+          if (aabPaths.length > 0) {
+            openApkInspectorWindow({ apkPath: aabPaths[0] }).catch((e) => {
+              showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+            });
           }
           if (storagePaths.length > 0) {
             const first = storagePaths[0];
@@ -1625,6 +1704,30 @@ export function App() {
             <PackageSearch size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
 
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.proxyBtnTitle}
+            aria-label={t.proxyBtnTitle}
+            onClick={() => {
+              const s = activePane?.deviceSerial;
+              const liveSerial = s && !s.startsWith("offline://") ? s : undefined;
+              const detectedPkg =
+                liveSerial && activePane
+                  ? extractSinglePackageFromQuery(activePane.query, aliases)
+                  : null;
+              openNetworkProxyWindow(
+                liveSerial
+                  ? { serial: liveSerial, ...(detectedPkg ? { packageName: detectedPkg } : {}) }
+                  : undefined
+              ).catch((e) => {
+                showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+              });
+            }}
+          >
+            <Radio size={14} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+
           <div className="tabbar-sep" aria-hidden="true" />
 
           <button
@@ -1944,6 +2047,7 @@ export function App() {
         onOpenSettingsFromGuide={handleOpenSettingsFromGuide}
         onOpenAliasesFromGuide={handleOpenAliasesFromGuide}
         onApplyQueryFromGuide={handleApplyQueryFromGuide}
+        onOpenToolWindowFromGuide={handleOpenToolWindowFromGuide}
         onCloseGuide={handleCloseGuide}
         onClearUpdateInfo={handleClearUpdateInfo}
         showAppToast={showAppToast}
