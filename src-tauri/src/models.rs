@@ -915,3 +915,633 @@ pub struct ApkWorkspaceDecompileStatus {
     /// 失败时的错误摘要
     pub error: Option<String>,
 }
+
+/// 压缩包（APK / AAB）内单个条目的元信息记录。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkArchiveEntry {
+    /// ZIP 内相对路径
+    pub path: String,
+    /// 归类：`dex` | `native` | `res` | `assets` | `arsc` | `meta` | `other`
+    pub category: String,
+    /// 未压缩原始字节大小
+    pub raw_size: u64,
+    /// 压缩后字节大小
+    pub compressed_size: u64,
+    /// ZIP 压缩算法（`0` = STORED，`8` = DEFLATE）
+    pub compression_method: u16,
+    /// ZIP CRC-32 校验值
+    pub crc32: u32,
+    /// 条目数据区在包内的起始字节偏移（未读取 Local Header 时为 `0`）
+    pub data_offset: u64,
+}
+
+/// 包体体积分类统计。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkCategoryStat {
+    /// 归类标识：`dex` | `native` | `res` | `assets` | `arsc` | `meta` | `other`
+    pub category: String,
+    /// 原始总大小（字节）
+    pub raw_size: u64,
+    /// 压缩后总大小（字节）
+    pub compressed_size: u64,
+    /// 文件数量
+    pub file_count: usize,
+}
+
+/// `AndroidManifest.xml` 中 `<queries>` 的单条可见性声明。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkManifestQueryItem {
+    /// 类型：`package` | `intent` | `provider`
+    pub kind: String,
+    /// 主值（包名、authorities 或 intent action 摘要）
+    pub value: String,
+    /// 补充明细（仅 `intent` 包含 category/scheme/host/mimeType 时填写）
+    pub detail: Option<String>,
+}
+
+/// `AndroidManifest.xml` 中的 `<meta-data>` 键值对条目。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkManifestMetaData {
+    /// 所属作用域（如 `application` 或 `activity: .MainActivity`）
+    pub scope: String,
+    /// `android:name`
+    pub name: String,
+    /// 解码后的 `android:value` 或 `android:resource`
+    pub value: String,
+}
+
+/// `AndroidManifest.xml` 中的 `<uses-feature>` 声明。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkManifestFeature {
+    /// 特性名称或 OpenGL ES 版本描述
+    pub name: String,
+    /// `android:required`（未声明时为 `None`，Android 默认为 `true`）
+    pub required: Option<bool>,
+}
+
+/// `AndroidManifest.xml` 中的 `<uses-library>` / `<uses-native-library>` 声明。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkManifestLibrary {
+    /// 库名称
+    pub name: String,
+    /// `android:required`
+    pub required: Option<bool>,
+    /// 是否为 `<uses-native-library>`
+    pub native: bool,
+}
+
+/// 解析自二进制 `AndroidManifest.xml` 的关键清单摘要与核心声明列表。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkManifestSummary {
+    /// 应用包名（`manifest@package`）
+    pub package_name: Option<String>,
+    /// 版本号（`android:versionCode`）
+    pub version_code: Option<String>,
+    /// 版本名（`android:versionName`）
+    pub version_name: Option<String>,
+    /// `minSdkVersion`
+    pub min_sdk: Option<u32>,
+    /// `targetSdkVersion`
+    pub target_sdk: Option<u32>,
+    /// `compileSdkVersion`
+    pub compile_sdk: Option<u32>,
+    /// `android:debuggable`
+    pub debuggable: Option<bool>,
+    /// `android:extractNativeLibs`（影响未压缩 `.so` 的 16 KB ZIP 对齐要求）
+    pub extract_native_libs: Option<bool>,
+    /// 应用显示名（优先通过 `resources.arsc` 解码）
+    pub application_label: Option<String>,
+    /// 去重后的 `uses-permission` 权限列表
+    pub permissions: Vec<String>,
+    /// `<queries>` 包可见性声明列表
+    pub queries: Vec<ApkManifestQueryItem>,
+    /// `<meta-data>` 元数据键值对列表
+    pub meta_data: Vec<ApkManifestMetaData>,
+    /// `<uses-feature>` 特性声明列表
+    pub uses_features: Vec<ApkManifestFeature>,
+    /// `<uses-library>` / `<uses-native-library>` 声明列表
+    pub uses_libraries: Vec<ApkManifestLibrary>,
+    /// `<activity>` 与 `<activity-alias>` 数量
+    pub activity_count: usize,
+    /// `<service>` 数量
+    pub service_count: usize,
+    /// `<receiver>` 数量
+    pub receiver_count: usize,
+    /// `<provider>` 数量（排除 `<queries>` 内声明的 provider）
+    pub provider_count: usize,
+}
+
+/// APK 签名方案检测结果（v1 / v2 / v3 / v3.1）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkSigningInfo {
+    /// 是否包含 JAR v1 签名（`META-INF/*.SF` + 证书文件）
+    pub v1: bool,
+    /// 是否包含 APK Signature Scheme v2 块（`0x7109871a`）
+    pub v2: bool,
+    /// 是否包含 APK Signature Scheme v3 块（`0xf05368c0`）
+    pub v3: bool,
+    /// 是否包含 APK Signature Scheme v3.1 块（`0x1b93ad61`）
+    pub v31: bool,
+    /// 检测到的 v1 证书文件列表
+    pub cert_files: Vec<String>,
+}
+
+/// ELF `PT_LOAD` 段对齐信息。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkElfLoadSegment {
+    /// 段文件偏移 `p_offset`
+    pub offset: u64,
+    /// 段虚拟地址 `p_vaddr`
+    pub vaddr: u64,
+    /// 段文件大小 `p_filesz`
+    pub filesz: u64,
+    /// 段内存大小 `p_memsz`
+    pub memsz: u64,
+    /// 段对齐值 `p_align`
+    pub align: u64,
+    /// 段权限标志 `p_flags`
+    pub flags: u32,
+    /// 是否满足 16 KB 页对齐（`p_align >= 16384 && p_offset % 16384 == p_vaddr % 16384`）
+    pub aligned_16k: bool,
+}
+
+/// 单个 Native `.so` 库的体积、ZIP 偏移与 ELF 16 KB 页对齐检查结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkNativeLibInfo {
+    /// 包内完整路径（如 `lib/arm64-v8a/libfoo.so`）
+    pub path: String,
+    /// 库文件名（如 `libfoo.so`）
+    pub lib_name: String,
+    /// ABI 架构目录名（如 `arm64-v8a` / `armeabi-v7a` / `x86_64`）
+    pub abi: String,
+    /// 是否属于 64 位 ABI（Google Play 16 KB 强制要求针对 64 位库）
+    pub is_64bit: bool,
+    /// 未压缩大小（字节）
+    pub raw_size: u64,
+    /// 压缩后大小（字节）
+    pub compressed_size: u64,
+    /// 是否为 `STORED`（未压缩直映）
+    pub is_stored: bool,
+    /// ZIP 数据区在 APK 文件内的精确起始字节偏移
+    pub zip_data_offset: u64,
+    /// `zip_data_offset % 16384 == 0`
+    pub zip_aligned_16k: bool,
+    /// `zip_data_offset % 4096 == 0`
+    pub zip_aligned_4k: bool,
+    /// ELF 头是否解析成功
+    pub elf_valid: bool,
+    /// ELF 位数：`0`（无效）、`32` 或 `64`
+    pub elf_class: u8,
+    /// 所有 `PT_LOAD` 段中的最小 `p_align`
+    pub min_load_align: u64,
+    /// 所有 `PT_LOAD` 段是否均满足 16 KB 对齐
+    pub elf_aligned_16k: bool,
+    /// 解析出的 `PT_LOAD` 段列表
+    pub load_segments: Vec<ApkElfLoadSegment>,
+    /// 调试符号裁剪状态：`stripped` | `has_debug` | `unknown`
+    pub strip_status: String,
+    /// 综合结论：`compatible` | `incompatible` | `zip_unaligned` | `not_applicable_32bit` | `invalid_elf`
+    pub status: String,
+    /// 可读诊断说明
+    pub detail: String,
+}
+
+/// Native `.so` 疑似来源依赖提示。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkNativeDepHint {
+    /// 展示名称（SDK 名、Artifact 名或包名前缀）
+    pub name: String,
+    /// 可选 Maven 坐标（如 `com.tencent:mmkv`）
+    pub coordinate: Option<String>,
+    /// 推断依据：`known_lib` | `meta_inf` | `jni_package` | `caller_package`
+    pub source: String,
+}
+
+/// DEX 中定位到的 `loadLibrary` / `System.load` 调用点。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkNativeLoaderCall {
+    /// DEX 内实际类名（混淆后）
+    pub class_name: String,
+    /// 若已加载 `mapping.txt` 且存在映射，则为还原后原类名
+    pub original_class_name: Option<String>,
+    /// 发起加载的方法名（如 `<clinit>` / `load`）
+    pub method_name: String,
+    /// 加载 API 简称（如 `System.loadLibrary` / `ReLinker.loadLibrary`）
+    pub load_api: String,
+    /// 所在 DEX 文件名
+    pub dex_name: String,
+}
+
+/// ELF `.dynsym` 中导出的 JNI 类及其方法清单。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkNativeJniClass {
+    /// 解码自 `Java_*` 符号的类名
+    pub class_name: String,
+    /// 若已加载 `mapping.txt` 且存在映射，则为还原后原类名
+    pub original_class_name: Option<String>,
+    /// 该类对应的导出 JNI 方法名列表
+    pub methods: Vec<String>,
+    /// 当前 APK 的 DEX 索引中是否包含该类
+    pub in_dex: bool,
+}
+
+/// `.so` 的 `DT_NEEDED` 或反向依赖（`required_by`）条目。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkNativeLibDep {
+    /// 共享库文件名（如 `libc++_shared.so` / `liblog.so`）
+    pub lib_name: String,
+    /// 若存在于同 ABI 目录下，则为完整归档路径（支持点击跳转）
+    pub in_apk_path: Option<String>,
+    /// 是否属于 Android NDK 系统自带库
+    pub is_system: bool,
+}
+
+/// 单个 `.so` 库的完整来源依赖与调用归因报告。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkNativeOriginReport {
+    /// `.so` 在归档内的完整路径
+    pub path: String,
+    /// 库文件名
+    pub lib_name: String,
+    /// 所属 ABI 目录名
+    pub abi: String,
+    /// ELF `DT_SONAME`（若有）
+    pub soname: Option<String>,
+    /// 是否导出了 `JNI_OnLoad`（动态注册 JNI）
+    pub has_jni_onload: bool,
+    /// 疑似所属依赖 / SDK 提示
+    pub dependency_hints: Vec<ApkNativeDepHint>,
+    /// DEX `loadLibrary` / `load` 调用点
+    pub loader_calls: Vec<ApkNativeLoaderCall>,
+    /// ELF 导出的 `Java_*` JNI 类与方法
+    pub jni_classes: Vec<ApkNativeJniClass>,
+    /// 正向依赖库（`DT_NEEDED`）
+    pub needed_libs: Vec<ApkNativeLibDep>,
+    /// 同 ABI 下反向依赖此库的 `.so`
+    pub required_by: Vec<ApkNativeLibDep>,
+    /// 是否因体积或符号数上限被截断
+    pub elf_symbols_truncated: bool,
+}
+
+/// 按 ABI 汇总的 Native 库体积与 16 KB 适配情况。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkAbiStat {
+    /// ABI 名称
+    pub abi: String,
+    /// 是否为 64 位 ABI
+    pub is_64bit: bool,
+    /// 该 ABI 下 `.so` 文件数
+    pub lib_count: usize,
+    /// 原始总大小（字节）
+    pub raw_size: u64,
+    /// 压缩后总大小（字节）
+    pub compressed_size: u64,
+    /// 未满足 16 KB 对齐要求的 64 位库数量
+    pub unaligned_count: usize,
+}
+
+/// APK 16 KB 页大小适配总览。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Apk16kSummary {
+    /// 64 位 `.so` 总数
+    pub total_64bit_libs: usize,
+    /// 满足 ELF + ZIP 16 KB 对齐的 64 位库数量
+    pub compatible_libs: usize,
+    /// ELF `PT_LOAD` 未对齐 16 KB 的 64 位库数量
+    pub elf_incompatible_libs: usize,
+    /// ELF 合格但 ZIP 数据偏移未对齐 16 KB 的 64 位库数量
+    pub zip_unaligned_libs: usize,
+    /// 是否包含 64 位 Native 库
+    pub has_64bit_libs: bool,
+    /// 清单中的 `android:extractNativeLibs` 值
+    pub extract_native_libs: Option<bool>,
+    /// 总体状态：`compatible` | `incompatible` | `warning` | `no_native`
+    pub overall_status: String,
+}
+
+/// 基于 ZIP CRC-32 与原始大小检测出的重复文件分组。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkDuplicateGroup {
+    /// CRC-32 校验值
+    pub crc32: u32,
+    /// 单份文件原始字节大小
+    pub raw_size: u64,
+    /// 冗余浪费的原始总大小（`raw_size * (count - 1)`）
+    pub wasted_raw_bytes: u64,
+    /// 冗余浪费的压缩后总大小
+    pub wasted_compressed_bytes: u64,
+    /// 内容相同的包内路径列表
+    pub paths: Vec<String>,
+}
+
+/// 单个 `classes*.dex` 文件的 64K 引用上限与体积统计。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkDexFileStat {
+    /// DEX 文件名（如 `classes.dex`）
+    pub dex_name: String,
+    /// 未压缩大小（字节）
+    pub raw_size: u64,
+    /// 压缩后大小（字节）
+    pub compressed_size: u64,
+    /// 字符串引用表大小
+    pub string_ids: u32,
+    /// 类型引用表大小
+    pub type_ids: u32,
+    /// 方法原型表大小
+    pub proto_ids: u32,
+    /// 字段引用表大小（64K 上限约束）
+    pub field_ids: u32,
+    /// 方法引用表大小（64K 上限约束）
+    pub method_ids: u32,
+    /// 类定义数量
+    pub class_defs: u32,
+    /// 自身定义的方法数
+    pub defined_methods: usize,
+    /// 自身定义的字段数
+    pub defined_fields: usize,
+}
+
+/// DEX 按包名前缀聚合的体积估算与方法数分布。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkDexPackageStat {
+    /// 2–3 段包名前缀（加载 `mapping.txt` 时使用还原后原包名）
+    pub prefix: String,
+    /// 类数量
+    pub class_count: usize,
+    /// 定义的方法数量
+    pub method_count: usize,
+    /// 定义的字段数量
+    pub field_count: usize,
+    /// 按类成员权重估算占用的 DEX 字节数
+    pub estimated_bytes: u64,
+}
+
+/// 完整的 APK / AAB / DEX 包体分析报告。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkAnalysisReport {
+    /// 关联会话 ID
+    pub session_id: String,
+    /// 来源展示标签
+    pub source_label: String,
+    /// 是否为 ZIP 归档（`.apk` / `.aab` 为 `true`，独立 `.dex` 为 `false`）
+    pub is_archive: bool,
+    /// 磁盘文件总大小（字节）
+    pub apk_file_size: u64,
+    /// 所有条目未压缩大小总和（字节）
+    pub total_raw_size: u64,
+    /// 估算下载体积（所有条目压缩大小总和，不含 ZIP 头与签名块开销）
+    pub estimated_download_size: u64,
+    /// 文件条目总数
+    pub file_count: usize,
+    /// 分类体积汇总
+    pub categories: Vec<ApkCategoryStat>,
+    /// 全量 ZIP 条目列表（供前端虚拟化树表与大文件榜使用）
+    pub entries: Vec<ApkArchiveEntry>,
+    /// 解析后的清单摘要（仅归档含 `AndroidManifest.xml` 时存在）
+    pub manifest: Option<ApkManifestSummary>,
+    /// 签名方案检测结果
+    pub signing: ApkSigningInfo,
+    /// 所有 Native `.so` 详细检查结果
+    pub native_libs: Vec<ApkNativeLibInfo>,
+    /// 按 ABI 汇总的体积与未对齐数
+    pub abi_stats: Vec<ApkAbiStat>,
+    /// 16 KB 页大小适配总览
+    pub page_16k: Apk16kSummary,
+    /// 重复文件分组（按浪费压缩体积降序）
+    pub duplicates: Vec<ApkDuplicateGroup>,
+    /// 重复文件浪费的原始字节总数
+    pub total_duplicate_wasted_raw: u64,
+    /// 重复文件浪费的压缩字节总数
+    pub total_duplicate_wasted_compressed: u64,
+    /// 各 DEX 文件 64K 统计
+    pub dex_files: Vec<ApkDexFileStat>,
+    /// 按包名前缀统计的 DEX 分布
+    pub dex_packages: Vec<ApkDexPackageStat>,
+}
+
+/// `resources.arsc` 中单个资源类型（如 `string`、`drawable`、`color`）的聚合摘要。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkArscTypeGroup {
+    /// 资源类型 ID（如 `0x01` ~ `0xFF`）
+    pub type_id: u8,
+    /// 资源类型名称（如 `string` / `drawable` / `color`）
+    pub type_name: String,
+    /// 逻辑资源槽位总数（取 `typeSpec` 与各配置块的最大 `entry_count`）
+    pub entry_count: usize,
+    /// 跨所有配置限定符的实际非空值条目总数
+    pub defined_values: usize,
+    /// 已出现的配置限定符列表（`"default"` 置顶）
+    pub configs: Vec<String>,
+}
+
+/// `resources.arsc` 中单个资源包（`ResTable_package`）的结构摘要。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkArscPackageSummary {
+    /// 包 ID（通常主包为 `0x7f`）
+    pub package_id: u32,
+    /// 资源包名（如 `com.example.app`）
+    pub package_name: String,
+    /// 逻辑资源总条目数
+    pub total_entries: usize,
+    /// 资源类型配置块总数
+    pub total_configs: usize,
+    /// 按常用优先级排序的资源类型列表
+    pub types: Vec<ApkArscTypeGroup>,
+}
+
+/// `resources.arsc` 顶层解析摘要。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkArscSummary {
+    /// 全局字符串池条目数量
+    pub global_string_count: usize,
+    /// 全局字符串池原始字节大小
+    pub global_string_pool_bytes: u64,
+    /// 全部资源包逻辑条目总数
+    pub total_entries: usize,
+    /// 全部资源包配置块总数
+    pub total_configs: usize,
+    /// 资源包列表
+    pub packages: Vec<ApkArscPackageSummary>,
+}
+
+/// `resources.arsc` 单条资源明细记录。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkArscEntryItem {
+    /// 十六进制资源 ID（如 `0x7f0e0001`）
+    pub res_id: String,
+    /// 资源键名（如 `app_name`）
+    pub name: String,
+    /// 配置限定符（如 `default` / `zh-rCN` / `night-xxhdpi`）
+    pub config: String,
+    /// 值类型：`string` | `color` | `dimen` | `ref` | `attr` | `bool` | `int` | `hex` | `float` | `fraction` | `bag` | `null` | `raw`
+    pub value_type: String,
+    /// 解码后的可读值字符串
+    pub value: String,
+}
+
+/// `resources.arsc` 按类型分页检索结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkArscEntriesPage {
+    /// 匹配过滤条件的总条目数
+    pub total_matched: usize,
+    /// 当前分页起始偏移
+    pub offset: usize,
+    /// 是否仍有后续条目
+    pub has_more: bool,
+    /// 当前页条目列表
+    pub items: Vec<ApkArscEntryItem>,
+}
+
+/// 包内单条文件的就地预览结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkEntryPreview {
+    /// 条目路径
+    pub path: String,
+    /// 预览类型：`image` | `xml` | `text` | `dex` | `native` | `arsc` | `binary`
+    pub kind: String,
+    /// 未压缩大小
+    pub raw_size: u64,
+    /// 压缩大小
+    pub compressed_size: u64,
+    /// ZIP 压缩方式
+    pub compression_method: u16,
+    /// CRC-32
+    pub crc32: u32,
+    /// MIME 类型（图片预览时返回）
+    pub mime: Option<String>,
+    /// Base64 Data URI（图片预览时返回）
+    pub data_uri: Option<String>,
+    /// 图片像素宽
+    pub image_width: Option<u32>,
+    /// 图片像素高
+    pub image_height: Option<u32>,
+    /// 解码后的 XML / 文本内容 / Hex Dump
+    pub text_content: Option<String>,
+    /// 本次预览实际读取/展示的字节数（便于准确区分头部 Hex 预览与超大文本截断）
+    pub previewed_bytes: u64,
+    /// 是否因体积极限被截断
+    pub truncated: bool,
+    /// 若为 `.dex`，附加头部 64K 统计
+    pub dex_stat: Option<ApkDexFileStat>,
+    /// 若为 `.so`，附加 16 KB 与 `PT_LOAD` 详情
+    pub native_info: Option<ApkNativeLibInfo>,
+    /// 若为 `resources.arsc`，附加结构化资源表摘要
+    pub arsc_summary: Option<ApkArscSummary>,
+}
+
+/// 双 APK 对比中的分类体积变化。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkCategoryDiff {
+    /// 分类标识
+    pub category: String,
+    /// 基线原始大小
+    pub old_raw_size: u64,
+    /// 当前原始大小
+    pub new_raw_size: u64,
+    /// 原始大小变化量（`new - old`）
+    pub raw_delta: i64,
+    /// 基线压缩大小
+    pub old_compressed_size: u64,
+    /// 当前压缩大小
+    pub new_compressed_size: u64,
+    /// 压缩大小变化量（`new - old`）
+    pub compressed_delta: i64,
+}
+
+/// 双 APK 对比中的单个文件差异条目。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkFileDiffEntry {
+    /// 条目路径
+    pub path: String,
+    /// 分类标识
+    pub category: String,
+    /// 变更状态：`added` | `removed` | `modified`
+    pub status: String,
+    /// 基线原始大小
+    pub old_raw_size: u64,
+    /// 当前原始大小
+    pub new_raw_size: u64,
+    /// 原始大小变化量（`new - old`）
+    pub raw_delta: i64,
+    /// 基线压缩大小
+    pub old_compressed_size: u64,
+    /// 当前压缩大小
+    pub new_compressed_size: u64,
+    /// 压缩大小变化量（`new - old`）
+    pub compressed_delta: i64,
+}
+
+/// 双 APK 版本对比分析报告。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkCompareReport {
+    /// 基线 APK 标签
+    pub old_label: String,
+    /// 当前 APK 标签
+    pub new_label: String,
+    /// 基线 APK 文件大小
+    pub old_file_size: u64,
+    /// 当前 APK 文件大小
+    pub new_file_size: u64,
+    /// APK 文件大小差值
+    pub file_size_delta: i64,
+    /// 基线未压缩总大小
+    pub old_raw_size: u64,
+    /// 当前未压缩总大小
+    pub new_raw_size: u64,
+    /// 未压缩总大小差值
+    pub raw_size_delta: i64,
+    /// 基线估算下载体积
+    pub old_download_size: u64,
+    /// 当前估算下载体积
+    pub new_download_size: u64,
+    /// 估算下载体积差值
+    pub download_size_delta: i64,
+    /// 分类体积差异列表
+    pub categories: Vec<ApkCategoryDiff>,
+    /// 基线未适配 16 KB 的 64 位 `.so` 数量
+    pub old_16k_unaligned: usize,
+    /// 当前未适配 16 KB 的 64 位 `.so` 数量
+    pub new_16k_unaligned: usize,
+    /// 由未适配变为已适配的 `.so` 路径列表
+    pub fixed_16k_libs: Vec<String>,
+    /// 由已适配退化为未适配（或新增未适配）的 `.so` 路径列表
+    pub regressed_16k_libs: Vec<String>,
+    /// 新增文件数
+    pub added_count: usize,
+    /// 删除文件数
+    pub removed_count: usize,
+    /// 修改文件数
+    pub modified_count: usize,
+    /// 按压缩体积变化绝对值降序排列的文件差异明细
+    pub files: Vec<ApkFileDiffEntry>,
+}

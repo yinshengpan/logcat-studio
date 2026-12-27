@@ -79,7 +79,6 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
                 setDraft({
                   ...STANDARD_FORMATTING,
                   softWrap: draft.softWrap,
-                  showDeltaTime: draft.showDeltaTime,
                 })
               }
             >
@@ -92,7 +91,6 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
                 setDraft({
                   ...COMPACT_FORMATTING,
                   softWrap: draft.softWrap,
-                  showDeltaTime: draft.showDeltaTime,
                 })
               }
             >

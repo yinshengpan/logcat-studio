@@ -6,8 +6,8 @@
 //! 给出 `kept` / `obfuscated` / `stripped` / `member_missing` 四态诊断结论。
 
 use crate::models::{
-    ApkClassDetail, ApkClassSearchResult, ApkClassSummary, ApkFieldInfo, ApkMethodInfo,
-    ApkPackageGroup, SymbolDiagnostic,
+    ApkClassDetail, ApkClassSearchResult, ApkClassSummary, ApkDexFileStat, ApkDexPackageStat,
+    ApkFieldInfo, ApkMethodInfo, ApkPackageGroup, SymbolDiagnostic,
 };
 use crate::retrace::Mapping;
 use flate2::read::DeflateDecoder;
@@ -107,6 +107,8 @@ pub struct ApkDexIndex {
     by_name: HashMap<String, usize>,
     /// 预先统计的业务包名前缀分组（按类数倒序）。
     top_packages: Vec<ApkPackageGroup>,
+    /// 各 DEX 文件头部 64K 引用统计与体积记录。
+    dex_files: Vec<ApkDexFileStat>,
 }
 
 impl ApkDexIndex {
@@ -137,6 +139,7 @@ impl ApkDexIndex {
             .map_err(|e| format!("Failed to rewind file: {e}"))?;
 
         let mut classes = Vec::new();
+        let mut dex_files = Vec::new();
         let mut type_interner: HashMap<String, Arc<str>> = HashMap::new();
         let mut dex_count = 0usize;
 
@@ -157,13 +160,15 @@ impl ApkDexIndex {
                 .and_then(|n| n.to_str())
                 .unwrap_or("classes.dex");
             let dex_name_arc: Arc<str> = Arc::from(dex_name);
-            parse_single_dex(
+            let stat = parse_single_dex(
                 &bytes,
+                file_len,
                 dex_name_arc,
                 &mut type_interner,
                 &mut classes,
                 &mut total_members,
             )?;
+            dex_files.push(stat);
             dex_count = 1;
         } else {
             let entries = read_zip_dex_entries(&mut file, file_len)?;
@@ -179,15 +184,17 @@ impl ApkDexIndex {
                 if total_bytes > MAX_TOTAL_DEX_BYTES {
                     return Err("Total extracted DEX size exceeds 512 MiB limit".to_string());
                 }
-                let display_name = entry.name.rsplit('/').next().unwrap_or(&entry.name);
-                let dex_name_arc: Arc<str> = Arc::from(display_name);
-                parse_single_dex(
+                let display_name = normalize_dex_display_name(&entry.name);
+                let dex_name_arc: Arc<str> = Arc::from(display_name.as_str());
+                let stat = parse_single_dex(
                     &bytes,
+                    entry.compressed_size,
                     dex_name_arc,
                     &mut type_interner,
                     &mut classes,
                     &mut total_members,
                 )?;
+                dex_files.push(stat);
                 dex_count += 1;
             }
         }
@@ -228,7 +235,84 @@ impl ApkDexIndex {
             classes,
             by_name,
             top_packages,
+            dex_files,
         })
+    }
+
+    /// 返回各 DEX 文件头部 64K 引用统计与体积记录。
+    pub fn dex_files(&self) -> &[ApkDexFileStat] {
+        &self.dex_files
+    }
+
+    /// 判断索引中是否存在指定全限定类名。
+    pub fn contains_class(&self, class_name: &str) -> bool {
+        self.by_name.contains_key(class_name)
+    }
+
+    /// 按包名前缀聚合 DEX 类/成员数，并按 `(1 + fields + methods * 4)` 权重将各 DEX 字节数分摊估算到包级。
+    /// 若传入 `mapping`，则优先使用还原后的原始包名前缀。
+    pub fn compute_dex_package_stats(&self, mapping: Option<&Mapping>) -> Vec<ApkDexPackageStat> {
+        let mut dex_raw_sizes: HashMap<&str, u64> = HashMap::with_capacity(self.dex_files.len());
+        for df in &self.dex_files {
+            *dex_raw_sizes.entry(df.dex_name.as_str()).or_insert(0) += df.raw_size;
+        }
+        let mut dex_total_weight: HashMap<&str, u64> = HashMap::with_capacity(self.dex_files.len());
+        for cls in &self.classes {
+            let w = 1u64
+                .saturating_add(cls.fields.len() as u64)
+                .saturating_add((cls.methods.len() as u64).saturating_mul(4));
+            *dex_total_weight.entry(cls.dex_name.as_ref()).or_insert(0) += w;
+        }
+
+        let mut agg: HashMap<String, ApkDexPackageStat> = HashMap::new();
+        for cls in &self.classes {
+            let mapped = mapping.and_then(|m| m.lookup_original_name_ref(&cls.class_name));
+            let pkg = match mapped {
+                Some(orig) => orig.rsplit_once('.').map(|(p, _)| p).unwrap_or(""),
+                None => cls.package_name.as_str(),
+            };
+            let prefix = if pkg.is_empty() {
+                "(default)".to_string()
+            } else {
+                package_group_prefix(pkg)
+            };
+            let w = 1u64
+                .saturating_add(cls.fields.len() as u64)
+                .saturating_add((cls.methods.len() as u64).saturating_mul(4));
+            let dex_raw = dex_raw_sizes
+                .get(cls.dex_name.as_ref())
+                .copied()
+                .unwrap_or(0);
+            let total_w = dex_total_weight
+                .get(cls.dex_name.as_ref())
+                .copied()
+                .unwrap_or(1)
+                .max(1);
+            let est_bytes =
+                ((dex_raw as u128).saturating_mul(w as u128) / (total_w as u128)) as u64;
+
+            let entry = agg.entry(prefix.clone()).or_insert(ApkDexPackageStat {
+                prefix,
+                class_count: 0,
+                method_count: 0,
+                field_count: 0,
+                estimated_bytes: 0,
+            });
+            entry.class_count += 1;
+            entry.method_count += cls.methods.len();
+            entry.field_count += cls.fields.len();
+            entry.estimated_bytes = entry.estimated_bytes.saturating_add(est_bytes);
+        }
+
+        let mut out: Vec<ApkDexPackageStat> = agg.into_values().collect();
+        out.sort_by(|a, b| {
+            b.estimated_bytes
+                .cmp(&a.estimated_bytes)
+                .then_with(|| b.method_count.cmp(&a.method_count))
+                .then_with(|| a.prefix.cmp(&b.prefix))
+        });
+        out.truncate(60);
+        out
     }
 
     /// 返回已索引的类总数。
@@ -245,10 +329,12 @@ impl ApkDexIndex {
     ///
     /// 热路径针对 ASCII 查询采用零分配忽略大小写匹配 + 借用 `Mapping` 原名 + Top-K 部分选择排序，
     /// 可在 15 万+ 类规模下保持毫秒级响应。
+    #[allow(clippy::too_many_arguments)]
     pub fn search_classes(
         &self,
         query: &str,
         package_prefix: Option<&str>,
+        dex_name: Option<&str>,
         hide_framework: bool,
         hide_inner: bool,
         mapping: Option<&Mapping>,
@@ -256,6 +342,7 @@ impl ApkDexIndex {
     ) -> ApkClassSearchResult {
         let q_raw = query.trim();
         let pkg_raw = package_prefix.map(str::trim).filter(|s| !s.is_empty());
+        let dex_filter = dex_name.map(str::trim).filter(|s| !s.is_empty());
         let ascii_mode = q_raw.is_ascii() && pkg_raw.is_none_or(str::is_ascii);
         let q = if ascii_mode {
             q_raw.to_ascii_lowercase()
@@ -277,7 +364,13 @@ impl ApkDexIndex {
 
         let mut scored: Vec<(u8, u8, usize)> = Vec::new();
         for (idx, cls) in self.classes.iter().enumerate() {
+            if let Some(df) = dex_filter
+                && cls.dex_name.as_ref() != df
+            {
+                continue;
+            }
             if hide_framework
+                && dex_filter.is_none()
                 && is_framework_package(&cls.package_name)
                 && !query_targets_fw
                 && !pkg_targets_fw
@@ -826,7 +919,7 @@ fn split_fqcn(fqcn: &str) -> (String, String) {
 }
 
 /// 判断 ZIP 条目路径是否为 APK（`classes*.dex`）或 AAB（`*/dex/classes*.dex`）中的有效 DEX。
-fn is_dex_entry_name(name: &str) -> bool {
+pub(crate) fn is_dex_entry_name(name: &str) -> bool {
     let file_name = if let Some(rest) = name.rsplit_once("/dex/").map(|(_, f)| f) {
         rest
     } else if !name.contains('/') {
@@ -1007,8 +1100,25 @@ fn read_zip_dex_entries(file: &mut File, file_len: u64) -> Result<Vec<ZipDexEntr
     Ok(out)
 }
 
+/// 规范化 DEX 条目展示名：APK 与 AAB `base` 模块保留文件名，其余动态模块保留 `<module>/classes*.dex` 防重名冲突。
+pub(crate) fn normalize_dex_display_name(entry_name: &str) -> String {
+    if let Some((module_dir, file)) = entry_name.rsplit_once("/dex/") {
+        if module_dir == "base" {
+            file.to_string()
+        } else {
+            format!("{module_dir}/{file}")
+        }
+    } else {
+        entry_name
+            .rsplit('/')
+            .next()
+            .unwrap_or(entry_name)
+            .to_string()
+    }
+}
+
 /// 生成 DEX 条目自然序排序键（保证 `classes.dex` < `classes2.dex` < `classes10.dex`）。
-fn dex_entry_sort_key(name: &str) -> (&str, u32, &str) {
+pub(crate) fn dex_entry_sort_key(name: &str) -> (&str, u32, &str) {
     let (prefix, file) = match name.rsplit_once('/') {
         Some((dir, f)) => (dir, f),
         None => ("", name),
@@ -1190,14 +1300,43 @@ fn intern_type(interner: &mut HashMap<String, Arc<str>>, name: String) -> Arc<st
     arc
 }
 
-/// 解析单个 DEX 字节缓冲并追加其所有类定义至 `out_classes`。
+/// 仅从 DEX 头部 112 字节快速读取引用计数与体积统计（供对比 APK 或预览使用，无需解析类成员）。
+pub(crate) fn read_dex_header_stat(
+    data: &[u8],
+    dex_name: String,
+    raw_size: u64,
+    compressed_size: u64,
+) -> Option<ApkDexFileStat> {
+    if data.len() < DEX_HEADER_SIZE || &data[0..4] != DEX_MAGIC_PREFIX || data[7] != 0 {
+        return None;
+    }
+    if read_u32_le(data, 0x28)? != DEX_ENDIAN_CONSTANT {
+        return None;
+    }
+    Some(ApkDexFileStat {
+        dex_name,
+        raw_size,
+        compressed_size,
+        string_ids: read_u32_le(data, 0x38)?,
+        type_ids: read_u32_le(data, 0x40)?,
+        proto_ids: read_u32_le(data, 0x48)?,
+        field_ids: read_u32_le(data, 0x50)?,
+        method_ids: read_u32_le(data, 0x58)?,
+        class_defs: read_u32_le(data, 0x60)?,
+        defined_methods: 0,
+        defined_fields: 0,
+    })
+}
+
+/// 解析单个 DEX 字节缓冲并追加其所有类定义至 `out_classes`，同时返回该 DEX 头部 64K 统计。
 fn parse_single_dex(
     data: &[u8],
+    compressed_size: u64,
     dex_name: Arc<str>,
     type_interner: &mut HashMap<String, Arc<str>>,
     out_classes: &mut Vec<IndexedClass>,
     total_members: &mut usize,
-) -> Result<(), String> {
+) -> Result<ApkDexFileStat, String> {
     if data.len() < DEX_HEADER_SIZE {
         return Err(format!("Invalid DEX '{dex_name}': file too short"));
     }
@@ -1306,6 +1445,7 @@ fn parse_single_dex(
         Some((name, ret_type, params))
     };
 
+    let start_total_members = out_classes.len();
     out_classes.reserve(class_defs_size.min(65_536));
     for i in 0..class_defs_size {
         let off = class_defs_off
@@ -1463,7 +1603,26 @@ fn parse_single_dex(
         });
     }
 
-    Ok(())
+    let mut defined_methods = 0usize;
+    let mut defined_fields = 0usize;
+    for cls in &out_classes[start_total_members..] {
+        defined_methods += cls.methods.len();
+        defined_fields += cls.fields.len();
+    }
+
+    Ok(ApkDexFileStat {
+        dex_name: dex_name.to_string(),
+        raw_size: data.len() as u64,
+        compressed_size,
+        string_ids: string_ids_size as u32,
+        type_ids: type_ids_size as u32,
+        proto_ids: proto_ids_size as u32,
+        field_ids: field_ids_size as u32,
+        method_ids: method_ids_size as u32,
+        class_defs: class_defs_size as u32,
+        defined_methods,
+        defined_fields,
+    })
 }
 
 /// 格式化 DEX 类访问修饰符与类型关键字。
@@ -2082,12 +2241,13 @@ com.demo.KeptActivity -> com.demo.KeptActivity:
         assert!(!diag.suggested_keep_rules.is_empty());
 
         // 勾选隐藏框架类后，普通搜索词仍过滤 androidx.*
-        let filtered = idx.search_classes("Activity", None, true, false, None, 50);
+        let filtered = idx.search_classes("Activity", None, None, true, false, None, 50);
         assert_eq!(filtered.total_matched, 1);
         assert_eq!(filtered.items[0].class_name, "com.demo.KeptActivity");
 
         // 显式输入框架包前缀时仍可检索
-        let explicit_fw = idx.search_classes("androidx.core.Activity", None, true, false, None, 50);
+        let explicit_fw =
+            idx.search_classes("androidx.core.Activity", None, None, true, false, None, 50);
         assert_eq!(explicit_fw.total_matched, 1);
         assert_eq!(explicit_fw.items[0].class_name, "androidx.core.Activity");
     }
@@ -2151,7 +2311,7 @@ com.demo.Secret -> a.b:
         let idx = ApkDexIndex::load_from_path(&tmp, "demo.apk".to_string()).unwrap();
         let _ = std::fs::remove_file(&tmp);
 
-        let res = idx.search_classes("", None, true, false, None, 20);
+        let res = idx.search_classes("", None, None, true, false, None, 20);
         let names: Vec<&str> = res.items.iter().map(|c| c.class_name.as_str()).collect();
         assert_eq!(names[0], "com.demo.MainActivity");
         assert!(names.contains(&"com.demo.BuildConfig"));
@@ -2159,9 +2319,9 @@ com.demo.Secret -> a.b:
         assert!(names.contains(&"com.demo.R$id"));
 
         // 隐藏内部类 ($) 生效，显式包含 $ 时仍可检索
-        let no_inner = idx.search_classes("", None, true, true, None, 20);
+        let no_inner = idx.search_classes("", None, None, true, true, None, 20);
         assert!(no_inner.items.iter().all(|c| !c.simple_name.contains('$')));
-        let explicit_inner = idx.search_classes("R$id", None, true, true, None, 20);
+        let explicit_inner = idx.search_classes("R$id", None, None, true, true, None, 20);
         assert_eq!(explicit_inner.total_matched, 1);
         assert_eq!(explicit_inner.items[0].class_name, "com.demo.R$id");
 
@@ -2256,10 +2416,11 @@ com.demo.Secret -> a.b:
             }],
             by_name,
             top_packages: vec![],
+            dex_files: vec![],
         };
 
         // 非 ASCII 大写搜索应正确匹配
-        let res = index.search_classes("Über", None, false, false, None, 10);
+        let res = index.search_classes("Über", None, None, false, false, None, 10);
         assert_eq!(res.total_matched, 1);
 
         // 保留类 + 混淆成员：直接查询混淆名 `a` 也应判定为 obfuscated 并还原原名 secretRun

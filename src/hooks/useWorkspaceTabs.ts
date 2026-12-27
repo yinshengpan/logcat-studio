@@ -87,7 +87,9 @@ export function useWorkspaceTabs({
         isPaused: false,
         pausedMaxId: null,
         autoScroll: true,
-        formatting: refPane ? { ...refPane.formatting } : { ...STANDARD_FORMATTING },
+        formatting: refPane
+          ? { ...refPane.formatting, showDeltaTime: false }
+          : { ...STANDARD_FORMATTING },
         findOpen: false,
         findQuery: "",
         findRegex: false,

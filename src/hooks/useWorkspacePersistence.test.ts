@@ -46,6 +46,18 @@ describe("sanitizePersistedPane", () => {
     expect(sanitizePersistedPane("p", null)).toBeNull();
     expect(sanitizePersistedPane("p", "corrupt")).toBeNull();
   });
+
+  it("forces showDeltaTime=false when restoring compact preset", () => {
+    const pane = sanitizePersistedPane("p-compact", {
+      formatting: {
+        preset: "compact",
+        showDeltaTime: true,
+      },
+    });
+    expect(pane).not.toBeNull();
+    expect(pane!.formatting.preset).toBe("compact");
+    expect(pane!.formatting.showDeltaTime).toBe(false);
+  });
 });
 
 describe("sanitizePersistedSettings", () => {

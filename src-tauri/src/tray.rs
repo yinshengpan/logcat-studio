@@ -28,6 +28,8 @@ const MENU_OPEN_STORAGE: &str = "tray-open-storage";
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const MENU_OPEN_XLOG: &str = "tray-open-xlog";
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+const MENU_OPEN_APK_INSPECTOR: &str = "tray-open-apk-inspector";
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const MENU_OPEN_SETTINGS: &str = "tray-open-settings";
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const MENU_QUIT: &str = "tray-quit";
@@ -281,31 +283,42 @@ fn build_tray_menu(
     lang: &str,
 ) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{MenuBuilder, MenuItemBuilder};
-    let (toggle_label, adb_tools_label, storage_label, xlog_label, settings_label, quit_label) =
-        if lang == "zh" {
-            (
-                "显示 / 隐藏 Logcat Studio",
-                "打开 ADB 工具箱",
-                "打开应用存储检查器",
-                "打开 Xlog 解密",
-                "设置...",
-                "退出 Logcat Studio",
-            )
-        } else {
-            (
-                "Show / Hide Logcat Studio",
-                "Open ADB Tools",
-                "Open App Storage Inspector",
-                "Decrypt Xlog",
-                "Settings...",
-                "Quit Logcat Studio",
-            )
-        };
+    let (
+        toggle_label,
+        adb_tools_label,
+        storage_label,
+        xlog_label,
+        apk_inspector_label,
+        settings_label,
+        quit_label,
+    ) = if lang == "zh" {
+        (
+            "显示 / 隐藏 Logcat Studio",
+            "打开 ADB 工具箱",
+            "打开应用存储检查器",
+            "打开 Xlog 解密",
+            "打开 APK 检查器",
+            "设置...",
+            "退出 Logcat Studio",
+        )
+    } else {
+        (
+            "Show / Hide Logcat Studio",
+            "Open ADB Tools",
+            "Open App Storage Inspector",
+            "Decrypt Xlog",
+            "Open APK Inspector",
+            "Settings...",
+            "Quit Logcat Studio",
+        )
+    };
     let toggle_item = MenuItemBuilder::with_id(MENU_TOGGLE_MAIN, toggle_label).build(app)?;
     let adb_tools_item =
         MenuItemBuilder::with_id(MENU_OPEN_ADB_TOOLS, adb_tools_label).build(app)?;
     let storage_item = MenuItemBuilder::with_id(MENU_OPEN_STORAGE, storage_label).build(app)?;
     let xlog_item = MenuItemBuilder::with_id(MENU_OPEN_XLOG, xlog_label).build(app)?;
+    let apk_inspector_item =
+        MenuItemBuilder::with_id(MENU_OPEN_APK_INSPECTOR, apk_inspector_label).build(app)?;
     let settings_item = MenuItemBuilder::with_id(MENU_OPEN_SETTINGS, settings_label).build(app)?;
     let quit_item = MenuItemBuilder::with_id(MENU_QUIT, quit_label).build(app)?;
     MenuBuilder::new(app)
@@ -314,6 +327,7 @@ fn build_tray_menu(
         .item(&adb_tools_item)
         .item(&storage_item)
         .item(&xlog_item)
+        .item(&apk_inspector_item)
         .separator()
         .item(&settings_item)
         .separator()
@@ -401,6 +415,12 @@ pub fn apply_tray_mode(
                         let app_c = app_handle.clone();
                         tauri::async_runtime::spawn(async move {
                             let _ = crate::open_xlog_window_impl(app_c, None).await;
+                        });
+                    }
+                    MENU_OPEN_APK_INSPECTOR => {
+                        let app_c = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = crate::open_apk_inspector_window_impl(app_c, None).await;
                         });
                     }
                     MENU_OPEN_SETTINGS => {

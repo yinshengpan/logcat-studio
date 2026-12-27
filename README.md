@@ -57,7 +57,7 @@ Visit [**logcat.pc.ci**](https://logcat.pc.ci) (interactive online preview with 
 - **Crash / ANR de-duplication & R8 Retrace**: merges Java Crash, Native Crash (tombstone / Scudo / ART Abort), and duplicate ANRs; streams `mapping.txt` up to `2 GiB` with clickable stack links to your external editor.
 - **Pure-Rust Mars Xlog decryptor**: standalone window with native `secp256k1` ECDH (session-key cached) + 16-round TEA decryption, `zlib` / `zstd` decompression, streaming `BufWriter` atomic output, truncated crash-tail recovery, batch directory mode, and local-only key profiles.
 - **App Storage Inspector**: standalone SQLite read-only snapshot viewer (replays `-wal`, 12s-guarded read-only SQL, CSV/JSON export), plus force-stop transactional editing for SharedPreferences XML and Jetpack DataStore (`.preferences_pb`).
-- **APK Inspector & Decompiler (R8 Check & JADX)**: standalone window combining a zero-dependency pure-Rust DEX symbol indexer (`.apk` / `.aab` / `.dex` or one-click pull from device), 4-state R8/ProGuard `mapping.txt` diagnosis (`kept` / `obfuscated` / `stripped` / `member_missing`) with copyable `-keep` rules, background full-APK `jadx` workspace caching for instant disk reads (with on-demand single-class fallback and optional `jadx-gui` launch), Save APK copy, and full-source folder export reusing the ready cache.
+- **APK Inspector, Analyzer & Decompiler (16 KB Check, R8 & JADX)**: standalone dual-mode window (**APK Analyzer** / **Code Decompile**). Analyzer runs pure-Rust ZIP/ZIP64 scanning for package size breakdown, virtualized files tree, largest files, Native `.so` **16 KB page-size alignment** (ELF `PT_LOAD` + ZIP offset + `extractNativeLibs`), DEX 64K limits & package size estimates, CRC-32 duplicate detection, core `AndroidManifest.xml` declarations (`uses-permission`, `queries`, `meta-data`, features/libraries) & signing schemes (v1/v2/v3/v3.1), interactive `resources.arsc` explorer, inline previews (images, XML, text, hex), and dual-APK diff. Decompiler combines fast DEX symbol indexing, 4-state R8/ProGuard `mapping.txt` diagnosis with copyable `-keep` rules, on-demand background full-APK `jadx` workspace caching, Save APK copy, and full-source folder export reusing the ready cache.
 - **Clipboard bridge, media & diagnostics**: APK-free bidirectional `app_process` clipboard sync, screenshot & hardened MP4 recording, drag-and-drop for `.logcat` / `.xlog` / `.apk` / `.db` / `.xml` / `.preferences_pb`, and one-click redacted diagnostics export.
 
 <details>
@@ -145,8 +145,9 @@ Android Device (ADB :5037) / Offline Files (.logcat, .xlog, .db, .xml, .preferen
 Rust Backend (src-tauri/)
   ├─ stream / parser / query     (VecDeque incremental filter · ring buffer · crash/ANR dedup)
   ├─ retrace / xlog / storage    (2 GiB streaming index · ECDH+TEA decrypt · SQLite WAL snapshot)
+  ├─ apk_analyzer / dex_index    (ZIP/ZIP64 · ELF 16 KB check · AXML & ARSC explorer · DEX 64K)
   └─ adb / explorer / bugreport  (6-level discovery · ClipBridge DEX · scrcpy auto-detect)
-            │  Tauri IPC (104 commands · 14 events)
+            │  Tauri IPC (132 commands · 18 events)
             ▼
 React 19 UI (src/)
   └─ Virtual Viewport · QueryBar · SplitView · Crash/Bookmarks · Standalone Tool Windows
@@ -173,8 +174,9 @@ pnpm check       # Full check: version:check + lint + test + build + fmt:check +
 ├── src-tauri/                   # Tauri v2 + Rust backend
 │   ├── src/
 │   │   ├── session/             # Session state, streaming, pane/, device_explorer/, storage & media commands
+│   │   ├── apk_analyzer/        # Pure-Rust APK/AAB analyzer (AXML, ARSC, ELF 16 KB, diff)
 │   │   ├── storage/             # SQLite read-only snapshots, SharedPreferences XML & DataStore codecs
-│   │   ├── adb.rs / parser.rs / query.rs / xlog.rs / retrace.rs / logcat_io.rs / apk_label.rs
+│   │   ├── adb.rs / parser.rs / query.rs / xlog.rs / retrace.rs / logcat_io.rs / apk_label.rs / dex_index.rs
 │   │   ├── project.rs / update.rs / models.rs / splash.rs / tray.rs / lib.rs
 │   ├── resources/               # Embedded clip-bridge.dex and trimmed official platform-tools
 │   └── tauri.*.conf.json        # Shared and per-OS resource override configs

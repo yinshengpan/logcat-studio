@@ -1,6 +1,7 @@
 //! Logcat Studio 后端核心库，负责组织子模块、初始化 Tauri 应用上下文与系统菜单，并注册前端 IPC 命令。
 
 mod adb;
+mod apk_analyzer;
 mod apk_label;
 mod dex_index;
 mod logcat_io;
@@ -27,20 +28,21 @@ use session::{
     adb_get_top_activity, adb_install_apk, adb_list_packages, adb_list_reverse,
     adb_open_app_settings, adb_pull_apk, adb_pull_device_clipboard, adb_push_device_clipboard,
     adb_quick_action, adb_remove_reverse, adb_set_dev_toggle, adb_start_bugreport,
-    adb_uninstall_package, apk_cancel_full_export, apk_cancel_workspace_decompile,
-    apk_close_session, apk_decompile_class, apk_diagnose_symbol, apk_get_class_detail,
-    apk_get_full_export_status, apk_get_mapping_status, apk_get_workspace_decompile_status,
-    apk_open_in_jadx_gui, apk_open_local, apk_pull_from_device, apk_save_apk, apk_search_classes,
-    apk_start_full_export, apk_start_workspace_decompile, cleanup_apk_inspector_async,
-    cleanup_apk_inspector_temp_dir_on_exit, cleanup_bugreport_jobs_async,
-    cleanup_bugreport_temp_dir_on_exit, cleanup_explorer_temp_dir_on_exit,
-    cleanup_scrcpy_sessions_async, cleanup_screen_records_async, cleanup_storage_snapshots_async,
-    cleanup_storage_temp_dir_on_exit, clear_stream_buffer, collect_diagnostics_info,
-    copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_jadx, detect_project_packages,
-    detect_scrcpy, dispose_panes, export_pane_logs, find_in_pane, find_index_by_timestamp,
-    finish_screen_record, get_autocomplete_suggestions, get_foreground_package,
-    get_installed_packages, get_latest_entry_id, get_pane_crashes, get_pane_slice,
-    import_logcat_file, launch_scrcpy, list_connected_devices, list_mdns_devices,
+    adb_uninstall_package, apk_analyze_package, apk_cancel_full_export,
+    apk_cancel_workspace_decompile, apk_close_session, apk_compare_with_file, apk_decompile_class,
+    apk_diagnose_symbol, apk_get_class_detail, apk_get_full_export_status, apk_get_mapping_status,
+    apk_get_workspace_decompile_status, apk_inspect_arsc_entries, apk_inspect_native_origin,
+    apk_open_in_jadx_gui, apk_open_local, apk_preview_archive_entry, apk_pull_from_device,
+    apk_save_apk, apk_search_classes, apk_start_full_export, apk_start_workspace_decompile,
+    cleanup_apk_inspector_async, cleanup_apk_inspector_temp_dir_on_exit,
+    cleanup_bugreport_jobs_async, cleanup_bugreport_temp_dir_on_exit,
+    cleanup_explorer_temp_dir_on_exit, cleanup_scrcpy_sessions_async, cleanup_screen_records_async,
+    cleanup_storage_snapshots_async, cleanup_storage_temp_dir_on_exit, clear_stream_buffer,
+    collect_diagnostics_info, copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_jadx,
+    detect_project_packages, detect_scrcpy, dispose_panes, export_pane_logs, find_in_pane,
+    find_index_by_timestamp, finish_screen_record, get_autocomplete_suggestions,
+    get_foreground_package, get_installed_packages, get_latest_entry_id, get_pane_crashes,
+    get_pane_slice, import_logcat_file, launch_scrcpy, list_connected_devices, list_mdns_devices,
     load_mapping_file, open_in_external_editor, process_debug_action, read_text_file,
     remove_offline_device, resolve_chunked_json, resolve_entry_indices, restart_device_stream,
     retrace_text, reveal_in_file_manager, save_base64_png, set_adb_path, set_jadx_path,
@@ -740,9 +742,8 @@ async fn take_pending_apk_inspector_launch(
     Ok(take_pending_tool_launch(&apk_state.apk_inspector_window).await)
 }
 
-/// 打开或聚焦独立的「APK 检查器 / 反编译」操作系统窗口，并可选投递目标设备/包名/类名载荷。
-#[tauri::command]
-async fn open_apk_inspector_window(
+/// 打开或聚焦独立的「APK 检查器 / 反编译」操作系统窗口，并可选投递目标设备/包名/类名载荷（供 IPC 命令与托盘菜单复用）。
+pub(crate) async fn open_apk_inspector_window_impl(
     app: tauri::AppHandle,
     launch: Option<ApkInspectorWindowLaunch>,
 ) -> Result<(), String> {
@@ -759,6 +760,15 @@ async fn open_apk_inspector_window(
         },
     )
     .await
+}
+
+/// 打开或聚焦独立的「APK 检查器 / 反编译」操作系统窗口，并可选投递目标设备/包名/类名载荷。
+#[tauri::command]
+async fn open_apk_inspector_window(
+    app: tauri::AppHandle,
+    launch: Option<ApkInspectorWindowLaunch>,
+) -> Result<(), String> {
+    open_apk_inspector_window_impl(app, launch).await
 }
 
 /// 将已解密日志文件路径投递给主窗口并聚焦，在主窗口打开为离线标签页。
@@ -900,7 +910,7 @@ pub fn run() {
 
             let main_window = win_builder.build()?;
 
-            // 主窗口关闭请求按托盘模式决定隐藏驻留或真正退出；真正销毁时联动关闭全部三个独立工具窗口（storage / adb-tools / xlog）
+            // 主窗口关闭请求按托盘模式决定隐藏驻留或真正退出；真正销毁时联动关闭全部四个独立工具窗口（storage / adb-tools / xlog / apk-inspector）
             {
                 use tauri::Manager;
                 let app_handle_for_close = app.handle().clone();
@@ -1054,6 +1064,11 @@ pub fn run() {
             apk_start_workspace_decompile,
             apk_cancel_workspace_decompile,
             apk_get_workspace_decompile_status,
+            apk_analyze_package,
+            apk_preview_archive_entry,
+            apk_inspect_arsc_entries,
+            apk_inspect_native_origin,
+            apk_compare_with_file,
             open_log_file_in_main,
             storage_list_app_files,
             storage_open_sqlite,

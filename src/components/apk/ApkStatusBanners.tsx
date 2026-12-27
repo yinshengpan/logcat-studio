@@ -82,7 +82,7 @@ export const ApkStatusBanners: React.FC<ApkStatusBannersProps> = ({
                 {workspaceStatus.status === "error" && (
                   <XCircle size={13} strokeWidth={1.8} aria-hidden="true" />
                 )}
-                <span>
+                <span className="apk-export-banner-label">
                   {workspaceStatus.status === "running"
                     ? t.apkWorkspaceRunningTitle
                     : workspaceStatus.status === "ready"
@@ -94,7 +94,9 @@ export const ApkStatusBanners: React.FC<ApkStatusBannersProps> = ({
                         : t.apkWorkspaceFailedTitle}
                 </span>
                 {workspaceStatus.status === "running" && workspaceStatus.percent !== null && (
-                  <span className="tw-badge accent mono">{workspaceStatus.percent}%</span>
+                  <span className="tw-badge accent mono apk-progress-pct">
+                    {workspaceStatus.percent}%
+                  </span>
                 )}
                 {workspaceStatus.status === "running" && (
                   <span className="apk-export-elapsed">
@@ -146,10 +148,13 @@ export const ApkStatusBanners: React.FC<ApkStatusBannersProps> = ({
                 />
               </div>
             )}
-            {workspaceStatus.status === "running" && workspaceStatus.stage && (
+            {workspaceStatus.status === "running" && (
               <div className="apk-export-banner-meta mono">
-                <span className="apk-export-stage" title={workspaceStatus.stage}>
-                  {workspaceStatus.stage}
+                <span
+                  className="apk-export-stage"
+                  title={workspaceStatus.stage || t.apkExportDefaultStage}
+                >
+                  {workspaceStatus.stage || t.apkExportDefaultStage}
                 </span>
               </div>
             )}
@@ -219,7 +224,7 @@ export const ApkStatusBanners: React.FC<ApkStatusBannersProps> = ({
               {exportJob.status === "error" && (
                 <XCircle size={14} strokeWidth={1.8} aria-hidden="true" />
               )}
-              <span>
+              <span className="apk-export-banner-label">
                 {exportJob.status === "running"
                   ? t.apkExportRunningTitle
                   : exportJob.status === "done"
@@ -229,7 +234,7 @@ export const ApkStatusBanners: React.FC<ApkStatusBannersProps> = ({
                       : t.apkExportFailedTitle}
               </span>
               {exportJob.status === "running" && exportJob.percent !== null && (
-                <span className="tw-badge accent mono">{exportJob.percent}%</span>
+                <span className="tw-badge accent mono apk-progress-pct">{exportJob.percent}%</span>
               )}
               {exportJob.status === "running" && (
                 <span className="apk-export-elapsed">

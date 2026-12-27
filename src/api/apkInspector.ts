@@ -5,13 +5,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  ApkAnalysisReport,
+  ApkArscEntriesPage,
   ApkClassDetail,
   ApkClassSearchResult,
+  ApkCompareReport,
   ApkDecompileResult,
+  ApkEntryPreview,
   ApkExportProgressEvent,
   ApkFullExportOptions,
   ApkInspectorWindowLaunch,
   ApkMappingStatus,
+  ApkNativeOriginReport,
   ApkSessionSummary,
   ApkWorkspaceDecompileStatus,
   JadxStatus,
@@ -80,6 +85,7 @@ export function apkSearchClasses(params: {
   sessionId: string;
   query: string;
   packagePrefix?: string | null;
+  dexName?: string | null;
   hideFramework: boolean;
   hideInner?: boolean;
   limit?: number;
@@ -88,6 +94,7 @@ export function apkSearchClasses(params: {
     sessionId: params.sessionId,
     query: params.query,
     packagePrefix: params.packagePrefix || null,
+    dexName: params.dexName || null,
     hideFramework: params.hideFramework,
     hideInner: params.hideInner ?? false,
     limit: params.limit ?? 200,
@@ -203,4 +210,73 @@ export function onApkWorkspaceDecompileProgress(
   return listen<ApkWorkspaceDecompileStatus>("apk-workspace-decompile-progress", (ev) =>
     handler(ev.payload)
   );
+}
+
+/** 分析当前会话 APK / AAB / DEX 的包体体积、分类、Manifest、签名、16 KB 对齐、重复文件与 DEX 64K 分布 */
+export function apkAnalyzePackage(
+  sessionId: string,
+  forceRefresh = false
+): Promise<ApkAnalysisReport> {
+  return invoke<ApkAnalysisReport>("apk_analyze_package", {
+    sessionId,
+    forceRefresh,
+  });
+}
+
+/** 就地预览归档内的单个文件（图片、解码 AXML、文本、`resources.arsc` 摘要、DEX 统计、`.so` 16 KB 详情或 Hex Dump） */
+export function apkPreviewArchiveEntry(
+  sessionId: string,
+  entryPath: string,
+  maxBytes?: number
+): Promise<ApkEntryPreview> {
+  return invoke<ApkEntryPreview>("apk_preview_archive_entry", {
+    sessionId,
+    entryPath,
+    maxBytes: maxBytes ?? null,
+  });
+}
+
+/** 按包 ID、资源类型 ID、配置限定符与搜索关键词分页检索 `resources.arsc` 条目明细 */
+export function apkInspectArscEntries(params: {
+  sessionId: string;
+  entryPath: string;
+  packageId: number;
+  typeId: number;
+  configFilter?: string | null;
+  query?: string | null;
+  offset?: number;
+  limit?: number;
+}): Promise<ApkArscEntriesPage> {
+  return invoke<ApkArscEntriesPage>("apk_inspect_arsc_entries", {
+    sessionId: params.sessionId,
+    entryPath: params.entryPath,
+    packageId: params.packageId,
+    typeId: params.typeId,
+    configFilter: params.configFilter || null,
+    query: params.query || null,
+    offset: params.offset ?? 0,
+    limit: params.limit ?? 100,
+  });
+}
+
+/** 按需分析单个 `.so` 的来源依赖、`loadLibrary` 调用点、JNI 导出符号与正反向 `DT_NEEDED` 依赖 */
+export function apkInspectNativeOrigin(
+  sessionId: string,
+  entryPath: string
+): Promise<ApkNativeOriginReport> {
+  return invoke<ApkNativeOriginReport>("apk_inspect_native_origin", {
+    sessionId,
+    entryPath,
+  });
+}
+
+/** 将当前会话 APK 与指定的本地基线 APK / AAB 文件执行体积与 16 KB 适配差异对比 */
+export function apkCompareWithFile(
+  sessionId: string,
+  otherApkPath: string
+): Promise<ApkCompareReport> {
+  return invoke<ApkCompareReport>("apk_compare_with_file", {
+    sessionId,
+    otherApkPath,
+  });
 }

@@ -57,7 +57,7 @@
 - **崩溃 / ANR 去重与 R8 Retrace**：自动汇总并去重 Java Crash、Native Crash（tombstone / Scudo / ART Abort）与重复 ANR；流式索引最高支持 `2 GiB` `mapping.txt`，点击蓝色栈帧跳转外部编辑器。
 - **纯 Rust Mars Xlog 解密**：独立窗口原生实现 `secp256k1` ECDH（会话密钥缓存）+ 16 轮 TEA 与 `zlib` / `zstd` 解压，采用流式 `BufWriter` 原子输出、支持批量目录解密、损坏块与崩溃尾块挽救，私钥档案仅存本机。
 - **应用存储检查器**：独立窗口提供 SQLite 只读快照检视（自动重放 `-wal`、12s 超时只读 SQL、CSV/JSON 导出），并支持 SharedPreferences XML 与 Jetpack DataStore（`.preferences_pb`）强停事务编辑。
-- **APK 检查器与反编译（R8 混淆诊断 & JADX）**：独立窗口内置零依赖纯 Rust DEX 符号索引（支持本地 `.apk` / `.aab` / `.dex` 或设备一键拉取），联动 `mapping.txt` 给出「保留 / 已混淆 / 已裁剪 / 成员缺失」四态诊断及建议 `-keep` 规则；支持后台一次性整包 `jadx` 反编译工作区缓存（读盘秒开，保留单类兜底与 `jadx-gui` 直达）、另存 APK 副本，以及复用缓存直接导出的整包源码文件夹。
+- **APK 检查器、包体分析与反编译（16 KB 适配、R8 & JADX）**：独立双模式窗口（**包体分析** / **代码反编译**）。包体分析基于纯 Rust 零外部依赖引擎，支持分类体积占比条、虚拟化文件树、大文件排行、Native `.so` **16 KB 页大小联合检查**（ELF `PT_LOAD` + ZIP 偏移 + `extractNativeLibs`）、DEX 64K 方法数上限与包体积估算（联动 `mapping.txt`）、CRC-32 重复文件检测、`AndroidManifest.xml` 核心声明清单（`uses-permission` / `queries` / `meta-data` / 特性与依赖库）与签名方案（v1/v2/v3/v3.1）、`resources.arsc` 结构化解析浏览器、图片/XML/文本/Hex 就地预览以及双 APK 对比；代码反编译支持 DEX 符号检索、四态 R8 混淆诊断及 `-keep` 规则建议、按需后台整包 `jadx` 工作区缓存与复用直拷导出。
 - **剪贴板桥、媒体录制与诊断包**：内嵌免 APK 的 `app_process` 双向剪贴板同步、一键截屏与加固版 MP4 录屏、拖拽打开 `.logcat` / `.xlog` / `.apk` / `.db` / `.xml` / `.preferences_pb` 与脱敏诊断信息包导出。
 
 <details>
@@ -145,8 +145,9 @@ Android Device (ADB :5037) / Offline Files (.logcat, .xlog, .db, .xml, .preferen
 Rust Backend (src-tauri/)
   ├─ stream / parser / query     (VecDeque 增量过滤 · 环形缓冲 · 崩溃/ANR 去重)
   ├─ retrace / xlog / storage    (2 GiB 流式索引 · ECDH+TEA 解密 · SQLite WAL 快照)
+  ├─ apk_analyzer / dex_index    (ZIP/ZIP64 · ELF 16 KB 检查 · AXML 与 ARSC 浏览器 · DEX 64K)
   └─ adb / explorer / bugreport  (6 级探测 · ClipBridge DEX · scrcpy 自动探测)
-            │  Tauri IPC (104 commands · 14 events)
+            │  Tauri IPC (132 commands · 18 events)
             ▼
 React 19 UI (src/)
   └─ Virtual Viewport · QueryBar · SplitView · Crash/Bookmarks · Standalone Tool Windows
@@ -173,8 +174,9 @@ pnpm check       # 全量自检：version:check + lint + test + build + fmt:chec
 ├── src-tauri/                   # Tauri v2 + Rust 后端引擎
 │   ├── src/
 │   │   ├── session/             # 会话状态、流式读取、pane/ 增量引擎、device_explorer/、存储与媒体命令
+│   │   ├── apk_analyzer/        # 纯 Rust APK/AAB 包体分析器（AXML、ARSC、ELF 16 KB、Diff）
 │   │   ├── storage/             # SQLite 只读快照、SharedPreferences XML 与 DataStore 编解码
-│   │   ├── adb.rs / parser.rs / query.rs / xlog.rs / retrace.rs / logcat_io.rs / apk_label.rs
+│   │   ├── adb.rs / parser.rs / query.rs / xlog.rs / retrace.rs / logcat_io.rs / apk_label.rs / dex_index.rs
 │   │   ├── project.rs / update.rs / models.rs / splash.rs / tray.rs / lib.rs
 │   ├── resources/               # 内嵌 clip-bridge.dex 与各平台官方精简 platform-tools
 │   └── tauri.*.conf.json        # 公共与分平台打包资源覆盖配置

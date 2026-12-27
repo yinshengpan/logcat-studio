@@ -453,7 +453,6 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
                   setFormatting({
                     ...STANDARD_FORMATTING,
                     softWrap: formatting.softWrap,
-                    showDeltaTime: formatting.showDeltaTime,
                   })
                 }
               >
@@ -468,7 +467,6 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
                   setFormatting({
                     ...COMPACT_FORMATTING,
                     softWrap: formatting.softWrap,
-                    showDeltaTime: formatting.showDeltaTime,
                   })
                 }
               >

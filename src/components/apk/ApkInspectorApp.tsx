@@ -1,9 +1,10 @@
 /**
- * @file 独立「APK 检查器 / 反编译」窗口组件（ApkInspectorApp）
+ * @file 独立「APK 检查器 / 包体分析 / 反编译」双模式窗口组件（ApkInspectorApp）
  * 提供：
- * 1. 纯 Rust 毫秒级 DEX 符号索引（本地 `.apk`/`.aab`/`.dex` 打开、拖放，或从在线设备一键拉取 Base APK）；
- * 2. 联动全局已加载 R8/ProGuard `mapping.txt` 的四态诊断（`kept` / `obfuscated` / `stripped` / `member_missing`）及建议 `-keep` 规则；
- * 3. 后台一次性整包 `jadx` 反编译工作区缓存（读盘秒开、单类兜底、另存 APK 与复用缓存直拷导出文件夹）。
+ * 1. 包体分析（纯 Rust 零外部依赖）：分类体积占比、虚拟化文件树、大文件排行、Native `.so` 16 KB 页对齐检查、
+ *    DEX 64K 统计与包体积估算、CRC-32 重复文件检测、核心 Manifest 摘要、`resources.arsc` 浏览器、单文件预览与双 APK 对比；
+ * 2. 代码反编译：DEX 符号索引、联动全局 R8/ProGuard `mapping.txt` 的四态诊断与 `-keep` 规则建议、
+ *    按需后台整包 `jadx` 反编译工作区缓存（默认关闭自动触发）、另存 APK 与复用缓存直拷导出文件夹。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
@@ -16,8 +17,10 @@ import {
   ExternalLink,
   FolderOpen,
   FolderOutput,
+  GitCompare,
   Loader2,
   PackageSearch,
+  RefreshCw,
   Save,
   Search,
   Sparkles,
@@ -25,9 +28,11 @@ import {
 } from "lucide-react";
 import {
   adbListPackages,
+  apkAnalyzePackage,
   apkCancelFullExport,
   apkCancelWorkspaceDecompile,
   apkCloseSession,
+  apkCompareWithFile,
   apkDecompileClass,
   apkDiagnoseSymbol,
   apkGetClassDetail,
@@ -57,8 +62,10 @@ import { useTauriFileDrop } from "../../hooks/useTauriFileDrop";
 import { useToolWindowDevices } from "../../hooks/useToolWindowDevices";
 import { useToolWindowEnv } from "../../hooks/useToolWindowEnv";
 import type {
+  ApkAnalysisReport,
   ApkClassDetail,
   ApkClassSummary,
+  ApkCompareReport,
   ApkDecompileResult,
   ApkExportProgressEvent,
   ApkFullExportOptions,
@@ -75,6 +82,7 @@ import { formatBackendError } from "../../utils/errorMessages";
 import { extractBaseName } from "../../utils/formatters";
 import { StoragePackageCombobox } from "../storage/StoragePackageCombobox";
 import { ToolWindowShell } from "../window/ToolWindowShell";
+import { ApkAnalyzerPanel, type AnalyzerTab } from "./ApkAnalyzerPanel";
 import { ApkDiagCard } from "./ApkDiagCard";
 import { ApkExportModal } from "./ApkExportModal";
 import { ApkStatusBanners } from "./ApkStatusBanners";
@@ -89,21 +97,21 @@ import {
 } from "./HighlightedJavaCode";
 
 type CodeTab = "decompiled" | "structure";
+type InspectorMode = "analyze" | "decompile";
 
 const SIDEBAR_WIDTH_KEY = "logcat_studio_apk_sidebar_w";
-const AUTO_DECOMPILE_KEY = "logcat_studio_apk_auto_decompile";
+const AUTO_DECOMPILE_KEY = "logcat_studio_apk_auto_decompile_v2";
 const DEFAULT_SIDEBAR_W = 310;
 const MIN_SIDEBAR_W = 220;
 const MAX_SIDEBAR_W = 560;
 
-/** 读取用户持久化的「打开后自动整包反编译」偏好（默认开启）。 */
+/** 读取用户持久化的「自动整包反编译」偏好（默认关闭，仅用户显式勾选后才自动启动）。 */
 function readInitialAutoDecompile(): boolean {
   try {
     const raw = localStorage.getItem(AUTO_DECOMPILE_KEY);
-    if (raw === "0" || raw === "false") return false;
-    return true;
+    return raw === "1" || raw === "true";
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -158,6 +166,17 @@ export const ApkInspectorApp: React.FC = () => {
   const [exceptionBanner, setExceptionBanner] = useState<string | null>(null);
 
   const [session, setSession] = useState<ApkSessionSummary | null>(null);
+  const [mode, setMode] = useState<InspectorMode>("analyze");
+  const [analyzerTab, setAnalyzerTab] = useState<AnalyzerTab>("files");
+  const [analysisReport, setAnalysisReport] = useState<ApkAnalysisReport | null>(null);
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [compareReport, setCompareReport] = useState<ApkCompareReport | null>(null);
+  const [compareLoading, setCompareLoading] = useState(false);
+  const [dexFilter, setDexFilter] = useState<string | null>(null);
+  const analysisSeqRef = useRef(0);
+  const compareSeqRef = useRef(0);
+  const pickingCompareRef = useRef(false);
   const [loadingKind, setLoadingKind] = useState<"pull" | "index" | null>(null);
   const [savingApk, setSavingApk] = useState(false);
   const [savedApkPath, setSavedApkPath] = useState<string | null>(null);
@@ -175,6 +194,8 @@ export const ApkInspectorApp: React.FC = () => {
   const wsAutoStartedForRef = useRef<string | null>(null);
   const exportTimerAnchorRef = useRef<number>(Date.now());
   const wsTimerAnchorRef = useRef<number>(Date.now());
+  const exportJobIdRef = useRef<string | null>(null);
+  const wsJobIdRef = useRef<string | null>(null);
   const exportLiveReceivedRef = useRef(false);
   const wsLiveReceivedRef = useRef(false);
   const skipNextMappingRefreshRef = useRef(false);
@@ -322,6 +343,7 @@ export const ApkInspectorApp: React.FC = () => {
       sid: string,
       q: string,
       prefix: string | null,
+      dex: string | null,
       hideFw: boolean,
       hideIn: boolean,
       lim: number
@@ -332,6 +354,7 @@ export const ApkInspectorApp: React.FC = () => {
           sessionId: sid,
           query: q,
           packagePrefix: prefix,
+          dexName: dex,
           hideFramework: hideFw,
           hideInner: hideIn,
           limit: lim,
@@ -349,12 +372,12 @@ export const ApkInspectorApp: React.FC = () => {
   // 搜索条件变化时重置分页条数上限至 250
   useEffect(() => {
     setSearchLimit(250);
-  }, [session, searchQuery, packagePrefix, hideFramework, hideInner]);
+  }, [session, searchQuery, packagePrefix, dexFilter, hideFramework, hideInner]);
 
-  // 搜索防抖
+  // 搜索防抖（仅在代码反编译模式执行检索，避免包体分析模式下无效 IPC）
   useEffect(() => {
-    if (!session) {
-      setSearchResult({ totalMatched: 0, items: [] });
+    if (!session || mode !== "decompile") {
+      if (!session) setSearchResult({ totalMatched: 0, items: [] });
       return;
     }
     const timer = window.setTimeout(() => {
@@ -362,36 +385,182 @@ export const ApkInspectorApp: React.FC = () => {
         session.sessionId,
         searchQuery,
         packagePrefix,
+        dexFilter,
         hideFramework,
         hideInner,
         searchLimit
       );
     }, 120);
     return () => window.clearTimeout(timer);
-  }, [session, searchQuery, packagePrefix, hideFramework, hideInner, searchLimit, runSearch]);
+  }, [
+    session,
+    mode,
+    searchQuery,
+    packagePrefix,
+    dexFilter,
+    hideFramework,
+    hideInner,
+    searchLimit,
+    runSearch,
+  ]);
+
+  const runAnalyze = useCallback(
+    async (sid: string, forceRefresh = false) => {
+      const seq = ++analysisSeqRef.current;
+      setAnalysisLoading(true);
+      setAnalysisError(null);
+      try {
+        const res = await apkAnalyzePackage(sid, forceRefresh);
+        if (!mountedRef.current || seq !== analysisSeqRef.current || sessionIdRef.current !== sid) {
+          return;
+        }
+        setAnalysisReport(res);
+      } catch (e) {
+        if (!mountedRef.current || seq !== analysisSeqRef.current) return;
+        setAnalysisError(formatBackendError(e, t));
+      } finally {
+        if (mountedRef.current && seq === analysisSeqRef.current) {
+          setAnalysisLoading(false);
+        }
+      }
+    },
+    [t]
+  );
+
+  // 进入「包体分析」模式且尚未生成当前会话报告时自动分析
+  useEffect(() => {
+    if (!session || mode !== "analyze") return;
+    if (analysisReport?.sessionId === session.sessionId) return;
+    if (analysisLoading || analysisError) return;
+    void runAnalyze(session.sessionId, false);
+  }, [analysisError, analysisLoading, analysisReport?.sessionId, mode, runAnalyze, session]);
+
+  const handlePickBaselineApk = useCallback(async () => {
+    if (!session || compareLoading || pickingCompareRef.current) return;
+    const sid = session.sessionId;
+    pickingCompareRef.current = true;
+    try {
+      const picked = await openDialog({
+        multiple: false,
+        title: t.apkCompareDialogTitle,
+        filters: [{ name: "Android Package", extensions: ["apk", "aab"] }],
+      });
+      if (typeof picked !== "string" || !picked.trim()) return;
+      if (!mountedRef.current || sessionIdRef.current !== sid) return;
+      const seq = ++compareSeqRef.current;
+      setMode("analyze");
+      setAnalyzerTab("compare");
+      setCompareLoading(true);
+      try {
+        const res = await apkCompareWithFile(sid, picked);
+        if (!mountedRef.current || seq !== compareSeqRef.current || sessionIdRef.current !== sid) {
+          return;
+        }
+        setCompareReport(res);
+      } catch (e) {
+        if (!mountedRef.current || seq !== compareSeqRef.current || sessionIdRef.current !== sid) {
+          return;
+        }
+        setErrorMsg(formatBackendError(e, t));
+      } finally {
+        if (mountedRef.current && seq === compareSeqRef.current) {
+          setCompareLoading(false);
+        }
+      }
+    } catch {
+      // 忽略取消
+    } finally {
+      pickingCompareRef.current = false;
+    }
+  }, [compareLoading, session, t]);
+
+  const handleJumpToDex = useCallback((dexName: string) => {
+    setPackagePrefix(null);
+    setDexFilter(dexName);
+    setSearchQuery("");
+    setMode("decompile");
+  }, []);
+
+  const handleJumpToPackage = useCallback((prefix: string) => {
+    setDexFilter(null);
+    setPackagePrefix(prefix);
+    setSearchQuery("");
+    const fwPrefixes = [
+      "android.",
+      "androidx.",
+      "kotlin.",
+      "kotlinx.",
+      "java.",
+      "javax.",
+      "dalvik.",
+      "sun.",
+      "org.json",
+      "org.w3c.",
+      "org.xml.",
+      "org.apache.",
+    ];
+    if (fwPrefixes.some((fp) => prefix.startsWith(fp) || prefix === fp.replace(/\.$/, ""))) {
+      setHideFramework(false);
+    }
+    setMode("decompile");
+  }, []);
+
+  const handleJumpToClass = useCallback(
+    (className: string) => {
+      if (!session) return;
+      setDexFilter(null);
+      setPackagePrefix(null);
+      const fwPrefixes = [
+        "android.",
+        "androidx.",
+        "kotlin.",
+        "kotlinx.",
+        "java.",
+        "javax.",
+        "dalvik.",
+        "sun.",
+        "org.json",
+        "org.w3c.",
+        "org.xml.",
+        "org.apache.",
+      ];
+      if (fwPrefixes.some((fp) => className.startsWith(fp))) {
+        setHideFramework(false);
+      }
+      setMode("decompile");
+      void openClassRef.current?.(session.sessionId, className);
+    },
+    [session]
+  );
 
   // 订阅跨窗口 Mapping 状态变更事件（统一刷新检索、诊断与当前类，避免重复触发）
   const latestContextRef = useRef({
     sessionId: session?.sessionId ?? null,
+    mode,
     searchQuery,
     packagePrefix,
+    dexFilter,
     hideFramework,
     hideInner,
     searchLimit,
     diagInput,
     selectedClass,
     workspaceStatus,
+    hasAnalysisForSession: analysisReport?.sessionId === session?.sessionId,
   });
   latestContextRef.current = {
     sessionId: session?.sessionId ?? null,
+    mode,
     searchQuery,
     packagePrefix,
+    dexFilter,
     hideFramework,
     hideInner,
     searchLimit,
     diagInput,
     selectedClass,
     workspaceStatus,
+    hasAnalysisForSession: analysisReport?.sessionId === session?.sessionId,
   };
   useEffect(() => {
     let disposed = false;
@@ -412,18 +581,24 @@ export const ApkInspectorApp: React.FC = () => {
         return;
       }
       if (cur.sessionId) {
-        void runSearch(
-          cur.sessionId,
-          cur.searchQuery,
-          cur.packagePrefix,
-          cur.hideFramework,
-          cur.hideInner,
-          cur.searchLimit
-        );
-        if (cur.diagInput.trim()) {
-          void runDiagnoseRef.current?.(cur.sessionId, cur.diagInput);
-        } else if (cur.selectedClass) {
-          void openClassRef.current?.(cur.sessionId, cur.selectedClass);
+        if (cur.mode === "decompile") {
+          void runSearch(
+            cur.sessionId,
+            cur.searchQuery,
+            cur.packagePrefix,
+            cur.dexFilter,
+            cur.hideFramework,
+            cur.hideInner,
+            cur.searchLimit
+          );
+          if (cur.diagInput.trim()) {
+            void runDiagnoseRef.current?.(cur.sessionId, cur.diagInput);
+          } else if (cur.selectedClass) {
+            void openClassRef.current?.(cur.sessionId, cur.selectedClass);
+          }
+        }
+        if (cur.hasAnalysisForSession) {
+          void runAnalyze(cur.sessionId, false);
         }
       }
     })
@@ -436,7 +611,7 @@ export const ApkInspectorApp: React.FC = () => {
       disposed = true;
       unlisten?.();
     };
-  }, [runSearch]);
+  }, [runAnalyze, runSearch]);
 
   // 订阅整包反编译导出进度与后台工作区反编译进度，过滤跨会话事件并避免不纯 updater
   useEffect(() => {
@@ -447,8 +622,9 @@ export const ApkInspectorApp: React.FC = () => {
       .then((snapshot) => {
         if (disposed || !mountedRef.current || !snapshot || exportLiveReceivedRef.current) return;
         if (sessionIdRef.current && snapshot.sessionId !== sessionIdRef.current) return;
+        exportJobIdRef.current = snapshot.jobId;
         exportTimerAnchorRef.current = Date.now() - snapshot.elapsedMs;
-        setExportElapsedSec(Math.floor(snapshot.elapsedMs / 1000));
+        setExportElapsedSec(Math.max(0, Math.floor(snapshot.elapsedMs / 1000)));
         setExportJob(snapshot);
       })
       .catch(() => {});
@@ -456,13 +632,20 @@ export const ApkInspectorApp: React.FC = () => {
       if (disposed || !mountedRef.current) return;
       if (ev.sessionId !== sessionIdRef.current) return;
       exportLiveReceivedRef.current = true;
+      const sameRunningJob = ev.status === "running" && exportJobIdRef.current === ev.jobId;
+      exportJobIdRef.current = ev.jobId;
       setExportJob(ev);
+      const sec = Math.max(0, Math.floor(ev.elapsedMs / 1000));
       if (ev.status === "running") {
-        exportTimerAnchorRef.current = Date.now() - ev.elapsedMs;
+        const nextAnchor = Date.now() - ev.elapsedMs;
+        exportTimerAnchorRef.current = sameRunningJob
+          ? Math.min(exportTimerAnchorRef.current, nextAnchor)
+          : nextAnchor;
+        setExportElapsedSec((prev) => (sameRunningJob ? Math.max(prev, sec) : sec));
       } else {
         setExportCancelling(false);
+        setExportElapsedSec(sec);
       }
-      setExportElapsedSec(Math.floor(ev.elapsedMs / 1000));
     })
       .then((fn) => {
         if (disposed) fn();
@@ -474,8 +657,9 @@ export const ApkInspectorApp: React.FC = () => {
       .then((snapshot) => {
         if (disposed || !mountedRef.current || !snapshot || wsLiveReceivedRef.current) return;
         if (sessionIdRef.current && snapshot.sessionId !== sessionIdRef.current) return;
+        wsJobIdRef.current = snapshot.jobId;
         wsTimerAnchorRef.current = Date.now() - snapshot.elapsedMs;
-        setWorkspaceElapsedSec(Math.floor(snapshot.elapsedMs / 1000));
+        setWorkspaceElapsedSec(Math.max(0, Math.floor(snapshot.elapsedMs / 1000)));
         setWorkspaceStatus(snapshot);
       })
       .catch(() => {});
@@ -483,13 +667,20 @@ export const ApkInspectorApp: React.FC = () => {
       if (disposed || !mountedRef.current) return;
       if (ev.sessionId !== sessionIdRef.current) return;
       wsLiveReceivedRef.current = true;
+      const sameRunningJob = ev.status === "running" && wsJobIdRef.current === ev.jobId;
+      wsJobIdRef.current = ev.jobId;
       setWorkspaceStatus(ev);
+      const sec = Math.max(0, Math.floor(ev.elapsedMs / 1000));
       if (ev.status === "running") {
-        wsTimerAnchorRef.current = Date.now() - ev.elapsedMs;
+        const nextAnchor = Date.now() - ev.elapsedMs;
+        wsTimerAnchorRef.current = sameRunningJob
+          ? Math.min(wsTimerAnchorRef.current, nextAnchor)
+          : nextAnchor;
+        setWorkspaceElapsedSec((prev) => (sameRunningJob ? Math.max(prev, sec) : sec));
       } else {
         setWorkspaceCancelling(false);
+        setWorkspaceElapsedSec(sec);
       }
-      setWorkspaceElapsedSec(Math.floor(ev.elapsedMs / 1000));
     })
       .then((fn) => {
         if (disposed) fn();
@@ -562,6 +753,7 @@ export const ApkInspectorApp: React.FC = () => {
 
   // 工作区后台反编译状态变化：就绪时立即读盘刷新；取消或失败时及时解除等待态，防止代码区卡死
   useEffect(() => {
+    if (mode !== "decompile") return;
     if (!session || !workspaceStatus || workspaceStatus.sessionId !== session.sessionId) return;
     if (codeTab !== "decompiled" || !classDetail) return;
 
@@ -587,6 +779,7 @@ export const ApkInspectorApp: React.FC = () => {
     decompileError,
     decompileResult,
     isDecompiling,
+    mode,
     session,
     t.apkWorkspaceFailedTitle,
     triggerDecompile,
@@ -617,9 +810,10 @@ export const ApkInspectorApp: React.FC = () => {
     [t]
   );
 
-  // 处于「反编译源码」标签且 jadx 就绪时自动触发当前类的单类反编译，消除冷启动竞态与切换标签时的空状态
+  // 处于「代码反编译 → 反编译源码」标签且 jadx 就绪时自动触发当前类的单类反编译
   useEffect(() => {
     if (
+      mode === "decompile" &&
       codeTab === "decompiled" &&
       jadxStatus?.available &&
       session &&
@@ -637,6 +831,7 @@ export const ApkInspectorApp: React.FC = () => {
     decompileResult,
     isDecompiling,
     jadxStatus?.available,
+    mode,
     session,
     triggerDecompile,
     useMappingForDecompile,
@@ -679,9 +874,22 @@ export const ApkInspectorApp: React.FC = () => {
       detailSeqRef.current += 1;
       decompileSeqRef.current += 1;
       diagSeqRef.current += 1;
+      analysisSeqRef.current += 1;
+      compareSeqRef.current += 1;
+      exportJobIdRef.current = null;
+      wsJobIdRef.current = null;
       sessionIdRef.current = next.sessionId;
       setSearchQuery("");
       setPackagePrefix(null);
+      setDexFilter(null);
+      setAnalyzerTab("files");
+      setAnalysisReport(null);
+      setAnalysisError(null);
+      setAnalysisLoading(false);
+      setCompareReport(null);
+      setCompareLoading(false);
+      setExportCancelling(false);
+      setWorkspaceCancelling(false);
       setSession(next);
       setSelectedClass(null);
       setClassDetail(null);
@@ -706,9 +914,9 @@ export const ApkInspectorApp: React.FC = () => {
   openClassRef.current = openClass;
   runDiagnoseRef.current = runDiagnose;
 
-  // 方案 A：会话加载且 jadx 就绪并开启「自动整包反编译」时，每个会话自动触发一次后台整包工作区缓存
+  // 默认关闭；仅在「代码反编译」模式下且用户显式勾选「自动整包反编译」后才自动触发后台整包工作区缓存
   useEffect(() => {
-    if (!session || !jadxStatus?.available || !autoDecompile) return;
+    if (mode !== "decompile" || !session || !jadxStatus?.available || !autoDecompile) return;
     if (wsAutoStartedForRef.current === session.sessionId) return;
     wsAutoStartedForRef.current = session.sessionId;
     setWorkspaceMappingStale(false);
@@ -716,7 +924,7 @@ export const ApkInspectorApp: React.FC = () => {
     apkStartWorkspaceDecompile(session.sessionId, mappingStatus.loaded, false).catch((e) => {
       if (mountedRef.current) showToast(formatBackendError(e, t));
     });
-  }, [autoDecompile, jadxStatus?.available, mappingStatus.loaded, session, showToast, t]);
+  }, [autoDecompile, jadxStatus?.available, mappingStatus.loaded, mode, session, showToast, t]);
 
   const handleToggleAutoDecompile = useCallback((checked: boolean) => {
     setAutoDecompile(checked);
@@ -948,9 +1156,22 @@ export const ApkInspectorApp: React.FC = () => {
     detailSeqRef.current += 1;
     decompileSeqRef.current += 1;
     diagSeqRef.current += 1;
+    analysisSeqRef.current += 1;
+    compareSeqRef.current += 1;
+    exportJobIdRef.current = null;
+    wsJobIdRef.current = null;
     pulledSourceRef.current = null;
     setLoadingKind(null);
     setSession(null);
+    setAnalyzerTab("files");
+    setAnalysisReport(null);
+    setAnalysisError(null);
+    setAnalysisLoading(false);
+    setCompareReport(null);
+    setCompareLoading(false);
+    setExportCancelling(false);
+    setWorkspaceCancelling(false);
+    setDexFilter(null);
     setSelectedClass(null);
     setClassDetail(null);
     setIsDecompiling(false);
@@ -978,6 +1199,9 @@ export const ApkInspectorApp: React.FC = () => {
           ? `${payload.targetClass}#${payload.targetMember}`
           : payload.targetClass
         : null;
+      if (diagQuery || payload.exceptionSummary) {
+        setMode("decompile");
+      }
       if (diagQuery) {
         setDiagInput(diagQuery);
       }
@@ -989,25 +1213,12 @@ export const ApkInspectorApp: React.FC = () => {
       }
       if (payload.apkPath) {
         void handleOpenLocalFile(payload.apkPath, diagQuery);
-      } else if (payload.serial && payload.packageName) {
-        const cur = pulledSourceRef.current;
-        if (
-          cur &&
-          cur.serial === payload.serial &&
-          cur.packageName === payload.packageName &&
-          sessionIdRef.current
-        ) {
-          if (diagQuery) {
-            void runDiagnose(sessionIdRef.current, diagQuery);
-          }
-        } else {
-          void handlePullFromDevice(payload.serial, payload.packageName, diagQuery);
-        }
       } else if (diagQuery && sessionIdRef.current) {
         void runDiagnose(sessionIdRef.current, diagQuery);
       }
+      // 打开窗口时不自动拉取设备 APK，仅预填设备序列号与包名，由用户按需点击「拉取 APK」
     },
-    [handleOpenLocalFile, handlePullFromDevice, refreshEnvStatus, runDiagnose, selectLaunchedSerial]
+    [handleOpenLocalFile, refreshEnvStatus, runDiagnose, selectLaunchedSerial]
   );
 
   useSingleFlightLaunch<ApkInspectorWindowLaunch>({
@@ -1095,11 +1306,19 @@ export const ApkInspectorApp: React.FC = () => {
       if (e.isComposing || e.keyCode === 229) return;
       if (exportModalOpen || document.querySelector('[aria-modal="true"]')) return;
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f" && classDetail) {
+      if (
+        mode === "decompile" &&
+        mod &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "f" &&
+        classDetail
+      ) {
         e.preventDefault();
         codeSearchInputRef.current?.focus();
         codeSearchInputRef.current?.select();
       } else if (
+        mode === "decompile" &&
         mod &&
         !e.altKey &&
         !e.shiftKey &&
@@ -1122,7 +1341,7 @@ export const ApkInspectorApp: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [classDetail, codeSearch, exportModalOpen, searchQuery, session]);
+  }, [classDetail, codeSearch, exportModalOpen, mode, searchQuery, session]);
 
   const handleJumpToType = useCallback(
     async (rawType: string) => {
@@ -1206,31 +1425,26 @@ export const ApkInspectorApp: React.FC = () => {
       }
       topbarRight={
         <div className="apk-topbar-actions">
-          <label
-            className="apk-checkbox-label apk-auto-decompile-toggle"
-            title={t.apkAutoDecompileTip}
-          >
-            <input
-              type="checkbox"
-              checked={autoDecompile}
-              onChange={(e) => handleToggleAutoDecompile(e.target.checked)}
-            />
-            <span>{t.apkAutoDecompileLabel}</span>
-          </label>
-          <button
-            type="button"
-            className="ij-btn"
-            style={{ height: 24, fontSize: 11.5 }}
-            onClick={() => void handleBrowseMapping()}
-            title={mappingStatus.path || t.apkMappingNone}
-          >
-            <Sparkles size={12} strokeWidth={1.5} aria-hidden="true" />
-            <span>
-              {mappingStatus.loaded
-                ? t.apkMappingLoaded(mappingStatus.classes)
-                : t.apkLoadMappingBtn}
-            </span>
-          </button>
+          <div className="apk-mode-switch" role="tablist" aria-label={t.apkInspectorWindowTitle}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "analyze"}
+              className={`apk-mode-btn ${mode === "analyze" ? "active" : ""}`}
+              onClick={() => setMode("analyze")}
+            >
+              {t.apkModeAnalyze}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "decompile"}
+              className={`apk-mode-btn ${mode === "decompile" ? "active" : ""}`}
+              onClick={() => setMode("decompile")}
+            >
+              {t.apkModeDecompile}
+            </button>
+          </div>
           <button
             type="button"
             className="ij-btn"
@@ -1241,73 +1455,6 @@ export const ApkInspectorApp: React.FC = () => {
             <FolderOpen size={12} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.apkOpenFileBtn}</span>
           </button>
-          {session && (
-            <button
-              type="button"
-              className="ij-btn"
-              style={{ height: 24, fontSize: 11.5 }}
-              onClick={() => void handleSaveApk()}
-              disabled={savingApk}
-            >
-              {savingApk ? (
-                <Loader2 size={12} className="spin-icon" aria-hidden="true" />
-              ) : (
-                <Save size={12} strokeWidth={1.5} aria-hidden="true" />
-              )}
-              <span>
-                {savingApk
-                  ? t.apkSavingApk
-                  : session.isPulledFromDevice
-                    ? t.apkSaveApkBtn
-                    : t.apkSaveCopyBtn}
-              </span>
-            </button>
-          )}
-          {session &&
-            jadxStatus?.available &&
-            (!workspaceStatus || workspaceStatus.sessionId !== session.sessionId) && (
-              <button
-                type="button"
-                className="ij-btn"
-                style={{ height: 24, fontSize: 11.5 }}
-                onClick={() => void handleStartWorkspaceDecompile(false)}
-              >
-                <Sparkles size={12} strokeWidth={1.5} aria-hidden="true" />
-                <span>{t.apkWorkspaceDecompileBtn}</span>
-              </button>
-            )}
-          {session && (
-            <button
-              type="button"
-              className="ij-btn"
-              style={{ height: 24, fontSize: 11.5 }}
-              disabled={!jadxStatus?.available || exportJob?.status === "running"}
-              title={jadxStatus?.available ? undefined : t.apkJadxMissing}
-              onClick={() => setExportModalOpen(true)}
-            >
-              {exportJob?.status === "running" ? (
-                <Loader2 size={12} className="spin-icon" aria-hidden="true" />
-              ) : (
-                <FolderOutput size={12} strokeWidth={1.5} aria-hidden="true" />
-              )}
-              <span>
-                {exportJob?.status === "running"
-                  ? t.apkExportingBtn(exportJob.percent)
-                  : t.apkExportSourceBtn}
-              </span>
-            </button>
-          )}
-          {session && jadxStatus?.guiPath && (
-            <button
-              type="button"
-              className="ij-btn"
-              style={{ height: 24, fontSize: 11.5 }}
-              onClick={() => void handleOpenJadxGui()}
-            >
-              <ExternalLink size={12} strokeWidth={1.5} aria-hidden="true" />
-              <span>{t.apkOpenJadxGuiBtn}</span>
-            </button>
-          )}
         </div>
       }
       toolbar={
@@ -1374,45 +1521,193 @@ export const ApkInspectorApp: React.FC = () => {
 
           <div className="apk-toolbar-sep" aria-hidden="true" />
 
-          <div className="apk-toolbar-group diag">
-            <div className="apk-diag-input-wrap">
-              <Search size={12} className="tw-search-icon" aria-hidden="true" />
-              <input
-                type="text"
-                className="ij-input tw-search-input mono"
-                style={{ height: 25, fontSize: 11.5, paddingLeft: 26, paddingRight: 24 }}
-                placeholder={t.apkDiagPlaceholder}
-                aria-label={t.apkDiagPlaceholder}
-                value={diagInput}
-                onChange={(e) => setDiagInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if (e.key === "Enter" && session && diagInput.trim()) {
-                    void runDiagnose(session.sessionId, diagInput);
-                  }
-                }}
-              />
-              {diagInput && (
+          {mode === "analyze" ? (
+            <div className="apk-toolbar-group analyze-actions">
+              {session && (
                 <button
                   type="button"
-                  className="tw-search-clear"
-                  aria-label={t.close}
-                  onClick={() => setDiagInput("")}
+                  className="ij-btn"
+                  style={{ height: 25, fontSize: 11.5 }}
+                  onClick={() => void handleSaveApk()}
+                  disabled={savingApk}
                 >
-                  <X size={11} aria-hidden="true" />
+                  {savingApk ? (
+                    <Loader2 size={12} className="spin-icon" aria-hidden="true" />
+                  ) : (
+                    <Save size={12} strokeWidth={1.5} aria-hidden="true" />
+                  )}
+                  <span>
+                    {savingApk
+                      ? t.apkSavingApk
+                      : session.isPulledFromDevice
+                        ? t.apkSaveApkBtn
+                        : t.apkSaveCopyBtn}
+                  </span>
                 </button>
               )}
+              <button
+                type="button"
+                className="ij-btn"
+                style={{ height: 25, fontSize: 11.5 }}
+                disabled={!session || compareLoading}
+                onClick={() => void handlePickBaselineApk()}
+              >
+                <GitCompare size={12} strokeWidth={1.5} aria-hidden="true" />
+                <span>{t.apkAnalyzeCompareBtn}</span>
+              </button>
+              <button
+                type="button"
+                className="ij-btn"
+                style={{ height: 25, fontSize: 11.5 }}
+                disabled={!session || analysisLoading}
+                onClick={() => session && void runAnalyze(session.sessionId, true)}
+              >
+                <RefreshCw
+                  size={12}
+                  strokeWidth={1.5}
+                  className={analysisLoading ? "spin-icon" : ""}
+                  aria-hidden="true"
+                />
+                <span>{t.apkAnalyzeReanalyzeBtn}</span>
+              </button>
             </div>
-            <button
-              type="button"
-              className="ij-btn"
-              style={{ height: 25, fontSize: 11.5 }}
-              disabled={!session || !diagInput.trim()}
-              onClick={() => session && void runDiagnose(session.sessionId, diagInput)}
-            >
-              <span>{t.apkDiagBtn}</span>
-            </button>
-          </div>
+          ) : (
+            <>
+              <div className="apk-toolbar-group diag">
+                <div className="apk-diag-input-wrap">
+                  <Search size={12} className="tw-search-icon" aria-hidden="true" />
+                  <input
+                    type="text"
+                    className="ij-input tw-search-input mono"
+                    style={{ height: 25, fontSize: 11.5, paddingLeft: 26, paddingRight: 24 }}
+                    placeholder={t.apkDiagPlaceholder}
+                    aria-label={t.apkDiagPlaceholder}
+                    value={diagInput}
+                    onChange={(e) => setDiagInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                      if (e.key === "Enter" && session && diagInput.trim()) {
+                        void runDiagnose(session.sessionId, diagInput);
+                      }
+                    }}
+                  />
+                  {diagInput && (
+                    <button
+                      type="button"
+                      className="tw-search-clear"
+                      aria-label={t.close}
+                      onClick={() => setDiagInput("")}
+                    >
+                      <X size={11} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="ij-btn"
+                  style={{ height: 25, fontSize: 11.5 }}
+                  disabled={!session || !diagInput.trim()}
+                  onClick={() => session && void runDiagnose(session.sessionId, diagInput)}
+                >
+                  <span>{t.apkDiagBtn}</span>
+                </button>
+              </div>
+              <div className="apk-decompile-actions-bar">
+                <label
+                  className="apk-checkbox-label apk-auto-decompile-toggle"
+                  title={t.apkAutoDecompileTip}
+                >
+                  <input
+                    type="checkbox"
+                    checked={autoDecompile}
+                    onChange={(e) => handleToggleAutoDecompile(e.target.checked)}
+                  />
+                  <span>{t.apkAutoDecompileLabel}</span>
+                </label>
+                <button
+                  type="button"
+                  className="ij-btn"
+                  style={{ height: 23, fontSize: 11 }}
+                  onClick={() => void handleBrowseMapping()}
+                  title={mappingStatus.path || t.apkMappingNone}
+                >
+                  <Sparkles size={12} strokeWidth={1.5} aria-hidden="true" />
+                  <span>
+                    {mappingStatus.loaded
+                      ? t.apkMappingLoaded(mappingStatus.classes)
+                      : t.apkLoadMappingBtn}
+                  </span>
+                </button>
+                {session && (
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    style={{ height: 23, fontSize: 11 }}
+                    onClick={() => void handleSaveApk()}
+                    disabled={savingApk}
+                  >
+                    {savingApk ? (
+                      <Loader2 size={12} className="spin-icon" aria-hidden="true" />
+                    ) : (
+                      <Save size={12} strokeWidth={1.5} aria-hidden="true" />
+                    )}
+                    <span>
+                      {savingApk
+                        ? t.apkSavingApk
+                        : session.isPulledFromDevice
+                          ? t.apkSaveApkBtn
+                          : t.apkSaveCopyBtn}
+                    </span>
+                  </button>
+                )}
+                {session &&
+                  jadxStatus?.available &&
+                  (!workspaceStatus || workspaceStatus.sessionId !== session.sessionId) && (
+                    <button
+                      type="button"
+                      className="ij-btn"
+                      style={{ height: 23, fontSize: 11 }}
+                      onClick={() => void handleStartWorkspaceDecompile(false)}
+                    >
+                      <Sparkles size={12} strokeWidth={1.5} aria-hidden="true" />
+                      <span>{t.apkWorkspaceDecompileBtn}</span>
+                    </button>
+                  )}
+                {session && (
+                  <button
+                    type="button"
+                    className={`ij-btn apk-export-topbar-btn ${exportJob?.status === "running" ? "is-running" : ""}`}
+                    style={{ height: 23, fontSize: 11 }}
+                    disabled={!jadxStatus?.available || exportJob?.status === "running"}
+                    title={jadxStatus?.available ? undefined : t.apkJadxMissing}
+                    onClick={() => setExportModalOpen(true)}
+                  >
+                    {exportJob?.status === "running" ? (
+                      <Loader2 size={12} className="spin-icon" aria-hidden="true" />
+                    ) : (
+                      <FolderOutput size={12} strokeWidth={1.5} aria-hidden="true" />
+                    )}
+                    <span>
+                      {exportJob?.status === "running"
+                        ? t.apkExportingBtn(exportJob.percent)
+                        : t.apkExportSourceBtn}
+                    </span>
+                  </button>
+                )}
+                {session && jadxStatus?.guiPath && (
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    style={{ height: 23, fontSize: 11 }}
+                    onClick={() => void handleOpenJadxGui()}
+                  >
+                    <ExternalLink size={12} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{t.apkOpenJadxGuiBtn}</span>
+                  </button>
+                )}
+              </div>
+            </>
+          )}
         </div>
       }
       errorMsg={errorMsg}
@@ -1421,7 +1716,7 @@ export const ApkInspectorApp: React.FC = () => {
       closeLabel={t.close}
       copyLabel={t.apkCopyCodeBtn}
       sidebar={
-        session ? (
+        session && mode === "decompile" ? (
           <>
             <aside className="tw-sidebar apk-sidebar" style={{ width: sidebarWidth }}>
               <div className="apk-sidebar-controls">
@@ -1481,7 +1776,23 @@ export const ApkInspectorApp: React.FC = () => {
                     {t.apkClassesCount(searchResult.totalMatched)}
                   </span>
                 </div>
-                {session.topPackages.length > 0 && (
+                {dexFilter && (
+                  <div className="apk-dex-filter-row">
+                    <span className="tw-badge accent mono">
+                      {t.apkDexFilterPill(dexFilter)}
+                    </span>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{ width: 18, height: 18 }}
+                      aria-label={t.close}
+                      onClick={() => setDexFilter(null)}
+                    >
+                      <X size={11} aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+                {(session.topPackages.length > 0 || packagePrefix) && (
                   <select
                     className="ij-select mono apk-pkg-select"
                     value={packagePrefix ?? ""}
@@ -1489,6 +1800,10 @@ export const ApkInspectorApp: React.FC = () => {
                     onChange={(e) => setPackagePrefix(e.target.value || null)}
                   >
                     <option value="">{t.apkAllPackagesOption}</option>
+                    {packagePrefix &&
+                      !session.topPackages.some((pg) => pg.prefix === packagePrefix) && (
+                        <option value={packagePrefix}>{packagePrefix}</option>
+                      )}
                     {session.topPackages.map((pg) => (
                       <option key={pg.prefix} value={pg.prefix}>
                         {pg.prefix} ({pg.classCount.toLocaleString()})
@@ -1604,13 +1919,14 @@ export const ApkInspectorApp: React.FC = () => {
         )
       }
       statusRight={
-        mappingStatus.path ? (
-          <span className="mono" title={mappingStatus.path}>
-            {extractBaseName(mappingStatus.path)}
-          </span>
-        ) : (
-          <span>{t.apkMappingNone}</span>
-        )
+        <button
+          type="button"
+          className="apk-status-map-btn mono"
+          title={mappingStatus.path || t.apkLoadMappingBtn}
+          onClick={() => void handleBrowseMapping()}
+        >
+          {mappingStatus.path ? extractBaseName(mappingStatus.path) : t.apkMappingNone}
+        </button>
       }
       toast={toast}
       dropOverlay={{
@@ -1643,7 +1959,7 @@ export const ApkInspectorApp: React.FC = () => {
           t={t}
         />
 
-        {diagResult && (
+        {mode === "decompile" && diagResult && (
           <ApkDiagCard
             diagResult={diagResult}
             sessionId={session?.sessionId ?? null}
@@ -1677,18 +1993,38 @@ export const ApkInspectorApp: React.FC = () => {
                     <FolderOpen size={13} strokeWidth={1.5} aria-hidden="true" />
                     <span>{t.apkOpenFileBtn}</span>
                   </button>
-                  <button
-                    type="button"
-                    className="ij-btn"
-                    onClick={() => void handleBrowseMapping()}
-                  >
-                    <Sparkles size={13} strokeWidth={1.5} aria-hidden="true" />
-                    <span>{t.apkLoadMappingBtn}</span>
-                  </button>
+                  {mode === "decompile" && (
+                    <button
+                      type="button"
+                      className="ij-btn"
+                      onClick={() => void handleBrowseMapping()}
+                    >
+                      <Sparkles size={13} strokeWidth={1.5} aria-hidden="true" />
+                      <span>{t.apkLoadMappingBtn}</span>
+                    </button>
+                  )}
                 </div>
               </>
             )}
           </div>
+        ) : mode === "analyze" ? (
+          <ApkAnalyzerPanel
+            activeTab={analyzerTab}
+            onChangeTab={setAnalyzerTab}
+            report={analysisReport?.sessionId === session.sessionId ? analysisReport : null}
+            loading={analysisLoading}
+            error={analysisError}
+            mappingLoaded={mappingStatus.loaded}
+            compareReport={compareReport}
+            compareLoading={compareLoading}
+            onRetryAnalyze={() => void runAnalyze(session.sessionId, true)}
+            onPickBaselineApk={() => void handlePickBaselineApk()}
+            onJumpToDex={handleJumpToDex}
+            onJumpToPackage={handleJumpToPackage}
+            onJumpToClass={handleJumpToClass}
+            onCopy={(text) => void handleCopy(text)}
+            t={t}
+          />
         ) : !classDetail ? (
           <div className="apk-empty-state">
             <div className="apk-empty-hint">{t.apkNoClassSelected}</div>
@@ -1936,7 +2272,7 @@ export const ApkInspectorApp: React.FC = () => {
                   <p>{t.apkWorkspaceWaitingDesc}</p>
                   {workspaceStatus?.status === "running" && (
                     <div className="apk-export-banner-meta mono">
-                      <span>
+                      <span className="apk-export-stage" title={workspaceStatus.stage}>
                         {workspaceStatus.percent !== null ? `${workspaceStatus.percent}% · ` : ""}
                         {workspaceStatus.stage}
                       </span>

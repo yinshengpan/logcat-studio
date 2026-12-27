@@ -61,11 +61,26 @@ impl Drop for TempDirGuard {
     }
 }
 
+/// 同 ABI 目录下的 `.so -> DT_NEEDED` 映射缓存类型。
+type AbiNeededMap = HashMap<String, Vec<String>>;
+/// 全包 DEX `loadLibrary` 调用点索引缓存类型。
+type DexLoadersMap = HashMap<String, Vec<crate::apk_analyzer::native_origin::RawDexLoadSite>>;
+
 /// 单个已打开 APK / AAB / DEX 的索引会话记录。
 pub struct ApkSessionEntry {
     pub apk_path: PathBuf,
     pub _temp_dir: Option<Arc<TempDirGuard>>,
     pub index: Arc<ApkDexIndex>,
+    pub analysis_cache: Mutex<Option<Arc<crate::models::ApkAnalysisReport>>>,
+    /// 最近打开的 `resources.arsc` 原始字节缓存（路径 + 内容），避免分页检索重复解压。
+    pub arsc_cache: Mutex<Option<(String, Arc<Vec<u8>>)>>,
+    /// 按 `.so` 路径缓存的 ELF 动态依赖与 JNI 导出符号摘要。
+    pub native_elf_cache:
+        Mutex<HashMap<String, Arc<crate::apk_analyzer::native_origin::ElfDynamicSummary>>>,
+    /// 按 ABI 缓存的同目录 `.so` -> `DT_NEEDED` 映射（用于计算 `required_by`）。
+    pub native_abi_deps_cache: Mutex<HashMap<String, Arc<AbiNeededMap>>>,
+    /// 按会话缓存的全包 DEX `loadLibrary` 调用点索引（首次点击 `.so` 时懒构建）。
+    pub native_loaders_cache: Mutex<Option<Arc<DexLoadersMap>>>,
     pub created_seq: u64,
 }
 
@@ -265,6 +280,11 @@ async fn register_apk_session(
         apk_path,
         _temp_dir: temp_dir,
         index: index_arc,
+        analysis_cache: Mutex::new(None),
+        arsc_cache: Mutex::new(None),
+        native_elf_cache: Mutex::new(HashMap::new()),
+        native_abi_deps_cache: Mutex::new(HashMap::new()),
+        native_loaders_cache: Mutex::new(None),
         created_seq: seq,
     });
 
@@ -559,6 +579,7 @@ pub async fn apk_search_classes(
     session_id: String,
     query: String,
     package_prefix: Option<String>,
+    dex_name: Option<String>,
     hide_framework: bool,
     hide_inner: Option<bool>,
     limit: Option<usize>,
@@ -572,6 +593,7 @@ pub async fn apk_search_classes(
         idx.search_classes(
             &query,
             package_prefix.as_deref(),
+            dex_name.as_deref(),
             hide_framework,
             hide_inner_val,
             mapping.as_deref(),
@@ -653,6 +675,8 @@ mod decompile;
 pub use decompile::*;
 mod export;
 pub use export::*;
+mod analyze;
+pub use analyze::*;
 
 #[cfg(test)]
 mod tests;
