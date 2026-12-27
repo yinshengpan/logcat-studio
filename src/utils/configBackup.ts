@@ -33,6 +33,7 @@ export const SENSITIVE_SETTING_KEYS = [
   "adbPath",
   "projectRoot",
   "mappingPath",
+  "jadxPath",
   "externalEditorCmd",
 ] as const;
 

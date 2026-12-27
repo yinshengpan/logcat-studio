@@ -59,6 +59,14 @@ export function formatBackendError(err: unknown, t: I18nMessages): string {
         return withOutput(t.errScreenRecordZeroDuration);
       case "SCREEN_RECORD_ABNORMAL":
         return withOutput(t.errScreenRecordAbnormal);
+      case "APK_EXPORT_DIR_NOT_EMPTY":
+        return t.errApkExportDirNotEmpty;
+      case "APK_EXPORT_ALREADY_RUNNING":
+        return t.errApkExportAlreadyRunning;
+      case "APK_SAVE_SAME_PATH":
+        return t.errApkSaveSamePath;
+      case "APK_WORKSPACE_DECOMPILING":
+        return t.errApkWorkspaceDecompiling;
       default:
         return raw;
     }
@@ -75,6 +83,9 @@ export function formatBackendError(err: unknown, t: I18nMessages): string {
   }
   if (raw === "NO_MAPPING" || /\bNO_MAPPING\b/.test(raw)) {
     return t.errNoMapping;
+  }
+  if (raw === "JADX_NOT_FOUND") {
+    return t.apkJadxMissingTitle;
   }
 
   return raw;

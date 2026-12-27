@@ -414,6 +414,8 @@ export interface AppSettings {
   projectRoot: string;
   /** R8/ProGuard mapping.txt 文件路径（用于混淆堆栈还原） */
   mappingPath: string;
+  /** 手动指定的 jadx 可执行文件路径，为空时自动探测 */
+  jadxPath: string;
   /** 录屏可选分辨率（如 "720x1280"，留空为设备默认） */
   recordSize?: string;
   /** 录屏可选码率（Mbps，留空为设备默认 4Mbps） */
@@ -783,6 +785,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   externalEditorCmd: "code -g {file}:{line}",
   projectRoot: "",
   mappingPath: "",
+  jadxPath: "",
   recordSize: "",
   recordBitRateMb: 4,
   recordShowTouches: false,
@@ -792,3 +795,168 @@ export const DEFAULT_SETTINGS: AppSettings = {
   darkColors: DEFAULT_DARK_COLORS,
   lightColors: DEFAULT_LIGHT_COLORS,
 };
+
+/** 独立「APK 检查器 / 反编译」窗口启动时投递的目标上下文 */
+export interface ApkInspectorWindowLaunch {
+  serial?: string;
+  packageName?: string;
+  apkPath?: string;
+  targetClass?: string;
+  targetMember?: string;
+  exceptionSummary?: string;
+}
+
+/** 本机 jadx / jadx-gui 探测状态 */
+export interface JadxStatus {
+  available: boolean;
+  path: string | null;
+  guiPath: string | null;
+  version: string | null;
+  source: string;
+  error: string | null;
+}
+
+/** APK 索引中的包名前缀分组统计 */
+export interface ApkPackageGroup {
+  prefix: string;
+  classCount: number;
+}
+
+/** 已打开 APK / AAB / DEX 会话摘要 */
+export interface ApkSessionSummary {
+  sessionId: string;
+  sourceLabel: string;
+  apkPath: string;
+  isPulledFromDevice: boolean;
+  dexCount: number;
+  classCount: number;
+  methodCount: number;
+  fieldCount: number;
+  topPackages: ApkPackageGroup[];
+  splitApkCount: number;
+}
+
+/** APK 类检索单条摘要 */
+export interface ApkClassSummary {
+  className: string;
+  simpleName: string;
+  packageName: string;
+  mappedOriginal: string | null;
+  dexName: string;
+  sourceFile: string | null;
+  accessFlags: string;
+  fieldCount: number;
+  methodCount: number;
+}
+
+/** APK 类检索结果 */
+export interface ApkClassSearchResult {
+  totalMatched: number;
+  items: ApkClassSummary[];
+}
+
+/** DEX 类字段元信息 */
+export interface ApkFieldInfo {
+  name: string;
+  mappedName: string | null;
+  fieldType: string;
+  modifiers: string;
+  isStatic: boolean;
+}
+
+/** DEX 类方法元信息 */
+export interface ApkMethodInfo {
+  name: string;
+  mappedName: string | null;
+  returnType: string;
+  params: string[];
+  modifiers: string;
+  isDirect: boolean;
+  hasCode: boolean;
+}
+
+/** 单个类的完整 DEX 结构详情与声明存根代码 */
+export interface ApkClassDetail {
+  className: string;
+  mappedOriginal: string | null;
+  dexName: string;
+  sourceFile: string | null;
+  modifiers: string;
+  superclass: string | null;
+  interfaces: string[];
+  fields: ApkFieldInfo[];
+  methods: ApkMethodInfo[];
+  stubCode: string;
+}
+
+/** R8/ProGuard 四态诊断结论 */
+export interface SymbolDiagnostic {
+  status: "kept" | "obfuscated" | "stripped" | "member_missing";
+  queriedClass: string;
+  queriedMember: string | null;
+  resolvedDexClass: string | null;
+  mappedOriginalClass: string | null;
+  mappedObfuscatedClass: string | null;
+  matchedMembers: string[];
+  hasMapping: boolean;
+  suggestedKeepRules: string[];
+  similarClasses: string[];
+}
+
+/** jadx 单类按需反编译或工作区缓存直读结果 */
+export interface ApkDecompileResult {
+  className: string;
+  decompiledClassName: string;
+  code: string;
+  usedMapping: boolean;
+  cached: boolean;
+  fromWorkspace: boolean;
+  fallbackNote: string | null;
+}
+
+/** 当前全局已加载 R8 Mapping 摘要状态 */
+export interface ApkMappingStatus {
+  loaded: boolean;
+  path: string | null;
+  classes: number;
+  methods: number;
+}
+
+/** 整包反编译导出模式（仅输出独立文件夹） */
+export type ApkExportMode = "full" | "sources_only" | "gradle";
+
+/** 整包 `jadx` 反编译导出选项 */
+export interface ApkFullExportOptions {
+  mode: ApkExportMode;
+  useMapping: boolean;
+  deobf: boolean;
+}
+
+/** 整包 `jadx` 反编译导出进度与结果事件载荷 */
+export interface ApkExportProgressEvent {
+  jobId: string;
+  sessionId: string;
+  status: "running" | "done" | "cancelled" | "error";
+  percent: number | null;
+  stage: string;
+  outputDir: string;
+  elapsedMs: number;
+  errorCount: number | null;
+  note: string | null;
+  error: string | null;
+}
+
+/** 后台整包反编译工作区缓存任务进度与状态载荷 */
+export interface ApkWorkspaceDecompileStatus {
+  jobId: string;
+  sessionId: string;
+  status: "running" | "ready" | "cancelled" | "error";
+  percent: number | null;
+  stage: string;
+  elapsedMs: number;
+  usedMapping: boolean;
+  mappingRev: number;
+  errorCount: number | null;
+  note: string | null;
+  error: string | null;
+}

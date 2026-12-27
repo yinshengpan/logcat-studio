@@ -59,6 +59,9 @@ const AdbToolsApp = React.lazy(
 const XlogDecodeApp = React.lazy(
   () => import("./components/modals/XlogDecodeApp")
 );
+const ApkInspectorApp = React.lazy(
+  () => import("./components/apk/ApkInspectorApp")
+);
 
 /**
  * 将前端运行时错误信息上报给 Tauri Rust 后端记录日志。
@@ -233,6 +236,8 @@ const mountRoot = () => {
             <AdbToolsApp />
           ) : windowKind === "xlog" ? (
             <XlogDecodeApp />
+          ) : windowKind === "apk-inspector" ? (
+            <ApkInspectorApp />
           ) : (
             <App />
           )}

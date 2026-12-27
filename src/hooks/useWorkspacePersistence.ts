@@ -184,6 +184,7 @@ export function sanitizePersistedSettings(raw: unknown): AppSettings {
     adbPath: typeof r.adbPath === "string" ? r.adbPath : DEFAULT_SETTINGS.adbPath,
     projectRoot: typeof r.projectRoot === "string" ? r.projectRoot : DEFAULT_SETTINGS.projectRoot,
     mappingPath: typeof r.mappingPath === "string" ? r.mappingPath : DEFAULT_SETTINGS.mappingPath,
+    jadxPath: typeof r.jadxPath === "string" ? r.jadxPath : DEFAULT_SETTINGS.jadxPath,
     externalEditorCmd:
       typeof r.externalEditorCmd === "string"
         ? r.externalEditorCmd

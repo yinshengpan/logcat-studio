@@ -1,6 +1,6 @@
 /**
  * @file 独立工具窗口公共环境 Hook
- * 统一收敛「ADB 工具箱 / Xlog 解密 / 应用存储检查器」三个独立窗口的主题与语言实时同步、
+ * 统一收敛「ADB 工具箱 / Xlog 解密 / 应用存储检查器 / APK 检查器」四个独立窗口的主题与语言实时同步、
  * 别名读取、无延迟显窗、浏览器快捷键拦截、`Cmd/Ctrl+W` 关窗与右下角 Toast 通知。
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";

@@ -81,9 +81,16 @@ describe("sanitizePersistedSettings", () => {
       settingsVersion: 2,
       clearDeviceOnClear: false,
       defaultNewTabQuery: "package:mine",
+      jadxPath: "/opt/homebrew/bin/jadx",
     });
     expect(res.settingsVersion).toBe(3);
     expect(res.clearDeviceOnClear).toBe(false);
     expect(res.defaultNewTabQuery).toBe("package:mine");
+    expect(res.jadxPath).toBe("/opt/homebrew/bin/jadx");
+  });
+
+  it("falls back non-string jadxPath to empty string", () => {
+    const res = sanitizePersistedSettings({ jadxPath: 12345 });
+    expect(res.jadxPath).toBe("");
   });
 });

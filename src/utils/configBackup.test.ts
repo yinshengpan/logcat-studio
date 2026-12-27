@@ -13,6 +13,7 @@ describe("sanitizeImportedConfig", () => {
         adbPath: "/evil/adb",
         projectRoot: "/someone/else/repo",
         mappingPath: "/tmp/mapping.txt",
+        jadxPath: "/tmp/jadx",
         externalEditorCmd: "sh -c 'whoami'",
         darkColors: null,
       },
@@ -29,6 +30,7 @@ describe("sanitizeImportedConfig", () => {
       "adbPath",
       "projectRoot",
       "mappingPath",
+      "jadxPath",
       "externalEditorCmd",
     ]);
   });

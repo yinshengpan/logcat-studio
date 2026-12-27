@@ -1,6 +1,6 @@
 /**
  * @file 独立工具窗口统一外壳组件（IntelliJ IDEA New UI Tool Window 风格）
- * 统一「ADB 工具箱 / Xlog 解密 / 应用存储检查器」三窗口的 40px 顶栏（含 macOS 交通灯边距）、
+ * 统一「ADB 工具箱 / Xlog 解密 / 应用存储检查器 / APK 检查器」四窗口的 40px 顶栏（含 macOS 交通灯边距）、
  * 可选上下文工具栏、可关闭/可复制错误横幅、双栏主体、24px 底部状态栏、右下 Toast 与全窗拖放遮罩。
  */
 import React from "react";
@@ -48,7 +48,7 @@ export interface ToolWindowShellProps {
 }
 
 /**
- * 三大独立工具窗口共享的 IDEA New UI 工具窗口外壳。
+ * 四大独立工具窗口共享的 IDEA New UI 工具窗口外壳。
  */
 export const ToolWindowShell: React.FC<ToolWindowShellProps> = ({
   icon,
