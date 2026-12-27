@@ -66,6 +66,8 @@ impl Default for ProxyRuntime {
 pub struct ProxyInspectorState {
     pub proxy_window: ToolWindowSlot<ProxyWindowLaunch>,
     ca_dir: PathBuf,
+    /// Map Local 文件模式禁止读取的敏感目录列表（包含 `proxy-ca` 及应用数据/配置目录）。
+    blocked_dirs: Vec<PathBuf>,
     ca_init_lock: Mutex<()>,
     ca_authority: Mutex<Option<Arc<ProxyCaAuthority>>>,
     store: Arc<Mutex<ProxyFlowStore>>,
@@ -76,11 +78,12 @@ pub struct ProxyInspectorState {
 }
 
 impl ProxyInspectorState {
-    /// 创建抓包领域状态服务，CA 证书与私钥仅保存在私有 `ca_dir` 中。
-    pub fn new(ca_dir: PathBuf) -> Self {
+    /// 创建抓包领域状态服务，CA 证书与私钥仅保存在私有 `ca_dir` 中，`blocked_dirs` 用于限制 Map Local 读取。
+    pub fn new(ca_dir: PathBuf, blocked_dirs: Vec<PathBuf>) -> Self {
         Self {
             proxy_window: ToolWindowSlot::default(),
             ca_dir,
+            blocked_dirs,
             ca_init_lock: Mutex::new(()),
             ca_authority: Mutex::new(None),
             store: Arc::new(Mutex::new(ProxyFlowStore::new())),
@@ -217,7 +220,7 @@ pub async fn proxy_start(
     });
     let ctx = create_shared_ctx(
         Arc::clone(&ca),
-        Some(proxy_state.ca_dir.clone()),
+        proxy_state.blocked_dirs.clone(),
         upstream_tls,
         Arc::clone(&proxy_state.store),
         Arc::clone(&proxy_state.notify),
@@ -323,21 +326,23 @@ pub async fn proxy_update_policy(
     } else {
         None
     };
-    let mut rt = proxy_state.runtime.lock().await;
-    rt.ssl_policy = ssl_policy.clone();
-    rt.upstream = upstream.clone();
-    if let Some(ref ctx) = rt.ctx {
-        if let Ok(mut g) = ctx.ssl_policy.write() {
-            *g = ssl_policy;
-        }
-        if let Ok(mut g) = ctx.upstream.write() {
-            *g = upstream;
-        }
-        if let Ok(mut g) = ctx.resolved_sys_proxy.write() {
-            *g = sys_px;
+    let _lifecycle = proxy_state.lifecycle_lock.lock().await;
+    {
+        let mut rt = proxy_state.runtime.lock().await;
+        rt.ssl_policy = ssl_policy.clone();
+        rt.upstream = upstream.clone();
+        if let Some(ref ctx) = rt.ctx {
+            if let Ok(mut g) = ctx.ssl_policy.write() {
+                *g = ssl_policy;
+            }
+            if let Ok(mut g) = ctx.upstream.write() {
+                *g = upstream;
+            }
+            if let Ok(mut g) = ctx.resolved_sys_proxy.write() {
+                *g = sys_px;
+            }
         }
     }
-    drop(rt);
     proxy_state.snapshot().await
 }
 
@@ -500,7 +505,7 @@ pub async fn proxy_export_ca(
     .map_err(|e| format!("Export CA task failed: {e}"))?
 }
 
-/// 重新生成本机 Root CA 证书（若代理正在运行则自动切换新 CA 句柄）。
+/// 重新生成本机 Root CA 证书（若代理正在运行会先停止代理并还原设备代理配置）。
 #[tauri::command]
 pub async fn proxy_reset_ca(
     proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
@@ -532,6 +537,7 @@ pub async fn proxy_update_debug_config(
     proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
     debug_config: ProxyDebugConfig,
 ) -> Result<ProxyStatusSnapshot, String> {
+    let _lifecycle = proxy_state.lifecycle_lock.lock().await;
     let should_release = !debug_config.breakpoints_enabled;
     {
         let mut rt = proxy_state.runtime.lock().await;
@@ -589,7 +595,7 @@ pub async fn proxy_replay_request(
         let upstream_tls = get_shared_upstream_tls_config().await?;
         let c = create_shared_ctx(
             ca,
-            Some(proxy_state.ca_dir.clone()),
+            proxy_state.blocked_dirs.clone(),
             upstream_tls,
             Arc::clone(&proxy_state.store),
             Arc::clone(&proxy_state.notify),

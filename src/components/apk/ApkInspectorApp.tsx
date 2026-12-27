@@ -80,6 +80,8 @@ import { copyText } from "../../utils/clipboard";
 import { parseDiagnosticQuery } from "../../utils/crashSymbol";
 import { formatBackendError } from "../../utils/errorMessages";
 import { extractBaseName } from "../../utils/formatters";
+import { IS_MAC } from "../../utils/platform";
+import { STORAGE_KEYS } from "../../utils/storageKeys";
 import { StoragePackageCombobox } from "../storage/StoragePackageCombobox";
 import { ToolWindowShell } from "../window/ToolWindowShell";
 import { ApkAnalyzerPanel, type AnalyzerTab } from "./ApkAnalyzerPanel";
@@ -99,8 +101,8 @@ import {
 type CodeTab = "decompiled" | "structure";
 type InspectorMode = "analyze" | "decompile";
 
-const SIDEBAR_WIDTH_KEY = "logcat_studio_apk_sidebar_w";
-const AUTO_DECOMPILE_KEY = "logcat_studio_apk_auto_decompile_v2";
+const SIDEBAR_WIDTH_KEY = STORAGE_KEYS.APK_SIDEBAR_WIDTH;
+const AUTO_DECOMPILE_KEY = STORAGE_KEYS.APK_AUTO_DECOMPILE;
 const DEFAULT_SIDEBAR_W = 310;
 const MIN_SIDEBAR_W = 220;
 const MAX_SIDEBAR_W = 560;
@@ -191,6 +193,7 @@ export const ApkInspectorApp: React.FC = () => {
   const [workspaceMappingStale, setWorkspaceMappingStale] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const pickingSaveRef = useRef(false);
+  const pickingDialogRef = useRef(false);
   const wsAutoStartedForRef = useRef<string | null>(null);
   const exportTimerAnchorRef = useRef<number>(Date.now());
   const wsTimerAnchorRef = useRef<number>(Date.now());
@@ -788,7 +791,7 @@ export const ApkInspectorApp: React.FC = () => {
   ]);
 
   const openClass = useCallback(
-    async (sid: string, className: string) => {
+    async (sid: string, className: string, preloadedDetail?: ApkClassDetail) => {
       const seq = ++detailSeqRef.current;
       decompileSeqRef.current += 1;
       setSelectedClass(className);
@@ -797,12 +800,20 @@ export const ApkInspectorApp: React.FC = () => {
       setIsDecompiling(false);
       setDecompileResult(null);
       setDecompileError(null);
+      if (preloadedDetail) {
+        setClassDetail(preloadedDetail);
+        return;
+      }
       try {
         const detail = await apkGetClassDetail(sid, className);
-        if (!mountedRef.current || seq !== detailSeqRef.current) return;
+        if (!mountedRef.current || seq !== detailSeqRef.current || sessionIdRef.current !== sid) {
+          return;
+        }
         setClassDetail(detail);
       } catch (e) {
-        if (!mountedRef.current || seq !== detailSeqRef.current) return;
+        if (!mountedRef.current || seq !== detailSeqRef.current || sessionIdRef.current !== sid) {
+          return;
+        }
         setClassDetail(null);
         setErrorMsg(formatBackendError(e, t));
       }
@@ -1011,6 +1022,8 @@ export const ApkInspectorApp: React.FC = () => {
   );
 
   const handleBrowseApk = useCallback(async () => {
+    if (pickingDialogRef.current) return;
+    pickingDialogRef.current = true;
     try {
       const picked = await openDialog({
         multiple: false,
@@ -1022,6 +1035,8 @@ export const ApkInspectorApp: React.FC = () => {
       }
     } catch {
       // 忽略取消或对话框异常
+    } finally {
+      pickingDialogRef.current = false;
     }
   }, [handleOpenLocalFile, t.apkSelectFileDialogTitle]);
 
@@ -1051,6 +1066,8 @@ export const ApkInspectorApp: React.FC = () => {
   );
 
   const handleBrowseMapping = useCallback(async () => {
+    if (pickingDialogRef.current) return;
+    pickingDialogRef.current = true;
     try {
       const picked = await openDialog({
         multiple: false,
@@ -1062,6 +1079,8 @@ export const ApkInspectorApp: React.FC = () => {
       }
     } catch {
       // ignore
+    } finally {
+      pickingDialogRef.current = false;
     }
   }, [handleLoadMappingFile, t.selectMappingDialogTitle]);
 
@@ -1305,7 +1324,7 @@ export const ApkInspectorApp: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (exportModalOpen || document.querySelector('[aria-modal="true"]')) return;
-      const mod = e.metaKey || e.ctrlKey;
+      const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (
         mode === "decompile" &&
         mod &&
@@ -1346,14 +1365,15 @@ export const ApkInspectorApp: React.FC = () => {
   const handleJumpToType = useCallback(
     async (rawType: string) => {
       if (!session) return;
+      const sid = session.sessionId;
       const base = rawType.replace(/\[\]/g, "").trim();
       if (!base || !base.includes(".")) return;
       try {
-        await apkGetClassDetail(session.sessionId, base);
-        if (!mountedRef.current) return;
-        await openClass(session.sessionId, base);
+        const detail = await apkGetClassDetail(sid, base);
+        if (!mountedRef.current || sessionIdRef.current !== sid) return;
+        await openClass(sid, base, detail);
       } catch {
-        if (mountedRef.current) {
+        if (mountedRef.current && sessionIdRef.current === sid) {
           showToast(t.apkJumpClassNotFound(base));
         }
       }
@@ -1819,6 +1839,13 @@ export const ApkInspectorApp: React.FC = () => {
                 role="listbox"
                 tabIndex={0}
                 aria-label={t.apkSearchPlaceholder}
+                aria-activedescendant={(() => {
+                  if (!selectedClass) return undefined;
+                  const idx = searchResult.items.findIndex(
+                    (c) => c.className === selectedClass
+                  );
+                  return idx >= 0 ? `apk-class-opt-${idx}` : undefined;
+                })()}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowDown") {
                     e.preventDefault();
@@ -1829,7 +1856,7 @@ export const ApkInspectorApp: React.FC = () => {
                   }
                 }}
               >
-                {searchResult.items.map((cls) => {
+                {searchResult.items.map((cls, idx) => {
                   const active = selectedClass === cls.className;
                   const kind = getClassKindBadge(cls.accessFlags);
                   const displaySimple = cls.mappedOriginal
@@ -1838,8 +1865,10 @@ export const ApkInspectorApp: React.FC = () => {
                   return (
                     <button
                       key={cls.className}
+                      id={`apk-class-opt-${idx}`}
                       type="button"
                       role="option"
+                      tabIndex={-1}
                       aria-selected={active}
                       className={`apk-class-item ${active ? "active" : ""}`}
                       title={cls.className}
@@ -2064,9 +2093,24 @@ export const ApkInspectorApp: React.FC = () => {
                   )}
                 </div>
               </div>
-              <div className="apk-viewer-tabs">
+              <div
+                className="apk-viewer-tabs"
+                role="tablist"
+                aria-label={t.apkModeDecompile}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+                    e.preventDefault();
+                    setCodeTab((prev) =>
+                      prev === "decompiled" ? "structure" : "decompiled"
+                    );
+                  }
+                }}
+              >
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={codeTab === "decompiled"}
+                  tabIndex={codeTab === "decompiled" ? 0 : -1}
                   className={`crash-filter-tab ${codeTab === "decompiled" ? "active" : ""}`}
                   onClick={() => setCodeTab("decompiled")}
                 >
@@ -2074,6 +2118,9 @@ export const ApkInspectorApp: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={codeTab === "structure"}
+                  tabIndex={codeTab === "structure" ? 0 : -1}
                   className={`crash-filter-tab ${codeTab === "structure" ? "active" : ""}`}
                   onClick={() => setCodeTab("structure")}
                 >

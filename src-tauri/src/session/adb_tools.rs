@@ -223,29 +223,9 @@ pub(super) fn parse_night_mode(raw: &str) -> String {
     }
 }
 
-/// 探测宿主机当前活跃局域网 IPv4（通过 UDP `connect` 纯本地内核路由查找，不发送任何数据包）。
+/// 构造 `adb` `shell` `dumpsys` 所需的单引号安全转义（委托共享 [`crate::net_utils::detect_host_lan_ip`]）。
 fn detect_host_lan_ip(device_ip: &str) -> Option<String> {
-    let mut targets: Vec<std::net::Ipv4Addr> = Vec::with_capacity(3);
-    if let Ok(ip) = device_ip.trim().parse::<std::net::Ipv4Addr>() {
-        targets.push(ip);
-    }
-    targets.push(std::net::Ipv4Addr::new(1, 1, 1, 1));
-    targets.push(std::net::Ipv4Addr::new(192, 168, 1, 1));
-
-    for target in targets {
-        let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") else {
-            return None;
-        };
-        if socket.connect((target, 80)).is_ok()
-            && let Ok(std::net::SocketAddr::V4(addr)) = socket.local_addr()
-        {
-            let ip = *addr.ip();
-            if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() {
-                return Some(ip.to_string());
-            }
-        }
-    }
-    None
+    crate::net_utils::detect_host_lan_ip(Some(device_ip))
 }
 
 /// 清洗并校验 Wi-Fi SSID 候选值，过滤未连接或系统占位符。
@@ -427,22 +407,6 @@ pub(super) fn parse_package_timestamps(raw: &str) -> HashMap<String, AdbPackageT
     map
 }
 
-/// 判断主机名或 IP 是否指向本机回环/未指定地址（需替换为宿主机局域网 IP 供手机访问）。
-fn is_loopback_host(host: &str) -> bool {
-    let bare = host
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host)
-        .trim();
-    if bare.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
-        return ip.is_loopback() || ip.is_unspecified();
-    }
-    false
-}
-
 /// 从 URL 或 `host:port` 字符串提取 HTTP/HTTPS 代理主机与端口（自动剥离凭据与路径，拒绝 SOCKS/FTP）。
 pub(crate) fn parse_host_port_value(raw: &str) -> Option<(String, u16)> {
     let trimmed = raw.trim();
@@ -618,7 +582,7 @@ pub(super) fn normalize_host_proxy_target(
     if !is_valid_http_proxy(&raw_proxy) {
         return None;
     }
-    if is_loopback_host(clean_host) {
+    if crate::net_utils::is_loopback_host(clean_host) {
         let clean_lan = host_lan_ip.trim();
         let device_proxy = if !clean_lan.is_empty() {
             let candidate = format!("{clean_lan}:{port}");

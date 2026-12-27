@@ -6,6 +6,7 @@ mod apk_label;
 mod dex_index;
 mod logcat_io;
 mod models;
+mod net_utils;
 mod parser;
 mod project;
 mod proxy;
@@ -170,7 +171,7 @@ fn init_linux_portable_xdg_dirs() {
     }
 }
 
-/// 校验外部跳转 URL 是否命中官方 GitHub 仓库或官方网站白名单（与 `capabilities/main-opener.json` 保持一致）。
+/// 校验外部跳转 URL 是否命中官方 GitHub 仓库或官方网站白名单。
 pub(crate) fn is_allowed_external_url(raw: &str) -> bool {
     const REPO_URL: &str = "https://github.com/yinshengpan/logcat-studio";
     const REPO_PREFIX: &str = "https://github.com/yinshengpan/logcat-studio/";
@@ -179,6 +180,9 @@ pub(crate) fn is_allowed_external_url(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || trimmed.contains('\\')
+        || trimmed.contains('@')
         || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
     {
         return false;
@@ -208,10 +212,17 @@ pub(crate) fn spawn_linux_xdg_open(target: &std::ffi::OsStr) -> Result<(), Strin
     Ok(())
 }
 
-/// 使用系统默认浏览器打开受白名单约束的外部链接；
+/// 使用系统默认浏览器打开受白名单约束的外部链接（仅限 `main` 窗口调用）；
 /// 在 Linux 便携模式下使用还原宿主 `XDG_*` 环境的 `xdg-open` 拉起，避免污染用户浏览器 Profile 与缓存。
 #[tauri::command]
-async fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+async fn open_external_url(
+    window: tauri::Window,
+    app: tauri::AppHandle,
+    url: String,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("External links can only be opened from the main window".to_string());
+    }
     let trimmed = url.trim().to_string();
     if !is_allowed_external_url(&trimmed) {
         return Err("URL is not in allowed external link whitelist".to_string());
@@ -952,14 +963,26 @@ pub fn run() {
                 {
                     *guard = Some(res_dir);
                 }
-                let ca_base = cached_portable_data_dir()
-                    .or_else(|| app.path().app_data_dir().ok())
+                let data_dir =
+                    cached_portable_data_dir().or_else(|| app.path().app_data_dir().ok());
+                let ca_base = data_dir
+                    .clone()
                     .unwrap_or_else(|| {
                         std::env::temp_dir()
                             .join(format!("logcat-studio-proxy-ca-{}", std::process::id()))
                     })
                     .join("proxy-ca");
-                app.manage(Arc::new(ProxyInspectorState::new(ca_base)));
+                // Map Local 黑名单覆盖 proxy-ca 及应用数据/配置目录（含 xlog-profiles.vault.*）
+                let mut blocked_dirs = vec![ca_base.clone()];
+                for dir in [data_dir, app.path().app_config_dir().ok()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if !blocked_dirs.contains(&dir) {
+                        blocked_dirs.push(dir);
+                    }
+                }
+                app.manage(Arc::new(ProxyInspectorState::new(ca_base, blocked_dirs)));
             }
 
             // 显式创建主窗口，以便在绿色便携模式下于 WebView 初始化前注入同级 `data/` 数据目录，
@@ -991,7 +1014,7 @@ pub fn run() {
 
             let main_window = win_builder.build()?;
 
-            // 主窗口关闭请求按托盘模式决定隐藏驻留或真正退出；真正销毁时联动关闭全部四个独立工具窗口（storage / adb-tools / xlog / apk-inspector）
+            // 主窗口关闭请求按托盘模式决定隐藏驻留或真正退出；真正销毁时联动关闭全部五个独立工具窗口（storage / adb-tools / xlog / apk-inspector / network-proxy）
             {
                 use tauri::Manager;
                 let app_handle_for_close = app.handle().clone();
@@ -1417,6 +1440,15 @@ mod tests {
         ));
         assert!(!is_allowed_external_url("https://logcat.pc.ci.evil.com"));
         assert!(!is_allowed_external_url("https://logcat.pc.ci@evil.com"));
+        assert!(!is_allowed_external_url(
+            "https://github.com/yinshengpan/logcat-studio/../../other"
+        ));
+        assert!(!is_allowed_external_url(
+            "https://github.com/yinshengpan/logcat-studio\\foo"
+        ));
+        assert!(!is_allowed_external_url(
+            "https://github.com/yinshengpan/logcat-studio/@evil"
+        ));
         assert!(!is_allowed_external_url("http://logcat.pc.ci"));
         assert!(!is_allowed_external_url("https://example.com"));
         assert!(!is_allowed_external_url("file:///etc/passwd"));

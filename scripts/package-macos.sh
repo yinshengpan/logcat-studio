@@ -23,7 +23,7 @@ for arg in "$@"; do
   esac
 done
 
-# 构建前先校对四端版本号与内置 adb 可执行性（fail-fast）
+# 构建前先校对 6 处清单与官网兜底版本号与内置 adb 可执行性（fail-fast）
 pnpm version:check
 
 BUNDLED_ADB="$ROOT_DIR/src-tauri/resources/platform-tools/macos/adb"

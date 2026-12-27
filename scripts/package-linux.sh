@@ -136,7 +136,7 @@ if [[ "$HOST_OS" != "Linux" ]]; then
   exit 1
 fi
 
-# 构建前先校对四端版本号一致性（fail-fast）
+# 构建前先校对 6 处清单与官网兜底版本号一致性（fail-fast）
 pnpm version:check
 
 # 探测系统构建与打包依赖（cc 用于 rusqlite bundled / zstd 编译）

@@ -21,6 +21,7 @@ use crate::models::{
     ProxyBreakpointHit, ProxyBreakpointResolution, ProxyDebugConfig, ProxyFlowSummary,
     ProxyHeaderPair, ProxyReplayRequest, ProxySslPolicy, ProxyUpstreamConfig,
 };
+use crate::net_utils::{is_link_local_ip, is_loopback_host, is_loopback_ip, normalize_ip};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
 use http_body_util::combinators::BoxBody;
@@ -114,46 +115,7 @@ fn append_safe_headers(
     builder
 }
 
-/// 判断主机名是否指向本机回环或未指定地址。
-fn is_loopback_host(host: &str) -> bool {
-    let clean = host
-        .trim()
-        .trim_matches(|c| c == '[' || c == ']')
-        .to_ascii_lowercase();
-    if clean == "localhost" || clean.ends_with(".localhost") {
-        return true;
-    }
-    if let Ok(ip) = clean.parse::<std::net::IpAddr>() {
-        return is_loopback_ip(ip);
-    }
-    false
-}
-
-/// 将 IPv4 映射的 IPv6（如 `::ffff:127.0.0.1`）归一化为 IPv4。
-fn normalize_ip(ip: std::net::IpAddr) -> std::net::IpAddr {
-    match ip {
-        std::net::IpAddr::V6(v6) => v6
-            .to_ipv4_mapped()
-            .map_or(std::net::IpAddr::V6(v6), std::net::IpAddr::V4),
-        v4 => v4,
-    }
-}
-
-/// 判断 IP（归一化后）是否为回环或未指定地址。
-fn is_loopback_ip(ip: std::net::IpAddr) -> bool {
-    let ip = normalize_ip(ip);
-    ip.is_loopback() || ip.is_unspecified()
-}
-
-/// 判断 IP（归一化后）是否为链路本地地址（含云元数据 `169.254.169.254`）。
-fn is_link_local_ip(ip: std::net::IpAddr) -> bool {
-    match normalize_ip(ip) {
-        std::net::IpAddr::V4(v4) => v4.is_link_local(),
-        std::net::IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,
-    }
-}
-
-/// 判断目标 `(host, port)` 是否指向代理自身监听地址（防自代理死循环）。
+/// 判断目标 `(host, port)` 是否指向代理自身监听地址（防自代理死循环，兼容 IPv4-mapped IPv6）。
 fn is_self_target(ctx: &ProxySharedCtx, host: &str, port: u16) -> bool {
     let Some((is_lan, listen_port, lan_ip)) = ctx.listen_info.read().ok().and_then(|g| g.clone())
     else {
@@ -169,11 +131,17 @@ fn is_self_target(ctx: &ProxySharedCtx, host: &str, port: u16) -> bool {
     if is_loopback_host(&clean) {
         return true;
     }
-    if is_lan
-        && let Some(ref lip) = lan_ip
-        && clean == lip.to_ascii_lowercase()
-    {
-        return true;
+    if is_lan && let Some(ref lip) = lan_ip {
+        if clean == lip.to_ascii_lowercase() {
+            return true;
+        }
+        if let (Ok(target_ip), Ok(local_ip)) = (
+            clean.parse::<std::net::IpAddr>(),
+            lip.parse::<std::net::IpAddr>(),
+        ) && normalize_ip(target_ip) == normalize_ip(local_ip)
+        {
+            return true;
+        }
     }
     false
 }
@@ -184,7 +152,8 @@ pub type BreakpointHitCallback = Arc<dyn Fn(ProxyBreakpointHit) + Send + Sync>;
 /// 代理运行期共享上下文。
 pub struct ProxySharedCtx {
     pub ca: Arc<ProxyCaAuthority>,
-    pub ca_dir: Option<PathBuf>,
+    /// Map Local 文件模式禁止读取的敏感目录列表（包含 `proxy-ca` 及应用数据/配置目录）。
+    pub blocked_dirs: Vec<PathBuf>,
     pub upstream_tls: Arc<rustls::ClientConfig>,
     pub store: Arc<Mutex<ProxyFlowStore>>,
     pub notify: Arc<Notify>,
@@ -197,8 +166,10 @@ pub struct ProxySharedCtx {
     pub listen_info: RwLock<Option<(bool, u16, Option<String>)>>,
     pub shutdown_rx: RwLock<Option<watch::Receiver<bool>>>,
     pub conn_sem: Arc<Semaphore>,
-    /// 升级后的长连接（CONNECT 隧道 / WebSocket）独立信号量，避免与外层连接许可嵌套自饥饿。
+    /// 升级后的长连接（CONNECT 隧道）独立信号量，避免与外层连接许可嵌套自饥饿。
     pub tunnel_sem: Arc<Semaphore>,
+    /// WebSocket 升级中继独立信号量，避免 `CONNECT` MITM 内升级 `wss://` 时嵌套占用 `tunnel_sem`。
+    pub ws_sem: Arc<Semaphore>,
 }
 
 /// 运行中的代理服务句柄。
@@ -415,14 +386,15 @@ async fn dial_upstream_tcp(
         let req = format!(
             "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nProxy-Connection: keep-alive\r\n\r\n"
         );
-        stream
-            .write_all(req.as_bytes())
+        let deadline = tokio::time::Instant::now() + timeout;
+        tokio::time::timeout_at(deadline, stream.write_all(req.as_bytes()))
             .await
+            .map_err(|_| "Upstream CONNECT write timeout".to_string())?
             .map_err(|e| format!("Upstream CONNECT write failed: {e}"))?;
         let mut resp_buf = vec![0u8; 4096];
         let mut filled = 0usize;
         loop {
-            let n = tokio::time::timeout(timeout, stream.read(&mut resp_buf[filled..]))
+            let n = tokio::time::timeout_at(deadline, stream.read(&mut resp_buf[filled..]))
                 .await
                 .map_err(|_| "Upstream CONNECT response timeout".to_string())?
                 .map_err(|e| format!("Upstream CONNECT read failed: {e}"))?;
@@ -786,9 +758,9 @@ async fn handle_proxy_request(
     if let Some(rule) = find_matching_rewrite_rule(&url, &method_str, &debug_cfg.rewrite_rules) {
         if rule.kind == "map_local" {
             let rule_owned = rule.clone();
-            let ca_dir = ctx.ca_dir.clone();
+            let blocked_dirs = ctx.blocked_dirs.clone();
             let mock_res = tokio::task::spawn_blocking(move || {
-                build_map_local_payload(&rule_owned, ca_dir.as_deref())
+                build_map_local_payload(&rule_owned, &blocked_dirs)
             })
             .await
             .map_err(|e| format!("Map Local task failed: {e}"))
@@ -819,7 +791,7 @@ async fn handle_proxy_request(
                     ctx.notify.notify_one();
 
                     let builder =
-                        append_safe_headers(Response::builder().status(st), &headers, false)
+                        append_safe_headers(Response::builder().status(st), &headers, true)
                             .header("content-length", mock_body.len().to_string());
                     return builder
                         .body(full_body(mock_body))
@@ -1620,24 +1592,32 @@ async fn finish_ws_handshake_and_relay<IO>(
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    if let Err(e) = up_io.write_all(raw_req.as_bytes()).await {
-        let err = format!("WS upgrade write failed: {e}");
-        record_flow_error(&ctx, flow_id, started, err.clone(), false).await;
-        return Response::builder()
-            .status(StatusCode::BAD_GATEWAY)
-            .body(full_body(err))
-            .unwrap_or_else(|_| Response::new(full_body("WS error")));
+    let deadline =
+        tokio::time::Instant::now() + std::time::Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS);
+    match tokio::time::timeout_at(deadline, up_io.write_all(raw_req.as_bytes())).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            let err = format!("WS upgrade write failed: {e}");
+            record_flow_error(&ctx, flow_id, started, err.clone(), false).await;
+            return Response::builder()
+                .status(StatusCode::BAD_GATEWAY)
+                .body(full_body(err))
+                .unwrap_or_else(|_| Response::new(full_body("WS error")));
+        }
+        Err(_) => {
+            let err = "WS upgrade write timeout".to_string();
+            record_flow_error(&ctx, flow_id, started, err.clone(), false).await;
+            return Response::builder()
+                .status(StatusCode::BAD_GATEWAY)
+                .body(full_body(err))
+                .unwrap_or_else(|_| Response::new(full_body("WS timeout")));
+        }
     }
 
     let mut head_buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 1024];
     let header_end = loop {
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS),
-            up_io.read(&mut chunk),
-        )
-        .await
-        {
+        match tokio::time::timeout_at(deadline, up_io.read(&mut chunk)).await {
             Ok(Ok(0)) => {
                 let err = "Upstream closed before WS 101".to_string();
                 record_flow_error(&ctx, flow_id, started, err.clone(), false).await;
@@ -1719,7 +1699,7 @@ where
     ctx.notify.notify_one();
 
     if status_code == 101 {
-        let Ok(ws_permit) = Arc::clone(&ctx.tunnel_sem).try_acquire_owned() else {
+        let Ok(ws_permit) = Arc::clone(&ctx.ws_sem).try_acquire_owned() else {
             return Response::builder()
                 .status(StatusCode::SERVICE_UNAVAILABLE)
                 .body(full_body("Too many concurrent connections"))
@@ -2118,11 +2098,11 @@ pub async fn execute_replay_request(
     Ok(flow_id)
 }
 
-/// 构造共享代理上下文（由调用方传入已异步缓存的 `upstream_tls` 与私有 `ca_dir`）。
+/// 构造共享代理上下文（由调用方传入已异步缓存的 `upstream_tls` 与敏感 `blocked_dirs` 列表）。
 #[allow(clippy::too_many_arguments)]
 pub fn create_shared_ctx(
     ca: Arc<ProxyCaAuthority>,
-    ca_dir: Option<PathBuf>,
+    blocked_dirs: Vec<PathBuf>,
     upstream_tls: Arc<rustls::ClientConfig>,
     store: Arc<Mutex<ProxyFlowStore>>,
     notify: Arc<Notify>,
@@ -2134,7 +2114,7 @@ pub fn create_shared_ctx(
 ) -> Arc<ProxySharedCtx> {
     Arc::new(ProxySharedCtx {
         ca,
-        ca_dir,
+        blocked_dirs,
         upstream_tls,
         store,
         notify,
@@ -2148,18 +2128,11 @@ pub fn create_shared_ctx(
         shutdown_rx: RwLock::new(None),
         conn_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS)),
         tunnel_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS)),
+        ws_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS)),
     })
 }
 
 /// 快速探测本机首选局域网 IPv4 地址（LAN 模式展示用）。
 pub fn detect_primary_lan_ip() -> Option<String> {
-    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    let _ = sock.connect("8.8.8.8:80");
-    let ip = sock.local_addr().ok()?.ip();
-    match ip {
-        std::net::IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_unspecified() => {
-            Some(v4.to_string())
-        }
-        _ => None,
-    }
+    crate::net_utils::detect_host_lan_ip(None)
 }

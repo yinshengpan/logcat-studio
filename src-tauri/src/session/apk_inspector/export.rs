@@ -313,22 +313,26 @@ pub async fn apk_save_apk(
             let _ = std::fs::remove_file(&part_dst);
             return Err(format!("Failed to copy APK: {e}"));
         }
-        if let Err(first_err) = std::fs::rename(&part_dst, &dst) {
-            #[cfg(target_os = "windows")]
-            {
-                if dst.exists() {
-                    let _ = std::fs::remove_file(&dst);
+        let mut rename_err: Option<std::io::Error> = None;
+        for attempt in 0..3u64 {
+            match std::fs::rename(&part_dst, &dst) {
+                Ok(()) => {
+                    rename_err = None;
+                    break;
                 }
-                if let Err(e) = std::fs::rename(&part_dst, &dst) {
-                    let _ = std::fs::remove_file(&part_dst);
-                    return Err(format!("Failed to finalize saved APK: {e}"));
+                Err(e) => {
+                    rename_err = Some(e);
+                    if cfg!(target_os = "windows") && attempt < 2 {
+                        std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1)));
+                    } else {
+                        break;
+                    }
                 }
             }
-            #[cfg(not(target_os = "windows"))]
-            {
-                let _ = std::fs::remove_file(&part_dst);
-                return Err(format!("Failed to finalize saved APK: {first_err}"));
-            }
+        }
+        if let Some(e) = rename_err {
+            let _ = std::fs::remove_file(&part_dst);
+            return Err(format!("Failed to finalize saved APK: {e}"));
         }
         Ok(dst.to_string_lossy().to_string())
     })

@@ -151,32 +151,28 @@ impl WsFrameTap {
                             truncated: total_len > MAX_CAPTURED_FRAME_PAYLOAD,
                         };
                         if !leftover.is_empty() {
-                            let mut rem = leftover;
-                            self.consume_payload(&mut rem, &mut on_frame);
-                            if !rem.is_empty() {
+                            let consumed = self.consume_payload(&leftover, &mut on_frame);
+                            if consumed < leftover.len() {
                                 // 仍有后续帧字节，回存到 Header buf 等待下轮解析
-                                self.buf = rem;
+                                self.buf.extend_from_slice(&leftover[consumed..]);
                             }
                         }
                     }
                 }
                 TapState::Payload { .. } => {
-                    let mut slice_vec = chunk[cursor..].to_vec();
-                    let before = slice_vec.len();
-                    self.consume_payload(&mut slice_vec, &mut on_frame);
-                    let consumed = before - slice_vec.len();
+                    let consumed = self.consume_payload(&chunk[cursor..], &mut on_frame);
                     cursor += consumed;
                 }
             }
         }
     }
 
-    /// 消费当前帧有效载荷字节；若整帧完成则发射事件并切回 `Header` 状态。
-    fn consume_payload<F>(&mut self, input: &mut Vec<u8>, on_frame: &mut F)
+    /// 消费当前帧有效载荷字节；若整帧完成则发射事件并切回 `Header` 状态，返回已消费字节数。
+    fn consume_payload<F>(&mut self, input: &[u8], on_frame: &mut F) -> usize
     where
         F: FnMut(ProxyWsFrame),
     {
-        let finished = match &mut self.state {
+        let (take, finished) = match &mut self.state {
             TapState::Payload {
                 opcode,
                 masked,
@@ -199,21 +195,22 @@ impl WsFrameTap {
                     }
                 }
                 *read_so_far = read_so_far.saturating_add(take);
-                input.drain(..take);
-                if *read_so_far >= *total_len {
+                let done = if *read_so_far >= *total_len {
                     let frame =
                         build_ws_frame(self.direction, *opcode, *total_len, captured, *truncated);
                     on_frame(frame);
                     true
                 } else {
                     false
-                }
+                };
+                (take, done)
             }
-            TapState::Header => false,
+            TapState::Header => (0, false),
         };
         if finished {
             self.state = TapState::Header;
         }
+        take
     }
 }
 

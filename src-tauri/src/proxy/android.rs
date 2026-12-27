@@ -248,6 +248,19 @@ fn am_start_succeeded(out: &str) -> bool {
     })
 }
 
+/// 从 `android` 目录探测输出中按白名单精确选择 `Download` 目录（防异常 stderr 文本误命中与注入）。
+fn select_user_ca_download_dir(dir_out: &str) -> &'static str {
+    dir_out
+        .lines()
+        .map(str::trim)
+        .find_map(|line| match line {
+            "/storage/emulated/0/Download" => Some("/storage/emulated/0/Download"),
+            "/sdcard/Download" => Some("/sdcard/Download"),
+            _ => None,
+        })
+        .unwrap_or("/sdcard/Download")
+}
+
 /// 一键推送 CA 证书到设备 `Download/LogcatStudioCA.crt`，触发 MediaStore 索引并打开对应安装界面。
 ///
 /// - 优先推送至规范路径 `/storage/emulated/0/Download` 并执行 `test -s` 校验，避免静默失败。
@@ -274,11 +287,7 @@ pub async fn install_user_ca_on_device(
     )
     .await
     .unwrap_or_default();
-    let download_dir = dir_out
-        .lines()
-        .map(str::trim)
-        .find(|line| line.starts_with('/'))
-        .unwrap_or("/sdcard/Download");
+    let download_dir = select_user_ca_download_dir(&dir_out);
     let remote = format!("{download_dir}/LogcatStudioCA.crt");
 
     let local_raw = ca_crt_path.to_string_lossy().to_string();
@@ -296,7 +305,10 @@ pub async fn install_user_ca_on_device(
     .map_err(|e| format!("Failed to push CA certificate: {e}"))?;
 
     // 校验远端文件确实存在且非空，防止 adb push 在异常存储状态下静默失败
-    let verify_cmd = format!("test -s {remote}");
+    let verify_cmd = format!(
+        "test -s {}",
+        crate::session::adb_tools::shell_single_quote(&remote)
+    );
     run_adb_capture_timeout(
         adb_path,
         &["-s", serial, "shell", &verify_cmd],
@@ -725,5 +737,29 @@ mod tests {
             "android.content.ActivityNotFoundException: No Activity found"
         ));
         assert!(!am_start_succeeded("Unable to resolve Intent"));
+        // Android 7+ shell_v2 下 stdout 可能为空而失败信息位于 stderr
+        let stdout = "";
+        let stderr = "Error: Activity not started, unable to resolve Intent";
+        assert!(!(am_start_succeeded(stdout) && am_start_succeeded(stderr)));
+    }
+
+    #[test]
+    fn whitelists_user_ca_download_dir() {
+        assert_eq!(
+            select_user_ca_download_dir("/storage/emulated/0/Download\n"),
+            "/storage/emulated/0/Download"
+        );
+        assert_eq!(
+            select_user_ca_download_dir("/sdcard/Download\n"),
+            "/sdcard/Download"
+        );
+        assert_eq!(
+            select_user_ca_download_dir("/system/bin/sh: mkdir: failed\n"),
+            "/sdcard/Download"
+        );
+        assert_eq!(
+            select_user_ca_download_dir("/sdcard/Download; id\n"),
+            "/sdcard/Download"
+        );
     }
 }

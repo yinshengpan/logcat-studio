@@ -28,4 +28,12 @@ export const STORAGE_KEYS = {
   PROXY_PREFS: "logcat_studio_proxy_prefs_v1",
   /** 网络抓包主动调试规则（Map Local/Remote、断点规则与弱网限速） */
   PROXY_DEBUG_RULES: "logcat_studio_proxy_debug_rules_v1",
+  /** APK 检查器左侧类列表栏宽度 */
+  APK_SIDEBAR_WIDTH: "logcat_studio_apk_sidebar_w",
+  /** APK 检查器是否自动触发整包反编译偏好 */
+  APK_AUTO_DECOMPILE: "logcat_studio_apk_auto_decompile_v2",
+  /** APK 包体分析右侧单文件预览抽屉宽度 */
+  APK_PREVIEW_WIDTH: "logcat_studio_apk_preview_w",
+  /** APK 整包反编译导出上次选择的父目录 */
+  APK_EXPORT_PARENT_DIR: "logcat_studio_apk_export_parent_dir",
 } as const;

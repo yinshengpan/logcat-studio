@@ -484,9 +484,14 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                               )}
                             </span>
                             <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                              <span className="proxy-seg-group" role="group">
+                              <span
+                                className="proxy-seg-group"
+                                role="group"
+                                aria-label={t.proxyBodyTitle}
+                              >
                                 <button
                                   type="button"
+                                  aria-pressed={bodyMode === "edit"}
                                   className={`ij-btn proxy-mini-toggle ${
                                     bodyMode === "edit" ? "is-active" : ""
                                   }`}
@@ -496,6 +501,7 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                                 </button>
                                 <button
                                   type="button"
+                                  aria-pressed={bodyMode === "preview"}
                                   className={`ij-btn proxy-mini-toggle ${
                                     bodyMode === "preview" ? "is-active" : ""
                                   }`}
@@ -540,22 +546,6 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                               className="ij-input mono proxy-textarea is-body"
                               rows={8}
                               value={editingRewrite.localBody}
-                              onKeyDown={(e) => {
-                                if (e.key === "Tab" && !e.shiftKey) {
-                                  e.preventDefault();
-                                  const el = e.currentTarget;
-                                  const start = el.selectionStart;
-                                  const end = el.selectionEnd;
-                                  const next =
-                                    editingRewrite.localBody.slice(0, start) +
-                                    "  " +
-                                    editingRewrite.localBody.slice(end);
-                                  setEditingRewrite({ ...editingRewrite, localBody: next });
-                                  requestAnimationFrame(() => {
-                                    el.selectionStart = el.selectionEnd = start + 2;
-                                  });
-                                }
-                              }}
                               onChange={(e) =>
                                 setEditingRewrite({
                                   ...editingRewrite,
@@ -612,9 +602,14 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                               <Plus size={10} strokeWidth={1.5} aria-hidden="true" />
                               <span>{t.proxyRuleHeaderAddBtn}</span>
                             </button>
-                            <span className="proxy-seg-group" role="group">
+                            <span
+                              className="proxy-seg-group"
+                              role="group"
+                              aria-label={t.proxyRuleHeadersTitle}
+                            >
                               <button
                                 type="button"
+                                aria-pressed={headersMode === "kv"}
                                 className={`ij-btn proxy-mini-toggle ${
                                   headersMode === "kv" ? "is-active" : ""
                                 }`}
@@ -624,6 +619,7 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                               </button>
                               <button
                                 type="button"
+                                aria-pressed={headersMode === "raw"}
                                 className={`ij-btn proxy-mini-toggle ${
                                   headersMode === "raw" ? "is-active" : ""
                                 }`}
@@ -781,8 +777,10 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                         <span className="proxy-muted mono proxy-rule-pat">
                           {r.method ? `${r.method} ` : ""}
                           {r.matchPattern}
-                          {r.kind === "map_remote" && r.remoteTarget
-                            ? ` → ${r.remoteTarget}`
+                          {r.kind === "map_remote"
+                            ? r.remoteTarget
+                              ? ` → ${r.remoteTarget}`
+                              : ""
                             : (() => {
                                 const bodyDesc =
                                   r.localBodySource === "file"

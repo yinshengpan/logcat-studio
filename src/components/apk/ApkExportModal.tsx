@@ -17,8 +17,9 @@ import type {
   ApkWorkspaceDecompileStatus,
 } from "../../types";
 import { formatBackendError } from "../../utils/errorMessages";
+import { STORAGE_KEYS } from "../../utils/storageKeys";
 
-const LAST_PARENT_DIR_KEY = "logcat_studio_apk_export_parent_dir";
+const LAST_PARENT_DIR_KEY = STORAGE_KEYS.APK_EXPORT_PARENT_DIR;
 
 /** 从本地存储读取上次选择的导出父目录。 */
 function readLastParentDir(): string {

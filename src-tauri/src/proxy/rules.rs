@@ -231,10 +231,10 @@ pub fn find_matching_breakpoint_rule<'a>(
     })
 }
 
-/// 构造 Map Local 响应的状态码、响应头与响应体（文件模式打开后校验大小并拦截 `blocked_dir` 敏感目录）。
+/// 构造 Map Local 响应的状态码、响应头与响应体（文件模式打开后校验大小并拦截 `blocked_dirs` 敏感目录）。
 pub fn build_map_local_payload(
     rule: &ProxyRewriteRule,
-    blocked_dir: Option<&Path>,
+    blocked_dirs: &[std::path::PathBuf],
 ) -> Result<(u16, Vec<ProxyHeaderPair>, Vec<u8>), String> {
     let status = if (100..=599).contains(&rule.local_status) {
         rule.local_status
@@ -249,12 +249,18 @@ pub fn build_map_local_payload(
         }
         let clean = crate::adb::strip_windows_verbatim_prefix_str(raw_path);
         let file_path = Path::new(clean);
-        if let Some(dir) = blocked_dir
-            && let (Ok(canon_file), Ok(canon_dir)) =
-                (std::fs::canonicalize(file_path), std::fs::canonicalize(dir))
-            && canon_file.starts_with(&canon_dir)
+        if !blocked_dirs.is_empty()
+            && let Ok(canon_file) = std::fs::canonicalize(file_path)
+            && blocked_dirs.iter().any(|dir| {
+                std::fs::canonicalize(dir)
+                    .map(|canon_dir| canon_file.starts_with(&canon_dir))
+                    .unwrap_or(false)
+            })
         {
-            return Err("Map Local cannot read files inside proxy CA directory".to_string());
+            return Err(
+                "Map Local cannot read files inside application data or config directory"
+                    .to_string(),
+            );
         }
         let file = std::fs::File::open(file_path)
             .map_err(|e| format!("Map Local file not accessible ({clean}): {e}"))?;

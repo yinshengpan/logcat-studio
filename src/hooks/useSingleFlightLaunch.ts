@@ -9,7 +9,11 @@ type UnlistenFn = () => void;
 
 const pendingPromiseCache = new Map<string, Promise<unknown>>();
 
-function getOrStartSingleFlight<T>(
+/**
+ * 获取或创建指定窗口键的单飞冷启动 Promise（兼容 React 19 StrictMode 双挂载共享同一次拉取）。
+ * 导出供单元测试直接验证单飞去重语义。
+ */
+export function getOrStartSingleFlight<T>(
   cacheKey: string,
   takePending: () => Promise<T | null>
 ): Promise<T | null> {
@@ -20,6 +24,22 @@ function getOrStartSingleFlight<T>(
   const p = takePending().catch(() => null);
   pendingPromiseCache.set(cacheKey, p);
   return p;
+}
+
+/** 仅在测试中清理模块级单飞缓存，避免用例间相互污染。 */
+export function resetSingleFlightLaunchCacheForTest(): void {
+  pendingPromiseCache.clear();
+}
+
+/**
+ * 判断冷启动异步载荷返回后是否仍应投递（组件未卸载、未收到更新的热投递且载荷非空）。
+ */
+export function shouldApplyColdLaunch<T>(
+  disposed: boolean,
+  receivedHotLaunch: boolean,
+  payload: T | null | undefined
+): payload is T {
+  return !disposed && !receivedHotLaunch && Boolean(payload);
 }
 
 export interface UseSingleFlightLaunchOptions<T> {
@@ -60,7 +80,7 @@ export function useSingleFlightLaunch<T>({
     });
 
     getOrStartSingleFlight(key, () => takePendingRef.current()).then((payload) => {
-      if (!disposed && !receivedHotLaunch && payload) {
+      if (shouldApplyColdLaunch(disposed, receivedHotLaunch, payload)) {
         onLaunchRef.current(payload);
       }
     });

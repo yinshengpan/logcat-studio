@@ -443,7 +443,7 @@ async fn test_loopback_http_proxy_and_builtin_ca_page() {
     let notify = Arc::new(Notify::new());
     let ctx = create_shared_ctx(
         Arc::clone(&ca),
-        None,
+        vec![],
         super::ca::build_upstream_tls_config().unwrap(),
         Arc::clone(&store),
         Arc::clone(&notify),
@@ -608,7 +608,7 @@ async fn test_map_local_inline_and_file() {
     };
     let ctx = create_shared_ctx(
         ca,
-        None,
+        vec![],
         super::ca::build_upstream_tls_config().unwrap(),
         Arc::clone(&store),
         notify,
@@ -707,7 +707,7 @@ async fn test_map_remote_and_replay_loopback() {
     };
     let ctx = create_shared_ctx(
         ca,
-        None,
+        vec![],
         super::ca::build_upstream_tls_config().unwrap(),
         Arc::clone(&store),
         notify,
@@ -810,7 +810,7 @@ async fn test_breakpoints_modify_request_response_and_release_all() {
     });
     let ctx = create_shared_ctx(
         ca,
-        None,
+        vec![],
         super::ca::build_upstream_tls_config().unwrap(),
         Arc::clone(&store),
         notify,
@@ -930,7 +930,7 @@ async fn test_throttle_offline_and_latency() {
     };
     let ctx = create_shared_ctx(
         ca,
-        None,
+        vec![],
         super::ca::build_upstream_tls_config().unwrap(),
         store,
         notify,
@@ -1041,7 +1041,7 @@ async fn test_lan_mode_blocks_loopback_and_adb_port() {
     let ca = Arc::new(ensure_or_load_ca(&dir, true).unwrap());
     let ctx = create_shared_ctx(
         ca,
-        None,
+        vec![],
         super::ca::build_upstream_tls_config().unwrap(),
         Arc::new(Mutex::new(ProxyFlowStore::new())),
         Arc::new(Notify::new()),
@@ -1070,4 +1070,141 @@ async fn test_lan_mode_blocks_loopback_and_adb_port() {
     let _ = handle.shutdown_tx.send(true);
     let _ = handle.join_handle.await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_breakpoint_guard_drop_removes_pending_entry() {
+    let hub = Arc::new(BreakpointHub::new());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (hit, _rx) = hub
+            .register(crate::models::ProxyBreakpointHit {
+                id: String::new(),
+                flow_id: 7,
+                phase: "request".to_string(),
+                method: "GET".to_string(),
+                url: "https://example.com/guard".to_string(),
+                status: None,
+                headers: vec![],
+                body_text: String::new(),
+                body_truncated: false,
+                created_at_ms: 0,
+            })
+            .await;
+        assert_eq!(hub.count().await, 1);
+        {
+            let _guard = super::rules::BreakpointGuard::new(Arc::clone(&hub), hit.id);
+            assert_eq!(hub.count().await, 1);
+        }
+        assert_eq!(hub.count().await, 0);
+    });
+}
+
+#[tokio::test]
+async fn test_map_local_blocks_vault_and_skips_conflicting_content_length() {
+    let dir = make_temp_dir("map-local-sec");
+    let ca_dir = dir.join("proxy-ca");
+    std::fs::create_dir_all(&ca_dir).unwrap();
+    let vault_file = dir.join("xlog-profiles.vault.json");
+    std::fs::write(&vault_file, r#"{"secret":true}"#).unwrap();
+
+    let blocked_rule = ProxyRewriteRule {
+        id: "sec".to_string(),
+        name: "Vault".to_string(),
+        enabled: true,
+        kind: "map_local".to_string(),
+        match_pattern: "*".to_string(),
+        method: None,
+        local_status: 200,
+        local_content_type: "application/json".to_string(),
+        local_headers: vec![],
+        local_body_source: "file".to_string(),
+        local_body: String::new(),
+        local_file_path: vault_file.to_string_lossy().to_string(),
+        remote_target: String::new(),
+    };
+    let blocked_dirs = vec![ca_dir.clone(), dir.clone()];
+    assert!(super::rules::build_map_local_payload(&blocked_rule, &blocked_dirs).is_err());
+
+    // 自定义 Content-Length 头不得与代理自动计算的 content-length 冲突产生重复头
+    let ca = Arc::new(ensure_or_load_ca(&ca_dir, true).unwrap());
+    let ctx = create_shared_ctx(
+        ca,
+        blocked_dirs,
+        super::ca::build_upstream_tls_config().unwrap(),
+        Arc::new(Mutex::new(ProxyFlowStore::new())),
+        Arc::new(Notify::new()),
+        ProxySslPolicy::default(),
+        ProxyUpstreamConfig::default(),
+        ProxyDebugConfig {
+            rewrite_rules: vec![ProxyRewriteRule {
+                id: "cl".to_string(),
+                name: "CL".to_string(),
+                enabled: true,
+                kind: "map_local".to_string(),
+                match_pattern: "*/cl-test".to_string(),
+                method: None,
+                local_status: 200,
+                local_content_type: "text/plain".to_string(),
+                local_headers: vec![ProxyHeaderPair {
+                    name: "Content-Length".to_string(),
+                    value: "9999".to_string(),
+                }],
+                local_body_source: "inline".to_string(),
+                local_body: "hello".to_string(),
+                local_file_path: String::new(),
+                remote_target: String::new(),
+            }],
+            breakpoint_rules: vec![],
+            breakpoints_enabled: false,
+            throttle: ProxyThrottleConfig::default(),
+        },
+        Arc::new(BreakpointHub::new()),
+        None,
+    );
+    let handle = start_proxy_server(0, "usb", ctx).await.unwrap();
+    let mut c = TcpStream::connect(("127.0.0.1", handle.port))
+        .await
+        .unwrap();
+    c.write_all(
+        b"GET http://nonexistent.local/cl-test HTTP/1.1\r\nHost: nonexistent.local\r\nConnection: close\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let mut resp = Vec::new();
+    c.read_to_end(&mut resp).await.unwrap();
+    let resp_str = String::from_utf8_lossy(&resp);
+    let cl_count = resp_str
+        .lines()
+        .filter(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+        .count();
+    assert_eq!(
+        cl_count, 1,
+        "expected single content-length header: {resp_str}"
+    );
+    assert!(resp_str.to_ascii_lowercase().contains("content-length: 5"));
+
+    let _ = handle.shutdown_tx.send(true);
+    let _ = handle.join_handle.await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_ws_frame_tap_dense_small_frames_and_partial_chunks() {
+    let mut tap = WsFrameTap::new("recv");
+    let mut stream = Vec::new();
+    for i in 0..64 {
+        stream.extend_from_slice(&encode_ws_frame(0x1, format!("m{i}").as_bytes(), None));
+    }
+    let mut frames = Vec::new();
+    // 以奇数切片投喂，跨越 header/payload/leftover 全部边界
+    for chunk in stream.chunks(5) {
+        tap.feed(chunk, |f| frames.push(f));
+    }
+    assert_eq!(frames.len(), 64);
+    assert_eq!(frames[0].payload_text.as_deref(), Some("m0"));
+    assert_eq!(frames[63].payload_text.as_deref(), Some("m63"));
 }

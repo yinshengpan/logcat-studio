@@ -25,10 +25,11 @@ import type { I18nMessages } from "../../i18n";
 import type { ApkEntryPreview } from "../../types";
 import { formatAlignmentBytes } from "../../utils/apkAnalyzerTree";
 import { formatBytes } from "../../utils/formatters";
+import { STORAGE_KEYS } from "../../utils/storageKeys";
 import { ApkArscExplorer } from "./ApkArscExplorer";
 import { ApkNativeOriginSection } from "./ApkNativeOriginSection";
 
-const DRAWER_WIDTH_KEY = "logcat_studio_apk_preview_w";
+const DRAWER_WIDTH_KEY = STORAGE_KEYS.APK_PREVIEW_WIDTH;
 const DEFAULT_DRAWER_W = 440;
 const ARSC_MIN_VISUAL_W = 560;
 const MIN_DRAWER_W = 320;

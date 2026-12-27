@@ -74,7 +74,7 @@ import type {
 import { copyText } from "../../utils/clipboard";
 import { formatBackendError } from "../../utils/errorMessages";
 import { formatBytes } from "../../utils/formatters";
-import { STORAGE_KEYS } from "../../utils/storageKeys";
+import { IS_MAC } from "../../utils/platform";
 import { ToolWindowShell } from "../window/ToolWindowShell";
 import { ProxyBreakpointModal } from "./ProxyBreakpointModal";
 import { ProxyCaModal } from "./ProxyCaModal";
@@ -83,180 +83,23 @@ import { ProxyFlowDetailPane } from "./ProxyFlowDetailPane";
 import { ProxyReplayModal } from "./ProxyReplayModal";
 import { ProxyRulesModal } from "./ProxyRulesModal";
 import { filterReplayHeaders } from "./proxyHelpers";
+import {
+  clampSplitRatio,
+  DEFAULT_PORT,
+  DEFAULT_SSL_POLICY,
+  DEFAULT_SPLIT_RATIO,
+  DEFAULT_VERTICAL_SPLIT_RATIO,
+  loadSavedDebugConfig,
+  loadSavedProxyPrefs,
+  saveDebugConfig,
+  saveProxyPrefs,
+  THROTTLE_PRESETS,
+  type SavedProxyPrefs,
+  type SplitLayout,
+} from "./proxyStorage";
 
-const DEFAULT_PORT = 8888;
-const DEFAULT_SPLIT_RATIO = 0.56;
-const DEFAULT_VERTICAL_SPLIT_RATIO = 0.5;
-const MIN_SPLIT_RATIO = 0.28;
-const MAX_SPLIT_RATIO = 0.78;
 const WATERFALL_MAX_MS = 2000;
 const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 24;
-
-const DEFAULT_SSL_POLICY: ProxySslPolicy = {
-  mode: "all",
-  passthroughHosts: [],
-  decryptHosts: [],
-};
-const DEFAULT_UPSTREAM: ProxyUpstreamConfig = {
-  mode: "direct",
-  hostPort: "",
-};
-
-const DEFAULT_THROTTLE: ProxyThrottleConfig = {
-  enabled: false,
-  preset: "off",
-  latencyMs: 0,
-  downKbps: 0,
-  upKbps: 0,
-  packetLossPct: 0,
-};
-
-const DEFAULT_DEBUG_CONFIG: ProxyDebugConfig = {
-  rewriteRules: [],
-  breakpointRules: [],
-  breakpointsEnabled: false,
-  throttle: DEFAULT_THROTTLE,
-};
-
-const THROTTLE_PRESETS: Record<
-  Exclude<ProxyThrottleConfig["preset"], "custom">,
-  ProxyThrottleConfig
-> = {
-  off: { enabled: false, preset: "off", latencyMs: 0, downKbps: 0, upKbps: 0, packetLossPct: 0 },
-  "4g_lossy": {
-    enabled: true,
-    preset: "4g_lossy",
-    latencyMs: 120,
-    downKbps: 512,
-    upKbps: 256,
-    packetLossPct: 5,
-  },
-  "3g": {
-    enabled: true,
-    preset: "3g",
-    latencyMs: 300,
-    downKbps: 180,
-    upKbps: 90,
-    packetLossPct: 2,
-  },
-  edge: {
-    enabled: true,
-    preset: "edge",
-    latencyMs: 600,
-    downKbps: 30,
-    upKbps: 15,
-    packetLossPct: 5,
-  },
-  offline: {
-    enabled: true,
-    preset: "offline",
-    latencyMs: 0,
-    downKbps: 0,
-    upKbps: 0,
-    packetLossPct: 100,
-  },
-};
-
-function loadSavedDebugConfig(): ProxyDebugConfig {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.PROXY_DEBUG_RULES);
-    if (!raw) return DEFAULT_DEBUG_CONFIG;
-    const p = JSON.parse(raw) as Partial<ProxyDebugConfig>;
-    return {
-      rewriteRules: Array.isArray(p.rewriteRules) ? p.rewriteRules : [],
-      breakpointRules: Array.isArray(p.breakpointRules) ? p.breakpointRules : [],
-      breakpointsEnabled: Boolean(p.breakpointsEnabled),
-      throttle:
-        p.throttle && typeof p.throttle === "object"
-          ? {
-              enabled: Boolean(p.throttle.enabled),
-              preset: p.throttle.preset ?? "off",
-              latencyMs: Number(p.throttle.latencyMs) || 0,
-              downKbps: Number(p.throttle.downKbps) || 0,
-              upKbps: Number(p.throttle.upKbps) || 0,
-              packetLossPct: Math.max(0, Math.min(100, Number(p.throttle.packetLossPct) || 0)),
-            }
-          : { ...DEFAULT_THROTTLE },
-    };
-  } catch {
-    return DEFAULT_DEBUG_CONFIG;
-  }
-}
-
-function saveDebugConfig(cfg: ProxyDebugConfig): void {
-  try {
-    localStorage.setItem(STORAGE_KEYS.PROXY_DEBUG_RULES, JSON.stringify(cfg));
-  } catch {
-    // 忽略存储不可用
-  }
-}
-
-type SplitLayout = "horizontal" | "vertical";
-
-interface SavedProxyPrefs {
-  port: number;
-  bindMode: "usb" | "lan";
-  upstream: ProxyUpstreamConfig;
-  splitLayout: SplitLayout;
-  splitRatio: number;
-}
-
-function clampSplitRatio(val: number): number {
-  return Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, val));
-}
-
-/** 读取本地持久化的抓包窗口轻量偏好（端口、模式、上游代理、分栏方向与比例）。 */
-function loadSavedProxyPrefs(): SavedProxyPrefs {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.PROXY_PREFS);
-    if (!raw) {
-      return {
-        port: DEFAULT_PORT,
-        bindMode: "usb",
-        upstream: { ...DEFAULT_UPSTREAM },
-        splitLayout: "horizontal",
-        splitRatio: DEFAULT_SPLIT_RATIO,
-      };
-    }
-    const parsed = JSON.parse(raw) as Partial<SavedProxyPrefs>;
-    const port =
-      typeof parsed.port === "number" && Number.isInteger(parsed.port)
-        ? Math.max(1024, Math.min(65535, parsed.port))
-        : DEFAULT_PORT;
-    const bindMode = parsed.bindMode === "lan" ? "lan" : "usb";
-    const mode = parsed.upstream?.mode;
-    const upstream: ProxyUpstreamConfig = {
-      mode: mode === "system" || mode === "manual" ? mode : "direct",
-      hostPort: typeof parsed.upstream?.hostPort === "string" ? parsed.upstream.hostPort : "",
-    };
-    const splitLayout: SplitLayout =
-      parsed.splitLayout === "vertical" ? "vertical" : "horizontal";
-    const splitRatio =
-      typeof parsed.splitRatio === "number" && Number.isFinite(parsed.splitRatio)
-        ? clampSplitRatio(parsed.splitRatio)
-        : splitLayout === "vertical"
-          ? DEFAULT_VERTICAL_SPLIT_RATIO
-          : DEFAULT_SPLIT_RATIO;
-    return { port, bindMode, upstream, splitLayout, splitRatio };
-  } catch {
-    return {
-      port: DEFAULT_PORT,
-      bindMode: "usb",
-      upstream: { ...DEFAULT_UPSTREAM },
-      splitLayout: "horizontal",
-      splitRatio: DEFAULT_SPLIT_RATIO,
-    };
-  }
-}
-
-/** 持久化抓包窗口轻量偏好。 */
-function saveProxyPrefs(prefs: SavedProxyPrefs): void {
-  try {
-    localStorage.setItem(STORAGE_KEYS.PROXY_PREFS, JSON.stringify(prefs));
-  } catch {
-    // 忽略存储不可用
-  }
-}
 
 /** 将状态值映射为徽标语义样式类。 */
 function statusToneClass(s: ProxyFlowSummary): string {
@@ -348,6 +191,12 @@ export const NetworkProxyApp: React.FC = () => {
   const caCheckSeqRef = useRef(0);
   const listSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const receivedLiveBpRef = useRef(false);
+  const listInFlightRef = useRef(false);
+  const listDirtyRef = useRef(false);
+  const detailInFlightIdRef = useRef<number | null>(null);
+  const detailDirtyRef = useRef(false);
   const selectedFlowIdRef = useRef<number | null>(null);
   selectedFlowIdRef.current = selectedFlowId;
   const detailRef = useRef<ProxyFlowDetail | null>(null);
@@ -399,7 +248,9 @@ export const NetworkProxyApp: React.FC = () => {
 
   // 组件卸载时清理拖拽监听与待触发定时器，避免光标卡死或内存泄漏
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;
       if (scrollTimerRef.current !== null) {
@@ -482,7 +333,7 @@ export const NetworkProxyApp: React.FC = () => {
             selectLaunchedSerial(snap.attachedSerial);
           }
         }
-        if (!snap.running || snap.pendingBreakpoints === 0) {
+        if (!snap.running || (snap.pendingBreakpoints === 0 && !receivedLiveBpRef.current)) {
           setPendingBreakpoints([]);
           setShowBpModal(false);
         }
@@ -493,7 +344,14 @@ export const NetworkProxyApp: React.FC = () => {
     proxyListBreakpoints()
       .then((hits) => {
         if (!cancelled && hits.length > 0) {
-          setPendingBreakpoints(hits);
+          setPendingBreakpoints((prev) => {
+            const seen = new Set(prev.map((x) => x.id));
+            const merged = [...prev];
+            for (const h of hits) {
+              if (!seen.has(h.id)) merged.push(h);
+            }
+            return merged;
+          });
         }
       })
       .catch(() => {});
@@ -508,6 +366,7 @@ export const NetworkProxyApp: React.FC = () => {
     let unlisten: (() => void) | null = null;
     onProxyBreakpointHit((hit) => {
       if (disposed) return;
+      receivedLiveBpRef.current = true;
       setPendingBreakpoints((prev) =>
         prev.some((x) => x.id === hit.id) ? prev : [...prev, hit]
       );
@@ -558,39 +417,71 @@ export const NetworkProxyApp: React.FC = () => {
   }, [selectedSerial]);
 
   const refreshFlowList = useCallback(async (activeFilter?: ProxyFlowFilter) => {
-    const seq = listSeqRef.current + 1;
-    listSeqRef.current = seq;
+    if (activeFilter) {
+      filterRef.current = activeFilter;
+    }
+    if (listInFlightRef.current) {
+      listDirtyRef.current = true;
+      return;
+    }
+    listInFlightRef.current = true;
     try {
-      const page = await proxyListFlows(activeFilter ?? filterRef.current);
-      if (listSeqRef.current !== seq) return;
-      setFlows(page.items);
-      setTotalCount(page.totalCount);
-      setTotalBytes(page.totalBytes);
-    } catch {
-      // 忽略瞬时轮询/刷新失败
+      do {
+        listDirtyRef.current = false;
+        const seq = listSeqRef.current + 1;
+        listSeqRef.current = seq;
+        try {
+          const page = await proxyListFlows(filterRef.current);
+          if (!mountedRef.current || listSeqRef.current !== seq) continue;
+          setFlows(page.items);
+          setTotalCount(page.totalCount);
+          setTotalBytes(page.totalBytes);
+        } catch {
+          // 忽略瞬时轮询/刷新失败
+        }
+      } while (mountedRef.current && listDirtyRef.current);
+    } finally {
+      listInFlightRef.current = false;
     }
   }, []);
 
   const fetchFlowDetail = useCallback(
     async (flowId: number, silent = false) => {
+      if (silent && detailInFlightIdRef.current === flowId) {
+        detailDirtyRef.current = true;
+        return;
+      }
       const seq = detailSeqRef.current + 1;
       detailSeqRef.current = seq;
+      detailInFlightIdRef.current = flowId;
+      detailDirtyRef.current = false;
       if (!silent) {
         setDetailLoading(true);
         setDetailError(null);
       }
       try {
         const res = await proxyGetFlowDetail(flowId);
-        if (detailSeqRef.current === seq) {
+        if (mountedRef.current && detailSeqRef.current === seq) {
           setDetail(res);
         }
       } catch (e) {
-        if (detailSeqRef.current === seq && !silent) {
+        if (mountedRef.current && detailSeqRef.current === seq && !silent) {
           setDetailError(formatBackendError(e, tRef.current));
         }
       } finally {
-        if (detailSeqRef.current === seq && !silent) {
-          setDetailLoading(false);
+        if (detailSeqRef.current === seq) {
+          detailInFlightIdRef.current = null;
+          if (mountedRef.current && !silent) {
+            setDetailLoading(false);
+          }
+          if (
+            mountedRef.current &&
+            detailDirtyRef.current &&
+            selectedFlowIdRef.current === flowId
+          ) {
+            detailDirtyRef.current = false;
+            void fetchFlowDetail(flowId, true);
+          }
         }
       }
     },
@@ -698,7 +589,8 @@ export const NetworkProxyApp: React.FC = () => {
       if (ev.isComposing || ev.keyCode === 229) return;
       if (document.querySelector('[aria-modal="true"]')) return;
 
-      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "f" && !ev.altKey) {
+      const mod = IS_MAC ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey;
+      if (mod && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "f") {
         ev.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
@@ -840,6 +732,10 @@ export const NetworkProxyApp: React.FC = () => {
 
   const applyDebugConfig = useCallback(
     async (next: ProxyDebugConfig) => {
+      if (throttleDebounceRef.current !== null) {
+        window.clearTimeout(throttleDebounceRef.current);
+        throttleDebounceRef.current = null;
+      }
       const seq = debugConfigSeqRef.current + 1;
       debugConfigSeqRef.current = seq;
       setDebugConfig(next);

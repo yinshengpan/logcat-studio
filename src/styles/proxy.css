@@ -1405,10 +1405,6 @@
   color: var(--text-muted);
 }
 
-.proxy-rule-meta {
-  color: var(--text-secondary);
-}
-
 /* 主动调试（规则 / 重放 / 断点 / 弱网限速） */
 .proxy-bp-toggle {
   display: inline-flex;
@@ -1486,12 +1482,14 @@
 
 .proxy-rules-modal {
   width: min(780px, 94vw);
+  max-width: 94vw;
   max-height: 90vh;
 }
 
 .proxy-replay-modal,
 .proxy-bp-modal {
   width: min(700px, 94vw);
+  max-width: 94vw;
   max-height: 88vh;
 }
 

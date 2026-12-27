@@ -3,6 +3,8 @@
  * 仅操作 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、
  * `src-tauri/Cargo.lock` 中的 `logcat-studio` 条目以及官网兜底版本（`website/index.html`、`website/app.js`），
  * 严格保留原始缩进与换行符（LF/CRLF），且在内容无变化时跳过写盘，避免刷新 `Cargo.toml` mtime 触发无意义 Rust 重编译。
+ * 注：`website/release-manifest.json` 刻意不纳入本脚本校验，由 `generate-site-release-manifest.mjs` /
+ * `deploy-site.yml` 随已发布 GitHub Release 动态生成，避免本地提版尚未发版时与实际 Release 资产错位。
  *
  * 用法：
  *   node scripts/sync-version.mjs <x.y.z>   # 一键将 6 处同步为指定三段数字版本

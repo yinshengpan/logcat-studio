@@ -340,15 +340,16 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
         defaultPath: "LogcatStudioCA.crt",
         filters: [{ name: "X.509 Certificate", extensions: ["crt", "pem"] }],
       });
-      if (!dest) return;
+      if (!dest || !mountedRef.current) return;
       await proxyExportCa(dest);
-      onToast(dest);
+      if (mountedRef.current) onToast(dest);
     } catch (e) {
-      onToast(formatBackendError(e, t));
+      if (mountedRef.current) onToast(formatBackendError(e, t));
     }
   };
 
   const handleResetCa = async () => {
+    caOpSeqRef.current += 1;
     setResettingCa(true);
     try {
       const next = await proxyResetCa();
@@ -541,6 +542,7 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
               <button
                 type="button"
                 className="ij-btn"
+                disabled={!status?.caCertPath}
                 onClick={() => void handleSaveCertLocal()}
               >
                 <Download size={12} strokeWidth={1.5} aria-hidden="true" />

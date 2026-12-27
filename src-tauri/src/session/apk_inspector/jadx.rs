@@ -683,15 +683,21 @@ pub async fn apk_open_in_jadx_gui(
     let java_home = resolve_java_home_cached(&apk_state).await;
     let apk_str = session.apk_path.to_string_lossy().to_string();
 
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
-        let mut cmd = build_std_jadx_process(&gui_bin, &[&apk_str], java_home.as_deref())?;
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        cmd.spawn()
-            .map_err(|e| format!("Failed to launch jadx-gui: {e}"))?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Launch jadx-gui task failed: {e}"))?
+    let mut async_cmd = tokio::process::Command::from(build_std_jadx_process(
+        &gui_bin,
+        &[&apk_str],
+        java_home.as_deref(),
+    )?);
+    crate::restore_host_xdg_env(&mut async_cmd);
+    async_cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = async_cmd
+        .spawn()
+        .map_err(|e| format!("Failed to launch jadx-gui: {e}"))?;
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+    });
+    Ok(())
 }

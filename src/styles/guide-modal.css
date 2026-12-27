@@ -6,6 +6,7 @@
  */
 .guide-modal-card {
   width: min(920px, 94vw);
+  max-width: 94vw;
   height: min(672px, 86vh);
   max-height: 86vh;
   display: flex;
