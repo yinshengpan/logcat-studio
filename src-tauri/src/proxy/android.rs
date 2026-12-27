@@ -118,7 +118,7 @@ pub async fn check_device_ca_status(
 echo __QEMU__=$(getprop ro.kernel.qemu);\
 echo __HW__=$(getprop ro.hardware);\
 echo __UID__=$(id -u);\
-(test -f /data/misc/user/0/cacerts-added/{cert_file} && echo __USER__=1 || echo __USER__=0);\
+(if test -f /data/misc/user/0/cacerts-added/{cert_file}; then echo __USER__=1; elif [ -d /data/misc/user/0 ] && [ ! -x /data/misc/user/0 ]; then echo __USER__=restricted; elif [ -d /data/misc/user/0/cacerts-added ] && [ ! -r /data/misc/user/0/cacerts-added ]; then echo __USER__=restricted; else echo __USER__=0; fi);\
 ((test -f /system/etc/security/cacerts/{cert_file} || test -f /apex/com.android.conscrypt/cacerts/{cert_file}) && echo __SYS__=1 || echo __SYS__=0);\
 (which su >/dev/null 2>&1 && echo __SU__=1 || echo __SU__=0);\
 (echo __BUILD__=$(getprop ro.build.type))"
@@ -131,11 +131,20 @@ echo __UID__=$(id -u);\
     .await
     .map_err(|e| format!("Failed to probe device CA status: {e}"))?;
 
+    Ok(parse_device_ca_probe_output(serial, ca_hash, &out))
+}
+
+/// 解析 [`check_device_ca_status`] 的批量探测输出（抽出为纯函数便于单测）。
+///
+/// `__USER__=restricted` 表示 ADB（`uid=2000`）无权遍历 `/data/misc/user/0`，
+/// 此时无法判定用户 CA 是否已安装，不得误报为「未安装」。
+fn parse_device_ca_probe_output(serial: &str, ca_hash: &str, out: &str) -> ProxyDeviceCaStatus {
     let mut sdk_int = 0u32;
     let mut qemu = String::new();
     let mut hw = String::new();
     let mut uid = String::new();
     let mut user_installed = false;
+    let mut user_check_restricted = false;
     let mut system_installed = false;
     let mut has_su_root = false;
     let mut build_type = String::new();
@@ -152,6 +161,7 @@ echo __UID__=$(id -u);\
             uid = v.trim().to_string();
         } else if let Some(v) = l.strip_prefix("__USER__=") {
             user_installed = v.trim() == "1";
+            user_check_restricted = v.trim() == "restricted";
         } else if let Some(v) = l.strip_prefix("__SYS__=") {
             system_installed = v.trim() == "1";
         } else if let Some(v) = l.strip_prefix("__SU__=") {
@@ -172,22 +182,29 @@ echo __UID__=$(id -u);\
         "System CA installed (all apps trust HTTPS)".to_string()
     } else if user_installed {
         "User CA installed (apps with debuggable/networkSecurityConfig trust HTTPS)".to_string()
+    } else if user_check_restricted && can_install_system {
+        "User CA state unverifiable (restricted); root/emulator detected — 1-click System CA available"
+            .to_string()
+    } else if user_check_restricted {
+        "Non-root Android blocks ADB from reading the User CA directory, so installation cannot be auto-detected. If already installed in Settings, Chrome and debuggable apps with networkSecurityConfig trust it."
+            .to_string()
     } else if can_install_system {
         "Not installed; root/emulator detected — 1-click System CA available".to_string()
     } else {
         "Not installed; use 1-click Push & Install User CA (confirm on device screen)".to_string()
     };
 
-    Ok(ProxyDeviceCaStatus {
+    ProxyDeviceCaStatus {
         serial: serial.to_string(),
         sdk_int,
         ca_hash: ca_hash.to_string(),
         user_installed,
         system_installed,
+        user_check_restricted,
         can_install_system,
         is_emulator,
         detail,
-    })
+    }
 }
 
 /// 根据设备 API 级别返回安装用户 CA 时应依次尝试的 Intent Action 列表。
@@ -659,6 +676,28 @@ mod tests {
                 "android.settings.SETTINGS",
             ]
         );
+    }
+
+    #[test]
+    fn parses_device_ca_probe_variants() {
+        let base = "__SDK__=37\n__QEMU__=\n__HW__=qcom\n__UID__=2000\n__SYS__=0\n__SU__=0\n__BUILD__=user\n";
+        let user = parse_device_ca_probe_output("s", "deadbeef", &format!("{base}__USER__=1\n"));
+        assert!(user.user_installed && !user.user_check_restricted);
+
+        let none = parse_device_ca_probe_output("s", "deadbeef", &format!("{base}__USER__=0\n"));
+        assert!(!none.user_installed && !none.user_check_restricted);
+
+        let restricted =
+            parse_device_ca_probe_output("s", "deadbeef", &format!("{base}__USER__=restricted\n"));
+        assert!(!restricted.user_installed && restricted.user_check_restricted);
+        assert!(!restricted.can_install_system);
+
+        let sys = parse_device_ca_probe_output(
+            "s",
+            "deadbeef",
+            "__SDK__=34\n__UID__=0\n__USER__=0\n__SYS__=1\n__SU__=1\n",
+        );
+        assert!(sys.system_installed && sys.can_install_system);
     }
 
     #[test]

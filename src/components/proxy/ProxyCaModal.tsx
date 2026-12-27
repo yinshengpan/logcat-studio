@@ -479,12 +479,12 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                 className={`proxy-ca-status-box ${
                   deviceCa.systemInstalled
                     ? "is-ok"
-                    : deviceCa.userInstalled
+                    : deviceCa.userInstalled || deviceCa.userCheckRestricted
                       ? "is-info"
                       : "is-warn"
                 }`}
               >
-                {deviceCa.systemInstalled || deviceCa.userInstalled ? (
+                {deviceCa.systemInstalled || deviceCa.userInstalled || deviceCa.userCheckRestricted ? (
                   <CheckCircle2 size={14} strokeWidth={1.5} aria-hidden="true" />
                 ) : (
                   <AlertTriangle size={14} strokeWidth={1.5} aria-hidden="true" />
@@ -497,9 +497,18 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                       ? t.proxyCaInstalledSystem
                       : deviceCa.userInstalled
                         ? t.proxyCaInstalledUser
-                        : t.proxyCaMissing}
+                        : deviceCa.userCheckRestricted
+                          ? t.proxyCaUnverifiable
+                          : t.proxyCaMissing}
                   </div>
-                  <div className="proxy-ca-detail">{deviceCa.detail}</div>
+                  <div className="proxy-ca-detail">
+                    {!deviceCa.systemInstalled &&
+                    !deviceCa.userInstalled &&
+                    deviceCa.userCheckRestricted &&
+                    !deviceCa.canInstallSystem
+                      ? t.proxyCaRestrictedHint
+                      : deviceCa.detail}
+                  </div>
                 </div>
               </div>
             )}

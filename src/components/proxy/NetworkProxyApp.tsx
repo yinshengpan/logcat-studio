@@ -1113,6 +1113,9 @@ export const NetworkProxyApp: React.FC = () => {
     if (deviceCa?.userInstalled) {
       return { tone: "info", label: t.proxyCaInstalledUser, icon: ShieldCheck };
     }
+    if (deviceCa?.userCheckRestricted) {
+      return { tone: "info", label: t.proxyCaUnverifiable, icon: ShieldAlert };
+    }
     if (deviceCa) {
       return { tone: "warn", label: t.proxyCaMissing, icon: AlertTriangle };
     }
@@ -1138,7 +1141,11 @@ export const NetworkProxyApp: React.FC = () => {
       ? `${status.lanIp}:${status.port}`
       : null;
   const needsCaHint = Boolean(
-    selectedSerial && deviceCa && !deviceCa.systemInstalled && !deviceCa.userInstalled
+    selectedSerial &&
+      deviceCa &&
+      !deviceCa.systemInstalled &&
+      !deviceCa.userInstalled &&
+      !deviceCa.userCheckRestricted
   );
 
   return (

@@ -138,6 +138,9 @@ async fn test_ca_reload_preserves_identity_and_validates_tls_chain() {
 
     // 验证 DNS 与 IPv4 SAN 叶子证书均可签发
     let _ = ca2.sign_leaf_for_host("127.0.0.1").unwrap();
+    let sni_cfg = ca2
+        .sign_leaf_for_host_and_sni("203.0.113.7", Some("api.example.org"))
+        .unwrap();
     let leaf_server_cfg = ca2.sign_leaf_for_host("api.example.com").unwrap();
 
     // 用最初生成的 disk CA DER 建立 rustls 客户端信任库，验证重载 CA 签发的叶子证书能通过完整 TLS 握手
@@ -170,6 +173,37 @@ async fn test_ca_reload_preserves_identity_and_validates_tls_chain() {
     c.read_exact(&mut reply).await.unwrap();
     assert_eq!(&reply, b"ping");
     server_task.await.unwrap();
+
+    // IP 目标 + SNI 域名：证书 SAN 须覆盖 SNI，客户端按域名校验应通过
+    let mut roots2 = rustls::RootCertStore::empty();
+    roots2
+        .add(CertificateDer::from(ca2.cert_der.clone()))
+        .unwrap();
+    let client_cfg2 = Arc::new(
+        rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots2)
+        .with_no_client_auth(),
+    );
+    let (c2, s2) = tokio::io::duplex(16 * 1024);
+    let acceptor2 = tokio_rustls::TlsAcceptor::from(sni_cfg);
+    let task2 = tokio::spawn(async move {
+        let mut s = acceptor2.accept(s2).await.unwrap();
+        s.write_all(b"ok").await.unwrap();
+        s.flush().await.unwrap();
+    });
+    let sn2 = ServerName::try_from("api.example.org".to_string()).unwrap();
+    let mut cc = TlsConnector::from(client_cfg2)
+        .connect(sn2, c2)
+        .await
+        .unwrap();
+    let mut got = [0u8; 2];
+    cc.read_exact(&mut got).await.unwrap();
+    assert_eq!(&got, b"ok");
+    task2.await.unwrap();
 
     let _ = std::fs::remove_dir_all(&dir);
 }

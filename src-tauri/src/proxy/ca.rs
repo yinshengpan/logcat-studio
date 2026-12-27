@@ -316,14 +316,32 @@ pub fn ensure_or_load_ca(
 
 impl ProxyCaAuthority {
     /// 为目标主机名或 IPv4/IPv6 动态签发并缓存叶子 TLS `ServerConfig`（ALPN 固定 `http/1.1`）。
+    #[cfg(test)]
     pub fn sign_leaf_for_host(&self, host: &str) -> Result<Arc<rustls::ServerConfig>, String> {
-        let key = host
-            .trim()
-            .trim_matches(|c| c == '[' || c == ']')
-            .to_ascii_lowercase();
-        if key.is_empty() {
+        self.sign_leaf_for_host_and_sni(host, None)
+    }
+
+    /// 同 [`Self::sign_leaf_for_host`]，并可附带客户端 `ClientHello` 的 SNI：
+    /// 当 `CONNECT` 目标为 IP 而客户端实际访问域名时，证书 CN/SAN 同时覆盖 SNI 与目标主机。
+    pub fn sign_leaf_for_host_and_sni(
+        &self,
+        host: &str,
+        sni: Option<&str>,
+    ) -> Result<Arc<rustls::ServerConfig>, String> {
+        let clean = |s: &str| {
+            s.trim()
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_ascii_lowercase()
+        };
+        let host_key = clean(host);
+        if host_key.is_empty() {
             return Err("Empty TLS host".to_string());
         }
+        let sni_key = sni.map(clean).filter(|s| !s.is_empty() && *s != host_key);
+        let key = match &sni_key {
+            Some(s) => format!("{host_key}|{s}"),
+            None => host_key.clone(),
+        };
         if let Ok(guard) = self.leaf_cache.lock()
             && let Some(cached) = guard.0.get(&key)
         {
@@ -332,9 +350,14 @@ impl ProxyCaAuthority {
 
         let mut params = CertificateParams::default();
         let mut dn = DistinguishedName::new();
-        dn.push(DnType::CommonName, key.clone());
+        dn.push(
+            DnType::CommonName,
+            sni_key.clone().unwrap_or_else(|| host_key.clone()),
+        );
         params.distinguished_name = dn;
-        params.is_ca = IsCa::NoCa;
+        // 标准 X.509v3 终端实体：BasicConstraints CA:FALSE + SKI/AKI，避免严格 TLS 栈拒绝
+        params.is_ca = IsCa::ExplicitNoCa;
+        params.use_authority_key_identifier_extension = true;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         let now = chrono::Utc::now();
@@ -351,15 +374,19 @@ impl ProxyCaAuthority {
             not_after.day() as u8,
         );
 
-        if let Ok(ip) = key.parse::<IpAddr>() {
-            params.subject_alt_names = vec![SanType::IpAddress(ip)];
-        } else {
-            let ia5 = key
-                .clone()
-                .try_into()
-                .map_err(|e| format!("Invalid DNS SAN '{key}': {e}"))?;
-            params.subject_alt_names = vec![SanType::DnsName(ia5)];
+        let mut sans = Vec::new();
+        for name in std::iter::once(&host_key).chain(sni_key.iter()) {
+            if let Ok(ip) = name.parse::<IpAddr>() {
+                sans.push(SanType::IpAddress(ip));
+            } else {
+                let ia5 = name
+                    .clone()
+                    .try_into()
+                    .map_err(|e| format!("Invalid DNS SAN '{name}': {e}"))?;
+                sans.push(SanType::DnsName(ia5));
+            }
         }
+        params.subject_alt_names = sans;
 
         let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
             .map_err(|e| format!("Leaf keygen failed: {e}"))?;

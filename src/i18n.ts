@@ -1414,6 +1414,9 @@ export const I18N = {
     proxyCaInstalledUser: "User CA Ready",
     proxyCaMissing: "Install CA",
     proxyCaUnknown: "CA Setup",
+    proxyCaUnverifiable: "User CA (Unverifiable)",
+    proxyCaRestrictedHint:
+      "Non-root Android blocks ADB from reading /data/misc/user/0/cacerts-added, so an installed User CA cannot be auto-detected. If already installed in Settings, Chrome and debuggable apps with network_security_config (<certificates src=\"user\" />) trust it; release apps and system services ignore User CA by default on Android 7+ (switch SSL policy to Allowlist or passthrough noisy hosts).",
     proxyClearBtn: "Clear",
     proxyExportHarBtn: "Export HAR",
     proxyExportedHarToast: (n: number) => `Exported ${n} request(s) to HAR.`,
@@ -1450,7 +1453,7 @@ export const I18N = {
     proxyAddedPassthroughToast: (host: string) =>
       `Added ${host} to SSL passthrough list.`,
     proxyTlsErrorHint:
-      "TLS handshake rejected by app (User CA not trusted or SSL Pinning active).",
+      "TLS handshake rejected by app (User CA not trusted or SSL Pinning active). On Android 7+ release apps and system services ignore User CA: use Passthrough Host, or set SSL policy to Allowlist.",
     proxyHeadersTitle: "Headers",
     proxyBodyTitle: "Body",
     proxyNoBody: "No body content.",
@@ -2993,6 +2996,9 @@ export const I18N = {
     proxyCaInstalledUser: "用户 CA 已就绪",
     proxyCaMissing: "一键装证书",
     proxyCaUnknown: "证书设置",
+    proxyCaUnverifiable: "用户 CA（无法自动检测）",
+    proxyCaRestrictedHint:
+      "非 Root 的 Android 禁止 ADB 读取 /data/misc/user/0/cacerts-added，因此已安装的用户 CA 无法自动检测。若已在系统设置中安装，Chrome 及配置了 network_security_config（<certificates src=\"user\" />）的 Debug 应用可直接抓包；其他正式版 App 与系统服务在 Android 7+ 默认不信任用户 CA，建议切到「仅白名单」或将噪音域名加入透传。",
     proxyClearBtn: "清空",
     proxyExportHarBtn: "导出 HAR",
     proxyExportedHarToast: (n: number) => `已导出 ${n} 条请求为 HAR 文件。`,
@@ -3029,7 +3035,7 @@ export const I18N = {
     proxyAddedPassthroughToast: (host: string) =>
       `已将 ${host} 加入 SSL 透传名单。`,
     proxyTlsErrorHint:
-      "客户端拒绝了 TLS 握手（应用未信任用户 CA 或开启了 SSL Pinning）。",
+      "客户端拒绝了 TLS 握手（应用未信任用户 CA 或开启了 SSL Pinning）。Android 7+ 正式版 App 与系统服务默认忽略用户 CA：可点「透传此域名」，或在「证书与 SSL」切换为「仅白名单」。",
     proxyHeadersTitle: "Headers",
     proxyBodyTitle: "Body",
     proxyNoBody: "无 Body 内容。",

@@ -36,7 +36,7 @@ use std::sync::{Arc, RwLock};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, Notify, Semaphore, watch};
-use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tokio_rustls::{LazyConfigAcceptor, TlsConnector};
 
 const MAX_CONCURRENT_CONNS: usize = 256;
 const MAX_CONNECT_TIMEOUT_SECS: u64 = 15;
@@ -1310,23 +1310,22 @@ async fn handle_connect_tunnel(
             return;
         }
 
-        // MITM 解密模式
-        let server_cfg = match ctx.ca.sign_leaf_for_host(&host) {
-            Ok(c) => c,
-            Err(err) => {
-                let mut store = ctx.store.lock().await;
-                store.insert_flow(make_tls_error_flow(&host, port, err));
-                drop(store);
-                ctx.notify.notify_one();
-                return;
-            }
+        // MITM 解密模式：先读取 ClientHello 取得 SNI（`CONNECT <ip>:443` 场景下以 SNI 域名签发证书），
+        // 两段握手共享同一总截止时间，防止慢速客户端长期占用隧道。
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS);
+        let start_hello = tokio::select! {
+            _ = wait_shutdown(&mut tunnel_shutdown) => return,
+            r = tokio::time::timeout_at(
+                deadline,
+                LazyConfigAcceptor::new(rustls::server::Acceptor::default(), client_io),
+            ) => r,
         };
-        let acceptor = TlsAcceptor::from(server_cfg);
-        let tls_stream = match acceptor.accept(client_io).await {
-            Ok(s) => s,
-            Err(e) => {
+        let start_hello = match start_hello {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
                 let err_msg = format!(
-                    "TLS handshake rejected by client ({e}). App may not trust User CA or uses SSL Pinning."
+                    "TLS ClientHello read failed ({e}). Client may not speak TLS on this tunnel."
                 );
                 let mut store = ctx.store.lock().await;
                 store.insert_flow(make_tls_error_flow(&host, port, err_msg));
@@ -1334,10 +1333,73 @@ async fn handle_connect_tunnel(
                 ctx.notify.notify_one();
                 return;
             }
+            Err(_) => {
+                let mut store = ctx.store.lock().await;
+                store.insert_flow(make_tls_error_flow(
+                    &host,
+                    port,
+                    "TLS ClientHello timed out".to_string(),
+                ));
+                drop(store);
+                ctx.notify.notify_one();
+                return;
+            }
+        };
+        let sni = start_hello
+            .client_hello()
+            .server_name()
+            .map(str::to_ascii_lowercase)
+            .filter(|s| !s.is_empty());
+        let host_is_ip = host
+            .trim_matches(|c| c == '[' || c == ']')
+            .parse::<std::net::IpAddr>()
+            .is_ok();
+        // 目标为 IP 且客户端携带 SNI 时，以 SNI 作为有效主机名（证书 SAN 与上游 TLS 校验均需域名）
+        let effective_host = match (&sni, host_is_ip) {
+            (Some(s), true) => s.clone(),
+            _ => host.clone(),
+        };
+        let server_cfg = match ctx.ca.sign_leaf_for_host_and_sni(&host, sni.as_deref()) {
+            Ok(c) => c,
+            Err(err) => {
+                let mut store = ctx.store.lock().await;
+                store.insert_flow(make_tls_error_flow(&effective_host, port, err));
+                drop(store);
+                ctx.notify.notify_one();
+                return;
+            }
+        };
+        let tls_stream = tokio::select! {
+            _ = wait_shutdown(&mut tunnel_shutdown) => return,
+            r = tokio::time::timeout_at(deadline, start_hello.into_stream(server_cfg)) => r,
+        };
+        let tls_stream = match tls_stream {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                let err_msg = format!(
+                    "TLS handshake rejected by client ({e}). App may not trust User CA or uses SSL Pinning."
+                );
+                let mut store = ctx.store.lock().await;
+                store.insert_flow(make_tls_error_flow(&effective_host, port, err_msg));
+                drop(store);
+                ctx.notify.notify_one();
+                return;
+            }
+            Err(_) => {
+                let mut store = ctx.store.lock().await;
+                store.insert_flow(make_tls_error_flow(
+                    &effective_host,
+                    port,
+                    "TLS handshake timed out".to_string(),
+                ));
+                drop(store);
+                ctx.notify.notify_one();
+                return;
+            }
         };
 
         let ctx_inner = Arc::clone(&ctx);
-        let h_clone = host.clone();
+        let h_clone = effective_host.clone();
         let svc = service_fn(move |inner_req| {
             let ctx_c = Arc::clone(&ctx_inner);
             let h = h_clone.clone();

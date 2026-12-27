@@ -1561,6 +1561,8 @@ export interface ProxyDeviceCaStatus {
   caHash: string;
   userInstalled: boolean;
   systemInstalled: boolean;
+  /** 非 Root 设备 ADB 无权读取用户 CA 目录，无法判定是否已安装 */
+  userCheckRestricted?: boolean;
   canInstallSystem: boolean;
   isEmulator: boolean;
   detail: string;

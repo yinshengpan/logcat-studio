@@ -1972,6 +1972,9 @@ pub struct ProxyDeviceCaStatus {
     pub user_installed: bool,
     /// 是否已安装至系统证书区（含 Android 14+ APEX）
     pub system_installed: bool,
+    /// 非 Root 设备因 `/data/misc/user/0` 权限受限，ADB 无法读取用户 CA 目录（无法判定是否已安装）
+    #[serde(default)]
+    pub user_check_restricted: bool,
     /// 当前是否具备 root / 模拟器权限一键注入系统 CA
     pub can_install_system: bool,
     /// 是否为模拟器
