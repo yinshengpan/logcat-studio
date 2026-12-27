@@ -16,7 +16,7 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import type { AdbPackageInfo } from "../../../types";
+import type { AdbPackageInfo, AdbPackageTimestamps } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 
 export interface AdbAppDetailPaneProps {
@@ -26,6 +26,7 @@ export interface AdbAppDetailPaneProps {
   isLoadingLabel: boolean;
   isLoadingInfo: boolean;
   pkgInfo: AdbPackageInfo | null;
+  pkgTimestamps?: AdbPackageTimestamps | null;
   busyAction: string | null;
   onCopy: (text: string) => void;
   onLaunch: (pkg: string) => void;
@@ -52,6 +53,7 @@ export const AdbAppDetailPane: React.FC<AdbAppDetailPaneProps> = ({
   isLoadingLabel,
   isLoadingInfo,
   pkgInfo,
+  pkgTimestamps = null,
   busyAction,
   onCopy,
   onLaunch,
@@ -77,6 +79,8 @@ export const AdbAppDetailPane: React.FC<AdbAppDetailPaneProps> = ({
       )}
     </>
   );
+  const firstInstallTime = pkgInfo?.firstInstallTime || pkgTimestamps?.firstInstallTime || "";
+  const lastUpdateTime = pkgInfo?.lastUpdateTime || pkgTimestamps?.lastUpdateTime || "";
 
   return (
     <section className="adb-apps-detail-pane">
@@ -160,6 +164,28 @@ export const AdbAppDetailPane: React.FC<AdbAppDetailPaneProps> = ({
                   onClick={() => onCopy(pkgInfo.installer)}
                 >
                   {t.adbToolsPkgInstaller}: {pkgInfo.installer}
+                </button>
+              )}
+              {firstInstallTime && (
+                <button
+                  type="button"
+                  className="tw-badge mono"
+                  style={{ cursor: "pointer" }}
+                  title={t.copyContent}
+                  onClick={() => onCopy(firstInstallTime)}
+                >
+                  {t.adbToolsPkgFirstInstall}: {firstInstallTime}
+                </button>
+              )}
+              {lastUpdateTime && (
+                <button
+                  type="button"
+                  className="tw-badge mono"
+                  style={{ cursor: "pointer" }}
+                  title={t.copyContent}
+                  onClick={() => onCopy(lastUpdateTime)}
+                >
+                  {t.adbToolsPkgLastUpdate}: {lastUpdateTime}
                 </button>
               )}
             </div>

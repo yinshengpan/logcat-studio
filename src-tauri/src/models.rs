@@ -354,6 +354,44 @@ pub struct AdbPackageInfo {
     pub is_debuggable: bool,
     /// 安装来源包名（如 `com.android.vending`，未知时为空）
     pub installer: String,
+    /// 首次安装时间（`firstInstallTime`，优先 User 0，未知时为空）
+    pub first_install_time: String,
+    /// 最近更新时间（`lastUpdateTime`，未知时为空）
+    pub last_update_time: String,
+}
+
+/// ADB 工具箱批量提取的单个应用安装/更新时间。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AdbPackageTimestamps {
+    /// 首次安装时间（优先 User 0，未知时为空）
+    pub first_install_time: String,
+    /// 最近更新时间（未知时为空）
+    pub last_update_time: String,
+}
+
+/// 探测到的宿主机系统 HTTP 代理信息。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HostProxyInfo {
+    /// 宿主机系统配置中的原始代理地址（如 `127.0.0.1:1080` 或 `10.0.0.5:8080`）
+    pub raw_proxy: String,
+    /// 可下发给手机的代理地址（若原始地址为回环地址，已自动替换为宿主机局域网 IP；无局域网 IP 时为空字符串）
+    pub device_proxy: String,
+    /// 是否将回环地址替换为宿主机局域网 IP
+    pub rewritten_loopback: bool,
+    /// 代理来源标记（`"macos"` / `"windows"` / `"gnome"` / `"env"`）
+    pub source: String,
+}
+
+/// 宿主机局域网 IP 与系统代理检测快照。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HostProxySnapshot {
+    /// 宿主机当前活跃局域网 IPv4（未探测到时为空）
+    pub host_lan_ip: String,
+    /// 探测到的宿主机 HTTP 代理信息（未开启时为 `None`）
+    pub host_proxy: Option<HostProxyInfo>,
 }
 
 /// ADB 工具箱返回的设备运行概览与高频开发者开关快照。
@@ -376,6 +414,8 @@ pub struct AdbDeviceOverview {
     pub density: String,
     /// `wlan0` 局域网 IPv4 地址
     pub ip_address: String,
+    /// 当前已连接的 Wi-Fi 名称（SSID，未连接或不可用时为空）
+    pub wifi_ssid: String,
     /// 当前电量百分比（0~100）
     pub battery_level: Option<u32>,
     /// 电池温度（摄氏度）
@@ -404,6 +444,8 @@ pub struct AdbDeviceOverview {
     pub font_scale: String,
     /// 宿主机活跃局域网 IPv4（供 HTTP 代理一键填充，未探测到时为空）
     pub host_lan_ip: String,
+    /// 探测到的宿主机系统 HTTP 代理（未开启时为 `None`）
+    pub host_proxy: Option<HostProxyInfo>,
 }
 
 /// ADB 工具箱返回的当前顶层前台 Activity 信息。

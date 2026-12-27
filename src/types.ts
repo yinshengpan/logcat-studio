@@ -525,6 +525,32 @@ export interface AdbPackageInfo {
   isSystem: boolean;
   isDebuggable: boolean;
   installer: string;
+  firstInstallTime: string;
+  lastUpdateTime: string;
+}
+
+/** ADB 工具箱 - 批量提取的单个应用安装/更新时间 */
+export interface AdbPackageTimestamps {
+  firstInstallTime: string;
+  lastUpdateTime: string;
+}
+
+/** 探测到的宿主机系统 HTTP 代理信息 */
+export interface HostProxyInfo {
+  /** 宿主机系统配置中的原始代理地址（如 `127.0.0.1:1080`） */
+  rawProxy: string;
+  /** 可下发给手机的代理地址（回环地址已自动替换为宿主机局域网 IP；无局域网 IP 时为空字符串） */
+  deviceProxy: string;
+  /** 是否将回环地址替换为宿主机局域网 IP */
+  rewrittenLoopback: boolean;
+  /** 代理来源标记（`"macos"` / `"windows"` / `"gnome"` / `"env"`） */
+  source: string;
+}
+
+/** 宿主机局域网 IP 与系统代理检测快照 */
+export interface HostProxySnapshot {
+  hostLanIp: string;
+  hostProxy: HostProxyInfo | null;
 }
 
 /** ADB 工具箱 - 设备运行概览与高频开发者开关快照 */
@@ -537,6 +563,7 @@ export interface AdbDeviceOverview {
   resolution: string;
   density: string;
   ipAddress: string;
+  wifiSsid: string;
   batteryLevel: number | null;
   batteryTempC: number | null;
   isCharging: boolean;
@@ -551,6 +578,7 @@ export interface AdbDeviceOverview {
   nightMode: string;
   fontScale: string;
   hostLanIp: string;
+  hostProxy: HostProxyInfo | null;
 }
 
 /** ADB 工具箱 - 当前顶层前台 Activity */

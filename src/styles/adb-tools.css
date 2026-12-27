@@ -101,6 +101,55 @@
   gap: 6px;
 }
 
+.adb-tools-host-proxy-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-editor);
+}
+
+.adb-tools-host-proxy-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11.5px;
+}
+
+.adb-tools-host-proxy-label {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.adb-tools-host-proxy-val {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.adb-tools-host-proxy-sub {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.adb-tools-host-proxy-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.adb-tools-app-time {
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
 .adb-tools-app-badges {
   display: inline-flex;
   align-items: center;

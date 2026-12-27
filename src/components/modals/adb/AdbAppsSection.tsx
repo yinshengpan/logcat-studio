@@ -11,6 +11,7 @@ import { AppWindow, FolderOpen, RefreshCw, Search, Upload, X } from "lucide-reac
 import {
   adbGetAppLabels,
   adbGetPackageInfo,
+  adbGetPackageTimestamps,
   adbInstallApk,
   adbListPackages,
   adbOpenAppSettings,
@@ -22,7 +23,7 @@ import {
   openStorageWindow,
   processDebugAction,
 } from "../../../api/tauri";
-import type { AdbPackageInfo, PackageAliases } from "../../../types";
+import type { AdbPackageInfo, AdbPackageTimestamps, PackageAliases } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 import { copyText } from "../../../utils/clipboard";
 import { DEFAULT_KEYMAP, matchesShortcut } from "../../../utils/keymap";
@@ -43,6 +44,20 @@ export interface AdbAppsSectionProps {
   onPackageCountChange?: (count: number | null) => void;
   onFeedback: (msg: string, isError?: boolean) => void;
   onFilterPackage: (pkg: string) => void;
+}
+
+type AppSortMode = "default" | "updated" | "installed";
+
+/** 将 `YYYY-MM-DD HH:mm:ss` 压缩为适合列表右侧展示的短时间（当年 `MM-DD HH:mm`，往年 `YYYY-MM-DD`）。 */
+function formatCompactAppTime(raw: string, currentYear: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 16 && trimmed.startsWith(currentYear)) {
+    return trimmed.slice(5, 16);
+  }
+  if (trimmed.length >= 10) {
+    return trimmed.slice(0, 10);
+  }
+  return trimmed;
 }
 
 function matchesMineAlias(pkg: string, patterns: string[]): boolean {
@@ -81,6 +96,10 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   const labelCacheRef = useRef<Map<string, string | null>>(new Map());
   const inFlightLabelsRef = useRef<Set<string>>(new Set());
   const pkgInfoCacheRef = useRef<Map<string, AdbPackageInfo>>(new Map());
+  const pkgTimestampsCacheRef = useRef<Map<string, Record<string, AdbPackageTimestamps>>>(
+    new Map()
+  );
+  const tsSeqRef = useRef(0);
   const preferZhRef = useRef(preferZh);
   preferZhRef.current = preferZh;
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -128,8 +147,10 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   const [isInstalling, setIsInstalling] = useState(false);
 
   const [includeSystem, setIncludeSystem] = useState(false);
+  const [sortMode, setSortMode] = useState<AppSortMode>("default");
   const [search, setSearch] = useState("");
   const [packages, setPackages] = useState<string[]>([]);
+  const [pkgTimestamps, setPkgTimestamps] = useState<Record<string, AdbPackageTimestamps>>({});
   const [appLabels, setAppLabels] = useState<Record<string, string>>({});
   const [prefetchTick, setPrefetchTick] = useState(0);
 
@@ -225,44 +246,73 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     [onFeedback, t.copiedBtn]
   );
 
-  const loadApps = useCallback(async () => {
-    if (!serial || serialRef.current !== serial) return;
-    const activeSerial = serial;
-    const seq = listSeqRef.current + 1;
-    listSeqRef.current = seq;
-    setIsLoadingList(true);
-    try {
-      const [list, fg] = await Promise.all([
-        adbListPackages(activeSerial, includeSystem),
-        getForegroundPackage(activeSerial).catch(() => null),
-      ]);
-      if (!mountedRef.current || serialRef.current !== activeSerial || listSeqRef.current !== seq) {
-        return;
+  const loadTimestamps = useCallback(async (targetSerial: string, force = false) => {
+    if (!targetSerial) return;
+    const cached = !force ? pkgTimestampsCacheRef.current.get(targetSerial) : undefined;
+    if (cached) {
+      if (mountedRef.current && serialRef.current === targetSerial) {
+        setPkgTimestamps(cached);
       }
-      setPackages(list);
-      loadedAppsKeyRef.current = `${activeSerial}:${includeSystem}`;
-      onPackageCountChange?.(list.length);
-      setForegroundPkg(fg);
-      setSelectedPkg((prev) =>
-        prev && list.includes(prev) ? prev : fg && list.includes(fg) ? fg : list[0] ?? ""
-      );
-    } catch (e) {
-      if (!mountedRef.current || serialRef.current !== activeSerial || listSeqRef.current !== seq) {
-        return;
-      }
-      onFeedback(String(e), true);
-    } finally {
-      if (mountedRef.current && serialRef.current === activeSerial && listSeqRef.current === seq) {
-        setIsLoadingList(false);
-      }
+      return;
     }
-  }, [serial, includeSystem, onFeedback, onPackageCountChange]);
+    const seq = tsSeqRef.current + 1;
+    tsSeqRef.current = seq;
+    try {
+      const map = await adbGetPackageTimestamps(targetSerial);
+      if (!mountedRef.current || serialRef.current !== targetSerial || tsSeqRef.current !== seq) {
+        return;
+      }
+      pkgTimestampsCacheRef.current.set(targetSerial, map);
+      setPkgTimestamps(map);
+    } catch {
+      // 时间戳为增强信息，失败时静默降级不阻断主列表
+    }
+  }, []);
+
+  const loadApps = useCallback(
+    async (forceTimestamps = false) => {
+      if (!serial || serialRef.current !== serial) return;
+      const activeSerial = serial;
+      const seq = listSeqRef.current + 1;
+      listSeqRef.current = seq;
+      setIsLoadingList(true);
+      try {
+        const [list, fg] = await Promise.all([
+          adbListPackages(activeSerial, includeSystem),
+          getForegroundPackage(activeSerial).catch(() => null),
+        ]);
+        if (!mountedRef.current || serialRef.current !== activeSerial || listSeqRef.current !== seq) {
+          return;
+        }
+        setPackages(list);
+        loadedAppsKeyRef.current = `${activeSerial}:${includeSystem}`;
+        onPackageCountChange?.(list.length);
+        setForegroundPkg(fg);
+        setSelectedPkg((prev) =>
+          prev && list.includes(prev) ? prev : fg && list.includes(fg) ? fg : list[0] ?? ""
+        );
+        void loadTimestamps(activeSerial, forceTimestamps);
+      } catch (e) {
+        if (!mountedRef.current || serialRef.current !== activeSerial || listSeqRef.current !== seq) {
+          return;
+        }
+        onFeedback(String(e), true);
+      } finally {
+        if (mountedRef.current && serialRef.current === activeSerial && listSeqRef.current === seq) {
+          setIsLoadingList(false);
+        }
+      }
+    },
+    [serial, includeSystem, onFeedback, onPackageCountChange, loadTimestamps]
+  );
 
   // 切换设备时立即清空旧设备瞬态状态（刻意保留 apkPath 与安装选项，不在此处清空父级计数以避免切 Tab 闪烁）
   useEffect(() => {
     listSeqRef.current += 1;
+    tsSeqRef.current += 1;
     loadedAppsKeyRef.current = "";
     setPackages([]);
+    setPkgTimestamps(serial ? pkgTimestampsCacheRef.current.get(serial) ?? {} : {});
     setForegroundPkg(null);
     setSelectedPkg("");
     setPkgInfo(null);
@@ -382,6 +432,8 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
   // 仅在存在搜索词时将 appLabels 纳入依赖，避免空搜索时每次批量回包重建数组打断预取防抖定时器
   const searchLower = search.trim().toLowerCase();
   const activeSearchLabels = searchLower ? appLabels : null;
+  const activeSortTimestamps = sortMode === "default" ? null : pkgTimestamps;
+  const currentYear = useMemo(() => String(new Date().getFullYear()), []);
 
   const sortedFilteredPackages = useMemo(() => {
     const filtered = searchLower
@@ -392,6 +444,21 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
         })
       : packages;
     return [...filtered].sort((a, b) => {
+      if (activeSortTimestamps) {
+        const aTime =
+          sortMode === "updated"
+            ? activeSortTimestamps[a]?.lastUpdateTime || ""
+            : activeSortTimestamps[a]?.firstInstallTime || "";
+        const bTime =
+          sortMode === "updated"
+            ? activeSortTimestamps[b]?.lastUpdateTime || ""
+            : activeSortTimestamps[b]?.firstInstallTime || "";
+        if (aTime !== bTime) {
+          if (!aTime) return 1;
+          if (!bTime) return -1;
+          return bTime.localeCompare(aTime);
+        }
+      }
       const aFg = a === foregroundPkg ? 0 : 1;
       const bFg = b === foregroundPkg ? 0 : 1;
       if (aFg !== bFg) return aFg - bFg;
@@ -400,7 +467,15 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
       if (aMine !== bMine) return aMine - bMine;
       return a.localeCompare(b);
     });
-  }, [packages, activeSearchLabels, searchLower, foregroundPkg, minePatterns]);
+  }, [
+    packages,
+    activeSearchLabels,
+    searchLower,
+    sortMode,
+    activeSortTimestamps,
+    foregroundPkg,
+    minePatterns,
+  ]);
 
   const rowVirtualizer = useVirtualizer({
     count: sortedFilteredPackages.length,
@@ -558,11 +633,12 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
       }
       labelEpochRef.current += 1;
       inFlightLabelsRef.current.clear();
+      pkgTimestampsCacheRef.current.delete(activeSerial);
       setAppLabels({});
       setInfoReloadTick((n) => n + 1);
       const fileName = target.split(/[\\/]/).pop() || target;
       onFeedback(t.adbToolsInstallOk(fileName), false);
-      void loadApps();
+      void loadApps(true);
     } catch (e) {
       if (!mountedRef.current || serialEpochRef.current !== epoch) return;
       onFeedback(String(e), true);
@@ -674,9 +750,10 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
               }
               labelEpochRef.current += 1;
               inFlightLabelsRef.current.clear();
+              pkgTimestampsCacheRef.current.delete(serial);
               setAppLabels({});
               setInfoReloadTick((n) => n + 1);
-              void loadApps();
+              void loadApps(true);
             }}
           >
             <RefreshCw
@@ -802,6 +879,30 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
                 </button>
               )}
             </div>
+            <div className="adb-apps-sort-row">
+              <span className="adb-apps-sort-label">{t.adbToolsAppsSortLabel}</span>
+              <div className="ij-segmented" role="radiogroup" aria-label={t.adbToolsAppsSortLabel}>
+                {(
+                  [
+                    { id: "default", label: t.adbToolsAppsSortDefault },
+                    { id: "updated", label: t.adbToolsAppsSortUpdated },
+                    { id: "installed", label: t.adbToolsAppsSortInstalled },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={sortMode === opt.id}
+                    className={`ij-segmented-btn ${sortMode === opt.id ? "active" : ""}`}
+                    style={{ height: 20, fontSize: 10.5, padding: "0 7px" }}
+                    onClick={() => setSortMode(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
 
           <div
@@ -834,6 +935,23 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
                   const isFg = pkg === foregroundPkg;
                   const isMine = matchesMineAlias(pkg, minePatterns);
                   const resolvedLabel = appLabels[pkg];
+                  const ts = pkgTimestamps[pkg];
+                  const sortRawTime =
+                    sortMode === "updated"
+                      ? ts?.lastUpdateTime || ""
+                      : sortMode === "installed"
+                        ? ts?.firstInstallTime || ""
+                        : "";
+                  const compactTime = sortRawTime
+                    ? formatCompactAppTime(sortRawTime, currentYear)
+                    : "";
+                  const titleParts = [resolvedLabel ? `${pkg} (${resolvedLabel})` : pkg];
+                  if (ts?.firstInstallTime) {
+                    titleParts.push(`${t.adbToolsPkgFirstInstall}: ${ts.firstInstallTime}`);
+                  }
+                  if (ts?.lastUpdateTime) {
+                    titleParts.push(`${t.adbToolsPkgLastUpdate}: ${ts.lastUpdateTime}`);
+                  }
                   return (
                     <button
                       key={pkg}
@@ -851,16 +969,16 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
                       }}
                       onClick={() => setSelectedPkg(pkg)}
                     >
-                      <span
-                        className="adb-tools-app-main"
-                        title={resolvedLabel ? `${pkg} (${resolvedLabel})` : pkg}
-                      >
+                      <span className="adb-tools-app-main" title={titleParts.join("\n")}>
                         <span className="adb-tools-app-pkg mono">{pkg}</span>
                         {resolvedLabel && (
                           <span className="adb-tools-app-label">{resolvedLabel}</span>
                         )}
                       </span>
                       <span className="adb-tools-app-badges">
+                        {compactTime && (
+                          <span className="adb-tools-app-time mono">{compactTime}</span>
+                        )}
                         {isFg && (
                           <span className="adb-tools-badge accent">
                             {t.adbToolsBadgeForeground}
@@ -884,6 +1002,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
           isLoadingLabel={isLoadingLabel}
           isLoadingInfo={isLoadingInfo}
           pkgInfo={pkgInfo}
+          pkgTimestamps={selectedPkg ? pkgTimestamps[selectedPkg] ?? null : null}
           busyAction={busyAction}
           onCopy={(text) => void handleCopy(text)}
           onLaunch={(pkg) =>
@@ -980,14 +1099,21 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
                 pkgInfoCacheRef.current.delete(`${activeSerial}:en:${pkg}`);
                 labelCacheRef.current.delete(`${activeSerial}:zh:${pkg}`);
                 labelCacheRef.current.delete(`${activeSerial}:en:${pkg}`);
+                pkgTimestampsCacheRef.current.delete(activeSerial);
                 if (!mountedRef.current || serialEpochRef.current !== epoch) return;
+                setPkgTimestamps((prev) => {
+                  if (!(pkg in prev)) return prev;
+                  const next = { ...prev };
+                  delete next[pkg];
+                  return next;
+                });
                 setAppLabels((prev) => {
                   if (!(pkg in prev)) return prev;
                   const next = { ...prev };
                   delete next[pkg];
                   return next;
                 });
-                await loadApps();
+                await loadApps(true);
               });
             } else {
               void runAppAction(t.adbToolsActClearData, () =>

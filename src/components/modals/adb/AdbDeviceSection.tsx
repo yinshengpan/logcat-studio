@@ -4,7 +4,12 @@
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Copy, Cpu, RefreshCw, SlidersHorizontal, X } from "lucide-react";
-import { adbGetDeviceOverview, adbQuickAction, adbSetDevToggle } from "../../../api/tauri";
+import {
+  adbDetectHostProxy,
+  adbGetDeviceOverview,
+  adbQuickAction,
+  adbSetDevToggle,
+} from "../../../api/tauri";
 import type { AdbDeviceOverview, AdbDevToggleKind } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 import { copyText } from "../../../utils/clipboard";
@@ -177,11 +182,13 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
   const [proxyInput, setProxyInput] = useState("");
   const [recentProxies, setRecentProxies] = useState<string[]>(() => loadRecentProxies());
   const [isUpdating, setIsUpdating] = useState<string | null>(null);
+  const [isDetectingHostProxy, setIsDetectingHostProxy] = useState(false);
   const mountedRef = useRef(true);
   const serialRef = useRef(serial);
   serialRef.current = serial;
   const serialEpochRef = useRef(0);
   const overviewSeqRef = useRef(0);
+  const hostProxySeqRef = useRef(0);
   const loadedSerialRef = useRef("");
   const isProxyEditingRef = useRef(false);
 
@@ -227,6 +234,7 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
   useEffect(() => {
     serialEpochRef.current += 1;
     overviewSeqRef.current += 1;
+    hostProxySeqRef.current += 1;
     loadedSerialRef.current = "";
     isProxyEditingRef.current = false;
     overviewRef.current = null;
@@ -234,6 +242,7 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
     setProxyInput("");
     setIsUpdating(null);
     setIsLoading(false);
+    setIsDetectingHostProxy(false);
   }, [serial]);
 
   // 仅当本分区处于激活态且当前设备尚未加载过概览时按需发起 ADB 请求
@@ -293,6 +302,39 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
     });
   };
 
+  const handleRedetectHostProxy = async () => {
+    if (isDetectingHostProxy) return;
+    const epoch = serialEpochRef.current;
+    const seq = hostProxySeqRef.current + 1;
+    hostProxySeqRef.current = seq;
+    setIsDetectingHostProxy(true);
+    try {
+      const snap = await adbDetectHostProxy(overviewRef.current?.ipAddress || undefined);
+      if (!mountedRef.current || serialEpochRef.current !== epoch || hostProxySeqRef.current !== seq) {
+        return;
+      }
+      if (overviewRef.current) {
+        const nextOverview: AdbDeviceOverview = {
+          ...overviewRef.current,
+          hostLanIp: snap.hostLanIp || overviewRef.current.hostLanIp,
+          hostProxy: snap.hostProxy,
+        };
+        overviewRef.current = nextOverview;
+        setOverview(nextOverview);
+        onOverviewChange?.(nextOverview);
+      }
+    } catch (e) {
+      if (!mountedRef.current || serialEpochRef.current !== epoch || hostProxySeqRef.current !== seq) {
+        return;
+      }
+      onFeedback(String(e), true);
+    } finally {
+      if (mountedRef.current && serialEpochRef.current === epoch && hostProxySeqRef.current === seq) {
+        setIsDetectingHostProxy(false);
+      }
+    }
+  };
+
   const handleOpenDevSettings = async () => {
     if (!serial || isUpdating !== null) return;
     const activeSerial = serial;
@@ -327,6 +369,7 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
       `${t.adbToolsFieldAndroid}: ${overview.androidVersion || "-"} (API ${overview.apiLevel || "-"})`,
       `${t.adbToolsFieldAbi}: ${overview.abi || "-"}`,
       `${t.adbToolsFieldDisplay}: ${overview.resolution || "-"} / ${overview.density || "-"} dpi`,
+      `${t.adbToolsFieldWifi}: ${overview.wifiSsid || "-"}`,
       `${t.adbToolsFieldIp}: ${overview.ipAddress || "-"}`,
       `${t.adbToolsFieldBattery}: ${battery}`,
       `${t.adbToolsFieldStorage}: ${overview.storageSummary || "-"}`,
@@ -429,6 +472,27 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
               <span className="mono adb-tools-kv-val">{overview?.abi || "-"}</span>
             </div>
             <div className="adb-tools-kv-pair">
+              <span className="adb-tools-kv-label">{t.adbToolsFieldWifi}</span>
+              <button
+                type="button"
+                className="adb-tools-kv-copy"
+                title={overview?.wifiSsid ? t.copyContent : undefined}
+                disabled={!overview?.wifiSsid}
+                onClick={() => {
+                  if (!overview?.wifiSsid) return;
+                  void copyText(overview.wifiSsid)
+                    .then(() => {
+                      if (mountedRef.current) onFeedback(t.copiedBtn, false);
+                    })
+                    .catch((e) => {
+                      if (mountedRef.current) onFeedback(String(e), true);
+                    });
+                }}
+              >
+                {overview?.wifiSsid || "-"}
+              </button>
+            </div>
+            <div className="adb-tools-kv-pair">
               <span className="adb-tools-kv-label">{t.adbToolsFieldIp}</span>
               <button
                 type="button"
@@ -453,9 +517,14 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
               <span className="adb-tools-kv-label">{t.adbToolsFieldBattery}</span>
               <span className="mono adb-tools-kv-val">{batteryText}</span>
             </div>
-            <div className="adb-tools-kv-pair adb-tools-kv-span2">
+            <div className="adb-tools-kv-pair">
               <span className="adb-tools-kv-label">{t.adbToolsFieldStorage}</span>
-              <span className="mono adb-tools-kv-val">{overview?.storageSummary || "-"}</span>
+              <span
+                className="mono adb-tools-kv-val"
+                title={overview?.storageSummary || undefined}
+              >
+                {overview?.storageSummary || "-"}
+              </span>
             </div>
           </div>
         </div>
@@ -601,6 +670,84 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
               {t.adbToolsProxyClear}
             </button>
           </div>
+
+          {overview && (
+            <div className="adb-tools-host-proxy-box">
+              <div className="adb-tools-host-proxy-info">
+                {overview.hostProxy?.deviceProxy ? (
+                  <>
+                    <span className="adb-tools-host-proxy-label">
+                      {t.adbToolsProxyHostDetected}:
+                    </span>
+                    <span className="mono adb-tools-host-proxy-val">
+                      {overview.hostProxy.deviceProxy}
+                    </span>
+                    {overview.hostProxy.rewrittenLoopback && (
+                      <span className="adb-tools-host-proxy-sub">
+                        ({t.adbToolsProxyHostMappedFrom(overview.hostProxy.rawProxy)})
+                      </span>
+                    )}
+                  </>
+                ) : overview.hostProxy ? (
+                  <>
+                    <span className="adb-tools-host-proxy-label">
+                      {t.adbToolsProxyHostDetected}:
+                    </span>
+                    <span className="mono adb-tools-host-proxy-val">
+                      {overview.hostProxy.rawProxy}
+                    </span>
+                    <span className="adb-tools-host-proxy-sub">
+                      {t.adbToolsProxyHostNoLanIp}
+                    </span>
+                  </>
+                ) : (
+                  <span className="adb-tools-host-proxy-sub">{t.adbToolsProxyHostNone}</span>
+                )}
+              </div>
+              <div className="adb-tools-host-proxy-actions">
+                {overview.hostProxy?.deviceProxy &&
+                  (activeProxy === overview.hostProxy.deviceProxy ? (
+                    <span className="adb-tools-status-pill active">
+                      {t.adbToolsProxyHostSyncedBadge}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="ij-btn primary"
+                      style={{ height: 22, fontSize: 11, padding: "0 9px" }}
+                      disabled={isUpdating !== null}
+                      onClick={() => {
+                        const target = overview.hostProxy?.deviceProxy;
+                        if (!target) return;
+                        setProxyInput(target);
+                        void applyToggle(
+                          "http_proxy",
+                          target,
+                          t.adbToolsProxyUpdated(target)
+                        );
+                      }}
+                    >
+                      {t.adbToolsProxyHostSyncBtn}
+                    </button>
+                  ))}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title={t.adbToolsProxyHostRedetect}
+                  aria-label={t.adbToolsProxyHostRedetect}
+                  disabled={isDetectingHostProxy}
+                  onClick={() => void handleRedetectHostProxy()}
+                >
+                  <RefreshCw
+                    size={12}
+                    strokeWidth={1.5}
+                    className={isDetectingHostProxy ? "spin-icon" : undefined}
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+            </div>
+          )}
 
           {overview?.hostLanIp && (
             <div className="adb-tools-proxy-lan-row">

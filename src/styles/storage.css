@@ -57,9 +57,26 @@
 }
 
 .adb-apps-list-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   padding: 8px 10px 6px;
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
+}
+
+.adb-apps-sort-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.adb-apps-sort-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .adb-apps-list-scroll {

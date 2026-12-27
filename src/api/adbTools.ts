@@ -8,6 +8,7 @@ import type {
   AdbDeviceOverview,
   AdbDevToggleKind,
   AdbPackageInfo,
+  AdbPackageTimestamps,
   AdbQuickActionKind,
   AdbReverseRule,
   AdbToolsWindowLaunch,
@@ -15,6 +16,7 @@ import type {
   BugreportProgressEvent,
   DeviceFileEntry,
   DeviceFilePreview,
+  HostProxySnapshot,
 } from "../types";
 
 /** 列出设备已安装包名（`includeSystem` 为 `false` 时仅返回第三方应用） */
@@ -35,7 +37,7 @@ export function adbGetAppLabels(
   });
 }
 
-/** 查询指定已安装应用的版本、SDK、应用名称、系统应用、可调试（`isDebuggable`）及安装来源（`installer`）信息 */
+/** 查询指定已安装应用的版本、SDK、应用名称、系统应用、可调试（`isDebuggable`）、安装来源及安装/更新时间 */
 export function adbGetPackageInfo(
   serial: string,
   packageName: string,
@@ -45,6 +47,20 @@ export function adbGetPackageInfo(
     serial,
     packageName,
     preferZh,
+  });
+}
+
+/** 批量提取已安装应用的首次安装时间与最近更新时间 */
+export function adbGetPackageTimestamps(
+  serial: string
+): Promise<Record<string, AdbPackageTimestamps>> {
+  return invoke<Record<string, AdbPackageTimestamps>>("adb_get_package_timestamps", { serial });
+}
+
+/** 探测宿主机当前活跃局域网 IP 与系统 HTTP 代理配置 */
+export function adbDetectHostProxy(deviceIp?: string): Promise<HostProxySnapshot> {
+  return invoke<HostProxySnapshot>("adb_detect_host_proxy", {
+    deviceIp: deviceIp || null,
   });
 }
 

@@ -7,7 +7,10 @@
 use super::*;
 use crate::adb::run_adb_raw_timeout;
 use crate::apk_label::{AxmlLabel, parse_axml_app_label, resolve_arsc_string};
-use crate::models::{AdbDeviceOverview, AdbPackageInfo, AdbTopActivity};
+use crate::models::{
+    AdbDeviceOverview, AdbPackageInfo, AdbPackageTimestamps, AdbTopActivity, HostProxyInfo,
+    HostProxySnapshot,
+};
 
 /// 静态设备概览采集脚本（不含任何外部输入插值，单次往返拉齐属性、开关与硬件状态）。
 const DEVICE_OVERVIEW_SCRIPT: &str = "\
@@ -29,7 +32,8 @@ echo __WMSIZE__; wm size 2>/dev/null;\
 echo __WMDENS__; wm density 2>/dev/null;\
 echo __BATT__; dumpsys battery 2>/dev/null;\
 echo __DF__; (df -kP /data 2>/dev/null || df /data 2>/dev/null);\
-echo __IP__; ip -f inet addr 2>/dev/null; ip route show table all 2>/dev/null | grep -E 'dev (wlan|swlan|eth|ap)' | head -n 10; ifconfig wlan0 2>/dev/null; cmd wifi status 2>/dev/null | head -n 30; getprop dhcp.wlan0.ipaddress 2>/dev/null";
+echo __IP__; ip -f inet addr 2>/dev/null; ip route show table all 2>/dev/null | grep -E 'dev (wlan|swlan|eth|ap)' | head -n 10; ifconfig wlan0 2>/dev/null; cmd wifi status 2>/dev/null | head -n 30; getprop dhcp.wlan0.ipaddress 2>/dev/null;\
+echo __WIFI__; (dumpsys wifi 2>/dev/null | grep -m 4 -E 'mWifiInfo|Currently Connected: true' || true)";
 
 /// 校验 HTTP 代理设置值：允许空字符串或 `:0`（清除代理），否则须为 `host:port`。
 pub(super) fn is_valid_http_proxy(raw: &str) -> bool {
@@ -244,6 +248,504 @@ fn detect_host_lan_ip(device_ip: &str) -> Option<String> {
     None
 }
 
+/// 清洗并校验 Wi-Fi SSID 候选值，过滤未连接或系统占位符。
+fn clean_wifi_ssid(raw: &str) -> Option<String> {
+    if raw.is_empty()
+        || raw.eq_ignore_ascii_case("<unknown ssid>")
+        || raw.eq_ignore_ascii_case("<none>")
+        || raw.eq_ignore_ascii_case("null")
+        || raw == "0x"
+    {
+        return None;
+    }
+    Some(raw.to_string())
+}
+
+/// 从包含 `SSID:` 的单行文本中提取 Wi-Fi 名称（兼容含逗号或空格的引号包裹值）。
+fn extract_ssid_field(line: &str) -> Option<String> {
+    let idx = line.find("SSID:")?;
+    let rest = line[idx + "SSID:".len()..].trim_start();
+    let candidate = if let Some(inner) = rest.strip_prefix('"') {
+        if let Some((v, _)) = inner.split_once("\", BSSID:") {
+            v
+        } else if let Some((v, _)) = inner.split_once("\", ") {
+            v
+        } else if let Some((v, _)) = inner.split_once('"') {
+            v
+        } else {
+            return None;
+        }
+    } else {
+        rest.split(',').next().unwrap_or(rest).trim()
+    };
+    clean_wifi_ssid(candidate)
+}
+
+/// 从 `cmd wifi status` 或 `dumpsys wifi` 输出中提取当前已连接 Wi-Fi 的 SSID。
+///
+/// 优先级：`Wifi is connected to "..."` > `WifiInfo:`/`mWifiInfo`（忽略非 `COMPLETED` 状态）
+/// > `Currently Connected: true` 配置行。
+pub(super) fn parse_wifi_ssid(raw: &str) -> Option<String> {
+    let mut from_wifi_info: Option<String> = None;
+    let mut from_connected_cfg: Option<String> = None;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Wifi is connected to ") {
+            let unquoted = rest
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(rest);
+            if let Some(ssid) = clean_wifi_ssid(unquoted) {
+                return Some(ssid);
+            }
+        }
+        if from_wifi_info.is_none()
+            && (trimmed.contains("WifiInfo:") || trimmed.starts_with("mWifiInfo"))
+        {
+            if let Some(state_idx) = trimmed.find("Supplicant state:") {
+                let after_state = &trimmed[state_idx..];
+                if !after_state.starts_with("Supplicant state: COMPLETED") {
+                    continue;
+                }
+            }
+            if let Some(ssid) = extract_ssid_field(trimmed) {
+                from_wifi_info = Some(ssid);
+            }
+        }
+        if from_connected_cfg.is_none()
+            && trimmed.contains("Currently Connected: true")
+            && let Some(ssid) = extract_ssid_field(trimmed)
+        {
+            from_connected_cfg = Some(ssid);
+        }
+    }
+
+    from_wifi_info.or(from_connected_cfg)
+}
+
+/// 解析 `dumpsys package` 中的 `User <id>:` 分段头，返回用户编号。
+fn parse_user_section_id(trimmed: &str) -> Option<u32> {
+    let rest = trimmed.strip_prefix("User ")?;
+    let (id_str, _) = rest.split_once(':')?;
+    if id_str.is_empty() || !id_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    id_str.parse::<u32>().ok()
+}
+
+/// 清洗 `firstInstallTime=` / `lastUpdateTime=` 字段值。
+fn parse_clean_timestamp(val: &str) -> Option<String> {
+    let clean = val.trim();
+    if clean.is_empty() || clean.eq_ignore_ascii_case("null") {
+        return None;
+    }
+    Some(clean.to_string())
+}
+
+/// 解析 `dumpsys package packages` 过滤输出为 `包名 -> AdbPackageTimestamps` 映射（User 0 优先）。
+pub(super) fn parse_package_timestamps(raw: &str) -> HashMap<String, AdbPackageTimestamps> {
+    let mut map = HashMap::new();
+    let mut current_pkg = String::new();
+    let mut current_user: Option<u32> = None;
+    let mut first_install = String::new();
+    let mut last_update = String::new();
+    let mut user0_first_set = false;
+
+    let flush = |map: &mut HashMap<String, AdbPackageTimestamps>,
+                 pkg: &mut String,
+                 first: &mut String,
+                 last: &mut String| {
+        if !pkg.is_empty() && (!first.is_empty() || !last.is_empty()) {
+            map.insert(
+                std::mem::take(pkg),
+                AdbPackageTimestamps {
+                    first_install_time: std::mem::take(first),
+                    last_update_time: std::mem::take(last),
+                },
+            );
+        } else {
+            pkg.clear();
+            first.clear();
+            last.clear();
+        }
+    };
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Package [") {
+            flush(
+                &mut map,
+                &mut current_pkg,
+                &mut first_install,
+                &mut last_update,
+            );
+            current_user = None;
+            user0_first_set = false;
+            if let Some((pkg, _)) = rest.split_once(']')
+                && is_valid_package_name(pkg)
+            {
+                current_pkg = pkg.to_string();
+            }
+            continue;
+        }
+        if current_pkg.is_empty() {
+            continue;
+        }
+        if let Some(uid) = parse_user_section_id(trimmed) {
+            current_user = Some(uid);
+            continue;
+        }
+        if last_update.is_empty()
+            && let Some(val) = trimmed.strip_prefix("lastUpdateTime=")
+            && let Some(clean) = parse_clean_timestamp(val)
+        {
+            last_update = clean;
+            continue;
+        }
+        if let Some(val) = trimmed.strip_prefix("firstInstallTime=")
+            && let Some(clean) = parse_clean_timestamp(val)
+        {
+            if current_user == Some(0) {
+                first_install = clean;
+                user0_first_set = true;
+            } else if !user0_first_set && first_install.is_empty() {
+                first_install = clean;
+            }
+        }
+    }
+
+    flush(
+        &mut map,
+        &mut current_pkg,
+        &mut first_install,
+        &mut last_update,
+    );
+    map
+}
+
+/// 判断主机名或 IP 是否指向本机回环/未指定地址（需替换为宿主机局域网 IP 供手机访问）。
+fn is_loopback_host(host: &str) -> bool {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host)
+        .trim();
+    if bare.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return ip.is_loopback() || ip.is_unspecified();
+    }
+    false
+}
+
+/// 从 URL 或 `host:port` 字符串提取 HTTP/HTTPS 代理主机与端口（自动剥离凭据与路径，拒绝 SOCKS/FTP）。
+pub(super) fn parse_host_port_value(raw: &str) -> Option<(String, u16)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_scheme = if let Some((scheme, rest)) = trimmed.split_once("://") {
+        if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+            rest
+        } else {
+            return None;
+        }
+    } else {
+        trimmed
+    };
+    let authority = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(without_scheme);
+    // 剥离可选 `user:pass@`，避免代理凭据外泄到 UI 或设备配置
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, hp)| hp)
+        .unwrap_or(authority);
+    let (host_raw, port_str) = host_port.rsplit_once(':')?;
+    let port = port_str.parse::<u16>().ok()?;
+    if port == 0 {
+        return None;
+    }
+    let host = host_raw
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host_raw)
+        .trim();
+    let formatted = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    if !is_valid_http_proxy(&formatted) {
+        return None;
+    }
+    Some((host.to_string(), port))
+}
+
+/// 解析 macOS `scutil --proxy` 输出中的 HTTP(S) 系统代理（优先 HTTP，次选 HTTPS，忽略纯 SOCKS）。
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub(super) fn parse_scutil_proxy(raw: &str) -> Option<(String, u16)> {
+    let mut http_enable = false;
+    let mut http_host = String::new();
+    let mut http_port: Option<u16> = None;
+    let mut https_enable = false;
+    let mut https_host = String::new();
+    let mut https_port: Option<u16> = None;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let Some((k, v)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "HTTPEnable" => http_enable = val == "1",
+            "HTTPProxy" => http_host = val.to_string(),
+            "HTTPPort" => http_port = val.parse::<u16>().ok().filter(|&p| p > 0),
+            "HTTPSEnable" => https_enable = val == "1",
+            "HTTPSProxy" => https_host = val.to_string(),
+            "HTTPSPort" => https_port = val.parse::<u16>().ok().filter(|&p| p > 0),
+            _ => {}
+        }
+    }
+
+    if http_enable
+        && let Some(port) = http_port
+        && let Some(parsed) = parse_host_port_value(&format!(
+            "{}:{port}",
+            if http_host.contains(':') {
+                format!("[{http_host}]")
+            } else {
+                http_host.clone()
+            }
+        ))
+    {
+        return Some(parsed);
+    }
+    if https_enable
+        && let Some(port) = https_port
+        && let Some(parsed) = parse_host_port_value(&format!(
+            "{}:{port}",
+            if https_host.contains(':') {
+                format!("[{https_host}]")
+            } else {
+                https_host
+            }
+        ))
+    {
+        return Some(parsed);
+    }
+    None
+}
+
+/// 解析 Windows 注册表 `Internet Settings` 输出中的 HTTP(S) 系统代理。
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+pub(super) fn parse_windows_reg_proxy(raw: &str) -> Option<(String, u16)> {
+    let mut enabled = false;
+    let mut server = String::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let cols: Vec<&str> = trimmed.split_whitespace().collect();
+        if cols.len() >= 3 && cols[0].eq_ignore_ascii_case("ProxyEnable") {
+            let val = cols[2].to_ascii_lowercase();
+            enabled = val == "0x1" || val == "1";
+        } else if cols.len() >= 3
+            && cols[0].eq_ignore_ascii_case("ProxyServer")
+            && let Some(idx) = trimmed.find("REG_SZ")
+        {
+            server = trimmed[idx + "REG_SZ".len()..].trim().to_string();
+        }
+    }
+
+    if !enabled || server.is_empty() {
+        return None;
+    }
+    if server.contains('=') {
+        let mut https_candidate: Option<(String, u16)> = None;
+        for entry in server.split(';') {
+            let Some((proto, addr)) = entry.trim().split_once('=') else {
+                continue;
+            };
+            let proto_lower = proto.trim().to_ascii_lowercase();
+            if proto_lower == "http"
+                && let Some(parsed) = parse_host_port_value(addr)
+            {
+                return Some(parsed);
+            }
+            if proto_lower == "https" && https_candidate.is_none() {
+                https_candidate = parse_host_port_value(addr);
+            }
+        }
+        return https_candidate;
+    }
+    parse_host_port_value(&server)
+}
+
+/// 解析环境变量中的 HTTP/HTTPS 代理地址（拒绝 `socks*://`）。
+pub(super) fn parse_env_proxy_url(raw: &str) -> Option<(String, u16)> {
+    parse_host_port_value(raw)
+}
+
+/// 将解析出的宿主机代理主机与端口归一化为 [`HostProxyInfo`]（回环地址自动替换为局域网 IP）。
+pub(super) fn normalize_host_proxy_target(
+    host: &str,
+    port: u16,
+    host_lan_ip: &str,
+    source: &str,
+) -> Option<HostProxyInfo> {
+    if port == 0 {
+        return None;
+    }
+    let clean_host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host)
+        .trim();
+    let formatted_host = if clean_host.contains(':') {
+        format!("[{clean_host}]")
+    } else {
+        clean_host.to_string()
+    };
+    let raw_proxy = format!("{formatted_host}:{port}");
+    if !is_valid_http_proxy(&raw_proxy) {
+        return None;
+    }
+    if is_loopback_host(clean_host) {
+        let clean_lan = host_lan_ip.trim();
+        let device_proxy = if !clean_lan.is_empty() {
+            let candidate = format!("{clean_lan}:{port}");
+            if is_valid_http_proxy(&candidate) {
+                candidate
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        Some(HostProxyInfo {
+            raw_proxy,
+            device_proxy,
+            rewritten_loopback: true,
+            source: source.to_string(),
+        })
+    } else {
+        Some(HostProxyInfo {
+            raw_proxy: raw_proxy.clone(),
+            device_proxy: raw_proxy,
+            rewritten_loopback: false,
+            source: source.to_string(),
+        })
+    }
+}
+
+/// 以无弹窗、可超时、丢弃 stderr 的方式执行宿主机代理探测命令。
+async fn run_host_cmd_capture(program: &str, args: &[&str]) -> Option<String> {
+    let mut cmd = tokio::process::Command::new(program);
+    configure_background_command(&mut cmd);
+    cmd.args(args)
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let out = tokio::time::timeout(Duration::from_secs(3), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// 在 Linux GNOME 桌面环境下读取 `gsettings` 手动 HTTP/HTTPS 代理配置。
+#[cfg(target_os = "linux")]
+async fn detect_gnome_proxy() -> Option<(String, u16)> {
+    let mode =
+        run_host_cmd_capture("gsettings", &["get", "org.gnome.system.proxy", "mode"]).await?;
+    if mode.trim().trim_matches('\'') != "manual" {
+        return None;
+    }
+    for schema in [
+        "org.gnome.system.proxy.http",
+        "org.gnome.system.proxy.https",
+    ] {
+        let Some(host_out) = run_host_cmd_capture("gsettings", &["get", schema, "host"]).await
+        else {
+            continue;
+        };
+        let Some(port_out) = run_host_cmd_capture("gsettings", &["get", schema, "port"]).await
+        else {
+            continue;
+        };
+        let host = host_out.trim().trim_matches('\'');
+        let port = port_out.trim().parse::<u16>().ok().filter(|&p| p > 0);
+        if let Some(p) = port
+            && !host.is_empty()
+        {
+            let formatted = if host.contains(':') {
+                format!("[{host}]:{p}")
+            } else {
+                format!("{host}:{p}")
+            };
+            if let Some(parsed) = parse_host_port_value(&formatted) {
+                return Some(parsed);
+            }
+        }
+    }
+    None
+}
+
+/// 跨平台探测宿主机当前开启的 HTTP(S) 系统代理（未命中时回退检查进程环境变量）。
+async fn detect_host_proxy(host_lan_ip: &str) -> Option<HostProxyInfo> {
+    #[cfg(target_os = "macos")]
+    if let Some(out) = run_host_cmd_capture("scutil", &["--proxy"]).await
+        && let Some((host, port)) = parse_scutil_proxy(&out)
+        && let Some(info) = normalize_host_proxy_target(&host, port, host_lan_ip, "macos")
+    {
+        return Some(info);
+    }
+
+    #[cfg(target_os = "windows")]
+    if let Some(out) = run_host_cmd_capture(
+        "reg",
+        &[
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        ],
+    )
+    .await
+        && let Some((host, port)) = parse_windows_reg_proxy(&out)
+        && let Some(info) = normalize_host_proxy_target(&host, port, host_lan_ip, "windows")
+    {
+        return Some(info);
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Some((host, port)) = detect_gnome_proxy().await
+        && let Some(info) = normalize_host_proxy_target(&host, port, host_lan_ip, "gnome")
+    {
+        return Some(info);
+    }
+
+    for var in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"] {
+        if let Ok(val) = std::env::var(var)
+            && let Some((host, port)) = parse_env_proxy_url(&val)
+            && let Some(info) = normalize_host_proxy_target(&host, port, host_lan_ip, "env")
+        {
+            return Some(info);
+        }
+    }
+    None
+}
+
 /// 解析 `dumpsys package <pkg>` 输出为 [`AdbPackageInfo`]。
 pub(super) fn parse_package_info(package_name: &str, dump: &str, app_name: &str) -> AdbPackageInfo {
     let mut version_name = String::new();
@@ -253,9 +755,17 @@ pub(super) fn parse_package_info(package_name: &str, dump: &str, app_name: &str)
     let mut is_system = false;
     let mut is_debuggable = false;
     let mut installer = String::new();
+    let mut first_install_time = String::new();
+    let mut last_update_time = String::new();
+    let mut current_user: Option<u32> = None;
+    let mut user0_first_set = false;
 
     for line in dump.lines() {
         let trimmed = line.trim();
+        if let Some(uid) = parse_user_section_id(trimmed) {
+            current_user = Some(uid);
+            continue;
+        }
         if version_name.is_empty()
             && let Some(v) = trimmed.strip_prefix("versionName=")
         {
@@ -298,6 +808,22 @@ pub(super) fn parse_package_info(package_name: &str, dump: &str, app_name: &str)
                 installer = clean.to_string();
             }
         }
+        if last_update_time.is_empty()
+            && let Some(v) = trimmed.strip_prefix("lastUpdateTime=")
+            && let Some(clean) = parse_clean_timestamp(v)
+        {
+            last_update_time = clean;
+        }
+        if let Some(v) = trimmed.strip_prefix("firstInstallTime=")
+            && let Some(clean) = parse_clean_timestamp(v)
+        {
+            if current_user == Some(0) {
+                first_install_time = clean;
+                user0_first_set = true;
+            } else if !user0_first_set && first_install_time.is_empty() {
+                first_install_time = clean;
+            }
+        }
         if (trimmed.starts_with("flags=[") || trimmed.starts_with("pkgFlags=["))
             && let Some((_, rest)) = trimmed.split_once('[')
             && let Some((inner, _)) = rest.split_once(']')
@@ -322,6 +848,8 @@ pub(super) fn parse_package_info(package_name: &str, dump: &str, app_name: &str)
         is_system,
         is_debuggable,
         installer,
+        first_install_time,
+        last_update_time,
     }
 }
 
@@ -401,6 +929,7 @@ pub(super) fn parse_device_overview(raw: &str) -> AdbDeviceOverview {
         resolution: String::new(),
         density: String::new(),
         ip_address: String::new(),
+        wifi_ssid: String::new(),
         battery_level: None,
         battery_temp_c: None,
         is_charging: false,
@@ -415,6 +944,7 @@ pub(super) fn parse_device_overview(raw: &str) -> AdbDeviceOverview {
         night_mode: String::new(),
         font_scale: "1".to_string(),
         host_lan_ip: String::new(),
+        host_proxy: None,
     };
 
     let mut section = "";
@@ -424,6 +954,7 @@ pub(super) fn parse_device_overview(raw: &str) -> AdbDeviceOverview {
     let mut physical_density = String::new();
     let mut override_density = String::new();
     let mut ip_buf = String::new();
+    let mut wifi_buf = String::new();
 
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -449,6 +980,10 @@ pub(super) fn parse_device_overview(raw: &str) -> AdbDeviceOverview {
             }
             "__IP__" => {
                 section = "ip";
+                continue;
+            }
+            "__WIFI__" => {
+                section = "wifi";
                 continue;
             }
             _ => {}
@@ -565,6 +1100,10 @@ pub(super) fn parse_device_overview(raw: &str) -> AdbDeviceOverview {
                 ip_buf.push_str(trimmed);
                 ip_buf.push('\n');
             }
+            "wifi" => {
+                wifi_buf.push_str(trimmed);
+                wifi_buf.push('\n');
+            }
             _ => {}
         }
     }
@@ -580,6 +1119,9 @@ pub(super) fn parse_device_overview(raw: &str) -> AdbDeviceOverview {
         physical_density
     };
     overview.ip_address = parse_wlan_ip(&ip_buf).unwrap_or_default();
+    overview.wifi_ssid = parse_wifi_ssid(&ip_buf)
+        .or_else(|| parse_wifi_ssid(&wifi_buf))
+        .unwrap_or_default();
     overview
 }
 
@@ -978,7 +1520,7 @@ pub async fn adb_get_package_info(
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
     let cmd = format!(
-        "dumpsys package {} | grep -E 'versionName=|versionCode=|minSdk=|targetSdk=|installerPackageName=|flags=\\[|pkgFlags=\\[' || true",
+        "dumpsys package {} | grep -E 'versionName=|versionCode=|minSdk=|targetSdk=|installerPackageName=|firstInstallTime=|lastUpdateTime=|User [0-9]+:|flags=\\[|pkgFlags=\\[' || true",
         shell_single_quote(&package_name)
     );
     let dump = run_adb_capture_timeout(
@@ -1006,6 +1548,40 @@ pub async fn adb_get_package_info(
         String::new()
     };
     Ok(parse_package_info(&package_name, &dump, &cached_app_name))
+}
+
+/// 批量提取设备已安装应用的首次安装时间与最近更新时间（单次 `dumpsys package packages` 设备端过滤）。
+#[tauri::command]
+pub async fn adb_get_package_timestamps(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+) -> Result<HashMap<String, AdbPackageTimestamps>, String> {
+    if !is_valid_serial(&serial) {
+        return Err(format!("Invalid device serial: {serial}"));
+    }
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    const TIMESTAMPS_SCRIPT: &str = "dumpsys package packages 2>/dev/null | grep -E '^  Package \\[|firstInstallTime=|lastUpdateTime=|User [0-9]+:' || true";
+    let out = run_adb_capture_timeout(
+        &adb,
+        &["-s", &serial, "shell", TIMESTAMPS_SCRIPT],
+        Duration::from_secs(15),
+    )
+    .await?;
+    Ok(parse_package_timestamps(&out))
+}
+
+/// 探测宿主机当前活跃局域网 IP 与系统 HTTP 代理配置（供前端一键同步或手动重新检测）。
+#[tauri::command]
+pub async fn adb_detect_host_proxy(device_ip: Option<String>) -> Result<HostProxySnapshot, String> {
+    let host_lan_ip = detect_host_lan_ip(device_ip.as_deref().unwrap_or("")).unwrap_or_default();
+    let host_proxy = detect_host_proxy(&host_lan_ip).await;
+    Ok(HostProxySnapshot {
+        host_lan_ip,
+        host_proxy,
+    })
 }
 
 /// 安装本地 APK 到指定设备，支持 `-r` 覆盖、`-d` 降级、`-t` testOnly 与 `-g` 自动授权。
@@ -1240,6 +1816,7 @@ pub async fn adb_get_device_overview(
     .await?;
     let mut overview = parse_device_overview(&out);
     overview.host_lan_ip = detect_host_lan_ip(&overview.ip_address).unwrap_or_default();
+    overview.host_proxy = detect_host_proxy(&overview.host_lan_ip).await;
     Ok(overview)
 }
 
@@ -1809,6 +2386,11 @@ Packages:
     versionName=2.4.1
     installerPackageName=com.android.vending
     flags=[SYSTEM DEBUGGABLE]
+    lastUpdateTime=2026-12-20 10:15:30
+    User 10: ceDataInode=100
+      firstInstallTime=2026-12-01 08:00:00
+    User 0: ceDataInode=200
+      firstInstallTime=2025-06-15 12:30:45
 ";
         let pm_path = "\
 package:/data/app/~~xyz/com.demo.app/split_config.arm64_v8a.apk
@@ -1823,6 +2405,8 @@ package:/data/app/~~xyz/com.demo.app/base.apk
         assert!(info.is_system);
         assert!(info.is_debuggable);
         assert_eq!(info.installer, "com.android.vending");
+        assert_eq!(info.first_install_time, "2025-06-15 12:30:45");
+        assert_eq!(info.last_update_time, "2026-12-20 10:15:30");
         assert_eq!(
             pick_base_apk_path(pm_path).as_deref(),
             Some("/data/app/~~xyz/com.demo.app/base.apk")
@@ -1977,5 +2561,179 @@ UsbFfs tcp:0 tcp:9999
         assert!(is_framework_android_res_id(0x0104_000a));
         assert!(!is_framework_android_res_id(0x7f11_0001));
         assert!(!is_framework_android_res_id(0x0000_0000));
+    }
+
+    #[test]
+    fn parses_package_timestamps_batch() {
+        let raw = "\
+  Package [com.demo.multi] (abc1):
+    lastUpdateTime=2026-12-25 14:20:00
+    User 10: ceDataInode=10
+      firstInstallTime=2026-11-01 09:00:00
+    User 0: ceDataInode=20
+      firstInstallTime=2024-03-08 18:30:10
+  Package [com.demo.legacy] (def2):
+    firstInstallTime=2023-01-02 03:04:05
+    lastUpdateTime=2025-05-06 07:08:09
+  Package [com.demo.empty] (ghi3):
+    firstInstallTime=null
+    lastUpdateTime=
+  Package [not-a-valid/pkg] (jkl4):
+    lastUpdateTime=2026-01-01 00:00:00
+";
+        let map = parse_package_timestamps(raw);
+        assert_eq!(map.len(), 2);
+        assert_eq!(
+            map.get("com.demo.multi"),
+            Some(&AdbPackageTimestamps {
+                first_install_time: "2024-03-08 18:30:10".to_string(),
+                last_update_time: "2026-12-25 14:20:00".to_string(),
+            })
+        );
+        assert_eq!(
+            map.get("com.demo.legacy"),
+            Some(&AdbPackageTimestamps {
+                first_install_time: "2023-01-02 03:04:05".to_string(),
+                last_update_time: "2025-05-06 07:08:09".to_string(),
+            })
+        );
+        assert!(!map.contains_key("com.demo.empty"));
+    }
+
+    #[test]
+    fn parses_wifi_ssid_variants() {
+        assert_eq!(
+            parse_wifi_ssid("Wifi is connected to \"502\"\n"),
+            Some("502".to_string())
+        );
+        assert_eq!(
+            parse_wifi_ssid(
+                "WifiInfo: SSID: \"Cafe, Guest\", BSSID: aa:bb:cc:dd:ee:ff, Supplicant state: COMPLETED, RSSI: -50"
+            ),
+            Some("Cafe, Guest".to_string())
+        );
+        assert_eq!(
+            parse_wifi_ssid(
+                "mWifiInfo SSID: \"Office 5G\", BSSID: 74:05:a5:c8:aa:95, Supplicant state: COMPLETED"
+            ),
+            Some("Office 5G".to_string())
+        );
+        assert_eq!(
+            parse_wifi_ssid(
+                "mWifiInfo SSID: \"Old\", BSSID: 00:00:00:00:00:00, Supplicant state: DISCONNECTED"
+            ),
+            None
+        );
+        assert_eq!(
+            parse_wifi_ssid("mWifiInfo SSID: <unknown ssid>, BSSID: 00:00:00:00:00:00"),
+            None
+        );
+        assert_eq!(
+            parse_wifi_ssid("WifiInfo: SSID: 0x, Supplicant state: COMPLETED"),
+            None
+        );
+        assert_eq!(
+            parse_wifi_ssid(
+                "* ID: 0 SSID: \"HomeNet\" PROVIDER-NAME: null Currently Connected: true"
+            ),
+            Some("HomeNet".to_string())
+        );
+
+        let ov = parse_device_overview(
+            "\
+__IP__
+    inet 192.168.0.101/24 brd 192.168.0.255 scope global wlan0
+__WIFI__
+mWifiInfo SSID: \"502\", BSSID: 74:05:a5:c8:aa:95, Supplicant state: COMPLETED
+",
+        );
+        assert_eq!(ov.ip_address, "192.168.0.101");
+        assert_eq!(ov.wifi_ssid, "502");
+    }
+
+    #[test]
+    fn parses_host_proxy_across_platforms() {
+        let scutil = "\
+<dictionary> {
+  HTTPEnable : 1
+  HTTPPort : 1080
+  HTTPProxy : 127.0.0.1
+  SOCKSEnable : 1
+  SOCKSPort : 1081
+  SOCKSProxy : 127.0.0.1
+}
+";
+        assert_eq!(
+            parse_scutil_proxy(scutil),
+            Some(("127.0.0.1".to_string(), 1080))
+        );
+        let scutil_socks_only = "\
+<dictionary> {
+  HTTPEnable : 0
+  HTTPSEnable : 0
+  SOCKSEnable : 1
+  SOCKSPort : 1080
+  SOCKSProxy : 127.0.0.1
+}
+";
+        assert_eq!(parse_scutil_proxy(scutil_socks_only), None);
+
+        let win_single = "\
+HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings
+    ProxyEnable    REG_DWORD    0x1
+    ProxyServer    REG_SZ    127.0.0.1:8888
+";
+        assert_eq!(
+            parse_windows_reg_proxy(win_single),
+            Some(("127.0.0.1".to_string(), 8888))
+        );
+        let win_multi = "\
+HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings
+    ProxyEnable    REG_DWORD    0x1
+    ProxyServer    REG_SZ    socks=127.0.0.1:1080;https=10.0.0.5:9090;http=10.0.0.5:8080
+";
+        assert_eq!(
+            parse_windows_reg_proxy(win_multi),
+            Some(("10.0.0.5".to_string(), 8080))
+        );
+        let win_disabled = "\
+    ProxyEnable    REG_DWORD    0x0
+    ProxyServer    REG_SZ    127.0.0.1:8888
+";
+        assert_eq!(parse_windows_reg_proxy(win_disabled), None);
+
+        assert_eq!(
+            parse_env_proxy_url("http://user:secret@127.0.0.1:7890/path"),
+            Some(("127.0.0.1".to_string(), 7890))
+        );
+        assert_eq!(parse_env_proxy_url("socks5://127.0.0.1:1080"), None);
+
+        assert_eq!(
+            normalize_host_proxy_target("127.0.0.1", 1080, "192.168.0.50", "macos"),
+            Some(HostProxyInfo {
+                raw_proxy: "127.0.0.1:1080".to_string(),
+                device_proxy: "192.168.0.50:1080".to_string(),
+                rewritten_loopback: true,
+                source: "macos".to_string(),
+            })
+        );
+        assert_eq!(
+            normalize_host_proxy_target("localhost", 8888, "", "env"),
+            Some(HostProxyInfo {
+                raw_proxy: "localhost:8888".to_string(),
+                device_proxy: String::new(),
+                rewritten_loopback: true,
+                source: "env".to_string(),
+            })
+        );
+        assert_eq!(
+            normalize_host_proxy_target("10.0.0.8", 9090, "192.168.0.50", "windows"),
+            Some(HostProxyInfo {
+                raw_proxy: "10.0.0.8:9090".to_string(),
+                device_proxy: "10.0.0.8:9090".to_string(),
+                rewritten_loopback: false,
+                source: "windows".to_string(),
+            })
+        );
     }
 }
