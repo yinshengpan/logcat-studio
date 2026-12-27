@@ -12,8 +12,13 @@ import {
   AlertTriangle,
   CheckCircle2,
   Copy,
+  Download,
+  Loader2,
+  Plus,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
+  ShieldPlus,
   Smartphone,
   X,
 } from "lucide-react";
@@ -67,7 +72,7 @@ export interface ProxyCaModalProps {
   t: I18nMessages;
 }
 
-/** 将多行/逗号分隔的域名文本规整为去重小写数组。 */
+/** 将多行/逗号/分号分隔的域名文本规整为去重小写数组。 */
 function parseHostList(raw: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -80,6 +85,125 @@ function parseHostList(raw: string): string[] {
   }
   return out;
 }
+
+/** 合并两组域名列表并保持去重与顺序。 */
+function mergeHostLists(base: string[], incoming: string[]): string[] {
+  if (incoming.length === 0) return base;
+  const seen = new Set(base);
+  const next = [...base];
+  for (const h of incoming) {
+    if (h && !seen.has(h)) {
+      seen.add(h);
+      next.push(h);
+    }
+  }
+  return next;
+}
+
+/** 域名标签输入编辑器：支持回车/逗号提交、多行粘贴自动拆分与单条删除。 */
+const HostChipInput: React.FC<{
+  label: string;
+  hosts: string[];
+  draft: string;
+  placeholder: string;
+  dimmed?: boolean;
+  onHostsChange: (next: string[]) => void;
+  onDraftChange: (next: string) => void;
+  t: I18nMessages;
+}> = ({
+  label,
+  hosts,
+  draft,
+  placeholder,
+  dimmed = false,
+  onHostsChange,
+  onDraftChange,
+  t,
+}) => {
+  const commitRaw = (raw: string) => {
+    const parsed = parseHostList(raw);
+    if (parsed.length > 0) {
+      onHostsChange(mergeHostLists(hosts, parsed));
+    }
+    onDraftChange("");
+  };
+
+  return (
+    <div className="proxy-field-label">
+      <div className="proxy-field-head">
+        <span>{label}</span>
+        {hosts.length > 0 && (
+          <button
+            type="button"
+            className="ij-btn proxy-mini-toggle"
+            onClick={() => onHostsChange([])}
+          >
+            {t.proxySslClearHostsBtn}
+          </button>
+        )}
+      </div>
+      <div className={`proxy-host-editor ${dimmed ? "is-dimmed" : ""}`}>
+        <div className="proxy-host-input-row">
+          <input
+            type="text"
+            className="ij-input mono"
+            aria-label={label}
+            value={draft}
+            placeholder={placeholder}
+            onChange={(e) => onDraftChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "Enter" || e.key === "," || e.key === ";") {
+                e.preventDefault();
+                if (draft.trim()) commitRaw(draft);
+              } else if (e.key === "Backspace" && !draft && hosts.length > 0) {
+                onHostsChange(hosts.slice(0, -1));
+              }
+            }}
+            onPaste={(e) => {
+              const text = e.clipboardData.getData("text");
+              if (/[\n,;]/.test(text)) {
+                e.preventDefault();
+                commitRaw(draft ? `${draft}\n${text}` : text);
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="ij-btn"
+            style={{ height: 26, fontSize: 11 }}
+            disabled={!draft.trim()}
+            onClick={() => commitRaw(draft)}
+          >
+            <Plus size={11} strokeWidth={1.5} aria-hidden="true" />
+            <span>{t.proxySslAddHostBtn}</span>
+          </button>
+        </div>
+        {hosts.length === 0 ? (
+          <div className="proxy-host-empty">{t.proxySslHostEmpty}</div>
+        ) : (
+          <div className="proxy-host-chips">
+            {hosts.map((host) => (
+              <span key={host} className="proxy-host-chip mono">
+                <span className="proxy-host-chip-text" title={host}>
+                  {host}
+                </span>
+                <button
+                  type="button"
+                  className="proxy-host-chip-del"
+                  aria-label={`${t.close}: ${host}`}
+                  onClick={() => onHostsChange(hosts.filter((h) => h !== host))}
+                >
+                  <X size={10} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
 
 /** 网络抓包 CA 证书与 SSL 规则弹窗组件。 */
 export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
@@ -109,8 +233,10 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
   const [appTrust, setAppTrust] = useState<ProxyAppTrustCheck | null>(null);
 
   const [sslMode, setSslMode] = useState<ProxySslPolicy["mode"]>("all");
-  const [passthroughText, setPassthroughText] = useState("");
-  const [decryptText, setDecryptText] = useState("");
+  const [passthroughHosts, setPassthroughHosts] = useState<string[]>([]);
+  const [passthroughDraft, setPassthroughDraft] = useState("");
+  const [decryptHosts, setDecryptHosts] = useState<string[]>([]);
+  const [decryptDraft, setDecryptDraft] = useState("");
   const [savingRules, setSavingRules] = useState(false);
 
   const mountedRef = useRef(true);
@@ -133,8 +259,10 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       setSslMode(sslPolicy.mode);
-      setPassthroughText(sslPolicy.passthroughHosts.join("\n"));
-      setDecryptText(sslPolicy.decryptHosts.join("\n"));
+      setPassthroughHosts(parseHostList(sslPolicy.passthroughHosts.join("\n")));
+      setPassthroughDraft("");
+      setDecryptHosts(parseHostList(sslPolicy.decryptHosts.join("\n")));
+      setDecryptDraft("");
     }
     wasOpenRef.current = open;
   }, [open, sslPolicy]);
@@ -276,8 +404,8 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
     try {
       await onSaveSslPolicy({
         mode: sslMode,
-        passthroughHosts: parseHostList(passthroughText),
-        decryptHosts: parseHostList(decryptText),
+        passthroughHosts: mergeHostLists(passthroughHosts, parseHostList(passthroughDraft)),
+        decryptHosts: mergeHostLists(decryptHosts, parseHostList(decryptDraft)),
       });
       onClose();
     } catch (e) {
@@ -302,7 +430,7 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
       >
         <div className="modal-header">
           <div id="proxy-ca-modal-title" className="proxy-modal-title">
-            <ShieldCheck size={15} aria-hidden="true" />
+            <ShieldCheck size={15} strokeWidth={1.6} aria-hidden="true" />
             <span>{t.proxyModalTitle}</span>
           </div>
           <button
@@ -311,7 +439,7 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
             aria-label={t.close}
             onClick={onClose}
           >
-            <X size={14} aria-hidden="true" />
+            <X size={14} strokeWidth={1.6} aria-hidden="true" />
           </button>
         </div>
 
@@ -330,6 +458,7 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                 >
                   <RefreshCw
                     size={11}
+                    strokeWidth={1.5}
                     className={checkingCa ? "spin-icon" : undefined}
                     aria-hidden="true"
                   />
@@ -356,9 +485,9 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                 }`}
               >
                 {deviceCa.systemInstalled || deviceCa.userInstalled ? (
-                  <CheckCircle2 size={14} aria-hidden="true" />
+                  <CheckCircle2 size={14} strokeWidth={1.5} aria-hidden="true" />
                 ) : (
-                  <AlertTriangle size={14} aria-hidden="true" />
+                  <AlertTriangle size={14} strokeWidth={1.5} aria-hidden="true" />
                 )}
                 <div className="proxy-ca-status-text">
                   <div>
@@ -382,10 +511,12 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                 disabled={!serial || installingMode !== null || !deviceCa?.canInstallSystem}
                 onClick={() => void handleInstallCa("system")}
               >
-                <Smartphone size={13} aria-hidden="true" />
-                <span>
-                  {installingMode === "system" ? "…" : t.proxyModalInstallSystemBtn}
-                </span>
+                {installingMode === "system" ? (
+                  <Loader2 size={13} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
+                ) : (
+                  <ShieldPlus size={13} strokeWidth={1.5} aria-hidden="true" />
+                )}
+                <span>{t.proxyModalInstallSystemBtn}</span>
               </button>
               <button
                 type="button"
@@ -393,14 +524,19 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                 disabled={!serial || installingMode !== null}
                 onClick={() => void handleInstallCa("user")}
               >
-                <Smartphone size={13} aria-hidden="true" />
-                <span>{installingMode === "user" ? "…" : t.proxyModalInstallUserBtn}</span>
+                {installingMode === "user" ? (
+                  <Loader2 size={13} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
+                ) : (
+                  <Smartphone size={13} strokeWidth={1.5} aria-hidden="true" />
+                )}
+                <span>{t.proxyModalInstallUserBtn}</span>
               </button>
               <button
                 type="button"
                 className="ij-btn"
                 onClick={() => void handleSaveCertLocal()}
               >
+                <Download size={12} strokeWidth={1.5} aria-hidden="true" />
                 <span>{t.proxyModalSaveCertBtn}</span>
               </button>
               <button
@@ -409,9 +545,21 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                 disabled={resettingCa}
                 onClick={() => void handleResetCa()}
               >
+                <RotateCcw
+                  size={12}
+                  strokeWidth={1.5}
+                  className={resettingCa ? "spin-icon" : undefined}
+                  aria-hidden="true"
+                />
                 <span>{t.proxyModalResetCaBtn}</span>
               </button>
             </div>
+
+            {!deviceCa?.systemInstalled && (
+              <div className="proxy-muted" style={{ fontSize: 11, lineHeight: 1.5 }}>
+                {t.proxyModalUserCaHint}
+              </div>
+            )}
 
             <div className="proxy-ca-browser-row">
               <span className="proxy-muted">{t.proxyModalBrowserUrlLabel}:</span>
@@ -423,7 +571,7 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                 aria-label={t.proxyCopyUrlBtn}
                 onClick={() => onCopy(browserUrl)}
               >
-                <Copy size={11} aria-hidden="true" />
+                <Copy size={11} strokeWidth={1.5} aria-hidden="true" />
               </button>
             </div>
           </section>
@@ -438,7 +586,7 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                 style={{ height: 22, fontSize: 11 }}
                 onClick={() => onCopy(NSC_SNIPPET)}
               >
-                <Copy size={11} aria-hidden="true" />
+                <Copy size={11} strokeWidth={1.5} aria-hidden="true" />
                 <span>{t.proxyModalCopyNscBtn}</span>
               </button>
             </div>
@@ -466,7 +614,10 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                 disabled={!serial || checkingApp}
                 onClick={() => void handleCheckApp()}
               >
-                {checkingApp ? "…" : t.proxyModalCheckAppBtn}
+                {checkingApp && (
+                  <Loader2 size={12} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
+                )}
+                <span>{t.proxyModalCheckAppBtn}</span>
               </button>
             </div>
             {appTrust && (
@@ -502,26 +653,26 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                 <option value="passthrough_all">{t.proxySslModePass}</option>
               </select>
             </div>
-            <label className="proxy-field-label">
-              <span>{t.proxyModalPassthroughLabel}</span>
-              <textarea
-                className="ij-input mono proxy-textarea"
-                rows={3}
-                value={passthroughText}
-                placeholder="*.googleapis.com&#10;*.apple.com"
-                onChange={(e) => setPassthroughText(e.target.value)}
-              />
-            </label>
-            <label className="proxy-field-label">
-              <span>{t.proxyModalAllowlistLabel}</span>
-              <textarea
-                className="ij-input mono proxy-textarea"
-                rows={2}
-                value={decryptText}
-                placeholder="*.example.com"
-                onChange={(e) => setDecryptText(e.target.value)}
-              />
-            </label>
+            <HostChipInput
+              label={t.proxyModalPassthroughLabel}
+              hosts={passthroughHosts}
+              draft={passthroughDraft}
+              placeholder={t.proxySslHostPlaceholder}
+              dimmed={sslMode === "passthrough_all"}
+              onHostsChange={setPassthroughHosts}
+              onDraftChange={setPassthroughDraft}
+              t={t}
+            />
+            <HostChipInput
+              label={t.proxyModalAllowlistLabel}
+              hosts={decryptHosts}
+              draft={decryptDraft}
+              placeholder={t.proxySslHostPlaceholder}
+              dimmed={sslMode !== "allowlist"}
+              onHostsChange={setDecryptHosts}
+              onDraftChange={setDecryptDraft}
+              t={t}
+            />
           </section>
         </div>
 
@@ -535,7 +686,10 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
             disabled={savingRules}
             onClick={() => void handleSaveRules()}
           >
-            {savingRules ? "…" : t.proxyModalSaveRulesBtn}
+            {savingRules && (
+              <Loader2 size={12} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
+            )}
+            <span>{t.proxyModalSaveRulesBtn}</span>
           </button>
         </div>
       </div>

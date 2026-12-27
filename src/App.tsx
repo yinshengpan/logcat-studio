@@ -51,7 +51,7 @@ import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { BookOpen, CircleArrowUp, Database, FolderTree, KeyRound, Languages, Link2, Moon, PackageSearch, Plus, Radio, Settings, Sun, Wrench, X } from "lucide-react";
+import { BookOpen, CircleArrowUp, Database, FileKey2, FolderTree, Languages, Link2, Moon, PackageSearch, Plus, Radio, Settings, Sun, Wrench, X } from "lucide-react";
 import {
   type BugreportProgressEvent,
   type DeviceInfo,
@@ -1653,7 +1653,7 @@ export function App() {
               });
             }}
           >
-            <KeyRound size={14} strokeWidth={1.5} aria-hidden="true" />
+            <FileKey2 size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
 
           <button

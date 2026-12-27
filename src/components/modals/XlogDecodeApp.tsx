@@ -755,7 +755,7 @@ export const XlogDecodeApp: React.FC = () => {
                       setErrorMsg(null);
                     }}
                   >
-                    <X size={12} aria-hidden="true" />
+                    <X size={12} strokeWidth={1.5} aria-hidden="true" />
                   </button>
                 )}
               </div>
@@ -782,7 +782,7 @@ export const XlogDecodeApp: React.FC = () => {
             {scanning && (
               <div className="xlog-meta-row">
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                  <Loader2 size={12} className="spin-icon" aria-hidden="true" />
+                  <Loader2 size={12} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
                   <span>{t.loading}</span>
                 </span>
               </div>

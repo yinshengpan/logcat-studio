@@ -190,7 +190,53 @@ echo __UID__=$(id -u);\
     })
 }
 
-/// 一键推送 CA 证书到设备 `/sdcard/Download/LogcatStudioCA.crt` 并唤起系统证书安装界面。
+/// 根据设备 API 级别返回安装用户 CA 时应依次尝试的 Intent Action 列表。
+///
+/// - Android 10 及以下（API 1..=29）：优先使用 `android.credentials.INSTALL`。
+/// - Android 11–13（API 30..=33）：直接跳转 `SECURITY_ADVANCED_SETTINGS`（更多安全设置），
+///   避免 `android.credentials.INSTALL` 把 `DocumentsUI` 过滤成仅显示 `.p12`/`.pfx`。
+/// - Android 14+（API 34+）及未知版本：优先 `MORE_SECURITY_PRIVACY_SETTINGS`（更多安全与隐私设置），
+///   该页面直接包含「加密与凭据 → 安装证书 → CA 证书」，随后按级别逐级回退。
+fn user_ca_install_intents(sdk_int: u32) -> &'static [&'static str] {
+    match sdk_int {
+        1..=29 => &[
+            "android.credentials.INSTALL",
+            "android.settings.SECURITY_SETTINGS",
+            "android.settings.SETTINGS",
+        ],
+        30..=33 => &[
+            "com.android.settings.security.SECURITY_ADVANCED_SETTINGS",
+            "android.settings.SECURITY_SETTINGS",
+            "android.settings.SETTINGS",
+        ],
+        _ => &[
+            "com.android.settings.MORE_SECURITY_PRIVACY_SETTINGS",
+            "com.android.settings.security.SECURITY_ADVANCED_SETTINGS",
+            "android.settings.SECURITY_SETTINGS",
+            "android.settings.SETTINGS",
+        ],
+    }
+}
+
+/// 判断 `am start` 输出是否未触发错误（`am start` 失败时仍可能返回退出码 0）。
+fn am_start_succeeded(out: &str) -> bool {
+    !out.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed.starts_with("Error:")
+            || trimmed.starts_with("Error ")
+            || trimmed.contains("ActivityNotFoundException")
+            || trimmed.contains("SecurityException")
+            || trimmed.contains("Permission Denial")
+            || trimmed.contains("Unable to resolve")
+    })
+}
+
+/// 一键推送 CA 证书到设备 `Download/LogcatStudioCA.crt`，触发 MediaStore 索引并打开对应安装界面。
+///
+/// - 优先推送至规范路径 `/storage/emulated/0/Download` 并执行 `test -s` 校验，避免静默失败。
+/// - 同时调用 `content call scan_file`（Android 10+ 同步入库）与旧版 `MEDIA_SCANNER_SCAN_FILE`
+///   广播（Android 9 及以下），确保系统文件选择器可见该文件。
+/// - Android 11+ 直接打开安全设置页，避免 `android.credentials.INSTALL` 过滤掉 `.crt` 造成空目录。
 pub async fn install_user_ca_on_device(
     adb_path: &Path,
     serial: &str,
@@ -199,12 +245,30 @@ pub async fn install_user_ca_on_device(
     if !is_valid_serial(serial) {
         return Err("Invalid device serial".to_string());
     }
+    let dir_out = run_adb_capture_timeout(
+        adb_path,
+        &[
+            "-s",
+            serial,
+            "shell",
+            "if [ -d /storage/emulated/0 ]; then mkdir -p /storage/emulated/0/Download && echo /storage/emulated/0/Download; else mkdir -p /sdcard/Download && echo /sdcard/Download; fi",
+        ],
+        ADB_FAST_TIMEOUT,
+    )
+    .await
+    .unwrap_or_default();
+    let download_dir = dir_out
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with('/'))
+        .unwrap_or("/sdcard/Download");
+    let remote = format!("{download_dir}/LogcatStudioCA.crt");
+
     let local_raw = ca_crt_path.to_string_lossy().to_string();
     let local_str = strip_windows_verbatim_prefix_str(&local_raw).to_string();
-    let remote = "/sdcard/Download/LogcatStudioCA.crt";
     adb_transfer_local_file_with_ascii_fallback(
         adb_path,
-        &["-s", serial, "push", &local_str, remote],
+        &["-s", serial, "push", &local_str, &remote],
         3,
         ca_crt_path,
         ADB_INSTALL_TIMEOUT,
@@ -214,35 +278,101 @@ pub async fn install_user_ca_on_device(
     .await
     .map_err(|e| format!("Failed to push CA certificate: {e}"))?;
 
-    // 先尝试直接打开系统证书安装 Intent，失败回退安全设置页
-    let intent_res = run_adb_capture_timeout(
+    // 校验远端文件确实存在且非空，防止 adb push 在异常存储状态下静默失败
+    let verify_cmd = format!("test -s {remote}");
+    run_adb_capture_timeout(
+        adb_path,
+        &["-s", serial, "shell", &verify_cmd],
+        ADB_FAST_TIMEOUT,
+    )
+    .await
+    .map_err(|e| format!("CA certificate push verification failed at {remote}: {e}"))?;
+
+    // 触发 MediaStore 扫描，保证 DocumentsUI 的「下载 / 最近」可见刚推送的 .crt 文件
+    let _ = run_adb_capture_timeout(
         adb_path,
         &[
             "-s",
             serial,
             "shell",
-            "am start -a android.credentials.INSTALL",
+            "content",
+            "call",
+            "--uri",
+            "content://media/",
+            "--method",
+            "scan_file",
+            "--arg",
+            &remote,
         ],
         ADB_FAST_TIMEOUT,
     )
     .await;
-    if intent_res.is_err() {
-        let _ = run_adb_capture_timeout(
+    let file_uri = format!("file://{remote}");
+    let _ = run_adb_capture_timeout(
+        adb_path,
+        &[
+            "-s",
+            serial,
+            "shell",
+            "am",
+            "broadcast",
+            "-a",
+            "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+            "-d",
+            &file_uri,
+        ],
+        ADB_FAST_TIMEOUT,
+    )
+    .await;
+
+    let sdk_int = run_adb_capture_timeout(
+        adb_path,
+        &["-s", serial, "shell", "getprop ro.build.version.sdk"],
+        ADB_FAST_TIMEOUT,
+    )
+    .await
+    .ok()
+    .and_then(|s| s.trim().parse::<u32>().ok())
+    .unwrap_or(0);
+
+    let mut opened_action: Option<&'static str> = None;
+    for action in user_ca_install_intents(sdk_int) {
+        if let Ok(out) = run_adb_capture_timeout(
             adb_path,
             &[
                 "-s",
                 serial,
                 "shell",
-                "am start -a android.settings.SECURITY_SETTINGS",
+                "am",
+                "start",
+                "--activity-clear-top",
+                "-a",
+                action,
             ],
             ADB_FAST_TIMEOUT,
         )
-        .await;
+        .await
+            && am_start_succeeded(&out)
+        {
+            opened_action = Some(*action);
+            break;
+        }
     }
 
-    Ok(format!(
-        "Pushed to {remote} and opened device certificate installer."
-    ))
+    match opened_action {
+        Some("android.credentials.INSTALL") => Ok(format!(
+            "Pushed to {remote} and opened device certificate installer."
+        )),
+        Some(
+            "com.android.settings.MORE_SECURITY_PRIVACY_SETTINGS"
+            | "com.android.settings.security.SECURITY_ADVANCED_SETTINGS",
+        ) => Ok(format!(
+            "Pushed to {remote} (Downloads). Tap Encryption & credentials → Install a certificate → CA certificate and select LogcatStudioCA.crt."
+        )),
+        _ => Ok(format!(
+            "Pushed to {remote} (Downloads). In Settings, go to Security → Encryption & credentials → Install a certificate → CA certificate and select LogcatStudioCA.crt."
+        )),
+    }
 }
 
 /// 在 Root 真机或可 `adb root` 模拟器上通过无损 `tmpfs` overlay 一键安装为系统 CA（重启自动复原，不破坏只读分区）。
@@ -470,4 +600,87 @@ fn inspect_manifest_trust_flags(axml: &[u8]) -> (Option<bool>, bool) {
         }
     }
     (summary.debuggable, has_nsc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_user_ca_intents_by_sdk_level() {
+        assert_eq!(
+            user_ca_install_intents(29),
+            &[
+                "android.credentials.INSTALL",
+                "android.settings.SECURITY_SETTINGS",
+                "android.settings.SETTINGS",
+            ]
+        );
+        assert_eq!(
+            user_ca_install_intents(30),
+            &[
+                "com.android.settings.security.SECURITY_ADVANCED_SETTINGS",
+                "android.settings.SECURITY_SETTINGS",
+                "android.settings.SETTINGS",
+            ]
+        );
+        assert_eq!(
+            user_ca_install_intents(33),
+            &[
+                "com.android.settings.security.SECURITY_ADVANCED_SETTINGS",
+                "android.settings.SECURITY_SETTINGS",
+                "android.settings.SETTINGS",
+            ]
+        );
+        assert_eq!(
+            user_ca_install_intents(34),
+            &[
+                "com.android.settings.MORE_SECURITY_PRIVACY_SETTINGS",
+                "com.android.settings.security.SECURITY_ADVANCED_SETTINGS",
+                "android.settings.SECURITY_SETTINGS",
+                "android.settings.SETTINGS",
+            ]
+        );
+        assert_eq!(
+            user_ca_install_intents(37),
+            &[
+                "com.android.settings.MORE_SECURITY_PRIVACY_SETTINGS",
+                "com.android.settings.security.SECURITY_ADVANCED_SETTINGS",
+                "android.settings.SECURITY_SETTINGS",
+                "android.settings.SETTINGS",
+            ]
+        );
+        assert_eq!(
+            user_ca_install_intents(0),
+            &[
+                "com.android.settings.MORE_SECURITY_PRIVACY_SETTINGS",
+                "com.android.settings.security.SECURITY_ADVANCED_SETTINGS",
+                "android.settings.SECURITY_SETTINGS",
+                "android.settings.SETTINGS",
+            ]
+        );
+    }
+
+    #[test]
+    fn detects_am_start_failures() {
+        assert!(am_start_succeeded(
+            "Starting: Intent { act=com.android.settings.MORE_SECURITY_PRIVACY_SETTINGS }"
+        ));
+        assert!(!am_start_succeeded(
+            "Error: Activity not started, unable to resolve Intent"
+        ));
+        assert!(!am_start_succeeded(
+            "Error type 3\nError: Activity class does not exist."
+        ));
+        assert!(!am_start_succeeded(
+            "java.lang.SecurityException: Permission Denial"
+        ));
+        assert!(!am_start_succeeded(
+            "Permission Denial: starting Intent from Shell"
+        ));
+        assert!(!am_start_succeeded(
+            "android.content.ActivityNotFoundException: No Activity found"
+        ));
+        assert!(!am_start_succeeded("Unable to resolve Intent"));
+    }
 }

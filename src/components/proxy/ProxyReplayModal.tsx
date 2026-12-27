@@ -111,7 +111,8 @@ export const ProxyReplayModal: React.FC<ProxyReplayModalProps> = ({
       >
         <div className="modal-header">
           <div id="proxy-replay-modal-title" className="proxy-modal-title">
-            {t.proxyReplayModalTitle}
+            <Send size={15} strokeWidth={1.6} aria-hidden="true" />
+            <span>{t.proxyReplayModalTitle}</span>
           </div>
           <button
             type="button"
@@ -119,7 +120,7 @@ export const ProxyReplayModal: React.FC<ProxyReplayModalProps> = ({
             aria-label={t.close}
             onClick={onClose}
           >
-            <X size={14} aria-hidden="true" />
+            <X size={14} strokeWidth={1.6} aria-hidden="true" />
           </button>
         </div>
 
@@ -171,12 +172,12 @@ export const ProxyReplayModal: React.FC<ProxyReplayModalProps> = ({
                   if (parsed.isValidJson) setBody(parsed.pretty);
                 }}
               >
-                <Sparkles size={10} aria-hidden="true" />
+                <Sparkles size={10} strokeWidth={1.5} aria-hidden="true" />
                 <span>{t.proxyFormatJsonBtn}</span>
               </button>
             </div>
             <textarea
-              className="ij-input mono proxy-textarea"
+              className="ij-input mono proxy-textarea is-body"
               rows={8}
               value={body}
               onChange={(e) => setBody(e.target.value)}
@@ -195,9 +196,9 @@ export const ProxyReplayModal: React.FC<ProxyReplayModalProps> = ({
             onClick={() => void handleSend()}
           >
             {sending ? (
-              <Loader2 size={12} className="spin-icon" aria-hidden="true" />
+              <Loader2 size={12} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
             ) : (
-              <Send size={12} aria-hidden="true" />
+              <Send size={12} strokeWidth={1.5} aria-hidden="true" />
             )}
             <span>{t.proxyReplaySendBtn}</span>
           </button>

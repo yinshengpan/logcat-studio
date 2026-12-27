@@ -1,18 +1,876 @@
 /**
  * @file 使用指南弹窗专属样式模块。
- * 涵盖吸顶导航与内嵌搜索、快速上手条、分层卡片、可交互语法示例、命令块与快捷键键帽样式。
+ * 采用 IntelliJ New UI 风格 Master-Detail 双栏布局：
+ * 左侧固定导航栏（`196px`）+ 右侧单一宽松滚动视口，消除双层边框嵌套与高密度堆叠；
+ * 搜索态切换为跨分区结果视图，窄屏自动折叠为顶部横向导航条。
  */
 .guide-modal-card {
-  width: 860px;
-  max-width: 94vw;
+  width: min(920px, 94vw);
+  height: min(672px, 86vh);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.guide-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .guide-modal-title {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
 }
 
+.guide-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.guide-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 240px;
+  max-width: 44vw;
+}
+
+.guide-search-icon {
+  position: absolute;
+  left: 9px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.guide-search-input {
+  width: 100%;
+  height: 27px;
+  padding: 0 26px 0 27px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.guide-search-input.has-query {
+  padding-right: 76px;
+}
+
+.guide-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+.guide-search-input:focus {
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-ring);
+}
+
+.guide-search-count {
+  position: absolute;
+  right: 24px;
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.guide-search-clear {
+  position: absolute;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.guide-search-clear:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* Master-Detail 双栏主体 */
+.guide-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.guide-nav {
+  width: 196px;
+  flex-shrink: 0;
+  padding: 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border-subtle);
+  overflow-y: auto;
+}
+
+.guide-nav-item {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.guide-nav-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.guide-nav-item.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.guide-nav-item:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.guide-nav-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.guide-nav-count {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.guide-nav-item.active .guide-nav-count {
+  color: var(--accent);
+}
+
+/* 右侧宽松阅读视口 */
+.guide-content {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 24px 24px;
+  background: var(--bg-editor);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  user-select: text;
+}
+
+.guide-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.guide-pane-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.guide-pane-head-row {
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.guide-pane-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.guide-pane-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.guide-pane-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+/* 搜索分组标题 */
+.guide-search-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.guide-search-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.guide-search-group-count {
+  font-size: 10.5px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.guide-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 48px 20px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+/* 3 步快速上手卡片 */
+.guide-quickstart {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.guide-qs-step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 13px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.guide-qs-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.guide-qs-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.guide-qs-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.guide-qs-desc {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+/* 通用 2x2 功能卡片 */
+.guide-card-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.guide-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 13px 15px;
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  transition: border-color 0.12s ease;
+}
+
+.guide-card:hover {
+  border-color: var(--border-strong);
+}
+
+.guide-card-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.guide-card-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.guide-card-action {
+  margin-top: auto;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.guide-card-action:hover {
+  text-decoration: underline;
+}
+
+.guide-card-action:focus-visible {
+  outline: none;
+  border-radius: 3px;
+  box-shadow: var(--focus-ring);
+}
+
+/* 单列工具套件横排列表（消除第 5 张孤立半宽卡片） */
+.guide-tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.guide-tool-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  padding: 13px 15px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  transition: border-color 0.12s ease;
+}
+
+.guide-tool-row:hover {
+  border-color: var(--border-strong);
+}
+
+.guide-tool-icon-box {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border-soft);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.guide-tool-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.guide-tool-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.guide-tool-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.guide-card-tag {
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.4;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-pill);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.guide-tool-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.guide-tool-desc strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.guide-tool-open-btn {
+  flex-shrink: 0;
+  height: 26px;
+  font-size: 11.5px;
+  padding: 0 10px;
+  align-self: center;
+  gap: 4px;
+}
+
+/* 筛选语法单列对齐列表 */
+.guide-syntax-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.guide-syntax-row {
+  display: grid;
+  grid-template-columns: minmax(215px, 1.15fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  transition: background-color 0.12s ease;
+}
+
+.guide-syntax-row:last-child {
+  border-bottom: none;
+}
+
+.guide-syntax-row:hover {
+  background: var(--bg-hover);
+}
+
+.guide-syntax-code {
+  color: var(--syn-key);
+  font-size: 11.5px;
+  word-break: break-word;
+  line-height: 1.45;
+}
+
+.guide-syntax-desc {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.guide-syntax-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.guide-syntax-try {
+  height: 22px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 4px;
+  border: 1px solid var(--accent-border-soft);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.guide-syntax-try:hover {
+  border-color: var(--accent);
+}
+
+.guide-syntax-try:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.guide-syntax-copy {
+  flex-shrink: 0;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.guide-syntax-copy:hover {
+  background: var(--bg-pill);
+  color: var(--text-primary);
+}
+
+.guide-syntax-copy.copied {
+  color: var(--status-ok);
+}
+
+.guide-syntax-copy:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* 列表与行内代码 */
+.guide-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.guide-list li::marker {
+  color: var(--text-muted);
+}
+
+.guide-list strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.guide-code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-pill);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.guide-badge {
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border-soft);
+  font-weight: 500;
+}
+
+.guide-badge-sm {
+  font-size: 9.5px;
+  padding: 0 5px;
+}
+
+/* scrcpy 命令块 */
+.guide-cmd-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.guide-cmd-grid.is-single {
+  grid-template-columns: 1fr;
+}
+
+.guide-cmd-block {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.guide-cmd-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.guide-cmd-os-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.guide-cmd-os {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+
+.guide-cmd-text {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+
+.guide-cmd-text::-webkit-scrollbar {
+  display: none;
+}
+
+.guide-cmd-copy {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-toolbar);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.guide-cmd-copy:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.guide-cmd-copy.copied {
+  color: var(--status-ok);
+  border-color: var(--status-ok);
+}
+
+.guide-cmd-copy:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.guide-other-os {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.guide-other-os summary {
+  cursor: pointer;
+  user-select: none;
+  font-weight: 500;
+  color: var(--text-secondary);
+  padding: 2px 0;
+}
+
+.guide-other-os summary:hover {
+  color: var(--text-primary);
+}
+
+.guide-callout {
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--accent);
+  background: var(--bg-surface);
+  border-radius: 0 6px 6px 0;
+  padding: 9px 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.guide-callout strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* 快捷键平台切换与键帽列表 */
+.guide-shortcut-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.guide-segmented-btn {
+  height: 23px;
+  font-size: 11px;
+  padding: 0 9px;
+}
+
+.guide-customize-btn {
+  height: 25px;
+  font-size: 11.5px;
+  padding: 0 10px;
+  gap: 5px;
+}
+
+.guide-shortcut-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.guide-shortcut-group {
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 11px 13px;
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.guide-shortcut-subtitle {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding-bottom: 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.guide-shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  min-width: 0;
+}
+
+.guide-shortcut-row:hover {
+  background: var(--bg-hover);
+}
+
+.guide-shortcut-desc {
+  font-size: 12px;
+  color: var(--text-primary);
+  min-width: 0;
+}
+
+.guide-shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.guide-kbd-combo {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.guide-kbd-sep {
+  font-size: 10px;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.guide-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 21px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--text-primary);
+  background: var(--bg-editor);
+  border: 1px solid var(--border-strong);
+  box-shadow: inset 0 -1px 0 var(--border-strong);
+  white-space: nowrap;
+}
+
+/* 底栏链接与复制反馈 */
 .guide-modal-footer {
   justify-content: space-between;
 }
@@ -45,335 +903,6 @@
   white-space: nowrap;
 }
 
-/* 吸顶目录与即时搜索条 */
-.guide-toc {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 16px;
-  background: var(--bg-toolbar);
-  border-bottom: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-  transition: border-color 0.14s ease, box-shadow 0.14s ease;
-}
-
-.guide-toc.is-scrolled {
-  border-bottom-color: var(--border-strong);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
-}
-
-.guide-toc-pills {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  min-width: 0;
-}
-
-.guide-toc-pills::-webkit-scrollbar {
-  display: none;
-}
-
-.guide-toc-pill {
-  height: 24px;
-  padding: 0 10px;
-  border-radius: 12px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  user-select: none;
-  flex-shrink: 0;
-  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-}
-
-.guide-toc-pill:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-  border-color: var(--border-strong);
-}
-
-.guide-toc-pill.active {
-  background: var(--accent-soft);
-  border-color: var(--accent-border-soft);
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.guide-toc-pill:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.guide-search-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  width: 210px;
-}
-
-.guide-search-icon {
-  position: absolute;
-  left: 8px;
-  color: var(--text-muted);
-  pointer-events: none;
-}
-
-.guide-search-input {
-  width: 100%;
-  height: 25px;
-  padding: 0 24px 0 25px;
-  border-radius: 5px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  font-size: 11.5px;
-  outline: none;
-  transition: border-color 0.12s ease;
-}
-
-.guide-search-input.has-query {
-  padding-right: 74px;
-}
-
-.guide-search-count {
-  position: absolute;
-  right: 24px;
-  font-size: 10px;
-  line-height: 1;
-  padding: 2px 5px;
-  border-radius: 8px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  pointer-events: none;
-  white-space: nowrap;
-}
-
-.guide-search-input::placeholder {
-  color: var(--text-muted);
-}
-
-.guide-search-input:focus {
-  border-color: var(--accent);
-}
-
-.guide-search-clear {
-  position: absolute;
-  right: 4px;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: none;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--text-muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.guide-search-clear:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.guide-doc {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  font-size: 12px;
-  line-height: 1.6;
-  user-select: text;
-}
-
-/* 30 秒快速上手引导条 */
-.guide-quickstart {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.guide-qs-step {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  border-radius: 6px;
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-border-soft);
-  color: var(--text-primary);
-  font-size: 11.5px;
-  line-height: 1.4;
-}
-
-.guide-qs-num {
-  width: 18px;
-  height: 18px;
-  border-radius: 9px;
-  background: var(--accent);
-  color: #ffffff;
-  font-size: 10.5px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.guide-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 36px 16px;
-  border-radius: 8px;
-  border: 1px dashed var(--border-strong);
-  color: var(--text-secondary);
-  font-size: 12.5px;
-}
-
-.guide-section {
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  padding: 12px 14px;
-  background: var(--bg-editor);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  scroll-margin-top: 10px;
-}
-
-.guide-heading {
-  font-weight: 600;
-  font-size: 13px;
-  color: var(--accent);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--border-subtle);
-  flex-wrap: wrap;
-}
-
-.guide-heading-bare {
-  padding-bottom: 0;
-  border-bottom: none;
-}
-
-.guide-syntax-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.guide-syntax-item {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 9px;
-  border-radius: 6px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  min-width: 0;
-  transition: border-color 0.12s ease;
-}
-
-.guide-syntax-item:hover {
-  border-color: var(--border-strong);
-}
-
-.guide-syntax-main {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1;
-}
-
-.guide-syntax-code {
-  color: var(--syn-key);
-  font-size: 11.5px;
-  word-break: break-word;
-}
-
-.guide-syntax-desc {
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  line-height: 1.45;
-}
-
-.guide-syntax-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  flex-shrink: 0;
-}
-
-.guide-syntax-try {
-  height: 22px;
-  padding: 0 7px;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  border-radius: 4px;
-  border: 1px solid var(--accent-border-soft);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 10.5px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
-}
-
-.guide-syntax-try:hover {
-  border-color: var(--accent);
-}
-
-.guide-syntax-try:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.guide-syntax-copy {
-  flex-shrink: 0;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 4px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: background-color 0.12s ease, color 0.12s ease;
-}
-
-.guide-syntax-copy:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.guide-syntax-copy.copied {
-  color: var(--status-ok);
-}
-
-.guide-syntax-copy:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
 .guide-sr-only {
   position: absolute;
   width: 1px;
@@ -386,391 +915,44 @@
   border: 0;
 }
 
-.guide-shortcut-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.guide-segmented-btn {
-  height: 22px;
-  font-size: 11px;
-  padding: 0 9px;
-}
-
-.guide-customize-btn {
-  height: 24px;
-  font-size: 11px;
-  padding: 0 9px;
-  gap: 4px;
-}
-
-.guide-card-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.guide-card {
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-  padding: 10px 12px;
-  background: var(--bg-surface);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  transition: border-color 0.12s ease, background-color 0.12s ease;
-}
-
-.guide-card:hover {
-  border-color: var(--border-strong);
-}
-
-.guide-card-title {
-  font-weight: 600;
-  font-size: 12px;
-  color: var(--text-primary);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.guide-card-tag {
-  margin-left: auto;
-  font-size: 10px;
-  font-weight: 500;
-  line-height: 1.4;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--bg-pill);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-
-.guide-card-icon {
-  color: var(--accent);
-  flex-shrink: 0;
-}
-
-.guide-card-action {
-  margin-top: auto;
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 0;
-  border: none;
-  background: transparent;
-  color: var(--accent);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.guide-card-action:hover {
-  text-decoration: underline;
-}
-
-.guide-card-action:focus-visible {
-  outline: none;
-  border-radius: 3px;
-  box-shadow: var(--focus-ring);
-}
-
-.guide-list {
-  margin: 0;
-  padding-left: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--text-secondary);
-}
-
-.guide-list li::marker {
-  color: var(--text-muted);
-}
-
-.guide-list strong {
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.guide-code {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--bg-pill);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-primary);
-  word-break: break-word;
-}
-
-.guide-scrcpy-desc {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--text-secondary);
-}
-
-.guide-scrcpy-desc strong {
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.guide-badge {
-  font-size: 10.5px;
-  padding: 1px 7px;
-  border-radius: 10px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  border: 1px solid var(--accent-border-soft);
-  font-weight: 500;
-}
-
-.guide-badge-sm {
-  font-size: 9.5px;
-  padding: 0 5px;
-}
-
-.guide-cmd-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 8px;
-}
-
-.guide-cmd-block {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 9px;
-  border-radius: 5px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  min-width: 0;
-}
-
-.guide-cmd-main {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1;
-}
-
-.guide-cmd-os-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.guide-cmd-os {
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--text-muted);
-  letter-spacing: 0.02em;
-  user-select: none;
-}
-
-.guide-cmd-text {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--text-primary);
-  overflow-x: auto;
-  white-space: nowrap;
-  scrollbar-width: none;
-}
-
-.guide-cmd-text::-webkit-scrollbar {
-  display: none;
-}
-
-.guide-cmd-copy {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 4px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-toolbar);
-  color: var(--text-secondary);
-  font-size: 11px;
-  cursor: pointer;
-  user-select: none;
-  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-}
-
-.guide-cmd-copy:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-  border-color: var(--border-strong);
-}
-
-.guide-cmd-copy.copied {
-  color: var(--status-ok);
-  border-color: var(--status-ok);
-}
-
-.guide-cmd-copy:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.guide-other-os {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-}
-
-.guide-other-os summary {
-  cursor: pointer;
-  user-select: none;
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-
-.guide-other-os summary:hover {
-  color: var(--text-primary);
-}
-
-.guide-callout {
-  border: 1px solid var(--border-subtle);
-  border-left: 3px solid var(--accent);
-  background: var(--bg-surface);
-  border-radius: 0 5px 5px 0;
-  padding: 7px 10px;
-  font-size: 11.5px;
-  line-height: 1.55;
-  color: var(--text-secondary);
-}
-
-.guide-callout strong {
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-/* 使用指南快捷键速查卡片与键帽徽章 */
-.guide-shortcut-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.guide-shortcut-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.guide-shortcut-group {
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-  padding: 8px 10px;
-  background: var(--bg-surface);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-.guide-shortcut-subtitle {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  padding-bottom: 4px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.guide-shortcut-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 3px 4px;
-  border-radius: 4px;
-  min-width: 0;
-}
-
-.guide-shortcut-row:hover {
-  background: var(--bg-hover);
-}
-
-.guide-shortcut-desc {
-  font-size: 11.5px;
-  color: var(--text-primary);
-  min-width: 0;
-}
-
-.guide-shortcut-keys {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-}
-
-.guide-kbd-combo {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.guide-kbd-sep {
-  font-size: 10px;
-  color: var(--text-muted);
-  user-select: none;
-}
-
-.guide-kbd {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 20px;
-  height: 19px;
-  padding: 0 5px;
-  border-radius: 4px;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 1;
-  color: var(--text-primary);
-  background: var(--bg-editor);
-  border: 1px solid var(--border-strong);
-  box-shadow: inset 0 -1px 0 var(--border-strong);
-  white-space: nowrap;
-}
-
-@media (max-width: 780px) {
-  .guide-toc {
-    flex-direction: column;
-    align-items: stretch;
+@media (max-width: 740px) {
+  .guide-modal-card {
+    height: 90vh;
+    max-height: 90vh;
   }
-  .guide-search-wrap {
+  .guide-split {
+    flex-direction: column;
+  }
+  .guide-nav {
     width: 100%;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--border-subtle);
+    padding: 8px 10px;
+  }
+  .guide-nav-item {
+    width: auto;
+    flex-shrink: 0;
+  }
+  .guide-content {
+    padding: 16px;
   }
   .guide-quickstart,
-  .guide-cmd-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 680px) {
   .guide-card-grid,
-  .guide-syntax-grid,
+  .guide-cmd-grid,
   .guide-shortcut-grid {
     grid-template-columns: 1fr;
+  }
+  .guide-syntax-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .guide-tool-row {
+    flex-direction: column;
+  }
+  .guide-tool-open-btn {
+    align-self: flex-start;
   }
 }

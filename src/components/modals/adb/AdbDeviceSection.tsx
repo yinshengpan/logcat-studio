@@ -3,7 +3,7 @@
  * 采用统一吸顶主头部与 IDEA Switch 拨动开关；HTTP 代理配置已拆分为独立 `AdbProxySection`。
  */
 import React, { useEffect, useRef, useState } from "react";
-import { Copy, Cpu, RefreshCw, SlidersHorizontal } from "lucide-react";
+import { Copy, ExternalLink, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { adbQuickAction, adbSetDevToggle } from "../../../api/tauri";
 import type { AdbDeviceOverview, AdbDevToggleKind } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
@@ -242,7 +242,7 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
       {/* 吸顶主头部 */}
       <div className="tw-main-header">
         <div className="tw-main-title">
-          <Cpu size={14} strokeWidth={1.6} aria-hidden="true" />
+          <SlidersHorizontal size={14} strokeWidth={1.6} aria-hidden="true" />
           <span className="tw-main-title-text">{t.adbToolsNavDevice}</span>
         </div>
         <div className="tw-main-actions">
@@ -263,7 +263,7 @@ export const AdbDeviceSection: React.FC<AdbDeviceSectionProps> = ({
             disabled={isUpdating !== null}
             onClick={() => void handleOpenDevSettings()}
           >
-            <SlidersHorizontal size={12} strokeWidth={1.6} aria-hidden="true" />
+            <ExternalLink size={12} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.adbToolsKeyDevSettings}</span>
           </button>
           <button

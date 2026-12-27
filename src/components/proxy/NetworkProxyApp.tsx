@@ -19,15 +19,14 @@ import {
   Download,
   Loader2,
   OctagonPause,
-  PauseCircle,
   Play,
   Radio,
   RotateCcw,
+  Route,
   Rows2,
   Search,
   ShieldAlert,
   ShieldCheck,
-  SlidersHorizontal,
   Square,
   Trash2,
   X,
@@ -1163,7 +1162,7 @@ export const NetworkProxyApp: React.FC = () => {
             onClick={() => void handleToggleCapture()}
           >
             {busyToggle ? (
-              <Loader2 size={12} className="spin-icon" aria-hidden="true" />
+              <Loader2 size={12} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
             ) : isRunning ? (
               <Square size={11} fill="currentColor" aria-hidden="true" />
             ) : (
@@ -1178,7 +1177,7 @@ export const NetworkProxyApp: React.FC = () => {
               className="ij-btn proxy-bp-paused-btn"
               onClick={() => setShowBpModal(true)}
             >
-              <PauseCircle size={12} aria-hidden="true" />
+              <OctagonPause size={12} strokeWidth={1.5} aria-hidden="true" />
               <span>{t.proxyBpPausedBtn(pendingBreakpoints.length)}</span>
             </button>
           )}
@@ -1190,6 +1189,7 @@ export const NetworkProxyApp: React.FC = () => {
           >
             <CaPillIcon
               size={12}
+              strokeWidth={1.5}
               className={checkingCa ? "spin-icon" : undefined}
               aria-hidden="true"
             />
@@ -1202,7 +1202,7 @@ export const NetworkProxyApp: React.FC = () => {
             disabled={totalCount === 0}
             onClick={() => void handleClearFlows()}
           >
-            <Trash2 size={12} aria-hidden="true" />
+            <Trash2 size={12} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.proxyClearBtn}</span>
           </button>
 
@@ -1212,7 +1212,7 @@ export const NetworkProxyApp: React.FC = () => {
             disabled={totalCount === 0}
             onClick={() => void handleExportHar()}
           >
-            <Download size={12} aria-hidden="true" />
+            <Download size={12} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.proxyExportHarBtn}</span>
           </button>
         </div>
@@ -1317,7 +1317,7 @@ export const NetworkProxyApp: React.FC = () => {
                 setShowRulesModal(true);
               }}
             >
-              <SlidersHorizontal size={12} aria-hidden="true" />
+              <Route size={12} strokeWidth={1.5} aria-hidden="true" />
               <span>{t.proxyRulesBtn}</span>
               {activeRuleCount > 0 && (
                 <span className="proxy-count-pill mono">{activeRuleCount}</span>
@@ -1335,7 +1335,7 @@ export const NetworkProxyApp: React.FC = () => {
                 }).catch(() => {})
               }
             >
-              <OctagonPause size={12} aria-hidden="true" />
+              <OctagonPause size={12} strokeWidth={1.5} aria-hidden="true" />
               <span>
                 {debugConfig.breakpointsEnabled ? t.proxyBpToggleOn : t.proxyBpToggleOff}
               </span>
@@ -1438,7 +1438,7 @@ export const NetworkProxyApp: React.FC = () => {
         {/* 筛选条 */}
         <div className="proxy-filter-bar">
           <div className="proxy-search-wrap">
-            <Search size={12} className="proxy-search-icon" aria-hidden="true" />
+            <Search size={12} strokeWidth={1.5} className="proxy-search-icon" aria-hidden="true" />
             <input
               ref={searchInputRef}
               type="text"
@@ -1457,7 +1457,7 @@ export const NetworkProxyApp: React.FC = () => {
                   searchInputRef.current?.focus();
                 }}
               >
-                <X size={11} aria-hidden="true" />
+                <X size={11} strokeWidth={1.5} aria-hidden="true" />
               </button>
             )}
           </div>
@@ -1521,7 +1521,7 @@ export const NetworkProxyApp: React.FC = () => {
               style={{ height: 22, fontSize: 11, padding: "0 7px" }}
               onClick={handleResetFilters}
             >
-              <RotateCcw size={11} aria-hidden="true" />
+              <RotateCcw size={11} strokeWidth={1.5} aria-hidden="true" />
               <span>{t.proxyResetFiltersBtn}</span>
             </button>
           )}
@@ -1541,7 +1541,7 @@ export const NetworkProxyApp: React.FC = () => {
                 });
               }}
             >
-              <ArrowDownToLine size={13} aria-hidden="true" />
+              <ArrowDownToLine size={13} strokeWidth={1.5} aria-hidden="true" />
             </button>
 
             <button
@@ -1570,9 +1570,9 @@ export const NetworkProxyApp: React.FC = () => {
               }
             >
               {splitLayout === "horizontal" ? (
-                <Rows2 size={13} aria-hidden="true" />
+                <Rows2 size={13} strokeWidth={1.5} aria-hidden="true" />
               ) : (
-                <Columns2 size={13} aria-hidden="true" />
+                <Columns2 size={13} strokeWidth={1.5} aria-hidden="true" />
               )}
             </button>
 
@@ -1619,8 +1619,10 @@ export const NetworkProxyApp: React.FC = () => {
                   {totalCount === 0 ? (
                     <div className="proxy-empty-card">
                       <Radio
-                        size={26}
+                        size={28}
+                        strokeWidth={1.3}
                         className={isRunning ? "proxy-empty-radio is-live" : "proxy-muted"}
+                        style={isRunning ? undefined : { opacity: 0.45 }}
                         aria-hidden="true"
                       />
                       <div className="proxy-empty-title">
@@ -1646,7 +1648,7 @@ export const NetworkProxyApp: React.FC = () => {
                               className="ij-btn"
                               onClick={() => setShowCaModal(true)}
                             >
-                              <ShieldCheck size={12} aria-hidden="true" />
+                              <ShieldCheck size={12} strokeWidth={1.5} aria-hidden="true" />
                               <span>{t.proxyCaMissing}</span>
                             </button>
                           )}
@@ -1661,13 +1663,13 @@ export const NetworkProxyApp: React.FC = () => {
                         >
                           <span className="proxy-muted">{t.proxyLanAddressLabel}:</span>
                           <strong>{lanHint}</strong>
-                          <Copy size={11} aria-hidden="true" />
+                          <Copy size={11} strokeWidth={1.5} aria-hidden="true" />
                         </button>
                       )}
                     </div>
                   ) : (
                     <>
-                      <Search size={22} className="proxy-muted" aria-hidden="true" />
+                      <Search size={24} strokeWidth={1.4} className="proxy-muted" aria-hidden="true" />
                       <div className="proxy-empty-title">{t.proxyEmptyNoMatch}</div>
                       {hasActiveFilters && (
                         <button
@@ -1675,7 +1677,7 @@ export const NetworkProxyApp: React.FC = () => {
                           className="ij-btn"
                           onClick={handleResetFilters}
                         >
-                          <RotateCcw size={11} aria-hidden="true" />
+                          <RotateCcw size={11} strokeWidth={1.5} aria-hidden="true" />
                           <span>{t.proxyResetFiltersBtn}</span>
                         </button>
                       )}

@@ -7,10 +7,10 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Copy,
-  Edit3,
   Filter,
   FlaskConical,
   OctagonPause,
+  Pencil,
   Repeat2,
   ScrollText,
   ShieldOff,
@@ -174,7 +174,7 @@ export const ProxyFlowContextMenu: React.FC<ProxyFlowContextMenuProps> = ({
         className="popup-item proxy-ctx-item"
         onClick={() => runAction(() => onCopyUrl(row))}
       >
-        <Copy size={12} aria-hidden="true" />
+        <Copy size={12} strokeWidth={1.5} aria-hidden="true" />
         <span>{t.proxyCopyUrlBtn}</span>
       </div>
       <div
@@ -183,7 +183,7 @@ export const ProxyFlowContextMenu: React.FC<ProxyFlowContextMenuProps> = ({
         className="popup-item proxy-ctx-item"
         onClick={() => runAction(() => onFilterHost(row.host))}
       >
-        <Filter size={12} aria-hidden="true" />
+        <Filter size={12} strokeWidth={1.5} aria-hidden="true" />
         <span>{t.proxyCtxFilterHost}</span>
       </div>
 
@@ -196,7 +196,7 @@ export const ProxyFlowContextMenu: React.FC<ProxyFlowContextMenuProps> = ({
             className="popup-item proxy-ctx-item"
             onClick={() => runAction(() => onRepeat(row))}
           >
-            <Repeat2 size={12} aria-hidden="true" />
+            <Repeat2 size={12} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.proxyRepeatBtn}</span>
           </div>
           <div
@@ -205,7 +205,7 @@ export const ProxyFlowContextMenu: React.FC<ProxyFlowContextMenuProps> = ({
             className="popup-item proxy-ctx-item"
             onClick={() => runAction(() => onEditReplay(row))}
           >
-            <Edit3 size={12} aria-hidden="true" />
+            <Pencil size={12} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.proxyEditReplayBtn}</span>
           </div>
           <div
@@ -214,7 +214,7 @@ export const ProxyFlowContextMenu: React.FC<ProxyFlowContextMenuProps> = ({
             className="popup-item proxy-ctx-item"
             onClick={() => runAction(() => onMockLocal(row))}
           >
-            <FlaskConical size={12} aria-hidden="true" />
+            <FlaskConical size={12} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.proxyMockLocalBtn}</span>
           </div>
           <div
@@ -223,7 +223,7 @@ export const ProxyFlowContextMenu: React.FC<ProxyFlowContextMenuProps> = ({
             className="popup-item proxy-ctx-item"
             onClick={() => runAction(() => onAddBreakpoint(row))}
           >
-            <OctagonPause size={12} aria-hidden="true" />
+            <OctagonPause size={12} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.proxyCtxAddBreakpoint}</span>
           </div>
         </>
@@ -237,7 +237,7 @@ export const ProxyFlowContextMenu: React.FC<ProxyFlowContextMenuProps> = ({
         className={`popup-item proxy-ctx-item ${!attachedSerial ? "is-disabled" : ""}`}
         onClick={() => runAction(() => onJumpToLogcat(row), !attachedSerial)}
       >
-        <ScrollText size={12} aria-hidden="true" />
+        <ScrollText size={12} strokeWidth={1.5} aria-hidden="true" />
         <span>{t.proxyJumpLogcatBtn}</span>
       </div>
 
@@ -248,7 +248,7 @@ export const ProxyFlowContextMenu: React.FC<ProxyFlowContextMenuProps> = ({
           className="popup-item proxy-ctx-item"
           onClick={() => runAction(() => onAddPassthrough(row.host))}
         >
-          <ShieldOff size={12} aria-hidden="true" />
+          <ShieldOff size={12} strokeWidth={1.5} aria-hidden="true" />
           <span>{t.proxyAddPassthroughBtn}</span>
         </div>
       )}

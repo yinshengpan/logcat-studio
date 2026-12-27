@@ -7,7 +7,7 @@
     <title>Logcat Studio | 更轻，更快，更顺手的 Android Logcat</title>
     <meta
       name="description"
-      content="基于 Tauri v2 与 Rust 的跨平台 Android Logcat 桌面分析工具：1:1 Android Studio 查询语法、零配置内置 ADB、纯 Rust Mars Xlog 解密、Retrace 堆栈还原与应用存储检查器。"
+      content="基于 Tauri v2 与 Rust 的跨平台 Android 桌面调试套件：1:1 Android Studio Logcat 查询语法、纯 Rust HTTP/HTTPS 抓包、APK 检查器（16 KB 对齐 / 反编译）、Mars Xlog 解密、Retrace 与应用存储检查器。"
     />
     <meta name="theme-color" content="#f7f6f1" />
     <link rel="canonical" href="https://logcat.pc.ci/" />
@@ -19,7 +19,7 @@
     <meta property="og:title" content="Logcat Studio — 更轻，更快，更顺手的 Android Logcat" />
     <meta
       property="og:description"
-      content="基于 Tauri v2 与 Rust 的跨平台 Android Logcat 桌面分析工具：1:1 Android Studio 查询语法、零配置内置 ADB、纯 Rust Mars Xlog 解密、Retrace 堆栈还原与应用存储检查器。"
+      content="基于 Tauri v2 与 Rust 的跨平台 Android 桌面调试套件：1:1 Android Studio Logcat 查询语法、纯 Rust HTTP/HTTPS 抓包、APK 检查器（16 KB 对齐 / 反编译）、Mars Xlog 解密、Retrace 与应用存储检查器。"
     />
     <meta property="og:image" content="https://logcat.pc.ci/assets/og-cover.png" />
     <meta property="og:image:width" content="1200" />
@@ -29,7 +29,7 @@
     <meta name="twitter:title" content="Logcat Studio — 更轻，更快，更顺手的 Android Logcat" />
     <meta
       name="twitter:description"
-      content="基于 Tauri v2 与 Rust 的跨平台 Android Logcat 桌面分析工具：1:1 Android Studio 查询语法、零配置内置 ADB、纯 Rust Mars Xlog 解密、Retrace 堆栈还原与应用存储检查器。"
+      content="基于 Tauri v2 与 Rust 的跨平台 Android 桌面调试套件：1:1 Android Studio Logcat 查询语法、纯 Rust HTTP/HTTPS 抓包、APK 检查器（16 KB 对齐 / 反编译）、Mars Xlog 解密、Retrace 与应用存储检查器。"
     />
     <meta name="twitter:image" content="https://logcat.pc.ci/assets/og-cover.png" />
     <script type="application/ld+json">
@@ -37,7 +37,7 @@
         "@context": "https://schema.org",
         "@type": "SoftwareApplication",
         "name": "Logcat Studio",
-        "description": "Cross-platform desktop Android Logcat viewer and Mars Xlog analyzer built with Tauri v2 and Rust. Features 1:1 Android Studio query syntax, bundled ADB, Retrace, and App Storage Inspector.",
+        "description": "Cross-platform desktop Android debugging suite built with Tauri v2 and Rust. Features 1:1 Android Studio Logcat query syntax, pure-Rust HTTP/HTTPS MITM proxy, APK Inspector (16 KB ELF / ARSC / DEX / JADX), Mars Xlog decryptor, Retrace, and App Storage Inspector.",
         "url": "https://logcat.pc.ci/",
         "downloadUrl": "https://github.com/yinshengpan/logcat-studio/releases/latest",
         "softwareVersion": "0.9.0",
@@ -200,7 +200,7 @@
             <p class="hero-kicker mono">Logcat Studio · <span id="hero-version-label">v0.9.0</span></p>
             <h1 class="hero-title" data-i18n="hero.title">更轻，更快，更顺手的 Logcat</h1>
             <p class="hero-subtitle" data-i18n="hero.subtitle">
-              IntelliJ New UI 体验、1:1 Android Studio 查询语法、内置 ADB 与纯 Rust Mars Xlog 解密。
+              1:1 Android Studio 查询语法、纯 Rust HTTP/HTTPS 抓包、APK 检查器（16 KB / 反编译）、Mars Xlog 解密与内置 ADB。
             </p>
             <div class="hero-actions">
               <a id="hero-download-btn" class="btn btn-primary" href="#download">
@@ -231,6 +231,11 @@
               </a>
             </div>
             <p id="hero-download-meta" class="hero-download-meta"></p>
+            <ul class="hero-highlights mono" aria-label="Highlights">
+              <li data-i18n="hero.badgePlatforms">macOS · Windows · Linux</li>
+              <li data-i18n="hero.badgeStack">Tauri v2 + Rust</li>
+              <li data-i18n="hero.badgePrivacy">100% 本机离线 · MIT 开源</li>
+            </ul>
             <div id="hero-download-tip" class="hero-download-tip" hidden>
               <div class="hero-download-tip-head">
                 <span id="hero-download-tip-text"></span>
@@ -436,6 +441,18 @@
                     >
                       SQLite
                     </button>
+                    <button
+                      type="button"
+                      class="inspector-tab"
+                      role="tab"
+                      id="insp-tab-proxy"
+                      aria-selected="false"
+                      aria-controls="insp-panel-proxy"
+                      tabindex="-1"
+                      data-inspector-tab="proxy"
+                    >
+                      Proxy
+                    </button>
                   </div>
 
                   <!-- Crash / Retrace -->
@@ -560,6 +577,43 @@ at com.example.shop.ui.PayActivity.onClick</pre>
                     </div>
                     <p class="sqlite-hint" data-i18n="preview.sqliteHint">自动重放 -wal 至临时快照，绝不修改原始数据库文件。</p>
                   </div>
+
+                  <!-- Proxy -->
+                  <div class="inspector-panel" role="tabpanel" id="insp-panel-proxy" aria-labelledby="insp-tab-proxy" data-inspector-panel="proxy" hidden>
+                    <div class="inspector-head">
+                      <span class="inspector-title mono">MITM · :8888</span>
+                      <span class="inspector-chip mono" data-i18n="preview.proxyMode">USB 反向代理</span>
+                    </div>
+                    <div class="proxy-mini-list mono">
+                      <div class="proxy-mini-row">
+                        <span class="st-ok">200</span>
+                        <span class="proxy-mini-method">POST</span>
+                        <span class="proxy-mini-path">/v2/checkout</span>
+                        <span class="proxy-mini-ms">118ms</span>
+                      </div>
+                      <div class="proxy-mini-row">
+                        <span class="proxy-mini-tag">MOCK</span>
+                        <span class="proxy-mini-method">GET</span>
+                        <span class="proxy-mini-path">/v2/config</span>
+                        <span class="proxy-mini-ms">2ms</span>
+                      </div>
+                      <div class="proxy-mini-row">
+                        <span class="proxy-mini-ws">WS</span>
+                        <span class="proxy-mini-method">101</span>
+                        <span class="proxy-mini-path">wss://push.example/v1</span>
+                        <span class="proxy-mini-ms">live</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      class="retrace-btn proxy-jump-btn mono"
+                      data-proxy-jump="tag:OkHttp"
+                      data-i18n="preview.proxyJumpLogcat"
+                    >
+                      关联 Logcat (±2s)
+                    </button>
+                    <p class="sqlite-hint" data-i18n="preview.proxyHint">停止抓包或退出应用自动还原设备代理，防止手机断网。</p>
+                  </div>
                 </aside>
               </div>
             </div>
@@ -619,7 +673,29 @@ at com.example.shop.ui.PayActivity.onClick</pre>
 
             <div class="spec-card">
               <dt>
-                <span class="spec-tag mono">02 · RETRACE</span>
+                <span class="spec-tag mono">02 · PROXY</span>
+                <span class="spec-value">
+                  <span class="spec-n">MITM</span>
+                  <span class="spec-unit">pure Rust</span>
+                </span>
+              </dt>
+              <dd data-i18n="specs.proxyDesc">基于 hyper + tokio-rustls 的零运行时 HTTP / HTTPS / WS / SSE 抓包；USB adb reverse 自动还原代理，支持断点、Mock 与弱网限速。</dd>
+            </div>
+
+            <div class="spec-card">
+              <dt>
+                <span class="spec-tag mono">03 · APK</span>
+                <span class="spec-value">
+                  <span class="spec-n">16</span>
+                  <span class="spec-unit">KB ELF</span>
+                </span>
+              </dt>
+              <dd data-i18n="specs.apkDesc">纯 Rust 解析 APK / AAB 包体、Native .so 16 KB 对齐与 JNI 归因、ARSC 资源、Manifest 清单与 DEX 64K，按需联动 JADX 反编译。</dd>
+            </div>
+
+            <div class="spec-card">
+              <dt>
+                <span class="spec-tag mono">04 · RETRACE</span>
                 <span class="spec-value">
                   <span class="spec-n">2</span>
                   <span class="spec-unit">GiB</span>
@@ -630,10 +706,10 @@ at com.example.shop.ui.PayActivity.onClick</pre>
 
             <div class="spec-card">
               <dt>
-                <span class="spec-tag mono">03 · XLOG</span>
+                <span class="spec-tag mono">05 · XLOG</span>
                 <span class="spec-value">
-                  <span class="spec-n">Rust</span>
-                  <span class="spec-unit">native</span>
+                  <span class="spec-n">ECDH</span>
+                  <span class="spec-unit">TEA</span>
                 </span>
               </dt>
               <dd data-i18n="specs.xlogDesc">纯 Rust 实现 secp256k1 ECDH（会话密钥缓存）与 16 轮 TEA 解密、zlib/zstd 解压、流式原子落盘及崩溃尾块挽救；Vault v2 AEAD 加密私钥仅保存在本机。</dd>
@@ -641,13 +717,13 @@ at com.example.shop.ui.PayActivity.onClick</pre>
 
             <div class="spec-card">
               <dt>
-                <span class="spec-tag mono">04 · ADB</span>
+                <span class="spec-tag mono">06 · ADB</span>
                 <span class="spec-value">
                   <span class="spec-n">:5037</span>
                   <span class="spec-unit">shared</span>
                 </span>
               </dt>
-              <dd data-i18n="specs.adbDesc">优先复用本机 Android SDK，未安装时回退随包官方精简 platform-tools，默认共享 5037 端口与 Android Studio 共存。</dd>
+              <dd data-i18n="specs.adbDesc">6 级路径探测优先复用本机 Android SDK，未安装时回退随包官方精简 platform-tools，默认共享 5037 端口与 Android Studio 共存。</dd>
             </div>
           </dl>
         </div>
@@ -739,22 +815,71 @@ at a.b.e.f(Unknown Source:19)
             <article class="feature-card">
               <div class="feature-visual mono">
                 <div class="mini-bar">
-                  <span class="mini-label">ADB Tools &amp; Explorer</span>
+                  <span class="mini-label">Network Proxy</span>
                   <button
                     type="button"
-                    class="copy-btn copy-btn-xs"
-                    data-copy-text="adb reverse tcp:8080 tcp:8080"
+                    class="try-btn"
+                    data-open-inspector="proxy"
+                    data-i18n="common.previewTab"
                   >
-                    <span data-i18n="common.copy">复制</span>
+                    预览交互
                   </button>
                 </div>
-                <div class="mini-code">
-                  <span class="syn-val">$</span> adb reverse tcp:8080 tcp:8080<br />
-                  <span class="lvl-muted">Wi-Fi pair · run-as · Bugreport .zip · scrcpy</span>
+                <div class="proxy-mini-list">
+                  <div class="proxy-mini-row">
+                    <span class="st-ok">200</span>
+                    <span class="proxy-mini-method">POST</span>
+                    <span class="proxy-mini-path">/v2/checkout</span>
+                    <span class="proxy-mini-ms">118ms</span>
+                  </div>
+                  <div class="proxy-mini-row">
+                    <span class="proxy-mini-tag">MOCK</span>
+                    <span class="proxy-mini-method">GET</span>
+                    <span class="proxy-mini-path">/v2/flags</span>
+                    <span class="proxy-mini-ms">2ms</span>
+                  </div>
+                  <div class="proxy-mini-row">
+                    <span class="proxy-mini-ws">BP</span>
+                    <span class="proxy-mini-method">HAR 1.2</span>
+                    <span class="proxy-mini-path">USB Auto-Restore</span>
+                    <span class="proxy-mini-ms">CA</span>
+                  </div>
+                </div>
+              </div>
+              <h3 data-i18n="features.fProxyTitle">纯 Rust 网络抓包与主动调试</h3>
+              <p data-i18n="features.fProxyDesc">零外部运行时捕获 HTTP / HTTPS / WS / SSE；一键安装用户 CA 或 Root 系统 CA，支持 Map Local / Remote、编辑重放、请求响应断点、弱网限速丢包与关联 Logcat (±2s)。</p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-visual mono">
+                <div class="mini-bar">
+                  <span class="mini-label">APK Inspector</span>
+                  <span class="mini-meta">Pure Rust · JADX</span>
+                </div>
+                <div class="mini-file-list">
+                  <div><span class="syn-val">arm64-v8a/libcore.so</span><span class="apk-mini-ok">16 KB PASS</span></div>
+                  <div><span class="syn-key">arm64-v8a/liblegacy.so</span><span class="apk-mini-err">4 KB FAIL</span></div>
+                  <div><span class="syn-op">DEX 64K · ARSC · Manifest</span><span class="lvl-muted">Diff &amp; Keep</span></div>
+                </div>
+              </div>
+              <h3 data-i18n="features.fApkTitle">APK 检查器、16 KB 对齐与反编译</h3>
+              <p data-i18n="features.fApkDesc">可视化体积占比与双 APK 对比，检测 Native .so 16 KB 对齐并归因来源依赖；内置 ARSC 资源与精简 Manifest 浏览器、四态 R8 mapping 诊断及按需 JADX 导出。</p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-visual mono">
+                <div class="mini-bar">
+                  <span class="mini-label">ADB Tools &amp; Explorer</span>
+                  <span class="mini-meta">run-as · scrcpy</span>
+                </div>
+                <div class="mini-file-list">
+                  <div><span class="syn-op">Device Debug</span><span class="lvl-muted">Bounds · Dark · Font</span></div>
+                  <div><span class="syn-alias">HTTP Proxy Sync</span><span class="lvl-muted">PC Auto-Detect</span></div>
+                  <div><span class="syn-name">App Manager</span><span class="lvl-muted">Drop APK · Bugreport</span></div>
                 </div>
               </div>
               <h3 data-i18n="features.f4Title">设备文件浏览器与 ADB 工具箱</h3>
-              <p data-i18n="features.f4Desc">虚拟滚动 TreeTable、Cmd/Ctrl+L 路径直跳、F2 行内重命名与多用户 run-as 沙盒浏览，右键直开 .log / .xlog；内置应用管理、DeepLink、端口转发、Bugreport .zip 与免 APK 双向剪贴板同步。</p>
+              <p data-i18n="features.f4Desc">虚拟滚动 TreeTable、Cmd/Ctrl+L 路径直跳、F2 行内重命名与多用户 run-as 沙盒浏览，右键直开 .log / .xlog；内置应用管理、设备调试、HTTP 代理同步、DeepLink、Bugreport .zip 与免 APK 双向剪贴板同步。</p>
             </article>
 
             <article class="feature-card">
@@ -1207,6 +1332,11 @@ at a.b.e.f(Unknown Source:19)
             <details class="faq-item">
               <summary data-i18n="faq.q4">非 debuggable（Release）应用在文件浏览器里能看到什么？</summary>
               <p data-i18n="faq.a4">Android 系统安全策略限制 run-as 仅适用于 debuggable 应用或已 root 设备；对于 Release 包，仍可正常浏览 /sdcard 等公共目录、拉取共享日志文件并使用 Logcat、ADB 工具箱与本地拖入检视功能。</p>
+            </details>
+
+            <details class="faq-item">
+              <summary data-i18n="faq.q5">HTTPS 抓包证书安全吗？停止抓包会导致手机断网吗？</summary>
+              <p data-i18n="faq.a5">Root CA 证书仅在你的本机独立生成且永不上传；停止抓包、关闭窗口或退出应用时，Logcat Studio 会自动清理设备上的 http_proxy 与 adb reverse 映射，避免测试机断网。</p>
             </details>
           </div>
         </div>

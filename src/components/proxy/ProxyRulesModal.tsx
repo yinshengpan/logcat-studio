@@ -2,13 +2,15 @@
  * @file 抓包主动调试规则管理弹窗（ProxyRulesModal）
  * 支持 Map Local（内联 JSON / 本地文件 Mock）、Map Remote（重定向目标地址）与请求/响应断点规则的增删改查和启用切换。
  */
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { FolderOpen, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { FolderOpen, Plus, Route, Sparkles, Trash2, WrapText, X } from "lucide-react";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import type { I18nMessages } from "../../i18n";
 import { formatBackendError } from "../../utils/errorMessages";
+import { formatBytes } from "../../utils/formatters";
 import { parseJsonView } from "../../utils/jsonHighlight";
+import { JsonCodeView } from "../JsonCodeView";
 import { clampHttpStatus, parseHeadersText } from "./proxyHelpers";
 import type {
   ProxyBreakpointRule,
@@ -61,6 +63,18 @@ function formatHeadersText(headers: ProxyHeaderPair[]): string {
   return headers.map((h) => `${h.name}: ${h.value}`).join("\n");
 }
 
+function normalizeHeaderRows(rows: ProxyHeaderPair[]): ProxyHeaderPair[] {
+  return rows
+    .map((h) => ({ name: h.name.trim(), value: h.value.trim() }))
+    .filter((h) => h.name.length > 0);
+}
+
+function getFileBaseName(filePath: string): string {
+  const trimmed = filePath.trim();
+  if (!trimmed) return "";
+  return trimmed.split(/[\\/]/).pop() || trimmed;
+}
+
 export interface ProxyRulesModalProps {
   open: boolean;
   debugConfig: ProxyDebugConfig;
@@ -89,8 +103,28 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
   const [tab, setTab] = useState<RulesTab>("rewrite");
   const [editingRewrite, setEditingRewrite] = useState<ProxyRewriteRule | null>(null);
   const [statusDraft, setStatusDraft] = useState("200");
+  const [headersMode, setHeadersMode] = useState<"kv" | "raw">("kv");
+  const [headerRows, setHeaderRows] = useState<ProxyHeaderPair[]>([]);
   const [rwHeadersText, setRwHeadersText] = useState("");
+  const [bodyMode, setBodyMode] = useState<"edit" | "preview">("edit");
+  const [bodyWrap, setBodyWrap] = useState(true);
   const [editingBp, setEditingBp] = useState<ProxyBreakpointRule | null>(null);
+
+  const localBodyText = editingRewrite?.localBody ?? "";
+  const parsedLocalJson = useMemo(() => parseJsonView(localBodyText), [localBodyText]);
+  const localBodyBytes = useMemo(
+    () => new TextEncoder().encode(localBodyText).length,
+    [localBodyText]
+  );
+
+  const startEditingRewrite = (rule: ProxyRewriteRule) => {
+    setEditingRewrite({ ...rule });
+    setStatusDraft(String(rule.localStatus));
+    setHeaderRows(rule.localHeaders.map((h) => ({ ...h })));
+    setRwHeadersText(formatHeadersText(rule.localHeaders));
+    setHeadersMode("kv");
+    setBodyMode("edit");
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -101,9 +135,7 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
     } else if (prefillRule) {
       const rule = createEmptyRewriteRule(prefillRule);
       setTab("rewrite");
-      setEditingRewrite(rule);
-      setStatusDraft(String(rule.localStatus));
-      setRwHeadersText(formatHeadersText(rule.localHeaders));
+      startEditingRewrite(rule);
       setEditingBp(null);
     } else {
       setEditingRewrite(null);
@@ -112,6 +144,26 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
   }, [open, prefillBreakpoint, prefillRule]);
 
   if (!open) return null;
+
+  const trimmedLocalBody = localBodyText.trim();
+  const looksLikeJson =
+    Boolean(editingRewrite?.localContentType.toLowerCase().includes("json")) ||
+    trimmedLocalBody.startsWith("{") ||
+    trimmedLocalBody.startsWith("[");
+  const activeHeaderCount =
+    headersMode === "raw"
+      ? parseHeadersText(rwHeadersText).length
+      : normalizeHeaderRows(headerRows).length;
+
+  const switchHeadersMode = (nextMode: "kv" | "raw") => {
+    if (nextMode === headersMode) return;
+    if (nextMode === "raw") {
+      setRwHeadersText(formatHeadersText(normalizeHeaderRows(headerRows)));
+    } else {
+      setHeaderRows(parseHeadersText(rwHeadersText));
+    }
+    setHeadersMode(nextMode);
+  };
 
   const handleToggleRewrite = (id: string) => {
     void onSaveConfig({
@@ -139,7 +191,10 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
         editingRewrite.matchPattern.trim().slice(0, 32),
       matchPattern: editingRewrite.matchPattern.trim(),
       localStatus: clampHttpStatus(statusDraft, 200),
-      localHeaders: parseHeadersText(rwHeadersText),
+      localHeaders:
+        headersMode === "raw"
+          ? parseHeadersText(rwHeadersText)
+          : normalizeHeaderRows(headerRows),
       localFilePath: editingRewrite.localFilePath.trim(),
       remoteTarget: editingRewrite.remoteTarget.trim(),
     };
@@ -217,7 +272,8 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
       >
         <div className="modal-header">
           <div id="proxy-rules-modal-title" className="proxy-modal-title">
-            {t.proxyRulesModalTitle}
+            <Route size={15} strokeWidth={1.6} aria-hidden="true" />
+            <span>{t.proxyRulesModalTitle}</span>
           </div>
           <button
             type="button"
@@ -225,7 +281,7 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
             aria-label={t.close}
             onClick={onClose}
           >
-            <X size={14} aria-hidden="true" />
+            <X size={14} strokeWidth={1.6} aria-hidden="true" />
           </button>
         </div>
 
@@ -254,16 +310,13 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
             style={{ height: 22, fontSize: 11, marginLeft: "auto" }}
             onClick={() => {
               if (tab === "rewrite") {
-                const rule = createEmptyRewriteRule();
-                setEditingRewrite(rule);
-                setStatusDraft(String(rule.localStatus));
-                setRwHeadersText("");
+                startEditingRewrite(createEmptyRewriteRule());
               } else {
                 setEditingBp(createEmptyBreakpointRule());
               }
             }}
           >
-            <Plus size={11} aria-hidden="true" />
+            <Plus size={11} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.proxyRuleAddBtn}</span>
           </button>
         </div>
@@ -406,56 +459,254 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                             className="ij-btn"
                             onClick={() => void handlePickLocalFile()}
                           >
-                            <FolderOpen size={12} aria-hidden="true" />
+                            <FolderOpen size={12} strokeWidth={1.5} aria-hidden="true" />
                             <span>{t.proxyRulePickFileBtn}</span>
                           </button>
                         </div>
                       ) : (
                         <div className="proxy-field-label">
                           <div className="proxy-field-head">
-                            <span>{t.proxyBodyTitle}</span>
-                            <button
-                              type="button"
-                              className="ij-btn"
-                              style={{ height: 20, fontSize: 10.5 }}
-                              onClick={() => {
-                                const parsed = parseJsonView(editingRewrite.localBody);
-                                if (parsed.isValidJson) {
-                                  setEditingRewrite({
-                                    ...editingRewrite,
-                                    localBody: parsed.pretty,
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                              <span>{t.proxyBodyTitle}</span>
+                              <span className="tw-nav-meta mono">
+                                {formatBytes(localBodyBytes)}
+                              </span>
+                              {looksLikeJson && trimmedLocalBody.length > 0 && (
+                                <span
+                                  className={`proxy-body-status-badge ${
+                                    parsedLocalJson.isValidJson ? "is-valid" : "is-invalid"
+                                  }`}
+                                >
+                                  {parsedLocalJson.isValidJson
+                                    ? t.proxyRuleJsonValid
+                                    : t.proxyRuleJsonInvalid}
+                                </span>
+                              )}
+                            </span>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                              <span className="proxy-seg-group" role="group">
+                                <button
+                                  type="button"
+                                  className={`ij-btn proxy-mini-toggle ${
+                                    bodyMode === "edit" ? "is-active" : ""
+                                  }`}
+                                  onClick={() => setBodyMode("edit")}
+                                >
+                                  {t.proxyRuleBodyEditTab}
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`ij-btn proxy-mini-toggle ${
+                                    bodyMode === "preview" ? "is-active" : ""
+                                  }`}
+                                  onClick={() => setBodyMode("preview")}
+                                >
+                                  {t.proxyRuleBodyPreviewTab}
+                                </button>
+                              </span>
+                              {bodyMode === "preview" && (
+                                <button
+                                  type="button"
+                                  className={`ij-btn proxy-mini-toggle ${bodyWrap ? "is-active" : ""}`}
+                                  title={t.proxyBodyWrap}
+                                  aria-label={t.proxyBodyWrap}
+                                  aria-pressed={bodyWrap}
+                                  onClick={() => setBodyWrap((v) => !v)}
+                                >
+                                  <WrapText size={11} strokeWidth={1.5} aria-hidden="true" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="ij-btn"
+                                style={{ height: 22, fontSize: 10.5 }}
+                                disabled={!parsedLocalJson.isValidJson}
+                                onClick={() => {
+                                  if (parsedLocalJson.isValidJson) {
+                                    setEditingRewrite({
+                                      ...editingRewrite,
+                                      localBody: parsedLocalJson.pretty,
+                                    });
+                                  }
+                                }}
+                              >
+                                <Sparkles size={10} strokeWidth={1.5} aria-hidden="true" />
+                                <span>{t.proxyFormatJsonBtn}</span>
+                              </button>
+                            </span>
+                          </div>
+                          {bodyMode === "edit" ? (
+                            <textarea
+                              className="ij-input mono proxy-textarea is-body"
+                              rows={8}
+                              value={editingRewrite.localBody}
+                              onKeyDown={(e) => {
+                                if (e.key === "Tab" && !e.shiftKey) {
+                                  e.preventDefault();
+                                  const el = e.currentTarget;
+                                  const start = el.selectionStart;
+                                  const end = el.selectionEnd;
+                                  const next =
+                                    editingRewrite.localBody.slice(0, start) +
+                                    "  " +
+                                    editingRewrite.localBody.slice(end);
+                                  setEditingRewrite({ ...editingRewrite, localBody: next });
+                                  requestAnimationFrame(() => {
+                                    el.selectionStart = el.selectionEnd = start + 2;
                                   });
                                 }
                               }}
+                              onChange={(e) =>
+                                setEditingRewrite({
+                                  ...editingRewrite,
+                                  localBody: e.target.value,
+                                })
+                              }
+                            />
+                          ) : !trimmedLocalBody ? (
+                            <div className="proxy-kv-editor-empty">
+                              {t.proxyRuleBodyEmptyPreview}
+                            </div>
+                          ) : (
+                            <div
+                              className={`proxy-json-wrap proxy-rule-body-preview ${
+                                bodyWrap ? "" : "is-nowrap"
+                              }`}
                             >
-                              <Sparkles size={10} aria-hidden="true" />
-                              <span>{t.proxyFormatJsonBtn}</span>
-                            </button>
-                          </div>
-                          <textarea
-                            className="ij-input mono proxy-textarea"
-                            rows={6}
-                            value={editingRewrite.localBody}
-                            onChange={(e) =>
-                              setEditingRewrite({
-                                ...editingRewrite,
-                                localBody: e.target.value,
-                              })
-                            }
-                          />
+                              <JsonCodeView
+                                text={
+                                  parsedLocalJson.isValidJson
+                                    ? parsedLocalJson.pretty
+                                    : editingRewrite.localBody
+                                }
+                                isJson={parsedLocalJson.isValidJson}
+                                matches={[]}
+                                activeHit={0}
+                              />
+                            </div>
+                          )}
                         </div>
                       )}
 
-                      <label className="proxy-field-label">
-                        <span>{t.proxyReplayHeadersLabel}</span>
-                        <textarea
-                          className="ij-input mono proxy-textarea"
-                          rows={2}
-                          placeholder="X-Mock-Header: 1"
-                          value={rwHeadersText}
-                          onChange={(e) => setRwHeadersText(e.target.value)}
-                        />
-                      </label>
+                      <div className="proxy-field-label">
+                        <div className="proxy-field-head">
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                            <span>{t.proxyRuleHeadersTitle}</span>
+                            <span className="tw-nav-meta mono">{activeHeaderCount}</span>
+                          </span>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                            <button
+                              type="button"
+                              className="ij-btn"
+                              style={{ height: 22, fontSize: 10.5 }}
+                              onClick={() => {
+                                if (headersMode === "raw") {
+                                  const parsed = parseHeadersText(rwHeadersText);
+                                  setHeaderRows([...parsed, { name: "", value: "" }]);
+                                  setHeadersMode("kv");
+                                } else {
+                                  setHeaderRows((prev) => [...prev, { name: "", value: "" }]);
+                                }
+                              }}
+                            >
+                              <Plus size={10} strokeWidth={1.5} aria-hidden="true" />
+                              <span>{t.proxyRuleHeaderAddBtn}</span>
+                            </button>
+                            <span className="proxy-seg-group" role="group">
+                              <button
+                                type="button"
+                                className={`ij-btn proxy-mini-toggle ${
+                                  headersMode === "kv" ? "is-active" : ""
+                                }`}
+                                onClick={() => switchHeadersMode("kv")}
+                              >
+                                {t.proxyRuleHeadersModeKv}
+                              </button>
+                              <button
+                                type="button"
+                                className={`ij-btn proxy-mini-toggle ${
+                                  headersMode === "raw" ? "is-active" : ""
+                                }`}
+                                onClick={() => switchHeadersMode("raw")}
+                              >
+                                {t.proxyRuleHeadersModeRaw}
+                              </button>
+                            </span>
+                          </span>
+                        </div>
+                        {headersMode === "kv" ? (
+                          headerRows.length === 0 ? (
+                            <div className="proxy-kv-editor-empty">
+                              {t.proxyRuleHeadersEmpty}
+                            </div>
+                          ) : (
+                            <div className="proxy-kv-editor-list">
+                              {headerRows.map((row, idx) => (
+                                <div key={idx} className="proxy-kv-editor-row">
+                                  <input
+                                    type="text"
+                                    className="ij-input mono"
+                                    placeholder={t.proxyRuleHeaderKeyPlaceholder}
+                                    aria-label={t.proxyRuleHeaderKeyPlaceholder}
+                                    value={row.name}
+                                    onChange={(e) =>
+                                      setHeaderRows((prev) =>
+                                        prev.map((item, i) =>
+                                          i === idx ? { ...item, name: e.target.value } : item
+                                        )
+                                      )
+                                    }
+                                  />
+                                  <input
+                                    type="text"
+                                    className="ij-input mono"
+                                    placeholder={t.proxyRuleHeaderValPlaceholder}
+                                    aria-label={t.proxyRuleHeaderValPlaceholder}
+                                    value={row.value}
+                                    onChange={(e) =>
+                                      setHeaderRows((prev) =>
+                                        prev.map((item, i) =>
+                                          i === idx ? { ...item, value: e.target.value } : item
+                                        )
+                                      )
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (
+                                        e.key === "Enter" &&
+                                        !e.nativeEvent.isComposing &&
+                                        e.keyCode !== 229 &&
+                                        idx === headerRows.length - 1
+                                      ) {
+                                        e.preventDefault();
+                                        setHeaderRows((prev) => [...prev, { name: "", value: "" }]);
+                                      }
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="icon-btn"
+                                    style={{ width: 24, height: 24 }}
+                                    aria-label={t.proxyRuleDeleteBtn}
+                                    onClick={() =>
+                                      setHeaderRows((prev) => prev.filter((_, i) => i !== idx))
+                                    }
+                                  >
+                                    <Trash2 size={11} strokeWidth={1.5} aria-hidden="true" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )
+                        ) : (
+                          <textarea
+                            className="ij-input mono proxy-textarea"
+                            rows={4}
+                            placeholder={"X-Mock-Header: 1\nCache-Control: no-cache"}
+                            value={rwHeadersText}
+                            onChange={(e) => setRwHeadersText(e.target.value)}
+                          />
+                        )}
+                      </div>
                     </>
                   ) : (
                     <label className="proxy-field-label">
@@ -472,6 +723,7 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                           })
                         }
                       />
+                      <span className="settings-field-hint">{t.proxyRuleRemoteHint}</span>
                     </label>
                   )}
 
@@ -523,11 +775,7 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                       <button
                         type="button"
                         className="proxy-rule-item-main"
-                        onClick={() => {
-                          setEditingRewrite({ ...r });
-                          setStatusDraft(String(r.localStatus));
-                          setRwHeadersText(formatHeadersText(r.localHeaders));
-                        }}
+                        onClick={() => startEditingRewrite(r)}
                       >
                         <span className="proxy-rule-name">{r.name}</span>
                         <span className="proxy-muted mono proxy-rule-pat">
@@ -535,7 +783,17 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                           {r.matchPattern}
                           {r.kind === "map_remote" && r.remoteTarget
                             ? ` → ${r.remoteTarget}`
-                            : ` (${r.localStatus})`}
+                            : (() => {
+                                const bodyDesc =
+                                  r.localBodySource === "file"
+                                    ? getFileBaseName(r.localFilePath) || t.proxyRuleBodySourceFile
+                                    : formatBytes(new TextEncoder().encode(r.localBody).length);
+                                const hdrDesc =
+                                  r.localHeaders.length > 0
+                                    ? ` · ${t.proxyRuleHeadersCount(r.localHeaders.length)}`
+                                    : "";
+                                return ` · ${r.localStatus} · ${bodyDesc}${hdrDesc}`;
+                              })()}
                         </span>
                       </button>
                       <button
@@ -544,7 +802,7 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                         aria-label={t.proxyRuleDeleteBtn}
                         onClick={() => handleDeleteRewrite(r.id)}
                       >
-                        <Trash2 size={12} aria-hidden="true" />
+                        <Trash2 size={12} strokeWidth={1.5} aria-hidden="true" />
                       </button>
                     </div>
                   ))}
@@ -678,7 +936,7 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                         aria-label={t.proxyRuleDeleteBtn}
                         onClick={() => handleDeleteBp(r.id)}
                       >
-                        <Trash2 size={12} aria-hidden="true" />
+                        <Trash2 size={12} strokeWidth={1.5} aria-hidden="true" />
                       </button>
                     </div>
                   ))}

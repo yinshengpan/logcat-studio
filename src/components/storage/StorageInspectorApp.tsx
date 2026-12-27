@@ -1231,7 +1231,7 @@ export const StorageInspectorApp: React.FC = () => {
   return (
     <>
       <ToolWindowShell
-        icon={<Database size={15} strokeWidth={1.7} aria-hidden="true" />}
+        icon={<Database size={15} strokeWidth={1.6} aria-hidden="true" />}
         title={t.storageWindowTitle}
         badge={
           viewMode === "kv" && kvContent ? (
@@ -1454,7 +1454,7 @@ export const StorageInspectorApp: React.FC = () => {
                         .catch(() => {});
                     }}
                   >
-                    <Copy size={12} aria-hidden="true" />
+                    <Copy size={12} strokeWidth={1.5} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -1464,7 +1464,7 @@ export const StorageInspectorApp: React.FC = () => {
                     aria-label={t.close}
                     onClick={() => setCellDetail(null)}
                   >
-                    <X size={12} aria-hidden="true" />
+                    <X size={12} strokeWidth={1.5} aria-hidden="true" />
                   </button>
                 </div>
               </div>

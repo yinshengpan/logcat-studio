@@ -4,7 +4,15 @@
  * IntelliJ IDEA New UI 骨架、拖放高亮遮罩、可关闭错误横幅、右下 Toast 与 24px 底部状态栏体验。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppWindow, Cpu, FileArchive, Globe, TerminalSquare, Upload, Wrench } from "lucide-react";
+import {
+  AppWindow,
+  Compass,
+  FileArchive,
+  Globe,
+  SlidersHorizontal,
+  Upload,
+  Wrench,
+} from "lucide-react";
 import {
   adbGetActiveBugreports,
   closeAdbToolsWindow,
@@ -303,7 +311,7 @@ export const AdbToolsApp: React.FC = () => {
           aria-current={activeTab === "device" ? "page" : undefined}
           onClick={() => setActiveTab("device")}
         >
-          <Cpu size={14} strokeWidth={1.5} style={{ flexShrink: 0 }} aria-hidden="true" />
+          <SlidersHorizontal size={14} strokeWidth={1.5} style={{ flexShrink: 0 }} aria-hidden="true" />
           <span className="tw-nav-label">{t.adbToolsNavDevice}</span>
         </button>
 
@@ -326,7 +334,7 @@ export const AdbToolsApp: React.FC = () => {
           aria-current={activeTab === "actions" ? "page" : undefined}
           onClick={() => setActiveTab("actions")}
         >
-          <TerminalSquare
+          <Compass
             size={14}
             strokeWidth={1.5}
             style={{ flexShrink: 0 }}

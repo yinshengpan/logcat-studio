@@ -4,7 +4,18 @@
  */
 import React, { useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Download, FileCode2, Pencil, Plus, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
+import {
+  Download,
+  FileCode2,
+  FileJson,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
 import type { I18nMessages } from "../../i18n";
 import type { KvEntry, KvFileContent, StorageKind, StorageOpenSource } from "../../types";
 import { copyText } from "../../utils/clipboard";
@@ -129,7 +140,11 @@ export const KvEditor: React.FC<KvEditorProps> = ({
     <>
       <div className="storage-main-header">
         <div style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-          <FileCode2 size={14} aria-hidden="true" />
+          {activeKvSource?.kind === "datastore" ? (
+            <FileJson size={14} strokeWidth={1.6} aria-hidden="true" />
+          ) : (
+            <FileCode2 size={14} strokeWidth={1.6} aria-hidden="true" />
+          )}
           <span className="mono" style={{ fontWeight: 600 }}>
             {kvContent.displayName}
           </span>
@@ -168,17 +183,17 @@ export const KvEditor: React.FC<KvEditorProps> = ({
                   kvFilterInputRef.current?.focus();
                 }}
               >
-                <X size={12} aria-hidden="true" />
+                <X size={12} strokeWidth={1.5} aria-hidden="true" />
               </button>
             )}
           </div>
           <button type="button" className="ij-btn" onClick={onExportJson}>
-            <Download size={12} aria-hidden="true" />
+            <Download size={12} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.storageExportJson}</span>
           </button>
           {kvContent.editable && (
             <button type="button" className="ij-btn" onClick={onToggleAdd}>
-              <Plus size={12} aria-hidden="true" />
+              <Plus size={12} strokeWidth={1.5} aria-hidden="true" />
               <span>{t.storageKvAddBtn}</span>
             </button>
           )}
@@ -190,7 +205,7 @@ export const KvEditor: React.FC<KvEditorProps> = ({
               aria-label={t.storageRefreshSnapshot}
               onClick={onRefresh}
             >
-              <RefreshCw size={13} aria-hidden="true" />
+              <RefreshCw size={13} strokeWidth={1.5} aria-hidden="true" />
             </button>
           )}
         </div>
@@ -239,7 +254,7 @@ export const KvEditor: React.FC<KvEditorProps> = ({
               disabled={isSavingKv || pendingChangeCount === 0}
               onClick={onSaveDraft}
             >
-              <Save size={12} aria-hidden="true" />
+              <Save size={12} strokeWidth={1.5} aria-hidden="true" />
               <span>{isSavingKv ? t.storageLoading : t.storageKvSaveBtn}</span>
             </button>
           </div>
@@ -530,7 +545,7 @@ export const KvEditor: React.FC<KvEditorProps> = ({
                             onStartEdit(item.key, item.value);
                           }}
                         >
-                          <Pencil size={11} aria-hidden="true" />
+                          <Pencil size={11} strokeWidth={1.5} aria-hidden="true" />
                         </button>
                         <button
                           type="button"
@@ -543,7 +558,7 @@ export const KvEditor: React.FC<KvEditorProps> = ({
                             onDeleteKey(item.key);
                           }}
                         >
-                          <Trash2 size={11} aria-hidden="true" />
+                          <Trash2 size={11} strokeWidth={1.5} aria-hidden="true" />
                         </button>
                       </td>
                     )}

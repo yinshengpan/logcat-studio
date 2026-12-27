@@ -276,7 +276,7 @@ export const SqliteViewer: React.FC<SqliteViewerProps> = ({
     <>
       <div className="storage-main-header">
         <div style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-          <Database size={14} aria-hidden="true" />
+          <Database size={14} strokeWidth={1.6} aria-hidden="true" />
           <span className="mono" style={{ fontWeight: 600 }}>
             {snapshot.displayName}
             {activeTable ? ` / ${activeTable}` : ""}
@@ -333,7 +333,7 @@ export const SqliteViewer: React.FC<SqliteViewerProps> = ({
               aria-label={t.storageRefreshSnapshot}
               onClick={onRefreshSnapshot}
             >
-              <RefreshCw size={13} aria-hidden="true" />
+              <RefreshCw size={13} strokeWidth={1.5} aria-hidden="true" />
             </button>
           )}
         </div>
@@ -376,7 +376,7 @@ export const SqliteViewer: React.FC<SqliteViewerProps> = ({
                       tableFilterInputRef.current?.focus();
                     }}
                   >
-                    <X size={12} aria-hidden="true" />
+                    <X size={12} strokeWidth={1.5} aria-hidden="true" />
                   </button>
                 )}
               </div>
@@ -387,7 +387,7 @@ export const SqliteViewer: React.FC<SqliteViewerProps> = ({
                 aria-label={t.storageSearchTip}
                 onClick={() => onApplyTableFilter(tableFilter)}
               >
-                <Search size={12} aria-hidden="true" />
+                <Search size={12} strokeWidth={1.5} aria-hidden="true" />
               </button>
             </div>
 
@@ -399,7 +399,7 @@ export const SqliteViewer: React.FC<SqliteViewerProps> = ({
                     className="ij-btn"
                     onClick={() => onExportResult(tableResult, "csv")}
                   >
-                    <Download size={12} aria-hidden="true" />
+                    <Download size={12} strokeWidth={1.5} aria-hidden="true" />
                     <span>{t.storageExportCsv}</span>
                   </button>
                   <button
@@ -407,7 +407,7 @@ export const SqliteViewer: React.FC<SqliteViewerProps> = ({
                     className="ij-btn"
                     onClick={() => onExportResult(tableResult, "json")}
                   >
-                    <Download size={12} aria-hidden="true" />
+                    <Download size={12} strokeWidth={1.5} aria-hidden="true" />
                     <span>{t.storageExportJson}</span>
                   </button>
                 </>
@@ -431,7 +431,7 @@ export const SqliteViewer: React.FC<SqliteViewerProps> = ({
                 disabled={pageOffset <= 0}
                 onClick={onPrevPage}
               >
-                <ChevronLeft size={14} aria-hidden="true" />
+                <ChevronLeft size={14} strokeWidth={1.5} aria-hidden="true" />
               </button>
               <span style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
                 {currentPageNum} / {totalPagesCount}
@@ -444,7 +444,7 @@ export const SqliteViewer: React.FC<SqliteViewerProps> = ({
                 disabled={!tableResult || pageOffset + pageSize >= tableResult.totalRows}
                 onClick={onNextPage}
               >
-                <ChevronRight size={14} aria-hidden="true" />
+                <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -454,7 +454,7 @@ export const SqliteViewer: React.FC<SqliteViewerProps> = ({
             <div className="storage-empty" role="alert" style={{ gap: 10 }}>
               <span style={{ color: "var(--marker-error)" }}>{tableError}</span>
               <button type="button" className="ij-btn" onClick={onRetryTable}>
-                <RefreshCw size={12} aria-hidden="true" />
+                <RefreshCw size={12} strokeWidth={1.5} aria-hidden="true" />
                 <span>{t.storageRetryBtn}</span>
               </button>
             </div>
@@ -517,7 +517,7 @@ export const SqliteViewer: React.FC<SqliteViewerProps> = ({
                   disabled={isRunningSql || !sqlText.trim()}
                   onClick={onRunSql}
                 >
-                  <Play size={12} aria-hidden="true" />
+                  <Play size={12} strokeWidth={1.6} aria-hidden="true" />
                   <span>{isRunningSql ? t.storageLoading : t.storageRunSqlBtn}</span>
                 </button>
               </div>

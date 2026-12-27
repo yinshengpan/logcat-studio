@@ -16,7 +16,7 @@
   var I18N = {
     zh: {
       "meta.title": "Logcat Studio | 更轻，更快，更顺手的 Android Logcat",
-      "meta.desc": "基于 Tauri v2 与 Rust 的跨平台 Android Logcat 桌面分析工具：1:1 Android Studio 查询语法、零配置内置 ADB、纯 Rust Mars Xlog 解密、Retrace 堆栈还原与应用存储检查器。",
+      "meta.desc": "基于 Tauri v2 与 Rust 的跨平台 Android 桌面调试套件：1:1 Android Studio Logcat 查询语法、纯 Rust HTTP/HTTPS 抓包、APK 检查器（16 KB 对齐 / 反编译）、Mars Xlog 解密、Retrace 与应用存储检查器。",
       "nav.skip": "跳转到主要内容",
       "nav.preview": "预览",
       "nav.specs": "架构",
@@ -24,7 +24,10 @@
       "nav.themes": "主题",
       "nav.download": "下载",
       "hero.title": "更轻，更快，更顺手的 Logcat",
-      "hero.subtitle": "IntelliJ New UI 体验、1:1 Android Studio 查询语法、内置 ADB 与纯 Rust Mars Xlog 解密。",
+      "hero.subtitle": "1:1 Android Studio 查询语法、纯 Rust HTTP/HTTPS 抓包、APK 检查器（16 KB / 反编译）、Mars Xlog 解密与内置 ADB。",
+      "hero.badgePlatforms": "macOS · Windows · Linux",
+      "hero.badgeStack": "Tauri v2 + Rust",
+      "hero.badgePrivacy": "100% 本机离线 · MIT 开源",
       "hero.downloadDefault": "下载最新版",
       "hero.downloadMac": "下载 macOS 版",
       "hero.downloadMacArm": "下载 macOS (Apple Silicon)",
@@ -61,14 +64,19 @@
       "preview.xlogSummaryMsg": "Recovered 248 blocks (zstd)",
       "preview.sqliteSnapshot": "只读快照 · 含 -wal",
       "preview.sqliteHint": "自动重放 -wal 至临时快照，绝不修改原始数据库文件。",
+      "preview.proxyMode": "USB 反向代理",
+      "preview.proxyJumpLogcat": "关联 Logcat (±2s)",
+      "preview.proxyHint": "停止抓包或退出应用自动还原设备代理，防止手机断网。",
       "preview.caption": "上方为模拟日志数据，支持实时筛选、点击 {JSON} 展开与切换 Retrace；点击「实机截图」查看真实桌面端界面。",
       "specs.kicker": "架构",
       "specs.title": "克制，且可靠",
       "specs.subtitle": "不虚构跑分数据，每一项参数均来自 Logcat Studio 实际实现的默认配置与边界。",
       "specs.bufferDesc": "每台设备默认环形字节缓冲，可在设置中调整为 1 至 256 MB；配合 Rust VecDeque 增量过滤与虚拟滚动。",
+      "specs.proxyDesc": "基于 hyper + tokio-rustls 的零运行时 HTTP / HTTPS / WS / SSE 抓包；USB adb reverse 自动还原代理，支持断点、Mock 与弱网限速。",
+      "specs.apkDesc": "纯 Rust 解析 APK / AAB 包体、Native .so 16 KB 对齐与 JNI 归因、ARSC 资源、Manifest 清单与 DEX 64K，按需联动 JADX 反编译。",
       "specs.retraceDesc": "流式类偏移索引与按需单类解析，最高支持 2 GiB 的 R8 / ProGuard mapping.txt 并自动感知文件外部变更。",
       "specs.xlogDesc": "纯 Rust 实现 secp256k1 ECDH（会话密钥缓存）与 16 轮 TEA 解密、zlib/zstd 解压、流式原子落盘及崩溃尾块挽救；Vault v2 AEAD 加密私钥仅保存在本机。",
-      "specs.adbDesc": "优先复用本机 Android SDK，未安装时回退随包官方精简 platform-tools，默认共享 5037 端口与 Android Studio 共存。",
+      "specs.adbDesc": "6 级路径探测优先复用本机 Android SDK，未安装时回退随包官方精简 platform-tools，默认共享 5037 端口与 Android Studio 共存。",
       "features.kicker": "能力",
       "features.title": "好用，藏在细节里",
       "features.subtitle": "从语法高亮筛选、堆栈还原到设备沙盒与存储检查，围绕高频排障打磨的每一处交互。",
@@ -78,8 +86,12 @@
       "features.f2Desc": "覆盖 Java Crash、tombstone / Scudo / ART Abort 与重复 ANR 归并；右键或抽屉内一键还原，点击蓝色栈帧跳转外部编辑器。",
       "features.f3Title": "智能 {JSON} 预览与 +Δt 耗时差",
       "features.f3Desc": "自动拼装 ChunkedDebugTree 分片 JSON，标签固定行首且不污染复制；右键任意行设为基准查看相对耗时差。",
+      "features.fProxyTitle": "纯 Rust 网络抓包与主动调试",
+      "features.fProxyDesc": "零外部运行时捕获 HTTP / HTTPS / WS / SSE；一键安装用户 CA 或 Root 系统 CA，支持 Map Local / Remote、编辑重放、请求响应断点、弱网限速丢包与关联 Logcat (±2s)。",
+      "features.fApkTitle": "APK 检查器、16 KB 对齐与反编译",
+      "features.fApkDesc": "可视化体积占比与双 APK 对比，检测 Native .so 16 KB 对齐并归因来源依赖；内置 ARSC 资源与精简 Manifest 浏览器、四态 R8 mapping 诊断及按需 JADX 导出。",
       "features.f4Title": "设备文件浏览器与 ADB 工具箱",
-      "features.f4Desc": "虚拟滚动 TreeTable、Cmd/Ctrl+L 路径直跳、F2 行内重命名与多用户 run-as 沙盒浏览，右键直开 .log / .xlog；内置应用管理、DeepLink、端口转发、Bugreport .zip 与免 APK 双向剪贴板同步。",
+      "features.f4Desc": "虚拟滚动 TreeTable、Cmd/Ctrl+L 路径直跳、F2 行内重命名与多用户 run-as 沙盒浏览，右键直开 .log / .xlog；内置应用管理、设备调试、HTTP 代理同步、DeepLink、Bugreport .zip 与免 APK 双向剪贴板同步。",
       "features.f5Title": "应用存储检查器与 Xlog 解密",
       "features.f5Desc": "支持拖入本地文件检视（WAL 只读快照不改原库）；12 秒超时只读 SQL、Preferences XML 与 DataStore 强停三方合并写回，以及 Xlog 流式解密与崩溃尾块挽救。",
       "features.f6Title": "递归分屏、时间轴同步与双语体验",
@@ -117,6 +129,7 @@
       "download.allReleasesPrefix": "需要历史版本或校验和？",
       "download.allReleasesLink": "查看全部 GitHub Releases",
       "download.checksumsLink": "下载 SHA-256 校验和",
+      "download.recommended": "推荐",
       "faq.kicker": "常见问题",
       "faq.title": "使用前你可能会关心",
       "faq.q1": "会和 Android Studio 抢 ADB 5037 端口吗？",
@@ -127,14 +140,17 @@
       "faq.a3": "完全不会。所有日志解析、R8 Retrace、SQLite 快照读取与 Mars Xlog 解密均在本机离线完成，Vault v2 AEAD 加密的私钥也仅保存在本机。",
       "faq.q4": "非 debuggable（Release）应用在文件浏览器里能看到什么？",
       "faq.a4": "Android 系统安全策略限制 run-as 仅适用于 debuggable 应用或已 root 设备；对于 Release 包，仍可正常浏览 /sdcard 等公共目录、拉取共享日志文件并使用 Logcat、ADB 工具箱与本地拖入检视功能。",
+      "faq.q5": "HTTPS 抓包证书安全吗？停止抓包会导致手机断网吗？",
+      "faq.a5": "Root CA 证书仅在你的本机独立生成且永不上传；停止抓包、关闭窗口或退出应用时，Logcat Studio 会自动清理设备上的 http_proxy 与 adb reverse 映射，避免测试机断网。",
       "common.copy": "复制",
       "common.copied": "已复制",
       "common.tryIt": "试一试",
+      "common.previewTab": "预览交互",
       "common.close": "关闭",
     },
     en: {
       "meta.title": "Logcat Studio | Lighter, faster, sharper Android Logcat",
-      "meta.desc": "Cross-platform desktop Android Logcat viewer and Mars Xlog analyzer built with Tauri v2 and Rust. 1:1 Android Studio query syntax, bundled ADB, Retrace, and App Storage Inspector.",
+      "meta.desc": "Cross-platform desktop Android debugging suite built with Tauri v2 and Rust. 1:1 Android Studio Logcat query syntax, pure-Rust HTTP/HTTPS proxy, APK Inspector (16 KB ELF / JADX), Mars Xlog decryption, Retrace, and App Storage Inspector.",
       "nav.skip": "Skip to main content",
       "nav.preview": "Preview",
       "nav.specs": "Architecture",
@@ -142,7 +158,10 @@
       "nav.themes": "Themes",
       "nav.download": "Download",
       "hero.title": "Lighter, faster, sharper Logcat",
-      "hero.subtitle": "IntelliJ New UI feel, 1:1 Android Studio query syntax, bundled ADB, and native Rust Mars Xlog decryption.",
+      "hero.subtitle": "1:1 Android Studio query syntax, pure-Rust HTTP/HTTPS proxy, APK Inspector (16 KB / JADX), Mars Xlog decryption, and bundled ADB.",
+      "hero.badgePlatforms": "macOS · Windows · Linux",
+      "hero.badgeStack": "Tauri v2 + Rust",
+      "hero.badgePrivacy": "100% Local · MIT Open Source",
       "hero.downloadDefault": "Download Latest",
       "hero.downloadMac": "Download for macOS",
       "hero.downloadMacArm": "Download for macOS (Apple Silicon)",
@@ -179,14 +198,19 @@
       "preview.xlogSummaryMsg": "Recovered 248 blocks (zstd)",
       "preview.sqliteSnapshot": "Read-only snapshot · +WAL",
       "preview.sqliteHint": "Replays sibling -wal in a temporary snapshot without modifying the original file.",
+      "preview.proxyMode": "USB reverse",
+      "preview.proxyJumpLogcat": "View in Logcat (±2s)",
+      "preview.proxyHint": "Auto-restores device proxy on stop or exit so your phone never loses connectivity.",
       "preview.caption": "Simulated log data above. Try live filtering, expanding {JSON}, or toggling Retrace. Switch to Real Screenshot to inspect the desktop app.",
       "specs.kicker": "Architecture",
       "specs.title": "Honest specs, built to last",
       "specs.subtitle": "No synthetic benchmarks. Every figure comes directly from Logcat Studio's real defaults and limits.",
       "specs.bufferDesc": "Default ring byte buffer per device, adjustable from 1 to 256 MB, paired with Rust VecDeque incremental filtering and virtual scroll.",
+      "specs.proxyDesc": "Zero-runtime HTTP / HTTPS / WS / SSE capture via hyper + tokio-rustls, USB adb reverse auto-restore, Mock, breakpoints, and weak-network throttling.",
+      "specs.apkDesc": "Pure-Rust APK / AAB analyzer for Native .so 16 KB ELF alignment, JNI attribution, ARSC resources, Manifest lists, DEX 64K, and JADX decompile.",
       "specs.retraceDesc": "Streaming class-offset indexing and on-demand per-class parsing for R8 / ProGuard mapping.txt files up to 2 GiB with stale-file detection.",
       "specs.xlogDesc": "Pure-Rust secp256k1 ECDH (session-key cached) + 16-round TEA decryption, zlib/zstd decompression, streaming atomic output, and truncated crash-tail recovery. Vault v2 AEAD keys stay local.",
-      "specs.adbDesc": "Reuses your local Android SDK first and falls back to bundled official platform-tools on port 5037 so it coexists with Android Studio.",
+      "specs.adbDesc": "6-level discovery reuses your local Android SDK first and falls back to bundled official platform-tools on port 5037 so it coexists with Android Studio.",
       "features.kicker": "Features",
       "features.title": "Thoughtful in every detail",
       "features.subtitle": "From semantic query filtering and Retrace to sandbox browsing and storage inspection, every action stays close at hand.",
@@ -196,8 +220,12 @@
       "features.f2Desc": "Merges Java Crash, tombstone / Scudo / ART aborts, and duplicate ANRs. Restore frames inline and click blue links to jump to your editor.",
       "features.f3Title": "Smart {JSON} preview & +Δt column",
       "features.f3Desc": "Reassembles multi-part ChunkedDebugTree payloads with pinned row-start badges that stay out of copy selection, plus baseline delta timing.",
+      "features.fProxyTitle": "Pure-Rust Network Proxy & Active Debug",
+      "features.fProxyDesc": "Zero-runtime HTTP / HTTPS / WS / SSE capture with 1-click User CA or Root System CA overlay, Map Local / Remote, Edit & Replay, breakpoints, throttling, and View in Logcat (±2s).",
+      "features.fApkTitle": "APK Inspector, 16 KB Check & Decompile",
+      "features.fApkDesc": "Size breakdown and dual-APK diff, Native .so 16 KB alignment checks with source attribution, ARSC and Manifest browsers, 4-state R8 mapping diagnosis, and on-demand JADX export.",
       "features.f4Title": "Device Explorer & ADB Tools",
-      "features.f4Desc": "Virtualized TreeTable, Cmd/Ctrl+L path jump, F2 inline rename, multi-user run-as sandbox browsing with 1-click .log / .xlog open, app manager, DeepLinks, reverse ports, Bugreport .zip, and APK-free clipboard sync.",
+      "features.f4Desc": "Virtualized TreeTable, Cmd/Ctrl+L path jump, F2 inline rename, multi-user run-as sandbox browsing with 1-click .log / .xlog open, app manager, Device Debug, HTTP Proxy sync, DeepLinks, Bugreport .zip, and APK-free clipboard sync.",
       "features.f5Title": "App Storage Inspector & Xlog",
       "features.f5Desc": "Drag local files in (WAL-safe read-only without mutating originals). 12s-guarded read-only SQL, force-stop 3-way-merge XML/DataStore edits, streaming Xlog decryption, and crash-tail recovery.",
       "features.f6Title": "Split panes, timeline sync & bilingual UI",
@@ -235,6 +263,7 @@
       "download.allReleasesPrefix": "Looking for older builds or checksums?",
       "download.allReleasesLink": "Browse all GitHub Releases",
       "download.checksumsLink": "Download SHA-256 checksums",
+      "download.recommended": "Recommended",
       "faq.kicker": "FAQ",
       "faq.title": "Common questions",
       "faq.q1": "Will it conflict with Android Studio on ADB port 5037?",
@@ -245,9 +274,12 @@
       "faq.a3": "Never. Log parsing, R8 Retrace, read-only SQLite snapshots, and Mars Xlog decryption all run locally offline. Vault v2 AEAD-encrypted keys stay on your machine.",
       "faq.q4": "What works for non-debuggable (Release) apps in Explorer?",
       "faq.a4": "Android restricts run-as to debuggable apps or rooted devices. For Release builds, you can still browse public storage like /sdcard, pull shared logs, use Logcat and ADB Tools, and drag local files in to inspect.",
+      "faq.q5": "Is the HTTPS MITM CA safe, and can capture leave my phone offline?",
+      "faq.a5": "The Root CA is generated locally on your machine and never uploaded. Stopping capture, closing the window, or quitting the app automatically restores http_proxy and removes adb reverse mappings so your test device stays online.",
       "common.copy": "Copy",
       "common.copied": "Copied",
       "common.tryIt": "Try it",
+      "common.previewTab": "Preview",
       "common.close": "Close",
     },
   };
@@ -528,6 +560,18 @@
 
     var descMeta = document.querySelector('meta[name="description"]');
     if (descMeta) descMeta.setAttribute("content", t("meta.desc"));
+    var ogTitleMeta = document.querySelector('meta[property="og:title"]');
+    if (ogTitleMeta) ogTitleMeta.setAttribute("content", t("meta.title"));
+    var ogDescMeta = document.querySelector('meta[property="og:description"]');
+    if (ogDescMeta) ogDescMeta.setAttribute("content", t("meta.desc"));
+
+    var tipBox = document.getElementById("hero-download-tip");
+    var tipText = document.getElementById("hero-download-tip-text");
+    if (tipBox && !tipBox.hidden && tipText) {
+      var tipOs = state.target.os || "macos";
+      tipText.textContent =
+        tipOs === "windows" ? t("hero.tipWin") : tipOs === "linux" ? t("hero.tipLinux") : t("hero.tipMac");
+    }
 
     var nodes = document.querySelectorAll("[data-i18n]");
     for (var i = 0; i < nodes.length; i += 1) {
@@ -670,6 +714,24 @@
         if (linkEl) linkEl.setAttribute("href", releaseUrl);
         if (ctaEl) ctaEl.textContent = t("download.fallbackBtn");
         if (sizeEl) sizeEl.textContent = "";
+      }
+
+      if (rowEl) {
+        var isRecommended =
+          state.target.archCertain !== false && state.target.slot === slot && !rowEl.hidden;
+        rowEl.classList.toggle("is-recommended", isRecommended);
+        var existingRec = rowEl.querySelector(".asset-rec-badge");
+        if (isRecommended) {
+          if (!existingRec) {
+            existingRec = document.createElement("span");
+            existingRec.className = "asset-rec-badge mono";
+            var nameRow = rowEl.querySelector(".asset-name-row");
+            if (nameRow) nameRow.appendChild(existingRec);
+          }
+          existingRec.textContent = t("download.recommended");
+        } else if (existingRec && existingRec.parentNode) {
+          existingRec.parentNode.removeChild(existingRec);
+        }
       }
     }
 
@@ -1604,6 +1666,31 @@
     for (var sIdx = 0; sIdx < sqliteChips.length; sIdx += 1) {
       sqliteChips[sIdx].addEventListener("click", function () {
         applySqliteFilter(this.getAttribute("data-sqlite-filter") || "ALL");
+      });
+    }
+
+    var proxyJumpBtns = document.querySelectorAll("[data-proxy-jump]");
+    for (var pj = 0; pj < proxyJumpBtns.length; pj += 1) {
+      proxyJumpBtns[pj].addEventListener("click", function () {
+        var qExpr = this.getAttribute("data-proxy-jump") || "tag:OkHttp";
+        setSession(state.demo.device, false);
+        applyQueryValue(qExpr);
+        if (queryInput) queryInput.focus({ preventScroll: true });
+      });
+    }
+
+    var openInspBtns = document.querySelectorAll("[data-open-inspector]");
+    for (var oi = 0; oi < openInspBtns.length; oi += 1) {
+      openInspBtns[oi].addEventListener("click", function () {
+        var targetTab = this.getAttribute("data-open-inspector");
+        var interactiveTab = document.getElementById("stage-tab-interactive");
+        if (interactiveTab) interactiveTab.click();
+        var inspBtn = targetTab ? document.getElementById("insp-tab-" + targetTab) : null;
+        if (inspBtn) inspBtn.click();
+        var previewSection = document.getElementById("preview");
+        if (previewSection && typeof previewSection.scrollIntoView === "function") {
+          previewSection.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
       });
     }
 

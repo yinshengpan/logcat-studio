@@ -606,14 +606,7 @@ export type AdbQuickActionKind =
   | "input_text"
   | "input_text_enter"
   | "open_dev_settings"
-  | "launch_app"
-  | "keyevent";
-
-/** `adb reverse --list` 解析后的单条端口映射规则 */
-export interface AdbReverseRule {
-  remote: string;
-  local: string;
-}
+  | "launch_app";
 
 /** ADB 工具箱 - 独立窗口侧边栏分区标识 */
 export type AdbToolsTabId = "apps" | "device" | "proxy" | "actions" | "bugreport";

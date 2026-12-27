@@ -13,9 +13,9 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
-  Edit3,
   FlaskConical,
   Loader2,
+  Pencil,
   Repeat2,
   ScrollText,
   Search,
@@ -67,9 +67,9 @@ const CollapsibleKvSection: React.FC<{
         onClick={onToggle}
       >
         {open ? (
-          <ChevronDown size={13} aria-hidden="true" />
+          <ChevronDown size={13} strokeWidth={1.5} aria-hidden="true" />
         ) : (
-          <ChevronRight size={13} aria-hidden="true" />
+          <ChevronRight size={13} strokeWidth={1.5} aria-hidden="true" />
         )}
         <span className="proxy-subhead-label">{title}</span>
         <span className="tw-nav-meta mono">{count}</span>
@@ -199,7 +199,7 @@ const BodyViewer: React.FC<{
                 aria-pressed={wrap}
                 onClick={() => setWrap((v) => !v)}
               >
-                <WrapText size={11} aria-hidden="true" />
+                <WrapText size={11} strokeWidth={1.5} aria-hidden="true" />
                 <span>{t.proxyBodyWrap}</span>
               </button>
             </>
@@ -212,7 +212,7 @@ const BodyViewer: React.FC<{
               style={{ height: 20, fontSize: 10.5 }}
               onClick={() => onCopy(displayText)}
             >
-              <Copy size={10} aria-hidden="true" />
+              <Copy size={10} strokeWidth={1.5} aria-hidden="true" />
               <span>{t.copyContent}</span>
             </button>
           )}
@@ -221,7 +221,7 @@ const BodyViewer: React.FC<{
 
       {body.kind !== "image" && displayText.length > 0 && (
         <div className="proxy-body-search">
-          <Search size={11} className="proxy-search-icon" aria-hidden="true" />
+          <Search size={11} strokeWidth={1.5} className="proxy-search-icon" aria-hidden="true" />
           <input
             type="text"
             className="ij-input mono proxy-body-search-input"
@@ -250,7 +250,7 @@ const BodyViewer: React.FC<{
                 aria-label={t.prevMatch}
                 onClick={() => jumpHit(-1)}
               >
-                <ChevronUp size={12} aria-hidden="true" />
+                <ChevronUp size={12} strokeWidth={1.5} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -259,7 +259,7 @@ const BodyViewer: React.FC<{
                 aria-label={t.nextMatch}
                 onClick={() => jumpHit(1)}
               >
-                <ChevronDown size={12} aria-hidden="true" />
+                <ChevronDown size={12} strokeWidth={1.5} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -267,7 +267,7 @@ const BodyViewer: React.FC<{
                 aria-label={t.close}
                 onClick={() => setSearchText("")}
               >
-                <X size={11} aria-hidden="true" />
+                <X size={11} strokeWidth={1.5} aria-hidden="true" />
               </button>
             </>
           )}
@@ -276,7 +276,7 @@ const BodyViewer: React.FC<{
 
       {body.truncated && (
         <div className="proxy-inline-note is-warn">
-          <AlertTriangle size={12} aria-hidden="true" />
+          <AlertTriangle size={12} strokeWidth={1.5} aria-hidden="true" />
           <span>
             {t.proxyBodyTruncated(formatBytes(body.decodedSize), formatBytes(body.rawSize))}
           </span>
@@ -375,7 +375,7 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
   if (loading && !detail) {
     return (
       <div className="proxy-detail-empty">
-        <Loader2 size={18} className="spin-icon" aria-hidden="true" />
+        <Loader2 size={18} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
       </div>
     );
   }
@@ -465,7 +465,7 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
             {s.url}
           </span>
           {loading && (
-            <Loader2 size={12} className="spin-icon proxy-muted" aria-hidden="true" />
+            <Loader2 size={12} strokeWidth={1.5} className="spin-icon proxy-muted" aria-hidden="true" />
           )}
           {onClose && (
             <button
@@ -475,7 +475,7 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
               aria-label={t.proxyCloseDetailTip}
               onClick={onClose}
             >
-              <X size={13} aria-hidden="true" />
+              <X size={13} strokeWidth={1.5} aria-hidden="true" />
             </button>
           )}
         </div>
@@ -487,7 +487,7 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
             style={{ height: 22, fontSize: 11 }}
             onClick={() => onCopy(s.url)}
           >
-            <Copy size={11} aria-hidden="true" />
+            <Copy size={11} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.proxyCopyUrlBtn}</span>
           </button>
           <button
@@ -496,7 +496,7 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
             style={{ height: 22, fontSize: 11 }}
             onClick={() => onCopy(detail.curl)}
           >
-            <Copy size={11} aria-hidden="true" />
+            <Copy size={11} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.proxyCopyCurlBtn}</span>
           </button>
 
@@ -510,7 +510,7 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
                   style={{ height: 22, fontSize: 11 }}
                   onClick={() => onRepeat(detail)}
                 >
-                  <Repeat2 size={11} aria-hidden="true" />
+                  <Repeat2 size={11} strokeWidth={1.5} aria-hidden="true" />
                   <span>{t.proxyRepeatBtn}</span>
                 </button>
               )}
@@ -521,7 +521,7 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
                   style={{ height: 22, fontSize: 11 }}
                   onClick={() => onEditReplay(detail)}
                 >
-                  <Edit3 size={11} aria-hidden="true" />
+                  <Pencil size={11} strokeWidth={1.5} aria-hidden="true" />
                   <span>{t.proxyEditReplayBtn}</span>
                 </button>
               )}
@@ -532,7 +532,7 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
                   style={{ height: 22, fontSize: 11 }}
                   onClick={() => onMockLocal(detail)}
                 >
-                  <FlaskConical size={11} aria-hidden="true" />
+                  <FlaskConical size={11} strokeWidth={1.5} aria-hidden="true" />
                   <span>{t.proxyMockLocalBtn}</span>
                 </button>
               )}
@@ -547,7 +547,7 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
             disabled={!attachedSerial}
             onClick={() => onJumpToLogcat(detail)}
           >
-            <ScrollText size={11} aria-hidden="true" />
+            <ScrollText size={11} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.proxyJumpLogcatBtn}</span>
           </button>
           {s.tlsHandshakeFailed && (
@@ -557,7 +557,7 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
               style={{ height: 22, fontSize: 11 }}
               onClick={() => onAddPassthrough(s.host)}
             >
-              <ShieldOff size={11} aria-hidden="true" />
+              <ShieldOff size={11} strokeWidth={1.5} aria-hidden="true" />
               <span>{t.proxyAddPassthroughBtn}</span>
             </button>
           )}
@@ -566,7 +566,7 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
 
       {s.tlsHandshakeFailed && (
         <div className="proxy-inline-note is-warn" style={{ margin: "6px 10px 0" }}>
-          <AlertTriangle size={13} aria-hidden="true" />
+          <AlertTriangle size={13} strokeWidth={1.5} aria-hidden="true" />
           <span>{t.proxyTlsErrorHint}</span>
         </div>
       )}
@@ -806,9 +806,9 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
                         }`}
                       >
                         {fr.direction === "send" ? (
-                          <ArrowUpRight size={11} aria-hidden="true" />
+                          <ArrowUpRight size={11} strokeWidth={1.5} aria-hidden="true" />
                         ) : (
-                          <ArrowDownLeft size={11} aria-hidden="true" />
+                          <ArrowDownLeft size={11} strokeWidth={1.5} aria-hidden="true" />
                         )}
                         {fr.direction === "send" ? t.proxyWsSend : t.proxyWsRecv}
                       </span>

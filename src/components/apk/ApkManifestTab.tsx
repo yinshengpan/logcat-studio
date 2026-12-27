@@ -26,6 +26,22 @@ type QueryKindFilter = "all" | "package" | "intent" | "provider";
 type MetaScopeFilter = "all" | "application" | "component";
 type FeatureKindFilter = "all" | "feature" | "library";
 
+/** 将元数据作用域（如 `provider: androidx.startup.InitializationProvider`）拆分为短标签与简短组件名。 */
+function parseMetaScope(raw: string): { kind: string; shortTarget: string | null } {
+  const trimmed = raw.trim();
+  const sepIdx = trimmed.indexOf(":");
+  if (sepIdx <= 0) {
+    return { kind: trimmed || "application", shortTarget: null };
+  }
+  const kind = trimmed.slice(0, sepIdx).trim();
+  const target = trimmed.slice(sepIdx + 1).trim();
+  if (!target) {
+    return { kind: kind || "application", shortTarget: null };
+  }
+  const shortTarget = target.split(/[./]/).filter(Boolean).pop() || target;
+  return { kind: kind || "application", shortTarget };
+}
+
 interface FeatureOrLibRow {
   key: string;
   kindGroup: "feature" | "library";
@@ -903,6 +919,7 @@ export const ApkManifestTab: React.FC<ApkManifestTabProps> = ({
                 visibleMeta.map((item, idx) => {
                   const rowKey = `${item.scope}-${item.name}-${idx}`;
                   const copyStr = `${item.name}=${item.value}`;
+                  const scopeInfo = parseMetaScope(item.scope);
                   return (
                     <div
                       key={rowKey}
@@ -915,8 +932,16 @@ export const ApkManifestTab: React.FC<ApkManifestTabProps> = ({
                     >
                       <span className="apka-mf-idx">{idx + 1}</span>
                       <span className="apka-mf-cell is-key">{item.name}</span>
-                      <span className="apka-mf-cell is-muted">
-                        <span className="tw-badge muted mono">{item.scope}</span>
+                      <span
+                        className="apka-mf-cell apka-mf-cell-scope is-muted"
+                        title={scopeInfo.shortTarget ? item.scope : undefined}
+                      >
+                        <span className="tw-badge muted mono apka-mf-scope-badge">
+                          {scopeInfo.kind}
+                        </span>
+                        {scopeInfo.shortTarget && (
+                          <span className="apka-mf-scope-target">{scopeInfo.shortTarget}</span>
+                        )}
                       </span>
                       <span className="apka-mf-cell">{item.value || "—"}</span>
                       <button

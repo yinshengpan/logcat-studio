@@ -3,7 +3,7 @@
  * 展示挂起中的请求/响应断点队列，支持实时修改 Method/URL/Status/Headers/Body 后应用继续、原样放行或中止返回 502。
  */
 import React, { useEffect, useRef, useState } from "react";
-import { AlertTriangle, FastForward, Play, Sparkles, X, XOctagon } from "lucide-react";
+import { AlertTriangle, FastForward, OctagonPause, Play, Sparkles, X, XOctagon } from "lucide-react";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import type { I18nMessages } from "../../i18n";
 import type {
@@ -108,6 +108,7 @@ export const ProxyBreakpointModal: React.FC<ProxyBreakpointModalProps> = ({
       >
         <div className="modal-header">
           <div id="proxy-bp-modal-title" className="proxy-modal-title">
+            <OctagonPause size={15} strokeWidth={1.6} aria-hidden="true" />
             <span>{t.proxyBpModalTitle}</span>
             <span className={`tw-badge mono ${isReq ? "accent" : "warn"}`}>
               {isReq ? t.proxyBpPhaseReq : t.proxyBpPhaseRes}
@@ -119,7 +120,7 @@ export const ProxyBreakpointModal: React.FC<ProxyBreakpointModalProps> = ({
             aria-label={t.close}
             onClick={onClose}
           >
-            <X size={14} aria-hidden="true" />
+            <X size={14} strokeWidth={1.6} aria-hidden="true" />
           </button>
         </div>
 
@@ -183,7 +184,7 @@ export const ProxyBreakpointModal: React.FC<ProxyBreakpointModalProps> = ({
 
           {activeHit.bodyTruncated && (
             <div className="proxy-inline-note is-warn">
-              <AlertTriangle size={12} aria-hidden="true" />
+              <AlertTriangle size={12} strokeWidth={1.5} aria-hidden="true" />
               <span>{t.proxyBpTruncatedHint}</span>
             </div>
           )}
@@ -210,12 +211,12 @@ export const ProxyBreakpointModal: React.FC<ProxyBreakpointModalProps> = ({
                   if (parsed.isValidJson) setBodyText(parsed.pretty);
                 }}
               >
-                <Sparkles size={10} aria-hidden="true" />
+                <Sparkles size={10} strokeWidth={1.5} aria-hidden="true" />
                 <span>{t.proxyFormatJsonBtn}</span>
               </button>
             </div>
             <textarea
-              className="ij-input mono proxy-textarea"
+              className="ij-input mono proxy-textarea is-body"
               rows={8}
               value={bodyText}
               onChange={(e) => setBodyText(e.target.value)}
@@ -231,7 +232,7 @@ export const ProxyBreakpointModal: React.FC<ProxyBreakpointModalProps> = ({
             disabled={busy}
             onClick={() => void submit("abort")}
           >
-            <XOctagon size={12} aria-hidden="true" />
+            <XOctagon size={12} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.proxyBpAbortBtn}</span>
           </button>
           <button
@@ -240,7 +241,7 @@ export const ProxyBreakpointModal: React.FC<ProxyBreakpointModalProps> = ({
             disabled={busy}
             onClick={() => void submit("passthrough")}
           >
-            <FastForward size={12} aria-hidden="true" />
+            <FastForward size={12} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.proxyBpPassthroughBtn}</span>
           </button>
           <button
@@ -249,7 +250,7 @@ export const ProxyBreakpointModal: React.FC<ProxyBreakpointModalProps> = ({
             disabled={busy || !canContinue}
             onClick={() => void submit("continue")}
           >
-            <Play size={12} aria-hidden="true" />
+            <Play size={12} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.proxyBpContinueBtn}</span>
           </button>
         </div>

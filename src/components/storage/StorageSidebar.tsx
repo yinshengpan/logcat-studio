@@ -3,7 +3,15 @@
  * 展示直接打开文件列表（含 WAL 徽章与移除按钮）以及设备应用沙盒扫描出的 SQLite / SharedPreferences / DataStore 文件树。
  */
 import React from "react";
-import { ChevronDown, Database, FileCode2, FileJson, Table2, X } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Database,
+  FileCode2,
+  FileJson,
+  Table2,
+  X,
+} from "lucide-react";
 import type { I18nMessages } from "../../i18n";
 import type {
   AppStorageCatalog,
@@ -61,7 +69,7 @@ export const StorageSidebar: React.FC<StorageSidebarProps> = React.memo(
           className={`storage-tree-item table-row ${activeTable === tb.name ? "active" : ""}`}
           onClick={() => onSelectTable(tb.name)}
         >
-          <Table2 size={12} aria-hidden="true" />
+          <Table2 size={12} strokeWidth={1.5} aria-hidden="true" />
           <span className="storage-tree-name mono">{tb.name}</span>
           <span className="storage-tree-meta">{tb.rowCount}</span>
         </button>
@@ -93,13 +101,18 @@ export const StorageSidebar: React.FC<StorageSidebarProps> = React.memo(
                       onClick={() => onSelectDirectFile(item)}
                     >
                       {item.kind === "sqlite" ? (
-                        isActive ? (
-                          <ChevronDown size={12} aria-hidden="true" />
-                        ) : (
-                          <Database size={13} aria-hidden="true" />
-                        )
+                        <>
+                          {isActive ? (
+                            <ChevronDown size={12} strokeWidth={1.6} aria-hidden="true" />
+                          ) : (
+                            <ChevronRight size={12} strokeWidth={1.6} aria-hidden="true" />
+                          )}
+                          <Database size={13} strokeWidth={1.5} aria-hidden="true" />
+                        </>
+                      ) : item.kind === "datastore" ? (
+                        <FileJson size={13} strokeWidth={1.5} aria-hidden="true" />
                       ) : (
-                        <FileCode2 size={13} aria-hidden="true" />
+                        <FileCode2 size={13} strokeWidth={1.5} aria-hidden="true" />
                       )}
                       <span className="storage-tree-name mono">{item.name}</span>
                       {item.kind === "sqlite" && isActive && snapshot?.hasWal && (
@@ -119,7 +132,7 @@ export const StorageSidebar: React.FC<StorageSidebarProps> = React.memo(
                       disabled={isSavingKv}
                       onClick={() => onRemoveDirectFile(item, isActive)}
                     >
-                      <X size={11} aria-hidden="true" />
+                      <X size={11} strokeWidth={1.5} aria-hidden="true" />
                     </button>
                   </div>
                   {item.kind === "sqlite" &&
@@ -165,7 +178,12 @@ export const StorageSidebar: React.FC<StorageSidebarProps> = React.memo(
                       title={db.remotePath}
                       onClick={() => onSelectCatalogDatabase(db.remotePath, catalog.packageName)}
                     >
-                      {isOpen ? <ChevronDown size={12} /> : <Database size={13} />}
+                      {isOpen ? (
+                        <ChevronDown size={12} strokeWidth={1.6} aria-hidden="true" />
+                      ) : (
+                        <ChevronRight size={12} strokeWidth={1.6} aria-hidden="true" />
+                      )}
+                      <Database size={13} strokeWidth={1.5} aria-hidden="true" />
                       <span className="storage-tree-name mono">{db.name}</span>
                       {db.hasWal && (
                         <span
@@ -206,7 +224,7 @@ export const StorageSidebar: React.FC<StorageSidebarProps> = React.memo(
                       onSelectCatalogKv(pref.remotePath, catalog.packageName, "shared_prefs")
                     }
                   >
-                    <FileCode2 size={13} aria-hidden="true" />
+                    <FileCode2 size={13} strokeWidth={1.5} aria-hidden="true" />
                     <span className="storage-tree-name mono">{pref.name}</span>
                     <span className="storage-tree-meta">{formatBytes(pref.size)}</span>
                   </button>
@@ -237,7 +255,7 @@ export const StorageSidebar: React.FC<StorageSidebarProps> = React.memo(
                       onSelectCatalogKv(ds.remotePath, catalog.packageName, "datastore")
                     }
                   >
-                    <FileJson size={13} aria-hidden="true" />
+                    <FileJson size={13} strokeWidth={1.5} aria-hidden="true" />
                     <span className="storage-tree-name mono">{ds.name}</span>
                     <span className="storage-tree-meta">{formatBytes(ds.size)}</span>
                   </button>

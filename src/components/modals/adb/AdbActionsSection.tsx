@@ -4,25 +4,16 @@
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ArrowLeftRight,
+  Compass,
   Copy,
   ExternalLink,
   Filter,
-  Plus,
   RefreshCw,
   Send,
-  TerminalSquare,
-  Trash2,
   X,
 } from "lucide-react";
-import {
-  adbAddReverse,
-  adbGetTopActivity,
-  adbListReverse,
-  adbQuickAction,
-  adbRemoveReverse,
-} from "../../../api/tauri";
-import type { AdbReverseRule, AdbTopActivity } from "../../../types";
+import { adbGetTopActivity, adbQuickAction } from "../../../api/tauri";
+import type { AdbTopActivity } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 import { copyText } from "../../../utils/clipboard";
 import { STORAGE_KEYS } from "../../../utils/storageKeys";
@@ -56,7 +47,7 @@ function saveRecentDeeplinks(items: string[]) {
 export interface AdbActionsSectionProps {
   t: I18nMessages;
   serial: string;
-  /** 当前是否处于可见激活 Tab（切入时自动刷新顶层 Activity，首次切入加载 reverse 规则） */
+  /** 当前是否处于可见激活 Tab（切入时自动刷新顶层 Activity） */
   isActive?: boolean;
   onFeedback: (msg: string, isError?: boolean) => void;
   onFilterPackage: (pkg: string) => void;
@@ -76,10 +67,6 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
   const [recentUris, setRecentUris] = useState<string[]>(() => loadRecentDeeplinks());
   const [textInput, setTextInput] = useState("");
   const [pressEnterAfterSend, setPressEnterAfterSend] = useState(false);
-  const [reverseRules, setReverseRules] = useState<AdbReverseRule[]>([]);
-  const [reverseRemotePort, setReverseRemotePort] = useState("8081");
-  const [reverseLocalPort, setReverseLocalPort] = useState("8081");
-  const [isLoadingReverse, setIsLoadingReverse] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const mountedRef = useRef(true);
   const serialRef = useRef(serial);
@@ -87,8 +74,6 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
   // 每次切换设备递增代次，防范 A -> B -> A 切回时旧请求回写或提前复位 isBusy
   const serialEpochRef = useRef(0);
   const inspectSeqRef = useRef(0);
-  const reverseSeqRef = useRef(0);
-  const loadedReverseSerialRef = useRef("");
 
   useEffect(() => {
     mountedRef.current = true;
@@ -96,7 +81,6 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
       mountedRef.current = false;
       serialEpochRef.current += 1;
       inspectSeqRef.current += 1;
-      reverseSeqRef.current += 1;
     };
   }, []);
 
@@ -153,142 +137,20 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
     }
   }, [serial, onFeedback]);
 
-  const loadReverseRules = useCallback(async () => {
-    if (!serial) return;
-    const activeSerial = serial;
-    const epoch = serialEpochRef.current;
-    const seq = reverseSeqRef.current + 1;
-    reverseSeqRef.current = seq;
-    setIsLoadingReverse(true);
-    try {
-      const list = await adbListReverse(activeSerial);
-      if (
-        !mountedRef.current ||
-        serialEpochRef.current !== epoch ||
-        serialRef.current !== activeSerial ||
-        reverseSeqRef.current !== seq
-      ) {
-        return;
-      }
-      setReverseRules(list);
-      loadedReverseSerialRef.current = activeSerial;
-    } catch (e) {
-      if (
-        !mountedRef.current ||
-        serialEpochRef.current !== epoch ||
-        serialRef.current !== activeSerial ||
-        reverseSeqRef.current !== seq
-      ) {
-        return;
-      }
-      onFeedback(String(e), true);
-    } finally {
-      if (
-        mountedRef.current &&
-        serialEpochRef.current === epoch &&
-        serialRef.current === activeSerial &&
-        reverseSeqRef.current === seq
-      ) {
-        setIsLoadingReverse(false);
-      }
-    }
-  }, [serial, onFeedback]);
-
-  // 切换设备时递增代次并清空旧 Activity 与端口映射
+  // 切换设备时递增代次并清空旧 Activity
   useEffect(() => {
     serialEpochRef.current += 1;
     inspectSeqRef.current += 1;
-    reverseSeqRef.current += 1;
-    loadedReverseSerialRef.current = "";
     setTopActivity(null);
-    setReverseRules([]);
     setIsInspecting(false);
-    setIsLoadingReverse(false);
     setIsBusy(false);
   }, [serial]);
 
-  // 仅当本分区处于激活态时刷新顶层 Activity，并在当前设备尚未加载时按需拉取 reverse 列表
+  // 仅当本分区处于激活态时刷新顶层 Activity
   useEffect(() => {
     if (!isActive || !serial) return;
     void handleInspectTopActivity();
-    if (loadedReverseSerialRef.current !== serial) {
-      void loadReverseRules();
-    }
-  }, [isActive, serial, handleInspectTopActivity, loadReverseRules]);
-
-  const handleKeyEvent = async (key: string, label: string) => {
-    if (!serial || isBusy) return;
-    const activeSerial = serial;
-    const epoch = serialEpochRef.current;
-    setIsBusy(true);
-    try {
-      await adbQuickAction(activeSerial, "keyevent", key);
-      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
-      onFeedback(`${t.adbToolsDone}: ${label}`, false);
-    } catch (e) {
-      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
-      onFeedback(String(e), true);
-    } finally {
-      if (mountedRef.current && serialEpochRef.current === epoch) setIsBusy(false);
-    }
-  };
-
-  const handleAddReverse = async (remoteRaw: string, localRaw: string) => {
-    if (!serial || isBusy) return;
-    const remotePort = Number(remoteRaw.trim());
-    const localPort = Number(localRaw.trim());
-    if (
-      !Number.isInteger(remotePort) ||
-      !Number.isInteger(localPort) ||
-      remotePort < 1 ||
-      remotePort > 65535 ||
-      localPort < 1 ||
-      localPort > 65535
-    ) {
-      onFeedback(t.adbReverseInvalidPort, true);
-      return;
-    }
-    const activeSerial = serial;
-    const epoch = serialEpochRef.current;
-    const seq = reverseSeqRef.current + 1;
-    reverseSeqRef.current = seq;
-    setIsBusy(true);
-    try {
-      const updated = await adbAddReverse(activeSerial, remotePort, localPort);
-      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
-      if (reverseSeqRef.current === seq) {
-        setReverseRules(updated);
-      }
-      onFeedback(t.adbReverseAdded(remotePort, localPort), false);
-    } catch (e) {
-      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
-      onFeedback(String(e), true);
-    } finally {
-      if (mountedRef.current && serialEpochRef.current === epoch) setIsBusy(false);
-    }
-  };
-
-  const handleRemoveReverse = async (remote?: string) => {
-    if (!serial || isBusy) return;
-    const activeSerial = serial;
-    const epoch = serialEpochRef.current;
-    const seq = reverseSeqRef.current + 1;
-    reverseSeqRef.current = seq;
-    setIsBusy(true);
-    try {
-      const updated = await adbRemoveReverse(activeSerial, remote);
-      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
-      if (reverseSeqRef.current === seq) {
-        setReverseRules(updated);
-      }
-      onFeedback(t.adbReverseRemoved, false);
-    } catch (e) {
-      if (!mountedRef.current || serialEpochRef.current !== epoch) return;
-      onFeedback(String(e), true);
-    } finally {
-      if (mountedRef.current && serialEpochRef.current === epoch) setIsBusy(false);
-    }
-  };
+  }, [isActive, serial, handleInspectTopActivity]);
 
   const handleOpenDeeplink = async (rawUri: string) => {
     const uri = rawUri.trim();
@@ -345,7 +207,7 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
       {/* 吸顶主头部 */}
       <div className="tw-main-header">
         <div className="tw-main-title">
-          <TerminalSquare size={14} strokeWidth={1.6} aria-hidden="true" />
+          <Compass size={14} strokeWidth={1.6} aria-hidden="true" />
           <span className="tw-main-title-text">{t.adbToolsNavActions}</span>
         </div>
         <div className="tw-main-actions">
@@ -525,164 +387,6 @@ export const AdbActionsSection: React.FC<AdbActionsSectionProps> = ({
             </button>
           </div>
           <div className="settings-field-hint">{t.adbToolsInputHint}</div>
-        </div>
-
-        {/* 常用系统导航按键 */}
-        <div className="adb-tools-card">
-          <div className="adb-tools-card-title">{t.adbToolsKeysTitle}</div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            {(
-              [
-                ["back", t.adbKeyBack],
-                ["home", t.adbKeyHome],
-                ["recents", t.adbKeyRecents],
-                ["power", t.adbKeyPower],
-                ["volume_up", t.adbKeyVolUp],
-                ["volume_down", t.adbKeyVolDown],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className="ij-btn"
-                disabled={!serial || isBusy}
-                onClick={() => void handleKeyEvent(key, label)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* adb reverse 端口转发管理 */}
-        <div className="adb-tools-card">
-          <div
-            className="adb-tools-card-title"
-            style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
-          >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <ArrowLeftRight size={13} strokeWidth={1.6} aria-hidden="true" />
-              <span>{t.adbReverseTitle}</span>
-            </span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-              <button
-                type="button"
-                className="icon-btn"
-                style={{ width: 22, height: 22 }}
-                title={t.refresh}
-                aria-label={t.refresh}
-                disabled={!serial || isLoadingReverse}
-                onClick={() => void loadReverseRules()}
-              >
-                <RefreshCw
-                  size={12}
-                  strokeWidth={1.5}
-                  className={isLoadingReverse ? "spin-icon" : undefined}
-                  aria-hidden="true"
-                />
-              </button>
-              {reverseRules.length > 0 && (
-                <button
-                  type="button"
-                  className="ij-btn"
-                  style={{ height: 22, fontSize: 11, padding: "0 7px" }}
-                  disabled={!serial || isBusy}
-                  onClick={() => void handleRemoveReverse(undefined)}
-                >
-                  {t.adbReverseRemoveAll}
-                </button>
-              )}
-            </span>
-          </div>
-
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-            <input
-              type="number"
-              min={1}
-              max={65535}
-              className="ij-input mono"
-              style={{ width: 92 }}
-              placeholder={t.adbReverseDevicePort}
-              aria-label={t.adbReverseDevicePort}
-              value={reverseRemotePort}
-              onChange={(e) => setReverseRemotePort(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                  e.preventDefault();
-                  void handleAddReverse(reverseRemotePort, reverseLocalPort);
-                }
-              }}
-            />
-            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>→</span>
-            <input
-              type="number"
-              min={1}
-              max={65535}
-              className="ij-input mono"
-              style={{ width: 92 }}
-              placeholder={t.adbReverseLocalPort}
-              aria-label={t.adbReverseLocalPort}
-              value={reverseLocalPort}
-              onChange={(e) => setReverseLocalPort(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                  e.preventDefault();
-                  void handleAddReverse(reverseRemotePort, reverseLocalPort);
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="ij-btn primary"
-              disabled={!serial || isBusy}
-              onClick={() => void handleAddReverse(reverseRemotePort, reverseLocalPort)}
-            >
-              <Plus size={12} strokeWidth={1.6} aria-hidden="true" />
-              <span>{t.adbReverseAdd}</span>
-            </button>
-            <div style={{ display: "inline-flex", gap: 4, flexWrap: "wrap" }}>
-              {["8081", "8080", "3000"].map((port) => (
-                <button
-                  key={port}
-                  type="button"
-                  className="adb-quick-chip mono"
-                  disabled={!serial || isBusy}
-                  onClick={() => {
-                    setReverseRemotePort(port);
-                    setReverseLocalPort(port);
-                    void handleAddReverse(port, port);
-                  }}
-                >
-                  {port}→{port}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {reverseRules.length === 0 ? (
-            <div className="adb-tools-empty">{t.adbReverseEmpty}</div>
-          ) : (
-            <div className="adb-history-list">
-              {reverseRules.map((rule) => (
-                <div key={`${rule.remote}->${rule.local}`} className="adb-history-row">
-                  <span className="mono" style={{ fontSize: 11.5 }}>
-                    {rule.remote} → {rule.local}
-                  </span>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    style={{ width: 22, height: 22 }}
-                    title={t.adbReverseRemoveTip}
-                    aria-label={t.adbReverseRemoveTip}
-                    disabled={isBusy}
-                    onClick={() => void handleRemoveReverse(rule.remote)}
-                  >
-                    <Trash2 size={12} strokeWidth={1.5} aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
       </div>
     </main>

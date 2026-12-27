@@ -526,16 +526,6 @@ pub struct DeviceFileEntry {
     pub modified: String,
 }
 
-/// `adb reverse --list` 解析后的单条端口转发映射规则。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AdbReverseRule {
-    /// 设备端监听端点（如 `tcp:8081`）
-    pub remote: String,
-    /// 宿主机目标端点（如 `tcp:8081`）
-    pub local: String,
-}
-
 /// 设备文件只读快速预览结果（受字节上限保护）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
