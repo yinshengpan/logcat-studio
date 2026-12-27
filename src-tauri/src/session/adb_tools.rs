@@ -156,7 +156,7 @@ pub(super) fn parse_pm_list_packages(raw: &str) -> Vec<String> {
 }
 
 /// 从 `pm path <pkg>` 输出中挑选 APK 路径（Split APK 场景优先返回 `/base.apk`）。
-fn pick_base_apk_path(pm_path: &str) -> Option<String> {
+pub(super) fn pick_base_apk_path(pm_path: &str) -> Option<String> {
     let paths: Vec<String> = pm_path
         .lines()
         .filter_map(|l| l.trim().strip_prefix("package:"))

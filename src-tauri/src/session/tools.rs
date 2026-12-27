@@ -24,17 +24,36 @@ const MAX_MAPPING_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// 避免 300 MB+ 大文件触发上限或 OOM；若解析后类映射数量为 0，则返回错误以避免静默覆盖已有映射。
 #[tauri::command]
 pub async fn load_mapping_file(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     path: String,
 ) -> Result<MappingStats, String> {
-    let trimmed = path.trim().to_string();
+    use tauri::Emitter;
+    let trimmed = crate::adb::strip_windows_verbatim_prefix_str(path.trim()).to_string();
     if trimmed.is_empty() {
-        *state.log_streams.mapping.write().await = None;
+        {
+            let mut guard = state.log_streams.mapping.write().await;
+            *guard = None;
+            state
+                .log_streams
+                .mapping_rev
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        let _ = app.emit(
+            "mapping-status-changed",
+            crate::models::ApkMappingStatus {
+                loaded: false,
+                path: None,
+                classes: 0,
+                methods: 0,
+            },
+        );
         return Ok(MappingStats {
             classes: 0,
             methods: 0,
         });
     }
+    let mapping_path_str = trimmed.clone();
     let mapping = tokio::task::spawn_blocking(move || -> Result<Mapping, String> {
         index_mapping_file(std::path::Path::new(&trimmed), MAX_MAPPING_FILE_BYTES)
     })
@@ -47,7 +66,23 @@ pub async fn load_mapping_file(
         classes: mapping.class_count(),
         methods: mapping.method_count(),
     };
-    *state.log_streams.mapping.write().await = Some(Arc::new(mapping));
+    {
+        let mut guard = state.log_streams.mapping.write().await;
+        *guard = Some(Arc::new(mapping));
+        state
+            .log_streams
+            .mapping_rev
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    let _ = app.emit(
+        "mapping-status-changed",
+        crate::models::ApkMappingStatus {
+            loaded: true,
+            path: Some(mapping_path_str),
+            classes: stats.classes,
+            methods: stats.methods,
+        },
+    );
     Ok(stats)
 }
 

@@ -696,6 +696,8 @@ pub struct LogStreamService {
     pub offline_counter: Mutex<u64>,
     pub pane_caches: Mutex<HashMap<String, Arc<Mutex<PaneCache>>>>,
     pub mapping: RwLock<Option<Arc<Mapping>>>,
+    /// 单调递增的 Mapping 加载/清空代次（用于使 APK 反编译缓存感知原地覆写重加载）。
+    pub mapping_rev: std::sync::atomic::AtomicU64,
     pub shutdown_tx: watch::Sender<bool>,
 }
 
@@ -715,6 +717,7 @@ impl LogStreamService {
             offline_counter: Mutex::new(1),
             pane_caches: Mutex::new(HashMap::new()),
             mapping: RwLock::new(None),
+            mapping_rev: std::sync::atomic::AtomicU64::new(0),
             shutdown_tx,
         }
     }
@@ -964,6 +967,8 @@ mod tools;
 pub use tools::*;
 mod scrcpy;
 pub use scrcpy::*;
+mod apk_inspector;
+pub use apk_inspector::*;
 
 /// 校验允许传入 `adb logcat -b` 的缓冲区名称白名单，防止 `-` 参数注入。
 pub(super) fn is_valid_buffer_name(name: &str) -> bool {

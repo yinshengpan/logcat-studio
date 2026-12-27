@@ -47,18 +47,38 @@ struct MethodMapping {
     orig_end: Option<u32>,
 }
 
-/// 单个混淆类的映射信息，包括原始类名、R8 注释中的源文件名以及按混淆方法名分组的映射列表。
+/// 单个混淆类的映射信息，包括原始类名、R8 注释中的源文件名、方法映射以及字段映射。
 #[derive(Debug, Default, Clone)]
 struct ClassMapping {
     original: String,
     source_file: Option<String>,
     methods: HashMap<String, Vec<MethodMapping>>,
+    /// 混淆后字段名 -> 去重后的原始字段名列表（DEX 允许同类不同类型字段同名混淆，仅用于 APK 检查器反向诊断）。
+    fields: HashMap<String, Vec<String>>,
+}
+
+/// 面向 APK 检查器与 R8 诊断导出的单类成员映射视图。
+#[derive(Debug, Clone)]
+pub struct MappedClassMembers {
+    /// 原始全限定类名。
+    pub original_class: String,
+    /// 注释中的源文件名（如 `Foo.kt`）。
+    pub source_file: Option<String>,
+    /// 混淆方法名 -> 去重后的原始方法名列表（内联/合并时可能对应多个）。
+    pub methods_by_obf: HashMap<String, Vec<String>>,
+    /// 原始方法名 -> 去重后的混淆方法名列表。
+    pub methods_by_orig: HashMap<String, Vec<String>>,
+    /// 混淆字段名 -> 去重后的原始字段名列表。
+    pub fields_by_obf: HashMap<String, Vec<String>>,
+    /// 原始字段名 -> 去重后的混淆字段名列表。
+    pub fields_by_orig: HashMap<String, Vec<String>>,
 }
 
 /// 流式索引记录的单个顶层类元数据与成员区块字节范围。
 #[derive(Debug, Clone)]
 struct ClassIndexEntry {
     original: String,
+    obfuscated: String,
     source_file: Option<String>,
     body_offset: u64,
     body_len: u64,
@@ -154,6 +174,101 @@ impl Mapping {
     /// 返回映射表中解析到的方法映射条目总数。
     pub fn method_count(&self) -> usize {
         self.method_count
+    }
+
+    /// 返回流式索引后端关联的磁盘 `mapping.txt` 路径（内存后端返回 `None`）。
+    pub fn mapping_file_path(&self) -> Option<&Path> {
+        match &self.backend {
+            MappingBackend::InMemory { .. } => None,
+            MappingBackend::Indexed(idx) => Some(idx.path.as_path()),
+        }
+    }
+
+    /// 按原始全限定类名 O(1) 查询对应的混淆类名。
+    pub fn lookup_obfuscated_name(&self, original_fqcn: &str) -> Option<String> {
+        match &self.backend {
+            MappingBackend::InMemory { by_original, .. } => by_original.get(original_fqcn).cloned(),
+            MappingBackend::Indexed(indexed) => indexed
+                .by_original
+                .get(original_fqcn)
+                .map(|&idx| indexed.entries[idx].obfuscated.clone()),
+        }
+    }
+
+    /// 按混淆全限定类名 O(1) 零拷贝查询对应的原始类名引用。
+    pub fn lookup_original_name_ref(&self, obf_fqcn: &str) -> Option<&str> {
+        match &self.backend {
+            MappingBackend::InMemory { classes, .. } => {
+                classes.get(obf_fqcn).map(|c| c.original.as_str())
+            }
+            MappingBackend::Indexed(indexed) => indexed
+                .by_obf
+                .get(obf_fqcn)
+                .map(|&idx| indexed.entries[idx].original.as_str()),
+        }
+    }
+
+    /// 按混淆全限定类名 O(1) 查询对应的原始类名。
+    pub fn lookup_original_name(&self, obf_fqcn: &str) -> Option<String> {
+        self.lookup_original_name_ref(obf_fqcn).map(str::to_string)
+    }
+
+    /// 查询指定混淆类的全部方法与字段映射视图（索引后端命中 LRU 缓存或按需 `seek` 读取单个类区块）。
+    pub fn lookup_class_members(
+        &self,
+        obf_fqcn: &str,
+    ) -> Result<Option<MappedClassMembers>, String> {
+        let mut file_handle: Option<File> = None;
+        let Some(cm) = self.get_class_mapping(obf_fqcn, &mut file_handle)? else {
+            return Ok(None);
+        };
+        let mut methods_by_obf: HashMap<String, Vec<String>> = HashMap::new();
+        let mut methods_by_orig: HashMap<String, Vec<String>> = HashMap::new();
+        for (obf_name, list) in &cm.methods {
+            let mut orig_names: Vec<String> = Vec::new();
+            for m in list {
+                // 内联自其他类的方法不计入当前类自身原始方法名，避免误判目标类成员已保留
+                if m.orig_class.is_some() {
+                    continue;
+                }
+                if !orig_names.iter().any(|x| x == &m.orig_name) {
+                    orig_names.push(m.orig_name.clone());
+                }
+                let obf_list = methods_by_orig.entry(m.orig_name.clone()).or_default();
+                if !obf_list.iter().any(|x| x == obf_name) {
+                    obf_list.push(obf_name.clone());
+                }
+            }
+            if orig_names.is_empty() {
+                for m in list {
+                    let label = match &m.orig_class {
+                        Some(c) => format!("{c}.{}", m.orig_name),
+                        None => m.orig_name.clone(),
+                    };
+                    if !orig_names.iter().any(|x| x == &label) {
+                        orig_names.push(label);
+                    }
+                }
+            }
+            methods_by_obf.insert(obf_name.clone(), orig_names);
+        }
+        let mut fields_by_orig: HashMap<String, Vec<String>> = HashMap::new();
+        for (obf_f, orig_list) in &cm.fields {
+            for orig_f in orig_list {
+                let obf_list = fields_by_orig.entry(orig_f.clone()).or_default();
+                if !obf_list.iter().any(|x| x == obf_f) {
+                    obf_list.push(obf_f.clone());
+                }
+            }
+        }
+        Ok(Some(MappedClassMembers {
+            original_class: cm.original.clone(),
+            source_file: cm.source_file.clone(),
+            methods_by_obf,
+            methods_by_orig,
+            fields_by_obf: cm.fields.clone(),
+            fields_by_orig,
+        }))
     }
 
     /// 逐行还原 `text` 中的混淆堆栈与类名（失败时回退保留原文本，供同步内存单测使用）。
@@ -421,10 +536,16 @@ fn parse_class_body(original_class: &str, section_bytes: &[u8]) -> ClassMapping 
             }
             continue;
         }
-        if line.starts_with(char::is_whitespace)
-            && let Some((obf_name, mm)) = parse_method_line(line.trim())
-        {
-            cm.methods.entry(obf_name).or_default().push(mm);
+        if line.starts_with(char::is_whitespace) {
+            let trimmed = line.trim();
+            if let Some((obf_name, mm)) = parse_method_line(trimmed) {
+                cm.methods.entry(obf_name).or_default().push(mm);
+            } else if let Some((obf_field, orig_field)) = parse_field_line(trimmed) {
+                let list = cm.fields.entry(obf_field).or_default();
+                if !list.iter().any(|x| x == &orig_field) {
+                    list.push(orig_field);
+                }
+            }
         }
     }
     cm
@@ -556,6 +677,7 @@ pub fn index_mapping_file(path: &Path, max_bytes: u64) -> Result<Mapping, String
                     let idx = entries.len();
                     entries.push(ClassIndexEntry {
                         original: orig_name.clone(),
+                        obfuscated: obf_name.clone(),
                         source_file: None,
                         body_offset: next_offset,
                         body_len: 0,
@@ -649,11 +771,17 @@ pub fn parse_mapping(text: &str) -> Mapping {
             continue;
         }
         // 缩进行属于当前类的成员（字段或方法）映射
-        if let Some((_, cm)) = current.as_mut()
-            && let Some((obf_name, mm)) = parse_method_line(line.trim())
-        {
-            method_count += 1;
-            cm.methods.entry(obf_name).or_default().push(mm);
+        if let Some((_, cm)) = current.as_mut() {
+            let trimmed = line.trim();
+            if let Some((obf_name, mm)) = parse_method_line(trimmed) {
+                method_count += 1;
+                cm.methods.entry(obf_name).or_default().push(mm);
+            } else if let Some((obf_field, orig_field)) = parse_field_line(trimmed) {
+                let list = cm.fields.entry(obf_field).or_default();
+                if !list.iter().any(|x| x == &orig_field) {
+                    list.push(orig_field);
+                }
+            }
         }
     }
     flush(&mut classes, &mut by_original, current.take());
@@ -735,6 +863,27 @@ fn parse_method_line(line: &str) -> Option<(String, MethodMapping)> {
             orig_end,
         },
     ))
+}
+
+/// 解析单行字段映射 `type [cls.]name -> obfName`，返回 `(混淆后字段名, 原始字段名)`。
+fn parse_field_line(line: &str) -> Option<(String, String)> {
+    let (left, obf) = line.split_once(" -> ")?;
+    if left.contains('(') {
+        return None;
+    }
+    let obf_name = obf.trim();
+    if obf_name.is_empty() {
+        return None;
+    }
+    let (_, raw_name) = left.trim().rsplit_once(' ')?;
+    let orig_name = raw_name
+        .rsplit_once('.')
+        .map_or(raw_name, |(_, n)| n)
+        .trim();
+    if orig_name.is_empty() {
+        return None;
+    }
+    Some((obf_name.to_string(), orig_name.to_string()))
 }
 
 #[cfg(test)]
@@ -940,5 +1089,78 @@ com.example.Box -> x.b:
         // 即便堆栈带行号但未命中任何区间而回退到无行号重载，也不应展开为多层伪内联栈
         let out_amb_line = mem.retrace_checked("\tat x.b.ov(SourceFile:99)").unwrap();
         assert_eq!(out_amb_line.lines().count(), 1, "got: {out_amb_line}");
+    }
+
+    #[test]
+    fn test_reverse_lookup_and_class_members_both_backends() {
+        let mem = parse_mapping(SAMPLE);
+        assert_eq!(
+            mem.lookup_obfuscated_name("com.example.Foo").as_deref(),
+            Some("a.a")
+        );
+        assert_eq!(
+            mem.lookup_original_name("a.a").as_deref(),
+            Some("com.example.Foo")
+        );
+        assert_eq!(mem.mapping_file_path(), None);
+
+        let members = mem.lookup_class_members("a.a").unwrap().unwrap();
+        assert_eq!(members.original_class, "com.example.Foo");
+        assert_eq!(members.source_file.as_deref(), Some("Foo.kt"));
+        assert_eq!(
+            members.fields_by_obf.get("a"),
+            Some(&vec!["field".to_string()])
+        );
+        assert_eq!(
+            members.fields_by_orig.get("field"),
+            Some(&vec!["a".to_string()])
+        );
+        assert_eq!(
+            members.methods_by_orig.get("bar"),
+            Some(&vec!["b".to_string()])
+        );
+        // 内联自 Util 的 helper 方法不应混入 Foo 自身 methods_by_orig
+        assert!(!members.methods_by_orig.contains_key("helper"));
+
+        // 验证同类不同类型字段共用混淆名时不会互相覆盖
+        let overloaded = "\
+com.example.Fields -> x.f:
+    int count -> a
+    java.lang.String title -> a
+";
+        let ov_mem = parse_mapping(overloaded);
+        let ov_members = ov_mem.lookup_class_members("x.f").unwrap().unwrap();
+        assert_eq!(
+            ov_members.fields_by_obf.get("a"),
+            Some(&vec!["count".to_string(), "title".to_string()])
+        );
+        assert_eq!(
+            ov_members.fields_by_orig.get("count"),
+            Some(&vec!["a".to_string()])
+        );
+        assert_eq!(
+            ov_members.fields_by_orig.get("title"),
+            Some(&vec!["a".to_string()])
+        );
+
+        let tmp = std::env::temp_dir().join(format!(
+            "logcat_studio_retrace_rev_{}.txt",
+            std::process::id()
+        ));
+        std::fs::write(&tmp, SAMPLE.as_bytes()).unwrap();
+        let idx = index_mapping_file(&tmp, 1024 * 1024).unwrap();
+        assert_eq!(idx.mapping_file_path(), Some(tmp.as_path()));
+        assert_eq!(
+            idx.lookup_obfuscated_name("com.example.Foo").as_deref(),
+            Some("a.a")
+        );
+        assert_eq!(
+            idx.lookup_original_name("a.a").as_deref(),
+            Some("com.example.Foo")
+        );
+        let idx_members = idx.lookup_class_members("a.a").unwrap().unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(idx_members.fields_by_orig, members.fields_by_orig);
+        assert_eq!(idx_members.methods_by_orig, members.methods_by_orig);
     }
 }

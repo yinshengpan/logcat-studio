@@ -579,3 +579,297 @@ pub struct DiagnosticsInfo {
     /// 最近记录并已脱敏截断的错误摘要
     pub recent_backend_errors: Vec<String>,
 }
+
+/// 独立「APK 检查器 / 反编译」窗口启动时由主窗口投递的目标上下文载荷。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkInspectorWindowLaunch {
+    /// 目标在线设备序列号（可选，用于自动拉取应用 APK）
+    pub serial: Option<String>,
+    /// 目标应用包名（可选）
+    pub package_name: Option<String>,
+    /// 本地 `.apk` / `.aab` / `.dex` 文件路径（可选）
+    pub apk_path: Option<String>,
+    /// 待诊断的 Java/Kotlin 目标全限定类名（可选）
+    pub target_class: Option<String>,
+    /// 待诊断的目标方法或字段名（可选）
+    pub target_member: Option<String>,
+    /// 触发入口处的异常摘要文案（可选，用于在界面顶部提示上下文）
+    pub exception_summary: Option<String>,
+}
+
+/// 本机 `jadx` / `jadx-gui` 探测状态。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JadxStatus {
+    /// 是否探测到可用的 `jadx` CLI
+    pub available: bool,
+    /// 生效的 `jadx` 可执行文件路径
+    pub path: Option<String>,
+    /// 探测到的同源 `jadx-gui` 路径（若有）
+    pub gui_path: Option<String>,
+    /// `jadx --version` 返回的版本号
+    pub version: Option<String>,
+    /// 来源分类：`custom` | `system` | `none`
+    pub source: String,
+    /// 探测失败或未安装时的诊断信息
+    pub error: Option<String>,
+}
+
+/// APK 索引中的包名前缀分组统计。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkPackageGroup {
+    /// 二/三级包名前缀
+    pub prefix: String,
+    /// 该前缀下的类数量
+    pub class_count: usize,
+}
+
+/// 已打开 APK / AAB / DEX 会话的摘要信息。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkSessionSummary {
+    /// 后端会话唯一 ID
+    pub session_id: String,
+    /// 来源展示标签（文件名或包名）
+    pub source_label: String,
+    /// 本地 APK/AAB/DEX 文件路径
+    pub apk_path: String,
+    /// 是否由设备临时拉取（关闭会话/退出应用时自动删除）
+    pub is_pulled_from_device: bool,
+    /// 解析到的 `classes*.dex` 数量
+    pub dex_count: usize,
+    /// 索引类总数
+    pub class_count: usize,
+    /// 方法定义总数
+    pub method_count: usize,
+    /// 字段定义总数
+    pub field_count: usize,
+    /// 业务类数量靠前的包名前缀列表
+    pub top_packages: Vec<ApkPackageGroup>,
+    /// 设备端检测到的额外 Split APK 数量（大于 0 时仅拉取了 `base.apk`，用于提示动态分包类可能缺失）
+    pub split_apk_count: usize,
+}
+
+/// APK 类检索结果中的单条类摘要。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkClassSummary {
+    /// DEX 中真实全限定类名（如 `a.b.c` 或 `com.demo.MainActivity`）
+    pub class_name: String,
+    /// 简单类名（末段名称）
+    pub simple_name: String,
+    /// 所属包名
+    pub package_name: String,
+    /// 通过当前 `mapping.txt` 还原出的原始类名（若存在）
+    pub mapped_original: Option<String>,
+    /// 所在 DEX 文件名（如 `classes.dex`）
+    pub dex_name: String,
+    /// DEX 元数据中的源文件名
+    pub source_file: Option<String>,
+    /// 修饰符标签（如 `public final class`）
+    pub access_flags: String,
+    /// 类自身字段数量
+    pub field_count: usize,
+    /// 类自身方法数量
+    pub method_count: usize,
+}
+
+/// APK 类检索响应载荷。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkClassSearchResult {
+    /// 命中总数（可能大于 `items.len()`）
+    pub total_matched: usize,
+    /// 分页截断后的展示列表
+    pub items: Vec<ApkClassSummary>,
+}
+
+/// DEX 类字段元信息。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkFieldInfo {
+    /// DEX 中真实字段名
+    pub name: String,
+    /// 通过 `mapping.txt` 还原出的原始字段名（若有）
+    pub mapped_name: Option<String>,
+    /// 转换后的 Java 类型名称
+    pub field_type: String,
+    /// 访问修饰符文本
+    pub modifiers: String,
+    /// 是否为静态字段
+    pub is_static: bool,
+}
+
+/// DEX 类方法元信息。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkMethodInfo {
+    /// DEX 中真实方法名
+    pub name: String,
+    /// 通过 `mapping.txt` 还原出的原始方法名列表（若有）
+    pub mapped_name: Option<String>,
+    /// 转换后的返回值类型
+    pub return_type: String,
+    /// 参数类型列表
+    pub params: Vec<String>,
+    /// 访问修饰符文本
+    pub modifiers: String,
+    /// 是否为 direct 方法（构造器 / static / private）
+    pub is_direct: bool,
+    /// 是否携带字节码实现（`abstract` / `native` 方法为 `false`）
+    pub has_code: bool,
+}
+
+/// 单个类的完整 DEX 结构详情与声明存根代码。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkClassDetail {
+    /// DEX 中真实全限定类名
+    pub class_name: String,
+    /// 通过 `mapping.txt` 还原出的原始类名（若有）
+    pub mapped_original: Option<String>,
+    /// 所在 DEX 文件名
+    pub dex_name: String,
+    /// DEX 元数据记录的源文件名
+    pub source_file: Option<String>,
+    /// 类修饰符与关键字（如 `public final class`）
+    pub modifiers: String,
+    /// 父类全限定类名
+    pub superclass: Option<String>,
+    /// 实现的接口列表
+    pub interfaces: Vec<String>,
+    /// 类字段清单
+    pub fields: Vec<ApkFieldInfo>,
+    /// 类方法清单
+    pub methods: Vec<ApkMethodInfo>,
+    /// 由纯 Rust 索引直接拼装的 Java 声明存根代码（无 JADX 时即时可见）
+    pub stub_code: String,
+}
+
+/// R8/ProGuard 四态混淆/裁剪诊断结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SymbolDiagnostic {
+    /// 诊断结论：`kept` | `obfuscated` | `stripped` | `member_missing`
+    pub status: String,
+    /// 用户查询的原始类名
+    pub queried_class: String,
+    /// 用户查询的目标方法或字段名（若有）
+    pub queried_member: Option<String>,
+    /// 在 DEX 中实际命中的全限定类名
+    pub resolved_dex_class: Option<String>,
+    /// Mapping 还原出的原始类名
+    pub mapped_original_class: Option<String>,
+    /// Mapping 指向的混淆类名
+    pub mapped_obfuscated_class: Option<String>,
+    /// 命中的成员签名摘要列表
+    pub matched_members: Vec<String>,
+    /// 当前是否已加载 R8 Mapping 文件
+    pub has_mapping: bool,
+    /// 可直接复制到 `proguard-rules.pro` 的 `-keep` 规则建议
+    pub suggested_keep_rules: Vec<String>,
+    /// 类未命中时提供的相似候选类名（最多 5 条）
+    pub similar_classes: Vec<String>,
+}
+
+/// `jadx` 单类按需反编译结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkDecompileResult {
+    /// 用户请求反编译的类名
+    pub class_name: String,
+    /// 实际执行反编译的类名（内部类失败回退到外层类时会不同）
+    pub decompiled_class_name: String,
+    /// 反编译得到的 Java 源码
+    pub code: String,
+    /// 本次反编译是否应用了 `mapping.txt`
+    pub used_mapping: bool,
+    /// 是否命中后端内存缓存或工作区缓存
+    pub cached: bool,
+    /// 是否直接从整包反编译工作区磁盘秒读
+    pub from_workspace: bool,
+    /// 回退说明（如旧版 jadx 不支持 `--mappings-path` 或内部类回退外层类）
+    pub fallback_note: Option<String>,
+}
+
+/// 当前全局已加载 R8 Mapping 的摘要状态（供 APK 检查器窗口展示）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkMappingStatus {
+    /// 是否已加载映射表
+    pub loaded: bool,
+    /// 映射文件路径
+    pub path: Option<String>,
+    /// 类数量
+    pub classes: usize,
+    /// 方法映射条数
+    pub methods: usize,
+}
+
+/// 整包 `jadx` 反编译导出选项（仅输出独立文件夹，不使用 `.zip` 打包）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkFullExportOptions {
+    /// 导出模式：`full`（源码 + 资源）| `sources_only`（仅源码 `--no-res`）| `gradle`（Gradle 工程 `--export-gradle`）
+    pub mode: String,
+    /// 是否透传当前全局已加载的 `mapping.txt`（`--mappings-path`）
+    pub use_mapping: bool,
+    /// 是否开启 `jadx` 基础反混淆重命名（`--deobf`）
+    pub deobf: bool,
+}
+
+/// 整包 `jadx` 反编译导出进度与结果事件载荷（通过 `apk-export-progress` 推送）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkExportProgressEvent {
+    /// 后台导出任务 ID
+    pub job_id: String,
+    /// 关联的 APK 会话 ID
+    pub session_id: String,
+    /// 任务状态：`running` | `done` | `cancelled` | `error`
+    pub status: String,
+    /// 解析得到的反编译进度百分比（`0..=100`）
+    pub percent: Option<u8>,
+    /// 当前阶段摘要文本
+    pub stage: String,
+    /// 目标导出目录路径
+    pub output_dir: String,
+    /// 已耗时（毫秒）
+    pub elapsed_ms: u64,
+    /// 大包导出存在局部反编译错误时解析出的错误数量
+    pub error_count: Option<u32>,
+    /// 非致命回退提示（如旧版 `jadx` 不支持 `--mappings-path`）
+    pub note: Option<String>,
+    /// 失败时的错误摘要
+    pub error: Option<String>,
+}
+
+/// 后台整包反编译工作区缓存任务进度与状态载荷（通过 `apk-workspace-decompile-progress` 推送）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkWorkspaceDecompileStatus {
+    /// 后台工作区反编译任务 ID
+    pub job_id: String,
+    /// 关联的 APK 会话 ID
+    pub session_id: String,
+    /// 状态：`running` | `ready` | `cancelled` | `error`
+    pub status: String,
+    /// 解析得到的反编译进度百分比（`0..=100`）
+    pub percent: Option<u8>,
+    /// 当前阶段摘要文本
+    pub stage: String,
+    /// 已耗时（毫秒）
+    pub elapsed_ms: u64,
+    /// 构建工作区缓存时是否应用了 `mapping.txt`
+    pub used_mapping: bool,
+    /// 构建工作区缓存时的全局 Mapping 代次（用于前端判定 Mapping 是否已更新）
+    pub mapping_rev: u64,
+    /// 局部反编译错误计数
+    pub error_count: Option<u32>,
+    /// 非致命回退说明
+    pub note: Option<String>,
+    /// 失败时的错误摘要
+    pub error: Option<String>,
+}

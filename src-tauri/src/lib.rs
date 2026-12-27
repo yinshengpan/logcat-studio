@@ -2,6 +2,7 @@
 
 mod adb;
 mod apk_label;
+mod dex_index;
 mod logcat_io;
 mod models;
 mod parser;
@@ -16,31 +17,37 @@ mod update;
 mod xlog;
 mod xlog_vault;
 
-use models::{AdbToolsWindowLaunch, XlogWindowLaunch};
+use models::{AdbToolsWindowLaunch, ApkInspectorWindowLaunch, XlogWindowLaunch};
 use session::{
-    AdbService, AppState, DeviceToolsState, LogStreamService, StorageInspectorState,
-    StorageWindowLaunch, adb_add_reverse, adb_cancel_bugreport, adb_fs_delete, adb_fs_list,
-    adb_fs_mkdir, adb_fs_pull, adb_fs_push, adb_fs_read_preview, adb_fs_rename,
-    adb_get_active_bugreports, adb_get_app_labels, adb_get_device_overview, adb_get_package_info,
-    adb_get_top_activity, adb_install_apk, adb_list_packages, adb_list_reverse,
-    adb_open_app_settings, adb_pull_apk, adb_pull_device_clipboard, adb_push_device_clipboard,
-    adb_quick_action, adb_remove_reverse, adb_set_dev_toggle, adb_start_bugreport,
-    adb_uninstall_package, cleanup_bugreport_jobs_async, cleanup_bugreport_temp_dir_on_exit,
+    AdbService, ApkInspectorState, AppState, DeviceToolsState, LogStreamService,
+    StorageInspectorState, StorageWindowLaunch, adb_add_reverse, adb_cancel_bugreport,
+    adb_fs_delete, adb_fs_list, adb_fs_mkdir, adb_fs_pull, adb_fs_push, adb_fs_read_preview,
+    adb_fs_rename, adb_get_active_bugreports, adb_get_app_labels, adb_get_device_overview,
+    adb_get_package_info, adb_get_top_activity, adb_install_apk, adb_list_packages,
+    adb_list_reverse, adb_open_app_settings, adb_pull_apk, adb_pull_device_clipboard,
+    adb_push_device_clipboard, adb_quick_action, adb_remove_reverse, adb_set_dev_toggle,
+    adb_start_bugreport, adb_uninstall_package, apk_cancel_full_export,
+    apk_cancel_workspace_decompile, apk_close_session, apk_decompile_class, apk_diagnose_symbol,
+    apk_get_class_detail, apk_get_full_export_status, apk_get_mapping_status,
+    apk_get_workspace_decompile_status, apk_open_in_jadx_gui, apk_open_local, apk_pull_from_device,
+    apk_save_apk, apk_search_classes, apk_start_full_export, apk_start_workspace_decompile,
+    cleanup_apk_inspector_async, cleanup_apk_inspector_temp_dir_on_exit,
+    cleanup_bugreport_jobs_async, cleanup_bugreport_temp_dir_on_exit,
     cleanup_explorer_temp_dir_on_exit, cleanup_scrcpy_sessions_async, cleanup_screen_records_async,
     cleanup_storage_snapshots_async, cleanup_storage_temp_dir_on_exit, clear_stream_buffer,
-    collect_diagnostics_info, copy_base64_png_to_clipboard, copy_text_to_clipboard,
+    collect_diagnostics_info, copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_jadx,
     detect_project_packages, detect_scrcpy, dispose_panes, export_pane_logs, find_in_pane,
     find_index_by_timestamp, finish_screen_record, get_autocomplete_suggestions,
     get_foreground_package, get_installed_packages, get_latest_entry_id, get_pane_crashes,
     get_pane_slice, import_logcat_file, launch_scrcpy, list_connected_devices, list_mdns_devices,
     load_mapping_file, open_in_external_editor, process_debug_action, read_text_file,
     remove_offline_device, resolve_chunked_json, resolve_entry_indices, restart_device_stream,
-    retrace_text, reveal_in_file_manager, save_base64_png, set_adb_path, set_max_buffer_mb,
-    set_package_aliases, start_device_stream, start_device_watcher, start_screen_record,
-    stop_screen_record, storage_exec_sqlite_sql, storage_export_file, storage_list_app_files,
-    storage_open_sqlite, storage_query_sqlite_table, storage_read_kv_file, storage_write_kv_file,
-    switch_usb_to_wifi, sync_pane_query, take_device_screenshot, wifi_adb_connect, wifi_adb_pair,
-    write_export_text_file, write_text_file,
+    retrace_text, reveal_in_file_manager, save_base64_png, set_adb_path, set_jadx_path,
+    set_max_buffer_mb, set_package_aliases, start_device_stream, start_device_watcher,
+    start_screen_record, stop_screen_record, storage_exec_sqlite_sql, storage_export_file,
+    storage_list_app_files, storage_open_sqlite, storage_query_sqlite_table, storage_read_kv_file,
+    storage_write_kv_file, switch_usb_to_wifi, sync_pane_query, take_device_screenshot,
+    wifi_adb_connect, wifi_adb_pair, write_export_text_file, write_text_file,
 };
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
@@ -279,6 +286,7 @@ enum ToolWindowKind {
     Storage,
     AdbTools,
     Xlog,
+    ApkInspector,
 }
 
 /// 独立工具窗口静态配置描述符，供泛型 `open_tool_window_impl` 与主窗口联动关闭统一复用。
@@ -330,11 +338,24 @@ const XLOG_WINDOW_SPEC: ToolWindowSpec = ToolWindowSpec {
     create_err_label: "Xlog decrypt",
 };
 
+/// APK 检查器 / 反编译窗口描述符。
+const APK_INSPECTOR_WINDOW_SPEC: ToolWindowSpec = ToolWindowSpec {
+    kind: ToolWindowKind::ApkInspector,
+    label: "apk-inspector",
+    url: "index.html?window=apk-inspector",
+    title: "APK Inspector — Logcat Studio",
+    event_name: "apk-inspector-open-target",
+    init_size: (1160.0, 760.0),
+    min_size: (820.0, 520.0),
+    create_err_label: "APK inspector",
+};
+
 /// 所有受托管独立工具窗口的静态标签列表（用于主窗口销毁时联动关闭）。
 pub(crate) const TOOL_WINDOW_LABELS: &[&str] = &[
     STORAGE_WINDOW_SPEC.label,
     ADB_TOOLS_WINDOW_SPEC.label,
     XLOG_WINDOW_SPEC.label,
+    APK_INSPECTOR_WINDOW_SPEC.label,
 ];
 
 /// 在窗口销毁后若确认已无同名活跃窗口，则原子重置对应槽位并执行清理钩子。
@@ -503,6 +524,16 @@ where
                         let tools_st = app_c.state::<Arc<DeviceToolsState>>();
                         reset_slot_on_destroy(&app_c, label, &tools_st.xlog_window, extra_fut)
                             .await;
+                    }
+                    ToolWindowKind::ApkInspector => {
+                        let apk_st = app_c.state::<Arc<ApkInspectorState>>();
+                        reset_slot_on_destroy(
+                            &app_c,
+                            label,
+                            &apk_st.apk_inspector_window,
+                            extra_fut,
+                        )
+                        .await;
                     }
                 }
             });
@@ -691,6 +722,44 @@ async fn open_xlog_window(
     open_xlog_window_impl(app, launch).await
 }
 
+/// 关闭独立「APK 检查器」窗口（仅允许关闭 `apk-inspector` 标签窗口）。
+#[tauri::command]
+fn close_apk_inspector_window(window: tauri::Window) -> Result<(), String> {
+    if window.label() == APK_INSPECTOR_WINDOW_SPEC.label {
+        window.close().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// 原子消费独立「APK 检查器」窗口创建时暂存的初始目标载荷。
+#[tauri::command]
+async fn take_pending_apk_inspector_launch(
+    apk_state: tauri::State<'_, Arc<ApkInspectorState>>,
+) -> Result<Option<ApkInspectorWindowLaunch>, String> {
+    Ok(take_pending_tool_launch(&apk_state.apk_inspector_window).await)
+}
+
+/// 打开或聚焦独立的「APK 检查器 / 反编译」操作系统窗口，并可选投递目标设备/包名/类名载荷。
+#[tauri::command]
+async fn open_apk_inspector_window(
+    app: tauri::AppHandle,
+    launch: Option<ApkInspectorWindowLaunch>,
+) -> Result<(), String> {
+    use tauri::Manager;
+    let apk_state = app.state::<Arc<ApkInspectorState>>();
+    open_tool_window_impl(
+        app.clone(),
+        &apk_state.apk_inspector_window,
+        APK_INSPECTOR_WINDOW_SPEC,
+        launch,
+        |app_c| async move {
+            let apk_st = app_c.state::<Arc<ApkInspectorState>>();
+            cleanup_apk_inspector_async(&apk_st).await;
+        },
+    )
+    .await
+}
+
 /// 将已解密日志文件路径投递给主窗口并聚焦，在主窗口打开为离线标签页。
 #[tauri::command]
 async fn open_log_file_in_main(app: tauri::AppHandle, file_path: String) -> Result<(), String> {
@@ -763,6 +832,7 @@ pub fn run() {
     let log_stream_service = Arc::new(LogStreamService::new());
     let device_tools_state = Arc::new(DeviceToolsState::new());
     let storage_inspector_state = Arc::new(StorageInspectorState::new());
+    let apk_inspector_state = Arc::new(ApkInspectorState::new());
     let app_state = AppState::from_services(
         Arc::clone(&adb_service),
         Arc::clone(&log_stream_service),
@@ -777,6 +847,7 @@ pub fn run() {
         .manage(log_stream_service)
         .manage(device_tools_state)
         .manage(storage_inspector_state)
+        .manage(apk_inspector_state)
         .manage(app_state)
         .manage(xlog::XlogJobRegistry::default())
         .manage(tray::TrayState::default())
@@ -961,6 +1032,27 @@ pub fn run() {
             open_xlog_window,
             close_xlog_window,
             take_pending_xlog_launch,
+            open_apk_inspector_window,
+            close_apk_inspector_window,
+            take_pending_apk_inspector_launch,
+            detect_jadx,
+            set_jadx_path,
+            apk_get_mapping_status,
+            apk_open_local,
+            apk_pull_from_device,
+            apk_close_session,
+            apk_search_classes,
+            apk_get_class_detail,
+            apk_diagnose_symbol,
+            apk_decompile_class,
+            apk_open_in_jadx_gui,
+            apk_save_apk,
+            apk_start_full_export,
+            apk_cancel_full_export,
+            apk_get_full_export_status,
+            apk_start_workspace_decompile,
+            apk_cancel_workspace_decompile,
+            apk_get_workspace_decompile_status,
             open_log_file_in_main,
             storage_list_app_files,
             storage_open_sqlite,
@@ -1143,12 +1235,14 @@ pub fn run() {
                             let _ = tokio::time::timeout(rem, &mut h).await;
                         }
                     }
+                    let apk_state = app_handle.state::<Arc<ApkInspectorState>>();
                     let _ = tokio::time::timeout(std::time::Duration::from_millis(1200), async {
                         tokio::join!(
                             cleanup_screen_records_async(&state),
                             cleanup_scrcpy_sessions_async(&state),
                             cleanup_storage_snapshots_async(&state),
                             cleanup_bugreport_jobs_async(&state),
+                            cleanup_apk_inspector_async(&apk_state),
                         );
                     })
                     .await;
@@ -1156,6 +1250,7 @@ pub fn run() {
                 cleanup_explorer_temp_dir_on_exit();
                 cleanup_storage_temp_dir_on_exit();
                 cleanup_bugreport_temp_dir_on_exit();
+                cleanup_apk_inspector_temp_dir_on_exit();
             }
         });
 }
