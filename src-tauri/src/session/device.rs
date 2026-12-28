@@ -194,6 +194,17 @@ pub async fn get_ios_backend_status(
     Ok(status)
 }
 
+/// 主动向未信任的 iOS 设备发起「信任此电脑」配对请求（免管理员权限）。
+#[tauri::command]
+pub async fn pair_ios_device(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+) -> Result<(), String> {
+    let udid = crate::ios::strip_ios_udid(&serial)
+        .ok_or_else(|| format!("Invalid iOS device serial: {serial}"))?;
+    crate::ios::pair_ios_device(&state.ios, udid).await
+}
+
 /// 通过无线调试连接指定 `ip:port` 的设备，返回 `adb connect` 的原始输出。
 #[tauri::command]
 pub async fn wifi_adb_connect(

@@ -160,6 +160,9 @@ pub async fn adb_fs_list(
     path: String,
     run_as_pkg: Option<String>,
 ) -> Result<Vec<DeviceFileEntry>, String> {
+    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
+        return crate::ios::explorer::ios_fs_list(&state.ios, udid, &path).await;
+    }
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }
@@ -369,6 +372,12 @@ pub async fn adb_fs_read_preview(
     run_as_pkg: Option<String>,
     max_bytes: Option<usize>,
 ) -> Result<DeviceFilePreview, String> {
+    let limit = max_bytes
+        .unwrap_or(DEFAULT_PREVIEW_MAX_BYTES)
+        .clamp(1024, HARD_PREVIEW_MAX_BYTES);
+    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
+        return crate::ios::explorer::ios_fs_read_preview(udid, &path, limit).await;
+    }
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }
@@ -376,9 +385,6 @@ pub async fn adb_fs_read_preview(
     let has_explicit = explicit_pkg.is_some();
     let norm_path = normalize_and_validate_device_path(&path)?;
     let target = resolve_run_as_target(explicit_pkg, &norm_path);
-    let limit = max_bytes
-        .unwrap_or(DEFAULT_PREVIEW_MAX_BYTES)
-        .clamp(1024, HARD_PREVIEW_MAX_BYTES);
     let adb = state
         .get_adb_path()
         .await

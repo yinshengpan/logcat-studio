@@ -93,6 +93,9 @@ pub async fn adb_fs_mkdir(
     remote_path: String,
     run_as_pkg: Option<String>,
 ) -> Result<(), String> {
+    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
+        return crate::ios::explorer::ios_fs_mkdir(udid, &remote_path).await;
+    }
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }
@@ -170,6 +173,9 @@ pub async fn adb_fs_rename(
     to_path: String,
     run_as_pkg: Option<String>,
 ) -> Result<(), String> {
+    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
+        return crate::ios::explorer::ios_fs_rename(udid, &from_path, &to_path).await;
+    }
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }
@@ -233,6 +239,9 @@ pub async fn adb_fs_delete(
     is_dir: bool,
     run_as_pkg: Option<String>,
 ) -> Result<(), String> {
+    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
+        return crate::ios::explorer::ios_fs_delete(udid, &remote_path, is_dir).await;
+    }
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }

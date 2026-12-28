@@ -9,6 +9,7 @@
 //! - 所有缓存锁均为叶子锁（严禁与 `log_streams.streams` / `StreamStore` / `PaneCache` 嵌套，
 //!   且绝不在持锁期间执行网络或 `.await` 调用）。
 
+pub mod explorer;
 pub mod parser;
 pub mod stream;
 
@@ -100,7 +101,10 @@ pub(crate) fn is_pairing_or_trust_idevice_error(err: &idevice::IdeviceError) -> 
     match err {
         idevice::IdeviceError::InvalidHostID
         | idevice::IdeviceError::SessionInactive
-        | idevice::IdeviceError::DeviceLocked => true,
+        | idevice::IdeviceError::DeviceLocked
+        | idevice::IdeviceError::PairingDialogResponsePending
+        | idevice::IdeviceError::UserDeniedPairing
+        | idevice::IdeviceError::PasswordProtected => true,
         idevice::IdeviceError::UnknownErrorType(msg)
         | idevice::IdeviceError::UnexpectedResponse(msg) => is_pairing_or_trust_error(msg),
         _ => is_pairing_or_trust_error(&err.to_string()),
@@ -199,6 +203,18 @@ impl IosDeviceCache {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(udid, meta);
+    }
+
+    /// 清除指定设备的元数据与应用索引缓存（配对成功后调用以立即刷新设备状态）。
+    pub(crate) fn invalidate_device(&self, udid: &str) {
+        self.device_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(udid);
+        self.app_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(udid);
     }
 
     fn retain_devices(&self, active_udids: &HashSet<String>) {
@@ -554,6 +570,66 @@ fn build_app_index(apps: HashMap<String, plist::Value>) -> IosAppIndex {
         exec_to_bundle,
         user_bundle_ids,
     }
+}
+
+/// 主动向未信任的 iOS 设备发起「信任此电脑」配对请求并将配对记录保存至 `usbmuxd` / AMDS。
+///
+/// 全程纯用户态 RPC（免管理员权限），在 45s 内等待用户在设备上解锁并点击「信任」。
+pub async fn pair_ios_device(cache: &IosDeviceCache, udid: &str) -> Result<(), String> {
+    if !is_valid_ios_udid(udid) {
+        return Err(format!("Invalid iOS UDID: {udid}"));
+    }
+    let dev = find_usbmuxd_device(udid).await?;
+    let provider = build_provider(&dev);
+    let addr = resolve_usbmuxd_addr();
+
+    let system_buid = {
+        let mut conn = tokio::time::timeout(USBMUXD_LIST_TIMEOUT, addr.connect(USBMUXD_TAG))
+            .await
+            .map_err(|_| "Timed out connecting to usbmuxd".to_string())?
+            .map_err(|e| format!("usbmuxd unavailable: {e}"))?;
+        tokio::time::timeout(USBMUXD_LIST_TIMEOUT, conn.get_buid())
+            .await
+            .map_err(|_| "Timed out reading SystemBUID".to_string())?
+            .map_err(|e| format!("Failed to read SystemBUID: {e}"))?
+    };
+
+    let host_id = uuid::Uuid::new_v4().to_string().to_uppercase();
+    let pairing_file = tokio::time::timeout(Duration::from_secs(45), async {
+        let mut lockdown = LockdownClient::connect(&provider).await?;
+        lockdown
+            .pair(&host_id, &system_buid, Some("Logcat Studio"))
+            .await
+    })
+    .await
+    .map_err(|_| "ERR_CODE:IOS_PAIR_TIMEOUT".to_string())?
+    .map_err(|e| match e {
+        idevice::IdeviceError::PasswordProtected | idevice::IdeviceError::DeviceLocked => {
+            "ERR_CODE:IOS_PAIR_LOCKED".to_string()
+        }
+        idevice::IdeviceError::UserDeniedPairing => "ERR_CODE:IOS_PAIR_DENIED".to_string(),
+        other => format!("Failed to pair iOS device: {other}"),
+    })?;
+
+    let serialized = pairing_file
+        .serialize()
+        .map_err(|e| format!("Failed to serialize pairing record: {e}"))?;
+
+    let mut conn = tokio::time::timeout(USBMUXD_LIST_TIMEOUT, addr.connect(USBMUXD_TAG))
+        .await
+        .map_err(|_| "Timed out connecting to usbmuxd".to_string())?
+        .map_err(|e| format!("usbmuxd unavailable: {e}"))?;
+    tokio::time::timeout(
+        USBMUXD_LIST_TIMEOUT,
+        conn.save_pair_record(udid, serialized),
+    )
+    .await
+    .map_err(|_| "Timed out saving pairing record".to_string())?
+    .map_err(|e| format!("Failed to save pairing record: {e}"))?;
+
+    cache.clear_unavailable_backoff();
+    cache.invalidate_device(udid);
+    Ok(())
 }
 
 /// 通过 `installation_proxy` 获取指定 iOS 设备的已安装应用索引（带 60s 缓存）。
