@@ -424,7 +424,13 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
                 value={draft.iosDdiDir}
                 onChange={(e) => setDraft((prev) => ({ ...prev, iosDdiDir: e.target.value }))}
               />
-              <button type="button" className="ij-btn" onClick={() => void browseIosDdiDir()}>
+              <button
+                type="button"
+                className="ij-btn"
+                title={t.selectIosDdiDirTitle}
+                aria-label={t.selectIosDdiDirTitle}
+                onClick={() => void browseIosDdiDir()}
+              >
                 <FolderOpen size={13} strokeWidth={1.6} aria-hidden="true" />
               </button>
               {draft.iosDdiDir && (

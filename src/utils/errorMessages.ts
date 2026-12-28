@@ -85,6 +85,8 @@ export function formatBackendError(err: unknown, t: I18nMessages): string {
         return t.errIosDdiMountFailed(detail);
       case "IOS_REQUIRES_IOS17":
         return t.errIosRequiresIos17;
+      case "IOS_REQUIRES_USB":
+        return t.errIosRequiresUsb;
       case "IOS_SERVICE_UNSUPPORTED":
         return t.errIosServiceUnsupported(detail);
       case "IOS_ACTION_UNSUPPORTED":

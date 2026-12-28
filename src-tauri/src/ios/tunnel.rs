@@ -42,6 +42,7 @@ use idevice::services::rsd::RsdHandshake;
 use idevice::services::screenshotr::ScreenshotService;
 use idevice::tcp::handle::AdapterHandle;
 use idevice::tss::TSSRequest;
+use idevice::usbmuxd::Connection;
 use idevice::{IdeviceError, ReadWrite, RsdService};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -64,8 +65,8 @@ const AMFI_TIMEOUT: Duration = Duration::from_secs(3);
 const DDI_MOUNT_TIMEOUT: Duration = Duration::from_secs(45);
 /// Lockdown 元数据查询超时。
 const LOCKDOWN_QUERY_TIMEOUT: Duration = Duration::from_secs(4);
-/// DDI 目录扫描最大递归深度。
-const DDI_SCAN_MAX_DEPTH: usize = 4;
+/// DDI 目录扫描最大递归深度（兼容 GitHub 压缩包多出一层顶层目录的嵌套解压结构）。
+const DDI_SCAN_MAX_DEPTH: usize = 6;
 /// DDI 镜像单文件体积上限（512 MiB，防止误读异常超大文件）。
 const MAX_DDI_FILE_BYTES: u64 = 512 * 1024 * 1024;
 /// DDI 清单文件（BuildManifest.plist）体积上限（16 MiB）。
@@ -420,6 +421,8 @@ fn collect_local_ddi_roots(custom_dir: Option<&str>) -> Vec<PathBuf> {
         && let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     {
         roots.push(local_app_data.join("LogcatStudio/ios-ddi"));
+        roots.push(local_app_data.join("pymobiledevice3/DeveloperDiskImages"));
+        roots.push(local_app_data.join("pymobiledevice3"));
     }
 
     roots
@@ -495,22 +498,54 @@ pub(crate) fn resolve_manifest_rel_path(base: &Path, rel: &str) -> Option<PathBu
     }
 }
 
-/// 从 `BuildManifest.plist` 解析真实的 `PersonalizedDMG` 与 `LoadableTrustCache` 路径
+/// 判断目录路径是否明确属于非 iOS 平台镜像目录（防止误选 `macOS_DDI` / `tvOS_DDI` / `watchOS_DDI` / `xrOS_DDI`）。
+fn is_non_ios_ddi_dir_path(dir: &Path) -> bool {
+    dir.components().any(|comp| {
+        let lower = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
+        matches!(
+            lower.as_str(),
+            "macos_ddi"
+                | "tvos_ddi"
+                | "watchos_ddi"
+                | "xros_ddi"
+                | "appletvos"
+                | "watchos"
+                | "xros"
+        ) || lower.contains("macos_ddi")
+            || lower.contains("tvos_ddi")
+            || lower.contains("watchos_ddi")
+            || lower.contains("xros_ddi")
+            || lower.contains("appletvos")
+            || lower.contains("watchos")
+            || lower.contains("xros")
+    })
+}
+
+/// 校验已解析的 `BuildManifest.plist` 字典是否适用于 iOS/iPadOS/iPod 设备。
+///
+/// 实际 Xcode 中 `macOS_DDI` / `tvOS_DDI` / `watchOS_DDI` / `xrOS_DDI` 与 `iOS_DDI`
+/// 均同时包含 `PersonalizedDMG` 与 `Cryptex1,GenericDmg`，必须依据 `SupportedProductTypes` 区分。
+fn is_ios_build_manifest_dict(dict: &plist::Dictionary, dir: &Path) -> bool {
+    if let Some(types) = dict.get("SupportedProductTypes").and_then(|v| v.as_array())
+        && !types.is_empty()
+    {
+        return types.iter().any(|v| {
+            v.as_string().is_some_and(|s| {
+                s.starts_with("iPhone") || s.starts_with("iPad") || s.starts_with("iPod")
+            })
+        });
+    }
+    !is_non_ios_ddi_dir_path(dir)
+}
+
+/// 从已解析的 `BuildManifest.plist` 字典提取真实的 `PersonalizedDMG` 与 `LoadableTrustCache` 路径
 /// （兼容新版 Xcode `/Library/Developer/DeveloperDiskImages/iOS_DDI/Restore/` 的编号文件名布局）。
-fn parse_personalized_paths_from_manifest(
+fn parse_personalized_paths_from_dict(
     dir: &Path,
     manifest_path: &Path,
+    dict: &plist::Dictionary,
 ) -> Option<PersonalizedDdiPaths> {
-    let meta = std::fs::metadata(manifest_path).ok()?;
-    if meta.len() > MAX_DDI_MANIFEST_BYTES {
-        return None;
-    }
-    let raw = std::fs::read(manifest_path).ok()?;
-    let val = plist::Value::from_reader(Cursor::new(&raw)).ok()?;
-    let identities = val
-        .as_dictionary()
-        .and_then(|d| d.get("BuildIdentities"))
-        .and_then(|v| v.as_array())?;
+    let identities = dict.get("BuildIdentities").and_then(|v| v.as_array())?;
     for id in identities {
         let Some(manifest) = id
             .as_dictionary()
@@ -550,14 +585,29 @@ fn parse_personalized_paths_from_manifest(
 }
 
 /// 检查给定目录是否包含完整的 iOS 17–26 Personalized DDI 三件套
-/// （优先解析 `BuildManifest.plist` 中的编号文件名，回退兼容 `Image.dmg` 布局）。
+/// （优先解析 `BuildManifest.plist` 中的编号文件名，并过滤非 iOS 平台镜像；回退兼容 `Image.dmg` 布局）。
 fn personalized_ddi_in_dir(dir: &Path) -> Option<PersonalizedDdiPaths> {
+    if is_non_ios_ddi_dir_path(dir) {
+        return None;
+    }
     let build_manifest = dir.join("BuildManifest.plist");
     if !build_manifest.is_file() {
         return None;
     }
-    if let Some(found) = parse_personalized_paths_from_manifest(dir, &build_manifest) {
-        return Some(found);
+    let meta = std::fs::metadata(&build_manifest).ok()?;
+    if meta.len() > MAX_DDI_MANIFEST_BYTES {
+        return None;
+    }
+    let raw = std::fs::read(&build_manifest).ok()?;
+    if let Ok(val) = plist::Value::from_reader(Cursor::new(&raw))
+        && let Some(dict) = val.as_dictionary()
+    {
+        if !is_ios_build_manifest_dict(dict, dir) {
+            return None;
+        }
+        if let Some(found) = parse_personalized_paths_from_dict(dir, &build_manifest, dict) {
+            return Some(found);
+        }
     }
     let image = dir.join("Image.dmg");
     let trustcache = dir.join("Image.dmg.trustcache");
@@ -606,8 +656,11 @@ pub(crate) fn discover_local_personalized_ddi_in(
     None
 }
 
-/// 判断目录是否为 iOS 27+ Cryptex1 DDI `Restore` 目录（含引用 `Cryptex1,GenericDmg` 的 `BuildManifest.plist`）。
+/// 判断目录是否为 iOS 27+ Cryptex1 DDI `Restore` 目录（含引用 `Cryptex1,GenericDmg` 的 `BuildManifest.plist`，并过滤非 iOS 平台）。
 fn is_cryptex_ddi_dir(dir: &Path) -> bool {
+    if is_non_ios_ddi_dir_path(dir) {
+        return false;
+    }
     let manifest = dir.join("BuildManifest.plist");
     if !manifest.is_file() {
         return false;
@@ -618,10 +671,21 @@ fn is_cryptex_ddi_dir(dir: &Path) -> bool {
     if meta.len() > MAX_DDI_MANIFEST_BYTES {
         return false;
     }
-    std::fs::read(&manifest).ok().is_some_and(|raw| {
-        raw.windows(b"Cryptex1,GenericDmg".len())
-            .any(|w| w == b"Cryptex1,GenericDmg")
-    })
+    let Ok(raw) = std::fs::read(&manifest) else {
+        return false;
+    };
+    if !raw
+        .windows(b"Cryptex1,GenericDmg".len())
+        .any(|w| w == b"Cryptex1,GenericDmg")
+    {
+        return false;
+    }
+    if let Ok(val) = plist::Value::from_reader(Cursor::new(&raw))
+        && let Some(dict) = val.as_dictionary()
+    {
+        return is_ios_build_manifest_dict(dict, dir);
+    }
+    true
 }
 
 /// 在给定根目录列表中查找 iOS 27+ Cryptex1 DDI 目录。
@@ -630,7 +694,12 @@ pub(crate) fn discover_local_cryptex_ddi_in(roots: &[PathBuf]) -> Option<PathBuf
         if !root.is_dir() {
             continue;
         }
-        for rel in ["", "Restore"] {
+        for rel in [
+            "",
+            "Restore",
+            "iOS_DDI/Restore",
+            "PersonalizedImages/Xcode_iOS_DDI_Personalized/Restore",
+        ] {
             let candidate = if rel.is_empty() {
                 root.clone()
             } else {
@@ -963,6 +1032,47 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
     let dev = find_usbmuxd_device(udid).await?;
     let provider = build_provider(&dev);
 
+    // Wi-Fi 同步连接无法建立 CoreDeviceProxy 隧道；iOS ≤16 仍可直走 Lockdown `screenshotr`
+    if matches!(dev.connection_type, Connection::Network(_)) {
+        let first = tokio::time::timeout(SCREENSHOT_TIMEOUT, async {
+            let mut svc = ScreenshotService::connect(&provider).await?;
+            svc.take_screenshot().await
+        })
+        .await
+        .map_err(|_| "iOS screenshot timed out (15s)".to_string())?;
+
+        return match first {
+            Ok(bytes) => encode_screenshot_data_url(bytes).await,
+            Err(e) if is_pairing_or_trust_idevice_error(&e) => {
+                Err("ERR_CODE:IOS_UNTRUSTED".to_string())
+            }
+            Err(e) if is_service_unavailable_error(&e) => {
+                let (_, version_opt) = query_lockdown_ecid_and_version(&provider)
+                    .await
+                    .unwrap_or((None, None));
+                let major = version_opt
+                    .as_deref()
+                    .and_then(parse_ios_major_minor)
+                    .map(|(m, _)| m);
+                if major.is_none_or(|m| m >= 17) {
+                    return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
+                }
+                if !ensure_ios_developer_ready(cache, &provider, None).await? {
+                    return Err("ERR_CODE:IOS_SERVICE_UNSUPPORTED|screenshotr".to_string());
+                }
+                let retry = tokio::time::timeout(SCREENSHOT_TIMEOUT, async {
+                    let mut svc = ScreenshotService::connect(&provider).await?;
+                    svc.take_screenshot().await
+                })
+                .await
+                .map_err(|_| "iOS screenshot timed out (15s)".to_string())?
+                .map_err(|err| map_ios_idevice_error(&err, "iOS screenshot failed"))?;
+                encode_screenshot_data_url(retry).await
+            }
+            Err(e) => Err(map_ios_idevice_error(&e, "iOS screenshot failed")),
+        };
+    }
+
     match tokio::time::timeout(TUNNEL_CONNECT_TIMEOUT, open_rsd_session(&provider)).await {
         Ok(Ok(mut session)) => {
             let first =
@@ -1099,6 +1209,9 @@ pub async fn pull_ios_clipboard(cache: &IosDeviceCache, udid: &str) -> Result<St
         return Err(format!("Invalid iOS UDID: {udid}"));
     }
     let dev = find_usbmuxd_device(udid).await?;
+    if matches!(dev.connection_type, Connection::Network(_)) {
+        return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
+    }
     let provider = build_provider(&dev);
     let mut session =
         open_rsd_for_service(cache, &provider, RSD_PASTEBOARD, "pasteboardservice").await?;
@@ -1144,6 +1257,9 @@ pub async fn push_ios_clipboard(
     }
 
     let dev = find_usbmuxd_device(udid).await?;
+    if matches!(dev.connection_type, Connection::Network(_)) {
+        return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
+    }
     let provider = build_provider(&dev);
     let mut session =
         open_rsd_for_service(cache, &provider, RSD_PASTEBOARD, "pasteboardservice").await?;
@@ -1336,6 +1452,9 @@ pub async fn ios_process_debug_action(
     }
 
     let dev = find_usbmuxd_device(udid).await?;
+    if matches!(dev.connection_type, Connection::Network(_)) {
+        return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
+    }
     let provider = build_provider(&dev);
     let mut session = open_rsd_for_service(cache, &provider, RSD_APP_SERVICE, "appservice").await?;
 
@@ -1670,5 +1789,86 @@ mod tests {
         assert!(format_ddi_mount_error(&"failed connecting to gs.apple.com").contains("proxies"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn filters_non_ios_ddi_manifests_and_scans_depth_five() {
+        let root = make_temp_dir("platform_filter");
+        let make_ddi = |rel_dir: &str,
+                        product_type: &str|
+         -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+            let r_dir = root.join(rel_dir);
+            let fw_dir = r_dir.join("Firmware");
+            std::fs::create_dir_all(&fw_dir).unwrap();
+            let dmg = r_dir.join("022-00001.dmg");
+            let tc = fw_dir.join("022-00001.dmg.trustcache");
+            std::fs::write(&dmg, b"dmg").unwrap();
+            std::fs::write(&tc, b"tc").unwrap();
+            let manifest_xml = format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>SupportedProductTypes</key><array><string>{product_type}</string></array>
+  <key>BuildIdentities</key><array><dict>
+    <key>Manifest</key><dict>
+      <key>PersonalizedDMG</key><dict><key>Info</key><dict><key>Path</key><string>022-00001.dmg</string></dict></dict>
+      <key>LoadableTrustCache</key><dict><key>Info</key><dict><key>Path</key><string>Firmware/022-00001.dmg.trustcache</string></dict></dict>
+      <key>Cryptex1,GenericDmg</key><dict><key>Info</key><dict><key>Path</key><string>022-00001.dmg</string></dict></dict>
+    </dict>
+  </dict></array>
+</dict></plist>"#
+            );
+            let mf = r_dir.join("BuildManifest.plist");
+            std::fs::write(&mf, manifest_xml.as_bytes()).unwrap();
+            (r_dir, dmg, tc, mf)
+        };
+
+        // 仅含 macOS / watchOS 镜像时均不得误匹配
+        make_ddi("macOS_DDI/Restore", "Mac14,10");
+        make_ddi("watchOS_DDI/Restore", "Watch6,1");
+        assert_eq!(
+            discover_local_personalized_ddi_in(std::slice::from_ref(&root)),
+            None
+        );
+        assert_eq!(
+            discover_local_cryptex_ddi_in(std::slice::from_ref(&root)),
+            None
+        );
+
+        // 同时存在 iOS 镜像时均应精准命中 iOS_DDI/Restore
+        let (ios_dir, ios_dmg, ios_tc, ios_mf) = make_ddi("iOS_DDI/Restore", "iPhone16,1");
+        assert_eq!(
+            discover_local_personalized_ddi_in(std::slice::from_ref(&root)),
+            Some(PersonalizedDdiPaths {
+                image: ios_dmg,
+                trustcache: ios_tc,
+                build_manifest: ios_mf,
+            })
+        );
+        assert_eq!(
+            discover_local_cryptex_ddi_in(std::slice::from_ref(&root)),
+            Some(ios_dir)
+        );
+
+        // 深度 5 嵌套解压目录仍应被扫描发现
+        let deep_root = make_temp_dir("deep_five");
+        let deep_dir = deep_root.join(
+            "repo-main/DeveloperDiskImages/PersonalizedImages/Xcode_iOS_DDI_Personalized/Restore",
+        );
+        std::fs::create_dir_all(&deep_dir).unwrap();
+        std::fs::write(deep_dir.join("Image.dmg"), b"dmg").unwrap();
+        std::fs::write(deep_dir.join("Image.dmg.trustcache"), b"tc").unwrap();
+        std::fs::write(deep_dir.join("BuildManifest.plist"), b"plist").unwrap();
+        assert_eq!(
+            discover_local_personalized_ddi_in(std::slice::from_ref(&deep_root)),
+            Some(PersonalizedDdiPaths {
+                image: deep_dir.join("Image.dmg"),
+                trustcache: deep_dir.join("Image.dmg.trustcache"),
+                build_manifest: deep_dir.join("BuildManifest.plist"),
+            })
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&deep_root);
     }
 }

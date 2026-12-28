@@ -2080,8 +2080,15 @@ export function App() {
             aria-label={settingsTooltip}
             onClick={handleOpenSettings}
           >
-            <span className={`status-dot ${adbPathResolved ? "ok" : "err"}`} aria-hidden="true" />
-            {adbPathResolved ? t.adbReady : t.adbNotFound}
+            <span
+              className={`status-dot ${adbPathResolved || iosBackendStatus?.available ? "ok" : "err"}`}
+              aria-hidden="true"
+            />
+            {adbPathResolved
+              ? t.adbReady
+              : iosBackendStatus?.available
+                ? t.iosOnlyStatusReady
+                : t.adbNotFound}
           </button>
           <span>
             {t.devicesOnline(devices.filter((d) => !d.isOfflineFile && d.state === "device").length)}

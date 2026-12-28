@@ -22,7 +22,8 @@ use idevice::services::crashreportcopymobile::{CrashReportCopyMobileClient, flus
 use idevice::services::house_arrest::HouseArrestClient;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// 常规 AFC 操作超时。
@@ -439,7 +440,42 @@ pub async fn ios_fs_read_preview(
     })
 }
 
-/// 通过 AFC 流式拉取单个文件到本地路径，确保无论成败均释放设备端句柄。
+/// 单调递增序号，避免同一纳秒内并发拉取生成相同的临时 `.part` 文件名。
+static IOS_PULL_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 在目标文件同级目录生成临时 `.part` 文件路径，成功后原子重命名，避免中断或超限损坏已有本地文件。
+fn build_ios_pull_part_path(target_path: &Path) -> PathBuf {
+    let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = IOS_PULL_SEQ.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(
+        ".logcat_studio_ios_pull_{}_{nanos}_{seq}.part",
+        std::process::id()
+    ))
+}
+
+/// 将临时 `.part` 文件原子替换到目标路径（针对 Windows 杀毒软件/索引器短暂占用做最多 3 次短退避重试）。
+async fn commit_ios_pull_part(part_path: &Path, target_path: &Path) -> Result<(), String> {
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        match tokio::fs::rename(part_path, target_path).await {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = e.to_string();
+                if attempt < 2 {
+                    tokio::time::sleep(Duration::from_millis(50 * (attempt as u64 + 1))).await;
+                }
+            }
+        }
+    }
+    let _ = tokio::fs::remove_file(part_path).await;
+    Err(format!("Failed to finalize local file: {last_err}"))
+}
+
+/// 通过 AFC 流式拉取单个文件到本地路径（先写 `.part` 临时文件再原子替换），确保无论成败均释放设备端句柄。
 async fn pull_single_afc_file(
     afc: &mut AfcClient,
     rel: &str,
@@ -465,8 +501,9 @@ async fn pull_single_afc_file(
         .map_err(|_| "Timed out opening iOS file".to_string())?
         .map_err(|e| format!("Failed to open iOS file: {e}"))?;
 
+    let part_path = build_ios_pull_part_path(local_path);
     let copy_res = async {
-        let mut out = tokio::fs::File::create(local_path)
+        let mut out = tokio::fs::File::create(&part_path)
             .await
             .map_err(|e| format!("Failed to create local file: {e}"))?;
         let mut written: u64 = 0;
@@ -489,12 +526,21 @@ async fn pull_single_afc_file(
         out.flush()
             .await
             .map_err(|e| format!("Failed to flush local file: {e}"))?;
+        // Windows `rename` 前必须先显式释放写入文件句柄
+        drop(out);
         Ok::<u64, String>(written)
     }
     .await;
     let _ = fd.close().await;
 
-    let written = copy_res?;
+    let written = match copy_res {
+        Ok(w) => w,
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return Err(err);
+        }
+    };
+    commit_ios_pull_part(&part_path, local_path).await?;
     *remaining_budget = remaining_budget.saturating_sub(written);
     Ok(written)
 }

@@ -329,6 +329,7 @@ export const I18N = {
     // 底部状态栏
     adbReady: "ADB Ready",
     adbNotFound: "ADB Not Found",
+    iosOnlyStatusReady: "iOS Ready (No ADB)",
     devicesOnline: (n: number) => `Devices: ${n} online`,
     pausedBadge: "PAUSED",
     filteredStats: (f: string, t: string) => `Filtered: ${f} / ${t}`,
@@ -1078,6 +1079,8 @@ export const I18N = {
       `Failed to mount Developer Disk Image: ${detail}`,
     errIosRequiresIos17:
       "This iOS action requires iOS 17+ CoreDevice support.",
+    errIosRequiresUsb:
+      "This iOS action requires a USB cable connection (CoreDevice tunnel is unavailable over Wi-Fi sync).",
     errIosServiceUnsupported: (service: string) =>
       `Required iOS developer service is unavailable on this device (${service}).`,
     errIosActionUnsupported: (action: string) =>
@@ -2151,6 +2154,7 @@ export const I18N = {
     // 底部状态栏
     adbReady: "ADB 就绪",
     adbNotFound: "未找到 ADB",
+    iosOnlyStatusReady: "iOS 就绪（未配置 ADB）",
     devicesOnline: (n: number) => `在线设备：${n} 台`,
     pausedBadge: "已暂停",
     filteredStats: (f: string, t: string) => `筛选：${f} / ${t}`,
@@ -2894,6 +2898,8 @@ export const I18N = {
       `挂载 Developer Disk Image 失败：${detail}`,
     errIosRequiresIos17:
       "该 iOS 操作需要 iOS 17+ 的 CoreDevice 协议支持。",
+    errIosRequiresUsb:
+      "该 iOS 操作需要通过 USB 数据线连接（Wi-Fi 同步模式下无法建立 CoreDevice 隧道）。",
     errIosServiceUnsupported: (service: string) =>
       `当前 iOS 设备未提供所需的开发者服务（${service}）。`,
     errIosActionUnsupported: (action: string) =>

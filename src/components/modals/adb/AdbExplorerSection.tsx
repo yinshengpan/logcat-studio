@@ -1075,17 +1075,19 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                   </>
                 )}
 
-                <div
-                  role="menuitem"
-                  tabIndex={-1}
-                  className="popup-item"
-                  onClick={() => {
-                    setCtxMenu(null);
-                    void handleDownload(entry);
-                  }}
-                >
-                  {t.explorerDownloadTip}
-                </div>
+                {!isIosNoCreateDir(entry.path) && (
+                  <div
+                    role="menuitem"
+                    tabIndex={-1}
+                    className="popup-item"
+                    onClick={() => {
+                      setCtxMenu(null);
+                      void handleDownload(entry);
+                    }}
+                  >
+                    {t.explorerDownloadTip}
+                  </div>
+                )}
                 <div
                   role="menuitem"
                   tabIndex={-1}
