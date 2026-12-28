@@ -8,7 +8,7 @@
  * 4. 在右侧滚动条轨道绘制 Error/Warn 及查找命中（Find）标记 Canvas，支持点击直达；
  * 5. 支持多行选择（Shift+点击）、Cmd/Ctrl+C 批量复制、JSON 负载快速预览、堆栈源码链接跳转外部编辑器、R8 Retrace 还原、应用调试右键菜单与多窗格时间轴同步。
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   getPaneSlice,
   isChunkedEntryEvictedError,
@@ -417,8 +417,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   const bottomAlignRafRef = useRef<number | null>(null);
   const autoScrollRef = useRef(autoScroll);
   autoScrollRef.current = autoScroll;
+  const prevAutoScrollRef = useRef(autoScroll);
   const filteredCountRef = useRef(filteredCount);
   filteredCountRef.current = filteredCount;
+  const getRowRef = useRef<(index: number) => DisplayRow | undefined>(() => undefined);
 
   useEffect(
     () => () => {
@@ -435,44 +437,90 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   const virtualizer = useVirtualizer({
     count: filteredCount,
     getScrollElement: () => scrollParentRef.current,
-    estimateSize: () => Math.round(fontSize * 1.55) + 4,
+    estimateSize: (index) => {
+      // 基准单行高度与 viewport.css `.log-row` 严格对齐（padding 2px + border-bottom 1px + max(18px badge, line-height 1.48)）
+      const lineHeight = Math.round(fontSize * 1.48);
+      const baseHeight = Math.max(18, lineHeight) + 3;
+      const row = getRowRef.current(index);
+      if (!row || row.foldedLabel || row.entry.entryType !== "log") {
+        return baseHeight;
+      }
+      const lineCount = row.entry.lineCount;
+      if (lineCount > 1) {
+        return baseHeight + (Math.min(lineCount, 60) - 1) * lineHeight;
+      }
+      return baseHeight;
+    },
     overscan: 24,
   });
+
+  // 贴底实时流模式下禁止 virtualizer 在视口上方行高变动时反向调整 scrollTop，
+  // 避免与 useLayoutEffect 单点贴底互相拉扯引发抖动；翻阅历史时保留默认锚定行为。
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+    if (autoScrollRef.current && !userScrollIntentRef.current) {
+      return false;
+    }
+    return (
+      item.start + item.size <= (instance.scrollOffset ?? 0) &&
+      instance.scrollDirection !== "backward"
+    );
+  };
 
   const virtualItems = virtualizer.getVirtualItems();
   const virtualizerTotalSize = virtualizer.getTotalSize();
 
-  /** 统一安全贴底：在程序贴底抑制窗内先触发虚拟列表滚至末项，下一帧再补齐动态测高后的剩余偏移 */
-  const scrollToBottomSafely = useCallback(() => {
-    const count = filteredCountRef.current;
-    if (count <= 0) return;
-    programmaticScrollUntilRef.current = Date.now() + 320;
-    userScrollIntentRef.current = false;
-    virtualizer.scrollToIndex(count - 1, { align: "end" });
-    if (bottomAlignRafRef.current !== null) {
-      window.cancelAnimationFrame(bottomAlignRafRef.current);
+  /** 同步贴底写入：仅在距底部 > 0.5px 时更新 `scrollTop`，避免亚像素回写触发多余滚动事件 */
+  const pinToBottomSync = useCallback((el: HTMLDivElement) => {
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (maxTop - el.scrollTop > 0.5) {
+      programmaticScrollUntilRef.current = Date.now() + 220;
+      el.scrollTop = maxTop;
     }
-    bottomAlignRafRef.current = window.requestAnimationFrame(() => {
-      bottomAlignRafRef.current = null;
+  }, []);
+
+  /**
+   * 统一安全贴底：
+   * - 常规稳态实时流（已贴底或距底 < 0.8 屏）：直接同步钳制 `scrollTop`，避免反复调用 `scrollToIndex` 引发「冲过头再弹回」；
+   * - 跨大段跳转（`forceJump` 或距底较远）：先 `scrollToIndex` 将末尾项纳入视口，再补一帧 rAF 对齐动态测高。
+   */
+  const scrollToBottomSafely = useCallback(
+    (forceJump = false) => {
+      const count = filteredCountRef.current;
       const el = scrollParentRef.current;
-      if (!el || !autoScrollRef.current || userScrollIntentRef.current) return;
-      if (el.scrollHeight - el.scrollTop - el.clientHeight > 2) {
-        programmaticScrollUntilRef.current = Date.now() + 320;
-        el.scrollTop = el.scrollHeight;
+      if (count <= 0 || !el) return;
+      programmaticScrollUntilRef.current = Date.now() + 220;
+      userScrollIntentRef.current = false;
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      const farFromBottom = maxTop - el.scrollTop > Math.max(el.clientHeight * 0.8, 120);
+      if (forceJump || farFromBottom) {
+        virtualizer.scrollToIndex(count - 1, { align: "end" });
+        pinToBottomSync(el);
+        if (bottomAlignRafRef.current !== null) {
+          window.cancelAnimationFrame(bottomAlignRafRef.current);
+        }
+        bottomAlignRafRef.current = window.requestAnimationFrame(() => {
+          bottomAlignRafRef.current = null;
+          const curEl = scrollParentRef.current;
+          if (!curEl || !autoScrollRef.current || userScrollIntentRef.current) return;
+          pinToBottomSync(curEl);
+        });
+      } else {
+        pinToBottomSync(el);
       }
-    });
-  }, [virtualizer]);
+    },
+    [virtualizer, pinToBottomSync]
+  );
 
   // 字号、换行模式、显示列开关或列宽变化时重新测量虚拟行高，防止缩放或列宽改变后行重叠、留白或误关 autoScroll
   useEffect(() => {
     const shouldStick = autoScrollRef.current && filteredCountRef.current > 0;
     if (shouldStick) {
-      programmaticScrollUntilRef.current = Date.now() + 320;
+      programmaticScrollUntilRef.current = Date.now() + 220;
       userScrollIntentRef.current = false;
     }
     virtualizer.measure();
     if (shouldStick) {
-      scrollToBottomSafely();
+      scrollToBottomSafely(true);
     }
   }, [
     fontSize,
@@ -509,33 +557,25 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     onSelectionShift: handleSelectionShift,
     onStaleSlice,
   });
+  getRowRef.current = getRow;
 
   // 末尾行签名（含 id 与折叠组计数）：既覆盖环形缓冲满后「淘汰 N 条 + 新增 N 条」使 filteredCount 不变或末尾折叠组递增的场景，
-  // 又避免非匹配日志刷屏触发 evalVersion 递增时无意义反复调用 scrollToIndex 并重置 userScrollIntentRef。
+  // 又避免非匹配日志刷屏触发 evalVersion 递增时无意义反复贴底并重置 userScrollIntentRef。
   const lastTailRow =
     tailEntries.length > 0 ? tailEntries[tailEntries.length - 1] : undefined;
   const tailSignature = lastTailRow
     ? `${lastTailRow.entry.id}:${lastTailRow.foldedCount}`
     : "";
 
-  // 开启自动滚动时，仅在可见行数、末尾行签名或缓存重置键变化时自动贴底
-  useEffect(() => {
-    if (autoScroll && filteredCount > 0) {
-      scrollToBottomSafely();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoScroll, filteredCount, tailSignature, cacheResetKey]);
-
-  // 动态测高（如 softWrap 长崩溃堆栈展开）撑大总高度后，在未检测到用户主动上滚意图时补齐贴底偏移
-  useEffect(() => {
+  // 在浏览器绘制前（useLayoutEffect）单点同步贴底，消除「先画一帧旧位置、再跳到底、再测高回弹」的多帧闪烁；
+  // 同时监听 virtualizerTotalSize 以在同一绘制周期内吸收动态测高（如 softWrap 长崩溃堆栈展开）后的高度差。
+  useLayoutEffect(() => {
+    const justReengaged = autoScroll && !prevAutoScrollRef.current;
+    prevAutoScrollRef.current = autoScroll;
     if (!autoScroll || filteredCount <= 0 || userScrollIntentRef.current) return;
-    const el = scrollParentRef.current;
-    if (!el) return;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight > 2) {
-      programmaticScrollUntilRef.current = Date.now() + 320;
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [autoScroll, filteredCount, virtualizerTotalSize]);
+    scrollToBottomSafely(justReengaged);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoScroll, filteredCount, tailSignature, cacheResetKey, virtualizerTotalSize]);
 
   // 记录上一次已消费的跳转请求引用，避免实时日志使 filteredCount 递增时重复触发旧跳转
   const lastHandledScrollReqRef = useRef<typeof scrollToIndexRequest>(null);
@@ -584,8 +624,6 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   }, [scrollToIndexRequest, filteredCount]);
 
   /** 复制当前选中的多行日志（优先命中前端缓存，未缓存区间按需向后端拉取最多 5000 行） */
-  const getRowRef = useRef(getRow);
-  getRowRef.current = getRow;
   const latestResetKeyRef = useRef(cacheResetKey);
   latestResetKeyRef.current = cacheResetKey;
   const latestStreamKeyRef = useRef(streamKey);
@@ -884,12 +922,11 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     const nearBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 28;
     const inProgrammatic = Date.now() < programmaticScrollUntilRef.current;
     if (!nearBottom && autoScroll) {
-      // 仅在非程序贴底抑制期，或检测到用户主动上滚意图时才关闭自动滚动，防止动态测高撑大误关
+      // 仅在非程序贴底抑制期，或检测到用户主动上滚意图时才关闭自动滚动，防止动态测高撑大误关；
+      // 不在 scroll 回调内反向强写 scrollTop，避免与 useLayoutEffect 贴底形成回弹振荡。
       if (!inProgrammatic || userScrollIntentRef.current) {
         userScrollIntentRef.current = false;
         onAutoScrollChange(false);
-      } else {
-        el.scrollTop = el.scrollHeight;
       }
     } else if (
       nearBottom &&
@@ -1353,6 +1390,18 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           onPointerDown={() => {
             userScrollIntentRef.current = true;
             suppressAutoScrollReengageRef.current = false;
+          }}
+          onPointerUp={() => {
+            const el = scrollParentRef.current;
+            if (el && el.scrollTop + el.clientHeight >= el.scrollHeight - 28) {
+              userScrollIntentRef.current = false;
+            }
+          }}
+          onPointerCancel={() => {
+            const el = scrollParentRef.current;
+            if (el && el.scrollTop + el.clientHeight >= el.scrollHeight - 28) {
+              userScrollIntentRef.current = false;
+            }
           }}
           onTouchStart={() => {
             userScrollIntentRef.current = true;
@@ -1822,13 +1871,14 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
             title={t.scrollToEnd}
             onClick={() => {
               suppressAutoScrollReengageRef.current = false;
+              userScrollIntentRef.current = false;
               if (onJumpToLatest) {
                 onJumpToLatest();
               } else {
                 onAutoScrollChange(true);
               }
               if (filteredCount > 0) {
-                virtualizer.scrollToIndex(filteredCount - 1, { align: "end" });
+                scrollToBottomSafely(true);
               }
             }}
           >
