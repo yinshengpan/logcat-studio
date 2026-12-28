@@ -57,7 +57,6 @@ import {
   formatTimestamp,
   hasUnclosedJsonStart,
   levelShort,
-  padOrTruncate,
   parseChunkHeader,
 } from "../utils/formatters";
 
@@ -1529,15 +1528,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                 const hideTag = !formatting.showRepeatedTags && isRepeatedTag;
                 const hidePkg = !formatting.showRepeatedPackages && isRepeatedPkg;
 
-                const tagText = hideTag
-                  ? " ".repeat(formatting.tagWidth)
-                  : padOrTruncate(entry.tag || "-", formatting.tagWidth);
-                const pkgText = hidePkg
-                  ? " ".repeat(formatting.packageWidth)
-                  : padOrTruncate(
-                      entry.packageName || entry.processName || "?",
-                      formatting.packageWidth
-                    );
+                // 列宽对齐与超长截断统一交给 CSS 固定 ch 宽度 + text-overflow: ellipsis；
+                // 禁止在此用 padEnd 补尾随空格，否则 white-space: pre 下因字体亚像素误差会触发尾随空格溢出并显示多余省略号
+                const tagText = hideTag ? "" : entry.tag || "-";
+                const pkgText = hidePkg ? "" : entry.packageName || entry.processName || "?";
                 const pidText = formatting.showTid
                   ? `${String(entry.pid).padStart(5, " ")}-${String(entry.tid).padEnd(5, " ")}`
                   : String(entry.pid).padStart(5, " ");
