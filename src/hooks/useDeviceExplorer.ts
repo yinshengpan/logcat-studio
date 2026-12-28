@@ -16,7 +16,13 @@ import {
   getForegroundPackage,
 } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
-import type { DeviceFileEntry, DeviceFilePreview, DeviceInfo, StorageKind } from "../types";
+import {
+  isOnlineAndroidDevice,
+  type DeviceFileEntry,
+  type DeviceFilePreview,
+  type DeviceInfo,
+  type StorageKind,
+} from "../types";
 import { copyText } from "../utils/clipboard";
 import { formatBackendError } from "../utils/errorMessages";
 import { sanitizeDownloadFilename } from "../utils/formatters";
@@ -939,7 +945,7 @@ export function useExplorerOnlineDevice({
   visible,
 }: UseExplorerOnlineDeviceParams) {
   const onlineDevices = useMemo(
-    () => devices.filter((d) => !d.isOfflineFile && d.state === "device"),
+    () => devices.filter((d) => isOnlineAndroidDevice(d)),
     [devices]
   );
 

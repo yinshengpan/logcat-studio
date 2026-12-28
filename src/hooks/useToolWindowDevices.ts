@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listConnectedDevices, onDevicesChanged } from "../api/tauri";
-import type { DeviceInfo } from "../types";
+import { isOnlineAndroidDevice, type DeviceInfo } from "../types";
 
 export interface UseToolWindowDevicesResult {
   devices: DeviceInfo[];
@@ -43,7 +43,7 @@ export function useToolWindowDevices(
   const launchSeqRef = useRef(0);
 
   const onlineDevices = useMemo(
-    () => devices.filter((d) => !d.isOfflineFile && d.state === "device"),
+    () => devices.filter((d) => isOnlineAndroidDevice(d)),
     [devices]
   );
 
@@ -63,7 +63,7 @@ export function useToolWindowDevices(
   const resolveNextSerial = useCallback(
     (list: DeviceInfo[], prev: string): string => {
       const isOnline = (s: string) =>
-        Boolean(s) && list.some((d) => d.serial === s && !d.isOfflineFile && d.state === "device");
+        Boolean(s) && list.some((d) => d.serial === s && isOnlineAndroidDevice(d));
       const pending = pendingLaunchSerialRef.current;
       if (pending) {
         if (isOnline(pending)) {
@@ -77,7 +77,7 @@ export function useToolWindowDevices(
         return "";
       }
       if (isOnline(prev)) return prev;
-      return list.find((d) => !d.isOfflineFile && d.state === "device")?.serial ?? "";
+      return list.find((d) => isOnlineAndroidDevice(d))?.serial ?? "";
     },
     [allowEmptySelection]
   );
@@ -85,7 +85,7 @@ export function useToolWindowDevices(
   const selectLaunchedSerial = useCallback(
     (targetSerial: string) => {
       const clean = targetSerial.trim();
-      if (!clean || clean.startsWith("offline://")) return;
+      if (!clean || clean.startsWith("offline://") || clean.startsWith("ios://")) return;
       userChoseEmptyRef.current = false;
       pendingLaunchSerialRef.current = clean;
       const myLaunchSeq = ++launchSeqRef.current;
