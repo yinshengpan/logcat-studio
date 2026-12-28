@@ -1118,8 +1118,229 @@
 
 /* CA 与 SSL 弹窗 */
 .proxy-ca-modal {
-  width: min(640px, 92vw);
-  max-height: 86vh;
+  width: min(700px, 94vw);
+  max-width: 94vw;
+  max-height: 88vh;
+}
+
+.proxy-ca-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 14px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  overflow-x: auto;
+}
+
+.proxy-ca-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px 7px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.proxy-ca-tab:hover {
+  color: var(--text-primary);
+}
+
+.proxy-ca-tab.is-active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+.proxy-compat-table {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--bg-editor);
+}
+
+.proxy-compat-row {
+  display: grid;
+  grid-template-columns: minmax(145px, 1.05fr) minmax(150px, 1fr) minmax(180px, 1.45fr);
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.proxy-compat-row:last-child {
+  border-bottom: none;
+}
+
+.proxy-compat-row.is-head {
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-weight: 600;
+  font-size: 10.5px;
+}
+
+.proxy-compat-row.is-highlight {
+  background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
+}
+
+.proxy-compat-cell-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.proxy-compat-range {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.proxy-compat-range.is-warn {
+  color: var(--marker-warn);
+}
+
+.proxy-compat-range.is-ok {
+  color: var(--status-ok);
+}
+
+.proxy-compat-method {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  line-height: 1.45;
+}
+
+.proxy-link-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.proxy-link-btn:hover {
+  opacity: 0.85;
+}
+
+.proxy-step-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.proxy-step-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-editor);
+}
+
+.proxy-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.proxy-code-snippet {
+  margin: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: var(--text-log);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.proxy-tls-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--marker-warn) 35%, transparent);
+  background: var(--warn-soft);
+  color: var(--marker-warn);
+  font-size: 11.5px;
+}
+
+.proxy-tls-banner-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 320px;
+  line-height: 1.4;
+}
+
+.proxy-tls-banner-desc {
+  color: var(--text-secondary);
+  margin-left: 6px;
+}
+
+.proxy-tls-banner-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.proxy-empty-compat {
+  max-width: 520px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.proxy-ssl-mode-desc {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.proxy-ca-status-box.is-neutral {
+  background: var(--bg-editor);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.proxy-inline-note-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .proxy-modal-title {

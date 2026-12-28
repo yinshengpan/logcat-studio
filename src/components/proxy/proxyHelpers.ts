@@ -36,3 +36,30 @@ export function clampHttpStatus(raw: string | number, fallback = 200): number {
   if (!Number.isFinite(parsed)) return fallback;
   return Math.max(100, Math.min(599, parsed));
 }
+
+const ANDROID_API_VERSION_MAP: Record<number, string> = {
+  21: "5.0",
+  22: "5.1",
+  23: "6.0",
+  24: "7.0",
+  25: "7.1",
+  26: "8.0",
+  27: "8.1",
+  28: "9",
+  29: "10",
+  30: "11",
+  31: "12",
+  32: "12L",
+  33: "13",
+  34: "14",
+  35: "15",
+  36: "16",
+};
+
+/** 将 Android SDK API 等级格式化为可读系统版本文案（如 `34 -> "Android 14 (API 34)"`）。 */
+export function formatAndroidVersion(sdkInt: number): string {
+  if (!Number.isFinite(sdkInt) || sdkInt <= 0) return "";
+  const api = Math.trunc(sdkInt);
+  const ver = ANDROID_API_VERSION_MAP[api];
+  return ver ? `Android ${ver} (API ${api})` : `API ${api}`;
+}

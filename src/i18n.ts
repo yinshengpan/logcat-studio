@@ -1588,6 +1588,86 @@ export const I18N = {
     proxyBodySearchNoMatch: "0/0",
     proxyWsFilterAll: "All",
     proxyFormatJsonBtn: "Format JSON",
+    proxyCaTabCert: "CA & Compatibility",
+    proxyCaTabApp: "App Check & Debug Guide",
+    proxyCaTabSsl: "SSL Rules",
+    proxyCaDeviceRoot: "Root / Adb Root",
+    proxyCaDeviceNonRoot: "Non-Root",
+    proxyCaDeviceEmulator: "Emulator",
+    proxyCaCompatTitle: "Android HTTPS Capture Support Matrix",
+    proxyCaCompatColScenario: "Scenario",
+    proxyCaCompatColRange: "Supported Android",
+    proxyCaCompatColMethod: "Required Setup",
+    proxyCaCompatDebugTitle: "Debug Build (debuggable)",
+    proxyCaCompatDebugRange: "Android 5 – 16+ (No Root)",
+    proxyCaCompatDebugDesc: "Install User CA + add network_security_config.xml (<debug-overrides>)",
+    proxyCaCompatDebugAction: "Setup Guide",
+    proxyCaCompatReleaseNonRootTitle: "Release Build (No Root)",
+    proxyCaCompatReleaseNonRootRange: "Up to Android 6.0 (API 23)",
+    proxyCaCompatReleaseNonRootDesc: "Or apps with targetSdk ≤ 23. Android 7+ blocks User CA by default",
+    proxyCaCompatReleaseRootTitle: "Release Build (Root / Emulator)",
+    proxyCaCompatReleaseRootRange: "Android 5 – 16+ (APEX supported)",
+    proxyCaCompatReleaseRootDesc: "1-click temporary System CA overlay (resets on reboot; SSL Pinning still needs bypass)",
+    proxyCaCurrentDeviceTag: "Current Device",
+    proxyCaInstallNextStepTip: "Next: If your device is non-root Android 7+, add <debug-overrides> to your Debug build and consider Allowlist SSL mode.",
+    proxyAppForegroundBtn: "Foreground App",
+    proxyAppTrustSummary: (debuggable: string, nsc: string, targetSdk: string) =>
+      `debuggable=${debuggable} · nsc=${nsc} · targetSdk=${targetSdk}`,
+    proxyAppTrustDetail: (
+      status: string,
+      targetSdk: number | null | undefined,
+      deviceSdk: number | undefined
+    ) => {
+      if (status === "debuggable_has_nsc") {
+        return "Debug build with networkSecurityConfig declared. Ensure <debug-overrides> includes <certificates src=\"user\" /> and User CA is installed on device — works on Android 7–16+ without root.";
+      }
+      if (status === "debuggable_no_nsc") {
+        return "Debug build detected, but no networkSecurityConfig found. On Android 7+ (API 24+), User CA is ignored by default — follow the 2 steps below to enable capture without root.";
+      }
+      if (status === "release_legacy_target") {
+        return `Release build targets API ${targetSdk ?? "≤23"} (Android 6.0 or lower), so User CA is trusted by default even without root.`;
+      }
+      if (status === "release_has_nsc") {
+        return "App declares networkSecurityConfig (non-debug). It may trust User CA or enforce SSL Pinning depending on its XML rules.";
+      }
+      if (status === "release_restricted") {
+        const devHint =
+          deviceSdk && deviceSdk >= 24
+            ? ` Current device is API ${deviceSdk}, which blocks User CA for release apps.`
+            : "";
+        return `Non-debug release build without networkSecurityConfig: non-root capture only works up to Android 6.0 (API 23) or targetSdk ≤ 23.${devHint} Use a Debug build with <debug-overrides>, or install System CA on a rooted device / emulator.`;
+      }
+      return "Could not determine debuggable / networkSecurityConfig flags from AndroidManifest.xml.";
+    },
+    proxyDebugGuideTitle: "Debug Build: Non-Root Capture on Android 7.0 – 16+",
+    proxyDebugGuideBadge: "Safe for repo",
+    proxyDebugGuideIntro:
+      "<debug-overrides> only applies to debuggable builds and is automatically ignored by Release APKs.",
+    proxyDebugStep1Title: "1. Create app/src/main/res/xml/network_security_config.xml",
+    proxyDebugStep2Title: "2. Reference it inside <application> in AndroidManifest.xml",
+    proxyDebugStep3Title: "3. Install User CA & reduce noise",
+    proxyDebugStep3Desc:
+      "Install User CA on device, then switch SSL mode to Allowlist for your API domain to avoid TLS errors from system services or release apps.",
+    proxyDebugGoCaBtn: "Go to CA Install",
+    proxyDebugGoSslBtn: "Go to SSL Rules",
+    proxyReleaseLimitNote:
+      "Release (non-debug) apps without root only trust User CA up to Android 6.0 (API 23) or targetSdk ≤ 23. Android 7+ release builds require System CA (Root / Emulator) and cannot bypass SSL Pinning automatically.",
+    proxyCopySnippetBtn: "Copy",
+    proxySslModeAllDesc: "Decrypts all HTTPS domains. Best on rooted devices/emulators with System CA, or Android 6.0 and below.",
+    proxySslModeAllowDesc: "Recommended on non-root Android 7+: only decrypt your Debug app's API domains; all other apps pass through silently.",
+    proxySslModePassDesc: "Skips MITM for all HTTPS traffic (raw TCP tunnel). Useful when only inspecting HTTP or verifying connectivity.",
+    proxyEmptyCompatSummary:
+      "Debug build (no root): Android 5–16+ with <debug-overrides> · Release build (no root): up to Android 6.0 (API 23) · Root/Emulator: System CA for all versions.",
+    proxyEmptyOpenGuideBtn: "CA & Version Guide",
+    proxyEmptyOpenAppBtn: "App Check / Debug Setup",
+    proxyTlsBannerTitle: (count: number) =>
+      `${count} TLS handshake failure${count === 1 ? "" : "s"} detected`,
+    proxyTlsBannerDesc:
+      "On Android 7+, release apps and system services reject User CA by default (non-root max is Android 6.0 / API 23), or your Debug build may be missing <debug-overrides>.",
+    proxyTlsBannerCheckBtn: "Diagnose / Debug Guide",
+    proxyTlsBannerSslBtn: "Allowlist / Passthrough",
+    proxyTlsBannerCaBtn: "CA Setup",
+    proxyTlsDetailGuideBtn: "Debug Setup / Check App",
     proxyRuleBodySourceLabel: "Body Source",
     proxyCloseDetailTip: "Close detail pane",
     apkPreviewRawSize: "Raw Size",
@@ -3167,6 +3247,86 @@ export const I18N = {
     proxyBodySearchNoMatch: "0/0",
     proxyWsFilterAll: "全部",
     proxyFormatJsonBtn: "格式化 JSON",
+    proxyCaTabCert: "证书与版本兼容",
+    proxyCaTabApp: "应用检测与 Debug 适配",
+    proxyCaTabSsl: "SSL 解密规则",
+    proxyCaDeviceRoot: "已 Root / 可 adb root",
+    proxyCaDeviceNonRoot: "非 Root",
+    proxyCaDeviceEmulator: "模拟器",
+    proxyCaCompatTitle: "Android HTTPS 抓包版本支持矩阵",
+    proxyCaCompatColScenario: "场景类型",
+    proxyCaCompatColRange: "免 Root / 系统支持范围",
+    proxyCaCompatColMethod: "配置方式",
+    proxyCaCompatDebugTitle: "Debug 包（debuggable=true）",
+    proxyCaCompatDebugRange: "Android 5 – 16+ 全版本（免 Root）",
+    proxyCaCompatDebugDesc: "安装用户 CA + 配置 network_security_config.xml（<debug-overrides>）",
+    proxyCaCompatDebugAction: "查看适配步骤",
+    proxyCaCompatReleaseNonRootTitle: "非 Debug / 正式包（免 Root）",
+    proxyCaCompatReleaseNonRootRange: "最高仅支持 Android 6.0 (API 23)",
+    proxyCaCompatReleaseNonRootDesc: "或 targetSdk ≤ 23；Android 7.0+ (API 24+) 默认拒绝用户 CA",
+    proxyCaCompatReleaseRootTitle: "非 Debug / 正式包（Root / 模拟器）",
+    proxyCaCompatReleaseRootRange: "Android 5 – 16+ 全版本（含 APEX）",
+    proxyCaCompatReleaseRootDesc: "一键注入临时系统 CA（重启自动复原；若启用 SSL Pinning 仍需绕过或透传）",
+    proxyCaCurrentDeviceTag: "当前设备",
+    proxyCaInstallNextStepTip: "下一步：非 Root Android 7+ 真机请给 Debug 包添加 <debug-overrides>，并建议将 SSL 模式切到「仅白名单」减少系统噪音。",
+    proxyAppForegroundBtn: "前台应用",
+    proxyAppTrustSummary: (debuggable: string, nsc: string, targetSdk: string) =>
+      `debuggable=${debuggable} · nsc=${nsc} · targetSdk=${targetSdk}`,
+    proxyAppTrustDetail: (
+      status: string,
+      targetSdk: number | null | undefined,
+      deviceSdk: number | undefined
+    ) => {
+      if (status === "debuggable_has_nsc") {
+        return "检测到 Debug 包且已声明 networkSecurityConfig。请确认 <debug-overrides> 中包含 <certificates src=\"user\" /> 并已安装用户 CA，即可在 Android 7–16+ 免 Root 抓包。";
+      }
+      if (status === "debuggable_no_nsc") {
+        return "检测到 Debug 包，但未配置 networkSecurityConfig。Android 7.0+ (API 24+) 默认不信任用户 CA，请按下方 2 步配置即可免 Root 抓包。";
+      }
+      if (status === "release_legacy_target") {
+        return `正式包 targetSdk 为 API ${targetSdk ?? "≤23"}（Android 6.0 及以下），免 Root 设备仍默认信任用户 CA。`;
+      }
+      if (status === "release_has_nsc") {
+        return "非 Debug 包但声明了 networkSecurityConfig，是否信任用户 CA 或启用 SSL Pinning 取决于其 XML 配置。";
+      }
+      if (status === "release_restricted") {
+        const devHint =
+          deviceSdk && deviceSdk >= 24
+            ? ` 当前设备为 API ${deviceSdk}，默认拒绝正式包信任用户 CA。`
+            : "";
+        return `非 Debug 正式包且无 networkSecurityConfig：免 Root 最多仅支持 Android 6.0 (API 23) 或 targetSdk ≤ 23。${devHint}请改用配置了 <debug-overrides> 的 Debug 包，或在 Root 设备 / 模拟器安装系统 CA。`;
+      }
+      return "未能从 AndroidManifest.xml 确认 debuggable / networkSecurityConfig 标志。";
+    },
+    proxyDebugGuideTitle: "Debug 包高版本（Android 7.0 – 16+）免 Root 抓包配置",
+    proxyDebugGuideBadge: "可安全提交",
+    proxyDebugGuideIntro:
+      "<debug-overrides> 仅对 debuggable=true 的 Debug 构建生效，打 Release 正式包时会被系统自动忽略。",
+    proxyDebugStep1Title: "1. 新建 app/src/main/res/xml/network_security_config.xml",
+    proxyDebugStep2Title: "2. 在 AndroidManifest.xml 的 <application> 中引用",
+    proxyDebugStep3Title: "3. 安装用户 CA 并降低噪音",
+    proxyDebugStep3Desc:
+      "推送并安装用户 CA 后，建议在「SSL 解密规则」切到「仅白名单」仅解密自身 Debug App 接口域名，避免系统服务/正式 App 报错刷屏。",
+    proxyDebugGoCaBtn: "去安装用户 CA",
+    proxyDebugGoSslBtn: "去配置白名单",
+    proxyReleaseLimitNote:
+      "版本边界提示：非 Debug（正式版）包在免 Root 设备上最高仅支持 Android 6.0 (API 23)（或 targetSdk ≤ 23）；Android 7.0+ 正式包必须使用 Root / 模拟器安装系统 CA，且无法自动绕过 SSL Pinning。",
+    proxyCopySnippetBtn: "复制代码",
+    proxySslModeAllDesc: "解密全部 HTTPS 域名。适合 Root / 模拟器（系统 CA），或 Android 6.0 及以下设备。",
+    proxySslModeAllowDesc: "非 Root Android 7+ 推荐：仅解密你添加的 Debug App 域名，其余系统与正式版 App 静默透传。",
+    proxySslModePassDesc: "跳过全部 HTTPS MITM 解密（纯 TCP 透传），仅排查 HTTP 或验证网络连通性时使用。",
+    proxyEmptyCompatSummary:
+      "Debug 包（免 Root）：支持 Android 5–16+（配 <debug-overrides>） · 非 Debug 正式包（免 Root）：最高 Android 6.0 (API 23) · Root/模拟器：系统 CA 全版本通用。",
+    proxyEmptyOpenGuideBtn: "证书与版本指南",
+    proxyEmptyOpenAppBtn: "检测前台 App / Debug 适配",
+    proxyTlsBannerTitle: (count: number) =>
+      `检测到 ${count} 条 TLS 握手失败`,
+    proxyTlsBannerDesc:
+      "Android 7+ 非 Debug 正式包与系统服务默认拒绝用户 CA（免 Root 最高仅支持 Android 6.0 / API 23），或 Debug 包缺少 <debug-overrides> 配置。",
+    proxyTlsBannerCheckBtn: "诊断应用 / Debug 适配",
+    proxyTlsBannerSslBtn: "白名单 / 透传",
+    proxyTlsBannerCaBtn: "证书安装",
+    proxyTlsDetailGuideBtn: "Debug 适配 / 检测应用",
     proxyRuleBodySourceLabel: "正文来源",
     proxyCloseDetailTip: "收起详情面板",
     apkPreviewRawSize: "原始大小",

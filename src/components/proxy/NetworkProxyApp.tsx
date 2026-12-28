@@ -77,12 +77,12 @@ import { formatBytes } from "../../utils/formatters";
 import { IS_MAC } from "../../utils/platform";
 import { ToolWindowShell } from "../window/ToolWindowShell";
 import { ProxyBreakpointModal } from "./ProxyBreakpointModal";
-import { ProxyCaModal } from "./ProxyCaModal";
+import { ProxyCaModal, type ProxyCaModalTab } from "./ProxyCaModal";
 import { ProxyFlowContextMenu } from "./ProxyFlowContextMenu";
 import { ProxyFlowDetailPane } from "./ProxyFlowDetailPane";
 import { ProxyReplayModal } from "./ProxyReplayModal";
 import { ProxyRulesModal } from "./ProxyRulesModal";
-import { filterReplayHeaders } from "./proxyHelpers";
+import { filterReplayHeaders, formatAndroidVersion } from "./proxyHelpers";
 import {
   clampSplitRatio,
   DEFAULT_PORT,
@@ -151,7 +151,8 @@ export const NetworkProxyApp: React.FC = () => {
 
   const [deviceCa, setDeviceCa] = useState<ProxyDeviceCaStatus | null>(null);
   const [checkingCa, setCheckingCa] = useState(false);
-  const [showCaModal, setShowCaModal] = useState(false);
+  const [caModalTab, setCaModalTab] = useState<ProxyCaModalTab | null>(null);
+  const [tlsBannerDismissed, setTlsBannerDismissed] = useState(false);
   const [launchedPackage, setLaunchedPackage] = useState<string>("");
 
   const [debugConfig, setDebugConfig] = useState<ProxyDebugConfig>(() => loadSavedDebugConfig());
@@ -707,6 +708,7 @@ export const NetworkProxyApp: React.FC = () => {
         });
         syncStatusSnapshot(next);
         setSslPolicy(next.sslPolicy);
+        setTlsBannerDismissed(false);
         if (!selectedSerial) {
           showToast(tRef.current.proxyNoDeviceWarn);
         }
@@ -932,6 +934,7 @@ export const NetworkProxyApp: React.FC = () => {
       setDetail(null);
       setDetailError(null);
       setCtxMenu(null);
+      setTlsBannerDismissed(false);
     } catch (e) {
       setErrorMsg(formatBackendError(e, t));
     }
@@ -1033,6 +1036,21 @@ export const NetworkProxyApp: React.FC = () => {
     return { tone: "muted", label: t.proxyCaUnknown, icon: ShieldAlert };
   }, [checkingCa, deviceCa, selectedSerial, t]);
 
+  const tlsErrorCount = useMemo(
+    () => flows.reduce((acc, f) => (f.tlsHandshakeFailed ? acc + 1 : acc), 0),
+    [flows]
+  );
+  const caPillTitle = useMemo(() => {
+    if (!deviceCa) return t.proxyModalTitle;
+    const ver = formatAndroidVersion(deviceCa.sdkInt);
+    const rootTag = deviceCa.isEmulator
+      ? t.proxyCaDeviceEmulator
+      : deviceCa.canInstallSystem
+        ? t.proxyCaDeviceRoot
+        : t.proxyCaDeviceNonRoot;
+    return [ver, rootTag, caPillInfo.label].filter(Boolean).join(" · ");
+  }, [caPillInfo.label, deviceCa, t]);
+
   const CaPillIcon = caPillInfo.icon;
 
   const activeRuleCount =
@@ -1103,7 +1121,8 @@ export const NetworkProxyApp: React.FC = () => {
           <button
             type="button"
             className={`proxy-ca-pill is-${caPillInfo.tone}`}
-            onClick={() => setShowCaModal(true)}
+            title={caPillTitle}
+            onClick={() => setCaModalTab("ca")}
           >
             <CaPillIcon
               size={12}
@@ -1497,12 +1516,56 @@ export const NetworkProxyApp: React.FC = () => {
             <button
               type="button"
               className="tw-badge muted proxy-ssl-badge"
-              onClick={() => setShowCaModal(true)}
+              onClick={() => setCaModalTab("ssl")}
             >
               SSL: {sslModeLabel}
             </button>
           </div>
         </div>
+
+        {/* 实时 TLS 握手失败智能提示条 */}
+        {tlsErrorCount > 0 && !tlsBannerDismissed && (
+          <div className="proxy-tls-banner" role="status">
+            <div className="proxy-tls-banner-main">
+              <AlertTriangle size={13} strokeWidth={1.6} style={{ marginTop: 2, flexShrink: 0 }} aria-hidden="true" />
+              <div>
+                <strong>{t.proxyTlsBannerTitle(tlsErrorCount)}</strong>
+                <span className="proxy-tls-banner-desc">{t.proxyTlsBannerDesc}</span>
+              </div>
+            </div>
+            <div className="proxy-tls-banner-actions">
+              <button
+                type="button"
+                className="ij-btn proxy-mini-toggle"
+                onClick={() => setCaModalTab("app")}
+              >
+                {t.proxyTlsBannerCheckBtn}
+              </button>
+              <button
+                type="button"
+                className="ij-btn proxy-mini-toggle"
+                onClick={() => setCaModalTab("ssl")}
+              >
+                {t.proxyTlsBannerSslBtn}
+              </button>
+              <button
+                type="button"
+                className="ij-btn proxy-mini-toggle"
+                onClick={() => setCaModalTab("ca")}
+              >
+                {t.proxyTlsBannerCaBtn}
+              </button>
+              <button
+                type="button"
+                className="icon-btn proxy-mini-icon-btn"
+                aria-label={t.close}
+                onClick={() => setTlsBannerDismissed(true)}
+              >
+                <X size={12} strokeWidth={1.5} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* 可拖拽左右 / 上下分栏工作区 */}
         <div
@@ -1549,8 +1612,9 @@ export const NetworkProxyApp: React.FC = () => {
                       <div className="proxy-empty-hint">
                         {isRunning ? t.proxyWaitingTrafficHint : t.proxyEmptyHint}
                       </div>
-                      {!isRunning && (
-                        <div className="proxy-empty-actions">
+                      <div className="proxy-empty-compat">{t.proxyEmptyCompatSummary}</div>
+                      <div className="proxy-empty-actions">
+                        {!isRunning && (
                           <button
                             type="button"
                             className="ij-btn primary"
@@ -1560,18 +1624,23 @@ export const NetworkProxyApp: React.FC = () => {
                             <Play size={11} fill="currentColor" aria-hidden="true" />
                             <span>{t.proxyStartBtn}</span>
                           </button>
-                          {needsCaHint && (
-                            <button
-                              type="button"
-                              className="ij-btn"
-                              onClick={() => setShowCaModal(true)}
-                            >
-                              <ShieldCheck size={12} strokeWidth={1.5} aria-hidden="true" />
-                              <span>{t.proxyCaMissing}</span>
-                            </button>
-                          )}
-                        </div>
-                      )}
+                        )}
+                        <button
+                          type="button"
+                          className="ij-btn"
+                          onClick={() => setCaModalTab("ca")}
+                        >
+                          <ShieldCheck size={12} strokeWidth={1.5} aria-hidden="true" />
+                          <span>{needsCaHint ? t.proxyCaMissing : t.proxyEmptyOpenGuideBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ij-btn"
+                          onClick={() => setCaModalTab("app")}
+                        >
+                          <span>{t.proxyEmptyOpenAppBtn}</span>
+                        </button>
+                      </div>
                       {lanHint && (
                         <button
                           type="button"
@@ -1750,6 +1819,7 @@ export const NetworkProxyApp: React.FC = () => {
               onRepeat={(item) => void handleRepeatFlow(item)}
               onEditReplay={(item) => setReplaySource(item)}
               onMockLocal={handleMockLocalFromFlow}
+              onOpenCaGuide={(tab) => setCaModalTab(tab)}
               onClose={selectedFlowId !== null ? () => setSelectedFlowId(null) : undefined}
               t={t}
             />
@@ -1789,7 +1859,8 @@ export const NetworkProxyApp: React.FC = () => {
       )}
 
       <ProxyCaModal
-        open={showCaModal}
+        open={caModalTab !== null}
+        initialTab={caModalTab ?? "ca"}
         status={status}
         sslPolicy={sslPolicy}
         serial={selectedSerial}
@@ -1803,7 +1874,7 @@ export const NetworkProxyApp: React.FC = () => {
         onSaveSslPolicy={handleSaveSslPolicy}
         onCopy={handleCopy}
         onToast={showToast}
-        onClose={() => setShowCaModal(false)}
+        onClose={() => setCaModalTab(null)}
         t={t}
       />
 

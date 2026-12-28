@@ -1573,10 +1573,13 @@ export interface ProxyAppTrustCheck {
   packageName: string;
   debuggable: boolean | null;
   hasNetworkSecurityConfig: boolean;
+  /** 目标应用 targetSdkVersion（≤23 时在免 Root 设备默认兼容用户 CA） */
+  targetSdk?: number | null;
   status:
     | "debuggable_has_nsc"
     | "debuggable_no_nsc"
     | "release_has_nsc"
+    | "release_legacy_target"
     | "release_restricted"
     | "unknown";
   detail: string;

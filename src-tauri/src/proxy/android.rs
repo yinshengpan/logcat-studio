@@ -534,7 +534,41 @@ test -f \"$SRC/{cert_name}\" && echo __OK__"
     ))
 }
 
-/// 探测目标应用 `AndroidManifest.xml` 是否为 `debuggable` 或配置了 `networkSecurityConfig`。
+/// 根据 Manifest `debuggable`、`networkSecurityConfig` 与 `targetSdkVersion` 归类证书信任状态。
+fn classify_app_trust_status(
+    debuggable: Option<bool>,
+    has_nsc: bool,
+    target_sdk: Option<u32>,
+) -> (&'static str, &'static str) {
+    match (debuggable, has_nsc, target_sdk) {
+        (Some(true), true, _) => (
+            "debuggable_has_nsc",
+            "App is debuggable and defines networkSecurityConfig — likely trusts User CA on Android 7+ once <debug-overrides> includes <certificates src=\"user\" />.",
+        ),
+        (Some(true), false, _) => (
+            "debuggable_no_nsc",
+            "App is debuggable, but Android 7+ (API 24+) still needs network_security_config.xml with <debug-overrides> to trust User CA without root.",
+        ),
+        (_, true, _) => (
+            "release_has_nsc",
+            "App defines networkSecurityConfig (may trust User CA or pin certs depending on XML).",
+        ),
+        (Some(false), false, Some(t)) if t <= 23 => (
+            "release_legacy_target",
+            "Release build targets API 23 (Android 6.0) or lower — User CA is still trusted by default without root.",
+        ),
+        (Some(false), false, _) => (
+            "release_restricted",
+            "Release build without networkSecurityConfig — non-root capture only works up to Android 6.0 (API 23) or targetSdk <= 23. On Android 7+ use System CA (root/emulator) or a debug build.",
+        ),
+        (None, false, _) => (
+            "unknown",
+            "Could not confirm debuggable/networkSecurityConfig flags from manifest.",
+        ),
+    }
+}
+
+/// 探测目标应用 `AndroidManifest.xml` 是否为 `debuggable`、`networkSecurityConfig` 与 `targetSdkVersion`。
 pub async fn check_app_trust_config(
     adb_path: &Path,
     serial: &str,
@@ -581,47 +615,27 @@ pub async fn check_app_trust_config(
         });
     }
 
-    let (debuggable, has_nsc) =
+    let (debuggable, has_nsc, target_sdk) =
         tokio::task::spawn_blocking(move || inspect_manifest_trust_flags(&manifest_bytes))
             .await
             .map_err(|e| format!("Manifest parse failed: {e}"))?;
 
-    let (status, detail) = match (debuggable, has_nsc) {
-        (Some(true), true) => (
-            "debuggable_has_nsc",
-            "App is debuggable and defines networkSecurityConfig — likely trusts User CA.",
-        ),
-        (Some(true), false) => (
-            "debuggable_no_nsc",
-            "App is debuggable (Android Studio debug builds still need <debug-overrides> for User CA on Android 7+).",
-        ),
-        (_, true) => (
-            "release_has_nsc",
-            "App defines networkSecurityConfig (may trust User CA or pin certs depending on XML).",
-        ),
-        (Some(false), false) => (
-            "release_restricted",
-            "Release build without networkSecurityConfig — Android 7+ blocks User CA by default (requires System CA on root/emulator or debug build).",
-        ),
-        (None, false) => (
-            "unknown",
-            "Could not confirm debuggable/networkSecurityConfig flags from manifest.",
-        ),
-    };
+    let (status, detail) = classify_app_trust_status(debuggable, has_nsc, target_sdk);
 
     Ok(ProxyAppTrustCheck {
         package_name: package_name.to_string(),
         debuggable,
         has_network_security_config: has_nsc,
+        target_sdk,
         status: status.to_string(),
         detail: detail.to_string(),
     })
 }
 
-/// 轻量扫描二进制 AXML 中 `<application>` 的 `debuggable` 与 `networkSecurityConfig` 属性。
-fn inspect_manifest_trust_flags(axml: &[u8]) -> (Option<bool>, bool) {
+/// 轻量扫描二进制 AXML 中 `<application>` 的 `debuggable`、`networkSecurityConfig` 与 `targetSdkVersion` 属性。
+fn inspect_manifest_trust_flags(axml: &[u8]) -> (Option<bool>, bool, Option<u32>) {
     let Some(summary) = crate::apk_analyzer::axml::parse_manifest_summary(axml, None) else {
-        return (None, false);
+        return (None, false, None);
     };
     let mut has_nsc = false;
     if let Some((xml, _)) = crate::apk_analyzer::axml::decode_axml_to_xml_checked(axml) {
@@ -632,7 +646,7 @@ fn inspect_manifest_trust_flags(axml: &[u8]) -> (Option<bool>, bool) {
             has_nsc = true;
         }
     }
-    (summary.debuggable, has_nsc)
+    (summary.debuggable, has_nsc, summary.target_sdk)
 }
 
 #[cfg(test)]
@@ -760,6 +774,38 @@ mod tests {
         assert_eq!(
             select_user_ca_download_dir("/sdcard/Download; id\n"),
             "/sdcard/Download"
+        );
+    }
+
+    #[test]
+    fn classifies_app_trust_status_with_target_sdk() {
+        assert_eq!(
+            classify_app_trust_status(Some(true), true, Some(35)).0,
+            "debuggable_has_nsc"
+        );
+        assert_eq!(
+            classify_app_trust_status(Some(true), false, Some(35)).0,
+            "debuggable_no_nsc"
+        );
+        assert_eq!(
+            classify_app_trust_status(Some(false), true, Some(34)).0,
+            "release_has_nsc"
+        );
+        assert_eq!(
+            classify_app_trust_status(Some(false), false, Some(23)).0,
+            "release_legacy_target"
+        );
+        assert_eq!(
+            classify_app_trust_status(Some(false), false, Some(24)).0,
+            "release_restricted"
+        );
+        assert_eq!(
+            classify_app_trust_status(Some(false), false, None).0,
+            "release_restricted"
+        );
+        assert_eq!(
+            classify_app_trust_status(None, false, Some(34)).0,
+            "unknown"
         );
     }
 }

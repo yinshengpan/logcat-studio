@@ -1993,7 +1993,10 @@ pub struct ProxyAppTrustCheck {
     pub debuggable: Option<bool>,
     /// 是否声明了 `android:networkSecurityConfig`
     pub has_network_security_config: bool,
-    /// 综合状态：`debuggable_has_nsc` | `debuggable_no_nsc` | `release_has_nsc` | `release_restricted` | `unknown`
+    /// 目标应用 `targetSdkVersion`（Android 6.0 / API 23 及以下在免 Root 设备仍兼容用户 CA）
+    #[serde(default)]
+    pub target_sdk: Option<u32>,
+    /// 综合状态：`debuggable_has_nsc` | `debuggable_no_nsc` | `release_has_nsc` | `release_legacy_target` | `release_restricted` | `unknown`
     pub status: String,
     /// 可读说明
     pub detail: String,

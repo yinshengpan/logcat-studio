@@ -1,10 +1,9 @@
 /**
- * @file 网络抓包 CA 证书一键安装、应用信任检测与 SSL 策略弹窗（ProxyCaModal）
- * 提供：
- * - 自动检测当前设备上本机 CA 安装状态（用户区 / 系统区 / root 能力）；
- * - 非 Root 真机一键推送并唤起安装器，Root/模拟器一键无损 `tmpfs` overlay 注入系统 CA；
- * - 目标应用 `debuggable` / `networkSecurityConfig` 探测及一键复制 XML 配置片段；
- * - HTTPS 透传域名与白名单域名规则编辑（实时热生效）。
+ * @file 网络抓包 CA 证书一键安装、Android 版本兼容矩阵、应用信任检测与 SSL 策略弹窗（ProxyCaModal）
+ * 采用三标签页分层布局：
+ * 1. `ca`（证书与版本兼容）：实时设备 API / Root 状态、自适应主安装按钮、Debug 与非 Debug 版本支持矩阵；
+ * 2. `app`（应用检测与 Debug 适配）：前台应用一键诊断（`debuggable` / `nsc` / `targetSdk`）与 Android 7–16+ 免 Root 2 步配置指引；
+ * 3. `ssl`（SSL 解密规则）：动态模式说明与透传/白名单域名编辑器（实时热生效）。
  */
 import React, { useEffect, useRef, useState } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
@@ -12,7 +11,9 @@ import {
   AlertTriangle,
   CheckCircle2,
   Copy,
+  Crosshair,
   Download,
+  Info,
   Loader2,
   Plus,
   RefreshCw,
@@ -39,6 +40,11 @@ import type {
   ProxyStatusSnapshot,
 } from "../../types";
 import { formatBackendError } from "../../utils/errorMessages";
+import { formatAndroidVersion } from "./proxyHelpers";
+
+export type ProxyCaModalTab = "ca" | "app" | "ssl";
+
+const MODAL_TABS: readonly ProxyCaModalTab[] = ["ca", "app", "ssl"];
 
 const NSC_SNIPPET = `<?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
@@ -55,8 +61,13 @@ const NSC_SNIPPET = `<?xml version="1.0" encoding="utf-8"?>
   </base-config>
 </network-security-config>`;
 
+const MANIFEST_SNIPPET = `<application
+    ...
+    android:networkSecurityConfig="@xml/network_security_config">`;
+
 export interface ProxyCaModalProps {
   open: boolean;
+  initialTab?: ProxyCaModalTab;
   status: ProxyStatusSnapshot | null;
   sslPolicy: ProxySslPolicy;
   serial: string;
@@ -204,9 +215,10 @@ const HostChipInput: React.FC<{
   );
 };
 
-/** 网络抓包 CA 证书与 SSL 规则弹窗组件。 */
+/** 网络抓包 CA 证书、版本兼容矩阵、应用信任检测与 SSL 规则弹窗组件。 */
 export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
   open,
+  initialTab = "ca",
   status,
   sslPolicy,
   serial,
@@ -223,6 +235,7 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
   const cardRef = useRef<HTMLDivElement | null>(null);
   useFocusTrap(cardRef, open, { onEscape: onClose });
 
+  const [activeTab, setActiveTab] = useState<ProxyCaModalTab>(initialTab);
   const [checkingCa, setCheckingCa] = useState(false);
   const [installingMode, setInstallingMode] = useState<"user" | "system" | null>(null);
   const [resettingCa, setResettingCa] = useState(false);
@@ -254,9 +267,10 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
     };
   }, []);
 
-  // 仅在弹窗由关闭变为打开时同步草稿，避免打开期间状态刷新覆盖未保存编辑
+  // 仅在弹窗由关闭变为打开时同步标签页与 SSL 草稿，避免打开期间状态刷新覆盖未保存编辑
   useEffect(() => {
     if (open && !wasOpenRef.current) {
+      setActiveTab(initialTab);
       setSslMode(sslPolicy.mode);
       setPassthroughHosts(parseHostList(sslPolicy.passthroughHosts.join("\n")));
       setPassthroughDraft("");
@@ -264,7 +278,7 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
       setDecryptDraft("");
     }
     wasOpenRef.current = open;
-  }, [open, sslPolicy]);
+  }, [initialTab, open, sslPolicy]);
 
   useEffect(() => {
     if (open && initialPackage) {
@@ -364,14 +378,14 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
     }
   };
 
-  const handleCheckApp = async () => {
+  const handleCheckApp = async (forceForeground = false) => {
     if (!serial) return;
     const activeSerial = serial;
     const seq = appCheckSeqRef.current + 1;
     appCheckSeqRef.current = seq;
     setCheckingApp(true);
     try {
-      let pkg = pkgInput.trim();
+      let pkg = forceForeground ? "" : pkgInput.trim();
       if (!pkg) {
         const fg = await getForegroundPackage(activeSerial);
         if (!mountedRef.current || serialRef.current !== activeSerial || appCheckSeqRef.current !== seq) {
@@ -414,7 +428,36 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
     }
   };
 
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const idx = MODAL_TABS.indexOf(activeTab);
+    const nextIdx =
+      e.key === "ArrowRight"
+        ? (idx + 1) % MODAL_TABS.length
+        : (idx - 1 + MODAL_TABS.length) % MODAL_TABS.length;
+    setActiveTab(MODAL_TABS[nextIdx]);
+  };
+
   const browserUrl = "http://logcat.proxy/ca.crt";
+  const canSystemCa = Boolean(deviceCa?.canInstallSystem);
+  const deviceVerLabel = deviceCa ? formatAndroidVersion(deviceCa.sdkInt) : "";
+  const sslRuleCount = passthroughHosts.length + decryptHosts.length;
+  const sslModeDesc =
+    sslMode === "allowlist"
+      ? t.proxySslModeAllowDesc
+      : sslMode === "passthrough_all"
+        ? t.proxySslModePassDesc
+        : t.proxySslModeAllDesc;
+  const isNonRootAndroid7Plus = Boolean(
+    deviceCa && deviceCa.sdkInt >= 24 && !deviceCa.canInstallSystem
+  );
+  const appTrustTone =
+    appTrust?.status === "release_restricted"
+      ? "is-warn"
+      : appTrust?.status === "debuggable_has_nsc" || appTrust?.status === "release_legacy_target"
+        ? "is-ok"
+        : "is-info";
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
@@ -442,247 +485,473 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
           </button>
         </div>
 
+        <div
+          className="proxy-ca-tabs"
+          role="tablist"
+          aria-label={t.proxyModalTitle}
+          onKeyDown={handleTabKeyDown}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "ca"}
+            tabIndex={activeTab === "ca" ? 0 : -1}
+            className={`proxy-ca-tab ${activeTab === "ca" ? "is-active" : ""}`}
+            onClick={() => setActiveTab("ca")}
+          >
+            <span>{t.proxyCaTabCert}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "app"}
+            tabIndex={activeTab === "app" ? 0 : -1}
+            className={`proxy-ca-tab ${activeTab === "app" ? "is-active" : ""}`}
+            onClick={() => setActiveTab("app")}
+          >
+            <span>{t.proxyCaTabApp}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "ssl"}
+            tabIndex={activeTab === "ssl" ? 0 : -1}
+            className={`proxy-ca-tab ${activeTab === "ssl" ? "is-active" : ""}`}
+            onClick={() => setActiveTab("ssl")}
+          >
+            <span>{t.proxyCaTabSsl}</span>
+            {sslRuleCount > 0 && (
+              <span className="proxy-count-pill mono">{sslRuleCount}</span>
+            )}
+          </button>
+        </div>
+
         <div className="modal-body proxy-ca-modal-body">
-          {/* 1. CA 证书状态与一键安装 */}
-          <section className="proxy-modal-section">
-            <div className="proxy-modal-sec-head">
-              <strong>{t.proxyModalCaSection}</strong>
-              {serial && (
-                <button
-                  type="button"
-                  className="ij-btn"
-                  style={{ height: 22, fontSize: 11 }}
-                  disabled={checkingCa}
-                  onClick={() => void handleRefreshCa()}
-                >
-                  <RefreshCw
-                    size={11}
-                    strokeWidth={1.5}
-                    className={checkingCa ? "spin-icon" : undefined}
-                    aria-hidden="true"
+          {activeTab === "ca" && (
+            <>
+              {/* 1. CA 证书状态与一键安装 */}
+              <section className="proxy-modal-section">
+                <div className="proxy-modal-sec-head">
+                  <strong>{t.proxyModalCaSection}</strong>
+                  {serial && (
+                    <button
+                      type="button"
+                      className="ij-btn"
+                      style={{ height: 22, fontSize: 11 }}
+                      disabled={checkingCa}
+                      onClick={() => void handleRefreshCa()}
+                    >
+                      <RefreshCw
+                        size={11}
+                        strokeWidth={1.5}
+                        className={checkingCa ? "spin-icon" : undefined}
+                        aria-hidden="true"
+                      />
+                      <span>{t.proxyModalRefreshCaBtn}</span>
+                    </button>
+                  )}
+                </div>
+
+                {status && (
+                  <div className="proxy-ca-meta mono">
+                    <span>Hash: {status.caSubjectHash}.0</span>
+                    <span>FP: {status.caFingerprint}</span>
+                  </div>
+                )}
+
+                {deviceCa && (
+                  <div
+                    className={`proxy-ca-status-box ${
+                      deviceCa.systemInstalled
+                        ? "is-ok"
+                        : deviceCa.userInstalled || deviceCa.userCheckRestricted
+                          ? "is-info"
+                          : "is-warn"
+                    }`}
+                  >
+                    {deviceCa.systemInstalled ||
+                    deviceCa.userInstalled ||
+                    deviceCa.userCheckRestricted ? (
+                      <CheckCircle2 size={14} strokeWidth={1.5} aria-hidden="true" />
+                    ) : (
+                      <AlertTriangle size={14} strokeWidth={1.5} aria-hidden="true" />
+                    )}
+                    <div className="proxy-ca-status-text">
+                      <div>
+                        {deviceVerLabel ? `${deviceVerLabel} · ` : ""}
+                        {deviceCa.isEmulator
+                          ? `${t.proxyCaDeviceEmulator} · `
+                          : deviceCa.canInstallSystem
+                            ? `${t.proxyCaDeviceRoot} · `
+                            : `${t.proxyCaDeviceNonRoot} · `}
+                        {deviceCa.systemInstalled
+                          ? t.proxyCaInstalledSystem
+                          : deviceCa.userInstalled
+                            ? t.proxyCaInstalledUser
+                            : deviceCa.userCheckRestricted
+                              ? t.proxyCaUnverifiable
+                              : t.proxyCaMissing}
+                      </div>
+                      <div className="proxy-ca-detail">
+                        {!deviceCa.systemInstalled &&
+                        !deviceCa.userInstalled &&
+                        deviceCa.userCheckRestricted &&
+                        !deviceCa.canInstallSystem
+                          ? t.proxyCaRestrictedHint
+                          : deviceCa.detail}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="proxy-ca-actions">
+                  <button
+                    type="button"
+                    className={`ij-btn ${canSystemCa ? "primary" : ""}`}
+                    disabled={!serial || installingMode !== null || !canSystemCa}
+                    onClick={() => void handleInstallCa("system")}
+                  >
+                    {installingMode === "system" ? (
+                      <Loader2 size={13} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
+                    ) : (
+                      <ShieldPlus size={13} strokeWidth={1.5} aria-hidden="true" />
+                    )}
+                    <span>{t.proxyModalInstallSystemBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`ij-btn ${!canSystemCa ? "primary" : ""}`}
+                    disabled={!serial || installingMode !== null}
+                    onClick={() => void handleInstallCa("user")}
+                  >
+                    {installingMode === "user" ? (
+                      <Loader2 size={13} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
+                    ) : (
+                      <Smartphone size={13} strokeWidth={1.5} aria-hidden="true" />
+                    )}
+                    <span>{t.proxyModalInstallUserBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    disabled={!status?.caCertPath}
+                    onClick={() => void handleSaveCertLocal()}
+                  >
+                    <Download size={12} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{t.proxyModalSaveCertBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    disabled={resettingCa}
+                    onClick={() => void handleResetCa()}
+                  >
+                    <RotateCcw
+                      size={12}
+                      strokeWidth={1.5}
+                      className={resettingCa ? "spin-icon" : undefined}
+                      aria-hidden="true"
+                    />
+                    <span>{t.proxyModalResetCaBtn}</span>
+                  </button>
+                </div>
+
+                {!deviceCa?.systemInstalled && (
+                  <div className="proxy-muted" style={{ fontSize: 11, lineHeight: 1.5 }}>
+                    {t.proxyModalUserCaHint}
+                  </div>
+                )}
+
+                {isNonRootAndroid7Plus && (
+                  <div className="proxy-ca-status-box is-info">
+                    <Info size={13} strokeWidth={1.5} aria-hidden="true" />
+                    <div className="proxy-ca-detail">{t.proxyCaInstallNextStepTip}</div>
+                  </div>
+                )}
+
+                <div className="proxy-ca-browser-row">
+                  <span className="proxy-muted">{t.proxyModalBrowserUrlLabel}:</span>
+                  <code className="mono">{browserUrl}</code>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: 20, height: 20 }}
+                    aria-label={t.proxyCopyUrlBtn}
+                    onClick={() => onCopy(browserUrl)}
+                  >
+                    <Copy size={11} strokeWidth={1.5} aria-hidden="true" />
+                  </button>
+                </div>
+              </section>
+
+              {/* 2. Android HTTPS 抓包版本支持矩阵 */}
+              <section className="proxy-modal-section">
+                <div className="proxy-modal-sec-head">
+                  <strong>{t.proxyCaCompatTitle}</strong>
+                </div>
+                <div className="proxy-compat-table" role="table" aria-label={t.proxyCaCompatTitle}>
+                  <div className="proxy-compat-row is-head" role="row">
+                    <span role="columnheader">{t.proxyCaCompatColScenario}</span>
+                    <span role="columnheader">{t.proxyCaCompatColRange}</span>
+                    <span role="columnheader">{t.proxyCaCompatColMethod}</span>
+                  </div>
+                  <div
+                    className={`proxy-compat-row ${isNonRootAndroid7Plus ? "is-highlight" : ""}`}
+                    role="row"
+                  >
+                    <div className="proxy-compat-cell-title" role="cell">
+                      <span>{t.proxyCaCompatDebugTitle}</span>
+                      {isNonRootAndroid7Plus && (
+                        <span className="tw-badge accent" style={{ width: "fit-content" }}>
+                          {t.proxyCaCurrentDeviceTag}
+                        </span>
+                      )}
+                    </div>
+                    <span className="proxy-compat-range is-ok" role="cell">
+                      {t.proxyCaCompatDebugRange}
+                    </span>
+                    <div className="proxy-compat-method" role="cell">
+                      <span>{t.proxyCaCompatDebugDesc}</span>
+                      <button
+                        type="button"
+                        className="proxy-link-btn"
+                        onClick={() => setActiveTab("app")}
+                      >
+                        {t.proxyCaCompatDebugAction} →
+                      </button>
+                    </div>
+                  </div>
+                  <div
+                    className={`proxy-compat-row ${
+                      deviceCa && !deviceCa.canInstallSystem && deviceCa.sdkInt > 0 && deviceCa.sdkInt <= 23
+                        ? "is-highlight"
+                        : ""
+                    }`}
+                    role="row"
+                  >
+                    <div className="proxy-compat-cell-title" role="cell">
+                      <span>{t.proxyCaCompatReleaseNonRootTitle}</span>
+                      {deviceCa && !deviceCa.canInstallSystem && deviceCa.sdkInt > 0 && deviceCa.sdkInt <= 23 && (
+                        <span className="tw-badge ok" style={{ width: "fit-content" }}>
+                          {t.proxyCaCurrentDeviceTag}
+                        </span>
+                      )}
+                    </div>
+                    <span className="proxy-compat-range is-warn" role="cell">
+                      {t.proxyCaCompatReleaseNonRootRange}
+                    </span>
+                    <div className="proxy-compat-method" role="cell">
+                      <span>{t.proxyCaCompatReleaseNonRootDesc}</span>
+                    </div>
+                  </div>
+                  <div
+                    className={`proxy-compat-row ${canSystemCa ? "is-highlight" : ""}`}
+                    role="row"
+                  >
+                    <div className="proxy-compat-cell-title" role="cell">
+                      <span>{t.proxyCaCompatReleaseRootTitle}</span>
+                      {canSystemCa && (
+                        <span className="tw-badge ok" style={{ width: "fit-content" }}>
+                          {t.proxyCaCurrentDeviceTag}
+                        </span>
+                      )}
+                    </div>
+                    <span className="proxy-compat-range is-ok" role="cell">
+                      {t.proxyCaCompatReleaseRootRange}
+                    </span>
+                    <div className="proxy-compat-method" role="cell">
+                      <span>{t.proxyCaCompatReleaseRootDesc}</span>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </>
+          )}
+
+          {activeTab === "app" && (
+            <>
+              {/* 1. 目标应用证书信任检测 */}
+              <section className="proxy-modal-section">
+                <div className="proxy-modal-sec-head">
+                  <strong>{t.proxyModalAppTrustSection}</strong>
+                </div>
+                <div className="proxy-app-check-row">
+                  <input
+                    type="text"
+                    className="ij-input mono"
+                    style={{ flex: 1, height: 26, fontSize: 11.5 }}
+                    aria-label={t.proxyModalAppTrustSection}
+                    placeholder={t.proxyModalAppPkgPlaceholder}
+                    value={pkgInput}
+                    onChange={(e) => setPkgInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                        e.preventDefault();
+                        if (serial && !checkingApp) {
+                          void handleCheckApp(false);
+                        }
+                      }
+                    }}
                   />
-                  <span>{t.proxyModalRefreshCaBtn}</span>
-                </button>
-              )}
-            </div>
-
-            {status && (
-              <div className="proxy-ca-meta mono">
-                <span>Hash: {status.caSubjectHash}.0</span>
-                <span>FP: {status.caFingerprint}</span>
-              </div>
-            )}
-
-            {deviceCa && (
-              <div
-                className={`proxy-ca-status-box ${
-                  deviceCa.systemInstalled
-                    ? "is-ok"
-                    : deviceCa.userInstalled || deviceCa.userCheckRestricted
-                      ? "is-info"
-                      : "is-warn"
-                }`}
-              >
-                {deviceCa.systemInstalled || deviceCa.userInstalled || deviceCa.userCheckRestricted ? (
-                  <CheckCircle2 size={14} strokeWidth={1.5} aria-hidden="true" />
-                ) : (
-                  <AlertTriangle size={14} strokeWidth={1.5} aria-hidden="true" />
-                )}
-                <div className="proxy-ca-status-text">
-                  <div>
-                    API {deviceCa.sdkInt}
-                    {deviceCa.isEmulator ? " · Emulator" : ""} ·{" "}
-                    {deviceCa.systemInstalled
-                      ? t.proxyCaInstalledSystem
-                      : deviceCa.userInstalled
-                        ? t.proxyCaInstalledUser
-                        : deviceCa.userCheckRestricted
-                          ? t.proxyCaUnverifiable
-                          : t.proxyCaMissing}
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    disabled={!serial || checkingApp}
+                    onClick={() => void handleCheckApp(true)}
+                  >
+                    <Crosshair size={12} strokeWidth={1.5} aria-hidden="true" />
+                    <span>{t.proxyAppForegroundBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ij-btn primary"
+                    disabled={!serial || checkingApp}
+                    onClick={() => void handleCheckApp(false)}
+                  >
+                    {checkingApp && (
+                      <Loader2 size={12} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
+                    )}
+                    <span>{t.proxyModalCheckAppBtn}</span>
+                  </button>
+                </div>
+                {appTrust && (
+                  <div className={`proxy-ca-status-box ${appTrustTone}`}>
+                    {appTrust.status === "release_restricted" ? (
+                      <AlertTriangle size={14} strokeWidth={1.5} aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2 size={14} strokeWidth={1.5} aria-hidden="true" />
+                    )}
+                    <div className="proxy-ca-status-text">
+                      <div className="mono">
+                        {appTrust.packageName} ·{" "}
+                        {t.proxyAppTrustSummary(
+                          String(appTrust.debuggable ?? "unknown"),
+                          String(appTrust.hasNetworkSecurityConfig),
+                          appTrust.targetSdk != null ? String(appTrust.targetSdk) : "unknown"
+                        )}
+                      </div>
+                      <div className="proxy-ca-detail">
+                        {t.proxyAppTrustDetail(
+                          appTrust.status,
+                          appTrust.targetSdk,
+                          deviceCa?.sdkInt
+                        )}
+                      </div>
+                    </div>
                   </div>
-                  <div className="proxy-ca-detail">
-                    {!deviceCa.systemInstalled &&
-                    !deviceCa.userInstalled &&
-                    deviceCa.userCheckRestricted &&
-                    !deviceCa.canInstallSystem
-                      ? t.proxyCaRestrictedHint
-                      : deviceCa.detail}
+                )}
+              </section>
+
+              {/* 2. Debug 包高版本免 Root 抓包 2 步配置指引 */}
+              <section className="proxy-modal-section">
+                <div className="proxy-modal-sec-head">
+                  <strong>{t.proxyDebugGuideTitle}</strong>
+                  <span className="tw-badge ok">{t.proxyDebugGuideBadge}</span>
+                </div>
+                <div className="proxy-muted" style={{ fontSize: 11, lineHeight: 1.45 }}>
+                  {t.proxyDebugGuideIntro}
+                </div>
+                <div className="proxy-step-list">
+                  <div className="proxy-step-card">
+                    <div className="proxy-step-head">
+                      <span>{t.proxyDebugStep1Title}</span>
+                      <button
+                        type="button"
+                        className="ij-btn proxy-mini-toggle"
+                        onClick={() => onCopy(NSC_SNIPPET)}
+                      >
+                        <Copy size={10} strokeWidth={1.5} aria-hidden="true" />
+                        <span>{t.proxyCopySnippetBtn}</span>
+                      </button>
+                    </div>
+                    <pre className="proxy-code-snippet mono">{NSC_SNIPPET}</pre>
+                  </div>
+                  <div className="proxy-step-card">
+                    <div className="proxy-step-head">
+                      <span>{t.proxyDebugStep2Title}</span>
+                      <button
+                        type="button"
+                        className="ij-btn proxy-mini-toggle"
+                        onClick={() => onCopy(MANIFEST_SNIPPET)}
+                      >
+                        <Copy size={10} strokeWidth={1.5} aria-hidden="true" />
+                        <span>{t.proxyCopySnippetBtn}</span>
+                      </button>
+                    </div>
+                    <pre className="proxy-code-snippet mono">{MANIFEST_SNIPPET}</pre>
+                  </div>
+                  <div className="proxy-step-card">
+                    <div className="proxy-step-head">
+                      <span>{t.proxyDebugStep3Title}</span>
+                      <span style={{ display: "inline-flex", gap: 6 }}>
+                        <button
+                          type="button"
+                          className="proxy-link-btn"
+                          onClick={() => setActiveTab("ca")}
+                        >
+                          {t.proxyDebugGoCaBtn}
+                        </button>
+                        <button
+                          type="button"
+                          className="proxy-link-btn"
+                          onClick={() => setActiveTab("ssl")}
+                        >
+                          {t.proxyDebugGoSslBtn}
+                        </button>
+                      </span>
+                    </div>
+                    <div className="proxy-ca-detail">{t.proxyDebugStep3Desc}</div>
                   </div>
                 </div>
+              </section>
+
+              {/* 3. 非 Debug 正式版版本边界说明 */}
+              <div className="proxy-ca-status-box is-warn">
+                <AlertTriangle size={14} strokeWidth={1.5} aria-hidden="true" />
+                <div className="proxy-ca-detail">{t.proxyReleaseLimitNote}</div>
               </div>
-            )}
+            </>
+          )}
 
-            <div className="proxy-ca-actions">
-              <button
-                type="button"
-                className="ij-btn primary"
-                disabled={!serial || installingMode !== null || !deviceCa?.canInstallSystem}
-                onClick={() => void handleInstallCa("system")}
-              >
-                {installingMode === "system" ? (
-                  <Loader2 size={13} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
-                ) : (
-                  <ShieldPlus size={13} strokeWidth={1.5} aria-hidden="true" />
-                )}
-                <span>{t.proxyModalInstallSystemBtn}</span>
-              </button>
-              <button
-                type="button"
-                className="ij-btn"
-                disabled={!serial || installingMode !== null}
-                onClick={() => void handleInstallCa("user")}
-              >
-                {installingMode === "user" ? (
-                  <Loader2 size={13} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
-                ) : (
-                  <Smartphone size={13} strokeWidth={1.5} aria-hidden="true" />
-                )}
-                <span>{t.proxyModalInstallUserBtn}</span>
-              </button>
-              <button
-                type="button"
-                className="ij-btn"
-                disabled={!status?.caCertPath}
-                onClick={() => void handleSaveCertLocal()}
-              >
-                <Download size={12} strokeWidth={1.5} aria-hidden="true" />
-                <span>{t.proxyModalSaveCertBtn}</span>
-              </button>
-              <button
-                type="button"
-                className="ij-btn"
-                disabled={resettingCa}
-                onClick={() => void handleResetCa()}
-              >
-                <RotateCcw
-                  size={12}
-                  strokeWidth={1.5}
-                  className={resettingCa ? "spin-icon" : undefined}
-                  aria-hidden="true"
-                />
-                <span>{t.proxyModalResetCaBtn}</span>
-              </button>
-            </div>
-
-            {!deviceCa?.systemInstalled && (
-              <div className="proxy-muted" style={{ fontSize: 11, lineHeight: 1.5 }}>
-                {t.proxyModalUserCaHint}
+          {activeTab === "ssl" && (
+            <section className="proxy-modal-section">
+              <div className="proxy-modal-sec-head">
+                <strong>{t.proxyModalSslSection}</strong>
+                <select
+                  className="ij-input"
+                  style={{ height: 24, fontSize: 11.5 }}
+                  aria-label={t.proxyModalSslSection}
+                  value={sslMode}
+                  onChange={(e) => setSslMode(e.target.value as ProxySslPolicy["mode"])}
+                >
+                  <option value="all">{t.proxySslModeAll}</option>
+                  <option value="allowlist">{t.proxySslModeAllow}</option>
+                  <option value="passthrough_all">{t.proxySslModePass}</option>
+                </select>
               </div>
-            )}
-
-            <div className="proxy-ca-browser-row">
-              <span className="proxy-muted">{t.proxyModalBrowserUrlLabel}:</span>
-              <code className="mono">{browserUrl}</code>
-              <button
-                type="button"
-                className="icon-btn"
-                style={{ width: 20, height: 20 }}
-                aria-label={t.proxyCopyUrlBtn}
-                onClick={() => onCopy(browserUrl)}
-              >
-                <Copy size={11} strokeWidth={1.5} aria-hidden="true" />
-              </button>
-            </div>
-          </section>
-
-          {/* 2. 目标应用证书信任检测 */}
-          <section className="proxy-modal-section">
-            <div className="proxy-modal-sec-head">
-              <strong>{t.proxyModalAppTrustSection}</strong>
-              <button
-                type="button"
-                className="ij-btn"
-                style={{ height: 22, fontSize: 11 }}
-                onClick={() => onCopy(NSC_SNIPPET)}
-              >
-                <Copy size={11} strokeWidth={1.5} aria-hidden="true" />
-                <span>{t.proxyModalCopyNscBtn}</span>
-              </button>
-            </div>
-            <div className="proxy-app-check-row">
-              <input
-                type="text"
-                className="ij-input mono"
-                style={{ flex: 1, height: 26, fontSize: 11.5 }}
-                aria-label={t.proxyModalAppTrustSection}
-                placeholder={t.proxyModalAppPkgPlaceholder}
-                value={pkgInput}
-                onChange={(e) => setPkgInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                    e.preventDefault();
-                    if (serial && !checkingApp) {
-                      void handleCheckApp();
-                    }
-                  }
-                }}
+              <p className="proxy-ssl-mode-desc">{sslModeDesc}</p>
+              <HostChipInput
+                label={t.proxyModalPassthroughLabel}
+                hosts={passthroughHosts}
+                draft={passthroughDraft}
+                placeholder={t.proxySslHostPlaceholder}
+                dimmed={sslMode === "passthrough_all"}
+                onHostsChange={setPassthroughHosts}
+                onDraftChange={setPassthroughDraft}
+                t={t}
               />
-              <button
-                type="button"
-                className="ij-btn"
-                disabled={!serial || checkingApp}
-                onClick={() => void handleCheckApp()}
-              >
-                {checkingApp && (
-                  <Loader2 size={12} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
-                )}
-                <span>{t.proxyModalCheckAppBtn}</span>
-              </button>
-            </div>
-            {appTrust && (
-              <div
-                className={`proxy-ca-status-box ${
-                  appTrust.status === "release_restricted" ? "is-warn" : "is-info"
-                }`}
-              >
-                <div className="proxy-ca-status-text">
-                  <div className="mono">
-                    {appTrust.packageName} · debuggable={String(appTrust.debuggable)} · nsc=
-                    {String(appTrust.hasNetworkSecurityConfig)}
-                  </div>
-                  <div className="proxy-ca-detail">{appTrust.detail}</div>
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* 3. SSL 解密域名规则 */}
-          <section className="proxy-modal-section">
-            <div className="proxy-modal-sec-head">
-              <strong>{t.proxyModalSslSection}</strong>
-              <select
-                className="ij-input"
-                style={{ height: 24, fontSize: 11.5 }}
-                aria-label={t.proxyModalSslSection}
-                value={sslMode}
-                onChange={(e) => setSslMode(e.target.value as ProxySslPolicy["mode"])}
-              >
-                <option value="all">{t.proxySslModeAll}</option>
-                <option value="allowlist">{t.proxySslModeAllow}</option>
-                <option value="passthrough_all">{t.proxySslModePass}</option>
-              </select>
-            </div>
-            <HostChipInput
-              label={t.proxyModalPassthroughLabel}
-              hosts={passthroughHosts}
-              draft={passthroughDraft}
-              placeholder={t.proxySslHostPlaceholder}
-              dimmed={sslMode === "passthrough_all"}
-              onHostsChange={setPassthroughHosts}
-              onDraftChange={setPassthroughDraft}
-              t={t}
-            />
-            <HostChipInput
-              label={t.proxyModalAllowlistLabel}
-              hosts={decryptHosts}
-              draft={decryptDraft}
-              placeholder={t.proxySslHostPlaceholder}
-              dimmed={sslMode !== "allowlist"}
-              onHostsChange={setDecryptHosts}
-              onDraftChange={setDecryptDraft}
-              t={t}
-            />
-          </section>
+              <HostChipInput
+                label={t.proxyModalAllowlistLabel}
+                hosts={decryptHosts}
+                draft={decryptDraft}
+                placeholder={t.proxySslHostPlaceholder}
+                dimmed={sslMode !== "allowlist"}
+                onHostsChange={setDecryptHosts}
+                onDraftChange={setDecryptDraft}
+                t={t}
+              />
+            </section>
+          )}
         </div>
 
         <div className="modal-footer">

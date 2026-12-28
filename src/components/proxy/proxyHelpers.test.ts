@@ -2,7 +2,12 @@
  * @file 网络抓包前端公共辅助函数（Header 解析、重放头过滤、状态码钳位）单元测试
  */
 import { describe, expect, it } from "vitest";
-import { clampHttpStatus, filterReplayHeaders, parseHeadersText } from "./proxyHelpers";
+import {
+  clampHttpStatus,
+  filterReplayHeaders,
+  formatAndroidVersion,
+  parseHeadersText,
+} from "./proxyHelpers";
 
 describe("proxyHelpers", () => {
   it("parses valid header lines and ignores blank or malformed lines", () => {
@@ -45,5 +50,15 @@ describe("proxyHelpers", () => {
     expect(clampHttpStatus(404.9)).toBe(404);
     expect(clampHttpStatus("abc", 204)).toBe(204);
     expect(clampHttpStatus(Number.NaN, 500)).toBe(500);
+  });
+
+  it("formats Android SDK levels into human-readable version labels", () => {
+    expect(formatAndroidVersion(23)).toBe("Android 6.0 (API 23)");
+    expect(formatAndroidVersion(24)).toBe("Android 7.0 (API 24)");
+    expect(formatAndroidVersion(34)).toBe("Android 14 (API 34)");
+    expect(formatAndroidVersion(36)).toBe("Android 16 (API 36)");
+    expect(formatAndroidVersion(99)).toBe("API 99");
+    expect(formatAndroidVersion(0)).toBe("");
+    expect(formatAndroidVersion(-1)).toBe("");
   });
 });

@@ -43,6 +43,7 @@ export interface ProxyFlowDetailPaneProps {
   onRepeat?: (detail: ProxyFlowDetail) => void;
   onEditReplay?: (detail: ProxyFlowDetail) => void;
   onMockLocal?: (detail: ProxyFlowDetail) => void;
+  onOpenCaGuide?: (tab: "ca" | "app" | "ssl") => void;
   onClose?: () => void;
   t: I18nMessages;
 }
@@ -340,6 +341,7 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
   onRepeat,
   onEditReplay,
   onMockLocal,
+  onOpenCaGuide,
   onClose,
   t,
 }) => {
@@ -565,9 +567,20 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
       </div>
 
       {s.tlsHandshakeFailed && (
-        <div className="proxy-inline-note is-warn" style={{ margin: "6px 10px 0" }}>
+        <div className="proxy-inline-note is-warn" style={{ margin: "6px 10px 0", flexWrap: "wrap" }}>
           <AlertTriangle size={13} strokeWidth={1.5} aria-hidden="true" />
-          <span>{t.proxyTlsErrorHint}</span>
+          <span style={{ flex: "1 1 260px" }}>{t.proxyTlsErrorHint}</span>
+          {onOpenCaGuide && (
+            <span className="proxy-inline-note-actions">
+              <button
+                type="button"
+                className="ij-btn proxy-mini-toggle"
+                onClick={() => onOpenCaGuide("app")}
+              >
+                {t.proxyTlsDetailGuideBtn}
+              </button>
+            </span>
+          )}
         </div>
       )}
 

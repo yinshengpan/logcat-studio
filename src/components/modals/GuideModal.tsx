@@ -1262,13 +1262,15 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                 <div className="guide-callout">
                   {isZh ? (
                     <>
-                      <strong>抓包提示：</strong>Android 7+ 应用默认不信任用户 CA；调试包可复制弹窗内{" "}
-                      <code className="guide-code">network_security_config.xml</code>，Root / 模拟器可直接一键安装为系统 CA。
+                      <strong>抓包版本提示：</strong>非 Debug 正式包在免 Root 设备上最高仅支持{" "}
+                      <code className="guide-code">Android 6.0 (API 23)</code>；Android 7–16+ 抓包请为 Debug 包配置{" "}
+                      <code className="guide-code">network_security_config.xml</code>（<code className="guide-code">&lt;debug-overrides&gt;</code>），或在 Root / 模拟器一键安装系统 CA。
                     </>
                   ) : (
                     <>
-                      <strong>Capture Tip:</strong> Android 7+ apps ignore user CAs by default—use the copyable{" "}
-                      <code className="guide-code">network_security_config.xml</code> for debug builds, or 1-click System CA on Root/Emulators.
+                      <strong>Capture Tip:</strong> Non-debug release apps without root only support up to{" "}
+                      <code className="guide-code">Android 6.0 (API 23)</code>. For Android 7–16+, add{" "}
+                      <code className="guide-code">network_security_config.xml</code> (<code className="guide-code">&lt;debug-overrides&gt;</code>) to Debug builds, or use 1-click System CA on Root / Emulators.
                     </>
                   )}
                 </div>
