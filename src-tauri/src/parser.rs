@@ -247,17 +247,26 @@ pub fn detect_crash_kind(tag: &str, level: LogLevel, message: &str) -> Option<Cr
         return Some(CrashKind::Anr);
     }
 
-    // 2. Native Crash（tombstone 分隔线、debuggerd 指纹头、信号崩溃、Scudo/JNI/FORTIFY/Abort）
+    // 2. Native Crash（tombstone 分隔线、debuggerd 指纹头、信号崩溃、Scudo/JNI/FORTIFY/Abort 以及 iOS/Darwin 崩溃）
     let is_debugger_tag = tag.eq_ignore_ascii_case("DEBUG")
         || tag.eq_ignore_ascii_case("crash_dump64")
         || tag.eq_ignore_ascii_case("crash_dump32");
     if message.contains("*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***")
         || (is_debugger_tag && message.contains("Build fingerprint:"))
+        || message.contains("*** Terminating app due to uncaught exception")
+        || message.contains("EXC_BAD_ACCESS")
+        || message.contains("EXC_CRASH")
+        || message.contains("EXC_BREAKPOINT")
+        || message.contains("Termination Reason:")
+        || message.contains("BUG IN CLIENT OF")
         || (level >= LogLevel::Error
             && (FATAL_SIGNAL_RE.is_match(message)
                 || message.contains("Scudo ERROR:")
                 || message.contains("JNI DETECTED ERROR IN APPLICATION")
                 || message.contains("FORTIFY:")
+                || message.contains("Fatal error:")
+                || message.contains("Precondition failed:")
+                || message.contains("Assertion failed:")
                 || (is_native_runtime_tag(tag) && message.contains("Abort message:"))))
     {
         return Some(CrashKind::NativeCrash);
@@ -633,6 +642,31 @@ mod tests {
                 "Abort message: 'Check failed: ptr != nullptr'"
             ),
             Some(CrashKind::NativeCrash)
+        );
+        // iOS / Darwin 崩溃应归类为 NativeCrash 而非误落回 JavaCrash
+        assert_eq!(
+            detect_crash_kind(
+                "MyApp",
+                LogLevel::Error,
+                "*** Terminating app due to uncaught exception 'NSRangeException'"
+            ),
+            Some(CrashKind::NativeCrash)
+        );
+        assert_eq!(
+            detect_crash_kind("ReportCrash", LogLevel::Error, "EXC_BAD_ACCESS (SIGSEGV)"),
+            Some(CrashKind::NativeCrash)
+        );
+        assert_eq!(
+            detect_crash_kind(
+                "MyApp",
+                LogLevel::Error,
+                "Fatal error: Unexpectedly found nil while unwrapping"
+            ),
+            Some(CrashKind::NativeCrash)
+        );
+        assert_eq!(
+            detect_crash_kind("MyApp", LogLevel::Info, "Fatal error: user typed text"),
+            None
         );
 
         // ANR

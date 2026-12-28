@@ -30,48 +30,63 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
     tauri::async_runtime::spawn(async move {
         let mut last_snapshot = String::new();
         let mut last_online_serials: HashSet<String> = HashSet::new();
+        let mut last_android_devs: Vec<DeviceInfo> = Vec::new();
         let mut last_orphan_prune = std::time::Instant::now();
         loop {
             if *shutdown_rx.borrow() {
                 break;
             }
             let state = app.state::<AppState>();
-            let mut devs: Vec<DeviceInfo> = Vec::new();
-            let mut android_ok = false;
+            let adb_opt = state.get_adb_path().await;
 
-            if let Some(adb) = state.get_adb_path().await {
-                if let Ok(android_devs) = tokio::select! {
-                    res = list_devices_cached(&adb, &state.adb.prop_cache) => res,
-                    _ = shutdown_rx.changed() => break,
-                } {
-                    android_ok = true;
+            // 并行枚举 Android 与 iOS 设备，避免单平台超时阻塞另一平台热插拔发现；
+            // ADB 瞬态失败时沿用上次成功的 Android 快照，不阻断 iOS 设备状态推送。
+            let (android_res, (_, ios_devs)) = tokio::select! {
+                res = async {
+                    let android_fut = async {
+                        match adb_opt.as_ref() {
+                            Some(adb) => Some(list_devices_cached(adb, &state.adb.prop_cache).await),
+                            None => None,
+                        }
+                    };
+                    let ios_fut = crate::ios::list_ios_devices_cached(&state.ios);
+                    tokio::join!(android_fut, ios_fut)
+                } => res,
+                _ = shutdown_rx.changed() => break,
+            };
+
+            match android_res {
+                Some(Ok(android_devs)) => {
                     let cur_serials: HashSet<String> =
                         android_devs.iter().map(|d| d.serial.clone()).collect();
                     if cur_serials != last_online_serials {
                         last_online_serials = cur_serials;
                         super::prune_disconnected_device_caches(&state, &android_devs).await;
                     }
-                    devs.extend(android_devs);
+                    last_android_devs = android_devs;
                 }
-            } else if !last_online_serials.is_empty() {
-                // 当无可用 ADB 时同步清空在线 Android 设备快照，防止前端残留幽灵在线设备
-                last_online_serials.clear();
-                super::prune_disconnected_device_caches(&state, &[]).await;
+                Some(Err(_)) => {
+                    // ADB 本次瞬态失败：保留 last_android_devs 避免闪空，仍继续推送 iOS / 离线设备更新
+                }
+                None => {
+                    // 无可用 ADB 时清空在线 Android 快照，防止残留幽灵在线设备
+                    if !last_online_serials.is_empty() || !last_android_devs.is_empty() {
+                        last_online_serials.clear();
+                        last_android_devs.clear();
+                        super::prune_disconnected_device_caches(&state, &[]).await;
+                    }
+                }
             }
 
-            // 独立枚举 iOS 设备（即使本机没有 ADB 也能正常发现并查看 iOS 日志）
-            let (_, ios_devs) = tokio::select! {
-                res = crate::ios::list_ios_devices_cached(&state.ios) => res,
-                _ = shutdown_rx.changed() => break,
-            };
+            let mut devs: Vec<DeviceInfo> =
+                Vec::with_capacity(last_android_devs.len() + ios_devs.len());
+            devs.extend(last_android_devs.iter().cloned());
             devs.extend(ios_devs);
 
             let offline = state.log_streams.offline_devices.lock().await.clone();
             devs.extend(offline);
 
-            // 若有 ADB 但本次瞬态失败，跳过覆盖以免闪空 Android 在线设备列表
-            if (android_ok || state.get_adb_path().await.is_none())
-                && let Ok(json) = serde_json::to_string(&devs)
+            if let Ok(json) = serde_json::to_string(&devs)
                 && json != last_snapshot
             {
                 last_snapshot = json;

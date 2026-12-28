@@ -149,6 +149,10 @@ pub async fn import_logcat_file(
             if !d.model.is_empty() {
                 dev.model = format!("📄 {} ({})", dev.product, d.model);
             }
+            if crate::ios::is_ios_serial(&d.serial) {
+                dev.platform = crate::models::DevicePlatform::Ios;
+                dev.capabilities = crate::models::DeviceCapabilities::offline_ios();
+            }
             dev.android_version = d.release;
             dev.api_level = d.sdk;
         }

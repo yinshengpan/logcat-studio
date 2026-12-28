@@ -72,7 +72,7 @@ pub fn resolve_usbmuxd_addr() -> UsbmuxdAddr {
     UsbmuxdAddr::from_env_var().unwrap_or_default()
 }
 
-/// 判断错误文本是否表示设备尚未信任/未配对当前电脑。
+/// 判断错误文本是否表示设备尚未信任/未配对或处于锁屏状态。
 pub(crate) fn is_pairing_or_trust_error(err_msg: &str) -> bool {
     let lower = err_msg.to_ascii_lowercase();
     lower.contains("pairrecord")
@@ -81,9 +81,26 @@ pub(crate) fn is_pairing_or_trust_error(err_msg: &str) -> bool {
         || lower.contains("passwordprotected")
         || lower.contains("unpaired")
         || lower.contains("pair record")
+        || lower.contains("pairing file")
+        || lower.contains("pairing trust")
         || lower.contains("userdeniedpairing")
         || lower.contains("sessioninactive")
+        || lower.contains("no ssl session")
+        || lower.contains("device locked")
+        || lower.contains("device is locked")
         || lower.contains("not paired")
+}
+
+/// 基于 `idevice::IdeviceError` 枚举变体精准判定配对/信任/锁屏错误，避免仅靠 `Display` 文案漏判。
+pub(crate) fn is_pairing_or_trust_idevice_error(err: &idevice::IdeviceError) -> bool {
+    match err {
+        idevice::IdeviceError::InvalidHostID
+        | idevice::IdeviceError::SessionInactive
+        | idevice::IdeviceError::DeviceLocked => true,
+        idevice::IdeviceError::UnknownErrorType(msg)
+        | idevice::IdeviceError::UnexpectedResponse(msg) => is_pairing_or_trust_error(msg),
+        _ => is_pairing_or_trust_error(&err.to_string()),
+    }
 }
 
 /// 缓存的单台 iOS 设备 Lockdown 元数据。
@@ -289,7 +306,7 @@ async fn fetch_ios_meta(dev: &UsbmuxdDevice) -> CachedIosMeta {
     {
         Ok(Ok(())) => "device".to_string(),
         Ok(Err(e)) => {
-            if is_pairing_or_trust_error(&e.to_string()) {
+            if is_pairing_or_trust_idevice_error(&e) {
                 "unauthorized".to_string()
             } else {
                 "offline".to_string()
@@ -336,9 +353,21 @@ fn friendly_model_name(product_type: &str) -> Option<&'static str> {
         "iPhone17,3" => "iPhone 16",
         "iPhone17,4" => "iPhone 16 Plus",
         "iPhone17,5" => "iPhone 16e",
+        "iPhone18,1" => "iPhone 17 Pro",
+        "iPhone18,2" => "iPhone 17 Pro Max",
+        "iPhone18,3" => "iPhone 17",
+        "iPhone18,4" => "iPhone Air",
         "iPad13,18" | "iPad13,19" => "iPad (10th gen)",
         "iPad14,1" | "iPad14,2" => "iPad mini (6th gen)",
+        "iPad14,3" | "iPad14,4" => "iPad Pro 11-inch (4th gen)",
+        "iPad14,5" | "iPad14,6" => "iPad Pro 12.9-inch (6th gen)",
+        "iPad14,8" | "iPad14,9" => "iPad Air 11-inch (M2)",
+        "iPad14,10" | "iPad14,11" => "iPad Air 13-inch (M2)",
+        "iPad15,3" | "iPad15,4" => "iPad Air 11-inch (M3)",
+        "iPad15,5" | "iPad15,6" => "iPad Air 13-inch (M3)",
         "iPad16,1" | "iPad16,2" => "iPad mini (A17 Pro)",
+        "iPad16,3" | "iPad16,4" => "iPad Pro 11-inch (M4)",
+        "iPad16,5" | "iPad16,6" => "iPad Pro 13-inch (M4)",
         _ => return None,
     })
 }
@@ -384,15 +413,31 @@ pub async fn list_ios_devices_cached(cache: &IosDeviceCache) -> (bool, Vec<Devic
     let active_udids: HashSet<String> = deduped.iter().map(|d| d.udid.clone()).collect();
     cache.retain_devices(&active_udids);
 
+    let mut metas: HashMap<String, CachedIosMeta> = HashMap::with_capacity(deduped.len());
+    let mut to_fetch = tokio::task::JoinSet::new();
+    for dev in &deduped {
+        if let Some(cached) = cache.get_fresh_meta(&dev.udid) {
+            metas.insert(dev.udid.clone(), cached);
+        } else {
+            let dev_clone = dev.clone();
+            to_fetch.spawn(async move {
+                let udid = dev_clone.udid.clone();
+                let fetched = fetch_ios_meta(&dev_clone).await;
+                (udid, fetched)
+            });
+        }
+    }
+    while let Some(res) = to_fetch.join_next().await {
+        if let Ok((udid, fetched)) = res {
+            cache.insert_meta(udid.clone(), fetched.clone());
+            metas.insert(udid, fetched);
+        }
+    }
+
     let mut out = Vec::with_capacity(deduped.len());
     for dev in deduped {
-        let meta = match cache.get_fresh_meta(&dev.udid) {
-            Some(cached) => cached,
-            None => {
-                let fetched = fetch_ios_meta(&dev).await;
-                cache.insert_meta(dev.udid.clone(), fetched.clone());
-                fetched
-            }
+        let Some(meta) = metas.remove(&dev.udid) else {
+            continue;
         };
         let connection_type = match dev.connection_type {
             Connection::Network(_) => "wifi".to_string(),
@@ -587,5 +632,27 @@ mod tests {
             idx.exec_to_bundle.get("MobileSafari").map(String::as_str),
             Some("com.apple.mobilesafari")
         );
+    }
+
+    #[test]
+    fn test_pairing_or_trust_idevice_error_variants() {
+        assert!(is_pairing_or_trust_idevice_error(
+            &idevice::IdeviceError::InvalidHostID
+        ));
+        assert!(is_pairing_or_trust_idevice_error(
+            &idevice::IdeviceError::SessionInactive
+        ));
+        assert!(is_pairing_or_trust_idevice_error(
+            &idevice::IdeviceError::DeviceLocked
+        ));
+        assert!(is_pairing_or_trust_idevice_error(
+            &idevice::IdeviceError::UnknownErrorType("PasswordProtected".into())
+        ));
+        assert!(is_pairing_or_trust_idevice_error(
+            &idevice::IdeviceError::UnexpectedResponse("missing PairRecordData".into())
+        ));
+        assert!(!is_pairing_or_trust_idevice_error(
+            &idevice::IdeviceError::DeviceNotFound
+        ));
     }
 }

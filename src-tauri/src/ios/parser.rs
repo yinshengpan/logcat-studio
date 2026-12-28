@@ -54,9 +54,17 @@ fn extract_app_bundle_stem(path: &str) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
+/// 按字节安全判定字符串是否以 ASCII `com.apple.`（忽略大小写）开头，避免非 ASCII 字符边界切片 panic。
+fn starts_with_com_apple(value: &str) -> bool {
+    value
+        .as_bytes()
+        .get(..10)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"com.apple."))
+}
+
 /// 综合复用通用崩溃检测并补充 iOS/Swift/ObjC 崩溃与 Darwin 堆栈帧特征。
-pub fn detect_ios_crash_and_stack(level: LogLevel, message: &str) -> (bool, bool) {
-    let (base_crash, base_stack) = detect_crash_and_stack("", level, message);
+pub fn detect_ios_crash_and_stack(tag: &str, level: LogLevel, message: &str) -> (bool, bool) {
+    let (base_crash, base_stack) = detect_crash_and_stack(tag, level, message);
     let has_darwin_stack =
         message.contains("Last Exception Backtrace:") || DARWIN_STACK_FRAME_RE.is_match(message);
     let is_ios_crash = message.contains("*** Terminating app due to uncaught exception")
@@ -104,8 +112,7 @@ fn is_apple_system_framework_log(
     package_name: &str,
 ) -> bool {
     if let Some(sub) = subsystem
-        && sub.len() >= 10
-        && sub[..10].eq_ignore_ascii_case("com.apple.")
+        && starts_with_com_apple(sub)
     {
         return true;
     }
@@ -121,9 +128,7 @@ fn is_apple_system_framework_log(
         || filename.starts_with("/sbin/")
         || filename.starts_with("/bin/")
         || filename == "kernel";
-    is_system_binary
-        && (package_name.is_empty()
-            || (package_name.len() >= 10 && package_name[..10].eq_ignore_ascii_case("com.apple.")))
+    is_system_binary && (package_name.is_empty() || starts_with_com_apple(package_name))
 }
 
 /// 将 `os_trace_relay` 的 [`OsTraceLog`] 转换为 [`LogEntry`]。
@@ -188,7 +193,7 @@ pub fn os_trace_to_log_entry(
 
     let tid = u32::try_from(log.thread_id).unwrap_or((log.thread_id & 0xFFFF_FFFF) as u32);
     let message = truncate_utf8(log.message, MAX_MESSAGE_BYTES);
-    let (is_crash, is_stacktrace) = detect_ios_crash_and_stack(level, &message);
+    let (is_crash, is_stacktrace) = detect_ios_crash_and_stack(&tag, level, &message);
     let line_count = message.lines().count().max(1);
 
     LogEntry {
@@ -234,11 +239,14 @@ pub fn syslog_line_to_log_entry(
             .map(|m| m.as_str())
             .unwrap_or("Notice")
             .to_ascii_lowercase();
+        // 与 os_trace_to_log_entry 保持级别语义一致：Notice -> Info、Info -> Debug、Debug -> Verbose
         let level = match level_str.as_str() {
-            "debug" => LogLevel::Debug,
-            "error" => LogLevel::Error,
-            "fault" => LogLevel::Assert,
+            "debug" => LogLevel::Verbose,
+            "info" => LogLevel::Debug,
+            "notice" => LogLevel::Info,
             "warning" | "warn" => LogLevel::Warn,
+            "error" => LogLevel::Error,
+            "fault" | "critical" | "alert" | "emergency" => LogLevel::Assert,
             _ => LogLevel::Info,
         };
         let body = caps.get(5).map(|m| m.as_str()).unwrap_or("").to_string();
@@ -249,7 +257,14 @@ pub fn syslog_line_to_log_entry(
             proc_name.clone()
         };
         let package_name = lookup_bundle_id(exec_to_bundle, &proc_name, "");
-        let (is_crash, is_stacktrace) = detect_ios_crash_and_stack(level, &message);
+        let buffer = if !package_name.is_empty() && !starts_with_com_apple(&package_name) {
+            "app"
+        } else if starts_with_com_apple(sub_tag) || starts_with_com_apple(&package_name) {
+            "system"
+        } else {
+            "syslog"
+        };
+        let (is_crash, is_stacktrace) = detect_ios_crash_and_stack(&tag, level, &message);
         let line_count = message.lines().count().max(1);
         return Some(LogEntry {
             id: 0,
@@ -267,12 +282,12 @@ pub fn syslog_line_to_log_entry(
             is_crash,
             is_stacktrace,
             line_count,
-            buffer: "syslog".to_string(),
+            buffer: buffer.to_string(),
         });
     }
 
     let message = truncate_utf8(trimmed.to_string(), MAX_MESSAGE_BYTES);
-    let (is_crash, is_stacktrace) = detect_ios_crash_and_stack(LogLevel::Info, &message);
+    let (is_crash, is_stacktrace) = detect_ios_crash_and_stack("syslog", LogLevel::Info, &message);
     let line_count = message.lines().count().max(1);
     Some(LogEntry {
         id: 0,
@@ -460,22 +475,48 @@ mod tests {
     }
 
     #[test]
+    fn test_non_ascii_subsystem_and_package_do_not_panic() {
+        let mut map = HashMap::new();
+        map.insert("中文App".to_string(), "中文包名测试".to_string());
+        let entry = os_trace_to_log_entry(
+            make_trace(
+                OsLogLevel::Notice,
+                0,
+                "/System/Library/Frameworks/Foundation.framework/Foundation",
+                "/usr/libexec/中文App",
+                "hello",
+                Some(SyslogLabel {
+                    subsystem: "中文日志系统".into(),
+                    category: "分类".into(),
+                }),
+                1,
+            ),
+            &map,
+        );
+        assert_eq!(entry.buffer, "app");
+        assert_eq!(entry.package_name, "中文包名测试");
+        assert_eq!(entry.tag, "中文日志系统/分类");
+    }
+
+    #[test]
     fn test_ios_crash_and_stack_detection() {
         let (crash, stack) = detect_ios_crash_and_stack(
+            "",
             LogLevel::Error,
             "*** Terminating app due to uncaught exception 'NSRangeException'",
         );
         assert!(crash && stack);
 
         let (crash2, stack2) =
-            detect_ios_crash_and_stack(LogLevel::Error, "Fatal error: Unexpectedly found nil");
+            detect_ios_crash_and_stack("", LogLevel::Error, "Fatal error: Unexpectedly found nil");
         assert!(crash2 && stack2);
 
         let (crash3, stack3) =
-            detect_ios_crash_and_stack(LogLevel::Info, "Fatal error: user typed text");
+            detect_ios_crash_and_stack("", LogLevel::Info, "Fatal error: user typed text");
         assert!(!crash3 && !stack3);
 
         let (crash4, stack4) = detect_ios_crash_and_stack(
+            "",
             LogLevel::Info,
             "0   CoreFoundation   0x000000018a123456 __exceptionPreprocess + 164",
         );
@@ -486,6 +527,11 @@ mod tests {
     fn test_syslog_line_parsing_and_fallback() {
         let mut map = HashMap::new();
         map.insert("MyApp".to_string(), "com.example.myapp".to_string());
+        map.insert(
+            "SpringBoard".to_string(),
+            "com.apple.springboard".to_string(),
+        );
+
         let parsed = syslog_line_to_log_entry(
             "Dec 28 17:30:01 iPhone MyApp(Foundation)[512] <Error>: connection reset\n\0",
             &map,
@@ -497,12 +543,42 @@ mod tests {
         assert_eq!(parsed.pid, 512);
         assert_eq!(parsed.level, LogLevel::Error);
         assert_eq!(parsed.message, "connection reset");
-        assert_eq!(parsed.buffer, "syslog");
+        assert_eq!(parsed.buffer, "app");
+
+        let debug_entry = syslog_line_to_log_entry(
+            "Dec 28 17:30:01 iPhone MyApp(Net)[512] <Debug>: verbose trace\n\0",
+            &map,
+        )
+        .unwrap();
+        assert_eq!(debug_entry.level, LogLevel::Verbose);
+        assert_eq!(debug_entry.buffer, "app");
+
+        let info_entry = syslog_line_to_log_entry(
+            "Dec 28 17:30:01 iPhone MyApp(Net)[512] <Info>: debug detail\n\0",
+            &map,
+        )
+        .unwrap();
+        assert_eq!(info_entry.level, LogLevel::Debug);
+
+        let notice_entry = syslog_line_to_log_entry(
+            "Dec 28 17:30:01 iPhone MyApp(Net)[512] <Notice>: regular info\n\0",
+            &map,
+        )
+        .unwrap();
+        assert_eq!(notice_entry.level, LogLevel::Info);
+
+        let sys_entry = syslog_line_to_log_entry(
+            "Dec 28 17:30:01 iPhone SpringBoard(com.apple.FrontBoard)[100] <Notice>: tick\n\0",
+            &map,
+        )
+        .unwrap();
+        assert_eq!(sys_entry.buffer, "system");
 
         let fallback = syslog_line_to_log_entry("unstructured line", &map).unwrap();
         assert_eq!(fallback.level, LogLevel::Info);
         assert_eq!(fallback.tag, "syslog");
         assert_eq!(fallback.message, "unstructured line");
+        assert_eq!(fallback.buffer, "syslog");
         assert!(syslog_line_to_log_entry("\r\n\0", &map).is_none());
     }
 }

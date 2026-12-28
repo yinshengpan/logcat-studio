@@ -88,6 +88,9 @@ pub struct LogcatFileHeader {
     pub process_name: Option<String>,
     /// 日志标签
     pub tag: String,
+    /// 可选的源缓冲区标识（如 Android `main`/`crash` 或 iOS `app`/`system`/`syslog`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffer: Option<String>,
     /// 时间戳结构
     pub timestamp: LogcatFileTimestamp,
 }
@@ -145,6 +148,8 @@ struct ExportLogcatHeader<'a> {
     package_name: Option<&'a str>,
     process_name: Option<&'a str>,
     tag: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    buffer: Option<&'a str>,
     timestamp: LogcatFileTimestamp,
 }
 
@@ -173,6 +178,7 @@ pub fn export_logcat_json(
                 package_name: (!e.package_name.is_empty()).then_some(e.package_name.as_str()),
                 process_name: (!e.process_name.is_empty()).then_some(e.process_name.as_str()),
                 tag: e.tag.as_str(),
+                buffer: (!e.buffer.is_empty()).then_some(e.buffer.as_str()),
                 timestamp: LogcatFileTimestamp {
                     seconds: e.timestamp_sec,
                     nanos: e.timestamp_nanos,
@@ -966,9 +972,9 @@ fn parse_logcat_json_str(raw: &str) -> Result<(Option<LogcatFileMetadata>, Vec<L
             .or(item.header.package_name)
             .unwrap_or_default();
         let proc_name = item.header.process_name.unwrap_or_else(|| pkg.clone());
-        // 重新检测崩溃与堆栈特征，确保导入离线文件后崩溃抽屉和标记刻度同样可用
+        // 重新检测 Android 与 iOS 崩溃与堆栈特征，确保导入离线文件后崩溃抽屉和标记刻度同样可用
         let (is_crash, is_stacktrace) =
-            detect_crash_and_stack(&item.header.tag, level, &item.message);
+            crate::ios::parser::detect_ios_crash_and_stack(&item.header.tag, level, &item.message);
         let line_count = item.message.lines().count().max(1);
         entries.push(LogEntry {
             id: (idx + 1) as u64,
@@ -986,7 +992,7 @@ fn parse_logcat_json_str(raw: &str) -> Result<(Option<LogcatFileMetadata>, Vec<L
             is_crash,
             is_stacktrace,
             line_count,
-            buffer: String::new(),
+            buffer: item.header.buffer.unwrap_or_default(),
         });
     }
     Ok((doc.metadata, entries))
@@ -1061,6 +1067,84 @@ mod tests {
         assert_eq!(entries[0].level, LogLevel::Error);
         assert_eq!(meta.unwrap().filter.as_deref(), Some("package:eu"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// 回归测试：iOS `.logcat` 导出再导入应保留 `buffer`（`app`/`system`/`syslog`）及 Darwin 崩溃/堆栈标记。
+    #[test]
+    fn test_ios_logcat_json_roundtrip_preserves_buffer_and_crash() {
+        let path = std::env::temp_dir().join(format!(
+            "test_ios_roundtrip_logcat_studio_{}.logcat",
+            std::process::id()
+        ));
+        let ios_dev = DeviceInfo {
+            serial: "ios://00008110-001234567890001E".into(),
+            state: "device".into(),
+            model: "iPhone 15 Pro".into(),
+            product: "iPhone16,1".into(),
+            android_version: "18.2".into(),
+            api_level: None,
+            connection_type: "usb".into(),
+            is_offline_file: false,
+            offline_truncated_count: None,
+            platform: crate::models::DevicePlatform::Ios,
+            capabilities: crate::models::DeviceCapabilities::ios_phase1(),
+        };
+        let app_crash = LogEntry {
+            id: 1,
+            entry_type: EntryType::Log,
+            timestamp_sec: 1_735_378_201,
+            timestamp_nanos: 123_456_000,
+            pid: 4242,
+            tid: 1,
+            uid: None,
+            level: LogLevel::Error,
+            tag: "com.example.app/crash".into(),
+            package_name: "com.example.app".into(),
+            process_name: "MyApp".into(),
+            message: "*** Terminating app due to uncaught exception 'NSRangeException'\n0   CoreFoundation   0x000000018a123456 __exceptionPreprocess + 164".into(),
+            is_crash: true,
+            is_stacktrace: true,
+            line_count: 2,
+            buffer: "app".into(),
+        };
+        let sys_noise = LogEntry {
+            id: 2,
+            entry_type: EntryType::Log,
+            timestamp_sec: 1_735_378_202,
+            timestamp_nanos: 0,
+            pid: 100,
+            tid: 2,
+            uid: None,
+            level: LogLevel::Debug,
+            tag: "com.apple.UIKit/Layout".into(),
+            package_name: String::new(),
+            process_name: "SpringBoard".into(),
+            message: "layout pass".into(),
+            is_crash: false,
+            is_stacktrace: false,
+            line_count: 1,
+            buffer: "system".into(),
+        };
+        let written = export_logcat_json(
+            &path,
+            Some(&ios_dev),
+            "-buffer:system",
+            vec![],
+            &[&app_crash, &sys_noise],
+        )
+        .unwrap();
+        assert_eq!(written, 2);
+        let (meta, entries) = import_logcat_json(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            meta.and_then(|m| m.device).map(|d| d.serial),
+            Some("ios://00008110-001234567890001E".to_string())
+        );
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].buffer, "app");
+        assert!(entries[0].is_crash && entries[0].is_stacktrace);
+        assert_eq!(entries[1].buffer, "system");
+        assert!(!entries[1].is_crash && !entries[1].is_stacktrace);
     }
 
     /// 测试纯文本导入器能兼容 `threadtime`、`time`、`brief`、`long` 与本工具导出 `.txt` 五种格式。

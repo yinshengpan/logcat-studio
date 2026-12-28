@@ -5,8 +5,8 @@
 
 use super::parser::{os_trace_to_log_entry, syslog_line_to_log_entry};
 use super::{
-    IosDeviceCache, build_provider, fetch_ios_app_index, find_usbmuxd_device,
-    is_pairing_or_trust_error,
+    IosAppIndex, IosDeviceCache, build_provider, fetch_ios_app_index, find_usbmuxd_device,
+    is_pairing_or_trust_idevice_error,
 };
 use crate::models::LogEntry;
 use crate::session::StreamStore;
@@ -14,24 +14,31 @@ use crate::session::{
     cancellable_sleep, commit_batch, emit_stream_status, flush_unemitted_if_due, reconnect_delay,
 };
 use idevice::IdeviceService;
-use idevice::services::os_trace_relay::{OsTraceRelayClient, OsTraceRelayReceiver};
+use idevice::services::os_trace_relay::{OsTraceLog, OsTraceRelayClient, OsTraceRelayReceiver};
 use idevice::services::syslog_relay::SyslogRelayClient;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
 /// 单批最大直接刷盘条数（与 Android 流保持一致）。
 const IOS_BATCH_MAX: usize = 256;
 /// 建立日志流服务连接超时。
 const IOS_CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
-/// 单次读取 `os_trace_relay` / `syslog_relay` 超时（防止拔线后半开连接长期阻塞）。
-const IOS_READ_TIMEOUT: Duration = Duration::from_secs(20);
+/// 空闲探测周期：仅当超过该时长未收到任何日志时才向 `usbmuxd` 确认设备是否仍在线，避免静默/锁屏设备被误断。
+const IOS_LIVENESS_IDLE_THRESHOLD: Duration = Duration::from_secs(15);
+/// 长流期间按需刷新已安装应用索引的最小间隔。
+const IOS_APP_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 enum IosLogStream {
     OsTrace(OsTraceRelayReceiver),
     Syslog(SyslogRelayClient),
+}
+
+enum RawIosItem {
+    OsTrace(OsTraceLog),
+    Syslog(String),
 }
 
 /// 启动后台 iOS 实时日志采集任务。
@@ -76,7 +83,7 @@ pub(crate) fn spawn_ios_log_reader(
             let provider = build_provider(&dev);
 
             // 尽力加载进程名 -> Bundle ID 索引并预热自动补全包名集合（失败不阻断日志流）。
-            let exec_to_bundle: HashMap<String, String> = match tokio::select! {
+            let mut exec_to_bundle: HashMap<String, String> = match tokio::select! {
                 res = fetch_ios_app_index(&ios_cache, &udid) => res,
                 _ = cancel_rx.changed() => break,
             } {
@@ -91,8 +98,10 @@ pub(crate) fn spawn_ios_log_reader(
                 }
                 Err(_) => HashMap::new(),
             };
+            let mut last_app_refresh_at = Instant::now();
+            let mut app_refresh_rx: Option<oneshot::Receiver<IosAppIndex>> = None;
 
-            // 优先连接 os_trace_relay；明确属于未配对/未信任错误时不盲目回退，直接上报友好提示。
+            // 优先连接 os_trace_relay；明确属于未配对/未信任/锁屏错误时不盲目回退，直接上报结构化错误码供前端本地化展示。
             let trace_res = tokio::select! {
                 res = tokio::time::timeout(IOS_CONNECT_TIMEOUT, async {
                     let client = OsTraceRelayClient::connect(&provider).await?;
@@ -101,20 +110,18 @@ pub(crate) fn spawn_ios_log_reader(
                 _ = cancel_rx.changed() => break,
             };
 
-            let mut active_stream = match trace_res {
+            let active_stream = match trace_res {
                 Ok(Ok(rx)) => IosLogStream::OsTrace(rx),
                 Ok(Err(e)) => {
+                    let is_untrusted = is_pairing_or_trust_idevice_error(&e);
                     let msg = e.to_string();
-                    if is_pairing_or_trust_error(&msg) {
+                    if is_untrusted {
                         attempt = attempt.saturating_add(1);
                         emit_stream_status(
                             &app,
                             &stream_key,
                             "error",
-                            Some(
-                                "iOS device is not trusted. Unlock the device and tap Trust."
-                                    .to_string(),
-                            ),
+                            Some("ERR_CODE:IOS_UNTRUSTED".to_string()),
                             attempt,
                         );
                         if cancellable_sleep(&mut cancel_rx, reconnect_delay(attempt)).await {
@@ -181,11 +188,58 @@ pub(crate) fn spawn_ios_log_reader(
             attempt = 0;
             emit_stream_status(&app, &stream_key, "streaming", None, 0);
 
+            // 将非 cancellation-safe 的 socket 帧读取隔离到独立任务中，避免 `select!` 的 100ms 刷新定时器取消半包读取引发协议失步。
+            let (item_tx, mut item_rx) =
+                mpsc::channel::<Result<RawIosItem, String>>(IOS_BATCH_MAX * 2);
+            let pump_handle = tauri::async_runtime::spawn(async move {
+                let mut stream = active_stream;
+                loop {
+                    let next_item = match &mut stream {
+                        IosLogStream::OsTrace(rx) => rx.next().await.map(RawIosItem::OsTrace),
+                        IosLogStream::Syslog(client) => client.next().await.map(RawIosItem::Syslog),
+                    };
+                    match next_item {
+                        Ok(item) => {
+                            if item_tx.send(Ok(item)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = item_tx.send(Err(e.to_string())).await;
+                            break;
+                        }
+                    }
+                }
+            });
+
             let mut batch: Vec<LogEntry> = Vec::with_capacity(IOS_BATCH_MAX);
             let mut flush_tick = tokio::time::interval(Duration::from_millis(100));
             flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut liveness_tick = tokio::time::interval(IOS_LIVENESS_IDLE_THRESHOLD);
+            liveness_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last_rx_at = Instant::now();
 
             let disconnect_reason: Option<String> = loop {
+                // 非阻塞收割已完成的后台应用索引刷新结果
+                if let Some(rx) = &mut app_refresh_rx {
+                    match rx.try_recv() {
+                        Ok(idx) => {
+                            exec_to_bundle = idx.exec_to_bundle;
+                            if !idx.user_bundle_ids.is_empty() {
+                                let mut guard = store.lock().await;
+                                for pkg in &idx.user_bundle_ids {
+                                    guard.known_packages.insert(pkg);
+                                }
+                            }
+                            app_refresh_rx = None;
+                        }
+                        Err(oneshot::error::TryRecvError::Closed) => {
+                            app_refresh_rx = None;
+                        }
+                        Err(oneshot::error::TryRecvError::Empty) => {}
+                    }
+                }
+
                 tokio::select! {
                     _ = cancel_rx.changed() => {
                         if *cancel_rx.borrow() {
@@ -199,37 +253,63 @@ pub(crate) fn spawn_ios_log_reader(
                             flush_unemitted_if_due(&app, &stream_key, &store, false).await;
                         }
                     }
-                    res = async {
-                        match &mut active_stream {
-                            IosLogStream::OsTrace(rx) => {
-                                match tokio::time::timeout(IOS_READ_TIMEOUT, rx.next()).await {
-                                    Ok(Ok(log)) => Ok(Some(os_trace_to_log_entry(log, &exec_to_bundle))),
-                                    Ok(Err(e)) => Err(e.to_string()),
-                                    Err(_) => Err("iOS log stream timed out".to_string()),
-                                }
-                            }
-                            IosLogStream::Syslog(client) => {
-                                match tokio::time::timeout(IOS_READ_TIMEOUT, client.next()).await {
-                                    Ok(Ok(line)) => Ok(syslog_line_to_log_entry(&line, &exec_to_bundle)),
-                                    Ok(Err(e)) => Err(e.to_string()),
-                                    Err(_) => Err("iOS syslog stream timed out".to_string()),
-                                }
+                    _ = liveness_tick.tick() => {
+                        if last_rx_at.elapsed() >= IOS_LIVENESS_IDLE_THRESHOLD {
+                            let alive = tokio::select! {
+                                res = find_usbmuxd_device(&udid) => res,
+                                _ = cancel_rx.changed() => break None,
+                            };
+                            if let Err(err) = alive {
+                                break Some(err);
                             }
                         }
-                    } => {
-                        match res {
-                            Ok(Some(entry)) => {
-                                batch.push(entry);
-                                if batch.len() >= IOS_BATCH_MAX {
-                                    commit_batch(&app, &stream_key, &store, &mut batch, false).await;
+                    }
+                    maybe_res = item_rx.recv() => {
+                        match maybe_res {
+                            Some(Ok(raw_item)) => {
+                                last_rx_at = Instant::now();
+                                let entry_opt = match raw_item {
+                                    RawIosItem::OsTrace(log) => {
+                                        let is_user_app_path = log.filename.contains(".app/");
+                                        let entry = os_trace_to_log_entry(log, &exec_to_bundle);
+                                        if is_user_app_path
+                                            && entry.package_name.is_empty()
+                                            && app_refresh_rx.is_none()
+                                            && last_app_refresh_at.elapsed() >= IOS_APP_REFRESH_INTERVAL
+                                        {
+                                            last_app_refresh_at = Instant::now();
+                                            let (tx, rx) = oneshot::channel();
+                                            let cache_clone = Arc::clone(&ios_cache);
+                                            let udid_clone = udid.clone();
+                                            tauri::async_runtime::spawn(async move {
+                                                if let Ok(idx) = fetch_ios_app_index(&cache_clone, &udid_clone).await {
+                                                    let _ = tx.send(idx);
+                                                }
+                                            });
+                                            app_refresh_rx = Some(rx);
+                                        }
+                                        Some(entry)
+                                    }
+                                    RawIosItem::Syslog(line) => {
+                                        syslog_line_to_log_entry(&line, &exec_to_bundle)
+                                    }
+                                };
+                                if let Some(entry) = entry_opt {
+                                    batch.push(entry);
+                                    if batch.len() >= IOS_BATCH_MAX {
+                                        commit_batch(&app, &stream_key, &store, &mut batch, false).await;
+                                    }
                                 }
                             }
-                            Ok(None) => {}
-                            Err(err) => break Some(err),
+                            Some(Err(err)) => break Some(err),
+                            None => break Some("iOS log stream closed".to_string()),
                         }
                     }
                 }
             };
+
+            pump_handle.abort();
+            let _ = pump_handle.await;
 
             if !batch.is_empty() {
                 commit_batch(&app, &stream_key, &store, &mut batch, true).await;

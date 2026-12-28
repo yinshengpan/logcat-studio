@@ -228,6 +228,14 @@ impl DeviceCapabilities {
             buffers: false,
         }
     }
+
+    /// 离线导入的 iOS `.logcat` 会话能力集合（隐藏 R8 Mapping，保留本地视图与系统噪音过滤）。
+    pub fn offline_ios() -> Self {
+        Self {
+            mapping: false,
+            ..Self::offline()
+        }
+    }
 }
 
 impl Default for DeviceCapabilities {
