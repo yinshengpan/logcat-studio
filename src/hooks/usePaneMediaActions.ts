@@ -154,7 +154,7 @@ export function usePaneMediaActions({
       ) {
         return;
       }
-      showPaneToast(t.toastActionFailed(`${t.errPrefixScreenshot}: ${e}`));
+      showPaneToast(t.toastActionFailed(`${t.errPrefixScreenshot}: ${formatBackendError(e, t)}`));
     } finally {
       if (paneMountedRef.current && screenshotSeqRef.current === seq) {
         setIsTakingScreenshot(false);

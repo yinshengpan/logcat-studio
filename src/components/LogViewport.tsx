@@ -1231,7 +1231,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       }
     } catch (err) {
       if (!mountedRef.current || deviceSerialRef.current !== capturedSerial) return;
-      showToast(t.toastActionFailed(String(err)));
+      showToast(t.toastActionFailed(formatBackendError(err, t)));
     }
   };
 
@@ -1935,6 +1935,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           selectedCount={selectedRange ? selectedRange.end - selectedRange.start + 1 : 0}
           aliases={aliases}
           isLiveDeviceOnline={isLiveDeviceOnline}
+          isIosDevice={deviceSerial.startsWith("ios://")}
           deviceCapabilities={deviceCapabilities}
           isBookmarked={bookmarkSet.has(contextMenu.entry.id)}
           bookmarkCount={bookmarkedIds.length}

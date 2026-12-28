@@ -49,6 +49,30 @@ describe("formatBackendError", () => {
     expect(formatBackendError("ERR_CODE:XLOG_VAULT_DECRYPT_FAILED", I18N.zh)).toBe(
       I18N.zh.errXlogVaultDecryptFailed
     );
+    expect(formatBackendError("ERR_CODE:IOS_DEV_MODE_OFF", I18N.en)).toBe(
+      I18N.en.errIosDevModeOff
+    );
+    expect(formatBackendError("ERR_CODE:IOS_DEV_MODE_OFF", I18N.zh)).toBe(
+      I18N.zh.errIosDevModeOff
+    );
+    expect(formatBackendError("ERR_CODE:IOS_DDI_REQUIRED", I18N.en)).toBe(
+      I18N.en.errIosDdiRequired
+    );
+    expect(formatBackendError("ERR_CODE:IOS_DDI_MOUNT_FAILED|tss error", I18N.zh)).toContain(
+      "tss error"
+    );
+    expect(formatBackendError("ERR_CODE:IOS_REQUIRES_IOS17", I18N.en)).toBe(
+      I18N.en.errIosRequiresIos17
+    );
+    expect(formatBackendError("ERR_CODE:IOS_SERVICE_UNSUPPORTED|pasteboardservice", I18N.zh)).toContain(
+      "pasteboardservice"
+    );
+    expect(formatBackendError("ERR_CODE:IOS_ACTION_UNSUPPORTED|clear_data", I18N.en)).toContain(
+      "clear_data"
+    );
+    expect(formatBackendError("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|timeout", I18N.zh)).toContain(
+      "timeout"
+    );
   });
 
   it("appends localized device output suffix for screenrecord error codes with detail", () => {

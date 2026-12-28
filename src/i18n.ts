@@ -1061,6 +1061,20 @@ export const I18N = {
     errIosPairTimeout: "Timed out waiting for Trust confirmation on the iOS device.",
     errIosSandboxUnavailable: (bundleId: string) =>
       `Cannot access sandbox for ${bundleId}. Only Debuggable apps or apps with File Sharing enabled are accessible.`,
+    errIosDevModeOff:
+      "Developer Mode is turned off on this iOS device. Enable Settings → Privacy & Security → Developer Mode (revealed on device) and reboot.",
+    errIosDdiRequired:
+      "No compatible Developer Disk Image (DDI) found locally. Connect via Xcode once on macOS, or place DDI files in ~/.logcat-studio/ios-ddi (or set LOGCAT_STUDIO_IOS_DDI_DIR).",
+    errIosDdiMountFailed: (detail: string) =>
+      `Failed to mount Developer Disk Image: ${detail}`,
+    errIosRequiresIos17:
+      "This iOS action requires iOS 17+ CoreDevice support.",
+    errIosServiceUnsupported: (service: string) =>
+      `Required iOS developer service is unavailable on this device (${service}).`,
+    errIosActionUnsupported: (action: string) =>
+      `Action "${action}" is not supported on iOS devices.`,
+    errIosTunnelUnavailable: (detail: string) =>
+      `Failed to establish user-space iOS CoreDevice tunnel: ${detail}`,
     // APK 检查器 / 反编译与 R8 混淆诊断
     apkInspectorBtnTitle: "APK Inspector / Decompiler (R8 Check & JADX)",
     apkInspectorWindowTitle: "APK Inspector",
@@ -2854,6 +2868,20 @@ export const I18N = {
     errIosPairTimeout: "等待 iOS 设备点击「信任」超时",
     errIosSandboxUnavailable: (bundleId: string) =>
       `无法访问 ${bundleId} 沙盒（仅支持 Debuggable 开发包或开启文件共享的应用）`,
+    errIosDevModeOff:
+      "当前 iOS 设备未开启开发者模式。已尝试在设备设置中显示该选项，请前往「设置 → 隐私与安全性 → 开发者模式」开启并重启设备。",
+    errIosDdiRequired:
+      "本机未找到匹配的 Developer Disk Image (DDI)。请先在 macOS 使用 Xcode 连接一次设备，或将 DDI 放入 ~/.logcat-studio/ios-ddi（也可设置 LOGCAT_STUDIO_IOS_DDI_DIR）。",
+    errIosDdiMountFailed: (detail: string) =>
+      `挂载 Developer Disk Image 失败：${detail}`,
+    errIosRequiresIos17:
+      "该 iOS 操作需要 iOS 17+ 的 CoreDevice 协议支持。",
+    errIosServiceUnsupported: (service: string) =>
+      `当前 iOS 设备未提供所需的开发者服务（${service}）。`,
+    errIosActionUnsupported: (action: string) =>
+      `iOS 设备暂不支持操作「${action}」。`,
+    errIosTunnelUnavailable: (detail: string) =>
+      `建立用户态 iOS CoreDevice 隧道失败：${detail}`,
     // APK 检查器 / 反编译与 R8 混淆诊断
     apkInspectorBtnTitle: "APK 检查器 / 反编译（R8 混淆诊断 & JADX）",
     apkInspectorWindowTitle: "APK 检查器",

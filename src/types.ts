@@ -83,14 +83,14 @@ const DEFAULT_ANDROID_CAPS: DeviceCapabilities = {
 
 const DEFAULT_IOS_PHASE1_CAPS: DeviceCapabilities = {
   logs: true,
-  screenshot: false,
+  screenshot: true,
   screenRecord: false,
-  clipboardPull: false,
-  clipboardPush: false,
+  clipboardPull: true,
+  clipboardPush: true,
   clearDeviceBuffer: false,
   scrcpy: false,
   foregroundApp: false,
-  processActions: false,
+  processActions: true,
   storageInspector: false,
   apkInspector: false,
   mapping: false,

@@ -77,6 +77,20 @@ export function formatBackendError(err: unknown, t: I18nMessages): string {
         return t.errIosPairTimeout;
       case "IOS_SANDBOX_UNAVAILABLE":
         return t.errIosSandboxUnavailable(detail);
+      case "IOS_DEV_MODE_OFF":
+        return t.errIosDevModeOff;
+      case "IOS_DDI_REQUIRED":
+        return t.errIosDdiRequired;
+      case "IOS_DDI_MOUNT_FAILED":
+        return t.errIosDdiMountFailed(detail);
+      case "IOS_REQUIRES_IOS17":
+        return t.errIosRequiresIos17;
+      case "IOS_SERVICE_UNSUPPORTED":
+        return t.errIosServiceUnsupported(detail);
+      case "IOS_ACTION_UNSUPPORTED":
+        return t.errIosActionUnsupported(detail);
+      case "IOS_TUNNEL_UNAVAILABLE":
+        return t.errIosTunnelUnavailable(detail);
       default:
         return raw;
     }

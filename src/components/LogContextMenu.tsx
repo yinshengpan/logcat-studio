@@ -52,6 +52,7 @@ export interface LogContextMenuProps {
   selectedCount: number;
   aliases: PackageAliases;
   isLiveDeviceOnline: boolean;
+  isIosDevice?: boolean;
   deviceCapabilities?: import("../types").DeviceCapabilities;
   isBookmarked: boolean;
   bookmarkCount: number;
@@ -94,6 +95,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
   selectedCount,
   aliases,
   isLiveDeviceOnline,
+  isIosDevice = false,
   deviceCapabilities,
   isBookmarked,
   bookmarkCount,
@@ -256,7 +258,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
       {t.ctxInspectApk}
     </div>
   ) : null;
-  const processItems: { action: ProcessDebugAction; label: string; danger?: boolean }[] = [
+  const allProcessItems: { action: ProcessDebugAction; label: string; danger?: boolean }[] = [
     { action: "force_stop", label: t.actForceStop },
     { action: "restart", label: t.actRestart },
     { action: "clear_data", label: t.actClearData, danger: true },
@@ -265,6 +267,10 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
     { action: "revoke_permissions", label: t.actRevokePerms },
     { action: "revoke_permissions_restart", label: t.actRevokePermsRestart },
   ];
+  // iOS 通过 CoreDevice AppService 仅支持强停与重启应用，隐藏 Android 专属清数据与批量权限项
+  const processItems = isIosDevice
+    ? allProcessItems.filter((it) => it.action === "force_stop" || it.action === "restart")
+    : allProcessItems;
 
   return createPortal(
     <div
