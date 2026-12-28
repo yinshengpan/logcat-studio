@@ -4,10 +4,12 @@
  */
 import type {
   ProxyDebugConfig,
+  ProxyDecryptRule,
   ProxySslPolicy,
   ProxyThrottleConfig,
   ProxyUpstreamConfig,
 } from "../../types";
+import { normalizeDecryptRule } from "./proxyDecryptExt";
 import { STORAGE_KEYS } from "../../utils/storageKeys";
 
 export const DEFAULT_PORT = 8888;
@@ -41,6 +43,7 @@ export const DEFAULT_DEBUG_CONFIG: ProxyDebugConfig = {
   breakpointRules: [],
   breakpointsEnabled: false,
   throttle: DEFAULT_THROTTLE,
+  decryptRules: [],
 };
 
 export const THROTTLE_PRESETS: Record<
@@ -107,10 +110,16 @@ export function loadSavedDebugConfig(): ProxyDebugConfig {
     const raw = localStorage.getItem(STORAGE_KEYS.PROXY_DEBUG_RULES);
     if (!raw) return DEFAULT_DEBUG_CONFIG;
     const p = JSON.parse(raw) as Partial<ProxyDebugConfig>;
+    const decryptRules: ProxyDecryptRule[] = Array.isArray(p.decryptRules)
+      ? (p.decryptRules as unknown[])
+          .filter((r): r is Partial<ProxyDecryptRule> => Boolean(r && typeof r === "object"))
+          .map((r, i) => normalizeDecryptRule(r, `dec-${i}`))
+      : [];
     return {
       rewriteRules: Array.isArray(p.rewriteRules) ? p.rewriteRules : [],
       breakpointRules: Array.isArray(p.breakpointRules) ? p.breakpointRules : [],
       breakpointsEnabled: Boolean(p.breakpointsEnabled),
+      decryptRules,
       throttle:
         p.throttle && typeof p.throttle === "object"
           ? {

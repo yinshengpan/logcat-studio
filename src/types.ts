@@ -1399,12 +1399,46 @@ export interface ProxyThrottleConfig {
   packetLossPct: number;
 }
 
+/** 声明式字段信封解密配置（覆盖表单/JSON 提取、动态算法、验签模板、GZIP 解压与批量子项展开） */
+export interface ProxyDecryptEnvelope {
+  reqSource: "form" | "json" | "body";
+  reqField: string;
+  resSource: "json" | "body";
+  resField: string;
+  algorithm: "aes_gcm" | "aes_ecb";
+  algorithmField: string;
+  algorithmMap: Record<string, string>;
+  resCompressHeader: string;
+  resSignField: string;
+  resSignTemplate: string;
+  batchArrayField: string;
+  batchIdField: string;
+  batchCipherField: string;
+  batchAlgorithmField: string;
+}
+
+/** 按域名匹配的通用请求/响应载荷解密规则 */
+export interface ProxyDecryptRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  hostPattern: string;
+  pathPattern: string;
+  preset: "aes_gcm" | "aes_ecb" | "envelope";
+  keySource: "header" | "static";
+  headerName: string;
+  staticKey: string;
+  stripHeader: boolean;
+  envelope?: ProxyDecryptEnvelope | null;
+}
+
 /** 主动调试聚合配置 */
 export interface ProxyDebugConfig {
   rewriteRules: ProxyRewriteRule[];
   breakpointRules: ProxyBreakpointRule[];
   breakpointsEnabled: boolean;
   throttle: ProxyThrottleConfig;
+  decryptRules: ProxyDecryptRule[];
 }
 
 /** 命中的挂起断点快照 */
@@ -1506,6 +1540,7 @@ export interface ProxyFlowSummary {
   wsFrameCount: number;
   isSse: boolean;
   rewrittenBy?: "map_local" | "map_remote" | "breakpoint" | "replay" | null;
+  decrypted?: boolean;
 }
 
 /** 抓包列表筛选条件 */
@@ -1549,6 +1584,19 @@ export interface ProxyDecodedBody {
   multipartParts?: ProxyMultipartPart[];
 }
 
+/** 单侧（请求或响应）载荷自动解密结果视图 */
+export interface ProxyDecryptedView {
+  status: "ok" | "error";
+  ruleName: string;
+  algorithm: string;
+  signatureValid?: boolean | null;
+  gunzipped?: boolean;
+  batchDecryptedCount?: number | null;
+  batchTotalCount?: number | null;
+  body?: ProxyDecodedBody | null;
+  error?: string | null;
+}
+
 /** 单条抓包流完整详情 */
 export interface ProxyFlowDetail {
   summary: ProxyFlowSummary;
@@ -1556,6 +1604,8 @@ export interface ProxyFlowDetail {
   resHeaders: ProxyHeaderPair[];
   reqBody: ProxyDecodedBody;
   resBody: ProxyDecodedBody;
+  reqDecrypted?: ProxyDecryptedView | null;
+  resDecrypted?: ProxyDecryptedView | null;
   wsFrames: ProxyWsFrame[];
   curl: string;
 }

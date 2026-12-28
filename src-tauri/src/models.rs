@@ -1689,6 +1689,115 @@ impl Default for ProxyThrottleConfig {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_decrypt_preset() -> String {
+    "aes_gcm".to_string()
+}
+
+fn default_envelope_req_source() -> String {
+    "form".to_string()
+}
+
+fn default_envelope_res_source() -> String {
+    "json".to_string()
+}
+
+fn default_decrypt_key_source() -> String {
+    "header".to_string()
+}
+
+fn default_decrypt_header_name() -> String {
+    "X-Logcat-Studio-Decrypt-Key".to_string()
+}
+
+/// 声明式字段信封解密配置（用于表单/JSON 嵌套字段、动态算法映射、响应验签、GZIP 解压与批量子载荷展开）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyDecryptEnvelope {
+    /// 请求密文来源：`form` | `json` | `body`
+    #[serde(default = "default_envelope_req_source")]
+    pub req_source: String,
+    /// 请求密文字段名（`form` / `json` 模式必填）
+    #[serde(default)]
+    pub req_field: String,
+    /// 响应密文来源：`json` | `body`
+    #[serde(default = "default_envelope_res_source")]
+    pub res_source: String,
+    /// 响应密文字段名（`json` 模式必填）
+    #[serde(default)]
+    pub res_field: String,
+    /// 默认对称算法：`aes_gcm` | `aes_ecb`
+    #[serde(default = "default_decrypt_preset")]
+    pub algorithm: String,
+    /// 可选：决定动态算法的请求字段名（也会回退查询串与请求头）
+    #[serde(default)]
+    pub algorithm_field: String,
+    /// 可选：动态算法字段值到 `aes_gcm` / `aes_ecb` 的映射表
+    #[serde(default)]
+    pub algorithm_map: std::collections::HashMap<String, String>,
+    /// 可选：触发解密后 GZIP 解压的响应头名
+    #[serde(default)]
+    pub res_compress_header: String,
+    /// 可选：响应 JSON 中的 MD5 验签字段名
+    #[serde(default)]
+    pub res_sign_field: String,
+    /// 可选：响应 MD5 验签模板（支持 `{{field}}` 与 `{{key}}` 占位符）
+    #[serde(default)]
+    pub res_sign_template: String,
+    /// 可选：解密后请求 JSON 中的批量子请求数组字段名
+    #[serde(default)]
+    pub batch_array_field: String,
+    /// 可选：批量子项 ID 字段名（匹配 Debug Header 的 `subKeys`）
+    #[serde(default)]
+    pub batch_id_field: String,
+    /// 可选：批量子项密文字段名
+    #[serde(default)]
+    pub batch_cipher_field: String,
+    /// 可选：批量子项算法字段名
+    #[serde(default)]
+    pub batch_algorithm_field: String,
+}
+
+/// 按域名匹配的通用请求/响应载荷解密规则。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyDecryptRule {
+    /// 规则唯一 ID
+    pub id: String,
+    /// 规则名称
+    #[serde(default)]
+    pub name: String,
+    /// 是否启用
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 域名匹配模式（精确或通配 `*.example.com`）
+    pub host_pattern: String,
+    /// 可选路径匹配模式（如 `/api/v1`）
+    #[serde(default)]
+    pub path_pattern: String,
+    /// 解密模式：`aes_gcm` | `aes_ecb` | `envelope`
+    #[serde(default = "default_decrypt_preset")]
+    pub preset: String,
+    /// 密钥来源：`header` | `static`
+    #[serde(default = "default_decrypt_key_source")]
+    pub key_source: String,
+    /// 调试密钥请求头名（默认 `X-Logcat-Studio-Decrypt-Key`）
+    #[serde(default = "default_decrypt_header_name")]
+    pub header_name: String,
+    /// 静态密钥（仅 `key_source == "static"` 时使用）
+    #[serde(default)]
+    pub static_key: String,
+    /// 转发给上游前是否强制剥离调试头
+    #[serde(default = "default_true")]
+    pub strip_header: bool,
+    /// 字段信封配置（仅 `preset == "envelope"` 时使用）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub envelope: Option<ProxyDecryptEnvelope>,
+}
+
 /// 主动调试聚合配置（热更新无需重启代理）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1705,6 +1814,9 @@ pub struct ProxyDebugConfig {
     /// 弱网限速配置
     #[serde(default)]
     pub throttle: ProxyThrottleConfig,
+    /// 按域名自动解密规则表
+    #[serde(default)]
+    pub decrypt_rules: Vec<ProxyDecryptRule>,
 }
 
 /// 命中并挂起中的断点快照（推送给前端编辑器）。
@@ -1877,6 +1989,9 @@ pub struct ProxyFlowSummary {
     /// 改写/来源标记：`map_local` | `map_remote` | `breakpoint` | `replay`
     #[serde(default)]
     pub rewritten_by: Option<String>,
+    /// 是否捕获到了匹配的解密上下文（列表角标展示用）
+    #[serde(default)]
+    pub decrypted: bool,
 }
 
 /// 抓包列表筛选条件。
@@ -1954,6 +2069,36 @@ pub struct ProxyDecodedBody {
     pub multipart_parts: Vec<ProxyMultipartPart>,
 }
 
+/// 单侧（请求或响应）载荷自动解密结果视图。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyDecryptedView {
+    /// 状态：`ok` | `error`
+    pub status: String,
+    /// 命中的规则名称
+    pub rule_name: String,
+    /// 解密算法说明（如 `AES-GCM`、`AES-GCM (ver=3)`）
+    pub algorithm: String,
+    /// 响应 MD5 模板验签结果（仅响应侧且规则配置了验签模板时存在）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature_valid: Option<bool>,
+    /// 解密后是否命中响应解压头并自动 GZIP 解压
+    #[serde(default)]
+    pub gunzipped: bool,
+    /// 批量嵌套载荷已成功解密的子项数量
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch_decrypted_count: Option<usize>,
+    /// 批量嵌套载荷子项总数量
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch_total_count: Option<usize>,
+    /// 解密后的展示正文
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<ProxyDecodedBody>,
+    /// 解密失败说明（不包含任何密钥字节）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// 单条抓包流的完整详情。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1968,6 +2113,12 @@ pub struct ProxyFlowDetail {
     pub req_body: ProxyDecodedBody,
     /// 响应体解码预览
     pub res_body: ProxyDecodedBody,
+    /// 请求体自动解密视图（命中解密规则且存在可解密载荷时返回）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub req_decrypted: Option<ProxyDecryptedView>,
+    /// 响应体自动解密视图（命中解密规则且存在可解密载荷时返回）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub res_decrypted: Option<ProxyDecryptedView>,
     /// WebSocket 帧列表
     pub ws_frames: Vec<ProxyWsFrame>,
     /// 等价 POSIX `curl` 命令

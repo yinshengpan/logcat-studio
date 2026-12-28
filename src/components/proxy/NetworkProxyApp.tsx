@@ -61,6 +61,7 @@ import type {
   ProxyBreakpointResolution,
   ProxyBreakpointRule,
   ProxyDebugConfig,
+  ProxyDecryptRule,
   ProxyDeviceCaStatus,
   ProxyFlowDetail,
   ProxyFlowFilter,
@@ -165,6 +166,7 @@ export const NetworkProxyApp: React.FC = () => {
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [mockPrefill, setMockPrefill] = useState<Partial<ProxyRewriteRule> | null>(null);
   const [bpPrefill, setBpPrefill] = useState<Partial<ProxyBreakpointRule> | null>(null);
+  const [decryptPrefill, setDecryptPrefill] = useState<Partial<ProxyDecryptRule> | null>(null);
   const [replaySource, setReplaySource] = useState<ProxyFlowDetail | null>(null);
   const [pendingBreakpoints, setPendingBreakpoints] = useState<ProxyBreakpointHit[]>([]);
   const [showBpModal, setShowBpModal] = useState(false);
@@ -830,6 +832,9 @@ export const NetworkProxyApp: React.FC = () => {
         }
         if (debugConfigSeqRef.current === seq) {
           syncStatusSnapshot(snap);
+          if (selectedFlowIdRef.current !== null) {
+            void fetchFlowDetail(selectedFlowIdRef.current, true);
+          }
         }
       } catch (e) {
         // 仅在没有更新的请求时回滚，避免覆盖后续成功的配置
@@ -841,7 +846,7 @@ export const NetworkProxyApp: React.FC = () => {
         throw e;
       }
     },
-    [syncStatusSnapshot]
+    [fetchFlowDetail, syncStatusSnapshot]
   );
 
   const scheduleCustomThrottleUpdate = useCallback(
@@ -894,6 +899,7 @@ export const NetworkProxyApp: React.FC = () => {
   const handleMockLocalFromFlow = useCallback(
     (item: ProxyFlowDetail) => {
       setBpPrefill(null);
+      setDecryptPrefill(null);
       setMockPrefill({
         name: `${t.proxyRuleMockCreatedPrefix} ${item.summary.path.slice(0, 24)}`,
         kind: "map_local",
@@ -928,12 +934,29 @@ export const NetworkProxyApp: React.FC = () => {
 
   const handleAddBreakpointFromRow = useCallback((row: ProxyFlowSummary) => {
     setMockPrefill(null);
+    setDecryptPrefill(null);
     setBpPrefill({
       name: row.path.split("?")[0].slice(0, 28) || row.host,
       matchPattern: `*${row.host}${row.path.split("?")[0]}*`,
       method: row.method,
       breakRequest: true,
       breakResponse: true,
+    });
+    setShowRulesModal(true);
+  }, []);
+
+  const handleAddDecryptRuleFromRow = useCallback((row: ProxyFlowSummary) => {
+    setMockPrefill(null);
+    setBpPrefill(null);
+    const pathOnly = row.path.split("?")[0] || "";
+    setDecryptPrefill({
+      name: row.host,
+      hostPattern: row.host,
+      pathPattern: pathOnly === "/" ? "" : pathOnly,
+      preset: "aes_gcm",
+      keySource: "header",
+      headerName: "X-Logcat-Studio-Decrypt-Key",
+      stripHeader: true,
     });
     setShowRulesModal(true);
   }, []);
@@ -1144,7 +1167,8 @@ export const NetworkProxyApp: React.FC = () => {
 
   const activeRuleCount =
     debugConfig.rewriteRules.filter((r) => r.enabled).length +
-    debugConfig.breakpointRules.filter((r) => r.enabled).length;
+    debugConfig.breakpointRules.filter((r) => r.enabled).length +
+    debugConfig.decryptRules.filter((r) => r.enabled).length;
 
   const sslModeLabel =
     sslPolicy.mode === "allowlist"
@@ -1340,6 +1364,7 @@ export const NetworkProxyApp: React.FC = () => {
               onClick={() => {
                 setMockPrefill(null);
                 setBpPrefill(null);
+                setDecryptPrefill(null);
                 setShowRulesModal(true);
               }}
             >
@@ -1861,6 +1886,11 @@ export const NetworkProxyApp: React.FC = () => {
                               {rowTag}
                             </span>
                           )}
+                          {row.decrypted && (
+                            <span className="proxy-row-tag is-decrypt">
+                              {t.proxyTagDec}
+                            </span>
+                          )}
                           {row.host}
                         </span>
                         <span className="col-path" title={row.url}>
@@ -1949,6 +1979,7 @@ export const NetworkProxyApp: React.FC = () => {
             });
           }}
           onAddBreakpoint={handleAddBreakpointFromRow}
+          onAddDecryptRule={handleAddDecryptRuleFromRow}
           onJumpToLogcat={jumpToLogcatBySummary}
           onAddPassthrough={handleAddPassthrough}
           onClose={handleCloseCtxMenu}
@@ -1981,12 +2012,14 @@ export const NetworkProxyApp: React.FC = () => {
         debugConfig={debugConfig}
         prefillRule={mockPrefill}
         prefillBreakpoint={bpPrefill}
+        prefillDecrypt={decryptPrefill}
         onSaveConfig={applyDebugConfig}
         onToast={showToast}
         onClose={() => {
           setShowRulesModal(false);
           setMockPrefill(null);
           setBpPrefill(null);
+          setDecryptPrefill(null);
         }}
         t={t}
       />

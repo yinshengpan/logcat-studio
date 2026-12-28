@@ -9,6 +9,7 @@ import {
   Copy,
   Filter,
   FlaskConical,
+  KeyRound,
   OctagonPause,
   Pencil,
   Repeat2,
@@ -29,6 +30,7 @@ export interface ProxyFlowContextMenuProps {
   onEditReplay: (row: ProxyFlowSummary) => void;
   onMockLocal: (row: ProxyFlowSummary) => void;
   onAddBreakpoint: (row: ProxyFlowSummary) => void;
+  onAddDecryptRule?: (row: ProxyFlowSummary) => void;
   onJumpToLogcat: (row: ProxyFlowSummary) => void;
   onAddPassthrough: (host: string) => void;
   onClose: () => void;
@@ -49,6 +51,7 @@ export const ProxyFlowContextMenu: React.FC<ProxyFlowContextMenuProps> = ({
   onEditReplay,
   onMockLocal,
   onAddBreakpoint,
+  onAddDecryptRule,
   onJumpToLogcat,
   onAddPassthrough,
   onClose,
@@ -226,6 +229,17 @@ export const ProxyFlowContextMenu: React.FC<ProxyFlowContextMenuProps> = ({
             <OctagonPause size={12} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.proxyCtxAddBreakpoint}</span>
           </div>
+          {onAddDecryptRule && (
+            <div
+              role="menuitem"
+              tabIndex={-1}
+              className="popup-item proxy-ctx-item"
+              onClick={() => runAction(() => onAddDecryptRule(row))}
+            >
+              <KeyRound size={12} strokeWidth={1.5} aria-hidden="true" />
+              <span>{t.proxyCtxAddDecrypt}</span>
+            </div>
+          )}
         </>
       )}
 

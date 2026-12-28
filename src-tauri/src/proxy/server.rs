@@ -8,6 +8,7 @@
 //! - 大响应体流式直通转发给设备，仅截断 Tee 前 `2 MiB` 到环形缓冲，防 OOM 与高延迟。
 
 use super::ca::ProxyCaAuthority;
+use super::decrypt::{DEFAULT_DECRYPT_HEADER, extract_and_strip_decrypt_context};
 use super::rules::{
     BREAKPOINT_TIMEOUT_SECS, BreakpointGuard, BreakpointHub, build_map_local_payload,
     compute_pacing_delay, find_matching_breakpoint_rule, find_matching_rewrite_rule,
@@ -777,6 +778,20 @@ async fn handle_proxy_request(
     let started_at_ms = chrono::Utc::now().timestamp_millis();
     let started_instant = std::time::Instant::now();
     let mut req_headers_raw = req_headers_raw;
+    // 读取当前主动调试规则快照（不跨 .await 持锁），在提取头列表与转发上游前完成密钥提取和强制剥离
+    let debug_cfg = ctx
+        .debug_config
+        .read()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let decrypt_ctx = extract_and_strip_decrypt_context(
+        &host,
+        &path_and_query,
+        &debug_cfg.decrypt_rules,
+        &mut req_headers_raw,
+    );
+    let has_decrypt_ctx = decrypt_ctx.is_some();
     let mut req_headers_list = extract_headers(&req_headers_raw);
     let mut eff_scheme = scheme.to_string();
     let mut eff_host = host.clone();
@@ -821,6 +836,7 @@ async fn handle_proxy_request(
                 ws_frame_count: 0,
                 is_sse: false,
                 rewritten_by: None,
+                decrypted: has_decrypt_ctx,
             },
             req_headers: req_headers_list.clone(),
             res_headers: Vec::new(),
@@ -829,18 +845,12 @@ async fn handle_proxy_request(
             res_body: Vec::new(),
             res_truncated: false,
             ws_frames: Vec::new(),
+            decrypt_ctx,
             estimated_bytes: 0,
         })
     };
     ctx.notify.notify_one();
 
-    // 读取当前主动调试规则快照（不跨 .await 持锁）
-    let debug_cfg = ctx
-        .debug_config
-        .read()
-        .ok()
-        .map(|g| g.clone())
-        .unwrap_or_default();
     let down_kbps = if debug_cfg.throttle.enabled {
         debug_cfg.throttle.down_kbps
     } else {
@@ -1484,7 +1494,8 @@ where
                 | "transfer-encoding"
                 | "connection"
                 | "content-length"
-        ) {
+        ) || lower == DEFAULT_DECRYPT_HEADER.to_ascii_lowercase()
+        {
             continue;
         }
         if lower == "host" {
@@ -1597,6 +1608,7 @@ async fn handle_connect_tunnel(
                         ws_frame_count: 0,
                         is_sse: false,
                         rewritten_by: None,
+                        decrypted: false,
                     },
                     req_headers: Vec::new(),
                     res_headers: Vec::new(),
@@ -1605,6 +1617,7 @@ async fn handle_connect_tunnel(
                     res_body: Vec::new(),
                     res_truncated: false,
                     ws_frames: Vec::new(),
+                    decrypt_ctx: None,
                     estimated_bytes: 0,
                 });
                 let _ = flow_id;
@@ -1654,6 +1667,7 @@ async fn handle_connect_tunnel(
                         ws_frame_count: 0,
                         is_sse: false,
                         rewritten_by: None,
+                        decrypted: false,
                     },
                     req_headers: Vec::new(),
                     res_headers: Vec::new(),
@@ -1662,6 +1676,7 @@ async fn handle_connect_tunnel(
                     res_body: Vec::new(),
                     res_truncated: false,
                     ws_frames: Vec::new(),
+                    decrypt_ctx: None,
                     estimated_bytes: 0,
                 })
             };
@@ -1733,6 +1748,7 @@ async fn handle_connect_tunnel(
                             ws_frame_count: 0,
                             is_sse: false,
                             rewritten_by: None,
+                            decrypted: false,
                         },
                         req_headers: Vec::new(),
                         res_headers: Vec::new(),
@@ -1741,6 +1757,7 @@ async fn handle_connect_tunnel(
                         res_body: Vec::new(),
                         res_truncated: false,
                         ws_frames: Vec::new(),
+                        decrypt_ctx: None,
                         estimated_bytes: 0,
                     })
                 };
@@ -1934,6 +1951,7 @@ async fn handle_websocket_upgrade(
                 ws_frame_count: 0,
                 is_sse: false,
                 rewritten_by: None,
+                decrypted: false,
             },
             req_headers: req_headers_list,
             res_headers: Vec::new(),
@@ -1942,6 +1960,7 @@ async fn handle_websocket_upgrade(
             res_body: Vec::new(),
             res_truncated: false,
             ws_frames: Vec::new(),
+            decrypt_ctx: None,
             estimated_bytes: 0,
         })
     };
@@ -2413,6 +2432,7 @@ fn make_tls_error_flow(host: &str, port: u16, error: String) -> CapturedFlow {
             ws_frame_count: 0,
             is_sse: false,
             rewritten_by: None,
+            decrypted: false,
         },
         req_headers: Vec::new(),
         res_headers: Vec::new(),
@@ -2421,6 +2441,7 @@ fn make_tls_error_flow(host: &str, port: u16, error: String) -> CapturedFlow {
         res_body: Vec::new(),
         res_truncated: false,
         ws_frames: Vec::new(),
+        decrypt_ctx: None,
         estimated_bytes: 0,
     }
 }
@@ -2536,6 +2557,7 @@ pub async fn execute_replay_request(
                 ws_frame_count: 0,
                 is_sse: false,
                 rewritten_by: Some("replay".to_string()),
+                decrypted: false,
             },
             req_headers: req_headers_list,
             res_headers: Vec::new(),
@@ -2544,6 +2566,7 @@ pub async fn execute_replay_request(
             res_body: Vec::new(),
             res_truncated: false,
             ws_frames: Vec::new(),
+            decrypt_ctx: None,
             estimated_bytes: 0,
         })
     };

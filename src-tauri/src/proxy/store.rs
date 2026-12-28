@@ -6,8 +6,8 @@
 //! - 单条请求/响应体截断上限 `2 MiB`；单条 WebSocket 连接最多记录 `1_000` 帧。
 
 use crate::models::{
-    ProxyDecodedBody, ProxyFlowDetail, ProxyFlowFilter, ProxyFlowListPage, ProxyFlowSummary,
-    ProxyHeaderPair, ProxyMultipartPart, ProxyWsFrame,
+    ProxyDecodedBody, ProxyDecryptRule, ProxyFlowDetail, ProxyFlowFilter, ProxyFlowListPage,
+    ProxyFlowSummary, ProxyHeaderPair, ProxyMultipartPart, ProxyWsFrame,
 };
 use base64::Engine;
 use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
@@ -37,6 +37,8 @@ pub struct CapturedFlow {
     pub res_body: Vec<u8>,
     pub res_truncated: bool,
     pub ws_frames: Vec<ProxyWsFrame>,
+    /// 仅驻留内存的解密上下文（不序列化，不写入 HAR）
+    pub decrypt_ctx: Option<super::decrypt::FlowDecryptContext>,
     pub estimated_bytes: usize,
 }
 
@@ -52,7 +54,13 @@ impl CapturedFlow {
                     + 64
             })
             .sum();
-        self.estimated_bytes = 512 + self.req_body.len() + self.res_body.len() + ws_bytes;
+        let dec_bytes = self
+            .decrypt_ctx
+            .as_ref()
+            .map(|c| c.estimated_bytes())
+            .unwrap_or(0);
+        self.estimated_bytes =
+            512 + self.req_body.len() + self.res_body.len() + ws_bytes + dec_bytes;
     }
 }
 
@@ -265,8 +273,11 @@ impl ProxyFlowStore {
     }
 }
 
-/// 将克隆的抓包记录解码为完整详情并生成 cURL（复用已解压请求体，避免二次解压）。
-pub fn build_flow_detail(f: &CapturedFlow) -> ProxyFlowDetail {
+/// 将克隆的抓包记录解码为完整详情，并结合内存解密上下文或当前静态解密规则生成解密视图。
+pub fn build_flow_detail_with_rules(
+    f: &CapturedFlow,
+    decrypt_rules: &[ProxyDecryptRule],
+) -> ProxyFlowDetail {
     let req_ct = header_value(&f.req_headers, "content-type").unwrap_or("");
     let req_enc = header_value(&f.req_headers, "content-encoding");
     let res_ct = header_value(&f.res_headers, "content-type").unwrap_or("");
@@ -280,12 +291,56 @@ pub fn build_flow_detail(f: &CapturedFlow) -> ProxyFlowDetail {
     };
     let curl = super::har::build_curl_command_with_decoded(f, decoded_req_text);
 
+    let (req_decrypted, res_decrypted) = if let Some(ctx) = f.decrypt_ctx.as_ref() {
+        super::decrypt::decrypt_flow_bodies(f, ctx)
+    } else {
+        match super::decrypt::lookup_static_decrypt_context(
+            &f.summary.host,
+            &f.summary.path,
+            decrypt_rules,
+        ) {
+            Some(super::decrypt::StaticDecryptLookup::Context(ctx)) => {
+                super::decrypt::decrypt_flow_bodies(f, &ctx)
+            }
+            Some(super::decrypt::StaticDecryptLookup::InvalidKey {
+                rule_name,
+                algorithm,
+                error,
+            }) => {
+                let make_err = || crate::models::ProxyDecryptedView {
+                    status: "error".to_string(),
+                    rule_name: rule_name.clone(),
+                    algorithm: algorithm.clone(),
+                    signature_valid: None,
+                    gunzipped: false,
+                    batch_decrypted_count: None,
+                    batch_total_count: None,
+                    body: None,
+                    error: Some(error.clone()),
+                };
+                (
+                    (!f.req_body.is_empty()).then(make_err),
+                    (!f.res_body.is_empty()).then(make_err),
+                )
+            }
+            None => (None, None),
+        }
+    };
+    let mut summary = f.summary.clone();
+    if req_decrypted.as_ref().is_some_and(|v| v.status == "ok")
+        || res_decrypted.as_ref().is_some_and(|v| v.status == "ok")
+    {
+        summary.decrypted = true;
+    }
+
     ProxyFlowDetail {
-        summary: f.summary.clone(),
+        summary,
         req_headers: f.req_headers.clone(),
         res_headers: f.res_headers.clone(),
         req_body,
         res_body,
+        req_decrypted,
+        res_decrypted,
         ws_frames: f.ws_frames.clone(),
         curl,
     }

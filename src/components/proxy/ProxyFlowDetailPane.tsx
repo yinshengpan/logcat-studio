@@ -22,7 +22,12 @@ import {
   X,
 } from "lucide-react";
 import type { I18nMessages } from "../../i18n";
-import type { ProxyDecodedBody, ProxyFlowDetail, ProxyHeaderPair } from "../../types";
+import type {
+  ProxyDecodedBody,
+  ProxyDecryptedView,
+  ProxyFlowDetail,
+  ProxyHeaderPair,
+} from "../../types";
 import { formatBytes } from "../../utils/formatters";
 import { JsonCodeView } from "../JsonCodeView";
 import { tryParseEmbeddedJson } from "./proxyBodyParsers";
@@ -255,6 +260,136 @@ function parseQueryParams(rawUrl: string): ProxyHeaderPair[] {
     return [];
   }
 }
+
+/** 可切换「已解密 / 原始密文」的正文渲染包装区，展示算法、验签、GZIP 与 batch 解密状态徽标。 */
+const DecryptableBodySection: React.FC<{
+  rawBody: ProxyDecodedBody;
+  decrypted?: ProxyDecryptedView | null;
+  resetKey: string;
+  flowId: number;
+  side: "request" | "response";
+  title: string;
+  lineNumbers: boolean;
+  onToggleLineNumbers: (next: boolean) => void;
+  onCopy: (text: string) => void;
+  onSaveBody?: (opts: SaveBodyOptions) => void;
+  t: I18nMessages;
+}> = ({
+  rawBody,
+  decrypted,
+  resetKey,
+  flowId,
+  side,
+  title,
+  lineNumbers,
+  onToggleLineNumbers,
+  onCopy,
+  onSaveBody,
+  t,
+}) => {
+  const [viewMode, setViewMode] = useState<"decrypted" | "raw">("decrypted");
+
+  useEffect(() => {
+    setViewMode("decrypted");
+  }, [resetKey]);
+
+  if (!decrypted) {
+    return (
+      <ProxyBodyViewer
+        body={rawBody}
+        resetKey={resetKey}
+        flowId={flowId}
+        side={side}
+        title={title}
+        lineNumbers={lineNumbers}
+        onToggleLineNumbers={onToggleLineNumbers}
+        onCopy={onCopy}
+        onSaveBody={onSaveBody}
+        t={t}
+      />
+    );
+  }
+
+  const showingDecrypted = viewMode === "decrypted";
+
+  return (
+    <>
+      <div className="proxy-decrypt-bar">
+        <div className="proxy-pill-group" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={showingDecrypted}
+            className={`proxy-filter-pill ${showingDecrypted ? "is-active" : ""}`}
+            onClick={() => setViewMode("decrypted")}
+          >
+            {t.proxyDecryptViewDecrypted}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!showingDecrypted}
+            className={`proxy-filter-pill ${!showingDecrypted ? "is-active" : ""}`}
+            onClick={() => setViewMode("raw")}
+          >
+            {t.proxyDecryptViewRaw}
+          </button>
+        </div>
+        <div className="proxy-decrypt-pills">
+          <span className="tw-badge mono accent">{decrypted.algorithm}</span>
+          {decrypted.signatureValid === true && (
+            <span className="tw-badge mono ok">{t.proxyDecryptSignOk}</span>
+          )}
+          {decrypted.signatureValid === false && (
+            <span className="tw-badge mono err">{t.proxyDecryptSignFail}</span>
+          )}
+          {decrypted.gunzipped && <span className="tw-badge mono ok">GZIP</span>}
+          {typeof decrypted.batchTotalCount === "number" && (
+            <span className="tw-badge mono ok">
+              {t.proxyDecryptBatchTag(
+                decrypted.batchDecryptedCount ?? 0,
+                decrypted.batchTotalCount
+              )}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {showingDecrypted && decrypted.status === "error" ? (
+        <div className="proxy-inline-note is-warn">
+          <AlertTriangle size={13} strokeWidth={1.5} aria-hidden="true" />
+          <span style={{ flex: 1 }}>
+            {t.proxyDecryptFailedPrefix}: {decrypted.error || "Unknown error"}
+          </span>
+          <button
+            type="button"
+            className="ij-btn proxy-mini-toggle"
+            onClick={() => setViewMode("raw")}
+          >
+            {t.proxyDecryptViewRaw}
+          </button>
+        </div>
+      ) : (
+        <ProxyBodyViewer
+          body={
+            showingDecrypted && decrypted.status === "ok" && decrypted.body
+              ? decrypted.body
+              : rawBody
+          }
+          resetKey={showingDecrypted ? `${resetKey}-dec` : `${resetKey}-raw`}
+          flowId={flowId}
+          side={side}
+          title={title}
+          lineNumbers={lineNumbers}
+          onToggleLineNumbers={onToggleLineNumbers}
+          onCopy={onCopy}
+          onSaveBody={showingDecrypted ? undefined : onSaveBody}
+          t={t}
+        />
+      )}
+    </>
+  );
+};
 
 /** 单条抓包流右侧/底部详情面板组件。 */
 export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
@@ -708,8 +843,9 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
               t={t}
             />
             <div className="proxy-subhead">{t.proxyBodyTitle}</div>
-            <ProxyBodyViewer
-              body={detail.reqBody}
+            <DecryptableBodySection
+              rawBody={detail.reqBody}
+              decrypted={detail.reqDecrypted}
               resetKey={`req-${s.id}`}
               flowId={s.id}
               side="request"
@@ -738,8 +874,9 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
               t={t}
             />
             <div className="proxy-subhead">{t.proxyBodyTitle}</div>
-            <ProxyBodyViewer
-              body={detail.resBody}
+            <DecryptableBodySection
+              rawBody={detail.resBody}
+              decrypted={detail.resDecrypted}
               resetKey={`res-${s.id}`}
               flowId={s.id}
               side="response"

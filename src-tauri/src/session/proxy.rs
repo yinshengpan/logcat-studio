@@ -21,7 +21,8 @@ use crate::proxy::server::{
     execute_replay_request, start_proxy_server,
 };
 use crate::proxy::store::{
-    MAX_DECOMPRESSED_BODY_BYTES, ProxyFlowStore, build_flow_detail, decompress_body, header_value,
+    MAX_DECOMPRESSED_BODY_BYTES, ProxyFlowStore, build_flow_detail_with_rules, decompress_body,
+    header_value,
 };
 use chrono::{DateTime, Utc};
 use std::path::PathBuf;
@@ -383,7 +384,14 @@ pub async fn proxy_get_flow_detail(
         .await
         .clone_flow(flow_id)
         .ok_or_else(|| format!("Flow #{flow_id} no longer exists in buffer"))?;
-    tokio::task::spawn_blocking(move || build_flow_detail(&flow))
+    let decrypt_rules = proxy_state
+        .runtime
+        .lock()
+        .await
+        .debug_config
+        .decrypt_rules
+        .clone();
+    tokio::task::spawn_blocking(move || build_flow_detail_with_rules(&flow, &decrypt_rules))
         .await
         .map_err(|e| format!("Failed to decode flow detail: {e}"))
 }

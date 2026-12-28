@@ -2154,6 +2154,64 @@
   color: var(--marker-warn);
 }
 
+.proxy-row-tag.is-decrypt {
+  background: color-mix(in srgb, var(--status-ok) 16%, transparent);
+  color: var(--status-ok);
+}
+
+.proxy-decrypt-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-surface);
+}
+
+.proxy-decrypt-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.proxy-key-input-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.proxy-field-combo {
+  display: grid;
+  grid-template-columns: 82px 1fr;
+  gap: 4px;
+}
+
+.proxy-advanced-details {
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  padding: 6px 8px;
+  background: var(--bg-editor);
+}
+
+.proxy-advanced-details > summary {
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+.proxy-advanced-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .proxy-rules-modal {
   width: min(780px, 94vw);
   max-width: 94vw;
