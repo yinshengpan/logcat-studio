@@ -190,19 +190,19 @@ impl DeviceCapabilities {
         }
     }
 
-    /// iOS 设备第一期能力集合：仅开放跨平台免提权实时日志流；
-    /// 后续阶段可结合 `cfg!(target_os = ...)` 在此按宿主平台逐步开放截图与 macOS 原生录屏。
+    /// iOS 设备当前开放的能力集合：跨平台免提权实时日志流、截屏、双向剪贴板同步与强停/重启应用
+    /// （截屏/剪贴板/进程控制通过纯用户态 CoreDevice / RSD 隧道按需连接，无需 WinTun 或管理员权限）。
     pub fn ios_phase1() -> Self {
         Self {
             logs: true,
-            screenshot: false,
+            screenshot: true,
             screen_record: false,
-            clipboard_pull: false,
-            clipboard_push: false,
+            clipboard_pull: true,
+            clipboard_push: true,
             clear_device_buffer: false,
             scrcpy: false,
             foreground_app: false,
-            process_actions: false,
+            process_actions: true,
             storage_inspector: false,
             apk_inspector: false,
             mapping: false,

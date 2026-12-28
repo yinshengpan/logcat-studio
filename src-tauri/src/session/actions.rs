@@ -152,6 +152,15 @@ pub async fn process_debug_action(
     action: String,
     package_name: Option<String>,
 ) -> Result<String, String> {
+    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
+        return crate::ios::tunnel::ios_process_debug_action(
+            &state.ios,
+            udid,
+            &action,
+            package_name.as_deref(),
+        )
+        .await;
+    }
     let adb = state
         .get_adb_path()
         .await

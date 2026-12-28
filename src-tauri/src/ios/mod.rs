@@ -12,6 +12,7 @@
 pub mod explorer;
 pub mod parser;
 pub mod stream;
+pub mod tunnel;
 
 use crate::models::{DeviceCapabilities, DeviceInfo, DevicePlatform, IosBackendStatus};
 use idevice::IdeviceService;

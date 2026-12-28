@@ -383,12 +383,43 @@ async fn run_clip_set_once(
     }
 }
 
-/// 读取 Android 设备剪贴板文本并直接写入电脑系统剪贴板，返回同步到的文本（空串表示设备剪贴板为空或非文本）。
+/// 读取宿主机系统剪贴板文本（空串表示剪贴板为空或非文本）。
+async fn read_host_clipboard_text() -> Result<String, String> {
+    tokio::task::spawn_blocking(|| {
+        let res = with_host_clipboard(|clipboard| clipboard.get_text());
+        match res {
+            Ok(t) => Ok(t),
+            Err(arboard::Error::ContentNotAvailable) => Ok(String::new()),
+            Err(e) => Err(format!("Failed to read PC clipboard: {e}")),
+        }
+    })
+    .await
+    .map_err(|e| format!("Clipboard task failed: {e}"))?
+}
+
+/// 将指定文本写入宿主机系统剪贴板。
+async fn write_host_clipboard_text(text: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        with_host_clipboard(|clipboard| clipboard.set_text(text.clone()))
+            .map_err(|e| format!("Failed to copy text: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Clipboard task failed: {e}"))?
+}
+
+/// 读取设备剪贴板文本并直接写入电脑系统剪贴板，返回同步到的文本（空串表示设备剪贴板为空或非文本）。
 #[tauri::command]
 pub async fn adb_pull_device_clipboard(
     state: tauri::State<'_, AppState>,
     serial: String,
 ) -> Result<String, String> {
+    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
+        let text = crate::ios::tunnel::pull_ios_clipboard(udid).await?;
+        if !text.is_empty() {
+            write_host_clipboard_text(text.clone()).await?;
+        }
+        return Ok(text);
+    }
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }
@@ -442,13 +473,9 @@ pub async fn adb_pull_device_clipboard(
     }
     check_clipboard_binder_limit(&text, "Device")?;
 
-    let text_for_host = text.clone();
-    tokio::task::spawn_blocking(move || {
-        with_host_clipboard(|clipboard| clipboard.set_text(text_for_host.clone()))
-            .map_err(|e| format!("Failed to copy text: {e}"))
-    })
-    .await
-    .map_err(|e| format!("Clipboard task failed: {e}"))??;
+    if !text.is_empty() {
+        write_host_clipboard_text(text.clone()).await?;
+    }
 
     Ok(text)
 }
@@ -491,12 +518,16 @@ pub(super) async fn push_text_to_device_clipboard(
     Ok(text)
 }
 
-/// 读取电脑系统剪贴板文本并写入 Android 设备剪贴板，返回同步的文本（空串表示电脑剪贴板为空或非文本）。
+/// 读取电脑系统剪贴板文本并写入设备剪贴板，返回同步的文本（空串表示电脑剪贴板为空或非文本）。
 #[tauri::command]
 pub async fn adb_push_device_clipboard(
     state: tauri::State<'_, AppState>,
     serial: String,
 ) -> Result<String, String> {
+    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
+        let text = read_host_clipboard_text().await?;
+        return crate::ios::tunnel::push_ios_clipboard(udid, &text).await;
+    }
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }
@@ -505,16 +536,7 @@ pub async fn adb_push_device_clipboard(
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
 
-    let text = tokio::task::spawn_blocking(|| {
-        let res = with_host_clipboard(|clipboard| clipboard.get_text());
-        match res {
-            Ok(t) => Ok(t),
-            Err(arboard::Error::ContentNotAvailable) => Ok(String::new()),
-            Err(e) => Err(format!("Failed to read PC clipboard: {e}")),
-        }
-    })
-    .await
-    .map_err(|e| format!("Clipboard task failed: {e}"))??;
+    let text = read_host_clipboard_text().await?;
 
     push_text_to_device_clipboard(&state, &adb, &serial, &text).await
 }
