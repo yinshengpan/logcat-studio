@@ -14,17 +14,21 @@
 //! - 每次操作结束或失败时显式调用 `AdapterHandle::close().await` 停止 `jktcp` 后台泵任务。
 //! - 图像解码/转码与本地目录扫描均放入 `spawn_blocking`；不在 `async fn` 中跨 `.await` 持有大栈数组。
 
+use crate::ios::parser::detect_ios_crash_and_stack;
 use crate::ios::{
     IosDeviceCache, build_provider, fetch_ios_app_index, find_usbmuxd_device,
     is_pairing_or_trust_idevice_error, is_valid_ios_udid,
 };
+use crate::models::{EntryType, LogEntry, LogLevel};
+use crate::parser::now_epoch;
+use crate::session::{StreamStore, commit_batch, flush_unemitted_if_due};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use idevice::IdeviceService;
 use idevice::provider::{IdeviceProvider, RsdProvider, UsbmuxdProvider};
 use idevice::services::amfi::AmfiClient;
 use idevice::services::core_device::{
     AppServiceClient, GENERAL_PASTEBOARD, ImageFormat as CoreDeviceImageFormat,
-    PasteboardServiceClient, ProcessToken, ScreenCaptureServiceClient,
+    OpenStdioSocketClient, PasteboardServiceClient, ProcessToken, ScreenCaptureServiceClient,
 };
 use idevice::services::core_device_proxy::CoreDeviceProxy;
 use idevice::services::cryptexd::{
@@ -41,7 +45,10 @@ use idevice::tss::TSSRequest;
 use idevice::{IdeviceError, ReadWrite, RsdService};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::{Mutex, watch};
 
 /// CoreDeviceProxy + RSD 握手超时。
 const TUNNEL_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
@@ -79,7 +86,12 @@ const RSD_SCREEN_CAPTURE: &str = "com.apple.coredevice.screencaptureservice";
 const RSD_DVT_SERVICE_HUB: &str = "com.apple.instruments.dtservicehub";
 const RSD_PASTEBOARD: &str = "com.apple.coredevice.pasteboardservice";
 const RSD_APP_SERVICE: &str = "com.apple.coredevice.appservice";
+const RSD_OPEN_STDIO_SOCKET: &str = "com.apple.coredevice.openstdiosocket";
 const RSD_CRYPTEXD: &str = "com.apple.security.cryptexd.remote";
+/// 单行 `stdout`/`stderr` 最大保留字节数（64 KiB），防止无换行符输出导致内存放大。
+const MAX_STDIO_LINE_BYTES: usize = 64 * 1024;
+/// `stdout`/`stderr` 批量刷盘上限。
+const STDIO_BATCH_MAX: usize = 128;
 
 /// `SIGKILL` 信号编号。
 const SIGNAL_KILL: u32 = 9;
@@ -1025,12 +1037,161 @@ pub async fn push_ios_clipboard(udid: &str, raw_text: &str) -> Result<String, St
     Ok(normalized)
 }
 
+/// 重启应用时用于实时回传 `stdout`/`stderr`（`print()` / `NSLog`）的目标日志流上下文。
+pub type IosStdioTarget = (
+    tauri::AppHandle,
+    String,
+    Arc<Mutex<StreamStore>>,
+    watch::Receiver<bool>,
+);
+
+/// 将 `OpenStdioSocketClient` 读取到的单行明文转换为 `LogEntry`（归入 `buffer = "app"`、`tag = "stdout"`）。
+pub(crate) fn stdio_line_to_log_entry(line: &str, pid: u32, bundle_id: &str) -> Option<LogEntry> {
+    let trimmed = line.trim_end_matches(['\r', '\n', '\0']);
+    if trimmed.trim().is_empty() {
+        return None;
+    }
+    let (timestamp_sec, timestamp_nanos) = now_epoch();
+    let short_name = bundle_id
+        .rsplit('.')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(bundle_id);
+    let message = if trimmed.len() > MAX_STDIO_LINE_BYTES {
+        let mut end = MAX_STDIO_LINE_BYTES;
+        while end > 0 && !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}... [truncated]", &trimmed[..end])
+    } else {
+        trimmed.to_string()
+    };
+    let (is_crash, is_stacktrace) = detect_ios_crash_and_stack("stdout", LogLevel::Info, &message);
+    let level = if is_crash {
+        LogLevel::Error
+    } else {
+        LogLevel::Info
+    };
+    Some(LogEntry {
+        id: 0,
+        entry_type: EntryType::Log,
+        timestamp_sec,
+        timestamp_nanos,
+        pid,
+        tid: 0,
+        uid: None,
+        level,
+        tag: "stdout".to_string(),
+        package_name: bundle_id.to_string(),
+        process_name: short_name.to_string(),
+        message,
+        is_crash,
+        is_stacktrace,
+        line_count: 1,
+        buffer: "app".to_string(),
+    })
+}
+
+/// 在后台持续消费 `OpenStdioSocketClient` 的 `stdout`/`stderr` 行并节流刷入目标 `StreamStore`。
+///
+/// 使用堆 `Vec<u8>` 行缓冲（不跨 `.await` 持有大栈数组）；退出或取消时主动关闭 `IosRsdSession`。
+fn spawn_ios_stdio_pump(
+    mut session: IosRsdSession,
+    stdio: OpenStdioSocketClient,
+    pid: u32,
+    bundle_id: String,
+    target: IosStdioTarget,
+    mut cancel_rx: watch::Receiver<bool>,
+) {
+    let (app, stream_key, store, mut shutdown_rx) = target;
+    tauri::async_runtime::spawn(async move {
+        let mut reader = BufReader::new(stdio.inner);
+        let mut line_buf: Vec<u8> = Vec::with_capacity(512);
+        let mut batch: Vec<LogEntry> = Vec::with_capacity(STDIO_BATCH_MAX);
+        let mut flush_tick = tokio::time::interval(Duration::from_millis(100));
+        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            tokio::select! {
+                _ = cancel_rx.changed() => {
+                    if *cancel_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = flush_tick.tick() => {
+                    if !batch.is_empty() {
+                        commit_batch(&app, &stream_key, &store, &mut batch, false).await;
+                    } else {
+                        flush_unemitted_if_due(&app, &stream_key, &store, false).await;
+                    }
+                }
+                eof_or_bytes = async {
+                    line_buf.clear();
+                    let mut saw_any = false;
+                    loop {
+                        let available = match reader.fill_buf().await {
+                            Ok(buf) => buf,
+                            Err(_) => return None,
+                        };
+                        if available.is_empty() {
+                            return if saw_any { Some(()) } else { None };
+                        }
+                        saw_any = true;
+                        let (done, used) = match available.iter().position(|&b| b == b'\n') {
+                            Some(pos) => (true, pos + 1),
+                            None => (false, available.len()),
+                        };
+                        let remain = MAX_STDIO_LINE_BYTES.saturating_sub(line_buf.len());
+                        if remain > 0 {
+                            let take = used.min(remain);
+                            line_buf.extend_from_slice(&available[..take]);
+                        }
+                        reader.consume(used);
+                        if done {
+                            return Some(());
+                        }
+                    }
+                } => {
+                    match eof_or_bytes {
+                        Some(()) => {
+                            let decoded = String::from_utf8_lossy(&line_buf);
+                            if let Some(entry) = stdio_line_to_log_entry(&decoded, pid, &bundle_id) {
+                                batch.push(entry);
+                                if batch.len() >= STDIO_BATCH_MAX {
+                                    commit_batch(&app, &stream_key, &store, &mut batch, false).await;
+                                }
+                            }
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+
+        if !batch.is_empty() {
+            commit_batch(&app, &stream_key, &store, &mut batch, true).await;
+        } else {
+            flush_unemitted_if_due(&app, &stream_key, &store, true).await;
+        }
+        session.close().await;
+    });
+}
+
 /// 在 iOS 设备上执行应用进程控制动作（支持 `"force_stop"` 与 `"restart"`）。
+///
+/// 当 `action == "restart"` 且传入 `stdio_target` 时，会尽力通过 CoreDevice `openstdiosocket`
+/// 挂载应用的 `stdout`/`stderr` 管道，以明文捕获 Swift `print()` / `NSLog` 等控制台输出。
 pub async fn ios_process_debug_action(
     cache: &IosDeviceCache,
     udid: &str,
     action: &str,
     package_name: Option<&str>,
+    stdio_target: Option<IosStdioTarget>,
 ) -> Result<String, String> {
     if !is_valid_ios_udid(udid) {
         return Err(format!("Invalid iOS UDID: {udid}"));
@@ -1067,43 +1228,92 @@ pub async fn ios_process_debug_action(
         Vec::new()
     };
 
+    if action == "restart" {
+        let stdio_pair = if stdio_target.is_some()
+            && session
+                .handshake
+                .services
+                .contains_key(RSD_OPEN_STDIO_SOCKET)
+        {
+            match tokio::time::timeout(Duration::from_secs(4), async {
+                let stream = connect_rsd_stream(&mut session, RSD_OPEN_STDIO_SOCKET).await?;
+                let mut client = OpenStdioSocketClient { inner: stream };
+                let uuid = client.read_uuid().await?;
+                Ok::<_, IdeviceError>((client, uuid))
+            })
+            .await
+            {
+                Ok(Ok(pair)) => Some(pair),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        let stdio_uuid = stdio_pair.as_ref().map(|(_, u)| *u);
+        let launch_res = tokio::time::timeout(APP_ACTION_TIMEOUT, async {
+            let stream = connect_rsd_stream(&mut session, RSD_APP_SERVICE).await?;
+            let mut client = AppServiceClient::new(stream).await?;
+            client
+                .launch_application(bundle_id, &[], true, false, None, None, stdio_uuid)
+                .await
+        })
+        .await;
+
+        match launch_res {
+            Ok(Ok(resp)) => {
+                if let (Some((stdio_client, _)), Some(target)) = (stdio_pair, stdio_target) {
+                    let (cancel_tx, cancel_rx) = watch::channel(false);
+                    cache.replace_stdio_cancel(udid, cancel_tx);
+                    spawn_ios_stdio_pump(
+                        session,
+                        stdio_client,
+                        resp.pid,
+                        bundle_id.to_string(),
+                        target,
+                        cancel_rx,
+                    );
+                } else {
+                    session.close().await;
+                }
+                return Ok(bundle_id.to_string());
+            }
+            Ok(Err(e)) => {
+                session.close().await;
+                return Err(map_ios_idevice_error(&e, "iOS app action failed"));
+            }
+            Err(_) => {
+                session.close().await;
+                return Err("iOS app action timed out (15s)".to_string());
+            }
+        }
+    }
+
     let res = tokio::time::timeout(APP_ACTION_TIMEOUT, async {
         let stream = connect_rsd_stream(&mut session, RSD_APP_SERVICE).await?;
         let mut client = AppServiceClient::new(stream).await?;
-        match action {
-            "restart" => {
-                client
-                    .launch_application(bundle_id, &[], true, false, None, None, None)
-                    .await?;
-                Ok::<String, IdeviceError>(bundle_id.to_string())
-            }
-            "force_stop" => {
-                // 优先通过 list_apps 获取真实 .app 安装路径进行精确前缀匹配，避免误杀同名进程
-                let bundle_path = client
-                    .list_apps(true, true, true, true, false)
-                    .await
-                    .ok()
-                    .and_then(|apps| {
-                        apps.into_iter()
-                            .find(|entry| entry.bundle_identifier == bundle_id)
-                            .map(|entry| entry.path)
-                    });
-                let processes = client.list_processes().await?;
-                let pids =
-                    match_process_pids(&processes, bundle_path.as_deref(), &exec_names_fallback);
-                for pid in pids {
-                    if let Err(err) = client.send_signal(pid, SIGNAL_KILL).await {
-                        let lower = err.to_string().to_ascii_lowercase();
-                        // 并发退出竞态下忽略 ESRCH / 不存在进程错误
-                        if !lower.contains("no such process") && !lower.contains("esrch") {
-                            return Err(err);
-                        }
-                    }
+        // 优先通过 list_apps 获取真实 .app 安装路径进行精确前缀匹配，避免误杀同名进程
+        let bundle_path = client
+            .list_apps(true, true, true, true, false)
+            .await
+            .ok()
+            .and_then(|apps| {
+                apps.into_iter()
+                    .find(|entry| entry.bundle_identifier == bundle_id)
+                    .map(|entry| entry.path)
+            });
+        let processes = client.list_processes().await?;
+        let pids = match_process_pids(&processes, bundle_path.as_deref(), &exec_names_fallback);
+        for pid in pids {
+            if let Err(err) = client.send_signal(pid, SIGNAL_KILL).await {
+                let lower = err.to_string().to_ascii_lowercase();
+                // 并发退出竞态下忽略 ESRCH / 不存在进程错误
+                if !lower.contains("no such process") && !lower.contains("esrch") {
+                    return Err(err);
                 }
-                Ok(bundle_id.to_string())
             }
-            _ => unreachable!("action validated above"),
         }
+        Ok::<String, IdeviceError>(bundle_id.to_string())
     })
     .await;
     session.close().await;
@@ -1268,5 +1478,32 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn converts_stdio_lines_with_app_buffer_and_crash_detection() {
+        assert!(stdio_line_to_log_entry("   \r\n", 123, "com.example.demo").is_none());
+        assert!(stdio_line_to_log_entry("", 123, "com.example.demo").is_none());
+
+        let normal =
+            stdio_line_to_log_entry("hello from Swift print()\r\n", 456, "com.example.demo")
+                .unwrap();
+        assert_eq!(normal.buffer, "app");
+        assert_eq!(normal.tag, "stdout");
+        assert_eq!(normal.pid, 456);
+        assert_eq!(normal.package_name, "com.example.demo");
+        assert_eq!(normal.process_name, "demo");
+        assert_eq!(normal.level, LogLevel::Info);
+        assert_eq!(normal.message, "hello from Swift print()");
+        assert!(!normal.is_crash);
+
+        let crash = stdio_line_to_log_entry(
+            "*** Terminating app due to uncaught exception 'NSRangeException'",
+            456,
+            "com.example.demo",
+        )
+        .unwrap();
+        assert!(crash.is_crash);
+        assert_eq!(crash.level, LogLevel::Error);
     }
 }

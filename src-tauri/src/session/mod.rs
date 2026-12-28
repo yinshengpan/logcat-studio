@@ -695,6 +695,8 @@ pub struct LogStreamService {
     pub in_flight_stream_bindings: std::sync::Mutex<HashMap<String, usize>>,
     /// 单调递增的流绑定完成代次：每次窗格完成流绑定释放守卫前递增，供孤儿流回收二次校验是否并发落盘。
     pub stream_bind_epoch: std::sync::atomic::AtomicU64,
+    /// 当主动查询返回空设备列表时置位，提示后台 watcher 下一轮清空去重快照并重新推送，防止冷启动丢包死锁。
+    pub(super) device_watcher_resync: std::sync::atomic::AtomicBool,
     pub offline_devices: Mutex<Vec<DeviceInfo>>,
     pub offline_counter: Mutex<u64>,
     pub pane_caches: Mutex<HashMap<String, Arc<Mutex<PaneCache>>>>,
@@ -716,6 +718,7 @@ impl LogStreamService {
             streams: Mutex::new(HashMap::new()),
             in_flight_stream_bindings: std::sync::Mutex::new(HashMap::new()),
             stream_bind_epoch: std::sync::atomic::AtomicU64::new(0),
+            device_watcher_resync: std::sync::atomic::AtomicBool::new(false),
             offline_devices: Mutex::new(Vec::new()),
             offline_counter: Mutex::new(1),
             pane_caches: Mutex::new(HashMap::new()),

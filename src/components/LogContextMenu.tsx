@@ -260,7 +260,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
   ) : null;
   const allProcessItems: { action: ProcessDebugAction; label: string; danger?: boolean }[] = [
     { action: "force_stop", label: t.actForceStop },
-    { action: "restart", label: t.actRestart },
+    { action: "restart", label: isIosDevice ? t.actRestartIos : t.actRestart },
     { action: "clear_data", label: t.actClearData, danger: true },
     { action: "clear_data_restart", label: t.actClearDataRestart, danger: true },
     { action: "grant_permissions", label: t.actGrantPerms },

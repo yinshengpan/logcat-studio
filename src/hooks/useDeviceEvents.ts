@@ -78,7 +78,7 @@ export function useDeviceEvents({
         if (res.streamsRestarted) {
           emitAppEvent("logcat-adb-restarted");
         }
-        if (res.path) {
+        if (res.path || devicesRef.current.length === 0) {
           const seq = pushSeqRef.current;
           listConnectedDevices()
             .then((list) => {
@@ -200,30 +200,71 @@ export function useDeviceEvents({
     };
   }, [scrcpyStatus?.path, refreshScrcpy]);
 
-  // 启动时主动拉取一次已连接设备，并监听后端推送的 devices-changed 事件；
-  // 若推送先于初始拉取返回，丢弃过期的初始拉取结果，避免覆盖最新设备列表。
+  // 启动时先确保 devices-changed 监听注册完成再拉取一次已连接设备；
+  // 防止空推送覆盖非空拉取结果，并在首次拉取为空时做一次 1.5s 兜底重试。
   useEffect(() => {
     let cancelled = false;
-    let receivedPush = false;
-    listConnectedDevices()
-      .then((list) => {
-        if (cancelled || receivedPush) return;
-        setDevices(list);
-        setDevicesLoaded(true);
-      })
-      .catch(() => {
-        if (!cancelled) setDevicesLoaded(true);
-      });
-    const unlisten = onDevicesChanged((list) => {
-      if (cancelled) return;
-      receivedPush = true;
-      pushSeqRef.current += 1;
-      setDevices(list);
-      setDevicesLoaded(true);
-    });
+    let receivedNonEmptyPush = false;
+    let unlistenFn: (() => void) | null = null;
+    let retryTimer: number | null = null;
+
+    const setup = async () => {
+      try {
+        const fn = await onDevicesChanged((list) => {
+          if (cancelled) return;
+          if (list.length > 0) {
+            receivedNonEmptyPush = true;
+            if (retryTimer !== null) {
+              window.clearTimeout(retryTimer);
+              retryTimer = null;
+            }
+          }
+          pushSeqRef.current += 1;
+          setDevices(list);
+          setDevicesLoaded(true);
+        });
+        if (cancelled) {
+          fn();
+          return;
+        }
+        unlistenFn = fn;
+      } catch {
+        // 忽略监听注册异常，仍执行主动拉取
+      }
+
+      const fetchOnce = async (isRetry: boolean) => {
+        try {
+          const list = await listConnectedDevices();
+          if (cancelled) return;
+          if (list.length === 0 && receivedNonEmptyPush) return;
+          if (list.length > 0 || !receivedNonEmptyPush) {
+            setDevices(list);
+            setDevicesLoaded(true);
+          }
+          if (!isRetry && list.length === 0 && !receivedNonEmptyPush) {
+            retryTimer = window.setTimeout(() => {
+              retryTimer = null;
+              if (!cancelled && !receivedNonEmptyPush) {
+                void fetchOnce(true);
+              }
+            }, 1500);
+          }
+        } catch {
+          if (!cancelled) setDevicesLoaded(true);
+        }
+      };
+
+      await fetchOnce(false);
+    };
+
+    void setup();
     return () => {
       cancelled = true;
-      unlisten.then((fn) => fn()).catch(() => {});
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (unlistenFn) unlistenFn();
     };
   }, []);
 

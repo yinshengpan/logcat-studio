@@ -100,9 +100,54 @@ fn lookup_bundle_id(
     String::new()
 }
 
+/// 常见 Apple 系统框架/底层动态库裸名（当 `os_trace_relay` 仅给出框架短名或 Cryptex 路径且无 `subsystem` 时识别）。
+const APPLE_SYSTEM_IMAGES: &[&str] = &[
+    "Security",
+    "CoreFoundation",
+    "CFNetwork",
+    "Network",
+    "UIKitCore",
+    "Foundation",
+    "QuartzCore",
+    "CoreGraphics",
+    "Metal",
+    "CoreData",
+    "CloudKit",
+    "StoreKit",
+    "WebKit",
+    "JavaScriptCore",
+    "RunningBoardServices",
+    "FrontBoardServices",
+    "BoardServices",
+    "BackBoardServices",
+    "AppIntents",
+    "UserNotifications",
+];
+
+fn is_apple_system_image(image_name: &str) -> bool {
+    if image_name.starts_with("/System/Library/")
+        || image_name.starts_with("/usr/lib/")
+        || image_name.starts_with("/System/Developer/")
+        || image_name.contains("/System/Library/")
+        || image_name.contains("/System/Cryptexes/")
+    {
+        return true;
+    }
+    let base = path_basename(image_name);
+    if APPLE_SYSTEM_IMAGES.contains(&base) {
+        return true;
+    }
+    base.starts_with("libsystem_")
+        || base.starts_with("libxpc")
+        || base.starts_with("libnetwork")
+        || base.starts_with("libboringssl")
+        || base.starts_with("libquic")
+        || base.starts_with("libsqlite3")
+}
+
 /// 判定一条 `os_trace_relay` 日志是否属于 Apple 系统框架/守护进程噪音，供 `buffer = "system"` 分类。
 ///
-/// 对挂在用户 App 进程内的系统框架（如 `UIKitCore` / `CFNetwork`）刻意保留无 `subsystem` 的
+/// 对挂在用户 App 进程内的系统框架（如 `UIKitCore` / `CFNetwork` / `Security`）刻意保留无 `subsystem` 的
 /// `Notice` / `Error` / `Fault` 日志，避免误过滤通过 `Foundation` 打印的 `NSLog` 等用户业务输出。
 fn is_apple_system_framework_log(
     raw_level: OsLogLevel,
@@ -119,7 +164,7 @@ fn is_apple_system_framework_log(
     let has_subsystem = subsystem.is_some_and(|s| !s.is_empty());
     if !has_subsystem
         && matches!(raw_level, OsLogLevel::Debug | OsLogLevel::Info)
-        && (image_name.starts_with("/System/Library/") || image_name.starts_with("/usr/lib/"))
+        && is_apple_system_image(image_name)
     {
         return true;
     }
@@ -472,6 +517,50 @@ mod tests {
             &map,
         );
         assert_eq!(custom.buffer, "app");
+
+        // Cryptex 路径或裸名系统框架（如 Security）的 Info/Debug -> system
+        let sec_bare_info = os_trace_to_log_entry(
+            make_trace(
+                OsLogLevel::Info,
+                0,
+                "Security",
+                "/var/containers/Bundle/Application/1/MyApp.app/MyApp",
+                "SecKeyCopyPublicBytes",
+                None,
+                1,
+            ),
+            &map,
+        );
+        assert_eq!(sec_bare_info.buffer, "system");
+
+        let cryptex_dbg = os_trace_to_log_entry(
+            make_trace(
+                OsLogLevel::Debug,
+                0,
+                "/private/preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/WebKit",
+                "/var/containers/Bundle/Application/1/MyApp.app/MyApp",
+                "trace",
+                None,
+                1,
+            ),
+            &map,
+        );
+        assert_eq!(cryptex_dbg.buffer, "system");
+
+        // Security 的 Error 仍保留为 app，避免吞掉真实 TLS/钥匙串错误
+        let sec_err = os_trace_to_log_entry(
+            make_trace(
+                OsLogLevel::Error,
+                0,
+                "Security",
+                "/var/containers/Bundle/Application/1/MyApp.app/MyApp",
+                "errSecAuthFailed",
+                None,
+                1,
+            ),
+            &map,
+        );
+        assert_eq!(sec_err.buffer, "app");
     }
 
     #[test]

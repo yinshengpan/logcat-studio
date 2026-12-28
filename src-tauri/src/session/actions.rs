@@ -147,17 +147,33 @@ fn count_batch_permission_ok(output: &str) -> usize {
 /// 权限类操作返回变更的权限数量字符串，其余操作返回清理后的包名。
 #[tauri::command]
 pub async fn process_debug_action(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     serial: String,
     action: String,
     package_name: Option<String>,
 ) -> Result<String, String> {
     if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
+        let stdio_target = if action == "restart" {
+            let stream_key = crate::ios::ios_stream_key(&serial);
+            let store_opt = state
+                .log_streams
+                .streams
+                .lock()
+                .await
+                .get(&stream_key)
+                .cloned();
+            let shutdown_rx = state.log_streams.shutdown_tx.subscribe();
+            store_opt.map(|store| (app, stream_key, store, shutdown_rx))
+        } else {
+            None
+        };
         return crate::ios::tunnel::ios_process_debug_action(
             &state.ios,
             udid,
             &action,
             package_name.as_deref(),
+            stdio_target,
         )
         .await;
     }

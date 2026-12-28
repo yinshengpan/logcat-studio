@@ -86,7 +86,17 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
             let offline = state.log_streams.offline_devices.lock().await.clone();
             devs.extend(offline);
 
-            if let Ok(json) = serde_json::to_string(&devs)
+            if state
+                .log_streams
+                .device_watcher_resync
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                last_snapshot.clear();
+            }
+
+            // 仅在已有 WebView 窗口时才推送并记录快照，避免冷启动窗口创建前就提前消耗首帧推送
+            if !app.webview_windows().is_empty()
+                && let Ok(json) = serde_json::to_string(&devs)
                 && json != last_snapshot
             {
                 last_snapshot = json;

@@ -33,6 +33,7 @@ import {
   appendAndCondition,
   applyQuickLevelQuery,
   detectActiveQuickLevel,
+  hasBufferFilter,
   isHideSystemBufferActive,
   isPackageAliasActive,
   quoteQueryValue,
@@ -592,7 +593,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     [deviceCaps.apkInspector, isLiveDeviceOnline, pane.deviceSerial, showPaneToast, t]
   );
 
-  // 若当前未选中设备或已保存设备已断开/移除，自动回退选中首个在线设备（其次列表首项）；无设备时复位离线引用
+  // 若当前未选中设备，或冷启动首次加载发现持久化的旧设备已不在列表且尚无日志现场，自动回退选中首个在线设备；
+  // 运行期已绑定设备因重启/拔插暂时消失时，保留原 deviceSerial 以便 usePaneStreamSync 留存历史日志、书签与详情现场
+  const hasResolvedInitialDeviceRef = useRef(false);
   useEffect(() => {
     if (devices.length === 0) {
       if (pane.deviceSerial && pane.deviceSerial.startsWith("offline://")) {
@@ -605,18 +608,43 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       }
       return;
     }
-    // 仅当窗格尚未绑定设备时自动挑选首选在线设备；
-    // 若已绑定设备因重启/拔插暂时消失，保留原 deviceSerial 以便 usePaneStreamSync 留存历史日志、书签与详情现场
-    if (!pane.deviceSerial) {
+    const currentMatched = Boolean(
+      pane.deviceSerial && devices.some((d) => d.serial === pane.deviceSerial)
+    );
+    const shouldFallbackStaleStartup =
+      !hasResolvedInitialDeviceRef.current &&
+      !currentMatched &&
+      !streamKey &&
+      evalRes.totalBuffered === 0;
+    if (!pane.deviceSerial || shouldFallbackStaleStartup) {
       const preferred = devices.find((d) => !d.isOfflineFile && d.state === "device") || devices[0];
+      const nextIsIos = preferred.serial.startsWith("ios://");
+      const currentQuery = paneRef.current.query;
+      const nextQuery =
+        nextIsIos && !hasBufferFilter(currentQuery)
+          ? toggleHideSystemBufferQuery(currentQuery)
+          : undefined;
+      hasResolvedInitialDeviceRef.current = true;
       onUpdatePane({
         deviceSerial: preferred.serial,
         minEntryId: 0,
         isPaused: false,
         pausedMaxId: null,
+        ...(nextQuery !== undefined ? { query: nextQuery } : {}),
       });
+      return;
     }
-  }, [devices, pane.deviceSerial, onUpdatePane]);
+    if (currentMatched) {
+      const wasInitial = !hasResolvedInitialDeviceRef.current;
+      hasResolvedInitialDeviceRef.current = true;
+      // 冷启动命中已持久化的 iOS 设备且未指定 buffer: 条件时，一次性默认开启 -buffer:system 去噪
+      if (wasInitial && pane.deviceSerial.startsWith("ios://") && !hasBufferFilter(paneRef.current.query)) {
+        onUpdatePane({
+          query: toggleHideSystemBufferQuery(paneRef.current.query),
+        });
+      }
+    }
+  }, [devices, evalRes.totalBuffered, pane.deviceSerial, streamKey, onUpdatePane]);
 
   // 实时流定时（每 3.5 秒）拉取当前流的 Tag/包名/进程名自动补全候选词；暂停或离线时停止轮询且做浅比较防无效重渲染
   useEffect(() => {
@@ -1068,11 +1096,26 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             onChange={(serial) => {
               abortRecordingIfSerialChanges(serial);
               setExpandedFoldIds([]);
+              const prevIsIos = pane.deviceSerial.startsWith("ios://");
+              const nextIsIos = serial.startsWith("ios://");
+              const nextIsOffline = serial.startsWith("offline://");
+              let nextQuery: string | undefined;
+              if (!prevIsIos && nextIsIos && !hasBufferFilter(pane.query)) {
+                nextQuery = toggleHideSystemBufferQuery(pane.query);
+              } else if (
+                prevIsIos &&
+                !nextIsIos &&
+                !nextIsOffline &&
+                isHideSystemBufferActive(pane.query)
+              ) {
+                nextQuery = toggleHideSystemBufferQuery(pane.query);
+              }
               onUpdatePane({
                 deviceSerial: serial,
                 minEntryId: 0,
                 isPaused: false,
                 pausedMaxId: null,
+                ...(nextQuery !== undefined ? { query: nextQuery } : {}),
               });
             }}
             onRemoveOffline={async (serialToRemove) => {

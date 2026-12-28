@@ -1192,8 +1192,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     window.addEventListener("blur", onUp);
   };
 
+  const isIosPane = deviceSerial.startsWith("ios://");
   const tsWidthChars = formatting.timestampFormat === "datetime" ? 23 : 12;
-  const pidWidthChars = formatting.showTid ? 11 : 5;
+  // iOS/Darwin 的 Mach thread_id 通常为 7~9 位数字（PID-TID 可达 13~15 字符），预留充足宽度避免压盖 Tag 列
+  const pidWidthChars = formatting.showTid ? (isIosPane ? 15 : 13) : isIosPane ? 6 : 5;
 
   /** 真正调用后端执行应用调试操作 */
   const executeProcessAction = async (
@@ -1792,6 +1794,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                       <span
                         className="log-col log-col-pid"
                         style={{ width: `${pidWidthChars}ch` }}
+                        title={pidText.trim()}
                       >
                         {pidText}
                       </span>

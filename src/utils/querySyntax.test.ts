@@ -11,6 +11,7 @@ import {
   detectActiveQuickLevel,
   extractConnectedWifiSerial,
   extractSinglePackageFromQuery,
+  hasBufferFilter,
   isHideSystemBufferActive,
   quoteQueryValue,
   setPackageFilterQuery,
@@ -285,6 +286,12 @@ describe("querySyntax: quick levels and Wi-Fi serial", () => {
     expect(toggleHideSystemBufferQuery('message:"-buffer:system" -buf:system')).toBe(
       'message:"-buffer:system"'
     );
+
+    expect(hasBufferFilter("package:mine")).toBe(false);
+    expect(hasBufferFilter('message:"buffer:system"')).toBe(false);
+    expect(hasBufferFilter("package:mine -buffer:system")).toBe(true);
+    expect(hasBufferFilter("buf:app")).toBe(true);
+    expect(hasBufferFilter("buffer=:system")).toBe(true);
   });
 
   it("includes iOS app and syslog buffers in buffer: autocomplete", () => {

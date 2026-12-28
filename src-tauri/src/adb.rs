@@ -676,14 +676,23 @@ pub async fn list_devices_cached(
     adb_path: &Path,
     prop_cache: &tokio::sync::Mutex<HashMap<String, DevicePropTuple>>,
 ) -> Result<Vec<DeviceInfo>, String> {
-    let stdout =
+    let mut stdout =
         run_adb_capture_timeout(adb_path, &["devices", "-l"], Duration::from_secs(6)).await?;
+    let mut parsed_devices = parse_adb_devices_output(&stdout);
+    // 冷启动 adb daemon 后首次枚举常早于 USB 设备就绪，短暂等待并重试一次避免首帧漏检
+    if parsed_devices.is_empty() && stdout.contains("daemon started successfully") {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        if let Ok(retry_out) =
+            run_adb_capture_timeout(adb_path, &["devices", "-l"], Duration::from_secs(6)).await
+        {
+            stdout = retry_out;
+            parsed_devices = parse_adb_devices_output(&stdout);
+        }
+    }
     let snapshot: HashMap<String, DevicePropTuple> = {
         let guard = prop_cache.lock().await;
         guard.clone()
     };
-
-    let parsed_devices = parse_adb_devices_output(&stdout);
 
     const FAIL_BACKOFF_TTL: Duration = Duration::from_secs(15);
 

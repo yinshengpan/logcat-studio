@@ -724,6 +724,16 @@ export function isHideSystemBufferActive(query: string): boolean {
   return false;
 }
 
+/** 判断查询表达式当前是否包含任意 `buffer:` / `buf:` 过滤条件（含 `-buffer:` / `buffer=:`）。 */
+export function hasBufferFilter(query: string): boolean {
+  for (const tok of scanQueryTokens(query)) {
+    if (tok.kind === "token" && /^-?(?:buffer|buf)(?:=|~)?:/i.test(tok.raw)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** 切换 `-buffer:system` 过滤条件（已激活时移除，未激活时安全追加）。 */
 export function toggleHideSystemBufferQuery(query: string): string {
   if (isHideSystemBufferActive(query)) {

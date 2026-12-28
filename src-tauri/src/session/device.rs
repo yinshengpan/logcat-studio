@@ -159,6 +159,8 @@ pub(super) async fn prune_disconnected_device_caches(state: &AppState, live: &[D
 pub async fn list_connected_devices(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<DeviceInfo>, String> {
+    // 主动枚举（冷启动或用户点击重试）时清除 iOS 退避窗口，确保刚就绪的 usbmuxd/AMDS 立即可被发现
+    state.ios.clear_unavailable_backoff();
     let adb_opt = state.get_adb_path().await;
     let android_fut = async {
         if let Some(adb) = adb_opt.as_ref() {
@@ -179,6 +181,13 @@ pub async fn list_connected_devices(
     devs.extend(ios_devs);
     let offline = state.log_streams.offline_devices.lock().await.clone();
     devs.extend(offline);
+    if devs.is_empty() {
+        // 若主动拉取暂时为空，要求 watcher 下一轮强制重发快照，避免错过首帧推送后必须拔插才恢复
+        state
+            .log_streams
+            .device_watcher_resync
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
     Ok(devs)
 }
 

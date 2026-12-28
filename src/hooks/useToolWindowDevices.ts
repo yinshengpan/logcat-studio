@@ -123,32 +123,45 @@ export function useToolWindowDevices(
   useEffect(() => {
     mountedRef.current = true;
     let disposed = false;
-    let receivedPush = false;
+    let receivedNonEmptyPush = false;
+    let unlistenFn: (() => void) | null = null;
 
-    const unlistenP = onDevicesChanged((list) => {
-      if (disposed) return;
-      receivedPush = true;
-      pushSeqRef.current += 1;
-      setDevices(list);
-      setDevicesLoaded(true);
-      setSelectedSerialState((prev) => resolveNextSerial(list, prev));
-    });
+    const setup = async () => {
+      try {
+        const fn = await onDevicesChanged((list) => {
+          if (disposed) return;
+          if (list.length > 0) receivedNonEmptyPush = true;
+          pushSeqRef.current += 1;
+          setDevices(list);
+          setDevicesLoaded(true);
+          setSelectedSerialState((prev) => resolveNextSerial(list, prev));
+        });
+        if (disposed) {
+          fn();
+          return;
+        }
+        unlistenFn = fn;
+      } catch {
+        // 忽略监听注册异常，仍执行主动拉取
+      }
 
-    listConnectedDevices()
-      .then((list) => {
-        if (disposed || receivedPush) return;
+      try {
+        const list = await listConnectedDevices();
+        if (disposed || (list.length === 0 && receivedNonEmptyPush)) return;
         setDevices(list);
         setDevicesLoaded(true);
         setSelectedSerialState((prev) => resolveNextSerial(list, prev));
-      })
-      .catch(() => {
+      } catch {
         if (!disposed) setDevicesLoaded(true);
-      });
+      }
+    };
+
+    void setup();
 
     return () => {
       mountedRef.current = false;
       disposed = true;
-      unlistenP.then((fn) => fn()).catch(() => {});
+      if (unlistenFn) unlistenFn();
     };
   }, [resolveNextSerial]);
 

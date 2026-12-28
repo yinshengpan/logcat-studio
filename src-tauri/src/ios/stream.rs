@@ -318,15 +318,18 @@ pub(crate) fn spawn_ios_log_reader(
             }
 
             if *cancel_rx.borrow() {
+                ios_cache.stop_stdio_for_device(&udid);
                 break;
             }
             if let Some(reason) = disconnect_reason {
                 attempt = attempt.saturating_add(1);
                 emit_stream_status(&app, &stream_key, "reconnecting", Some(reason), attempt);
                 if cancellable_sleep(&mut cancel_rx, reconnect_delay(attempt)).await {
+                    ios_cache.stop_stdio_for_device(&udid);
                     break;
                 }
             }
         }
+        ios_cache.stop_stdio_for_device(&udid);
     })
 }

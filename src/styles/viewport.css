@@ -158,10 +158,14 @@
 
 .log-col-ts {
   color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .log-col-pid {
   color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .log-col-tag {
@@ -321,6 +325,8 @@
   text-align: right;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .log-col-delta.delta-slow-warn {

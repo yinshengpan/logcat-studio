@@ -34,14 +34,17 @@ const USBMUXD_LABEL: &str = "logcat-studio";
 const USBMUXD_TAG: u32 = 1;
 /// 探测 `usbmuxd` 连通性超时。
 const USBMUXD_PROBE_TIMEOUT: Duration = Duration::from_millis(800);
-/// 枚举阶段建立 `usbmuxd` 连接超时（收紧至 450ms，减少 Windows 未安装 Apple 服务时的 SYN 重传等待）。
-const USBMUXD_CONNECT_TIMEOUT: Duration = Duration::from_millis(450);
+/// 枚举阶段建立 `usbmuxd` 连接超时（Unix 给足 1200ms 防冷启动抖动，Windows 收紧至 500ms 减少未装服务时的 SYN 等待）。
+#[cfg(not(target_os = "windows"))]
+const USBMUXD_CONNECT_TIMEOUT: Duration = Duration::from_millis(1200);
+#[cfg(target_os = "windows")]
+const USBMUXD_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 /// `usbmuxd` / AMDS 不可用后的退避冷却时长，避免纯 Android Windows 用户轮询持续打满连接超时。
 const USBMUXD_UNAVAILABLE_BACKOFF: Duration = Duration::from_secs(20);
 /// 枚举设备列表超时。
 const USBMUXD_LIST_TIMEOUT: Duration = Duration::from_millis(1500);
-/// 查询单个设备 Lockdown 元数据超时。
-const LOCKDOWN_META_TIMEOUT: Duration = Duration::from_millis(2000);
+/// 查询单个设备 Lockdown 元数据超时（放宽至 3.5s 兼容刚唤醒的 USB 设备）。
+const LOCKDOWN_META_TIMEOUT: Duration = Duration::from_millis(3500);
 /// 查询已安装用户应用列表超时。
 const INSTALL_PROXY_TIMEOUT: Duration = Duration::from_secs(8);
 /// 已信任设备元数据缓存有效期。
@@ -135,12 +138,18 @@ struct CachedIosApps {
     fetched_at: Instant,
 }
 
-/// iOS 设备发现与应用索引进程内缓存（内部锁均为叶子锁，严禁跨 `.await` 持锁）。
+/// iOS 设备发现与应用索引进程内缓存。
+///
+/// `poll_lock` 为最外层枚举单飞协调锁（严禁与 `streams` / `StreamStore` / `PaneCache` 嵌套）；
+/// 其余 `std::sync::Mutex` 字段均为叶子锁，严禁跨 `.await` 持锁。
 #[derive(Debug, Default)]
 pub struct IosDeviceCache {
+    poll_lock: tokio::sync::Mutex<()>,
     device_cache: std::sync::Mutex<HashMap<String, CachedIosMeta>>,
     app_cache: std::sync::Mutex<HashMap<String, CachedIosApps>>,
     unavailable_until: std::sync::Mutex<Option<Instant>>,
+    /// 每台设备当前活跃的 `OpenStdioSocketClient`（`stdout`/`stderr`）捕获取消句柄。
+    stdio_cancels: std::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
 }
 
 impl IosDeviceCache {
@@ -218,6 +227,30 @@ impl IosDeviceCache {
             .remove(udid);
     }
 
+    /// 替换指定设备的活跃 `stdout`/`stderr` 捕获取消句柄，并通知旧会话立即退出释放 RSD 隧道。
+    pub(crate) fn replace_stdio_cancel(&self, udid: &str, tx: tokio::sync::watch::Sender<bool>) {
+        let prev = self
+            .stdio_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(udid.to_string(), tx);
+        if let Some(old_tx) = prev {
+            let _ = old_tx.send(true);
+        }
+    }
+
+    /// 停止并清理指定设备的活跃 `stdout`/`stderr` 捕获会话。
+    pub(crate) fn stop_stdio_for_device(&self, udid: &str) {
+        let prev = self
+            .stdio_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(udid);
+        if let Some(old_tx) = prev {
+            let _ = old_tx.send(true);
+        }
+    }
+
     fn retain_devices(&self, active_udids: &HashSet<String>) {
         self.device_cache
             .lock()
@@ -227,6 +260,21 @@ impl IosDeviceCache {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|k, _| active_udids.contains(k));
+        let stale_txs: Vec<tokio::sync::watch::Sender<bool>> = {
+            let mut guard = self.stdio_cancels.lock().unwrap_or_else(|e| e.into_inner());
+            let stale_keys: Vec<String> = guard
+                .keys()
+                .filter(|k| !active_udids.contains(k.as_str()))
+                .cloned()
+                .collect();
+            stale_keys
+                .into_iter()
+                .filter_map(|k| guard.remove(&k))
+                .collect()
+        };
+        for tx in stale_txs {
+            let _ = tx.send(true);
+        }
     }
 
     fn get_fresh_apps(&self, udid: &str) -> Option<IosAppIndex> {
@@ -441,6 +489,8 @@ fn resolve_display_model(meta: &CachedIosMeta, udid: &str) -> String {
 ///
 /// 当本机未安装或未运行 `usbmuxd` / AMDS 时静默返回 `(false, Vec::new())` 并进入退避窗口，不影响 Android 功能。
 pub async fn list_ios_devices_cached(cache: &IosDeviceCache) -> (bool, Vec<DeviceInfo>) {
+    // 串行化枚举避免冷启动多路并发轰炸同一台 iPhone 的 lockdownd；后续并发调用直接复用刚写入的新鲜缓存
+    let _poll_guard = cache.poll_lock.lock().await;
     if cache.is_in_unavailable_backoff() {
         return (false, Vec::new());
     }
@@ -451,9 +501,17 @@ pub async fn list_ios_devices_cached(cache: &IosDeviceCache) -> (bool, Vec<Devic
                 cache.clear_unavailable_backoff();
                 c
             }
-            _ => {
+            Ok(Err(_)) => {
                 cache.clear_all();
                 cache.mark_unavailable();
+                return (false, Vec::new());
+            }
+            Err(_) => {
+                // Unix 下偶发连接超时不清空缓存也不进入长退避；Windows 下保留退避避免持续卡顿
+                if cfg!(target_os = "windows") {
+                    cache.clear_all();
+                    cache.mark_unavailable();
+                }
                 return (false, Vec::new());
             }
         };
