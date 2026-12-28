@@ -980,6 +980,25 @@ export const StorageInspectorApp: React.FC = () => {
       setKvDraftEntries(entriesToSave);
       resetKvAddForm();
     }
+    // 合并行内编辑/新增后若与原始内容无净差异，直接清空草稿并返回，避免无改动写盘与强停应用
+    if (kvContent) {
+      const orig = new Map(kvContent.entries.map((e) => [e.key, `${e.valueType}:${e.value}`]));
+      const draft = new Map(entriesToSave.map((e) => [e.key, `${e.valueType}:${e.value}`]));
+      let same = orig.size === draft.size;
+      if (same) {
+        for (const [k, v] of draft) {
+          if (orig.get(k) !== v) {
+            same = false;
+            break;
+          }
+        }
+      }
+      if (same) {
+        applyKvDraft(entriesToSave);
+        setErrorMsg(null);
+        return;
+      }
+    }
     const seq = openSeqRef.current;
     setIsSavingKv(true);
     isSavingKvRef.current = true;

@@ -1333,3 +1333,80 @@ fn test_ws_frame_tap_large_burst_of_tiny_frames() {
     tap.feed(&stream, |_| count += 1);
     assert_eq!(count, 5000);
 }
+
+#[test]
+fn test_curl_strips_content_encoding_and_har_bounded() {
+    let mut flow = make_dummy_flow(
+        "POST",
+        "https",
+        "example.com",
+        "/api",
+        Some(200),
+        "application/json",
+    );
+    flow.req_headers.push(ProxyHeaderPair {
+        name: "Content-Encoding".to_string(),
+        value: "gzip".to_string(),
+    });
+    let curl = super::har::build_curl_command_with_decoded(&flow, Some("{\"a\":1}"));
+    assert!(!curl.to_ascii_lowercase().contains("content-encoding"));
+    assert!(curl.contains("--data-raw"));
+
+    let mut out = Vec::new();
+    let err = super::har::write_flows_to_har_bounded(&[flow.clone()], &mut out, 32).unwrap_err();
+    assert!(err.contains("exceeds"));
+
+    let mut ok_out = Vec::new();
+    let written =
+        super::har::write_flows_to_har_bounded(&[flow], &mut ok_out, 1024 * 1024).unwrap();
+    assert_eq!(written, ok_out.len());
+    let parsed: serde_json::Value = serde_json::from_slice(&ok_out).unwrap();
+    assert_eq!(parsed["log"]["version"], "1.2");
+}
+
+#[test]
+fn test_extract_sni_from_client_hello() {
+    assert_eq!(
+        super::server::extract_sni_from_client_hello(b"GET / HTTP/1.1"),
+        None
+    );
+    let host = b"api.example.com";
+    let mut sni_ext = Vec::new();
+    let list_len = (1 + 2 + host.len()) as u16;
+    sni_ext.extend_from_slice(&list_len.to_be_bytes());
+    sni_ext.push(0u8);
+    sni_ext.extend_from_slice(&(host.len() as u16).to_be_bytes());
+    sni_ext.extend_from_slice(host);
+
+    let mut exts = Vec::new();
+    exts.extend_from_slice(&0x0000u16.to_be_bytes());
+    exts.extend_from_slice(&(sni_ext.len() as u16).to_be_bytes());
+    exts.extend_from_slice(&sni_ext);
+
+    let mut hs_body = Vec::new();
+    hs_body.extend_from_slice(&[0x03, 0x03]);
+    hs_body.extend_from_slice(&[0u8; 32]);
+    hs_body.push(0); // session id len
+    hs_body.extend_from_slice(&2u16.to_be_bytes());
+    hs_body.extend_from_slice(&[0x13, 0x01]);
+    hs_body.push(1);
+    hs_body.push(0);
+    hs_body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+    hs_body.extend_from_slice(&exts);
+
+    let mut hs = vec![0x01];
+    let hs_len = hs_body.len();
+    hs.push(((hs_len >> 16) & 0xFF) as u8);
+    hs.push(((hs_len >> 8) & 0xFF) as u8);
+    hs.push((hs_len & 0xFF) as u8);
+    hs.extend_from_slice(&hs_body);
+
+    let mut record = vec![0x16, 0x03, 0x01];
+    record.extend_from_slice(&(hs.len() as u16).to_be_bytes());
+    record.extend_from_slice(&hs);
+
+    assert_eq!(
+        super::server::extract_sni_from_client_hello(&record),
+        Some("api.example.com".to_string())
+    );
+}

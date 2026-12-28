@@ -28,6 +28,7 @@ import { formatDeltaTime } from "../utils/formatters";
 import { ChevronDown, ChevronUp, Columns2, Crosshair, Filter, Rows2, SlidersHorizontal, Wifi, X } from "lucide-react";
 import { isRecordableFilterQuery } from "../utils/filterHistory";
 import {
+  appendAndCondition,
   applyQuickLevelQuery,
   detectActiveQuickLevel,
   isPackageAliasActive,
@@ -819,6 +820,19 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     }
   }, []);
 
+  /** 仅移除指定书签条目（供 BookmarksDrawer 使用，杜绝淘汰竞态下误将错行新增为书签） */
+  const handleRemoveBookmark = useCallback((entryId: number) => {
+    setBookmarkedIds((prev) =>
+      prev.includes(entryId) ? prev.filter((id) => id !== entryId) : prev
+    );
+    setBookmarkNotes((notes) => {
+      if (!(entryId in notes)) return notes;
+      const copy = { ...notes };
+      delete copy[entryId];
+      return copy;
+    });
+  }, []);
+
   // 用户手动关闭 +Δt 列时自动清除残留的基准行横幅
   useEffect(() => {
     if (!pane.formatting.showDeltaTime && deltaBaseEntry !== null) {
@@ -1296,31 +1310,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                   const term = pane.findRegex
                     ? `line~:${quoteQueryValue(q, true)}`
                     : `line:${quoteQueryValue(q)}`;
-                  const existing = pane.query.trim();
-                  // 若原查询含顶层 `|`，外包括号防止追加条件改变布尔优先级
-                  const hasOr = (() => {
-                    let depth = 0;
-                    let inQuote: string | null = null;
-                    for (let i = 0; i < existing.length; i += 1) {
-                      const ch = existing[i];
-                      if (inQuote) {
-                        if (ch === "\\" && i + 1 < existing.length) i += 1;
-                        else if (ch === inQuote) inQuote = null;
-                      } else if (ch === '"' || ch === "'") {
-                        inQuote = ch;
-                      } else if (ch === "(") {
-                        depth += 1;
-                      } else if (ch === ")") {
-                        depth = Math.max(0, depth - 1);
-                      } else if (ch === "|" && depth === 0) {
-                        return true;
-                      }
-                    }
-                    return false;
-                  })();
-                  const next = existing
-                    ? `${hasOr ? `(${existing})` : existing} ${term}`
-                    : term;
+                  const next = appendAndCondition(pane.query, term);
                   if (pane.findCaseSensitive && !pane.caseSensitive) {
                     onUpdatePane({ caseSensitive: true, findOpen: false });
                   } else {
@@ -1580,7 +1570,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                     onUpdatePane({ autoScroll: false });
                     jumpBookmark(delta);
                   }}
-                  onRemoveBookmark={handleToggleBookmark}
+                  onRemoveBookmark={handleRemoveBookmark}
                   onClearBookmarks={handleClearBookmarks}
                   embedded
                 />

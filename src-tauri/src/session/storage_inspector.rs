@@ -512,13 +512,6 @@ fn storage_local_temp_root() -> PathBuf {
     std::env::temp_dir().join(format!("logcat-studio-storage-{}", std::process::id()))
 }
 
-/// 异步返回面向 `adb pull` 的 ASCII 临时根目录。
-async fn storage_adb_temp_root_async() -> PathBuf {
-    super::select_ascii_pull_temp_dir_async()
-        .await
-        .join(format!("logcat-studio-storage-{}", std::process::id()))
-}
-
 /// 判断远端错误文案是否明确表示目标文件不存在（用于区分缺失 `-wal` 与真实传输/超限故障）。
 fn is_remote_missing_error(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
@@ -609,7 +602,7 @@ pub async fn storage_open_sqlite(
             }
             let display_name = extract_display_name(&remote_path);
             let safe_name = sanitize_storage_filename(&display_name);
-            let temp_dir = storage_adb_temp_root_async().await.join(&snapshot_id);
+            let temp_dir = storage_local_temp_root().join(&snapshot_id);
             let td_mk = temp_dir.clone();
             tokio::task::spawn_blocking(move || create_private_dir_sync(&td_mk))
                 .await
@@ -987,7 +980,7 @@ pub async fn storage_read_kv_file(
                 return Err(format!("Invalid device serial: {serial}"));
             }
             let display_name = extract_display_name(&remote_path);
-            let tmp_dir = storage_adb_temp_root_async().await;
+            let tmp_dir = storage_local_temp_root();
             let td_mk = tmp_dir.clone();
             tokio::task::spawn_blocking(move || create_private_dir_sync(&td_mk))
                 .await
@@ -1109,7 +1102,7 @@ async fn pull_kv_bytes_checked(
     display_name: &str,
     run_as_pkg: Option<String>,
 ) -> Result<Vec<u8>, String> {
-    let tmp_dir = storage_adb_temp_root_async().await;
+    let tmp_dir = storage_local_temp_root();
     let td_mk = tmp_dir.clone();
     tokio::task::spawn_blocking(move || create_private_dir_sync(&td_mk))
         .await

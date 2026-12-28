@@ -1,7 +1,7 @@
 /**
  * @file 可折叠 JSON 树形查看器（JsonTreeView）
  * 支持节点展开/折叠、一键全展/全收、超过 150 子项分片展开、搜索自动展开与关键词高亮、
- * 以及悬停复制节点值或标准 JSONPath。
+ * 搜索态下手动折叠覆盖以及悬停复制节点值或标准 JSONPath。
  */
 import React, { useMemo, useState } from "react";
 import {
@@ -13,9 +13,16 @@ import {
   Link2,
 } from "lucide-react";
 import type { I18nMessages } from "../../i18n";
-
-const MAX_CHILDREN_PER_CHUNK = 150;
-const IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+import { highlightInlineText } from "../JsonCodeView";
+import {
+  appendJsonPath,
+  buildSearchIndex,
+  collectAllContainerPaths,
+  collectDefaultExpandedPaths,
+  isTreeNodeOpen,
+  MAX_CHILDREN_PER_CHUNK,
+  resolveVisibleChildCount,
+} from "./jsonTreeHelpers";
 
 export interface JsonTreeViewProps {
   /** 待展示的 JSON 根数据 */
@@ -26,14 +33,6 @@ export interface JsonTreeViewProps {
   onCopy: (text: string) => void;
   /** 国际化文案 */
   t: I18nMessages;
-}
-
-/** 构造标准 JSONPath 片段。 */
-function appendJsonPath(basePath: string, key: string | number, isArrayItem: boolean): string {
-  if (isArrayItem) return `${basePath}[${key}]`;
-  const strKey = String(key);
-  if (IDENTIFIER_RE.test(strKey)) return `${basePath}.${strKey}`;
-  return `${basePath}[${JSON.stringify(strKey)}]`;
 }
 
 /** 将节点值转换为便于粘贴的复制文本（字符串返回原值，对象/数组返回格式化 JSON）。 */
@@ -50,137 +49,17 @@ function formatValueForCopy(value: unknown): string {
   return String(value);
 }
 
-/** 高亮单段文本中的大小写不敏感匹配项。 */
-function highlightInlineText(text: string, needle: string): React.ReactNode {
-  if (!needle) return text;
-  const lower = text.toLowerCase();
-  if (!lower.includes(needle)) return text;
-  const parts: React.ReactNode[] = [];
-  let cursor = 0;
-  let matchIdx = 0;
-  while (cursor < text.length && matchIdx < 50) {
-    const idx = lower.indexOf(needle, cursor);
-    if (idx < 0) break;
-    if (idx > cursor) parts.push(text.slice(cursor, idx));
-    parts.push(
-      <mark key={`${idx}-${matchIdx}`} className="proxy-inline-mark">
-        {text.slice(idx, idx + needle.length)}
-      </mark>
-    );
-    cursor = idx + needle.length;
-    matchIdx += 1;
-  }
-  if (cursor < text.length) parts.push(text.slice(cursor));
-  return parts;
-}
-
-interface SearchIndex {
-  matchedPaths: Set<string>;
-  autoExpandPaths: Set<string>;
-  matchCount: number;
-}
-
-/** 递归扫描树中所有命中节点及需自动展开的祖先路径。 */
-function buildSearchIndex(root: unknown, rawQuery: string): SearchIndex {
-  const needle = rawQuery.trim().toLowerCase();
-  const matchedPaths = new Set<string>();
-  const autoExpandPaths = new Set<string>();
-  if (!needle) {
-    return { matchedPaths, autoExpandPaths, matchCount: 0 };
-  }
-
-  let visited = 0;
-  const MAX_VISITED = 20_000;
-
-  const scan = (node: unknown, path: string, keyLabel: string | null): boolean => {
-    visited += 1;
-    if (visited > MAX_VISITED) return false;
-
-    let selfMatch = keyLabel !== null && keyLabel.toLowerCase().includes(needle);
-    let childMatch = false;
-
-    if (typeof node === "object" && node !== null) {
-      if (Array.isArray(node)) {
-        for (let i = 0; i < node.length; i++) {
-          if (visited > MAX_VISITED) break;
-          const cp = appendJsonPath(path, i, true);
-          if (scan(node[i], cp, null)) childMatch = true;
-        }
-      } else {
-        for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-          if (visited > MAX_VISITED) break;
-          const cp = appendJsonPath(path, k, false);
-          if (scan(v, cp, k)) childMatch = true;
-        }
-      }
-      if (childMatch) autoExpandPaths.add(path);
-    } else {
-      const valText = node === null ? "null" : String(node);
-      if (valText.toLowerCase().includes(needle)) selfMatch = true;
-    }
-
-    if (selfMatch) matchedPaths.add(path);
-    return selfMatch || childMatch;
-  };
-
-  scan(root, "$", null);
-  return { matchedPaths, autoExpandPaths, matchCount: matchedPaths.size };
-}
-
-/** 收集所有可展开容器路径（供「全部展开」使用，受节点上限保护）。 */
-function collectAllContainerPaths(root: unknown): Set<string> {
-  const out = new Set<string>();
-  const MAX_CONTAINERS = 4000;
-  const walk = (node: unknown, path: string) => {
-    if (out.size >= MAX_CONTAINERS || typeof node !== "object" || node === null) return;
-    if (Array.isArray(node)) {
-      if (node.length === 0) return;
-      out.add(path);
-      for (let i = 0; i < node.length; i++) {
-        walk(node[i], appendJsonPath(path, i, true));
-      }
-    } else {
-      const entries = Object.entries(node as Record<string, unknown>);
-      if (entries.length === 0) return;
-      out.add(path);
-      for (const [k, v] of entries) {
-        walk(v, appendJsonPath(path, k, false));
-      }
-    }
-  };
-  walk(root, "$");
-  return out;
-}
-
-/** 默认展开深度 `< 2` 的容器路径。 */
-function collectDefaultExpandedPaths(root: unknown): Set<string> {
-  const out = new Set<string>();
-  const walk = (node: unknown, path: string, depth: number) => {
-    if (depth >= 2 || typeof node !== "object" || node === null) return;
-    out.add(path);
-    if (Array.isArray(node)) {
-      for (let i = 0; i < Math.min(node.length, MAX_CHILDREN_PER_CHUNK); i++) {
-        walk(node[i], appendJsonPath(path, i, true), depth + 1);
-      }
-    } else {
-      const entries = Object.entries(node as Record<string, unknown>);
-      for (const [k, v] of entries.slice(0, MAX_CHILDREN_PER_CHUNK)) {
-        walk(v, appendJsonPath(path, k, false), depth + 1);
-      }
-    }
-  };
-  walk(root, "$", 0);
-  return out;
-}
-
 interface TreeNodeProps {
   label: string | null;
+  isArrayItem?: boolean;
   value: unknown;
   path: string;
   depth: number;
   expanded: Set<string>;
   autoExpand: Set<string>;
+  searchCollapsed: Set<string>;
   matchedPaths: Set<string>;
+  minVisibleCount: Map<string, number>;
   needle: string;
   limits: Record<string, number>;
   onToggle: (path: string, isCurrentlyOpen: boolean) => void;
@@ -192,12 +71,15 @@ interface TreeNodeProps {
 const JsonTreeNode: React.FC<TreeNodeProps> = React.memo(
   ({
     label,
+    isArrayItem = false,
     value,
     path,
     depth,
     expanded,
     autoExpand,
+    searchCollapsed,
     matchedPaths,
+    minVisibleCount,
     needle,
     limits,
     onToggle,
@@ -238,6 +120,26 @@ const JsonTreeNode: React.FC<TreeNodeProps> = React.memo(
       </span>
     );
 
+    const renderLabel = () => {
+      if (label === null) return null;
+      if (isArrayItem) {
+        return (
+          <>
+            <span className="proxy-jtree-num">{label}</span>
+            <span className="proxy-jtree-punct">: </span>
+          </>
+        );
+      }
+      return (
+        <>
+          <span className="proxy-jtree-key">
+            &quot;{highlightInlineText(label, needle)}&quot;
+          </span>
+          <span className="proxy-jtree-punct">: </span>
+        </>
+      );
+    };
+
     if (!isObject) {
       let valNode: React.ReactNode;
       if (typeof value === "string") {
@@ -271,14 +173,7 @@ const JsonTreeNode: React.FC<TreeNodeProps> = React.memo(
           className={`proxy-jtree-node ${isMatched ? "is-hit" : ""}`}
           style={{ paddingLeft: depth * 14 + 16 }}
         >
-          {label !== null && (
-            <>
-              <span className="proxy-jtree-key">
-                &quot;{highlightInlineText(label, needle)}&quot;
-              </span>
-              <span className="proxy-jtree-punct">: </span>
-            </>
-          )}
+          {renderLabel()}
           <span className="proxy-jtree-val">{valNode}</span>
           {rowActions}
         </div>
@@ -291,8 +186,8 @@ const JsonTreeNode: React.FC<TreeNodeProps> = React.memo(
 
     const count = entries.length;
     const isEmpty = count === 0;
-    const open = !isEmpty && (expanded.has(path) || autoExpand.has(path));
-    const limit = limits[path] ?? MAX_CHILDREN_PER_CHUNK;
+    const open = isTreeNodeOpen(path, isEmpty, expanded, autoExpand, searchCollapsed);
+    const limit = resolveVisibleChildCount(path, limits, minVisibleCount);
     const visibleEntries = open ? entries.slice(0, limit) : [];
     const remaining = open ? Math.max(0, count - visibleEntries.length) : 0;
 
@@ -325,26 +220,13 @@ const JsonTreeNode: React.FC<TreeNodeProps> = React.memo(
               )}
             </button>
           )}
-          {label !== null && (
-            <>
-              <span className="proxy-jtree-key">
-                &quot;{highlightInlineText(label, needle)}&quot;
-              </span>
-              <span className="proxy-jtree-punct">: </span>
-            </>
-          )}
+          {renderLabel()}
           <span className="proxy-jtree-punct">
             {isArray ? "[" : "{"}
-            {!open && (
-              <span className="proxy-jtree-badge">
-                {count}
-              </span>
-            )}
+            {!open && <span className="proxy-jtree-badge">{count}</span>}
             {(!open || isEmpty) && (isArray ? "]" : "}")}
           </span>
-          {!isEmpty && open && (
-            <span className="proxy-jtree-meta">{isArray ? `${count}` : `${count}`}</span>
-          )}
+          {!isEmpty && open && <span className="proxy-jtree-meta">{`${count}`}</span>}
           {rowActions}
         </div>
 
@@ -355,13 +237,16 @@ const JsonTreeNode: React.FC<TreeNodeProps> = React.memo(
               return (
                 <JsonTreeNode
                   key={childPath}
-                  label={itemIsArray ? String(k) : String(k)}
+                  label={String(k)}
+                  isArrayItem={itemIsArray}
                   value={v}
                   path={childPath}
                   depth={depth + 1}
                   expanded={expanded}
                   autoExpand={autoExpand}
+                  searchCollapsed={searchCollapsed}
                   matchedPaths={matchedPaths}
+                  minVisibleCount={minVisibleCount}
                   needle={needle}
                   limits={limits}
                   onToggle={onToggle}
@@ -406,6 +291,7 @@ export const JsonTreeView: React.FC<JsonTreeViewProps> = ({
   const [expanded, setExpanded] = useState<Set<string>>(() =>
     collectDefaultExpandedPaths(data)
   );
+  const [searchCollapsed, setSearchCollapsed] = useState<Set<string>>(() => new Set());
   const [limits, setLimits] = useState<Record<string, number>>({});
   const dataRef = React.useRef(data);
 
@@ -414,11 +300,20 @@ export const JsonTreeView: React.FC<JsonTreeViewProps> = ({
     if (dataRef.current !== data) {
       dataRef.current = data;
       setExpanded(collectDefaultExpandedPaths(data));
+      setSearchCollapsed(new Set());
       setLimits({});
     }
   }, [data]);
 
   const needle = searchQuery.trim().toLowerCase();
+  const prevNeedleRef = React.useRef(needle);
+  React.useEffect(() => {
+    if (prevNeedleRef.current !== needle) {
+      prevNeedleRef.current = needle;
+      setSearchCollapsed(new Set());
+    }
+  }, [needle]);
+
   const searchIndex = useMemo(
     () => buildSearchIndex(data, searchQuery),
     [data, searchQuery]
@@ -431,15 +326,33 @@ export const JsonTreeView: React.FC<JsonTreeViewProps> = ({
       : "";
 
   const handleToggle = React.useCallback((path: string, isCurrentlyOpen: boolean) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (isCurrentlyOpen) {
+    if (isCurrentlyOpen) {
+      setExpanded((prev) => {
+        if (!prev.has(path)) return prev;
+        const next = new Set(prev);
         next.delete(path);
-      } else {
+        return next;
+      });
+      setSearchCollapsed((prev) => {
+        if (prev.has(path)) return prev;
+        const next = new Set(prev);
         next.add(path);
-      }
-      return next;
-    });
+        return next;
+      });
+    } else {
+      setExpanded((prev) => {
+        if (prev.has(path)) return prev;
+        const next = new Set(prev);
+        next.add(path);
+        return next;
+      });
+      setSearchCollapsed((prev) => {
+        if (!prev.has(path)) return prev;
+        const next = new Set(prev);
+        next.delete(path);
+        return next;
+      });
+    }
   }, []);
 
   const handleShowMore = React.useCallback((path: string, nextLimit: number) => {
@@ -451,15 +364,16 @@ export const JsonTreeView: React.FC<JsonTreeViewProps> = ({
       <div className="proxy-jtree-bar">
         <span className="proxy-muted">{rootSummary}</span>
         {needle && (
-          <span className="proxy-body-search-count">
-            {searchIndex.matchCount}
-          </span>
+          <span className="proxy-body-search-count">{searchIndex.matchCount}</span>
         )}
         <div className="proxy-jtree-bar-actions">
           <button
             type="button"
             className="ij-btn proxy-mini-toggle"
-            onClick={() => setExpanded(collectAllContainerPaths(data))}
+            onClick={() => {
+              setSearchCollapsed(new Set());
+              setExpanded(collectAllContainerPaths(data));
+            }}
           >
             <ChevronsUpDown size={11} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.proxyBodyTreeExpandAll}</span>
@@ -467,7 +381,14 @@ export const JsonTreeView: React.FC<JsonTreeViewProps> = ({
           <button
             type="button"
             className="ij-btn proxy-mini-toggle"
-            onClick={() => setExpanded(new Set(["$"]))}
+            onClick={() => {
+              setExpanded(new Set(["$"]));
+              const nextCollapsed = new Set<string>();
+              for (const p of searchIndex.autoExpandPaths) {
+                if (p !== "$") nextCollapsed.add(p);
+              }
+              setSearchCollapsed(nextCollapsed);
+            }}
           >
             <ChevronsDownUp size={11} strokeWidth={1.5} aria-hidden="true" />
             <span>{t.proxyBodyTreeCollapseAll}</span>
@@ -483,7 +404,9 @@ export const JsonTreeView: React.FC<JsonTreeViewProps> = ({
           depth={0}
           expanded={expanded}
           autoExpand={searchIndex.autoExpandPaths}
+          searchCollapsed={searchCollapsed}
           matchedPaths={searchIndex.matchedPaths}
+          minVisibleCount={searchIndex.minVisibleCount}
           needle={needle}
           limits={limits}
           onToggle={handleToggle}

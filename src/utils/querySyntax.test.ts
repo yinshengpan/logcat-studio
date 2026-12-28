@@ -68,6 +68,8 @@ describe("querySyntax", () => {
     expect(quoteQueryValue("\\d+\\s+err\\.code", true)).toBe("\\d+\\s+err\\.code");
     expect(quoteQueryValue("foo \\d+ bar", true)).toBe('"foo \\d+ bar"');
     expect(quoteQueryValue('say "hi" \\d+', true)).toBe('\'say "hi" \\d+\'');
+    expect(quoteQueryValue('\\"foo\\" \'bar\'', true)).toBe('"\\"foo\\" \'bar\'"');
+    expect(quoteQueryValue('\\\\"foo" \'bar\'', true)).toBe('"\\\\\\"foo\\" \'bar\'"');
     const items = computeAutocomplete(
       "tag:MainActivity",
       8,

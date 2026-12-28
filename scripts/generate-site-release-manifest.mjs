@@ -196,7 +196,10 @@ export function buildReleaseManifest(releaseJson, options = {}) {
     hasReleaseObject && isSafeHttpsUrl(releaseJson.html_url) ? String(releaseJson.html_url).trim() : latestUrl;
 
   const assets = classifyReleaseAssets(hasReleaseObject ? releaseJson.assets : []);
-  const hasReleaseAssets = Object.values(assets).some(Boolean);
+  // 排除 SHA256SUMS 校验和文件，避免仅含校验和时误判定为有可下载安装包
+  const hasReleaseAssets = Object.entries(assets).some(
+    ([key, value]) => key !== "checksums" && Boolean(value)
+  );
 
   return {
     repo,

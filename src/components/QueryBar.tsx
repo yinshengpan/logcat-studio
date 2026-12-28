@@ -251,7 +251,10 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
     return computeAutocomplete(query, cursorPos, suggestions, aliases, t);
   }, [showAuto, query, cursorPos, suggestions, aliases, t]);
 
-  // 候选列表长度或查询文本变化时重置高亮下标到第一项，防止越界
+  // 渲染期同步夹紧高亮下标，避免候选列表收缩到 useEffect 重置前按 Enter/Tab 越界取 undefined
+  const safeAutoIndex = autoItems.length > 0 ? Math.min(autoIndex, autoItems.length - 1) : 0;
+
+  // 候选列表长度或查询文本变化时重置高亮下标到第一项
   useEffect(() => {
     setAutoIndex(0);
   }, [autoItems.length, query]);
@@ -262,7 +265,7 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
     autoMenuRef.current
       ?.querySelector(".popup-item.highlighted")
       ?.scrollIntoView({ block: "nearest" });
-  }, [autoIndex, showAuto]);
+  }, [safeAutoIndex, showAuto]);
 
   // 监听 Cmd/Ctrl+L 聚焦筛选框事件，聚焦并全选当前查询内容
   useEffect(() => {
@@ -611,7 +614,7 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
             aria-expanded={showAuto && autoItems.length > 0}
             aria-controls={showAuto && autoItems.length > 0 ? autoListId : undefined}
             aria-activedescendant={
-              showAuto && autoItems[autoIndex] ? `${autoListId}-opt-${autoIndex}` : undefined
+              showAuto && autoItems[safeAutoIndex] ? `${autoListId}-opt-${safeAutoIndex}` : undefined
             }
             aria-invalid={Boolean(queryError)}
             aria-describedby={queryError ? errorId : undefined}
@@ -711,7 +714,8 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
                 }
                 if (e.key === "Tab" || e.key === "Enter") {
                   e.preventDefault();
-                  applyAutocomplete(autoItems[autoIndex]);
+                  const chosen = autoItems[safeAutoIndex];
+                  if (chosen) applyAutocomplete(chosen);
                   return;
                 }
                 if (e.key === "Escape") {
@@ -823,8 +827,8 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
               key={`${item.kind}-${item.label}-${idx}`}
               id={`${autoListId}-opt-${idx}`}
               role="option"
-              aria-selected={idx === autoIndex}
-              className={`popup-item ${idx === autoIndex ? "highlighted" : ""}`}
+              aria-selected={idx === safeAutoIndex}
+              className={`popup-item ${idx === safeAutoIndex ? "highlighted" : ""}`}
               onMouseDown={(e) => {
                 e.preventDefault();
                 applyAutocomplete(item);

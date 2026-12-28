@@ -4,6 +4,7 @@
 //! 以及导入离线日志文件并注册为虚拟离线设备流。
 
 use super::*;
+use std::path::Path;
 
 /// 将指定窗格当前匹配到的日志条目导出到磁盘文件。
 ///
@@ -298,14 +299,77 @@ pub async fn write_export_text_file(file_path: String, content: String) -> Resul
     .map_err(|e| format!("Write export file task failed: {e}"))?
 }
 
+/// 校验用户选择的目标文件路径为绝对路径、无 `..` 穿越，且规范化后不落入应用私密目录（如 `proxy-ca` / `xlog-profiles.vault.*`）。
+pub(crate) fn validate_user_file_path_not_in_blocked_dirs(
+    path: &Path,
+    blocked_dirs: &[PathBuf],
+) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("Export path must be absolute".to_string());
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("Path traversal ('..') is not allowed".to_string());
+    }
+    // 对目标本身或其已存在的最近祖先目录做 canonicalize，拦截软链绕过
+    let mut probe = Some(path);
+    let mut resolved_target: Option<PathBuf> = None;
+    while let Some(cur) = probe {
+        if let Ok(canon) = std::fs::canonicalize(cur) {
+            resolved_target = Some(canon);
+            break;
+        }
+        probe = cur.parent();
+    }
+    if let Some(target_canon) = resolved_target {
+        for dir in blocked_dirs {
+            let dir_canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+            if target_canon.starts_with(&dir_canon) {
+                return Err("Access to application internal directory is blocked".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 收集当前应用的私有数据/配置目录（含便携版 `data/` 与 `proxy-ca`），供文件读写命令隔离使用。
+pub(crate) fn collect_app_blocked_dirs(app: &tauri::AppHandle) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push_unique = |dir: PathBuf| {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    };
+    if let Some(portable) = crate::cached_portable_data_dir() {
+        push_unique(portable.join("proxy-ca"));
+        push_unique(portable);
+    }
+    if let Ok(data_dir) = app.path().app_data_dir() {
+        push_unique(data_dir.join("proxy-ca"));
+        push_unique(data_dir);
+    }
+    if let Ok(config_dir) = app.path().app_config_dir() {
+        push_unique(config_dir);
+    }
+    dirs
+}
+
 /// 将 JSON 文本内容写入指定本地 `.json` 文件（用于导出配置备份，上限 10 MB 与读取对称）。
 #[tauri::command]
-pub async fn write_text_file(file_path: String, content: String) -> Result<(), String> {
+pub async fn write_text_file(
+    app: tauri::AppHandle,
+    file_path: String,
+    content: String,
+) -> Result<(), String> {
     let path = ensure_json_path(&file_path)?;
     if content.len() > 10 * 1024 * 1024 {
         return Err("Config file is too large (> 10 MB)".to_string());
     }
+    let blocked_dirs = collect_app_blocked_dirs(&app);
     tokio::task::spawn_blocking(move || {
+        validate_user_file_path_not_in_blocked_dirs(&path, &blocked_dirs)?;
         let _: serde_json::Value = serde_json::from_str(&content)
             .map_err(|e| format!("Invalid JSON config content: {e}"))?;
         std::fs::write(&path, content).map_err(|e| format!("Failed to write file: {e}"))
@@ -316,9 +380,11 @@ pub async fn write_text_file(file_path: String, content: String) -> Result<(), S
 
 /// 读取指定本地 `.json` 配置文件（上限 10 MB 防止误选超大文件）。
 #[tauri::command]
-pub async fn read_text_file(file_path: String) -> Result<String, String> {
+pub async fn read_text_file(app: tauri::AppHandle, file_path: String) -> Result<String, String> {
     let path = ensure_json_path(&file_path)?;
+    let blocked_dirs = collect_app_blocked_dirs(&app);
     tokio::task::spawn_blocking(move || {
+        validate_user_file_path_not_in_blocked_dirs(&path, &blocked_dirs)?;
         let bytes = crate::logcat_io::read_regular_file_bounded(
             &path,
             10 * 1024 * 1024,
@@ -447,6 +513,29 @@ mod tests {
         assert_eq!(live_after.stream_key, "live:dev-1:main");
         assert_eq!(live_after.matched_ids.len(), 1);
         assert_eq!(live_after.last_scanned_id, 99);
+    }
+
+    #[test]
+    fn test_validate_user_file_path_blocks_traversal_and_internal_dirs() {
+        let base =
+            std::env::temp_dir().join(format!("logcat_studio_io_guard_{}", std::process::id()));
+        let blocked = base.join("internal");
+        let _ = std::fs::create_dir_all(&blocked);
+        let outside = base.join("export.json");
+
+        assert!(validate_user_file_path_not_in_blocked_dirs(Path::new("rel.json"), &[]).is_err());
+        assert!(
+            validate_user_file_path_not_in_blocked_dirs(&base.join("../escape.json"), &[]).is_err()
+        );
+        assert!(
+            validate_user_file_path_not_in_blocked_dirs(
+                &blocked.join("xlog-profiles.vault.json"),
+                std::slice::from_ref(&blocked),
+            )
+            .is_err()
+        );
+        assert!(validate_user_file_path_not_in_blocked_dirs(&outside, &[blocked]).is_ok());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

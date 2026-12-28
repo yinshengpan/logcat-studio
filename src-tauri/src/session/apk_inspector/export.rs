@@ -732,12 +732,12 @@ pub async fn apk_start_full_export(
         None
     };
 
-    // 异步探测完成后复查会话是否仍存活，避免关闭会话 TOCTOU 竞态后仍拉起孤儿 jadx
+    // 在 workspace_op_lock 下复查会话存活、唯一性检查、同步 spawn 并写入句柄（无任何异步 I/O 跨锁）
+    let _op_guard = apk_state.workspace_op_lock.lock().await;
     if !apk_state.sessions.lock().await.contains_key(&session_id) {
         return Err("APK session was closed".to_string());
     }
 
-    // 持锁期间仅完成唯一性检查、同步 spawn 与写入句柄（无任何异步 I/O 跨锁）
     let mut slot = apk_state.active_full_export.lock().await;
     if let Some(existing) = slot.as_ref() {
         if !existing.handle.inner().is_finished() {

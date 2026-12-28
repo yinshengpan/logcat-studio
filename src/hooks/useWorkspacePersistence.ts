@@ -93,14 +93,14 @@ export function sanitizePersistedPane(id: string, raw: unknown): PaneState | nul
           showPid: typeof rawFmt?.showPid === "boolean" ? rawFmt.showPid : baseFmt.showPid,
           showTid: typeof rawFmt?.showTid === "boolean" ? rawFmt.showTid : baseFmt.showTid,
           showTag: typeof rawFmt?.showTag === "boolean" ? rawFmt.showTag : baseFmt.showTag,
-          tagWidth: clampInt(rawFmt?.tagWidth, 6, 60, baseFmt.tagWidth),
+          tagWidth: clampInt(rawFmt?.tagWidth, 8, 60, baseFmt.tagWidth),
           showRepeatedTags:
             typeof rawFmt?.showRepeatedTags === "boolean"
               ? rawFmt.showRepeatedTags
               : baseFmt.showRepeatedTags,
           showPackage:
             typeof rawFmt?.showPackage === "boolean" ? rawFmt.showPackage : baseFmt.showPackage,
-          packageWidth: clampInt(rawFmt?.packageWidth, 8, 60, baseFmt.packageWidth),
+          packageWidth: clampInt(rawFmt?.packageWidth, 10, 80, baseFmt.packageWidth),
           showRepeatedPackages:
             typeof rawFmt?.showRepeatedPackages === "boolean"
               ? rawFmt.showRepeatedPackages

@@ -58,14 +58,23 @@ function formatSegFlags(flags: number): string {
   return `${r}${w}${x}`;
 }
 
-/** 渲染单行文本并对匹配关键字包裹高亮标签（不区分大小写）。 */
+const PREVIEW_CODE_LINE_HEIGHT = 18;
+const PREVIEW_VIRTUAL_THRESHOLD = 1500;
+const PREVIEW_VIRTUAL_OVERSCAN = 40;
+
+interface PreviewLineEntry {
+  raw: string;
+  lower: string;
+}
+
+/** 渲染单行文本并对匹配关键字包裹高亮标签（复用预处理小写文本，不区分大小写）。 */
 function renderHighlightedLine(
   text: string,
+  lower: string,
   lowerNeedle: string,
   budget: { remaining: number }
 ): React.ReactNode {
   if (!lowerNeedle || budget.remaining <= 0) return text;
-  const lower = text.toLowerCase();
   let idx = lower.indexOf(lowerNeedle);
   if (idx === -1) return text;
   const nodes: React.ReactNode[] = [];
@@ -202,26 +211,58 @@ export const ApkEntryPreviewDrawer: React.FC<ApkEntryPreviewDrawerProps> = ({
 
   const isTextLike = preview?.kind === "xml" || preview?.kind === "text";
   const lowerNeedle = findQuery.trim().toLowerCase();
+  const codeContainerRef = useRef<HTMLDivElement | null>(null);
+  const [viewport, setViewport] = useState({ scrollTop: 0, height: 500 });
 
-  const { textLines, findMatchCount } = useMemo(() => {
-    if (!isTextLike || !preview?.textContent) {
-      return { textLines: [] as string[], findMatchCount: 0 };
-    }
-    const lines = preview.textContent.split("\n");
-    if (!lowerNeedle) {
-      return { textLines: lines, findMatchCount: 0 };
-    }
+  const textLineEntries = useMemo<PreviewLineEntry[]>(() => {
+    if (!isTextLike || !preview?.textContent) return [];
+    return preview.textContent.split("\n").map((raw) => ({
+      raw,
+      lower: raw.toLowerCase(),
+    }));
+  }, [isTextLike, preview?.textContent]);
+
+  const findMatchCount = useMemo(() => {
+    if (!lowerNeedle || textLineEntries.length === 0) return 0;
     let hits = 0;
-    for (const line of lines) {
-      const lower = line.toLowerCase();
-      let idx = lower.indexOf(lowerNeedle);
+    for (const entry of textLineEntries) {
+      let idx = entry.lower.indexOf(lowerNeedle);
       while (idx !== -1) {
         hits += 1;
-        idx = lower.indexOf(lowerNeedle, idx + lowerNeedle.length);
+        idx = entry.lower.indexOf(lowerNeedle, idx + lowerNeedle.length);
       }
     }
-    return { textLines: lines, findMatchCount: hits };
-  }, [isTextLike, lowerNeedle, preview?.textContent]);
+    return hits;
+  }, [lowerNeedle, textLineEntries]);
+
+  const virtualizedText = !wordWrap && textLineEntries.length > PREVIEW_VIRTUAL_THRESHOLD;
+  useEffect(() => {
+    if (!virtualizedText) return;
+    const host = codeContainerRef.current;
+    if (!host) return;
+    const update = () => {
+      setViewport({ scrollTop: host.scrollTop, height: host.clientHeight || 500 });
+    };
+    update();
+    host.addEventListener("scroll", update, { passive: true });
+    const ro = new ResizeObserver(update);
+    ro.observe(host);
+    return () => {
+      host.removeEventListener("scroll", update);
+      ro.disconnect();
+    };
+  }, [virtualizedText, textLineEntries.length]);
+
+  const virtStart = virtualizedText
+    ? Math.max(0, Math.floor(viewport.scrollTop / PREVIEW_CODE_LINE_HEIGHT) - PREVIEW_VIRTUAL_OVERSCAN)
+    : 0;
+  const virtEnd = virtualizedText
+    ? Math.min(
+        textLineEntries.length,
+        Math.ceil((viewport.scrollTop + viewport.height) / PREVIEW_CODE_LINE_HEIGHT) +
+          PREVIEW_VIRTUAL_OVERSCAN
+      )
+    : textLineEntries.length;
 
   const effectiveWidth =
     !hasManualWidth && preview?.kind === "arsc"
@@ -593,22 +634,50 @@ export const ApkEntryPreviewDrawer: React.FC<ApkEntryPreviewDrawerProps> = ({
                   {t.apkManifestWordWrap}
                 </button>
               </div>
-              <div className={`apka-numbered-code mono ${wordWrap ? "is-wrap" : ""}`}>
-                {textLines.map((line, i) => (
+              <div
+                ref={codeContainerRef}
+                className={`apka-numbered-code mono ${wordWrap ? "is-wrap" : ""}`}
+              >
+                {virtualizedText && virtStart > 0 && (
                   <div
-                    key={i}
-                    className={`apka-code-line ${
-                      lowerNeedle && line.toLowerCase().includes(lowerNeedle)
-                        ? "is-match-line"
-                        : ""
-                    }`}
-                  >
-                    <span className="apka-code-lineno">{i + 1}</span>
-                    <span className="apka-code-text">
-                      {renderHighlightedLine(line, lowerNeedle, highlightBudget)}
-                    </span>
-                  </div>
-                ))}
+                    aria-hidden="true"
+                    style={{ height: virtStart * PREVIEW_CODE_LINE_HEIGHT }}
+                  />
+                )}
+                {textLineEntries.slice(virtStart, virtEnd).map((entry, offset) => {
+                  const i = virtStart + offset;
+                  return (
+                    <div
+                      key={i}
+                      style={
+                        virtualizedText ? { height: PREVIEW_CODE_LINE_HEIGHT } : undefined
+                      }
+                      className={`apka-code-line ${
+                        lowerNeedle && entry.lower.includes(lowerNeedle)
+                          ? "is-match-line"
+                          : ""
+                      }`}
+                    >
+                      <span className="apka-code-lineno">{i + 1}</span>
+                      <span className="apka-code-text">
+                        {renderHighlightedLine(
+                          entry.raw,
+                          entry.lower,
+                          lowerNeedle,
+                          highlightBudget
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
+                {virtualizedText && virtEnd < textLineEntries.length && (
+                  <div
+                    aria-hidden="true"
+                    style={{
+                      height: (textLineEntries.length - virtEnd) * PREVIEW_CODE_LINE_HEIGHT,
+                    }}
+                  />
+                )}
               </div>
             </div>
           )}

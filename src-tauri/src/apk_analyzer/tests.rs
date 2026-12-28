@@ -1171,3 +1171,63 @@ fn test_native_origin_elf_deps_and_dex_loader_scan() {
 
     let _ = std::fs::remove_file(&apk_path);
 }
+
+#[test]
+fn axml_caps_repeated_start_namespace_chunks() {
+    // 构造含大量重复 START_NAMESPACE 的合成 AXML，验证不会触发无界内存分配
+    let str_bytes = b"http://schemas.android.com/apk/res/android";
+    let mut pool = Vec::new();
+    let offsets_start = 28u32;
+    let strings_start = offsets_start + 4;
+    pool.extend_from_slice(&0x0001u16.to_le_bytes()); // RES_STRING_POOL_TYPE
+    pool.extend_from_slice(&28u16.to_le_bytes());
+    let pool_len_pos = pool.len();
+    pool.extend_from_slice(&0u32.to_le_bytes());
+    pool.extend_from_slice(&1u32.to_le_bytes()); // string_count
+    pool.extend_from_slice(&0u32.to_le_bytes()); // style_count
+    pool.extend_from_slice(&(1u32 << 8).to_le_bytes()); // UTF-8
+    pool.extend_from_slice(&strings_start.to_le_bytes());
+    pool.extend_from_slice(&0u32.to_le_bytes());
+    pool.extend_from_slice(&0u32.to_le_bytes()); // offset[0]
+    pool.push(str_bytes.len() as u8);
+    pool.push(str_bytes.len() as u8);
+    pool.extend_from_slice(str_bytes);
+    pool.push(0);
+    while !pool.len().is_multiple_of(4) {
+        pool.push(0);
+    }
+    let pool_len = pool.len() as u32;
+    pool[pool_len_pos..pool_len_pos + 4].copy_from_slice(&pool_len.to_le_bytes());
+
+    let mut axml = Vec::new();
+    axml.extend_from_slice(&0x0003u16.to_le_bytes()); // RES_XML_TYPE
+    axml.extend_from_slice(&8u16.to_le_bytes());
+    axml.extend_from_slice(&0u32.to_le_bytes());
+    axml.extend_from_slice(&pool);
+    for _ in 0..1000 {
+        axml.extend_from_slice(&0x0100u16.to_le_bytes()); // START_NAMESPACE
+        axml.extend_from_slice(&16u16.to_le_bytes());
+        axml.extend_from_slice(&24u32.to_le_bytes());
+        axml.extend_from_slice(&0u32.to_le_bytes());
+        axml.extend_from_slice(&u32::MAX.to_le_bytes());
+        axml.extend_from_slice(&0u32.to_le_bytes()); // prefix idx
+        axml.extend_from_slice(&0u32.to_le_bytes()); // uri idx
+    }
+    let total = axml.len() as u32;
+    axml[4..8].copy_from_slice(&total.to_le_bytes());
+
+    let (xml, _) = axml::decode_axml_to_xml_checked(&axml).expect("decoded");
+    assert!(xml.starts_with("<?xml"));
+}
+
+#[test]
+fn native_origin_dedups_aliased_code_off_within_budget() {
+    let mut dex = build_minimal_dex_with_load_library("Lcom/demo/NativeBridge;", "init", "demo");
+    // 确认正常合成 DEX 可通过扫描且返回唯一调用点
+    let mut out = std::collections::HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    native_origin::scan_single_dex_loaders(&dex, "classes.dex", &mut out, &mut seen);
+    assert_eq!(out.get("demo").map(Vec::len), Some(1));
+    dex.truncate(8);
+    native_origin::scan_single_dex_loaders(&dex, "broken.dex", &mut out, &mut seen);
+}

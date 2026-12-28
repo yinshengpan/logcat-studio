@@ -45,6 +45,8 @@ const MAX_UPSTREAM_RESPONSE_TIMEOUT_SECS: u64 = 60;
 const MAX_PROXY_REQ_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_BP_RES_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REPLAY_RES_BODY_BYTES: usize = 16 * 1024 * 1024;
+const PROXY_LOOP_HEADER: &str = "x-logcat-studio-loop";
+const MAX_TLS_CLIENT_HELLO_BYTES: usize = 16 * 1024;
 
 type ProxyBody = BoxBody<Bytes, std::io::Error>;
 
@@ -114,6 +116,172 @@ fn append_safe_headers(
         }
     }
     builder
+}
+
+/// 将已预读的字节前缀重新拼接回底层异步流，供 `LazyConfigAcceptor` 无损解析 TLS `ClientHello`。
+struct PrefixedIo<IO> {
+    prefix: Vec<u8>,
+    pos: usize,
+    inner: IO,
+}
+
+impl<IO> PrefixedIo<IO> {
+    fn new(prefix: Vec<u8>, inner: IO) -> Self {
+        Self {
+            prefix,
+            pos: 0,
+            inner,
+        }
+    }
+}
+
+impl<IO: AsyncRead + Unpin> AsyncRead for PrefixedIo<IO> {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        if this.pos < this.prefix.len() {
+            let rem = &this.prefix[this.pos..];
+            let take = rem.len().min(buf.remaining());
+            buf.put_slice(&rem[..take]);
+            this.pos += take;
+            return std::task::Poll::Ready(Ok(()));
+        }
+        std::pin::Pin::new(&mut this.inner).poll_read(cx, buf)
+    }
+}
+
+impl<IO: AsyncWrite + Unpin> AsyncWrite for PrefixedIo<IO> {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+/// 从原始 TLS Handshake record 字节中安全提取 `ClientHello` 的 `server_name`（SNI）。
+pub(crate) fn extract_sni_from_client_hello(data: &[u8]) -> Option<String> {
+    // TLS record header: type(1) == 0x16, version(2) == 0x03 0x00..=0x04, length(2)
+    if data.len() < 9 || data[0] != 0x16 || data[1] != 0x03 {
+        return None;
+    }
+    let rec_len = u16::from_be_bytes([data[3], data[4]]) as usize;
+    let rec_end = (5 + rec_len).min(data.len());
+    let hs = data.get(5..rec_end)?;
+    // Handshake type == ClientHello(0x01)
+    if hs.len() < 4 || hs[0] != 0x01 {
+        return None;
+    }
+    let hs_len = ((hs[1] as usize) << 16) | ((hs[2] as usize) << 8) | (hs[3] as usize);
+    let body = hs.get(4..(4 + hs_len).min(hs.len()))?;
+    // legacy_version(2) + random(32)
+    let mut pos = 34;
+    if pos >= body.len() {
+        return None;
+    }
+    let sid_len = *body.get(pos)? as usize;
+    pos = pos.checked_add(1 + sid_len)?;
+    let cipher_len = u16::from_be_bytes([*body.get(pos)?, *body.get(pos + 1)?]) as usize;
+    pos = pos.checked_add(2 + cipher_len)?;
+    let comp_len = *body.get(pos)? as usize;
+    pos = pos.checked_add(1 + comp_len)?;
+    let ext_total = u16::from_be_bytes([*body.get(pos)?, *body.get(pos + 1)?]) as usize;
+    pos = pos.checked_add(2)?;
+    let ext_end = pos.checked_add(ext_total)?.min(body.len());
+    while pos + 4 <= ext_end {
+        let ext_type = u16::from_be_bytes([body[pos], body[pos + 1]]);
+        let ext_len = u16::from_be_bytes([body[pos + 2], body[pos + 3]]) as usize;
+        pos += 4;
+        if pos + ext_len > ext_end {
+            break;
+        }
+        if ext_type == 0x0000 {
+            let ext = &body[pos..pos + ext_len];
+            if ext.len() < 2 {
+                return None;
+            }
+            let list_len = u16::from_be_bytes([ext[0], ext[1]]) as usize;
+            let mut ep = 2;
+            let list_end = (2 + list_len).min(ext.len());
+            while ep + 3 <= list_end {
+                let name_type = ext[ep];
+                let name_len = u16::from_be_bytes([ext[ep + 1], ext[ep + 2]]) as usize;
+                ep += 3;
+                if ep + name_len > list_end {
+                    break;
+                }
+                if name_type == 0 {
+                    let s = std::str::from_utf8(&ext[ep..ep + name_len]).ok()?;
+                    let trimmed = s.trim().to_ascii_lowercase();
+                    return (!trimmed.is_empty()).then_some(trimmed);
+                }
+                ep += name_len;
+            }
+            return None;
+        }
+        pos += ext_len;
+    }
+    None
+}
+
+/// 读取首段 TLS `ClientHello` record 字节（非 TLS 时立即返回已读前缀，受 16 KiB 与截止时间保护）。
+async fn peek_tls_client_hello<IO: AsyncRead + Unpin>(
+    io: &mut IO,
+    deadline: tokio::time::Instant,
+    shutdown: &mut Option<watch::Receiver<bool>>,
+) -> Result<(Vec<u8>, Option<String>), String> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut tmp = vec![0u8; 2048];
+    let mut expected_total: Option<usize> = None;
+    loop {
+        let read_res = tokio::select! {
+            _ = wait_shutdown(shutdown) => return Err("Proxy stopped".to_string()),
+            r = tokio::time::timeout_at(deadline, io.read(&mut tmp)) => r,
+        };
+        let n = match read_res {
+            Ok(Ok(n)) => n,
+            Ok(Err(e)) => return Err(format!("TLS ClientHello read failed ({e})")),
+            Err(_) => return Err("TLS ClientHello timed out".to_string()),
+        };
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if buf.len() >= 5 {
+            if buf[0] != 0x16 || buf[1] != 0x03 {
+                return Ok((buf, None));
+            }
+            if expected_total.is_none() {
+                let rec_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+                expected_total = Some((5 + rec_len).min(MAX_TLS_CLIENT_HELLO_BYTES));
+            }
+        }
+        if expected_total.is_some_and(|need| buf.len() >= need)
+            || buf.len() >= MAX_TLS_CLIENT_HELLO_BYTES
+        {
+            break;
+        }
+    }
+    let sni = extract_sni_from_client_hello(&buf);
+    Ok((buf, sni))
 }
 
 /// 判断目标 `(host, port)` 是否指向代理自身监听地址（防自代理死循环，兼容 IPv4-mapped IPv6）。
@@ -373,7 +541,44 @@ async fn dial_upstream_tcp(
     }
 
     let timeout = std::time::Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS);
+    let lan_ip: Option<std::net::IpAddr> = ctx
+        .listen_info
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|x| x.2.clone()))
+        .and_then(|s| s.parse().ok());
+    let listen_port = ctx
+        .listen_info
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(|x| x.1));
+    let validate_resolved_addrs = |addrs: &[std::net::SocketAddr]| -> Result<(), String> {
+        for a in addrs {
+            let ip = normalize_ip(a.ip());
+            let hits_self = listen_port == Some(a.port())
+                && (is_loopback_ip(ip) || lan_ip.is_some_and(|l| normalize_ip(l) == ip));
+            if hits_self {
+                return Err("Blocked self-proxy loop to listening port".to_string());
+            }
+            if is_lan && (is_loopback_ip(ip) || is_link_local_ip(ip)) {
+                return Err(format!(
+                    "LAN mode blocks forwarding to loopback or link-local address ({host} -> {ip})"
+                ));
+            }
+        }
+        Ok(())
+    };
+
     if let Some((px_host, px_port)) = get_active_upstream_proxy(ctx) {
+        // LAN 模式下走上游代理前先做本地 DNS SSRF 预检，拦截 127.0.0.1.nip.io / 169.254.169.254 等回环与链路本地绕过
+        if is_lan
+            && host_ip.is_none()
+            && let Ok(Ok(resolved)) =
+                tokio::time::timeout(timeout, tokio::net::lookup_host((host, port))).await
+        {
+            let addrs: Vec<std::net::SocketAddr> = resolved.collect();
+            validate_resolved_addrs(&addrs)?;
+        }
         let mut stream =
             tokio::time::timeout(timeout, TcpStream::connect((px_host.as_str(), px_port)))
                 .await
@@ -385,7 +590,7 @@ async fn dial_upstream_tcp(
             format!("{host}:{port}")
         };
         let req = format!(
-            "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nProxy-Connection: keep-alive\r\n\r\n"
+            "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nProxy-Connection: keep-alive\r\nX-Logcat-Studio-Loop: 1\r\n\r\n"
         );
         let deadline = tokio::time::Instant::now() + timeout;
         tokio::time::timeout_at(deadline, stream.write_all(req.as_bytes()))
@@ -427,30 +632,7 @@ async fn dial_upstream_tcp(
         if addrs.is_empty() {
             return Err(format!("DNS lookup returned no address: {host}"));
         }
-        let lan_ip: Option<std::net::IpAddr> = ctx
-            .listen_info
-            .read()
-            .ok()
-            .and_then(|g| g.as_ref().and_then(|x| x.2.clone()))
-            .and_then(|s| s.parse().ok());
-        let listen_port = ctx
-            .listen_info
-            .read()
-            .ok()
-            .and_then(|g| g.as_ref().map(|x| x.1));
-        for a in &addrs {
-            let ip = normalize_ip(a.ip());
-            let hits_self = listen_port == Some(a.port())
-                && (is_loopback_ip(ip) || lan_ip.is_some_and(|l| normalize_ip(l) == ip));
-            if hits_self {
-                return Err("Blocked self-proxy loop to listening port".to_string());
-            }
-            if is_lan && (is_loopback_ip(ip) || is_link_local_ip(ip)) {
-                return Err(format!(
-                    "LAN mode blocks forwarding to loopback or link-local address ({host} -> {ip})"
-                ));
-            }
-        }
+        validate_resolved_addrs(&addrs)?;
         tokio::time::timeout(timeout, TcpStream::connect(&addrs[..]))
             .await
             .map_err(|_| format!("Connect timeout: {host}:{port}"))?
@@ -514,6 +696,12 @@ async fn handle_proxy_request(
     tls_host_override: Option<String>,
     tls_port_override: Option<u16>,
 ) -> Response<ProxyBody> {
+    if req.headers().contains_key(PROXY_LOOP_HEADER) {
+        return Response::builder()
+            .status(StatusCode::LOOP_DETECTED)
+            .body(full_body("Blocked self-proxy loop"))
+            .unwrap_or_else(|_| Response::new(full_body("Loop detected")));
+    }
     if req.method() == Method::CONNECT {
         // 禁止在已解密的 MITM TLS 隧道内嵌套 CONNECT，防止单连接耗尽 tunnel_sem
         if tls_host_override.is_some() {
@@ -564,11 +752,19 @@ async fn handle_proxy_request(
             .unwrap_or_else(|_| Response::new(full_body("Missing Host")));
     }
 
-    // 识别 WebSocket 升级请求
-    let is_ws = req_headers_raw
-        .get("upgrade")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    // 严格校验 WebSocket 升级请求（仅 GET + Upgrade: websocket + Connection 含 upgrade）
+    let has_conn_upgrade = req_headers_raw
+        .get_all("connection")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .any(|tok| tok.trim().eq_ignore_ascii_case("upgrade"));
+    let is_ws = req.method() == Method::GET
+        && has_conn_upgrade
+        && req_headers_raw
+            .get("upgrade")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
     if is_ws {
         return handle_websocket_upgrade(req, ctx, default_scheme, &host, port, &path_and_query)
             .await;
@@ -707,6 +903,8 @@ async fn handle_proxy_request(
                         method_str = parsed_m.as_str().to_string();
                         method = parsed_m;
                     }
+                    let prev_host_hdr = format_host_header(&eff_host, &eff_scheme, eff_port);
+                    let prev_host_raw = eff_host.clone();
                     let mut host_changed = false;
                     if let Some(new_u) = res.url.as_deref()
                         && let Ok((s, h, p, pq)) = parse_http_url(new_u)
@@ -724,6 +922,23 @@ async fn handle_proxy_request(
                     }
                     if let Some(new_headers) = res.headers {
                         req_headers_raw = build_header_map(&new_headers, body_edited);
+                        if host_changed {
+                            let cur_host = req_headers_raw
+                                .get("host")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::trim)
+                                .unwrap_or("");
+                            if cur_host.is_empty()
+                                || cur_host.eq_ignore_ascii_case(&prev_host_hdr)
+                                || cur_host.eq_ignore_ascii_case(&prev_host_raw)
+                            {
+                                let host_hdr_val =
+                                    format_host_header(&eff_host, &eff_scheme, eff_port);
+                                if let Ok(hv) = HeaderValue::from_str(&host_hdr_val) {
+                                    req_headers_raw.insert("host", hv);
+                                }
+                            }
+                        }
                         req_headers_list = extract_headers(&req_headers_raw);
                     } else if body_edited || host_changed {
                         if body_edited {
@@ -769,6 +984,13 @@ async fn handle_proxy_request(
                     ctx.notify.notify_one();
                 }
             }
+        } else {
+            let mut store = ctx.store.lock().await;
+            store.mutate_flow(flow_id, |f| {
+                f.summary.state = "pending".to_string();
+            });
+            drop(store);
+            ctx.notify.notify_one();
         }
     }
 
@@ -1103,6 +1325,9 @@ async fn handle_proxy_request(
                     stream_err = Some("Proxy stopped".to_string());
                     break;
                 }
+                _ = tx.closed() => {
+                    break;
+                }
                 f = incoming_body.frame() => f,
             };
             let Some(frame_res) = frame_opt else {
@@ -1143,6 +1368,9 @@ async fn handle_proxy_request(
                         tokio::select! {
                             _ = wait_shutdown(&mut tee_shutdown) => {
                                 stream_err = Some("Proxy stopped".to_string());
+                                break;
+                            }
+                            _ = tx.closed() => {
                                 break;
                             }
                             _ = tokio::time::sleep(d) => {}
@@ -1273,6 +1501,7 @@ where
     if !body_bytes.is_empty() {
         req_builder = req_builder.header("content-length", body_bytes.len().to_string());
     }
+    req_builder = req_builder.header(PROXY_LOOP_HEADER, "1");
     req_builder = req_builder.header("connection", "close");
 
     let req = req_builder
@@ -1299,6 +1528,34 @@ async fn handle_connect_tunnel(
             .unwrap_or_else(|_| Response::new(full_body("Bad CONNECT")));
     }
 
+    if is_self_target(&ctx, &host, port) {
+        return Response::builder()
+            .status(StatusCode::FORBIDDEN)
+            .body(full_body("Blocked self-proxy loop to listening port"))
+            .unwrap_or_else(|_| Response::new(full_body("Forbidden")));
+    }
+    let is_lan = ctx
+        .listen_info
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(|x| x.0))
+        .unwrap_or(false);
+    let host_ip = host
+        .trim()
+        .trim_matches(|c| c == '[' || c == ']')
+        .parse::<std::net::IpAddr>()
+        .ok();
+    let host_is_ip = host_ip.is_some();
+    if is_lan && (is_loopback_host(&host) || port == 5037 || host_ip.is_some_and(is_link_local_ip))
+    {
+        return Response::builder()
+            .status(StatusCode::FORBIDDEN)
+            .body(full_body(format!(
+                "LAN mode blocks forwarding to loopback or ADB port ({host}:{port})"
+            )))
+            .unwrap_or_else(|_| Response::new(full_body("Forbidden")));
+    }
+
     let Ok(tunnel_permit) = Arc::clone(&ctx.tunnel_sem).try_acquire_owned() else {
         return Response::builder()
             .status(StatusCode::SERVICE_UNAVAILABLE)
@@ -1311,6 +1568,58 @@ async fn handle_connect_tunnel(
         .read()
         .map(|p| should_decrypt_host(&host, &p))
         .unwrap_or(true);
+
+    // 明确的域名透传模式：先完成上游拨号校验，避免策略拦截或上游不可达时仍向客户端返回 200 OK
+    let pre_dialed_passthrough = if !decrypt && !host_is_ip {
+        let started = std::time::Instant::now();
+        match dial_upstream_tcp(&ctx, &host, port).await {
+            Ok(up) => Some((up, started)),
+            Err(err) => {
+                let mut store = ctx.store.lock().await;
+                let flow_id = store.insert_flow(CapturedFlow {
+                    summary: ProxyFlowSummary {
+                        id: 0,
+                        started_at_ms: chrono::Utc::now().timestamp_millis(),
+                        duration_ms: started.elapsed().as_millis() as u64,
+                        method: "CONNECT".to_string(),
+                        scheme: "tunnel".to_string(),
+                        host: host.clone(),
+                        port,
+                        path: format!("{host}:{port}"),
+                        url: format!("tunnel://{host}:{port}"),
+                        status: None,
+                        content_type: "SSL Passthrough".to_string(),
+                        req_size: 0,
+                        res_size: 0,
+                        state: "error".to_string(),
+                        error: Some(err.clone()),
+                        tls_handshake_failed: false,
+                        ws_frame_count: 0,
+                        is_sse: false,
+                        rewritten_by: None,
+                    },
+                    req_headers: Vec::new(),
+                    res_headers: Vec::new(),
+                    req_body: Vec::new(),
+                    req_truncated: false,
+                    res_body: Vec::new(),
+                    res_truncated: false,
+                    ws_frames: Vec::new(),
+                    estimated_bytes: 0,
+                });
+                let _ = flow_id;
+                drop(store);
+                ctx.notify.notify_one();
+                return Response::builder()
+                    .status(StatusCode::BAD_GATEWAY)
+                    .body(full_body(err))
+                    .unwrap_or_else(|_| Response::new(full_body("Bad gateway")));
+            }
+        }
+    } else {
+        None
+    };
+
     let upgrade = hyper::upgrade::on(req);
     let mut tunnel_shutdown = ctx.shutdown_rx.read().ok().and_then(|g| g.clone());
 
@@ -1319,10 +1628,9 @@ async fn handle_connect_tunnel(
         let Ok(upgraded) = upgrade.await else {
             return;
         };
-        let client_io = TokioIo::new(upgraded);
+        let mut client_io = TokioIo::new(upgraded);
 
-        if !decrypt {
-            // SSL 透传模式：仅记录隧道条目并零修改双向转发
+        if let Some((mut up, started)) = pre_dialed_passthrough {
             let flow_id = {
                 let mut store = ctx.store.lock().await;
                 store.insert_flow(CapturedFlow {
@@ -1358,40 +1666,128 @@ async fn handle_connect_tunnel(
                 })
             };
             ctx.notify.notify_one();
-            let started = std::time::Instant::now();
-            match dial_upstream_tcp(&ctx, &host, port).await {
-                Ok(mut up) => {
-                    let mut c = client_io;
-                    let (sent, recv) = tokio::select! {
-                        _ = wait_shutdown(&mut tunnel_shutdown) => (0, 0),
-                        res = tokio::io::copy_bidirectional(&mut c, &mut up) => res.unwrap_or((0, 0)),
-                    };
-                    let mut store = ctx.store.lock().await;
-                    store.mutate_flow(flow_id, |f| {
-                        f.summary.req_size = sent;
-                        f.summary.res_size = recv;
-                        f.summary.duration_ms = started.elapsed().as_millis() as u64;
-                        f.summary.state = "done".to_string();
-                    });
-                    drop(store);
-                    ctx.notify.notify_one();
-                }
-                Err(err) => {
-                    record_flow_error(&ctx, flow_id, started, err, false).await;
-                }
-            }
+            let (sent, recv) = tokio::select! {
+                _ = wait_shutdown(&mut tunnel_shutdown) => (0, 0),
+                res = tokio::io::copy_bidirectional(&mut client_io, &mut up) => res.unwrap_or((0, 0)),
+            };
+            let mut store = ctx.store.lock().await;
+            store.mutate_flow(flow_id, |f| {
+                f.summary.req_size = sent;
+                f.summary.res_size = recv;
+                f.summary.duration_ms = started.elapsed().as_millis() as u64;
+                f.summary.state = "done".to_string();
+            });
+            drop(store);
+            ctx.notify.notify_one();
             return;
         }
 
-        // MITM 解密模式：先读取 ClientHello 取得 SNI（`CONNECT <ip>:443` 场景下以 SNI 域名签发证书），
-        // 两段握手共享同一总截止时间，防止慢速客户端长期占用隧道。
+        // 共享握手截止时间，防止慢速客户端长期占用隧道
         let deadline =
             tokio::time::Instant::now() + std::time::Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS);
+
+        // IP 目标先预读 ClientHello 提取 SNI，再按真实域名复判 SSL 透传/解密策略，避免 DoH/Cronet 场景绕过策略
+        let mitm_io = if host_is_ip {
+            let (peeked, peeked_sni) =
+                match peek_tls_client_hello(&mut client_io, deadline, &mut tunnel_shutdown).await {
+                    Ok(v) => v,
+                    Err(err_msg) => {
+                        if err_msg != "Proxy stopped" {
+                            let mut store = ctx.store.lock().await;
+                            store.insert_flow(make_tls_error_flow(&host, port, err_msg));
+                            drop(store);
+                            ctx.notify.notify_one();
+                        }
+                        return;
+                    }
+                };
+            let policy_host = peeked_sni.as_deref().unwrap_or(&host);
+            let decrypt_for_sni = ctx
+                .ssl_policy
+                .read()
+                .map(|p| should_decrypt_host(policy_host, &p))
+                .unwrap_or(true);
+            if !decrypt_for_sni {
+                let display_host = policy_host.to_string();
+                let started = std::time::Instant::now();
+                let flow_id = {
+                    let mut store = ctx.store.lock().await;
+                    store.insert_flow(CapturedFlow {
+                        summary: ProxyFlowSummary {
+                            id: 0,
+                            started_at_ms: chrono::Utc::now().timestamp_millis(),
+                            duration_ms: 0,
+                            method: "CONNECT".to_string(),
+                            scheme: "tunnel".to_string(),
+                            host: display_host.clone(),
+                            port,
+                            path: format!("{display_host}:{port}"),
+                            url: format!("tunnel://{display_host}:{port}"),
+                            status: Some(200),
+                            content_type: "SSL Passthrough".to_string(),
+                            req_size: 0,
+                            res_size: 0,
+                            state: "active".to_string(),
+                            error: None,
+                            tls_handshake_failed: false,
+                            ws_frame_count: 0,
+                            is_sse: false,
+                            rewritten_by: None,
+                        },
+                        req_headers: Vec::new(),
+                        res_headers: Vec::new(),
+                        req_body: Vec::new(),
+                        req_truncated: false,
+                        res_body: Vec::new(),
+                        res_truncated: false,
+                        ws_frames: Vec::new(),
+                        estimated_bytes: 0,
+                    })
+                };
+                ctx.notify.notify_one();
+                match dial_upstream_tcp(&ctx, &host, port).await {
+                    Ok(mut up) => {
+                        if !peeked.is_empty() && up.write_all(&peeked).await.is_err() {
+                            record_flow_error(
+                                &ctx,
+                                flow_id,
+                                started,
+                                "Failed to replay ClientHello to upstream".to_string(),
+                                false,
+                            )
+                            .await;
+                            return;
+                        }
+                        let (sent, recv) = tokio::select! {
+                            _ = wait_shutdown(&mut tunnel_shutdown) => (0, 0),
+                            res = tokio::io::copy_bidirectional(&mut client_io, &mut up) => res.unwrap_or((0, 0)),
+                        };
+                        let mut store = ctx.store.lock().await;
+                        store.mutate_flow(flow_id, |f| {
+                            f.summary.req_size = sent.saturating_add(peeked.len() as u64);
+                            f.summary.res_size = recv;
+                            f.summary.duration_ms = started.elapsed().as_millis() as u64;
+                            f.summary.state = "done".to_string();
+                        });
+                        drop(store);
+                        ctx.notify.notify_one();
+                    }
+                    Err(err) => {
+                        record_flow_error(&ctx, flow_id, started, err, false).await;
+                    }
+                }
+                return;
+            }
+            PrefixedIo::new(peeked, client_io)
+        } else {
+            PrefixedIo::new(Vec::new(), client_io)
+        };
+
         let start_hello = tokio::select! {
             _ = wait_shutdown(&mut tunnel_shutdown) => return,
             r = tokio::time::timeout_at(
                 deadline,
-                LazyConfigAcceptor::new(rustls::server::Acceptor::default(), client_io),
+                LazyConfigAcceptor::new(rustls::server::Acceptor::default(), mitm_io),
             ) => r,
         };
         let start_hello = match start_hello {
@@ -1567,7 +1963,10 @@ async fn handle_websocket_upgrade(
     let mut has_host = false;
     for (k, v) in req_headers_raw.iter() {
         let lower = k.as_str().to_ascii_lowercase();
-        if matches!(lower.as_str(), "proxy-connection" | "proxy-authorization") {
+        if matches!(
+            lower.as_str(),
+            "proxy-connection" | "proxy-authorization" | "content-length" | "transfer-encoding"
+        ) {
             continue;
         }
         if lower == "host" {
@@ -1583,6 +1982,7 @@ async fn handle_websocket_upgrade(
         let h_val = format_host_header(host, http_scheme, port);
         raw_req.push_str(&format!("Host: {h_val}\r\n"));
     }
+    raw_req.push_str(&format!("{PROXY_LOOP_HEADER}: 1\r\n"));
     raw_req.push_str("\r\n");
 
     let upgrade = hyper::upgrade::on(req);
@@ -1734,28 +2134,44 @@ where
         }
     }
 
-    {
-        let mut store = ctx.store.lock().await;
-        store.mutate_flow(flow_id, |f| {
-            f.summary.status = Some(status_code);
-            f.summary.state = if status_code == 101 { "active" } else { "done" }.to_string();
-            f.res_headers = res_headers;
-        });
-    }
-    ctx.notify.notify_one();
-
     if status_code == 101 {
         let Ok(ws_permit) = Arc::clone(&ctx.ws_sem).try_acquire_owned() else {
+            record_flow_error(
+                &ctx,
+                flow_id,
+                started,
+                "Too many concurrent WebSocket connections".to_string(),
+                false,
+            )
+            .await;
             return Response::builder()
                 .status(StatusCode::SERVICE_UNAVAILABLE)
                 .body(full_body("Too many concurrent connections"))
                 .unwrap_or_else(|_| Response::new(full_body("Busy")));
         };
+        {
+            let mut store = ctx.store.lock().await;
+            store.mutate_flow(flow_id, |f| {
+                f.summary.status = Some(status_code);
+                f.summary.state = "active".to_string();
+                f.res_headers = res_headers;
+            });
+        }
+        ctx.notify.notify_one();
+
         let mut ws_shutdown_s = ctx.shutdown_rx.read().ok().and_then(|g| g.clone());
         let mut ws_shutdown_r = ws_shutdown_s.clone();
         tokio::spawn(async move {
             let _permit = ws_permit;
             let Ok(upgraded) = client_upgrade.await else {
+                record_flow_error(
+                    &ctx,
+                    flow_id,
+                    started,
+                    "Client WebSocket upgrade failed".to_string(),
+                    false,
+                )
+                .await;
                 return;
             };
             let mut client_io = TokioIo::new(upgraded);
@@ -1774,6 +2190,14 @@ where
                     ctx.notify.notify_one();
                 }
                 if client_io.write_all(&leftover).await.is_err() {
+                    record_flow_error(
+                        &ctx,
+                        flow_id,
+                        started,
+                        "Failed to forward initial WebSocket frames to client".to_string(),
+                        false,
+                    )
+                    .await;
                     return;
                 }
             }
@@ -1873,10 +2297,58 @@ where
             .body(full_body(Bytes::new()))
             .unwrap_or_else(|_| Response::new(full_body(Bytes::new())))
     } else {
-        let len = leftover.len();
+        // 非 101 拒绝升级响应：按 Content-Length 或 EOF 补读完整错误响应体（受 MAX_SINGLE_BODY_BYTES 保护）
+        let declared_len = header_value(&res_headers, "content-length")
+            .and_then(|v| v.trim().parse::<usize>().ok());
+        let mut body = leftover;
+        let mut truncated = false;
+        let want_more = match declared_len {
+            Some(cl) => body.len() < cl.min(MAX_SINGLE_BODY_BYTES),
+            None => body.len() < MAX_SINGLE_BODY_BYTES,
+        };
+        if want_more {
+            let target_cap = declared_len
+                .map(|cl| cl.min(MAX_SINGLE_BODY_BYTES))
+                .unwrap_or(MAX_SINGLE_BODY_BYTES);
+            let mut tmp = vec![0u8; 4096];
+            while body.len() < target_cap {
+                let remain = target_cap - body.len();
+                let read_len = remain.min(tmp.len());
+                match tokio::time::timeout_at(deadline, up_io.read(&mut tmp[..read_len])).await {
+                    Ok(Ok(0)) => break,
+                    Ok(Ok(n)) => body.extend_from_slice(&tmp[..n]),
+                    _ => break,
+                }
+            }
+            if let Some(cl) = declared_len
+                && body.len() < cl
+            {
+                truncated = true;
+            }
+        } else if declared_len.is_some_and(|cl| cl > MAX_SINGLE_BODY_BYTES) {
+            body.truncate(MAX_SINGLE_BODY_BYTES);
+            truncated = true;
+        }
+        let res_size = body.len() as u64;
+        let ct = short_mime(header_value(&res_headers, "content-type").unwrap_or(""));
+        {
+            let mut store = ctx.store.lock().await;
+            store.mutate_flow(flow_id, |f| {
+                f.summary.status = Some(status_code);
+                f.summary.content_type = ct;
+                f.summary.res_size = res_size;
+                f.summary.duration_ms = started.elapsed().as_millis() as u64;
+                f.summary.state = "done".to_string();
+                f.res_headers = res_headers;
+                f.res_body = body.clone();
+                f.res_truncated = truncated;
+            });
+        }
+        ctx.notify.notify_one();
+        let len = body.len();
         resp_builder
             .header("content-length", len.to_string())
-            .body(full_body(leftover))
+            .body(full_body(body))
             .unwrap_or_else(|_| Response::new(full_body(Bytes::new())))
     }
 }

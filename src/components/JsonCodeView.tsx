@@ -32,7 +32,7 @@ interface JsonCodeViewProps {
   stackLinkConfig?: StackLinkRenderConfig;
 }
 
-const TOKEN_COLOR: Record<JsonTokenKind, string> = {
+export const JSON_TOKEN_COLOR: Record<JsonTokenKind, string> = {
   key: "var(--syn-key)",
   string: "var(--syn-str)",
   number: "var(--syn-regex)",
@@ -40,7 +40,38 @@ const TOKEN_COLOR: Record<JsonTokenKind, string> = {
   null: "var(--text-muted)",
 };
 
-function renderWithSearchMarks(
+/** 高亮单段文本中的大小写不敏感匹配项（最多 50 处，防高频单字符卡顿）。 */
+export function highlightInlineText(
+  text: string,
+  needle: string,
+  className = "proxy-inline-mark"
+): React.ReactNode {
+  if (!needle) return text;
+  const lower = text.toLowerCase();
+  if (!lower.includes(needle)) return text;
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  let matchIdx = 0;
+  while (cursor < text.length && matchIdx < 50) {
+    const idx = lower.indexOf(needle, cursor);
+    if (idx < 0) break;
+    if (idx > cursor) parts.push(text.slice(cursor, idx));
+    parts.push(
+      <mark key={`${idx}-${matchIdx}`} className={className}>
+        {text.slice(idx, idx + needle.length)}
+      </mark>
+    );
+    cursor = idx + needle.length;
+    matchIdx += 1;
+  }
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return parts;
+}
+
+/**
+ * 以单调递增游标 `matchStartIdx` 在文本片段内叠加搜索高亮标记（`O(Tokens + Matches)`）。
+ */
+export function renderWithSearchMarks(
   segment: string,
   segStart: number,
   matches: SearchMatch[],
@@ -229,7 +260,7 @@ export const JsonCodeView: React.FC<JsonCodeViewProps> = ({
       }
       const res = renderWithSearchMarks(tok.raw, tok.start, matches, mIdx, activeHit, `t-${tok.start}`);
       out.push(
-        <span key={`tok-${tok.start}`} style={{ color: TOKEN_COLOR[tok.kind] }}>
+        <span key={`tok-${tok.start}`} style={{ color: JSON_TOKEN_COLOR[tok.kind] }}>
           {res.nodes}
         </span>
       );

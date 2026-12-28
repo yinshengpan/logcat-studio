@@ -48,7 +48,8 @@ import { dismissAppSplash, revealMainWindowOnce } from "./utils/startupSplash";
 import { useWorkspacePersistence } from "./hooks/useWorkspacePersistence";
 import { useDeviceEvents } from "./hooks/useDeviceEvents";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { useTauriFileDrop } from "./hooks/useTauriFileDrop";
+import { onAppEvent } from "./utils/appEvents";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { BookOpen, CircleArrowUp, Database, FileKey2, FolderTree, Languages, Link2, Moon, PackageSearch, Plus, Radio, Settings, Sun, Wrench, X } from "lucide-react";
@@ -91,6 +92,14 @@ import { I18N, resolveLanguage } from "./i18n";
 const DeviceExplorerDock = lazy(() =>
   import("./components/DeviceExplorerDock").then((m) => ({ default: m.DeviceExplorerDock }))
 );
+
+/** 从后端流键 `live:<serial>:<buffers>` 解析设备序列号（兼容 Wi-Fi / IPv6 `:`，离线流返回 `null`）。 */
+function extractLiveStreamSerial(streamKey: string): string | null {
+  if (!streamKey.startsWith("live:")) return null;
+  const body = streamKey.slice(5);
+  const idx = body.lastIndexOf(":");
+  return idx > 0 ? body.slice(0, idx) : null;
+}
 
 /**
  * Logcat Studio 根应用组件。
@@ -139,7 +148,6 @@ export function App() {
 
   const [tabCtxMenu, setTabCtxMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
   const tabCtxMenuRef = useRef<HTMLDivElement>(null);
-  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     window.matchMedia("(prefers-color-scheme: dark)").matches
   );
@@ -1096,143 +1104,225 @@ export function App() {
   showAppToastRef.current = showAppToast;
   const closeAllModalsRef = useRef(handleCloseAllModals);
   closeAllModalsRef.current = handleCloseAllModals;
+  const mountedRef = useRef(true);
   useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    getCurrentWebview()
-      .onDragDropEvent(async (ev) => {
-        if (ev.payload.type === "over") {
-          setIsDraggingFile(true);
-        } else if (ev.payload.type === "leave") {
-          setIsDraggingFile(false);
-        } else if (ev.payload.type === "drop") {
-          setIsDraggingFile(false);
-          const droppedPaths = ev.payload.paths;
-          const xlogPaths: string[] = [];
-          const apkPaths: string[] = [];
-          const aabPaths: string[] = [];
-          const storagePaths: string[] = [];
-          const logcatPaths: string[] = [];
-          const unknownPaths: string[] = [];
-          for (const p of droppedPaths) {
-            if (/\.xlog$/i.test(p)) {
-              xlogPaths.push(p);
-            } else if (/\.apk$/i.test(p)) {
-              apkPaths.push(p);
-            } else if (/\.aab$/i.test(p)) {
-              aabPaths.push(p);
-            } else if (/\.(db|sqlite|sqlite3|db3|xml|preferences_pb|pb)$/i.test(p)) {
-              storagePaths.push(p);
-            } else if (/\.(logcat|json|txt|log)$/i.test(p)) {
-              logcatPaths.push(p);
-            } else {
-              unknownPaths.push(p);
-            }
-          }
-          if (aabPaths.length > 0) {
-            openApkInspectorWindow({ apkPath: aabPaths[0] }).catch((e) => {
-              showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
-            });
-          }
-          if (storagePaths.length > 0) {
-            const first = storagePaths[0];
-            const kind = /\.xml$/i.test(first)
-              ? "shared_prefs"
-              : /\.(preferences_pb|pb)$/i.test(first)
-              ? "datastore"
-              : "sqlite";
-            openStorageWindow({
-              localPath: first,
-              localPaths: storagePaths,
-              kind,
-            }).catch((e) => {
-              showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
-            });
-          }
-          if (apkPaths.length > 0) {
-            const curSerial = activePaneSerialRef.current;
-            openAdbToolsWindow({
-              serial: curSerial && !curSerial.startsWith("offline://") ? curSerial : null,
-              apkPath: apkPaths[0],
-              tab: "apps",
-            }).catch((e) => {
-              showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
-            });
-            if (apkPaths.length > 1) {
-              const firstName = apkPaths[0].split(/[\\/]/).pop() || apkPaths[0];
-              showAppToastRef.current(
-                tRef.current.toastMultiApkDropped(firstName, apkPaths.length),
-                3500
-              );
-            }
-          }
-          let openedXlog = false;
-          if (xlogPaths.length > 0) {
-            openXlogWindow({ path: xlogPaths[0] }).catch((e) => {
-              showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
-            });
-            if (xlogPaths.length > 1) {
-              const firstName = xlogPaths[0].split(/[\\/]/).pop() || xlogPaths[0];
-              showAppToastRef.current(
-                tRef.current.toastMultiXlogDropped(firstName, xlogPaths.length),
-                3500
-              );
-            }
-            openedXlog = true;
-          }
-          // 探测未知拖入项（支持直接拖入含 .xlog 的目录或无后缀/自定义后缀 xlog 文件）
-          let hasUnsupported = false;
-          for (const p of unknownPaths) {
-            if (disposed) return;
-            try {
-              const probe = await scanXlogTarget(p, true);
-              if (disposed) return;
-              if ((probe.isDir && probe.fileCount > 0) || (!probe.isDir && probe.isLikelyXlog)) {
-                if (!openedXlog) {
-                  openXlogWindow({ path: p }).catch((e) => {
-                    showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
-                  });
-                  openedXlog = true;
-                }
-              } else {
-                hasUnsupported = true;
-              }
-            } catch {
-              hasUnsupported = true;
-            }
-          }
-          if (disposed) return;
-          if (hasUnsupported) {
-            showAppToastRef.current(tRef.current.toastUnsupportedDropFile, 3500);
-          }
-          for (const p of logcatPaths) {
-            if (disposed) return;
-            try {
-              const [devInfo, serial, filterHint] = await importLogcatFile(p);
-              if (disposed) return;
-              registerOfflineDeviceRef.current(devInfo);
-              createNewTabRef.current(serial, filterHint || "", undefined);
-            } catch (e) {
-              if (!disposed) {
-                showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
-              }
-            }
-          }
-        }
-      })
-      .then((fn) => {
-        if (disposed) {
-          fn();
-        } else {
-          unlisten = fn;
-        }
-      })
-      .catch(() => {});
+    mountedRef.current = true;
     return () => {
-      disposed = true;
-      if (unlisten) unlisten();
+      mountedRef.current = false;
     };
   }, []);
+
+  // 全局监听流重启 / ADB 路径变更 / 跨窗格硬清屏，确保后台未挂载标签页也能及时复位 minEntryId / pausedMaxId
+  useEffect(() => {
+    const resetMatchingPanes = (
+      match: (pane: PaneState) => boolean,
+      nextMinEntryId: number
+    ) => {
+      setPanes((prev) => {
+        let changed = false;
+        const next: Record<string, PaneState> = {};
+        for (const [id, p] of Object.entries(prev)) {
+          if (
+            match(p) &&
+            (p.minEntryId !== nextMinEntryId ||
+              p.pausedMaxId !== null ||
+              p.isPaused ||
+              !p.autoScroll)
+          ) {
+            changed = true;
+            next[id] = {
+              ...p,
+              minEntryId: nextMinEntryId,
+              pausedMaxId: null,
+              isPaused: false,
+              autoScroll: true,
+            };
+          } else {
+            next[id] = p;
+          }
+        }
+        return changed ? next : prev;
+      });
+    };
+    const offAdb = onAppEvent("logcat-adb-restarted", () => {
+      resetMatchingPanes(
+        (p) => Boolean(p.deviceSerial) && !p.deviceSerial.startsWith("offline://"),
+        0
+      );
+    });
+    const offRestart = onAppEvent("logcat-stream-restarted", (detail) => {
+      if (!detail) return;
+      const serial = extractLiveStreamSerial(detail.streamKey);
+      if (!serial) return;
+      resetMatchingPanes(
+        (p) => p.deviceSerial === serial && p.id !== detail.sourcePaneId,
+        0
+      );
+    });
+    const offCleared = onAppEvent("logcat-stream-cleared", (detail) => {
+      if (!detail) return;
+      const serial = extractLiveStreamSerial(detail.streamKey);
+      if (!serial) return;
+      resetMatchingPanes(
+        (p) => p.deviceSerial === serial && p.id !== detail.sourcePaneId,
+        detail.nextId
+      );
+    });
+    return () => {
+      offAdb();
+      offRestart();
+      offCleared();
+    };
+  }, [setPanes]);
+
+  // 切换 settings.buffers 会让后端创建全新 StreamStore（next_id 从 1 重计），同步复位全部在线窗格的过滤游标
+  const buffersResetKey = useMemo(() => [...settings.buffers].sort().join(","), [settings.buffers]);
+  const prevBuffersResetKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevBuffersResetKeyRef.current === null) {
+      prevBuffersResetKeyRef.current = buffersResetKey;
+      return;
+    }
+    if (prevBuffersResetKeyRef.current === buffersResetKey) return;
+    prevBuffersResetKeyRef.current = buffersResetKey;
+    setPanes((prev) => {
+      let changed = false;
+      const next: Record<string, PaneState> = {};
+      for (const [id, p] of Object.entries(prev)) {
+        if (
+          p.deviceSerial &&
+          !p.deviceSerial.startsWith("offline://") &&
+          (p.minEntryId !== 0 || p.pausedMaxId !== null || p.isPaused || !p.autoScroll)
+        ) {
+          changed = true;
+          next[id] = {
+            ...p,
+            minEntryId: 0,
+            pausedMaxId: null,
+            isPaused: false,
+            autoScroll: true,
+          };
+        } else {
+          next[id] = p;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [buffersResetKey, setPanes]);
+
+  const handleMainWindowFileDrop = useCallback(async (droppedPaths: string[]) => {
+    const xlogPaths: string[] = [];
+    const apkPaths: string[] = [];
+    const aabPaths: string[] = [];
+    const storagePaths: string[] = [];
+    const logcatPaths: string[] = [];
+    const unknownPaths: string[] = [];
+    for (const p of droppedPaths) {
+      if (/\.xlog$/i.test(p)) {
+        xlogPaths.push(p);
+      } else if (/\.apk$/i.test(p)) {
+        apkPaths.push(p);
+      } else if (/\.aab$/i.test(p)) {
+        aabPaths.push(p);
+      } else if (/\.(db|sqlite|sqlite3|db3|xml|preferences_pb|pb)$/i.test(p)) {
+        storagePaths.push(p);
+      } else if (/\.(logcat|json|txt|log)$/i.test(p)) {
+        logcatPaths.push(p);
+      } else {
+        unknownPaths.push(p);
+      }
+    }
+    if (aabPaths.length > 0) {
+      openApkInspectorWindow({ apkPath: aabPaths[0] }).catch((e) => {
+        showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+      });
+    }
+    if (storagePaths.length > 0) {
+      const first = storagePaths[0];
+      const kind = /\.xml$/i.test(first)
+        ? "shared_prefs"
+        : /\.(preferences_pb|pb)$/i.test(first)
+        ? "datastore"
+        : "sqlite";
+      openStorageWindow({
+        localPath: first,
+        localPaths: storagePaths,
+        kind,
+      }).catch((e) => {
+        showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+      });
+    }
+    if (apkPaths.length > 0) {
+      const curSerial = activePaneSerialRef.current;
+      openAdbToolsWindow({
+        serial: curSerial && !curSerial.startsWith("offline://") ? curSerial : null,
+        apkPath: apkPaths[0],
+        tab: "apps",
+      }).catch((e) => {
+        showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+      });
+      if (apkPaths.length > 1) {
+        const firstName = apkPaths[0].split(/[\\/]/).pop() || apkPaths[0];
+        showAppToastRef.current(
+          tRef.current.toastMultiApkDropped(firstName, apkPaths.length),
+          3500
+        );
+      }
+    }
+    let openedXlog = false;
+    if (xlogPaths.length > 0) {
+      openXlogWindow({ path: xlogPaths[0] }).catch((e) => {
+        showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+      });
+      if (xlogPaths.length > 1) {
+        const firstName = xlogPaths[0].split(/[\\/]/).pop() || xlogPaths[0];
+        showAppToastRef.current(
+          tRef.current.toastMultiXlogDropped(firstName, xlogPaths.length),
+          3500
+        );
+      }
+      openedXlog = true;
+    }
+    // 探测未知拖入项（支持直接拖入含 .xlog 的目录或无后缀/自定义后缀 xlog 文件）
+    let hasUnsupported = false;
+    for (const p of unknownPaths) {
+      if (!mountedRef.current) return;
+      try {
+        const probe = await scanXlogTarget(p, true);
+        if (!mountedRef.current) return;
+        if ((probe.isDir && probe.fileCount > 0) || (!probe.isDir && probe.isLikelyXlog)) {
+          if (!openedXlog) {
+            openXlogWindow({ path: p }).catch((e) => {
+              showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+            });
+            openedXlog = true;
+          }
+        } else {
+          hasUnsupported = true;
+        }
+      } catch {
+        hasUnsupported = true;
+      }
+    }
+    if (!mountedRef.current) return;
+    if (hasUnsupported) {
+      showAppToastRef.current(tRef.current.toastUnsupportedDropFile, 3500);
+    }
+    for (const p of logcatPaths) {
+      if (!mountedRef.current) return;
+      try {
+        const [devInfo, serial, filterHint] = await importLogcatFile(p);
+        if (!mountedRef.current) return;
+        registerOfflineDeviceRef.current(devInfo);
+        createNewTabRef.current(serial, filterHint || "", undefined);
+      } catch (e) {
+        if (mountedRef.current) {
+          showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+        }
+      }
+    }
+  }, []);
+  const isDraggingFile = useTauriFileDrop(handleMainWindowFileDrop);
 
   const handleCloseSettings = useCallback(() => {
     setShowSettingsModal(false);

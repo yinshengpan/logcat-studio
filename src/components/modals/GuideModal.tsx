@@ -298,8 +298,9 @@ export const GuideModal: React.FC<GuideModalProps> = ({
   // 弹窗内支持 Cmd/Ctrl+F 聚焦搜索框（阻断冒泡避免触发底层窗格查找）
   const handleCardKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
     if (
-      (e.metaKey || e.ctrlKey) &&
+      mod &&
       !e.altKey &&
       !e.shiftKey &&
       e.key.toLowerCase() === "f"

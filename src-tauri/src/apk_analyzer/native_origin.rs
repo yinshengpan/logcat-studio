@@ -920,7 +920,7 @@ fn lib_file_to_key(lib_name: &str) -> String {
 }
 
 /// 在单个 DEX 字节缓冲内定向扫描调用 `loadLibrary` / `System.load` 的方法字节码。
-fn scan_single_dex_loaders(
+pub(super) fn scan_single_dex_loaders(
     data: &[u8],
     dex_name: &str,
     out: &mut HashMap<String, Vec<RawDexLoadSite>>,
@@ -989,7 +989,15 @@ fn scan_single_dex_loaders(
     }
 
     // 阶段 2：遍历方法字节码，追踪 const-string / move-object -> invoke-* 参数寄存器
+    // 为单 DEX 增加总指令预算与 code_off 结果缓存，防止恶意 DEX 通过别名复用引发 CPU 挂起
+    const MAX_TOTAL_DEX_INSNS: usize = 20_000_000;
+    let mut total_insns_scanned: usize = 0;
+    let mut scanned_code_cache: HashMap<u32, Vec<(String, String)>> = HashMap::new();
+
     for ci in 0..class_defs_size {
+        if total_insns_scanned >= MAX_TOTAL_DEX_INSNS {
+            break;
+        }
         let cbase = class_defs_off + ci * 32;
         let class_idx = read_u32_le(data, cbase).unwrap_or(u32::MAX) as usize;
         let class_data_off = read_u32_le(data, cbase + 24).unwrap_or(0) as usize;
@@ -1041,6 +1049,41 @@ fn scan_single_dex_loaders(
                 if code_off == 0 {
                     continue;
                 }
+                let record_site = |out: &mut HashMap<String, Vec<RawDexLoadSite>>,
+                                   seen: &mut HashSet<(String, String, String)>,
+                                   resolved_m_name: &mut Option<String>,
+                                   lib_key: &str,
+                                   api: &str| {
+                    let m_name = resolved_m_name
+                        .get_or_insert_with(|| {
+                            let mid_base = method_ids_off + (method_idx as usize) * 8;
+                            let mn_idx = read_u32_le(data, mid_base + 4).unwrap_or(u32::MAX);
+                            read_dex_str_by_idx(data, str_ids_off, str_ids_size, mn_idx)
+                                .unwrap_or_else(|| format!("m_{method_idx}"))
+                        })
+                        .clone();
+                    let dedup = (lib_key.to_string(), class_name.clone(), m_name.clone());
+                    if seen.insert(dedup) {
+                        let slot = out.entry(lib_key.to_string()).or_default();
+                        if slot.len() < MAX_CALLERS_PER_LIB {
+                            slot.push(RawDexLoadSite {
+                                class_name: class_name.clone(),
+                                method_name: m_name,
+                                load_api: api.to_string(),
+                                dex_name: dex_name.to_string(),
+                            });
+                        }
+                    }
+                };
+                if let Some(cached_hits) = scanned_code_cache.get(&code_off) {
+                    if !cached_hits.is_empty() {
+                        let mut resolved_m_name: Option<String> = None;
+                        for (lib_key, api) in cached_hits {
+                            record_site(out, seen, &mut resolved_m_name, lib_key, api);
+                        }
+                    }
+                    continue;
+                }
                 let coff = code_off as usize;
                 if coff + 16 > data.len() {
                     continue;
@@ -1056,12 +1099,18 @@ fn scan_single_dex_loaders(
                 {
                     continue;
                 }
+                if total_insns_scanned >= MAX_TOTAL_DEX_INSNS {
+                    break;
+                }
 
-                // 快速预扫：仅在字节码确实引用了目标 method_idx 时才运行指令解释追踪
                 let mut reg_str: HashMap<u16, u32> = HashMap::new();
-                let mut resolved_m_name: Option<String> = None;
+                let mut code_hits: Vec<(String, String)> = Vec::new();
                 let mut pc = 0usize;
                 while pc < insns_size {
+                    total_insns_scanned = total_insns_scanned.saturating_add(1);
+                    if total_insns_scanned >= MAX_TOTAL_DEX_INSNS {
+                        break;
+                    }
                     let word_off = insns_start + pc * 2;
                     let code_unit = read_u16_le(data, word_off).unwrap_or(0);
                     let op = (code_unit & 0xFF) as u8;
@@ -1159,34 +1208,7 @@ fn scan_single_dex_loaders(
                                         )
                                         && let Some(lib_key) = normalize_lib_key(&raw_lib)
                                     {
-                                        let m_name = resolved_m_name
-                                            .get_or_insert_with(|| {
-                                                let mid_base =
-                                                    method_ids_off + (method_idx as usize) * 8;
-                                                let mn_idx = read_u32_le(data, mid_base + 4)
-                                                    .unwrap_or(u32::MAX);
-                                                read_dex_str_by_idx(
-                                                    data,
-                                                    str_ids_off,
-                                                    str_ids_size,
-                                                    mn_idx,
-                                                )
-                                                .unwrap_or_else(|| format!("m_{method_idx}"))
-                                            })
-                                            .clone();
-                                        let dedup =
-                                            (lib_key.clone(), class_name.clone(), m_name.clone());
-                                        if seen.insert(dedup) {
-                                            let slot = out.entry(lib_key).or_default();
-                                            if slot.len() < MAX_CALLERS_PER_LIB {
-                                                slot.push(RawDexLoadSite {
-                                                    class_name: class_name.clone(),
-                                                    method_name: m_name,
-                                                    load_api: api.clone(),
-                                                    dex_name: dex_name.to_string(),
-                                                });
-                                            }
-                                        }
+                                        code_hits.push((lib_key, api.clone()));
                                         break;
                                     }
                                 }
@@ -1208,34 +1230,7 @@ fn scan_single_dex_loaders(
                                         )
                                         && let Some(lib_key) = normalize_lib_key(&raw_lib)
                                     {
-                                        let m_name = resolved_m_name
-                                            .get_or_insert_with(|| {
-                                                let mid_base =
-                                                    method_ids_off + (method_idx as usize) * 8;
-                                                let mn_idx = read_u32_le(data, mid_base + 4)
-                                                    .unwrap_or(u32::MAX);
-                                                read_dex_str_by_idx(
-                                                    data,
-                                                    str_ids_off,
-                                                    str_ids_size,
-                                                    mn_idx,
-                                                )
-                                                .unwrap_or_else(|| format!("m_{method_idx}"))
-                                            })
-                                            .clone();
-                                        let dedup =
-                                            (lib_key.clone(), class_name.clone(), m_name.clone());
-                                        if seen.insert(dedup) {
-                                            let slot = out.entry(lib_key).or_default();
-                                            if slot.len() < MAX_CALLERS_PER_LIB {
-                                                slot.push(RawDexLoadSite {
-                                                    class_name: class_name.clone(),
-                                                    method_name: m_name,
-                                                    load_api: api.clone(),
-                                                    dex_name: dex_name.to_string(),
-                                                });
-                                            }
-                                        }
+                                        code_hits.push((lib_key, api.clone()));
                                         break;
                                     }
                                 }
@@ -1265,6 +1260,14 @@ fn scan_single_dex_loaders(
 
                     pc = pc.saturating_add(width);
                 }
+
+                if !code_hits.is_empty() {
+                    let mut resolved_m_name: Option<String> = None;
+                    for (lib_key, api) in &code_hits {
+                        record_site(out, seen, &mut resolved_m_name, lib_key, api);
+                    }
+                }
+                scanned_code_cache.insert(code_off, code_hits);
             }
         }
     }

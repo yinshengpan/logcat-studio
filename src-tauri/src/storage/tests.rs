@@ -585,4 +585,8 @@ fn build_immutable_sqlite_uri_handles_platform_and_reserved_chars() {
         "expected file:/// URI, got: {rel}"
     );
     assert!(rel.ends_with("/rel/test.db?immutable=1"));
+
+    // Windows 逐字前缀后接多字节 UTF-8 字符跨越索引 4 时不 panic
+    let utf8_unc = build_immutable_sqlite_uri(Path::new(r"\\?\中文\test.db")).unwrap();
+    assert!(utf8_unc.ends_with("/中文/test.db?immutable=1"));
 }

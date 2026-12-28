@@ -26,6 +26,7 @@ import type { ProxyDecodedBody, ProxyFlowDetail, ProxyHeaderPair } from "../../t
 import { formatBytes } from "../../utils/formatters";
 import { JsonCodeView } from "../JsonCodeView";
 import { tryParseEmbeddedJson } from "./proxyBodyParsers";
+import { makeVirtualJsonBody } from "./proxyHelpers";
 import {
   ProxyBodyExpandModal,
   ProxyBodyViewer,
@@ -72,6 +73,7 @@ const CollapsibleKvSection: React.FC<{
   emptyLabel: string;
   copyLabel: string;
   detectEmbeddedJson?: boolean;
+  resetKey?: string;
   onInspectJson?: (title: string, jsonText: string) => void;
   onCopy: (text: string) => void;
   t: I18nMessages;
@@ -84,6 +86,7 @@ const CollapsibleKvSection: React.FC<{
   emptyLabel,
   copyLabel,
   detectEmbeddedJson = false,
+  resetKey,
   onInspectJson,
   onCopy,
   t,
@@ -92,7 +95,7 @@ const CollapsibleKvSection: React.FC<{
 
   useEffect(() => {
     setExpandedIndices(new Set());
-  }, [rows]);
+  }, [resetKey]);
 
   return (
     <section className="proxy-collapsible-sec">
@@ -319,8 +322,8 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
   }, [flowId]);
 
   const queryParams = useMemo(
-    () => (detail ? parseQueryParams(detail.summary.url) : []),
-    [detail]
+    () => (detail?.summary.url ? parseQueryParams(detail.summary.url) : []),
+    [detail?.summary.url]
   );
 
   const filteredWsFrames = useMemo(() => {
@@ -684,6 +687,7 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
                 emptyLabel={t.proxyNoBody}
                 copyLabel={t.copyContent}
                 detectEmbeddedJson
+                resetKey={String(s.id)}
                 onInspectJson={(name, jsonText) =>
                   setInspectJsonModal({ title: name, jsonText })
                 }
@@ -699,6 +703,7 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
               rows={detail.reqHeaders}
               emptyLabel={t.proxyNoBody}
               copyLabel={t.copyContent}
+              resetKey={String(s.id)}
               onCopy={onCopy}
               t={t}
             />
@@ -728,6 +733,7 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
               rows={detail.resHeaders}
               emptyLabel={t.proxyNoBody}
               copyLabel={t.copyContent}
+              resetKey={String(s.id)}
               onCopy={onCopy}
               t={t}
             />
@@ -834,16 +840,7 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
       {inspectJsonModal && (
         <ProxyBodyExpandModal
           title={inspectJsonModal.title}
-          body={{
-            kind: "json",
-            text: inspectJsonModal.jsonText,
-            dataUri: null,
-            mime: "application/json",
-            rawSize: inspectJsonModal.jsonText.length,
-            decodedSize: inspectJsonModal.jsonText.length,
-            truncated: false,
-            encoding: null,
-          }}
+          body={makeVirtualJsonBody(inspectJsonModal.jsonText)}
           resetKey={`query-json-${s.id}-${inspectJsonModal.title}`}
           lineNumbers={bodyLineNumbers}
           onToggleLineNumbers={handleToggleLineNumbers}

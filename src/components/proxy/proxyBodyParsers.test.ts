@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import {
   deepUnescapeJson,
+  encodeUtf8ToSvgDataUri,
   formatXmlHtml,
   hasUrlEncodedSequences,
   isFormUrlEncodedCandidate,
@@ -129,5 +130,32 @@ describe("proxyBodyParsers", () => {
       ext: "bin",
       filterName: "Binary File",
     });
+  });
+
+  it("handles review regressions for base64 form detection, svg comments, xml quotes, and __proto__", () => {
+    // 单行 Base64 不应被误判为 Form
+    expect(isFormUrlEncodedCandidate("SGVsbG8+d29ybGQ=", "text/plain")).toBe(false);
+    expect(isFormUrlEncodedCandidate("abc/def+ghi==", null)).toBe(false);
+    expect(isFormUrlEncodedCandidate("a=1", "text/plain")).toBe(true);
+
+    // 注释开头或超长 XML 声明后的 SVG 均应正确识别
+    const longComment = "<!-- " + "x".repeat(260) + " -->\n<svg viewBox=\"0 0 10 10\"></svg>";
+    expect(isSvgCandidate(longComment, "text/plain")).toBe(true);
+    expect(isSvgCandidate("<?xml version=\"1.0\"?>\n<!-- hi -->\n<svg></svg>")).toBe(true);
+
+    // 属性值内的 `>` 与文本内的 `<` 不破坏标签与缩进
+    const exprXml = '<root><item expr="a > b">1 < 2</item></root>';
+    expect(formatXmlHtml(exprXml)).toBe('<root>\n  <item expr="a > b">1 < 2</item>\n</root>');
+
+    // deepUnescapeJson 保留 "__proto__" 自有属性
+    const parsed = JSON.parse('{"__proto__":{"role":"user"},"nested":"{\\"ok\\":true}"}');
+    const unescaped = deepUnescapeJson(parsed);
+    expect(unescaped.unescapedCount).toBe(1);
+    expect(Object.prototype.hasOwnProperty.call(unescaped.value, "__proto__")).toBe(true);
+
+    // encodeUtf8ToSvgDataUri 支持多字节 UTF-8 并拦截超大 SVG
+    const uri = encodeUtf8ToSvgDataUri('<svg><text>中文</text></svg>');
+    expect(uri?.startsWith("data:image/svg+xml;base64,")).toBe(true);
+    expect(encodeUtf8ToSvgDataUri("x".repeat(2 * 1024 * 1024 + 10))).toBeNull();
   });
 });

@@ -2,7 +2,24 @@
  * @file 网络抓包前端公共辅助工具（proxyHelpers）
  * 收敛多处弹窗与主窗口复用的 Header 文本解析、重放跳点 Header 过滤与 HTTP 状态码钳位逻辑。
  */
-import type { ProxyHeaderPair } from "../../types";
+import type { ProxyDecodedBody, ProxyHeaderPair } from "../../types";
+
+/** 构造用于放大弹窗或内嵌 JSON 预览的虚拟 `ProxyDecodedBody` 对象。 */
+export function makeVirtualJsonBody(
+  jsonText: string,
+  rawSize?: number
+): ProxyDecodedBody {
+  return {
+    kind: "json",
+    text: jsonText,
+    dataUri: null,
+    mime: "application/json",
+    rawSize: rawSize ?? jsonText.length,
+    decodedSize: jsonText.length,
+    truncated: false,
+    encoding: null,
+  };
+}
 
 const HOP_BY_HOP_REPLAY_HEADERS = new Set([
   "host",

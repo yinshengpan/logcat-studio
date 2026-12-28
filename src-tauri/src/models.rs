@@ -1829,6 +1829,9 @@ pub struct ProxyWsFrame {
     pub is_json: bool,
     /// 是否超过单帧预览上限被截断
     pub truncated: bool,
+    /// 二进制帧原始载荷字节（仅后端导出使用，不经 IPC 序列化给前端）
+    #[serde(skip)]
+    pub raw_payload: Option<Vec<u8>>,
 }
 
 /// 抓包列表单行摘要信息。

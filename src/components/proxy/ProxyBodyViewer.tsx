@@ -1,17 +1,16 @@
 /**
  * @file 网络抓包正文查看器与全屏放大弹窗（ProxyBodyViewer / ProxyBodyExpandModal）
  * 自动识别并支持：
- * - `application/x-www-form-urlencoded` 表单表格（URL 解码、搜索筛选、内嵌 JSON 行内展开与放大）
+ * - `application/x-www-form-urlencoded` 表单表格（拆分为 `FormBodyTable`）
  * - JSON / JSONP（Pretty / Tree / Raw、递归展开嵌套转义 JSON 字符串）
- * - `multipart/form-data` 分段卡片（文本 / JSON / 图片 / 二进制）
+ * - `multipart/form-data` 分段卡片（拆分为 `MultipartBodyView`）
  * - XML / HTML / SVG（缩进格式化、词法着色、SVG 安全 `<img>` 预览）
- * - 普通文本 URL 解码预览、可选逻辑行号、关键词搜索跳转、放大查看与本地保存。
+ * - 普通文本 URL 解码预览、可选逻辑行号、`O(Tokens + Matches)` 游标搜索高亮、放大查看与本地保存。
  */
-import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
-  ChevronRight,
   ChevronUp,
   Copy,
   Download,
@@ -22,9 +21,8 @@ import {
   WrapText,
   X,
 } from "lucide-react";
-import { isTopMostModal, useFocusTrap } from "../../hooks/useFocusTrap";
 import type { I18nMessages } from "../../i18n";
-import type { ProxyDecodedBody, ProxyMultipartPart } from "../../types";
+import type { ProxyDecodedBody } from "../../types";
 import { formatBytes } from "../../utils/formatters";
 import {
   findSearchMatches,
@@ -32,13 +30,22 @@ import {
   type SearchMatch,
   tokenizeJson,
 } from "../../utils/jsonHighlight";
-import { IS_MAC } from "../../utils/platform";
-import { JsonCodeView } from "../JsonCodeView";
+import {
+  JSON_TOKEN_COLOR,
+  JsonCodeView,
+  renderWithSearchMarks,
+} from "../JsonCodeView";
+import { FormBodyTable } from "./FormBodyTable";
 import { JsonTreeView } from "./JsonTreeView";
+import { MultipartBodyView } from "./MultipartBodyView";
+import {
+  ProxyBodyExpandModalShell,
+  type ProxyBodyExpandSaveOptions,
+} from "./ProxyBodyExpandModal";
+import { makeVirtualJsonBody } from "./proxyHelpers";
 import {
   deepUnescapeJson,
   encodeUtf8ToSvgDataUri,
-  type FormFieldItem,
   formatXmlHtml,
   hasUrlEncodedSequences,
   isFormUrlEncodedCandidate,
@@ -55,14 +62,6 @@ import {
 const MAX_HIGHLIGHT_CHARS = 256 * 1024;
 const MAX_LINE_NUMBER_LINES = 5_000;
 
-const JSON_TOKEN_COLOR: Record<JsonTokenKind, string> = {
-  key: "var(--syn-key)",
-  string: "var(--syn-str)",
-  number: "var(--syn-regex)",
-  boolean: "var(--syn-op)",
-  null: "var(--text-muted)",
-};
-
 const XML_TOKEN_COLOR: Record<XmlTokenKind, string> = {
   tag: "var(--syn-op)",
   attrName: "var(--syn-key)",
@@ -73,13 +72,7 @@ const XML_TOKEN_COLOR: Record<XmlTokenKind, string> = {
 };
 
 /** 供上层 `NetworkProxyApp` 调用的保存正文回调参数。 */
-export interface SaveBodyOptions {
-  flowId: number;
-  side: "request" | "response" | "ws";
-  wsFrameId?: number | null;
-  mime: string | null;
-  kind: ProxyDecodedBody["kind"];
-}
+export type SaveBodyOptions = ProxyBodyExpandSaveOptions;
 
 export interface ProxyBodyViewerProps {
   body: ProxyDecodedBody;
@@ -96,123 +89,78 @@ export interface ProxyBodyViewerProps {
   t: I18nMessages;
 }
 
-/** 渲染带搜索高亮 mark 的文本切片（全局偏移 `segStart` 对齐 `matches`）。 */
-function renderSearchSlice(
-  segment: string,
-  segStart: number,
-  matches: SearchMatch[],
-  activeHit: number,
-  keyPrefix: string
-): React.ReactNode[] {
-  if (!segment || matches.length === 0) return [segment];
-  const segEnd = segStart + segment.length;
-  const out: React.ReactNode[] = [];
-  let cursor = segStart;
-  for (let i = 0; i < matches.length; i++) {
-    const m = matches[i];
-    if (m.end <= segStart) continue;
-    if (m.start >= segEnd) break;
-    const hStart = Math.max(segStart, m.start);
-    const hEnd = Math.min(segEnd, m.end);
-    if (hStart > cursor) {
-      out.push(segment.slice(cursor - segStart, hStart - segStart));
-    }
-    const isActive = i === activeHit;
-    out.push(
-      <mark
-        key={`${keyPrefix}-h-${i}-${hStart}`}
-        data-json-hit={isActive ? "active" : "item"}
-        data-json-hit-idx={i}
-        style={{
-          background: isActive
-            ? "color-mix(in srgb, var(--syn-name) 65%, transparent)"
-            : "color-mix(in srgb, var(--accent) 30%, transparent)",
-          color: "inherit",
-          borderRadius: 2,
-          padding: 0,
-        }}
-      >
-        {segment.slice(hStart - segStart, hEnd - segStart)}
-      </mark>
-    );
-    cursor = hEnd;
-  }
-  if (cursor < segEnd) out.push(segment.slice(cursor - segStart));
-  return out;
-}
-
-/** 高亮单段文本中的大小写不敏感匹配项（用于 Form 表格）。 */
-function highlightSimple(text: string, needle: string): React.ReactNode {
-  if (!needle) return text;
-  const lower = text.toLowerCase();
-  if (!lower.includes(needle)) return text;
-  const parts: React.ReactNode[] = [];
-  let cursor = 0;
-  let hits = 0;
-  while (cursor < text.length && hits < 80) {
-    const idx = lower.indexOf(needle, cursor);
-    if (idx < 0) break;
-    if (idx > cursor) parts.push(text.slice(cursor, idx));
-    parts.push(
-      <mark key={`${idx}-${hits}`} className="proxy-inline-mark">
-        {text.slice(idx, idx + needle.length)}
-      </mark>
-    );
-    cursor = idx + needle.length;
-    hits += 1;
-  }
-  if (cursor < text.length) parts.push(text.slice(cursor));
-  return parts;
-}
-
-/** 按语法 token + 搜索高亮渲染单段代码文本。 */
+/** 按语法 token + 单调递增搜索高亮游标渲染单段/单行代码文本（`O(Tokens + Matches)`）。 */
 function renderTokenizedLine<K extends string>(
   lineText: string,
   lineStart: number,
   tokens: Array<{ kind: K; start: number; end: number }>,
   colorMap: Record<K, string>,
   matches: SearchMatch[],
+  matchStartIdx: number,
   activeHit: number,
   keyPrefix: string
-): React.ReactNode[] {
+): { nodes: React.ReactNode[]; nextMatchIdx: number } {
   if (tokens.length === 0) {
-    return renderSearchSlice(lineText, lineStart, matches, activeHit, keyPrefix);
+    return renderWithSearchMarks(
+      lineText,
+      lineStart,
+      matches,
+      matchStartIdx,
+      activeHit,
+      keyPrefix
+    );
   }
   const out: React.ReactNode[] = [];
   let cursor = lineStart;
+  let mIdx = matchStartIdx;
   const lineEnd = lineStart + lineText.length;
 
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     if (tok.start > cursor) {
       const plain = lineText.slice(cursor - lineStart, tok.start - lineStart);
-      out.push(
-        ...renderSearchSlice(plain, cursor, matches, activeHit, `${keyPrefix}-p-${i}`)
+      const res = renderWithSearchMarks(
+        plain,
+        cursor,
+        matches,
+        mIdx,
+        activeHit,
+        `${keyPrefix}-p-${i}`
       );
+      out.push(...res.nodes);
+      mIdx = res.nextMatchIdx;
     }
     const seg = lineText.slice(tok.start - lineStart, tok.end - lineStart);
+    const res = renderWithSearchMarks(
+      seg,
+      tok.start,
+      matches,
+      mIdx,
+      activeHit,
+      `${keyPrefix}-ts-${i}`
+    );
     out.push(
-      <span
-        key={`${keyPrefix}-t-${i}`}
-        style={{ color: colorMap[tok.kind] }}
-      >
-        {renderSearchSlice(seg, tok.start, matches, activeHit, `${keyPrefix}-ts-${i}`)}
+      <span key={`${keyPrefix}-t-${i}`} style={{ color: colorMap[tok.kind] }}>
+        {res.nodes}
       </span>
     );
+    mIdx = res.nextMatchIdx;
     cursor = tok.end;
   }
   if (cursor < lineEnd) {
-    out.push(
-      ...renderSearchSlice(
-        lineText.slice(cursor - lineStart),
-        cursor,
-        matches,
-        activeHit,
-        `${keyPrefix}-tail`
-      )
+    const tail = lineText.slice(cursor - lineStart);
+    const res = renderWithSearchMarks(
+      tail,
+      cursor,
+      matches,
+      mIdx,
+      activeHit,
+      `${keyPrefix}-tail`
     );
+    out.push(...res.nodes);
+    mIdx = res.nextMatchIdx;
   }
-  return out;
+  return { nodes: out, nextMatchIdx: mIdx };
 }
 
 /** XML / HTML / SVG 语法着色视图（无行号模式）。 */
@@ -227,7 +175,7 @@ const XmlCodeView: React.FC<{
   );
   const nodes = useMemo(() => {
     if (!tokens || tokens.length === 0) {
-      return renderSearchSlice(text, 0, matches, activeHit, "xml-plain");
+      return renderWithSearchMarks(text, 0, matches, 0, activeHit, "xml-plain").nodes;
     }
     return renderTokenizedLine(
       text,
@@ -235,14 +183,15 @@ const XmlCodeView: React.FC<{
       tokens,
       XML_TOKEN_COLOR,
       matches,
+      0,
       activeHit,
       "xml"
-    );
+    ).nodes;
   }, [text, tokens, matches, activeHit]);
   return <>{nodes}</>;
 };
 
-/** 带逻辑行号的代码视图（兼容 JSON / XML / 纯文本与搜索高亮）。 */
+/** 带逻辑行号的代码视图（跨行共享单调搜索游标并 memoize 渲染结果，避免大响应搜索卡顿）。 */
 const LineNumberedCodeView: React.FC<{
   text: string;
   syntax: "json" | "xml" | "plain";
@@ -260,473 +209,74 @@ const LineNumberedCodeView: React.FC<{
     return splitCodeTokensByLine<string>(text, null);
   }, [text, syntax]);
 
-  return (
-    <div className="proxy-code-lines">
-      {lines.map((line) => (
+  const renderedRows = useMemo(() => {
+    let mIdx = 0;
+    return lines.map((line) => {
+      let lineNodes: React.ReactNode[];
+      if (syntax === "json") {
+        const res = renderTokenizedLine(
+          line.lineText,
+          line.lineStart,
+          line.tokens as Array<{ kind: JsonTokenKind; start: number; end: number }>,
+          JSON_TOKEN_COLOR,
+          matches,
+          mIdx,
+          activeHit,
+          `ln-${line.lineNumber}`
+        );
+        lineNodes = res.nodes;
+        mIdx = res.nextMatchIdx;
+      } else if (syntax === "xml") {
+        const res = renderTokenizedLine(
+          line.lineText,
+          line.lineStart,
+          line.tokens as Array<{ kind: XmlTokenKind; start: number; end: number }>,
+          XML_TOKEN_COLOR,
+          matches,
+          mIdx,
+          activeHit,
+          `ln-${line.lineNumber}`
+        );
+        lineNodes = res.nodes;
+        mIdx = res.nextMatchIdx;
+      } else {
+        const res = renderWithSearchMarks(
+          line.lineText,
+          line.lineStart,
+          matches,
+          mIdx,
+          activeHit,
+          `ln-${line.lineNumber}`
+        );
+        lineNodes = res.nodes;
+        mIdx = res.nextMatchIdx;
+      }
+      return (
         <div key={line.lineNumber} className="proxy-code-line">
           <span className="proxy-code-gutter" aria-hidden="true">
             {line.lineNumber}
           </span>
           <span className="proxy-code-line-text">
-            {syntax === "json"
-              ? renderTokenizedLine(
-                  line.lineText,
-                  line.lineStart,
-                  line.tokens as Array<{ kind: JsonTokenKind; start: number; end: number }>,
-                  JSON_TOKEN_COLOR,
-                  matches,
-                  activeHit,
-                  `ln-${line.lineNumber}`
-                )
-              : syntax === "xml"
-                ? renderTokenizedLine(
-                    line.lineText,
-                    line.lineStart,
-                    line.tokens as Array<{ kind: XmlTokenKind; start: number; end: number }>,
-                    XML_TOKEN_COLOR,
-                    matches,
-                    activeHit,
-                    `ln-${line.lineNumber}`
-                  )
-                : renderSearchSlice(
-                    line.lineText,
-                    line.lineStart,
-                    matches,
-                    activeHit,
-                    `ln-${line.lineNumber}`
-                  )}
+            {lineNodes}
             {line.lineText.length === 0 ? "\u200b" : null}
           </span>
         </div>
-      ))}
-    </div>
-  );
-};
-
-/** 构造用于放大弹窗或行内展示的虚拟 JSON `ProxyDecodedBody`。 */
-function makeVirtualJsonBody(jsonText: string): ProxyDecodedBody {
-  const size = jsonText.length;
-  return {
-    kind: "json",
-    text: jsonText,
-    dataUri: null,
-    mime: "application/json",
-    rawSize: size,
-    decodedSize: size,
-    truncated: false,
-    encoding: null,
-  };
-}
-
-/** 放大查看正文的模态弹窗（遵循 `useFocusTrap` 与 `Cmd/Ctrl+F` 快捷搜索聚焦）。 */
-export const ProxyBodyExpandModal: React.FC<{
-  title: string;
-  body: ProxyDecodedBody;
-  resetKey: string;
-  flowId?: number;
-  side?: "request" | "response" | "ws";
-  wsFrameId?: number | null;
-  lineNumbers?: boolean;
-  onToggleLineNumbers?: (next: boolean) => void;
-  onCopy: (text: string) => void;
-  onSaveBody?: (opts: SaveBodyOptions) => void;
-  onClose: () => void;
-  t: I18nMessages;
-}> = ({
-  title,
-  body,
-  resetKey,
-  flowId,
-  side,
-  wsFrameId,
-  lineNumbers,
-  onToggleLineNumbers,
-  onCopy,
-  onSaveBody,
-  onClose,
-  t,
-}) => {
-  const titleId = useId();
-  const cardRef = useRef<HTMLDivElement>(null);
-
-  useFocusTrap(cardRef, true, { onEscape: onClose });
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (!isTopMostModal(cardRef.current)) return;
-      const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
-        const input = cardRef.current?.querySelector<HTMLInputElement>(
-          ".proxy-body-search-input"
-        );
-        if (input) {
-          e.preventDefault();
-          e.stopPropagation();
-          input.focus();
-          input.select();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, []);
-
-  return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
-      <div
-        ref={cardRef}
-        tabIndex={-1}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className="modal-card proxy-body-expand-card"
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <div className="modal-header">
-          <span id={titleId} className="mono proxy-expand-title" title={title}>
-            {title}
-          </span>
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.close}
-            aria-label={t.close}
-            onClick={onClose}
-          >
-            <X size={15} aria-hidden="true" />
-          </button>
-        </div>
-        <div className="modal-body proxy-body-expand-body">
-          <ProxyBodyViewer
-            body={body}
-            resetKey={`${resetKey}-expanded`}
-            flowId={flowId}
-            side={side}
-            wsFrameId={wsFrameId}
-            title={title}
-            lineNumbers={lineNumbers}
-            onToggleLineNumbers={onToggleLineNumbers}
-            onCopy={onCopy}
-            onSaveBody={onSaveBody}
-            isExpandedModal
-            t={t}
-          />
-        </div>
-      </div>
-    </div>
-  );
-};
-
-/** Form URL-Encoded 键值表格（支持 URL 解码、搜索高亮、仅看匹配与内嵌 JSON 展开/放大）。 */
-const FormBodyTable: React.FC<{
-  fields: FormFieldItem[];
-  searchQuery: string;
-  onlyMatched: boolean;
-  unescapeNested: boolean;
-  unescapedMap: Map<number, { value: unknown; count: number }>;
-  expandedKeys: Set<number>;
-  panelModes: Record<number, "pretty" | "tree">;
-  onToggleFieldJson: (index: number) => void;
-  onSetPanelMode: (index: number, mode: "pretty" | "tree") => void;
-  onInspectJson: (title: string, jsonText: string) => void;
-  onCopy: (text: string) => void;
-  t: I18nMessages;
-}> = ({
-  fields,
-  searchQuery,
-  onlyMatched,
-  unescapeNested,
-  unescapedMap,
-  expandedKeys,
-  panelModes,
-  onToggleFieldJson,
-  onSetPanelMode,
-  onInspectJson,
-  onCopy,
-  t,
-}) => {
-  const needle = searchQuery.trim().toLowerCase();
-
-  const rows = useMemo(() => {
-    if (!needle || !onlyMatched) return fields;
-    return fields.filter((f) => {
-      if (f.key.toLowerCase().includes(needle)) return true;
-      if (f.value.toLowerCase().includes(needle)) return true;
-      if (unescapeNested && unescapedMap.has(f.index)) {
-        try {
-          return JSON.stringify(unescapedMap.get(f.index)!.value)
-            .toLowerCase()
-            .includes(needle);
-        } catch {
-          return false;
-        }
-      }
-      return false;
+      );
     });
-  }, [fields, needle, onlyMatched, unescapeNested, unescapedMap]);
+  }, [lines, syntax, matches, activeHit]);
 
-  if (rows.length === 0) {
-    return (
-      <div className="proxy-muted proxy-empty-small proxy-form-empty">
-        {t.proxyBodyNoMatchingFields}
-      </div>
-    );
-  }
-
-  return (
-    <div className="proxy-form-wrap">
-      <table className="proxy-kv-table proxy-form-table mono">
-        <tbody>
-          {rows.map((field) => {
-            const emb = field.embeddedJson;
-            const isOpen = Boolean(emb && expandedKeys.has(field.index));
-            const mode = panelModes[field.index] ?? "pretty";
-            const activeData =
-              emb && unescapeNested && unescapedMap.has(field.index)
-                ? unescapedMap.get(field.index)!.value
-                : emb?.parsed;
-            const formattedJson =
-              isOpen && emb ? JSON.stringify(activeData, null, 2) : "";
-            const isRowMatch =
-              Boolean(needle) &&
-              (field.key.toLowerCase().includes(needle) ||
-                field.value.toLowerCase().includes(needle));
-
-            return (
-              <React.Fragment key={`${field.index}-${field.rawKey}`}>
-                <tr className={isRowMatch ? "is-search-match" : ""}>
-                  <td className="proxy-kv-k">
-                    <button
-                      type="button"
-                      className="proxy-kv-copy-btn mono"
-                      title={t.copyContent}
-                      onClick={() => onCopy(field.key)}
-                    >
-                      {highlightSimple(field.key, needle)}
-                    </button>
-                  </td>
-                  <td className="proxy-kv-v">
-                    <div className="proxy-form-val-row">
-                      <button
-                        type="button"
-                        className="proxy-kv-copy-btn mono proxy-form-val-text"
-                        title={t.copyContent}
-                        onClick={() => onCopy(field.value)}
-                      >
-                        {highlightSimple(field.value, needle)}
-                      </button>
-                      {emb && (
-                        <span className="proxy-form-row-actions">
-                          <button
-                            type="button"
-                            className={`proxy-form-json-badge ${isOpen ? "is-active" : ""}`}
-                            aria-expanded={isOpen}
-                            onClick={() => onToggleFieldJson(field.index)}
-                          >
-                            {isOpen ? (
-                              <ChevronDown size={10} strokeWidth={1.6} aria-hidden="true" />
-                            ) : (
-                              <ChevronRight size={10} strokeWidth={1.6} aria-hidden="true" />
-                            )}
-                            <span>
-                              JSON {emb.isArray ? `[${emb.itemCount}]` : `{${emb.itemCount}}`}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-btn proxy-mini-icon-btn"
-                            title={t.proxyBodyExpandModalBtn}
-                            aria-label={t.proxyBodyExpandModalBtn}
-                            onClick={() =>
-                              onInspectJson(
-                                field.key,
-                                JSON.stringify(activeData, null, 2)
-                              )
-                            }
-                          >
-                            <Maximize2 size={10} strokeWidth={1.5} aria-hidden="true" />
-                          </button>
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-                {isOpen && emb && (
-                  <tr className="proxy-form-json-row">
-                    <td colSpan={2} className="proxy-form-json-cell">
-                      <div className="proxy-form-json-panel">
-                        <div className="proxy-form-json-head">
-                          <div className="proxy-seg" role="group">
-                            <button
-                              type="button"
-                              className={`proxy-seg-btn proxy-seg-mini ${mode === "pretty" ? "is-active" : ""}`}
-                              onClick={() => onSetPanelMode(field.index, "pretty")}
-                            >
-                              {t.proxyBodyPretty}
-                            </button>
-                            <button
-                              type="button"
-                              className={`proxy-seg-btn proxy-seg-mini ${mode === "tree" ? "is-active" : ""}`}
-                              onClick={() => onSetPanelMode(field.index, "tree")}
-                            >
-                              {t.proxyBodyTree}
-                            </button>
-                          </div>
-                          <div className="proxy-body-controls">
-                            <button
-                              type="button"
-                              className="ij-btn proxy-mini-toggle"
-                              onClick={() => onCopy(formattedJson)}
-                            >
-                              <Copy size={10} strokeWidth={1.5} aria-hidden="true" />
-                              <span>{t.copyContent}</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="ij-btn proxy-mini-toggle"
-                              onClick={() => onInspectJson(field.key, formattedJson)}
-                            >
-                              <Maximize2 size={10} strokeWidth={1.5} aria-hidden="true" />
-                              <span>{t.proxyBodyExpandModalBtn}</span>
-                            </button>
-                          </div>
-                        </div>
-                        {mode === "tree" ? (
-                          <JsonTreeView
-                            data={activeData}
-                            searchQuery={searchQuery}
-                            onCopy={onCopy}
-                            t={t}
-                          />
-                        ) : (
-                          <div className="proxy-form-json-code">
-                            <JsonCodeView
-                              text={formattedJson}
-                              isJson
-                              matches={findSearchMatches(formattedJson, searchQuery)}
-                              activeHit={-1}
-                            />
-                          </div>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                )}
-              </React.Fragment>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
+  return <div className="proxy-code-lines">{renderedRows}</div>;
 };
 
-/** `multipart/form-data` 分段卡片列表。 */
-const MultipartBodyView: React.FC<{
-  parts: ProxyMultipartPart[];
-  searchQuery: string;
-  onCopy: (text: string) => void;
-  onInspectJson: (title: string, jsonText: string) => void;
-  t: I18nMessages;
-}> = ({ parts, searchQuery, onCopy, onInspectJson, t }) => {
-  const needle = searchQuery.trim().toLowerCase();
-
-  return (
-    <div className="proxy-mp-list">
-      {parts.map((part, idx) => {
-        const prettyJson =
-          part.kind === "json" && part.text
-            ? (() => {
-                try {
-                  return JSON.stringify(JSON.parse(part.text), null, 2);
-                } catch {
-                  return part.text;
-                }
-              })()
-            : null;
-        const shownText = prettyJson ?? part.text ?? "";
-        const isSvg = part.contentType?.toLowerCase() === "image/svg+xml";
-
-        return (
-          <div key={`${part.name}-${idx}`} className="proxy-mp-card">
-            <div className="proxy-mp-head mono">
-              <div className="proxy-mp-meta">
-                <span className="proxy-jtree-key">{part.name || `#${idx + 1}`}</span>
-                {part.filename && (
-                  <span className="tw-badge accent">{part.filename}</span>
-                )}
-                {part.contentType && (
-                  <span className="tw-badge muted">{part.contentType}</span>
-                )}
-                <span className="proxy-muted">{formatBytes(part.size)}</span>
-                {part.truncated && (
-                  <span className="tw-badge warn">truncated</span>
-                )}
-              </div>
-              <div className="proxy-body-controls">
-                {part.kind === "json" && prettyJson && (
-                  <button
-                    type="button"
-                    className="ij-btn proxy-mini-toggle"
-                    onClick={() => onInspectJson(part.name || `part-${idx + 1}`, prettyJson)}
-                  >
-                    <Maximize2 size={10} strokeWidth={1.5} aria-hidden="true" />
-                    <span>{t.proxyBodyExpandModalBtn}</span>
-                  </button>
-                )}
-                {shownText && (
-                  <button
-                    type="button"
-                    className="ij-btn proxy-mini-toggle"
-                    onClick={() => onCopy(shownText)}
-                  >
-                    <Copy size={10} strokeWidth={1.5} aria-hidden="true" />
-                    <span>{t.copyContent}</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {part.kind === "image" && part.dataUri ? (
-              <div className="proxy-img-stage is-checkerboard proxy-mp-img">
-                <img src={part.dataUri} alt={part.filename || part.name || "part"} />
-              </div>
-            ) : isSvg && part.dataUri ? (
-              <div className="proxy-mp-svg-split">
-                <div className="proxy-img-stage is-checkerboard proxy-mp-img">
-                  <img src={part.dataUri} alt={part.filename || part.name || "svg"} />
-                </div>
-                {shownText && (
-                  <div className="proxy-mp-code mono">
-                    <XmlCodeView
-                      text={shownText}
-                      matches={needle ? findSearchMatches(shownText, searchQuery) : []}
-                      activeHit={-1}
-                    />
-                  </div>
-                )}
-              </div>
-            ) : shownText ? (
-              <div className="proxy-mp-code mono">
-                {part.kind === "json" ? (
-                  <JsonCodeView
-                    text={shownText}
-                    isJson
-                    matches={needle ? findSearchMatches(shownText, searchQuery) : []}
-                    activeHit={-1}
-                  />
-                ) : (
-                  highlightSimple(shownText, needle)
-                )}
-              </div>
-            ) : null}
-          </div>
-        );
-      })}
-    </div>
-  );
-};
+/** 放大查看正文的模态弹窗。 */
+export const ProxyBodyExpandModal: React.FC<
+  Omit<React.ComponentProps<typeof ProxyBodyExpandModalShell>, "renderViewer">
+> = (props) => (
+  <ProxyBodyExpandModalShell
+    {...props}
+    renderViewer={(viewerProps) => <ProxyBodyViewer {...viewerProps} />}
+  />
+);
 
 /** 升级版抓包正文查看器。 */
 export const ProxyBodyViewer: React.FC<ProxyBodyViewerProps> = ({
@@ -799,6 +349,11 @@ export const ProxyBodyViewer: React.FC<ProxyBodyViewerProps> = ({
     [body.kind, body.mime, formFields, isImage, isMultipart, jsonInfo, rawText]
   );
 
+  const svgDataUri = useMemo(() => {
+    if (!isSvg) return null;
+    return body.dataUri ?? encodeUtf8ToSvgDataUri(rawText);
+  }, [body.dataUri, isSvg, rawText]);
+
   const isXmlHtml = useMemo(
     () =>
       !isMultipart &&
@@ -830,7 +385,9 @@ export const ProxyBodyViewer: React.FC<ProxyBodyViewerProps> = ({
   );
 
   const formUnescapedInfo = useMemo(() => {
-    if (!formFields) return { map: new Map<number, { value: unknown; count: number }>(), total: 0 };
+    if (!formFields) {
+      return { map: new Map<number, { value: unknown; count: number }>(), total: 0 };
+    }
     const map = new Map<number, { value: unknown; count: number }>();
     let total = 0;
     for (const f of formFields) {
@@ -848,7 +405,7 @@ export const ProxyBodyViewer: React.FC<ProxyBodyViewerProps> = ({
     ? (jsonUnescaped?.unescapedCount ?? 0)
     : formUnescapedInfo.total;
 
-  // 默认视图模式
+  // 默认视图模式（SVG 无有效 Data URI 时回退为 pretty，避免预览 Tab 展示无工具栏源码）
   type ViewMode = "pretty" | "tree" | "form" | "preview" | "multipart" | "raw";
   const defaultMode: ViewMode = isMultipart
     ? "multipart"
@@ -856,9 +413,9 @@ export const ProxyBodyViewer: React.FC<ProxyBodyViewerProps> = ({
       ? "pretty"
       : formFields
         ? "form"
-        : isSvg
+        : isSvg && svgDataUri
           ? "preview"
-          : isXmlHtml
+          : isSvg || isXmlHtml
             ? "pretty"
             : "raw";
 
@@ -878,12 +435,10 @@ export const ProxyBodyViewer: React.FC<ProxyBodyViewerProps> = ({
   } | null>(null);
   const codeWrapRef = useRef<HTMLDivElement | null>(null);
 
-  // 同步外部受控行号开关
   useEffect(() => {
     setLocalLineNumbers(lineNumbers);
   }, [lineNumbers]);
 
-  // 切换流时复位内部视图状态
   useEffect(() => {
     setViewMode(defaultMode);
     setUnescapeNested(false);
@@ -898,25 +453,21 @@ export const ProxyBodyViewer: React.FC<ProxyBodyViewerProps> = ({
     if (viewMode === "multipart" && isMultipart) return "multipart";
     if (viewMode === "form" && formFields) return "form";
     if (viewMode === "tree" && jsonInfo) return "tree";
-    if (viewMode === "preview" && isSvg) return "preview";
-    if (viewMode === "pretty" && (jsonInfo || isXmlHtml)) return "pretty";
+    if (viewMode === "preview" && isSvg && svgDataUri) return "preview";
+    if (viewMode === "pretty" && (jsonInfo || isXmlHtml || isSvg)) return "pretty";
     if (viewMode === "raw") return "raw";
     return defaultMode;
-  }, [defaultMode, formFields, isMultipart, isSvg, isXmlHtml, jsonInfo, viewMode]);
+  }, [defaultMode, formFields, isMultipart, isSvg, isXmlHtml, jsonInfo, svgDataUri, viewMode]);
 
   const activeJsonData =
     jsonInfo && unescapeNested && jsonUnescaped && jsonUnescaped.unescapedCount > 0
       ? jsonUnescaped.value
       : jsonInfo?.parsed;
 
-  const svgDataUri = useMemo(() => {
-    if (!isSvg) return null;
-    return body.dataUri ?? encodeUtf8ToSvgDataUri(rawText);
-  }, [body.dataUri, isSvg, rawText]);
-
   const formattedXml = useMemo(
-    () => (isXmlHtml && effectiveMode === "pretty" ? formatXmlHtml(rawText) : rawText),
-    [effectiveMode, isXmlHtml, rawText]
+    () =>
+      (isXmlHtml || isSvg) && effectiveMode === "pretty" ? formatXmlHtml(rawText) : rawText,
+    [effectiveMode, isSvg, isXmlHtml, rawText]
   );
 
   const displayText = useMemo(() => {
@@ -927,7 +478,7 @@ export const ProxyBodyViewer: React.FC<ProxyBodyViewerProps> = ({
         return rawText;
       }
     }
-    if (effectiveMode === "pretty" && isXmlHtml) {
+    if (effectiveMode === "pretty" && (isXmlHtml || isSvg)) {
       return formattedXml;
     }
     if (effectiveMode === "raw" && canUrlDecodePlain && urlDecodePlain) {
@@ -939,6 +490,7 @@ export const ProxyBodyViewer: React.FC<ProxyBodyViewerProps> = ({
     canUrlDecodePlain,
     effectiveMode,
     formattedXml,
+    isSvg,
     isXmlHtml,
     jsonInfo,
     rawText,
@@ -953,8 +505,7 @@ export const ProxyBodyViewer: React.FC<ProxyBodyViewerProps> = ({
     effectiveMode !== "preview";
 
   const matches = useMemo(
-    () =>
-      isTextCodeView ? findSearchMatches(displayText, searchText) : [],
+    () => (isTextCodeView ? findSearchMatches(displayText, searchText) : []),
     [displayText, isTextCodeView, searchText]
   );
 
@@ -983,7 +534,7 @@ export const ProxyBodyViewer: React.FC<ProxyBodyViewerProps> = ({
   const codeSyntax: "json" | "xml" | "plain" =
     effectiveMode === "pretty" && jsonInfo
       ? "json"
-      : effectiveMode === "pretty" && isXmlHtml
+      : effectiveMode === "pretty" && (isXmlHtml || isSvg)
         ? "xml"
         : "plain";
 
@@ -1026,7 +577,7 @@ export const ProxyBodyViewer: React.FC<ProxyBodyViewerProps> = ({
     onSaveBody &&
       flowId !== undefined &&
       side !== undefined &&
-      (side !== "ws" || wsFrameId !== null) &&
+      (side !== "ws" || wsFrameId != null) &&
       body.kind !== "empty"
   );
 
@@ -1136,6 +687,7 @@ export const ProxyBodyViewer: React.FC<ProxyBodyViewerProps> = ({
             <div className="proxy-seg" role="group">
               <button
                 type="button"
+                disabled={!svgDataUri}
                 className={`proxy-seg-btn proxy-seg-mini ${effectiveMode === "preview" ? "is-active" : ""}`}
                 onClick={() => setViewMode("preview")}
               >
@@ -1246,7 +798,7 @@ export const ProxyBodyViewer: React.FC<ProxyBodyViewerProps> = ({
             </>
           )}
 
-          {!isExpandedModal && (
+          {!isExpandedModal && !isImage && (
             <button
               type="button"
               className="ij-btn proxy-mini-toggle"
@@ -1391,6 +943,14 @@ export const ProxyBodyViewer: React.FC<ProxyBodyViewerProps> = ({
         <div className={`proxy-img-stage is-checkerboard ${isExpandedModal ? "is-expanded" : ""}`}>
           <img src={body.dataUri} alt={body.mime || "response image"} />
         </div>
+      ) : isImage ? (
+        <div className="proxy-muted proxy-empty-small">
+          {t.proxyBodyTruncated(
+            formatBytes(body.decodedSize),
+            formatBytes(body.rawSize)
+          )}
+          {canSave ? ` — ${t.proxyBodySaveBtn}` : ""}
+        </div>
       ) : effectiveMode === "preview" && svgDataUri ? (
         <div className={`proxy-img-stage is-checkerboard ${isExpandedModal ? "is-expanded" : ""}`}>
           <img src={svgDataUri} alt={body.mime || "svg preview"} />
@@ -1399,6 +959,13 @@ export const ProxyBodyViewer: React.FC<ProxyBodyViewerProps> = ({
         <MultipartBodyView
           parts={body.multipartParts}
           searchQuery={searchText}
+          renderXml={(xmlText, query) => (
+            <XmlCodeView
+              text={xmlText}
+              matches={query.trim() ? findSearchMatches(xmlText, query) : []}
+              activeHit={-1}
+            />
+          )}
           onCopy={onCopy}
           onInspectJson={(fieldTitle, jsonText) =>
             setNestedExpandModal({

@@ -60,7 +60,11 @@ pub(super) fn build_immutable_sqlite_uri(path: &Path) -> Option<String> {
         owned_abs.to_str()?
     };
     let (is_unc, stripped) = if let Some(rest) = effective.strip_prefix(r"\\?\") {
-        if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(r"UNC\") {
+        if rest
+            .as_bytes()
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case(br"UNC\"))
+        {
             (true, &rest[4..])
         } else {
             (false, rest)
@@ -448,8 +452,13 @@ where
         _ => String::new(),
     };
 
+    let effective_filter = if !where_clause.is_empty() {
+        filter
+    } else {
+        None
+    };
     let count_sql = format!("SELECT COUNT(*) FROM {quoted_table}{where_clause}");
-    let count_res = if let Some(ft) = filter {
+    let count_res = if let Some(ft) = effective_filter {
         let pat = escape_like_pattern(ft);
         conn.query_row(&count_sql, [pat], |r| r.get::<_, i64>(0))
     } else {
@@ -474,7 +483,7 @@ where
         .map(|i| stmt.column_name(i).unwrap_or("").to_string())
         .collect();
 
-    let mut rows_iter = if let Some(ft) = filter {
+    let mut rows_iter = if let Some(ft) = effective_filter {
         let pat = escape_like_pattern(ft);
         stmt.query([pat])
     } else {

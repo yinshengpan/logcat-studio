@@ -95,4 +95,25 @@ describe("generate-site-release-manifest", () => {
     expect(manifest.releaseUrl).toBe("https://github.com/yinshengpan/logcat-studio/releases/tag/v1.0.0");
     expect(manifest.publishedAt).toBe("2026-12-26T00:00:00Z");
   });
+
+  it("marks hasReleaseAssets false when only SHA256SUMS checksum file exists", () => {
+    const manifest = buildReleaseManifest(
+      {
+        tag_name: "v1.0.0",
+        published_at: "2026-12-26T00:00:00Z",
+        html_url: "https://github.com/yinshengpan/logcat-studio/releases/tag/v1.0.0",
+        assets: [
+          {
+            name: "SHA256SUMS.txt",
+            browser_download_url: "https://github.com/yinshengpan/logcat-studio/releases/download/v1.0.0/SHA256SUMS.txt",
+            size: 1024,
+          },
+        ],
+      },
+      { repo: "yinshengpan/logcat-studio", fallbackVersion: "0.9.0" }
+    );
+
+    expect(manifest.hasReleaseAssets).toBe(false);
+    expect(manifest.assets.checksums).not.toBeNull();
+  });
 });

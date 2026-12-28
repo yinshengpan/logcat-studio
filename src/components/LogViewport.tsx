@@ -340,16 +340,33 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       setSelEnd(null);
     } else if (pending.evict > 0) {
       const evict = pending.evict;
-      const nextAnchor =
-        anchorIdxRef.current !== null && anchorIdxRef.current >= evict
-          ? anchorIdxRef.current - evict
-          : null;
-      if (nextAnchor === null) anchorTimestampMsRef.current = null;
-      anchorIdxRef.current = nextAnchor;
-      activeIdxRef.current =
-        activeIdxRef.current !== null && activeIdxRef.current >= evict
-          ? activeIdxRef.current - evict
-          : null;
+      const curAnchor = anchorIdxRef.current;
+      const curActive = activeIdxRef.current;
+      const anchorAlive = curAnchor !== null && curAnchor >= evict;
+      const activeAlive = curActive !== null && curActive >= evict;
+      if (!anchorAlive && !activeAlive) {
+        anchorIdxRef.current = null;
+        activeIdxRef.current = null;
+        anchorTimestampMsRef.current = null;
+        activeTimestampMsRef.current = null;
+      } else {
+        if (curAnchor !== null) {
+          if (anchorAlive) {
+            anchorIdxRef.current = curAnchor - evict;
+          } else {
+            anchorIdxRef.current = 0;
+            anchorTimestampMsRef.current = null;
+          }
+        }
+        if (curActive !== null) {
+          if (activeAlive) {
+            activeIdxRef.current = curActive - evict;
+          } else {
+            activeIdxRef.current = 0;
+            activeTimestampMsRef.current = null;
+          }
+        }
+      }
       setSelAnchor(anchorIdxRef.current);
       setSelEnd(activeIdxRef.current);
     }
@@ -1108,9 +1125,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         if (action === "restart" || action === "clear_data_restart") {
           let clearedPid = false;
           onUpdateQuery((q) => {
-            if (/(^|[\s(&|])pid:\d+(?=$|[\s)&|])/i.test(q)) {
+            const next = setPidFilterQuery(q, null);
+            if (next !== q) {
               clearedPid = true;
-              return setPidFilterQuery(q, null);
+              return next;
             }
             return q;
           });

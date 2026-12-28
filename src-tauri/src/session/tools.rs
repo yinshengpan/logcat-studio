@@ -525,6 +525,10 @@ fn resolve_editor_command(program: &str, args: &[String]) -> (String, Vec<String
     #[cfg(target_os = "macos")]
     {
         if !program.contains('/') {
+            // 优先解析 PATH 中的真实完整路径，确保后续 canonicalize 能识别改名软链指向的被禁解释器
+            if let Some(resolved) = resolve_unix_program_in_path(program) {
+                return (resolved, args.to_vec());
+            }
             let mut candidates = vec![
                 format!("/opt/homebrew/bin/{program}"),
                 format!("/usr/local/bin/{program}"),
@@ -552,23 +556,21 @@ fn resolve_editor_command(program: &str, args: &[String]) -> (String, Vec<String
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         if !program.contains('/') {
-            let in_path = std::env::var_os("PATH").is_some_and(|path_var| {
-                std::env::split_paths(&path_var).any(|d| is_linux_executable_file(&d.join(program)))
-            });
-            if !in_path {
-                let mut dirs: Vec<PathBuf> = Vec::new();
-                if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-                    dirs.push(home.join(".local/bin"));
-                    dirs.push(home.join(".nix-profile/bin"));
-                }
-                dirs.push(PathBuf::from("/usr/local/bin"));
-                dirs.push(PathBuf::from("/usr/bin"));
-                dirs.push(PathBuf::from("/snap/bin"));
-                for dir in dirs {
-                    let cand = dir.join(program);
-                    if is_linux_executable_file(&cand) {
-                        return (cand.to_string_lossy().to_string(), args.to_vec());
-                    }
+            if let Some(resolved) = resolve_unix_program_in_path(program) {
+                return (resolved, args.to_vec());
+            }
+            let mut dirs: Vec<PathBuf> = Vec::new();
+            if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+                dirs.push(home.join(".local/bin"));
+                dirs.push(home.join(".nix-profile/bin"));
+            }
+            dirs.push(PathBuf::from("/usr/local/bin"));
+            dirs.push(PathBuf::from("/usr/bin"));
+            dirs.push(PathBuf::from("/snap/bin"));
+            for dir in dirs {
+                let cand = dir.join(program);
+                if is_unix_executable_file(&cand) {
+                    return (cand.to_string_lossy().to_string(), args.to_vec());
                 }
             }
         }
@@ -576,8 +578,21 @@ fn resolve_editor_command(program: &str, args: &[String]) -> (String, Vec<String
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn is_linux_executable_file(path: &std::path::Path) -> bool {
+/// 在 Unix `PATH` 中定位可执行文件并返回其完整路径，确保后续 `canonicalize` 可复检软链真实目标。
+#[cfg(unix)]
+fn resolve_unix_program_in_path(program: &str) -> Option<String> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let cand = dir.join(program);
+        if is_unix_executable_file(&cand) {
+            return Some(cand.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn is_unix_executable_file(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path)
         .map(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
@@ -1200,5 +1215,32 @@ mod tests {
         assert!(out.contains("<ip>"));
         assert!(out.contains("Bearer <redacted>"));
         assert!(out.contains("<redacted-hex>"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_resolve_unix_program_in_path_resolves_symlink_target() {
+        use std::os::unix::fs::symlink;
+        let dir =
+            std::env::temp_dir().join(format!("logcat_studio_editor_path_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("my-custom-editor-link");
+        symlink("/bin/sh", &fake).unwrap();
+        let prev_path = std::env::var_os("PATH").unwrap_or_default();
+        let mut joined = dir.as_os_str().to_os_string();
+        joined.push(":");
+        joined.push(&prev_path);
+        unsafe {
+            std::env::set_var("PATH", &joined);
+        }
+        let resolved = resolve_unix_program_in_path("my-custom-editor-link");
+        unsafe {
+            std::env::set_var("PATH", &prev_path);
+        }
+        assert_eq!(resolved, Some(fake.to_string_lossy().to_string()));
+        let canon = std::fs::canonicalize(resolved.unwrap()).unwrap();
+        assert!(is_blocked_editor_shell(&canon.to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

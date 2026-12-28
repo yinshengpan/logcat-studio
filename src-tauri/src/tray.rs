@@ -164,13 +164,11 @@ pub fn load_persisted_tray_config(app: &tauri::AppHandle) -> TrayModeConfig {
     let Some(path) = tray_config_path(app) else {
         return TrayModeConfig::default();
     };
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return TrayModeConfig::default();
-    };
-    if meta.len() > MAX_WINDOW_MODE_BYTES {
-        return TrayModeConfig::default();
-    }
-    let Ok(bytes) = std::fs::read(&path) else {
+    let Ok(bytes) = crate::logcat_io::read_regular_file_bounded(
+        &path,
+        MAX_WINDOW_MODE_BYTES,
+        "Window mode config too large",
+    ) else {
         return TrayModeConfig::default();
     };
     serde_json::from_slice::<TrayModeConfig>(&bytes)

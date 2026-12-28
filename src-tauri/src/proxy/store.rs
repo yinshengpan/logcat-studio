@@ -46,7 +46,11 @@ impl CapturedFlow {
         let ws_bytes: usize = self
             .ws_frames
             .iter()
-            .map(|f| f.payload_text.as_ref().map(|s| s.len()).unwrap_or(0) + 64)
+            .map(|f| {
+                f.payload_text.as_ref().map(|s| s.len()).unwrap_or(0)
+                    + f.raw_payload.as_ref().map(|b| b.len()).unwrap_or(0)
+                    + 64
+            })
             .sum();
         self.estimated_bytes = 512 + self.req_body.len() + self.res_body.len() + ws_bytes;
     }
@@ -120,11 +124,17 @@ impl ProxyFlowStore {
         self.next_ws_id += 1;
         frame.id = ws_id;
         self.mutate_flow(flow_id, |flow| {
-            let frame_bytes = frame.payload_text.as_ref().map(|s| s.len()).unwrap_or(0) + 64;
+            let frame_bytes = frame.payload_text.as_ref().map(|s| s.len()).unwrap_or(0)
+                + frame.raw_payload.as_ref().map(|b| b.len()).unwrap_or(0)
+                + 64;
             let cur_ws_bytes: usize = flow
                 .ws_frames
                 .iter()
-                .map(|f| f.payload_text.as_ref().map(|s| s.len()).unwrap_or(0) + 64)
+                .map(|f| {
+                    f.payload_text.as_ref().map(|s| s.len()).unwrap_or(0)
+                        + f.raw_payload.as_ref().map(|b| b.len()).unwrap_or(0)
+                        + 64
+                })
                 .sum();
             if flow.ws_frames.len() < MAX_WS_FRAMES_PER_FLOW
                 && cur_ws_bytes.saturating_add(frame_bytes) <= MAX_WS_BYTES_PER_FLOW
@@ -389,12 +399,14 @@ fn truncate_utf8_preview(text: &str, max_bytes: usize) -> (String, bool) {
     (text[..end].to_string(), true)
 }
 
-/// 从 `Content-Type` 中大小写不敏感提取 `multipart/form-data` 的 `boundary` 参数。
+/// 从 `Content-Type` 中大小写不敏感提取 `multipart/form-data` 的 `boundary` 参数（按 `=` 拆分，避免非 ASCII 字节切片 panic）。
 fn extract_multipart_boundary(content_type: &str) -> Option<String> {
     for part in content_type.split(';').skip(1) {
         let trimmed = part.trim();
-        if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("boundary=") {
-            let val = trimmed[9..].trim();
+        if let Some((k, v)) = trimmed.split_once('=')
+            && k.trim().eq_ignore_ascii_case("boundary")
+        {
+            let val = v.trim();
             let unquoted = val
                 .strip_prefix('"')
                 .and_then(|s| s.strip_suffix('"'))
@@ -474,8 +486,13 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-/// 解析 `multipart/form-data` 原始字节流，最多返回 [`MAX_MULTIPART_PARTS`] 个分段。
-fn parse_multipart_form_data(body: &[u8], boundary: &str) -> Vec<ProxyMultipartPart> {
+/// 解析 `multipart/form-data` 原始字节流，最多返回 [`MAX_MULTIPART_PARTS`] 个分段；
+/// 当 `body_truncated` 为 `true` 且末尾缺少闭合 boundary 时，保留最后一段并标记 `truncated = true`。
+fn parse_multipart_form_data(
+    body: &[u8],
+    boundary: &str,
+    body_truncated: bool,
+) -> Vec<ProxyMultipartPart> {
     let delimiter = format!("--{boundary}");
     let delim_bytes = delimiter.as_bytes();
     let mut parts = Vec::new();
@@ -503,25 +520,32 @@ fn parse_multipart_form_data(body: &[u8], boundary: &str) -> Vec<ProxyMultipartP
             continue;
         };
 
-        let Some(rel_next) = find_subslice(&body[part_start..], delim_bytes) else {
-            break;
-        };
-        let next_delim_pos = part_start + rel_next;
-        let mut chunk = &body[part_start..next_delim_pos];
-        // 剥离紧邻下一个 boundary 前的 CRLF / LF
-        if let Some(stripped) = chunk.strip_suffix(b"\r\n") {
-            chunk = stripped;
-        } else if let Some(stripped) = chunk.strip_suffix(b"\n") {
-            chunk = stripped;
+        let (mut chunk, is_tail_truncated) =
+            if let Some(rel_next) = find_subslice(&body[part_start..], delim_bytes) {
+                let next_delim_pos = part_start + rel_next;
+                search_pos = next_delim_pos;
+                (&body[part_start..next_delim_pos], false)
+            } else if body_truncated {
+                (&body[part_start..], true)
+            } else {
+                break;
+            };
+        // 非截断尾分段剥离紧邻下一个 boundary 前的 CRLF / LF
+        if !is_tail_truncated {
+            if let Some(stripped) = chunk.strip_suffix(b"\r\n") {
+                chunk = stripped;
+            } else if let Some(stripped) = chunk.strip_suffix(b"\n") {
+                chunk = stripped;
+            }
         }
-
-        search_pos = next_delim_pos;
 
         // 按空行分离 Part Header 与 Body（兼容 CRLF 与 LF）
         let (header_bytes, payload) = if let Some(idx) = find_subslice(chunk, b"\r\n\r\n") {
             (&chunk[..idx], &chunk[idx + 4..])
         } else if let Some(idx) = find_subslice(chunk, b"\n\n") {
             (&chunk[..idx], &chunk[idx + 2..])
+        } else if is_tail_truncated {
+            break;
         } else {
             continue;
         };
@@ -550,7 +574,7 @@ fn parse_multipart_form_data(body: &[u8], boundary: &str) -> Vec<ProxyMultipartP
         let size = payload.len();
 
         let part = if lower_ct.starts_with("image/") && lower_ct != "image/svg+xml" {
-            let (data_uri, truncated) = if size <= MAX_MULTIPART_IMAGE_BYTES {
+            let (data_uri, truncated) = if !is_tail_truncated && size <= MAX_MULTIPART_IMAGE_BYTES {
                 let b64 = base64::engine::general_purpose::STANDARD.encode(payload);
                 (Some(format!("data:{lower_ct};base64,{b64}")), false)
             } else {
@@ -573,9 +597,12 @@ fn parse_multipart_form_data(body: &[u8], boundary: &str) -> Vec<ProxyMultipartP
             let is_json = lower_ct.contains("json")
                 || ((trimmed.starts_with('{') || trimmed.starts_with('['))
                     && serde_json::from_str::<serde_json::Value>(trimmed).is_ok());
-            let (preview, truncated) =
+            let (preview, text_truncated) =
                 truncate_utf8_preview(text, MAX_MULTIPART_TEXT_PREVIEW_BYTES);
-            let data_uri = if lower_ct == "image/svg+xml" && size <= MAX_MULTIPART_IMAGE_BYTES {
+            let data_uri = if !is_tail_truncated
+                && lower_ct == "image/svg+xml"
+                && size <= MAX_MULTIPART_IMAGE_BYTES
+            {
                 let b64 = base64::engine::general_purpose::STANDARD.encode(payload);
                 Some(format!("data:image/svg+xml;base64,{b64}"))
             } else {
@@ -589,7 +616,7 @@ fn parse_multipart_form_data(body: &[u8], boundary: &str) -> Vec<ProxyMultipartP
                 kind: if is_json { "json" } else { "text" }.to_string(),
                 text: Some(preview),
                 data_uri,
-                truncated,
+                truncated: is_tail_truncated || text_truncated,
             }
         } else {
             let hex_len = size.min(MAX_MULTIPART_HEX_BYTES);
@@ -601,11 +628,14 @@ fn parse_multipart_form_data(body: &[u8], boundary: &str) -> Vec<ProxyMultipartP
                 kind: "binary".to_string(),
                 text: Some(format_hex_dump(&payload[..hex_len])),
                 data_uri: None,
-                truncated: size > hex_len,
+                truncated: is_tail_truncated || size > hex_len,
             }
         };
 
         parts.push(part);
+        if is_tail_truncated {
+            break;
+        }
     }
 
     parts
@@ -647,7 +677,7 @@ pub fn decode_body_for_display(
     if lower_mime == "image/svg+xml"
         && let Ok(text) = std::str::from_utf8(&decoded)
     {
-        let data_uri = if !raw_truncated && decoded.len() <= MAX_DECOMPRESSED_BODY_BYTES {
+        let data_uri = if !truncated && decoded.len() <= MAX_DECOMPRESSED_BODY_BYTES {
             let b64 = base64::engine::general_purpose::STANDARD.encode(&decoded);
             Some(format!("data:image/svg+xml;base64,{b64}"))
         } else {
@@ -666,7 +696,7 @@ pub fn decode_body_for_display(
         };
     }
 
-    if lower_mime.starts_with("image/") && !raw_truncated {
+    if lower_mime.starts_with("image/") && !truncated {
         let data_uri = if decoded.len() <= MAX_DECOMPRESSED_BODY_BYTES {
             let b64 = base64::engine::general_purpose::STANDARD.encode(&decoded);
             Some(format!("data:{lower_mime};base64,{b64}"))
@@ -689,7 +719,7 @@ pub fn decode_body_for_display(
     if lower_mime == "multipart/form-data"
         && let Some(boundary) = extract_multipart_boundary(content_type)
     {
-        let parts = parse_multipart_form_data(&decoded, &boundary);
+        let parts = parse_multipart_form_data(&decoded, &boundary, truncated);
         if !parts.is_empty() {
             let raw_preview = std::str::from_utf8(&decoded)
                 .ok()
@@ -778,6 +808,34 @@ mod tests {
             Some("abc-123".to_string())
         );
         assert_eq!(extract_multipart_boundary("application/json"), None);
+        // 多字节 UTF-8 参数跨字节索引 9 不 panic
+        assert_eq!(
+            extract_multipart_boundary("multipart/form-data; 名称=值; boundary=utf8-ok"),
+            Some("utf8-ok".to_string())
+        );
+        assert_eq!(
+            extract_multipart_boundary("multipart/form-data; a\u{FFFD}\u{FFFD}\u{FFFD}"),
+            None
+        );
+    }
+
+    #[test]
+    fn test_truncated_multipart_and_decompressed_image() {
+        let raw = b"--B1\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n\x89PNG\r\npartial";
+        let decoded = decode_body_for_display(raw, "multipart/form-data; boundary=B1", None, true);
+        assert_eq!(decoded.kind, "multipart");
+        assert_eq!(decoded.multipart_parts.len(), 1);
+        assert!(decoded.multipart_parts[0].truncated);
+        assert!(decoded.multipart_parts[0].data_uri.is_none());
+
+        // 解压后超 4 MiB 截断的图片不生成损坏 data_uri
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        std::io::Write::write_all(&mut gz, &vec![0x42u8; MAX_DECOMPRESSED_BODY_BYTES + 1024])
+            .unwrap();
+        let compressed = gz.finish().unwrap();
+        let img = decode_body_for_display(&compressed, "image/png", Some("gzip"), false);
+        assert!(img.truncated);
+        assert!(img.data_uri.is_none());
     }
 
     #[test]

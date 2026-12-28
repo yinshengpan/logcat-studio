@@ -193,6 +193,11 @@ pub fn cleanup_apk_inspector_temp_dir_on_exit() {
 /// 异步关闭全部 APK 会话、并发取消在途 `jadx` 单类反编译/工作区反编译/整包导出、清空缓存并释放临时目录。
 pub async fn cleanup_apk_inspector_async(apk_state: &ApkInspectorState) {
     let _op_guard = apk_state.workspace_op_lock.lock().await;
+    // 先移除全部会话（局部变量保活临时目录），再取消并等待后台任务，杜绝并发启动新任务
+    let evicted_entries: Vec<Arc<ApkSessionEntry>> = {
+        let mut sessions = apk_state.sessions.lock().await;
+        sessions.drain().map(|(_, e)| e).collect()
+    };
     if let Some(tx) = apk_state.active_decompile_cancel.lock().await.take() {
         let _ = tx.send(true);
     }
@@ -217,10 +222,6 @@ pub async fn cleanup_apk_inspector_async(apk_state: &ApkInspectorState) {
     };
     tokio::join!(wait_ws, wait_export);
     let ws_cache = apk_state.workspace_cache.lock().await.take();
-    let evicted_entries: Vec<Arc<ApkSessionEntry>> = {
-        let mut sessions = apk_state.sessions.lock().await;
-        sessions.drain().map(|(_, e)| e).collect()
-    };
     {
         let mut cache = apk_state.decompile_cache.lock().await;
         cache.clear();
@@ -492,6 +493,8 @@ pub async fn apk_close_session(
     session_id: String,
 ) -> Result<(), String> {
     let _op_guard = apk_state.workspace_op_lock.lock().await;
+    // 先移除会话条目（局部变量保活临时目录），再取消并等待关联任务，消除并发启动孤儿任务竞态
+    let removed = apk_state.sessions.lock().await.remove(&session_id);
     if let Some(tx) = apk_state.active_decompile_cancel.lock().await.take() {
         let _ = tx.send(true);
     }
@@ -543,7 +546,6 @@ pub async fn apk_close_session(
             None
         }
     };
-    let removed = apk_state.sessions.lock().await.remove(&session_id);
     {
         let mut cache = apk_state.decompile_cache.lock().await;
         cache.retain(|k, _| k.session_id != session_id);

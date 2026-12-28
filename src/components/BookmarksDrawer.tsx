@@ -119,6 +119,8 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
     let cancelled = false;
     setLoading(true);
     const targets = bookmarkIndices.slice(0, MAX_FETCH_BOOKMARKS);
+    const bookmarkedIdSet = new Set(bookmarkedIds);
+    const seenIds = new Set<number>();
     (async () => {
       const valid: ResolvedBookmarkRow[] = [];
       for (let start = 0; start < targets.length; start += FETCH_BATCH_SIZE) {
@@ -134,7 +136,7 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
                 limit: 1,
               });
               const row = slice[0];
-              if (!row?.entry) return null;
+              if (!row?.entry || !bookmarkedIdSet.has(row.entry.id)) return null;
               return { filteredIndex: idx, entry: row.entry };
             } catch {
               return null;
@@ -143,7 +145,10 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
         );
         if (cancelled) return;
         for (const r of results) {
-          if (r !== null) valid.push(r);
+          if (r !== null && !seenIds.has(r.entry.id)) {
+            seenIds.add(r.entry.id);
+            valid.push(r);
+          }
         }
       }
       if (!cancelled) {
@@ -155,7 +160,7 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [paneId, streamKey, cacheResetKey, bookmarkIndices]);
+  }, [paneId, streamKey, cacheResetKey, bookmarkIndices, bookmarkedIds]);
 
   const rowsWithDelta = useMemo(() => {
     const firstMs = rows.length > 0 ? entryTimeMs(rows[0].entry) : 0;

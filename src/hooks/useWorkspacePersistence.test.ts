@@ -37,9 +37,14 @@ describe("sanitizePersistedPane", () => {
     expect(pane!.minEntryId).toBe(0);
     expect(pane!.findQuery).toBe("");
     expect(pane!.formatting.tagWidth).toBe(60);
-    expect(pane!.formatting.packageWidth).toBe(8);
+    expect(pane!.formatting.packageWidth).toBe(10);
     expect(pane!.formatting.timestampFormat).toBe(STANDARD_FORMATTING.timestampFormat);
     expect(pane!.formatting.softWrap).toBe(true);
+
+    const widePkgPane = sanitizePersistedPane("p-wide", {
+      formatting: { preset: "custom", packageWidth: 75 },
+    });
+    expect(widePkgPane!.formatting.packageWidth).toBe(75);
   });
 
   it("returns null for non-object payloads", () => {

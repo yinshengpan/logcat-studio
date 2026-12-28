@@ -146,9 +146,15 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
       return;
     }
     setAliasError(null);
-    if (!Object.prototype.hasOwnProperty.call(draft, clean)) {
-      setDraft((prev) => ({ ...prev, [clean]: [] }));
+    const existingKey = Object.keys(draft).find(
+      (k) => k.toLowerCase() === clean.toLowerCase()
+    );
+    if (existingKey) {
+      setSelectedAlias(existingKey);
+      setNewAliasName("");
+      return;
     }
+    setDraft((prev) => ({ ...prev, [clean]: [] }));
     setSelectedAlias(clean);
     setNewAliasName("");
   };

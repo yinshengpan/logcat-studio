@@ -541,6 +541,7 @@ async fn finalize_device_recording(
     }
 }
 
+#[cfg(test)]
 const ADB_SYNC_TIMEOUT: Duration = Duration::from_millis(400);
 const ADB_EXIT_CLEANUP_TIMEOUT: Duration = Duration::from_millis(750);
 const ADB_SYNC_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -585,7 +586,7 @@ fn run_adb_sync_timeout(adb: &std::path::Path, args: &[&str], timeout: Duration)
 }
 
 /// 同步执行无输出的 ADB 命令（使用默认 400ms 超时）。
-#[allow(dead_code)]
+#[cfg(test)]
 fn run_adb_sync(adb: &std::path::Path, args: &[&str]) -> bool {
     run_adb_sync_timeout(adb, args, ADB_SYNC_TIMEOUT)
 }
@@ -1066,8 +1067,11 @@ pub async fn finish_screen_record(
     finalize_device_recording(&adb, &serial, &mut session).await;
 
     // 在弹出本地保存对话框前校验远端 MP4 非空，提前拦截 0 字节或启动后异常中断的空录屏；
-    // 仅在 ADB 命令明确返回（非超时/通信异常）且不含 `__REC_OK__` 时才判定空文件并删除，避免高负载刷盘误删有效录屏。
-    let check_cmd = format!("test -s {} && echo __REC_OK__", session.remote_path);
+    // 仅在收到明确 `__REC_EMPTY__` 标记时才判定空文件并删除，避免 device offline / 通信异常误删有效录屏。
+    let check_cmd = format!(
+        "if test -s {}; then echo __REC_OK__; else echo __REC_EMPTY__; fi",
+        session.remote_path
+    );
     let check_res = crate::adb::run_adb_raw_timeout(
         &adb,
         &["-s", &serial, "shell", &check_cmd],
@@ -1075,15 +1079,33 @@ pub async fn finish_screen_record(
         1024,
     )
     .await;
-    let ok = match check_res {
-        Ok((_, out, _, _)) => String::from_utf8_lossy(&out).contains("__REC_OK__"),
+    let is_confirmed_empty = match check_res {
+        Ok((_, out, err, _)) => {
+            let stdout = String::from_utf8_lossy(&out);
+            if stdout.contains("__REC_OK__") {
+                false
+            } else if stdout.contains("__REC_EMPTY__") {
+                true
+            } else {
+                let stderr = String::from_utf8_lossy(&err);
+                let detail = stderr.trim();
+                let msg = if detail.is_empty() {
+                    "unexpected empty response from adb".to_string()
+                } else {
+                    detail.to_string()
+                };
+                return Err(format!(
+                    "Unable to verify recorded file on device (remote file preserved): {msg}"
+                ));
+            }
+        }
         Err(err) => {
             return Err(format!(
                 "Unable to verify recorded file on device (remote file preserved): {err}"
             ));
         }
     };
-    if !ok {
+    if is_confirmed_empty {
         let remote_path = session.remote_path.clone();
         let output_tail = read_output_tail(&session.output_tail);
         let exited_early = session.exited_early;

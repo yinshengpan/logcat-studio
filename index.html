@@ -35,7 +35,7 @@
         align-items: center;
         padding-bottom: 24px;
         pointer-events: none;
-        animation: app-splash-enter 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
+        animation: app-splash-enter 360ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
       }
       .app-splash-icon {
         display: block;
@@ -81,6 +81,7 @@
         pointer-events: none;
       }
       #app-splash.is-leaving .app-splash-content {
+        animation: none;
         transform: scale(1.04);
         transition: transform 240ms cubic-bezier(0.4, 0, 0.2, 1);
       }

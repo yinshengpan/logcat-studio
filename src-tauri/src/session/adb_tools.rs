@@ -340,13 +340,13 @@ pub(super) fn parse_package_timestamps(raw: &str) -> HashMap<String, AdbPackageT
                  first: &mut String,
                  last: &mut String| {
         if !pkg.is_empty() && (!first.is_empty() || !last.is_empty()) {
-            map.insert(
-                std::mem::take(pkg),
-                AdbPackageTimestamps {
-                    first_install_time: std::mem::take(first),
-                    last_update_time: std::mem::take(last),
-                },
-            );
+            let key = std::mem::take(pkg);
+            map.entry(key).or_insert(AdbPackageTimestamps {
+                first_install_time: std::mem::take(first),
+                last_update_time: std::mem::take(last),
+            });
+            first.clear();
+            last.clear();
         } else {
             pkg.clear();
             first.clear();
@@ -356,6 +356,16 @@ pub(super) fn parse_package_timestamps(raw: &str) -> HashMap<String, AdbPackageT
 
     for line in raw.lines() {
         let trimmed = line.trim();
+        // `Hidden system packages:` 节仅含出厂存根时间，遇到后立即结束以免覆盖已更新系统应用的真实时间
+        if trimmed == "Hidden system packages:" {
+            flush(
+                &mut map,
+                &mut current_pkg,
+                &mut first_install,
+                &mut last_update,
+            );
+            break;
+        }
         if let Some(rest) = trimmed.strip_prefix("Package [") {
             flush(
                 &mut map,
@@ -389,7 +399,7 @@ pub(super) fn parse_package_timestamps(raw: &str) -> HashMap<String, AdbPackageT
         if let Some(val) = trimmed.strip_prefix("firstInstallTime=")
             && let Some(clean) = parse_clean_timestamp(val)
         {
-            if current_user == Some(0) {
+            if current_user == Some(0) && !user0_first_set {
                 first_install = clean;
                 user0_first_set = true;
             } else if !user0_first_set && first_install.is_empty() {
@@ -765,6 +775,10 @@ pub(super) fn parse_package_info(package_name: &str, dump: &str, app_name: &str)
 
     for line in dump.lines() {
         let trimmed = line.trim();
+        // 遇到隐藏系统包节后立即停止，防止出厂存根数据覆盖活跃包信息
+        if trimmed == "Hidden system packages:" {
+            break;
+        }
         if let Some(uid) = parse_user_section_id(trimmed) {
             current_user = Some(uid);
             continue;
@@ -820,7 +834,7 @@ pub(super) fn parse_package_info(package_name: &str, dump: &str, app_name: &str)
         if let Some(v) = trimmed.strip_prefix("firstInstallTime=")
             && let Some(clean) = parse_clean_timestamp(v)
         {
-            if current_user == Some(0) {
+            if current_user == Some(0) && !user0_first_set {
                 first_install_time = clean;
                 user0_first_set = true;
             } else if !user0_first_set && first_install_time.is_empty() {
@@ -2560,5 +2574,36 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
                 source: "windows".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn test_hidden_system_packages_do_not_overwrite_timestamps_or_info() {
+        let dump = "\
+Packages:
+  Package [com.android.chrome] (abc):
+    versionName=130.0.1
+    firstInstallTime=2024-01-10 08:00:00
+    lastUpdateTime=2026-12-01 12:30:00
+    User 0: ceDataInode=1
+      firstInstallTime=2024-01-10 08:00:00
+      lastUpdateTime=2026-12-01 12:30:00
+
+Hidden system packages:
+  Package [com.android.chrome] (def):
+    versionName=80.0.0
+    firstInstallTime=1970-01-01 08:00:00
+    lastUpdateTime=1970-01-01 08:00:00
+    User 0: ceDataInode=2
+      firstInstallTime=1970-01-01 08:00:00
+";
+        let ts_map = parse_package_timestamps(dump);
+        let chrome = ts_map.get("com.android.chrome").expect("chrome timestamps");
+        assert_eq!(chrome.first_install_time, "2024-01-10 08:00:00");
+        assert_eq!(chrome.last_update_time, "2026-12-01 12:30:00");
+
+        let info = parse_package_info("com.android.chrome", dump, "Chrome");
+        assert_eq!(info.version_name, "130.0.1");
+        assert_eq!(info.first_install_time, "2024-01-10 08:00:00");
+        assert_eq!(info.last_update_time, "2026-12-01 12:30:00");
     }
 }

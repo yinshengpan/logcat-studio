@@ -36,6 +36,8 @@ const TYPE_INT_COLOR_RGB4: u8 = 0x1F;
 
 const MAX_XML_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_XML_NODES: usize = 65_536;
+const MAX_XML_CHUNKS: usize = 262_144;
+const MAX_NS_DECLS: usize = 256;
 const MAX_SINGLE_STRING_BYTES: usize = 32 * 1024;
 const MAX_PERMISSIONS: usize = 512;
 const MAX_QUERIES: usize = 512;
@@ -307,10 +309,15 @@ pub fn decode_axml_to_xml_checked(axml: &[u8]) -> Option<(String, bool)> {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
     let mut depth: usize = 0;
     let mut node_count: usize = 0;
+    let mut chunk_count: usize = 0;
     let mut offset = root_header;
 
-    while offset + 8 <= total_size && node_count < MAX_XML_NODES && out.len() < MAX_XML_OUTPUT_BYTES
+    while offset + 8 <= total_size
+        && node_count < MAX_XML_NODES
+        && chunk_count < MAX_XML_CHUNKS
+        && out.len() < MAX_XML_OUTPUT_BYTES
     {
+        chunk_count += 1;
         let chunk_type = read_u16(axml, offset)?;
         let header_size = read_u16(axml, offset + 2)? as usize;
         let chunk_size = read_u32(axml, offset + 4)? as usize;
@@ -341,15 +348,17 @@ pub fn decode_axml_to_xml_checked(axml: &[u8]) -> Option<(String, bool)> {
             RES_XML_START_NAMESPACE_TYPE => {
                 if let Some(sp) = pool.as_ref()
                     && chunk.len() >= header_size + 8
+                    && pending_ns_decls.len() < MAX_NS_DECLS
+                    && ns_uri_to_prefix.len() < MAX_NS_DECLS
                 {
                     let prefix_idx = read_u32(chunk, header_size).unwrap_or(u32::MAX);
                     let uri_idx = read_u32(chunk, header_size + 4).unwrap_or(u32::MAX);
                     if let (Some(prefix), Some(uri)) = (sp.get(prefix_idx), sp.get(uri_idx)) {
-                        ns_uri_to_prefix
-                            .entry(uri.clone())
-                            .or_default()
-                            .push(prefix.clone());
-                        pending_ns_decls.push((prefix, uri));
+                        let stack = ns_uri_to_prefix.entry(uri.clone()).or_default();
+                        if stack.len() < MAX_NS_DECLS {
+                            stack.push(prefix.clone());
+                            pending_ns_decls.push((prefix, uri));
+                        }
                     }
                 }
             }
@@ -403,6 +412,9 @@ pub fn decode_axml_to_xml_checked(axml: &[u8]) -> Option<(String, bool)> {
 
                 if !pending_ns_decls.is_empty() {
                     for (prefix, uri) in pending_ns_decls.drain(..) {
+                        if out.len() >= MAX_XML_OUTPUT_BYTES {
+                            break;
+                        }
                         if prefix.is_empty() {
                             out.push_str(&format!(" xmlns=\"{}\"", escape_xml(&uri)));
                         } else {

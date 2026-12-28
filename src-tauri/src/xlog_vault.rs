@@ -653,20 +653,20 @@ fn read_vault_at(path: &Path, mode: VaultKeyMode) -> Result<(StoredVault, bool),
             .map_err(|_| "ERR_CODE:XLOG_VAULT_DECRYPT_FAILED".to_string())?,
     );
 
-    let header: serde_json::Value =
+    #[derive(Deserialize)]
+    struct VaultHeaderProbe {
+        version: u64,
+        profiles: Option<serde::de::IgnoredAny>,
+    }
+    let probe: VaultHeaderProbe =
         serde_json::from_str(&raw).map_err(|_| "ERR_CODE:XLOG_VAULT_DECRYPT_FAILED".to_string())?;
-    let version = header
-        .get("version")
-        .and_then(|v| v.as_u64())
-        .ok_or_else(|| "ERR_CODE:XLOG_VAULT_DECRYPT_FAILED".to_string())?;
+    let version = probe.version;
 
-    if version == 1 && header.get("profiles").is_some_and(|p| p.is_array()) {
-        drop(header);
+    if version == 1 && probe.profiles.is_some() {
         let legacy: StoredVault = serde_json::from_str(&raw)
             .map_err(|_| "ERR_CODE:XLOG_VAULT_DECRYPT_FAILED".to_string())?;
         return Ok((legacy, true));
     }
-    drop(header);
 
     if version != 2 {
         return Err("ERR_CODE:XLOG_VAULT_DECRYPT_FAILED".to_string());

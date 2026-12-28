@@ -436,7 +436,7 @@
   var state = {
     lang: document.documentElement.lang === "zh-CN" ? "zh" : "en",
     theme: document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light",
-    target: { os: "macos", slot: "macosArm64", labelKey: "hero.downloadDefault", archCertain: true },
+    target: { os: "macos", slot: null, labelKey: "hero.downloadDefault", archCertain: false },
     manifest: {
       repo: REPO,
       version: "1.0.0",
@@ -646,7 +646,6 @@
     var releaseUrl = isSafeHttpsUrl(m.releaseUrl) ? m.releaseUrl : FALLBACK_RELEASE_URL;
     var releasesUrl = isSafeHttpsUrl(m.releasesUrl) ? m.releasesUrl : FALLBACK_RELEASES_URL;
     var tag = m.tagName || "v" + (m.version || "1.0.0");
-    var hasAssets = Boolean(m.hasReleaseAssets);
 
     var versionEl = document.getElementById("release-version-label");
     if (versionEl) versionEl.textContent = tag;
@@ -690,6 +689,37 @@
     ];
     var installerAsset = m.assets && m.assets.windowsInstaller ? m.assets.windowsInstaller : null;
 
+    var slotOsMap = {
+      macosArm64: "macos",
+      macosX64: "macos",
+      windowsInstaller: "windows",
+      windowsMsi: "windows",
+      windowsPortable: "windows",
+      linuxAppImage: "linux",
+      linuxDeb: "linux",
+      linuxRpm: "linux",
+      linuxPortable: "linux",
+    };
+    var osHasAssets = { macos: false, windows: false, linux: false };
+    if (m.assets) {
+      for (var k = 0; k < slots.length; k += 1) {
+        var sk = slots[k];
+        var sa = m.assets[sk];
+        if (sa && isSafeHttpsUrl(sa.url)) {
+          osHasAssets[slotOsMap[sk]] = true;
+        }
+      }
+    }
+    var installerBadgeEl = document.querySelector('[data-asset-badge="windowsInstaller"]');
+    if (installerBadgeEl) {
+      var isMsiInstaller = Boolean(
+        installerAsset &&
+          typeof installerAsset.url === "string" &&
+          /\.msi(?:[?#]|$)/i.test(installerAsset.url)
+      );
+      installerBadgeEl.textContent = isMsiInstaller ? "x64 · .msi" : "x64 · .exe";
+    }
+
     for (var i = 0; i < slots.length; i += 1) {
       var slot = slots[i];
       var asset = m.assets && m.assets[slot] ? m.assets[slot] : null;
@@ -710,7 +740,7 @@
         if (ctaEl) ctaEl.textContent = t("download.directBtn");
         if (sizeEl) sizeEl.textContent = formatBytes(asset.size);
       } else {
-        if (rowEl) rowEl.hidden = hasAssets;
+        if (rowEl) rowEl.hidden = Boolean(osHasAssets[slotOsMap[slot]]);
         if (linkEl) linkEl.setAttribute("href", releaseUrl);
         if (ctaEl) ctaEl.textContent = t("download.fallbackBtn");
         if (sizeEl) sizeEl.textContent = "";
@@ -1785,6 +1815,10 @@
         .then(function (hints) {
           var p = String(hints.platform || "").toLowerCase();
           var arch = String(hints.architecture || "").toLowerCase();
+          if (!p) {
+            fallbackDetect();
+            return;
+          }
           if (p.indexOf("win") >= 0) {
             finish("windows", "windowsInstaller", "hero.downloadWindows", true);
           } else if (p.indexOf("linux") >= 0) {

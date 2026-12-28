@@ -1,5 +1,5 @@
 /**
- * @file ESLint 扁平配置文件（覆盖 `src/` TypeScript/React 与 `scripts/` Node 脚本）
+ * @file ESLint 扁平配置文件（覆盖 `src/` TypeScript/React、`scripts/` Node 脚本与 `website/` 官网脚本）
  * 仅启用核心 Hook 依赖与规则校验（`rules-of-hooks` / `exhaustive-deps`），
  * 确保不误报现有 ref/effect 不变量，同时强制清理无用的 `eslint-disable` 指令。
  */
@@ -57,7 +57,7 @@ export default [
       },
     },
     rules: {
-      "no-unused-vars": [
+      "@typescript-eslint/no-unused-vars": [
         "error",
         {
           argsIgnorePattern: "^_",

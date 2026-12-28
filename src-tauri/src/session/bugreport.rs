@@ -595,23 +595,34 @@ pub async fn adb_cancel_bugreport(
     Ok(())
 }
 
-/// 应用退出时有界取消并清理所有正在进行的 Bugreport 子进程及临时 `.zip` 文件。
+/// 应用退出时并发有界取消并清理所有正在进行的 Bugreport 子进程及临时 `.zip` 文件。
 pub async fn cleanup_bugreport_jobs_async(state: &AppState) {
     let drained: Vec<BugreportJobHandle> = {
         let mut jobs = state.device_tools.bugreport_jobs.lock().await;
         jobs.drain().map(|(_, v)| v).collect()
     };
-    for mut job in drained {
-        let _ = job.cancel_tx.send(true);
-        if tokio::time::timeout(Duration::from_millis(500), &mut job.handle)
-            .await
-            .is_err()
-        {
-            job.handle.abort();
-            let _ = tokio::time::timeout(Duration::from_millis(50), &mut job.handle).await;
-        }
-        remove_temp_bugreport_files(&job.temp_path).await;
+    if drained.is_empty() {
+        return;
     }
+    // 先向全部任务广播取消信号，再在共享截止时间内并发等待收尾，避免多设备串行超时
+    for job in &drained {
+        let _ = job.cancel_tx.send(true);
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    let mut waiters = tokio::task::JoinSet::new();
+    for mut job in drained {
+        waiters.spawn(async move {
+            if tokio::time::timeout_at(deadline, &mut job.handle)
+                .await
+                .is_err()
+            {
+                job.handle.abort();
+                let _ = tokio::time::timeout(Duration::from_millis(50), &mut job.handle).await;
+            }
+            remove_temp_bugreport_files(&job.temp_path).await;
+        });
+    }
+    while waiters.join_next().await.is_some() {}
 }
 
 #[cfg(test)]

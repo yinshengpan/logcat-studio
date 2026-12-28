@@ -433,6 +433,7 @@ pub(super) fn spawn_logcat_reader(
             let mut skipping_dups = !first_connect && last_seen_epoch.is_some();
             let mut skipped_any_dup = false;
             let mut allow_clock_rollback_exit = false;
+            let mut first_dup_at: Option<std::time::Instant> = None;
             let mut last_dup_at: Option<std::time::Instant> = None;
             if first_connect {
                 // 在推送首批日志前先拉取一次初始进程表；仅在成功拿到非空映射或流真正连上后才置为 false，
@@ -469,11 +470,14 @@ pub(super) fn spawn_logcat_reader(
                         }
                     }
                     _ = flush_tick.tick() => {
-                        // 仅在回放突发期结束（已跳过历史条目且空闲 >= 400ms 未追上基准时间）后才允许大时钟回拨退出去重
+                        // 仅在回放突发期结束（空闲 >= 400ms 或持续去重超过 3s 防持续日志流饿死）后才允许大时钟回拨退出去重
                         if skipping_dups
                             && skipped_any_dup
                             && !allow_clock_rollback_exit
-                            && last_dup_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(400))
+                            && (last_dup_at
+                                .is_some_and(|t| t.elapsed() >= Duration::from_millis(400))
+                                || first_dup_at
+                                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(3)))
                         {
                             allow_clock_rollback_exit = true;
                         }
@@ -488,6 +492,7 @@ pub(super) fn spawn_logcat_reader(
                                 pending_batch.push(idle_entry);
                             } else {
                                 skipped_any_dup = true;
+                                first_dup_at.get_or_insert_with(std::time::Instant::now);
                                 last_dup_at = Some(std::time::Instant::now());
                             }
                         }
@@ -587,6 +592,7 @@ pub(super) fn spawn_logcat_reader(
                                         allow_clock_rollback_exit,
                                     ) {
                                         skipped_any_dup = true;
+                                        first_dup_at.get_or_insert_with(std::time::Instant::now);
                                         last_dup_at = Some(std::time::Instant::now());
                                         continue;
                                     }

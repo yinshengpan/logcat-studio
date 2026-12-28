@@ -13,6 +13,8 @@ const MAX_SVG_DATA_URI_BYTES = 2 * 1024 * 1024;
 /** 连续合法 `%XX` 序列匹配（用于安全分段解码，避免单个非法 `%` 导致整段解码失败） */
 const PERCENT_RUN_RE = /(?:%[0-9A-Fa-f]{2})+/g;
 const FORM_KEY_RE = /^[^=\s&?#]{1,200}$/;
+// 无 MIME 启发式分支排除 `+` 与 `/`（防止单行 Base64 末尾带 `=`/`==` 被误判为表单并篡改 `+`）
+const FORM_HEURISTIC_KEY_RE = /^[A-Za-z0-9_.\-[\]%]{1,200}$/;
 const JSONP_RE = /^(?:\/\*[\s\S]*?\*\/\s*)?([A-Za-z_$][\w$.]*)\s*\(\s*([\s\S]*?)\s*\)\s*;?\s*$/;
 
 const HTML_VOID_ELEMENTS = new Set([
@@ -167,12 +169,17 @@ export function deepUnescapeJson(
       let changed = false;
       const next: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(record)) {
-        if (visited >= maxNodes) {
-          next[k] = v;
-          continue;
+        const w = visited >= maxNodes ? v : walk(v, depth + 1);
+        if (k === "__proto__") {
+          Object.defineProperty(next, k, {
+            value: w,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        } else {
+          next[k] = w;
         }
-        const w = walk(v, depth + 1);
-        next[k] = w;
         if (w !== v) changed = true;
       }
       return changed ? next : node;
@@ -216,7 +223,9 @@ export function isFormUrlEncodedCandidate(
     const eqIdx = seg.indexOf("=");
     if (eqIdx <= 0) return false;
     const key = seg.slice(0, eqIdx);
-    if (!FORM_KEY_RE.test(key)) return false;
+    const val = seg.slice(eqIdx + 1);
+    if (!FORM_KEY_RE.test(key) || !FORM_HEURISTIC_KEY_RE.test(key)) return false;
+    if (segments.length === 1 && (val.length === 0 || /^=+$/.test(val))) return false;
     eqCount += 1;
   }
   return eqCount >= 1;
@@ -273,7 +282,7 @@ export function isSvgCandidate(text: string, mime?: string | null): boolean {
   const lowerMime = (mime ?? "").toLowerCase();
   if (lowerMime === "image/svg+xml") return text.trim().length > 0;
   const trimmed = text.trimStart();
-  return /^<(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*svg[\s>]/i.test(trimmed) ||
+  return /^(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(trimmed) ||
     /^<\?xml[\s\S]{0,200}<svg[\s>]/i.test(trimmed) ||
     /^<svg[\s>]/i.test(trimmed);
 }
@@ -304,7 +313,7 @@ export function formatXmlHtml(raw: string): string {
   if (!raw || raw.length > MAX_XML_FORMAT_CHARS) return raw;
   const tokens: string[] = [];
   const tokenRe =
-    /(<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<!DOCTYPE[\s\S]*?>|<\/?[^>]+>|[^<]+)/gi;
+    /(<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<!DOCTYPE[\s\S]*?>|<\/?[A-Za-z][\w:.-]*(?:\s+(?:[^>"']|"[^"]*"|'[^']*')*)?\/?>|(?:[^<]+|<(?!!--|!\[CDATA\[|\?|!DOCTYPE|\/?[A-Za-z]))+)/gi;
   let match: RegExpExecArray | null;
   while ((match = tokenRe.exec(raw)) !== null) {
     tokens.push(match[0]);
@@ -379,7 +388,7 @@ export function formatXmlHtml(raw: string): string {
 export function tokenizeXmlHtml(text: string): XmlToken[] {
   const tokens: XmlToken[] = [];
   const markupRe =
-    /(<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<!DOCTYPE[\s\S]*?>|<\/?[A-Za-z][\w:.-]*[\s\S]*?\/?>)/gi;
+    /(<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<!DOCTYPE[\s\S]*?>|<\/?[A-Za-z][\w:.-]*(?:\s+(?:[^>"']|"[^"]*"|'[^']*')*)?\/?>)/gi;
   let m: RegExpExecArray | null;
   while ((m = markupRe.exec(text)) !== null) {
     const raw = m[0];

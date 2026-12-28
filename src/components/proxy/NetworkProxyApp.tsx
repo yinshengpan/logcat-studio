@@ -225,6 +225,7 @@ export const NetworkProxyApp: React.FC = () => {
   ctxMenuOpenRef.current = ctxMenu !== null;
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const debugConfigSeqRef = useRef(0);
+  const committedDebugConfigSeqRef = useRef(0);
   const throttleDebounceRef = useRef<number | null>(null);
   /** 最近一次已被后端确认的调试配置，供 IPC 失败时回滚乐观更新 */
   const committedDebugConfigRef = useRef<ProxyDebugConfig>(debugConfig);
@@ -823,7 +824,10 @@ export const NetworkProxyApp: React.FC = () => {
       setDebugConfig(next);
       try {
         const snap = await proxyUpdateDebugConfig(next);
-        committedDebugConfigRef.current = next;
+        if (seq >= committedDebugConfigSeqRef.current) {
+          committedDebugConfigSeqRef.current = seq;
+          committedDebugConfigRef.current = next;
+        }
         if (debugConfigSeqRef.current === seq) {
           syncStatusSnapshot(snap);
         }

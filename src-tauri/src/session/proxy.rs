@@ -14,7 +14,7 @@ use crate::models::{
 };
 use crate::proxy::android;
 use crate::proxy::ca::{ProxyCaAuthority, ensure_or_load_ca, get_shared_upstream_tls_config};
-use crate::proxy::har::export_flows_to_har;
+use crate::proxy::har::write_flows_to_har_bounded;
 use crate::proxy::rules::BreakpointHub;
 use crate::proxy::server::{
     ProxyServerHandle, ProxySharedCtx, create_shared_ctx, detect_primary_lan_ip,
@@ -434,21 +434,23 @@ pub async fn proxy_export_har(
         .await
         .snapshot_for_export(flow_ids.as_deref());
     let count = snapshot.len();
+    let blocked_dirs = proxy_state.blocked_dirs.clone();
 
     tokio::task::spawn_blocking(move || {
-        let har_json = export_flows_to_har(&snapshot);
-        let bytes = serde_json::to_vec_pretty(&har_json)
-            .map_err(|e| format!("Failed to serialize HAR: {e}"))?;
-        if bytes.len() > MAX_HAR_EXPORT_BYTES {
-            return Err("HAR export exceeds 256 MiB limit".to_string());
-        }
+        super::io::validate_user_file_path_not_in_blocked_dirs(&out_path, &blocked_dirs)?;
         let fname = out_path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("export.har");
         let seq = HAR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = out_path.with_file_name(format!("{fname}.{}.{seq}.tmp", std::process::id()));
-        std::fs::write(&tmp, &bytes).map_err(|e| format!("Failed to write HAR file: {e}"))?;
+        let file =
+            std::fs::File::create(&tmp).map_err(|e| format!("Failed to create HAR file: {e}"))?;
+        let writer = std::io::BufWriter::new(file);
+        if let Err(err) = write_flows_to_har_bounded(&snapshot, writer, MAX_HAR_EXPORT_BYTES) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
         std::fs::rename(&tmp, &out_path).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             format!("Failed to finalize HAR file: {e}")
@@ -488,8 +490,10 @@ pub async fn proxy_export_flow_body(
         .await
         .clone_flow(flow_id)
         .ok_or_else(|| format!("Flow #{flow_id} no longer exists in buffer"))?;
+    let blocked_dirs = proxy_state.blocked_dirs.clone();
 
     tokio::task::spawn_blocking(move || {
+        super::io::validate_user_file_path_not_in_blocked_dirs(&out_path, &blocked_dirs)?;
         let bytes: Vec<u8> = match side_key.as_str() {
             "request" => {
                 if decoded {
@@ -514,11 +518,15 @@ pub async fn proxy_export_flow_body(
                     .iter()
                     .find(|f| f.id == target_id)
                     .ok_or_else(|| format!("WebSocket frame #{target_id} not found"))?;
-                frame
-                    .payload_text
-                    .as_deref()
-                    .map(|s| s.as_bytes().to_vec())
-                    .unwrap_or_default()
+                if frame.opcode == "binary" {
+                    frame.raw_payload.clone().unwrap_or_default()
+                } else {
+                    frame
+                        .payload_text
+                        .as_deref()
+                        .map(|s| s.as_bytes().to_vec())
+                        .unwrap_or_default()
+                }
             }
             _ => unreachable!(),
         };

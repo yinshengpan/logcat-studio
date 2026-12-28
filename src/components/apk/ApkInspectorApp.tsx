@@ -162,6 +162,12 @@ export const ApkInspectorApp: React.FC = () => {
     methods: 0,
   });
   const [packageName, setPackageName] = useState("");
+  const fgSeqRef = useRef(0);
+  const serialRef = useRef(serial);
+  serialRef.current = serial;
+  useEffect(() => {
+    fgSeqRef.current += 1;
+  }, [serial]);
   const [installedPackages, setInstalledPackages] = useState<string[]>([]);
   const [diagInput, setDiagInput] = useState("");
   const [diagResult, setDiagResult] = useState<SymbolDiagnostic | null>(null);
@@ -1086,13 +1092,26 @@ export const ApkInspectorApp: React.FC = () => {
 
   const handleForegroundPackage = useCallback(async () => {
     if (!serial) return;
+    const seq = ++fgSeqRef.current;
+    const capturedSerial = serial;
     try {
-      const pkg = await getForegroundPackage(serial);
-      if (mountedRef.current && pkg) {
+      const pkg = await getForegroundPackage(capturedSerial);
+      if (
+        mountedRef.current &&
+        pkg &&
+        fgSeqRef.current === seq &&
+        serialRef.current === capturedSerial
+      ) {
         setPackageName(pkg);
       }
     } catch (e) {
-      if (mountedRef.current) showToast(formatBackendError(e, t));
+      if (
+        mountedRef.current &&
+        fgSeqRef.current === seq &&
+        serialRef.current === capturedSerial
+      ) {
+        showToast(formatBackendError(e, t));
+      }
     }
   }, [serial, showToast, t]);
 
@@ -1503,7 +1522,10 @@ export const ApkInspectorApp: React.FC = () => {
                 value={packageName}
                 candidates={packageCandidates}
                 placeholder={t.apkPkgPlaceholder}
-                onChange={setPackageName}
+                onChange={(val) => {
+                  fgSeqRef.current += 1;
+                  setPackageName(val);
+                }}
                 onSubmit={(pkg) => {
                   if (serial && pkg.trim()) {
                     void handlePullFromDevice(serial, pkg, diagInput || null);

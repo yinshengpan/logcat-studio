@@ -232,12 +232,16 @@ export function useToolWindowEnv({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
+      const alreadyPrevented = e.defaultPrevented;
       if (isBrowserDefaultShortcut(e, import.meta.env.PROD)) {
         e.preventDefault();
         // 仅对裸 F5 提前返回，允许绑定在 Mod+R / F3 等组合上的自定义关闭快捷键继续命中
         if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === "F5") {
           return;
         }
+      }
+      if (alreadyPrevented) {
+        return;
       }
       const closeBinding = prefsRef.current.keymap.closePaneOrTab;
       if (

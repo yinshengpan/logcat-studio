@@ -7,23 +7,59 @@ import { AutocompleteSuggestions, PackageAliases } from "../types";
 import { I18nMessages } from "../i18n";
 
 /**
+ * 按后端 `read_quoted(..., preserve_regex_escapes=true)` 规则转义引号：
+ * 仅当目标引号前方连续反斜杠数量为偶数时补 1 个 `\`，避免将 `\"` 误双写为 `\\"` 导致提前闭合字符串。
+ */
+function escapeForRegexQuote(value: string, quote: '"' | "'"): string {
+  let out = "";
+  let backslashes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (ch === "\\") {
+      backslashes += 1;
+      out += ch;
+      continue;
+    }
+    if (ch === quote && backslashes % 2 === 0) {
+      out += `\\${ch}`;
+    } else {
+      out += ch;
+    }
+    backslashes = 0;
+  }
+  return out;
+}
+
+/** 统计字符串末尾连续反斜杠数量（奇数个会导致闭合引号被转义）。 */
+function hasTrailingOddBackslashes(value: string): boolean {
+  let count = 0;
+  for (let i = value.length - 1; i >= 0 && value[i] === "\\"; i -= 1) {
+    count += 1;
+  }
+  return count % 2 === 1;
+}
+
+/**
  * 对查询值做安全引号转义。
  * - 普通模式（`preserveEscapes = false`）：若包含空白、括号、逻辑运算符、引号或反斜杠，则转义 `\` / `"` 并包裹双引号；
  * - 正则模式（`preserveEscapes = true`）：与后端 `read_quoted(..., preserve_regex_escapes=true)` 对齐，
- *   保留 `\d`、`\.`、`\s`、`\\` 等正则转义不被双写；无空白/分隔符/引号时直接返回裸值。
+ *   保留 `\d`、`\.`、`\s`、`\\` 等正则转义不被双写；无空白/分隔符/引号且无末尾悬空反斜杠时直接返回裸值。
  */
 export function quoteQueryValue(value: string, preserveEscapes = false): string {
   if (preserveEscapes) {
-    if (!/[\s()&|"']/.test(value)) {
+    if (!/[\s()&|"']/.test(value) && !hasTrailingOddBackslashes(value)) {
       return value;
     }
-    if (value.includes('"') && !value.includes("'")) {
-      return `'${value}'`;
+    if (!hasTrailingOddBackslashes(value)) {
+      if (value.includes('"') && !value.includes("'")) {
+        return `'${value}'`;
+      }
+      if (value.includes("'") && !value.includes('"')) {
+        return `"${value}"`;
+      }
     }
-    if (value.includes("'") && !value.includes('"')) {
-      return `"${value}"`;
-    }
-    return `"${value.replace(/"/g, '\\"')}"`;
+    const safeVal = hasTrailingOddBackslashes(value) ? `${value}\\` : value;
+    return `"${escapeForRegexQuote(safeVal, '"')}"`;
   }
   if (!/[\s()&|"'\\]/.test(value)) {
     return value;

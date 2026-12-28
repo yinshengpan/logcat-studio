@@ -231,13 +231,13 @@ fn build_ws_frame(
         _ => "binary",
     };
 
-    let (payload_text, is_json) = match opcode {
+    let (payload_text, is_json, raw_payload) = match opcode {
         0x0 | 0x1 => {
             let text = String::from_utf8_lossy(payload).into_owned();
             let trimmed = text.trim_start();
             let looks_json = (trimmed.starts_with('{') || trimmed.starts_with('['))
                 && serde_json::from_str::<serde_json::Value>(trimmed).is_ok();
-            (Some(text), looks_json)
+            (Some(text), looks_json, None)
         }
         0x8 => {
             if payload.len() >= 2 {
@@ -246,16 +246,21 @@ fn build_ws_frame(
                 (
                     Some(format!("code={code} {reason}").trim().to_string()),
                     false,
+                    None,
                 )
             } else {
-                (None, false)
+                (None, false, None)
             }
         }
         0x9 | 0xA => {
             if payload.is_empty() {
-                (None, false)
+                (None, false, None)
             } else {
-                (Some(String::from_utf8_lossy(payload).into_owned()), false)
+                (
+                    Some(String::from_utf8_lossy(payload).into_owned()),
+                    false,
+                    None,
+                )
             }
         }
         _ => {
@@ -270,7 +275,7 @@ fn build_ws_frame(
             if payload.len() > hex_len {
                 hex.push_str(" …");
             }
-            (Some(hex), false)
+            (Some(hex), false, Some(payload.to_vec()))
         }
     };
 
@@ -283,5 +288,6 @@ fn build_ws_frame(
         payload_text,
         is_json,
         truncated,
+        raw_payload,
     }
 }

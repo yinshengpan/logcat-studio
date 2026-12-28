@@ -4,6 +4,7 @@
  * 集中管理草稿隔离编辑、未保存状态提示、应用不关闭（Apply）与快捷键保存逻辑。
  */
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { IS_MAC } from "../../utils/platform";
 import {
   Filter,
   Keyboard,
@@ -286,7 +287,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
         onCloseRef.current();
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (mod && e.key === "Enter") {
         e.preventDefault();
         e.stopPropagation();
         saveAndCloseRef.current();
