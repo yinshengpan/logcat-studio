@@ -238,51 +238,64 @@ pub async fn proxy_start(
         }
     }
 
+    // 绑定监听前先校验并解析目标设备 ADB 路径，防止失败提前返回泄露监听任务
+    let target_serial = options
+        .serial
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with("offline://"))
+        .map(str::to_string);
+    let adb_bin_opt = if target_serial.is_some() {
+        Some(
+            adb.get_adb_path()
+                .await
+                .ok_or_else(|| "ADB not found".to_string())?,
+        )
+    } else {
+        None
+    };
+
     let server = start_proxy_server(options.port, &bind_mode, Arc::clone(&ctx)).await?;
     let actual_port = server.port;
 
     // 自动接入目标设备
     let mut attached_serial = None;
-    if let Some(raw_serial) = options.serial.as_deref() {
-        let serial = raw_serial.trim();
-        if !serial.is_empty() && !serial.starts_with("offline://") {
-            let adb_bin = adb
-                .get_adb_path()
-                .await
-                .ok_or_else(|| "ADB not found".to_string())?;
-            let lan_ip = if bind_mode == "lan" {
-                detect_primary_lan_ip()
-            } else {
-                None
-            };
-            if let Err(err) =
-                android::enable_device_proxy(&adb_bin, serial, actual_port, lan_ip.as_deref()).await
-            {
-                let _ = server.shutdown_tx.send(true);
-                let mut jh = server.join_handle;
-                let _ = tokio::time::timeout(Duration::from_millis(300), &mut jh).await;
-                jh.abort();
-                return Err(err);
-            }
-            attached_serial = Some(serial.to_string());
+    if let (Some(serial), Some(adb_bin)) = (target_serial.as_deref(), adb_bin_opt.as_deref()) {
+        let lan_ip = if bind_mode == "lan" {
+            detect_primary_lan_ip()
+        } else {
+            None
+        };
+        if let Err(err) =
+            android::enable_device_proxy(adb_bin, serial, actual_port, lan_ip.as_deref()).await
+        {
+            let _ = server.shutdown_tx.send(true);
+            let mut jh = server.join_handle;
+            let _ = tokio::time::timeout(Duration::from_millis(300), &mut jh).await;
+            jh.abort();
+            return Err(err);
         }
+        attached_serial = Some(serial.to_string());
     }
 
     // 启动 120ms 节流前端推送任务
     let notify = Arc::clone(&proxy_state.notify);
     let store = Arc::clone(&proxy_state.store);
+    let breakpoints = Arc::clone(&proxy_state.breakpoints);
     let app_c = app.clone();
     let emitter_handle = tauri::async_runtime::spawn(async move {
         loop {
             notify.notified().await;
             tokio::time::sleep(Duration::from_millis(PROXY_EVENT_THROTTLE_MS)).await;
             let (flow_count, total_bytes, latest_id) = store.lock().await.stats();
+            let pending_breakpoints = breakpoints.count().await;
             let _ = app_c.emit(
                 "proxy-flow-updated",
                 ProxyFlowUpdateEvent {
                     flow_count,
                     total_bytes,
                     latest_id,
+                    pending_breakpoints,
                 },
             );
         }
@@ -380,12 +393,14 @@ pub async fn proxy_clear_flows(
     proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
 ) -> Result<(), String> {
     proxy_state.store.lock().await.clear();
+    let pending_breakpoints = proxy_state.breakpoints.count().await;
     let _ = app.emit(
         "proxy-flow-updated",
         ProxyFlowUpdateEvent {
             flow_count: 0,
             total_bytes: 0,
             latest_id: 0,
+            pending_breakpoints,
         },
     );
     Ok(())
@@ -617,12 +632,14 @@ pub async fn proxy_replay_request(
     let flow_id = execute_replay_request(ctx, request).await?;
     if !is_running {
         let (flow_count, total_bytes, latest_id) = proxy_state.store.lock().await.stats();
+        let pending_breakpoints = proxy_state.breakpoints.count().await;
         let _ = app.emit(
             "proxy-flow-updated",
             ProxyFlowUpdateEvent {
                 flow_count,
                 total_bytes,
                 latest_id,
+                pending_breakpoints,
             },
         );
     }

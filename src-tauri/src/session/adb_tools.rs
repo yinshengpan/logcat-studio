@@ -610,10 +610,11 @@ pub(super) fn normalize_host_proxy_target(
     }
 }
 
-/// 以无弹窗、可超时、丢弃 stderr 的方式执行宿主机代理探测命令。
+/// 以无弹窗、可超时、丢弃 stderr 的方式执行宿主机代理探测命令（Linux 便携模式下先还原宿主 `XDG_*`）。
 async fn run_host_cmd_capture(program: &str, args: &[&str]) -> Option<String> {
     let mut cmd = tokio::process::Command::new(program);
     configure_background_command(&mut cmd);
+    crate::restore_host_xdg_env(&mut cmd);
     cmd.args(args)
         .kill_on_drop(true)
         .stdin(Stdio::null())

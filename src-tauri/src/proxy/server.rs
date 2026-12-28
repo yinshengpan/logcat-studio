@@ -41,6 +41,7 @@ use tokio_rustls::{LazyConfigAcceptor, TlsConnector};
 
 const MAX_CONCURRENT_CONNS: usize = 256;
 const MAX_CONNECT_TIMEOUT_SECS: u64 = 15;
+const MAX_UPSTREAM_RESPONSE_TIMEOUT_SECS: u64 = 60;
 const MAX_PROXY_REQ_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_BP_RES_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REPLAY_RES_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -245,8 +246,8 @@ pub async fn start_proxy_server(
     let join_handle = tokio::spawn(async move {
         loop {
             tokio::select! {
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
+                res = shutdown_rx.changed() => {
+                    if res.is_err() || *shutdown_rx.borrow() {
                         break;
                     }
                 }
@@ -514,6 +515,13 @@ async fn handle_proxy_request(
     tls_port_override: Option<u16>,
 ) -> Response<ProxyBody> {
     if req.method() == Method::CONNECT {
+        // 禁止在已解密的 MITM TLS 隧道内嵌套 CONNECT，防止单连接耗尽 tunnel_sem
+        if tls_host_override.is_some() {
+            return Response::builder()
+                .status(StatusCode::METHOD_NOT_ALLOWED)
+                .body(full_body("Nested CONNECT inside TLS tunnel is not allowed"))
+                .unwrap_or_else(|_| Response::new(full_body("Method not allowed")));
+        }
         return handle_connect_tunnel(req, ctx).await;
     }
 
@@ -699,9 +707,11 @@ async fn handle_proxy_request(
                         method_str = parsed_m.as_str().to_string();
                         method = parsed_m;
                     }
+                    let mut host_changed = false;
                     if let Some(new_u) = res.url.as_deref()
                         && let Ok((s, h, p, pq)) = parse_http_url(new_u)
                     {
+                        host_changed = h != eff_host || p != eff_port || s != eff_scheme;
                         eff_scheme = s;
                         eff_host = h;
                         eff_port = p;
@@ -715,9 +725,17 @@ async fn handle_proxy_request(
                     if let Some(new_headers) = res.headers {
                         req_headers_raw = build_header_map(&new_headers, body_edited);
                         req_headers_list = extract_headers(&req_headers_raw);
-                    } else if body_edited {
-                        req_headers_raw.remove("content-encoding");
-                        req_headers_raw.remove("content-length");
+                    } else if body_edited || host_changed {
+                        if body_edited {
+                            req_headers_raw.remove("content-encoding");
+                            req_headers_raw.remove("content-length");
+                        }
+                        if host_changed {
+                            let host_hdr_val = format_host_header(&eff_host, &eff_scheme, eff_port);
+                            if let Ok(hv) = HeaderValue::from_str(&host_hdr_val) {
+                                req_headers_raw.insert("host", hv);
+                            }
+                        }
                         req_headers_list = extract_headers(&req_headers_raw);
                     }
                     let snap_body =
@@ -812,13 +830,7 @@ async fn handle_proxy_request(
                     eff_host = new_host;
                     eff_port = new_port;
                     eff_path = new_pq;
-                    let host_hdr_val = if (eff_scheme == "http" && eff_port == 80)
-                        || (eff_scheme == "https" && eff_port == 443)
-                    {
-                        eff_host.clone()
-                    } else {
-                        format!("{eff_host}:{eff_port}")
-                    };
+                    let host_hdr_val = format_host_header(&eff_host, &eff_scheme, eff_port);
                     if let Ok(hv) = HeaderValue::from_str(&host_hdr_val) {
                         req_headers_raw.insert("host", hv);
                     }
@@ -870,17 +882,27 @@ async fn handle_proxy_request(
                     .unwrap_or_else(|_| Response::new(full_body("Bad gateway")));
             }
         };
-        let tls_stream = match connector.connect(server_name, tcp).await {
-            Ok(s) => s,
-            Err(e) => {
-                let err = format!("Upstream TLS failed ({eff_host}): {e}");
-                record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
-                return Response::builder()
-                    .status(StatusCode::BAD_GATEWAY)
-                    .body(full_body(err))
-                    .unwrap_or_else(|_| Response::new(full_body("Bad gateway")));
-            }
-        };
+        let tls_timeout = std::time::Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS);
+        let tls_stream =
+            match tokio::time::timeout(tls_timeout, connector.connect(server_name, tcp)).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
+                    let err = format!("Upstream TLS failed ({eff_host}): {e}");
+                    record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+                    return Response::builder()
+                        .status(StatusCode::BAD_GATEWAY)
+                        .body(full_body(err))
+                        .unwrap_or_else(|_| Response::new(full_body("Bad gateway")));
+                }
+                Err(_) => {
+                    let err = format!("Upstream TLS timeout ({eff_host})");
+                    record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+                    return Response::builder()
+                        .status(StatusCode::GATEWAY_TIMEOUT)
+                        .body(full_body(err))
+                        .unwrap_or_else(|_| Response::new(full_body("Gateway timeout")));
+                }
+            };
         send_http1_upstream(
             tls_stream,
             method,
@@ -937,18 +959,30 @@ async fn handle_proxy_request(
     // 4. 响应阶段断点拦截（非 SSE 响应受 16 MiB 上限缓冲后交给用户检查/修改）
     if !is_sse && find_matching_breakpoint_rule(&url, &method_str, "response", &debug_cfg).is_some()
     {
-        let mut raw_bytes =
-            match collect_body_limited(resp.into_body(), MAX_BP_RES_BODY_BYTES).await {
-                Ok(b) => b.to_vec(),
-                Err(e) => {
-                    let err = format!("Failed to buffer response for breakpoint: {e}");
-                    record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
-                    return Response::builder()
-                        .status(StatusCode::BAD_GATEWAY)
-                        .body(full_body(err))
-                        .unwrap_or_else(|_| Response::new(full_body("Bad gateway")));
-                }
-            };
+        let mut raw_bytes = match tokio::time::timeout(
+            std::time::Duration::from_secs(MAX_UPSTREAM_RESPONSE_TIMEOUT_SECS),
+            collect_body_limited(resp.into_body(), MAX_BP_RES_BODY_BYTES),
+        )
+        .await
+        {
+            Ok(Ok(b)) => b.to_vec(),
+            Ok(Err(e)) => {
+                let err = format!("Failed to buffer response for breakpoint: {e}");
+                record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+                return Response::builder()
+                    .status(StatusCode::BAD_GATEWAY)
+                    .body(full_body(err))
+                    .unwrap_or_else(|_| Response::new(full_body("Bad gateway")));
+            }
+            Err(_) => {
+                let err = "Timed out buffering response for breakpoint".to_string();
+                record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+                return Response::builder()
+                    .status(StatusCode::GATEWAY_TIMEOUT)
+                    .body(full_body(err))
+                    .unwrap_or_else(|_| Response::new(full_body("Gateway timeout")));
+            }
+        };
         let mut out_status = status.as_u16();
         let mut out_headers = res_headers_list.clone();
         let mut rewritten = false;
@@ -1190,12 +1224,18 @@ async fn send_http1_upstream<IO>(
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
-        .preserve_header_case(true)
-        .title_case_headers(false)
-        .handshake(TokioIo::new(io))
-        .await
-        .map_err(|e| format!("Upstream handshake failed: {e}"))?;
+    let deadline = tokio::time::Instant::now()
+        + std::time::Duration::from_secs(MAX_UPSTREAM_RESPONSE_TIMEOUT_SECS);
+    let (mut sender, conn) = tokio::time::timeout_at(
+        deadline,
+        hyper::client::conn::http1::Builder::new()
+            .preserve_header_case(true)
+            .title_case_headers(false)
+            .handshake(TokioIo::new(io)),
+    )
+    .await
+    .map_err(|_| "Upstream handshake timeout".to_string())?
+    .map_err(|e| format!("Upstream handshake failed: {e}"))?;
 
     tokio::spawn(async move {
         let _ = conn.await;
@@ -1225,11 +1265,7 @@ where
         req_builder = req_builder.header(k, v);
     }
     if !has_host {
-        let h_val = if port == 80 || port == 443 {
-            host.to_string()
-        } else {
-            format!("{host}:{port}")
-        };
+        let h_val = format_host_header(host, if port == 443 { "https" } else { "http" }, port);
         if let Ok(hv) = HeaderValue::from_str(&h_val) {
             req_builder = req_builder.header("host", hv);
         }
@@ -1243,9 +1279,9 @@ where
         .body(full_body(body_bytes))
         .map_err(|e| format!("Build upstream request failed: {e}"))?;
 
-    sender
-        .send_request(req)
+    tokio::time::timeout_at(deadline, sender.send_request(req))
         .await
+        .map_err(|_| "Upstream response timeout".to_string())?
         .map_err(|e| format!("Upstream send failed: {e}"))
 }
 
@@ -1544,7 +1580,8 @@ async fn handle_websocket_upgrade(
         ));
     }
     if !has_host {
-        raw_req.push_str(&format!("Host: {host}:{port}\r\n"));
+        let h_val = format_host_header(host, http_scheme, port);
+        raw_req.push_str(&format!("Host: {h_val}\r\n"));
     }
     raw_req.push_str("\r\n");
 
@@ -1563,15 +1600,24 @@ async fn handle_websocket_upgrade(
                     .unwrap_or_else(|_| Response::new(full_body("Invalid TLS host")));
             }
         };
-        let up_tls = match connector.connect(sn, tcp).await {
-            Ok(s) => s,
-            Err(e) => {
+        let tls_timeout = std::time::Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS);
+        let up_tls = match tokio::time::timeout(tls_timeout, connector.connect(sn, tcp)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
                 let err = format!("Upstream WSS TLS failed: {e}");
                 record_flow_error(&ctx, flow_id, started, err.clone(), false).await;
                 return Response::builder()
                     .status(StatusCode::BAD_GATEWAY)
                     .body(full_body(err))
                     .unwrap_or_else(|_| Response::new(full_body("WSS error")));
+            }
+            Err(_) => {
+                let err = "Upstream WSS TLS timeout".to_string();
+                record_flow_error(&ctx, flow_id, started, err.clone(), false).await;
+                return Response::builder()
+                    .status(StatusCode::GATEWAY_TIMEOUT)
+                    .body(full_body(err))
+                    .unwrap_or_else(|_| Response::new(full_body("WSS timeout")));
             }
         };
         finish_ws_handshake_and_relay(up_tls, raw_req, upgrade, ctx, flow_id, started).await
@@ -1835,6 +1881,25 @@ where
     }
 }
 
+/// 拼装规范化 `Host` 请求头值（IPv6 自动加方括号，默认端口省略端口号）。
+fn format_host_header(host: &str, scheme: &str, port: u16) -> String {
+    let clean = host.trim().trim_matches(|c| c == '[' || c == ']');
+    let host_disp = if clean.contains(':') {
+        format!("[{clean}]")
+    } else {
+        clean.to_string()
+    };
+    let default_p = match scheme {
+        "https" | "wss" => 443,
+        _ => 80,
+    };
+    if port == default_p {
+        host_disp
+    } else {
+        format!("{host_disp}:{port}")
+    }
+}
+
 /// 拼装规范化完整 URL（默认端口省略端口号，IPv6 自动加方括号）。
 fn format_full_url(scheme: &str, host: &str, port: u16, path_and_query: &str) -> String {
     let default_p = match scheme {
@@ -1934,8 +1999,12 @@ async fn await_breakpoint(
     hit: ProxyBreakpointHit,
 ) -> Option<ProxyBreakpointResolution> {
     let (registered, rx) = ctx.breakpoints.register(hit).await;
-    // 守卫在任意退出路径（含 future 被取消）同步清理断点条目
-    let _bp_guard = BreakpointGuard::new(Arc::clone(&ctx.breakpoints), registered.id.clone());
+    // 守卫在任意退出路径（含 future 被取消）同步清理断点条目并通知前端
+    let _bp_guard = BreakpointGuard::new(
+        Arc::clone(&ctx.breakpoints),
+        registered.id.clone(),
+        Some(Arc::clone(&ctx.notify)),
+    );
     {
         let mut store = ctx.store.lock().await;
         store.mutate_flow(flow_id, |f| {
@@ -2026,10 +2095,16 @@ pub async fn execute_replay_request(
                 return Err(err);
             }
         };
-        let tls_stream = match connector.connect(sn, tcp).await {
-            Ok(s) => s,
-            Err(e) => {
+        let tls_timeout = std::time::Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS);
+        let tls_stream = match tokio::time::timeout(tls_timeout, connector.connect(sn, tcp)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
                 let err = format!("Upstream TLS failed ({host}): {e}");
+                record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+                return Err(err);
+            }
+            Err(_) => {
+                let err = format!("Upstream TLS timeout ({host})");
                 record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
                 return Err(err);
             }
@@ -2069,10 +2144,20 @@ pub async fn execute_replay_request(
     let res_headers_list = extract_headers(resp.headers());
     let ct_raw = header_value(&res_headers_list, "content-type").unwrap_or("");
     let content_type = short_mime(ct_raw);
-    let raw_bytes = match collect_body_limited(resp.into_body(), MAX_REPLAY_RES_BODY_BYTES).await {
-        Ok(b) => b,
-        Err(e) => {
+    let raw_bytes = match tokio::time::timeout(
+        std::time::Duration::from_secs(MAX_UPSTREAM_RESPONSE_TIMEOUT_SECS),
+        collect_body_limited(resp.into_body(), MAX_REPLAY_RES_BODY_BYTES),
+    )
+    .await
+    {
+        Ok(Ok(b)) => b,
+        Ok(Err(e)) => {
             let err = format!("Failed to read replay response body: {e}");
+            record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
+            return Err(err);
+        }
+        Err(_) => {
+            let err = "Replay response body timed out".to_string();
             record_flow_error(&ctx, flow_id, started_instant, err.clone(), false).await;
             return Err(err);
         }

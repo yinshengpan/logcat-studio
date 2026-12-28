@@ -18,6 +18,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
   ShieldCheck,
   ShieldPlus,
   Smartphone,
@@ -255,14 +256,17 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
   const wasOpenRef = useRef(false);
   const serialRef = useRef(serial);
   serialRef.current = serial;
-  const caOpSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
+  const installSeqRef = useRef(0);
   const appCheckSeqRef = useRef(0);
+  const lastAppliedInitialPkgRef = useRef("");
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      caOpSeqRef.current += 1;
+      refreshSeqRef.current += 1;
+      installSeqRef.current += 1;
       appCheckSeqRef.current += 1;
     };
   }, []);
@@ -281,14 +285,16 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
   }, [initialTab, open, sslPolicy]);
 
   useEffect(() => {
-    if (open && initialPackage) {
-      setPkgInput((prev) => prev || initialPackage);
+    if (open && initialPackage && initialPackage !== lastAppliedInitialPkgRef.current) {
+      lastAppliedInitialPkgRef.current = initialPackage;
+      setPkgInput(initialPackage);
     }
   }, [initialPackage, open]);
 
   // 切换设备时递增序列号并清空旧应用信任探测结果
   useEffect(() => {
-    caOpSeqRef.current += 1;
+    refreshSeqRef.current += 1;
+    installSeqRef.current += 1;
     appCheckSeqRef.current += 1;
     setAppTrust(null);
     setCheckingCa(false);
@@ -298,50 +304,52 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
 
   if (!open) return null;
 
+  const caBusy = checkingCa || installingMode !== null || resettingCa;
+
   const handleRefreshCa = async () => {
-    if (!serial) return;
+    if (!serial || caBusy) return;
     const activeSerial = serial;
-    const seq = caOpSeqRef.current + 1;
-    caOpSeqRef.current = seq;
+    const seq = refreshSeqRef.current + 1;
+    refreshSeqRef.current = seq;
     setCheckingCa(true);
     try {
       const res = await proxyCheckDeviceCa(activeSerial);
-      if (mountedRef.current && serialRef.current === activeSerial && caOpSeqRef.current === seq) {
+      if (mountedRef.current && serialRef.current === activeSerial && refreshSeqRef.current === seq) {
         onDeviceCaChange(res);
       }
     } catch (e) {
-      if (mountedRef.current && serialRef.current === activeSerial && caOpSeqRef.current === seq) {
+      if (mountedRef.current && serialRef.current === activeSerial && refreshSeqRef.current === seq) {
         onToast(formatBackendError(e, t));
       }
     } finally {
-      if (mountedRef.current && serialRef.current === activeSerial && caOpSeqRef.current === seq) {
+      if (mountedRef.current && serialRef.current === activeSerial && refreshSeqRef.current === seq) {
         setCheckingCa(false);
       }
     }
   };
 
   const handleInstallCa = async (mode: "user" | "system") => {
-    if (!serial) return;
+    if (!serial || caBusy) return;
     const activeSerial = serial;
-    const seq = caOpSeqRef.current + 1;
-    caOpSeqRef.current = seq;
+    const seq = installSeqRef.current + 1;
+    installSeqRef.current = seq;
     setInstallingMode(mode);
     try {
       const msg = await proxyInstallDeviceCa(activeSerial, mode);
-      if (!mountedRef.current || serialRef.current !== activeSerial || caOpSeqRef.current !== seq) {
+      if (!mountedRef.current || serialRef.current !== activeSerial || installSeqRef.current !== seq) {
         return;
       }
       onToast(msg);
       const res = await proxyCheckDeviceCa(activeSerial);
-      if (mountedRef.current && serialRef.current === activeSerial && caOpSeqRef.current === seq) {
+      if (mountedRef.current && serialRef.current === activeSerial && installSeqRef.current === seq) {
         onDeviceCaChange(res);
       }
     } catch (e) {
-      if (mountedRef.current && serialRef.current === activeSerial && caOpSeqRef.current === seq) {
+      if (mountedRef.current && serialRef.current === activeSerial && installSeqRef.current === seq) {
         onToast(formatBackendError(e, t));
       }
     } finally {
-      if (mountedRef.current && serialRef.current === activeSerial && caOpSeqRef.current === seq) {
+      if (mountedRef.current && serialRef.current === activeSerial && installSeqRef.current === seq) {
         setInstallingMode(null);
       }
     }
@@ -363,7 +371,10 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
   };
 
   const handleResetCa = async () => {
-    caOpSeqRef.current += 1;
+    refreshSeqRef.current += 1;
+    installSeqRef.current += 1;
+    setCheckingCa(false);
+    setInstallingMode(null);
     setResettingCa(true);
     try {
       const next = await proxyResetCa();
@@ -437,6 +448,8 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
         ? (idx + 1) % MODAL_TABS.length
         : (idx - 1 + MODAL_TABS.length) % MODAL_TABS.length;
     setActiveTab(MODAL_TABS[nextIdx]);
+    const tabButtons = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    tabButtons[nextIdx]?.focus();
   };
 
   const browserUrl = "http://logcat.proxy/ca.crt";
@@ -453,7 +466,7 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
     deviceCa && deviceCa.sdkInt >= 24 && !deviceCa.canInstallSystem
   );
   const appTrustTone =
-    appTrust?.status === "release_restricted"
+    appTrust?.status === "release_restricted" || appTrust?.status === "debuggable_no_nsc"
       ? "is-warn"
       : appTrust?.status === "debuggable_has_nsc" || appTrust?.status === "release_legacy_target"
         ? "is-ok"
@@ -538,7 +551,7 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                       type="button"
                       className="ij-btn"
                       style={{ height: 22, fontSize: 11 }}
-                      disabled={checkingCa}
+                      disabled={caBusy}
                       onClick={() => void handleRefreshCa()}
                     >
                       <RefreshCw
@@ -569,10 +582,10 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                           : "is-warn"
                     }`}
                   >
-                    {deviceCa.systemInstalled ||
-                    deviceCa.userInstalled ||
-                    deviceCa.userCheckRestricted ? (
+                    {deviceCa.systemInstalled || deviceCa.userInstalled ? (
                       <CheckCircle2 size={14} strokeWidth={1.5} aria-hidden="true" />
+                    ) : deviceCa.userCheckRestricted ? (
+                      <ShieldAlert size={14} strokeWidth={1.5} aria-hidden="true" />
                     ) : (
                       <AlertTriangle size={14} strokeWidth={1.5} aria-hidden="true" />
                     )}
@@ -608,7 +621,7 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                   <button
                     type="button"
                     className={`ij-btn ${canSystemCa ? "primary" : ""}`}
-                    disabled={!serial || installingMode !== null || !canSystemCa}
+                    disabled={!serial || caBusy || !canSystemCa}
                     onClick={() => void handleInstallCa("system")}
                   >
                     {installingMode === "system" ? (
@@ -621,7 +634,7 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                   <button
                     type="button"
                     className={`ij-btn ${!canSystemCa ? "primary" : ""}`}
-                    disabled={!serial || installingMode !== null}
+                    disabled={!serial || caBusy}
                     onClick={() => void handleInstallCa("user")}
                   >
                     {installingMode === "user" ? (
@@ -643,7 +656,7 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                   <button
                     type="button"
                     className="ij-btn"
-                    disabled={resettingCa}
+                    disabled={caBusy}
                     onClick={() => void handleResetCa()}
                   >
                     <RotateCcw
@@ -816,10 +829,14 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
                 </div>
                 {appTrust && (
                   <div className={`proxy-ca-status-box ${appTrustTone}`}>
-                    {appTrust.status === "release_restricted" ? (
+                    {appTrust.status === "debuggable_has_nsc" ||
+                    appTrust.status === "release_legacy_target" ? (
+                      <CheckCircle2 size={14} strokeWidth={1.5} aria-hidden="true" />
+                    ) : appTrust.status === "release_restricted" ||
+                      appTrust.status === "debuggable_no_nsc" ? (
                       <AlertTriangle size={14} strokeWidth={1.5} aria-hidden="true" />
                     ) : (
-                      <CheckCircle2 size={14} strokeWidth={1.5} aria-hidden="true" />
+                      <Info size={14} strokeWidth={1.5} aria-hidden="true" />
                     )}
                     <div className="proxy-ca-status-text">
                       <div className="mono">

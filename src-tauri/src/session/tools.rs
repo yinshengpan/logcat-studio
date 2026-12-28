@@ -658,6 +658,15 @@ pub async fn open_in_external_editor(
                 "Refusing to launch shell interpreter as editor: {launch_prog}"
             ));
         }
+        // 无条件规范化可执行路径并复检解释器黑名单，封堵软链改名绕过
+        let canon_prog_opt = std::fs::canonicalize(&launch_prog).ok();
+        if let Some(ref canon_prog) = canon_prog_opt
+            && is_blocked_editor_shell(&canon_prog.to_string_lossy())
+        {
+            return Err(format!(
+                "Refusing to launch shell interpreter as editor: {launch_prog}"
+            ));
+        }
         // 拒绝直接执行工程根目录内的脚本或可执行文件，防止恶意工程配置借编辑器模板越权执行
         if let Some(root_str) = root_for_task
             .as_deref()
@@ -665,7 +674,7 @@ pub async fn open_in_external_editor(
             .filter(|s| !s.is_empty())
             && let Ok(canon_root) = std::fs::canonicalize(root_str)
         {
-            if let Ok(canon_prog) = std::fs::canonicalize(&launch_prog)
+            if let Some(ref canon_prog) = canon_prog_opt
                 && canon_prog.starts_with(&canon_root)
             {
                 return Err(format!(

@@ -95,6 +95,7 @@ pub async fn set_adb_path(
                     cache.display_slots.clear();
                     cache.last_scanned_id = 0;
                     cache.stats = None;
+                    cache.pending_full_invalidate = true;
                 }
             }
         }
@@ -256,6 +257,7 @@ pub async fn restart_device_stream(
                 cache.display_slots.clear();
                 cache.last_scanned_id = 0;
                 cache.stats = None;
+                cache.pending_full_invalidate = true;
             }
         }
     }
@@ -283,6 +285,7 @@ pub(super) async fn reset_caches_after_clear(
         cache.stats = None;
         // 将增量扫描游标对齐到清屏水位前一条，避免下次增量过滤重复扫描旧日志。
         cache.last_scanned_id = next_id.saturating_sub(1);
+        cache.pending_full_invalidate = true;
     };
 
     if reset_all_stream_panes {

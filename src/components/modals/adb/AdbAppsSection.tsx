@@ -348,12 +348,13 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
     const targetPkg = selectedPkg;
     const activePreferZh = preferZh;
     const labelEpoch = labelEpochRef.current;
+    selectedPkgRef.current = targetPkg;
     const cacheKey = `${activeSerial}:${activePreferZh ? "zh" : "en"}:${targetPkg}`;
-    const isStale = () =>
-      cancelled ||
-      !mountedRef.current ||
-      serialRef.current !== activeSerial ||
-      labelEpochRef.current !== labelEpoch;
+    const isEpochValid = () =>
+      mountedRef.current &&
+      serialRef.current === activeSerial &&
+      labelEpochRef.current === labelEpoch;
+    const isStale = () => cancelled || !isEpochValid();
 
     const cachedInfo = pkgInfoCacheRef.current.get(cacheKey);
     if (cachedInfo) {
@@ -400,8 +401,10 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
       inFlightLabelsRef.current.add(cacheKey);
       adbGetAppLabels(activeSerial, [targetPkg], activePreferZh)
         .then((map) => {
-          if (isStale()) return;
+          // 缓存有效性仅依赖设备/语言世代号，避免 StrictMode 或快速 A→B→A 清理打断在途去重结果回填
+          if (!isEpochValid()) return;
           const updates = commitResolvedLabels(activeSerial, activePreferZh, [targetPkg], map);
+          if (selectedPkgRef.current !== targetPkg) return;
           const resolved = updates[targetPkg];
           if (resolved) {
             setSelectedAppName(resolved);
@@ -410,7 +413,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
           }
         })
         .catch(() => {
-          if (!isStale()) {
+          if (isEpochValid() && selectedPkgRef.current === targetPkg) {
             setSelectedAppName((prev) => prev ?? null);
           }
         })
@@ -418,7 +421,7 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
           if (labelEpochRef.current === labelEpoch) {
             inFlightLabelsRef.current.delete(cacheKey);
           }
-          if (!isStale()) {
+          if (isEpochValid() && selectedPkgRef.current === targetPkg) {
             setIsLoadingLabel(false);
           }
         });

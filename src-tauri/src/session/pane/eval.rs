@@ -623,7 +623,9 @@ fn update_display_slots(
     // 若增量路径修改了位于末尾 100 行随路窗口之前的折叠组标题计数（展开态或收起态），前端无法靠 tail_entries 自动覆盖，须全量失效
     let mutated_header_before_tail = mutated_fold_header_idx
         .is_some_and(|hdr_idx| hdr_idx < cache.display_slots.len().saturating_sub(100));
-    let front_evicted = if prep.age_full_invalidate
+    let forced_full_invalidate = std::mem::take(&mut cache.pending_full_invalidate);
+    let front_evicted = if forced_full_invalidate
+        || prep.age_full_invalidate
         || fallback_full_slots
         || prep.exited_snapshot
         || entered_snapshot_changed

@@ -696,8 +696,13 @@ pub async fn apk_open_in_jadx_gui(
     let mut child = async_cmd
         .spawn()
         .map_err(|e| format!("Failed to launch jadx-gui: {e}"))?;
+    // 持有临时目录引用直至外部 jadx-gui 进程退出，防止关会话提前删除设备拉取的 APK
+    let temp_dir_keep = session._temp_dir.clone();
     tokio::spawn(async move {
         let _ = child.wait().await;
+        if let Some(td) = temp_dir_keep {
+            let _ = tokio::task::spawn_blocking(move || drop(td)).await;
+        }
     });
     Ok(())
 }

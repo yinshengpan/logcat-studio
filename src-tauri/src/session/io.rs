@@ -369,6 +369,7 @@ async fn detach_offline_pane_caches(state: &AppState, serial: &str) {
             cache.display_slots.clear();
             cache.stats = None;
             cache.last_scanned_id = 0;
+            cache.pending_full_invalidate = true;
         }
     }
 }

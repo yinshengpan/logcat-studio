@@ -1096,7 +1096,8 @@ fn test_breakpoint_guard_drop_removes_pending_entry() {
             .await;
         assert_eq!(hub.count().await, 1);
         {
-            let _guard = super::rules::BreakpointGuard::new(Arc::clone(&hub), hit.id);
+            let notify = Arc::new(Notify::new());
+            let _guard = super::rules::BreakpointGuard::new(Arc::clone(&hub), hit.id, Some(notify));
             assert_eq!(hub.count().await, 1);
         }
         assert_eq!(hub.count().await, 0);
@@ -1207,4 +1208,128 @@ fn test_ws_frame_tap_dense_small_frames_and_partial_chunks() {
     assert_eq!(frames.len(), 64);
     assert_eq!(frames[0].payload_text.as_deref(), Some("m0"));
     assert_eq!(frames[63].payload_text.as_deref(), Some("m63"));
+}
+
+#[tokio::test]
+async fn test_start_proxy_server_exits_when_shutdown_tx_dropped() {
+    let dir = make_temp_dir("drop-tx");
+    let ca = Arc::new(ensure_or_load_ca(&dir, true).unwrap());
+    let ctx = create_shared_ctx(
+        ca,
+        vec![],
+        super::ca::build_upstream_tls_config().unwrap(),
+        Arc::new(Mutex::new(ProxyFlowStore::new())),
+        Arc::new(Notify::new()),
+        ProxySslPolicy::default(),
+        ProxyUpstreamConfig::default(),
+        ProxyDebugConfig::default(),
+        Arc::new(BreakpointHub::new()),
+        None,
+    );
+    let handle = start_proxy_server(0, "usb", ctx).await.unwrap();
+    drop(handle.shutdown_tx);
+    // 提前丢弃 shutdown_tx（如 proxy_start 异常返回）必须立即退出 accept 循环而非死循环
+    tokio::time::timeout(std::time::Duration::from_secs(2), handle.join_handle)
+        .await
+        .expect("accept loop hung after shutdown_tx drop")
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_ensure_or_load_ca_regenerates_on_mismatched_keypair() {
+    let dir1 = make_temp_dir("ca-mismatch-1");
+    let dir2 = make_temp_dir("ca-mismatch-2");
+    let ca1 = ensure_or_load_ca(&dir1, true).unwrap();
+    let ca2 = ensure_or_load_ca(&dir2, true).unwrap();
+    // 用 ca2 的私钥覆盖 ca1 的私钥，模拟崩溃造成的公私钥错配
+    std::fs::copy(
+        dir2.join("logcat-studio-ca.key"),
+        dir1.join("logcat-studio-ca.key"),
+    )
+    .unwrap();
+    let reloaded = ensure_or_load_ca(&dir1, false).unwrap();
+    assert_ne!(reloaded.fingerprint, ca1.fingerprint);
+    assert_ne!(reloaded.fingerprint, ca2.fingerprint);
+    let _ = std::fs::remove_dir_all(&dir1);
+    let _ = std::fs::remove_dir_all(&dir2);
+}
+
+#[tokio::test]
+async fn test_mitm_rejects_nested_connect_with_405() {
+    let dir = make_temp_dir("nested-connect");
+    let ca = Arc::new(ensure_or_load_ca(&dir, true).unwrap());
+    let ctx = create_shared_ctx(
+        Arc::clone(&ca),
+        vec![],
+        super::ca::build_upstream_tls_config().unwrap(),
+        Arc::new(Mutex::new(ProxyFlowStore::new())),
+        Arc::new(Notify::new()),
+        ProxySslPolicy::default(),
+        ProxyUpstreamConfig::default(),
+        ProxyDebugConfig::default(),
+        Arc::new(BreakpointHub::new()),
+        None,
+    );
+    let handle = start_proxy_server(0, "usb", ctx).await.unwrap();
+    let mut tcp = TcpStream::connect(("127.0.0.1", handle.port))
+        .await
+        .unwrap();
+    tcp.write_all(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = [0u8; 128];
+    let n = tcp.read(&mut buf).await.unwrap();
+    let connect_resp = String::from_utf8_lossy(&buf[..n]);
+    assert!(
+        connect_resp.starts_with("HTTP/1.1 200"),
+        "got: {connect_resp}"
+    );
+
+    let mut root_store = rustls::RootCertStore::empty();
+    root_store
+        .add(CertificateDer::from(ca.cert_der.clone()))
+        .unwrap();
+    let client_cfg = Arc::new(
+        rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(root_store)
+        .with_no_client_auth(),
+    );
+    let mut tls = TlsConnector::from(client_cfg)
+        .connect(
+            ServerName::try_from("example.com".to_string()).unwrap(),
+            tcp,
+        )
+        .await
+        .unwrap();
+    tls.write_all(b"CONNECT inner.example:443 HTTP/1.1\r\nHost: inner.example:443\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut resp = Vec::new();
+    tls.read_to_end(&mut resp).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&resp).contains("405 Method Not Allowed"),
+        "expected 405, got: {}",
+        String::from_utf8_lossy(&resp)
+    );
+
+    let _ = handle.shutdown_tx.send(true);
+    let _ = handle.join_handle.await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_ws_frame_tap_large_burst_of_tiny_frames() {
+    let mut tap = WsFrameTap::new("send");
+    let mut stream = Vec::new();
+    for _ in 0..5000 {
+        stream.extend_from_slice(&encode_ws_frame(0x1, b"x", Some([1, 2, 3, 4])));
+    }
+    let mut count = 0usize;
+    tap.feed(&stream, |_| count += 1);
+    assert_eq!(count, 5000);
 }

@@ -572,6 +572,10 @@ fn build_immutable_sqlite_uri_handles_platform_and_reserved_chars() {
         "file://server/share/app.db?immutable=1"
     );
     assert_eq!(
+        build_immutable_sqlite_uri(Path::new(r"\\?\unc\server\share\app.db")).unwrap(),
+        "file://server/share/app.db?immutable=1"
+    );
+    assert_eq!(
         build_immutable_sqlite_uri(Path::new(r"\\server\share\app.db")).unwrap(),
         "file://server/share/app.db?immutable=1"
     );

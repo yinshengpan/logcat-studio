@@ -265,21 +265,29 @@ pub fn ensure_or_load_ca(
                     params.serial_number = Some(rcgen::SerialNumber::from_slice(&serial));
                 }
                 if let Ok(ca_cert) = params.self_signed(&ca_key) {
+                    let key_pub = ca_key.public_key_der();
                     let final_der = disk_der.unwrap_or_else(|| ca_cert.der().to_vec());
-                    let subject_hash_old = compute_android_subject_hash_old(&final_der)
-                        .unwrap_or_else(|| "00000000".to_string());
-                    let fingerprint = format_md5_fingerprint(&final_der);
-                    return Ok(ProxyCaAuthority {
-                        cert_path,
-                        cert_pem,
-                        cert_der: final_der,
-                        subject_hash_old,
-                        fingerprint,
-                        ca_cert,
-                        ca_key,
-                        leaf_cache: Mutex::new((HashMap::new(), VecDeque::new())),
-                        provider,
-                    });
+                    // 校验磁盘证书内嵌 SPKI 与加载私钥的公钥字节一致，防止崩溃中断导致公私钥错配静默失效
+                    let pair_matches = !key_pub.is_empty()
+                        && final_der
+                            .windows(key_pub.len())
+                            .any(|w| w == key_pub.as_slice());
+                    if pair_matches {
+                        let subject_hash_old = compute_android_subject_hash_old(&final_der)
+                            .unwrap_or_else(|| "00000000".to_string());
+                        let fingerprint = format_md5_fingerprint(&final_der);
+                        return Ok(ProxyCaAuthority {
+                            cert_path,
+                            cert_pem,
+                            cert_der: final_der,
+                            subject_hash_old,
+                            fingerprint,
+                            ca_cert,
+                            ca_key,
+                            leaf_cache: Mutex::new((HashMap::new(), VecDeque::new())),
+                            provider,
+                        });
+                    }
                 }
             }
         }

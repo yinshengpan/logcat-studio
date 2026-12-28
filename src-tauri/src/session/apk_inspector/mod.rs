@@ -192,6 +192,7 @@ pub fn cleanup_apk_inspector_temp_dir_on_exit() {
 
 /// 异步关闭全部 APK 会话、并发取消在途 `jadx` 单类反编译/工作区反编译/整包导出、清空缓存并释放临时目录。
 pub async fn cleanup_apk_inspector_async(apk_state: &ApkInspectorState) {
+    let _op_guard = apk_state.workspace_op_lock.lock().await;
     if let Some(tx) = apk_state.active_decompile_cancel.lock().await.take() {
         let _ = tx.send(true);
     }
@@ -490,6 +491,7 @@ pub async fn apk_close_session(
     apk_state: tauri::State<'_, Arc<ApkInspectorState>>,
     session_id: String,
 ) -> Result<(), String> {
+    let _op_guard = apk_state.workspace_op_lock.lock().await;
     if let Some(tx) = apk_state.active_decompile_cancel.lock().await.take() {
         let _ = tx.send(true);
     }

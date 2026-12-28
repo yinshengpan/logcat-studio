@@ -198,6 +198,8 @@ export const NetworkProxyApp: React.FC = () => {
   const listDirtyRef = useRef(false);
   const detailInFlightIdRef = useRef<number | null>(null);
   const detailDirtyRef = useRef(false);
+  const pendingBpCountRef = useRef(0);
+  pendingBpCountRef.current = pendingBreakpoints.length;
   const selectedFlowIdRef = useRef<number | null>(null);
   selectedFlowIdRef.current = selectedFlowId;
   const detailRef = useRef<ProxyFlowDetail | null>(null);
@@ -497,6 +499,9 @@ export const NetworkProxyApp: React.FC = () => {
   // 选中行变化时加载完整详情
   useEffect(() => {
     if (selectedFlowId === null) {
+      detailSeqRef.current += 1;
+      detailInFlightIdRef.current = null;
+      detailDirtyRef.current = false;
       setDetail(null);
       setDetailError(null);
       setDetailLoading(false);
@@ -513,21 +518,39 @@ export const NetworkProxyApp: React.FC = () => {
       if (disposed) return;
       setTotalCount(ev.flowCount);
       setTotalBytes(ev.totalBytes);
+      if (typeof ev.pendingBreakpoints === "number") {
+        if (ev.pendingBreakpoints === 0 && pendingBpCountRef.current > 0) {
+          setPendingBreakpoints([]);
+          setShowBpModal(false);
+        } else if (ev.pendingBreakpoints !== pendingBpCountRef.current) {
+          proxyListBreakpoints()
+            .then((hits) => {
+              if (!disposed) {
+                setPendingBreakpoints(hits);
+                if (hits.length === 0) setShowBpModal(false);
+              }
+            })
+            .catch(() => {});
+        }
+      }
       void refreshFlowList();
       const selId = selectedFlowIdRef.current;
       const curDetail = detailRef.current;
-      if (
-        selId !== null &&
-        curDetail &&
-        curDetail.summary.id === selId &&
-        (curDetail.summary.state === "active" ||
-          curDetail.summary.state === "pending" ||
-          curDetail.summary.state === "paused" ||
-          curDetail.summary.scheme === "ws" ||
-          curDetail.summary.scheme === "wss" ||
-          curDetail.summary.isSse)
-      ) {
-        void fetchFlowDetail(selId, true);
+      if (selId !== null) {
+        if (detailInFlightIdRef.current === selId) {
+          detailDirtyRef.current = true;
+        } else if (
+          curDetail &&
+          curDetail.summary.id === selId &&
+          (curDetail.summary.state === "active" ||
+            curDetail.summary.state === "pending" ||
+            curDetail.summary.state === "paused" ||
+            curDetail.summary.scheme === "ws" ||
+            curDetail.summary.scheme === "wss" ||
+            curDetail.summary.isSse)
+        ) {
+          void fetchFlowDetail(selId, true);
+        }
       }
     })
       .then((fn) => {
@@ -546,6 +569,7 @@ export const NetworkProxyApp: React.FC = () => {
     getScrollElement: () => listScrollRef.current,
     estimateSize: () => 28,
     overscan: 16,
+    scrollPaddingStart: 24,
   });
 
   const scrollToBottom = useCallback(() => {
@@ -925,6 +949,11 @@ export const NetworkProxyApp: React.FC = () => {
   };
 
   const handleClearFlows = async () => {
+    listSeqRef.current += 1;
+    listDirtyRef.current = false;
+    detailSeqRef.current += 1;
+    detailInFlightIdRef.current = null;
+    detailDirtyRef.current = false;
     try {
       await proxyClearFlows();
       setFlows([]);
@@ -1306,6 +1335,7 @@ export const NetworkProxyApp: React.FC = () => {
                   type="number"
                   className="ij-input mono proxy-num-mini"
                   title={t.proxyThrottleLatency}
+                  aria-label={t.proxyThrottleLatency}
                   placeholder="ms"
                   min={0}
                   max={30000}
@@ -1314,7 +1344,10 @@ export const NetworkProxyApp: React.FC = () => {
                     scheduleCustomThrottleUpdate({
                       ...debugConfig.throttle,
                       enabled: true,
-                      latencyMs: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
+                      latencyMs: Math.min(
+                        30000,
+                        Math.max(0, Number.parseInt(e.target.value, 10) || 0)
+                      ),
                     })
                   }
                 />
@@ -1322,6 +1355,7 @@ export const NetworkProxyApp: React.FC = () => {
                   type="number"
                   className="ij-input mono proxy-num-mini"
                   title={t.proxyThrottleDown}
+                  aria-label={t.proxyThrottleDown}
                   placeholder="↓KB/s"
                   min={0}
                   value={debugConfig.throttle.downKbps}
@@ -1337,6 +1371,7 @@ export const NetworkProxyApp: React.FC = () => {
                   type="number"
                   className="ij-input mono proxy-num-mini"
                   title={t.proxyThrottleLoss}
+                  aria-label={t.proxyThrottleLoss}
                   placeholder="%"
                   min={0}
                   max={100}
@@ -1580,21 +1615,20 @@ export const NetworkProxyApp: React.FC = () => {
                 : { width: `${splitRatio * 100}%` }
             }
           >
-            <div className="proxy-table-head mono">
-              <span className="col-method">{t.proxyColMethod}</span>
-              <span className="col-status">{t.proxyColStatus}</span>
-              <span className="col-host">{t.proxyColHost}</span>
-              <span className="col-path">{t.proxyColPath}</span>
-              <span className="col-type">{t.proxyColType}</span>
-              <span className="col-size">{t.proxyColSize}</span>
-              <span className="col-time">{t.proxyColTime}</span>
-            </div>
-
             <div
               ref={listScrollRef}
               className="proxy-list-scroll"
               onScroll={handleListScroll}
             >
+              <div className="proxy-table-head mono">
+                <span className="col-method">{t.proxyColMethod}</span>
+                <span className="col-status">{t.proxyColStatus}</span>
+                <span className="col-host">{t.proxyColHost}</span>
+                <span className="col-path">{t.proxyColPath}</span>
+                <span className="col-type">{t.proxyColType}</span>
+                <span className="col-size">{t.proxyColSize}</span>
+                <span className="col-time">{t.proxyColTime}</span>
+              </div>
               {flows.length === 0 ? (
                 <div className="proxy-empty-state">
                   {totalCount === 0 ? (
@@ -1677,6 +1711,7 @@ export const NetworkProxyApp: React.FC = () => {
                     height: rowVirtualizer.getTotalSize(),
                     position: "relative",
                     width: "100%",
+                    minWidth: 646,
                   }}
                 >
                   {rowVirtualizer.getVirtualItems().map((vRow) => {

@@ -812,6 +812,8 @@ async fn spawn_and_check_screenrecord(
         tokio::select! {
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
+                    let rpid = remote_pid.load(std::sync::atomic::Ordering::Acquire);
+                    send_screenrecord_sigint(adb, serial, rpid).await;
                     let _ = child.kill().await;
                     return Err(("Application shutting down".to_string(), String::new()));
                 }

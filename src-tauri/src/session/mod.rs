@@ -544,6 +544,8 @@ pub struct PaneCache {
     pub folds_initialized: bool,
     pub(super) compiled_folds: Vec<CompiledFoldRule>,
     pub stats: Option<StatsSnapshot>,
+    /// 后端主动清空/重启/解绑流后置位，确保共享同一流的兄弟窗格下次 sync 收到全量失效哨兵 `u32::MAX`
+    pub(super) pending_full_invalidate: bool,
 }
 
 impl Default for PaneCache {
@@ -568,6 +570,7 @@ impl Default for PaneCache {
             folds_initialized: false,
             compiled_folds: Vec::new(),
             stats: None,
+            pending_full_invalidate: false,
         }
     }
 }

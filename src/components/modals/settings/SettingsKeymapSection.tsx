@@ -418,7 +418,7 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
       ) : (
         filteredGroups.map((group) => (
           <div key={group.id} className="settings-keymap-group">
-            <div className="guide-shortcut-group-title">{getGroupTitle(t, group.id)}</div>
+            <div className="settings-keymap-group-title">{getGroupTitle(t, group.id)}</div>
             {group.actions.map((actionId) => {
               const binding = resolvedKeymap[actionId];
               const isModified = binding !== DEFAULT_KEYMAP[actionId];
@@ -577,7 +577,7 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
         ))
       )}
 
-      <div className="guide-shortcut-tip">{t.keymapBuiltInNote}</div>
+      <div className="settings-keymap-tip">{t.keymapBuiltInNote}</div>
     </>
   );
 };

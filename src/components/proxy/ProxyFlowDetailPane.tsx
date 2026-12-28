@@ -139,14 +139,14 @@ const BodyViewer: React.FC<{
     setActiveHit(0);
   }, [resetKey, searchText, jsonMode]);
 
-  // 当前命中索引变化时将高亮节点滚入可视区域
+  // 当前命中索引或匹配集合变化时将高亮节点滚入可视区域
   useEffect(() => {
     if (matches.length === 0) return;
     const activeEl = codeWrapRef.current?.querySelector<HTMLElement>(
       '[data-json-hit="active"]'
     );
     activeEl?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [activeHit, matches.length]);
+  }, [activeHit, matches]);
 
   const clampedHit = matches.length > 0 ? Math.min(activeHit, matches.length - 1) : -1;
 

@@ -759,6 +759,7 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                       <input
                         type="checkbox"
                         checked={r.enabled}
+                        aria-label={r.name || r.matchPattern}
                         onChange={() => handleToggleRewrite(r.id)}
                       />
                       <span
@@ -912,6 +913,7 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                       <input
                         type="checkbox"
                         checked={r.enabled}
+                        aria-label={r.name || r.matchPattern}
                         onChange={() => handleToggleBp(r.id)}
                       />
                       <span className="tw-badge mono warn">{t.proxyTagBp}</span>

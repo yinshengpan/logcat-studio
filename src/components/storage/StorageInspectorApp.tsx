@@ -1398,8 +1398,15 @@ export const StorageInspectorApp: React.FC = () => {
               onChangeNewKvKey={setNewKvKey}
               onChangeNewKvType={(nextType) => {
                 setNewKvType(nextType);
-                if (nextType === "boolean" && !newKvValue) setNewKvValue("true");
-                if (nextType === "string_set" && !newKvValue) setNewKvValue("[]");
+                if (nextType === "boolean" && newKvValue !== "true" && newKvValue !== "false") {
+                  setNewKvValue("true");
+                }
+                if (
+                  nextType === "string_set" &&
+                  (!newKvValue || newKvValue === "true" || newKvValue === "false")
+                ) {
+                  setNewKvValue("[]");
+                }
               }}
               onChangeNewKvValue={setNewKvValue}
               onAddEntry={handleAddKvEntry}

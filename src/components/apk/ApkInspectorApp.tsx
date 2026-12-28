@@ -2100,9 +2100,10 @@ export const ApkInspectorApp: React.FC = () => {
                 onKeyDown={(e) => {
                   if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
                     e.preventDefault();
-                    setCodeTab((prev) =>
-                      prev === "decompiled" ? "structure" : "decompiled"
-                    );
+                    const nextIdx = codeTab === "decompiled" ? 1 : 0;
+                    setCodeTab(nextIdx === 0 ? "decompiled" : "structure");
+                    const tabs = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+                    tabs[nextIdx]?.focus();
                   }
                 }}
               >

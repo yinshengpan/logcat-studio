@@ -59,10 +59,12 @@ pub(super) fn build_immutable_sqlite_uri(path: &Path) -> Option<String> {
         owned_abs = std::env::current_dir().ok()?.join(path);
         owned_abs.to_str()?
     };
-    let (is_unc, stripped) = if let Some(rest) = effective.strip_prefix(r"\\?\UNC\") {
-        (true, rest)
-    } else if let Some(rest) = effective.strip_prefix(r"\\?\") {
-        (false, rest)
+    let (is_unc, stripped) = if let Some(rest) = effective.strip_prefix(r"\\?\") {
+        if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(r"UNC\") {
+            (true, &rest[4..])
+        } else {
+            (false, rest)
+        }
     } else if let Some(rest) = effective.strip_prefix(r"\\") {
         (true, rest)
     } else {

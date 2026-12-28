@@ -39,6 +39,8 @@ export function useToolWindowDevices(
   const pendingLaunchSerialRef = useRef<string | null>(null);
   const userChoseEmptyRef = useRef(false);
   const mountedRef = useRef(true);
+  const pushSeqRef = useRef(0);
+  const launchSeqRef = useRef(0);
 
   const onlineDevices = useMemo(
     () => devices.filter((d) => !d.isOfflineFile && d.state === "device"),
@@ -86,11 +88,20 @@ export function useToolWindowDevices(
       if (!clean || clean.startsWith("offline://")) return;
       userChoseEmptyRef.current = false;
       pendingLaunchSerialRef.current = clean;
+      const myLaunchSeq = ++launchSeqRef.current;
+      const startPushSeq = pushSeqRef.current;
       setSelectedSerialState(clean);
       // 立即拉取一次最新设备列表以确认目标是否在线，避免仅靠旧推送误覆盖或永久停留在离线序列号
       listConnectedDevices()
         .then((list) => {
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || myLaunchSeq !== launchSeqRef.current) return;
+          if (pushSeqRef.current !== startPushSeq) {
+            if (pendingLaunchSerialRef.current === clean) {
+              pendingLaunchSerialRef.current = null;
+            }
+            setSelectedSerialState((prev) => resolveNextSerial(devicesRef.current, prev));
+            return;
+          }
           setDevices(list);
           setDevicesLoaded(true);
           if (pendingLaunchSerialRef.current === clean) {
@@ -99,9 +110,11 @@ export function useToolWindowDevices(
           setSelectedSerialState((prev) => resolveNextSerial(list, prev));
         })
         .catch(() => {
+          if (!mountedRef.current || myLaunchSeq !== launchSeqRef.current) return;
           if (pendingLaunchSerialRef.current === clean) {
             pendingLaunchSerialRef.current = null;
           }
+          setSelectedSerialState((prev) => resolveNextSerial(devicesRef.current, prev));
         });
     },
     [resolveNextSerial]
@@ -115,6 +128,7 @@ export function useToolWindowDevices(
     const unlistenP = onDevicesChanged((list) => {
       if (disposed) return;
       receivedPush = true;
+      pushSeqRef.current += 1;
       setDevices(list);
       setDevicesLoaded(true);
       setSelectedSerialState((prev) => resolveNextSerial(list, prev));

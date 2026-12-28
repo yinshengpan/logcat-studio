@@ -58,16 +58,15 @@ impl WsFrameTap {
         {
             match &mut self.state {
                 TapState::Header => {
-                    // 先把少量头部字节追加到 self.buf
-                    let take = (chunk.len() - cursor).min(16);
-                    if take > 0 {
-                        if self.buf.len() < MAX_TAP_BUFFER_BYTES {
-                            self.buf.extend_from_slice(&chunk[cursor..cursor + take]);
-                            cursor += take;
-                        } else {
-                            self.buf.clear();
-                            return;
-                        }
+                    // RFC 6455 帧头最长 14 字节：仅在不足 14 字节时补足，防止突发小帧使缓冲持续膨胀失步
+                    const MAX_WS_HEADER_BYTES: usize = 14;
+                    if self.buf.len() < MAX_WS_HEADER_BYTES && cursor < chunk.len() {
+                        let take = (chunk.len() - cursor).min(MAX_WS_HEADER_BYTES - self.buf.len());
+                        self.buf.extend_from_slice(&chunk[cursor..cursor + take]);
+                        cursor += take;
+                    } else if self.buf.len() >= MAX_TAP_BUFFER_BYTES {
+                        self.buf.clear();
+                        return;
                     }
                     if self.buf.len() < 2 {
                         break;

@@ -1552,6 +1552,8 @@ export interface ProxyFlowUpdateEvent {
   flowCount: number;
   totalBytes: number;
   latestId: number;
+  /** 当前挂起中的断点总数（超时或断连清理时同步给前端） */
+  pendingBreakpoints?: number;
 }
 
 /** 设备上 CA 证书安装状态探测结果 */

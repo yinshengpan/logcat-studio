@@ -1956,6 +1956,9 @@ pub struct ProxyFlowUpdateEvent {
     pub total_bytes: usize,
     /// 最新流 ID
     pub latest_id: u64,
+    /// 当前挂起中的断点总数（供前端在超时或客户端断连后自动清理幽灵断点）
+    #[serde(default)]
+    pub pending_breakpoints: usize,
 }
 
 /// 设备上本机 CA 证书的安装状态探测结果。

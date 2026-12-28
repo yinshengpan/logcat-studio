@@ -1894,9 +1894,11 @@
           tryLiveApiFallback();
           return;
         }
-        state.manifest = data;
-        renderReleaseState();
-        if (!data.hasReleaseAssets) {
+        // 未发布资产的占位清单（hasReleaseAssets: false）不覆盖当前兜底版本，防止本地/离线展示降级
+        if (data.hasReleaseAssets) {
+          state.manifest = data;
+          renderReleaseState();
+        } else {
           tryLiveApiFallback();
         }
       })

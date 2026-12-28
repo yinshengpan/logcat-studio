@@ -443,7 +443,11 @@
 }
 
 .proxy-table-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
   height: 24px;
+  min-width: 646px;
   flex-shrink: 0;
   background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border-subtle);

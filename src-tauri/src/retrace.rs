@@ -213,11 +213,14 @@ impl Mapping {
         self.lookup_original_name_ref(obf_fqcn).map(str::to_string)
     }
 
-    /// 查询指定混淆类的全部方法与字段映射视图（索引后端命中 LRU 缓存或按需 `seek` 读取单个类区块）。
+    /// 查询指定混淆类的全部方法与字段映射视图（索引后端校验文件新鲜度后再命中 LRU 缓存或按需 `seek` 读取单个类区块）。
     pub fn lookup_class_members(
         &self,
         obf_fqcn: &str,
     ) -> Result<Option<MappedClassMembers>, String> {
+        if let MappingBackend::Indexed(indexed) = &self.backend {
+            ensure_indexed_fresh(indexed)?;
+        }
         let mut file_handle: Option<File> = None;
         let Some(cm) = self.get_class_mapping(obf_fqcn, &mut file_handle)? else {
             return Ok(None);
@@ -284,16 +287,7 @@ impl Mapping {
     /// 若使用流式索引后端且磁盘文件已被修改或删除，返回明确错误提示重新加载。
     pub fn retrace_checked(&self, text: &str) -> Result<String, String> {
         if let MappingBackend::Indexed(indexed) = &self.backend {
-            let meta = std::fs::metadata(&indexed.path).map_err(|_| {
-                "Mapping file changed or is no longer accessible; please reload it".to_string()
-            })?;
-            if meta.len() != indexed.file_len
-                || (indexed.modified.is_some() && meta.modified().ok() != indexed.modified)
-            {
-                return Err(
-                    "Mapping file changed or is no longer accessible; please reload it".to_string(),
-                );
-            }
+            ensure_indexed_fresh(indexed)?;
         }
 
         let mut file_handle: Option<File> = None;
@@ -467,6 +461,21 @@ impl Mapping {
             })
             .into_owned()
     }
+}
+
+/// 校验流式索引后端对应的磁盘 `mapping.txt` 未被修改或删除，防止按过期偏移读出错位映射。
+fn ensure_indexed_fresh(indexed: &IndexedMapping) -> Result<(), String> {
+    let meta = std::fs::metadata(&indexed.path).map_err(|_| {
+        "Mapping file changed or is no longer accessible; please reload it".to_string()
+    })?;
+    if meta.len() != indexed.file_len
+        || (indexed.modified.is_some() && meta.modified().ok() != indexed.modified)
+    {
+        return Err(
+            "Mapping file changed or is no longer accessible; please reload it".to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// 按偏移量从磁盘惰性加载并解析单个类的成员区块，结果写入有界内存缓存（不在持锁期间做磁盘 I/O）。
@@ -1159,8 +1168,12 @@ com.example.Fields -> x.f:
             Some("com.example.Foo")
         );
         let idx_members = idx.lookup_class_members("a.a").unwrap().unwrap();
-        let _ = std::fs::remove_file(&tmp);
         assert_eq!(idx_members.fields_by_orig, members.fields_by_orig);
         assert_eq!(idx_members.methods_by_orig, members.methods_by_orig);
+
+        // 文件被原地改写后，lookup_class_members 必须拒绝读取过期偏移
+        std::fs::write(&tmp, format!("{SAMPLE}\n# modified\n").as_bytes()).unwrap();
+        assert!(idx.lookup_class_members("a.a").is_err());
+        let _ = std::fs::remove_file(&tmp);
     }
 }

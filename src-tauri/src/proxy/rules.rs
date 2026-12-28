@@ -40,22 +40,31 @@ fn lock_pending(
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// RAII 守卫：future 因客户端断连或停机被取消（`Drop`）时同步移除对应断点，杜绝条目泄漏。
+/// RAII 守卫：future 因客户端断连或停机被取消（`Drop`）时同步移除对应断点，并通知前端同步挂起数。
 pub struct BreakpointGuard {
     hub: Arc<BreakpointHub>,
     id: String,
+    notify: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl BreakpointGuard {
     /// 为指定断点 ID 创建清理守卫。
-    pub fn new(hub: Arc<BreakpointHub>, id: String) -> Self {
-        Self { hub, id }
+    pub fn new(
+        hub: Arc<BreakpointHub>,
+        id: String,
+        notify: Option<Arc<tokio::sync::Notify>>,
+    ) -> Self {
+        Self { hub, id, notify }
     }
 }
 
 impl Drop for BreakpointGuard {
     fn drop(&mut self) {
-        self.hub.remove(&self.id);
+        if self.hub.remove(&self.id)
+            && let Some(ref notify) = self.notify
+        {
+            notify.notify_one();
+        }
     }
 }
 
@@ -121,11 +130,14 @@ impl BreakpointHub {
         }
     }
 
-    /// 移除已超时的断点记录（若仍在等待列表中）。
-    pub fn remove(&self, id: &str) {
+    /// 移除已超时的断点记录（若仍在等待列表中），返回是否实际移除了条目。
+    pub fn remove(&self, id: &str) -> bool {
         let mut list = lock_pending(&self.pending);
         if let Some(pos) = list.iter().position(|p| p.hit.id == id) {
             list.remove(pos);
+            true
+        } else {
+            false
         }
     }
 

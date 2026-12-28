@@ -384,6 +384,11 @@ pub async fn apk_decompile_class(
         .ok_or_else(|| "JADX_NOT_FOUND".to_string())?;
     let java_home = resolve_java_home_cached(&apk_state).await;
 
+    // 异步探测完成后复查会话是否仍存活，避免在已关闭会话上拉起孤儿单类 jadx
+    if !apk_state.sessions.lock().await.contains_key(&session_id) {
+        return Err("APK session was closed".to_string());
+    }
+
     // 注册新取消通道并通知上一条在途 jadx 任务立即中止，防止快速切类引发 JVM 进程风暴
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
     if let Some(prev_tx) = apk_state

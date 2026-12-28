@@ -499,7 +499,10 @@ pub async fn install_system_ca_on_device(
 SRC={target_dir}; \
 TMP=/data/local/tmp/ls_cacerts; \
 rm -rf \"$TMP\"; mkdir -p \"$TMP\"; \
-if [ -d \"$SRC\" ]; then cp -p \"$SRC\"/* \"$TMP\"/ 2>/dev/null || true; fi; \
+if [ -d \"$SRC\" ]; then \
+  cp -a \"$SRC\"/. \"$TMP\"/; \
+  ls \"$TMP\"/*.0 >/dev/null 2>&1 || {{ echo \"ERR_BACKUP_EMPTY\"; rm -rf \"$TMP\" \"{tmp_remote}\"; exit 1; }}; \
+fi; \
 cp \"{tmp_remote}\" \"$TMP/{cert_name}\"; \
 chmod 644 \"$TMP/{cert_name}\"; \
 if [ -d \"$SRC\" ]; then \
@@ -508,6 +511,11 @@ if [ -d \"$SRC\" ]; then \
   chmod 755 \"$SRC\"; \
   chmod 644 \"$SRC\"/*; \
   chcon -R u:object_r:system_security_cacerts_file:s0 \"$SRC\" 2>/dev/null || chcon -R u:object_r:system_file:s0 \"$SRC\" 2>/dev/null || true; \
+  if [ \"{sdk_int}\" -ge 34 ] && command -v nsenter >/dev/null 2>&1; then \
+    for ZPID in $(pidof zygote zygote64 2>/dev/null || true); do \
+      nsenter --mount=/proc/$ZPID/ns/mnt -- sh -c \"grep -q ' $SRC tmpfs ' /proc/mounts 2>/dev/null || mount -t tmpfs tmpfs $SRC; cp -a $TMP/. $SRC/; chmod 755 $SRC; chmod 644 $SRC/*; chcon -R u:object_r:system_security_cacerts_file:s0 $SRC 2>/dev/null || chcon -R u:object_r:system_file:s0 $SRC 2>/dev/null || true\" 2>/dev/null || true; \
+    done; \
+  fi; \
 fi; \
 rm -rf \"$TMP\" \"{tmp_remote}\"; \
 test -f \"$SRC/{cert_name}\" && echo __OK__"
@@ -597,7 +605,7 @@ pub async fn check_app_trust_config(
     let unzip_cmd = format!("unzip -p {quoted_apk} AndroidManifest.xml");
     let (status, manifest_bytes, err_bytes, truncated) = run_adb_raw_timeout(
         adb_path,
-        &["-s", serial, "exec-out", "sh", "-c", &unzip_cmd],
+        &["-s", serial, "exec-out", &unzip_cmd],
         ADB_INSTALL_TIMEOUT,
         MAX_REMOTE_MANIFEST_BYTES,
     )
@@ -646,7 +654,12 @@ fn inspect_manifest_trust_flags(axml: &[u8]) -> (Option<bool>, bool, Option<u32>
             has_nsc = true;
         }
     }
-    (summary.debuggable, has_nsc, summary.target_sdk)
+    // 标准 Gradle Release APK 省略 android:debuggable 属性（系统默认 false），仅 AXML 解析失败返回 None
+    (
+        summary.debuggable.or(Some(false)),
+        has_nsc,
+        summary.target_sdk,
+    )
 }
 
 #[cfg(test)]

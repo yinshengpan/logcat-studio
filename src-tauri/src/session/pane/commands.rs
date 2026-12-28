@@ -26,6 +26,7 @@ pub(in crate::session) async fn detach_pane_cache_on_missing_stream(
         cache.display_slots.clear();
         cache.stats = None;
         cache.last_scanned_id = 0;
+        cache.pending_full_invalidate = true;
     }
     should_prune
 }

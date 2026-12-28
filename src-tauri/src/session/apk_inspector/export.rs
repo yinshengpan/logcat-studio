@@ -732,6 +732,11 @@ pub async fn apk_start_full_export(
         None
     };
 
+    // 异步探测完成后复查会话是否仍存活，避免关闭会话 TOCTOU 竞态后仍拉起孤儿 jadx
+    if !apk_state.sessions.lock().await.contains_key(&session_id) {
+        return Err("APK session was closed".to_string());
+    }
+
     // 持锁期间仅完成唯一性检查、同步 spawn 与写入句柄（无任何异步 I/O 跨锁）
     let mut slot = apk_state.active_full_export.lock().await;
     if let Some(existing) = slot.as_ref() {
@@ -1171,6 +1176,11 @@ pub async fn apk_start_workspace_decompile(
         .await
         .ok_or_else(|| "JADX_NOT_FOUND".to_string())?;
     let java_home = resolve_java_home_cached(&apk_state).await;
+
+    // 异步探测完成后复查会话是否仍存活，避免关闭会话期间仍启动工作区 jadx 任务
+    if !apk_state.sessions.lock().await.contains_key(&session_id) {
+        return Err("APK session was closed".to_string());
+    }
 
     // 取消上一个工作区任务并释放旧缓存目录（保证磁盘最多只保留 1 份工作区缓存，绝不嵌套锁）
     let prev_job = apk_state.active_workspace_job.lock().await.take();

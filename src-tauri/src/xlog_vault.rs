@@ -31,6 +31,8 @@ const MASTER_KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 12;
 /// 允许保存的最大 Profile 数量上限。
 const MAX_PROFILES: usize = 128;
+/// 允许保存的单条 Profile 名称字符数上限（防止写入超大文件超过 `MAX_VAULT_BYTES` 自锁）。
+const MAX_PROFILE_NAME_CHARS: usize = 256;
 /// v2 信封算法标识。
 const VAULT_ALG: &str = "chacha20poly1305";
 /// v2 AEAD 关联附加数据，防止密文跨协议/跨版本替换。
@@ -607,13 +609,16 @@ fn encrypt_vault_payload(
     })
 }
 
-/// 将凭据库以 `v2` 加密信封原子写入磁盘。
+/// 将凭据库以 `v2` 加密信封原子写入磁盘（校验信封体积不超过读取上限防止自锁）。
 fn write_vault_at(path: &Path, mode: VaultKeyMode, vault: &StoredVault) -> Result<(), String> {
     let mat = acquire_write_key(path, mode)?;
     let envelope =
         encrypt_vault_payload(vault, &mat.master_key, mat.protection, mat.wrapped_key_b64)?;
     let encoded = serde_json::to_vec_pretty(&envelope)
         .map_err(|e| format!("Failed to encode Xlog vault envelope: {e}"))?;
+    if encoded.len() as u64 > MAX_VAULT_BYTES {
+        return Err("Xlog vault exceeds 512 KiB limit".to_string());
+    }
     write_bytes_atomic(path, &encoded)
 }
 
@@ -736,6 +741,11 @@ fn save_profile_at(
     if clean_name.is_empty() {
         return Err("Profile name cannot be empty".to_string());
     }
+    if clean_name.chars().count() > MAX_PROFILE_NAME_CHARS {
+        return Err(format!(
+            "Profile name is too long (limit {MAX_PROFILE_NAME_CHARS} chars)"
+        ));
+    }
     let clean_key = private_key_hex
         .map(|k| Zeroizing::new(k.trim().to_string()))
         .filter(|k| !k.is_empty());
@@ -827,7 +837,10 @@ fn migrate_legacy_profiles_at(
         }
         let clean_name = item.name.trim();
         let clean_key = item.private_key.trim();
-        if clean_name.is_empty() || crate::xlog::parse_private_key(clean_key).is_err() {
+        if clean_name.is_empty()
+            || clean_name.chars().count() > MAX_PROFILE_NAME_CHARS
+            || crate::xlog::parse_private_key(clean_key).is_err()
+        {
             continue;
         }
         let candidate_id = item.id.trim();
@@ -1157,5 +1170,24 @@ mod tests {
         assert_eq!(mask_private_key("112233••••••ddeeff"), "••••••••");
         assert_eq!(mask_private_key("中文密钥内容超过十二字节"), "••••••••");
         assert_eq!(mask_private_key("short"), "••••••••");
+    }
+
+    #[test]
+    fn test_save_profile_rejects_oversized_name() {
+        let path = temp_vault_path("oversized_name");
+        let mode = VaultKeyMode::FixedKey([7u8; MASTER_KEY_LEN]);
+        let long_name = "a".repeat(MAX_PROFILE_NAME_CHARS + 1);
+        let err = save_profile_at(
+            &path,
+            mode,
+            None,
+            &long_name,
+            Some(Zeroizing::new(
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string(),
+            )),
+        )
+        .unwrap_err();
+        assert!(err.contains("too long"));
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }
