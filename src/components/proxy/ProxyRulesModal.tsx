@@ -1243,6 +1243,7 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                                   })
                                 }
                               >
+                                <option value="auto">auto</option>
                                 <option value="form">form</option>
                                 <option value="json">json</option>
                                 <option value="body">body</option>
@@ -1251,7 +1252,7 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                                 type="text"
                                 className="ij-input mono"
                                 aria-label={t.proxyDecryptReqFieldLabel}
-                                placeholder="data"
+                                placeholder="postData, data"
                                 disabled={env.reqSource === "body"}
                                 value={env.reqField}
                                 onChange={(e) => patchEnvelope({ reqField: e.target.value })}
@@ -1278,7 +1279,7 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                                 type="text"
                                 className="ij-input mono"
                                 aria-label={t.proxyDecryptResFieldLabel}
-                                placeholder="payload"
+                                placeholder="result.payload, payload"
                                 disabled={env.resSource === "body"}
                                 value={env.resField}
                                 onChange={(e) => patchEnvelope({ resField: e.target.value })}
@@ -1420,6 +1421,18 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
                                 />
                               </label>
                             </div>
+                            <label className="proxy-field-label">
+                              <span>{t.proxyDecryptLabelFieldsLabel}</span>
+                              <input
+                                type="text"
+                                className="ij-input mono"
+                                placeholder="api, a, v"
+                                value={env.labelFields ?? ""}
+                                onChange={(e) =>
+                                  patchEnvelope({ labelFields: e.target.value })
+                                }
+                              />
+                            </label>
                           </div>
                         </details>
                       </>

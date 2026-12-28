@@ -792,6 +792,13 @@ async fn handle_proxy_request(
         &mut req_headers_raw,
     );
     let has_decrypt_ctx = decrypt_ctx.is_some();
+    let initial_decrypt_status = decrypt_ctx.as_ref().map(|c| {
+        if c.header_error.is_some() {
+            "error".to_string()
+        } else {
+            "matched".to_string()
+        }
+    });
     let mut req_headers_list = extract_headers(&req_headers_raw);
     let mut eff_scheme = scheme.to_string();
     let mut eff_host = host.clone();
@@ -814,8 +821,7 @@ async fn handle_proxy_request(
     let captured_req_body = body_bytes[..body_bytes.len().min(MAX_SINGLE_BODY_BYTES)].to_vec();
 
     let flow_id = {
-        let mut store = ctx.store.lock().await;
-        store.insert_flow(CapturedFlow {
+        let mut flow = CapturedFlow {
             summary: ProxyFlowSummary {
                 id: 0,
                 started_at_ms,
@@ -837,6 +843,8 @@ async fn handle_proxy_request(
                 is_sse: false,
                 rewritten_by: None,
                 decrypted: has_decrypt_ctx,
+                decrypt_status: initial_decrypt_status,
+                decrypt_label: None,
             },
             req_headers: req_headers_list.clone(),
             res_headers: Vec::new(),
@@ -846,8 +854,21 @@ async fn handle_proxy_request(
             res_truncated: false,
             ws_frames: Vec::new(),
             decrypt_ctx,
+            decrypted_cache: None,
             estimated_bytes: 0,
-        })
+        };
+        if let Some(label_fields) = flow
+            .decrypt_ctx
+            .as_ref()
+            .and_then(|c| c.envelope.as_ref())
+            .map(|e| e.label_fields.clone())
+            .filter(|s| !s.trim().is_empty())
+        {
+            flow.summary.decrypt_label =
+                super::decrypt::extract_flow_label(&flow, &label_fields, None, None);
+        }
+        let mut store = ctx.store.lock().await;
+        store.insert_flow(flow)
     };
     ctx.notify.notify_one();
 
@@ -1609,6 +1630,8 @@ async fn handle_connect_tunnel(
                         is_sse: false,
                         rewritten_by: None,
                         decrypted: false,
+                        decrypt_status: None,
+                        decrypt_label: None,
                     },
                     req_headers: Vec::new(),
                     res_headers: Vec::new(),
@@ -1618,6 +1641,7 @@ async fn handle_connect_tunnel(
                     res_truncated: false,
                     ws_frames: Vec::new(),
                     decrypt_ctx: None,
+                    decrypted_cache: None,
                     estimated_bytes: 0,
                 });
                 let _ = flow_id;
@@ -1668,6 +1692,8 @@ async fn handle_connect_tunnel(
                         is_sse: false,
                         rewritten_by: None,
                         decrypted: false,
+                        decrypt_status: None,
+                        decrypt_label: None,
                     },
                     req_headers: Vec::new(),
                     res_headers: Vec::new(),
@@ -1677,6 +1703,7 @@ async fn handle_connect_tunnel(
                     res_truncated: false,
                     ws_frames: Vec::new(),
                     decrypt_ctx: None,
+                    decrypted_cache: None,
                     estimated_bytes: 0,
                 })
             };
@@ -1749,6 +1776,8 @@ async fn handle_connect_tunnel(
                             is_sse: false,
                             rewritten_by: None,
                             decrypted: false,
+                            decrypt_status: None,
+                            decrypt_label: None,
                         },
                         req_headers: Vec::new(),
                         res_headers: Vec::new(),
@@ -1758,6 +1787,7 @@ async fn handle_connect_tunnel(
                         res_truncated: false,
                         ws_frames: Vec::new(),
                         decrypt_ctx: None,
+                        decrypted_cache: None,
                         estimated_bytes: 0,
                     })
                 };
@@ -1952,6 +1982,8 @@ async fn handle_websocket_upgrade(
                 is_sse: false,
                 rewritten_by: None,
                 decrypted: false,
+                decrypt_status: None,
+                decrypt_label: None,
             },
             req_headers: req_headers_list,
             res_headers: Vec::new(),
@@ -1961,6 +1993,7 @@ async fn handle_websocket_upgrade(
             res_truncated: false,
             ws_frames: Vec::new(),
             decrypt_ctx: None,
+            decrypted_cache: None,
             estimated_bytes: 0,
         })
     };
@@ -2433,6 +2466,8 @@ fn make_tls_error_flow(host: &str, port: u16, error: String) -> CapturedFlow {
             is_sse: false,
             rewritten_by: None,
             decrypted: false,
+            decrypt_status: None,
+            decrypt_label: None,
         },
         req_headers: Vec::new(),
         res_headers: Vec::new(),
@@ -2442,6 +2477,7 @@ fn make_tls_error_flow(host: &str, port: u16, error: String) -> CapturedFlow {
         res_truncated: false,
         ws_frames: Vec::new(),
         decrypt_ctx: None,
+        decrypted_cache: None,
         estimated_bytes: 0,
     }
 }
@@ -2558,6 +2594,8 @@ pub async fn execute_replay_request(
                 is_sse: false,
                 rewritten_by: Some("replay".to_string()),
                 decrypted: false,
+                decrypt_status: None,
+                decrypt_label: None,
             },
             req_headers: req_headers_list,
             res_headers: Vec::new(),
@@ -2567,6 +2605,7 @@ pub async fn execute_replay_request(
             res_truncated: false,
             ws_frames: Vec::new(),
             decrypt_ctx: None,
+            decrypted_cache: None,
             estimated_bytes: 0,
         })
     };

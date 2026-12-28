@@ -1401,7 +1401,7 @@ export interface ProxyThrottleConfig {
 
 /** 声明式字段信封解密配置（覆盖表单/JSON 提取、动态算法、验签模板、GZIP 解压与批量子项展开） */
 export interface ProxyDecryptEnvelope {
-  reqSource: "form" | "json" | "body";
+  reqSource: "auto" | "form" | "json" | "body";
   reqField: string;
   resSource: "json" | "body";
   resField: string;
@@ -1415,6 +1415,7 @@ export interface ProxyDecryptEnvelope {
   batchIdField: string;
   batchCipherField: string;
   batchAlgorithmField: string;
+  labelFields?: string;
 }
 
 /** 按域名匹配的通用请求/响应载荷解密规则 */
@@ -1541,6 +1542,8 @@ export interface ProxyFlowSummary {
   isSse: boolean;
   rewrittenBy?: "map_local" | "map_remote" | "breakpoint" | "replay" | null;
   decrypted?: boolean;
+  decryptStatus?: "ok" | "error" | "sign_fail" | "matched" | null;
+  decryptLabel?: string | null;
 }
 
 /** 抓包列表筛选条件 */
@@ -1593,6 +1596,8 @@ export interface ProxyDecryptedView {
   gunzipped?: boolean;
   batchDecryptedCount?: number | null;
   batchTotalCount?: number | null;
+  batchErrors?: string[];
+  warnings?: string[];
   body?: ProxyDecodedBody | null;
   error?: string | null;
 }

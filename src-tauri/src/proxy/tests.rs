@@ -71,6 +71,8 @@ fn make_dummy_flow(
             is_sse: false,
             rewritten_by: None,
             decrypted: false,
+            decrypt_status: None,
+            decrypt_label: None,
         },
         req_headers: Vec::new(),
         res_headers: Vec::new(),
@@ -80,6 +82,7 @@ fn make_dummy_flow(
         res_truncated: false,
         ws_frames: Vec::new(),
         decrypt_ctx: None,
+        decrypted_cache: None,
         estimated_bytes: 0,
     }
 }
@@ -1512,6 +1515,7 @@ fn make_sample_envelope() -> ProxyDecryptEnvelope {
         batch_id_field: "id".to_string(),
         batch_cipher_field: "body".to_string(),
         batch_algorithm_field: "ver".to_string(),
+        label_fields: String::new(),
     }
 }
 
@@ -1673,6 +1677,8 @@ fn envelope_dynamic_ecb_and_nested_batch_decrypt() {
         envelope: Some(make_sample_envelope()),
         key: Zeroizing::new(key.to_vec()),
         sub_keys: HashMap::new(),
+        header_error: None,
+        warnings: Vec::new(),
     });
     let detail = build_flow_detail_with_rules(&flow, &[]);
     assert_eq!(
@@ -1736,6 +1742,8 @@ fn envelope_dynamic_ecb_and_nested_batch_decrypt() {
         envelope: Some(make_sample_envelope()),
         key: Zeroizing::new(key.to_vec()),
         sub_keys,
+        header_error: None,
+        warnings: Vec::new(),
     });
     let bdetail = build_flow_detail_with_rules(&bflow, &[]);
     let breq = bdetail.req_decrypted.unwrap();
@@ -2068,9 +2076,223 @@ fn decrypt_review_fixes_strip_disabled_static_invalid_and_numeric_batch() {
         envelope: Some(make_sample_envelope()),
         key: Zeroizing::new(outer_key.to_vec()),
         sub_keys,
+        header_error: None,
+        warnings: Vec::new(),
     });
     let bdetail = build_flow_detail_with_rules(&bflow, &[]);
     let breq = bdetail.req_decrypted.unwrap();
     assert_eq!(breq.batch_decrypted_count, Some(1));
     assert_eq!(breq.batch_total_count, Some(1));
+}
+
+#[test]
+fn decrypt_enhancements_header_err_auto_query_batch_res_gzip_magic_and_cache() {
+    use super::decrypt::{extract_and_strip_decrypt_context, summarize_decrypt_status};
+    use super::store::build_flow_detail_and_cache;
+    use base64::Engine;
+    use md5::Digest;
+    use std::collections::HashMap;
+
+    // 1. Debug Header 格式错误时返回 header_error 且不回显原始密钥，同时仍强制剥离
+    let mut bad_hdrs = http::HeaderMap::new();
+    bad_hdrs.insert(
+        "x-logcat-studio-decrypt-key",
+        http::HeaderValue::from_static("short-secret-value"),
+    );
+    let err_ctx = extract_and_strip_decrypt_context(
+        "api.example.com",
+        "/rpc",
+        &[make_envelope_header_rule()],
+        &mut bad_hdrs,
+    )
+    .expect("should preserve header error context");
+    assert!(bad_hdrs.get("x-logcat-studio-decrypt-key").is_none());
+    assert!(err_ctx.header_error.is_some());
+    assert!(
+        !err_ctx
+            .header_error
+            .as_deref()
+            .unwrap()
+            .contains("short-secret-value")
+    );
+    let mut err_flow = make_dummy_flow(
+        "POST",
+        "https",
+        "api.example.com",
+        "/rpc",
+        Some(200),
+        "application/json",
+    );
+    err_flow.req_body = b"data=abc".to_vec();
+    err_flow.decrypt_ctx = Some(err_ctx);
+    let (err_detail, _) = build_flow_detail_and_cache(&err_flow, &[]);
+    let err_view = err_detail.req_decrypted.as_ref().expect("error view");
+    assert_eq!(err_view.status, "error");
+    assert_eq!(
+        summarize_decrypt_status(err_detail.req_decrypted.as_ref(), None),
+        (true, Some("error".to_string()))
+    );
+
+    // 2. JSON Header 支持 hex: 主密钥与 subKeys，auto + URL Query 回退 + 嵌套路径 + 未知算法提示 +
+    //    响应批量展开（含缺失 subKey 错误明细）+ GZIP 魔数自动解压 + 非 UTF-8 密钥 MD5 验签 + 标签提取
+    let raw_key: [u8; 16] = [
+        0xff, 0xfe, 0x01, 0x02, 0x80, 0x90, 0xa0, 0xb0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+        0x88,
+    ];
+    let key_hex: String = format!(
+        "hex:{}",
+        raw_key
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    let sub_key = b"subkey0123456789";
+    let sub_cipher = test_encrypt_aes_gcm(sub_key, &[9u8; 12], br#"{"ok":true}"#);
+    let mut alg_map = HashMap::new();
+    alg_map.insert("3".to_string(), "aes_gcm".to_string());
+    let env = ProxyDecryptEnvelope {
+        req_source: "auto".to_string(),
+        req_field: "postData, data".to_string(),
+        res_source: "json".to_string(),
+        res_field: "result.payload, payload".to_string(),
+        algorithm: "aes_gcm".to_string(),
+        algorithm_field: "et".to_string(),
+        algorithm_map: alg_map,
+        res_compress_header: "x-payload-compress".to_string(),
+        res_sign_field: "sig".to_string(),
+        res_sign_template: "p={{result.payload}}||{{key}}".to_string(),
+        batch_array_field: "result.items".to_string(),
+        batch_id_field: "id".to_string(),
+        batch_cipher_field: "body".to_string(),
+        batch_algorithm_field: String::new(),
+        label_fields: "api,v".to_string(),
+    };
+    let rule = ProxyDecryptRule {
+        id: "r-enh".to_string(),
+        name: "Enhanced Envelope".to_string(),
+        enabled: true,
+        host_pattern: "*.example.com".to_string(),
+        path_pattern: "/gw".to_string(),
+        preset: "envelope".to_string(),
+        key_source: "header".to_string(),
+        header_name: super::decrypt::DEFAULT_DECRYPT_HEADER.to_string(),
+        static_key: String::new(),
+        strip_header: true,
+        envelope: Some(env),
+    };
+    let hdr_json = serde_json::json!({
+        "alg": "99",
+        "key": key_hex,
+        "subKeys": {
+            "1": base64::engine::general_purpose::STANDARD.encode(sub_key)
+        }
+    })
+    .to_string();
+    let hdr_b64 = base64::engine::general_purpose::STANDARD.encode(hdr_json.as_bytes());
+    let mut hdrs = http::HeaderMap::new();
+    hdrs.insert(
+        "x-logcat-studio-decrypt-key",
+        http::HeaderValue::from_str(&hdr_b64).unwrap(),
+    );
+    let ctx = extract_and_strip_decrypt_context(
+        "api.example.com",
+        "/gw?api=foo.bar&v=1.0",
+        std::slice::from_ref(&rule),
+        &mut hdrs,
+    )
+    .expect("should parse hex key header");
+
+    let req_cipher = test_encrypt_aes_gcm(&raw_key, &[1u8; 12], br#"{"ping":1}"#);
+    let res_plain = serde_json::json!({
+        "result": {
+            "items": [
+                { "id": 1, "body": sub_cipher },
+                { "id": 2, "body": "AAAA" }
+            ]
+        }
+    })
+    .to_string();
+    // 刻意不加 x-payload-compress 头，验证 GZIP 魔数自动解压
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(res_plain.as_bytes()).unwrap();
+    let res_cipher = test_encrypt_aes_gcm(&raw_key, &[2u8; 12], &gz.finish().unwrap());
+    let mut sig_input = Vec::new();
+    sig_input.extend_from_slice(b"p=");
+    sig_input.extend_from_slice(res_cipher.as_bytes());
+    sig_input.extend_from_slice(b"||");
+    sig_input.extend_from_slice(&raw_key);
+    let sig_hex = format!("{:x}", md5::Md5::digest(&sig_input));
+
+    let mut flow = make_dummy_flow(
+        "GET",
+        "https",
+        "api.example.com",
+        &format!(
+            "/gw?api=foo.bar&v=1.0&postData={}",
+            url_form_encode(&req_cipher)
+        ),
+        Some(200),
+        "application/json",
+    );
+    flow.res_body = serde_json::json!({
+        "sig": sig_hex,
+        "result": { "payload": res_cipher }
+    })
+    .to_string()
+    .into_bytes();
+    flow.decrypt_ctx = Some(ctx);
+
+    let (detail, cache) = build_flow_detail_and_cache(&flow, std::slice::from_ref(&rule));
+    let req_d = detail.req_decrypted.expect("req query fallback");
+    assert_eq!(req_d.status, "ok");
+    assert!(
+        req_d
+            .warnings
+            .iter()
+            .any(|w| w.contains("Unmapped algorithm"))
+    );
+    let res_d = detail.res_decrypted.expect("res decrypted");
+    assert_eq!(res_d.status, "ok");
+    assert_eq!(res_d.signature_valid, Some(true));
+    assert!(res_d.gunzipped);
+    assert_eq!(res_d.batch_decrypted_count, Some(1));
+    assert_eq!(res_d.batch_total_count, Some(2));
+    assert_eq!(res_d.batch_errors.len(), 1);
+    assert!(res_d.batch_errors[0].contains("missing subKey"));
+    assert_eq!(
+        detail.summary.decrypt_label.as_deref(),
+        Some("foo.bar · 1.0")
+    );
+
+    // 3. 响应头错标 gzip 但明文不是 gzip 时不应报错，应附带 warning
+    let plain_res_cipher = test_encrypt_aes_gcm(&raw_key, &[3u8; 12], br#"{"plain":true}"#);
+    let mut flow_bad_gz = flow.clone();
+    flow_bad_gz.res_headers.push(ProxyHeaderPair {
+        name: "x-payload-compress".to_string(),
+        value: "gzip".to_string(),
+    });
+    flow_bad_gz.res_body = serde_json::json!({
+        "result": { "payload": plain_res_cipher }
+    })
+    .to_string()
+    .into_bytes();
+    let (bad_gz_detail, _) = build_flow_detail_and_cache(&flow_bad_gz, std::slice::from_ref(&rule));
+    let bad_gz_res = bad_gz_detail.res_decrypted.expect("plain fallback ok");
+    assert_eq!(bad_gz_res.status, "ok");
+    assert!(!bad_gz_res.gunzipped);
+    assert!(bad_gz_res.warnings.iter().any(|w| w.contains("not gzip")));
+
+    // 4. 缓存命中与列表明文检索
+    let mut store = ProxyFlowStore::new();
+    flow.decrypted_cache = cache;
+    let _ = store.insert_flow(flow);
+    let hit = store.list_flows_with_rules(
+        &ProxyFlowFilter {
+            query: Some("ping".to_string()),
+            ..Default::default()
+        },
+        &[rule],
+    );
+    assert_eq!(hit.items.len(), 1);
+    assert_eq!(hit.items[0].decrypt_label.as_deref(), Some("foo.bar · 1.0"));
 }

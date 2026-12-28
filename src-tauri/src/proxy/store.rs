@@ -26,6 +26,42 @@ const MAX_MULTIPART_TEXT_PREVIEW_BYTES: usize = 512 * 1024;
 const MAX_MULTIPART_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MULTIPART_HEX_BYTES: usize = 4 * 1024;
 
+/// 单条抓包流内存中的解密视图缓存（按规则指纹与正文长度校验有效性，不序列化、不计入 HAR）。
+#[derive(Debug, Clone)]
+pub struct DecryptedFlowCache {
+    pub rule_sig: u64,
+    pub req_len: usize,
+    pub res_len: usize,
+    pub req: Option<crate::models::ProxyDecryptedView>,
+    pub res: Option<crate::models::ProxyDecryptedView>,
+    pub decrypted: bool,
+    pub status: Option<String>,
+    pub label: Option<String>,
+}
+
+impl DecryptedFlowCache {
+    fn estimated_bytes(&self) -> usize {
+        let view_bytes = |v: &Option<crate::models::ProxyDecryptedView>| {
+            v.as_ref()
+                .map(|x| {
+                    128 + x
+                        .body
+                        .as_ref()
+                        .and_then(|b| b.text.as_ref())
+                        .map(|s| s.len())
+                        .unwrap_or(0)
+                        + x.error.as_ref().map(|s| s.len()).unwrap_or(0)
+                        + x.warnings.iter().map(|s| s.len() + 24).sum::<usize>()
+                        + x.batch_errors.iter().map(|s| s.len() + 24).sum::<usize>()
+                })
+                .unwrap_or(0)
+        };
+        64 + view_bytes(&self.req)
+            + view_bytes(&self.res)
+            + self.label.as_ref().map(|s| s.len()).unwrap_or(0)
+    }
+}
+
 /// 内存中保存的单条完整抓包记录。
 #[derive(Debug, Clone)]
 pub struct CapturedFlow {
@@ -39,6 +75,8 @@ pub struct CapturedFlow {
     pub ws_frames: Vec<ProxyWsFrame>,
     /// 仅驻留内存的解密上下文（不序列化，不写入 HAR）
     pub decrypt_ctx: Option<super::decrypt::FlowDecryptContext>,
+    /// 详情视图计算后的内存解密缓存（随流淘汰，按规则指纹自动失效）
+    pub decrypted_cache: Option<DecryptedFlowCache>,
     pub estimated_bytes: usize,
 }
 
@@ -58,7 +96,12 @@ impl CapturedFlow {
             .decrypt_ctx
             .as_ref()
             .map(|c| c.estimated_bytes())
-            .unwrap_or(0);
+            .unwrap_or(0)
+            + self
+                .decrypted_cache
+                .as_ref()
+                .map(|c| c.estimated_bytes())
+                .unwrap_or(0);
         self.estimated_bytes =
             512 + self.req_body.len() + self.res_body.len() + ws_bytes + dec_bytes;
     }
@@ -166,7 +209,18 @@ impl ProxyFlowStore {
     }
 
     /// 按筛选条件返回抓包摘要列表（最新在后）。
+    #[allow(dead_code)]
     pub fn list_flows(&self, filter: &ProxyFlowFilter) -> ProxyFlowListPage {
+        self.list_flows_with_rules(filter, &[])
+    }
+
+    /// 按筛选条件与当前解密规则返回抓包摘要列表（支持业务标签与已缓存解密明文检索）。
+    pub fn list_flows_with_rules(
+        &self,
+        filter: &ProxyFlowFilter,
+        decrypt_rules: &[ProxyDecryptRule],
+    ) -> ProxyFlowListPage {
+        let rule_sig = super::decrypt::compute_rules_signature(decrypt_rules);
         let q = filter
             .query
             .as_deref()
@@ -192,26 +246,26 @@ impl ProxyFlowStore {
         let items: Vec<ProxyFlowSummary> = self
             .flows
             .iter()
-            .filter(|f| {
+            .filter_map(|f| {
                 let s = &f.summary;
                 if let Some(ref m) = method
                     && s.method.to_ascii_uppercase() != *m
                 {
-                    return false;
+                    return None;
                 }
                 if let Some(ref h) = host
                     && !s.host.to_ascii_lowercase().contains(h)
                 {
-                    return false;
+                    return None;
                 }
                 if let Some(ref g) = sg {
                     match g.as_str() {
-                        "2xx" if !matches!(s.status, Some(200..=299)) => return false,
-                        "3xx" if !matches!(s.status, Some(300..=399)) => return false,
-                        "4xx" if !matches!(s.status, Some(400..=499)) => return false,
-                        "5xx" if !matches!(s.status, Some(500..=599)) => return false,
-                        "ws" if s.scheme != "ws" && s.scheme != "wss" => return false,
-                        "error" if s.state != "error" && !s.tls_handshake_failed => return false,
+                        "2xx" if !matches!(s.status, Some(200..=299)) => return None,
+                        "3xx" if !matches!(s.status, Some(300..=399)) => return None,
+                        "4xx" if !matches!(s.status, Some(400..=499)) => return None,
+                        "5xx" if !matches!(s.status, Some(500..=599)) => return None,
+                        "ws" if s.scheme != "ws" && s.scheme != "wss" => return None,
+                        "error" if s.state != "error" && !s.tls_handshake_failed => return None,
                         _ => {}
                     }
                 }
@@ -221,23 +275,74 @@ impl ProxyFlowStore {
                         .unwrap_or("")
                         .to_ascii_lowercase();
                     if !ct.contains("json") && !req_ct.contains("json") {
-                        return false;
+                        return None;
                     }
                 }
+
+                let mut summary = s.clone();
+                let valid_cache = f.decrypted_cache.as_ref().filter(|c| {
+                    c.rule_sig == rule_sig
+                        && c.req_len == f.req_body.len()
+                        && c.res_len == f.res_body.len()
+                });
+                if let Some(cache) = valid_cache {
+                    summary.decrypted = cache.decrypted;
+                    summary.decrypt_status = cache.status.clone();
+                    if cache.label.is_some() {
+                        summary.decrypt_label = cache.label.clone();
+                    }
+                } else if f.decrypt_ctx.is_none()
+                    && !decrypt_rules.is_empty()
+                    && let Some(rule) = super::decrypt::find_matching_decrypt_rule(
+                        &summary.host,
+                        &summary.path,
+                        decrypt_rules,
+                    )
+                    && rule.key_source == "static"
+                    && (!f.req_body.is_empty() || !f.res_body.is_empty())
+                {
+                    summary.decrypted = true;
+                    summary.decrypt_status = Some("matched".to_string());
+                    if summary.decrypt_label.is_none()
+                        && let Some(env) = rule.envelope.as_ref()
+                        && !env.label_fields.trim().is_empty()
+                    {
+                        summary.decrypt_label =
+                            super::decrypt::extract_flow_label(f, &env.label_fields, None, None);
+                    }
+                }
+
                 if let Some(ref needle) = q {
-                    let hit = s.url.to_ascii_lowercase().contains(needle)
-                        || s.method.to_ascii_lowercase().contains(needle)
-                        || s.content_type.to_ascii_lowercase().contains(needle)
-                        || s.error
+                    let hit_cache = valid_cache.is_some_and(|c| {
+                        c.req
+                            .as_ref()
+                            .and_then(|v| v.body.as_ref())
+                            .and_then(|b| b.text.as_deref())
+                            .is_some_and(|t| t.to_ascii_lowercase().contains(needle))
+                            || c.res
+                                .as_ref()
+                                .and_then(|v| v.body.as_ref())
+                                .and_then(|b| b.text.as_deref())
+                                .is_some_and(|t| t.to_ascii_lowercase().contains(needle))
+                    });
+                    let hit = summary.url.to_ascii_lowercase().contains(needle)
+                        || summary.method.to_ascii_lowercase().contains(needle)
+                        || summary.content_type.to_ascii_lowercase().contains(needle)
+                        || summary
+                            .decrypt_label
                             .as_deref()
-                            .is_some_and(|e| e.to_ascii_lowercase().contains(needle));
+                            .is_some_and(|l| l.to_ascii_lowercase().contains(needle))
+                        || summary
+                            .error
+                            .as_deref()
+                            .is_some_and(|e| e.to_ascii_lowercase().contains(needle))
+                        || hit_cache;
                     if !hit {
-                        return false;
+                        return None;
                     }
                 }
-                true
+                Some(summary)
             })
-            .map(|f| f.summary.clone())
             .collect();
 
         ProxyFlowListPage {
@@ -273,11 +378,21 @@ impl ProxyFlowStore {
     }
 }
 
-/// 将克隆的抓包记录解码为完整详情，并结合内存解密上下文或当前静态解密规则生成解密视图。
+/// 将克隆的抓包记录解码为完整详情，并结合内存解密缓存、解密上下文或当前静态解密规则生成解密视图。
+#[allow(dead_code)]
 pub fn build_flow_detail_with_rules(
     f: &CapturedFlow,
     decrypt_rules: &[ProxyDecryptRule],
 ) -> ProxyFlowDetail {
+    let (detail, _cache) = build_flow_detail_and_cache(f, decrypt_rules);
+    detail
+}
+
+/// 生成完整详情与可回填的内存解密缓存（命中有效缓存时跳过重复 AES 解密、GZIP 解压与 Pretty JSON）。
+pub fn build_flow_detail_and_cache(
+    f: &CapturedFlow,
+    decrypt_rules: &[ProxyDecryptRule],
+) -> (ProxyFlowDetail, Option<DecryptedFlowCache>) {
     let req_ct = header_value(&f.req_headers, "content-type").unwrap_or("");
     let req_enc = header_value(&f.req_headers, "content-encoding");
     let res_ct = header_value(&f.res_headers, "content-type").unwrap_or("");
@@ -290,60 +405,132 @@ pub fn build_flow_detail_with_rules(
         _ => None,
     };
     let curl = super::har::build_curl_command_with_decoded(f, decoded_req_text);
+    let rule_sig = super::decrypt::compute_rules_signature(decrypt_rules);
 
-    let (req_decrypted, res_decrypted) = if let Some(ctx) = f.decrypt_ctx.as_ref() {
-        super::decrypt::decrypt_flow_bodies(f, ctx)
+    let (req_decrypted, res_decrypted, new_cache) = if let Some(cached) =
+        f.decrypted_cache.as_ref().filter(|c| {
+            c.rule_sig == rule_sig && c.req_len == f.req_body.len() && c.res_len == f.res_body.len()
+        }) {
+        (cached.req.clone(), cached.res.clone(), None)
     } else {
-        match super::decrypt::lookup_static_decrypt_context(
-            &f.summary.host,
-            &f.summary.path,
-            decrypt_rules,
-        ) {
-            Some(super::decrypt::StaticDecryptLookup::Context(ctx)) => {
-                super::decrypt::decrypt_flow_bodies(f, &ctx)
+        let mut label_fields = String::new();
+        let (req_dec, res_dec) = if let Some(ctx) = f.decrypt_ctx.as_ref() {
+            if let Some(env) = ctx.envelope.as_ref() {
+                label_fields = env.label_fields.clone();
             }
-            Some(super::decrypt::StaticDecryptLookup::InvalidKey {
-                rule_name,
-                algorithm,
-                error,
-            }) => {
-                let make_err = || crate::models::ProxyDecryptedView {
-                    status: "error".to_string(),
-                    rule_name: rule_name.clone(),
-                    algorithm: algorithm.clone(),
-                    signature_valid: None,
-                    gunzipped: false,
-                    batch_decrypted_count: None,
-                    batch_total_count: None,
-                    body: None,
-                    error: Some(error.clone()),
-                };
-                (
-                    (!f.req_body.is_empty()).then(make_err),
-                    (!f.res_body.is_empty()).then(make_err),
-                )
+            super::decrypt::decrypt_flow_bodies(f, ctx)
+        } else {
+            match super::decrypt::lookup_static_decrypt_context(
+                &f.summary.host,
+                &f.summary.path,
+                decrypt_rules,
+            ) {
+                Some(super::decrypt::StaticDecryptLookup::Context(ctx)) => {
+                    if let Some(env) = ctx.envelope.as_ref() {
+                        label_fields = env.label_fields.clone();
+                    }
+                    super::decrypt::decrypt_flow_bodies(f, &ctx)
+                }
+                Some(super::decrypt::StaticDecryptLookup::InvalidKey {
+                    rule_name,
+                    algorithm,
+                    error,
+                }) => {
+                    let make_err = || crate::models::ProxyDecryptedView {
+                        status: "error".to_string(),
+                        rule_name: rule_name.clone(),
+                        algorithm: algorithm.clone(),
+                        signature_valid: None,
+                        gunzipped: false,
+                        batch_decrypted_count: None,
+                        batch_total_count: None,
+                        batch_errors: Vec::new(),
+                        warnings: Vec::new(),
+                        body: None,
+                        error: Some(error.clone()),
+                    };
+                    (
+                        (!f.req_body.is_empty()).then(make_err),
+                        (!f.res_body.is_empty()).then(make_err),
+                    )
+                }
+                None => (None, None),
             }
-            None => (None, None),
-        }
+        };
+
+        let (dec_flag, dec_status) =
+            super::decrypt::summarize_decrypt_status(req_dec.as_ref(), res_dec.as_ref());
+        let label = if !label_fields.trim().is_empty() {
+            let dec_req_json = req_dec
+                .as_ref()
+                .filter(|v| v.status == "ok")
+                .and_then(|v| v.body.as_ref())
+                .and_then(|b| b.text.as_deref())
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok());
+            let dec_res_json = res_dec
+                .as_ref()
+                .filter(|v| v.status == "ok")
+                .and_then(|v| v.body.as_ref())
+                .and_then(|b| b.text.as_deref())
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok());
+            super::decrypt::extract_flow_label(
+                f,
+                &label_fields,
+                dec_req_json.as_ref(),
+                dec_res_json.as_ref(),
+            )
+        } else {
+            f.summary.decrypt_label.clone()
+        };
+        let cache = (req_dec.is_some() || res_dec.is_some() || label.is_some()).then(|| {
+            DecryptedFlowCache {
+                rule_sig,
+                req_len: f.req_body.len(),
+                res_len: f.res_body.len(),
+                req: req_dec.clone(),
+                res: res_dec.clone(),
+                decrypted: dec_flag,
+                status: dec_status,
+                label,
+            }
+        });
+        (req_dec, res_dec, cache)
     };
+
     let mut summary = f.summary.clone();
-    if req_decrypted.as_ref().is_some_and(|v| v.status == "ok")
-        || res_decrypted.as_ref().is_some_and(|v| v.status == "ok")
-    {
+    let (dec_flag, dec_status) =
+        super::decrypt::summarize_decrypt_status(req_decrypted.as_ref(), res_decrypted.as_ref());
+    if dec_flag {
         summary.decrypted = true;
+        summary.decrypt_status = dec_status;
+    }
+    if let Some(cache) = new_cache.as_ref() {
+        if cache.label.is_some() {
+            summary.decrypt_label = cache.label.clone();
+        }
+    } else if let Some(cached) = f.decrypted_cache.as_ref()
+        && cached.rule_sig == rule_sig
+        && cached.req_len == f.req_body.len()
+        && cached.res_len == f.res_body.len()
+        && cached.label.is_some()
+    {
+        summary.decrypt_label = cached.label.clone();
     }
 
-    ProxyFlowDetail {
-        summary,
-        req_headers: f.req_headers.clone(),
-        res_headers: f.res_headers.clone(),
-        req_body,
-        res_body,
-        req_decrypted,
-        res_decrypted,
-        ws_frames: f.ws_frames.clone(),
-        curl,
-    }
+    (
+        ProxyFlowDetail {
+            summary,
+            req_headers: f.req_headers.clone(),
+            res_headers: f.res_headers.clone(),
+            req_body,
+            res_body,
+            req_decrypted,
+            res_decrypted,
+            ws_frames: f.ws_frames.clone(),
+            curl,
+        },
+        new_cache,
+    )
 }
 
 /// 按大小写不敏感查找首个请求/响应头值。

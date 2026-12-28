@@ -24,10 +24,10 @@ describe("proxyDecryptExt", () => {
           preset: "envelope",
           keySource: "header",
           envelope: {
-            reqSource: "form",
-            reqField: "data",
+            reqSource: "auto",
+            reqField: "postData, data",
             resSource: "json",
-            resField: "payload",
+            resField: "result.payload, payload",
             algorithm: "aes_gcm",
             algorithmField: "ver",
             algorithmMap: { "3": "aes_gcm", "2": "aes_ecb" },
@@ -38,6 +38,7 @@ describe("proxyDecryptExt", () => {
             batchIdField: "id",
             batchCipherField: "body",
             batchAlgorithmField: "ver",
+            labelFields: " api, v ",
           },
         },
       ],
@@ -47,6 +48,8 @@ describe("proxyDecryptExt", () => {
     expect(rules[0].preset).toBe("envelope");
     expect(rules[0].headerName).toBe(DEFAULT_DECRYPT_HEADER_NAME);
     expect(rules[0].stripHeader).toBe(true);
+    expect(rules[0].envelope?.reqSource).toBe("auto");
+    expect(rules[0].envelope?.labelFields).toBe("api, v");
     expect(rules[0].envelope?.algorithmMap).toEqual({ "3": "aes_gcm", "2": "aes_ecb" });
     expect(rules[0].envelope?.batchArrayField).toBe("items");
   });

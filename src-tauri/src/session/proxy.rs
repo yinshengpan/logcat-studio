@@ -21,7 +21,7 @@ use crate::proxy::server::{
     execute_replay_request, start_proxy_server,
 };
 use crate::proxy::store::{
-    MAX_DECOMPRESSED_BODY_BYTES, ProxyFlowStore, build_flow_detail_with_rules, decompress_body,
+    MAX_DECOMPRESSED_BODY_BYTES, ProxyFlowStore, build_flow_detail_and_cache, decompress_body,
     header_value,
 };
 use chrono::{DateTime, Utc};
@@ -362,17 +362,24 @@ pub async fn proxy_update_policy(
     proxy_state.snapshot().await
 }
 
-/// 按条件筛选并返回当前内存抓包列表摘要。
+/// 按条件筛选并返回当前内存抓包列表摘要（同步静态规则匹配、解密状态与已缓存明文搜索）。
 #[tauri::command]
 pub async fn proxy_list_flows(
     proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
     filter: ProxyFlowFilter,
 ) -> Result<ProxyFlowListPage, String> {
+    let decrypt_rules = proxy_state
+        .runtime
+        .lock()
+        .await
+        .debug_config
+        .decrypt_rules
+        .clone();
     let store = proxy_state.store.lock().await;
-    Ok(store.list_flows(&filter))
+    Ok(store.list_flows_with_rules(&filter, &decrypt_rules))
 }
 
-/// 获取单条抓包流的完整解压详情、WebSocket 帧列表与等价 cURL 命令。
+/// 获取单条抓包流的完整解压详情、WebSocket 帧列表与等价 cURL 命令（并回填内存解密缓存）。
 #[tauri::command]
 pub async fn proxy_get_flow_detail(
     proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
@@ -391,9 +398,24 @@ pub async fn proxy_get_flow_detail(
         .debug_config
         .decrypt_rules
         .clone();
-    tokio::task::spawn_blocking(move || build_flow_detail_with_rules(&flow, &decrypt_rules))
-        .await
-        .map_err(|e| format!("Failed to decode flow detail: {e}"))
+    let (detail, new_cache) =
+        tokio::task::spawn_blocking(move || build_flow_detail_and_cache(&flow, &decrypt_rules))
+            .await
+            .map_err(|e| format!("Failed to decode flow detail: {e}"))?;
+    if let Some(cache) = new_cache {
+        let mut store = proxy_state.store.lock().await;
+        store.mutate_flow(flow_id, |f| {
+            f.summary.decrypted = f.summary.decrypted || cache.decrypted;
+            if cache.status.is_some() {
+                f.summary.decrypt_status = cache.status.clone();
+            }
+            if cache.label.is_some() {
+                f.summary.decrypt_label = cache.label.clone();
+            }
+            f.decrypted_cache = Some(cache);
+        });
+    }
+    Ok(detail)
 }
 
 /// 清空全部抓包缓冲并通知前端。

@@ -1713,32 +1713,32 @@ fn default_decrypt_header_name() -> String {
     "X-Logcat-Studio-Decrypt-Key".to_string()
 }
 
-/// 声明式字段信封解密配置（用于表单/JSON 嵌套字段、动态算法映射、响应验签、GZIP 解压与批量子载荷展开）。
+/// 声明式字段信封解密配置（用于表单/JSON 提取、动态算法映射、响应验签、GZIP 解压、批量子载荷展开与业务标签提取）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyDecryptEnvelope {
-    /// 请求密文来源：`form` | `json` | `body`
+    /// 请求密文来源：`auto` | `form` | `json` | `body`
     #[serde(default = "default_envelope_req_source")]
     pub req_source: String,
-    /// 请求密文字段名（`form` / `json` 模式必填）
+    /// 请求密文字段名（支持嵌套路径 `a.b` 与逗号分隔候选如 `postData,data`；`form` / `json` / `auto` 模式必填）
     #[serde(default)]
     pub req_field: String,
     /// 响应密文来源：`json` | `body`
     #[serde(default = "default_envelope_res_source")]
     pub res_source: String,
-    /// 响应密文字段名（`json` 模式必填）
+    /// 响应密文字段名（支持嵌套路径 `a.b` 与逗号分隔候选；`json` 模式必填）
     #[serde(default)]
     pub res_field: String,
     /// 默认对称算法：`aes_gcm` | `aes_ecb`
     #[serde(default = "default_decrypt_preset")]
     pub algorithm: String,
-    /// 可选：决定动态算法的请求字段名（也会回退查询串与请求头）
+    /// 可选：决定动态算法的请求字段名（支持嵌套路径与逗号候选；也会回退查询串与请求头）
     #[serde(default)]
     pub algorithm_field: String,
     /// 可选：动态算法字段值到 `aes_gcm` / `aes_ecb` 的映射表
     #[serde(default)]
     pub algorithm_map: std::collections::HashMap<String, String>,
-    /// 可选：触发解密后 GZIP 解压的响应头名
+    /// 可选：触发解密后 GZIP 解压的响应头名（同时自动识别 `1f 8b` 魔数兜底）
     #[serde(default)]
     pub res_compress_header: String,
     /// 可选：响应 JSON 中的 MD5 验签字段名
@@ -1747,18 +1747,21 @@ pub struct ProxyDecryptEnvelope {
     /// 可选：响应 MD5 验签模板（支持 `{{field}}` 与 `{{key}}` 占位符）
     #[serde(default)]
     pub res_sign_template: String,
-    /// 可选：解密后请求 JSON 中的批量子请求数组字段名
+    /// 可选：解密后请求/响应 JSON 中的批量子载荷数组字段名（支持嵌套路径）
     #[serde(default)]
     pub batch_array_field: String,
-    /// 可选：批量子项 ID 字段名（匹配 Debug Header 的 `subKeys`）
+    /// 可选：批量子项 ID 字段名（匹配 Debug Header 的 `subKeys`，支持嵌套路径）
     #[serde(default)]
     pub batch_id_field: String,
-    /// 可选：批量子项密文字段名
+    /// 可选：批量子项密文字段名（支持嵌套路径）
     #[serde(default)]
     pub batch_cipher_field: String,
-    /// 可选：批量子项算法字段名
+    /// 可选：批量子项算法字段名（支持嵌套路径）
     #[serde(default)]
     pub batch_algorithm_field: String,
+    /// 可选：逗号分隔的列表摘要标签字段（从 Query/表单/JSON/解密明文中提取，如 `api,a,v`）
+    #[serde(default)]
+    pub label_fields: String,
 }
 
 /// 按域名匹配的通用请求/响应载荷解密规则。
@@ -1989,9 +1992,15 @@ pub struct ProxyFlowSummary {
     /// 改写/来源标记：`map_local` | `map_remote` | `breakpoint` | `replay`
     #[serde(default)]
     pub rewritten_by: Option<String>,
-    /// 是否捕获到了匹配的解密上下文（列表角标展示用）
+    /// 是否捕获到了匹配的解密上下文或命中了静态解密规则（列表角标展示用）
     #[serde(default)]
     pub decrypted: bool,
+    /// 解密结果状态：`ok` | `error` | `sign_fail` | `matched`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decrypt_status: Option<String>,
+    /// 从 Query/表单/JSON/明文提取的业务摘要标签（如统一网关路径下的接口名与版本）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decrypt_label: Option<String>,
 }
 
 /// 抓包列表筛选条件。
@@ -2091,6 +2100,12 @@ pub struct ProxyDecryptedView {
     /// 批量嵌套载荷子项总数量
     #[serde(skip_serializing_if = "Option::is_none")]
     pub batch_total_count: Option<usize>,
+    /// 批量嵌套载荷子项解密失败或缺失子密钥的简要明细（不含任何密钥内容）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub batch_errors: Vec<String>,
+    /// 非致命诊断提示（如未知动态算法值回退、响应头声明 gzip 但明文非 gzip）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// 解密后的展示正文
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<ProxyDecodedBody>,

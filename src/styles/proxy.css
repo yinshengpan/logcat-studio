@@ -2159,6 +2159,48 @@
   color: var(--status-ok);
 }
 
+.proxy-row-tag.is-decrypt-err {
+  background: var(--error-surface);
+  color: var(--marker-error);
+}
+
+.proxy-row-tag.is-decrypt-warn {
+  background: color-mix(in srgb, var(--marker-warn) 18%, transparent);
+  color: var(--marker-warn);
+}
+
+.proxy-decrypt-label-chip {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  line-height: 16px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  vertical-align: middle;
+}
+
+.proxy-decrypt-diag {
+  border: 1px solid color-mix(in srgb, var(--marker-warn) 35%, transparent);
+  border-radius: 5px;
+  padding: 4px 8px;
+  background: color-mix(in srgb, var(--marker-warn) 8%, transparent);
+  color: var(--marker-warn);
+  font-size: 11px;
+}
+
+.proxy-decrypt-diag > summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.proxy-decrypt-diag > ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  color: var(--text-secondary);
+}
+
 .proxy-decrypt-bar {
   display: flex;
   align-items: center;

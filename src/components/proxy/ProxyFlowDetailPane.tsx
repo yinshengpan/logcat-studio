@@ -261,7 +261,67 @@ function parseQueryParams(rawUrl: string): ProxyHeaderPair[] {
   }
 }
 
-/** 可切换「已解密 / 原始密文」的正文渲染包装区，展示算法、验签、GZIP 与 batch 解密状态徽标。 */
+/** 安全递归展开 JSON 字符串中嵌套的转义 JSON 对象/数组（仅用于展示视图）。 */
+function expandNestedJsonStrings(text: string): { text: string; count: number } {
+  const MAX_DEPTH = 8;
+  const MAX_CHARS = 2 * 1024 * 1024;
+  if (!text || text.length > MAX_CHARS) {
+    return { text, count: 0 };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { text, count: 0 };
+  }
+  let count = 0;
+  const walk = (val: unknown, depth: number): unknown => {
+    if (depth >= MAX_DEPTH) return val;
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      if (
+        (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+        (trimmed.startsWith("[") && trimmed.endsWith("]"))
+      ) {
+        try {
+          const inner = JSON.parse(trimmed);
+          if (inner && typeof inner === "object") {
+            count += 1;
+            return walk(inner, depth + 1);
+          }
+        } catch {
+          return val;
+        }
+      }
+      return val;
+    }
+    if (Array.isArray(val)) {
+      return val.map((item) => walk(item, depth + 1));
+    }
+    if (val && typeof val === "object") {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        out[k] = walk(v, depth + 1);
+      }
+      return out;
+    }
+    return val;
+  };
+  const next = walk(parsed, 0);
+  if (count === 0) {
+    return { text, count: 0 };
+  }
+  try {
+    const formatted = JSON.stringify(next, null, 2);
+    return formatted.length <= MAX_CHARS
+      ? { text: formatted, count }
+      : { text, count: 0 };
+  } catch {
+    return { text, count: 0 };
+  }
+}
+
+/** 可切换「已解密 / 原始密文」的正文渲染包装区，展示算法、验签、GZIP、batch 状态与诊断提示。 */
 const DecryptableBodySection: React.FC<{
   rawBody: ProxyDecodedBody;
   decrypted?: ProxyDecryptedView | null;
@@ -288,10 +348,19 @@ const DecryptableBodySection: React.FC<{
   t,
 }) => {
   const [viewMode, setViewMode] = useState<"decrypted" | "raw">("decrypted");
+  const [expandNested, setExpandNested] = useState(false);
 
   useEffect(() => {
     setViewMode("decrypted");
+    setExpandNested(false);
   }, [resetKey]);
+
+  const nestedInfo = useMemo(() => {
+    if (!decrypted || decrypted.status !== "ok" || decrypted.body?.kind !== "json" || !decrypted.body.text) {
+      return { text: "", count: 0 };
+    }
+    return expandNestedJsonStrings(decrypted.body.text);
+  }, [decrypted]);
 
   if (!decrypted) {
     return (
@@ -311,6 +380,17 @@ const DecryptableBodySection: React.FC<{
   }
 
   const showingDecrypted = viewMode === "decrypted";
+  const batchErrors = decrypted.batchErrors ?? [];
+  const warnings = decrypted.warnings ?? [];
+  const hasPartialBatch =
+    typeof decrypted.batchTotalCount === "number" &&
+    (decrypted.batchDecryptedCount ?? 0) < decrypted.batchTotalCount;
+  const activeDecBody =
+    decrypted.status === "ok" && decrypted.body
+      ? expandNested && nestedInfo.count > 0
+        ? { ...decrypted.body, text: nestedInfo.text }
+        : decrypted.body
+      : rawBody;
 
   return (
     <>
@@ -336,6 +416,17 @@ const DecryptableBodySection: React.FC<{
           </button>
         </div>
         <div className="proxy-decrypt-pills">
+          {showingDecrypted && nestedInfo.count > 0 && (
+            <button
+              type="button"
+              className={`ij-btn proxy-mini-toggle ${expandNested ? "is-active" : ""}`}
+              onClick={() => setExpandNested((v) => !v)}
+            >
+              {expandNested
+                ? t.proxyDecryptCollapseNestedBtn
+                : `${t.proxyDecryptExpandNestedBtn} (${nestedInfo.count})`}
+            </button>
+          )}
           <span className="tw-badge mono accent">{decrypted.algorithm}</span>
           {decrypted.signatureValid === true && (
             <span className="tw-badge mono ok">{t.proxyDecryptSignOk}</span>
@@ -345,7 +436,7 @@ const DecryptableBodySection: React.FC<{
           )}
           {decrypted.gunzipped && <span className="tw-badge mono ok">GZIP</span>}
           {typeof decrypted.batchTotalCount === "number" && (
-            <span className="tw-badge mono ok">
+            <span className={`tw-badge mono ${hasPartialBatch ? "warn" : "ok"}`}>
               {t.proxyDecryptBatchTag(
                 decrypted.batchDecryptedCount ?? 0,
                 decrypted.batchTotalCount
@@ -354,6 +445,26 @@ const DecryptableBodySection: React.FC<{
           )}
         </div>
       </div>
+
+      {showingDecrypted && warnings.length > 0 && (
+        <div className="proxy-inline-note is-warn">
+          <AlertTriangle size={13} strokeWidth={1.5} aria-hidden="true" />
+          <span style={{ flex: 1 }}>
+            {t.proxyDecryptWarningsPrefix}: {warnings.join(" · ")}
+          </span>
+        </div>
+      )}
+
+      {showingDecrypted && batchErrors.length > 0 && (
+        <details className="proxy-decrypt-diag">
+          <summary>{t.proxyDecryptBatchErrorsTitle(batchErrors.length)}</summary>
+          <ul className="mono">
+            {batchErrors.map((err, i) => (
+              <li key={i}>{err}</li>
+            ))}
+          </ul>
+        </details>
+      )}
 
       {showingDecrypted && decrypted.status === "error" ? (
         <div className="proxy-inline-note is-warn">
@@ -371,12 +482,12 @@ const DecryptableBodySection: React.FC<{
         </div>
       ) : (
         <ProxyBodyViewer
-          body={
-            showingDecrypted && decrypted.status === "ok" && decrypted.body
-              ? decrypted.body
-              : rawBody
+          body={showingDecrypted ? activeDecBody : rawBody}
+          resetKey={
+            showingDecrypted
+              ? `${resetKey}-dec${expandNested ? "-exp" : ""}`
+              : `${resetKey}-raw`
           }
-          resetKey={showingDecrypted ? `${resetKey}-dec` : `${resetKey}-raw`}
           flowId={flowId}
           side={side}
           title={title}

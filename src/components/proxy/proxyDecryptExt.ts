@@ -21,6 +21,7 @@ export const DEFAULT_ENVELOPE: ProxyDecryptEnvelope = {
   batchIdField: "",
   batchCipherField: "",
   batchAlgorithmField: "",
+  labelFields: "",
 };
 
 /** 归一化声明式字段信封配置，确保所有字段类型安全。 */
@@ -28,7 +29,9 @@ export function normalizeEnvelope(
   raw?: Partial<ProxyDecryptEnvelope> | null
 ): ProxyDecryptEnvelope {
   const reqSource =
-    raw?.reqSource === "json" || raw?.reqSource === "body" ? raw.reqSource : "form";
+    raw?.reqSource === "auto" || raw?.reqSource === "json" || raw?.reqSource === "body"
+      ? raw.reqSource
+      : "form";
   const resSource = raw?.resSource === "body" ? "body" : "json";
   const algorithm = raw?.algorithm === "aes_ecb" ? "aes_ecb" : "aes_gcm";
   const algorithmMap: Record<string, string> = {};
@@ -56,6 +59,7 @@ export function normalizeEnvelope(
     batchCipherField: typeof raw?.batchCipherField === "string" ? raw.batchCipherField.trim() : "",
     batchAlgorithmField:
       typeof raw?.batchAlgorithmField === "string" ? raw.batchAlgorithmField.trim() : "",
+    labelFields: typeof raw?.labelFields === "string" ? raw.labelFields.trim() : "",
   };
 }
 

@@ -544,6 +544,29 @@ export const NetworkProxyApp: React.FC = () => {
         const res = await proxyGetFlowDetail(flowId);
         if (mountedRef.current && detailSeqRef.current === seq) {
           setDetail(res);
+          const s = res.summary;
+          if (s.decrypted || s.decryptStatus || s.decryptLabel) {
+            setFlows((prev) => {
+              const idx = prev.findIndex((item) => item.id === s.id);
+              if (idx < 0) return prev;
+              const cur = prev[idx];
+              if (
+                cur.decrypted === s.decrypted &&
+                cur.decryptStatus === s.decryptStatus &&
+                cur.decryptLabel === s.decryptLabel
+              ) {
+                return prev;
+              }
+              const next = prev.slice();
+              next[idx] = {
+                ...cur,
+                decrypted: s.decrypted,
+                decryptStatus: s.decryptStatus,
+                decryptLabel: s.decryptLabel,
+              };
+              return next;
+            });
+          }
         }
       } catch (e) {
         if (mountedRef.current && detailSeqRef.current === seq && !silent) {
@@ -1980,13 +2003,33 @@ export const NetworkProxyApp: React.FC = () => {
                             </span>
                           )}
                           {row.decrypted && (
-                            <span className="proxy-row-tag is-decrypt">
-                              {t.proxyTagDec}
+                            <span
+                              className={`proxy-row-tag ${
+                                row.decryptStatus === "error"
+                                  ? "is-decrypt-err"
+                                  : row.decryptStatus === "sign_fail"
+                                    ? "is-decrypt-warn"
+                                    : "is-decrypt"
+                              }`}
+                            >
+                              {row.decryptStatus === "error"
+                                ? t.proxyTagDecErr
+                                : row.decryptStatus === "sign_fail"
+                                  ? t.proxyTagDecSign
+                                  : t.proxyTagDec}
                             </span>
                           )}
                           {row.host}
                         </span>
                         <span className="col-path" title={row.url}>
+                          {row.decryptLabel && (
+                            <span
+                              className="proxy-decrypt-label-chip mono"
+                              title={row.decryptLabel}
+                            >
+                              {row.decryptLabel}
+                            </span>
+                          )}
                           {row.path}
                         </span>
                         <span className="col-type" title={row.contentType}>
