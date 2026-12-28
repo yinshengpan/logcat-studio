@@ -92,7 +92,7 @@ export const AdbToolsApp: React.FC = () => {
   const applyLaunchPayload = useCallback(
     (payload: AdbToolsWindowLaunch | null | undefined) => {
       if (!payload) return;
-      if (payload.serial && !payload.serial.startsWith("offline://")) {
+      if (payload.serial && !payload.serial.startsWith("offline://") && !payload.serial.startsWith("ios://")) {
         selectLaunchedSerial(payload.serial);
       }
       if (isValidTabId(payload.tab)) {

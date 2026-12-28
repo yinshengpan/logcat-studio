@@ -396,6 +396,7 @@ export function usePaneStreamSync({
       resetStreamView();
     });
     const offAdbRestarted = onAppEvent("logcat-adb-restarted", () => {
+      if (streamKey.startsWith("live:ios://")) return;
       resetStreamView();
     });
     const offStreamCleared = onAppEvent("logcat-stream-cleared", (detail) => {

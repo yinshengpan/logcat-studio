@@ -50,6 +50,8 @@ export function useDeviceEvents({
   const [activeScrcpySerials, setActiveScrcpySerials] = useState<string[]>([]);
   const scrcpyInflightRef = useRef(false);
   const lastScrcpyProbeAtRef = useRef(0);
+  const iosProbeInflightRef = useRef(false);
+  const lastIosProbeAtRef = useRef(0);
 
   const devicesRef = useRef(devices);
   devicesRef.current = devices;
@@ -120,19 +122,30 @@ export function useDeviceEvents({
     }
   }, []);
 
+  /** 重新探测本机 iOS usbmuxd / AMDS 服务状态（带单飞保护与 1.5s 节流） */
+  const refreshIosBackendStatus = useCallback(async (force = false) => {
+    if (iosProbeInflightRef.current) return;
+    const now = Date.now();
+    if (!force && now - lastIosProbeAtRef.current < 1500) return;
+    iosProbeInflightRef.current = true;
+    lastIosProbeAtRef.current = now;
+    try {
+      const res = await getIosBackendStatus();
+      if (mountedRef.current) setIosBackendStatus(res);
+    } catch {
+      if (mountedRef.current) {
+        setIosBackendStatus({ available: false, detail: null });
+      }
+    } finally {
+      iosProbeInflightRef.current = false;
+    }
+  }, []);
+
   // 启动时自动探测一次 scrcpy 与 iOS usbmuxd 服务状态，并订阅活跃投屏会话列表与晚退异常事件
   useEffect(() => {
     void refreshScrcpy(true);
+    void refreshIosBackendStatus(true);
     let cancelled = false;
-    getIosBackendStatus()
-      .then((res) => {
-        if (!cancelled && mountedRef.current) setIosBackendStatus(res);
-      })
-      .catch(() => {
-        if (!cancelled && mountedRef.current) {
-          setIosBackendStatus({ available: false, detail: null });
-        }
-      });
     const unlistenSessions = onScrcpySessionsChanged((serials) => {
       if (!cancelled) setActiveScrcpySerials(serials);
     });
@@ -146,7 +159,26 @@ export function useDeviceEvents({
       unlistenSessions.then((fn) => fn()).catch(() => {});
       unlistenError.then((fn) => fn()).catch(() => {});
     };
-  }, [refreshScrcpy, showAppToast, tRef]);
+  }, [refreshIosBackendStatus, refreshScrcpy, showAppToast, tRef]);
+
+  // 尚未检测到 iOS 连接服务时，窗口聚焦或可见时自动复检（就绪后立即解绑）
+  useEffect(() => {
+    if (iosBackendStatus?.available) return;
+    const onFocus = () => {
+      void refreshIosBackendStatus(false);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void refreshIosBackendStatus(false);
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [iosBackendStatus?.available, refreshIosBackendStatus]);
 
   // 尚未探测到 scrcpy 时，窗口重新聚焦或变为可见时自动复检，用户安装后切回即可自动显示图标；
   // 一旦命中有效路径立即解绑监听，避免日常切换窗口反复创建子进程。
@@ -230,6 +262,7 @@ export function useDeviceEvents({
   }, [devices, devicesLoaded, setPanes]);
 
   const handleRefreshDevices = useCallback(async () => {
+    void refreshIosBackendStatus(false);
     const reqSeq = ++refreshSeqRef.current;
     const seenPush = pushSeqRef.current;
     try {
@@ -246,7 +279,7 @@ export function useDeviceEvents({
       }
       return devicesRef.current;
     }
-  }, [showAppToast, tRef]);
+  }, [refreshIosBackendStatus, showAppToast, tRef]);
 
   const handleSelectWifiDevice = useCallback(
     async (serial: string) => {

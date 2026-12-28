@@ -43,6 +43,8 @@ interface LogDetailDrawerProps {
   externalEditorCmd: string;
   /** 本地源码根目录 */
   projectRoot: string;
+  /** 是否允许展示并触发 R8 Retrace（iOS 等非 Android 设备传 `false`） */
+  allowRetrace?: boolean;
   /** 打开 APK 检查器 / 反编译窗口诊断目标符号 */
   onOpenApkInspector?: (opts: {
     packageName?: string;
@@ -116,6 +118,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
   timestampFormat,
   externalEditorCmd,
   projectRoot,
+  allowRetrace = true,
   onOpenApkInspector,
   onShowToast,
   onClose,
@@ -363,9 +366,9 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
             ? "json"
             : defaultTab
           : tab === "retrace"
-            ? entry && retraceEntryId === entry.id
+            ? allowRetrace && entry && retraceEntryId === entry.id
               ? "retrace"
-              : defaultTab
+              : "raw"
             : "raw";
 
   // 仅在真正切换到 JSON Tab 时才对分片大对象执行缩进序列化
@@ -511,15 +514,17 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
                   JSON
                 </button>
               )}
-              <button
-                type="button"
-                className={`crash-filter-tab ${activeTab === "retrace" ? "active" : ""}`}
-                disabled={isRetracing}
-                onClick={handleRetrace}
-              >
-                <Sparkles size={11} style={{ marginRight: 3, verticalAlign: "-1px" }} />
-                {t.detailTabRetrace}
-              </button>
+              {allowRetrace && (
+                <button
+                  type="button"
+                  className={`crash-filter-tab ${activeTab === "retrace" ? "active" : ""}`}
+                  disabled={isRetracing}
+                  onClick={handleRetrace}
+                >
+                  <Sparkles size={11} style={{ marginRight: 3, verticalAlign: "-1px" }} />
+                  {t.detailTabRetrace}
+                </button>
+              )}
               {onOpenApkInspector && (
                 <button
                   type="button"

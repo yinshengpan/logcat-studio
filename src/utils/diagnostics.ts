@@ -2,7 +2,7 @@
  * @file 脱敏诊断信息包采集、错误环形缓冲与隐私脱敏工具模块。
  * 严格遵循安全边界：仅汇总非敏感运行态摘要，绝不读取/包含任何凭据、私钥、本机工程路径、查询正文或包别名值。
  */
-import type { DiagnosticsInfo, ScrcpyStatus } from "../api/tauri";
+import type { DiagnosticsInfo, IosBackendStatus, ScrcpyStatus } from "../api/tauri";
 import type { DeviceInfo, LanguageMode, ThemeMode } from "../types";
 
 const MAX_CLIENT_ERRORS = 64;
@@ -23,16 +23,22 @@ export function redactSensitiveText(input: string): string {
       /\b(token|secret|password|apikey|api_key|private_key)\s*([:=])\s*[^\s,;]+/gi,
       "$1$2<redacted>"
     )
+    .replace(/\b[0-9a-fA-F]{8}-[0-9a-fA-F]{16}\b/g, "<redacted-udid>")
     .replace(/\b[0-9a-fA-F]{32,}\b/g, "<redacted-hex>");
   return s.length > 512 ? `${s.slice(0, 512)}…` : s;
 }
 
 /**
- * 脱敏设备序列号（保留形态特征以便排障，但不暴露真实硬件序列号、IP 或离线文件名）。
+ * 脱敏设备序列号（保留形态特征以便排障，但不暴露真实硬件序列号、iOS UDID、IP 或离线文件名）。
  */
 export function maskDeviceSerial(serial: string): string {
   if (!serial) return "";
   if (serial.startsWith("offline://")) return "offline://<file>";
+  if (serial.startsWith("ios://")) {
+    const udid = serial.slice(6);
+    if (udid.length <= 4) return "ios://****";
+    return `ios://${udid.slice(0, 2)}***${udid.slice(-2)}`;
+  }
   if (serial.startsWith("emulator-")) return "emulator-****";
   if (serial.includes(":") && (serial.includes(".") || serial.includes("["))) {
     return "<wifi-device>";
@@ -67,6 +73,7 @@ export interface BuildDiagnosticsBundleParams {
   themeMode: ThemeMode;
   backend: DiagnosticsInfo;
   scrcpyStatus: ScrcpyStatus | null;
+  iosBackendStatus?: IosBackendStatus | null;
   devices: DeviceInfo[];
   tabCount: number;
   paneCount: number;
@@ -116,15 +123,31 @@ export function buildDiagnosticsBundle(params: BuildDiagnosticsBundleParams) {
       detected: Boolean(params.scrcpyStatus?.path),
       version: params.scrcpyStatus?.version ?? null,
     },
-    devices: params.devices.map((d) => ({
-      serialMasked: maskDeviceSerial(d.serial),
-      state: d.state,
-      model: d.isOfflineFile || d.serial.startsWith("offline://") ? "Offline File" : d.model,
-      androidVersion: d.androidVersion,
-      apiLevel: d.apiLevel ?? null,
-      connectionType: d.connectionType,
-      isOfflineFile: d.isOfflineFile,
-    })),
+    ios: {
+      available: Boolean(params.iosBackendStatus?.available),
+      detail: params.iosBackendStatus?.detail
+        ? redactSensitiveText(params.iosBackendStatus.detail)
+        : null,
+    },
+    devices: params.devices.map((d) => {
+      const isIos = d.platform === "ios" || d.serial.startsWith("ios://");
+      return {
+        serialMasked: maskDeviceSerial(d.serial),
+        platform: isIos ? "ios" : "android",
+        state: d.state,
+        // 对 iOS 设备仅保留硬件 ProductType，避免导出用户个人命名的 DeviceName
+        model:
+          d.isOfflineFile || d.serial.startsWith("offline://")
+            ? "Offline File"
+            : isIos
+              ? d.product || "iOS Device"
+              : d.model,
+        androidVersion: d.androidVersion,
+        apiLevel: d.apiLevel ?? null,
+        connectionType: d.connectionType,
+        isOfflineFile: d.isOfflineFile,
+      };
+    }),
     workspace: {
       tabCount: params.tabCount,
       paneCount: params.paneCount,

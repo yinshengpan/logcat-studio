@@ -25,6 +25,7 @@ import { usePaneRecording } from "../hooks/usePaneRecording";
 import { usePaneSearch } from "../hooks/usePaneSearch";
 import { usePaneMediaActions } from "../hooks/usePaneMediaActions";
 import { formatDeltaTime } from "../utils/formatters";
+import { formatBackendError } from "../utils/errorMessages";
 import { ChevronDown, ChevronUp, Columns2, Crosshair, Filter, Rows2, SlidersHorizontal, Wifi, X } from "lucide-react";
 import { isRecordableFilterQuery } from "../utils/filterHistory";
 import {
@@ -514,12 +515,14 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
   const handleOpenStorageForPackage = useCallback(
     (pkg: string) => {
-      if (!isLiveDeviceOnline || !pane.deviceSerial) return;
+      if (!isLiveDeviceOnline || !pane.deviceSerial || !deviceCaps.storageInspector || isIosDevice) {
+        return;
+      }
       openStorageWindow({ serial: pane.deviceSerial, packageName: pkg }).catch((e) => {
         showPaneToast(t.toastActionFailed(String(e)));
       });
     },
-    [isLiveDeviceOnline, pane.deviceSerial, showPaneToast, t]
+    [deviceCaps.storageInspector, isIosDevice, isLiveDeviceOnline, pane.deviceSerial, showPaneToast, t]
   );
 
   const handleOpenApkInspector = useCallback(
@@ -529,8 +532,12 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       targetMember?: string;
       exceptionSummary?: string;
     }) => {
+      if (!deviceCaps.apkInspector) return;
       const liveSerial =
-        isLiveDeviceOnline && pane.deviceSerial && !pane.deviceSerial.startsWith("offline://")
+        isLiveDeviceOnline &&
+        pane.deviceSerial &&
+        !pane.deviceSerial.startsWith("offline://") &&
+        !pane.deviceSerial.startsWith("ios://")
           ? pane.deviceSerial
           : undefined;
       openApkInspectorWindow({
@@ -543,7 +550,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
         showPaneToast(t.toastActionFailed(String(e)));
       });
     },
-    [isLiveDeviceOnline, pane.deviceSerial, showPaneToast, t]
+    [deviceCaps.apkInspector, isLiveDeviceOnline, pane.deviceSerial, showPaneToast, t]
   );
 
   // 若当前未选中设备或已保存设备已断开/移除，自动回退选中首个在线设备（其次列表首项）；无设备时复位离线引用
@@ -1452,7 +1459,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                 {streamStatus.state === "error"
                   ? t.streamErrorBanner(streamStatus.attempt)
                   : t.streamReconnectingBanner(streamStatus.attempt)}
-                {streamStatus.message ? ` — ${streamStatus.message}` : ""}
+                {streamStatus.message ? ` — ${formatBackendError(streamStatus.message, t)}` : ""}
               </span>
               {isLiveDeviceOnline && (
                 <button
@@ -1546,7 +1553,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             onClearDeltaBase={handleClearDeltaBase}
             onSelectionChange={handleViewportSelectionChange}
             onOpenDetail={handleViewportOpenDetail}
-            adbReady={adbReady}
+            adbReady={adbReady || isIosDevice || isOfflineFile}
             hasDevices={devices.length > 0}
             hasQuery={pane.query.trim().length > 0}
             emptyKind={emptyKind}
@@ -1579,8 +1586,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                     onUpdatePane({ autoScroll: false });
                     setScrollToReq({ index: idx, nonce: Date.now() });
                   }}
-                  onOpenRetraceModal={onOpenRetraceModal}
-                  onOpenApkInspector={handleOpenApkInspector}
+                  onOpenRetraceModal={deviceCaps.mapping ? onOpenRetraceModal : undefined}
+                  onOpenApkInspector={deviceCaps.apkInspector ? handleOpenApkInspector : undefined}
                   onShowToast={showPaneToast}
                   onClose={() => setBottomTab(null)}
                   embedded
@@ -1621,7 +1628,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                   timestampFormat={pane.formatting.timestampFormat}
                   externalEditorCmd={settings.externalEditorCmd}
                   projectRoot={settings.projectRoot || ""}
-                  onOpenApkInspector={handleOpenApkInspector}
+                  allowRetrace={deviceCaps.mapping}
+                  onOpenApkInspector={deviceCaps.apkInspector ? handleOpenApkInspector : undefined}
                   onShowToast={showPaneToast}
                   onClose={() => setBottomTab(null)}
                   embedded

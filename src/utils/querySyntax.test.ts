@@ -102,10 +102,18 @@ describe("querySyntax: pid / tid / buffer", () => {
     expect(computeAutocomplete("b", 1, suggestions, {}).map((i) => i.label)).toContain("buffer:");
   });
 
-  // 意图：验证 buffer: 与 buf: 能列出五类日志缓冲区并按输入前缀过滤
+  // 意图：验证 buffer: 与 buf: 能列出 Android 与 iOS 日志缓冲区并按输入前缀过滤
   it("suggests log buffers for buffer: and buf:", () => {
     const all = computeAutocomplete("buffer:", 7, suggestions, {});
-    expect(all.map((i) => i.label)).toEqual(["main", "system", "crash", "events", "radio"]);
+    expect(all.map((i) => i.label)).toEqual([
+      "main",
+      "system",
+      "crash",
+      "events",
+      "radio",
+      "app",
+      "syslog",
+    ]);
     expect(all.every((i) => i.kind === "buffer")).toBe(true);
 
     const filtered = computeAutocomplete("buf:c", 5, suggestions, {});
@@ -277,5 +285,16 @@ describe("querySyntax: quick levels and Wi-Fi serial", () => {
     expect(toggleHideSystemBufferQuery('message:"-buffer:system" -buf:system')).toBe(
       'message:"-buffer:system"'
     );
+  });
+
+  it("includes iOS app and syslog buffers in buffer: autocomplete", () => {
+    const empty = { tags: [], packages: [], processes: [] };
+    const all = computeAutocomplete("buffer:", 7, empty, {}).map((i) => i.insertText);
+    expect(all).toContain("app");
+    expect(all).toContain("syslog");
+    expect(all).toContain("system");
+    expect(
+      computeAutocomplete("buf:sy", 6, empty, {}).map((i) => i.insertText)
+    ).toEqual(["system", "syslog"]);
   });
 });

@@ -187,6 +187,11 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
       ? selected.model.replace(/^📄\s*/, "")
       : selected.model
     : t.noDevices;
+  const triggerTitle = selected
+    ? selected.platform === "ios" || selected.serial.startsWith("ios://")
+      ? `${selected.model} (iOS · ${selected.serial.replace(/^ios:\/\//, "")})`
+      : `${selected.model} (${selected.serial})`
+    : t.noDevices;
 
   return (
     <div ref={wrapRef} className="device-selector-wrap">
@@ -194,14 +199,14 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
         ref={triggerRef}
         type="button"
         className={`ij-select-trigger ${open ? "open" : ""}`}
-        title={selected ? `${selected.model} (${selected.serial})` : t.noDevices}
+        title={triggerTitle}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}
         aria-activedescendant={
           open && devices[activeIdx] ? `${listboxId}-opt-${activeIdx}` : undefined
         }
-        aria-label={selected ? `${selected.model} (${selected.serial})` : t.noDevices}
+        aria-label={triggerTitle}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={(e) => {
           if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {

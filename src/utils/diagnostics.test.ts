@@ -11,9 +11,9 @@ import {
 } from "./diagnostics";
 
 describe("diagnostics redaction", () => {
-  it("redacts user directories, IPs, tokens, and long hex keys", () => {
+  it("redacts user directories, IPs, tokens, iOS UDIDs, and long hex keys", () => {
     const raw =
-      "err /Users/alice/work /home/bob/sdk C:\\Users\\Carol\\AppData C:/Users/dave/sdk 192.168.1.50:5555 [fe80::1]:5555 Bearer abc.def token=xyz123 key=0123456789abcdef0123456789abcdef";
+      "err /Users/alice/work /home/bob/sdk C:\\Users\\Carol\\AppData C:/Users/dave/sdk 192.168.1.50:5555 [fe80::1]:5555 Bearer abc.def token=xyz123 udid=00008110-001234567890001E key=0123456789abcdef0123456789abcdef";
     const out = redactSensitiveText(raw);
     expect(out).not.toContain("alice");
     expect(out).not.toContain("bob");
@@ -23,6 +23,7 @@ describe("diagnostics redaction", () => {
     expect(out).not.toContain("fe80::1");
     expect(out).not.toContain("abc.def");
     expect(out).not.toContain("xyz123");
+    expect(out).not.toContain("00008110-001234567890001E");
     expect(out).not.toContain("0123456789abcdef0123456789abcdef");
     expect(out).toContain("/Users/<user>/work");
     expect(out).toContain("/home/<user>/sdk");
@@ -32,11 +33,13 @@ describe("diagnostics redaction", () => {
     expect(out).toContain("<ip>");
     expect(out).toContain("Bearer <redacted>");
     expect(out).toContain("token=<redacted>");
+    expect(out).toContain("udid=<redacted-udid>");
     expect(out).toContain("<redacted-hex>");
   });
 
   it("masks device serials without leaking raw identifiers", () => {
     expect(maskDeviceSerial("offline://12345")).toBe("offline://<file>");
+    expect(maskDeviceSerial("ios://00008110-001234567890001E")).toBe("ios://00***1E");
     expect(maskDeviceSerial("emulator-5554")).toBe("emulator-****");
     expect(maskDeviceSerial("192.168.1.10:5555")).toBe("<wifi-device>");
     expect(maskDeviceSerial("R5CT1234XYZ")).toBe("R5***YZ");
@@ -73,6 +76,7 @@ describe("diagnostics redaction", () => {
         recentBackendErrors: ["failed at /Users/secretuser/key.txt"],
       },
       scrcpyStatus: { path: "/opt/homebrew/bin/scrcpy", version: "3.1", activeSerials: [] },
+      iosBackendStatus: { available: false, detail: "connect failed at /Users/secretuser/usbmuxd" },
       devices: [
         {
           serial: "R5CT9988ABC",
@@ -94,6 +98,17 @@ describe("diagnostics redaction", () => {
           connectionType: "File",
           isOfflineFile: true,
         },
+        {
+          serial: "ios://00008110-001234567890001E",
+          state: "device",
+          model: "Alice's iPhone (iPhone 15 Pro)",
+          product: "iPhone16,1",
+          androidVersion: "18.2",
+          apiLevel: null,
+          connectionType: "usb",
+          isOfflineFile: false,
+          platform: "ios",
+        },
       ],
       tabCount: 2,
       paneCount: 3,
@@ -108,9 +123,19 @@ describe("diagnostics redaction", () => {
     expect(json).not.toContain("R5CT9988ABC");
     expect(json).not.toContain("secret_prod_crash");
     expect(json).not.toContain("/opt/homebrew/bin/scrcpy");
+    expect(json).not.toContain("00008110-001234567890001E");
+    expect(json).not.toContain("Alice's iPhone");
     expect(bundle.devices[0].serialMasked).toBe("R5***BC");
+    expect(bundle.devices[0].platform).toBe("android");
     expect(bundle.devices[1].serialMasked).toBe("offline://<file>");
     expect(bundle.devices[1].model).toBe("Offline File");
+    expect(bundle.devices[2].serialMasked).toBe("ios://00***1E");
+    expect(bundle.devices[2].platform).toBe("ios");
+    expect(bundle.devices[2].model).toBe("iPhone16,1");
+    expect(bundle.ios).toEqual({
+      available: false,
+      detail: "connect failed at /Users/<user>/usbmuxd",
+    });
     expect(bundle.scrcpy).toEqual({ detected: true, version: "3.1" });
     expect(bundle.workspace.buffers).toEqual(["main", "crash"]);
   });

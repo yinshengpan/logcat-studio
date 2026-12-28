@@ -1413,7 +1413,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         >
           {filteredCount === 0 ? (
             <div className="empty-state-box">
-              {!adbReady ? (
+              {!adbReady && !hasDevices ? (
                 <>
                   <div>{t.emptyNoAdb}</div>
                   {onOpenSettings && (

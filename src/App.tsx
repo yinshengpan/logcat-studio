@@ -952,6 +952,7 @@ export function App() {
     highlightRulesLen: highlightRules.length,
     panes,
     scrcpyStatus,
+    iosBackendStatus,
     buffers: settings.buffers,
     language: settings.language,
     themeMode: settings.themeMode,
@@ -964,6 +965,7 @@ export function App() {
     highlightRulesLen: highlightRules.length,
     panes,
     scrcpyStatus,
+    iosBackendStatus,
     buffers: settings.buffers,
     language: settings.language,
     themeMode: settings.themeMode,
@@ -990,6 +992,7 @@ export function App() {
         themeMode: ctx.themeMode,
         backend,
         scrcpyStatus: ctx.scrcpyStatus,
+        iosBackendStatus: ctx.iosBackendStatus,
         devices: ctx.devices,
         tabCount: ctx.tabsLen,
         paneCount: Object.keys(ctx.panes).length,
@@ -1026,7 +1029,8 @@ export function App() {
       const pid = activePaneIdRef.current;
       const pane = pid ? panesRef.current[pid] : undefined;
       const s = pane?.deviceSerial;
-      const liveSerial = s && !s.startsWith("offline://") ? s : undefined;
+      const liveSerial =
+        s && !s.startsWith("offline://") && !s.startsWith("ios://") ? s : undefined;
       const detectedPkg =
         liveSerial && pane
           ? extractSinglePackageFromQuery(pane.query, aliases)
@@ -1147,7 +1151,10 @@ export function App() {
     };
     const offAdb = onAppEvent("logcat-adb-restarted", () => {
       resetMatchingPanes(
-        (p) => Boolean(p.deviceSerial) && !p.deviceSerial.startsWith("offline://"),
+        (p) =>
+          Boolean(p.deviceSerial) &&
+          !p.deviceSerial.startsWith("offline://") &&
+          !p.deviceSerial.startsWith("ios://"),
         0
       );
     });
@@ -1193,6 +1200,7 @@ export function App() {
         if (
           p.deviceSerial &&
           !p.deviceSerial.startsWith("offline://") &&
+          !p.deviceSerial.startsWith("ios://") &&
           (p.minEntryId !== 0 || p.pausedMaxId !== null || p.isPaused || !p.autoScroll)
         ) {
           changed = true;
@@ -1256,7 +1264,10 @@ export function App() {
     if (apkPaths.length > 0) {
       const curSerial = activePaneSerialRef.current;
       openAdbToolsWindow({
-        serial: curSerial && !curSerial.startsWith("offline://") ? curSerial : null,
+        serial:
+          curSerial && !curSerial.startsWith("offline://") && !curSerial.startsWith("ios://")
+            ? curSerial
+            : null,
         apkPath: apkPaths[0],
         tab: "apps",
       }).catch((e) => {

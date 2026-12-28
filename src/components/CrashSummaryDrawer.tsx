@@ -28,8 +28,8 @@ interface CrashSummaryDrawerProps {
   projectRoot?: string;
   /** 点击定位按钮或条目后跳转到日志列表对应下标 */
   onJumpToIndex: (filteredIndex: number) => void;
-  /** 触发 R8 Retrace 还原弹窗回调 */
-  onOpenRetraceModal: (text: string) => void;
+  /** 触发 R8 Retrace 还原弹窗回调（未传入时隐藏还原按钮，例如 iOS 设备） */
+  onOpenRetraceModal?: (text: string) => void;
   /** 打开 APK 检查器 / 反编译窗口诊断目标符号 */
   onOpenApkInspector?: (opts: {
     packageName?: string;
@@ -126,12 +126,13 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
 
   const handleRetrace = async (e: React.MouseEvent, entryId: number, msg: string) => {
     e.stopPropagation();
-    if (retracingId !== null) return;
+    const openRetrace = onOpenRetraceModal;
+    if (!openRetrace || retracingId !== null) return;
     setRetracingId(entryId);
     try {
       const res = await retraceText(msg);
       if (!mountedRef.current) return;
-      onOpenRetraceModal(res);
+      openRetrace(res);
     } catch (err) {
       if (!mountedRef.current) return;
       onShowToast(
@@ -254,16 +255,18 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
                     >
                       <LocateFixed size={13} aria-hidden="true" />
                     </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title={t.ctxRetrace}
-                      aria-label={t.ctxRetrace}
-                      disabled={retracingId !== null}
-                      onClick={(e) => handleRetrace(e, item.entryId, item.message)}
-                    >
-                      <Sparkles size={13} aria-hidden="true" />
-                    </button>
+                    {onOpenRetraceModal && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title={t.ctxRetrace}
+                        aria-label={t.ctxRetrace}
+                        disabled={retracingId !== null}
+                        onClick={(e) => handleRetrace(e, item.entryId, item.message)}
+                      >
+                        <Sparkles size={13} aria-hidden="true" />
+                      </button>
+                    )}
                     {onOpenApkInspector && item.kind === "java_crash" && (
                       <button
                         type="button"

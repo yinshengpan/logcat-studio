@@ -431,7 +431,7 @@ export function computeAutocomplete(
     }
 
     if (baseKey === "buffer" || baseKey === "buf") {
-      return ["main", "system", "crash", "events", "radio"]
+      return ["main", "system", "crash", "events", "radio", "app", "syslog"]
         .filter((b) => b.startsWith(valPrefix))
         .map((b) => ({
           insertText: b,

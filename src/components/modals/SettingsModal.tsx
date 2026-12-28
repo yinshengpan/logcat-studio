@@ -173,7 +173,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
           label: t.settingsNavTools,
           icon: Terminal,
           keywords:
-            "adb sdk path 路径 bundled system custom buffers main crash events radio clear device editor 编辑器 vscode cursor android studio mapping r8 proguard source 源码 root project jadx apk decompile 反编译",
+            "adb sdk path 路径 bundled system custom buffers main crash events radio clear device editor 编辑器 vscode cursor android studio mapping r8 proguard source 源码 root project jadx apk decompile 反编译 ios idevice usbmuxd apple amds iphone ipad 苹果",
         },
         {
           id: "colors" as const,

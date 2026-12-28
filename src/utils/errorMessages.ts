@@ -67,6 +67,8 @@ export function formatBackendError(err: unknown, t: I18nMessages): string {
         return t.errApkSaveSamePath;
       case "APK_WORKSPACE_DECOMPILING":
         return t.errApkWorkspaceDecompiling;
+      case "IOS_UNTRUSTED":
+        return t.iosUnauthorizedBanner;
       default:
         return raw;
     }
