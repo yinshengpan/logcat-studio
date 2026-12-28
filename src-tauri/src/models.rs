@@ -141,21 +141,124 @@ impl LogEntry {
     }
 }
 
+/// 设备操作系统平台分类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DevicePlatform {
+    #[default]
+    Android,
+    Ios,
+}
+
+/// 由后端根据设备平台与当前宿主机 OS 计算下发的能力声明，
+/// 统一驱动前端工具栏、右键菜单与快捷键显隐，避免各处散落平台判断。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceCapabilities {
+    pub logs: bool,
+    pub screenshot: bool,
+    pub screen_record: bool,
+    pub clipboard_pull: bool,
+    pub clipboard_push: bool,
+    pub clear_device_buffer: bool,
+    pub scrcpy: bool,
+    pub foreground_app: bool,
+    pub process_actions: bool,
+    pub storage_inspector: bool,
+    pub apk_inspector: bool,
+    pub mapping: bool,
+    pub buffers: bool,
+}
+
+impl DeviceCapabilities {
+    /// 在线 Android 设备的默认完整能力集合。
+    pub fn android_online() -> Self {
+        Self {
+            logs: true,
+            screenshot: true,
+            screen_record: true,
+            clipboard_pull: true,
+            clipboard_push: true,
+            clear_device_buffer: true,
+            scrcpy: true,
+            foreground_app: true,
+            process_actions: true,
+            storage_inspector: true,
+            apk_inspector: true,
+            mapping: true,
+            buffers: true,
+        }
+    }
+
+    /// iOS 设备第一期能力集合：仅开放跨平台免提权实时日志流；
+    /// 后续阶段可结合 `cfg!(target_os = ...)` 在此按宿主平台逐步开放截图与 macOS 原生录屏。
+    pub fn ios_phase1() -> Self {
+        Self {
+            logs: true,
+            screenshot: false,
+            screen_record: false,
+            clipboard_pull: false,
+            clipboard_push: false,
+            clear_device_buffer: false,
+            scrcpy: false,
+            foreground_app: false,
+            process_actions: false,
+            storage_inspector: false,
+            apk_inspector: false,
+            mapping: false,
+            buffers: false,
+        }
+    }
+
+    /// 离线导入日志会话的能力集合（仅支持本地视图与 R8 Mapping 还原）。
+    pub fn offline() -> Self {
+        Self {
+            logs: false,
+            screenshot: false,
+            screen_record: false,
+            clipboard_pull: false,
+            clipboard_push: false,
+            clear_device_buffer: false,
+            scrcpy: false,
+            foreground_app: false,
+            process_actions: false,
+            storage_inspector: false,
+            apk_inspector: false,
+            mapping: true,
+            buffers: false,
+        }
+    }
+}
+
+impl Default for DeviceCapabilities {
+    fn default() -> Self {
+        Self::android_online()
+    }
+}
+
+/// 宿主机 iOS 设备连接服务（`usbmuxd` / AMDS）可用性探测结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IosBackendStatus {
+    pub available: bool,
+    pub detail: Option<String>,
+}
+
 /// 已连接设备或离线日志会话的描述信息。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceInfo {
-    /// 设备序列号（USB 序列号、Wi-Fi `ip:port` 或离线文件标识）
+    /// 设备序列号（USB 序列号、Wi-Fi `ip:port`、`ios://<udid>` 或离线文件标识）
     pub serial: String,
-    /// ADB 设备状态（如 `device`、`offline`、`unauthorized`）
+    /// 设备状态（如 `device`、`offline`、`unauthorized`）
     pub state: String,
-    /// 设备型号名称（如 `Pixel 8`）
+    /// 设备型号名称（如 `Pixel 8`、`iPhone 15 Pro`）
     pub model: String,
-    /// 设备产品代号（来自 `adb devices -l` 的 `product:` 字段）
+    /// 设备产品代号（Android `product:` 或 iOS `ProductType`）
     pub product: String,
-    /// Android 系统版本号（如 `14`）
+    /// 系统版本号（Android 如 `14`，iOS 如 `18.2`；保留原字段名兼容既有序列化与测试）
     pub android_version: String,
-    /// Android API Level（如 `34`）
+    /// Android API Level（如 `34`；iOS 为 `None`）
     pub api_level: Option<u32>,
     /// 连接方式：`usb` | `wifi` | `emulator` | `file`
     pub connection_type: String,
@@ -164,6 +267,12 @@ pub struct DeviceInfo {
     /// 离线文件导入时因超过缓存上限被淘汰的开头日志行数（仅在发生截断时返回）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offline_truncated_count: Option<u64>,
+    /// 设备平台（缺省为 `android` 以兼容既有测试与离线配置）
+    #[serde(default)]
+    pub platform: DevicePlatform,
+    /// 设备可用能力声明（缺省为在线 Android 完整能力集合）
+    #[serde(default)]
+    pub capabilities: DeviceCapabilities,
 }
 
 /// 包名别名映射表：键为别名（如 `mine`、`eu`、`us`），值为对应的包名或通配符列表。

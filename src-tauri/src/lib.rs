@@ -4,6 +4,7 @@ mod adb;
 mod apk_analyzer;
 mod apk_label;
 mod dex_index;
+mod ios;
 mod logcat_io;
 mod models;
 mod net_utils;
@@ -43,8 +44,8 @@ use session::{
     copy_base64_png_to_clipboard, copy_text_to_clipboard, detect_jadx, detect_project_packages,
     detect_scrcpy, dispose_panes, export_pane_logs, find_in_pane, find_index_by_timestamp,
     finish_screen_record, get_autocomplete_suggestions, get_foreground_package,
-    get_installed_packages, get_latest_entry_id, get_pane_crashes, get_pane_slice,
-    import_logcat_file, launch_scrcpy, list_connected_devices, list_mdns_devices,
+    get_installed_packages, get_ios_backend_status, get_latest_entry_id, get_pane_crashes,
+    get_pane_slice, import_logcat_file, launch_scrcpy, list_connected_devices, list_mdns_devices,
     load_mapping_file, open_in_external_editor, process_debug_action, proxy_check_app_trust,
     proxy_check_device_ca, proxy_clear_flows, proxy_export_ca, proxy_export_flow_body,
     proxy_export_har, proxy_get_flow_detail, proxy_get_status, proxy_install_device_ca,
@@ -1514,6 +1515,7 @@ pub fn run() {
             detect_scrcpy,
             launch_scrcpy,
             list_connected_devices,
+            get_ios_backend_status,
             list_mdns_devices,
             switch_usb_to_wifi,
             get_foreground_package,

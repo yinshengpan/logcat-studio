@@ -140,6 +140,8 @@ pub async fn import_logcat_file(
         connection_type: "file".to_string(),
         is_offline_file: true,
         offline_truncated_count: None,
+        platform: crate::models::DevicePlatform::Android,
+        capabilities: crate::models::DeviceCapabilities::offline(),
     };
     let mut filter_hint = None;
     if let Some(m) = meta {

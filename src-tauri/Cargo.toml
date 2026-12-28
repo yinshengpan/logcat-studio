@@ -53,6 +53,8 @@ rcgen = { version = "0.13", default-features = false, features = ["crypto", "aws
 md-5 = "0.10"
 aes = "0.8"
 aes-gcm = "0.10"
+idevice = { version = "0.1.69", features = ["usbmuxd", "syslog_relay", "installation_proxy"] }
+plist = "1.8"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.7.0", features = ["wayland-data-control"] }

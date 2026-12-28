@@ -65,7 +65,11 @@ pub async fn set_adb_path(
             let mut streams = state.log_streams.streams.lock().await;
             let live_keys: Vec<String> = streams
                 .keys()
-                .filter(|k| !k.starts_with("offline://") && k.starts_with("live:"))
+                .filter(|k| {
+                    !k.starts_with("offline://")
+                        && !k.starts_with("live:ios://")
+                        && k.starts_with("live:")
+                })
                 .cloned()
                 .collect();
             for key in live_keys {
@@ -167,9 +171,17 @@ pub async fn list_connected_devices(
     } else {
         Vec::new()
     };
+    let (_, ios_devs) = crate::ios::list_ios_devices_cached(&state.ios).await;
+    devs.extend(ios_devs);
     let offline = state.log_streams.offline_devices.lock().await.clone();
     devs.extend(offline);
     Ok(devs)
+}
+
+/// 探测本机 iOS 连接服务（`usbmuxd` / AMDS）可用性（纯只读探测，免管理员权限）。
+#[tauri::command]
+pub async fn get_ios_backend_status() -> crate::models::IosBackendStatus {
+    crate::ios::check_ios_backend_status().await
 }
 
 /// 通过无线调试连接指定 `ip:port` 的设备，返回 `adb connect` 的原始输出。
@@ -235,11 +247,20 @@ pub async fn restart_device_stream(
     serial: String,
     buffers: Vec<String>,
 ) -> Result<String, String> {
-    if !is_valid_serial(&serial) {
+    if !is_valid_live_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }
-    let norm = normalize_and_validate_buffers(buffers)?;
-    let stream_key = format!("live:{}:{}", serial, norm.join(","));
+    let is_ios = crate::ios::is_ios_serial(&serial);
+    let norm = if is_ios {
+        Vec::new()
+    } else {
+        normalize_and_validate_buffers(buffers)?
+    };
+    let stream_key = if is_ios {
+        crate::ios::ios_stream_key(&serial)
+    } else {
+        format!("live:{}:{}", serial, norm.join(","))
+    };
 
     let old = state.log_streams.streams.lock().await.remove(&stream_key);
     if let Some(old) = old {
@@ -342,8 +363,11 @@ pub async fn clear_stream_buffer(
         let guard = store_arc.lock().await;
         (guard.serial.clone(), guard.is_offline)
     };
-    // 仅针对非离线实时流执行硬件清屏与跨分屏广播，避免误清离线导入文件共享缓冲
-    let is_hard_live_clear = clear_device && !is_offline && !serial.starts_with("offline://");
+    // 仅针对非离线且非 iOS 的实时流执行 ADB 硬件清屏与跨分屏广播，避免误清离线文件或向 iOS 调用 adb
+    let is_hard_live_clear = clear_device
+        && !is_offline
+        && !serial.starts_with("offline://")
+        && !crate::ios::is_ios_serial(&serial);
     if is_hard_live_clear && let Some(adb) = state.get_adb_path().await {
         // 显式携带该流订阅的全部 `-b <buffer>`（如 radio / events），避免仅清默认缓冲遗漏扩展缓冲
         let buffers = parse_live_stream_key(&stream_key)
@@ -484,6 +508,10 @@ pub async fn get_installed_packages(
 ) -> Result<Vec<String>, String> {
     if serial.starts_with("offline://") {
         return Ok(Vec::new());
+    }
+    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
+        let index = crate::ios::fetch_ios_app_index(&state.ios, udid).await?;
+        return Ok(index.user_bundle_ids);
     }
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));

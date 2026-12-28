@@ -6,7 +6,10 @@
 use super::*;
 
 /// 可被取消信号中断的异步休眠；收到取消信号时返回 `true`。
-async fn cancellable_sleep(cancel_rx: &mut watch::Receiver<bool>, dur: Duration) -> bool {
+pub(crate) async fn cancellable_sleep(
+    cancel_rx: &mut watch::Receiver<bool>,
+    dur: Duration,
+) -> bool {
     if *cancel_rx.borrow() {
         return true;
     }
@@ -16,9 +19,10 @@ async fn cancellable_sleep(cancel_rx: &mut watch::Receiver<bool>, dur: Duration)
     }
 }
 
-/// 启动后台设备监听任务，每 1.5 秒轮询一次在线 ADB 设备并合并离线设备列表。
+/// 启动后台设备监听任务，每 1.5 秒轮询一次在线 Android/iOS 设备并合并离线设备列表。
 ///
-/// 仅当序列化后的设备列表快照发生变化时才向前端发送 `devices-changed` 事件，避免无效重绘。
+/// 仅当序列化后的设备列表快照发生变化时才向前端发送 `devices-changed` 事件，避免无效重绘；
+/// 当本机未安装 ADB 时仍继续发现经 `usbmuxd` 连接的 iOS 设备。
 ///
 /// # 并发注意点
 /// 先释放 `prop_cache` 锁后再获取 `offline_devices` 锁，避免同时持有两把互斥锁。
@@ -32,40 +36,48 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
                 break;
             }
             let state = app.state::<AppState>();
+            let mut devs: Vec<DeviceInfo> = Vec::new();
+            let mut android_ok = false;
+
             if let Some(adb) = state.get_adb_path().await {
-                if let Ok(mut devs) = tokio::select! {
+                if let Ok(android_devs) = tokio::select! {
                     res = list_devices_cached(&adb, &state.adb.prop_cache) => res,
                     _ = shutdown_rx.changed() => break,
                 } {
+                    android_ok = true;
                     let cur_serials: HashSet<String> =
-                        devs.iter().map(|d| d.serial.clone()).collect();
+                        android_devs.iter().map(|d| d.serial.clone()).collect();
                     if cur_serials != last_online_serials {
                         last_online_serials = cur_serials;
-                        super::prune_disconnected_device_caches(&state, &devs).await;
+                        super::prune_disconnected_device_caches(&state, &android_devs).await;
                     }
-                    let offline = state.log_streams.offline_devices.lock().await.clone();
-                    devs.extend(offline);
-                    if let Ok(json) = serde_json::to_string(&devs)
-                        && json != last_snapshot
-                    {
-                        last_snapshot = json;
-                        let _ = app.emit("devices-changed", &devs);
-                    }
+                    devs.extend(android_devs);
                 }
-            } else {
-                // 当无可用 ADB 时同步清空在线设备快照并仅保留离线设备，防止前端残留幽灵在线设备
-                if !last_online_serials.is_empty() {
-                    last_online_serials.clear();
-                    super::prune_disconnected_device_caches(&state, &[]).await;
-                }
-                let offline = state.log_streams.offline_devices.lock().await.clone();
-                if let Ok(json) = serde_json::to_string(&offline)
-                    && json != last_snapshot
-                {
-                    last_snapshot = json;
-                    let _ = app.emit("devices-changed", &offline);
-                }
+            } else if !last_online_serials.is_empty() {
+                // 当无可用 ADB 时同步清空在线 Android 设备快照，防止前端残留幽灵在线设备
+                last_online_serials.clear();
+                super::prune_disconnected_device_caches(&state, &[]).await;
             }
+
+            // 独立枚举 iOS 设备（即使本机没有 ADB 也能正常发现并查看 iOS 日志）
+            let (_, ios_devs) = tokio::select! {
+                res = crate::ios::list_ios_devices_cached(&state.ios) => res,
+                _ = shutdown_rx.changed() => break,
+            };
+            devs.extend(ios_devs);
+
+            let offline = state.log_streams.offline_devices.lock().await.clone();
+            devs.extend(offline);
+
+            // 若有 ADB 但本次瞬态失败，跳过覆盖以免闪空 Android 在线设备列表
+            if (android_ok || state.get_adb_path().await.is_none())
+                && let Ok(json) = serde_json::to_string(&devs)
+                && json != last_snapshot
+            {
+                last_snapshot = json;
+                let _ = app.emit("devices-changed", &devs);
+            }
+
             // 每 10 秒执行一次兜底孤儿实时流回收，清理宽限期内切流/关窗后遗留的僵尸流
             if last_orphan_prune.elapsed() >= Duration::from_secs(10) {
                 last_orphan_prune = std::time::Instant::now();
@@ -101,6 +113,42 @@ pub async fn ensure_stream_started(
     if !is_valid_stream_serial(serial) {
         return Err(format!("Invalid device serial: {serial}"));
     }
+    if let Some(udid) = crate::ios::strip_ios_udid(serial) {
+        let stream_key = crate::ios::ios_stream_key(serial);
+        {
+            let streams = state.log_streams.streams.lock().await;
+            if streams.contains_key(&stream_key) {
+                return Ok(stream_key);
+            }
+        }
+        let max_bytes = *state.log_streams.max_buffer_bytes.read().await;
+        let mut store = StreamStore::new(serial.to_string(), false, max_bytes);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        store.cancel_tx = Some(cancel_tx);
+        let store_arc = Arc::new(Mutex::new(store));
+
+        // 严格遵循 `streams -> StreamStore` 锁序且不在持锁期间 `.await`
+        let mut streams = state.log_streams.streams.lock().await;
+        if streams.contains_key(&stream_key) {
+            return Ok(stream_key);
+        }
+        let mut guard = store_arc
+            .try_lock()
+            .map_err(|_| "Internal error: fresh stream store unexpectedly locked".to_string())?;
+        let reader_handle = crate::ios::stream::spawn_ios_log_reader(
+            app.clone(),
+            udid.to_string(),
+            stream_key.clone(),
+            store_arc.clone(),
+            Arc::clone(&state.ios),
+            cancel_rx,
+        );
+        guard.reader_handle = Some(reader_handle);
+        drop(guard);
+        streams.insert(stream_key.clone(), store_arc);
+        return Ok(stream_key);
+    }
+
     let norm_buffers = normalize_and_validate_buffers(buffers)?;
     let stream_key = if serial.starts_with("offline://") {
         serial.to_string()
@@ -248,7 +296,7 @@ async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
 }
 
 /// 当节流窗口已过（或 `force == true`）且存在尚未推送的缓冲条目时，补发一次 `stream-updated`，避免尾批次永久卡在后端。
-async fn flush_unemitted_if_due(
+pub(crate) async fn flush_unemitted_if_due(
     app: &AppHandle,
     stream_key: &str,
     store: &Arc<Mutex<StreamStore>>,
@@ -712,7 +760,7 @@ pub(super) fn should_accept_after_reconnect(
 }
 
 /// 计算断线重连的指数退避时长：依次为 1.2s、2.4s、4.8s、9.6s，最高上限 10s。
-pub(super) fn reconnect_delay(attempt: u32) -> Duration {
+pub(crate) fn reconnect_delay(attempt: u32) -> Duration {
     let exp = attempt.saturating_sub(1).min(4);
     Duration::from_millis(1200u64.saturating_mul(1u64 << exp).min(10_000))
 }
@@ -733,7 +781,7 @@ pub(super) fn stream_status_event(
 }
 
 /// 向前端广播 `stream-status` 事件，通知连接中、流传输中、重连中或错误状态。
-pub(super) fn emit_stream_status(
+pub(crate) fn emit_stream_status(
     app: &AppHandle,
     stream_key: &str,
     state: &str,
@@ -756,7 +804,7 @@ pub(super) fn emit_stream_status(
 ///
 /// 若批次中出现未知 PID 或 `ActivityManager` 进程死亡线索，会触发 [`StreamStore::refresh_pids`]
 /// 唤醒进程跟踪器尽快刷新进程表。
-pub(super) async fn commit_batch(
+pub(crate) async fn commit_batch(
     app: &AppHandle,
     stream_key: &str,
     store: &Arc<Mutex<StreamStore>>,

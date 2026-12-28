@@ -850,6 +850,7 @@ pub struct AppState {
     pub log_streams: Arc<LogStreamService>,
     pub device_tools: Arc<DeviceToolsState>,
     pub storage: Arc<StorageInspectorState>,
+    pub ios: Arc<crate::ios::IosDeviceCache>,
 }
 
 /// 在途窗格流绑定 RAII 守卫：离开作用域时先递增 `stream_bind_epoch` 再递减在途计数，
@@ -892,6 +893,7 @@ impl AppState {
             log_streams,
             device_tools,
             storage,
+            ios: Arc::new(crate::ios::IosDeviceCache::new()),
         }
     }
 
@@ -1016,12 +1018,21 @@ pub(super) fn is_valid_wifi_addr(addr: &str) -> bool {
         })
 }
 
-/// 校验离线流或在线设备序列号。
+/// 校验在线设备序列号（兼容裸 Android 序列号与 `ios://<udid>`，严禁用于直接拼装 ADB 参数）。
+pub(super) fn is_valid_live_serial(serial: &str) -> bool {
+    if let Some(udid) = crate::ios::strip_ios_udid(serial) {
+        crate::ios::is_valid_ios_udid(udid)
+    } else {
+        is_valid_serial(serial)
+    }
+}
+
+/// 校验离线流、`ios://` 或在线 Android 设备序列号。
 pub(super) fn is_valid_stream_serial(serial: &str) -> bool {
     if let Some(rest) = serial.strip_prefix("offline://") {
         !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
     } else {
-        is_valid_serial(serial)
+        is_valid_live_serial(serial)
     }
 }
 

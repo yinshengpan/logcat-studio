@@ -781,6 +781,8 @@ pub async fn list_devices_cached(
             connection_type,
             is_offline_file: false,
             offline_truncated_count: None,
+            platform: crate::models::DevicePlatform::Android,
+            capabilities: crate::models::DeviceCapabilities::android_online(),
         });
     }
 

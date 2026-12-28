@@ -1,0 +1,508 @@
+//! iOS 日志条目转换与崩溃特征识别模块。
+//!
+//! 将 `idevice` 的 [`OsTraceLog`] 结构化统一日志及 `syslog_relay` 文本行映射为
+//! 本项目通用的 [`LogEntry`]，并补充 iOS/Darwin 常见崩溃与堆栈帧判定规则。
+
+use crate::models::{EntryType, LogEntry, LogLevel};
+use crate::parser::{detect_crash_and_stack, now_epoch};
+use idevice::services::os_trace_relay::{LogLevel as OsLogLevel, OsTraceLog};
+use regex::Regex;
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+/// 单条 iOS 日志正文最大保留字节数（1 MiB），防止畸形巨包引发内存放大。
+const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+
+/// Darwin/iOS 堆栈帧正则，例如：`0   CoreFoundation   0x000000018a123456 __exceptionPreprocess + 164`。
+static DARWIN_STACK_FRAME_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^\s*\d+\s+\S+\s+0x[0-9a-fA-F]+").expect("valid darwin stack regex")
+});
+
+/// `syslog_relay` 文本行头解析正则，兼容：
+/// `Dec 28 17:30:01 iPhone MyApp(Foundation)[123] <Notice>: hello`
+static SYSLOG_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+([^\[\(\s]+)(?:\(([^)]*)\))?\[(\d+)\](?:\s+<([A-Za-z]+)>)?:\s?(.*)$",
+    )
+    .expect("valid syslog line regex")
+});
+
+/// 按 UTF-8 字符边界安全截断过长的日志消息。
+fn truncate_utf8(input: String, max_bytes: usize) -> String {
+    if input.len() <= max_bytes {
+        return input;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = input[..end].to_string();
+    out.push_str("... [truncated]");
+    out
+}
+
+/// 取 Unix 路径的末尾文件名。
+fn path_basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path).trim()
+}
+
+/// 若路径形如 `/.../Demo.app/Demo`，提取 `.app` 目录名（如 `Demo`）用于二级 Bundle ID 反查。
+fn extract_app_bundle_stem(path: &str) -> Option<&str> {
+    path.rsplit('/')
+        .find(|seg| seg.ends_with(".app"))
+        .and_then(|seg| seg.strip_suffix(".app"))
+        .filter(|s| !s.is_empty())
+}
+
+/// 综合复用通用崩溃检测并补充 iOS/Swift/ObjC 崩溃与 Darwin 堆栈帧特征。
+pub fn detect_ios_crash_and_stack(level: LogLevel, message: &str) -> (bool, bool) {
+    let (base_crash, base_stack) = detect_crash_and_stack("", level, message);
+    let has_darwin_stack =
+        message.contains("Last Exception Backtrace:") || DARWIN_STACK_FRAME_RE.is_match(message);
+    let is_ios_crash = message.contains("*** Terminating app due to uncaught exception")
+        || message.contains("EXC_BAD_ACCESS")
+        || message.contains("EXC_CRASH")
+        || message.contains("EXC_BREAKPOINT")
+        || message.contains("Termination Reason:")
+        || message.contains("BUG IN CLIENT OF")
+        || (matches!(level, LogLevel::Error | LogLevel::Assert)
+            && (message.contains("Fatal error:")
+                || message.contains("Precondition failed:")
+                || message.contains("Assertion failed:")));
+    let is_crash = base_crash || is_ios_crash;
+    (is_crash, base_stack || has_darwin_stack || is_crash)
+}
+
+/// 通过进程可执行名及 `.app` 目录名在 `installation_proxy` 索引中反查 Bundle ID。
+fn lookup_bundle_id(
+    exec_to_bundle: &HashMap<String, String>,
+    process_name: &str,
+    filename: &str,
+) -> String {
+    if !process_name.is_empty()
+        && let Some(bundle) = exec_to_bundle.get(process_name)
+    {
+        return bundle.clone();
+    }
+    if let Some(stem) = extract_app_bundle_stem(filename)
+        && let Some(bundle) = exec_to_bundle.get(stem)
+    {
+        return bundle.clone();
+    }
+    String::new()
+}
+
+/// 判定一条 `os_trace_relay` 日志是否属于 Apple 系统框架/守护进程噪音，供 `buffer = "system"` 分类。
+///
+/// 对挂在用户 App 进程内的系统框架（如 `UIKitCore` / `CFNetwork`）刻意保留无 `subsystem` 的
+/// `Notice` / `Error` / `Fault` 日志，避免误过滤通过 `Foundation` 打印的 `NSLog` 等用户业务输出。
+fn is_apple_system_framework_log(
+    raw_level: OsLogLevel,
+    subsystem: Option<&str>,
+    image_name: &str,
+    filename: &str,
+    package_name: &str,
+) -> bool {
+    if let Some(sub) = subsystem
+        && sub.len() >= 10
+        && sub[..10].eq_ignore_ascii_case("com.apple.")
+    {
+        return true;
+    }
+    let has_subsystem = subsystem.is_some_and(|s| !s.is_empty());
+    if !has_subsystem
+        && matches!(raw_level, OsLogLevel::Debug | OsLogLevel::Info)
+        && (image_name.starts_with("/System/Library/") || image_name.starts_with("/usr/lib/"))
+    {
+        return true;
+    }
+    let is_system_binary = filename.starts_with("/System/")
+        || filename.starts_with("/usr/")
+        || filename.starts_with("/sbin/")
+        || filename.starts_with("/bin/")
+        || filename == "kernel";
+    is_system_binary
+        && (package_name.is_empty()
+            || (package_name.len() >= 10 && package_name[..10].eq_ignore_ascii_case("com.apple.")))
+}
+
+/// 将 `os_trace_relay` 的 [`OsTraceLog`] 转换为 [`LogEntry`]。
+///
+/// # 关键兼容性说明
+/// `idevice 0.1.69` 的 `os_trace_relay.rs` 将报文里的**微秒值**直接传给了
+/// `DateTime::from_timestamp(seconds, microseconds)` 的纳秒参数；此处显式识别
+/// `< 1_000_000` 并乘以 `1_000` 恢复为真实纳秒精度，避免时间差 `+Δt` 与排序失真。
+pub fn os_trace_to_log_entry(
+    log: OsTraceLog,
+    exec_to_bundle: &HashMap<String, String>,
+) -> LogEntry {
+    let dt = log.timestamp.and_utc();
+    let timestamp_sec = dt.timestamp();
+    let raw_sub = dt.timestamp_subsec_nanos();
+    let timestamp_nanos = if raw_sub < 1_000_000 {
+        raw_sub * 1_000
+    } else {
+        raw_sub.min(999_999_999)
+    };
+
+    let raw_level = log.level;
+    // 对齐 Apple os_log 语义：Notice(0) 对应常规 Info，Info(1) 降为 Debug，Debug(2) 降为 Verbose
+    let level = match raw_level {
+        OsLogLevel::Debug => LogLevel::Verbose,
+        OsLogLevel::Info => LogLevel::Debug,
+        OsLogLevel::Notice => LogLevel::Info,
+        OsLogLevel::Error => LogLevel::Error,
+        OsLogLevel::Fault => LogLevel::Assert,
+    };
+
+    let image_base = path_basename(&log.image_name);
+    let file_base = path_basename(&log.filename);
+    let process_name = if !file_base.is_empty() {
+        file_base.to_string()
+    } else {
+        image_base.to_string()
+    };
+    let package_name = lookup_bundle_id(exec_to_bundle, &process_name, &log.filename);
+
+    let buffer = if is_apple_system_framework_log(
+        raw_level,
+        log.label.as_ref().map(|l| l.subsystem.as_str()),
+        &log.image_name,
+        &log.filename,
+        &package_name,
+    ) {
+        "system"
+    } else {
+        "app"
+    };
+
+    let tag = match log.label {
+        Some(lbl) if !lbl.subsystem.is_empty() && !lbl.category.is_empty() => {
+            format!("{}/{}", lbl.subsystem, lbl.category)
+        }
+        Some(lbl) if !lbl.subsystem.is_empty() => lbl.subsystem,
+        Some(lbl) if !lbl.category.is_empty() => lbl.category,
+        _ if !image_base.is_empty() => image_base.to_string(),
+        _ => process_name.clone(),
+    };
+
+    let tid = u32::try_from(log.thread_id).unwrap_or((log.thread_id & 0xFFFF_FFFF) as u32);
+    let message = truncate_utf8(log.message, MAX_MESSAGE_BYTES);
+    let (is_crash, is_stacktrace) = detect_ios_crash_and_stack(level, &message);
+    let line_count = message.lines().count().max(1);
+
+    LogEntry {
+        id: 0,
+        entry_type: EntryType::Log,
+        timestamp_sec,
+        timestamp_nanos,
+        pid: log.pid,
+        tid,
+        uid: None,
+        level,
+        tag,
+        package_name,
+        process_name,
+        message,
+        is_crash,
+        is_stacktrace,
+        line_count,
+        buffer: buffer.to_string(),
+    }
+}
+
+/// 将 `syslog_relay` 返回的单行文本尽力解析为 [`LogEntry`]（作为 `os_trace_relay` 不可用时的兜底）。
+pub fn syslog_line_to_log_entry(
+    raw: &str,
+    exec_to_bundle: &HashMap<String, String>,
+) -> Option<LogEntry> {
+    let trimmed = raw.trim_end_matches(['\r', '\n', '\0']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (timestamp_sec, timestamp_nanos) = now_epoch();
+
+    if let Some(caps) = SYSLOG_LINE_RE.captures(trimmed) {
+        let proc_name = caps.get(1).map(|m| m.as_str()).unwrap_or("").to_string();
+        let sub_tag = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+        let pid = caps
+            .get(3)
+            .and_then(|m| m.as_str().parse::<u32>().ok())
+            .unwrap_or(0);
+        let level_str = caps
+            .get(4)
+            .map(|m| m.as_str())
+            .unwrap_or("Notice")
+            .to_ascii_lowercase();
+        let level = match level_str.as_str() {
+            "debug" => LogLevel::Debug,
+            "error" => LogLevel::Error,
+            "fault" => LogLevel::Assert,
+            "warning" | "warn" => LogLevel::Warn,
+            _ => LogLevel::Info,
+        };
+        let body = caps.get(5).map(|m| m.as_str()).unwrap_or("").to_string();
+        let message = truncate_utf8(body, MAX_MESSAGE_BYTES);
+        let tag = if !sub_tag.is_empty() {
+            sub_tag.to_string()
+        } else {
+            proc_name.clone()
+        };
+        let package_name = lookup_bundle_id(exec_to_bundle, &proc_name, "");
+        let (is_crash, is_stacktrace) = detect_ios_crash_and_stack(level, &message);
+        let line_count = message.lines().count().max(1);
+        return Some(LogEntry {
+            id: 0,
+            entry_type: EntryType::Log,
+            timestamp_sec,
+            timestamp_nanos,
+            pid,
+            tid: 0,
+            uid: None,
+            level,
+            tag,
+            package_name,
+            process_name: proc_name,
+            message,
+            is_crash,
+            is_stacktrace,
+            line_count,
+            buffer: "syslog".to_string(),
+        });
+    }
+
+    let message = truncate_utf8(trimmed.to_string(), MAX_MESSAGE_BYTES);
+    let (is_crash, is_stacktrace) = detect_ios_crash_and_stack(LogLevel::Info, &message);
+    let line_count = message.lines().count().max(1);
+    Some(LogEntry {
+        id: 0,
+        entry_type: EntryType::Log,
+        timestamp_sec,
+        timestamp_nanos,
+        pid: 0,
+        tid: 0,
+        uid: None,
+        level: LogLevel::Info,
+        tag: "syslog".to_string(),
+        package_name: String::new(),
+        process_name: String::new(),
+        message,
+        is_crash,
+        is_stacktrace,
+        line_count,
+        buffer: "syslog".to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::DateTime;
+    use idevice::services::os_trace_relay::SyslogLabel;
+
+    fn make_trace(
+        level: OsLogLevel,
+        micros_in_nsec_slot: u32,
+        image_name: &str,
+        filename: &str,
+        message: &str,
+        label: Option<SyslogLabel>,
+        thread_id: u64,
+    ) -> OsTraceLog {
+        let dt = DateTime::from_timestamp(1_735_378_201, micros_in_nsec_slot).unwrap();
+        let label_json = match label {
+            Some(l) => serde_json::json!({ "subsystem": l.subsystem, "category": l.category }),
+            None => serde_json::Value::Null,
+        };
+        let level_json = serde_json::to_value(level).unwrap();
+        serde_json::from_value(serde_json::json!({
+            "pid": 4242,
+            "timestamp": dt.naive_utc(),
+            "level": level_json,
+            "image_name": image_name,
+            "filename": filename,
+            "message": message,
+            "label": label_json,
+            "procid": 4242,
+            "thread_id": thread_id,
+            "image_offset": 0,
+            "image_uuid": "00000000-0000-0000-0000-000000000000",
+            "process_image_uuid": "00000000-0000-0000-0000-000000000000",
+            "mach_timestamp": 0,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn test_os_trace_timestamp_micros_scaled_to_nanos() {
+        let mut map = HashMap::new();
+        map.insert("MyAppExec".to_string(), "com.example.myapp".to_string());
+        let trace = make_trace(
+            OsLogLevel::Error,
+            123_456,
+            "/System/Library/Frameworks/CFNetwork.framework/CFNetwork",
+            "/var/containers/Bundle/Application/ABC/MyApp.app/MyAppExec",
+            "request failed",
+            Some(SyslogLabel {
+                subsystem: "com.example.net".into(),
+                category: "http".into(),
+            }),
+            0x01_0000_0042,
+        );
+        let entry = os_trace_to_log_entry(trace, &map);
+        assert_eq!(entry.timestamp_sec, 1_735_378_201);
+        assert_eq!(entry.timestamp_nanos, 123_456_000);
+        assert_eq!(entry.level, LogLevel::Error);
+        assert_eq!(entry.tag, "com.example.net/http");
+        assert_eq!(entry.process_name, "MyAppExec");
+        assert_eq!(entry.package_name, "com.example.myapp");
+        assert_eq!(entry.tid, 0x42);
+        assert_eq!(entry.buffer, "app");
+    }
+
+    #[test]
+    fn test_os_trace_levels_and_app_stem_fallback() {
+        let mut map = HashMap::new();
+        map.insert("Demo".to_string(), "com.example.demo".to_string());
+        for (raw_lv, expect) in [
+            (OsLogLevel::Debug, LogLevel::Verbose),
+            (OsLogLevel::Info, LogLevel::Debug),
+            (OsLogLevel::Notice, LogLevel::Info),
+            (OsLogLevel::Error, LogLevel::Error),
+            (OsLogLevel::Fault, LogLevel::Assert),
+        ] {
+            let trace = make_trace(
+                raw_lv,
+                0,
+                "/usr/lib/libSystem.B.dylib",
+                "/var/containers/Bundle/Application/1/Demo.app/OtherBin",
+                "hello",
+                None,
+                7,
+            );
+            let entry = os_trace_to_log_entry(trace, &map);
+            assert_eq!(entry.level, expect);
+            assert_eq!(entry.tag, "libSystem.B.dylib");
+            assert_eq!(entry.package_name, "com.example.demo");
+        }
+    }
+
+    #[test]
+    fn test_ios_system_framework_buffer_classification() {
+        let mut map = HashMap::new();
+        map.insert("MyApp".to_string(), "com.example.myapp".to_string());
+
+        // com.apple.* subsystem -> system
+        let uikit = os_trace_to_log_entry(
+            make_trace(
+                OsLogLevel::Notice,
+                0,
+                "/System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore",
+                "/var/containers/Bundle/Application/1/MyApp.app/MyApp",
+                "layout pass",
+                Some(SyslogLabel {
+                    subsystem: "com.apple.UIKit".into(),
+                    category: "Layout".into(),
+                }),
+                1,
+            ),
+            &map,
+        );
+        assert_eq!(uikit.buffer, "system");
+
+        // 无 subsystem 的 Foundation Notice（典型 NSLog）-> 保留为 app
+        let nslog = os_trace_to_log_entry(
+            make_trace(
+                OsLogLevel::Notice,
+                0,
+                "/System/Library/Frameworks/Foundation.framework/Foundation",
+                "/var/containers/Bundle/Application/1/MyApp.app/MyApp",
+                "user logged in",
+                None,
+                1,
+            ),
+            &map,
+        );
+        assert_eq!(nslog.buffer, "app");
+
+        // 无 subsystem 的 CFNetwork Info -> system
+        let cfnet_info = os_trace_to_log_entry(
+            make_trace(
+                OsLogLevel::Info,
+                0,
+                "/System/Library/Frameworks/CFNetwork.framework/CFNetwork",
+                "/var/containers/Bundle/Application/1/MyApp.app/MyApp",
+                "connection trace",
+                None,
+                1,
+            ),
+            &map,
+        );
+        assert_eq!(cfnet_info.buffer, "system");
+
+        // 自定义 App subsystem -> app
+        let custom = os_trace_to_log_entry(
+            make_trace(
+                OsLogLevel::Info,
+                0,
+                "/var/containers/Bundle/Application/1/MyApp.app/MyApp",
+                "/var/containers/Bundle/Application/1/MyApp.app/MyApp",
+                "sync done",
+                Some(SyslogLabel {
+                    subsystem: "com.example.net".into(),
+                    category: "sync".into(),
+                }),
+                1,
+            ),
+            &map,
+        );
+        assert_eq!(custom.buffer, "app");
+    }
+
+    #[test]
+    fn test_ios_crash_and_stack_detection() {
+        let (crash, stack) = detect_ios_crash_and_stack(
+            LogLevel::Error,
+            "*** Terminating app due to uncaught exception 'NSRangeException'",
+        );
+        assert!(crash && stack);
+
+        let (crash2, stack2) =
+            detect_ios_crash_and_stack(LogLevel::Error, "Fatal error: Unexpectedly found nil");
+        assert!(crash2 && stack2);
+
+        let (crash3, stack3) =
+            detect_ios_crash_and_stack(LogLevel::Info, "Fatal error: user typed text");
+        assert!(!crash3 && !stack3);
+
+        let (crash4, stack4) = detect_ios_crash_and_stack(
+            LogLevel::Info,
+            "0   CoreFoundation   0x000000018a123456 __exceptionPreprocess + 164",
+        );
+        assert!(!crash4 && stack4);
+    }
+
+    #[test]
+    fn test_syslog_line_parsing_and_fallback() {
+        let mut map = HashMap::new();
+        map.insert("MyApp".to_string(), "com.example.myapp".to_string());
+        let parsed = syslog_line_to_log_entry(
+            "Dec 28 17:30:01 iPhone MyApp(Foundation)[512] <Error>: connection reset\n\0",
+            &map,
+        )
+        .unwrap();
+        assert_eq!(parsed.process_name, "MyApp");
+        assert_eq!(parsed.package_name, "com.example.myapp");
+        assert_eq!(parsed.tag, "Foundation");
+        assert_eq!(parsed.pid, 512);
+        assert_eq!(parsed.level, LogLevel::Error);
+        assert_eq!(parsed.message, "connection reset");
+        assert_eq!(parsed.buffer, "syslog");
+
+        let fallback = syslog_line_to_log_entry("unstructured line", &map).unwrap();
+        assert_eq!(fallback.level, LogLevel::Info);
+        assert_eq!(fallback.tag, "syslog");
+        assert_eq!(fallback.message, "unstructured line");
+        assert!(syslog_line_to_log_entry("\r\n\0", &map).is_none());
+    }
+}
