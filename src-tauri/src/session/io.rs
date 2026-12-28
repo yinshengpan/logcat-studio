@@ -268,7 +268,7 @@ fn ensure_json_path(file_path: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// 校验导出文本文件路径必须为 `.md` 或 `.txt` 扩展名且非空/非选项前缀。
+/// 校验导出文本文件路径必须为 `.md`、`.txt` 或 `.java` 扩展名且非空/非选项前缀。
 fn ensure_export_text_path(file_path: &str) -> Result<PathBuf, String> {
     let clean = file_path.trim();
     if clean.is_empty() || clean.starts_with('-') {
@@ -278,14 +278,18 @@ fn ensure_export_text_path(file_path: &str) -> Result<PathBuf, String> {
     let is_allowed = path
         .extension()
         .and_then(|s| s.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("txt"));
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("md")
+                || ext.eq_ignore_ascii_case("txt")
+                || ext.eq_ignore_ascii_case("java")
+        });
     if !is_allowed {
-        return Err("Only .md or .txt export files are allowed".to_string());
+        return Err("Only .md, .txt, or .java export files are allowed".to_string());
     }
     Ok(path)
 }
 
-/// 将书签排障时间线等纯文本/Markdown 内容写入指定 `.md` 或 `.txt` 文件（上限 10 MB）。
+/// 将书签排障时间线或反编译源码等纯文本内容写入指定 `.md`、`.txt` 或 `.java` 文件（上限 10 MB）。
 #[tauri::command]
 pub async fn write_export_text_file(file_path: String, content: String) -> Result<(), String> {
     let path = ensure_export_text_path(&file_path)?;

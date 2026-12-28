@@ -1,6 +1,8 @@
 /**
  * @file 轻量 Java 语法高亮与虚拟滚动代码视图（HighlightedJavaCode）
- * 超过 1,500 行时自动启用固定行高虚拟滚动，保障大型反编译类的流畅滚动与搜索定位。
+ * 支持：
+ * - 超过 1,500 行时自动启用固定行高虚拟滚动（开启软换行时自动退化为弹性高度）；
+ * - 软换行开关、连续 `import` 区块折叠与行号点击高亮。
  */
 import React, { useEffect, useMemo, useState } from "react";
 import { tokenizeJavaLine } from "../../utils/crashSymbol";
@@ -10,6 +12,8 @@ export const CODE_LINE_HEIGHT = 19;
 /** 超过该行数自动切换为固定行高虚拟滚动 */
 export const VIRTUAL_CODE_THRESHOLD = 1500;
 const VIRTUAL_CODE_OVERSCAN = 40;
+/** 触发 `import` 区块折叠的最少连续行数 */
+const MIN_COLLAPSE_IMPORTS = 3;
 
 /** 代码行预处理条目（同时缓存小写文本以加速搜索命中判断） */
 export interface CodeLineEntry {
@@ -33,18 +37,106 @@ export function shortenJavaType(typeName: string): string {
   return `${dotIdx >= 0 ? base.slice(dotIdx + 1) : base}${dims}`;
 }
 
+/** 计算源码顶部首个连续 `import ` 区块范围（忽略中间空行）；不足阈值返回 `null`。 */
+export function findImportBlockRange(
+  lines: CodeLineEntry[]
+): { start: number; end: number; count: number } | null {
+  let start = -1;
+  let end = -1;
+  let count = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].raw.trim();
+    if (trimmed.startsWith("import ")) {
+      if (start < 0) start = i;
+      end = i;
+      count += 1;
+      continue;
+    }
+    if (trimmed.length === 0) {
+      continue;
+    }
+    if (start >= 0) {
+      break;
+    }
+    if (!trimmed.startsWith("package ") && !trimmed.startsWith("//") && !trimmed.startsWith("/*") && !trimmed.startsWith("*")) {
+      break;
+    }
+  }
+  if (count < MIN_COLLAPSE_IMPORTS || start < 0 || end < start) {
+    return null;
+  }
+  return { start, end, count };
+}
+
+type DisplayRow =
+  | { kind: "code"; lineIdx: number }
+  | { kind: "imports-fold"; startIdx: number; endIdx: number; count: number };
+
 export interface HighlightedJavaCodeProps {
   lines: CodeLineEntry[];
   findQuery: string;
   activeLine: number;
+  highlightLine?: number;
+  wordWrap?: boolean;
+  collapseImports?: boolean;
+  collapsedFoldLabel?: (count: number) => string;
+  onToggleImports?: () => void;
+  onLineNumberClick?: (lineIdx: number) => void;
   containerRef: React.RefObject<HTMLPreElement | null>;
 }
 
-/** 单行带轻量语法高亮的 Java 代码视图（超过 1,500 行自动启用固定行高虚拟滚动）。 */
+/** 单行带轻量语法高亮的 Java 代码视图（支持虚拟滚动、软换行、import 折叠与行号点击高亮）。 */
 export const HighlightedJavaCode: React.FC<HighlightedJavaCodeProps> = React.memo(
-  ({ lines, findQuery, activeLine, containerRef }) => {
-    const virtualized = lines.length > VIRTUAL_CODE_THRESHOLD;
+  ({
+    lines,
+    findQuery,
+    activeLine,
+    highlightLine = -1,
+    wordWrap = false,
+    collapseImports = false,
+    collapsedFoldLabel,
+    onToggleImports,
+    onLineNumberClick,
+    containerRef,
+  }) => {
     const q = findQuery.trim().toLowerCase();
+
+    // 当存在搜索命中位于 import 区块内时自动保持展开，避免隐藏搜索命中行
+    const importBlock = useMemo(() => findImportBlockRange(lines), [lines]);
+    const shouldFoldImports = useMemo(() => {
+      if (!collapseImports || !importBlock) return false;
+      if (q) {
+        for (let i = importBlock.start; i <= importBlock.end; i += 1) {
+          if (lines[i].lower.includes(q)) return false;
+        }
+      }
+      if (highlightLine >= importBlock.start && highlightLine <= importBlock.end) {
+        return false;
+      }
+      return true;
+    }, [collapseImports, highlightLine, importBlock, lines, q]);
+
+    const displayRows = useMemo<DisplayRow[]>(() => {
+      if (!shouldFoldImports || !importBlock) {
+        return lines.map((_, lineIdx) => ({ kind: "code", lineIdx }));
+      }
+      const rows: DisplayRow[] = [];
+      for (let i = 0; i < importBlock.start; i += 1) {
+        rows.push({ kind: "code", lineIdx: i });
+      }
+      rows.push({
+        kind: "imports-fold",
+        startIdx: importBlock.start,
+        endIdx: importBlock.end,
+        count: importBlock.count,
+      });
+      for (let i = importBlock.end + 1; i < lines.length; i += 1) {
+        rows.push({ kind: "code", lineIdx: i });
+      }
+      return rows;
+    }, [importBlock, lines, shouldFoldImports]);
+
+    const virtualized = !wordWrap && displayRows.length > VIRTUAL_CODE_THRESHOLD;
     const [viewport, setViewport] = useState({ scrollTop: 0, height: 600 });
 
     useEffect(() => {
@@ -62,45 +154,82 @@ export const HighlightedJavaCode: React.FC<HighlightedJavaCodeProps> = React.mem
         host.removeEventListener("scroll", update);
         ro.disconnect();
       };
-    }, [virtualized, containerRef, lines.length]);
+    }, [virtualized, containerRef, displayRows.length]);
 
     const startIdx = virtualized
       ? Math.max(0, Math.floor(viewport.scrollTop / CODE_LINE_HEIGHT) - VIRTUAL_CODE_OVERSCAN)
       : 0;
     const endIdx = virtualized
       ? Math.min(
-          lines.length,
+          displayRows.length,
           Math.ceil((viewport.scrollTop + viewport.height) / CODE_LINE_HEIGHT) +
             VIRTUAL_CODE_OVERSCAN
         )
-      : lines.length;
+      : displayRows.length;
 
     const visibleSlice = useMemo(
       () =>
-        lines.slice(startIdx, endIdx).map((entry, offset) => ({
-          idx: startIdx + offset,
-          lower: entry.lower,
-          tokens: tokenizeJavaLine(entry.raw),
-        })),
-      [lines, startIdx, endIdx]
+        displayRows.slice(startIdx, endIdx).map((row) => {
+          if (row.kind === "imports-fold") {
+            return { row, lower: "", tokens: [] as ReturnType<typeof tokenizeJavaLine> };
+          }
+          const entry = lines[row.lineIdx];
+          return { row, lower: entry.lower, tokens: tokenizeJavaLine(entry.raw) };
+        }),
+      [displayRows, endIdx, lines, startIdx]
     );
 
     const topSpacer = virtualized ? startIdx * CODE_LINE_HEIGHT : 0;
-    const bottomSpacer = virtualized ? Math.max(0, (lines.length - endIdx) * CODE_LINE_HEIGHT) : 0;
+    const bottomSpacer = virtualized
+      ? Math.max(0, (displayRows.length - endIdx) * CODE_LINE_HEIGHT)
+      : 0;
 
     return (
-      <pre ref={containerRef} className="apk-code-pre mono">
+      <pre ref={containerRef} className={`apk-code-pre mono ${wordWrap ? "is-wrap" : ""}`}>
         {topSpacer > 0 && <div style={{ height: topSpacer }} aria-hidden="true" />}
-        {visibleSlice.map(({ idx, lower, tokens }) => {
+        {visibleSlice.map(({ row, lower, tokens }) => {
+          if (row.kind === "imports-fold") {
+            return (
+              <div
+                key={`fold-${row.startIdx}`}
+                data-line={row.startIdx}
+                className="apk-code-line is-fold"
+              >
+                <span className="apk-line-no">{row.startIdx + 1}</span>
+                <button
+                  type="button"
+                  className="apk-imports-fold-btn mono"
+                  onClick={onToggleImports}
+                >
+                  {collapsedFoldLabel
+                    ? collapsedFoldLabel(row.count)
+                    : `import ... (${row.count} lines)`}
+                </button>
+              </div>
+            );
+          }
+          const idx = row.lineIdx;
           const hit = Boolean(q) && lower.includes(q);
           const isCurrent = hit && idx === activeLine;
+          const isSelected = idx === highlightLine;
           return (
             <div
               key={idx}
               data-line={idx}
-              className={`apk-code-line ${hit ? "hit" : ""} ${isCurrent ? "active-hit" : ""}`}
+              className={`apk-code-line ${wordWrap ? "is-wrap" : ""} ${hit ? "hit" : ""} ${isCurrent ? "active-hit" : ""} ${isSelected ? "is-selected" : ""}`}
             >
-              <span className="apk-line-no">{idx + 1}</span>
+              {onLineNumberClick ? (
+                <button
+                  type="button"
+                  className="apk-line-no is-clickable"
+                  aria-label={`Line ${idx + 1}`}
+                  onClick={() => onLineNumberClick(idx)}
+                >
+                  {idx + 1}
+                </button>
+              ) : (
+                <span className="apk-line-no">{idx + 1}</span>
+              )}
               <span className="apk-line-text">
                 {tokens.length === 0
                   ? " "

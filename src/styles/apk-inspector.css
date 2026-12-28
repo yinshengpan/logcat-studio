@@ -666,6 +666,22 @@ body.resizing-apk-sidebar * {
   background: var(--find-hit-active-bg);
 }
 
+.apk-code-line.is-selected {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.apk-code-line.is-wrap {
+  height: auto;
+  min-height: 19px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.apk-code-pre.is-wrap .apk-line-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .apk-line-no {
   width: 48px;
   padding-right: 10px;
@@ -675,6 +691,188 @@ body.resizing-apk-sidebar * {
   color: var(--text-muted);
   user-select: none;
   flex-shrink: 0;
+}
+
+.apk-line-no.is-clickable {
+  padding-top: 0;
+  padding-bottom: 0;
+  padding-left: 0;
+  border-top: none;
+  border-bottom: none;
+  border-left: none;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.apk-line-no.is-clickable:hover {
+  color: var(--accent);
+}
+
+.apk-imports-fold-btn {
+  padding: 0 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 3px;
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 17px;
+  cursor: pointer;
+}
+
+.apk-imports-fold-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.apk-class-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 8px 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  flex-shrink: 0;
+}
+
+.apk-class-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 190px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 5px 5px 0 0;
+  padding: 0 4px 0 8px;
+  height: 24px;
+  background: transparent;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.apk-class-tab.active {
+  background: var(--bg-editor);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.apk-class-tab-btn {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 11.5px;
+  padding: 0;
+  max-width: 155px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.apk-class-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+}
+
+.apk-class-tab-close:hover {
+  opacity: 1;
+  background: var(--bg-hover);
+}
+
+.apk-history-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 4px;
+  flex-shrink: 0;
+}
+
+.apk-tool-toggle.is-active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.apk-goto-input {
+  width: 66px;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.apk-error-pre {
+  max-height: 220px;
+  overflow: auto;
+  color: var(--error-text);
+  background: var(--error-surface);
+  border-color: color-mix(in srgb, var(--marker-error) 35%, transparent);
+}
+
+.apk-entry-suggestions {
+  width: min(560px, 90%);
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.apk-entry-suggestions-title {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.apk-entry-suggestions-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 6px;
+}
+
+.apk-entry-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.apk-entry-chip:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-surface));
+}
+
+.apk-entry-chip-name {
+  font-size: 12px;
+  font-weight: 500;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.apk-entry-chip-pkg {
+  font-size: 10px;
+  color: var(--text-muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .apk-line-text {

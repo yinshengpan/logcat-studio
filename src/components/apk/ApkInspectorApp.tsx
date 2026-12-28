@@ -9,21 +9,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
+  ArrowLeft,
+  ArrowRight,
   ChevronDown,
   ChevronUp,
   Copy,
   Crosshair,
   Download,
   ExternalLink,
+  FoldVertical,
   FolderOpen,
   FolderOutput,
   GitCompare,
+  Hash,
   Loader2,
   PackageSearch,
   RefreshCw,
   Save,
   Search,
   Sparkles,
+  WrapText,
   X,
 } from "lucide-react";
 import {
@@ -56,6 +61,7 @@ import {
   onMappingStatusChanged,
   revealInFileManager,
   takePendingApkInspectorLaunch,
+  writeExportTextFile,
 } from "../../api/tauri";
 import { useSingleFlightLaunch } from "../../hooks/useSingleFlightLaunch";
 import { useTauriFileDrop } from "../../hooks/useTauriFileDrop";
@@ -228,10 +234,41 @@ export const ApkInspectorApp: React.FC = () => {
   const [decompileError, setDecompileError] = useState<string | null>(null);
   const [codeSearch, setCodeSearch] = useState("");
   const [activeHitIdx, setActiveHitIdx] = useState(0);
+  const [wordWrap, setWordWrap] = useState(false);
+  const [collapseImports, setCollapseImports] = useState(false);
+  const [highlightLine, setHighlightLine] = useState(-1);
+  const [showGoToLine, setShowGoToLine] = useState(false);
+  const [goToLineInput, setGoToLineInput] = useState("");
+  const [openTabs, setOpenTabs] = useState<string[]>([]);
+  const [classHistory, setClassHistory] = useState<string[]>([]);
+  const [historyIndex, setHistoryIndex] = useState(-1);
 
   const codePreRef = useRef<HTMLPreElement | null>(null);
   const classSearchInputRef = useRef<HTMLInputElement | null>(null);
   const codeSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const goToLineInputRef = useRef<HTMLInputElement | null>(null);
+  const selectedClassRef = useRef<string | null>(null);
+  selectedClassRef.current = selectedClass;
+  const codeSearchRef = useRef("");
+  codeSearchRef.current = codeSearch;
+  const prevCodeSearchRef = useRef("");
+  const activeHitIdxRef = useRef(0);
+  activeHitIdxRef.current = activeHitIdx;
+  const highlightLineRef = useRef(-1);
+  highlightLineRef.current = highlightLine;
+  const classHistoryRef = useRef<string[]>([]);
+  classHistoryRef.current = classHistory;
+  const historyIndexRef = useRef(-1);
+  historyIndexRef.current = historyIndex;
+  const openTabsRef = useRef<string[]>([]);
+  openTabsRef.current = openTabs;
+  const tabViewStateRef = useRef<
+    Map<
+      string,
+      { scrollTop: number; codeSearch: string; activeHitIdx: number; highlightLine: number }
+    >
+  >(new Map());
+  const pendingScrollRestoreRef = useRef<{ className: string; scrollTop: number } | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   sessionIdRef.current = session?.sessionId ?? null;
   const pulledSourceRef = useRef<{ serial: string; packageName: string } | null>(null);
@@ -797,12 +834,67 @@ export const ApkInspectorApp: React.FC = () => {
   ]);
 
   const openClass = useCallback(
-    async (sid: string, className: string, preloadedDetail?: ApkClassDetail) => {
+    async (
+      sid: string,
+      className: string,
+      preloadedDetail?: ApkClassDetail,
+      opts?: { skipHistory?: boolean }
+    ) => {
+      // 离开当前类前保存滚动位置与检索状态，切回 Tab 时无损还原
+      const prevClass = selectedClassRef.current;
+      if (prevClass && prevClass !== className) {
+        const host = codePreRef.current?.parentElement;
+        tabViewStateRef.current.set(prevClass, {
+          scrollTop: host?.scrollTop ?? 0,
+          codeSearch: codeSearchRef.current,
+          activeHitIdx: activeHitIdxRef.current,
+          highlightLine: highlightLineRef.current,
+        });
+      }
+
       const seq = ++detailSeqRef.current;
       decompileSeqRef.current += 1;
+      const saved = tabViewStateRef.current.get(className);
+      const nextCodeSearch = saved?.codeSearch ?? "";
+      prevCodeSearchRef.current = nextCodeSearch;
       setSelectedClass(className);
-      setCodeSearch("");
-      setActiveHitIdx(0);
+      setCodeSearch(nextCodeSearch);
+      setActiveHitIdx(saved?.activeHitIdx ?? 0);
+      setHighlightLine(saved?.highlightLine ?? -1);
+      setShowGoToLine(false);
+      setGoToLineInput("");
+      pendingScrollRestoreRef.current =
+        saved && saved.scrollTop > 0 ? { className, scrollTop: saved.scrollTop } : null;
+
+      // 更新多类 Tab 栏（最多保留 10 个，超出时淘汰最左侧非当前项）
+      const prevTabs = openTabsRef.current;
+      let nextTabs = prevTabs.includes(className) ? prevTabs : [...prevTabs, className];
+      if (nextTabs.length > 10) {
+        const dropIdx = nextTabs.findIndex((t) => t !== className);
+        if (dropIdx >= 0) {
+          nextTabs = nextTabs.filter((_, i) => i !== dropIdx);
+        }
+      }
+      openTabsRef.current = nextTabs;
+      setOpenTabs(nextTabs);
+
+      // 更新前进/后退浏览历史栈（最多保留 50 条）
+      if (!opts?.skipHistory) {
+        const curHist = classHistoryRef.current;
+        const curIdx = historyIndexRef.current;
+        if (curHist[curIdx] !== className) {
+          let nextHist = [...curHist.slice(0, curIdx + 1), className];
+          if (nextHist.length > 50) {
+            nextHist = nextHist.slice(nextHist.length - 50);
+          }
+          const nextIdx = nextHist.length - 1;
+          classHistoryRef.current = nextHist;
+          historyIndexRef.current = nextIdx;
+          setClassHistory(nextHist);
+          setHistoryIndex(nextIdx);
+        }
+      }
+
       setIsDecompiling(false);
       setDecompileResult(null);
       setDecompileError(null);
@@ -827,7 +919,48 @@ export const ApkInspectorApp: React.FC = () => {
     [t]
   );
 
-  // 处于「代码反编译 → 反编译源码」标签且 jadx 就绪时自动触发当前类的单类反编译
+  const handleHistoryStep = useCallback(
+    (delta: -1 | 1) => {
+      if (!session) return;
+      const curHist = classHistoryRef.current;
+      const nextIdx = historyIndexRef.current + delta;
+      if (nextIdx < 0 || nextIdx >= curHist.length) return;
+      const target = curHist[nextIdx];
+      historyIndexRef.current = nextIdx;
+      setHistoryIndex(nextIdx);
+      void openClass(session.sessionId, target, undefined, { skipHistory: true });
+    },
+    [openClass, session]
+  );
+
+  const handleCloseClassTab = useCallback(
+    (targetClass: string) => {
+      const prevTabs = openTabsRef.current;
+      const idx = prevTabs.indexOf(targetClass);
+      if (idx < 0) return;
+      const nextTabs = prevTabs.filter((item) => item !== targetClass);
+      openTabsRef.current = nextTabs;
+      setOpenTabs(nextTabs);
+      tabViewStateRef.current.delete(targetClass);
+      if (selectedClassRef.current === targetClass) {
+        const fallback = nextTabs[Math.min(idx, nextTabs.length - 1)] ?? null;
+        if (fallback && session) {
+          void openClass(session.sessionId, fallback, undefined, { skipHistory: true });
+        } else {
+          decompileSeqRef.current += 1;
+          detailSeqRef.current += 1;
+          setSelectedClass(null);
+          setClassDetail(null);
+          setDecompileResult(null);
+          setDecompileError(null);
+          setIsDecompiling(false);
+        }
+      }
+    },
+    [openClass, session]
+  );
+
+  // 处于「代码反编译 → 反编译源码」标签且 jadx 就绪时防抖 200ms 自动触发当前类的单类反编译
   useEffect(() => {
     if (
       mode === "decompile" &&
@@ -839,8 +972,13 @@ export const ApkInspectorApp: React.FC = () => {
       !isDecompiling &&
       !decompileError
     ) {
-      void triggerDecompile(session.sessionId, classDetail.className, useMappingForDecompile);
+      const timer = window.setTimeout(() => {
+        if (!mountedRef.current) return;
+        void triggerDecompile(session.sessionId, classDetail.className, useMappingForDecompile);
+      }, 200);
+      return () => window.clearTimeout(timer);
     }
+    return undefined;
   }, [
     classDetail,
     codeTab,
@@ -910,6 +1048,18 @@ export const ApkInspectorApp: React.FC = () => {
       setSession(next);
       setSelectedClass(null);
       setClassDetail(null);
+      setOpenTabs([]);
+      setClassHistory([]);
+      setHistoryIndex(-1);
+      openTabsRef.current = [];
+      classHistoryRef.current = [];
+      historyIndexRef.current = -1;
+      tabViewStateRef.current.clear();
+      pendingScrollRestoreRef.current = null;
+      prevCodeSearchRef.current = "";
+      setHighlightLine(-1);
+      setShowGoToLine(false);
+      setGoToLineInput("");
       setIsDecompiling(false);
       setDecompileResult(null);
       setDecompileError(null);
@@ -1305,7 +1455,7 @@ export const ApkInspectorApp: React.FC = () => {
     (lineNo: number) => {
       const preEl = codePreRef.current;
       if (!preEl) return;
-      if (activeCodeLines.length > VIRTUAL_CODE_THRESHOLD) {
+      if (!wordWrap && activeCodeLines.length > VIRTUAL_CODE_THRESHOLD) {
         const host = preEl.parentElement;
         if (host) {
           host.scrollTop = Math.max(
@@ -1318,13 +1468,37 @@ export const ApkInspectorApp: React.FC = () => {
       const el = preEl.querySelector(`[data-line="${lineNo}"]`);
       el?.scrollIntoView({ block: "center" });
     },
-    [activeCodeLines.length]
+    [activeCodeLines.length, wordWrap]
   );
 
-  // 输入搜索词或切换代码标签导致命中列表变化时，复位命中序号并自动滚动至首个命中行
+  // 切回已打开的 Tab 且代码渲染就绪后恢复上次滚动位置
   useEffect(() => {
-    setActiveHitIdx(0);
+    const pending = pendingScrollRestoreRef.current;
+    if (!pending || pending.className !== selectedClass || activeCodeLines.length === 0) return;
+    if (codeTab === "decompiled" && !decompileResult) return;
+    pendingScrollRestoreRef.current = null;
+    window.requestAnimationFrame(() => {
+      const host = codePreRef.current?.parentElement;
+      if (host) host.scrollTop = pending.scrollTop;
+    });
+  }, [activeCodeLines.length, codeTab, decompileResult, selectedClass]);
+
+  const handleConfirmGoToLine = useCallback(() => {
+    const num = Number.parseInt(goToLineInput.trim(), 10);
+    if (!Number.isInteger(num) || activeCodeLines.length === 0) return;
+    const clamped = Math.max(0, Math.min(activeCodeLines.length - 1, num - 1));
+    setHighlightLine(clamped);
+    setShowGoToLine(false);
+    setGoToLineInput("");
+    window.requestAnimationFrame(() => scrollToCodeLine(clamped));
+  }, [activeCodeLines.length, goToLineInput, scrollToCodeLine]);
+
+  // 仅在搜索词本身变化时复位命中序号并滚至首个命中行（避免 stepCodeHit 推进或切回 Tab 恢复状态时跳回第 1 项）
+  useEffect(() => {
+    if (prevCodeSearchRef.current === codeSearch) return;
+    prevCodeSearchRef.current = codeSearch;
     if (!codeSearch.trim() || codeHitLines.length === 0) return;
+    setActiveHitIdx(0);
     scrollToCodeLine(codeHitLines[0]);
   }, [codeSearch, codeHitLines, scrollToCodeLine]);
 
@@ -1338,18 +1512,19 @@ export const ApkInspectorApp: React.FC = () => {
     [activeHitIdx, codeHitLines, scrollToCodeLine]
   );
 
-  // 窗口内 IDE 快捷键：Cmd/Ctrl+F 聚焦代码搜索，Cmd/Ctrl+K/P 聚焦类搜索，Escape 清空当前搜索框
+  // 窗口内 IDE 快捷键：Cmd/Ctrl+F 搜代码、Cmd/Ctrl+K/P 搜类、Cmd/Ctrl+G 跳行、Cmd/Ctrl+[/] 历史前进后退、Escape 清空
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (exportModalOpen || document.querySelector('[aria-modal="true"]')) return;
       const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      const keyLower = e.key.toLowerCase();
       if (
         mode === "decompile" &&
         mod &&
         !e.altKey &&
         !e.shiftKey &&
-        e.key.toLowerCase() === "f" &&
+        keyLower === "f" &&
         classDetail
       ) {
         e.preventDefault();
@@ -1360,14 +1535,53 @@ export const ApkInspectorApp: React.FC = () => {
         mod &&
         !e.altKey &&
         !e.shiftKey &&
-        (e.key.toLowerCase() === "k" || e.key.toLowerCase() === "p") &&
+        keyLower === "g" &&
+        classDetail &&
+        activeCodeLines.length > 0
+      ) {
+        e.preventDefault();
+        setShowGoToLine(true);
+        window.requestAnimationFrame(() => {
+          goToLineInputRef.current?.focus();
+          goToLineInputRef.current?.select();
+        });
+      } else if (
+        mode === "decompile" &&
+        mod &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key === "[" &&
+        session
+      ) {
+        e.preventDefault();
+        handleHistoryStep(-1);
+      } else if (
+        mode === "decompile" &&
+        mod &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key === "]" &&
+        session
+      ) {
+        e.preventDefault();
+        handleHistoryStep(1);
+      } else if (
+        mode === "decompile" &&
+        mod &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (keyLower === "k" || keyLower === "p") &&
         session
       ) {
         e.preventDefault();
         classSearchInputRef.current?.focus();
         classSearchInputRef.current?.select();
       } else if (e.key === "Escape") {
-        if (document.activeElement === codeSearchInputRef.current && codeSearch) {
+        if (showGoToLine) {
+          e.preventDefault();
+          setShowGoToLine(false);
+          setGoToLineInput("");
+        } else if (document.activeElement === codeSearchInputRef.current && codeSearch) {
           e.preventDefault();
           setCodeSearch("");
           setActiveHitIdx(0);
@@ -1377,9 +1591,33 @@ export const ApkInspectorApp: React.FC = () => {
         }
       }
     };
+    const onMouseUp = (e: MouseEvent) => {
+      if (mode !== "decompile" || !session) return;
+      if (e.button === 3) {
+        e.preventDefault();
+        handleHistoryStep(-1);
+      } else if (e.button === 4) {
+        e.preventDefault();
+        handleHistoryStep(1);
+      }
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [classDetail, codeSearch, exportModalOpen, mode, searchQuery, session]);
+    window.addEventListener("mouseup", onMouseUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("mouseup", onMouseUp);
+    };
+  }, [
+    activeCodeLines.length,
+    classDetail,
+    codeSearch,
+    exportModalOpen,
+    handleHistoryStep,
+    mode,
+    searchQuery,
+    session,
+    showGoToLine,
+  ]);
 
   const handleJumpToType = useCallback(
     async (rawType: string) => {
@@ -1411,6 +1649,51 @@ export const ApkInspectorApp: React.FC = () => {
     },
     [showToast, t]
   );
+
+  const handleSaveJavaFile = useCallback(async () => {
+    if (!classDetail || !activeCode) return;
+    const rawSimple = classDetail.className.split(".").pop()?.split("$")[0] || "Class";
+    const safeName = rawSimple.replace(/[^a-zA-Z0-9_-]/g, "_") || "Class";
+    try {
+      const dest = await saveDialog({
+        defaultPath: `${safeName}.java`,
+        filters: [{ name: "Java Source", extensions: ["java"] }],
+      });
+      if (!dest) return;
+      await writeExportTextFile(dest, activeCode);
+      if (mountedRef.current) showToast(t.apkSavedJavaToast(safeName));
+    } catch (e) {
+      if (mountedRef.current) setErrorMsg(formatBackendError(e, t));
+    }
+  }, [activeCode, classDetail, showToast, t]);
+
+  const suggestedEntryClasses = useMemo(() => {
+    const out: string[] = [];
+    const push = (cls: string) => {
+      if (!cls || out.includes(cls) || out.length >= 6) return;
+      out.push(cls);
+    };
+    for (let i = classHistory.length - 1; i >= 0; i -= 1) {
+      push(classHistory[i]);
+    }
+    for (const item of searchResult.items) {
+      const simple = item.simpleName.toLowerCase();
+      if (
+        simple.endsWith("application") ||
+        simple.includes("mainactivity") ||
+        simple.includes("launcher") ||
+        simple.includes("splash")
+      ) {
+        push(item.className);
+      }
+    }
+    if (out.length === 0) {
+      for (const item of searchResult.items.slice(0, 6)) {
+        push(item.className);
+      }
+    }
+    return out;
+  }, [classHistory, searchResult.items]);
 
   const handleStepClassList = useCallback(
     (delta: number) => {
@@ -2079,12 +2362,100 @@ export const ApkInspectorApp: React.FC = () => {
         ) : !classDetail ? (
           <div className="apk-empty-state">
             <div className="apk-empty-hint">{t.apkNoClassSelected}</div>
+            {suggestedEntryClasses.length > 0 && (
+              <div className="apk-entry-suggestions">
+                <div className="apk-entry-suggestions-title">{t.apkSuggestedClassesTitle}</div>
+                <div className="apk-entry-suggestions-grid">
+                  {suggestedEntryClasses.map((cls) => {
+                    const shortName = cls.split(".").pop() || cls;
+                    return (
+                      <button
+                        key={cls}
+                        type="button"
+                        className="apk-entry-chip mono"
+                        title={cls}
+                        onClick={() => void openClass(session.sessionId, cls)}
+                      >
+                        <span className="apk-entry-chip-name">{shortName}</span>
+                        <span className="apk-entry-chip-pkg">{cls}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="apk-viewer">
+            {openTabs.length > 0 && (
+              <div className="apk-class-tabs" role="tablist" aria-label={t.apkModeDecompile}>
+                {openTabs.map((tabClass) => {
+                  const active = tabClass === classDetail.className;
+                  const shortName = tabClass.split(".").pop() || tabClass;
+                  return (
+                    <div
+                      key={tabClass}
+                      className={`apk-class-tab ${active ? "active" : ""}`}
+                      title={tabClass}
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        className="apk-class-tab-btn mono"
+                        onClick={() => {
+                          if (!active) {
+                            void openClass(session.sessionId, tabClass, undefined, {
+                              skipHistory: true,
+                            });
+                          }
+                        }}
+                      >
+                        {shortName}
+                      </button>
+                      <button
+                        type="button"
+                        className="apk-class-tab-close"
+                        aria-label={t.close}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleCloseClassTab(tabClass);
+                        }}
+                      >
+                        <X size={10} strokeWidth={1.6} aria-hidden="true" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             <div className="apk-viewer-header">
               <div className="apk-viewer-title-group">
                 <div className="apk-viewer-fqcn-row">
+                  <div className="apk-history-nav">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{ width: 20, height: 20 }}
+                      disabled={historyIndex <= 0}
+                      title={t.apkNavBackTip}
+                      aria-label={t.apkNavBackTip}
+                      onClick={() => handleHistoryStep(-1)}
+                    >
+                      <ArrowLeft size={12} strokeWidth={1.6} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{ width: 20, height: 20 }}
+                      disabled={historyIndex < 0 || historyIndex >= classHistory.length - 1}
+                      title={t.apkNavForwardTip}
+                      aria-label={t.apkNavForwardTip}
+                      onClick={() => handleHistoryStep(1)}
+                    >
+                      <ArrowRight size={12} strokeWidth={1.6} aria-hidden="true" />
+                    </button>
+                  </div>
                   <div className="apk-viewer-fqcn mono" title={classDetail.className}>
                     {classDetail.className}
                   </div>
@@ -2281,6 +2652,77 @@ export const ApkInspectorApp: React.FC = () => {
                 )}
                 <button
                   type="button"
+                  className={`icon-btn apk-tool-toggle ${wordWrap ? "is-active" : ""}`}
+                  style={{ width: 22, height: 22 }}
+                  title={t.apkWordWrapTip}
+                  aria-label={t.apkWordWrapTip}
+                  aria-pressed={wordWrap}
+                  onClick={() => setWordWrap((v) => !v)}
+                >
+                  <WrapText size={12} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+                {codeTab === "decompiled" && (
+                  <button
+                    type="button"
+                    className={`icon-btn apk-tool-toggle ${collapseImports ? "is-active" : ""}`}
+                    style={{ width: 22, height: 22 }}
+                    title={t.apkCollapseImportsTip}
+                    aria-label={t.apkCollapseImportsTip}
+                    aria-pressed={collapseImports}
+                    onClick={() => setCollapseImports((v) => !v)}
+                  >
+                    <FoldVertical size={12} strokeWidth={1.5} aria-hidden="true" />
+                  </button>
+                )}
+                {showGoToLine ? (
+                  <input
+                    ref={goToLineInputRef}
+                    type="text"
+                    className="ij-input mono apk-goto-input"
+                    placeholder={`1-${Math.max(1, activeCodeLines.length)}`}
+                    aria-label={t.apkGoToLineTip}
+                    value={goToLineInput}
+                    onChange={(e) => setGoToLineInput(e.target.value.replace(/[^\d]/g, ""))}
+                    onBlur={() => setShowGoToLine(false)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleConfirmGoToLine();
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        setShowGoToLine(false);
+                        setGoToLineInput("");
+                      }
+                    }}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: 22, height: 22 }}
+                    disabled={activeCodeLines.length === 0}
+                    title={t.apkGoToLineTip}
+                    aria-label={t.apkGoToLineTip}
+                    onClick={() => {
+                      setShowGoToLine(true);
+                      window.requestAnimationFrame(() => goToLineInputRef.current?.focus());
+                    }}
+                  >
+                    <Hash size={12} strokeWidth={1.5} aria-hidden="true" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ij-btn"
+                  style={{ height: 22, fontSize: 11, padding: "0 8px" }}
+                  disabled={!activeCode}
+                  onClick={() => void handleSaveJavaFile()}
+                >
+                  <Save size={11} aria-hidden="true" />
+                  <span>{t.apkSaveJavaBtn}</span>
+                </button>
+                <button
+                  type="button"
                   className="ij-btn"
                   style={{ height: 22, fontSize: 11, padding: "0 8px" }}
                   disabled={!activeCode}
@@ -2377,8 +2819,11 @@ export const ApkInspectorApp: React.FC = () => {
                   <div className="apk-jadx-hint-title">
                     {decompileError === "JADX_NOT_FOUND"
                       ? t.apkJadxMissingTitle
-                      : decompileError}
+                      : t.apkDecompileFailedTitle}
                   </div>
+                  {decompileError !== "JADX_NOT_FOUND" && (
+                    <pre className="apk-diag-keep-pre apk-error-pre mono">{decompileError}</pre>
+                  )}
                   <div className="apk-jadx-hint-actions">
                     {jadxStatus?.available && (
                       <button
@@ -2395,6 +2840,16 @@ export const ApkInspectorApp: React.FC = () => {
                         <span>{t.apkDecompileBtn}</span>
                       </button>
                     )}
+                    {decompileError !== "JADX_NOT_FOUND" && (
+                      <button
+                        type="button"
+                        className="ij-btn"
+                        onClick={() => void handleCopy(decompileError)}
+                      >
+                        <Copy size={11} aria-hidden="true" />
+                        <span>{t.apkCopyErrorBtn}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="ij-btn"
@@ -2409,6 +2864,14 @@ export const ApkInspectorApp: React.FC = () => {
                   lines={activeCodeLines}
                   findQuery={codeSearch}
                   activeLine={codeHitLines[activeHitIdx] ?? -1}
+                  highlightLine={highlightLine}
+                  wordWrap={wordWrap}
+                  collapseImports={collapseImports}
+                  collapsedFoldLabel={t.apkImportsFoldLabel}
+                  onToggleImports={() => setCollapseImports((v) => !v)}
+                  onLineNumberClick={(idx) =>
+                    setHighlightLine((prev) => (prev === idx ? -1 : idx))
+                  }
                   containerRef={codePreRef}
                 />
               ) : (

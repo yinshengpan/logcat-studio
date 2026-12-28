@@ -198,7 +198,7 @@ export function writeTextFile(filePath: string, content: string): Promise<void> 
   return invoke<void>("write_text_file", { filePath, content });
 }
 
-/** 将书签排障时间线等文本内容写入指定 `.md` 或 `.txt` 文件 */
+/** 将书签排障时间线或反编译源码等文本内容写入指定 `.md`、`.txt` 或 `.java` 文件 */
 export function writeExportTextFile(filePath: string, content: string): Promise<void> {
   return invoke<void>("write_export_text_file", { filePath, content });
 }
