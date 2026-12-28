@@ -402,6 +402,198 @@ pub(crate) fn cached_portable_data_dir() -> Option<std::path::PathBuf> {
         .clone()
 }
 
+/// 主窗口默认初始尺寸（逻辑像素）。
+const MAIN_WINDOW_INIT_SIZE: (f64, f64) = (1360.0, 860.0);
+/// 主窗口默认最小尺寸（逻辑像素）。
+const MAIN_WINDOW_MIN_SIZE: (f64, f64) = (900.0, 560.0);
+/// 窗口外框（边框与标题栏）回退预留（逻辑像素），仅在 `outer_size - inner_size` 无法测量时使用。
+#[cfg(not(target_os = "macos"))]
+const FALLBACK_CHROME_WIDTH: f64 = 16.0;
+/// 窗口标题栏与上下边框回退预留（逻辑像素），覆盖 Windows 10/11 标准装饰高度。
+#[cfg(not(target_os = "macos"))]
+const FALLBACK_CHROME_HEIGHT: f64 = 40.0;
+/// 窗口适配工作区时的额外总留白（逻辑像素，两侧均分），避免贴死屏幕边缘或任务栏。
+const WORK_AREA_MARGIN: f64 = 16.0;
+/// 极端小屏下最小尺寸仍允许收缩到的兜底下限（逻辑像素），不会超过工作区可用空间。
+const MIN_CLAMPED_WIDTH: f64 = 320.0;
+const MIN_CLAMPED_HEIGHT: f64 = 240.0;
+
+/// 窗口适配目标显示器工作区后的物理像素几何结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FittedWindowBounds {
+    /// 裁剪后的客户区尺寸（物理像素）。
+    inner_size: (u32, u32),
+    /// 裁剪后的最小客户区尺寸（物理像素）。
+    min_inner_size: (u32, u32),
+    /// 居于目标工作区内的窗口左上角外框坐标（物理像素）。
+    outer_position: (i32, i32),
+    /// 是否需要下调最小尺寸约束。
+    clamp_min_size: bool,
+    /// 是否需要调整客户区尺寸。
+    clamp_inner_size: bool,
+}
+
+/// 根据目标显示器可用工作区（不含任务栏/Dock）、DPI 缩放与外框开销，
+/// 计算不会超出屏幕的窗口最小尺寸、初始尺寸及居中位置。
+///
+/// 返回 `None` 表示工作区尺寸无效（如 `0×0`），调用方应保持默认行为。
+fn compute_fitted_window_bounds(
+    desired_inner: (f64, f64),
+    min_inner: (f64, f64),
+    work_area_pos: (i32, i32),
+    work_area_size: (u32, u32),
+    scale_factor: f64,
+    chrome_physical: (u32, u32),
+) -> Option<FittedWindowBounds> {
+    let (work_w, work_h) = work_area_size;
+    if work_w == 0 || work_h == 0 {
+        return None;
+    }
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let margin_px = (WORK_AREA_MARGIN * scale).round() as u32;
+    // 仅当工作区宽裕时扣除留白，避免超小屏将可用空间扣减过度
+    let max_outer_w = if work_w > margin_px.saturating_mul(2) {
+        work_w - margin_px
+    } else {
+        work_w
+    };
+    let max_outer_h = if work_h > margin_px.saturating_mul(2) {
+        work_h - margin_px
+    } else {
+        work_h
+    };
+    let max_inner_w = max_outer_w.saturating_sub(chrome_physical.0).max(1);
+    let max_inner_h = max_outer_h.saturating_sub(chrome_physical.1).max(1);
+
+    let desired_w = (desired_inner.0 * scale).round().max(1.0) as u32;
+    let desired_h = (desired_inner.1 * scale).round().max(1.0) as u32;
+    let orig_min_w = (min_inner.0 * scale).round().max(1.0) as u32;
+    let orig_min_h = (min_inner.1 * scale).round().max(1.0) as u32;
+
+    let floor_w = ((MIN_CLAMPED_WIDTH * scale).round() as u32).min(max_inner_w);
+    let floor_h = ((MIN_CLAMPED_HEIGHT * scale).round() as u32).min(max_inner_h);
+    let min_w = orig_min_w.min(max_inner_w).max(floor_w);
+    let min_h = orig_min_h.min(max_inner_h).max(floor_h);
+
+    let inner_w = desired_w.min(max_inner_w).max(min_w);
+    let inner_h = desired_h.min(max_inner_h).max(min_h);
+
+    let final_outer_w = inner_w.saturating_add(chrome_physical.0);
+    let final_outer_h = inner_h.saturating_add(chrome_physical.1);
+    let offset_x = ((i64::from(work_w) - i64::from(final_outer_w)) / 2).max(0);
+    let offset_y = ((i64::from(work_h) - i64::from(final_outer_h)) / 2).max(0);
+
+    Some(FittedWindowBounds {
+        inner_size: (inner_w, inner_h),
+        min_inner_size: (min_w, min_h),
+        outer_position: (
+            work_area_pos.0.saturating_add(offset_x as i32),
+            work_area_pos.1.saturating_add(offset_y as i32),
+        ),
+        clamp_min_size: min_w < orig_min_w || min_h < orig_min_h,
+        clamp_inner_size: inner_w < desired_w || inner_h < desired_h,
+    })
+}
+
+/// 估算窗口在目标 DPI 下的非客户区外框尺寸（物理像素）。
+///
+/// 优先使用真实 `outer_size - inner_size` 按 DPI 比例折算；若系统在窗口首次显示前尚未给出有效值
+/// （如部分 Linux 桌面或异常窗口度量），非 macOS 平台回退至保守的默认标题栏与边框预留。
+fn measure_window_chrome_physical(window: &tauri::WebviewWindow, target_scale: f64) -> (u32, u32) {
+    let win_scale = window.scale_factor().unwrap_or(target_scale);
+    let ratio = if win_scale.is_finite() && win_scale > 0.0 {
+        target_scale / win_scale
+    } else {
+        1.0
+    };
+    let max_reasonable = (120.0 * target_scale).round() as u32;
+    let (raw_w, raw_h) = match (window.outer_size(), window.inner_size()) {
+        (Ok(outer), Ok(inner)) => (
+            (f64::from(outer.width.saturating_sub(inner.width)) * ratio).round() as u32,
+            (f64::from(outer.height.saturating_sub(inner.height)) * ratio).round() as u32,
+        ),
+        _ => (0, 0),
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        // macOS 使用 Overlay 一体化标题栏，outer_size == inner_size 属正常现象
+        (raw_w.min(max_reasonable), raw_h.min(max_reasonable))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let chrome_w = if raw_w > 0 && raw_w <= max_reasonable {
+            raw_w
+        } else {
+            (FALLBACK_CHROME_WIDTH * target_scale).round() as u32
+        };
+        let chrome_h = if raw_h > 0 && raw_h <= max_reasonable {
+            raw_h
+        } else {
+            (FALLBACK_CHROME_HEIGHT * target_scale).round() as u32
+        };
+        (chrome_w, chrome_h)
+    }
+}
+
+/// 将新建窗口适配到目标显示器工作区内：
+/// - 优先以 `anchor`（通常为主窗口）所在显示器为目标，回退至当前显示器及主显示器；
+/// - 先下调 `min_size`（防止 Win32 阻止缩至工作区内），再收缩 `inner_size`；
+/// - 非 Linux 平台同步居于目标工作区，避免 Windows 级联偏移或标题栏/底边被任务栏遮挡。
+fn fit_window_to_work_area(
+    window: &tauri::WebviewWindow,
+    anchor: Option<&tauri::WebviewWindow>,
+    desired_inner: (f64, f64),
+    min_inner: (f64, f64),
+) {
+    let Some(monitor) = anchor
+        .and_then(|w| w.current_monitor().ok().flatten())
+        .or_else(|| window.current_monitor().ok().flatten())
+        .or_else(|| window.primary_monitor().ok().flatten())
+    else {
+        return;
+    };
+
+    let work_area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let chrome = measure_window_chrome_physical(window, scale);
+    let Some(bounds) = compute_fitted_window_bounds(
+        desired_inner,
+        min_inner,
+        (work_area.position.x, work_area.position.y),
+        (work_area.size.width, work_area.size.height),
+        scale,
+        chrome,
+    ) else {
+        return;
+    };
+
+    if bounds.clamp_min_size {
+        let min_logical = tauri::LogicalSize::new(
+            f64::from(bounds.min_inner_size.0) / scale,
+            f64::from(bounds.min_inner_size.1) / scale,
+        );
+        let _ = window.set_min_size(Some(min_logical));
+    }
+    if bounds.clamp_inner_size {
+        let _ = window.set_size(tauri::PhysicalSize::new(
+            bounds.inner_size.0,
+            bounds.inner_size.1,
+        ));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window.set_position(tauri::PhysicalPosition::new(
+            bounds.outer_position.0,
+            bounds.outer_position.1,
+        ));
+    }
+}
+
 /// 独立工具窗口类型枚举，用于表驱动分派槽位清理与关闭拦截。
 #[derive(Clone, Copy)]
 enum ToolWindowKind {
@@ -615,6 +807,10 @@ where
             ));
         }
     };
+
+    // 显窗前按主窗口所在显示器工作区裁剪尺寸并居中，防止 Windows 小屏/高缩放下超出屏幕或级联偏移
+    let main_anchor = app.get_webview_window("main");
+    fit_window_to_work_area(&win, main_anchor.as_ref(), spec.init_size, spec.min_size);
 
     let app_for_close = app.clone();
     let label = spec.label;
@@ -1097,8 +1293,8 @@ pub fn run() {
                 tauri::WebviewUrl::App("index.html".into()),
             )
             .title("Logcat Studio")
-            .inner_size(1360.0, 860.0)
-            .min_inner_size(900.0, 560.0)
+            .inner_size(MAIN_WINDOW_INIT_SIZE.0, MAIN_WINDOW_INIT_SIZE.1)
+            .min_inner_size(MAIN_WINDOW_MIN_SIZE.0, MAIN_WINDOW_MIN_SIZE.1)
             .visible(false)
             .background_color(tauri::window::Color(0x2b, 0x2d, 0x30, 0xff));
 
@@ -1115,6 +1311,13 @@ pub fn run() {
             }
 
             let main_window = win_builder.build()?;
+            // 显窗及挂载启动卡前按主显示器可用工作区裁剪尺寸并居中，规避 Windows 小屏/高缩放超出屏幕
+            fit_window_to_work_area(
+                &main_window,
+                None,
+                MAIN_WINDOW_INIT_SIZE,
+                MAIN_WINDOW_MIN_SIZE,
+            );
 
             // 主窗口关闭请求按托盘模式决定隐藏驻留或真正退出；真正销毁时联动关闭全部五个独立工具窗口（storage / adb-tools / xlog / apk-inspector / network-proxy）
             {
@@ -1626,5 +1829,84 @@ mod tests {
             dispatch_existing_window_launch(&slot, "third-target".to_string()).await;
         assert_eq!(hot_after_ready, Some("third-target".to_string()));
         assert_eq!(slot.state.lock().await.1, None);
+    }
+
+    /// 测试窗口工作区适配：常规大屏保持原尺寸、Windows 小屏/高缩放裁剪高度不超任务栏、
+    /// 超小屏同步收缩 min_size、副屏负坐标居中及无效工作区直接返回 None。
+    #[test]
+    fn test_compute_fitted_window_bounds() {
+        // 无效工作区
+        assert_eq!(
+            compute_fitted_window_bounds(
+                (1360.0, 860.0),
+                (900.0, 560.0),
+                (0, 0),
+                (0, 0),
+                1.0,
+                (0, 0)
+            ),
+            None
+        );
+
+        // 1920x1080 @ 100%（工作区 1920x1040）：主窗口无需裁剪，仅居中
+        let fhd = compute_fitted_window_bounds(
+            (1360.0, 860.0),
+            (900.0, 560.0),
+            (0, 0),
+            (1920, 1040),
+            1.0,
+            (16, 39),
+        )
+        .unwrap();
+        assert!(!fhd.clamp_min_size);
+        assert!(!fhd.clamp_inner_size);
+        assert_eq!(fhd.inner_size, (1360, 860));
+        assert_eq!(fhd.outer_position, (272, 70));
+
+        // 1920x1080 @ 125%（工作区 1920x1020，任务栏 60px）：高度必须收缩避免底部被任务栏遮挡
+        let scaled = compute_fitted_window_bounds(
+            (1360.0, 860.0),
+            (900.0, 560.0),
+            (0, 0),
+            (1920, 1020),
+            1.25,
+            (20, 49),
+        )
+        .unwrap();
+        assert!(!scaled.clamp_min_size);
+        assert!(scaled.clamp_inner_size);
+        assert_eq!(scaled.inner_size, (1700, 951));
+        assert!(scaled.outer_position.1 >= 0);
+        assert!(scaled.outer_position.1 + scaled.inner_size.1 as i32 + 49 <= 1020);
+
+        // 1366x768 @ 100%（工作区 1366x728）：宽高均须裁剪并留出安全边距
+        let laptop = compute_fitted_window_bounds(
+            (1360.0, 860.0),
+            (900.0, 560.0),
+            (0, 0),
+            (1366, 728),
+            1.0,
+            (16, 39),
+        )
+        .unwrap();
+        assert!(laptop.clamp_inner_size);
+        assert_eq!(laptop.inner_size, (1334, 673));
+        assert_eq!(laptop.outer_position, (8, 8));
+
+        // 1280x720 @ 150%（副屏负坐标，工作区 1280x648）：min_size 与 inner_size 同步收缩
+        let tiny = compute_fitted_window_bounds(
+            (1360.0, 860.0),
+            (900.0, 560.0),
+            (-1280, 0),
+            (1280, 648),
+            1.5,
+            (24, 59),
+        )
+        .unwrap();
+        assert!(tiny.clamp_min_size);
+        assert!(tiny.clamp_inner_size);
+        assert_eq!(tiny.min_inner_size, (1232, 565));
+        assert_eq!(tiny.inner_size, (1232, 565));
+        assert_eq!(tiny.outer_position, (-1268, 12));
     }
 }

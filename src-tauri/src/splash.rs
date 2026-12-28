@@ -354,7 +354,7 @@ pub fn attach_main_window_splash(window: &tauri::WebviewWindow, state: &StartupS
 /// 在 Windows 上弹出独立无边框 Tauri 小屏启动窗口（加载零脚本 `splash.html`），并使主窗口同心居中等待首帧合成。
 #[cfg(target_os = "windows")]
 pub fn attach_main_window_splash(window: &tauri::WebviewWindow, state: &StartupSplashState) {
-    let _ = window.center();
+    // 主窗口已在 `lib.rs` 中按目标显示器可用工作区完成尺寸裁剪与居中，此处不再二次 `center()` 覆盖位置
     let mut builder = tauri::WebviewWindowBuilder::new(
         window.app_handle(),
         "splash",
