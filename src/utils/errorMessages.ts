@@ -69,6 +69,14 @@ export function formatBackendError(err: unknown, t: I18nMessages): string {
         return t.errApkWorkspaceDecompiling;
       case "IOS_UNTRUSTED":
         return t.iosUnauthorizedBanner;
+      case "IOS_PAIR_LOCKED":
+        return t.errIosPairLocked;
+      case "IOS_PAIR_DENIED":
+        return t.errIosPairDenied;
+      case "IOS_PAIR_TIMEOUT":
+        return t.errIosPairTimeout;
+      case "IOS_SANDBOX_UNAVAILABLE":
+        return t.errIosSandboxUnavailable(detail);
       default:
         return raw;
     }

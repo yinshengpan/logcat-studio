@@ -101,7 +101,14 @@ function renderEntryIcon(entry: DeviceFileEntry) {
       />
     );
   }
-  if (ext === "xml" || ext === "json" || ext === "yaml" || ext === "yml" || ext === "properties") {
+  if (
+    ext === "xml" ||
+    ext === "plist" ||
+    ext === "json" ||
+    ext === "yaml" ||
+    ext === "yml" ||
+    ext === "properties"
+  ) {
     return (
       <FileCode2
         size={13}
@@ -121,7 +128,15 @@ function renderEntryIcon(entry: DeviceFileEntry) {
       />
     );
   }
-  if (ext === "log" || ext === "txt" || ext === "logcat" || ext === "md") {
+  if (
+    ext === "log" ||
+    ext === "txt" ||
+    ext === "logcat" ||
+    ext === "md" ||
+    ext === "ips" ||
+    ext === "crash" ||
+    ext === "panic"
+  ) {
     return (
       <FileText
         size={13}
@@ -151,6 +166,15 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   onOpenXlogFile,
   onOpenStorageFile,
 }) => {
+  const isIos = serial.startsWith("ios://");
+  const isIosProtectedPath = (path: string) =>
+    isIos &&
+    (path === "/" ||
+      path === "/Apps" ||
+      /^\/Apps\/[^/]+$/.test(path) ||
+      path === "/CrashReports" ||
+      path === "/Media");
+  const isIosNoCreateDir = (path: string) => isIos && (path === "/" || path === "/Apps");
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [ctxMenuPos, setCtxMenuPos] = useState<{ left: number; top: number } | null>(null);
   const ctxMenuRef = useRef<HTMLDivElement | null>(null);
@@ -417,7 +441,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       curIdx >= 0
     ) {
       const entry = entryRows[curIdx].entry!;
-      if (entry.path !== "/") {
+      if (entry.path !== "/" && !isIosProtectedPath(entry.path)) {
         e.preventDefault();
         e.stopPropagation();
         openRename(entry);
@@ -490,26 +514,47 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
 
       {/* 快捷路径跳转芯片 */}
       <div className="adb-explorer-quick-jumps" aria-label={t.explorerQuickJumpLabel}>
-        {["/sdcard", "/sdcard/Download", "/data/local/tmp"].map((quickPath) => (
-          <button
-            key={quickPath}
-            type="button"
-            className="adb-quick-chip mono"
-            disabled={!serial}
-            onClick={() => void jumpToPath(quickPath)}
-          >
-            {quickPath}
-          </button>
-        ))}
-        <button
-          type="button"
-          className="adb-quick-chip"
-          disabled={!serial}
-          onClick={() => void handleJumpForegroundApp()}
-        >
-          <Crosshair size={10} strokeWidth={1.6} aria-hidden="true" />
-          <span>{t.explorerQuickFgApp}</span>
-        </button>
+        {isIos ? (
+          [
+            { path: "/CrashReports", label: t.explorerIosQuickCrash },
+            { path: "/Apps", label: t.explorerIosQuickApps },
+            { path: "/Media", label: t.explorerIosQuickMedia },
+          ].map((item) => (
+            <button
+              key={item.path}
+              type="button"
+              className="adb-quick-chip"
+              disabled={!serial}
+              title={item.path}
+              onClick={() => void jumpToPath(item.path)}
+            >
+              {item.label}
+            </button>
+          ))
+        ) : (
+          <>
+            {["/sdcard", "/sdcard/Download", "/data/local/tmp"].map((quickPath) => (
+              <button
+                key={quickPath}
+                type="button"
+                className="adb-quick-chip mono"
+                disabled={!serial}
+                onClick={() => void jumpToPath(quickPath)}
+              >
+                {quickPath}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="adb-quick-chip"
+              disabled={!serial}
+              onClick={() => void handleJumpForegroundApp()}
+            >
+              <Crosshair size={10} strokeWidth={1.6} aria-hidden="true" />
+              <span>{t.explorerQuickFgApp}</span>
+            </button>
+          </>
+        )}
       </div>
 
       {/* 内联新建文件夹输入条（两行布局避免深层路径撑爆停靠面板） */}
@@ -939,28 +984,32 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                     >
                       {t.refresh}
                     </div>
-                    <div
-                      role="menuitem"
-                      tabIndex={-1}
-                      className="popup-item"
-                      onClick={() => {
-                        setCtxMenu(null);
-                        void handleUploadTo(entry.path);
-                      }}
-                    >
-                      {t.explorerUploadHere}
-                    </div>
-                    <div
-                      role="menuitem"
-                      tabIndex={-1}
-                      className="popup-item"
-                      onClick={() => {
-                        setCtxMenu(null);
-                        openMkdir(entry.path);
-                      }}
-                    >
-                      {t.explorerNewFolderHere}
-                    </div>
+                    {!isIosNoCreateDir(entry.path) && (
+                      <>
+                        <div
+                          role="menuitem"
+                          tabIndex={-1}
+                          className="popup-item"
+                          onClick={() => {
+                            setCtxMenu(null);
+                            void handleUploadTo(entry.path);
+                          }}
+                        >
+                          {t.explorerUploadHere}
+                        </div>
+                        <div
+                          role="menuitem"
+                          tabIndex={-1}
+                          className="popup-item"
+                          onClick={() => {
+                            setCtxMenu(null);
+                            openMkdir(entry.path);
+                          }}
+                        >
+                          {t.explorerNewFolderHere}
+                        </div>
+                      </>
+                    )}
                     <div role="separator" className="popup-divider" />
                   </>
                 )}
@@ -1048,31 +1097,33 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                 >
                   {t.explorerCopyPathTip}
                 </div>
-                <div role="separator" className="popup-divider" />
-                {entry.path !== "/" && (
-                  <div
-                    role="menuitem"
-                    tabIndex={-1}
-                    className="popup-item"
-                    onClick={() => {
-                      setCtxMenu(null);
-                      openRename(entry);
-                    }}
-                  >
-                    {t.explorerCtxRename}
-                  </div>
+                {entry.path !== "/" && !isIosProtectedPath(entry.path) && (
+                  <>
+                    <div role="separator" className="popup-divider" />
+                    <div
+                      role="menuitem"
+                      tabIndex={-1}
+                      className="popup-item"
+                      onClick={() => {
+                        setCtxMenu(null);
+                        openRename(entry);
+                      }}
+                    >
+                      {t.explorerCtxRename}
+                    </div>
+                    <div
+                      role="menuitem"
+                      tabIndex={-1}
+                      className="popup-item danger"
+                      onClick={() => {
+                        setCtxMenu(null);
+                        setDeleteTarget(entry);
+                      }}
+                    >
+                      {t.explorerDeleteTip}
+                    </div>
+                  </>
                 )}
-                <div
-                  role="menuitem"
-                  tabIndex={-1}
-                  className="popup-item danger"
-                  onClick={() => {
-                    setCtxMenu(null);
-                    setDeleteTarget(entry);
-                  }}
-                >
-                  {t.explorerDeleteTip}
-                </div>
               </div>
             );
           })(),

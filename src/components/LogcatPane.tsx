@@ -16,6 +16,7 @@ import {
   listConnectedDevices,
   openApkInspectorWindow,
   openStorageWindow,
+  pairIosDevice,
   removeOfflineDevice,
   resolveEntryIndices,
   type ScrcpyStatus,
@@ -349,6 +350,44 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const isLiveDeviceOnline = Boolean(
     selectedDevice && !selectedDevice.isOfflineFile && selectedDevice.state === "device"
   );
+  const [isPairingIos, setIsPairingIos] = useState(false);
+  const pairingSeqRef = useRef(0);
+
+  const handlePairIos = useCallback(async () => {
+    if (!selectedDevice || !isIosDevice || isPairingIos) return;
+    const targetSerial = selectedDevice.serial;
+    const seq = ++pairingSeqRef.current;
+    setIsPairingIos(true);
+    try {
+      await pairIosDevice(targetSerial);
+      if (
+        !paneMountedRef.current ||
+        pairingSeqRef.current !== seq ||
+        paneRef.current.deviceSerial !== targetSerial
+      ) {
+        return;
+      }
+      showPaneToast(t.iosPairSuccessToast);
+      if (onRefreshDevices) {
+        void onRefreshDevices();
+      } else {
+        void listConnectedDevices().catch(() => {});
+      }
+    } catch (e) {
+      if (
+        !paneMountedRef.current ||
+        pairingSeqRef.current !== seq ||
+        paneRef.current.deviceSerial !== targetSerial
+      ) {
+        return;
+      }
+      showPaneToast(formatBackendError(e, t));
+    } finally {
+      if (paneMountedRef.current && pairingSeqRef.current === seq) {
+        setIsPairingIos(false);
+      }
+    }
+  }, [isIosDevice, isPairingIos, onRefreshDevices, selectedDevice, showPaneToast, t]);
 
   const resetMediaActionsRef = useRef<() => void>(() => {});
   const handleStreamReset = useCallback(() => {
@@ -1387,20 +1426,33 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                       : t.deviceUnauthorizedBanner
                     : t.deviceOfflineBanner}
                 </span>
-                <button
-                  type="button"
-                  className="ij-btn"
-                  style={{ height: 22, fontSize: 11 }}
-                  onClick={() => {
-                    if (onRefreshDevices) {
-                      onRefreshDevices();
-                    } else {
-                      listConnectedDevices().catch(() => {});
-                    }
-                  }}
-                >
-                  {t.retryBtn}
-                </button>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                  {selectedDevice.state === "unauthorized" && isIosDevice && (
+                    <button
+                      type="button"
+                      className="ij-btn primary"
+                      style={{ height: 22, fontSize: 11 }}
+                      disabled={isPairingIos}
+                      onClick={() => void handlePairIos()}
+                    >
+                      {isPairingIos ? t.iosPairingBtn : t.iosPairBtn}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    style={{ height: 22, fontSize: 11 }}
+                    onClick={() => {
+                      if (onRefreshDevices) {
+                        onRefreshDevices();
+                      } else {
+                        listConnectedDevices().catch(() => {});
+                      }
+                    }}
+                  >
+                    {t.retryBtn}
+                  </button>
+                </div>
               </div>
             )}
 

@@ -51,6 +51,9 @@ export const I18N = {
     deviceStateUntrusted: "Untrusted",
     iosUnauthorizedBanner:
       'iOS device is not trusted yet. Unlock the device, tap "Trust This Computer", then click Retry. On Windows, open Apple Devices or iTunes once if no prompt appears.',
+    iosPairBtn: "Trust & Pair",
+    iosPairingBtn: "Waiting for Trust…",
+    iosPairSuccessToast: "iOS device paired successfully",
     removeOfflineTitle: "Remove offline log",
     wifiAdbTitle: "Connect Wi-Fi ADB Device",
     aliasGroupTitle: "Quick switch package alias filters (built-in package:mine and custom aliases)",
@@ -971,6 +974,9 @@ export const I18N = {
     ctxFilterTid: (tid: number) => `Filter by TID: ${tid}`,
     explorerQuickJumpLabel: "Quick jump",
     explorerQuickFgApp: "Foreground App",
+    explorerIosQuickCrash: "Crash Reports",
+    explorerIosQuickApps: "Apps Sandbox",
+    explorerIosQuickMedia: "Media",
     jsonSearchPlaceholder: "Search in JSON...",
     jsonCopyPretty: "Copy Pretty",
     jsonCopyMinified: "Copy Minified",
@@ -1050,6 +1056,11 @@ export const I18N = {
     errApkSaveSamePath: "Destination path is the same as the currently open APK file.",
     errApkWorkspaceDecompiling:
       "Full APK decompilation is running in the background. Wait for this class to be emitted or force single-class decompile.",
+    errIosPairLocked: "iOS device is locked. Unlock the screen and try pairing again.",
+    errIosPairDenied: "Trust request was denied on the iOS device.",
+    errIosPairTimeout: "Timed out waiting for Trust confirmation on the iOS device.",
+    errIosSandboxUnavailable: (bundleId: string) =>
+      `Cannot access sandbox for ${bundleId}. Only Debuggable apps or apps with File Sharing enabled are accessible.`,
     // APK 检查器 / 反编译与 R8 混淆诊断
     apkInspectorBtnTitle: "APK Inspector / Decompiler (R8 Check & JADX)",
     apkInspectorWindowTitle: "APK Inspector",
@@ -1839,6 +1850,9 @@ export const I18N = {
     deviceStateUntrusted: "未信任",
     iosUnauthorizedBanner:
       "iOS 设备尚未信任此电脑，请在设备上解锁并点击「信任」，完成后点击重试（Windows 上若未弹出提示，请先打开一次 Apple Devices 或 iTunes）。",
+    iosPairBtn: "请求信任配对",
+    iosPairingBtn: "等待设备信任…",
+    iosPairSuccessToast: "iOS 设备信任配对成功",
     removeOfflineTitle: "移除离线日志",
     wifiAdbTitle: "通过 Wi-Fi 连接 ADB 设备",
     aliasGroupTitle: "快速切换包名别名筛选（默认预置 package:mine，可自定义新增别名）",
@@ -2756,6 +2770,9 @@ export const I18N = {
     ctxFilterTid: (tid: number) => `仅看此线程 (tid:${tid})`,
     explorerQuickJumpLabel: "快捷路径",
     explorerQuickFgApp: "前台应用",
+    explorerIosQuickCrash: "崩溃报告",
+    explorerIosQuickApps: "应用沙盒",
+    explorerIosQuickMedia: "媒体目录",
     jsonSearchPlaceholder: "在内容中查找...",
     jsonCopyPretty: "复制格式化",
     jsonCopyMinified: "复制压缩",
@@ -2832,6 +2849,11 @@ export const I18N = {
     errApkSaveSamePath: "保存路径与当前打开的 APK 文件相同，请选择其他位置",
     errApkWorkspaceDecompiling:
       "后台正在整包反编译，请等待该类写出完成或手动强制单独反编译",
+    errIosPairLocked: "iOS 设备处于锁屏状态，请先解锁屏幕后重试配对",
+    errIosPairDenied: "你在 iOS 设备上拒绝了信任请求",
+    errIosPairTimeout: "等待 iOS 设备点击「信任」超时",
+    errIosSandboxUnavailable: (bundleId: string) =>
+      `无法访问 ${bundleId} 沙盒（仅支持 Debuggable 开发包或开启文件共享的应用）`,
     // APK 检查器 / 反编译与 R8 混淆诊断
     apkInspectorBtnTitle: "APK 检查器 / 反编译（R8 混淆诊断 & JADX）",
     apkInspectorWindowTitle: "APK 检查器",

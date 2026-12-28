@@ -69,11 +69,19 @@ export const DeviceExplorerDock: React.FC<DeviceExplorerDockProps> = React.memo(
                 value={selectedSerial}
                 onChange={(e) => selectSerial(e.target.value)}
               >
-                {onlineDevices.map((d) => (
-                  <option key={d.serial} value={d.serial}>
-                    {d.model ? `${d.model} (${d.serial})` : d.serial}
-                  </option>
-                ))}
+                {onlineDevices.map((d) => {
+                  const isIos = d.platform === "ios" || d.serial.startsWith("ios://");
+                  const label = isIos
+                    ? `${d.model} (iOS · ${d.serial.replace(/^ios:\/\//, "")})`
+                    : d.model
+                      ? `${d.model} (${d.serial})`
+                      : d.serial;
+                  return (
+                    <option key={d.serial} value={d.serial}>
+                      {label}
+                    </option>
+                  );
+                })}
               </select>
             )}
             <button

@@ -17,6 +17,7 @@ import {
 } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
 import {
+  isIosDeviceInfo,
   isOnlineAndroidDevice,
   type DeviceFileEntry,
   type DeviceFilePreview,
@@ -945,7 +946,7 @@ export function useExplorerOnlineDevice({
   visible,
 }: UseExplorerOnlineDeviceParams) {
   const onlineDevices = useMemo(
-    () => devices.filter((d) => isOnlineAndroidDevice(d)),
+    () => devices.filter((d) => isOnlineAndroidDevice(d) || (isIosDeviceInfo(d) && d.state === "device")),
     [devices]
   );
 

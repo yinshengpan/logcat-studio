@@ -16,6 +16,7 @@ import {
 import { AppModals, ModalErrorBoundary } from "./components/AppModals";
 import { useWorkspaceTabs } from "./hooks/useWorkspaceTabs";
 import {
+  adbFsPull,
   collectDiagnosticsInfo,
   detectJadx,
   importLogcatFile,
@@ -1429,6 +1430,14 @@ export function App() {
   );
   const handleOpenDeviceStorageFile = useCallback(
     (serial: string, remotePath: string, kind: StorageKind) => {
+      if (serial.startsWith("ios://")) {
+        void adbFsPull({ serial, remotePath, isDir: false })
+          .then((localPath) => openStorageWindow({ localPath, kind }))
+          .catch((e) => {
+            showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+          });
+        return;
+      }
       openStorageWindow({ serial, remotePath, kind }).catch((e) => {
         showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
       });

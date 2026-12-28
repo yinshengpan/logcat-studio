@@ -129,6 +129,11 @@ export function getIosBackendStatus(): Promise<IosBackendStatus> {
   return invoke<IosBackendStatus>("get_ios_backend_status");
 }
 
+/** 主动向未信任的 iOS 设备发起「信任此电脑」配对请求（免管理员权限） */
+export function pairIosDevice(serial: string): Promise<void> {
+  return invoke<void>("pair_ios_device", { serial });
+}
+
 /** 通过 `adb mdns services` 发现局域网无线调试设备 */
 export function listMdnsDevices(): Promise<MdnsService[]> {
   return invoke<MdnsService[]>("list_mdns_devices");
