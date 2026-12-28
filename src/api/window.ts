@@ -49,6 +49,11 @@ export function openExternalUrl(url: string): Promise<void> {
   return invoke<void>("open_external_url", { url });
 }
 
+/** 使用系统默认浏览器打开日志正文中的 `http` / `https` 链接（与官方白名单通道隔离） */
+export function openLogUrl(url: string): Promise<void> {
+  return invoke<void>("open_log_url", { url });
+}
+
 /** 获取 GitHub 最新正式版 Release tag（无 Release 时返回 `null`） */
 export function fetchLatestReleaseTag(): Promise<string | null> {
   return invoke<string | null>("fetch_latest_release_tag");

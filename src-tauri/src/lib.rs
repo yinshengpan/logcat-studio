@@ -193,6 +193,79 @@ pub(crate) fn is_allowed_external_url(raw: &str) -> bool {
         || trimmed.starts_with(WEBSITE_PREFIX)
 }
 
+/// 校验日志内可点击外链是否为结构合法的 `http` / `https` URL（支持 `#fragment`、端口与 IPv6），
+/// 拒绝危险协议、空 host、userinfo（`user@host` 钓鱼欺骗）、反斜杠、空白与控制字符。
+pub(crate) fn is_allowed_http_url(raw: &str) -> bool {
+    const MAX_LOG_URL_LEN: usize = 4096;
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_LOG_URL_LEN
+        || trimmed.starts_with('-')
+        || trimmed.contains('\\')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let rest = if trimmed
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+    {
+        &trimmed[8..]
+    } else if trimmed
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+    {
+        &trimmed[7..]
+    } else {
+        return false;
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_open.split_once(']') else {
+            return false;
+        };
+        if ipv6.is_empty()
+            || !ipv6
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        {
+            return false;
+        }
+        if let Some(port_str) = tail.strip_prefix(':') {
+            return !port_str.is_empty()
+                && port_str.len() <= 5
+                && port_str.bytes().all(|b| b.is_ascii_digit())
+                && port_str.parse::<u16>().is_ok_and(|p| p > 0);
+        }
+        return tail.is_empty();
+    }
+    let (host, port_opt) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if host.is_empty()
+        || host.contains('[')
+        || host.contains(']')
+        || host.starts_with('.')
+        || host.ends_with('.')
+    {
+        return false;
+    }
+    if let Some(port_str) = port_opt
+        && (port_str.is_empty()
+            || port_str.len() > 5
+            || !port_str.bytes().all(|b| b.is_ascii_digit())
+            || !port_str.parse::<u16>().is_ok_and(|p| p > 0))
+    {
+        return false;
+    }
+    true
+}
+
 /// Linux 便携模式下使用还原宿主 `XDG_*` 环境的 `xdg-open` 启动外部目标（URL 或目录），
 /// 并在后台回收子进程，避免污染用户宿主配置或留下僵尸进程。
 #[cfg(target_os = "linux")]
@@ -226,6 +299,35 @@ async fn open_external_url(
     let trimmed = url.trim().to_string();
     if !is_allowed_external_url(&trimmed) {
         return Err("URL is not in allowed external link whitelist".to_string());
+    }
+    #[cfg(target_os = "linux")]
+    if is_linux_portable_xdg_active() {
+        return spawn_linux_xdg_open(std::ffi::OsStr::new(&trimmed));
+    }
+    tokio::task::spawn_blocking(move || {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener()
+            .open_url(&trimmed, None::<&str>)
+            .map_err(|e| format!("Failed to open URL: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Open URL task failed: {e}"))?
+}
+
+/// 使用系统默认浏览器打开日志正文中的 `http` / `https` 链接（仅限 `main` 窗口调用）；
+/// 与官方固定链接白名单 `open_external_url` 隔离，兼容 Linux 便携模式 `XDG_*` 还原。
+#[tauri::command]
+async fn open_log_url(
+    window: tauri::Window,
+    app: tauri::AppHandle,
+    url: String,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Log links can only be opened from the main window".to_string());
+    }
+    let trimmed = url.trim().to_string();
+    if !is_allowed_http_url(&trimmed) {
+        return Err("URL must be a valid http or https link".to_string());
     }
     #[cfg(target_os = "linux")]
     if is_linux_portable_xdg_active() {
@@ -1133,6 +1235,7 @@ pub fn run() {
             report_frontend_error,
             set_window_theme,
             open_external_url,
+            open_log_url,
             tray::set_app_tray_mode,
             show_main_window,
             splash::dismiss_startup_splash,
@@ -1458,6 +1561,40 @@ mod tests {
         assert!(!is_allowed_external_url(
             "https://github.com/yinshengpan/logcat-studio\nfoo"
         ));
+    }
+
+    /// 测试日志内 `http` / `https` 链接安全校验（支持 fragment/端口/IPv6/path 中 `@`，拒绝危险协议/userinfo 钓鱼/控制字符）。
+    #[test]
+    fn test_is_allowed_http_url() {
+        assert!(is_allowed_http_url(
+            "https://images.tuyaeu.com/smart/icon/bay17289578568037AkA/6038022cf613f34bda3a388ff90c8b8b.png"
+        ));
+        assert!(is_allowed_http_url("http://localhost:8080/api/v1?a=1#top"));
+        assert!(is_allowed_http_url("http://[::1]:3000/health"));
+        assert!(is_allowed_http_url(
+            "https://cdn.jsdelivr.net/npm/@scope/pkg@1.0.0/index.js"
+        ));
+        assert!(is_allowed_http_url("HTTPS://EXAMPLE.COM/path"));
+        assert!(!is_allowed_http_url(""));
+        assert!(!is_allowed_http_url("https://"));
+        assert!(!is_allowed_http_url("https:///path"));
+        assert!(!is_allowed_http_url("https://trusted.com@evil.com/path"));
+        assert!(!is_allowed_http_url("https://example.com:99999/"));
+        assert!(!is_allowed_http_url("https://example.com:0/"));
+        assert!(!is_allowed_http_url("https://example.com:abc/"));
+        assert!(!is_allowed_http_url("https://[::1/bad"));
+        assert!(!is_allowed_http_url("file:///etc/passwd"));
+        assert!(!is_allowed_http_url("javascript:alert(1)"));
+        assert!(!is_allowed_http_url("data:text/html,hi"));
+        assert!(!is_allowed_http_url("--help"));
+        assert!(!is_allowed_http_url("https://example.com\\bad"));
+        assert!(!is_allowed_http_url("https://example.com/a b"));
+        assert!(!is_allowed_http_url("https://example.com/\nfoo"));
+        // 多字节 UTF-8 前缀边界不得 panic（例如总字节数 >= 8 但第 7/8 字节落在字符内部）
+        assert!(!is_allowed_http_url("你好世界"));
+        assert!(is_allowed_http_url("https://example.com/路径?k=值"));
+        let too_long = format!("https://example.com/{}", "a".repeat(4096));
+        assert!(!is_allowed_http_url(&too_long));
     }
 
     /// 测试独立工具窗口单飞槽位状态机：冷启动暂存、未就绪期覆盖、原子消费翻转为就绪态、以及就绪后走热发射分支。

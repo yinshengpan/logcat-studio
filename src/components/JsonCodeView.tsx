@@ -3,18 +3,26 @@
  * 使用 `tokens.css` 语义颜色变量，保证深色/浅色主题一致可读。
  */
 import React, { useMemo } from "react";
+import { openLogUrl } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
 import {
   type JsonTokenKind,
   type SearchMatch,
   tokenizeJson,
 } from "../utils/jsonHighlight";
-import { extractPackageHint, openStackLocation, STACK_LINK_RE } from "../utils/stackLink";
+import { openStackLocation } from "../utils/stackLink";
+import { findInlineLinkRanges, findUrlRanges } from "../utils/urlLink";
 
 /** 非 JSON 视图中启用 `(File.kt:42)` 堆栈源码点击跳转的配置 */
 export interface StackLinkRenderConfig {
   externalEditorCmd: string;
   projectRoot: string;
+  t: I18nMessages;
+  onToast: (msg: string) => void;
+}
+
+/** 启用 `http` / `https` 链接点击打开的配置（仅在主窗口 `LogDetailDrawer` 等场景传入） */
+export interface UrlLinkRenderConfig {
   t: I18nMessages;
   onToast: (msg: string) => void;
 }
@@ -30,6 +38,8 @@ interface JsonCodeViewProps {
   activeHit: number;
   /** 可选：在非 JSON 文本中叠加可点击的堆栈源码跳转链接（与搜索高亮兼容） */
   stackLinkConfig?: StackLinkRenderConfig;
+  /** 可选：在 JSON 字符串或普通文本中叠加可点击的 `http` / `https` 外链（与搜索高亮兼容） */
+  urlLinkConfig?: UrlLinkRenderConfig;
 }
 
 export const JSON_TOKEN_COLOR: Record<JsonTokenKind, string> = {
@@ -139,6 +149,7 @@ export const JsonCodeView: React.FC<JsonCodeViewProps> = ({
   matches,
   activeHit,
   stackLinkConfig,
+  urlLinkConfig,
 }) => {
   // 独立缓存词法分词结果，切换搜索命中 activeHit 时不重跑正则分词
   const tokens = useMemo(
@@ -146,36 +157,61 @@ export const JsonCodeView: React.FC<JsonCodeViewProps> = ({
     [text, isJson]
   );
 
-  // 非 JSON 且启用堆栈跳转时，预先提取所有 `(File.kt:42)` 偏移区间，避免切换搜索高亮或父组件重渲染时重跑正则
+  // 非 JSON 且启用堆栈/URL 链接跳转时，预先提取不重叠偏移区间，避免切换搜索高亮时重跑正则
   const hasStackLinks = Boolean(stackLinkConfig);
-  const stackRanges = useMemo(() => {
-    if (isJson || !hasStackLinks || text.length > MAX_SYNTAX_HIGHLIGHT_CHARS) {
+  const hasUrlLinks = Boolean(urlLinkConfig);
+  const inlineLinkRanges = useMemo(() => {
+    if (isJson || (!hasStackLinks && !hasUrlLinks) || text.length > MAX_SYNTAX_HIGHLIGHT_CHARS) {
       return null;
     }
-    const re = new RegExp(STACK_LINK_RE.source, "g");
-    const ranges: Array<{ start: number; end: number; raw: string; packageHint?: string }> = [];
-    let match: RegExpExecArray | null;
-    while ((match = re.exec(text)) !== null) {
-      const start = match.index;
-      const raw = match[0];
-      const lineStart = text.lastIndexOf("\n", start - 1) + 1;
-      const prefixOnLine = text.slice(lineStart, start);
-      ranges.push({
-        start,
-        end: start + raw.length,
-        raw,
-        packageHint: extractPackageHint(prefixOnLine),
-      });
-    }
+    const ranges = findInlineLinkRanges(text, {
+      enableUrls: hasUrlLinks,
+      enableStackLinks: hasStackLinks,
+    });
     return ranges.length > 0 ? ranges : null;
-  }, [text, isJson, hasStackLinks]);
+  }, [text, isJson, hasStackLinks, hasUrlLinks]);
 
   const nodes = useMemo(() => {
+    const renderUrlSpan = (
+      key: string,
+      url: string,
+      children: React.ReactNode,
+      config: UrlLinkRenderConfig
+    ) => (
+      <span
+        key={key}
+        role="link"
+        tabIndex={0}
+        className="log-url-link"
+        title={config.t.clickOpenUrl}
+        onDoubleClick={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          void openLogUrl(url).catch((err) => {
+            config.onToast(config.t.toastActionFailed(String(err)));
+          });
+        }}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            e.stopPropagation();
+            void openLogUrl(url).catch((err) => {
+              config.onToast(config.t.toastActionFailed(String(err)));
+            });
+          }
+        }}
+      >
+        {children}
+      </span>
+    );
+
     if (!tokens) {
-      if (!stackRanges || !stackLinkConfig) {
+      if (!inlineLinkRanges) {
         return renderWithSearchMarks(text, 0, matches, 0, activeHit, "plain").nodes;
       }
-      const handleOpen = (rawParen: string, pkgHint?: string) => {
+      const handleOpenStack = (rawParen: string, pkgHint?: string) => {
+        if (!stackLinkConfig) return;
         void openStackLocation(
           rawParen,
           stackLinkConfig.externalEditorCmd,
@@ -192,9 +228,9 @@ export const JsonCodeView: React.FC<JsonCodeViewProps> = ({
       const out: React.ReactNode[] = [];
       let lastIndex = 0;
       let mIdx = 0;
-      for (const sr of stackRanges) {
-        if (sr.start > lastIndex) {
-          const plain = text.slice(lastIndex, sr.start);
+      for (const lr of inlineLinkRanges) {
+        if (lr.start > lastIndex) {
+          const plain = text.slice(lastIndex, lr.start);
           const res = renderWithSearchMarks(
             plain,
             lastIndex,
@@ -207,37 +243,45 @@ export const JsonCodeView: React.FC<JsonCodeViewProps> = ({
           mIdx = res.nextMatchIdx;
         }
         const linkRes = renderWithSearchMarks(
-          sr.raw,
-          sr.start,
+          lr.raw,
+          lr.start,
           matches,
           mIdx,
           activeHit,
-          `sl-${sr.start}`
+          `ln-${lr.start}`
         );
-        out.push(
-          <span
-            key={`stack-${sr.start}`}
-            role="link"
-            tabIndex={0}
-            className="stack-link"
-            title={stackLinkConfig.t.clickCopySource}
-            onClick={(e) => {
-              e.stopPropagation();
-              handleOpen(sr.raw, sr.packageHint);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
+        if (lr.kind === "url" && urlLinkConfig) {
+          out.push(renderUrlSpan(`url-${lr.start}`, lr.raw, linkRes.nodes, urlLinkConfig));
+        } else if (lr.kind === "stack" && stackLinkConfig) {
+          out.push(
+            <span
+              key={`stack-${lr.start}`}
+              role="link"
+              tabIndex={0}
+              className="stack-link"
+              title={stackLinkConfig.t.clickCopySource}
+              onDoubleClick={(e) => e.stopPropagation()}
+              onClick={(e) => {
                 e.stopPropagation();
-                handleOpen(sr.raw, sr.packageHint);
-              }
-            }}
-          >
-            {linkRes.nodes}
-          </span>
-        );
+                handleOpenStack(lr.raw, lr.packageHint);
+              }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleOpenStack(lr.raw, lr.packageHint);
+                }
+              }}
+            >
+              {linkRes.nodes}
+            </span>
+          );
+        } else {
+          out.push(...linkRes.nodes);
+        }
         mIdx = linkRes.nextMatchIdx;
-        lastIndex = sr.end;
+        lastIndex = lr.end;
       }
       if (lastIndex < text.length) {
         const tail = text.slice(lastIndex);
@@ -258,6 +302,61 @@ export const JsonCodeView: React.FC<JsonCodeViewProps> = ({
         out.push(...res.nodes);
         mIdx = res.nextMatchIdx;
       }
+      if (urlLinkConfig && tok.kind === "string" && tok.raw.includes("://")) {
+        const strUrls = findUrlRanges(tok.raw);
+        if (strUrls.length > 0) {
+          const children: React.ReactNode[] = [];
+          let sCursor = 0;
+          for (const ur of strUrls) {
+            if (ur.start > sCursor) {
+              const part = tok.raw.slice(sCursor, ur.start);
+              const res = renderWithSearchMarks(
+                part,
+                tok.start + sCursor,
+                matches,
+                mIdx,
+                activeHit,
+                `ts-${tok.start + sCursor}`
+              );
+              children.push(...res.nodes);
+              mIdx = res.nextMatchIdx;
+            }
+            const urlRes = renderWithSearchMarks(
+              ur.raw,
+              tok.start + ur.start,
+              matches,
+              mIdx,
+              activeHit,
+              `tu-${tok.start + ur.start}`
+            );
+            children.push(
+              renderUrlSpan(`jurl-${tok.start + ur.start}`, ur.raw, urlRes.nodes, urlLinkConfig)
+            );
+            mIdx = urlRes.nextMatchIdx;
+            sCursor = ur.end;
+          }
+          if (sCursor < tok.raw.length) {
+            const tail = tok.raw.slice(sCursor);
+            const res = renderWithSearchMarks(
+              tail,
+              tok.start + sCursor,
+              matches,
+              mIdx,
+              activeHit,
+              `tt-${tok.start + sCursor}`
+            );
+            children.push(...res.nodes);
+            mIdx = res.nextMatchIdx;
+          }
+          out.push(
+            <span key={`tok-${tok.start}`} style={{ color: JSON_TOKEN_COLOR[tok.kind] }}>
+              {children}
+            </span>
+          );
+          lastIndex = tok.end;
+          continue;
+        }
+      }
       const res = renderWithSearchMarks(tok.raw, tok.start, matches, mIdx, activeHit, `t-${tok.start}`);
       out.push(
         <span key={`tok-${tok.start}`} style={{ color: JSON_TOKEN_COLOR[tok.kind] }}>
@@ -272,7 +371,7 @@ export const JsonCodeView: React.FC<JsonCodeViewProps> = ({
       out.push(...renderWithSearchMarks(tail, lastIndex, matches, mIdx, activeHit, `tail-${lastIndex}`).nodes);
     }
     return out;
-  }, [text, tokens, stackRanges, stackLinkConfig, matches, activeHit]);
+  }, [text, tokens, inlineLinkRanges, stackLinkConfig, urlLinkConfig, matches, activeHit]);
 
   return <>{nodes}</>;
 };

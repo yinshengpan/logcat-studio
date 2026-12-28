@@ -229,10 +229,14 @@
   background: var(--find-hit-active-bg);
 }
 
-.stack-link {
+.stack-link,
+.log-url-link {
   color: var(--stack-link);
   text-decoration: underline;
   cursor: pointer;
+}
+.log-url-link:hover {
+  opacity: 0.88;
 }
 
 .json-chip-btn {

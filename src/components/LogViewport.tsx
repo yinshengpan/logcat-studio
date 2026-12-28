@@ -13,6 +13,7 @@ import {
   getPaneSlice,
   isChunkedEntryEvictedError,
   isNoMappingError,
+  openLogUrl,
   processDebugAction,
   resolveChunkedJson,
   retraceText,
@@ -38,7 +39,8 @@ import { copyText } from "../utils/clipboard";
 import { formatBackendError } from "../utils/errorMessages";
 import { DEFAULT_KEYMAP, matchesShortcut } from "../utils/keymap";
 import { splitHighlightMatches } from "../utils/findHighlight";
-import { extractPackageHint, openStackLocation, STACK_LINK_RE } from "../utils/stackLink";
+import { openStackLocation } from "../utils/stackLink";
+import { findInlineLinkRanges } from "../utils/urlLink";
 import { setPidFilterQuery } from "../utils/querySyntax";
 import { useViewportSlices } from "../hooks/useViewportSlices";
 import { getModalStackSize } from "../hooks/useFocusTrap";
@@ -938,7 +940,14 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     showToast(res.status === "opened" ? t.toastOpenedEditor(res.label) : t.toastCopied(res.label));
   };
 
-  /** 渲染日志消息正文：依次处理分片 `{JSON · N片}` / 单行 `{JSON}` 快捷按钮、超长行展示截断保护、查找关键词高亮与堆栈源码可点击链接 */
+  /** 点击日志正文中的 `http` / `https` 链接：交由后端专用通道用系统默认浏览器打开 */
+  const handleUrlLinkClick = (url: string) => {
+    void openLogUrl(url).catch((err) => {
+      showToast(t.toastActionFailed(String(err)));
+    });
+  };
+
+  /** 渲染日志消息正文：依次处理分片 `{JSON · N片}` / 单行 `{JSON}` 快捷按钮、超长行展示截断保护、URL/堆栈链接与查找关键词高亮 */
   const MAX_VIEWPORT_MSG_CHARS = 16_384;
   const renderMessageContent = (entry: LogEntry, isActiveHit: boolean) => {
     const text = entry.message;
@@ -949,10 +958,8 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     // 分片行（含 2/N..N/N 中间片）不再回退到单行 JSON 检测，避免误亮碎片子对象按钮
     const jsonSlice = chunkHeader ? null : getCachedJsonSlice(entry);
 
-    const renderParts = (segment: string, keyPrefix: string) => {
-      if (!findRegexCompiled) {
-        return renderStackLinks(segment, keyPrefix);
-      }
+    const renderFindMarks = (segment: string, keyPrefix: string) => {
+      if (!findRegexCompiled || !segment) return segment;
       const chunks = splitHighlightMatches(segment, findRegexCompiled);
       return chunks.map((chunk, i) => {
         if (!chunk.text) return null;
@@ -966,48 +973,93 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
             </mark>
           );
         }
-        return (
-          <React.Fragment key={`${keyPrefix}-t-${i}`}>
-            {renderStackLinks(chunk.text, `${keyPrefix}-${i}`)}
-          </React.Fragment>
-        );
+        return chunk.text;
       });
     };
 
-    const renderStackLinks = (str: string, keyPrefix: string) => {
-      if (!str.includes("(") || !str.includes(":")) return str;
-      const parts = str.split(STACK_LINK_RE);
-      if (parts.length === 1) return str;
-      return parts.map((p, idx) => {
-        if (idx % 2 === 1) {
-          // 从前一段堆栈文本中提取包名提示，帮助外部编辑器在存在同名文件时精确定位
-          const packageHint = extractPackageHint(parts[idx - 1] ?? "");
-          return (
+    const renderParts = (segment: string, keyPrefix: string) => {
+      // 先按区间合并 URL 与堆栈链接，再在各片段内叠加查找高亮，避免搜索命中词位于链接内部时拆断链接
+      const linkRanges = findInlineLinkRanges(segment, {
+        enableUrls: true,
+        enableStackLinks: true,
+      });
+      if (linkRanges.length === 0) {
+        return renderFindMarks(segment, keyPrefix);
+      }
+      const nodes: React.ReactNode[] = [];
+      let cursor = 0;
+      for (let i = 0; i < linkRanges.length; i += 1) {
+        const range = linkRanges[i];
+        if (range.start > cursor) {
+          const plain = segment.slice(cursor, range.start);
+          nodes.push(
+            <React.Fragment key={`${keyPrefix}-p-${i}`}>
+              {renderFindMarks(plain, `${keyPrefix}-p-${i}`)}
+            </React.Fragment>
+          );
+        }
+        if (range.kind === "url") {
+          nodes.push(
             <span
-              key={`${keyPrefix}-s-${idx}`}
+              key={`${keyPrefix}-u-${i}`}
               role="link"
               tabIndex={0}
-              className="stack-link"
-              title={t.clickCopySource}
+              className="log-url-link"
+              title={t.clickOpenUrl}
+              onDoubleClick={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
-                handleStackLinkClick(p, packageHint);
+                handleUrlLinkClick(range.raw);
               }}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   e.stopPropagation();
-                  handleStackLinkClick(p, packageHint);
+                  handleUrlLinkClick(range.raw);
                 }
               }}
             >
-              {p}
+              {renderFindMarks(range.raw, `${keyPrefix}-u-${i}`)}
+            </span>
+          );
+        } else {
+          nodes.push(
+            <span
+              key={`${keyPrefix}-s-${i}`}
+              role="link"
+              tabIndex={0}
+              className="stack-link"
+              title={t.clickCopySource}
+              onDoubleClick={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleStackLinkClick(range.raw, range.packageHint);
+              }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleStackLinkClick(range.raw, range.packageHint);
+                }
+              }}
+            >
+              {renderFindMarks(range.raw, `${keyPrefix}-s-${i}`)}
             </span>
           );
         }
-        return p;
-      });
+        cursor = range.end;
+      }
+      if (cursor < segment.length) {
+        const tail = segment.slice(cursor);
+        nodes.push(
+          <React.Fragment key={`${keyPrefix}-tail`}>
+            {renderFindMarks(tail, `${keyPrefix}-tail`)}
+          </React.Fragment>
+        );
+      }
+      return nodes;
     };
 
     return (

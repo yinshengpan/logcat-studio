@@ -462,6 +462,11 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
     [externalEditorCmd, projectRoot, t, onShowToast]
   );
 
+  const urlLinkConfig = useMemo(
+    () => ({ t, onToast: onShowToast }),
+    [t, onShowToast]
+  );
+
   return (
     <div className={`crash-drawer detail-drawer ${embedded ? "embedded" : ""}`}>
       <div className="crash-drawer-header">
@@ -713,7 +718,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
               </button>
             </div>
           )}
-          {/* JSON Tab 使用语法高亮与搜索标记；普通文本/Retrace 视图叠加搜索高亮与堆栈跳转链接 */}
+          {/* JSON Tab 使用语法高亮、搜索标记与可点击 URL；普通文本/Retrace 视图叠加搜索高亮、URL 与堆栈跳转链接 */}
           <pre ref={contentPreRef} className="detail-content mono">
             {isValidJsonView ? (
               <JsonCodeView
@@ -721,6 +726,11 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
                 isJson
                 matches={searchMatches}
                 activeHit={activeHit}
+                urlLinkConfig={
+                  renderedContent.length <= MAX_STACK_LINK_SCAN_CHARS
+                    ? urlLinkConfig
+                    : undefined
+                }
               />
             ) : (
               <JsonCodeView
@@ -731,6 +741,11 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
                 stackLinkConfig={
                   renderedContent.length <= MAX_STACK_LINK_SCAN_CHARS
                     ? stackLinkConfig
+                    : undefined
+                }
+                urlLinkConfig={
+                  renderedContent.length <= MAX_STACK_LINK_SCAN_CHARS
+                    ? urlLinkConfig
                     : undefined
                 }
               />
