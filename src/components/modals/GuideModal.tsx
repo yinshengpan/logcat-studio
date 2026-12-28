@@ -1263,14 +1263,18 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                   {isZh ? (
                     <>
                       <strong>抓包版本提示：</strong>非 Debug 正式包在免 Root 设备上最高仅支持{" "}
-                      <code className="guide-code">Android 6.0 (API 23)</code>；Android 7–16+ 抓包请为 Debug 包配置{" "}
-                      <code className="guide-code">network_security_config.xml</code>（<code className="guide-code">&lt;debug-overrides&gt;</code>），或在 Root / 模拟器一键安装系统 CA。
+                      <code className="guide-code">Android 6.0 (API 23)</code>；Android 7–16+ 免 Root 抓包请在{" "}
+                      <code className="guide-code">app/src/debug/</code> 目录下新增{" "}
+                      <code className="guide-code">res/xml/network_security_config_debug.xml</code> 与{" "}
+                      <code className="guide-code">AndroidManifest.xml</code>（仅 Debug 生效，不影响 Release 包），或在 Root / 模拟器一键安装系统 CA。
                     </>
                   ) : (
                     <>
                       <strong>Capture Tip:</strong> Non-debug release apps without root only support up to{" "}
-                      <code className="guide-code">Android 6.0 (API 23)</code>. For Android 7–16+, add{" "}
-                      <code className="guide-code">network_security_config.xml</code> (<code className="guide-code">&lt;debug-overrides&gt;</code>) to Debug builds, or use 1-click System CA on Root / Emulators.
+                      <code className="guide-code">Android 6.0 (API 23)</code>. For non-root capture on Android 7–16+, add{" "}
+                      <code className="guide-code">res/xml/network_security_config_debug.xml</code> and{" "}
+                      <code className="guide-code">AndroidManifest.xml</code> under{" "}
+                      <code className="guide-code">app/src/debug/</code> (Debug-only, zero Release impact), or use 1-click System CA on Root / Emulators.
                     </>
                   )}
                 </div>

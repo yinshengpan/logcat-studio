@@ -1,42 +1,56 @@
 /**
  * @file 单条抓包流详情面板组件（ProxyFlowDetailPane）
- * 展示 Overview（4 格核心指标卡 + KV 表）、Request（可折叠 Query Params / Headers + Body）、
- * Response（可折叠 Headers + 自动解压 JSON/Text/图片 Body）以及 WebSocket 实时 Messages 帧列表；
- * 支持正文 Pretty/Raw 切换、自动换行、关键词搜索导航、一键复制 cURL/值、跳转同时段 Logcat 与收起面板。
+ * 展示 Overview（4 格核心指标卡 + KV 表）、Request（可折叠限高 Query Params / Headers + Body）、
+ * Response（可折叠限高 Headers + Body）以及 WebSocket 实时 Messages 帧列表；
+ * 正文渲染委托给 `ProxyBodyViewer`，支持 Form / JSON Tree / Pretty / XML / SVG / Multipart / 放大弹窗与导出保存。
  */
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   Copy,
   FlaskConical,
   Loader2,
+  Maximize2,
   Pencil,
   Repeat2,
   ScrollText,
-  Search,
   ShieldOff,
-  WrapText,
   X,
 } from "lucide-react";
 import type { I18nMessages } from "../../i18n";
 import type { ProxyDecodedBody, ProxyFlowDetail, ProxyHeaderPair } from "../../types";
 import { formatBytes } from "../../utils/formatters";
-import { findSearchMatches, parseJsonView } from "../../utils/jsonHighlight";
 import { JsonCodeView } from "../JsonCodeView";
+import { tryParseEmbeddedJson } from "./proxyBodyParsers";
+import {
+  ProxyBodyExpandModal,
+  ProxyBodyViewer,
+  type SaveBodyOptions,
+} from "./ProxyBodyViewer";
 
 type DetailTab = "overview" | "request" | "response" | "messages";
 type WsDirFilter = "all" | "send" | "recv";
+
+/** 详情面板可持久化的折叠与排版偏好 */
+export interface ProxyDetailSectionPrefs {
+  reqHeadersOpen: boolean;
+  resHeadersOpen: boolean;
+  queryOpen: boolean;
+  bodyLineNumbers: boolean;
+}
 
 export interface ProxyFlowDetailPaneProps {
   detail: ProxyFlowDetail | null;
   loading: boolean;
   error: string | null;
   attachedSerial: string;
+  sectionPrefs?: ProxyDetailSectionPrefs;
+  onUpdateSectionPrefs?: (patch: Partial<ProxyDetailSectionPrefs>) => void;
+  onSaveBody?: (opts: SaveBodyOptions) => void;
   onCopy: (text: string) => void;
   onAddPassthrough: (host: string) => void;
   onJumpToLogcat: (detail: ProxyFlowDetail) => void;
@@ -48,7 +62,7 @@ export interface ProxyFlowDetailPaneProps {
   t: I18nMessages;
 }
 
-/** 可折叠的键值对表格区块（用于 Query Params 与 Headers），支持点击值复制。 */
+/** 可折叠且限高滚动的键值对表格区块（用于 Query Params 与 Headers），支持点击值复制与内嵌 JSON 预览。 */
 const CollapsibleKvSection: React.FC<{
   title: string;
   count: number;
@@ -57,8 +71,29 @@ const CollapsibleKvSection: React.FC<{
   rows: Array<{ name: string; value: string }>;
   emptyLabel: string;
   copyLabel: string;
+  detectEmbeddedJson?: boolean;
+  onInspectJson?: (title: string, jsonText: string) => void;
   onCopy: (text: string) => void;
-}> = ({ title, count, open, onToggle, rows, emptyLabel, copyLabel, onCopy }) => {
+  t: I18nMessages;
+}> = ({
+  title,
+  count,
+  open,
+  onToggle,
+  rows,
+  emptyLabel,
+  copyLabel,
+  detectEmbeddedJson = false,
+  onInspectJson,
+  onCopy,
+  t,
+}) => {
+  const [expandedIndices, setExpandedIndices] = useState<Set<number>>(() => new Set());
+
+  useEffect(() => {
+    setExpandedIndices(new Set());
+  }, [rows]);
+
   return (
     <section className="proxy-collapsible-sec">
       <button
@@ -79,229 +114,118 @@ const CollapsibleKvSection: React.FC<{
         (rows.length === 0 ? (
           <div className="proxy-muted proxy-empty-small">{emptyLabel}</div>
         ) : (
-          <table className="proxy-kv-table mono">
-            <tbody>
-              {rows.map((h, i) => (
-                <tr key={`${h.name}-${i}`}>
-                  <td className="proxy-kv-k">{h.name}</td>
-                  <td className="proxy-kv-v">
-                    <button
-                      type="button"
-                      className="proxy-kv-copy-btn mono"
-                      title={copyLabel}
-                      onClick={() => onCopy(h.value)}
-                    >
-                      {h.value}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="proxy-kv-scroll">
+            <table className="proxy-kv-table mono">
+              <tbody>
+                {rows.map((h, i) => {
+                  const emb = detectEmbeddedJson ? tryParseEmbeddedJson(h.value) : null;
+                  const isJsonOpen = Boolean(emb && expandedIndices.has(i));
+                  const prettyJson = isJsonOpen && emb ? JSON.stringify(emb.parsed, null, 2) : "";
+                  return (
+                    <React.Fragment key={`${h.name}-${i}`}>
+                      <tr>
+                        <td className="proxy-kv-k">{h.name}</td>
+                        <td className="proxy-kv-v">
+                          <div className={emb ? "proxy-form-val-row" : undefined}>
+                            <button
+                              type="button"
+                              className={`proxy-kv-copy-btn mono${emb ? " proxy-form-val-text" : ""}`}
+                              title={copyLabel}
+                              onClick={() => onCopy(h.value)}
+                            >
+                              {h.value}
+                            </button>
+                            {emb && (
+                              <span className="proxy-form-row-actions">
+                                <button
+                                  type="button"
+                                  className={`proxy-form-json-badge ${isJsonOpen ? "is-active" : ""}`}
+                                  aria-expanded={isJsonOpen}
+                                  onClick={() =>
+                                    setExpandedIndices((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(i)) next.delete(i);
+                                      else next.add(i);
+                                      return next;
+                                    })
+                                  }
+                                >
+                                  {isJsonOpen ? (
+                                    <ChevronDown size={10} strokeWidth={1.6} aria-hidden="true" />
+                                  ) : (
+                                    <ChevronRight size={10} strokeWidth={1.6} aria-hidden="true" />
+                                  )}
+                                  <span>
+                                    JSON {emb.isArray ? `[${emb.itemCount}]` : `{${emb.itemCount}}`}
+                                  </span>
+                                </button>
+                                {onInspectJson && (
+                                  <button
+                                    type="button"
+                                    className="icon-btn proxy-mini-icon-btn"
+                                    title={t.proxyBodyExpandModalBtn}
+                                    aria-label={t.proxyBodyExpandModalBtn}
+                                    onClick={() =>
+                                      onInspectJson(h.name, JSON.stringify(emb.parsed, null, 2))
+                                    }
+                                  >
+                                    <Maximize2 size={10} strokeWidth={1.5} aria-hidden="true" />
+                                  </button>
+                                )}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                      {isJsonOpen && emb && (
+                        <tr className="proxy-form-json-row">
+                          <td colSpan={2} className="proxy-form-json-cell">
+                            <div className="proxy-form-json-panel">
+                              <div className="proxy-form-json-head">
+                                <span className="proxy-muted mono" style={{ fontSize: 10.5 }}>
+                                  JSON {emb.isArray ? `[${emb.itemCount}]` : `{${emb.itemCount}}`}
+                                </span>
+                                <div className="proxy-body-controls">
+                                  <button
+                                    type="button"
+                                    className="ij-btn proxy-mini-toggle"
+                                    onClick={() => onCopy(prettyJson)}
+                                  >
+                                    <Copy size={10} strokeWidth={1.5} aria-hidden="true" />
+                                    <span>{t.copyContent}</span>
+                                  </button>
+                                  {onInspectJson && (
+                                    <button
+                                      type="button"
+                                      className="ij-btn proxy-mini-toggle"
+                                      onClick={() => onInspectJson(h.name, prettyJson)}
+                                    >
+                                      <Maximize2 size={10} strokeWidth={1.5} aria-hidden="true" />
+                                      <span>{t.proxyBodyExpandModalBtn}</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="proxy-form-json-code">
+                                <JsonCodeView
+                                  text={prettyJson}
+                                  isJson
+                                  matches={[]}
+                                  activeHit={-1}
+                                />
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         ))}
     </section>
-  );
-};
-
-/** 升级版正文查看器：支持 JSON Pretty/Raw 切换、自动换行开关与内置搜索命中导航。 */
-const BodyViewer: React.FC<{
-  body: ProxyDecodedBody;
-  resetKey: string;
-  onCopy: (text: string) => void;
-  t: I18nMessages;
-}> = ({ body, resetKey, onCopy, t }) => {
-  const [jsonMode, setJsonMode] = useState<"pretty" | "raw">("pretty");
-  const [wrap, setWrap] = useState(true);
-  const [searchText, setSearchText] = useState("");
-  const [activeHit, setActiveHit] = useState(0);
-  const codeWrapRef = useRef<HTMLDivElement | null>(null);
-
-  const rawText = body.text ?? "";
-  const isJsonCandidate = body.kind === "json" && rawText.length > 0;
-  const parsedJson = useMemo(
-    () => (isJsonCandidate ? parseJsonView(rawText) : null),
-    [isJsonCandidate, rawText]
-  );
-
-  const showPretty = Boolean(parsedJson?.isValidJson && jsonMode === "pretty");
-  const displayText = showPretty && parsedJson ? parsedJson.pretty : rawText;
-
-  const matches = useMemo(
-    () =>
-      body.kind === "image" || body.kind === "empty"
-        ? []
-        : findSearchMatches(displayText, searchText),
-    [body.kind, displayText, searchText]
-  );
-
-  // 切换流或搜索词变化时复位命中下标
-  useEffect(() => {
-    setActiveHit(0);
-  }, [resetKey, searchText, jsonMode]);
-
-  // 当前命中索引或匹配集合变化时将高亮节点滚入可视区域
-  useEffect(() => {
-    if (matches.length === 0) return;
-    const activeEl = codeWrapRef.current?.querySelector<HTMLElement>(
-      '[data-json-hit="active"]'
-    );
-    activeEl?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [activeHit, matches]);
-
-  const clampedHit = matches.length > 0 ? Math.min(activeHit, matches.length - 1) : -1;
-
-  const jumpHit = (delta: number) => {
-    if (matches.length === 0) return;
-    setActiveHit((prev) => (prev + delta + matches.length) % matches.length);
-  };
-
-  if (body.kind === "empty") {
-    return <div className="proxy-muted proxy-empty-small">{t.proxyNoBody}</div>;
-  }
-
-  return (
-    <div className="proxy-body-box">
-      <div className="proxy-body-toolbar mono">
-        <div className="proxy-body-meta-group">
-          {body.mime && <span className="tw-badge muted">{body.mime}</span>}
-          {body.encoding && <span className="tw-badge muted">{body.encoding}</span>}
-          <span className="proxy-muted">
-            {formatBytes(body.decodedSize)}
-            {body.decodedSize !== body.rawSize ? ` (raw ${formatBytes(body.rawSize)})` : ""}
-          </span>
-        </div>
-
-        <div className="proxy-body-controls">
-          {body.kind !== "image" && (
-            <>
-              {parsedJson?.isValidJson && (
-                <div className="proxy-seg" role="group">
-                  <button
-                    type="button"
-                    className={`proxy-seg-btn proxy-seg-mini ${jsonMode === "pretty" ? "is-active" : ""}`}
-                    onClick={() => setJsonMode("pretty")}
-                  >
-                    {t.proxyBodyPretty}
-                  </button>
-                  <button
-                    type="button"
-                    className={`proxy-seg-btn proxy-seg-mini ${jsonMode === "raw" ? "is-active" : ""}`}
-                    onClick={() => setJsonMode("raw")}
-                  >
-                    {t.proxyBodyRaw}
-                  </button>
-                </div>
-              )}
-
-              <button
-                type="button"
-                className={`ij-btn proxy-mini-toggle ${wrap ? "is-active" : ""}`}
-                title={t.proxyBodyWrap}
-                aria-pressed={wrap}
-                onClick={() => setWrap((v) => !v)}
-              >
-                <WrapText size={11} strokeWidth={1.5} aria-hidden="true" />
-                <span>{t.proxyBodyWrap}</span>
-              </button>
-            </>
-          )}
-
-          {body.text && (
-            <button
-              type="button"
-              className="ij-btn"
-              style={{ height: 20, fontSize: 10.5 }}
-              onClick={() => onCopy(displayText)}
-            >
-              <Copy size={10} strokeWidth={1.5} aria-hidden="true" />
-              <span>{t.copyContent}</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {body.kind !== "image" && displayText.length > 0 && (
-        <div className="proxy-body-search">
-          <Search size={11} strokeWidth={1.5} className="proxy-search-icon" aria-hidden="true" />
-          <input
-            type="text"
-            className="ij-input mono proxy-body-search-input"
-            placeholder={t.proxyBodySearchPlaceholder}
-            value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === "Enter") {
-                e.preventDefault();
-                jumpHit(e.shiftKey ? -1 : 1);
-              }
-            }}
-          />
-          {searchText && (
-            <>
-              <span className="proxy-body-search-count mono">
-                {matches.length > 0
-                  ? `${clampedHit + 1}/${matches.length}`
-                  : t.proxyBodySearchNoMatch}
-              </span>
-              <button
-                type="button"
-                className="icon-btn proxy-mini-icon-btn"
-                disabled={matches.length === 0}
-                aria-label={t.prevMatch}
-                onClick={() => jumpHit(-1)}
-              >
-                <ChevronUp size={12} strokeWidth={1.5} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="icon-btn proxy-mini-icon-btn"
-                disabled={matches.length === 0}
-                aria-label={t.nextMatch}
-                onClick={() => jumpHit(1)}
-              >
-                <ChevronDown size={12} strokeWidth={1.5} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="icon-btn proxy-mini-icon-btn"
-                aria-label={t.close}
-                onClick={() => setSearchText("")}
-              >
-                <X size={11} strokeWidth={1.5} aria-hidden="true" />
-              </button>
-            </>
-          )}
-        </div>
-      )}
-
-      {body.truncated && (
-        <div className="proxy-inline-note is-warn">
-          <AlertTriangle size={12} strokeWidth={1.5} aria-hidden="true" />
-          <span>
-            {t.proxyBodyTruncated(formatBytes(body.decodedSize), formatBytes(body.rawSize))}
-          </span>
-        </div>
-      )}
-
-      {body.kind === "image" && body.dataUri ? (
-        <div className="proxy-img-stage">
-          <img src={body.dataUri} alt={body.mime || "response image"} />
-        </div>
-      ) : (
-        <div
-          ref={codeWrapRef}
-          className={`proxy-json-wrap ${wrap ? "" : "is-nowrap"}`}
-        >
-          <JsonCodeView
-            text={displayText}
-            isJson={showPretty}
-            matches={matches}
-            activeHit={clampedHit}
-          />
-        </div>
-      )}
-    </div>
   );
 };
 
@@ -335,6 +259,9 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
   loading,
   error,
   attachedSerial,
+  sectionPrefs,
+  onUpdateSectionPrefs,
+  onSaveBody,
   onCopy,
   onAddPassthrough,
   onJumpToLogcat,
@@ -349,9 +276,39 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
   const [tab, setTab] = useState<DetailTab>("response");
   const [selectedWsId, setSelectedWsId] = useState<number | null>(null);
   const [wsDirFilter, setWsDirFilter] = useState<WsDirFilter>("all");
-  const [queryOpen, setQueryOpen] = useState(true);
-  const [reqHeadersOpen, setReqHeadersOpen] = useState(true);
-  const [resHeadersOpen, setResHeadersOpen] = useState(true);
+  const [localQueryOpen, setLocalQueryOpen] = useState(true);
+  const [localReqHeadersOpen, setLocalReqHeadersOpen] = useState(true);
+  const [localResHeadersOpen, setLocalResHeadersOpen] = useState(true);
+  const [localLineNumbers, setLocalLineNumbers] = useState(false);
+  const [inspectJsonModal, setInspectJsonModal] = useState<{
+    title: string;
+    jsonText: string;
+  } | null>(null);
+
+  const queryOpen = sectionPrefs?.queryOpen ?? localQueryOpen;
+  const reqHeadersOpen = sectionPrefs?.reqHeadersOpen ?? localReqHeadersOpen;
+  const resHeadersOpen = sectionPrefs?.resHeadersOpen ?? localResHeadersOpen;
+  const bodyLineNumbers = sectionPrefs?.bodyLineNumbers ?? localLineNumbers;
+
+  const toggleQueryOpen = () => {
+    const next = !queryOpen;
+    setLocalQueryOpen(next);
+    onUpdateSectionPrefs?.({ queryOpen: next });
+  };
+  const toggleReqHeadersOpen = () => {
+    const next = !reqHeadersOpen;
+    setLocalReqHeadersOpen(next);
+    onUpdateSectionPrefs?.({ reqHeadersOpen: next });
+  };
+  const toggleResHeadersOpen = () => {
+    const next = !resHeadersOpen;
+    setLocalResHeadersOpen(next);
+    onUpdateSectionPrefs?.({ resHeadersOpen: next });
+  };
+  const handleToggleLineNumbers = (next: boolean) => {
+    setLocalLineNumbers(next);
+    onUpdateSectionPrefs?.({ bodyLineNumbers: next });
+  };
 
   const flowId = detail?.summary.id ?? null;
 
@@ -722,28 +679,40 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
                 title={t.proxyQueryParamsTitle}
                 count={queryParams.length}
                 open={queryOpen}
-                onToggle={() => setQueryOpen((v) => !v)}
+                onToggle={toggleQueryOpen}
                 rows={queryParams}
                 emptyLabel={t.proxyNoBody}
                 copyLabel={t.copyContent}
+                detectEmbeddedJson
+                onInspectJson={(name, jsonText) =>
+                  setInspectJsonModal({ title: name, jsonText })
+                }
                 onCopy={onCopy}
+                t={t}
               />
             )}
             <CollapsibleKvSection
               title={t.proxyHeadersTitle}
               count={detail.reqHeaders.length}
               open={reqHeadersOpen}
-              onToggle={() => setReqHeadersOpen((v) => !v)}
+              onToggle={toggleReqHeadersOpen}
               rows={detail.reqHeaders}
               emptyLabel={t.proxyNoBody}
               copyLabel={t.copyContent}
               onCopy={onCopy}
+              t={t}
             />
             <div className="proxy-subhead">{t.proxyBodyTitle}</div>
-            <BodyViewer
+            <ProxyBodyViewer
               body={detail.reqBody}
               resetKey={`req-${s.id}`}
+              flowId={s.id}
+              side="request"
+              title={`${t.proxyTabRequest} ${t.proxyBodyTitle} · ${s.method} ${s.path}`}
+              lineNumbers={bodyLineNumbers}
+              onToggleLineNumbers={handleToggleLineNumbers}
               onCopy={onCopy}
+              onSaveBody={onSaveBody}
               t={t}
             />
           </div>
@@ -755,17 +724,24 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
               title={t.proxyHeadersTitle}
               count={detail.resHeaders.length}
               open={resHeadersOpen}
-              onToggle={() => setResHeadersOpen((v) => !v)}
+              onToggle={toggleResHeadersOpen}
               rows={detail.resHeaders}
               emptyLabel={t.proxyNoBody}
               copyLabel={t.copyContent}
               onCopy={onCopy}
+              t={t}
             />
             <div className="proxy-subhead">{t.proxyBodyTitle}</div>
-            <BodyViewer
+            <ProxyBodyViewer
               body={detail.resBody}
               resetKey={`res-${s.id}`}
+              flowId={s.id}
+              side="response"
+              title={`${t.proxyTabResponse} ${t.proxyBodyTitle} · ${s.method} ${s.path}`}
+              lineNumbers={bodyLineNumbers}
+              onToggleLineNumbers={handleToggleLineNumbers}
               onCopy={onCopy}
+              onSaveBody={onSaveBody}
               t={t}
             />
           </div>
@@ -834,10 +810,17 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
                 </div>
                 {activeWsFrame && wsFrameBody && (
                   <div className="proxy-ws-payload">
-                    <BodyViewer
+                    <ProxyBodyViewer
                       body={wsFrameBody}
                       resetKey={`ws-${s.id}-${activeWsFrame.id}`}
+                      flowId={s.id}
+                      side="ws"
+                      wsFrameId={activeWsFrame.id}
+                      title={`WS #${activeWsFrame.id} · ${activeWsFrame.direction.toUpperCase()}`}
+                      lineNumbers={bodyLineNumbers}
+                      onToggleLineNumbers={handleToggleLineNumbers}
                       onCopy={onCopy}
+                      onSaveBody={onSaveBody}
                       t={t}
                     />
                   </div>
@@ -847,6 +830,28 @@ export const ProxyFlowDetailPane: React.FC<ProxyFlowDetailPaneProps> = ({
           </div>
         )}
       </div>
+
+      {inspectJsonModal && (
+        <ProxyBodyExpandModal
+          title={inspectJsonModal.title}
+          body={{
+            kind: "json",
+            text: inspectJsonModal.jsonText,
+            dataUri: null,
+            mime: "application/json",
+            rawSize: inspectJsonModal.jsonText.length,
+            decodedSize: inspectJsonModal.jsonText.length,
+            truncated: false,
+            encoding: null,
+          }}
+          resetKey={`query-json-${s.id}-${inspectJsonModal.title}`}
+          lineNumbers={bodyLineNumbers}
+          onToggleLineNumbers={handleToggleLineNumbers}
+          onCopy={onCopy}
+          onClose={() => setInspectJsonModal(null)}
+          t={t}
+        />
+      )}
     </div>
   );
 };

@@ -38,6 +38,7 @@ import {
   onProxyOpenTarget,
   proxyCheckDeviceCa,
   proxyClearFlows,
+  proxyExportFlowBody,
   proxyExportHar,
   proxyGetFlowDetail,
   proxyGetStatus,
@@ -79,7 +80,12 @@ import { ToolWindowShell } from "../window/ToolWindowShell";
 import { ProxyBreakpointModal } from "./ProxyBreakpointModal";
 import { ProxyCaModal, type ProxyCaModalTab } from "./ProxyCaModal";
 import { ProxyFlowContextMenu } from "./ProxyFlowContextMenu";
-import { ProxyFlowDetailPane } from "./ProxyFlowDetailPane";
+import {
+  ProxyFlowDetailPane,
+  type ProxyDetailSectionPrefs,
+} from "./ProxyFlowDetailPane";
+import { suggestBodyFileName } from "./proxyBodyParsers";
+import type { SaveBodyOptions } from "./ProxyBodyViewer";
 import { ProxyReplayModal } from "./ProxyReplayModal";
 import { ProxyRulesModal } from "./ProxyRulesModal";
 import { filterReplayHeaders, formatAndroidVersion } from "./proxyHelpers";
@@ -178,6 +184,12 @@ export const NetworkProxyApp: React.FC = () => {
 
   const [splitLayout, setSplitLayout] = useState<SplitLayout>(initialPrefs.splitLayout);
   const [splitRatio, setSplitRatio] = useState(initialPrefs.splitRatio);
+  const [sectionPrefs, setSectionPrefs] = useState<ProxyDetailSectionPrefs>({
+    reqHeadersOpen: initialPrefs.reqHeadersOpen ?? true,
+    resHeadersOpen: initialPrefs.resHeadersOpen ?? true,
+    queryOpen: initialPrefs.queryOpen ?? true,
+    bodyLineNumbers: initialPrefs.bodyLineNumbers ?? false,
+  });
   const [autoScroll, setAutoScroll] = useState(true);
   const [ctxMenu, setCtxMenu] = useState<{
     row: ProxyFlowSummary;
@@ -229,6 +241,8 @@ export const NetworkProxyApp: React.FC = () => {
   upstreamRef.current = upstream;
   const splitLayoutRef = useRef(splitLayout);
   splitLayoutRef.current = splitLayout;
+  const sectionPrefsRef = useRef(sectionPrefs);
+  sectionPrefsRef.current = sectionPrefs;
 
   const persistPrefs = useCallback(
     (overrides?: Partial<SavedProxyPrefs>) => {
@@ -243,10 +257,52 @@ export const NetworkProxyApp: React.FC = () => {
         upstream: upstreamRef.current,
         splitLayout: splitLayoutRef.current,
         splitRatio: splitRatioRef.current,
+        ...sectionPrefsRef.current,
         ...overrides,
       });
     },
     []
+  );
+
+  const handleUpdateSectionPrefs = useCallback(
+    (patch: Partial<ProxyDetailSectionPrefs>) => {
+      setSectionPrefs((prev) => {
+        const next = { ...prev, ...patch };
+        sectionPrefsRef.current = next;
+        persistPrefs(next);
+        return next;
+      });
+    },
+    [persistPrefs]
+  );
+
+  const handleSaveBody = useCallback(
+    async (opts: SaveBodyOptions) => {
+      try {
+        const suggested = suggestBodyFileName(
+          opts.flowId,
+          opts.side,
+          opts.mime,
+          opts.kind
+        );
+        const dest = await saveDialog({
+          defaultPath: suggested.filename,
+          filters: [{ name: suggested.filterName, extensions: [suggested.ext] }],
+        });
+        if (!dest) return;
+        const written = await proxyExportFlowBody({
+          flowId: opts.flowId,
+          side: opts.side,
+          wsFrameId: opts.wsFrameId,
+          decoded: true,
+          destPath: dest,
+        });
+        showToast(t.proxyBodySavedToast(formatBytes(written)));
+      } catch (e) {
+        setErrorMsg(formatBackendError(e, t));
+      }
+    },
+    [showToast, t]
   );
 
   // 组件卸载时清理拖拽监听与待触发定时器，避免光标卡死或内存泄漏
@@ -1848,6 +1904,9 @@ export const NetworkProxyApp: React.FC = () => {
               loading={detailLoading}
               error={detailError}
               attachedSerial={status?.attachedSerial || selectedSerial}
+              sectionPrefs={sectionPrefs}
+              onUpdateSectionPrefs={handleUpdateSectionPrefs}
+              onSaveBody={(opts) => void handleSaveBody(opts)}
               onCopy={handleCopy}
               onAddPassthrough={handleAddPassthrough}
               onJumpToLogcat={handleJumpToLogcat}

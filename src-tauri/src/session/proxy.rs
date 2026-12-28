@@ -20,7 +20,9 @@ use crate::proxy::server::{
     ProxyServerHandle, ProxySharedCtx, create_shared_ctx, detect_primary_lan_ip,
     execute_replay_request, start_proxy_server,
 };
-use crate::proxy::store::{ProxyFlowStore, build_flow_detail};
+use crate::proxy::store::{
+    MAX_DECOMPRESSED_BODY_BYTES, ProxyFlowStore, build_flow_detail, decompress_body, header_value,
+};
 use chrono::{DateTime, Utc};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -455,6 +457,93 @@ pub async fn proxy_export_har(
     })
     .await
     .map_err(|e| format!("HAR export task failed: {e}"))?
+}
+
+/// 将指定抓包流的请求体、响应体或 WebSocket 帧载荷原子保存至本地文件。
+#[tauri::command]
+pub async fn proxy_export_flow_body(
+    proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
+    flow_id: u64,
+    side: String,
+    ws_frame_id: Option<u64>,
+    decoded: bool,
+    dest_path: String,
+) -> Result<usize, String> {
+    let clean = dest_path.trim();
+    if clean.is_empty() || clean.starts_with('-') {
+        return Err("Invalid body export path".to_string());
+    }
+    let out_path = PathBuf::from(crate::adb::strip_windows_verbatim_prefix_str(clean));
+    if out_path.file_name().is_none() {
+        return Err("Export path must include a file name".to_string());
+    }
+    let side_key = side.trim().to_ascii_lowercase();
+    if !matches!(side_key.as_str(), "request" | "response" | "ws") {
+        return Err("Invalid body side; expected request, response, or ws".to_string());
+    }
+
+    let flow = proxy_state
+        .store
+        .lock()
+        .await
+        .clone_flow(flow_id)
+        .ok_or_else(|| format!("Flow #{flow_id} no longer exists in buffer"))?;
+
+    tokio::task::spawn_blocking(move || {
+        let bytes: Vec<u8> = match side_key.as_str() {
+            "request" => {
+                if decoded {
+                    let enc = header_value(&flow.req_headers, "content-encoding");
+                    decompress_body(&flow.req_body, enc).0
+                } else {
+                    flow.req_body
+                }
+            }
+            "response" => {
+                if decoded {
+                    let enc = header_value(&flow.res_headers, "content-encoding");
+                    decompress_body(&flow.res_body, enc).0
+                } else {
+                    flow.res_body
+                }
+            }
+            "ws" => {
+                let target_id = ws_frame_id.ok_or_else(|| "Missing wsFrameId".to_string())?;
+                let frame = flow
+                    .ws_frames
+                    .iter()
+                    .find(|f| f.id == target_id)
+                    .ok_or_else(|| format!("WebSocket frame #{target_id} not found"))?;
+                frame
+                    .payload_text
+                    .as_deref()
+                    .map(|s| s.as_bytes().to_vec())
+                    .unwrap_or_default()
+            }
+            _ => unreachable!(),
+        };
+
+        if bytes.is_empty() {
+            return Err("Body is empty".to_string());
+        }
+        if bytes.len() > MAX_DECOMPRESSED_BODY_BYTES {
+            return Err("Body export exceeds 4 MiB limit".to_string());
+        }
+        let fname = out_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("body.bin");
+        let seq = HAR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = out_path.with_file_name(format!("{fname}.{}.{seq}.tmp", std::process::id()));
+        std::fs::write(&tmp, &bytes).map_err(|e| format!("Failed to write body file: {e}"))?;
+        std::fs::rename(&tmp, &out_path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("Failed to finalize body file: {e}")
+        })?;
+        Ok::<_, String>(bytes.len())
+    })
+    .await
+    .map_err(|e| format!("Body export task failed: {e}"))?
 }
 
 /// 检测目标在线设备上当前本机 CA 证书的安装状态与 root 能力。

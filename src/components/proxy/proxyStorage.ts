@@ -90,6 +90,10 @@ export interface SavedProxyPrefs {
   upstream: ProxyUpstreamConfig;
   splitLayout: SplitLayout;
   splitRatio: number;
+  reqHeadersOpen?: boolean;
+  resHeadersOpen?: boolean;
+  queryOpen?: boolean;
+  bodyLineNumbers?: boolean;
 }
 
 /** 将分栏比例钳位至安全范围 `[MIN_SPLIT_RATIO, MAX_SPLIT_RATIO]`。 */
@@ -165,7 +169,24 @@ export function loadSavedProxyPrefs(): SavedProxyPrefs {
         : splitLayout === "vertical"
           ? DEFAULT_VERTICAL_SPLIT_RATIO
           : DEFAULT_SPLIT_RATIO;
-    return { port, bindMode, upstream, splitLayout, splitRatio };
+    const reqHeadersOpen =
+      typeof parsed.reqHeadersOpen === "boolean" ? parsed.reqHeadersOpen : true;
+    const resHeadersOpen =
+      typeof parsed.resHeadersOpen === "boolean" ? parsed.resHeadersOpen : true;
+    const queryOpen = typeof parsed.queryOpen === "boolean" ? parsed.queryOpen : true;
+    const bodyLineNumbers =
+      typeof parsed.bodyLineNumbers === "boolean" ? parsed.bodyLineNumbers : false;
+    return {
+      port,
+      bindMode,
+      upstream,
+      splitLayout,
+      splitRatio,
+      reqHeadersOpen,
+      resHeadersOpen,
+      queryOpen,
+      bodyLineNumbers,
+    };
   } catch {
     return {
       port: DEFAULT_PORT,

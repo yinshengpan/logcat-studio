@@ -1524,9 +1524,21 @@ export interface ProxyFlowListPage {
   items: ProxyFlowSummary[];
 }
 
+/** `multipart/form-data` 解析出的单个分段 */
+export interface ProxyMultipartPart {
+  name: string;
+  filename: string | null;
+  contentType: string | null;
+  size: number;
+  kind: "text" | "json" | "image" | "binary";
+  text: string | null;
+  dataUri: string | null;
+  truncated: boolean;
+}
+
 /** 解压解码后的 Body 预览 */
 export interface ProxyDecodedBody {
-  kind: "empty" | "json" | "text" | "image" | "binary";
+  kind: "empty" | "json" | "text" | "image" | "binary" | "multipart";
   text: string | null;
   dataUri: string | null;
   mime: string | null;
@@ -1534,6 +1546,7 @@ export interface ProxyDecodedBody {
   decodedSize: number;
   truncated: boolean;
   encoding: string | null;
+  multipartParts?: ProxyMultipartPart[];
 }
 
 /** 单条抓包流完整详情 */

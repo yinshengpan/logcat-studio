@@ -92,6 +92,23 @@ export function proxyExportHar(destPath: string, flowIds?: number[]): Promise<nu
   });
 }
 
+/** 将指定抓包流的请求体、响应体或 WebSocket 帧载荷原子保存至本地文件 */
+export function proxyExportFlowBody(params: {
+  flowId: number;
+  side: "request" | "response" | "ws";
+  wsFrameId?: number | null;
+  decoded?: boolean;
+  destPath: string;
+}): Promise<number> {
+  return invoke<number>("proxy_export_flow_body", {
+    flowId: params.flowId,
+    side: params.side,
+    wsFrameId: params.wsFrameId ?? null,
+    decoded: params.decoded ?? true,
+    destPath: params.destPath,
+  });
+}
+
 /** 探测目标设备上当前本机 CA 的安装状态与 root 能力 */
 export function proxyCheckDeviceCa(serial: string): Promise<ProxyDeviceCaStatus> {
   return invoke<ProxyDeviceCaStatus>("proxy_check_device_ca", { serial });

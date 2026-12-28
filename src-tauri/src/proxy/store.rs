@@ -7,7 +7,7 @@
 
 use crate::models::{
     ProxyDecodedBody, ProxyFlowDetail, ProxyFlowFilter, ProxyFlowListPage, ProxyFlowSummary,
-    ProxyHeaderPair, ProxyWsFrame,
+    ProxyHeaderPair, ProxyMultipartPart, ProxyWsFrame,
 };
 use base64::Engine;
 use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
@@ -21,6 +21,10 @@ pub const MAX_DECOMPRESSED_BODY_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_WS_FRAMES_PER_FLOW: usize = 1_000;
 pub const MAX_WS_BYTES_PER_FLOW: usize = 16 * 1024 * 1024;
 const MAX_BINARY_HEX_BYTES: usize = 8 * 1024;
+const MAX_MULTIPART_PARTS: usize = 100;
+const MAX_MULTIPART_TEXT_PREVIEW_BYTES: usize = 512 * 1024;
+const MAX_MULTIPART_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_MULTIPART_HEX_BYTES: usize = 4 * 1024;
 
 /// 内存中保存的单条完整抓包记录。
 #[derive(Debug, Clone)]
@@ -373,6 +377,240 @@ fn format_hex_dump(bytes: &[u8]) -> String {
     out
 }
 
+/// 按 UTF-8 字符边界安全截断文本预览，防止多字节字符切分 panic。
+fn truncate_utf8_preview(text: &str, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text.to_string(), false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_string(), true)
+}
+
+/// 从 `Content-Type` 中大小写不敏感提取 `multipart/form-data` 的 `boundary` 参数。
+fn extract_multipart_boundary(content_type: &str) -> Option<String> {
+    for part in content_type.split(';').skip(1) {
+        let trimmed = part.trim();
+        if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("boundary=") {
+            let val = trimmed[9..].trim();
+            let unquoted = val
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(val)
+                .trim();
+            if !unquoted.is_empty() {
+                return Some(unquoted.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// 对 RFC 5987 `filename*=UTF-8''...` 的 percent-encoding 做轻量安全解码。
+fn decode_rfc5987_filename(encoded: &str) -> String {
+    let raw = encoded
+        .split_once("''")
+        .map(|(_, rest)| rest)
+        .unwrap_or(encoded);
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// 解析 `Content-Disposition` 头部中的 `name` 与 `filename`（兼容 `filename*`）。
+fn parse_content_disposition(value: &str) -> (String, Option<String>) {
+    let mut name = String::new();
+    let mut filename: Option<String> = None;
+    let mut filename_ext: Option<String> = None;
+    for part in value.split(';').skip(1) {
+        let Some((k, v)) = part.trim().split_once('=') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim();
+        let unquoted = val
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(val)
+            .to_string();
+        match key.as_str() {
+            "name" => name = unquoted,
+            "filename" => filename = Some(unquoted),
+            "filename*" => filename_ext = Some(decode_rfc5987_filename(&unquoted)),
+            _ => {}
+        }
+    }
+    (name, filename_ext.or(filename))
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// 解析 `multipart/form-data` 原始字节流，最多返回 [`MAX_MULTIPART_PARTS`] 个分段。
+fn parse_multipart_form_data(body: &[u8], boundary: &str) -> Vec<ProxyMultipartPart> {
+    let delimiter = format!("--{boundary}");
+    let delim_bytes = delimiter.as_bytes();
+    let mut parts = Vec::new();
+    let mut search_pos = 0;
+
+    while parts.len() < MAX_MULTIPART_PARTS {
+        let Some(rel_start) = find_subslice(&body[search_pos..], delim_bytes) else {
+            break;
+        };
+        let after_delim = search_pos + rel_start + delim_bytes.len();
+        if after_delim >= body.len() {
+            break;
+        }
+        // `--` 表示 epilogue 结束标记
+        if body[after_delim..].starts_with(b"--") {
+            break;
+        }
+        // 跳过 delimiter 后的行结束符
+        let part_start = if body[after_delim..].starts_with(b"\r\n") {
+            after_delim + 2
+        } else if body[after_delim..].starts_with(b"\n") {
+            after_delim + 1
+        } else {
+            search_pos = after_delim;
+            continue;
+        };
+
+        let Some(rel_next) = find_subslice(&body[part_start..], delim_bytes) else {
+            break;
+        };
+        let next_delim_pos = part_start + rel_next;
+        let mut chunk = &body[part_start..next_delim_pos];
+        // 剥离紧邻下一个 boundary 前的 CRLF / LF
+        if let Some(stripped) = chunk.strip_suffix(b"\r\n") {
+            chunk = stripped;
+        } else if let Some(stripped) = chunk.strip_suffix(b"\n") {
+            chunk = stripped;
+        }
+
+        search_pos = next_delim_pos;
+
+        // 按空行分离 Part Header 与 Body（兼容 CRLF 与 LF）
+        let (header_bytes, payload) = if let Some(idx) = find_subslice(chunk, b"\r\n\r\n") {
+            (&chunk[..idx], &chunk[idx + 4..])
+        } else if let Some(idx) = find_subslice(chunk, b"\n\n") {
+            (&chunk[..idx], &chunk[idx + 2..])
+        } else {
+            continue;
+        };
+
+        let header_text = String::from_utf8_lossy(header_bytes);
+        let mut name = String::new();
+        let mut filename: Option<String> = None;
+        let mut content_type: Option<String> = None;
+
+        for line in header_text.lines() {
+            let Some((hk, hv)) = line.split_once(':') else {
+                continue;
+            };
+            let hk_lower = hk.trim().to_ascii_lowercase();
+            let hv_trim = hv.trim();
+            if hk_lower == "content-disposition" {
+                let (n, f) = parse_content_disposition(hv_trim);
+                name = n;
+                filename = f;
+            } else if hk_lower == "content-type" && !hv_trim.is_empty() {
+                content_type = Some(short_mime(hv_trim));
+            }
+        }
+
+        let lower_ct = content_type.as_deref().unwrap_or("").to_ascii_lowercase();
+        let size = payload.len();
+
+        let part = if lower_ct.starts_with("image/") && lower_ct != "image/svg+xml" {
+            let (data_uri, truncated) = if size <= MAX_MULTIPART_IMAGE_BYTES {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(payload);
+                (Some(format!("data:{lower_ct};base64,{b64}")), false)
+            } else {
+                (None, true)
+            };
+            ProxyMultipartPart {
+                name,
+                filename,
+                content_type,
+                size,
+                kind: "image".to_string(),
+                text: None,
+                data_uri,
+                truncated,
+            }
+        } else if let Ok(text) = std::str::from_utf8(payload)
+            && !payload.iter().take(512).any(|&b| b == 0)
+        {
+            let trimmed = text.trim_start();
+            let is_json = lower_ct.contains("json")
+                || ((trimmed.starts_with('{') || trimmed.starts_with('['))
+                    && serde_json::from_str::<serde_json::Value>(trimmed).is_ok());
+            let (preview, truncated) =
+                truncate_utf8_preview(text, MAX_MULTIPART_TEXT_PREVIEW_BYTES);
+            let data_uri = if lower_ct == "image/svg+xml" && size <= MAX_MULTIPART_IMAGE_BYTES {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(payload);
+                Some(format!("data:image/svg+xml;base64,{b64}"))
+            } else {
+                None
+            };
+            ProxyMultipartPart {
+                name,
+                filename,
+                content_type,
+                size,
+                kind: if is_json { "json" } else { "text" }.to_string(),
+                text: Some(preview),
+                data_uri,
+                truncated,
+            }
+        } else {
+            let hex_len = size.min(MAX_MULTIPART_HEX_BYTES);
+            ProxyMultipartPart {
+                name,
+                filename,
+                content_type,
+                size,
+                kind: "binary".to_string(),
+                text: Some(format_hex_dump(&payload[..hex_len])),
+                data_uri: None,
+                truncated: size > hex_len,
+            }
+        };
+
+        parts.push(part);
+    }
+
+    parts
+}
+
 /// 自动解压并分类请求/响应体，生成前端可直接渲染的 [`ProxyDecodedBody`]。
 pub fn decode_body_for_display(
     raw: &[u8],
@@ -397,12 +635,36 @@ pub fn decode_body_for_display(
             decoded_size: 0,
             truncated: raw_truncated,
             encoding: enc_opt,
+            multipart_parts: Vec::new(),
         };
     }
 
     let (decoded, decomp_trunc) = decompress_body(raw, content_encoding);
     let truncated = raw_truncated || decomp_trunc;
     let lower_mime = mime.to_ascii_lowercase();
+
+    // SVG 属于文本型矢量图：同时返回源码 text 与安全 Data URI，便于前端在预览/源码之间切换
+    if lower_mime == "image/svg+xml"
+        && let Ok(text) = std::str::from_utf8(&decoded)
+    {
+        let data_uri = if !raw_truncated && decoded.len() <= MAX_DECOMPRESSED_BODY_BYTES {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&decoded);
+            Some(format!("data:image/svg+xml;base64,{b64}"))
+        } else {
+            None
+        };
+        return ProxyDecodedBody {
+            kind: "text".to_string(),
+            text: Some(text.to_string()),
+            data_uri,
+            mime: mime_opt,
+            raw_size: raw.len(),
+            decoded_size: decoded.len(),
+            truncated,
+            encoding: enc_opt,
+            multipart_parts: Vec::new(),
+        };
+    }
 
     if lower_mime.starts_with("image/") && !raw_truncated {
         let data_uri = if decoded.len() <= MAX_DECOMPRESSED_BODY_BYTES {
@@ -420,7 +682,30 @@ pub fn decode_body_for_display(
             decoded_size: decoded.len(),
             truncated: truncated || decoded.len() > MAX_DECOMPRESSED_BODY_BYTES,
             encoding: enc_opt,
+            multipart_parts: Vec::new(),
         };
+    }
+
+    if lower_mime == "multipart/form-data"
+        && let Some(boundary) = extract_multipart_boundary(content_type)
+    {
+        let parts = parse_multipart_form_data(&decoded, &boundary);
+        if !parts.is_empty() {
+            let raw_preview = std::str::from_utf8(&decoded)
+                .ok()
+                .map(|s| truncate_utf8_preview(s, MAX_MULTIPART_TEXT_PREVIEW_BYTES).0);
+            return ProxyDecodedBody {
+                kind: "multipart".to_string(),
+                text: raw_preview,
+                data_uri: None,
+                mime: mime_opt,
+                raw_size: raw.len(),
+                decoded_size: decoded.len(),
+                truncated,
+                encoding: enc_opt,
+                multipart_parts: parts,
+            };
+        }
     }
 
     if let Ok(text) = std::str::from_utf8(&decoded) {
@@ -438,6 +723,7 @@ pub fn decode_body_for_display(
                 decoded_size: decoded.len(),
                 truncated,
                 encoding: enc_opt,
+                multipart_parts: Vec::new(),
             };
         }
         let is_text_mime = lower_mime.is_empty()
@@ -445,6 +731,7 @@ pub fn decode_body_for_display(
             || lower_mime.contains("xml")
             || lower_mime.contains("javascript")
             || lower_mime.contains("x-www-form-urlencoded")
+            || lower_mime.contains("multipart/form-data")
             || lower_mime.contains("svg")
             || lower_mime.contains("graphql");
         if is_text_mime && !decoded.iter().take(512).any(|&b| b == 0) {
@@ -457,6 +744,7 @@ pub fn decode_body_for_display(
                 decoded_size: decoded.len(),
                 truncated,
                 encoding: enc_opt,
+                multipart_parts: Vec::new(),
             };
         }
     }
@@ -471,5 +759,81 @@ pub fn decode_body_for_display(
         decoded_size: decoded.len(),
         truncated: truncated || decoded.len() > hex_len,
         encoding: enc_opt,
+        multipart_parts: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_multipart_boundary() {
+        assert_eq!(
+            extract_multipart_boundary("multipart/form-data; boundary=----WebKitFormBoundaryABC"),
+            Some("----WebKitFormBoundaryABC".to_string())
+        );
+        assert_eq!(
+            extract_multipart_boundary(r#"multipart/form-data; BOUNDARY="abc-123"; charset=utf-8"#),
+            Some("abc-123".to_string())
+        );
+        assert_eq!(extract_multipart_boundary("application/json"), None);
+    }
+
+    #[test]
+    fn test_parse_multipart_form_data_mixed_parts() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(
+            b"--B123\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello world\r\n",
+        );
+        raw.extend_from_slice(
+            b"--B123\r\nContent-Disposition: form-data; name=\"meta\"\r\nContent-Type: application/json\r\n\r\n{\"a\":1}\r\n",
+        );
+        raw.extend_from_slice(
+            b"--B123\r\nContent-Disposition: form-data; name=\"avatar\"; filename*=UTF-8''%E5%A4%B4%E5%83%8F.png\r\nContent-Type: image/png\r\n\r\n",
+        );
+        raw.extend_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        raw.extend_from_slice(b"\r\n--B123--\r\n");
+
+        let decoded =
+            decode_body_for_display(&raw, "multipart/form-data; boundary=B123", None, false);
+        assert_eq!(decoded.kind, "multipart");
+        assert_eq!(decoded.multipart_parts.len(), 3);
+        assert_eq!(decoded.multipart_parts[0].name, "title");
+        assert_eq!(decoded.multipart_parts[0].kind, "text");
+        assert_eq!(
+            decoded.multipart_parts[0].text.as_deref(),
+            Some("hello world")
+        );
+        assert_eq!(decoded.multipart_parts[1].kind, "json");
+        assert_eq!(
+            decoded.multipart_parts[1].text.as_deref(),
+            Some("{\"a\":1}")
+        );
+        assert_eq!(
+            decoded.multipart_parts[2].filename.as_deref(),
+            Some("头像.png")
+        );
+        assert_eq!(decoded.multipart_parts[2].kind, "image");
+        assert!(
+            decoded.multipart_parts[2]
+                .data_uri
+                .as_deref()
+                .is_some_and(|u| u.starts_with("data:image/png;base64,"))
+        );
+    }
+
+    #[test]
+    fn test_decode_svg_returns_text_and_data_uri() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#;
+        let decoded = decode_body_for_display(svg, "image/svg+xml; charset=utf-8", None, false);
+        assert_eq!(decoded.kind, "text");
+        assert!(decoded.text.as_deref().is_some_and(|t| t.contains("<svg")));
+        assert!(
+            decoded
+                .data_uri
+                .as_deref()
+                .is_some_and(|u| u.starts_with("data:image/svg+xml;base64,"))
+        );
     }
 }

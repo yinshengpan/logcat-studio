@@ -1904,15 +1904,37 @@ pub struct ProxyFlowListPage {
     pub items: Vec<ProxyFlowSummary>,
 }
 
-/// 解压解码后的请求/响应体预览结果。
+/// `multipart/form-data` 解析出的单个分段。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProxyDecodedBody {
-    /// 内容类型：`empty` | `json` | `text` | `image` | `binary`
+pub struct ProxyMultipartPart {
+    /// 表单字段名
+    pub name: String,
+    /// 上传文件名（仅文件字段存在）
+    pub filename: Option<String>,
+    /// 分段 MIME 类型
+    pub content_type: Option<String>,
+    /// 分段原始字节数
+    pub size: usize,
+    /// 分段内容类型：`text` | `json` | `image` | `binary`
     pub kind: String,
     /// 解码文本（JSON / 文本 / Hex Dump）
     pub text: Option<String>,
     /// 图片内联 Data URI（仅 `image` 且不超限时存在）
+    pub data_uri: Option<String>,
+    /// 预览文本或图片是否被上限截断
+    pub truncated: bool,
+}
+
+/// 解压解码后的请求/响应体预览结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyDecodedBody {
+    /// 内容类型：`empty` | `json` | `text` | `image` | `binary` | `multipart`
+    pub kind: String,
+    /// 解码文本（JSON / 文本 / Hex Dump）
+    pub text: Option<String>,
+    /// 图片内联 Data URI（仅 `image` 或 `image/svg+xml` 且不超限时存在）
     pub data_uri: Option<String>,
     /// MIME 类型
     pub mime: Option<String>,
@@ -1924,6 +1946,9 @@ pub struct ProxyDecodedBody {
     pub truncated: bool,
     /// 识别到的 `Content-Encoding`（如 `gzip` / `br` / `zstd`）
     pub encoding: Option<String>,
+    /// `multipart/form-data` 解析出的分段列表（非 multipart 时省略）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub multipart_parts: Vec<ProxyMultipartPart>,
 }
 
 /// 单条抓包流的完整详情。

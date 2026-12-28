@@ -49,22 +49,27 @@ const MODAL_TABS: readonly ProxyCaModalTab[] = ["ca", "app", "ssl"];
 
 const NSC_SNIPPET = `<?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
+  <base-config cleartextTrafficPermitted="true">
+    <trust-anchors>
+      <certificates src="system" />
+      <certificates src="user" />
+    </trust-anchors>
+  </base-config>
   <debug-overrides>
     <trust-anchors>
       <certificates src="system" />
       <certificates src="user" />
     </trust-anchors>
   </debug-overrides>
-  <base-config cleartextTrafficPermitted="true">
-    <trust-anchors>
-      <certificates src="system" />
-    </trust-anchors>
-  </base-config>
 </network-security-config>`;
 
-const MANIFEST_SNIPPET = `<application
-    ...
-    android:networkSecurityConfig="@xml/network_security_config">`;
+const MANIFEST_SNIPPET = `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+  <application
+      android:networkSecurityConfig="@xml/network_security_config_debug"
+      tools:replace="android:networkSecurityConfig" />
+</manifest>`;
 
 export interface ProxyCaModalProps {
   open: boolean;

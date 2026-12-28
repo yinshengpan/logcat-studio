@@ -863,6 +863,19 @@
   margin-top: 4px;
 }
 
+.proxy-kv-scroll {
+  max-height: 190px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-editor);
+}
+
+.proxy-kv-scroll > .proxy-kv-table {
+  border: none;
+  border-radius: 0;
+}
+
 .proxy-kv-table {
   width: 100%;
   border-collapse: collapse;
@@ -1030,6 +1043,442 @@
 .proxy-json-wrap.is-nowrap {
   white-space: pre;
   word-break: normal;
+}
+
+.proxy-json-wrap.has-line-numbers {
+  padding: 6px 0;
+}
+
+.proxy-json-wrap.is-expanded {
+  flex: 1;
+  min-height: 0;
+}
+
+/* 放大正文查看弹窗 */
+.proxy-body-expand-card {
+  width: min(1160px, 94vw);
+  height: min(86vh, 860px);
+  max-width: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.proxy-expand-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.proxy-body-expand-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+
+.proxy-body-box.is-expanded {
+  flex: 1;
+  min-height: 0;
+}
+
+/* 透明背景棋盘格（用于图片与 SVG 预览） */
+.proxy-img-stage.is-checkerboard {
+  background-color: var(--bg-editor);
+  background-image:
+    linear-gradient(45deg, var(--bg-hover) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--bg-hover) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--bg-hover) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--bg-hover) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.proxy-img-stage.is-expanded {
+  flex: 1;
+  min-height: 0;
+}
+
+.proxy-img-stage.is-expanded img {
+  max-height: 100%;
+}
+
+/* 行内搜索高亮 */
+.proxy-inline-mark {
+  background: color-mix(in srgb, var(--syn-name) 45%, transparent);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0;
+}
+
+/* Form URL-Encoded 表格与内嵌 JSON 面板 */
+.proxy-form-filter-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.proxy-form-filter-chk input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.proxy-form-wrap {
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  overflow: auto;
+  background: var(--bg-editor);
+}
+
+.proxy-form-table {
+  border: none;
+  border-radius: 0;
+}
+
+.proxy-form-table tr.is-search-match td {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.proxy-form-val-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.proxy-form-val-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.proxy-form-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.proxy-form-json-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 19px;
+  padding: 0 5px;
+  border: 1px solid var(--accent-border-soft);
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.proxy-form-json-badge.is-active {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+}
+
+.proxy-form-json-cell {
+  padding: 4px 8px 8px;
+  background: var(--bg-surface);
+}
+
+.proxy-form-json-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-editor);
+}
+
+.proxy-form-json-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.proxy-form-json-code {
+  max-height: 360px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--tool-mono-font-size, 12px);
+  line-height: 1.48;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.proxy-form-empty {
+  padding: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-editor);
+}
+
+/* 可折叠 JSON 树视图 */
+.proxy-jtree {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-editor);
+  font-size: var(--tool-mono-font-size, 12px);
+  line-height: 1.5;
+  overflow: hidden;
+}
+
+.proxy-body-box.is-expanded .proxy-jtree {
+  flex: 1;
+  min-height: 0;
+}
+
+.proxy-jtree-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 11px;
+}
+
+.proxy-jtree-bar-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.proxy-jtree-scroll {
+  overflow: auto;
+  padding: 6px 8px;
+  flex: 1;
+  min-height: 0;
+}
+
+.proxy-jtree-node {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  padding-top: 1px;
+  padding-bottom: 1px;
+  padding-right: 6px;
+  border-radius: 3px;
+  word-break: break-word;
+}
+
+.proxy-jtree-node.is-container {
+  cursor: pointer;
+}
+
+.proxy-jtree-node:hover {
+  background: var(--bg-hover);
+}
+
+.proxy-jtree-node.is-hit {
+  background: color-mix(in srgb, var(--syn-name) 16%, transparent);
+}
+
+.proxy-jtree-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.proxy-jtree-spacer {
+  display: inline-block;
+  width: 16px;
+  flex-shrink: 0;
+}
+
+.proxy-jtree-key {
+  color: var(--syn-key);
+  flex-shrink: 0;
+}
+
+.proxy-jtree-val {
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.proxy-jtree-str {
+  color: var(--syn-str);
+}
+
+.proxy-jtree-num {
+  color: var(--syn-regex);
+}
+
+.proxy-jtree-bool {
+  color: var(--syn-op);
+}
+
+.proxy-jtree-null {
+  color: var(--text-muted);
+}
+
+.proxy-jtree-punct {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.proxy-jtree-badge {
+  display: inline-block;
+  margin: 0 3px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--bg-pill);
+  color: var(--text-secondary);
+  font-size: 10px;
+}
+
+.proxy-jtree-meta {
+  margin-left: 4px;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.proxy-jtree-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity 0.12s ease;
+}
+
+.proxy-jtree-node:hover > .proxy-jtree-actions,
+.proxy-jtree-node:focus-within > .proxy-jtree-actions {
+  opacity: 1;
+}
+
+.proxy-jtree-act-btn {
+  width: 18px;
+  height: 18px;
+}
+
+.proxy-jtree-more {
+  margin-top: 2px;
+  margin-bottom: 2px;
+  padding: 2px 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.proxy-jtree-more:hover {
+  background: var(--accent-soft);
+}
+
+/* 带逻辑行号的代码视图 */
+.proxy-code-lines {
+  display: flex;
+  flex-direction: column;
+}
+
+.proxy-code-line {
+  display: flex;
+  align-items: flex-start;
+  padding-right: 10px;
+}
+
+.proxy-code-gutter {
+  width: 44px;
+  padding-right: 10px;
+  text-align: right;
+  color: var(--text-muted);
+  font-size: 11px;
+  flex-shrink: 0;
+  user-select: none;
+  border-right: 1px solid var(--border-subtle);
+  margin-right: 10px;
+}
+
+.proxy-code-line-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* multipart/form-data 分段卡片 */
+.proxy-mp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.proxy-mp-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-editor);
+  overflow: hidden;
+}
+
+.proxy-mp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 11px;
+}
+
+.proxy-mp-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.proxy-mp-img {
+  border: none;
+  border-radius: 0;
+}
+
+.proxy-mp-img img {
+  max-height: 220px;
+}
+
+.proxy-mp-svg-split {
+  display: flex;
+  flex-direction: column;
+}
+
+.proxy-mp-code {
+  padding: 8px 10px;
+  max-height: 280px;
+  overflow: auto;
+  font-size: var(--tool-mono-font-size, 12px);
+  line-height: 1.48;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .proxy-muted {
