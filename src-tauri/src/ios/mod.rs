@@ -31,13 +31,17 @@ const USBMUXD_LABEL: &str = "logcat-studio";
 /// `usbmuxd` 默认连接标签号。
 const USBMUXD_TAG: u32 = 1;
 /// 探测 `usbmuxd` 连通性超时。
-const USBMUXD_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
+const USBMUXD_PROBE_TIMEOUT: Duration = Duration::from_millis(800);
+/// 枚举阶段建立 `usbmuxd` 连接超时（收紧至 450ms，减少 Windows 未安装 Apple 服务时的 SYN 重传等待）。
+const USBMUXD_CONNECT_TIMEOUT: Duration = Duration::from_millis(450);
+/// `usbmuxd` / AMDS 不可用后的退避冷却时长，避免纯 Android Windows 用户轮询持续打满连接超时。
+const USBMUXD_UNAVAILABLE_BACKOFF: Duration = Duration::from_secs(20);
 /// 枚举设备列表超时。
 const USBMUXD_LIST_TIMEOUT: Duration = Duration::from_millis(1500);
 /// 查询单个设备 Lockdown 元数据超时。
 const LOCKDOWN_META_TIMEOUT: Duration = Duration::from_millis(2000);
-/// 查询已安装应用列表超时。
-const INSTALL_PROXY_TIMEOUT: Duration = Duration::from_secs(5);
+/// 查询已安装用户应用列表超时。
+const INSTALL_PROXY_TIMEOUT: Duration = Duration::from_secs(8);
 /// 已信任设备元数据缓存有效期。
 const META_TTL_READY: Duration = Duration::from_secs(60);
 /// 未信任或离线设备元数据缓存有效期（短 TTL 以便用户点「信任」后快速恢复）。
@@ -131,12 +135,37 @@ struct CachedIosApps {
 pub struct IosDeviceCache {
     device_cache: std::sync::Mutex<HashMap<String, CachedIosMeta>>,
     app_cache: std::sync::Mutex<HashMap<String, CachedIosApps>>,
+    unavailable_until: std::sync::Mutex<Option<Instant>>,
 }
 
 impl IosDeviceCache {
     /// 创建空的 iOS 设备缓存容器。
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn is_in_unavailable_backoff(&self) -> bool {
+        let guard = self
+            .unavailable_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.is_some_and(|until| Instant::now() < until)
+    }
+
+    fn mark_unavailable(&self) {
+        *self
+            .unavailable_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) =
+            Some(Instant::now() + USBMUXD_UNAVAILABLE_BACKOFF);
+    }
+
+    /// 清除 `usbmuxd` 不可用退避状态（例如后端探测确认服务已恢复就绪时调用）。
+    pub(crate) fn clear_unavailable_backoff(&self) {
+        *self
+            .unavailable_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn clear_all(&self) {
@@ -393,17 +422,24 @@ fn resolve_display_model(meta: &CachedIosMeta, udid: &str) -> String {
 
 /// 枚举当前经 `usbmuxd` 连接的所有 iOS 设备并返回 `(backend_available, devices)`。
 ///
-/// 当本机未安装或未运行 `usbmuxd` / AMDS 时静默返回 `(false, Vec::new())`，不影响 Android 功能。
+/// 当本机未安装或未运行 `usbmuxd` / AMDS 时静默返回 `(false, Vec::new())` 并进入退避窗口，不影响 Android 功能。
 pub async fn list_ios_devices_cached(cache: &IosDeviceCache) -> (bool, Vec<DeviceInfo>) {
+    if cache.is_in_unavailable_backoff() {
+        return (false, Vec::new());
+    }
     let addr = resolve_usbmuxd_addr();
-    let mut conn = match tokio::time::timeout(USBMUXD_LIST_TIMEOUT, addr.connect(USBMUXD_TAG)).await
-    {
-        Ok(Ok(c)) => c,
-        _ => {
-            cache.clear_all();
-            return (false, Vec::new());
-        }
-    };
+    let mut conn =
+        match tokio::time::timeout(USBMUXD_CONNECT_TIMEOUT, addr.connect(USBMUXD_TAG)).await {
+            Ok(Ok(c)) => {
+                cache.clear_unavailable_backoff();
+                c
+            }
+            _ => {
+                cache.clear_all();
+                cache.mark_unavailable();
+                return (false, Vec::new());
+            }
+        };
     let raw_devices = match tokio::time::timeout(USBMUXD_LIST_TIMEOUT, conn.get_devices()).await {
         Ok(Ok(devs)) => devs,
         _ => return (true, Vec::new()),
@@ -535,7 +571,8 @@ pub async fn fetch_ios_app_index(
     let provider = build_provider(&dev);
     let raw_apps = tokio::time::timeout(INSTALL_PROXY_TIMEOUT, async {
         let mut client = InstallationProxyClient::connect(&provider).await?;
-        let apps = client.get_apps(Some("Any"), None).await?;
+        // 仅查询用户安装应用以大幅缩减 plist 载荷体积，避免 USB 2.0 / Wi-Fi 传输超时
+        let apps = client.get_apps(Some("User"), None).await?;
         let _ = client.shutdown().await;
         Ok::<_, idevice::IdeviceError>(apps)
     })
@@ -654,5 +691,15 @@ mod tests {
         assert!(!is_pairing_or_trust_idevice_error(
             &idevice::IdeviceError::DeviceNotFound
         ));
+    }
+
+    #[test]
+    fn test_unavailable_backoff_lifecycle() {
+        let cache = IosDeviceCache::new();
+        assert!(!cache.is_in_unavailable_backoff());
+        cache.mark_unavailable();
+        assert!(cache.is_in_unavailable_backoff());
+        cache.clear_unavailable_backoff();
+        assert!(!cache.is_in_unavailable_backoff());
     }
 }

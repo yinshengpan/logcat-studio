@@ -50,7 +50,7 @@ export const I18N = {
     deviceStateUnauthorized: "Unauthorized",
     deviceStateUntrusted: "Untrusted",
     iosUnauthorizedBanner:
-      'iOS device is not trusted yet. Unlock the device, tap "Trust This Computer", then click Retry.',
+      'iOS device is not trusted yet. Unlock the device, tap "Trust This Computer", then click Retry. On Windows, open Apple Devices or iTunes once if no prompt appears.',
     removeOfflineTitle: "Remove offline log",
     wifiAdbTitle: "Connect Wi-Fi ADB Device",
     aliasGroupTitle: "Quick switch package alias filters (built-in package:mine and custom aliases)",
@@ -1838,7 +1838,7 @@ export const I18N = {
     deviceStateUnauthorized: "未授权",
     deviceStateUntrusted: "未信任",
     iosUnauthorizedBanner:
-      "iOS 设备尚未信任此电脑，请在设备上解锁并点击「信任」，完成后点击重试。",
+      "iOS 设备尚未信任此电脑，请在设备上解锁并点击「信任」，完成后点击重试（Windows 上若未弹出提示，请先打开一次 Apple Devices 或 iTunes）。",
     removeOfflineTitle: "移除离线日志",
     wifiAdbTitle: "通过 Wi-Fi 连接 ADB 设备",
     aliasGroupTitle: "快速切换包名别名筛选（默认预置 package:mine，可自定义新增别名）",

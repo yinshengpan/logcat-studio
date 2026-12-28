@@ -159,29 +159,39 @@ pub(super) async fn prune_disconnected_device_caches(state: &AppState, live: &[D
 pub async fn list_connected_devices(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<DeviceInfo>, String> {
-    let mut devs = if let Some(adb) = state.get_adb_path().await {
-        match list_devices_cached(&adb, &state.adb.prop_cache).await {
-            Ok(live) => {
-                prune_disconnected_device_caches(&state, &live).await;
-                live
+    let adb_opt = state.get_adb_path().await;
+    let android_fut = async {
+        if let Some(adb) = adb_opt.as_ref() {
+            match list_devices_cached(adb, &state.adb.prop_cache).await {
+                Ok(live) => {
+                    prune_disconnected_device_caches(&state, &live).await;
+                    live
+                }
+                // 瞬态超时/失败时保留现有设备能力缓存，避免误清空全部在线设备的探测结果
+                Err(_) => Vec::new(),
             }
-            // 瞬态超时/失败时保留现有设备能力缓存，避免误清空全部在线设备的探测结果
-            Err(_) => Vec::new(),
+        } else {
+            Vec::new()
         }
-    } else {
-        Vec::new()
     };
-    let (_, ios_devs) = crate::ios::list_ios_devices_cached(&state.ios).await;
+    let ios_fut = crate::ios::list_ios_devices_cached(&state.ios);
+    let (mut devs, (_, ios_devs)) = tokio::join!(android_fut, ios_fut);
     devs.extend(ios_devs);
     let offline = state.log_streams.offline_devices.lock().await.clone();
     devs.extend(offline);
     Ok(devs)
 }
 
-/// 探测本机 iOS 连接服务（`usbmuxd` / AMDS）可用性（纯只读探测，免管理员权限）。
+/// 探测本机 iOS 连接服务（`usbmuxd` / AMDS）可用性（纯只读探测，免管理员权限）；服务恢复时立即解除退避。
 #[tauri::command]
-pub async fn get_ios_backend_status() -> crate::models::IosBackendStatus {
-    crate::ios::check_ios_backend_status().await
+pub async fn get_ios_backend_status(
+    state: tauri::State<'_, AppState>,
+) -> Result<crate::models::IosBackendStatus, String> {
+    let status = crate::ios::check_ios_backend_status().await;
+    if status.available {
+        state.ios.clear_unavailable_backoff();
+    }
+    Ok(status)
 }
 
 /// 通过无线调试连接指定 `ip:port` 的设备，返回 `adb connect` 的原始输出。
