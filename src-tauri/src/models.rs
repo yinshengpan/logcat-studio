@@ -906,6 +906,32 @@ pub struct ApkWorkspaceDecompileStatus {
     pub error: Option<String>,
 }
 
+/// 后台反编译工作区全包源码全文检索单条命中。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkWorkspaceSearchHit {
+    /// 由 `sources/` 相对路径还原的类全限定名（如 `com.example.MainActivity`）
+    pub class_name: String,
+    /// 相对工作区 `sources/` 的文件路径
+    pub rel_path: String,
+    /// 命中行号（`1`-based）
+    pub line_no: usize,
+    /// 命中行文本预览（最长 200 字符）
+    pub preview: String,
+}
+
+/// 后台反编译工作区全包源码全文检索结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkWorkspaceSearchResult {
+    /// 命中条目列表（受 `limit` 上限保护）
+    pub hits: Vec<ApkWorkspaceSearchHit>,
+    /// 本次实际扫描的源码文件数
+    pub scanned_files: usize,
+    /// 是否因达到结果上限或超时上限而提前终止扫描
+    pub truncated: bool,
+}
+
 /// 压缩包（APK / AAB）内单个条目的元信息记录。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

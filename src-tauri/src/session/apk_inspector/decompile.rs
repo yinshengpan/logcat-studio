@@ -557,3 +557,175 @@ pub async fn apk_decompile_class(
 
     Ok(result)
 }
+
+/// 工作区全文检索单文件大小上限（5 MiB）。
+const MAX_WORKSPACE_SEARCH_FILE_BYTES: u64 = 5 * 1024 * 1024;
+/// 工作区全文检索最大结果条数。
+const MAX_WORKSPACE_SEARCH_LIMIT: usize = 200;
+/// 工作区全文检索最大扫描耗时（8 秒）。
+const MAX_WORKSPACE_SEARCH_DURATION: Duration = Duration::from_secs(8);
+/// 工作区全文检索最大遍历目录深度。
+const MAX_WORKSPACE_SEARCH_DEPTH: usize = 32;
+/// 工作区全文检索单行预览最大字符数。
+const MAX_WORKSPACE_SEARCH_PREVIEW_CHARS: usize = 200;
+
+/// 将 `sources/` 相对路径还原为 Java 类全限定名（如 `com/foo/Bar.java` -> `com.foo.Bar`）。
+fn rel_source_path_to_class_name(rel_path: &str) -> String {
+    let trimmed = rel_path
+        .strip_suffix(".java")
+        .or_else(|| rel_path.strip_suffix(".kt"))
+        .unwrap_or(rel_path);
+    trimmed.replace(['/', '\\'], ".")
+}
+
+/// 在工作区 `sources/` 目录内递归扫描 `.java`/`.kt` 源码并收集关键字命中。
+pub(super) fn scan_workspace_sources(
+    sources_dir: &Path,
+    query: &str,
+    case_sensitive: bool,
+    limit: usize,
+) -> crate::models::ApkWorkspaceSearchResult {
+    let started = std::time::Instant::now();
+    let needle = if case_sensitive {
+        query.to_string()
+    } else {
+        query.to_lowercase()
+    };
+    let mut hits = Vec::new();
+    let mut scanned_files = 0usize;
+    let mut truncated = false;
+    let mut stack: Vec<(PathBuf, usize)> = vec![(sources_dir.to_path_buf(), 0)];
+
+    while let Some((dir, depth)) = stack.pop() {
+        if started.elapsed() >= MAX_WORKSPACE_SEARCH_DURATION || hits.len() >= limit {
+            truncated = true;
+            break;
+        }
+        if depth > MAX_WORKSPACE_SEARCH_DEPTH {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if started.elapsed() >= MAX_WORKSPACE_SEARCH_DURATION || hits.len() >= limit {
+                truncated = true;
+                break;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            // 严禁跟随符号链接逃逸工作区目录
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if ft.is_dir() {
+                stack.push((path, depth + 1));
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            let is_src = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("java") || e.eq_ignore_ascii_case("kt"));
+            if !is_src {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.len() > MAX_WORKSPACE_SEARCH_FILE_BYTES {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            scanned_files += 1;
+            let rel_path = path
+                .strip_prefix(sources_dir)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let class_name = rel_source_path_to_class_name(&rel_path);
+
+            for (idx, line) in text.lines().enumerate() {
+                let matched = if case_sensitive {
+                    line.contains(&needle)
+                } else {
+                    line.to_lowercase().contains(&needle)
+                };
+                if matched {
+                    let preview: String = line
+                        .trim()
+                        .chars()
+                        .take(MAX_WORKSPACE_SEARCH_PREVIEW_CHARS)
+                        .collect();
+                    hits.push(crate::models::ApkWorkspaceSearchHit {
+                        class_name: class_name.clone(),
+                        rel_path: rel_path.clone(),
+                        line_no: idx + 1,
+                        preview,
+                    });
+                    if hits.len() >= limit {
+                        truncated = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    crate::models::ApkWorkspaceSearchResult {
+        hits,
+        scanned_files,
+        truncated,
+    }
+}
+
+/// 在已就绪的整包 `jadx` 反编译工作区 `sources/` 目录中执行受限全文检索。
+#[tauri::command]
+pub async fn apk_search_workspace(
+    apk_state: tauri::State<'_, Arc<ApkInspectorState>>,
+    session_id: String,
+    query: String,
+    case_sensitive: Option<bool>,
+    limit: Option<usize>,
+) -> Result<crate::models::ApkWorkspaceSearchResult, String> {
+    let trimmed = query.trim().to_string();
+    if trimmed.is_empty() {
+        return Ok(crate::models::ApkWorkspaceSearchResult {
+            hits: Vec::new(),
+            scanned_files: 0,
+            truncated: false,
+        });
+    }
+    let eff_limit = limit.unwrap_or(100).clamp(1, MAX_WORKSPACE_SEARCH_LIMIT);
+    let cs = case_sensitive.unwrap_or(false);
+
+    // 仅持有缓存句柄克隆，立即释放锁后再进入阻塞线程池扫描磁盘
+    let cache_dir = {
+        let ws = apk_state.workspace_cache.lock().await;
+        match ws.as_ref() {
+            Some(c) if c.session_id == session_id && c.ready => Arc::clone(&c.cache_dir),
+            _ => return Err("WORKSPACE_NOT_READY".to_string()),
+        }
+    };
+
+    tokio::task::spawn_blocking(move || {
+        let sources_dir = cache_dir.path().join("sources");
+        if !sources_dir.is_dir() {
+            return Err("WORKSPACE_NOT_READY".to_string());
+        }
+        Ok(scan_workspace_sources(
+            &sources_dir,
+            &trimmed,
+            cs,
+            eff_limit,
+        ))
+    })
+    .await
+    .map_err(|e| format!("Workspace search task failed: {e}"))?
+}

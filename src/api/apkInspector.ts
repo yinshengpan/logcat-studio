@@ -19,6 +19,7 @@ import type {
   ApkNativeOriginReport,
   ApkSessionSummary,
   ApkWorkspaceDecompileStatus,
+  ApkWorkspaceSearchResult,
   JadxStatus,
   SymbolDiagnostic,
 } from "../types";
@@ -141,6 +142,21 @@ export function apkDecompileClass(params: {
     className: params.className,
     useMapping: params.useMapping,
     forceSingle: params.forceSingle ?? false,
+  });
+}
+
+/** 在已就绪的整包 `jadx` 反编译工作区源码中执行受限全文检索 */
+export function apkSearchWorkspace(params: {
+  sessionId: string;
+  query: string;
+  caseSensitive?: boolean;
+  limit?: number;
+}): Promise<ApkWorkspaceSearchResult> {
+  return invoke<ApkWorkspaceSearchResult>("apk_search_workspace", {
+    sessionId: params.sessionId,
+    query: params.query,
+    caseSensitive: params.caseSensitive ?? false,
+    limit: params.limit ?? 100,
   });
 }
 

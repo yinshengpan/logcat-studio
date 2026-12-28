@@ -982,6 +982,21 @@ export interface ApkWorkspaceDecompileStatus {
   error: string | null;
 }
 
+/** 后台反编译工作区全包源码全文检索单条命中 */
+export interface ApkWorkspaceSearchHit {
+  className: string;
+  relPath: string;
+  lineNo: number;
+  preview: string;
+}
+
+/** 后台反编译工作区全包源码全文检索结果 */
+export interface ApkWorkspaceSearchResult {
+  hits: ApkWorkspaceSearchHit[];
+  scannedFiles: number;
+  truncated: boolean;
+}
+
 /** APK / AAB 压缩包条目体积分类标识 */
 export type ApkEntryCategory =
   | "dex"

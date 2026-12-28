@@ -100,3 +100,49 @@ fn validates_export_output_directory_boundaries() {
 
     let _ = std::fs::remove_dir_all(&unique);
 }
+
+#[test]
+fn scans_workspace_sources_with_case_and_limit() {
+    let unique = std::env::temp_dir().join(format!(
+        "logcat_studio_ws_search_test_{}_{}",
+        std::process::id(),
+        next_temp_seq()
+    ));
+    let _ = std::fs::remove_dir_all(&unique);
+    let src_dir = unique.join("sources").join("com").join("demo");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::write(
+        src_dir.join("ApiClient.java"),
+        "package com.demo;\nclass ApiClient {\n  String url = \"https://api.example.com/v1\";\n  String TAG = \"ApiTag\";\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        src_dir.join("Helper.kt"),
+        "package com.demo\nclass Helper { val tag = \"apitag\" }\n",
+    )
+    .unwrap();
+    // 非源码文件应被跳过
+    std::fs::write(src_dir.join("notes.txt"), "apitag").unwrap();
+
+    let sources_root = unique.join("sources");
+    let insensitive = scan_workspace_sources(&sources_root, "ApiTag", false, 10);
+    assert_eq!(insensitive.scanned_files, 2);
+    assert_eq!(insensitive.hits.len(), 2);
+    assert!(!insensitive.truncated);
+    assert!(
+        insensitive
+            .hits
+            .iter()
+            .any(|h| h.class_name == "com.demo.ApiClient" && h.line_no == 4)
+    );
+
+    let sensitive = scan_workspace_sources(&sources_root, "ApiTag", true, 10);
+    assert_eq!(sensitive.hits.len(), 1);
+    assert_eq!(sensitive.hits[0].class_name, "com.demo.ApiClient");
+
+    let limited = scan_workspace_sources(&sources_root, "tag", false, 1);
+    assert_eq!(limited.hits.len(), 1);
+    assert!(limited.truncated);
+
+    let _ = std::fs::remove_dir_all(&unique);
+}

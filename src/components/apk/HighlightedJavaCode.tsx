@@ -72,6 +72,24 @@ type DisplayRow =
   | { kind: "code"; lineIdx: number }
   | { kind: "imports-fold"; startIdx: number; endIdx: number; count: number };
 
+const IMPORT_STMT_RE = /^(\s*import\s+)([a-zA-Z_][\w$]*(?:\.[a-zA-Z_][\w$]*)+)(\s*;.*)$/;
+const IDENT_SPLIT_RE = /(\b[A-Z_][A-Za-z0-9_$]*\b)/g;
+
+/** 从源码顶部 `import` 语句构建 `简单类名 -> 全限定类名` 映射（忽略通配与 static 导入）。 */
+export function buildImportClassMap(lines: CodeLineEntry[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (let i = 0; i < Math.min(lines.length, 400); i += 1) {
+    const m = IMPORT_STMT_RE.exec(lines[i].raw);
+    if (!m) continue;
+    const fqcn = m[2];
+    const simple = fqcn.slice(fqcn.lastIndexOf(".") + 1);
+    if (simple && !map.has(simple)) {
+      map.set(simple, fqcn);
+    }
+  }
+  return map;
+}
+
 export interface HighlightedJavaCodeProps {
   lines: CodeLineEntry[];
   findQuery: string;
@@ -82,10 +100,11 @@ export interface HighlightedJavaCodeProps {
   collapsedFoldLabel?: (count: number) => string;
   onToggleImports?: () => void;
   onLineNumberClick?: (lineIdx: number) => void;
+  onJumpToClass?: (className: string) => void;
   containerRef: React.RefObject<HTMLPreElement | null>;
 }
 
-/** 单行带轻量语法高亮的 Java 代码视图（支持虚拟滚动、软换行、import 折叠与行号点击高亮）。 */
+/** 单行带轻量语法高亮的 Java 代码视图（支持虚拟滚动、软换行、import 折叠、行号点击高亮与 import/类名跳转）。 */
 export const HighlightedJavaCode: React.FC<HighlightedJavaCodeProps> = React.memo(
   ({
     lines,
@@ -97,9 +116,14 @@ export const HighlightedJavaCode: React.FC<HighlightedJavaCodeProps> = React.mem
     collapsedFoldLabel,
     onToggleImports,
     onLineNumberClick,
+    onJumpToClass,
     containerRef,
   }) => {
     const q = findQuery.trim().toLowerCase();
+    const importClassMap = useMemo(
+      () => (onJumpToClass ? buildImportClassMap(lines) : new Map<string, string>()),
+      [lines, onJumpToClass]
+    );
 
     // 当存在搜索命中位于 import 区块内时自动保持展开，避免隐藏搜索命中行
     const importBlock = useMemo(() => findImportBlockRange(lines), [lines]);
@@ -231,16 +255,66 @@ export const HighlightedJavaCode: React.FC<HighlightedJavaCodeProps> = React.mem
                 <span className="apk-line-no">{idx + 1}</span>
               )}
               <span className="apk-line-text">
-                {tokens.length === 0
-                  ? " "
-                  : tokens.map((tok, ti) => (
+                {(() => {
+                  const rawLine = lines[idx]?.raw ?? "";
+                  const importMatch = onJumpToClass ? IMPORT_STMT_RE.exec(rawLine) : null;
+                  if (importMatch && onJumpToClass) {
+                    const [, prefix, fqcn, suffix] = importMatch;
+                    return (
+                      <>
+                        <span className="java-kw">{prefix}</span>
+                        <button
+                          type="button"
+                          className="apk-import-link mono"
+                          title={fqcn}
+                          onClick={() => onJumpToClass(fqcn)}
+                        >
+                          {fqcn}
+                        </button>
+                        <span>{suffix}</span>
+                      </>
+                    );
+                  }
+                  if (tokens.length === 0) return " ";
+                  return tokens.map((tok, ti) => {
+                    if (tok.kind === "plain" && onJumpToClass && importClassMap.size > 0) {
+                      const parts = tok.text.split(IDENT_SPLIT_RE);
+                      if (parts.length > 1) {
+                        return (
+                          <React.Fragment key={ti}>
+                            {parts.map((part, pi) => {
+                              const target = importClassMap.get(part);
+                              if (!target) return part;
+                              return (
+                                <span
+                                  key={pi}
+                                  className="apk-class-ref"
+                                  title={`${target} (Cmd/Ctrl+Click)`}
+                                  onClick={(ev) => {
+                                    if (ev.metaKey || ev.ctrlKey) {
+                                      ev.preventDefault();
+                                      onJumpToClass(target);
+                                    }
+                                  }}
+                                >
+                                  {part}
+                                </span>
+                              );
+                            })}
+                          </React.Fragment>
+                        );
+                      }
+                    }
+                    return (
                       <span
                         key={ti}
                         className={tok.kind === "plain" ? undefined : `java-${tok.kind}`}
                       >
                         {tok.text}
                       </span>
-                    ))}
+                    );
+                  });
+                })()}
               </span>
             </div>
           );

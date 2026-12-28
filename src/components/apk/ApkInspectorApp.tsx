@@ -49,6 +49,7 @@ import {
   apkPullFromDevice,
   apkSaveApk,
   apkSearchClasses,
+  apkSearchWorkspace,
   apkStartFullExport,
   apkStartWorkspaceDecompile,
   closeApkInspectorWindow,
@@ -79,6 +80,7 @@ import type {
   ApkMappingStatus,
   ApkSessionSummary,
   ApkWorkspaceDecompileStatus,
+  ApkWorkspaceSearchResult,
   JadxStatus,
   SymbolDiagnostic,
 } from "../../types";
@@ -242,6 +244,14 @@ export const ApkInspectorApp: React.FC = () => {
   const [openTabs, setOpenTabs] = useState<string[]>([]);
   const [classHistory, setClassHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
+  const [sidebarSearchMode, setSidebarSearchMode] = useState<"classes" | "workspace">("classes");
+  const [wsQuery, setWsQuery] = useState("");
+  const [wsCaseSensitive, setWsCaseSensitive] = useState(false);
+  const [wsSearching, setWsSearching] = useState(false);
+  const [wsSearchError, setWsSearchError] = useState<string | null>(null);
+  const [wsSearchResult, setWsSearchResult] = useState<ApkWorkspaceSearchResult | null>(null);
+  const wsSearchSeqRef = useRef(0);
+  const pendingJumpLineRef = useRef<{ className: string; lineNo: number } | null>(null);
 
   const codePreRef = useRef<HTMLPreElement | null>(null);
   const classSearchInputRef = useRef<HTMLInputElement | null>(null);
@@ -1056,7 +1066,14 @@ export const ApkInspectorApp: React.FC = () => {
       historyIndexRef.current = -1;
       tabViewStateRef.current.clear();
       pendingScrollRestoreRef.current = null;
+      pendingJumpLineRef.current = null;
       prevCodeSearchRef.current = "";
+      wsSearchSeqRef.current += 1;
+      setSidebarSearchMode("classes");
+      setWsQuery("");
+      setWsSearchResult(null);
+      setWsSearchError(null);
+      setWsSearching(false);
       setHighlightLine(-1);
       setShowGoToLine(false);
       setGoToLineInput("");
@@ -1471,8 +1488,18 @@ export const ApkInspectorApp: React.FC = () => {
     [activeCodeLines.length, wordWrap]
   );
 
-  // 切回已打开的 Tab 且代码渲染就绪后恢复上次滚动位置
+  // 切回已打开的 Tab 或从全文检索跳转且代码渲染就绪后，定位至目标行或恢复上次滚动位置
   useEffect(() => {
+    const jump = pendingJumpLineRef.current;
+    if (jump && jump.className === selectedClass && activeCodeLines.length > 0) {
+      if (codeTab === "decompiled" && !decompileResult) return;
+      pendingJumpLineRef.current = null;
+      pendingScrollRestoreRef.current = null;
+      const clamped = Math.max(0, Math.min(activeCodeLines.length - 1, jump.lineNo));
+      setHighlightLine(clamped);
+      window.requestAnimationFrame(() => scrollToCodeLine(clamped));
+      return;
+    }
     const pending = pendingScrollRestoreRef.current;
     if (!pending || pending.className !== selectedClass || activeCodeLines.length === 0) return;
     if (codeTab === "decompiled" && !decompileResult) return;
@@ -1481,7 +1508,43 @@ export const ApkInspectorApp: React.FC = () => {
       const host = codePreRef.current?.parentElement;
       if (host) host.scrollTop = pending.scrollTop;
     });
-  }, [activeCodeLines.length, codeTab, decompileResult, selectedClass]);
+  }, [activeCodeLines.length, codeTab, decompileResult, scrollToCodeLine, selectedClass]);
+
+  const workspaceReadyForSession =
+    Boolean(session) &&
+    workspaceStatus?.sessionId === session?.sessionId &&
+    workspaceStatus?.status === "ready";
+
+  const handleRunWorkspaceSearch = useCallback(async () => {
+    if (!session || !workspaceReadyForSession) return;
+    const q = wsQuery.trim();
+    if (!q) {
+      setWsSearchResult(null);
+      setWsSearchError(null);
+      return;
+    }
+    const seq = ++wsSearchSeqRef.current;
+    setWsSearching(true);
+    setWsSearchError(null);
+    try {
+      const res = await apkSearchWorkspace({
+        sessionId: session.sessionId,
+        query: q,
+        caseSensitive: wsCaseSensitive,
+        limit: 120,
+      });
+      if (!mountedRef.current || seq !== wsSearchSeqRef.current) return;
+      setWsSearchResult(res);
+    } catch (e) {
+      if (!mountedRef.current || seq !== wsSearchSeqRef.current) return;
+      setWsSearchResult(null);
+      setWsSearchError(formatBackendError(e, t));
+    } finally {
+      if (mountedRef.current && seq === wsSearchSeqRef.current) {
+        setWsSearching(false);
+      }
+    }
+  }, [session, t, workspaceReadyForSession, wsCaseSensitive, wsQuery]);
 
   const handleConfirmGoToLine = useCallback(() => {
     const num = Number.parseInt(goToLineInput.trim(), 10);
@@ -2045,6 +2108,34 @@ export const ApkInspectorApp: React.FC = () => {
           <>
             <aside className="tw-sidebar apk-sidebar" style={{ width: sidebarWidth }}>
               <div className="apk-sidebar-controls">
+                <div className="apk-sidebar-mode-row" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={sidebarSearchMode === "classes"}
+                    className={`apk-sidebar-mode-btn ${sidebarSearchMode === "classes" ? "active" : ""}`}
+                    onClick={() => setSidebarSearchMode("classes")}
+                  >
+                    {t.apkSidebarModeClasses}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={sidebarSearchMode === "workspace"}
+                    disabled={!workspaceReadyForSession}
+                    title={
+                      workspaceReadyForSession
+                        ? t.apkSidebarModeWorkspace
+                        : t.apkWsSearchNeedReadyTip
+                    }
+                    className={`apk-sidebar-mode-btn ${sidebarSearchMode === "workspace" ? "active" : ""}`}
+                    onClick={() => setSidebarSearchMode("workspace")}
+                  >
+                    {t.apkSidebarModeWorkspace}
+                  </button>
+                </div>
+                {sidebarSearchMode === "classes" ? (
+                  <>
                 <div className="tw-search-wrap">
                   <Search size={12} strokeWidth={1.5} className="tw-search-icon" aria-hidden="true" />
                   <input
@@ -2136,8 +2227,115 @@ export const ApkInspectorApp: React.FC = () => {
                     ))}
                   </select>
                 )}
+                  </>
+                ) : (
+                  <>
+                    <div className="tw-search-wrap">
+                      <Search size={12} strokeWidth={1.5} className="tw-search-icon" aria-hidden="true" />
+                      <input
+                        type="text"
+                        className="ij-input tw-search-input mono"
+                        style={{ height: 25, fontSize: 11.5 }}
+                        placeholder={t.apkWsSearchPlaceholder}
+                        aria-label={t.apkWsSearchPlaceholder}
+                        value={wsQuery}
+                        onChange={(e) => setWsQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void handleRunWorkspaceSearch();
+                          }
+                        }}
+                      />
+                      {wsQuery && (
+                        <button
+                          type="button"
+                          className="tw-search-clear"
+                          aria-label={t.close}
+                          onClick={() => {
+                            setWsQuery("");
+                            setWsSearchResult(null);
+                            setWsSearchError(null);
+                          }}
+                        >
+                          <X size={11} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="apk-filter-row">
+                      <label className="apk-checkbox-label">
+                        <input
+                          type="checkbox"
+                          checked={wsCaseSensitive}
+                          onChange={(e) => setWsCaseSensitive(e.target.checked)}
+                        />
+                        <span>{t.apkWsSearchCaseLabel}</span>
+                      </label>
+                      <button
+                        type="button"
+                        className="ij-btn"
+                        style={{ height: 22, fontSize: 11, padding: "0 8px" }}
+                        disabled={wsSearching || !wsQuery.trim() || !workspaceReadyForSession}
+                        onClick={() => void handleRunWorkspaceSearch()}
+                      >
+                        {wsSearching ? (
+                          <Loader2 size={11} className="spin-icon" aria-hidden="true" />
+                        ) : (
+                          <span>{t.apkWsSearchBtn}</span>
+                        )}
+                      </button>
+                    </div>
+                    {wsSearchResult && (
+                      <div className="apk-match-count">
+                        {t.apkWsSearchSummary(
+                          wsSearchResult.hits.length,
+                          wsSearchResult.scannedFiles,
+                          wsSearchResult.truncated
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
 
+              {sidebarSearchMode === "workspace" ? (
+                <div className="apk-class-list" role="list">
+                  {wsSearchError && (
+                    <div className="apk-ws-empty mono">{wsSearchError}</div>
+                  )}
+                  {!wsSearchError && !wsSearching && wsSearchResult && wsSearchResult.hits.length === 0 && (
+                    <div className="apk-ws-empty">{t.apkWsSearchNoHits}</div>
+                  )}
+                  {!wsSearchError && !wsSearchResult && !wsSearching && (
+                    <div className="apk-ws-empty">{t.apkWsSearchIdleHint}</div>
+                  )}
+                  {wsSearchResult?.hits.map((hit, idx) => (
+                    <button
+                      key={`${hit.relPath}:${hit.lineNo}:${idx}`}
+                      type="button"
+                      className="apk-class-item apk-ws-hit-item"
+                      title={`${hit.className}:${hit.lineNo}`}
+                      onClick={() => {
+                        setCodeTab("decompiled");
+                        pendingJumpLineRef.current = {
+                          className: hit.className,
+                          lineNo: Math.max(0, hit.lineNo - 1),
+                        };
+                        void openClass(session.sessionId, hit.className);
+                      }}
+                    >
+                      <div className="apk-class-item-top">
+                        <span className="apk-class-simple mono">
+                          {hit.className.split(".").pop() || hit.className}
+                        </span>
+                        <span className="apk-class-meta mono">:{hit.lineNo}</span>
+                      </div>
+                      <div className="apk-ws-hit-preview mono">{hit.preview}</div>
+                    </button>
+                  ))}
+                </div>
+              ) : (
               <div
                 ref={classListRef}
                 className="apk-class-list"
@@ -2216,6 +2414,7 @@ export const ApkInspectorApp: React.FC = () => {
                   </div>
                 )}
               </div>
+              )}
             </aside>
             <div
               className={`apk-sidebar-resizer ${isResizingSidebar ? "dragging" : ""}`}
@@ -2872,6 +3071,7 @@ export const ApkInspectorApp: React.FC = () => {
                   onLineNumberClick={(idx) =>
                     setHighlightLine((prev) => (prev === idx ? -1 : idx))
                   }
+                  onJumpToClass={(fqcn) => void handleJumpToType(fqcn)}
                   containerRef={codePreRef}
                 />
               ) : (
