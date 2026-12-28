@@ -22,6 +22,7 @@ import {
   Play,
   Radio,
   RotateCcw,
+  RotateCw,
   Route,
   Rows2,
   Search,
@@ -33,9 +34,11 @@ import {
 } from "lucide-react";
 import {
   closeNetworkProxyWindow,
+  getForegroundPackage,
   onProxyBreakpointHit,
   onProxyFlowUpdated,
   onProxyOpenTarget,
+  processDebugAction,
   proxyCheckDeviceCa,
   proxyClearFlows,
   proxyExportFlowBody,
@@ -134,6 +137,21 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+/** 禁止由「重启前台应用」误重启的系统组件或桌面启动器包名集合。 */
+const NON_RESTARTABLE_PACKAGES = new Set([
+  "android",
+  "com.android.systemui",
+  "com.android.settings",
+  "com.google.android.apps.nexuslauncher",
+  "com.android.launcher",
+  "com.android.launcher3",
+  "com.miui.home",
+  "com.sec.android.app.launcher",
+  "com.huawei.android.launcher",
+  "com.oppo.launcher",
+  "com.bbk.launcher2",
+]);
+
 /** 独立「网络抓包」窗口主组件。 */
 export const NetworkProxyApp: React.FC = () => {
   const { t, toast, showToast, copyErrorText } = useToolWindowEnv({
@@ -142,7 +160,7 @@ export const NetworkProxyApp: React.FC = () => {
   });
   const tRef = useRef(t);
   tRef.current = t;
-  const { onlineDevices, selectedSerial, setSelectedSerial, selectLaunchedSerial } =
+  const { onlineDevices, devicesLoaded, selectedSerial, setSelectedSerial, selectLaunchedSerial } =
     useToolWindowDevices({ allowEmptySelection: true });
 
   const initialPrefs = useMemo(() => loadSavedProxyPrefs(), []);
@@ -154,6 +172,7 @@ export const NetworkProxyApp: React.FC = () => {
 
   const [status, setStatus] = useState<ProxyStatusSnapshot | null>(null);
   const [busyToggle, setBusyToggle] = useState(false);
+  const [busyRestartApp, setBusyRestartApp] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [deviceCa, setDeviceCa] = useState<ProxyDeviceCaStatus | null>(null);
@@ -815,6 +834,44 @@ export const NetworkProxyApp: React.FC = () => {
     upstreamHostDraft,
   ]);
 
+  const handleRestartForegroundApp = useCallback(async () => {
+    if (busyRestartApp) return;
+    const targetSerial = status?.attachedSerial || selectedSerial;
+    if (!targetSerial) return;
+    setBusyRestartApp(true);
+    setErrorMsg(null);
+    try {
+      let rawPkg = "";
+      try {
+        rawPkg = await getForegroundPackage(targetSerial);
+      } catch {
+        rawPkg = "";
+      }
+      const normalizePkg = (raw: string) => raw.trim().split(":")[0]?.trim() ?? "";
+      let targetPkg = normalizePkg(rawPkg);
+      if (!targetPkg || NON_RESTARTABLE_PACKAGES.has(targetPkg)) {
+        const fallbackPkg = normalizePkg(launchedPackage);
+        targetPkg = fallbackPkg && !NON_RESTARTABLE_PACKAGES.has(fallbackPkg) ? fallbackPkg : "";
+      }
+      if (!targetPkg) {
+        if (mountedRef.current) showToast(tRef.current.proxyRestartNoAppErr);
+        return;
+      }
+      await processDebugAction({
+        serial: targetSerial,
+        action: "restart",
+        packageName: targetPkg,
+      });
+      if (mountedRef.current) {
+        showToast(tRef.current.proxyRestartedAppToast(targetPkg));
+      }
+    } catch (e) {
+      if (mountedRef.current) setErrorMsg(formatBackendError(e, tRef.current));
+    } finally {
+      if (mountedRef.current) setBusyRestartApp(false);
+    }
+  }, [busyRestartApp, launchedPackage, selectedSerial, showToast, status?.attachedSerial]);
+
   const applyDebugConfig = useCallback(
     async (next: ProxyDebugConfig) => {
       if (throttleDebounceRef.current !== null) {
@@ -1207,7 +1264,7 @@ export const NetworkProxyApp: React.FC = () => {
           <button
             type="button"
             className={`ij-btn ${isRunning ? "proxy-stop-btn" : "primary"}`}
-            disabled={busyToggle}
+            disabled={busyToggle || (!isRunning && !devicesLoaded)}
             onClick={() => void handleToggleCapture()}
           >
             {busyToggle ? (
@@ -1219,6 +1276,24 @@ export const NetworkProxyApp: React.FC = () => {
             )}
             <span>{isRunning ? t.proxyStopBtn : t.proxyStartBtn}</span>
           </button>
+
+          {isRunning && Boolean(status?.attachedSerial) && (
+            <button
+              type="button"
+              className="ij-btn"
+              disabled={busyRestartApp || busyToggle}
+              title={t.proxyRestartAppTip}
+              onClick={() => void handleRestartForegroundApp()}
+            >
+              <RotateCw
+                size={12}
+                strokeWidth={1.5}
+                className={busyRestartApp ? "spin-icon" : undefined}
+                aria-hidden="true"
+              />
+              <span>{t.proxyRestartAppBtn}</span>
+            </button>
+          )}
 
           {pendingBreakpoints.length > 0 && (
             <button
@@ -1733,16 +1808,34 @@ export const NetworkProxyApp: React.FC = () => {
                       </div>
                       <div className="proxy-empty-compat">{t.proxyEmptyCompatSummary}</div>
                       <div className="proxy-empty-actions">
-                        {!isRunning && (
+                        {!isRunning ? (
                           <button
                             type="button"
                             className="ij-btn primary"
-                            disabled={busyToggle}
+                            disabled={busyToggle || !devicesLoaded}
                             onClick={() => void handleToggleCapture()}
                           >
                             <Play size={11} fill="currentColor" aria-hidden="true" />
                             <span>{t.proxyStartBtn}</span>
                           </button>
+                        ) : (
+                          Boolean(status?.attachedSerial) && (
+                            <button
+                              type="button"
+                              className="ij-btn primary"
+                              disabled={busyRestartApp || busyToggle}
+                              title={t.proxyRestartAppTip}
+                              onClick={() => void handleRestartForegroundApp()}
+                            >
+                              <RotateCw
+                                size={12}
+                                strokeWidth={1.5}
+                                className={busyRestartApp ? "spin-icon" : undefined}
+                                aria-hidden="true"
+                              />
+                              <span>{t.proxyRestartAppBtn}</span>
+                            </button>
+                          )
                         )}
                         <button
                           type="button"

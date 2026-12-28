@@ -21,6 +21,21 @@ fn is_valid_ca_hash(hash: &str) -> bool {
     hash.len() == 8 && hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// 构造写入设备全局 `http_proxy` 的 shell 命令。
+///
+/// 先清除可能残留的 `global_proxy_pac_url` / `global_http_proxy_exclusion_list`
+/// （AOSP `ProxyTracker.loadGlobalProxy()` 中遗留 PAC 会覆盖 `http_proxy`）；
+/// 若当前 `http_proxy` 已等于 `target_addr`（如异常退出残留），先置 `:0` 触发一次值变更，
+/// 确保 `SettingsProvider` 发出新的 `PROXY_CHANGE` 广播；末尾命令保留 `settings put` 的退出码。
+fn build_enable_http_proxy_shell_cmd(target_addr: &str) -> String {
+    format!(
+        "settings delete global global_proxy_pac_url >/dev/null 2>&1; \
+settings delete global global_http_proxy_exclusion_list >/dev/null 2>&1; \
+if [ \"$(settings get global http_proxy 2>/dev/null)\" = \"{target_addr}\" ]; then settings put global http_proxy :0 >/dev/null 2>&1; fi; \
+settings put global http_proxy {target_addr}"
+    )
+}
+
 /// 在目标设备上启用 HTTP 代理（USB 模式优先配置 `adb reverse tcp:<port> tcp:<port>` + `127.0.0.1:<port>`）。
 pub async fn enable_device_proxy(
     adb_path: &Path,
@@ -60,7 +75,7 @@ pub async fn enable_device_proxy(
         }
     };
 
-    let put_cmd = format!("settings put global http_proxy {target_addr}");
+    let put_cmd = build_enable_http_proxy_shell_cmd(&target_addr);
     if let Err(e) = run_adb_capture_timeout(
         adb_path,
         &["-s", serial, "shell", &put_cmd],
@@ -820,5 +835,15 @@ mod tests {
             classify_app_trust_status(None, false, Some(34)).0,
             "unknown"
         );
+    }
+
+    #[test]
+    fn builds_enable_http_proxy_shell_cmd() {
+        let cmd = build_enable_http_proxy_shell_cmd("127.0.0.1:8888");
+        assert!(cmd.contains("settings delete global global_proxy_pac_url"));
+        assert!(cmd.contains("settings delete global global_http_proxy_exclusion_list"));
+        assert!(cmd.contains(r#"= "127.0.0.1:8888""#));
+        assert!(cmd.contains("settings put global http_proxy :0"));
+        assert!(cmd.ends_with("settings put global http_proxy 127.0.0.1:8888"));
     }
 }

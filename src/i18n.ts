@@ -1610,7 +1610,13 @@ export const I18N = {
     proxyStatusFilterLabel: "Status filter",
     proxyWaitingTrafficTitle: "Listening for Device Traffic…",
     proxyWaitingTrafficHint:
-      "Trigger any network request on your Android device to see live HTTP/HTTPS/WebSocket traffic here.",
+      "Trigger any network request on your Android device to see live HTTP/HTTPS/WebSocket traffic here. Already-open apps may keep reusing existing HTTP/2 connections — click \"Restart App\" to force an immediate switch to the proxy.",
+    proxyRestartAppBtn: "Restart App",
+    proxyRestartAppTip:
+      "Restart the current foreground app to drop existing keep-alive connections and route traffic through the proxy immediately",
+    proxyRestartedAppToast: (pkg: string) =>
+      `Restarted ${pkg} — new requests will route through proxy`,
+    proxyRestartNoAppErr: "No foreground app detected to restart",
     proxyLanAddressLabel: "LAN Proxy",
     proxyResetFiltersBtn: "Reset",
     proxyAutoScrollTip: "Auto-scroll to latest request",
@@ -3335,7 +3341,12 @@ export const I18N = {
     proxyStatusFilterLabel: "状态筛选",
     proxyWaitingTrafficTitle: "正在等待设备发出网络请求…",
     proxyWaitingTrafficHint:
-      "在 Android 设备上触发任意网络请求，流量将实时显示在此处。",
+      "在 Android 设备上触发任意网络请求，流量将实时显示在此处。已打开的应用可能继续复用旧的 HTTP/2 长连接，点击「重启前台应用」可立即切入代理。",
+    proxyRestartAppBtn: "重启前台应用",
+    proxyRestartAppTip:
+      "重启当前前台应用以断开旧长连接，使新请求立即走抓包代理",
+    proxyRestartedAppToast: (pkg: string) => `已重启 ${pkg}，新请求将立即走代理`,
+    proxyRestartNoAppErr: "未检测到可重启的前台应用",
     proxyLanAddressLabel: "局域网代理地址",
     proxyResetFiltersBtn: "重置筛选",
     proxyAutoScrollTip: "自动滚动到最新请求",
