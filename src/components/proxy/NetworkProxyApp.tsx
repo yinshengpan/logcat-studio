@@ -8,6 +8,7 @@
  * - 实时详情/WebSocket 检查器、HAR 1.2 导出与一键跳转主窗口 Logcat（±2s 时间窗）。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -17,6 +18,7 @@ import {
   Columns2,
   Copy,
   Download,
+  Filter,
   Loader2,
   OctagonPause,
   Play,
@@ -101,6 +103,7 @@ import {
   DEFAULT_VERTICAL_SPLIT_RATIO,
   loadSavedDebugConfig,
   loadSavedProxyPrefs,
+  parseHostPatterns,
   saveDebugConfig,
   saveProxyPrefs,
   THROTTLE_PRESETS,
@@ -194,6 +197,21 @@ export const NetworkProxyApp: React.FC = () => {
   const [statusGroup, setStatusGroup] = useState<string>("all");
   const [methodFilter, setMethodFilter] = useState<string>("ALL");
   const [onlyJson, setOnlyJson] = useState(false);
+  const [includeHosts, setIncludeHosts] = useState<string[]>(
+    () => initialPrefs.includeHosts ?? []
+  );
+  const [excludeHosts, setExcludeHosts] = useState<string[]>(
+    () => initialPrefs.excludeHosts ?? []
+  );
+  const [showHostFilterPopover, setShowHostFilterPopover] = useState(false);
+  const [includeHostsDraft, setIncludeHostsDraft] = useState("");
+  const [excludeHostsDraft, setExcludeHostsDraft] = useState("");
+  const [hostPopoverPos, setHostPopoverPos] = useState<{ left: number; top: number }>({
+    left: 12,
+    top: 100,
+  });
+  const hostFilterBtnRef = useRef<HTMLButtonElement | null>(null);
+  const hostFilterPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const [flows, setFlows] = useState<ProxyFlowSummary[]>([]);
   const [totalCount, setTotalCount] = useState(0);
@@ -265,6 +283,10 @@ export const NetworkProxyApp: React.FC = () => {
   splitLayoutRef.current = splitLayout;
   const sectionPrefsRef = useRef(sectionPrefs);
   sectionPrefsRef.current = sectionPrefs;
+  const includeHostsRef = useRef(includeHosts);
+  includeHostsRef.current = includeHosts;
+  const excludeHostsRef = useRef(excludeHosts);
+  excludeHostsRef.current = excludeHosts;
 
   const persistPrefs = useCallback(
     (overrides?: Partial<SavedProxyPrefs>) => {
@@ -279,6 +301,8 @@ export const NetworkProxyApp: React.FC = () => {
         upstream: upstreamRef.current,
         splitLayout: splitLayoutRef.current,
         splitRatio: splitRatioRef.current,
+        includeHosts: includeHostsRef.current,
+        excludeHosts: excludeHostsRef.current,
         ...sectionPrefsRef.current,
         ...overrides,
       });
@@ -351,24 +375,128 @@ export const NetworkProxyApp: React.FC = () => {
       method: methodFilter === "ALL" ? null : methodFilter,
       statusGroup: statusGroup === "all" ? null : statusGroup,
       onlyJson,
+      includeHosts,
+      excludeHosts,
     }),
-    [methodFilter, onlyJson, queryText, statusGroup]
+    [excludeHosts, includeHosts, methodFilter, onlyJson, queryText, statusGroup]
   );
   const filterRef = useRef<ProxyFlowFilter>(filter);
   filterRef.current = filter;
+
+  const hostFilterCount = includeHosts.length + excludeHosts.length;
 
   const hasActiveFilters =
     queryText.trim().length > 0 ||
     statusGroup !== "all" ||
     methodFilter !== "ALL" ||
-    onlyJson;
+    onlyJson ||
+    hostFilterCount > 0;
+
+  const updateHostFilters = useCallback(
+    (nextInclude: string[], nextExclude: string[]) => {
+      includeHostsRef.current = nextInclude;
+      excludeHostsRef.current = nextExclude;
+      setIncludeHosts(nextInclude);
+      setExcludeHosts(nextExclude);
+      persistPrefs({ includeHosts: nextInclude, excludeHosts: nextExclude });
+    },
+    [persistPrefs]
+  );
+
+  const handleToggleHostFilterPopover = useCallback(() => {
+    setShowHostFilterPopover((prev) => {
+      if (prev) return false;
+      setIncludeHostsDraft(includeHostsRef.current.join("\n"));
+      setExcludeHostsDraft(excludeHostsRef.current.join("\n"));
+      const rect = hostFilterBtnRef.current?.getBoundingClientRect();
+      if (rect) {
+        const width = 300;
+        const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+        const top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 260));
+        setHostPopoverPos({ left, top });
+      }
+      return true;
+    });
+  }, []);
+
+  const handleApplyHostFilterPopover = useCallback(() => {
+    updateHostFilters(
+      parseHostPatterns(includeHostsDraft),
+      parseHostPatterns(excludeHostsDraft)
+    );
+    setShowHostFilterPopover(false);
+  }, [excludeHostsDraft, includeHostsDraft, updateHostFilters]);
+
+  const handleClearHostFilterPopover = useCallback(() => {
+    setIncludeHostsDraft("");
+    setExcludeHostsDraft("");
+    updateHostFilters([], []);
+    setShowHostFilterPopover(false);
+  }, [updateHostFilters]);
+
+  const handleIncludeHost = useCallback(
+    (host: string) => {
+      const clean = host.trim().toLowerCase();
+      if (!clean) return;
+      const nextInc = includeHostsRef.current.includes(clean)
+        ? includeHostsRef.current
+        : [...includeHostsRef.current, clean];
+      const nextExc = excludeHostsRef.current.filter((p) => p !== clean);
+      updateHostFilters(nextInc, nextExc);
+      showToast(tRef.current.proxyHostIncludedToast(clean));
+    },
+    [showToast, updateHostFilters]
+  );
+
+  const handleExcludeHost = useCallback(
+    (host: string) => {
+      const clean = host.trim().toLowerCase();
+      if (!clean) return;
+      const nextExc = excludeHostsRef.current.includes(clean)
+        ? excludeHostsRef.current
+        : [...excludeHostsRef.current, clean];
+      const nextInc = includeHostsRef.current.filter((p) => p !== clean);
+      updateHostFilters(nextInc, nextExc);
+      showToast(tRef.current.proxyHostExcludedToast(clean));
+    },
+    [showToast, updateHostFilters]
+  );
+
+  useEffect(() => {
+    if (!showHostFilterPopover) return;
+    const onMouseDown = (ev: MouseEvent) => {
+      const target = ev.target as Node;
+      if (
+        hostFilterPopoverRef.current?.contains(target) ||
+        hostFilterBtnRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setShowHostFilterPopover(false);
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        setShowHostFilterPopover(false);
+        hostFilterBtnRef.current?.focus({ preventScroll: true });
+      }
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showHostFilterPopover]);
 
   const handleResetFilters = useCallback(() => {
     setQueryText("");
     setStatusGroup("all");
     setMethodFilter("ALL");
     setOnlyJson(false);
-  }, []);
+    updateHostFilters([], []);
+  }, [updateHostFilters]);
 
   // 持久化端口、监听模式、上游代理与分栏方向偏好（分栏比例在松手/重置时单独写入）
   useEffect(() => {
@@ -1669,6 +1797,25 @@ export const NetworkProxyApp: React.FC = () => {
             <span>{t.proxyJsonOnly}</span>
           </label>
 
+          <button
+            ref={hostFilterBtnRef}
+            type="button"
+            className={`ij-btn proxy-host-filter-btn ${hostFilterCount > 0 ? "is-active" : ""}`}
+            aria-expanded={showHostFilterPopover}
+            aria-haspopup="dialog"
+            onClick={handleToggleHostFilterPopover}
+          >
+            <Filter size={11} strokeWidth={1.5} aria-hidden="true" />
+            <span>{t.proxyHostFilterBtn}</span>
+            {hostFilterCount > 0 && (
+              <span className="proxy-host-filter-count mono">
+                {includeHosts.length > 0 ? `+${includeHosts.length}` : ""}
+                {includeHosts.length > 0 && excludeHosts.length > 0 ? "/" : ""}
+                {excludeHosts.length > 0 ? `-${excludeHosts.length}` : ""}
+              </span>
+            )}
+          </button>
+
           {hasActiveFilters && (
             <button
               type="button"
@@ -2091,6 +2238,58 @@ export const NetworkProxyApp: React.FC = () => {
         </div>
       </main>
 
+      {showHostFilterPopover &&
+        createPortal(
+          <div
+            ref={hostFilterPopoverRef}
+            role="dialog"
+            aria-label={t.proxyHostFilterTitle}
+            className="proxy-host-popover"
+            style={{ left: hostPopoverPos.left, top: hostPopoverPos.top }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="proxy-host-popover-title">{t.proxyHostFilterTitle}</div>
+            <label className="proxy-field-label">
+              <span>{t.proxyHostIncludeLabel}</span>
+              <textarea
+                className="ij-input mono proxy-host-textarea"
+                rows={3}
+                placeholder="*.example.com"
+                value={includeHostsDraft}
+                onChange={(e) => setIncludeHostsDraft(e.target.value)}
+              />
+            </label>
+            <label className="proxy-field-label">
+              <span>{t.proxyHostExcludeLabel}</span>
+              <textarea
+                className="ij-input mono proxy-host-textarea"
+                rows={3}
+                placeholder="*.google.com"
+                value={excludeHostsDraft}
+                onChange={(e) => setExcludeHostsDraft(e.target.value)}
+              />
+            </label>
+            <div className="proxy-muted proxy-host-hint">{t.proxyHostFilterHint}</div>
+            <div className="proxy-host-popover-actions">
+              <button
+                type="button"
+                className="ij-btn"
+                onClick={handleClearHostFilterPopover}
+              >
+                {t.proxyHostFilterClearBtn}
+              </button>
+              <button
+                type="button"
+                className="ij-btn primary"
+                onClick={handleApplyHostFilterPopover}
+              >
+                {t.proxyHostFilterApplyBtn}
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
+
       {ctxMenu && (
         <ProxyFlowContextMenu
           row={ctxMenu.row}
@@ -2098,7 +2297,8 @@ export const NetworkProxyApp: React.FC = () => {
           y={ctxMenu.y}
           attachedSerial={status?.attachedSerial || selectedSerial}
           onCopyUrl={(row) => handleCopy(row.url)}
-          onFilterHost={(host) => setQueryText(host)}
+          onFilterHost={handleIncludeHost}
+          onExcludeHost={handleExcludeHost}
           onRepeat={(row) => {
             void resolveFlowDetail(row).then((loaded) => {
               if (loaded) void handleRepeatFlow(loaded);

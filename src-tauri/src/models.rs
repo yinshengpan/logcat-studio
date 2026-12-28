@@ -2015,8 +2015,14 @@ pub struct ProxyFlowFilter {
     pub status_group: Option<String>,
     /// 仅展示 JSON 请求/响应
     pub only_json: Option<bool>,
-    /// 指定主机名过滤
+    /// 指定主机名过滤（旧单串子串匹配，保留兼容）
     pub host: Option<String>,
+    /// 包含域名规则列表（非空时仅保留命中任意一条的域名；支持精确匹配与 `*.example.com` 通配）
+    #[serde(default)]
+    pub include_hosts: Vec<String>,
+    /// 排除域名规则列表（命中任意一条即排除；优先于 `include_hosts`）
+    #[serde(default)]
+    pub exclude_hosts: Vec<String>,
 }
 
 /// 抓包列表查询返回结果。

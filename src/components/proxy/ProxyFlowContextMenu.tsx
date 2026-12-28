@@ -6,6 +6,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  Ban,
   Copy,
   Filter,
   FlaskConical,
@@ -26,6 +27,7 @@ export interface ProxyFlowContextMenuProps {
   attachedSerial: string;
   onCopyUrl: (row: ProxyFlowSummary) => void;
   onFilterHost: (host: string) => void;
+  onExcludeHost?: (host: string) => void;
   onRepeat: (row: ProxyFlowSummary) => void;
   onEditReplay: (row: ProxyFlowSummary) => void;
   onMockLocal: (row: ProxyFlowSummary) => void;
@@ -47,6 +49,7 @@ export const ProxyFlowContextMenu: React.FC<ProxyFlowContextMenuProps> = ({
   attachedSerial,
   onCopyUrl,
   onFilterHost,
+  onExcludeHost,
   onRepeat,
   onEditReplay,
   onMockLocal,
@@ -189,6 +192,17 @@ export const ProxyFlowContextMenu: React.FC<ProxyFlowContextMenuProps> = ({
         <Filter size={12} strokeWidth={1.5} aria-hidden="true" />
         <span>{t.proxyCtxFilterHost}</span>
       </div>
+      {onExcludeHost && (
+        <div
+          role="menuitem"
+          tabIndex={-1}
+          className="popup-item proxy-ctx-item"
+          onClick={() => runAction(() => onExcludeHost(row.host))}
+        >
+          <Ban size={12} strokeWidth={1.5} aria-hidden="true" />
+          <span>{t.proxyCtxExcludeHost}</span>
+        </div>
+      )}
 
       {canHttpDebug && (
         <>

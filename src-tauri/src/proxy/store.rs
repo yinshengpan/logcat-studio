@@ -241,6 +241,18 @@ impl ProxyFlowStore {
             .as_deref()
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty());
+        let include_hosts: Vec<String> = filter
+            .include_hosts
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let exclude_hosts: Vec<String> = filter
+            .exclude_hosts
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
         let only_json = filter.only_json.unwrap_or(false);
 
         let items: Vec<ProxyFlowSummary> = self
@@ -255,6 +267,19 @@ impl ProxyFlowStore {
                 }
                 if let Some(ref h) = host
                     && !s.host.to_ascii_lowercase().contains(h)
+                {
+                    return None;
+                }
+                if !include_hosts.is_empty()
+                    && !include_hosts
+                        .iter()
+                        .any(|pat| super::server::host_matches_pattern(&s.host, pat))
+                {
+                    return None;
+                }
+                if exclude_hosts
+                    .iter()
+                    .any(|pat| super::server::host_matches_pattern(&s.host, pat))
                 {
                     return None;
                 }

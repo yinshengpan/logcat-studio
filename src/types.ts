@@ -1553,6 +1553,8 @@ export interface ProxyFlowFilter {
   statusGroup?: string | null;
   onlyJson?: boolean;
   host?: string | null;
+  includeHosts?: string[];
+  excludeHosts?: string[];
 }
 
 /** 抓包列表查询页 */

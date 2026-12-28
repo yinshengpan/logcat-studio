@@ -303,6 +303,7 @@ fn test_store_eviction_and_filters() {
         status_group: Some("4xx".to_string()),
         only_json: Some(false),
         host: None,
+        ..Default::default()
     });
     assert_eq!(p_post.items.len(), 1);
     assert_eq!(p_post.items[0].host, "auth.test");
@@ -313,6 +314,7 @@ fn test_store_eviction_and_filters() {
         status_group: Some("ws".to_string()),
         only_json: None,
         host: None,
+        ..Default::default()
     });
     assert_eq!(p_ws.items.len(), 1);
     assert_eq!(p_ws.items[0].scheme, "wss");
@@ -323,8 +325,52 @@ fn test_store_eviction_and_filters() {
         status_group: None,
         only_json: Some(true),
         host: Some("api.test".to_string()),
+        ..Default::default()
     });
     assert_eq!(p_json.items.len(), MAX_CAPTURE_FLOWS - 2);
+
+    // 包含/排除域名规则（支持通配符，排除优先于包含）
+    let mut host_store = ProxyFlowStore::new();
+    for h in [
+        "api.example.com",
+        "sub.api.example.com",
+        "telemetry.example.com",
+        "other.org",
+    ] {
+        host_store.insert_flow(make_dummy_flow(
+            "GET",
+            "https",
+            h,
+            "/v1",
+            Some(200),
+            "application/json",
+        ));
+    }
+    let inc = host_store.list_flows(&ProxyFlowFilter {
+        include_hosts: vec!["*.example.com".to_string()],
+        ..Default::default()
+    });
+    assert_eq!(inc.items.len(), 3);
+
+    let inc_and_exc = host_store.list_flows(&ProxyFlowFilter {
+        include_hosts: vec!["*.example.com".to_string()],
+        exclude_hosts: vec!["telemetry.example.com".to_string()],
+        ..Default::default()
+    });
+    assert_eq!(inc_and_exc.items.len(), 2);
+    assert!(
+        inc_and_exc
+            .items
+            .iter()
+            .all(|i| i.host != "telemetry.example.com")
+    );
+
+    let exc_only = host_store.list_flows(&ProxyFlowFilter {
+        exclude_hosts: vec!["*.example.com".to_string()],
+        ..Default::default()
+    });
+    assert_eq!(exc_only.items.len(), 1);
+    assert_eq!(exc_only.items[0].host, "other.org");
 }
 
 #[test]

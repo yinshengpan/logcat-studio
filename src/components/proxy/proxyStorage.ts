@@ -97,6 +97,29 @@ export interface SavedProxyPrefs {
   resHeadersOpen?: boolean;
   queryOpen?: boolean;
   bodyLineNumbers?: boolean;
+  includeHosts?: string[];
+  excludeHosts?: string[];
+}
+
+/** 将换行/逗号/分号分隔的域名规则文本归一化为去重小写数组。 */
+export function parseHostPatterns(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[\n,;]+/)) {
+    const clean = part.trim().toLowerCase();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+/** 归一化持久化读取到的域名规则列表。 */
+function normalizeHostPatternList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return parseHostPatterns(
+    raw.filter((item): item is string => typeof item === "string").join("\n")
+  );
 }
 
 /** 将分栏比例钳位至安全范围 `[MIN_SPLIT_RATIO, MAX_SPLIT_RATIO]`。 */
@@ -185,6 +208,8 @@ export function loadSavedProxyPrefs(): SavedProxyPrefs {
     const queryOpen = typeof parsed.queryOpen === "boolean" ? parsed.queryOpen : true;
     const bodyLineNumbers =
       typeof parsed.bodyLineNumbers === "boolean" ? parsed.bodyLineNumbers : false;
+    const includeHosts = normalizeHostPatternList(parsed.includeHosts);
+    const excludeHosts = normalizeHostPatternList(parsed.excludeHosts);
     return {
       port,
       bindMode,
@@ -195,6 +220,8 @@ export function loadSavedProxyPrefs(): SavedProxyPrefs {
       resHeadersOpen,
       queryOpen,
       bodyLineNumbers,
+      includeHosts,
+      excludeHosts,
     };
   } catch {
     return {
