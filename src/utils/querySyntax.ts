@@ -708,6 +708,30 @@ export function togglePackageAliasQuery(query: string, aliasKey: string): string
   return setPackageFilterQuery(query, aliasKey);
 }
 
+/** 匹配引号外顶层的 `-(buffer|buf):system` 排除条件（大小写不敏感）。 */
+function isHideSystemBufferToken(raw: string): boolean {
+  const m = raw.match(/^-(?:buffer|buf):(.+)$/i);
+  return Boolean(m && unquoteQueryTokenValue(m[1]).toLowerCase() === "system");
+}
+
+/** 判断查询表达式当前是否已启用隐藏系统框架日志条件（`-buffer:system` / `-buf:system`）。 */
+export function isHideSystemBufferActive(query: string): boolean {
+  for (const tok of scanQueryTokens(query)) {
+    if (tok.kind === "token" && isHideSystemBufferToken(tok.raw)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 切换 `-buffer:system` 过滤条件（已激活时移除，未激活时安全追加）。 */
+export function toggleHideSystemBufferQuery(query: string): string {
+  if (isHideSystemBufferActive(query)) {
+    return stripQueryTokens(query, isHideSystemBufferToken);
+  }
+  return appendAndCondition(query, "-buffer:system");
+}
+
 /**
  * 从 `adb connect` 或一键转 Wi-Fi 的输出中提取已成功连接的设备序列号（如 `192.168.1.50:5555`）。
  * 若输出包含失败关键词则返回 `null`。

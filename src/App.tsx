@@ -282,6 +282,7 @@ export function App() {
     adbPathResolved,
     adbSourceResolved,
     scrcpyStatus,
+    iosBackendStatus,
     activeScrcpySerials,
     refreshScrcpy,
     registerOfflineDevice,
@@ -1744,7 +1745,7 @@ export function App() {
             onClick={() => {
               const s = activePane?.deviceSerial;
               openAdbToolsWindow(
-                s && !s.startsWith("offline://") ? { serial: s } : undefined
+                s && !s.startsWith("offline://") && !s.startsWith("ios://") ? { serial: s } : undefined
               ).catch((e) => {
                 showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
               });
@@ -1777,7 +1778,8 @@ export function App() {
             aria-label={t.storageBtnTitle}
             onClick={() => {
               const s = activePane?.deviceSerial;
-              const liveSerial = s && !s.startsWith("offline://") ? s : undefined;
+              const liveSerial =
+                s && !s.startsWith("offline://") && !s.startsWith("ios://") ? s : undefined;
               const detectedPkg =
                 liveSerial && activePane
                   ? extractSinglePackageFromQuery(activePane.query, aliases)
@@ -1801,7 +1803,8 @@ export function App() {
             aria-label={t.apkInspectorBtnTitle}
             onClick={() => {
               const s = activePane?.deviceSerial;
-              const liveSerial = s && !s.startsWith("offline://") ? s : undefined;
+              const liveSerial =
+                s && !s.startsWith("offline://") && !s.startsWith("ios://") ? s : undefined;
               const detectedPkg =
                 liveSerial && activePane
                   ? extractSinglePackageFromQuery(activePane.query, aliases)
@@ -1825,7 +1828,8 @@ export function App() {
             aria-label={t.proxyBtnTitle}
             onClick={() => {
               const s = activePane?.deviceSerial;
-              const liveSerial = s && !s.startsWith("offline://") ? s : undefined;
+              const liveSerial =
+                s && !s.startsWith("offline://") && !s.startsWith("ios://") ? s : undefined;
               const detectedPkg =
                 liveSerial && activePane
                   ? extractSinglePackageFromQuery(activePane.query, aliases)
@@ -2128,6 +2132,7 @@ export function App() {
         highlightRules={highlightRules}
         adbPathResolved={adbPathResolved}
         adbSourceResolved={adbSourceResolved}
+        iosBackendStatus={iosBackendStatus}
         jadxStatus={jadxStatus}
         configImportRevision={configImportRevision}
         settingsInitialSection={settingsInitialSection}

@@ -78,6 +78,8 @@ interface LogViewportProps {
   deviceSerial: string;
   /** 设备当前是否处于在线（`device`）状态，决定右键应用调试菜单是否可用 */
   isLiveDeviceOnline: boolean;
+  /** 后端下发的设备能力声明 */
+  deviceCapabilities?: import("../types").DeviceCapabilities;
   /** 后端日志流唯一键 */
   streamKey: string;
   /** 经过过滤与折叠后的总可见行数 */
@@ -214,6 +216,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   paneId,
   deviceSerial,
   isLiveDeviceOnline,
+  deviceCapabilities,
   streamKey,
   filteredCount,
   frontEvicted,
@@ -1932,6 +1935,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           selectedCount={selectedRange ? selectedRange.end - selectedRange.start + 1 : 0}
           aliases={aliases}
           isLiveDeviceOnline={isLiveDeviceOnline}
+          deviceCapabilities={deviceCapabilities}
           isBookmarked={bookmarkSet.has(contextMenu.entry.id)}
           bookmarkCount={bookmarkedIds.length}
           jsonPayload={(() => {

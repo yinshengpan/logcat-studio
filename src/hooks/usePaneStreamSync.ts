@@ -306,8 +306,8 @@ export function usePaneStreamSync({
     }
   }, [streamKey]);
 
-  /** 当选中设备或 ADB 日志缓冲区配置变化时，启动或复用对应设备的后端日志流并重置折叠展开态 */
-  const buffersKey = settingsBuffers.join(",");
+  /** 当选中设备或日志缓冲区配置变化时，启动或复用对应设备的后端日志流并重置折叠展开态（iOS 固定为 os_log，不受 Android buffer 配置影响） */
+  const buffersKey = pane.deviceSerial.startsWith("ios://") ? "os_log" : settingsBuffers.join(",");
   buffersKeyRef.current = buffersKey;
   const prevStreamSerialRef = useRef<string>("");
   useEffect(() => {

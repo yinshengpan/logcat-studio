@@ -31,9 +31,11 @@ import {
   appendAndCondition,
   applyQuickLevelQuery,
   detectActiveQuickLevel,
+  isHideSystemBufferActive,
   isPackageAliasActive,
   quoteQueryValue,
   setPackageFilterQuery,
+  toggleHideSystemBufferQuery,
   togglePackageAliasQuery,
 } from "../utils/querySyntax";
 import {
@@ -51,6 +53,7 @@ import {
   PaneState,
   SelectionInfo,
   ShortcutActionId,
+  resolveDeviceCapabilities,
 } from "../types";
 import { I18nMessages } from "../i18n";
 import { LogcatPaneToolbar } from "./LogcatPaneToolbar";
@@ -64,6 +67,7 @@ import {
   setPaneRuntimeStreamIssue,
 } from "../stores/paneRuntimeStore";
 import { matchesShortcut, resolveKeymap, withShortcutTooltip } from "../utils/keymap";
+import { PaneBufferBar } from "./AppStatusBar";
 import { BookmarksDrawer } from "./BookmarksDrawer";
 import { CrashSummaryDrawer } from "./CrashSummaryDrawer";
 import { LogDetailDrawer } from "./LogDetailDrawer";
@@ -333,6 +337,13 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     () => devices.find((d) => d.serial === pane.deviceSerial),
     [devices, pane.deviceSerial]
   );
+  const deviceCaps = useMemo(
+    () => resolveDeviceCapabilities(selectedDevice),
+    [selectedDevice]
+  );
+  const isIosDevice = Boolean(
+    selectedDevice?.platform === "ios" || pane.deviceSerial.startsWith("ios://")
+  );
   const isOfflineFile = Boolean(selectedDevice?.isOfflineFile);
   const isLiveDeviceOnline = Boolean(
     selectedDevice && !selectedDevice.isOfflineFile && selectedDevice.state === "device"
@@ -379,7 +390,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     selectedDevice,
     isLiveDeviceOnline,
     settingsBuffers: settings.buffers,
-    clearDeviceOnClear: settings.clearDeviceOnClear,
+    clearDeviceOnClear: settings.clearDeviceOnClear && deviceCaps.clearDeviceBuffer,
     aliases,
     aliasesSyncedTick,
     foldRules,
@@ -400,7 +411,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     [isLiveDeviceOnline, t.requiresOnlineDevice]
   );
   const clearBtnTooltip =
-    settings.clearDeviceOnClear && !isLiveDeviceOnline
+    settings.clearDeviceOnClear && deviceCaps.clearDeviceBuffer && !isLiveDeviceOnline
       ? withShortcutTooltip(
           `${parseTooltipContent(t.clearLogcat).label}${t.requiresOnlineDevice}`,
           resolvedKeymap.clearLogcat
@@ -932,6 +943,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   };
 
   const activeQuickLevel = useMemo(() => detectActiveQuickLevel(pane.query), [pane.query]);
+  const hideSysBufferActive = useMemo(() => isHideSystemBufferActive(pane.query), [pane.query]);
 
   // 检测当前查询语句中激活的包名别名，用于高亮顶部快捷别名芯片（复用引号与括号边界感知的词法匹配）
   const activeAliasInQuery = useMemo(() => {
@@ -1069,17 +1081,19 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
               </button>
             );
           })}
-          <button
-            type="button"
-            className="icon-btn"
-            style={{ width: 20, height: 20 }}
-            title={t.foregroundAppTip}
-            aria-label={t.foregroundAppTip}
-            disabled={!isLiveDeviceOnline}
-            onClick={handleFilterForegroundApp}
-          >
-            <Crosshair size={12} strokeWidth={1.5} />
-          </button>
+          {deviceCaps.foregroundApp && (
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ width: 20, height: 20 }}
+              title={t.foregroundAppTip}
+              aria-label={t.foregroundAppTip}
+              disabled={!isLiveDeviceOnline}
+              onClick={handleFilterForegroundApp}
+            >
+              <Crosshair size={12} strokeWidth={1.5} />
+            </button>
+          )}
 
           <button
             type="button"
@@ -1114,6 +1128,18 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
               {lv.label}
             </button>
           ))}
+          {isIosDevice && (
+            <button
+              type="button"
+              className={`alias-chip ${hideSysBufferActive ? "active" : ""}`}
+              style={{ padding: "0 5px", fontSize: 11 }}
+              title={t.quickHideSysTip}
+              aria-pressed={hideSysBufferActive}
+              onClick={() => applyAndRecordQuery(toggleHideSystemBufferQuery(pane.query))}
+            >
+              {t.quickHideSys}
+            </button>
+          )}
         </div>
 
         <QueryBar
@@ -1170,6 +1196,13 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             <X size={14} aria-hidden="true" />
           </button>
         )}
+
+        <PaneBufferBar
+          paneId={pane.id}
+          maxBufferMb={settings.maxBufferMb}
+          isOfflineFile={Boolean(selectedDevice?.isOfflineFile)}
+          t={t}
+        />
       </div>
 
       {/* 窗格主体：左侧垂直操作工具栏 + 右侧查找栏/状态横幅/日志视口/崩溃抽屉 */}
@@ -1180,7 +1213,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           findBtnTooltip={findBtnTooltip}
           clearBtnTooltip={clearBtnTooltip}
           hasActiveStream={hasActiveStream}
-          clearDeviceOnClear={settings.clearDeviceOnClear}
+          clearDeviceOnClear={settings.clearDeviceOnClear && deviceCaps.clearDeviceBuffer}
           isLiveDeviceOnline={isLiveDeviceOnline}
           isPaused={pane.isPaused}
           autoScroll={pane.autoScroll}
@@ -1192,6 +1225,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           visibleBookmarkCount={bookmarkIndices.length}
           deviceModel={selectedDevice?.model ?? ""}
           deviceSerial={pane.deviceSerial}
+          deviceCapabilities={deviceCaps}
           mappingPath={settings.mappingPath}
           mappingInfo={mappingInfo}
           recentMappings={recentMappings}
@@ -1341,7 +1375,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
               <div className="device-warning-banner">
                 <span>
                   {selectedDevice.state === "unauthorized"
-                    ? t.deviceUnauthorizedBanner
+                    ? isIosDevice
+                      ? t.iosUnauthorizedBanner
+                      : t.deviceUnauthorizedBanner
                     : t.deviceOfflineBanner}
                 </span>
                 <button
@@ -1453,6 +1489,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             paneId={pane.id}
             deviceSerial={pane.deviceSerial}
             isLiveDeviceOnline={isLiveDeviceOnline}
+            deviceCapabilities={deviceCaps}
             streamKey={streamKey}
             filteredCount={evalRes.filteredCount}
             frontEvicted={evalRes.frontEvicted ?? 0}

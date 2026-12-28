@@ -4,6 +4,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   detectScrcpy,
+  getIosBackendStatus,
+  type IosBackendStatus,
   listConnectedDevices,
   onDevicesChanged,
   onScrcpyError,
@@ -44,6 +46,7 @@ export function useDeviceEvents({
   const [adbPathResolved, setAdbPathResolved] = useState<string | null>(null);
   const [adbSourceResolved, setAdbSourceResolved] = useState<AdbSource | null>(null);
   const [scrcpyStatus, setScrcpyStatus] = useState<ScrcpyStatus | null>(null);
+  const [iosBackendStatus, setIosBackendStatus] = useState<IosBackendStatus | null>(null);
   const [activeScrcpySerials, setActiveScrcpySerials] = useState<string[]>([]);
   const scrcpyInflightRef = useRef(false);
   const lastScrcpyProbeAtRef = useRef(0);
@@ -117,10 +120,19 @@ export function useDeviceEvents({
     }
   }, []);
 
-  // 启动时自动探测一次 scrcpy，并订阅活跃投屏会话列表与晚退异常事件
+  // 启动时自动探测一次 scrcpy 与 iOS usbmuxd 服务状态，并订阅活跃投屏会话列表与晚退异常事件
   useEffect(() => {
     void refreshScrcpy(true);
     let cancelled = false;
+    getIosBackendStatus()
+      .then((res) => {
+        if (!cancelled && mountedRef.current) setIosBackendStatus(res);
+      })
+      .catch(() => {
+        if (!cancelled && mountedRef.current) {
+          setIosBackendStatus({ available: false, detail: null });
+        }
+      });
     const unlistenSessions = onScrcpySessionsChanged((serials) => {
       if (!cancelled) setActiveScrcpySerials(serials);
     });
@@ -315,6 +327,7 @@ export function useDeviceEvents({
     adbPathResolved,
     adbSourceResolved,
     scrcpyStatus,
+    iosBackendStatus,
     activeScrcpySerials,
     refreshScrcpy,
     devicesRef,

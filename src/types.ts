@@ -45,26 +45,123 @@ export interface LogEntry {
   lineCount: number;
 }
 
+/** 设备操作系统平台分类 */
+export type DevicePlatform = "android" | "ios";
+
+/** 由后端根据设备平台与宿主机 OS 下发的能力声明 */
+export interface DeviceCapabilities {
+  logs: boolean;
+  screenshot: boolean;
+  screenRecord: boolean;
+  clipboardPull: boolean;
+  clipboardPush: boolean;
+  clearDeviceBuffer: boolean;
+  scrcpy: boolean;
+  foregroundApp: boolean;
+  processActions: boolean;
+  storageInspector: boolean;
+  apkInspector: boolean;
+  mapping: boolean;
+  buffers: boolean;
+}
+
+const DEFAULT_ANDROID_CAPS: DeviceCapabilities = {
+  logs: true,
+  screenshot: true,
+  screenRecord: true,
+  clipboardPull: true,
+  clipboardPush: true,
+  clearDeviceBuffer: true,
+  scrcpy: true,
+  foregroundApp: true,
+  processActions: true,
+  storageInspector: true,
+  apkInspector: true,
+  mapping: true,
+  buffers: true,
+};
+
+const DEFAULT_IOS_PHASE1_CAPS: DeviceCapabilities = {
+  logs: true,
+  screenshot: false,
+  screenRecord: false,
+  clipboardPull: false,
+  clipboardPush: false,
+  clearDeviceBuffer: false,
+  scrcpy: false,
+  foregroundApp: false,
+  processActions: false,
+  storageInspector: false,
+  apkInspector: false,
+  mapping: false,
+  buffers: false,
+};
+
+const DEFAULT_OFFLINE_CAPS: DeviceCapabilities = {
+  logs: false,
+  screenshot: false,
+  screenRecord: false,
+  clipboardPull: false,
+  clipboardPush: false,
+  clearDeviceBuffer: false,
+  scrcpy: false,
+  foregroundApp: false,
+  processActions: false,
+  storageInspector: false,
+  apkInspector: false,
+  mapping: true,
+  buffers: false,
+};
+
+/** 判断设备记录是否属于 iOS 设备（兼容 `platform` 与 `ios://` 前缀）。 */
+export function isIosDeviceInfo(device?: DeviceInfo | null): boolean {
+  return Boolean(device && (device.platform === "ios" || device.serial.startsWith("ios://")));
+}
+
+/** 判断设备是否为在线可用的 Android（ADB）设备（排除离线文件与 iOS 设备）。 */
+export function isOnlineAndroidDevice(device?: DeviceInfo | null): boolean {
+  return Boolean(
+    device && !device.isOfflineFile && device.state === "device" && !isIosDeviceInfo(device)
+  );
+}
+
+/**
+ * 解析当前设备生效的能力集合（优先使用后端下发的 `capabilities`，缺省时按平台兜底以兼容旧测试或无设备态）。
+ */
+export function resolveDeviceCapabilities(device?: DeviceInfo | null): DeviceCapabilities {
+  if (device?.capabilities) return device.capabilities;
+  if (!device) return DEFAULT_ANDROID_CAPS;
+  if (device.isOfflineFile) return DEFAULT_OFFLINE_CAPS;
+  if (isIosDeviceInfo(device)) {
+    return DEFAULT_IOS_PHASE1_CAPS;
+  }
+  return DEFAULT_ANDROID_CAPS;
+}
+
 /** 已连接设备或导入的离线日志源信息 */
 export interface DeviceInfo {
-  /** 设备序列号或离线文件虚拟标识 */
+  /** 设备序列号（Android 序列号、`ios://<udid>` 或离线文件虚拟标识） */
   serial: string;
   /** 设备状态（如 device / offline / unauthorized） */
   state: string;
   /** 设备型号名称 */
   model: string;
-  /** 设备产品代号 */
+  /** 设备产品代号（Android product 或 iOS ProductType） */
   product: string;
-  /** Android 系统版本号 */
+  /** 系统版本号（Android 如 14，iOS 如 18.2） */
   androidVersion: string;
   /** 可选的 Android API Level */
   apiLevel?: number | null;
-  /** 连接方式（如 USB / Wi-Fi / File） */
+  /** 连接方式（如 usb / wifi / emulator / file） */
   connectionType: string;
   /** 是否为导入的离线 .logcat 文件 */
   isOfflineFile: boolean;
   /** 离线文件导入时因超出缓冲上限被淘汰的开头行数（未截断时为 undefined） */
   offlineTruncatedCount?: number;
+  /** 设备平台（缺省为 android） */
+  platform?: DevicePlatform;
+  /** 由后端下发的功能能力声明 */
+  capabilities?: DeviceCapabilities;
 }
 
 /** 包名别名映射表（如 mine -> ["com.example.app"]） */

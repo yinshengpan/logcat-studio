@@ -4,7 +4,7 @@
  * 截图预览、JSON/R8 堆栈还原、使用指南与版本更新确认弹窗。
  */
 import React, { Component, lazy, Suspense, type ReactNode } from "react";
-import { openExternalUrl, type AdbSource } from "../api/tauri";
+import { openExternalUrl, type AdbSource, type IosBackendStatus } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
 import type {
   AppSettings,
@@ -79,6 +79,7 @@ export interface AppModalsProps {
   highlightRules: HighlightRule[];
   adbPathResolved: string | null;
   adbSourceResolved: AdbSource | null;
+  iosBackendStatus?: IosBackendStatus | null;
   jadxStatus: JadxStatus | null;
   configImportRevision: number;
   settingsInitialSection: SettingsSectionId;
@@ -137,6 +138,7 @@ export const AppModals: React.FC<AppModalsProps> = ({
   highlightRules,
   adbPathResolved,
   adbSourceResolved,
+  iosBackendStatus = null,
   jadxStatus,
   configImportRevision,
   settingsInitialSection,
@@ -207,6 +209,7 @@ export const AppModals: React.FC<AppModalsProps> = ({
             highlightRules={highlightRules}
             adbPathResolved={adbPathResolved}
             adbSourceResolved={adbSourceResolved}
+            iosBackendStatus={iosBackendStatus}
             jadxStatus={jadxStatus}
             importRevision={configImportRevision}
             onSaveSettings={onSaveSettings}

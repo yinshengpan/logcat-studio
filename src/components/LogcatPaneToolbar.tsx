@@ -21,6 +21,7 @@ import type { I18nMessages } from "../i18n";
 import {
   COMPACT_FORMATTING,
   STANDARD_FORMATTING,
+  type DeviceCapabilities,
   type FormattingOptions,
 } from "../types";
 import { formatMappingDisplayLabel } from "../utils/mappingHistory";
@@ -58,6 +59,7 @@ export interface LogcatPaneToolbarProps {
   visibleBookmarkCount: number;
   deviceModel: string;
   deviceSerial: string;
+  deviceCapabilities: DeviceCapabilities;
   mappingPath: string;
   mappingInfo: { classes: number; methods: number } | null;
   recentMappings: string[];
@@ -148,6 +150,7 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
     visibleBookmarkCount,
     deviceModel,
     deviceSerial,
+    deviceCapabilities,
     mappingPath,
     mappingInfo,
     recentMappings,
@@ -516,7 +519,7 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           <FileText size={14} strokeWidth={1.5} aria-hidden="true" />
         </button>
 
-        {onChangeMappingPath && (
+        {deviceCapabilities.mapping && onChangeMappingPath && (
           <div ref={mappingMenuWrapRef} style={{ position: "relative" }}>
             <button
               ref={mappingBtnRef}
@@ -717,39 +720,47 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           </button>
         )}
 
-        <div className="toolbar-sep" />
+        {(deviceCapabilities.screenshot ||
+          deviceCapabilities.screenRecord ||
+          (deviceCapabilities.scrcpy && scrcpyStatus?.path) ||
+          deviceCapabilities.clipboardPull ||
+          deviceCapabilities.clipboardPush) && <div className="toolbar-sep" />}
 
-        <button
-          type="button"
-          className="icon-btn"
-          title={isTakingScreenshot ? t.takingScreenshot : needOnline(t.takeScreenshot)}
-          aria-label={isTakingScreenshot ? t.takingScreenshot : needOnline(t.takeScreenshot)}
-          disabled={!isLiveDeviceOnline || isTakingScreenshot}
-          onClick={onScreenshot}
-        >
-          {isTakingScreenshot ? (
-            <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
-          ) : (
-            <ScreenshotIcon />
-          )}
-        </button>
+        {deviceCapabilities.screenshot && (
+          <button
+            type="button"
+            className="icon-btn"
+            title={isTakingScreenshot ? t.takingScreenshot : needOnline(t.takeScreenshot)}
+            aria-label={isTakingScreenshot ? t.takingScreenshot : needOnline(t.takeScreenshot)}
+            disabled={!isLiveDeviceOnline || isTakingScreenshot}
+            onClick={onScreenshot}
+          >
+            {isTakingScreenshot ? (
+              <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
+            ) : (
+              <ScreenshotIcon />
+            )}
+          </button>
+        )}
 
-        <button
-          type="button"
-          className={`icon-btn ${isRecording ? "active" : ""}`}
-          title={isRecording ? t.stopRecordScreen : needOnline(t.recordScreen)}
-          aria-label={
-            isRecording
-              ? `${t.stopRecordScreen} (${formattedRecordTimer})`
-              : needOnline(t.recordScreen)
-          }
-          disabled={(!isLiveDeviceOnline && !isRecording) || isStartingRecord || isStoppingRecord}
-          onClick={onToggleRecord}
-        >
-          <RecordIcon recording={isRecording} />
-        </button>
+        {deviceCapabilities.screenRecord && (
+          <button
+            type="button"
+            className={`icon-btn ${isRecording ? "active" : ""}`}
+            title={isRecording ? t.stopRecordScreen : needOnline(t.recordScreen)}
+            aria-label={
+              isRecording
+                ? `${t.stopRecordScreen} (${formattedRecordTimer})`
+                : needOnline(t.recordScreen)
+            }
+            disabled={(!isLiveDeviceOnline && !isRecording) || isStartingRecord || isStoppingRecord}
+            onClick={onToggleRecord}
+          >
+            <RecordIcon recording={isRecording} />
+          </button>
+        )}
 
-        {scrcpyStatus?.path && (
+        {deviceCapabilities.scrcpy && scrcpyStatus?.path && (
           <button
             type="button"
             className={`icon-btn ${isScrcpyRunning ? "active" : ""}`}
@@ -766,39 +777,43 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           </button>
         )}
 
-        <button
-          type="button"
-          className="icon-btn"
-          title={clipboardSyncing === "pull" ? t.syncingClipboard : needOnline(t.pullDeviceClipboard)}
-          aria-label={
-            clipboardSyncing === "pull" ? t.syncingClipboard : needOnline(t.pullDeviceClipboard)
-          }
-          disabled={!isLiveDeviceOnline || clipboardSyncing !== null}
-          onClick={onPullClipboard}
-        >
-          {clipboardSyncing === "pull" ? (
-            <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
-          ) : (
-            <ClipboardCopy size={14} strokeWidth={1.5} aria-hidden="true" />
-          )}
-        </button>
+        {deviceCapabilities.clipboardPull && (
+          <button
+            type="button"
+            className="icon-btn"
+            title={clipboardSyncing === "pull" ? t.syncingClipboard : needOnline(t.pullDeviceClipboard)}
+            aria-label={
+              clipboardSyncing === "pull" ? t.syncingClipboard : needOnline(t.pullDeviceClipboard)
+            }
+            disabled={!isLiveDeviceOnline || clipboardSyncing !== null}
+            onClick={onPullClipboard}
+          >
+            {clipboardSyncing === "pull" ? (
+              <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
+            ) : (
+              <ClipboardCopy size={14} strokeWidth={1.5} aria-hidden="true" />
+            )}
+          </button>
+        )}
 
-        <button
-          type="button"
-          className="icon-btn"
-          title={clipboardSyncing === "push" ? t.syncingClipboard : needOnline(t.pushDeviceClipboard)}
-          aria-label={
-            clipboardSyncing === "push" ? t.syncingClipboard : needOnline(t.pushDeviceClipboard)
-          }
-          disabled={!isLiveDeviceOnline || clipboardSyncing !== null}
-          onClick={onPushClipboard}
-        >
-          {clipboardSyncing === "push" ? (
-            <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
-          ) : (
-            <ClipboardPaste size={14} strokeWidth={1.5} aria-hidden="true" />
-          )}
-        </button>
+        {deviceCapabilities.clipboardPush && (
+          <button
+            type="button"
+            className="icon-btn"
+            title={clipboardSyncing === "push" ? t.syncingClipboard : needOnline(t.pushDeviceClipboard)}
+            aria-label={
+              clipboardSyncing === "push" ? t.syncingClipboard : needOnline(t.pushDeviceClipboard)
+            }
+            disabled={!isLiveDeviceOnline || clipboardSyncing !== null}
+            onClick={onPushClipboard}
+          >
+            {clipboardSyncing === "push" ? (
+              <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
+            ) : (
+              <ClipboardPaste size={14} strokeWidth={1.5} aria-hidden="true" />
+            )}
+          </button>
+        )}
 
         <div ref={ioMenuWrapRef} style={{ position: "relative" }}>
           <button

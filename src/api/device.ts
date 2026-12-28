@@ -29,6 +29,12 @@ export interface ScrcpyErrorEvent {
   message: string;
 }
 
+/** 宿主机 iOS 连接服务（usbmuxd / AMDS）可用性状态 */
+export interface IosBackendStatus {
+  available: boolean;
+  detail: string | null;
+}
+
 /** 局域网 mDNS 无线调试服务信息 */
 export interface MdnsService {
   name: string;
@@ -113,9 +119,14 @@ export function launchScrcpy(
   });
 }
 
-/** 获取所有已连接 ADB 设备与离线虚拟日志设备列表 */
+/** 获取所有已连接 Android/iOS 设备与离线虚拟日志设备列表 */
 export function listConnectedDevices(): Promise<DeviceInfo[]> {
   return invoke<DeviceInfo[]>("list_connected_devices");
+}
+
+/** 探测本机 iOS 连接服务（usbmuxd / AMDS）可用性（免管理员权限只读探测） */
+export function getIosBackendStatus(): Promise<IosBackendStatus> {
+  return invoke<IosBackendStatus>("get_ios_backend_status");
 }
 
 /** 通过 `adb mdns services` 发现局域网无线调试设备 */

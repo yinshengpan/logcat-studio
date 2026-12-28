@@ -6,7 +6,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { FolderOpen, HelpCircle } from "lucide-react";
 import { AppSettings, JadxStatus } from "../../../types";
 import { I18nMessages } from "../../../i18n";
-import type { AdbSource } from "../../../api/tauri";
+import type { AdbSource, IosBackendStatus } from "../../../api/tauri";
 
 /** 支持订阅的 Android logcat 环形缓冲区列表。 */
 const ALL_BUFFERS = ["main", "system", "crash", "events", "radio"];
@@ -25,6 +25,7 @@ export interface SettingsToolsSectionProps {
   jadxStatus: JadxStatus | null;
   adbPathResolved: string | null;
   adbSourceResolved: AdbSource | null;
+  iosBackendStatus?: IosBackendStatus | null;
 }
 
 export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
@@ -35,6 +36,7 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
   jadxStatus,
   adbPathResolved,
   adbSourceResolved,
+  iosBackendStatus = null,
 }) => {
   // 切换 ADB 缓冲区勾选状态；若全部取消则兜底保留 main，避免 logcat 启动参数为空
   const toggleBuffer = (buf: string) => {
@@ -365,6 +367,28 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
               ))}
             </div>
             <div className="settings-field-hint">{t.editorCmdHint}</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="settings-divider-title">{t.settingsSecIos}</div>
+      <div className="settings-form-grid">
+        <div className="settings-row">
+          <span className="settings-row-label">{t.iosBackendLabel}</span>
+          <div
+            className="settings-adb-status"
+            title={iosBackendStatus?.detail || undefined}
+          >
+            <span
+              className={`status-dot ${iosBackendStatus?.available ? "ok" : "warn"}`}
+              aria-hidden="true"
+              style={{ flexShrink: 0, marginRight: 2 }}
+            />
+            <span className="settings-adb-status-text">
+              {iosBackendStatus?.available
+                ? t.iosBackendReady
+                : t.iosBackendUnavailable}
+            </span>
           </div>
         </div>
       </div>

@@ -245,15 +245,23 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
             devices.map((d, idx) => {
               const isSelected = d.serial === value;
               const isHighlighted = idx === activeIdx;
+              const isIos = d.platform === "ios" || d.serial.startsWith("ios://");
               const subtitle = d.isOfflineFile
                 ? d.product
-                : [
-                    d.androidVersion ? `Android ${d.androidVersion}` : null,
-                    d.apiLevel ? `API ${d.apiLevel}` : null,
-                    d.serial,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ");
+                : isIos
+                  ? [
+                      d.androidVersion ? `iOS ${d.androidVersion}` : "iOS",
+                      d.serial.replace(/^ios:\/\//, ""),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                  : [
+                      d.androidVersion ? `Android ${d.androidVersion}` : null,
+                      d.apiLevel ? `API ${d.apiLevel}` : null,
+                      d.serial,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ");
               return (
                 <div
                   key={d.serial}
@@ -275,12 +283,15 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
                       <span className="device-option-name">
                         {d.isOfflineFile ? d.model.replace(/^📄\s*/, "") : d.model}
                       </span>
+                      {isIos && <span className="device-platform-pill">iOS</span>}
                       {!d.isOfflineFile && d.state !== "device" && (
                         <span className="device-state-pill">
                           {d.state === "offline"
                             ? t.deviceStateOffline
                             : d.state === "unauthorized"
-                              ? t.deviceStateUnauthorized
+                              ? isIos
+                                ? t.deviceStateUntrusted
+                                : t.deviceStateUnauthorized
                               : d.state}
                         </span>
                       )}

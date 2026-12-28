@@ -52,6 +52,7 @@ export interface LogContextMenuProps {
   selectedCount: number;
   aliases: PackageAliases;
   isLiveDeviceOnline: boolean;
+  deviceCapabilities?: import("../types").DeviceCapabilities;
   isBookmarked: boolean;
   bookmarkCount: number;
   jsonPayload: string | null;
@@ -93,6 +94,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
   selectedCount,
   aliases,
   isLiveDeviceOnline,
+  deviceCapabilities,
   isBookmarked,
   bookmarkCount,
   jsonPayload,
@@ -303,7 +305,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
         </>
       )}
 
-      {(entry.isStacktrace || entry.isCrash) && (
+      {deviceCapabilities?.mapping !== false && (entry.isStacktrace || entry.isCrash) && (
         <>
           <div
             role="menuitem"
@@ -436,52 +438,62 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
         </>
       )}
 
-      {isLiveDeviceOnline && hasValidPkg && (
-        <>
-          <div role="separator" className="popup-divider" />
-          <div style={{ padding: "3px 8px", fontSize: 11, color: "var(--text-secondary)" }}>
-            {t.ctxAppActionsTitle(basePkg)}
-          </div>
-          {processItems.map((it) => (
-            <div
-              key={it.action}
-              role="menuitem"
-              tabIndex={-1}
-              className={`popup-item ${it.danger ? "danger" : ""}`}
-              onClick={() => {
-                // 高危动作可能打开 ConfirmModal，不强制把焦点抢回视口
-                onRunProcessAction(it.action, it.label, basePkg);
-                if (!it.danger) {
-                  requestAnimationFrame(() => returnFocusToRef.current?.focus({ preventScroll: true }));
-                }
-              }}
-            >
-              {it.label}
+      {isLiveDeviceOnline &&
+        hasValidPkg &&
+        (deviceCapabilities?.processActions !== false ||
+          deviceCapabilities?.storageInspector !== false ||
+          deviceCapabilities?.apkInspector !== false) && (
+          <>
+            <div role="separator" className="popup-divider" />
+            <div style={{ padding: "3px 8px", fontSize: 11, color: "var(--text-secondary)" }}>
+              {t.ctxAppActionsTitle(basePkg)}
             </div>
-          ))}
-          {onOpenStorageForPackage && (
-            <div
-              role="menuitem"
-              tabIndex={-1}
-              className="popup-item"
-              onClick={() => {
-                onClose();
-                onOpenStorageForPackage(basePkg);
-              }}
-            >
-              {t.ctxInspectStorage}
-            </div>
-          )}
-          {openApkInspectorItem}
-        </>
-      )}
+            {deviceCapabilities?.processActions !== false &&
+              processItems.map((it) => (
+                <div
+                  key={it.action}
+                  role="menuitem"
+                  tabIndex={-1}
+                  className={`popup-item ${it.danger ? "danger" : ""}`}
+                  onClick={() => {
+                    // 高危动作可能打开 ConfirmModal，不强制把焦点抢回视口
+                    onRunProcessAction(it.action, it.label, basePkg);
+                    if (!it.danger) {
+                      requestAnimationFrame(() =>
+                        returnFocusToRef.current?.focus({ preventScroll: true })
+                      );
+                    }
+                  }}
+                >
+                  {it.label}
+                </div>
+              ))}
+            {deviceCapabilities?.storageInspector !== false && onOpenStorageForPackage && (
+              <div
+                role="menuitem"
+                tabIndex={-1}
+                className="popup-item"
+                onClick={() => {
+                  onClose();
+                  onOpenStorageForPackage(basePkg);
+                }}
+              >
+                {t.ctxInspectStorage}
+              </div>
+            )}
+            {deviceCapabilities?.apkInspector !== false && openApkInspectorItem}
+          </>
+        )}
 
-      {!(isLiveDeviceOnline && hasValidPkg) && onOpenApkInspector && (hasValidPkg || crashSym) && (
-        <>
-          <div role="separator" className="popup-divider" />
-          {openApkInspectorItem}
-        </>
-      )}
+      {deviceCapabilities?.apkInspector !== false &&
+        !(isLiveDeviceOnline && hasValidPkg) &&
+        onOpenApkInspector &&
+        (hasValidPkg || crashSym) && (
+          <>
+            <div role="separator" className="popup-divider" />
+            {openApkInspectorItem}
+          </>
+        )}
 
       <div role="separator" className="popup-divider" />
 
@@ -691,19 +703,21 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
         <span>{t.ctxClearViewOnly}</span>
         {clearShortcutLabel && <span className="popup-shortcut">{clearShortcutLabel}</span>}
       </div>
-      <div
-        role="menuitem"
-        tabIndex={-1}
-        aria-disabled={!isLiveDeviceOnline}
-        className={`popup-item ${!isLiveDeviceOnline ? "disabled" : ""}`}
-        onClick={() => {
-          if (!isLiveDeviceOnline) return;
-          onClearDeviceBuffer();
-          closeAndRestoreFocus();
-        }}
-      >
-        {t.ctxClearDeviceBuffer}
-      </div>
+      {deviceCapabilities?.clearDeviceBuffer !== false && (
+        <div
+          role="menuitem"
+          tabIndex={-1}
+          aria-disabled={!isLiveDeviceOnline}
+          className={`popup-item ${!isLiveDeviceOnline ? "disabled" : ""}`}
+          onClick={() => {
+            if (!isLiveDeviceOnline) return;
+            onClearDeviceBuffer();
+            closeAndRestoreFocus();
+          }}
+        >
+          {t.ctxClearDeviceBuffer}
+        </div>
+      )}
       {canSyncTimeline && onSyncAllToTimestamp && (
         <>
           <div role="separator" className="popup-divider" />

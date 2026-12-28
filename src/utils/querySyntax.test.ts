@@ -11,10 +11,12 @@ import {
   detectActiveQuickLevel,
   extractConnectedWifiSerial,
   extractSinglePackageFromQuery,
+  isHideSystemBufferActive,
   quoteQueryValue,
   setPackageFilterQuery,
   setPidFilterQuery,
   setTimeBoundsQuery,
+  toggleHideSystemBufferQuery,
   togglePackageAliasQuery,
   tokenizeQueryForHighlight,
 } from "./querySyntax";
@@ -259,5 +261,21 @@ describe("querySyntax: quick levels and Wi-Fi serial", () => {
     expect(
       extractSinglePackageFromQuery("package:mine", { mine: ["com.acme.one", "com.acme.*"] })
     ).toBeNull();
+  });
+
+  it("toggles -buffer:system without touching quoted literals", () => {
+    expect(isHideSystemBufferActive("package:mine")).toBe(false);
+    expect(isHideSystemBufferActive('message:"-buffer:system" package:mine')).toBe(false);
+    expect(isHideSystemBufferActive("package:mine -buffer:system")).toBe(true);
+    expect(isHideSystemBufferActive("-buf:SYSTEM package:mine")).toBe(true);
+
+    expect(toggleHideSystemBufferQuery("package:mine")).toBe("package:mine -buffer:system");
+    expect(toggleHideSystemBufferQuery("package:mine | level:error")).toBe(
+      "(package:mine | level:error) -buffer:system"
+    );
+    expect(toggleHideSystemBufferQuery("package:mine -buffer:system")).toBe("package:mine");
+    expect(toggleHideSystemBufferQuery('message:"-buffer:system" -buf:system')).toBe(
+      'message:"-buffer:system"'
+    );
   });
 });

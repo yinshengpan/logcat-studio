@@ -291,6 +291,7 @@ body.resizing-explorer-dock * {
 }
 
 .pane-header {
+  position: relative;
   height: 38px;
   display: flex;
   align-items: center;
@@ -302,6 +303,44 @@ body.resizing-explorer-dock * {
   min-width: 0;
   overflow: hidden;
   transition: box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+/* 窗格顶部栏底边 2px 水平缓冲水位线（预留 5px 透明悬停区便于触发 Tooltip，不挤占布局空间） */
+.pane-buffer-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 5px;
+  z-index: 2;
+  cursor: default;
+}
+
+.pane-buffer-bar-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--accent);
+  opacity: 0.32;
+  transform-origin: left center;
+  transition: transform 0.18s ease-out, background-color 0.18s ease, opacity 0.14s ease;
+  will-change: transform;
+}
+
+.pane-buffer-bar.is-warn .pane-buffer-bar-fill {
+  background: var(--marker-warn);
+  opacity: 0.44;
+}
+
+.pane-buffer-bar.is-danger .pane-buffer-bar-fill {
+  background: var(--marker-error);
+  opacity: 0.42;
+}
+
+.pane-buffer-bar:hover .pane-buffer-bar-fill {
+  opacity: 0.78;
 }
 
 .pane-header-action {
@@ -1047,6 +1086,17 @@ body.resizing-explorer-dock * {
   border-radius: 3px;
   background: var(--warn-soft);
   color: var(--marker-warn);
+  flex-shrink: 0;
+}
+
+.device-platform-pill {
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--accent-soft);
+  color: var(--accent);
   flex-shrink: 0;
 }
 
