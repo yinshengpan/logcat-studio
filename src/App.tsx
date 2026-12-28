@@ -292,6 +292,7 @@ export function App() {
     handleRemoveOfflineDevice,
   } = useDeviceEvents({
     adbPath: settings.adbPath,
+    iosDdiDir: settings.iosDdiDir,
     panes,
     setPanes,
     activePaneIdRef,

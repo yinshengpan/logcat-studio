@@ -393,6 +393,14 @@ export const I18N = {
     iosBackendReady: "usbmuxd service ready",
     iosBackendUnavailable:
       "Apple device service unavailable (on Windows, install Apple Devices or iTunes; on Linux, start usbmuxd)",
+    iosBackendUnavailableWin:
+      "Apple Mobile Device Service (AMDS) not detected. Install Apple Devices (Microsoft Store) or iTunes — no administrator elevation required for Logcat Studio.",
+    iosDdiDirLabel: "iOS DDI Directory",
+    iosDdiDirPlaceholder: "Auto-detect (Xcode / ~/.logcat-studio/ios-ddi)",
+    iosDdiDirHint:
+      "Optional local Developer Disk Image directory for iOS screenshot/clipboard/app actions. On macOS, Xcode DDIs are detected automatically; on Windows, select an unpacked DDI folder (or place files in %LOCALAPPDATA%\\LogcatStudio\\ios-ddi). Initial personalization requires direct access to http://gs.apple.com.",
+    selectIosDdiDirTitle: "Select Local iOS Developer Disk Image (DDI) Directory",
+    clearBtn: "Clear",
     settingsSecSource: "Source & Retrace",
     settingsSecEditor: "External Editor",
     settingsFontSizeLabel: "Font Size",
@@ -1065,7 +1073,7 @@ export const I18N = {
     errIosDevModeOff:
       "Developer Mode is turned off on this iOS device. Enable Settings → Privacy & Security → Developer Mode (revealed on device) and reboot.",
     errIosDdiRequired:
-      "No compatible Developer Disk Image (DDI) found locally. Connect via Xcode once on macOS, or place DDI files in ~/.logcat-studio/ios-ddi (or set LOGCAT_STUDIO_IOS_DDI_DIR).",
+      "No compatible Developer Disk Image (DDI) found locally. On macOS connect via Xcode once; on Windows configure Settings → Tools → iOS DDI Directory (or place files in %LOCALAPPDATA%\\LogcatStudio\\ios-ddi / ~/.logcat-studio/ios-ddi).",
     errIosDdiMountFailed: (detail: string) =>
       `Failed to mount Developer Disk Image: ${detail}`,
     errIosRequiresIos17:
@@ -2207,6 +2215,14 @@ export const I18N = {
     iosBackendReady: "usbmuxd 服务就绪",
     iosBackendUnavailable:
       "未检测到 Apple 设备服务（Windows 需由管理员/软件中心安装 Apple Devices 或 iTunes；Linux 需启动 usbmuxd）",
+    iosBackendUnavailableWin:
+      "未检测到 Apple Mobile Device Service (AMDS)。请在微软商店安装「Apple Devices」或安装 iTunes（Logcat Studio 本身无需管理员提权）。",
+    iosDdiDirLabel: "iOS DDI 目录",
+    iosDdiDirPlaceholder: "自动探测（Xcode / ~/.logcat-studio/ios-ddi）",
+    iosDdiDirHint:
+      "可选：用于 iOS 截屏/剪贴板/应用控制的本地 Developer Disk Image 目录。macOS 自动识别 Xcode 目录；Windows 可选择已解压的 DDI 目录（或放入 %LOCALAPPDATA%\\LogcatStudio\\ios-ddi）。首次个性化签名需直连 http://gs.apple.com。",
+    selectIosDdiDirTitle: "选择本地 iOS Developer Disk Image (DDI) 目录",
+    clearBtn: "清空",
     settingsSecSource: "源码跳转与反混淆",
     settingsSecEditor: "外部编辑器",
     settingsFontSizeLabel: "日志字号",
@@ -2873,7 +2889,7 @@ export const I18N = {
     errIosDevModeOff:
       "当前 iOS 设备未开启开发者模式。已尝试在设备设置中显示该选项，请前往「设置 → 隐私与安全性 → 开发者模式」开启并重启设备。",
     errIosDdiRequired:
-      "本机未找到匹配的 Developer Disk Image (DDI)。请先在 macOS 使用 Xcode 连接一次设备，或将 DDI 放入 ~/.logcat-studio/ios-ddi（也可设置 LOGCAT_STUDIO_IOS_DDI_DIR）。",
+      "本机未找到匹配的 Developer Disk Image (DDI)。macOS 请先用 Xcode 连接一次设备；Windows 请在「设置 → 工具 → iOS DDI 目录」指定本地目录（或放入 %LOCALAPPDATA%\\LogcatStudio\\ios-ddi / ~/.logcat-studio/ios-ddi）。",
     errIosDdiMountFailed: (detail: string) =>
       `挂载 Developer Disk Image 失败：${detail}`,
     errIosRequiresIos17:

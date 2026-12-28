@@ -12,6 +12,7 @@ import {
   onScrcpySessionsChanged,
   removeOfflineDevice,
   setAdbPath,
+  setIosDdiDir,
   type AdbSource,
   type ScrcpyStatus,
 } from "../api/tauri";
@@ -22,6 +23,7 @@ import { emitAppEvent } from "../utils/appEvents";
 
 export interface UseDeviceEventsParams {
   adbPath: string;
+  iosDdiDir: string;
   panes: Record<string, PaneState>;
   setPanes: React.Dispatch<React.SetStateAction<Record<string, PaneState>>>;
   activePaneIdRef: React.RefObject<string | undefined>;
@@ -33,6 +35,7 @@ export interface UseDeviceEventsParams {
 
 export function useDeviceEvents({
   adbPath,
+  iosDdiDir,
   panes,
   setPanes,
   activePaneIdRef,
@@ -66,6 +69,11 @@ export function useDeviceEvents({
       mountedRef.current = false;
     };
   }, []);
+
+  // 同步用户手动配置的本地 iOS DDI 搜索目录（仅本机生效）
+  useEffect(() => {
+    void setIosDdiDir(iosDdiDir || null).catch(() => {});
+  }, [iosDdiDir]);
 
   // 同步自定义 ADB 路径并获取实际生效路径与来源；若后端因路径变更重启了实时流或冷启动晚于初始设备拉取，同步通知窗格复位并重拉设备列表
   useEffect(() => {

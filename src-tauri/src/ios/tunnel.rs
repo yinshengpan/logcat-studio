@@ -357,9 +357,35 @@ fn is_service_unavailable_error(err: &IdeviceError) -> bool {
     }
 }
 
+/// 格式化 DDI 挂载失败错误；若命中 TSS/网络错误特征，补充直连 `gs.apple.com` 与代理限制说明。
+fn format_ddi_mount_error(err: &impl std::fmt::Display) -> String {
+    let msg = err.to_string();
+    let lower = msg.to_ascii_lowercase();
+    let is_net_or_tss = lower.contains("gs.apple.com")
+        || lower.contains("tss")
+        || lower.contains("http")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("dns")
+        || lower.contains("resolve");
+    if is_net_or_tss {
+        format!(
+            "ERR_CODE:IOS_DDI_MOUNT_FAILED|{msg} (Note: initial DDI personalization requires direct access to http://gs.apple.com; idevice TSS does not use system HTTP proxies)"
+        )
+    } else {
+        format!("ERR_CODE:IOS_DDI_MOUNT_FAILED|{msg}")
+    }
+}
+
 /// 收集跨平台候选本地 DDI 搜索根目录（不写入任何系统目录，也不内置 Apple 专有镜像）。
-fn collect_local_ddi_roots() -> Vec<PathBuf> {
+fn collect_local_ddi_roots(custom_dir: Option<&str>) -> Vec<PathBuf> {
     let mut roots = Vec::new();
+
+    if let Some(dir) = custom_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        roots.push(PathBuf::from(dir));
+    }
 
     if let Ok(env_dir) = std::env::var("LOGCAT_STUDIO_IOS_DDI_DIR") {
         let trimmed = env_dir.trim();
@@ -436,12 +462,106 @@ fn walk_dirs_bounded(roots: &[PathBuf], max_depth: usize) -> Vec<PathBuf> {
     dirs
 }
 
-/// 检查给定目录是否包含完整的 iOS 17–26 Personalized DDI 三件套。
+/// 安全解析 `BuildManifest.plist` 中声明的相对资产路径（拒绝绝对路径、盘符前缀、`.`/`..` 与控制字符）。
+pub(crate) fn resolve_manifest_rel_path(base: &Path, rel: &str) -> Option<PathBuf> {
+    let trimmed = rel.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return None;
+    }
+    let mut out = base.to_path_buf();
+    let mut has_part = false;
+    for part in trimmed.split(['/', '\\']) {
+        if part.is_empty() {
+            continue;
+        }
+        if part == "." || part == ".." {
+            return None;
+        }
+        has_part = true;
+        out.push(part);
+    }
+    if has_part && out.is_file() {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// 从 `BuildManifest.plist` 解析真实的 `PersonalizedDMG` 与 `LoadableTrustCache` 路径
+/// （兼容新版 Xcode `/Library/Developer/DeveloperDiskImages/iOS_DDI/Restore/` 的编号文件名布局）。
+fn parse_personalized_paths_from_manifest(
+    dir: &Path,
+    manifest_path: &Path,
+) -> Option<PersonalizedDdiPaths> {
+    let meta = std::fs::metadata(manifest_path).ok()?;
+    if meta.len() > MAX_DDI_MANIFEST_BYTES {
+        return None;
+    }
+    let raw = std::fs::read(manifest_path).ok()?;
+    let val = plist::Value::from_reader(Cursor::new(&raw)).ok()?;
+    let identities = val
+        .as_dictionary()
+        .and_then(|d| d.get("BuildIdentities"))
+        .and_then(|v| v.as_array())?;
+    for id in identities {
+        let Some(manifest) = id
+            .as_dictionary()
+            .and_then(|d| d.get("Manifest"))
+            .and_then(|v| v.as_dictionary())
+        else {
+            continue;
+        };
+        let dmg_rel = manifest
+            .get("PersonalizedDMG")
+            .and_then(|d| d.as_dictionary())
+            .and_then(|d| d.get("Info"))
+            .and_then(|d| d.as_dictionary())
+            .and_then(|d| d.get("Path"))
+            .and_then(|v| v.as_string());
+        let tc_rel = manifest
+            .get("LoadableTrustCache")
+            .and_then(|d| d.as_dictionary())
+            .and_then(|d| d.get("Info"))
+            .and_then(|d| d.as_dictionary())
+            .and_then(|d| d.get("Path"))
+            .and_then(|v| v.as_string());
+        if let (Some(dmg_rel), Some(tc_rel)) = (dmg_rel, tc_rel)
+            && let (Some(image), Some(trustcache)) = (
+                resolve_manifest_rel_path(dir, dmg_rel),
+                resolve_manifest_rel_path(dir, tc_rel),
+            )
+        {
+            return Some(PersonalizedDdiPaths {
+                image,
+                trustcache,
+                build_manifest: manifest_path.to_path_buf(),
+            });
+        }
+    }
+    None
+}
+
+/// 检查给定目录是否包含完整的 iOS 17–26 Personalized DDI 三件套
+/// （优先解析 `BuildManifest.plist` 中的编号文件名，回退兼容 `Image.dmg` 布局）。
 fn personalized_ddi_in_dir(dir: &Path) -> Option<PersonalizedDdiPaths> {
+    let build_manifest = dir.join("BuildManifest.plist");
+    if !build_manifest.is_file() {
+        return None;
+    }
+    if let Some(found) = parse_personalized_paths_from_manifest(dir, &build_manifest) {
+        return Some(found);
+    }
     let image = dir.join("Image.dmg");
     let trustcache = dir.join("Image.dmg.trustcache");
-    let build_manifest = dir.join("BuildManifest.plist");
-    if image.is_file() && trustcache.is_file() && build_manifest.is_file() {
+    if image.is_file() && trustcache.is_file() {
         Some(PersonalizedDdiPaths {
             image,
             trustcache,
@@ -627,9 +747,11 @@ async fn query_lockdown_ecid_and_version(
 /// 返回 `Ok(true)` 表示刚刚新挂载了 DDI（调用方应重开 RSD 会话并重试一次）；
 /// 返回 `Ok(false)` 表示 DDI 本已挂载（若服务仍缺失，应提示该机型/系统不支持）。
 async fn ensure_ios_developer_ready(
+    cache: &IosDeviceCache,
     provider: &UsbmuxdProvider,
     rsd_session: Option<&mut IosRsdSession>,
 ) -> Result<bool, String> {
+    let custom_ddi_dir = cache.get_custom_ddi_dir();
     // 第一步：通过 AMFI 检查开发者模式；若关闭则尝试在设备设置中显示开关并提示用户开启
     let dev_mode_check = tokio::time::timeout(AMFI_TIMEOUT, async {
         let mut amfi = AmfiClient::connect(provider).await?;
@@ -660,8 +782,9 @@ async fn ensure_ios_developer_ready(
         {
             return Ok(false);
         }
-        let ddi_dir = tokio::task::spawn_blocking(|| {
-            let roots = collect_local_ddi_roots();
+        let custom_dir_scan = custom_ddi_dir.clone();
+        let ddi_dir = tokio::task::spawn_blocking(move || {
+            let roots = collect_local_ddi_roots(custom_dir_scan.as_deref());
             discover_local_cryptex_ddi_in(&roots)
         })
         .await
@@ -671,16 +794,14 @@ async fn ensure_ios_developer_ready(
         tokio::time::timeout(DDI_MOUNT_TIMEOUT, async {
             let assets = Cryptex1Assets::load(&ddi_dir)
                 .await
-                .map_err(|e| format!("ERR_CODE:IOS_DDI_MOUNT_FAILED|{e}"))?;
+                .map_err(|e| format_ddi_mount_error(&e))?;
             install_cryptex_ddi(sess, &assets)
                 .await
-                .map_err(|e| format!("ERR_CODE:IOS_DDI_MOUNT_FAILED|{e}"))?;
+                .map_err(|e| format_ddi_mount_error(&e))?;
             Ok::<(), String>(())
         })
         .await
-        .map_err(|_| {
-            "ERR_CODE:IOS_DDI_MOUNT_FAILED|Timed out installing Cryptex1 DDI".to_string()
-        })??;
+        .map_err(|_| format_ddi_mount_error(&"Timed out installing Cryptex1 DDI"))??;
         return Ok(true);
     }
 
@@ -707,8 +828,9 @@ async fn ensure_ios_developer_ready(
     }
 
     if major >= 17 {
-        let paths = tokio::task::spawn_blocking(|| {
-            let roots = collect_local_ddi_roots();
+        let custom_dir_scan = custom_ddi_dir.clone();
+        let paths = tokio::task::spawn_blocking(move || {
+            let roots = collect_local_ddi_roots(custom_dir_scan.as_deref());
             discover_local_personalized_ddi_in(&roots)
         })
         .await
@@ -719,42 +841,41 @@ async fn ensure_ios_developer_ready(
             "ERR_CODE:IOS_DDI_MOUNT_FAILED|Missing device UniqueChipID".to_string()
         })?;
 
-        let image = read_bounded_ddi_file(&paths.image, MAX_DDI_FILE_BYTES, "Image.dmg")
+        let image = read_bounded_ddi_file(&paths.image, MAX_DDI_FILE_BYTES, "PersonalizedDMG")
             .await
-            .map_err(|e| format!("ERR_CODE:IOS_DDI_MOUNT_FAILED|{e}"))?;
+            .map_err(|e| format_ddi_mount_error(&e))?;
         let trustcache = read_bounded_ddi_file(
             &paths.trustcache,
             MAX_DDI_MANIFEST_BYTES,
-            "Image.dmg.trustcache",
+            "LoadableTrustCache",
         )
         .await
-        .map_err(|e| format!("ERR_CODE:IOS_DDI_MOUNT_FAILED|{e}"))?;
+        .map_err(|e| format_ddi_mount_error(&e))?;
         let manifest = read_bounded_ddi_file(
             &paths.build_manifest,
             MAX_DDI_MANIFEST_BYTES,
             "BuildManifest.plist",
         )
         .await
-        .map_err(|e| format!("ERR_CODE:IOS_DDI_MOUNT_FAILED|{e}"))?;
+        .map_err(|e| format_ddi_mount_error(&e))?;
 
         tokio::time::timeout(DDI_MOUNT_TIMEOUT, async {
             let mut mounter = ImageMounter::connect(provider)
                 .await
-                .map_err(|e| format!("ERR_CODE:IOS_DDI_MOUNT_FAILED|{e}"))?;
+                .map_err(|e| format_ddi_mount_error(&e))?;
             mounter
                 .mount_personalized(provider, image, trustcache, &manifest, None, ecid)
                 .await
-                .map_err(|e| format!("ERR_CODE:IOS_DDI_MOUNT_FAILED|{e}"))?;
+                .map_err(|e| format_ddi_mount_error(&e))?;
             Ok::<(), String>(())
         })
         .await
-        .map_err(|_| {
-            "ERR_CODE:IOS_DDI_MOUNT_FAILED|Timed out mounting personalized DDI".to_string()
-        })??;
+        .map_err(|_| format_ddi_mount_error(&"Timed out mounting personalized DDI"))??;
         Ok(true)
     } else {
+        let custom_dir_scan = custom_ddi_dir;
         let (img_path, sig_path) = tokio::task::spawn_blocking(move || {
-            let roots = collect_local_ddi_roots();
+            let roots = collect_local_ddi_roots(custom_dir_scan.as_deref());
             discover_local_legacy_ddi_in(&roots, major, minor)
         })
         .await
@@ -763,29 +884,27 @@ async fn ensure_ios_developer_ready(
 
         let image = read_bounded_ddi_file(&img_path, MAX_DDI_FILE_BYTES, "DeveloperDiskImage.dmg")
             .await
-            .map_err(|e| format!("ERR_CODE:IOS_DDI_MOUNT_FAILED|{e}"))?;
+            .map_err(|e| format_ddi_mount_error(&e))?;
         let signature = read_bounded_ddi_file(
             &sig_path,
             MAX_DDI_MANIFEST_BYTES,
             "DeveloperDiskImage.dmg.signature",
         )
         .await
-        .map_err(|e| format!("ERR_CODE:IOS_DDI_MOUNT_FAILED|{e}"))?;
+        .map_err(|e| format_ddi_mount_error(&e))?;
 
         tokio::time::timeout(DDI_MOUNT_TIMEOUT, async {
             let mut mounter = ImageMounter::connect(provider)
                 .await
-                .map_err(|e| format!("ERR_CODE:IOS_DDI_MOUNT_FAILED|{e}"))?;
+                .map_err(|e| format_ddi_mount_error(&e))?;
             mounter
                 .mount_developer(&image, signature)
                 .await
-                .map_err(|e| format!("ERR_CODE:IOS_DDI_MOUNT_FAILED|{e}"))?;
+                .map_err(|e| format_ddi_mount_error(&e))?;
             Ok::<(), String>(())
         })
         .await
-        .map_err(|_| {
-            "ERR_CODE:IOS_DDI_MOUNT_FAILED|Timed out mounting developer DDI".to_string()
-        })??;
+        .map_err(|_| format_ddi_mount_error(&"Timed out mounting developer DDI"))??;
         Ok(true)
     }
 }
@@ -837,7 +956,7 @@ async fn encode_screenshot_data_url(bytes: Vec<u8>) -> Result<String, String> {
 }
 
 /// 通过 `CoreDevice` / DVT（iOS 17+）或 `screenshotr`（iOS ≤16）截取设备屏幕并返回 PNG Data URL。
-pub async fn take_ios_screenshot(udid: &str) -> Result<String, String> {
+pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<String, String> {
     if !is_valid_ios_udid(udid) {
         return Err(format!("Invalid iOS UDID: {udid}"));
     }
@@ -857,7 +976,7 @@ pub async fn take_ios_screenshot(udid: &str) -> Result<String, String> {
                 return encode_screenshot_data_url(bytes).await;
             }
 
-            let mounted = ensure_ios_developer_ready(&provider, Some(&mut session)).await;
+            let mounted = ensure_ios_developer_ready(cache, &provider, Some(&mut session)).await;
             session.close().await;
             if !mounted? {
                 return Err("ERR_CODE:IOS_SERVICE_UNSUPPORTED|screencaptureservice".to_string());
@@ -902,7 +1021,7 @@ pub async fn take_ios_screenshot(udid: &str) -> Result<String, String> {
                     Err("ERR_CODE:IOS_UNTRUSTED".to_string())
                 }
                 Err(e) if is_service_unavailable_error(&e) => {
-                    if !ensure_ios_developer_ready(&provider, None).await? {
+                    if !ensure_ios_developer_ready(cache, &provider, None).await? {
                         return Err("ERR_CODE:IOS_SERVICE_UNSUPPORTED|screenshotr".to_string());
                     }
                     let retry = tokio::time::timeout(SCREENSHOT_TIMEOUT, async {
@@ -922,6 +1041,7 @@ pub async fn take_ios_screenshot(udid: &str) -> Result<String, String> {
 
 /// 打开并确保目标 RSD 服务已就绪（按需触发开发者模式检查与本地 DDI 自动挂载重试一次）。
 async fn open_rsd_for_service(
+    cache: &IosDeviceCache,
     provider: &UsbmuxdProvider,
     service_name: &'static str,
     short_label: &'static str,
@@ -945,7 +1065,7 @@ async fn open_rsd_for_service(
         return Ok(session);
     }
 
-    let mounted = ensure_ios_developer_ready(provider, Some(&mut session)).await;
+    let mounted = ensure_ios_developer_ready(cache, provider, Some(&mut session)).await;
     session.close().await;
     if !mounted? {
         return Err(format!("ERR_CODE:IOS_SERVICE_UNSUPPORTED|{short_label}"));
@@ -974,13 +1094,14 @@ async fn open_rsd_for_service(
 }
 
 /// 读取 iOS 设备通用剪贴板中的 UTF-8 文本（需 iOS 17+ CoreDevice `pasteboardservice`）。
-pub async fn pull_ios_clipboard(udid: &str) -> Result<String, String> {
+pub async fn pull_ios_clipboard(cache: &IosDeviceCache, udid: &str) -> Result<String, String> {
     if !is_valid_ios_udid(udid) {
         return Err(format!("Invalid iOS UDID: {udid}"));
     }
     let dev = find_usbmuxd_device(udid).await?;
     let provider = build_provider(&dev);
-    let mut session = open_rsd_for_service(&provider, RSD_PASTEBOARD, "pasteboardservice").await?;
+    let mut session =
+        open_rsd_for_service(cache, &provider, RSD_PASTEBOARD, "pasteboardservice").await?;
 
     let res = tokio::time::timeout(CLIPBOARD_TIMEOUT, async {
         let stream = connect_rsd_stream(&mut session, RSD_PASTEBOARD).await?;
@@ -1003,7 +1124,11 @@ pub async fn pull_ios_clipboard(udid: &str) -> Result<String, String> {
 }
 
 /// 将 UTF-8 文本写入 iOS 设备通用剪贴板（需 iOS 17+ CoreDevice `pasteboardservice`）。
-pub async fn push_ios_clipboard(udid: &str, raw_text: &str) -> Result<String, String> {
+pub async fn push_ios_clipboard(
+    cache: &IosDeviceCache,
+    udid: &str,
+    raw_text: &str,
+) -> Result<String, String> {
     if !is_valid_ios_udid(udid) {
         return Err(format!("Invalid iOS UDID: {udid}"));
     }
@@ -1020,7 +1145,8 @@ pub async fn push_ios_clipboard(udid: &str, raw_text: &str) -> Result<String, St
 
     let dev = find_usbmuxd_device(udid).await?;
     let provider = build_provider(&dev);
-    let mut session = open_rsd_for_service(&provider, RSD_PASTEBOARD, "pasteboardservice").await?;
+    let mut session =
+        open_rsd_for_service(cache, &provider, RSD_PASTEBOARD, "pasteboardservice").await?;
 
     let res = tokio::time::timeout(CLIPBOARD_TIMEOUT, async {
         let stream = connect_rsd_stream(&mut session, RSD_PASTEBOARD).await?;
@@ -1211,7 +1337,7 @@ pub async fn ios_process_debug_action(
 
     let dev = find_usbmuxd_device(udid).await?;
     let provider = build_provider(&dev);
-    let mut session = open_rsd_for_service(&provider, RSD_APP_SERVICE, "appservice").await?;
+    let mut session = open_rsd_for_service(cache, &provider, RSD_APP_SERVICE, "appservice").await?;
 
     let exec_names_fallback: Vec<String> = if action == "force_stop" {
         fetch_ios_app_index(cache, udid)
@@ -1505,5 +1631,44 @@ mod tests {
         .unwrap();
         assert!(crash.is_crash);
         assert_eq!(crash.level, LogLevel::Error);
+    }
+
+    #[test]
+    fn discovers_numbered_xcode_personalized_ddi_and_blocks_traversal() {
+        let root = make_temp_dir("numbered_pdi");
+        let r_dir = root.join("iOS_DDI/Restore");
+        let fw_dir = r_dir.join("Firmware");
+        std::fs::create_dir_all(&fw_dir).unwrap();
+        let dmg = r_dir.join("022-22798-052.dmg");
+        let tc = fw_dir.join("022-22798-052.dmg.trustcache");
+        std::fs::write(&dmg, b"dmg").unwrap();
+        std::fs::write(&tc, b"tc").unwrap();
+        let manifest_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>BuildIdentities</key><array><dict>
+    <key>Manifest</key><dict>
+      <key>PersonalizedDMG</key><dict><key>Info</key><dict><key>Path</key><string>022-22798-052.dmg</string></dict></dict>
+      <key>LoadableTrustCache</key><dict><key>Info</key><dict><key>Path</key><string>Firmware/022-22798-052.dmg.trustcache</string></dict></dict>
+    </dict>
+  </dict></array>
+</dict></plist>"#;
+        let mf = r_dir.join("BuildManifest.plist");
+        std::fs::write(&mf, manifest_xml.as_bytes()).unwrap();
+
+        assert_eq!(
+            discover_local_personalized_ddi_in(std::slice::from_ref(&root)),
+            Some(PersonalizedDdiPaths {
+                image: dmg,
+                trustcache: tc,
+                build_manifest: mf,
+            })
+        );
+        assert!(resolve_manifest_rel_path(&r_dir, "../escape.dmg").is_none());
+        assert!(resolve_manifest_rel_path(&r_dir, "/etc/passwd").is_none());
+        assert!(resolve_manifest_rel_path(&r_dir, "C:\\Windows\\system32").is_none());
+        assert!(format_ddi_mount_error(&"failed connecting to gs.apple.com").contains("proxies"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

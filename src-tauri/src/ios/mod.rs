@@ -150,6 +150,8 @@ pub struct IosDeviceCache {
     unavailable_until: std::sync::Mutex<Option<Instant>>,
     /// 每台设备当前活跃的 `OpenStdioSocketClient`（`stdout`/`stderr`）捕获取消句柄。
     stdio_cancels: std::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
+    /// 用户在设置页手动指定的本地 iOS DDI 目录（仅本机生效，配置备份时剥离）。
+    custom_ddi_dir: std::sync::Mutex<Option<String>>,
 }
 
 impl IosDeviceCache {
@@ -249,6 +251,23 @@ impl IosDeviceCache {
         if let Some(old_tx) = prev {
             let _ = old_tx.send(true);
         }
+    }
+
+    /// 设置用户在设置页指定的本地 iOS DDI 搜索目录（自动 trim 并忽略空串）。
+    pub(crate) fn set_custom_ddi_dir(&self, dir: Option<String>) {
+        let cleaned = dir.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        *self
+            .custom_ddi_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = cleaned;
+    }
+
+    /// 读取当前手动配置的本地 iOS DDI 目录快照（瞬时释放叶子锁）。
+    pub(crate) fn get_custom_ddi_dir(&self) -> Option<String> {
+        self.custom_ddi_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn retain_devices(&self, active_udids: &HashSet<String>) {

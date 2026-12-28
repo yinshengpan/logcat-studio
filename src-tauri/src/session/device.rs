@@ -214,6 +214,21 @@ pub async fn pair_ios_device(
     crate::ios::pair_ios_device(&state.ios, udid).await
 }
 
+/// 更新本机自定义的 iOS Developer Disk Image (DDI) 搜索目录（传空或空白恢复自动探测）。
+#[tauri::command]
+pub fn set_ios_ddi_dir(
+    state: tauri::State<'_, AppState>,
+    path: Option<String>,
+) -> Result<(), String> {
+    if let Some(p) = path.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && p.starts_with('-')
+    {
+        return Err("Invalid iOS DDI directory path".to_string());
+    }
+    state.ios.set_custom_ddi_dir(path);
+    Ok(())
+}
+
 /// 通过无线调试连接指定 `ip:port` 的设备，返回 `adb connect` 的原始输出。
 #[tauri::command]
 pub async fn wifi_adb_connect(

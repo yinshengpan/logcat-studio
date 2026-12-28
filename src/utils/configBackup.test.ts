@@ -14,6 +14,7 @@ describe("sanitizeImportedConfig", () => {
         projectRoot: "/someone/else/repo",
         mappingPath: "/tmp/mapping.txt",
         jadxPath: "/tmp/jadx",
+        iosDdiDir: "/tmp/ios-ddi",
         externalEditorCmd: "sh -c 'whoami'",
         darkColors: null,
       },
@@ -31,6 +32,7 @@ describe("sanitizeImportedConfig", () => {
       "projectRoot",
       "mappingPath",
       "jadxPath",
+      "iosDdiDir",
       "externalEditorCmd",
     ]);
   });

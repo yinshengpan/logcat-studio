@@ -20,7 +20,7 @@ use idevice::services::afc::AfcClient;
 use idevice::services::afc::opcode::AfcFopenMode;
 use idevice::services::crashreportcopymobile::{CrashReportCopyMobileClient, flush_reports};
 use idevice::services::house_arrest::HouseArrestClient;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -499,6 +499,81 @@ async fn pull_single_afc_file(
     Ok(written)
 }
 
+/// 将 iOS 目录中的条目名称清洗为兼容 Windows / macOS / Linux 的安全文件名。
+pub(crate) fn sanitize_ios_pull_name(name: &str) -> String {
+    let mut cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    while cleaned.ends_with([' ', '.']) {
+        cleaned.pop();
+    }
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return "file".to_string();
+    }
+    let stem = cleaned
+        .split_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(&cleaned)
+        .to_ascii_uppercase();
+    let is_reserved = matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        format!("_{cleaned}")
+    } else {
+        cleaned
+    }
+}
+
+/// 在当前目录已用集合（按小写不敏感比较）内生成不冲突的本地文件名，保留扩展名。
+pub(crate) fn dedup_pull_filename(used_lower: &mut HashSet<String>, raw_name: &str) -> String {
+    let base = sanitize_ios_pull_name(raw_name);
+    if used_lower.insert(base.to_ascii_lowercase()) {
+        return base;
+    }
+    let (stem, ext) = match base.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (base.as_str(), String::new()),
+    };
+    let mut idx: usize = 1;
+    loop {
+        let candidate = format!("{stem}_{idx}{ext}");
+        if used_lower.insert(candidate.to_ascii_lowercase()) {
+            return candidate;
+        }
+        idx += 1;
+    }
+}
+
 /// 从 iOS 设备拉取文件或目录到本地 `dest_path`（受 256 MiB / 500 文件上限保护）。
 pub async fn ios_fs_pull(
     udid: &str,
@@ -531,6 +606,7 @@ pub async fn ios_fs_pull(
             .await
             .map_err(|_| "Timed out listing iOS directory".to_string())?
             .map_err(|e| format!("Failed to list iOS directory: {e}"))?;
+        let mut used_lower: HashSet<String> = HashSet::new();
         for name in names {
             if name == "." || name == ".." || name.is_empty() {
                 continue;
@@ -539,7 +615,8 @@ pub async fn ios_fs_pull(
                 continue;
             }
             let child_rel = join_virtual_path(&cur_rel, &name);
-            let child_local = cur_local.join(&name);
+            let local_name = dedup_pull_filename(&mut used_lower, &name);
+            let child_local = cur_local.join(local_name);
             let Ok(Ok(info)) =
                 tokio::time::timeout(Duration::from_secs(3), afc.get_file_info(&child_rel)).await
             else {
@@ -588,7 +665,12 @@ pub async fn ios_fs_push(udid: &str, local_path: &str, remote_dir: &str) -> Resu
     let file_name = src_path
         .file_name()
         .and_then(|n| n.to_str())
-        .filter(|n| !n.is_empty() && !n.contains('/') && !n.chars().any(|c| c.is_control()))
+        .filter(|n| {
+            !n.is_empty()
+                && !n.contains('/')
+                && !n.contains('\\')
+                && !n.chars().any(|c| c.is_control())
+        })
         .ok_or_else(|| "Invalid local file name".to_string())?;
 
     let remote_file_rel = join_virtual_path(dir_rel, file_name);
@@ -778,5 +860,24 @@ mod tests {
         assert!(xml.contains("<string>staging</string>"));
         assert!(decode_bplist_if_plist("/Apps/com.demo/notes.txt", &bin).is_none());
         assert!(decode_bplist_if_plist("/Apps/com.demo/a.plist", b"plain text").is_none());
+    }
+
+    #[test]
+    fn test_sanitize_and_dedup_ios_pull_name_windows_safe() {
+        assert_eq!(
+            sanitize_ios_pull_name("App-2026-12-28-21:30:00.ips"),
+            "App-2026-12-28-21_30_00.ips"
+        );
+        assert_eq!(
+            sanitize_ios_pull_name("a<b>c?d*e|f.txt. "),
+            "a_b_c_d_e_f.txt"
+        );
+        assert_eq!(sanitize_ios_pull_name("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_ios_pull_name("nul"), "_nul");
+        assert_eq!(sanitize_ios_pull_name("..."), "file");
+
+        let mut used = HashSet::new();
+        assert_eq!(dedup_pull_filename(&mut used, "Log:1.ips"), "Log_1.ips");
+        assert_eq!(dedup_pull_filename(&mut used, "log_1.ips"), "log_1_1.ips");
     }
 }

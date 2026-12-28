@@ -7,6 +7,7 @@ import { FolderOpen, HelpCircle } from "lucide-react";
 import { AppSettings, JadxStatus } from "../../../types";
 import { I18nMessages } from "../../../i18n";
 import type { AdbSource, IosBackendStatus } from "../../../api/tauri";
+import { IS_WINDOWS } from "../../../utils/platform";
 
 /** 支持订阅的 Android logcat 环形缓冲区列表。 */
 const ALL_BUFFERS = ["main", "system", "crash", "events", "radio"];
@@ -105,6 +106,25 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
       });
       if (typeof picked === "string") {
         setDraft((prev) => ({ ...prev, projectRoot: picked }));
+      }
+    } catch {
+      // 忽略取消或对话框异常
+    } finally {
+      pickingDialogRef.current = false;
+    }
+  };
+
+  const browseIosDdiDir = async () => {
+    if (pickingDialogRef.current) return;
+    pickingDialogRef.current = true;
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: t.selectIosDdiDirTitle,
+      });
+      if (typeof picked === "string") {
+        setDraft((prev) => ({ ...prev, iosDdiDir: picked }));
       }
     } catch {
       // 忽略取消或对话框异常
@@ -387,7 +407,38 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
             <span className="settings-adb-status-text">
               {iosBackendStatus?.available
                 ? t.iosBackendReady
-                : t.iosBackendUnavailable}
+                : IS_WINDOWS
+                  ? t.iosBackendUnavailableWin
+                  : t.iosBackendUnavailable}
+            </span>
+          </div>
+        </div>
+        <div className="settings-row align-top">
+          <span className="settings-row-label">{t.iosDdiDirLabel}</span>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                className="ij-input mono"
+                style={{ flex: 1, minWidth: 0 }}
+                placeholder={t.iosDdiDirPlaceholder}
+                value={draft.iosDdiDir}
+                onChange={(e) => setDraft((prev) => ({ ...prev, iosDdiDir: e.target.value }))}
+              />
+              <button type="button" className="ij-btn" onClick={() => void browseIosDdiDir()}>
+                <FolderOpen size={13} strokeWidth={1.6} aria-hidden="true" />
+              </button>
+              {draft.iosDdiDir && (
+                <button
+                  type="button"
+                  className="ij-btn"
+                  onClick={() => setDraft((prev) => ({ ...prev, iosDdiDir: "" }))}
+                >
+                  {t.clearBtn}
+                </button>
+              )}
+            </div>
+            <span style={{ fontSize: 11, color: "var(--text-muted)", lineHeight: 1.4 }}>
+              {t.iosDdiDirHint}
             </span>
           </div>
         </div>

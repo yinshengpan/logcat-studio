@@ -134,6 +134,11 @@ export function pairIosDevice(serial: string): Promise<void> {
   return invoke<void>("pair_ios_device", { serial });
 }
 
+/** 更新本机自定义的 iOS Developer Disk Image (DDI) 目录（传空或 null 恢复自动探测） */
+export function setIosDdiDir(path: string | null): Promise<void> {
+  return invoke<void>("set_ios_ddi_dir", { path });
+}
+
 /** 通过 `adb mdns services` 发现局域网无线调试设备 */
 export function listMdnsDevices(): Promise<MdnsService[]> {
   return invoke<MdnsService[]>("list_mdns_devices");

@@ -414,7 +414,7 @@ pub async fn adb_pull_device_clipboard(
     serial: String,
 ) -> Result<String, String> {
     if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
-        let text = crate::ios::tunnel::pull_ios_clipboard(udid).await?;
+        let text = crate::ios::tunnel::pull_ios_clipboard(&state.ios, udid).await?;
         if !text.is_empty() {
             write_host_clipboard_text(text.clone()).await?;
         }
@@ -526,7 +526,7 @@ pub async fn adb_push_device_clipboard(
 ) -> Result<String, String> {
     if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
         let text = read_host_clipboard_text().await?;
-        return crate::ios::tunnel::push_ios_clipboard(udid, &text).await;
+        return crate::ios::tunnel::push_ios_clipboard(&state.ios, udid, &text).await;
     }
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));

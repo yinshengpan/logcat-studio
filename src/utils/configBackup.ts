@@ -34,6 +34,7 @@ export const SENSITIVE_SETTING_KEYS = [
   "projectRoot",
   "mappingPath",
   "jadxPath",
+  "iosDdiDir",
   "externalEditorCmd",
 ] as const;
 

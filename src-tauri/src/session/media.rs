@@ -13,7 +13,7 @@ pub async fn take_device_screenshot(
     serial: String,
 ) -> Result<String, String> {
     if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
-        return crate::ios::tunnel::take_ios_screenshot(udid).await;
+        return crate::ios::tunnel::take_ios_screenshot(&state.ios, udid).await;
     }
     if !is_valid_serial(&serial) {
         return Err(format!("Invalid device serial: {serial}"));
