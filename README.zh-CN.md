@@ -53,6 +53,7 @@
 - **IntelliJ IDEA New UI 与原生桌面体验**：跟随系统/深色/浅色主题、中英双语、各平台冷启动小屏启动卡、可选菜单栏/系统托盘模式，以及自动剥离本机路径与私钥的 JSON 配置导入导出。
 - **1:1 Android Studio 查询语法**：双层语义高亮、`Ctrl+Space` 智能补全、收藏全量保留与最近 20 条去重历史，内置 `package:mine` 及从 `build.gradle(.kts)` 自动探测 `applicationId`。
 - **零配置内置 ADB 与设备工具**：优先复用本机 SDK 并回退随包精简 `platform-tools`（共享 `:5037`），支持 Wi-Fi 配对/mDNS、右侧停靠式设备文件浏览器、独立 ADB 工具箱与 `scrcpy` 自动探测。
+- **iOS 实时日志采集（纯 Rust `idevice` / `usbmuxd`）**：免提权、无需 Xcode 即可发现 USB/Wi-Fi iOS 设备，优先通过 `os_trace_relay` 采集结构化 `os_log`（异常时自动回退 `syslog_relay`），支持可执行文件名到 Bundle ID 的映射与按需刷新、一键「仅应用」（`-buffer:system`）过滤 Apple 系统框架噪音以及 Darwin / ObjC / Swift 崩溃识别。
 - **多窗格分屏与时间轴分析**：支持横向/纵向递归分屏与防循环时间轴同步、`+Δt` 耗时差列、书签备注与 Markdown 时间线导出，以及智能 `{JSON}` 预览与 `ChunkedDebugTree` 自动拼装。
 - **崩溃 / ANR 去重与 R8 Retrace**：自动汇总并去重 Java Crash、Native Crash（tombstone / Scudo / ART Abort）与重复 ANR；流式索引最高支持 `2 GiB` `mapping.txt`，点击蓝色栈帧跳转外部编辑器。
 - **纯 Rust Mars Xlog 解密**：独立窗口原生实现 `secp256k1` ECDH（会话密钥缓存）+ 16 轮 TEA 与 `zlib` / `zstd` 解压，采用流式 `BufWriter` 原子输出、支持批量目录解密、损坏块与崩溃尾块挽救，私钥档案仅存本机。

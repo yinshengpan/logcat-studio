@@ -11,6 +11,7 @@
   - `StorageInspectorState`（`storage_window`、`storage_kv_dirty`、`storage_snapshots`）；
   - `ApkInspectorState`（`apk_inspector_window`、`custom_jadx_path`、`jadx_cache`、`java_home_cache`、`jadx_cache_gen`、`sessions`、`decompile_cache`、`cache_clock`、`active_decompile_cancel`、`decompile_semaphore`、`active_full_export`、`workspace_cache`、`active_workspace_job`、`workspace_op_lock`）；
   - `ProxyInspectorState`（`proxy_window`、`ca_dir`、`ca_init_lock`、`ca_authority`、`store`、`notify`、`breakpoints`、`lifecycle_lock`、`runtime`；锁顺序：`lifecycle_lock` → `ca_init_lock` / `runtime` / `store` / `breakpoints`）。
+  - `AppState.ios`（`IosDeviceCache`：`device_cache` 与 `app_cache` 均为叶子锁，严禁与业务锁嵌套或跨 `.await` 持锁）。
 - **严格锁顺序**：`log_streams.streams` → `StreamStore` → `PaneCache`（外层 `log_streams.pane_caches` Map 锁仅瞬时克隆 `Arc` 句柄并立即释放），严禁逆序加锁。从 `PaneCache` 出发的逻辑必须先拷贝所需 ID / 状态并释放 `PaneCache`，再获取 `StreamStore`。
 - 禁止在持有 `StreamStore`、`streams`、`adb.prop_cache`、`device_tools.screen_records` 等锁期间执行任何 ADB、文件、网络或 `.await` 阻塞操作。
 - `adb.*`（`prop_cache` / `pkg_apk_cache` / `app_label_cache` / `shell_t_cache` / `clip_bridge_deployed`）、`log_streams.offline_devices`、`device_tools.*`（`bugreport_jobs` / `active_scrcpy`）与 `storage.storage_snapshots` 均为叶子锁，不与其他业务锁嵌套。
