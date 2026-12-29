@@ -184,7 +184,7 @@ pnpm check       # Full check: version:check + lint + test + build + fmt:check +
 │   │   ├── storage/             # SQLite read-only snapshots, SharedPreferences XML & DataStore codecs
 │   │   ├── models/ / dex_index/ / xlog/  # Domain-split IPC models, DEX symbol index & Mars Xlog decoder
 │   │   ├── adb.rs / parser.rs / query.rs / xlog_vault.rs / retrace.rs / logcat_io.rs / apk_label.rs
-│   │   ├── portable.rs / tool_windows.rs / project.rs / update.rs / splash.rs / tray.rs / lib.rs
+│   │   ├── portable.rs / tool_windows.rs / project.rs / update.rs / splash/ / tray/ / lib.rs
 │   ├── resources/               # Embedded clip-bridge.dex and trimmed official platform-tools
 │   └── tauri.*.conf.json        # Shared and per-OS resource override configs
 ├── scripts/                     # Version sync, OS packaging scripts, and release-manifest generator

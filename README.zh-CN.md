@@ -184,7 +184,7 @@ pnpm check       # 全量自检：version:check + lint + test + build + fmt:chec
 │   │   ├── storage/             # SQLite 只读快照、SharedPreferences XML 与 DataStore 编解码
 │   │   ├── models/ / dex_index/ / xlog/  # 按领域拆分的 IPC 模型、DEX 符号索引与 Mars Xlog 解密
 │   │   ├── adb.rs / parser.rs / query.rs / xlog_vault.rs / retrace.rs / logcat_io.rs / apk_label.rs
-│   │   ├── portable.rs / tool_windows.rs / project.rs / update.rs / splash.rs / tray.rs / lib.rs
+│   │   ├── portable.rs / tool_windows.rs / project.rs / update.rs / splash/ / tray/ / lib.rs
 │   ├── resources/               # 内嵌 clip-bridge.dex 与各平台官方精简 platform-tools
 │   └── tauri.*.conf.json        # 公共与分平台打包资源覆盖配置
 ├── scripts/                     # 版本同步、三端打包脚本与官网 Release 清单生成脚本

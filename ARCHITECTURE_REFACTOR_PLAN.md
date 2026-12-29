@@ -479,8 +479,8 @@ export interface DevicePlatformDescriptor {
 
 | 批次 | 核心目标 | 风险 | 依赖 | 状态 | 提交哈希 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Batch 14** | 收口架构守卫、`get_host_capabilities`、`utils/platform.ts`、`ERR_CODE:` 契约与文档 | 低 | Batch 13 | `[x] 已完成` | 随本批提交 |
-| **Batch 15** | 按宿主机平台拆分 `tray.rs` 与 `splash.rs` 为目录模块 | 中 | Batch 14 | `[ ] 待执行` | — |
+| **Batch 14** | 收口架构守卫、`get_host_capabilities`、`utils/platform.ts`、`ERR_CODE:` 契约与文档 | 低 | Batch 13 | `[x] 已完成` | `ffa48b2` |
+| **Batch 15** | 按宿主机平台拆分 `tray.rs` 与 `splash.rs` 为目录模块 | 中 | Batch 14 | `[x] 已完成` | 随本批提交 |
 | **Batch 16** | 从 `ApkInspectorApp.tsx` 抽离后台任务与代码导航状态 Hook | 中 | Batch 14 | `[ ] 待执行` | — |
 | **Batch 17** | 从 `NetworkProxyApp.tsx` 与 `StorageInspectorApp.tsx` 抽离核心领域状态 Hook | 中 | Batch 14 | `[ ] 待执行` | — |
 
