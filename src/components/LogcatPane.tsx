@@ -83,6 +83,7 @@ import { CrashSummaryDrawer } from "./CrashSummaryDrawer";
 import { LogDetailDrawer } from "./LogDetailDrawer";
 import { BottomToolTab, BottomToolWindow } from "./BottomToolWindow";
 import { DeviceSelector } from "./DeviceSelector";
+import { LogcatPaneBanners } from "./LogcatPaneBanners";
 
 /** LogcatPane 组件属性 */
 interface LogcatPaneProps {
@@ -1461,126 +1462,36 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             </div>
           )}
 
-          {/* USB 设备未授权、已锁屏或离线提示横幅 */}
-          {selectedDevice &&
-            !selectedDevice.isOfflineFile &&
-            (selectedDevice.state === "unauthorized" ||
-              selectedDevice.state === "locked" ||
-              selectedDevice.state === "offline") && (
-              <div className="device-warning-banner">
-                <span>
-                  {selectedDevice.state === "locked"
-                    ? t.iosLockedBanner
-                    : selectedDevice.state === "unauthorized"
-                      ? platformDescriptor.formatUnauthorizedBanner(t)
-                      : t.deviceOfflineBanner}
-                </span>
-                <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                  {selectedDevice.state === "unauthorized" && deviceCaps.devicePair && (
-                    <button
-                      type="button"
-                      className="ij-btn primary"
-                      style={{ height: 22, fontSize: 11 }}
-                      disabled={isPairingIos}
-                      onClick={() => void handlePairIos()}
-                    >
-                      {isPairingIos ? t.iosPairingBtn : t.iosPairBtn}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="ij-btn"
-                    style={{ height: 22, fontSize: 11 }}
-                    onClick={() => {
-                      if (onRefreshDevices) {
-                        onRefreshDevices();
-                      } else {
-                        listConnectedDevices().catch(() => {});
-                      }
-                    }}
-                  >
-                    {t.retryBtn}
-                  </button>
-                </div>
-              </div>
+          <LogcatPaneBanners
+            t={t}
+            selectedDevice={selectedDevice}
+            platformDescriptor={platformDescriptor}
+            supportsDevicePair={Boolean(deviceCaps.devicePair)}
+            isPairingDevice={isPairingIos}
+            isLiveDeviceOnline={isLiveDeviceOnline}
+            minEntryId={pane.minEntryId}
+            bufferFirstEntryId={evalRes.bufferFirstEntryId ?? 0}
+            truncatedDismissed={Boolean(
+              selectedDevice && dismissedTruncatedSerials[selectedDevice.serial]
             )}
-
-          {/* 离线文件超出缓冲上限提示横幅 */}
-          {selectedDevice?.isOfflineFile &&
-            (selectedDevice.offlineTruncatedCount ?? 0) > 0 &&
-            !dismissedTruncatedSerials[selectedDevice.serial] && (
-              <div className="device-warning-banner">
-                <span>{t.offlineTruncatedBanner(selectedDevice.offlineTruncatedCount!)}</span>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  style={{ width: 20, height: 20 }}
-                  title={t.close}
-                  aria-label={t.close}
-                  onClick={() =>
-                    setDismissedTruncatedSerials((prev) => ({
-                      ...prev,
-                      [selectedDevice.serial]: true,
-                    }))
-                  }
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              </div>
-            )}
-
-          {/* 仅当缓冲区确实仍保留早于软清屏水位线的条目时才显示一键恢复历史提示条 */}
-          {pane.minEntryId > 0 &&
-            (evalRes.bufferFirstEntryId ?? 0) > 0 &&
-            (evalRes.bufferFirstEntryId ?? 0) < pane.minEntryId && (
-            <div
-              className="device-warning-banner"
-              style={{
-                background: "var(--bg-surface)",
-                color: "var(--text-secondary)",
-                borderBottomColor: "var(--border-subtle)",
-              }}
-            >
-              <span>{t.softClearedBanner}</span>
-              <button
-                type="button"
-                className="ij-btn"
-                style={{ height: 22, fontSize: 11 }}
-                onClick={handleRestoreCleared}
-              >
-                {t.softClearedRestoreBtn}
-              </button>
-            </div>
-          )}
-
-          {/* ADB 日志流断线重连或错误横幅（顶部已有设备状态警告横幅时去重，避免双横幅重叠） */}
-          {streamStatus &&
-            !(
-              selectedDevice &&
-              !selectedDevice.isOfflineFile &&
-              (selectedDevice.state === "unauthorized" ||
-                selectedDevice.state === "locked" ||
-                selectedDevice.state === "offline")
-            ) && (
-            <div className="device-warning-banner">
-              <span>
-                {streamStatus.state === "error"
-                  ? t.streamErrorBanner(streamStatus.attempt)
-                  : t.streamReconnectingBanner(streamStatus.attempt)}
-                {streamStatus.message ? ` — ${formatBackendError(streamStatus.message, t)}` : ""}
-              </span>
-              {isLiveDeviceOnline && (
-                <button
-                  type="button"
-                  className="ij-btn"
-                  style={{ height: 22, fontSize: 11 }}
-                  onClick={() => void handleRestart()}
-                >
-                  {t.streamRestartBtn}
-                </button>
-              )}
-            </div>
-          )}
+            streamStatus={streamStatus}
+            onPairDevice={() => void handlePairIos()}
+            onRefreshDevices={() => {
+              if (onRefreshDevices) {
+                onRefreshDevices();
+              } else {
+                listConnectedDevices().catch(() => {});
+              }
+            }}
+            onDismissTruncated={(serial) =>
+              setDismissedTruncatedSerials((prev) => ({
+                ...prev,
+                [serial]: true,
+              }))
+            }
+            onRestoreCleared={handleRestoreCleared}
+            onRestartStream={() => void handleRestart()}
+          />
 
           {/* 日志视口：cacheResetKey 覆盖影响行集合或映射关系的条件；仅焦点窗格且开启联动时向外广播时间轴锚点 */}
           <div style={{ position: "relative", display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>

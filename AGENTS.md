@@ -8,6 +8,7 @@
 
 - 修改 `src/` 下任何前端代码、样式或测试前 → 读取 [docs/agent/frontend-invariants.md](docs/agent/frontend-invariants.md)
 - 修改 `src-tauri/src/` 下任何 Rust 代码或 Tauri 配置前 → 读取 [docs/agent/rust-invariants.md](docs/agent/rust-invariants.md)
+- 接入新的设备平台（如 HarmonyOS）或宿主机 OS 前 → 读取 [docs/agent/extending-platforms.md](docs/agent/extending-platforms.md)
 
 ## 架构边界
 

@@ -122,6 +122,16 @@ pub(crate) trait StreamDriver {
         id: &str,
         stream_key: &str,
     ) -> Result<(), String>;
+    /// 启动或复用指定设备的实时日志流（严格遵循 `streams -> StreamStore` 锁序与 TOCTOU 二次校验）。
+    async fn start_live_stream(
+        &self,
+        app: &AppHandle,
+        state: &AppState,
+        serial: &str,
+        id: &str,
+        stream_key: &str,
+        norm_buffers: Vec<String>,
+    ) -> Result<String, String>;
 }
 
 /// Android（ADB）具体设备驱动。
@@ -374,6 +384,27 @@ impl StreamDriver for PlatformDriver {
             Self::Ios(d) => d.clear_device_buffer(state, id, stream_key).await,
         }
     }
+
+    async fn start_live_stream(
+        &self,
+        app: &AppHandle,
+        state: &AppState,
+        serial: &str,
+        id: &str,
+        stream_key: &str,
+        norm_buffers: Vec<String>,
+    ) -> Result<String, String> {
+        match self {
+            Self::Android(d) => {
+                d.start_live_stream(app, state, serial, id, stream_key, norm_buffers)
+                    .await
+            }
+            Self::Ios(d) => {
+                d.start_live_stream(app, state, serial, id, stream_key, norm_buffers)
+                    .await
+            }
+        }
+    }
 }
 
 /// 统一解析 iOS 拉取目标本地路径（未指定时创建受保护的 ASCII 临时文件）。
@@ -578,6 +609,87 @@ impl StreamDriver for AndroidDeviceDriver {
         }
         Ok(())
     }
+
+    async fn start_live_stream(
+        &self,
+        app: &AppHandle,
+        state: &AppState,
+        serial: &str,
+        _id: &str,
+        stream_key: &str,
+        norm_buffers: Vec<String>,
+    ) -> Result<String, String> {
+        {
+            let streams = state.log_streams.streams.lock().await;
+            if streams.contains_key(stream_key) {
+                return Ok(stream_key.to_string());
+            }
+        }
+
+        // 读取 ADB 路径前记录世代号，二次加锁入表前复核 `adb_cache_gen`，防止并发 `set_adb_path` 混跑新旧 adb
+        for attempt in 0..2 {
+            let adb_gen = state
+                .adb
+                .adb_cache_gen
+                .load(std::sync::atomic::Ordering::SeqCst);
+            let adb_path = state.get_adb_path().await.ok_or_else(|| {
+                "ADB executable not found. Configure ADB path in Settings.".to_string()
+            })?;
+
+            let max_bytes = *state.log_streams.max_buffer_bytes.read().await;
+            let mut store = super::StreamStore::new(serial.to_string(), false, max_bytes);
+            let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+            store.cancel_tx = Some(cancel_tx);
+            let refresh_pids = store.refresh_pids.clone();
+            let store_arc = std::sync::Arc::new(tokio::sync::Mutex::new(store));
+
+            // 严格保持 `streams -> StreamStore` 锁序且不在持有 `streams` 锁期间执行 `.await`
+            let mut streams = state.log_streams.streams.lock().await;
+            if streams.contains_key(stream_key) {
+                return Ok(stream_key.to_string());
+            }
+            if state
+                .adb
+                .adb_cache_gen
+                .load(std::sync::atomic::Ordering::SeqCst)
+                != adb_gen
+            {
+                drop(streams);
+                if attempt == 0 {
+                    continue;
+                }
+                return Err("ADB path changed while starting stream; please retry".to_string());
+            }
+            let mut guard = store_arc.try_lock().map_err(|_| {
+                "Internal error: fresh stream store unexpectedly locked".to_string()
+            })?;
+            let reader_handle = super::stream::spawn_logcat_reader(
+                app.clone(),
+                adb_path.clone(),
+                serial.to_string(),
+                norm_buffers.clone(),
+                stream_key.to_string(),
+                store_arc.clone(),
+                cancel_rx.clone(),
+            );
+            let tracker_handle = super::stream::spawn_process_tracker(
+                app.clone(),
+                adb_path,
+                serial.to_string(),
+                stream_key.to_string(),
+                store_arc.clone(),
+                refresh_pids,
+                cancel_rx,
+            );
+            guard.reader_handle = Some(reader_handle);
+            guard.tracker_handle = Some(tracker_handle);
+            drop(guard);
+            streams.insert(stream_key.to_string(), store_arc);
+            return Ok(stream_key.to_string());
+        }
+
+        Err("ADB path changed while starting stream; please retry".to_string())
+    }
 }
 
 impl DevicePlatformDriver for IosDeviceDriver {
@@ -749,6 +861,51 @@ impl StreamDriver for IosDeviceDriver {
         _stream_key: &str,
     ) -> Result<(), String> {
         Ok(())
+    }
+
+    async fn start_live_stream(
+        &self,
+        app: &AppHandle,
+        state: &AppState,
+        serial: &str,
+        id: &str,
+        stream_key: &str,
+        _norm_buffers: Vec<String>,
+    ) -> Result<String, String> {
+        {
+            let streams = state.log_streams.streams.lock().await;
+            if streams.contains_key(stream_key) {
+                return Ok(stream_key.to_string());
+            }
+        }
+        let max_bytes = *state.log_streams.max_buffer_bytes.read().await;
+        let mut store = super::StreamStore::new(serial.to_string(), false, max_bytes);
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        store.cancel_tx = Some(cancel_tx);
+        let store_arc = std::sync::Arc::new(tokio::sync::Mutex::new(store));
+
+        // 严格遵循 `streams -> StreamStore` 锁序且不在持锁期间 `.await`；
+        // 入表前二次复核权限与启用状态，杜绝 `set_ios_enabled(false)` 穿插引发的建流 TOCTOU。
+        let mut streams = state.log_streams.streams.lock().await;
+        state.ios.ensure_allowed()?;
+        if streams.contains_key(stream_key) {
+            return Ok(stream_key.to_string());
+        }
+        let mut guard = store_arc
+            .try_lock()
+            .map_err(|_| "Internal error: fresh stream store unexpectedly locked".to_string())?;
+        let reader_handle = crate::ios::stream::spawn_ios_log_reader(
+            app.clone(),
+            id.to_string(),
+            stream_key.to_string(),
+            store_arc.clone(),
+            std::sync::Arc::clone(&state.ios),
+            cancel_rx,
+        );
+        guard.reader_handle = Some(reader_handle);
+        drop(guard);
+        streams.insert(stream_key.to_string(), store_arc);
+        Ok(stream_key.to_string())
     }
 }
 

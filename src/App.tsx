@@ -16,7 +16,6 @@ import {
 import { AppModals, ModalErrorBoundary } from "./components/AppModals";
 import { useWorkspaceTabs } from "./hooks/useWorkspaceTabs";
 import {
-  adbFsPull,
   collectDiagnosticsInfo,
   detectJadx,
   importLogcatFile,
@@ -30,7 +29,6 @@ import {
   openAdbToolsWindow,
   openApkInspectorWindow,
   openExternalUrl,
-  openNetworkProxyWindow,
   openStorageWindow,
   openXlogWindow,
   scanXlogTarget,
@@ -50,6 +48,7 @@ import { useWorkspacePersistence } from "./hooks/useWorkspacePersistence";
 import { useDeviceEvents } from "./hooks/useDeviceEvents";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { useTauriFileDrop } from "./hooks/useTauriFileDrop";
+import { useToolWindowLaunchers } from "./hooks/useToolWindowLaunchers";
 import { onAppEvent } from "./utils/appEvents";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
@@ -61,7 +60,6 @@ import {
   type JadxStatus,
   LogcatTab,
   PaneState,
-  type StorageKind,
 } from "./types";
 import { LogcatPane } from "./components/LogcatPane";
 import { SplitView } from "./components/SplitView";
@@ -76,11 +74,8 @@ import {
   saveRecentMappingPaths,
 } from "./utils/mappingHistory";
 import { formatShortcutForTooltip, resolveKeymap, withShortcutTooltip } from "./utils/keymap";
-import { getActiveAndroidSerial, getDevicePlatformDescriptor, isLivePlatformSerial } from "./utils/devicePlatform";
-import { formatBackendError } from "./utils/errorMessages";
-import { extractSinglePackageFromQuery } from "./utils/querySyntax";
+import { getActiveAndroidSerial, isLivePlatformSerial } from "./utils/devicePlatform";
 import type { SettingsSectionId } from "./components/modals/SettingsModal";
-import type { GuideToolWindowId } from "./components/modals/GuideModal";
 import { checkForUpdate, GITHUB_REPO_URL, type UpdateCheckResult } from "./utils/updateCheck";
 import { IS_MAC } from "./utils/platform";
 import { applyQuickLevelQuery, setPackageFilterQuery, setTimeBoundsQuery } from "./utils/querySyntax";
@@ -1034,36 +1029,20 @@ export function App() {
     setShowGuideModal(false);
     setShowAliasesModal(true);
   }, []);
-  const handleOpenToolWindowFromGuide = useCallback(
-    (tool: GuideToolWindowId) => {
-      setShowGuideModal(false);
-      const pid = activePaneIdRef.current;
-      const pane = pid ? panesRef.current[pid] : undefined;
-      const s = pane?.deviceSerial;
-      const liveSerial = getActiveAndroidSerial(s);
-      const detectedPkg =
-        liveSerial && pane
-          ? extractSinglePackageFromQuery(pane.query, aliases)
-          : null;
-      const launchWithPkg = liveSerial
-        ? { serial: liveSerial, ...(detectedPkg ? { packageName: detectedPkg } : {}) }
-        : undefined;
-      const task =
-        tool === "proxy"
-          ? openNetworkProxyWindow(launchWithPkg)
-          : tool === "apk"
-            ? openApkInspectorWindow(launchWithPkg)
-            : tool === "storage"
-              ? openStorageWindow(launchWithPkg)
-              : tool === "adb"
-                ? openAdbToolsWindow(liveSerial ? { serial: liveSerial } : undefined)
-                : openXlogWindow();
-      task.catch((e) => {
-        showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
-      });
-    },
-    [aliases, showAppToast]
-  );
+  const handleCloseGuide = useCallback(() => setShowGuideModal(false), []);
+  const {
+    launchTool,
+    handleOpenToolWindowFromGuide,
+    handleOpenDeviceXlogFile,
+    handleOpenDeviceStorageFile,
+  } = useToolWindowLaunchers({
+    activePaneIdRef,
+    panesRef,
+    aliases,
+    tRef,
+    showAppToast,
+    onCloseGuide: handleCloseGuide,
+  });
   const handleApplyQueryFromGuide = useCallback(
     (expr: string) => {
       const pid = activePaneIdRef.current;
@@ -1088,7 +1067,6 @@ export function App() {
   const handleCloseScreenshot = useCallback(() => setScreenshotData(null), []);
   const handleCloseJson = useCallback(() => setJsonModal(null), []);
   const handleCloseRetrace = useCallback(() => setRetraceModalText(null), []);
-  const handleCloseGuide = useCallback(() => setShowGuideModal(false), []);
   const handleSuggestionsUpdated = useCallback((pkgs: string[]) => {
     setSeenPackages((prev) => {
       let hasNew = false;
@@ -1418,57 +1396,6 @@ export function App() {
     },
     [createNewTab, showAppToast]
   );
-  const handleOpenDeviceXlogFile = useCallback(
-    (localPath: string) => {
-      openXlogWindow({ path: localPath }).catch((e) => {
-        showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
-      });
-    },
-    [showAppToast]
-  );
-  const openingPullStorageRef = useRef(false);
-  const handleOpenDeviceStorageFile = useCallback(
-    (serial: string, remotePath: string, kind: StorageKind) => {
-      const storageOpenMode = getDevicePlatformDescriptor(undefined, serial).storageOpenMode;
-      if (storageOpenMode === "pull_with_sidecars") {
-        if (openingPullStorageRef.current) return;
-        openingPullStorageRef.current = true;
-        showAppToast(tRef.current.toastOpeningIosStorage, 2000);
-        void (async () => {
-          const localPath = await adbFsPull({ serial, remotePath, isDir: false });
-          if (kind === "sqlite") {
-            // 伴随尽力拉取 WAL/journal 附属文件，避免 SQLite WAL 模式丢失最新事务
-            await Promise.allSettled([
-              adbFsPull({
-                serial,
-                remotePath: `${remotePath}-wal`,
-                localPath: `${localPath}-wal`,
-                isDir: false,
-              }),
-              adbFsPull({
-                serial,
-                remotePath: `${remotePath}-journal`,
-                localPath: `${localPath}-journal`,
-                isDir: false,
-              }),
-            ]);
-          }
-          await openStorageWindow({ localPath, kind });
-        })()
-          .catch((e) => {
-            showAppToast(formatBackendError(e, tRef.current), 3500);
-          })
-          .finally(() => {
-            openingPullStorageRef.current = false;
-          });
-        return;
-      }
-      openStorageWindow({ serial, remotePath, kind }).catch((e) => {
-        showAppToast(formatBackendError(e, tRef.current), 3500);
-      });
-    },
-    [showAppToast]
-  );
   const handleCloseModifyViews = useCallback(() => setModifyViewsPaneId(null), []);
   const handleApplyModifyViews = useCallback(
     (fmt: PaneState["formatting"]) => {
@@ -1787,12 +1714,7 @@ export function App() {
                 ? t.adbToolsBugreportToolbarRunningTip
                 : t.adbToolsBtnTitle
             }
-            onClick={() => {
-              const liveSerial = getActiveAndroidSerial(activePane?.deviceSerial);
-              openAdbToolsWindow(liveSerial ? { serial: liveSerial } : undefined).catch((e) => {
-                showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
-              });
-            }}
+            onClick={() => launchTool("adb", activePane)}
           >
             <Wrench size={14} strokeWidth={1.5} aria-hidden="true" />
             {hasRunningBugreport && (
@@ -1805,11 +1727,7 @@ export function App() {
             className="icon-btn"
             title={t.xlogBtnTitle}
             aria-label={t.xlogBtnTitle}
-            onClick={() => {
-              openXlogWindow().catch((e) => {
-                showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
-              });
-            }}
+            onClick={() => launchTool("xlog", activePane)}
           >
             <FileKey2 size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
@@ -1819,20 +1737,7 @@ export function App() {
             className="icon-btn"
             title={t.storageBtnTitle}
             aria-label={t.storageBtnTitle}
-            onClick={() => {
-              const liveSerial = getActiveAndroidSerial(activePane?.deviceSerial);
-              const detectedPkg =
-                liveSerial && activePane
-                  ? extractSinglePackageFromQuery(activePane.query, aliases)
-                  : null;
-              openStorageWindow(
-                liveSerial
-                  ? { serial: liveSerial, ...(detectedPkg ? { packageName: detectedPkg } : {}) }
-                  : undefined
-              ).catch((e) => {
-                showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
-              });
-            }}
+            onClick={() => launchTool("storage", activePane)}
           >
             <Database size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
@@ -1842,20 +1747,7 @@ export function App() {
             className="icon-btn"
             title={t.apkInspectorBtnTitle}
             aria-label={t.apkInspectorBtnTitle}
-            onClick={() => {
-              const liveSerial = getActiveAndroidSerial(activePane?.deviceSerial);
-              const detectedPkg =
-                liveSerial && activePane
-                  ? extractSinglePackageFromQuery(activePane.query, aliases)
-                  : null;
-              openApkInspectorWindow(
-                liveSerial
-                  ? { serial: liveSerial, ...(detectedPkg ? { packageName: detectedPkg } : {}) }
-                  : undefined
-              ).catch((e) => {
-                showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
-              });
-            }}
+            onClick={() => launchTool("apk", activePane)}
           >
             <PackageSearch size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
@@ -1865,20 +1757,7 @@ export function App() {
             className="icon-btn"
             title={t.proxyBtnTitle}
             aria-label={t.proxyBtnTitle}
-            onClick={() => {
-              const liveSerial = getActiveAndroidSerial(activePane?.deviceSerial);
-              const detectedPkg =
-                liveSerial && activePane
-                  ? extractSinglePackageFromQuery(activePane.query, aliases)
-                  : null;
-              openNetworkProxyWindow(
-                liveSerial
-                  ? { serial: liveSerial, ...(detectedPkg ? { packageName: detectedPkg } : {}) }
-                  : undefined
-              ).catch((e) => {
-                showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
-              });
-            }}
+            onClick={() => launchTool("proxy", activePane)}
           >
             <Radio size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
