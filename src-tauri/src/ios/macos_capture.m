@@ -73,12 +73,8 @@ static BOOL lcs_ensure_camera_permission(char *err_buf, size_t err_buf_len) {
 }
 
 static AVCaptureDevice *lcs_find_ios_capture_device_once(NSString *norm_udid) {
-    NSMutableArray<AVCaptureDeviceType> *types = [NSMutableArray array];
-    if (@available(macOS 14.0, *)) {
-        [types addObject:AVCaptureDeviceTypeExternal];
-    } else {
-        [types addObject:AVCaptureDeviceTypeExternalUnknown];
-    }
+    // 统一使用 macOS 10.15+ 同义常量，避免 @available 在 Rust -nodefaultlibs 链接下引入 ___isPlatformVersionAtLeast
+    NSArray<AVCaptureDeviceType> *types = @[AVCaptureDeviceTypeExternalUnknown];
 
     NSArray<AVMediaType> *mediaTypes = @[AVMediaTypeMuxed, AVMediaTypeVideo];
     for (AVMediaType mediaType in mediaTypes) {
