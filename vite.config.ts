@@ -92,7 +92,7 @@ export default defineConfig(() => ({
             },
             {
               name: "app-i18n",
-              test: /[\\/]src[\\/]i18n\.ts$/,
+              test: /[\\/]src[\\/]i18n(?:\.ts|[\\/])/,
             },
           ],
         },
