@@ -205,6 +205,10 @@ export function sanitizePersistedSettings(raw: unknown): AppSettings {
       typeof r.recordShowTouches === "boolean"
         ? r.recordShowTouches
         : DEFAULT_SETTINGS.recordShowTouches,
+    recordIosAudio:
+      typeof r.recordIosAudio === "boolean"
+        ? r.recordIosAudio
+        : DEFAULT_SETTINGS.recordIosAudio,
     showTrayIcon:
       typeof r.showTrayIcon === "boolean" ? r.showTrayIcon : DEFAULT_SETTINGS.showTrayIcon,
     hideDockIcon:

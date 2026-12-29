@@ -223,7 +223,23 @@ async fn encode_screenshot_data_url(bytes: Vec<u8>) -> Result<String, String> {
     .map_err(|e| format!("Screenshot encode task failed: {e}"))?
 }
 
+/// 判断 CoreDevice/DVT 截屏错误是否适合回退至 macOS 原生 `CoreMediaIO` 截屏兜底。
+///
+/// 锁屏、未信任与设备断连等状态错误不回退，避免无意义的权限弹窗或掩盖真实状态。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn should_fallback_to_macos_capture(err: &str) -> bool {
+    matches!(
+        err,
+        "ERR_CODE:IOS_DEV_MODE_OFF" | "ERR_CODE:IOS_DDI_REQUIRED"
+    ) || err.starts_with("ERR_CODE:IOS_DDI_MOUNT_FAILED|")
+        || err.starts_with("ERR_CODE:IOS_SERVICE_UNSUPPORTED|")
+        || err.starts_with("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|")
+}
+
 /// 通过 `CoreDevice` / DVT（iOS 17+）或 `screenshotr`（iOS ≤16）截取设备屏幕并返回 PNG Data URL。
+///
+/// 在 macOS + USB 场景下，若 `stdio` 捕获正在运行且已授相机权限，优先经 `CoreMediaIO` 保活抓帧；
+/// 若 CoreDevice 因未开开发者模式 / 缺少 DDI / 服务不可用失败，再尝试 `CoreMediaIO` 免 DDI 兜底。
 pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<String, String> {
     cache.ensure_allowed()?;
     if !is_valid_ios_udid(udid) {
@@ -274,6 +290,38 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
         };
     }
 
+    // macOS USB 保活通道：有活跃 stdio 捕获且已授予相机权限时，不抢占 CoreDevice 隧道
+    #[cfg(target_os = "macos")]
+    if cache.has_active_stdio(udid)
+        && crate::ios::macos_capture::is_macos_camera_authorized()
+        && let Ok(bytes) = crate::ios::macos_capture::capture_ios_screenshot_png(udid, true).await
+    {
+        return encode_screenshot_data_url(bytes).await;
+    }
+
+    let core_res = take_ios_screenshot_via_core_device(cache, udid, &provider).await;
+    #[cfg(target_os = "macos")]
+    if let Err(orig_err) = core_res {
+        if should_fallback_to_macos_capture(&orig_err) {
+            match crate::ios::macos_capture::capture_ios_screenshot_png(udid, false).await {
+                Ok(bytes) => return encode_screenshot_data_url(bytes).await,
+                Err(cap_err) if cap_err.contains("ERR_CODE:IOS_MACOS_CAMERA_PERMISSION") => {
+                    return Err("ERR_CODE:IOS_MACOS_CAMERA_PERMISSION".to_string());
+                }
+                Err(_) => return Err(orig_err),
+            }
+        }
+        return Err(orig_err);
+    }
+    core_res
+}
+
+/// 经 USB `CoreDeviceProxy` / DVT 或旧版 Lockdown `screenshotr` 执行一次截屏。
+async fn take_ios_screenshot_via_core_device(
+    cache: &IosDeviceCache,
+    udid: &str,
+    provider: &idevice::provider::UsbmuxdProvider,
+) -> Result<String, String> {
     // 经 per-device tunnel_lock 协调并等待既有 stdio 隧道退出，防止双 CoreDeviceProxy 并发冲突
     let tunnel_lock = cache.tunnel_lock(udid);
     let _tunnel_guard = tunnel_lock.lock().await;
@@ -285,12 +333,7 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
         )
         .await;
 
-    match tokio::time::timeout(
-        TUNNEL_CONNECT_TIMEOUT,
-        Box::pin(open_rsd_session(&provider)),
-    )
-    .await
-    {
+    match tokio::time::timeout(TUNNEL_CONNECT_TIMEOUT, Box::pin(open_rsd_session(provider))).await {
         Ok(Ok(mut session)) => {
             let first_res =
                 tokio::time::timeout(SCREENSHOT_TIMEOUT, capture_screenshot_via_rsd(&mut session))
@@ -311,7 +354,7 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
 
             let mounted = Box::pin(ensure_ios_developer_ready(
                 cache,
-                &provider,
+                provider,
                 Some(&mut session),
             ))
             .await;
@@ -320,13 +363,13 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
                 return Err("ERR_CODE:IOS_SERVICE_UNSUPPORTED|screencaptureservice".to_string());
             }
 
-            let mut retry_session = tokio::time::timeout(
-                TUNNEL_CONNECT_TIMEOUT,
-                Box::pin(open_rsd_session(&provider)),
-            )
-            .await
-            .map_err(|_| format_tunnel_unavailable("Timed out opening CoreDevice RSD tunnel"))?
-            .map_err(|e| map_rsd_open_error(&e, false))?;
+            let mut retry_session =
+                tokio::time::timeout(TUNNEL_CONNECT_TIMEOUT, Box::pin(open_rsd_session(provider)))
+                    .await
+                    .map_err(|_| {
+                        format_tunnel_unavailable("Timed out opening CoreDevice RSD tunnel")
+                    })?
+                    .map_err(|e| map_rsd_open_error(&e, false))?;
             let retry_timeout = tokio::time::timeout(
                 SCREENSHOT_TIMEOUT,
                 capture_screenshot_via_rsd(&mut retry_session),
@@ -353,7 +396,7 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
             let should_fallback_legacy = match &tunnel_err {
                 Ok(Err(err)) if is_service_unavailable_error(err) => true,
                 _ => {
-                    let (_, version_opt) = query_lockdown_ecid_and_version(&provider)
+                    let (_, version_opt) = query_lockdown_ecid_and_version(provider)
                         .await
                         .unwrap_or((None, None));
                     version_opt
@@ -372,7 +415,7 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
             }
 
             let first = tokio::time::timeout(SCREENSHOT_TIMEOUT, async {
-                let mut svc = ScreenshotService::connect(&provider).await?;
+                let mut svc = ScreenshotService::connect(provider).await?;
                 svc.take_screenshot().await
             })
             .await
@@ -384,11 +427,11 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
                     Err("ERR_CODE:IOS_UNTRUSTED".to_string())
                 }
                 Err(e) if is_service_unavailable_error(&e) => {
-                    if !Box::pin(ensure_ios_developer_ready(cache, &provider, None)).await? {
+                    if !Box::pin(ensure_ios_developer_ready(cache, provider, None)).await? {
                         return Err("ERR_CODE:IOS_SERVICE_UNSUPPORTED|screenshotr".to_string());
                     }
                     let retry = tokio::time::timeout(SCREENSHOT_TIMEOUT, async {
-                        let mut svc = ScreenshotService::connect(&provider).await?;
+                        let mut svc = ScreenshotService::connect(provider).await?;
                         svc.take_screenshot().await
                     })
                     .await
@@ -791,5 +834,29 @@ mod tests {
         assert!(converted.starts_with(PNG_MAGIC));
 
         assert!(normalize_screenshot_to_png(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn falls_back_to_macos_capture_only_for_dev_mode_ddi_service_or_tunnel_errors() {
+        assert!(should_fallback_to_macos_capture(
+            "ERR_CODE:IOS_DEV_MODE_OFF"
+        ));
+        assert!(should_fallback_to_macos_capture(
+            "ERR_CODE:IOS_DDI_REQUIRED"
+        ));
+        assert!(should_fallback_to_macos_capture(
+            "ERR_CODE:IOS_DDI_MOUNT_FAILED|timeout"
+        ));
+        assert!(should_fallback_to_macos_capture(
+            "ERR_CODE:IOS_SERVICE_UNSUPPORTED|screencaptureservice"
+        ));
+        assert!(should_fallback_to_macos_capture(
+            "ERR_CODE:IOS_TUNNEL_UNAVAILABLE|eof"
+        ));
+        assert!(!should_fallback_to_macos_capture("ERR_CODE:IOS_LOCKED"));
+        assert!(!should_fallback_to_macos_capture("ERR_CODE:IOS_UNTRUSTED"));
+        assert!(!should_fallback_to_macos_capture(
+            "ERR_CODE:IOS_DEVICE_NOT_CONNECTED"
+        ));
     }
 }

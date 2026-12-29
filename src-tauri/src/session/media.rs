@@ -854,10 +854,11 @@ pub async fn start_screen_record(
     size: Option<String>,
     bit_rate: Option<u32>,
     show_touches: Option<bool>,
+    record_audio: Option<bool>,
 ) -> Result<(), String> {
     use super::driver::DevicePlatformDriver;
     let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
-    drv.start_screen_record(&state, &id, size, bit_rate, show_touches)
+    drv.start_screen_record(&state, &id, size, bit_rate, show_touches, record_audio)
         .await
 }
 

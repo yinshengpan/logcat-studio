@@ -467,7 +467,10 @@ export const enMessages = {
     recordSizeLabel: "Resolution",
     recordSizePlaceholder: "Default (e.g. 720x1280)",
     recordBitRateLabel: "Bitrate",
-    recordShowTouchesLabel: "Show touches while recording",
+    recordShowTouchesLabel: "Show touches while recording (Android only)",
+    recordIosAudioLabel: "Capture audio in iOS screen recording (macOS only)",
+    recordIosAudioHint:
+      "Requests macOS Microphone permission on first recording to capture device audio via CoreMediaIO; falls back to silent video if denied.",
     exportConfigBtn: "Export Config",
     importConfigBtn: "Import Config",
     configExportedToast: "Config exported",

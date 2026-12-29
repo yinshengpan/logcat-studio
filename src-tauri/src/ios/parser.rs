@@ -22,10 +22,64 @@ static DARWIN_STACK_FRAME_RE: LazyLock<Regex> = LazyLock::new(|| {
 /// `Dec 28 17:30:01 iPhone 15 Pro MyApp(Foundation)[123] <Notice>: hello`
 static SYSLOG_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+.+?\s+([^\[\(\s]+)(?:\(([^)]*)\))?\[(\d+)\](?:\s+<([A-Za-z]+)>)?:\s?(.*)$",
+        r"^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+.+?\s+([^\[\(\s]+)(?:\(([^)]*)\))?\[(\d+)\](?:\s+<([A-Za-z]+)>)?:\s?(.*)$",
     )
     .expect("valid syslog line regex")
 });
+
+/// 将 `syslog_relay` 行首本地时间（如 `"Dec 28 17:30:01"`）结合当前本地时间解析为 Unix 秒时间戳，
+/// 并自动处理跨年边界（12 月日志在 1 月收到时回拨一年，1 月日志在 12 月末收到时进一年）。
+pub(crate) fn parse_syslog_local_timestamp(
+    ts_str: &str,
+    now_local: chrono::DateTime<chrono::Local>,
+) -> Option<i64> {
+    use chrono::{Datelike, TimeZone};
+    let mut parts = ts_str.split_whitespace();
+    let mon = match parts.next()? {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let day: u32 = parts.next()?.parse().ok()?;
+    let mut hms = parts.next()?.split(':');
+    let hour: u32 = hms.next()?.parse().ok()?;
+    let min: u32 = hms.next()?.parse().ok()?;
+    let sec: u32 = hms.next()?.parse().ok()?;
+    if parts.next().is_some() || hms.next().is_some() {
+        return None;
+    }
+
+    let build_ts = |year: i32| {
+        chrono::Local
+            .with_ymd_and_hms(year, mon, day, hour, min, sec)
+            .earliest()
+            .map(|dt| dt.timestamp())
+    };
+    let year = now_local.year();
+    let now_ts = now_local.timestamp();
+    // 若当年非法（如 2 月 29 日），回退至相邻闰年尝试或直接返回 None 交给 now_epoch()
+    let mut ts = build_ts(year)?;
+    if ts - now_ts > 86_400 {
+        if let Some(prev) = build_ts(year - 1) {
+            ts = prev;
+        }
+    } else if now_ts - ts > 300 * 86_400
+        && let Some(next) = build_ts(year + 1)
+    {
+        ts = next;
+    }
+    Some(ts)
+}
 
 /// 按 UTF-8 字符边界安全截断过长的日志消息。
 fn truncate_utf8(input: String, max_bytes: usize) -> String {
@@ -276,14 +330,19 @@ pub fn syslog_line_to_log_entry(raw: &str, app_index: &IosAppIndex) -> Option<Lo
     let (timestamp_sec, timestamp_nanos) = now_epoch();
 
     if let Some(caps) = SYSLOG_LINE_RE.captures(trimmed) {
-        let proc_name = caps.get(1).map(|m| m.as_str()).unwrap_or("").to_string();
-        let sub_tag = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+        let (timestamp_sec, timestamp_nanos) = caps
+            .get(1)
+            .and_then(|m| parse_syslog_local_timestamp(m.as_str(), chrono::Local::now()))
+            .map(|sec| (sec, 0u32))
+            .unwrap_or((timestamp_sec, timestamp_nanos));
+        let proc_name = caps.get(2).map(|m| m.as_str()).unwrap_or("").to_string();
+        let sub_tag = caps.get(3).map(|m| m.as_str()).unwrap_or("");
         let pid = caps
-            .get(3)
+            .get(4)
             .and_then(|m| m.as_str().parse::<u32>().ok())
             .unwrap_or(0);
         let level_str = caps
-            .get(4)
+            .get(5)
             .map(|m| m.as_str())
             .unwrap_or("Notice")
             .to_ascii_lowercase();
@@ -297,7 +356,7 @@ pub fn syslog_line_to_log_entry(raw: &str, app_index: &IosAppIndex) -> Option<Lo
             "fault" | "critical" | "alert" | "emergency" => LogLevel::Assert,
             _ => LogLevel::Info,
         };
-        let body = caps.get(5).map(|m| m.as_str()).unwrap_or("").to_string();
+        let body = caps.get(6).map(|m| m.as_str()).unwrap_or("").to_string();
         let message = truncate_utf8(body, MAX_MESSAGE_BYTES);
         let tag = if !sub_tag.is_empty() {
             sub_tag.to_string()
@@ -731,5 +790,44 @@ mod tests {
         assert_eq!(fallback.message, "unstructured line");
         assert_eq!(fallback.buffer, "syslog");
         assert!(syslog_line_to_log_entry("\r\n\0", &idx).is_none());
+    }
+
+    #[test]
+    fn test_parse_syslog_local_timestamp_and_year_wrap() {
+        use chrono::TimeZone;
+        let now_jan = chrono::Local
+            .with_ymd_and_hms(2026, 1, 2, 10, 0, 0)
+            .earliest()
+            .unwrap();
+        let dec_ts = parse_syslog_local_timestamp("Dec 31 23:59:58", now_jan).unwrap();
+        let expect_dec = chrono::Local
+            .with_ymd_and_hms(2025, 12, 31, 23, 59, 58)
+            .earliest()
+            .unwrap()
+            .timestamp();
+        assert_eq!(dec_ts, expect_dec);
+
+        let same_day = parse_syslog_local_timestamp("Jan  2 09:30:00", now_jan).unwrap();
+        let expect_same = chrono::Local
+            .with_ymd_and_hms(2026, 1, 2, 9, 30, 0)
+            .earliest()
+            .unwrap()
+            .timestamp();
+        assert_eq!(same_day, expect_same);
+
+        let now_dec = chrono::Local
+            .with_ymd_and_hms(2026, 12, 31, 23, 59, 50)
+            .earliest()
+            .unwrap();
+        let jan_ts = parse_syslog_local_timestamp("Jan  1 00:00:05", now_dec).unwrap();
+        let expect_jan = chrono::Local
+            .with_ymd_and_hms(2027, 1, 1, 0, 0, 5)
+            .earliest()
+            .unwrap()
+            .timestamp();
+        assert_eq!(jan_ts, expect_jan);
+
+        assert!(parse_syslog_local_timestamp("Foo 12 00:00:00", now_jan).is_none());
+        assert!(parse_syslog_local_timestamp("Dec 32 00:00:00", now_jan).is_none());
     }
 }

@@ -12,6 +12,7 @@ fn main() {
         for fw in [
             "CoreMediaIO",
             "AVFoundation",
+            "CoreImage",
             "CoreMedia",
             "CoreVideo",
             "Cocoa",

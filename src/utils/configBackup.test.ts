@@ -84,9 +84,18 @@ describe("sanitizeImportedConfig", () => {
     const out = sanitizeImportedConfig({
       settings: {
         iosEnabled: "false",
+        recordIosAudio: "true",
       },
     });
     expect("iosEnabled" in (out.settings ?? {})).toBe(false);
+    expect("recordIosAudio" in (out.settings ?? {})).toBe(false);
+
+    const valid = sanitizeImportedConfig({
+      settings: {
+        recordIosAudio: true,
+      },
+    });
+    expect(valid.settings?.recordIosAudio).toBe(true);
   });
 
   it("deduplicates fold rules case-insensitively for tag/contains and promotes enabled duplicates", () => {

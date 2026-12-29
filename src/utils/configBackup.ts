@@ -236,6 +236,9 @@ export function sanitizeImportedConfig(
     if (typeof s.recordShowTouches === "boolean") {
       clean.recordShowTouches = s.recordShowTouches;
     }
+    if (typeof s.recordIosAudio === "boolean") {
+      clean.recordIosAudio = s.recordIosAudio;
+    }
     if (typeof s.showTrayIcon === "boolean") {
       clean.showTrayIcon = s.showTrayIcon;
     }

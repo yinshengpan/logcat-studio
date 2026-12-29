@@ -305,6 +305,14 @@ impl IosDeviceCache {
         }
     }
 
+    /// 瞬时检查指定设备是否存在活跃的 `stdout`/`stderr` 捕获会话（叶子锁，不跨 `.await`）。
+    pub(crate) fn has_active_stdio(&self, udid: &str) -> bool {
+        self.stdio_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(udid)
+    }
+
     /// 移除并向指定设备的活跃 `stdio` 捕获会话发送指定停止原因。
     fn remove_and_stop_stdio(&self, udid: &str, reason: StdioStopReason) {
         let prev = self

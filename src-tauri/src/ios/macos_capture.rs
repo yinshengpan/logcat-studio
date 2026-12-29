@@ -29,6 +29,7 @@ unsafe extern "C" {
         max_width: c_int,
         max_height: c_int,
         bit_rate: c_int,
+        capture_audio: c_int,
         err_buf: *mut c_char,
         err_buf_len: usize,
     ) -> c_int;
@@ -39,6 +40,16 @@ unsafe extern "C" {
     ) -> c_int;
     fn lcs_ios_record_abort(udid: *const c_char);
     fn lcs_ios_capture_cleanup_all(clear_callback: c_int);
+    fn lcs_ios_is_camera_authorized() -> c_int;
+    fn lcs_ios_capture_screenshot_png(
+        udid: *const c_char,
+        only_if_authorized: c_int,
+        out_buf: *mut *mut u8,
+        out_len: *mut usize,
+        err_buf: *mut c_char,
+        err_buf_len: usize,
+    ) -> c_int;
+    fn lcs_ios_free_buffer(buf: *mut u8);
 }
 
 #[cfg(target_os = "macos")]
@@ -232,11 +243,78 @@ pub(crate) fn list_active_ios_mirrors() -> Vec<String> {
     }
 }
 
+/// 无弹窗检查当前进程是否已获 macOS 相机（CoreMediaIO）权限。
+pub(crate) fn is_macos_camera_authorized() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe { lcs_ios_is_camera_authorized() != 0 }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// 通过 macOS 原生 `CoreMediaIO` 捕获单帧 PNG 截图（免开发者模式、免 DDI、不抢占 CoreDevice 隧道）。
+pub(crate) async fn capture_ios_screenshot_png(
+    udid: &str,
+    only_if_authorized: bool,
+) -> Result<Vec<u8>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let udid_owned = udid.to_string();
+        tokio::task::spawn_blocking(move || {
+            let c_udid = CString::new(udid_owned).map_err(|_| "Invalid iOS UDID".to_string())?;
+            let mut out_ptr: *mut u8 = std::ptr::null_mut();
+            let mut out_len: usize = 0;
+            let mut err_buf = vec![0u8; 512];
+            let rc = unsafe {
+                lcs_ios_capture_screenshot_png(
+                    c_udid.as_ptr(),
+                    if only_if_authorized { 1 } else { 0 },
+                    &mut out_ptr,
+                    &mut out_len,
+                    err_buf.as_mut_ptr().cast(),
+                    err_buf.len(),
+                )
+            };
+            if rc != 0 {
+                if !out_ptr.is_null() {
+                    unsafe { lcs_ios_free_buffer(out_ptr) };
+                }
+                let msg = err_buf_to_string(&err_buf);
+                return Err(if msg.is_empty() {
+                    format!("Failed to capture iOS screenshot (code {rc})")
+                } else {
+                    msg
+                });
+            }
+            if out_ptr.is_null() || out_len == 0 {
+                if !out_ptr.is_null() {
+                    unsafe { lcs_ios_free_buffer(out_ptr) };
+                }
+                return Err("ERR_CODE:IOS_SCREENSHOT_INVALID".to_string());
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(out_ptr, out_len).to_vec() };
+            unsafe { lcs_ios_free_buffer(out_ptr) };
+            Ok(bytes)
+        })
+        .await
+        .map_err(|e| format!("iOS screenshot capture task failed: {e}"))?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (udid, only_if_authorized);
+        Err("ERR_CODE:PLATFORM_ACTION_UNSUPPORTED|screenshot".to_string())
+    }
+}
+
 /// 开始录制指定 iOS 真机屏幕到临时 `.mp4` 文件。
 pub(crate) async fn start_ios_screen_record(
     udid: &str,
     size: Option<&str>,
     bit_rate: Option<u32>,
+    capture_audio: bool,
 ) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -245,6 +323,7 @@ pub(crate) async fn start_ios_screen_record(
         let br = bit_rate
             .filter(|b| (100_000..=50_000_000).contains(b))
             .unwrap_or(6_000_000) as c_int;
+        let audio_flag: c_int = if capture_audio { 1 } else { 0 };
 
         let seq = IOS_REC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let temp_path = {
@@ -281,6 +360,7 @@ pub(crate) async fn start_ios_screen_record(
                     max_w,
                     max_h,
                     br,
+                    audio_flag,
                     err_buf.as_mut_ptr().cast(),
                     err_buf.len(),
                 )
@@ -309,7 +389,7 @@ pub(crate) async fn start_ios_screen_record(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (udid, size, bit_rate);
+        let _ = (udid, size, bit_rate, capture_audio);
         Err("ERR_CODE:PLATFORM_ACTION_UNSUPPORTED|screen_record".to_string())
     }
 }

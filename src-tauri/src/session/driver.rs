@@ -34,6 +34,7 @@ pub(crate) trait DevicePlatformDriver {
         size: Option<String>,
         bit_rate: Option<u32>,
         show_touches: Option<bool>,
+        record_audio: Option<bool>,
     ) -> Result<(), String>;
     async fn finish_screen_record(&self, state: &AppState, id: &str) -> Result<(), String>;
     async fn stop_screen_record(
@@ -229,14 +230,15 @@ impl DevicePlatformDriver for PlatformDriver {
         size: Option<String>,
         bit_rate: Option<u32>,
         show_touches: Option<bool>,
+        record_audio: Option<bool>,
     ) -> Result<(), String> {
         match self {
             Self::Android(d) => {
-                d.start_screen_record(state, id, size, bit_rate, show_touches)
+                d.start_screen_record(state, id, size, bit_rate, show_touches, record_audio)
                     .await
             }
             Self::Ios(d) => {
-                d.start_screen_record(state, id, size, bit_rate, show_touches)
+                d.start_screen_record(state, id, size, bit_rate, show_touches, record_audio)
                     .await
             }
         }
@@ -536,6 +538,7 @@ impl DevicePlatformDriver for AndroidDeviceDriver {
         size: Option<String>,
         bit_rate: Option<u32>,
         show_touches: Option<bool>,
+        _record_audio: Option<bool>,
     ) -> Result<(), String> {
         media::start_android_screen_record(state, id, size, bit_rate, show_touches).await
     }
@@ -824,6 +827,7 @@ impl DevicePlatformDriver for IosDeviceDriver {
         size: Option<String>,
         bit_rate: Option<u32>,
         _show_touches: Option<bool>,
+        record_audio: Option<bool>,
     ) -> Result<(), String> {
         let dev = crate::ios::find_usbmuxd_device(&state.ios, id).await?;
         if matches!(
@@ -832,7 +836,13 @@ impl DevicePlatformDriver for IosDeviceDriver {
         ) {
             return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
         }
-        crate::ios::macos_capture::start_ios_screen_record(id, size.as_deref(), bit_rate).await
+        crate::ios::macos_capture::start_ios_screen_record(
+            id,
+            size.as_deref(),
+            bit_rate,
+            record_audio.unwrap_or(false),
+        )
+        .await
     }
 
     async fn finish_screen_record(&self, _state: &AppState, id: &str) -> Result<(), String> {

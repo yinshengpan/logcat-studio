@@ -194,6 +194,8 @@ export interface AppSettings {
   recordBitRateMb?: number;
   /** 录屏期间是否临时开启系统「显示触摸点」 */
   recordShowTouches?: boolean;
+  /** iOS 录屏是否尝试采集设备音频（仅 macOS USB iOS，首次开启请求麦克风权限） */
+  recordIosAudio?: boolean;
   /** 是否在顶部菜单栏（macOS）或系统托盘（Windows）显示图标 */
   showTrayIcon?: boolean;
   /** 是否隐藏底部 Dock 图标（仅 macOS，依赖 showTrayIcon 开启） */
@@ -249,6 +251,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   recordSize: "",
   recordBitRateMb: 4,
   recordShowTouches: false,
+  recordIosAudio: false,
   showTrayIcon: false,
   hideDockIcon: false,
   closeToTray: false,

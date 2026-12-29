@@ -5,6 +5,7 @@ import React from "react";
 import { Download, FileArchive, Upload } from "lucide-react";
 import { AppSettings } from "../../../types";
 import { I18nMessages } from "../../../i18n";
+import { IS_MAC } from "../../../utils/hostPlatform";
 
 export interface SettingsMediaSectionProps {
   t: I18nMessages;
@@ -91,6 +92,33 @@ export const SettingsMediaSection: React.FC<SettingsMediaSectionProps> = ({
           <span>{t.recordShowTouchesLabel}</span>
         </label>
       </div>
+
+      {IS_MAC && (
+        <div className="settings-row align-top">
+          <span className="settings-row-label" />
+          <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                fontSize: 12,
+                cursor: "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={Boolean(draft.recordIosAudio)}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, recordIosAudio: e.target.checked }))
+                }
+              />
+              <span>{t.recordIosAudioLabel}</span>
+            </label>
+            <div className="settings-field-hint">{t.recordIosAudioHint}</div>
+          </div>
+        </div>
+      )}
     </div>
 
     {/* 配置备份与恢复 */}

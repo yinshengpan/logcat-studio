@@ -466,7 +466,10 @@ export const zhMessages = {
     recordSizeLabel: "分辨率",
     recordSizePlaceholder: "默认（如 720x1280）",
     recordBitRateLabel: "码率",
-    recordShowTouchesLabel: "录屏期间显示触摸点",
+    recordShowTouchesLabel: "录屏期间显示触摸点（仅 Android）",
+    recordIosAudioLabel: "iOS 录屏采集音频（仅 macOS）",
+    recordIosAudioHint:
+      "开启后首次录屏会请求 macOS 麦克风权限以经 CoreMediaIO 采集设备音频；拒绝权限时自动回退为无声视频。",
     exportConfigBtn: "导出配置",
     importConfigBtn: "导入配置",
     configExportedToast: "配置已导出",

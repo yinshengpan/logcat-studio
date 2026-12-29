@@ -14,7 +14,10 @@ export interface UsePaneRecordingParams {
   paneId: string;
   deviceSerial: string;
   isLiveDeviceOnline: boolean;
-  settings: Pick<AppSettings, "recordSize" | "recordBitRateMb" | "recordShowTouches">;
+  settings: Pick<
+    AppSettings,
+    "recordSize" | "recordBitRateMb" | "recordShowTouches" | "recordIosAudio"
+  >;
   t: I18nMessages;
   showPaneToast: (msg: string) => void;
   onRecordingStatusChange?: (paneId: string, elapsedSec: number | null) => void;
@@ -149,6 +152,7 @@ export function usePaneRecording({
             ? Math.round(settings.recordBitRateMb * 1_000_000)
             : null,
           showTouches: Boolean(settings.recordShowTouches),
+          recordAudio: Boolean(settings.recordIosAudio),
         });
         if (
           !mountedRef.current ||

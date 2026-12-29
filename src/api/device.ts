@@ -263,18 +263,20 @@ export function copyTextToClipboard(text: string): Promise<void> {
   return invoke<void>("copy_text_to_clipboard", { text });
 }
 
-/** 启动设备端 `screenrecord` 录屏任务 */
+/** 启动设备端录屏任务（Android 走 `screenrecord`，macOS USB iOS 走 `CoreMediaIO`） */
 export function startScreenRecord(params: {
   serial: string;
   size?: string | null;
   bitRate?: number | null;
   showTouches?: boolean | null;
+  recordAudio?: boolean | null;
 }): Promise<void> {
   return invoke<void>("start_screen_record", {
     serial: params.serial,
     size: params.size ?? null,
     bitRate: params.bitRate ?? null,
     showTouches: params.showTouches ?? null,
+    recordAudio: params.recordAudio ?? null,
   });
 }
 

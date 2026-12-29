@@ -1,5 +1,6 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Cocoa/Cocoa.h>
+#import <CoreImage/CoreImage.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreMediaIO/CMIOHardware.h>
 #import <CoreVideo/CoreVideo.h>
@@ -70,6 +71,55 @@ static BOOL lcs_ensure_camera_permission(char *err_buf, size_t err_buf_len) {
         return NO;
     }
     return YES;
+}
+
+static BOOL lcs_ensure_audio_permission_best_effort(void) {
+    AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    if (status == AVAuthorizationStatusAuthorized) {
+        return YES;
+    }
+    if (status == AVAuthorizationStatusDenied || status == AVAuthorizationStatusRestricted) {
+        return NO;
+    }
+    // 仅当用户显式开启音频录制且状态为 NotDetermined 时触发麦克风授权，拒权不阻断视频录制
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block BOOL granted = NO;
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
+                             completionHandler:^(BOOL ok) {
+        granted = ok;
+        dispatch_semaphore_signal(sem);
+    }];
+    dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC));
+    return dispatch_semaphore_wait(sem, timeout) == 0 && granted;
+}
+
+static NSData *lcs_encode_pixel_buffer_to_png(CVImageBufferRef imgBuf) {
+    if (!imgBuf) {
+        return nil;
+    }
+    static CIContext *sharedCtx = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sharedCtx = [CIContext contextWithOptions:nil];
+    });
+    CIImage *ciImage = [CIImage imageWithCVImageBuffer:imgBuf];
+    if (!ciImage) {
+        return nil;
+    }
+    CGRect extent = ciImage.extent;
+    if (CGRectIsEmpty(extent) || extent.size.width <= 0 || extent.size.height <= 0) {
+        return nil;
+    }
+    CGImageRef cgImg = [sharedCtx createCGImage:ciImage fromRect:extent];
+    if (!cgImg) {
+        return nil;
+    }
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:cgImg];
+    CGImageRelease(cgImg);
+    if (!rep) {
+        return nil;
+    }
+    return [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
 }
 
 static AVCaptureDevice *lcs_find_ios_capture_device_once(NSString *norm_udid) {
@@ -202,6 +252,13 @@ static void lcs_notify_mirror(NSString *udid, BOOL is_open) {
 @property (nonatomic, copy) NSString *recError;
 @property (nonatomic, strong) NSObject *recordLock;
 
+// 单帧截屏协同（recordLock 保护）
+@property (nonatomic, assign) BOOL screenshotInFlight;
+@property (nonatomic, assign) BOOL screenshotPending;
+@property (nonatomic, strong) dispatch_semaphore_t screenshotSem;
+@property (nonatomic, strong) NSData *screenshotPngData;
+@property (nonatomic, copy) NSString *screenshotError;
+
 @property (nonatomic, strong) id disconnectObserver;
 @property (nonatomic, strong) id formatObserver;
 @end
@@ -301,11 +358,20 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
         }
         dispatch_async(gStateQueue, ^{
             BOOL hadMirror = NO;
+            dispatch_semaphore_t shotSem = nil;
             @synchronized(strongSelf.recordLock) {
                 if (strongSelf.recording) {
                     strongSelf.recError = @"ERR_CODE:IOS_DEVICE_NOT_CONNECTED";
                 }
+                if (strongSelf.screenshotPending) {
+                    strongSelf.screenshotPending = NO;
+                    strongSelf.screenshotError = @"ERR_CODE:IOS_DEVICE_NOT_CONNECTED";
+                    shotSem = strongSelf.screenshotSem;
+                }
                 hadMirror = strongSelf.mirrorOpen;
+            }
+            if (shotSem) {
+                dispatch_semaphore_signal(shotSem);
             }
             NSString *udid = [strongSelf.udid copy];
             [strongSelf abortRecordingInternal];
@@ -331,7 +397,7 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
 - (void)stopSessionIfIdle {
     BOOL shouldStop = NO;
     @synchronized(self.recordLock) {
-        shouldStop = !self.recording && !self.mirrorOpen;
+        shouldStop = !self.recording && !self.mirrorOpen && !self.screenshotInFlight;
     }
     if (!shouldStop) {
         return;
@@ -461,9 +527,12 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
                     object:nil
                      queue:[NSOperationQueue mainQueue]
                 usingBlock:^(NSNotification *note) {
-        (void)note;
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) {
+            return;
+        }
+        AVCaptureInputPort *port = note.object;
+        if (port && strongSelf.deviceInput && port.input != strongSelf.deviceInput) {
             return;
         }
         BOOL open = NO;
@@ -562,6 +631,33 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     if (!CMSampleBufferDataIsReady(sampleBuffer)) {
         return;
     }
+    if (output == self.videoOutput) {
+        // 先提取一次性截屏请求，在锁外完成 PNG 编码，避免阻塞录屏写入路径
+        dispatch_semaphore_t shotSem = nil;
+        CVImageBufferRef shotBuf = NULL;
+        @synchronized(self.recordLock) {
+            if (self.screenshotPending) {
+                CVImageBufferRef imgBuf = CMSampleBufferGetImageBuffer(sampleBuffer);
+                if (imgBuf) {
+                    self.screenshotPending = NO;
+                    shotSem = self.screenshotSem;
+                    shotBuf = CVPixelBufferRetain(imgBuf);
+                }
+            }
+        }
+        if (shotSem && shotBuf) {
+            NSData *png = lcs_encode_pixel_buffer_to_png(shotBuf);
+            CVPixelBufferRelease(shotBuf);
+            @synchronized(self.recordLock) {
+                if (png && png.length > 0) {
+                    self.screenshotPngData = png;
+                } else {
+                    self.screenshotError = @"ERR_CODE:IOS_SCREENSHOT_INVALID";
+                }
+            }
+            dispatch_semaphore_signal(shotSem);
+        }
+    }
     @synchronized(self.recordLock) {
         if (!self.recording || self.recError) {
             return;
@@ -599,8 +695,12 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
 
 - (void)detachRecordOutputs {
     if (self.session) {
+        BOOL keepVideoOutput = NO;
+        @synchronized(self.recordLock) {
+            keepVideoOutput = self.screenshotInFlight;
+        }
         [self.session beginConfiguration];
-        if (self.videoOutput) {
+        if (self.videoOutput && !keepVideoOutput) {
             [self.session removeOutput:self.videoOutput];
             [self.videoOutput setSampleBufferDelegate:nil queue:nil];
             self.videoOutput = nil;
@@ -646,7 +746,7 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx) {
     }
     BOOL idle = NO;
     @synchronized(ctx.recordLock) {
-        idle = !ctx.recording && !ctx.mirrorOpen;
+        idle = !ctx.recording && !ctx.mirrorOpen && !ctx.screenshotInFlight;
     }
     if (idle) {
         [ctx stopSessionIfIdle];
@@ -769,6 +869,7 @@ int lcs_ios_record_start(
     int max_width,
     int max_height,
     int bit_rate,
+    int capture_audio,
     char *err_buf,
     size_t err_buf_len
 ) {
@@ -851,15 +952,16 @@ int lcs_ios_record_start(
             [vOut setSampleBufferDelegate:ctx queue:ctx.sampleQueue];
 
             AVCaptureAudioDataOutput *aOut = nil;
-            AVAuthorizationStatus audioStatus = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
-            if (audioStatus == AVAuthorizationStatusAuthorized) {
+            if (capture_audio != 0 && lcs_ensure_audio_permission_best_effort()) {
                 AVCaptureAudioDataOutput *cand = [[AVCaptureAudioDataOutput alloc] init];
                 [cand setSampleBufferDelegate:ctx queue:ctx.sampleQueue];
                 aOut = cand;
             }
 
             [ctx.session beginConfiguration];
-            if ([ctx.session canAddOutput:vOut]) {
+            if (ctx.videoOutput) {
+                // 截屏请求正在临时使用 videoOutput，直接复用避免 AVCaptureSession 拒绝重复输出
+            } else if ([ctx.session canAddOutput:vOut]) {
                 [ctx.session addOutput:vOut];
                 ctx.videoOutput = vOut;
             } else {
@@ -938,12 +1040,13 @@ int lcs_ios_record_finish(const char *udid_c, char *err_buf, size_t err_buf_len)
 
         dispatch_sync(gStateQueue, ^{
             @synchronized(ctx.recordLock) {
+                recErr = ctx.recError;
+                ctx.recError = nil;
                 if (!ctx.recording && !ctx.writer) {
                     return;
                 }
                 ctx.recording = NO;
                 hadVideoFrame = ctx.hasVideoFrame;
-                recErr = ctx.recError;
                 writer = ctx.writer;
                 vInput = ctx.videoWriterInput;
                 aInput = ctx.audioWriterInput;
@@ -1029,8 +1132,17 @@ void lcs_ios_capture_cleanup_all(int clear_callback) {
         dispatch_sync(gStateQueue, ^{
             all = [gContexts.allValues copy];
             for (LcsIosCaptureContext *ctx in all) {
+                dispatch_semaphore_t shotSem = nil;
                 @synchronized(ctx.recordLock) {
                     ctx.suppressMirrorCloseNotify = YES;
+                    if (ctx.screenshotPending) {
+                        ctx.screenshotPending = NO;
+                        ctx.screenshotError = @"ERR_CODE:IOS_DEVICE_NOT_CONNECTED";
+                        shotSem = ctx.screenshotSem;
+                    }
+                }
+                if (shotSem) {
+                    dispatch_semaphore_signal(shotSem);
                 }
                 [ctx abortRecordingInternal];
             }
@@ -1053,5 +1165,185 @@ void lcs_ios_capture_cleanup_all(int clear_callback) {
         } else {
             dispatch_sync(dispatch_get_main_queue(), closeWindowsBlock);
         }
+    }
+}
+
+int lcs_ios_is_camera_authorized(void) {
+    @autoreleasepool {
+        return [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo] == AVAuthorizationStatusAuthorized ? 1 : 0;
+    }
+}
+
+void lcs_ios_free_buffer(uint8_t *buf) {
+    if (buf) {
+        free(buf);
+    }
+}
+
+int lcs_ios_capture_screenshot_png(
+    const char *udid_c,
+    int only_if_authorized,
+    uint8_t **out_buf,
+    size_t *out_len,
+    char *err_buf,
+    size_t err_buf_len
+) {
+    @autoreleasepool {
+        if (!out_buf || !out_len) {
+            lcs_write_err(err_buf, err_buf_len, @"Invalid screenshot output buffer");
+            return -1;
+        }
+        *out_buf = NULL;
+        *out_len = 0;
+        lcs_init_globals();
+        if (!udid_c || udid_c[0] == '\0') {
+            lcs_write_err(err_buf, err_buf_len, @"Invalid iOS UDID");
+            return -1;
+        }
+        if (only_if_authorized) {
+            if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo] != AVAuthorizationStatusAuthorized) {
+                lcs_write_err(err_buf, err_buf_len, @"ERR_CODE:IOS_MACOS_CAMERA_PERMISSION");
+                return -2;
+            }
+        } else if (!lcs_ensure_camera_permission(err_buf, err_buf_len)) {
+            return -2;
+        }
+
+        NSString *udid = [NSString stringWithUTF8String:udid_c];
+        NSString *norm = lcs_normalize_udid(udid);
+        lcs_enable_screen_capture_devices();
+
+        __block LcsIosCaptureContext *ctx = nil;
+        dispatch_sync(gStateQueue, ^{
+            ctx = gContexts[norm];
+        });
+        if (!ctx) {
+            AVCaptureDevice *dev = lcs_wait_for_ios_capture_device(norm);
+            if (!dev) {
+                lcs_write_err(err_buf, err_buf_len, @"ERR_CODE:IOS_CAPTURE_DEVICE_NOT_FOUND");
+                return -3;
+            }
+            ctx = [[LcsIosCaptureContext alloc] initWithDevice:dev udid:udid normUdid:norm];
+            __block BOOL ok = NO;
+            dispatch_sync(gStateQueue, ^{
+                LcsIosCaptureContext *existing = gContexts[norm];
+                if (existing) {
+                    ctx = existing;
+                    ok = [ctx ensureSessionStarted:err_buf errBufLen:err_buf_len];
+                } else {
+                    ok = [ctx ensureSessionStarted:err_buf errBufLen:err_buf_len];
+                    if (ok) {
+                        gContexts[norm] = ctx;
+                    }
+                }
+            });
+            if (!ok) {
+                return -4;
+            }
+        } else {
+            __block BOOL ok = NO;
+            dispatch_sync(gStateQueue, ^{
+                ok = [ctx ensureSessionStarted:err_buf errBufLen:err_buf_len];
+            });
+            if (!ok) {
+                return -4;
+            }
+        }
+
+        __block int prepRc = 0;
+        __block BOOL attachedTempOutput = NO;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        dispatch_sync(gStateQueue, ^{
+            @synchronized(ctx.recordLock) {
+                if (ctx.screenshotInFlight) {
+                    lcs_write_err(err_buf, err_buf_len, @"Another iOS screenshot capture is already in progress");
+                    prepRc = -5;
+                    return;
+                }
+                ctx.screenshotInFlight = YES;
+                ctx.screenshotPending = YES;
+                ctx.screenshotSem = sem;
+                ctx.screenshotPngData = nil;
+                ctx.screenshotError = nil;
+            }
+            if (!ctx.videoOutput) {
+                AVCaptureVideoDataOutput *vOut = [[AVCaptureVideoDataOutput alloc] init];
+                vOut.alwaysDiscardsLateVideoFrames = YES;
+                vOut.videoSettings = @{
+                    (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+                };
+                [vOut setSampleBufferDelegate:ctx queue:ctx.sampleQueue];
+                [ctx.session beginConfiguration];
+                if ([ctx.session canAddOutput:vOut]) {
+                    [ctx.session addOutput:vOut];
+                    ctx.videoOutput = vOut;
+                    attachedTempOutput = YES;
+                } else {
+                    [ctx.session commitConfiguration];
+                    @synchronized(ctx.recordLock) {
+                        ctx.screenshotInFlight = NO;
+                        ctx.screenshotPending = NO;
+                        ctx.screenshotSem = nil;
+                    }
+                    lcs_write_err(err_buf, err_buf_len, @"Unable to attach video output for iOS screenshot");
+                    prepRc = -6;
+                    return;
+                }
+                [ctx.session commitConfiguration];
+            }
+        });
+        if (prepRc != 0) {
+            dispatch_sync(gStateQueue, ^{
+                lcs_remove_context_if_idle(ctx);
+            });
+            return prepRc;
+        }
+
+        dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC));
+        long waited = dispatch_semaphore_wait(sem, timeout);
+
+        __block NSData *pngData = nil;
+        __block NSString *shotErr = nil;
+        dispatch_sync(gStateQueue, ^{
+            @synchronized(ctx.recordLock) {
+                ctx.screenshotPending = NO;
+                ctx.screenshotInFlight = NO;
+                ctx.screenshotSem = nil;
+                pngData = ctx.screenshotPngData;
+                shotErr = ctx.screenshotError;
+                ctx.screenshotPngData = nil;
+                ctx.screenshotError = nil;
+            }
+            BOOL keepOutput = NO;
+            @synchronized(ctx.recordLock) {
+                keepOutput = ctx.recording;
+            }
+            if (attachedTempOutput && !keepOutput && ctx.session && ctx.videoOutput) {
+                [ctx.session beginConfiguration];
+                [ctx.session removeOutput:ctx.videoOutput];
+                [ctx.videoOutput setSampleBufferDelegate:nil queue:nil];
+                ctx.videoOutput = nil;
+                [ctx.session commitConfiguration];
+            }
+            lcs_remove_context_if_idle(ctx);
+        });
+
+        if (waited != 0) {
+            lcs_write_err(err_buf, err_buf_len, @"ERR_CODE:IOS_OPERATION_TIMEOUT|screenshot");
+            return -7;
+        }
+        if (shotErr || !pngData || pngData.length == 0) {
+            lcs_write_err(err_buf, err_buf_len, shotErr ?: @"ERR_CODE:IOS_SCREENSHOT_INVALID");
+            return -8;
+        }
+        uint8_t *copy = (uint8_t *)malloc(pngData.length);
+        if (!copy) {
+            lcs_write_err(err_buf, err_buf_len, @"Out of memory allocating screenshot buffer");
+            return -9;
+        }
+        memcpy(copy, pngData.bytes, pngData.length);
+        *out_buf = copy;
+        *out_len = pngData.length;
+        return 0;
     }
 }

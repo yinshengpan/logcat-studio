@@ -205,7 +205,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
           label: t.settingsNavMedia,
           icon: Video,
           keywords:
-            "record 录屏 recording resolution bitrate mbps touches backup 备份 restore export 导出 import 导入 json config diagnostics 诊断 排障 bug report 脱敏",
+            "record 录屏 recording resolution bitrate mbps touches audio 音频 ios backup 备份 restore export 导出 import 导入 json config diagnostics 诊断 排障 bug report 脱敏",
         },
       ] as const,
     [
