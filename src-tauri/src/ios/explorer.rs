@@ -149,7 +149,7 @@ fn is_valid_bundle_id(bundle_id: &str) -> bool {
 /// 解析并校验 iOS 虚拟路径，拒绝控制字符、反斜杠与 `..` 目录穿越。
 pub(crate) fn parse_ios_virtual_path(path: &str) -> Result<IosVirtualTarget, String> {
     if path.contains('\\') || path.chars().any(|c| c.is_control()) {
-        return Err(format!("Invalid iOS path: {path}"));
+        return Err(format!("ERR_CODE:IOS_INVALID_PATH|{path}"));
     }
     let mut segments: Vec<&str> = Vec::new();
     for seg in path.split('/') {
@@ -157,7 +157,7 @@ pub(crate) fn parse_ios_virtual_path(path: &str) -> Result<IosVirtualTarget, Str
             continue;
         }
         if seg == ".." {
-            return Err(format!("Path traversal is not allowed: {path}"));
+            return Err(format!("ERR_CODE:IOS_PATH_TRAVERSAL|{path}"));
         }
         segments.push(seg);
     }
@@ -181,7 +181,7 @@ pub(crate) fn parse_ios_virtual_path(path: &str) -> Result<IosVirtualTarget, Str
             } else {
                 let bundle_id = segments[1];
                 if !is_valid_bundle_id(bundle_id) {
-                    return Err(format!("Invalid iOS bundle identifier: {bundle_id}"));
+                    return Err(format!("ERR_CODE:IOS_INVALID_BUNDLE_ID|{bundle_id}"));
                 }
                 Ok(IosVirtualTarget::AppSandbox {
                     bundle_id: bundle_id.to_string(),
@@ -288,7 +288,7 @@ pub(crate) fn decode_bplist_if_plist(path: &str, bytes: &[u8]) -> Option<String>
 async fn provider_for_udid(cache: &IosDeviceCache, udid: &str) -> Result<UsbmuxdProvider, String> {
     cache.ensure_allowed()?;
     if !is_valid_ios_udid(udid) {
-        return Err(format!("Invalid iOS UDID: {udid}"));
+        return Err(format!("ERR_CODE:IOS_INVALID_UDID|{udid}"));
     }
     let dev = find_usbmuxd_device(cache, udid).await?;
     Ok(build_provider(&dev))
@@ -417,7 +417,7 @@ pub async fn ios_fs_list(
                                 .await
                         && info.st_ifmt != "S_IFDIR"
                     {
-                        return Err(format!("Not a directory: {canonical_parent}"));
+                        return Err(format!("ERR_CODE:IOS_NOT_A_DIRECTORY|{canonical_parent}"));
                     }
                     return Err(format!("Failed to list iOS directory: {e}"));
                 }
@@ -512,7 +512,7 @@ pub async fn ios_fs_read_preview(
         .map_err(|_| "Timed out stating iOS file".to_string())?
         .map_err(|e| format!("Failed to stat iOS file: {e}"))?;
     if info.st_ifmt == "S_IFDIR" {
-        return Err("Cannot preview a directory".to_string());
+        return Err("ERR_CODE:IOS_IS_A_DIRECTORY".to_string());
     }
 
     let is_plist = path
@@ -651,7 +651,7 @@ async fn pull_single_afc_file(
         .map_err(|_| "Timed out stating iOS file".to_string())?
         .map_err(|e| format!("Failed to stat iOS file: {e}"))?;
     if info.st_ifmt == "S_IFDIR" {
-        return Err("Target is a directory".to_string());
+        return Err("ERR_CODE:IOS_IS_A_DIRECTORY".to_string());
     }
     let size = info.size as u64;
     if info.st_ifmt == "S_IFREG" && size > *remaining_budget {

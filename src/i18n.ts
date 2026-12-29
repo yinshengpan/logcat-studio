@@ -1109,6 +1109,17 @@ export const I18N = {
       op ? `iOS operation timed out (${op}).` : "iOS operation timed out.",
     errIosTransferTooLarge: "iOS file transfer exceeds the 256 MB limit.",
     errIosScreenshotInvalid: "Captured iOS screenshot data is empty or invalid.",
+    errIosInvalidPath: (path: string) =>
+      path ? `Invalid iOS path: ${path}` : "Invalid iOS path.",
+    errIosPathTraversal: (path: string) =>
+      path ? `Path traversal is not allowed: ${path}` : "Path traversal is not allowed.",
+    errIosNotADirectory: (path: string) =>
+      path ? `Target path is not a directory: ${path}` : "Target path is not a directory.",
+    errIosIsADirectory: "Operation cannot target a directory.",
+    errIosInvalidBundleId: (bundleId: string) =>
+      bundleId ? `Invalid iOS bundle ID: ${bundleId}` : "Invalid iOS bundle ID.",
+    errIosInvalidUdid: (udid: string) =>
+      udid ? `Invalid iOS device UDID: ${udid}` : "Invalid iOS device UDID.",
     errIosTunnelUnavailable: (detail: string) =>
       `Failed to establish user-space iOS CoreDevice tunnel: ${detail}`,
     errIosDisabled: "iOS device support is disabled in Settings.",
@@ -2955,6 +2966,17 @@ export const I18N = {
       op ? `iOS 操作超时（${op}）。` : "iOS 操作超时。",
     errIosTransferTooLarge: "iOS 文件传输超出 256 MB 上限。",
     errIosScreenshotInvalid: "捕获的 iOS 截图数据为空或无效。",
+    errIosInvalidPath: (path: string) =>
+      path ? `无效的 iOS 路径：${path}` : "无效的 iOS 路径。",
+    errIosPathTraversal: (path: string) =>
+      path ? `不允许跨目录路径穿越：${path}` : "不允许跨目录路径穿越。",
+    errIosNotADirectory: (path: string) =>
+      path ? `目标路径不是目录：${path}` : "目标路径不是目录。",
+    errIosIsADirectory: "该操作不能作用于目录。",
+    errIosInvalidBundleId: (bundleId: string) =>
+      bundleId ? `无效的 iOS Bundle ID：${bundleId}` : "无效的 iOS Bundle ID。",
+    errIosInvalidUdid: (udid: string) =>
+      udid ? `无效的 iOS 设备 UDID：${udid}` : "无效的 iOS 设备 UDID。",
     errIosTunnelUnavailable: (detail: string) =>
       `建立用户态 iOS CoreDevice 隧道失败：${detail}`,
     errIosDisabled: "已在设置中停用 iOS 设备支持。",

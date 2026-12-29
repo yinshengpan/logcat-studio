@@ -456,7 +456,16 @@ export interface DevicePlatformDescriptor {
 | **Batch 3** | 后端真多态内核（`FsOptions` + `StreamDriver` + `DiscoverySnapshot`）与隧道锁 | 中高 | Batch 2 | `[x] 已完成` | `bdc94b2` |
 | **Batch 4** | 前端单一多态策略层收敛（合并双抽象、零 `if isIos` 外泄） | 中 | Batch 3 | `[x] 已完成` | `e719748` |
 | **Batch 5** | 后端 `ios/tunnel.rs` 拆分与统一 `ERR_CODE:` 错误契约 | 中 | Batch 3 | `[x] 已完成` | `13fc57a` |
-| **Batch 6** | 前端超大组件减负、架构防退化守卫测试与新平台接入指南 | 低 | Batch 4, 5 | `[x] 已完成` | 随本批提交 |
+| **Batch 6** | 前端超大组件减负、架构防退化守卫测试与新平台接入指南 | 低 | Batch 4, 5 | `[x] 已完成` | `243db46` |
+
+### Phase 2：纵深安全加固与超大模块解耦（Batch 7 ～ Batch 10）
+
+| 批次 | 核心目标 | 风险 | 依赖 | 状态 | 提交哈希 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Batch 7** | 加固 `storage_inspector.rs` 元数据校验并收敛 iOS 剩余错误码契约 | 低 | Batch 6 | `[x] 已完成` | 随本批提交 |
+| **Batch 8** | 拆分前端基础大文件 `src/i18n.ts` 与 `src/types.ts` | 低 | Batch 7 | `[ ] 待执行` | — |
+| **Batch 9** | 拆分后端超大模块 `proxy/server.rs`、`session/adb_tools.rs` 与 iOS 单测 | 中 | Batch 7 | `[ ] 待执行` | — |
+| **Batch 10** | 拆分 `ApkInspectorApp.tsx` 与 `NetworkProxyApp.tsx` 超大工具窗口 | 中 | Batch 8, 9 | `[ ] 待执行` | — |
 
 ---
 

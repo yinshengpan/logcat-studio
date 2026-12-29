@@ -998,10 +998,14 @@ pub async fn storage_read_kv_file(
                 let _ = tokio::fs::remove_file(&tmp_file).await;
                 return Err(err);
             }
-            let len = tokio::fs::metadata(&tmp_file)
-                .await
-                .map(|m| m.len())
-                .unwrap_or(0);
+            let meta = match tokio::fs::metadata(&tmp_file).await {
+                Ok(m) => m,
+                Err(e) => {
+                    let _ = tokio::fs::remove_file(&tmp_file).await;
+                    return Err(format!("Failed to stat temp file: {e}"));
+                }
+            };
+            let len = meta.len();
             if len > MAX_KV_FILE_BYTES {
                 let _ = tokio::fs::remove_file(&tmp_file).await;
                 return Err(format!(
@@ -1118,6 +1122,20 @@ async fn pull_kv_bytes_checked(
     .await;
     match pull_res {
         Ok(()) => {
+            let meta = match tokio::fs::metadata(&tmp_file).await {
+                Ok(m) => m,
+                Err(e) => {
+                    let _ = tokio::fs::remove_file(&tmp_file).await;
+                    return Err(format!("Failed to stat temp file: {e}"));
+                }
+            };
+            if meta.len() > MAX_KV_FILE_BYTES {
+                let _ = tokio::fs::remove_file(&tmp_file).await;
+                return Err(format!(
+                    "File exceeds 8 MiB limit ({:.1} MiB)",
+                    meta.len() as f64 / (1024.0 * 1024.0)
+                ));
+            }
             let read_res = tokio::fs::read(&tmp_file).await;
             let _ = tokio::fs::remove_file(&tmp_file).await;
             read_res.map_err(|e| format!("Failed to read pulled KV file: {e}"))

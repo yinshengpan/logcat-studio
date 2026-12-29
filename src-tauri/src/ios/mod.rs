@@ -495,7 +495,7 @@ fn build_app_index(apps: HashMap<String, plist::Value>) -> IosAppIndex {
 pub async fn pair_ios_device(cache: &IosDeviceCache, udid: &str) -> Result<(), String> {
     cache.ensure_allowed()?;
     if !is_valid_ios_udid(udid) {
-        return Err(format!("Invalid iOS UDID: {udid}"));
+        return Err(format!("ERR_CODE:IOS_INVALID_UDID|{udid}"));
     }
     let pair_lock = cache.pair_lock(udid);
     let _pair_guard = pair_lock.lock().await;
@@ -560,7 +560,7 @@ pub async fn fetch_ios_app_index(
 ) -> Result<IosAppIndex, String> {
     cache.ensure_allowed()?;
     if !is_valid_ios_udid(udid) {
-        return Err(format!("Invalid iOS UDID: {udid}"));
+        return Err(format!("ERR_CODE:IOS_INVALID_UDID|{udid}"));
     }
     if let Some(cached) = cache.get_fresh_apps(udid) {
         return Ok(cached);

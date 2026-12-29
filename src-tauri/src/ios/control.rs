@@ -225,7 +225,7 @@ async fn encode_screenshot_data_url(bytes: Vec<u8>) -> Result<String, String> {
 pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<String, String> {
     cache.ensure_allowed()?;
     if !is_valid_ios_udid(udid) {
-        return Err(format!("Invalid iOS UDID: {udid}"));
+        return Err(format!("ERR_CODE:IOS_INVALID_UDID|{udid}"));
     }
     let dev = find_usbmuxd_device(cache, udid).await?;
     let provider = build_provider(&dev);
@@ -409,7 +409,7 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
 pub async fn pull_ios_clipboard(cache: &IosDeviceCache, udid: &str) -> Result<String, String> {
     cache.ensure_allowed()?;
     if !is_valid_ios_udid(udid) {
-        return Err(format!("Invalid iOS UDID: {udid}"));
+        return Err(format!("ERR_CODE:IOS_INVALID_UDID|{udid}"));
     }
     let dev = find_usbmuxd_device(cache, udid).await?;
     if matches!(dev.connection_type, Connection::Network(_)) {
@@ -491,7 +491,7 @@ pub async fn push_ios_clipboard(
 ) -> Result<String, String> {
     cache.ensure_allowed()?;
     if !is_valid_ios_udid(udid) {
-        return Err(format!("Invalid iOS UDID: {udid}"));
+        return Err(format!("ERR_CODE:IOS_INVALID_UDID|{udid}"));
     }
     if raw_text.is_empty() {
         return Ok(String::new());
@@ -545,7 +545,7 @@ pub async fn ios_process_debug_action(
 ) -> Result<String, String> {
     cache.ensure_allowed()?;
     if !is_valid_ios_udid(udid) {
-        return Err(format!("Invalid iOS UDID: {udid}"));
+        return Err(format!("ERR_CODE:IOS_INVALID_UDID|{udid}"));
     }
     if action != "force_stop" && action != "restart" {
         return Err(format!("ERR_CODE:IOS_ACTION_UNSUPPORTED|{action}"));
@@ -557,7 +557,7 @@ pub async fn ios_process_debug_action(
         .filter(|p| !p.is_empty())
         .ok_or_else(|| "Bundle ID is required".to_string())?;
     if !is_valid_ios_bundle_id(bundle_id) {
-        return Err(format!("Invalid iOS bundle ID: {bundle_id}"));
+        return Err(format!("ERR_CODE:IOS_INVALID_BUNDLE_ID|{bundle_id}"));
     }
 
     // 经 per-device tunnel_lock 协调并先等待既有 stdio 隧道完成关闭，防止双 CoreDeviceProxy 并发冲突

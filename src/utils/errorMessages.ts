@@ -111,6 +111,18 @@ export function formatBackendError(err: unknown, t: I18nMessages): string {
         return t.errIosTransferTooLarge;
       case "IOS_SCREENSHOT_INVALID":
         return t.errIosScreenshotInvalid;
+      case "IOS_INVALID_PATH":
+        return t.errIosInvalidPath(detail);
+      case "IOS_PATH_TRAVERSAL":
+        return t.errIosPathTraversal(detail);
+      case "IOS_NOT_A_DIRECTORY":
+        return t.errIosNotADirectory(detail);
+      case "IOS_IS_A_DIRECTORY":
+        return t.errIosIsADirectory;
+      case "IOS_INVALID_BUNDLE_ID":
+        return t.errIosInvalidBundleId(detail);
+      case "IOS_INVALID_UDID":
+        return t.errIosInvalidUdid(detail);
       case "IOS_TUNNEL_UNAVAILABLE":
         return t.errIosTunnelUnavailable(detail);
       default:

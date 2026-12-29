@@ -88,6 +88,16 @@ describe("formatBackendError", () => {
     expect(formatBackendError("ERR_CODE:IOS_SCREENSHOT_INVALID", I18N.en)).toBe(
       I18N.en.errIosScreenshotInvalid
     );
+    expect(formatBackendError("ERR_CODE:IOS_INVALID_PATH|/bad", I18N.zh)).toContain("/bad");
+    expect(formatBackendError("ERR_CODE:IOS_PATH_TRAVERSAL|../etc", I18N.en)).toContain(
+      "../etc"
+    );
+    expect(formatBackendError("ERR_CODE:IOS_NOT_A_DIRECTORY|/a/b", I18N.zh)).toContain("/a/b");
+    expect(formatBackendError("ERR_CODE:IOS_IS_A_DIRECTORY", I18N.en)).toBe(
+      I18N.en.errIosIsADirectory
+    );
+    expect(formatBackendError("ERR_CODE:IOS_INVALID_BUNDLE_ID|bad!", I18N.zh)).toContain("bad!");
+    expect(formatBackendError("ERR_CODE:IOS_INVALID_UDID|123", I18N.en)).toContain("123");
     expect(formatBackendError("ERR_CODE:NO_MAPPING", I18N.zh)).toBe(I18N.zh.errNoMapping);
     expect(formatBackendError("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|timeout", I18N.zh)).toContain(
       "timeout"
