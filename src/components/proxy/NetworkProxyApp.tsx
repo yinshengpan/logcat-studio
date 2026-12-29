@@ -10,7 +10,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -30,18 +29,14 @@ import {
   closeNetworkProxyWindow,
   getForegroundPackage,
   onProxyBreakpointHit,
-  onProxyFlowUpdated,
   onProxyOpenTarget,
   processDebugAction,
   proxyCheckDeviceCa,
-  proxyClearFlows,
   proxyExportFlowBody,
   proxyExportHar,
-  proxyGetFlowDetail,
   proxyGetStatus,
   proxyJumpToLogcat,
   proxyListBreakpoints,
-  proxyListFlows,
   proxyReplayRequest,
   proxyResolveBreakpoint,
   proxyStart,
@@ -61,7 +56,6 @@ import type {
   ProxyDecryptRule,
   ProxyDeviceCaStatus,
   ProxyFlowDetail,
-  ProxyFlowFilter,
   ProxyFlowSummary,
   ProxyRewriteRule,
   ProxySslPolicy,
@@ -88,6 +82,8 @@ import { suggestBodyFileName } from "./proxyBodyParsers";
 import type { SaveBodyOptions } from "./ProxyBodyViewer";
 import { ProxyReplayModal } from "./ProxyReplayModal";
 import { ProxyRulesModal } from "./ProxyRulesModal";
+import { useProxyFilters } from "./useProxyFilters";
+import { useProxyFlows } from "./useProxyFlows";
 import { filterReplayHeaders, formatAndroidVersion } from "./proxyHelpers";
 import {
   clampSplitRatio,
@@ -97,15 +93,12 @@ import {
   DEFAULT_VERTICAL_SPLIT_RATIO,
   loadSavedDebugConfig,
   loadSavedProxyPrefs,
-  parseHostPatterns,
   saveDebugConfig,
   saveProxyPrefs,
   THROTTLE_PRESETS,
   type SavedProxyPrefs,
   type SplitLayout,
 } from "./proxyStorage";
-
-const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 24;
 
 /** 判断事件目标是否为可编辑输入控件。 */
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -168,34 +161,6 @@ export const NetworkProxyApp: React.FC = () => {
   const [pendingBreakpoints, setPendingBreakpoints] = useState<ProxyBreakpointHit[]>([]);
   const [showBpModal, setShowBpModal] = useState(false);
 
-  const [queryText, setQueryText] = useState("");
-  const [statusGroup, setStatusGroup] = useState<string>("all");
-  const [methodFilter, setMethodFilter] = useState<string>("ALL");
-  const [onlyJson, setOnlyJson] = useState(false);
-  const [includeHosts, setIncludeHosts] = useState<string[]>(
-    () => initialPrefs.includeHosts ?? []
-  );
-  const [excludeHosts, setExcludeHosts] = useState<string[]>(
-    () => initialPrefs.excludeHosts ?? []
-  );
-  const [showHostFilterPopover, setShowHostFilterPopover] = useState(false);
-  const [includeHostsDraft, setIncludeHostsDraft] = useState("");
-  const [excludeHostsDraft, setExcludeHostsDraft] = useState("");
-  const [hostPopoverPos, setHostPopoverPos] = useState<{ left: number; top: number }>({
-    left: 12,
-    top: 100,
-  });
-  const hostFilterBtnRef = useRef<HTMLButtonElement | null>(null);
-  const hostFilterPopoverRef = useRef<HTMLDivElement | null>(null);
-
-  const [flows, setFlows] = useState<ProxyFlowSummary[]>([]);
-  const [totalCount, setTotalCount] = useState(0);
-  const [totalBytes, setTotalBytes] = useState(0);
-  const [selectedFlowId, setSelectedFlowId] = useState<number | null>(null);
-  const [detail, setDetail] = useState<ProxyFlowDetail | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [detailError, setDetailError] = useState<string | null>(null);
-
   const [splitLayout, setSplitLayout] = useState<SplitLayout>(initialPrefs.splitLayout);
   const [splitRatio, setSplitRatio] = useState(initialPrefs.splitRatio);
   const [sectionPrefs, setSectionPrefs] = useState<ProxyDetailSectionPrefs>({
@@ -204,7 +169,6 @@ export const NetworkProxyApp: React.FC = () => {
     queryOpen: initialPrefs.queryOpen ?? true,
     bodyLineNumbers: initialPrefs.bodyLineNumbers ?? false,
   });
-  const [autoScroll, setAutoScroll] = useState(true);
   const [ctxMenu, setCtxMenu] = useState<{
     row: ProxyFlowSummary;
     x: number;
@@ -212,29 +176,13 @@ export const NetworkProxyApp: React.FC = () => {
   } | null>(null);
 
   const workspaceRef = useRef<HTMLDivElement | null>(null);
-  const listScrollRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const caCheckSeqRef = useRef(0);
-  const listSeqRef = useRef(0);
-  const detailSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const receivedLiveBpRef = useRef(false);
-  const listInFlightRef = useRef(false);
-  const listDirtyRef = useRef(false);
-  const detailInFlightIdRef = useRef<number | null>(null);
-  const detailDirtyRef = useRef(false);
   const pendingBpCountRef = useRef(0);
   pendingBpCountRef.current = pendingBreakpoints.length;
-  const selectedFlowIdRef = useRef<number | null>(null);
-  selectedFlowIdRef.current = selectedFlowId;
-  const detailRef = useRef<ProxyFlowDetail | null>(null);
-  detailRef.current = detail;
-  const flowsRef = useRef<ProxyFlowSummary[]>(flows);
-  flowsRef.current = flows;
-  const prevFlowCountRef = useRef(0);
-  const isProgrammaticScrollRef = useRef(false);
-  const scrollTimerRef = useRef<number | null>(null);
   const ctxMenuOpenRef = useRef(false);
   ctxMenuOpenRef.current = ctxMenu !== null;
   const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -258,10 +206,8 @@ export const NetworkProxyApp: React.FC = () => {
   splitLayoutRef.current = splitLayout;
   const sectionPrefsRef = useRef(sectionPrefs);
   sectionPrefsRef.current = sectionPrefs;
-  const includeHostsRef = useRef(includeHosts);
-  includeHostsRef.current = includeHosts;
-  const excludeHostsRef = useRef(excludeHosts);
-  excludeHostsRef.current = excludeHosts;
+  const includeHostsLatestRef = useRef<string[]>(initialPrefs.includeHosts ?? []);
+  const excludeHostsLatestRef = useRef<string[]>(initialPrefs.excludeHosts ?? []);
 
   const persistPrefs = useCallback(
     (overrides?: Partial<SavedProxyPrefs>) => {
@@ -276,14 +222,113 @@ export const NetworkProxyApp: React.FC = () => {
         upstream: upstreamRef.current,
         splitLayout: splitLayoutRef.current,
         splitRatio: splitRatioRef.current,
-        includeHosts: includeHostsRef.current,
-        excludeHosts: excludeHostsRef.current,
+        includeHosts: includeHostsLatestRef.current,
+        excludeHosts: excludeHostsLatestRef.current,
         ...sectionPrefsRef.current,
         ...overrides,
       });
     },
     []
   );
+
+  const onPersistHostFilters = useCallback(
+    (nextInclude: string[], nextExclude: string[]) => {
+      includeHostsLatestRef.current = nextInclude;
+      excludeHostsLatestRef.current = nextExclude;
+      persistPrefs({ includeHosts: nextInclude, excludeHosts: nextExclude });
+    },
+    [persistPrefs]
+  );
+
+  const {
+    queryText,
+    setQueryText,
+    statusGroup,
+    setStatusGroup,
+    methodFilter,
+    setMethodFilter,
+    onlyJson,
+    setOnlyJson,
+    includeHosts,
+    excludeHosts,
+    showHostFilterPopover,
+    includeHostsDraft,
+    setIncludeHostsDraft,
+    excludeHostsDraft,
+    setExcludeHostsDraft,
+    hostPopoverPos,
+    hostFilterBtnRef,
+    hostFilterPopoverRef,
+    filter,
+    hasActiveFilters,
+    handleToggleHostFilterPopover,
+    handleApplyHostFilterPopover,
+    handleClearHostFilterPopover,
+    handleIncludeHost,
+    handleExcludeHost,
+    handleResetFilters,
+  } = useProxyFilters({
+    initialIncludeHosts: initialPrefs.includeHosts ?? [],
+    initialExcludeHosts: initialPrefs.excludeHosts ?? [],
+    onPersistHostFilters,
+    showToast,
+    tRef,
+  });
+
+  includeHostsLatestRef.current = includeHosts;
+  excludeHostsLatestRef.current = excludeHosts;
+
+  const handlePendingBreakpointsCount = useCallback((count: number) => {
+    if (count === 0 && pendingBpCountRef.current > 0) {
+      setPendingBreakpoints([]);
+      setShowBpModal(false);
+    } else if (count !== pendingBpCountRef.current) {
+      proxyListBreakpoints()
+        .then((hits) => {
+          if (mountedRef.current) {
+            setPendingBreakpoints(hits);
+            if (hits.length === 0) setShowBpModal(false);
+          }
+        })
+        .catch(() => {});
+    }
+  }, []);
+
+  const handleAfterClear = useCallback(() => {
+    setCtxMenu(null);
+    setTlsBannerDismissed(false);
+  }, []);
+
+  const {
+    flows,
+    totalCount,
+    totalBytes,
+    selectedFlowId,
+    setSelectedFlowId,
+    selectedFlowIdRef,
+    flowsRef,
+    detail,
+    detailLoading,
+    detailError,
+    autoScroll,
+    setAutoScroll,
+    listScrollRef,
+    rowVirtualizer,
+    refreshFlowList,
+    fetchFlowDetail,
+    resolveFlowDetail,
+    scrollToBottom,
+    scrollToIndexProgrammatically,
+    handleListScroll,
+    handleClearFlows,
+  } = useProxyFlows({
+    filter,
+    mountedRef,
+    tRef,
+    setErrorMsg,
+    onPendingBreakpointsCount: handlePendingBreakpointsCount,
+    onAfterClear: handleAfterClear,
+  });
 
   const handleUpdateSectionPrefs = useCallback(
     (patch: Partial<ProxyDetailSectionPrefs>) => {
@@ -333,145 +378,12 @@ export const NetworkProxyApp: React.FC = () => {
       mountedRef.current = false;
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;
-      if (scrollTimerRef.current !== null) {
-        window.clearTimeout(scrollTimerRef.current);
-        scrollTimerRef.current = null;
-      }
       if (throttleDebounceRef.current !== null) {
         window.clearTimeout(throttleDebounceRef.current);
         throttleDebounceRef.current = null;
       }
     };
   }, []);
-
-  const filter: ProxyFlowFilter = useMemo(
-    () => ({
-      query: queryText.trim() || null,
-      method: methodFilter === "ALL" ? null : methodFilter,
-      statusGroup: statusGroup === "all" ? null : statusGroup,
-      onlyJson,
-      includeHosts,
-      excludeHosts,
-    }),
-    [excludeHosts, includeHosts, methodFilter, onlyJson, queryText, statusGroup]
-  );
-  const filterRef = useRef<ProxyFlowFilter>(filter);
-  filterRef.current = filter;
-
-  const hostFilterCount = includeHosts.length + excludeHosts.length;
-
-  const hasActiveFilters =
-    queryText.trim().length > 0 ||
-    statusGroup !== "all" ||
-    methodFilter !== "ALL" ||
-    onlyJson ||
-    hostFilterCount > 0;
-
-  const updateHostFilters = useCallback(
-    (nextInclude: string[], nextExclude: string[]) => {
-      includeHostsRef.current = nextInclude;
-      excludeHostsRef.current = nextExclude;
-      setIncludeHosts(nextInclude);
-      setExcludeHosts(nextExclude);
-      persistPrefs({ includeHosts: nextInclude, excludeHosts: nextExclude });
-    },
-    [persistPrefs]
-  );
-
-  const handleToggleHostFilterPopover = useCallback(() => {
-    setShowHostFilterPopover((prev) => {
-      if (prev) return false;
-      setIncludeHostsDraft(includeHostsRef.current.join("\n"));
-      setExcludeHostsDraft(excludeHostsRef.current.join("\n"));
-      const rect = hostFilterBtnRef.current?.getBoundingClientRect();
-      if (rect) {
-        const width = 300;
-        const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-        const top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 260));
-        setHostPopoverPos({ left, top });
-      }
-      return true;
-    });
-  }, []);
-
-  const handleApplyHostFilterPopover = useCallback(() => {
-    updateHostFilters(
-      parseHostPatterns(includeHostsDraft),
-      parseHostPatterns(excludeHostsDraft)
-    );
-    setShowHostFilterPopover(false);
-  }, [excludeHostsDraft, includeHostsDraft, updateHostFilters]);
-
-  const handleClearHostFilterPopover = useCallback(() => {
-    setIncludeHostsDraft("");
-    setExcludeHostsDraft("");
-    updateHostFilters([], []);
-    setShowHostFilterPopover(false);
-  }, [updateHostFilters]);
-
-  const handleIncludeHost = useCallback(
-    (host: string) => {
-      const clean = host.trim().toLowerCase();
-      if (!clean) return;
-      const nextInc = includeHostsRef.current.includes(clean)
-        ? includeHostsRef.current
-        : [...includeHostsRef.current, clean];
-      const nextExc = excludeHostsRef.current.filter((p) => p !== clean);
-      updateHostFilters(nextInc, nextExc);
-      showToast(tRef.current.proxyHostIncludedToast(clean));
-    },
-    [showToast, updateHostFilters]
-  );
-
-  const handleExcludeHost = useCallback(
-    (host: string) => {
-      const clean = host.trim().toLowerCase();
-      if (!clean) return;
-      const nextExc = excludeHostsRef.current.includes(clean)
-        ? excludeHostsRef.current
-        : [...excludeHostsRef.current, clean];
-      const nextInc = includeHostsRef.current.filter((p) => p !== clean);
-      updateHostFilters(nextInc, nextExc);
-      showToast(tRef.current.proxyHostExcludedToast(clean));
-    },
-    [showToast, updateHostFilters]
-  );
-
-  useEffect(() => {
-    if (!showHostFilterPopover) return;
-    const onMouseDown = (ev: MouseEvent) => {
-      const target = ev.target as Node;
-      if (
-        hostFilterPopoverRef.current?.contains(target) ||
-        hostFilterBtnRef.current?.contains(target)
-      ) {
-        return;
-      }
-      setShowHostFilterPopover(false);
-    };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.isComposing || ev.keyCode === 229) return;
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        setShowHostFilterPopover(false);
-        hostFilterBtnRef.current?.focus({ preventScroll: true });
-      }
-    };
-    window.addEventListener("mousedown", onMouseDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("mousedown", onMouseDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [showHostFilterPopover]);
-
-  const handleResetFilters = useCallback(() => {
-    setQueryText("");
-    setStatusGroup("all");
-    setMethodFilter("ALL");
-    setOnlyJson(false);
-    updateHostFilters([], []);
-  }, [updateHostFilters]);
 
   // 持久化端口、监听模式、上游代理与分栏方向偏好（分栏比例在松手/重置时单独写入）
   useEffect(() => {
@@ -600,218 +512,6 @@ export const NetworkProxyApp: React.FC = () => {
       });
   }, [selectedSerial]);
 
-  const refreshFlowList = useCallback(async (activeFilter?: ProxyFlowFilter) => {
-    if (activeFilter) {
-      filterRef.current = activeFilter;
-    }
-    if (listInFlightRef.current) {
-      listDirtyRef.current = true;
-      return;
-    }
-    listInFlightRef.current = true;
-    try {
-      do {
-        listDirtyRef.current = false;
-        const seq = listSeqRef.current + 1;
-        listSeqRef.current = seq;
-        try {
-          const page = await proxyListFlows(filterRef.current);
-          if (!mountedRef.current || listSeqRef.current !== seq) continue;
-          setFlows(page.items);
-          setTotalCount(page.totalCount);
-          setTotalBytes(page.totalBytes);
-        } catch {
-          // 忽略瞬时轮询/刷新失败
-        }
-      } while (mountedRef.current && listDirtyRef.current);
-    } finally {
-      listInFlightRef.current = false;
-    }
-  }, []);
-
-  const fetchFlowDetail = useCallback(
-    async (flowId: number, silent = false) => {
-      if (silent && detailInFlightIdRef.current === flowId) {
-        detailDirtyRef.current = true;
-        return;
-      }
-      const seq = detailSeqRef.current + 1;
-      detailSeqRef.current = seq;
-      detailInFlightIdRef.current = flowId;
-      detailDirtyRef.current = false;
-      if (!silent) {
-        setDetailLoading(true);
-        setDetailError(null);
-      }
-      try {
-        const res = await proxyGetFlowDetail(flowId);
-        if (mountedRef.current && detailSeqRef.current === seq) {
-          setDetail(res);
-          const s = res.summary;
-          if (s.decrypted || s.decryptStatus || s.decryptLabel) {
-            setFlows((prev) => {
-              const idx = prev.findIndex((item) => item.id === s.id);
-              if (idx < 0) return prev;
-              const cur = prev[idx];
-              if (
-                cur.decrypted === s.decrypted &&
-                cur.decryptStatus === s.decryptStatus &&
-                cur.decryptLabel === s.decryptLabel
-              ) {
-                return prev;
-              }
-              const next = prev.slice();
-              next[idx] = {
-                ...cur,
-                decrypted: s.decrypted,
-                decryptStatus: s.decryptStatus,
-                decryptLabel: s.decryptLabel,
-              };
-              return next;
-            });
-          }
-        }
-      } catch (e) {
-        if (mountedRef.current && detailSeqRef.current === seq && !silent) {
-          setDetailError(formatBackendError(e, tRef.current));
-        }
-      } finally {
-        if (detailSeqRef.current === seq) {
-          detailInFlightIdRef.current = null;
-          if (mountedRef.current && !silent) {
-            setDetailLoading(false);
-          }
-          if (
-            mountedRef.current &&
-            detailDirtyRef.current &&
-            selectedFlowIdRef.current === flowId
-          ) {
-            detailDirtyRef.current = false;
-            void fetchFlowDetail(flowId, true);
-          }
-        }
-      }
-    },
-    []
-  );
-
-  // 筛选条件变化时立即刷新列表
-  useEffect(() => {
-    void refreshFlowList(filter);
-  }, [filter, refreshFlowList]);
-
-  // 选中行变化时加载完整详情
-  useEffect(() => {
-    if (selectedFlowId === null) {
-      detailSeqRef.current += 1;
-      detailInFlightIdRef.current = null;
-      detailDirtyRef.current = false;
-      setDetail(null);
-      setDetailError(null);
-      setDetailLoading(false);
-      return;
-    }
-    void fetchFlowDetail(selectedFlowId, false);
-  }, [fetchFlowDetail, selectedFlowId]);
-
-  // 订阅后端节流推送的流量更新事件
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-    onProxyFlowUpdated((ev) => {
-      if (disposed) return;
-      setTotalCount(ev.flowCount);
-      setTotalBytes(ev.totalBytes);
-      if (typeof ev.pendingBreakpoints === "number") {
-        if (ev.pendingBreakpoints === 0 && pendingBpCountRef.current > 0) {
-          setPendingBreakpoints([]);
-          setShowBpModal(false);
-        } else if (ev.pendingBreakpoints !== pendingBpCountRef.current) {
-          proxyListBreakpoints()
-            .then((hits) => {
-              if (!disposed) {
-                setPendingBreakpoints(hits);
-                if (hits.length === 0) setShowBpModal(false);
-              }
-            })
-            .catch(() => {});
-        }
-      }
-      void refreshFlowList();
-      const selId = selectedFlowIdRef.current;
-      const curDetail = detailRef.current;
-      if (selId !== null) {
-        if (detailInFlightIdRef.current === selId) {
-          detailDirtyRef.current = true;
-        } else if (
-          curDetail &&
-          curDetail.summary.id === selId &&
-          (curDetail.summary.state === "active" ||
-            curDetail.summary.state === "pending" ||
-            curDetail.summary.state === "paused" ||
-            curDetail.summary.scheme === "ws" ||
-            curDetail.summary.scheme === "wss" ||
-            curDetail.summary.isSse)
-        ) {
-          void fetchFlowDetail(selId, true);
-        }
-      }
-    })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlisten = fn;
-      })
-      .catch(() => {});
-    return () => {
-      disposed = true;
-      if (unlisten) unlisten();
-    };
-  }, [fetchFlowDetail, refreshFlowList]);
-
-  const rowVirtualizer = useVirtualizer({
-    count: flows.length,
-    getScrollElement: () => listScrollRef.current,
-    estimateSize: () => 28,
-    overscan: 16,
-    scrollPaddingStart: 24,
-  });
-
-  const scrollToBottom = useCallback(() => {
-    const count = flowsRef.current.length;
-    if (count === 0) return;
-    isProgrammaticScrollRef.current = true;
-    if (scrollTimerRef.current !== null) {
-      window.clearTimeout(scrollTimerRef.current);
-    }
-    rowVirtualizer.scrollToIndex(count - 1, { align: "end" });
-    scrollTimerRef.current = window.setTimeout(() => {
-      isProgrammaticScrollRef.current = false;
-      scrollTimerRef.current = null;
-    }, 120);
-  }, [rowVirtualizer]);
-
-  // 自动滚动：新流量到达且用户处于贴底跟随状态时滚至底部
-  useEffect(() => {
-    const prevCount = prevFlowCountRef.current;
-    prevFlowCountRef.current = flows.length;
-    if (autoScroll && flows.length > prevCount && flows.length > 0) {
-      scrollToBottom();
-    }
-  }, [autoScroll, flows.length, scrollToBottom]);
-
-  // 监听列表手动滚动：向上滚离底部自动暂停跟随，回到底部自动恢复
-  const handleListScroll = useCallback(() => {
-    if (isProgrammaticScrollRef.current) return;
-    const el = listScrollRef.current;
-    if (!el || el.scrollHeight <= el.clientHeight) return;
-    const distToBottom = el.scrollHeight - (el.scrollTop + el.clientHeight);
-    if (distToBottom <= AUTO_SCROLL_BOTTOM_THRESHOLD_PX) {
-      setAutoScroll((prev) => (prev ? prev : true));
-    } else {
-      setAutoScroll((prev) => (prev ? false : prev));
-    }
-  }, []);
-
   // 窗口级快捷键：`Cmd/Ctrl+F` 聚焦筛选框、`ArrowUp/Down` 切换流、`Escape` 关闭右键菜单或取消选中
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -862,22 +562,14 @@ export const NetworkProxyApp: React.FC = () => {
         const nextRow = items[nextIdx];
         if (nextRow) {
           setSelectedFlowId(nextRow.id);
-          isProgrammaticScrollRef.current = true;
-          if (scrollTimerRef.current !== null) {
-            window.clearTimeout(scrollTimerRef.current);
-          }
-          rowVirtualizer.scrollToIndex(nextIdx, { align: "auto" });
-          scrollTimerRef.current = window.setTimeout(() => {
-            isProgrammaticScrollRef.current = false;
-            scrollTimerRef.current = null;
-          }, 80);
+          scrollToIndexProgrammatically(nextIdx, "auto", 80);
         }
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [rowVirtualizer]);
+  }, [flowsRef, scrollToIndexProgrammatically, selectedFlowIdRef, setAutoScroll, setSelectedFlowId]);
 
   const handleCopy = useCallback(
     (text: string) => {
@@ -1029,7 +721,7 @@ export const NetworkProxyApp: React.FC = () => {
         throw e;
       }
     },
-    [fetchFlowDetail, syncStatusSnapshot]
+    [fetchFlowDetail, selectedFlowIdRef, syncStatusSnapshot]
   );
 
   const scheduleCustomThrottleUpdate = useCallback(
@@ -1076,7 +768,7 @@ export const NetworkProxyApp: React.FC = () => {
         setErrorMsg(formatBackendError(e, t));
       }
     },
-    [refreshFlowList, showToast, t]
+    [refreshFlowList, setSelectedFlowId, showToast, t]
   );
 
   const handleMockLocalFromFlow = useCallback(
@@ -1096,23 +788,6 @@ export const NetworkProxyApp: React.FC = () => {
       setShowRulesModal(true);
     },
     [t.proxyRuleMockCreatedPrefix]
-  );
-
-  /** 按需拉取指定行的完整详情，供右键菜单直接触发重放/编辑重放/Mock。 */
-  const resolveFlowDetail = useCallback(
-    async (row: ProxyFlowSummary): Promise<ProxyFlowDetail | null> => {
-      if (detailRef.current?.summary.id === row.id) {
-        return detailRef.current;
-      }
-      try {
-        const loaded = await proxyGetFlowDetail(row.id);
-        return loaded;
-      } catch (e) {
-        setErrorMsg(formatBackendError(e, t));
-        return null;
-      }
-    },
-    [t]
   );
 
   const handleAddBreakpointFromRow = useCallback((row: ProxyFlowSummary) => {
@@ -1212,27 +887,6 @@ export const NetworkProxyApp: React.FC = () => {
     void applyPolicyUpdate(sslPolicy, { mode: "manual", hostPort: trimmed }).catch((e) => {
       setErrorMsg(formatBackendError(e, tRef.current));
     });
-  };
-
-  const handleClearFlows = async () => {
-    listSeqRef.current += 1;
-    listDirtyRef.current = false;
-    detailSeqRef.current += 1;
-    detailInFlightIdRef.current = null;
-    detailDirtyRef.current = false;
-    try {
-      await proxyClearFlows();
-      setFlows([]);
-      setTotalCount(0);
-      setTotalBytes(0);
-      setSelectedFlowId(null);
-      setDetail(null);
-      setDetailError(null);
-      setCtxMenu(null);
-      setTlsBannerDismissed(false);
-    } catch (e) {
-      setErrorMsg(formatBackendError(e, t));
-    }
   };
 
   const handleExportHar = async () => {
