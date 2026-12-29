@@ -9,26 +9,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
-  ArrowLeft,
-  ArrowRight,
-  ChevronDown,
-  ChevronUp,
-  Copy,
   Crosshair,
   Download,
   ExternalLink,
-  FoldVertical,
   FolderOpen,
   FolderOutput,
   GitCompare,
-  Hash,
   Loader2,
   PackageSearch,
   RefreshCw,
   Save,
   Search,
   Sparkles,
-  WrapText,
   X,
 } from "lucide-react";
 import {
@@ -93,14 +85,13 @@ import { STORAGE_KEYS } from "../../utils/storageKeys";
 import { StoragePackageCombobox } from "../storage/StoragePackageCombobox";
 import { ToolWindowShell } from "../window/ToolWindowShell";
 import { ApkAnalyzerPanel, type AnalyzerTab } from "./ApkAnalyzerPanel";
+import { ApkClassSidebar } from "./ApkClassSidebar";
+import { ApkCodePanel } from "./ApkCodePanel";
 import { ApkDiagCard } from "./ApkDiagCard";
 import { ApkExportModal } from "./ApkExportModal";
 import { ApkStatusBanners } from "./ApkStatusBanners";
-import { ApkStructurePanel } from "./ApkStructurePanel";
 import {
   CODE_LINE_HEIGHT,
-  HighlightedJavaCode,
-  shortenJavaType,
   splitCodeLines,
   VIRTUAL_CODE_THRESHOLD,
   type CodeLineEntry,
@@ -123,14 +114,6 @@ function readInitialAutoDecompile(): boolean {
   } catch {
     return false;
   }
-}
-
-/** 根据 DEX 类修饰符字符串映射 IntelliJ 风格的类型角标。 */
-function getClassKindBadge(accessFlags: string): { letter: string; cls: string } {
-  if (accessFlags.includes("@interface")) return { letter: "@", cls: "kind-ann" };
-  if (accessFlags.includes("interface")) return { letter: "I", cls: "kind-iface" };
-  if (accessFlags.includes("enum")) return { letter: "E", cls: "kind-enum" };
-  return { letter: "C", cls: "kind-class" };
 }
 
 /** 读取并钳制本地保存的左侧栏宽度。 */
@@ -2105,326 +2088,56 @@ export const ApkInspectorApp: React.FC = () => {
       copyLabel={t.apkCopyCodeBtn}
       sidebar={
         session && mode === "decompile" ? (
-          <>
-            <aside className="tw-sidebar apk-sidebar" style={{ width: sidebarWidth }}>
-              <div className="apk-sidebar-controls">
-                <div className="apk-sidebar-mode-row" role="tablist">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={sidebarSearchMode === "classes"}
-                    className={`apk-sidebar-mode-btn ${sidebarSearchMode === "classes" ? "active" : ""}`}
-                    onClick={() => setSidebarSearchMode("classes")}
-                  >
-                    {t.apkSidebarModeClasses}
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={sidebarSearchMode === "workspace"}
-                    disabled={!workspaceReadyForSession}
-                    title={
-                      workspaceReadyForSession
-                        ? t.apkSidebarModeWorkspace
-                        : t.apkWsSearchNeedReadyTip
-                    }
-                    className={`apk-sidebar-mode-btn ${sidebarSearchMode === "workspace" ? "active" : ""}`}
-                    onClick={() => setSidebarSearchMode("workspace")}
-                  >
-                    {t.apkSidebarModeWorkspace}
-                  </button>
-                </div>
-                {sidebarSearchMode === "classes" ? (
-                  <>
-                <div className="tw-search-wrap">
-                  <Search size={12} strokeWidth={1.5} className="tw-search-icon" aria-hidden="true" />
-                  <input
-                    ref={classSearchInputRef}
-                    type="text"
-                    className="ij-input tw-search-input"
-                    style={{ height: 25, fontSize: 11.5 }}
-                    placeholder={t.apkSearchPlaceholder}
-                    aria-label={t.apkSearchPlaceholder}
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                      if (e.key === "ArrowDown") {
-                        e.preventDefault();
-                        handleStepClassList(1);
-                      } else if (e.key === "ArrowUp") {
-                        e.preventDefault();
-                        handleStepClassList(-1);
-                      }
-                    }}
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      className="tw-search-clear"
-                      aria-label={t.close}
-                      onClick={() => setSearchQuery("")}
-                    >
-                      <X size={11} aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-                <div className="apk-filter-row">
-                  <div className="apk-filter-toggles">
-                    <label className="apk-checkbox-label">
-                      <input
-                        type="checkbox"
-                        checked={hideFramework}
-                        onChange={(e) => setHideFramework(e.target.checked)}
-                      />
-                      <span>{t.apkHideFramework}</span>
-                    </label>
-                    <label className="apk-checkbox-label">
-                      <input
-                        type="checkbox"
-                        checked={hideInner}
-                        onChange={(e) => setHideInner(e.target.checked)}
-                      />
-                      <span>{t.apkHideInner}</span>
-                    </label>
-                  </div>
-                  <span className="apk-match-count">
-                    {t.apkClassesCount(searchResult.totalMatched)}
-                  </span>
-                </div>
-                {dexFilter && (
-                  <div className="apk-dex-filter-row">
-                    <span className="tw-badge accent mono">
-                      {t.apkDexFilterPill(dexFilter)}
-                    </span>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      style={{ width: 18, height: 18 }}
-                      aria-label={t.close}
-                      onClick={() => setDexFilter(null)}
-                    >
-                      <X size={11} aria-hidden="true" />
-                    </button>
-                  </div>
-                )}
-                {(session.topPackages.length > 0 || packagePrefix) && (
-                  <select
-                    className="ij-select mono apk-pkg-select"
-                    value={packagePrefix ?? ""}
-                    aria-label={t.apkAllPackagesOption}
-                    onChange={(e) => setPackagePrefix(e.target.value || null)}
-                  >
-                    <option value="">{t.apkAllPackagesOption}</option>
-                    {packagePrefix &&
-                      !session.topPackages.some((pg) => pg.prefix === packagePrefix) && (
-                        <option value={packagePrefix}>{packagePrefix}</option>
-                      )}
-                    {session.topPackages.map((pg) => (
-                      <option key={pg.prefix} value={pg.prefix}>
-                        {pg.prefix} ({pg.classCount.toLocaleString()})
-                      </option>
-                    ))}
-                  </select>
-                )}
-                  </>
-                ) : (
-                  <>
-                    <div className="tw-search-wrap">
-                      <Search size={12} strokeWidth={1.5} className="tw-search-icon" aria-hidden="true" />
-                      <input
-                        type="text"
-                        className="ij-input tw-search-input mono"
-                        style={{ height: 25, fontSize: 11.5 }}
-                        placeholder={t.apkWsSearchPlaceholder}
-                        aria-label={t.apkWsSearchPlaceholder}
-                        value={wsQuery}
-                        onChange={(e) => setWsQuery(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            void handleRunWorkspaceSearch();
-                          }
-                        }}
-                      />
-                      {wsQuery && (
-                        <button
-                          type="button"
-                          className="tw-search-clear"
-                          aria-label={t.close}
-                          onClick={() => {
-                            setWsQuery("");
-                            setWsSearchResult(null);
-                            setWsSearchError(null);
-                          }}
-                        >
-                          <X size={11} aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-                    <div className="apk-filter-row">
-                      <label className="apk-checkbox-label">
-                        <input
-                          type="checkbox"
-                          checked={wsCaseSensitive}
-                          onChange={(e) => setWsCaseSensitive(e.target.checked)}
-                        />
-                        <span>{t.apkWsSearchCaseLabel}</span>
-                      </label>
-                      <button
-                        type="button"
-                        className="ij-btn"
-                        style={{ height: 22, fontSize: 11, padding: "0 8px" }}
-                        disabled={wsSearching || !wsQuery.trim() || !workspaceReadyForSession}
-                        onClick={() => void handleRunWorkspaceSearch()}
-                      >
-                        {wsSearching ? (
-                          <Loader2 size={11} className="spin-icon" aria-hidden="true" />
-                        ) : (
-                          <span>{t.apkWsSearchBtn}</span>
-                        )}
-                      </button>
-                    </div>
-                    {wsSearchResult && (
-                      <div className="apk-match-count">
-                        {t.apkWsSearchSummary(
-                          wsSearchResult.hits.length,
-                          wsSearchResult.scannedFiles,
-                          wsSearchResult.truncated
-                        )}
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-
-              {sidebarSearchMode === "workspace" ? (
-                <div className="apk-class-list" role="list">
-                  {wsSearchError && (
-                    <div className="apk-ws-empty mono">{wsSearchError}</div>
-                  )}
-                  {!wsSearchError && !wsSearching && wsSearchResult && wsSearchResult.hits.length === 0 && (
-                    <div className="apk-ws-empty">{t.apkWsSearchNoHits}</div>
-                  )}
-                  {!wsSearchError && !wsSearchResult && !wsSearching && (
-                    <div className="apk-ws-empty">{t.apkWsSearchIdleHint}</div>
-                  )}
-                  {wsSearchResult?.hits.map((hit, idx) => (
-                    <button
-                      key={`${hit.relPath}:${hit.lineNo}:${idx}`}
-                      type="button"
-                      className="apk-class-item apk-ws-hit-item"
-                      title={`${hit.className}:${hit.lineNo}`}
-                      onClick={() => {
-                        setCodeTab("decompiled");
-                        pendingJumpLineRef.current = {
-                          className: hit.className,
-                          lineNo: Math.max(0, hit.lineNo - 1),
-                        };
-                        void openClass(session.sessionId, hit.className);
-                      }}
-                    >
-                      <div className="apk-class-item-top">
-                        <span className="apk-class-simple mono">
-                          {hit.className.split(".").pop() || hit.className}
-                        </span>
-                        <span className="apk-class-meta mono">:{hit.lineNo}</span>
-                      </div>
-                      <div className="apk-ws-hit-preview mono">{hit.preview}</div>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-              <div
-                ref={classListRef}
-                className="apk-class-list"
-                role="listbox"
-                tabIndex={0}
-                aria-label={t.apkSearchPlaceholder}
-                aria-activedescendant={(() => {
-                  if (!selectedClass) return undefined;
-                  const idx = searchResult.items.findIndex(
-                    (c) => c.className === selectedClass
-                  );
-                  return idx >= 0 ? `apk-class-opt-${idx}` : undefined;
-                })()}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    handleStepClassList(1);
-                  } else if (e.key === "ArrowUp") {
-                    e.preventDefault();
-                    handleStepClassList(-1);
-                  }
-                }}
-              >
-                {searchResult.items.map((cls, idx) => {
-                  const active = selectedClass === cls.className;
-                  const kind = getClassKindBadge(cls.accessFlags);
-                  const displaySimple = cls.mappedOriginal
-                    ? cls.mappedOriginal.split(".").pop()
-                    : cls.simpleName;
-                  return (
-                    <button
-                      key={cls.className}
-                      id={`apk-class-opt-${idx}`}
-                      type="button"
-                      role="option"
-                      tabIndex={-1}
-                      aria-selected={active}
-                      className={`apk-class-item ${active ? "active" : ""}`}
-                      title={cls.className}
-                      onClick={() => void openClass(session.sessionId, cls.className)}
-                    >
-                      <div className="apk-class-item-top">
-                        <span className="apk-class-name-wrap">
-                          <span className={`apk-kind-badge ${kind.cls}`} aria-hidden="true">
-                            {kind.letter}
-                          </span>
-                          <span className="apk-class-simple mono">{displaySimple}</span>
-                        </span>
-                        <span className="apk-class-meta">
-                          {cls.fieldCount}F/{cls.methodCount}M
-                        </span>
-                      </div>
-                      <div className="apk-class-sub mono">
-                        {cls.mappedOriginal && cls.mappedOriginal !== cls.className
-                          ? `${cls.className} ← ${cls.mappedOriginal}`
-                          : cls.packageName || cls.dexName}
-                      </div>
-                    </button>
-                  );
-                })}
-                {searchResult.totalMatched > searchResult.items.length && (
-                  <div className="apk-list-truncation">
-                    <span>
-                      {t.apkListTruncatedHint(searchResult.items.length, searchResult.totalMatched)}
-                    </span>
-                    {searchLimit < 2000 && (
-                      <button
-                        type="button"
-                        className="ij-btn"
-                        style={{ height: 22, fontSize: 11, padding: "0 10px" }}
-                        onClick={() => setSearchLimit((prev) => Math.min(2000, prev + 250))}
-                      >
-                        {t.apkLoadMoreBtn(Math.min(2000, searchLimit + 250))}
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-              )}
-            </aside>
-            <div
-              className={`apk-sidebar-resizer ${isResizingSidebar ? "dragging" : ""}`}
-              role="separator"
-              aria-orientation="vertical"
-              title={t.apkResizeSidebarTip}
-              onMouseDown={handleSidebarResizeDown}
-              onDoubleClick={handleSidebarReset}
-            />
-          </>
+          <ApkClassSidebar
+            t={t}
+            session={session}
+            sidebarWidth={sidebarWidth}
+            isResizingSidebar={isResizingSidebar}
+            sidebarSearchMode={sidebarSearchMode}
+            workspaceReadyForSession={workspaceReadyForSession}
+            searchQuery={searchQuery}
+            hideFramework={hideFramework}
+            hideInner={hideInner}
+            dexFilter={dexFilter}
+            packagePrefix={packagePrefix}
+            searchResult={searchResult}
+            searchLimit={searchLimit}
+            selectedClass={selectedClass}
+            wsQuery={wsQuery}
+            wsCaseSensitive={wsCaseSensitive}
+            wsSearching={wsSearching}
+            wsSearchResult={wsSearchResult}
+            wsSearchError={wsSearchError}
+            classSearchInputRef={classSearchInputRef}
+            classListRef={classListRef}
+            onChangeSidebarSearchMode={setSidebarSearchMode}
+            onChangeSearchQuery={setSearchQuery}
+            onToggleHideFramework={setHideFramework}
+            onToggleHideInner={setHideInner}
+            onClearDexFilter={() => setDexFilter(null)}
+            onChangePackagePrefix={setPackagePrefix}
+            onStepClassList={handleStepClassList}
+            onOpenClass={(sid, cls) => void openClass(sid, cls)}
+            onLoadMoreClasses={() => setSearchLimit((prev) => Math.min(2000, prev + 250))}
+            onChangeWsQuery={setWsQuery}
+            onClearWsSearch={() => {
+              setWsQuery("");
+              setWsSearchResult(null);
+              setWsSearchError(null);
+            }}
+            onToggleWsCaseSensitive={setWsCaseSensitive}
+            onRunWorkspaceSearch={() => void handleRunWorkspaceSearch()}
+            onOpenWorkspaceHit={(sid, cls, lineNo) => {
+              setCodeTab("decompiled");
+              pendingJumpLineRef.current = {
+                className: cls,
+                lineNo: Math.max(0, lineNo - 1),
+              };
+              void openClass(sid, cls);
+            }}
+            onSidebarResizeDown={handleSidebarResizeDown}
+            onSidebarReset={handleSidebarReset}
+          />
         ) : undefined
       }
       statusLeft={
@@ -2585,509 +2298,65 @@ export const ApkInspectorApp: React.FC = () => {
             )}
           </div>
         ) : (
-          <div className="apk-viewer">
-            {openTabs.length > 0 && (
-              <div className="apk-class-tabs" role="tablist" aria-label={t.apkModeDecompile}>
-                {openTabs.map((tabClass) => {
-                  const active = tabClass === classDetail.className;
-                  const shortName = tabClass.split(".").pop() || tabClass;
-                  return (
-                    <div
-                      key={tabClass}
-                      className={`apk-class-tab ${active ? "active" : ""}`}
-                      title={tabClass}
-                    >
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        className="apk-class-tab-btn mono"
-                        onClick={() => {
-                          if (!active) {
-                            void openClass(session.sessionId, tabClass, undefined, {
-                              skipHistory: true,
-                            });
-                          }
-                        }}
-                      >
-                        {shortName}
-                      </button>
-                      <button
-                        type="button"
-                        className="apk-class-tab-close"
-                        aria-label={t.close}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleCloseClassTab(tabClass);
-                        }}
-                      >
-                        <X size={10} strokeWidth={1.6} aria-hidden="true" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            <div className="apk-viewer-header">
-              <div className="apk-viewer-title-group">
-                <div className="apk-viewer-fqcn-row">
-                  <div className="apk-history-nav">
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      style={{ width: 20, height: 20 }}
-                      disabled={historyIndex <= 0}
-                      title={t.apkNavBackTip}
-                      aria-label={t.apkNavBackTip}
-                      onClick={() => handleHistoryStep(-1)}
-                    >
-                      <ArrowLeft size={12} strokeWidth={1.6} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      style={{ width: 20, height: 20 }}
-                      disabled={historyIndex < 0 || historyIndex >= classHistory.length - 1}
-                      title={t.apkNavForwardTip}
-                      aria-label={t.apkNavForwardTip}
-                      onClick={() => handleHistoryStep(1)}
-                    >
-                      <ArrowRight size={12} strokeWidth={1.6} aria-hidden="true" />
-                    </button>
-                  </div>
-                  <div className="apk-viewer-fqcn mono" title={classDetail.className}>
-                    {classDetail.className}
-                  </div>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    style={{ width: 20, height: 20, flexShrink: 0 }}
-                    title={t.apkCopyClassNameTip}
-                    aria-label={t.apkCopyClassNameTip}
-                    onClick={() => void handleCopy(classDetail.className)}
-                  >
-                    <Copy size={11} strokeWidth={1.5} aria-hidden="true" />
-                  </button>
-                </div>
-                <div className="apk-viewer-badges">
-                  {classDetail.modifiers && (
-                    <span className="tw-badge muted mono">{classDetail.modifiers}</span>
-                  )}
-                  {classDetail.mappedOriginal &&
-                    classDetail.mappedOriginal !== classDetail.className && (
-                      <span className="tw-badge accent mono">
-                        ← {classDetail.mappedOriginal}
-                      </span>
-                    )}
-                  <span className="tw-badge muted mono">{classDetail.dexName}</span>
-                  {classDetail.sourceFile && (
-                    <span className="tw-badge muted mono">{classDetail.sourceFile}</span>
-                  )}
-                </div>
-              </div>
-              <div
-                className="apk-viewer-tabs"
-                role="tablist"
-                aria-label={t.apkModeDecompile}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-                    e.preventDefault();
-                    const nextIdx = codeTab === "decompiled" ? 1 : 0;
-                    setCodeTab(nextIdx === 0 ? "decompiled" : "structure");
-                    const tabs = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-                    tabs[nextIdx]?.focus();
-                  }
-                }}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={codeTab === "decompiled"}
-                  tabIndex={codeTab === "decompiled" ? 0 : -1}
-                  className={`crash-filter-tab ${codeTab === "decompiled" ? "active" : ""}`}
-                  onClick={() => setCodeTab("decompiled")}
-                >
-                  {t.apkTabDecompiled}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={codeTab === "structure"}
-                  tabIndex={codeTab === "structure" ? 0 : -1}
-                  className={`crash-filter-tab ${codeTab === "structure" ? "active" : ""}`}
-                  onClick={() => setCodeTab("structure")}
-                >
-                  {t.apkTabStructure}
-                </button>
-              </div>
-            </div>
-
-            <div className="apk-viewer-subbar">
-              {codeTab === "decompiled" ? (
-                <>
-                  <label className="apk-checkbox-label">
-                    <input
-                      type="checkbox"
-                      checked={mappingStatus.loaded && useMappingForDecompile}
-                      disabled={!mappingStatus.loaded}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setUseMappingForDecompile(checked);
-                        if (jadxStatus?.available) {
-                          void triggerDecompile(session.sessionId, classDetail.className, checked);
-                        }
-                      }}
-                    />
-                    <span>{t.apkApplyMapping}</span>
-                  </label>
-                  <button
-                    type="button"
-                    className="ij-btn"
-                    style={{ height: 22, fontSize: 11, padding: "0 8px" }}
-                    disabled={isDecompiling || !jadxStatus?.available}
-                    onClick={() =>
-                      void triggerDecompile(
-                        session.sessionId,
-                        classDetail.className,
-                        useMappingForDecompile
-                      )
-                    }
-                  >
-                    {t.apkDecompileBtn}
-                  </button>
-                  {decompileResult?.fromWorkspace ? (
-                    <span className="tw-badge ok" title={t.apkWorkspaceReadyTip}>
-                      {t.apkWorkspaceBadge}
-                    </span>
-                  ) : (
-                    decompileResult?.cached && (
-                      <span className="tw-badge muted">{t.apkCachedBadge}</span>
-                    )
-                  )}
-                  {decompileResult?.usedMapping && (
-                    <span className="tw-badge ok">{t.apkMappingAppliedBadge}</span>
-                  )}
-                  {decompileResult?.fallbackNote && (
-                    <span className="apk-fallback-note">{decompileResult.fallbackNote}</span>
-                  )}
-                </>
-              ) : (
-                <div className="apk-structure-summary">
-                  <span className="tw-badge muted">{t.apkFieldsSection(classDetail.fields.length)}</span>
-                  <span className="tw-badge muted">{t.apkMethodsSection(classDetail.methods.length)}</span>
-                  {classDetail.superclass && classDetail.superclass !== "java.lang.Object" && (
-                    <button
-                      type="button"
-                      className="apk-extends-btn mono"
-                      title={`${classDetail.superclass} — ${t.apkJumpClassTip}`}
-                      onClick={() => void handleJumpToType(classDetail.superclass!)}
-                    >
-                      extends {shortenJavaType(classDetail.superclass)}
-                    </button>
-                  )}
-                </div>
-              )}
-              <div className="apk-code-tools">
-                <div className="tw-search-wrap" style={{ width: 170 }}>
-                  <Search size={11} className="tw-search-icon" aria-hidden="true" />
-                  <input
-                    ref={codeSearchInputRef}
-                    type="text"
-                    className="ij-input tw-search-input"
-                    style={{ height: 22, fontSize: 11 }}
-                    placeholder={t.apkCodeSearchPlaceholder}
-                    aria-label={t.apkCodeSearchPlaceholder}
-                    value={codeSearch}
-                    onChange={(e) => {
-                      setCodeSearch(e.target.value);
-                      setActiveHitIdx(0);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        stepCodeHit(e.shiftKey ? -1 : 1);
-                      }
-                    }}
-                  />
-                  {codeSearch && (
-                    <button
-                      type="button"
-                      className="tw-search-clear"
-                      aria-label={t.close}
-                      onClick={() => {
-                        setCodeSearch("");
-                        setActiveHitIdx(0);
-                      }}
-                    >
-                      <X size={11} aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-                {codeSearch.trim() && (
-                  <>
-                    <span className="mono apk-hit-count">
-                      {codeHitLines.length > 0 ? `${activeHitIdx + 1}/${codeHitLines.length}` : "0"}
-                    </span>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      style={{ width: 20, height: 20 }}
-                      onClick={() => stepCodeHit(-1)}
-                      aria-label={t.prevMatch}
-                    >
-                      <ChevronUp size={12} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      style={{ width: 20, height: 20 }}
-                      onClick={() => stepCodeHit(1)}
-                      aria-label={t.nextMatch}
-                    >
-                      <ChevronDown size={12} aria-hidden="true" />
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  className={`icon-btn apk-tool-toggle ${wordWrap ? "is-active" : ""}`}
-                  style={{ width: 22, height: 22 }}
-                  title={t.apkWordWrapTip}
-                  aria-label={t.apkWordWrapTip}
-                  aria-pressed={wordWrap}
-                  onClick={() => setWordWrap((v) => !v)}
-                >
-                  <WrapText size={12} strokeWidth={1.5} aria-hidden="true" />
-                </button>
-                {codeTab === "decompiled" && (
-                  <button
-                    type="button"
-                    className={`icon-btn apk-tool-toggle ${collapseImports ? "is-active" : ""}`}
-                    style={{ width: 22, height: 22 }}
-                    title={t.apkCollapseImportsTip}
-                    aria-label={t.apkCollapseImportsTip}
-                    aria-pressed={collapseImports}
-                    onClick={() => setCollapseImports((v) => !v)}
-                  >
-                    <FoldVertical size={12} strokeWidth={1.5} aria-hidden="true" />
-                  </button>
-                )}
-                {showGoToLine ? (
-                  <input
-                    ref={goToLineInputRef}
-                    type="text"
-                    className="ij-input mono apk-goto-input"
-                    placeholder={`1-${Math.max(1, activeCodeLines.length)}`}
-                    aria-label={t.apkGoToLineTip}
-                    value={goToLineInput}
-                    onChange={(e) => setGoToLineInput(e.target.value.replace(/[^\d]/g, ""))}
-                    onBlur={() => setShowGoToLine(false)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        handleConfirmGoToLine();
-                      } else if (e.key === "Escape") {
-                        e.preventDefault();
-                        setShowGoToLine(false);
-                        setGoToLineInput("");
-                      }
-                    }}
-                  />
-                ) : (
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    style={{ width: 22, height: 22 }}
-                    disabled={activeCodeLines.length === 0}
-                    title={t.apkGoToLineTip}
-                    aria-label={t.apkGoToLineTip}
-                    onClick={() => {
-                      setShowGoToLine(true);
-                      window.requestAnimationFrame(() => goToLineInputRef.current?.focus());
-                    }}
-                  >
-                    <Hash size={12} strokeWidth={1.5} aria-hidden="true" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="ij-btn"
-                  style={{ height: 22, fontSize: 11, padding: "0 8px" }}
-                  disabled={!activeCode}
-                  onClick={() => void handleSaveJavaFile()}
-                >
-                  <Save size={11} aria-hidden="true" />
-                  <span>{t.apkSaveJavaBtn}</span>
-                </button>
-                <button
-                  type="button"
-                  className="ij-btn"
-                  style={{ height: 22, fontSize: 11, padding: "0 8px" }}
-                  disabled={!activeCode}
-                  onClick={() => void handleCopy(activeCode)}
-                >
-                  <Copy size={11} aria-hidden="true" />
-                  <span>{t.apkCopyCodeBtn}</span>
-                </button>
-              </div>
-            </div>
-
-            <div className={`apk-viewer-body ${codeTab === "structure" ? "is-structure" : ""}`}>
-              {codeTab === "decompiled" && !jadxStatus?.available ? (
-                <div className="apk-jadx-hint">
-                  <div className="apk-jadx-hint-title">
-                    {jadxStatus?.path ? t.apkJadxErrorTitle : t.apkJadxMissingTitle}
-                  </div>
-                  <p>{t.apkJadxMissingDesc}</p>
-                  {!jadxStatus?.path && (
-                    <pre className="apk-diag-keep-pre mono">
-                      {"# macOS (Homebrew)\nbrew install jadx\n\n# Windows (Scoop / Winget)\nscoop install jadx\nwinget install Skylot.jadx"}
-                    </pre>
-                  )}
-                  {jadxStatus?.error && (
-                    <pre className="apk-diag-keep-pre apk-fallback-note mono">{jadxStatus.error}</pre>
-                  )}
-                  <div className="apk-jadx-hint-actions">
-                    <button
-                      type="button"
-                      className="ij-btn primary"
-                      onClick={() => void handleRetryDetectJadx()}
-                    >
-                      <span>{t.apkRetryDetectBtn}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="ij-btn"
-                      onClick={() => setCodeTab("structure")}
-                    >
-                      <span>{t.apkSwitchToStructureBtn}</span>
-                    </button>
-                  </div>
-                </div>
-              ) : codeTab === "decompiled" && isDecompiling ? (
-                <div className="apk-empty-state">
-                  <Loader2 size={22} className="spin-icon" aria-hidden="true" />
-                  <div className="apk-empty-hint">{t.apkDecompiling}</div>
-                  <button
-                    type="button"
-                    className="ij-btn"
-                    onClick={() => setCodeTab("structure")}
-                  >
-                    <span>{t.apkSwitchToStructureBtn}</span>
-                  </button>
-                </div>
-              ) : codeTab === "decompiled" && decompileError === "WORKSPACE_DECOMPILING" ? (
-                <div className="apk-jadx-hint">
-                  <div className="apk-jadx-hint-title">{t.apkWorkspaceWaitingTitle}</div>
-                  <p>{t.apkWorkspaceWaitingDesc}</p>
-                  {workspaceStatus?.status === "running" && (
-                    <div className="apk-export-banner-meta mono">
-                      <span className="apk-export-stage" title={workspaceStatus.stage}>
-                        {workspaceStatus.percent !== null ? `${workspaceStatus.percent}% · ` : ""}
-                        {workspaceStatus.stage}
-                      </span>
-                    </div>
-                  )}
-                  <div className="apk-jadx-hint-actions">
-                    <button
-                      type="button"
-                      className="ij-btn"
-                      onClick={() => setCodeTab("structure")}
-                    >
-                      <span>{t.apkSwitchToStructureBtn}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="ij-btn primary"
-                      onClick={() =>
-                        void triggerDecompile(
-                          session.sessionId,
-                          classDetail.className,
-                          useMappingForDecompile,
-                          true
-                        )
-                      }
-                    >
-                      <span>{t.apkForceSingleDecompileBtn}</span>
-                    </button>
-                  </div>
-                </div>
-              ) : codeTab === "decompiled" && decompileError ? (
-                <div className="apk-jadx-hint">
-                  <div className="apk-jadx-hint-title">
-                    {decompileError === "JADX_NOT_FOUND"
-                      ? t.apkJadxMissingTitle
-                      : t.apkDecompileFailedTitle}
-                  </div>
-                  {decompileError !== "JADX_NOT_FOUND" && (
-                    <pre className="apk-diag-keep-pre apk-error-pre mono">{decompileError}</pre>
-                  )}
-                  <div className="apk-jadx-hint-actions">
-                    {jadxStatus?.available && (
-                      <button
-                        type="button"
-                        className="ij-btn primary"
-                        onClick={() =>
-                          void triggerDecompile(
-                            session.sessionId,
-                            classDetail.className,
-                            useMappingForDecompile
-                          )
-                        }
-                      >
-                        <span>{t.apkDecompileBtn}</span>
-                      </button>
-                    )}
-                    {decompileError !== "JADX_NOT_FOUND" && (
-                      <button
-                        type="button"
-                        className="ij-btn"
-                        onClick={() => void handleCopy(decompileError)}
-                      >
-                        <Copy size={11} aria-hidden="true" />
-                        <span>{t.apkCopyErrorBtn}</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="ij-btn"
-                      onClick={() => setCodeTab("structure")}
-                    >
-                      <span>{t.apkSwitchToStructureBtn}</span>
-                    </button>
-                  </div>
-                </div>
-              ) : codeTab === "decompiled" ? (
-                <HighlightedJavaCode
-                  lines={activeCodeLines}
-                  findQuery={codeSearch}
-                  activeLine={codeHitLines[activeHitIdx] ?? -1}
-                  highlightLine={highlightLine}
-                  wordWrap={wordWrap}
-                  collapseImports={collapseImports}
-                  collapsedFoldLabel={t.apkImportsFoldLabel}
-                  onToggleImports={() => setCollapseImports((v) => !v)}
-                  onLineNumberClick={(idx) =>
-                    setHighlightLine((prev) => (prev === idx ? -1 : idx))
-                  }
-                  onJumpToClass={(fqcn) => void handleJumpToType(fqcn)}
-                  containerRef={codePreRef}
-                />
-              ) : (
-                <ApkStructurePanel
-                  classDetail={classDetail}
-                  lines={activeCodeLines}
-                  findQuery={codeSearch}
-                  activeLine={codeHitLines[activeHitIdx] ?? -1}
-                  containerRef={codePreRef}
-                  t={t}
-                  onSelectSearch={setCodeSearch}
-                  onJumpToType={(ty) => void handleJumpToType(ty)}
-                />
-              )}
-            </div>
-          </div>
+          <ApkCodePanel
+            t={t}
+            session={session}
+            classDetail={classDetail}
+            openTabs={openTabs}
+            classHistory={classHistory}
+            historyIndex={historyIndex}
+            codeTab={codeTab}
+            mappingStatus={mappingStatus}
+            useMappingForDecompile={useMappingForDecompile}
+            jadxStatus={jadxStatus}
+            isDecompiling={isDecompiling}
+            decompileResult={decompileResult}
+            decompileError={decompileError}
+            workspaceStatus={workspaceStatus}
+            activeCode={activeCode}
+            activeCodeLines={activeCodeLines}
+            codeSearch={codeSearch}
+            codeHitLines={codeHitLines}
+            activeHitIdx={activeHitIdx}
+            highlightLine={highlightLine}
+            wordWrap={wordWrap}
+            collapseImports={collapseImports}
+            showGoToLine={showGoToLine}
+            goToLineInput={goToLineInput}
+            codeSearchInputRef={codeSearchInputRef}
+            goToLineInputRef={goToLineInputRef}
+            codePreRef={codePreRef}
+            onOpenClass={(sid, cls, opts) => void openClass(sid, cls, undefined, opts)}
+            onCloseClassTab={handleCloseClassTab}
+            onHistoryStep={handleHistoryStep}
+            onChangeCodeTab={setCodeTab}
+            onToggleUseMapping={(checked) => {
+              setUseMappingForDecompile(checked);
+              if (jadxStatus?.available) {
+                void triggerDecompile(session.sessionId, classDetail.className, checked);
+              }
+            }}
+            onTriggerDecompile={(sid, cls, useMap, forceSingle) =>
+              void triggerDecompile(sid, cls, useMap, forceSingle)
+            }
+            onRetryDetectJadx={() => void handleRetryDetectJadx()}
+            onJumpToType={(ty) => void handleJumpToType(ty)}
+            onChangeCodeSearch={(q) => {
+              setCodeSearch(q);
+              setActiveHitIdx(0);
+            }}
+            onStepCodeHit={stepCodeHit}
+            onToggleWordWrap={() => setWordWrap((v) => !v)}
+            onToggleCollapseImports={() => setCollapseImports((v) => !v)}
+            onSetShowGoToLine={setShowGoToLine}
+            onChangeGoToLineInput={setGoToLineInput}
+            onConfirmGoToLine={handleConfirmGoToLine}
+            onSaveJavaFile={() => void handleSaveJavaFile()}
+            onCopy={(text) => void handleCopy(text)}
+            onToggleHighlightLine={(idx) =>
+              setHighlightLine((prev) => (prev === idx ? -1 : idx))
+            }
+          />
         )}
       </main>
       {exportModalOpen && session && (

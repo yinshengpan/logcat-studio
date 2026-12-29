@@ -13,26 +13,18 @@ import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertTriangle,
-  ArrowDownToLine,
   CheckCircle2,
-  Columns2,
-  Copy,
   Download,
-  Filter,
   Loader2,
   OctagonPause,
   Play,
   Radio,
-  RotateCcw,
   RotateCw,
   Route,
-  Rows2,
-  Search,
   ShieldAlert,
   ShieldCheck,
   Square,
   Trash2,
-  X,
 } from "lucide-react";
 import {
   closeNetworkProxyWindow,
@@ -85,7 +77,9 @@ import { IS_MAC } from "../../utils/platform";
 import { ToolWindowShell } from "../window/ToolWindowShell";
 import { ProxyBreakpointModal } from "./ProxyBreakpointModal";
 import { ProxyCaModal, type ProxyCaModalTab } from "./ProxyCaModal";
+import { ProxyFilterBar } from "./ProxyFilterBar";
 import { ProxyFlowContextMenu } from "./ProxyFlowContextMenu";
+import { ProxyFlowTable } from "./ProxyFlowTable";
 import {
   ProxyFlowDetailPane,
   type ProxyDetailSectionPrefs,
@@ -111,26 +105,7 @@ import {
   type SplitLayout,
 } from "./proxyStorage";
 
-const WATERFALL_MAX_MS = 2000;
 const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 24;
-
-/** 将状态值映射为徽标语义样式类。 */
-function statusToneClass(s: ProxyFlowSummary): string {
-  if (s.tlsHandshakeFailed || s.state === "error") return "err";
-  if (s.scheme === "ws" || s.scheme === "wss") return s.state === "active" ? "info" : "ok";
-  if (s.status === null) return "muted";
-  if (s.status >= 500) return "err";
-  if (s.status >= 400) return "warn";
-  if (s.status >= 300) return "muted";
-  return "ok";
-}
-
-/** 格式化单条流耗时显示。 */
-function formatDuration(s: ProxyFlowSummary): string {
-  if (s.state === "pending" || s.state === "active") return "…";
-  if (s.durationMs >= 1000) return `${(s.durationMs / 1000).toFixed(2)}s`;
-  return `${s.durationMs}ms`;
-}
 
 /** 判断事件目标是否为可编辑输入控件。 */
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -1718,488 +1693,81 @@ export const NetworkProxyApp: React.FC = () => {
       statusRight={<span className="proxy-muted">{t.proxyWindowSubtitle}</span>}
     >
       <main className="tw-main proxy-main">
-        {/* 筛选条 */}
-        <div className="proxy-filter-bar">
-          <div className="proxy-search-wrap">
-            <Search size={12} strokeWidth={1.5} className="proxy-search-icon" aria-hidden="true" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              className={`ij-input proxy-search-input mono ${queryText ? "has-clear" : ""}`}
-              placeholder={t.proxyFilterPlaceholder}
-              value={queryText}
-              onChange={(e) => setQueryText(e.target.value)}
-            />
-            {queryText && (
-              <button
-                type="button"
-                className="proxy-search-clear"
-                aria-label={t.close}
-                onClick={() => {
-                  setQueryText("");
-                  searchInputRef.current?.focus();
-                }}
-              >
-                <X size={11} strokeWidth={1.5} aria-hidden="true" />
-              </button>
-            )}
-          </div>
-
-          <div
-            className="proxy-pill-group"
-            role="tablist"
-            aria-label={t.proxyStatusFilterLabel}
-          >
-            {(
-              [
-                ["all", t.proxyStatusAll],
-                ["2xx", "2xx"],
-                ["3xx", "3xx"],
-                ["4xx", "4xx"],
-                ["5xx", "5xx"],
-                ["ws", t.proxyStatusWs],
-                ["error", t.proxyStatusErr],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={statusGroup === key}
-                className={`proxy-filter-pill ${statusGroup === key ? "is-active" : ""}`}
-                onClick={() => setStatusGroup(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <select
-            className="ij-input proxy-method-select mono"
-            aria-label={t.proxyColMethod}
-            value={methodFilter}
-            onChange={(e) => setMethodFilter(e.target.value)}
-          >
-            <option value="ALL">ALL</option>
-            {["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD", "CONNECT"].map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-
-          <label className="proxy-check-label">
-            <input
-              type="checkbox"
-              checked={onlyJson}
-              onChange={(e) => setOnlyJson(e.target.checked)}
-            />
-            <span>{t.proxyJsonOnly}</span>
-          </label>
-
-          <button
-            ref={hostFilterBtnRef}
-            type="button"
-            className={`ij-btn proxy-host-filter-btn ${hostFilterCount > 0 ? "is-active" : ""}`}
-            aria-expanded={showHostFilterPopover}
-            aria-haspopup="dialog"
-            onClick={handleToggleHostFilterPopover}
-          >
-            <Filter size={11} strokeWidth={1.5} aria-hidden="true" />
-            <span>{t.proxyHostFilterBtn}</span>
-            {hostFilterCount > 0 && (
-              <span className="proxy-host-filter-count mono">
-                {includeHosts.length > 0 ? `+${includeHosts.length}` : ""}
-                {includeHosts.length > 0 && excludeHosts.length > 0 ? "/" : ""}
-                {excludeHosts.length > 0 ? `-${excludeHosts.length}` : ""}
-              </span>
-            )}
-          </button>
-
-          {hasActiveFilters && (
-            <button
-              type="button"
-              className="ij-btn"
-              style={{ height: 22, fontSize: 11, padding: "0 7px" }}
-              onClick={handleResetFilters}
-            >
-              <RotateCcw size={11} strokeWidth={1.5} aria-hidden="true" />
-              <span>{t.proxyResetFiltersBtn}</span>
-            </button>
-          )}
-
-          <div className="proxy-filter-right">
-            <button
-              type="button"
-              className={`icon-btn proxy-tool-toggle ${autoScroll ? "is-active" : ""}`}
-              title={t.proxyAutoScrollTip}
-              aria-label={t.proxyAutoScrollTip}
-              aria-pressed={autoScroll}
-              onClick={() => {
-                setAutoScroll((prev) => {
-                  const next = !prev;
-                  if (next) scrollToBottom();
-                  return next;
-                });
-              }}
-            >
-              <ArrowDownToLine size={13} strokeWidth={1.5} aria-hidden="true" />
-            </button>
-
-            <button
-              type="button"
-              className="icon-btn proxy-tool-toggle"
-              title={
-                splitLayout === "horizontal"
-                  ? t.proxyLayoutVerticalTip
-                  : t.proxyLayoutHorizontalTip
-              }
-              aria-label={
-                splitLayout === "horizontal"
-                  ? t.proxyLayoutVerticalTip
-                  : t.proxyLayoutHorizontalTip
-              }
-              onClick={() =>
-                setSplitLayout((prev) => {
-                  const next: SplitLayout =
-                    prev === "horizontal" ? "vertical" : "horizontal";
-                  const nextRatio =
-                    next === "vertical" ? DEFAULT_VERTICAL_SPLIT_RATIO : DEFAULT_SPLIT_RATIO;
-                  setSplitRatio(nextRatio);
-                  persistPrefs({ splitLayout: next, splitRatio: nextRatio });
-                  return next;
-                })
-              }
-            >
-              {splitLayout === "horizontal" ? (
-                <Rows2 size={13} strokeWidth={1.5} aria-hidden="true" />
-              ) : (
-                <Columns2 size={13} strokeWidth={1.5} aria-hidden="true" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              className="tw-badge muted proxy-ssl-badge"
-              onClick={() => setCaModalTab("ssl")}
-            >
-              SSL: {sslModeLabel}
-            </button>
-          </div>
-        </div>
-
-        {/* 实时 TLS 握手失败智能提示条 */}
-        {tlsErrorCount > 0 && !tlsBannerDismissed && (
-          <div className="proxy-tls-banner" role="status">
-            <div className="proxy-tls-banner-main">
-              <AlertTriangle size={13} strokeWidth={1.6} style={{ marginTop: 2, flexShrink: 0 }} aria-hidden="true" />
-              <div>
-                <strong>{t.proxyTlsBannerTitle(tlsErrorCount)}</strong>
-                <span className="proxy-tls-banner-desc">{t.proxyTlsBannerDesc}</span>
-              </div>
-            </div>
-            <div className="proxy-tls-banner-actions">
-              <button
-                type="button"
-                className="ij-btn proxy-mini-toggle"
-                onClick={() => setCaModalTab("app")}
-              >
-                {t.proxyTlsBannerCheckBtn}
-              </button>
-              <button
-                type="button"
-                className="ij-btn proxy-mini-toggle"
-                onClick={() => setCaModalTab("ssl")}
-              >
-                {t.proxyTlsBannerSslBtn}
-              </button>
-              <button
-                type="button"
-                className="ij-btn proxy-mini-toggle"
-                onClick={() => setCaModalTab("ca")}
-              >
-                {t.proxyTlsBannerCaBtn}
-              </button>
-              <button
-                type="button"
-                className="icon-btn proxy-mini-icon-btn"
-                aria-label={t.close}
-                onClick={() => setTlsBannerDismissed(true)}
-              >
-                <X size={12} strokeWidth={1.5} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-        )}
+        <ProxyFilterBar
+          t={t}
+          searchInputRef={searchInputRef}
+          hostFilterBtnRef={hostFilterBtnRef}
+          queryText={queryText}
+          statusGroup={statusGroup}
+          methodFilter={methodFilter}
+          onlyJson={onlyJson}
+          includeHostsCount={includeHosts.length}
+          excludeHostsCount={excludeHosts.length}
+          showHostFilterPopover={showHostFilterPopover}
+          hasActiveFilters={hasActiveFilters}
+          autoScroll={autoScroll}
+          splitLayout={splitLayout}
+          sslModeLabel={sslModeLabel}
+          tlsErrorCount={tlsErrorCount}
+          tlsBannerDismissed={tlsBannerDismissed}
+          onChangeQueryText={setQueryText}
+          onChangeStatusGroup={setStatusGroup}
+          onChangeMethodFilter={setMethodFilter}
+          onToggleOnlyJson={setOnlyJson}
+          onToggleHostFilterPopover={handleToggleHostFilterPopover}
+          onResetFilters={handleResetFilters}
+          onToggleAutoScroll={() => {
+            setAutoScroll((prev) => {
+              const next = !prev;
+              if (next) scrollToBottom();
+              return next;
+            });
+          }}
+          onToggleSplitLayout={() =>
+            setSplitLayout((prev) => {
+              const next: SplitLayout = prev === "horizontal" ? "vertical" : "horizontal";
+              const nextRatio =
+                next === "vertical" ? DEFAULT_VERTICAL_SPLIT_RATIO : DEFAULT_SPLIT_RATIO;
+              setSplitRatio(nextRatio);
+              persistPrefs({ splitLayout: next, splitRatio: nextRatio });
+              return next;
+            })
+          }
+          onOpenCaModal={(tab) => setCaModalTab(tab)}
+          onDismissTlsBanner={() => setTlsBannerDismissed(true)}
+        />
 
         {/* 可拖拽左右 / 上下分栏工作区 */}
         <div
           ref={workspaceRef}
           className={`proxy-split ${splitLayout === "vertical" ? "is-vertical" : ""}`}
         >
-          <div
-            className="proxy-list-pane"
-            style={
-              splitLayout === "vertical"
-                ? { height: `${splitRatio * 100}%` }
-                : { width: `${splitRatio * 100}%` }
-            }
-          >
-            <div
-              ref={listScrollRef}
-              className="proxy-list-scroll"
-              onScroll={handleListScroll}
-            >
-              <div className="proxy-table-head mono">
-                <span className="col-method">{t.proxyColMethod}</span>
-                <span className="col-status">{t.proxyColStatus}</span>
-                <span className="col-host">{t.proxyColHost}</span>
-                <span className="col-path">{t.proxyColPath}</span>
-                <span className="col-type">{t.proxyColType}</span>
-                <span className="col-size">{t.proxyColSize}</span>
-                <span className="col-time">{t.proxyColTime}</span>
-              </div>
-              {flows.length === 0 ? (
-                <div className="proxy-empty-state">
-                  {totalCount === 0 ? (
-                    <div className="proxy-empty-card">
-                      <Radio
-                        size={28}
-                        strokeWidth={1.3}
-                        className={isRunning ? "proxy-empty-radio is-live" : "proxy-muted"}
-                        style={isRunning ? undefined : { opacity: 0.45 }}
-                        aria-hidden="true"
-                      />
-                      <div className="proxy-empty-title">
-                        {isRunning ? t.proxyWaitingTrafficTitle : t.proxyEmptyTitle}
-                      </div>
-                      <div className="proxy-empty-hint">
-                        {isRunning ? t.proxyWaitingTrafficHint : t.proxyEmptyHint}
-                      </div>
-                      <div className="proxy-empty-compat">{t.proxyEmptyCompatSummary}</div>
-                      <div className="proxy-empty-actions">
-                        {!isRunning ? (
-                          <button
-                            type="button"
-                            className="ij-btn primary"
-                            disabled={busyToggle || !devicesLoaded}
-                            onClick={() => void handleToggleCapture()}
-                          >
-                            <Play size={11} fill="currentColor" aria-hidden="true" />
-                            <span>{t.proxyStartBtn}</span>
-                          </button>
-                        ) : (
-                          Boolean(status?.attachedSerial) && (
-                            <button
-                              type="button"
-                              className="ij-btn primary"
-                              disabled={busyRestartApp || busyToggle}
-                              title={t.proxyRestartAppTip}
-                              onClick={() => void handleRestartForegroundApp()}
-                            >
-                              <RotateCw
-                                size={12}
-                                strokeWidth={1.5}
-                                className={busyRestartApp ? "spin-icon" : undefined}
-                                aria-hidden="true"
-                              />
-                              <span>{t.proxyRestartAppBtn}</span>
-                            </button>
-                          )
-                        )}
-                        <button
-                          type="button"
-                          className="ij-btn"
-                          onClick={() => setCaModalTab("ca")}
-                        >
-                          <ShieldCheck size={12} strokeWidth={1.5} aria-hidden="true" />
-                          <span>{needsCaHint ? t.proxyCaMissing : t.proxyEmptyOpenGuideBtn}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="ij-btn"
-                          onClick={() => setCaModalTab("app")}
-                        >
-                          <span>{t.proxyEmptyOpenAppBtn}</span>
-                        </button>
-                      </div>
-                      {lanHint && (
-                        <button
-                          type="button"
-                          className="proxy-empty-lan mono"
-                          title={t.copyContent}
-                          onClick={() => handleCopy(lanHint)}
-                        >
-                          <span className="proxy-muted">{t.proxyLanAddressLabel}:</span>
-                          <strong>{lanHint}</strong>
-                          <Copy size={11} strokeWidth={1.5} aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-                  ) : (
-                    <>
-                      <Search size={24} strokeWidth={1.4} className="proxy-muted" aria-hidden="true" />
-                      <div className="proxy-empty-title">{t.proxyEmptyNoMatch}</div>
-                      {hasActiveFilters && (
-                        <button
-                          type="button"
-                          className="ij-btn"
-                          onClick={handleResetFilters}
-                        >
-                          <RotateCcw size={11} strokeWidth={1.5} aria-hidden="true" />
-                          <span>{t.proxyResetFiltersBtn}</span>
-                        </button>
-                      )}
-                    </>
-                  )}
-                </div>
-              ) : (
-                <div
-                  style={{
-                    height: rowVirtualizer.getTotalSize(),
-                    position: "relative",
-                    width: "100%",
-                    minWidth: 646,
-                  }}
-                >
-                  {rowVirtualizer.getVirtualItems().map((vRow) => {
-                    const row = flows[vRow.index];
-                    if (!row) return null;
-                    const isSelected = row.id === selectedFlowId;
-                    const tone = statusToneClass(row);
-                    const isInFlight = row.state === "pending" || row.state === "active";
-                    const statusLabel =
-                      row.state === "paused"
-                        ? t.proxyTagPaused
-                        : row.tlsHandshakeFailed
-                          ? "TLS"
-                          : row.state === "error"
-                            ? "ERR"
-                            : row.scheme === "ws" || row.scheme === "wss"
-                              ? `WS(${row.wsFrameCount})`
-                              : row.status !== null
-                                ? String(row.status)
-                                : "…";
-                    const rowTag =
-                      row.rewrittenBy === "map_local"
-                        ? t.proxyTagMock
-                        : row.rewrittenBy === "map_remote"
-                          ? t.proxyTagMap
-                          : row.rewrittenBy === "breakpoint"
-                            ? t.proxyTagBp
-                            : row.rewrittenBy === "replay"
-                              ? t.proxyTagReplay
-                              : null;
-                    const durPct = isInFlight
-                      ? 0
-                      : Math.min(
-                          100,
-                          Math.max(4, Math.round((row.durationMs / WATERFALL_MAX_MS) * 100))
-                        );
-                    const durTone =
-                      row.durationMs >= 1500
-                        ? "is-err"
-                        : row.durationMs >= 500
-                          ? "is-warn"
-                          : "";
-                    return (
-                      <button
-                        key={row.id}
-                        type="button"
-                        className={`proxy-flow-row mono ${isSelected ? "is-selected" : ""} ${
-                          row.tlsHandshakeFailed || row.state === "error"
-                            ? "is-error"
-                            : row.state === "paused"
-                              ? "is-paused"
-                              : ""
-                        }`}
-                        style={{
-                          position: "absolute",
-                          top: 0,
-                          left: 0,
-                          width: "100%",
-                          height: vRow.size,
-                          transform: `translateY(${vRow.start}px)`,
-                        }}
-                        onClick={() => setSelectedFlowId(row.id)}
-                        onContextMenu={(ev) => {
-                          ev.preventDefault();
-                          setSelectedFlowId(row.id);
-                          setCtxMenu({ row, x: ev.clientX, y: ev.clientY });
-                        }}
-                      >
-                        <span
-                          className={`col-method proxy-method-text is-${row.method.toLowerCase()}`}
-                        >
-                          {row.method}
-                        </span>
-                        <span
-                          className={`col-status proxy-status-text is-${
-                            row.state === "paused" ? "warn" : tone
-                          }`}
-                        >
-                          {isInFlight && (
-                            <span className="proxy-row-pulse" aria-hidden="true" />
-                          )}
-                          {statusLabel}
-                        </span>
-                        <span className="col-host" title={row.host}>
-                          {rowTag && (
-                            <span className={`proxy-row-tag is-${row.rewrittenBy}`}>
-                              {rowTag}
-                            </span>
-                          )}
-                          {row.decrypted && (
-                            <span
-                              className={`proxy-row-tag ${
-                                row.decryptStatus === "error"
-                                  ? "is-decrypt-err"
-                                  : row.decryptStatus === "sign_fail"
-                                    ? "is-decrypt-warn"
-                                    : "is-decrypt"
-                              }`}
-                            >
-                              {row.decryptStatus === "error"
-                                ? t.proxyTagDecErr
-                                : row.decryptStatus === "sign_fail"
-                                  ? t.proxyTagDecSign
-                                  : t.proxyTagDec}
-                            </span>
-                          )}
-                          {row.host}
-                        </span>
-                        <span className="col-path" title={row.url}>
-                          {row.decryptLabel && (
-                            <span
-                              className="proxy-decrypt-label-chip mono"
-                              title={row.decryptLabel}
-                            >
-                              {row.decryptLabel}
-                            </span>
-                          )}
-                          {row.path}
-                        </span>
-                        <span className="col-type" title={row.contentType}>
-                          {row.isSse ? "SSE" : row.contentType || "—"}
-                        </span>
-                        <span className="col-size">{formatBytes(row.resSize)}</span>
-                        <span className="col-time proxy-time-cell">
-                          {!isInFlight && (
-                            <span
-                              className={`proxy-time-bar ${durTone}`}
-                              style={{ width: `${durPct}%` }}
-                              aria-hidden="true"
-                            />
-                          )}
-                          <span className="proxy-time-text">{formatDuration(row)}</span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
+          <ProxyFlowTable
+            t={t}
+            listScrollRef={listScrollRef}
+            rowVirtualizer={rowVirtualizer}
+            flows={flows}
+            totalCount={totalCount}
+            selectedFlowId={selectedFlowId}
+            splitLayout={splitLayout}
+            splitRatio={splitRatio}
+            isRunning={isRunning}
+            devicesLoaded={devicesLoaded}
+            busyToggle={busyToggle}
+            busyRestartApp={busyRestartApp}
+            hasAttachedSerial={Boolean(status?.attachedSerial)}
+            needsCaHint={needsCaHint}
+            hasActiveFilters={hasActiveFilters}
+            lanHint={lanHint}
+            onScroll={handleListScroll}
+            onToggleCapture={() => void handleToggleCapture()}
+            onRestartForegroundApp={() => void handleRestartForegroundApp()}
+            onOpenCaModal={(tab) => setCaModalTab(tab)}
+            onCopy={handleCopy}
+            onResetFilters={handleResetFilters}
+            onSelectFlow={setSelectedFlowId}
+            onContextMenuFlow={(row, x, y) => setCtxMenu({ row, x, y })}
+          />
 
           <div
             className="proxy-split-handle"

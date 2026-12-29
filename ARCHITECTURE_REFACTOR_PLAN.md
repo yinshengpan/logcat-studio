@@ -464,8 +464,8 @@ export interface DevicePlatformDescriptor {
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Batch 7** | 加固 `storage_inspector.rs` 元数据校验并收敛 iOS 剩余错误码契约 | 低 | Batch 6 | `[x] 已完成` | `9f94f74` |
 | **Batch 8** | 拆分前端基础大文件 `src/i18n.ts` 与 `src/types.ts` | 低 | Batch 7 | `[x] 已完成` | `80e7a98` |
-| **Batch 9** | 拆分后端超大模块 `proxy/server.rs`、`session/adb_tools.rs` 与 iOS 单测 | 中 | Batch 7 | `[x] 已完成` | 随本批提交 |
-| **Batch 10** | 拆分 `ApkInspectorApp.tsx` 与 `NetworkProxyApp.tsx` 超大工具窗口 | 中 | Batch 8, 9 | `[ ] 待执行` | — |
+| **Batch 9** | 拆分后端超大模块 `proxy/server.rs`、`session/adb_tools.rs` 与 iOS 单测 | 中 | Batch 7 | `[x] 已完成` | `7dfa01a` |
+| **Batch 10** | 拆分 `ApkInspectorApp.tsx` 与 `NetworkProxyApp.tsx` 超大工具窗口 | 中 | Batch 8, 9 | `[x] 已完成` | 随本批提交 |
 
 ---
 
