@@ -98,6 +98,10 @@ if [[ "$INSTALL_APP" -eq 1 ]]; then
   DEST_APP="/Applications/Logcat Studio.app"
   STAGE_APP="/Applications/Logcat Studio.app.new"
   BACKUP_APP="/Applications/Logcat Studio.app.old"
+  cleanup_stage_app() {
+    rm -rf "$STAGE_APP"
+  }
+  trap cleanup_stage_app EXIT
   rm -rf "$STAGE_APP" "$BACKUP_APP"
   ditto "$APP_BUNDLE" "$STAGE_APP"
   if [[ -d "$DEST_APP" ]]; then

@@ -172,17 +172,19 @@ export function extractVersionsFromRepo(rootDir = REPO_ROOT) {
     websiteHtmlRaw.match(/id="hero-version-label"[^>]*>v(\d+\.\d+\.\d+)<\/span>/)?.[1] ?? null;
   const websiteReleaseVer =
     websiteHtmlRaw.match(/id="release-version-label"[^>]*>v(\d+\.\d+\.\d+)<\/span>/)?.[1] ?? null;
+  const hasLdVer = /"softwareVersion"\s*:/.test(websiteHtmlRaw);
+  const hasCssVer = /styles\.css\?v=/.test(websiteHtmlRaw);
+  const hasJsVer = /app\.js\?v=/.test(websiteHtmlRaw);
   const websiteLdVer =
     websiteHtmlRaw.match(/"softwareVersion"\s*:\s*"(\d+\.\d+\.\d+)"/)?.[1] ?? null;
   const websiteCssVer = websiteHtmlRaw.match(/styles\.css\?v=(\d+\.\d+\.\d+)/)?.[1] ?? null;
   const websiteJsVer = websiteHtmlRaw.match(/app\.js\?v=(\d+\.\d+\.\d+)/)?.[1] ?? null;
-  const optionalHtmlVers = [websiteLdVer, websiteCssVer, websiteJsVer].filter(Boolean);
+  const optionalOk =
+    (!hasLdVer || websiteLdVer === websiteHeroVer) &&
+    (!hasCssVer || websiteCssVer === websiteHeroVer) &&
+    (!hasJsVer || websiteJsVer === websiteHeroVer);
   const websiteHtmlVer =
-    websiteHeroVer &&
-    websiteHeroVer === websiteReleaseVer &&
-    optionalHtmlVers.every((v) => v === websiteHeroVer)
-      ? websiteHeroVer
-      : null;
+    websiteHeroVer && websiteHeroVer === websiteReleaseVer && optionalOk ? websiteHeroVer : null;
   const appManifestVer = websiteAppJsRaw.match(/^[ \t]*version:\s*"(\d+\.\d+\.\d+)"/m)?.[1] ?? null;
   const appTagVer = websiteAppJsRaw.match(/^[ \t]*tagName:\s*"v(\d+\.\d+\.\d+)"/m)?.[1] ?? null;
   const appFallbackVer = websiteAppJsRaw.match(/m\.version\s*\|\|\s*"(\d+\.\d+\.\d+)"/)?.[1] ?? null;

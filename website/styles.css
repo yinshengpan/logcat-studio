@@ -820,6 +820,10 @@ button {
   flex-shrink: 0;
 }
 
+.query-clear-btn[hidden] {
+  display: none;
+}
+
 .studio-query-wrap .query-clear-btn {
   position: absolute;
   right: 6px;
@@ -2164,6 +2168,10 @@ html:has(dialog[open]) {
   background: var(--ide-bg);
   font-size: 12px;
   overflow-x: auto;
+}
+
+.command-bar[hidden] {
+  display: none;
 }
 
 .command-bar code {

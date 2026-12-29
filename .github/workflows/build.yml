@@ -1,5 +1,8 @@
 name: Manual Build & Release
 
+permissions:
+  contents: read
+
 on:
   workflow_dispatch:
     inputs:
@@ -224,6 +227,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           $winPt = "src-tauri/resources/platform-tools/windows"
           foreach ($req in @("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "NOTICE.txt")) {
             if (-not (Test-Path (Join-Path $winPt $req))) {
@@ -241,6 +245,9 @@ jobs:
           } else {
             Write-Host "Building Windows binary only (for portable zip)..."
             pnpm tauri build --no-bundle
+          }
+          if ($LASTEXITCODE -ne 0) {
+            throw "pnpm tauri build failed with exit code $LASTEXITCODE"
           }
 
           New-Item -ItemType Directory -Force -Path "dist-out" | Out-Null
@@ -461,21 +468,22 @@ jobs:
               sys.exit("No artifacts found to publish")
 
           view = run_gh(["release", "view", tag, "--json", "assets"], check=False)
+          created_as_draft = False
           if view.returncode != 0:
               create_cmd = [
                   "release", "create", tag,
                   "--target", os.environ["GITHUB_SHA"],
                   "--title", f"Logcat Studio {tag}",
                   "--generate-notes",
+                  "--draft",
               ]
-              if draft:
-                  create_cmd.append("--draft")
               created = run_gh(create_cmd, check=False)
               if created.returncode != 0:
                   print(created.stderr, file=sys.stderr)
                   sys.exit(created.returncode)
+              created_as_draft = True
               existing_assets = []
-              print(f"Created GitHub Release {tag} (draft={draft})")
+              print(f"Created GitHub Release {tag} (temporary draft before upload)")
           else:
               existing_assets = [a["name"] for a in json.loads(view.stdout).get("assets", [])]
               print(f"Found existing Release {tag} with {len(existing_assets)} asset(s): {existing_assets}")
@@ -486,7 +494,17 @@ jobs:
                   print(f"Skipping unrecognized artifact: {path.name}")
                   continue
 
-              stale = [name for name in existing_assets if pattern.search(name)]
+              stale = [name for name in existing_assets if pattern.search(name) and name != path.name]
+
+              # 先上传新文件（--clobber 同名覆盖），成功后才删除异名旧资产，避免上传失败留下空槽位
+              print(f"[{slot}] Uploading asset: {path.name}")
+              uploaded = run_gh(["release", "upload", tag, str(path), "--clobber"], check=False)
+              if uploaded.returncode != 0:
+                  print(uploaded.stderr, file=sys.stderr)
+                  sys.exit(uploaded.returncode)
+              if path.name not in existing_assets:
+                  existing_assets.append(path.name)
+
               for old_name in stale:
                   print(f"[{slot}] Deleting previous asset: {old_name}")
                   deleted = run_gh(["release", "delete-asset", tag, old_name, "--yes"], check=False)
@@ -495,12 +513,12 @@ jobs:
                       sys.exit(deleted.returncode)
                   existing_assets.remove(old_name)
 
-              print(f"[{slot}] Uploading asset: {path.name}")
-              uploaded = run_gh(["release", "upload", tag, str(path), "--clobber"], check=False)
-              if uploaded.returncode != 0:
-                  print(uploaded.stderr, file=sys.stderr)
-                  sys.exit(uploaded.returncode)
-              existing_assets.append(path.name)
+          if created_as_draft and not draft:
+              published = run_gh(["release", "edit", tag, "--draft=false"], check=False)
+              if published.returncode != 0:
+                  print(published.stderr, file=sys.stderr)
+                  sys.exit(published.returncode)
+              print(f"Published GitHub Release {tag}")
 
           print(f"Release {tag} updated successfully. Current assets: {existing_assets}")
           PY
