@@ -91,8 +91,13 @@ fn show_main_window(
     window: tauri::Window,
     tray_state: tauri::State<'_, tray::TrayState>,
     splash_state: tauri::State<'_, splash::StartupSplashState>,
+    log_streams: tauri::State<'_, Arc<LogStreamService>>,
 ) -> Result<(), String> {
     if window.label() == "main" {
+        // 主窗口完成挂载后强制 watcher 重发一次设备快照，避免冷启动首帧推送在监听就绪前被消耗
+        log_streams
+            .device_watcher_resync
+            .store(true, std::sync::atomic::Ordering::Release);
         if splash_state.is_active() {
             return Ok(());
         }
@@ -327,6 +332,9 @@ pub fn run() {
                     .build()?;
                 app.set_menu(menu)?;
             }
+
+            // 预热 macOS CoreMediaIO 屏幕采集插件，降低首次 iOS 录屏/预览时未及时发现设备的概率
+            crate::ios::macos_capture::prewarm_macos_capture();
 
             // 启动后台设备轮询任务，及时向前端推送设备插拔与状态变更
             let shutdown_rx = {

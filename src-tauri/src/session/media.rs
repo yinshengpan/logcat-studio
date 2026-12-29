@@ -1234,7 +1234,13 @@ pub async fn ios_mirror_window_ready(
 pub fn list_device_screen_mirrors() -> Vec<String> {
     #[cfg(target_os = "macos")]
     {
-        crate::ios::macos_capture::list_active_ios_mirrors()
+        let mut set: HashSet<String> = crate::ios::macos_capture::list_active_ios_mirrors()
+            .into_iter()
+            .collect();
+        set.extend(crate::ios::display_stream::list_active_display_mirrors());
+        let mut out: Vec<String> = set.into_iter().collect();
+        out.sort();
+        out
     }
     #[cfg(not(target_os = "macos"))]
     {

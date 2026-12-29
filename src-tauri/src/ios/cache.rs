@@ -9,12 +9,16 @@ use std::time::{Duration, Instant};
 
 /// `usbmuxd` / AMDS 不可用后的退避冷却时长，避免纯 Android Windows 用户轮询持续打满连接超时。
 const USBMUXD_UNAVAILABLE_BACKOFF: Duration = Duration::from_secs(20);
-/// 已信任设备元数据缓存有效期。
-const META_TTL_READY: Duration = Duration::from_secs(60);
+/// 已信任设备元数据缓存有效期（USB 拔插仍由 `usbmuxd` 设备列表 1.5s 内感知，拉长 TTL 可避免流式期间反复 TLS 握手抖动）。
+const META_TTL_READY: Duration = Duration::from_secs(180);
+/// 在线设备偶发 Lockdown 超时后的短复检间隔。
+const META_SHORT_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// 未信任或离线设备元数据缓存有效期（短 TTL 以便用户点「信任」后快速恢复）。
 const META_TTL_RETRY: Duration = Duration::from_secs(3);
 /// 已安装应用索引缓存有效期。
 const APP_CACHE_TTL: Duration = Duration::from_secs(60);
+/// 录屏/投屏启停期间的 USB 瞬态重连与设备快照宽限时长。
+const CAPTURE_TRANSITION_GRACE: Duration = Duration::from_secs(6);
 
 /// 缓存的单台 iOS 设备 Lockdown 元数据。
 #[derive(Debug, Clone)]
@@ -23,7 +27,30 @@ pub(crate) struct CachedIosMeta {
     pub(crate) product_type: String,
     pub(crate) os_version: String,
     pub(crate) state: String,
-    pub(crate) fetched_at: Instant,
+    pub(crate) expires_at: Instant,
+}
+
+impl CachedIosMeta {
+    /// 按设备状态（已信任在线 / 待重试）计算显式过期时间，避免冷开机时 `checked_sub` 倒推失效。
+    pub(crate) fn new(
+        device_name: String,
+        product_type: String,
+        os_version: String,
+        state: String,
+    ) -> Self {
+        let ttl = if state == "device" {
+            META_TTL_READY
+        } else {
+            META_TTL_RETRY
+        };
+        Self {
+            device_name,
+            product_type,
+            os_version,
+            state,
+            expires_at: Instant::now() + ttl,
+        }
+    }
 }
 
 /// 规范化 iOS 应用容器路径（去 `/private` 前缀、转 ASCII 小写、去末尾 `/`）用于精确匹配多环境同名可执行文件。
@@ -94,8 +121,16 @@ pub struct IosDeviceCache {
     enabled: std::sync::atomic::AtomicBool,
     pub(crate) poll_lock: tokio::sync::Mutex<()>,
     device_cache: std::sync::Mutex<HashMap<String, CachedIosMeta>>,
+    consecutive_meta_failures: std::sync::Mutex<HashMap<String, u8>>,
+    last_devices_snapshot: std::sync::Mutex<Vec<crate::models::DeviceInfo>>,
     app_cache: std::sync::Mutex<HashMap<String, CachedIosApps>>,
     unavailable_until: std::sync::Mutex<Option<Instant>>,
+    /// 是否曾经成功连通过 `usbmuxd` / AMDS（用于 Windows 区分冷探测快速退避与已可用后的瞬态防抖）。
+    usbmuxd_ever_connected: std::sync::atomic::AtomicBool,
+    /// `usbmuxd` / AMDS 连续连接超时次数。
+    consecutive_usbmuxd_timeouts: std::sync::atomic::AtomicU8,
+    /// 每台设备因录屏/投屏启停进入瞬态宽限期的截止时间（抑制日志流中断横幅与短暂重枚举闪断）。
+    capture_transition_until: std::sync::Mutex<HashMap<String, Instant>>,
     /// 单调递增的 stdio 捕获取消令牌生成器。
     next_stdio_token: std::sync::atomic::AtomicU64,
     /// 每台设备当前活跃的 `OpenStdioSocketClient`（`stdout`/`stderr`）捕获取消句柄与退出完成通知。
@@ -125,8 +160,13 @@ impl IosDeviceCache {
             enabled: std::sync::atomic::AtomicBool::new(is_ios_platform_allowed()),
             poll_lock: Default::default(),
             device_cache: Default::default(),
+            consecutive_meta_failures: Default::default(),
+            last_devices_snapshot: Default::default(),
             app_cache: Default::default(),
             unavailable_until: Default::default(),
+            usbmuxd_ever_connected: std::sync::atomic::AtomicBool::new(false),
+            consecutive_usbmuxd_timeouts: std::sync::atomic::AtomicU8::new(0),
+            capture_transition_until: Default::default(),
             next_stdio_token: std::sync::atomic::AtomicU64::new(1),
             stdio_cancels: Default::default(),
             ddi_mount_locks: Default::default(),
@@ -205,12 +245,84 @@ impl IosDeviceCache {
             .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
+    /// 标记本机 `usbmuxd` / AMDS 已成功建立过连接，重置连续超时计数并解除退避。
+    pub(crate) fn mark_usbmuxd_connected(&self) {
+        self.usbmuxd_ever_connected
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.consecutive_usbmuxd_timeouts
+            .store(0, std::sync::atomic::Ordering::Release);
+        self.clear_unavailable_backoff();
+    }
+
+    /// 查询本机 `usbmuxd` / AMDS 是否曾成功建立过连接。
+    pub(crate) fn has_usbmuxd_ever_connected(&self) -> bool {
+        self.usbmuxd_ever_connected
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// 饱和递增并返回 `usbmuxd` / AMDS 连续连接超时次数。
+    pub(crate) fn record_usbmuxd_timeout(&self) -> u8 {
+        let mut cur = self
+            .consecutive_usbmuxd_timeouts
+            .load(std::sync::atomic::Ordering::Acquire);
+        loop {
+            let next = cur.saturating_add(1);
+            match self.consecutive_usbmuxd_timeouts.compare_exchange_weak(
+                cur,
+                next,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            ) {
+                Ok(_) => return next,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// 标记指定设备进入录屏/投屏启停宽限期，抑制 USB 短暂重枚举引发的设备闪断与日志中断提示。
+    pub(crate) fn mark_capture_transition(&self, udid: &str) {
+        let until = Instant::now() + CAPTURE_TRANSITION_GRACE;
+        self.capture_transition_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(udid.to_string(), until);
+    }
+
+    /// 判断指定设备当前是否处于录屏/投屏启停宽限期内。
+    pub(crate) fn is_in_capture_transition(&self, udid: &str) -> bool {
+        let now = Instant::now();
+        let mut guard = self
+            .capture_transition_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match guard.get(udid).copied() {
+            Some(until) if until > now => true,
+            Some(_) => {
+                guard.remove(udid);
+                false
+            }
+            None => false,
+        }
+    }
+
     pub(crate) fn clear_all(&self) {
         self.device_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        self.consecutive_meta_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.last_devices_snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.app_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.capture_transition_until
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
@@ -232,12 +344,7 @@ impl IosDeviceCache {
     pub(crate) fn get_fresh_meta(&self, udid: &str) -> Option<CachedIosMeta> {
         let guard = self.device_cache.lock().unwrap_or_else(|e| e.into_inner());
         let cached = guard.get(udid)?;
-        let ttl = if cached.state == "device" {
-            META_TTL_READY
-        } else {
-            META_TTL_RETRY
-        };
-        if cached.fetched_at.elapsed() < ttl {
+        if Instant::now() < cached.expires_at {
             Some(cached.clone())
         } else {
             None
@@ -249,6 +356,56 @@ impl IosDeviceCache {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(udid, meta);
+    }
+
+    /// 读取指定设备最近一次缓存的元数据（忽略 TTL，用于瞬态超时防抖判定）。
+    pub(crate) fn get_cached_meta_any_age(&self, udid: &str) -> Option<CachedIosMeta> {
+        self.device_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(udid)
+            .cloned()
+    }
+
+    /// 记录一次在线设备的 Lockdown 瞬态失败并返回累计连续失败次数。
+    pub(crate) fn record_meta_failure(&self, udid: &str) -> u8 {
+        let mut guard = self
+            .consecutive_meta_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = guard.entry(udid.to_string()).or_insert(0);
+        *entry = entry.saturating_add(1);
+        *entry
+    }
+
+    /// 清除指定设备的连续 Lockdown 瞬态失败计数。
+    pub(crate) fn clear_meta_failure(&self, udid: &str) {
+        self.consecutive_meta_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(udid);
+    }
+
+    /// 在瞬态失败宽限期内保留已在线元数据，并把过期时间设为约 10s 后重新探测。
+    pub(crate) fn keep_ready_meta_for_short_retry(&self, udid: &str, mut prev: CachedIosMeta) {
+        prev.expires_at = Instant::now() + META_SHORT_RETRY_DELAY;
+        self.insert_meta(udid.to_string(), prev);
+    }
+
+    /// 获取最近一次成功枚举到的 iOS 设备快照（供主动拉取遇到瞬态超时时兜底）。
+    pub(crate) fn get_last_devices_snapshot(&self) -> Vec<crate::models::DeviceInfo> {
+        self.last_devices_snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// 更新最近一次成功枚举到的 iOS 设备快照。
+    pub(crate) fn set_last_devices_snapshot(&self, devs: &[crate::models::DeviceInfo]) {
+        *self
+            .last_devices_snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = devs.to_vec();
     }
 
     /// 清除指定设备的元数据与应用索引缓存（配对成功后调用以立即刷新设备状态）。
@@ -427,10 +584,19 @@ impl IosDeviceCache {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|k, _| active_udids.contains(k));
+        self.consecutive_meta_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, _| active_udids.contains(k));
         self.app_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|k, _| active_udids.contains(k));
+        let now = Instant::now();
+        self.capture_transition_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, until| active_udids.contains(k) || *until > now);
         self.ddi_mount_epochs
             .lock()
             .unwrap_or_else(|e| e.into_inner())

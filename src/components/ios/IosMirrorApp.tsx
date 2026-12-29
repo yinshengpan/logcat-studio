@@ -7,6 +7,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   AlertTriangle,
+  ClipboardCopy,
+  ClipboardPaste,
   Copy,
   Download,
   Loader2,
@@ -17,6 +19,8 @@ import {
   RotateCw,
 } from "lucide-react";
 import {
+  adbPullDeviceClipboard,
+  adbPushDeviceClipboard,
   closeDeviceScreenMirror,
   copyBase64PngToClipboard,
   iosMirrorWindowReady,
@@ -88,6 +92,7 @@ export default function IosMirrorApp() {
   const [hevcUnsupported, setHevcUnsupported] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
+  const [clipboardSyncing, setClipboardSyncing] = useState<"pull" | "push" | null>(null);
 
   const requestKeyframeThrottled = useCallback(() => {
     if (!serial) return;
@@ -399,6 +404,47 @@ export default function IosMirrorApp() {
     }
   };
 
+  const formatClipboardPreview = (text: string): string => {
+    const singleLine = text.replace(/\s+/g, " ").trim();
+    if (!singleLine) return t.clipWhitespaceSummary(text.length);
+    const chars = Array.from(singleLine);
+    return chars.length > 40 ? `${chars.slice(0, 40).join("")}…` : singleLine;
+  };
+
+  const handlePullClipboard = async () => {
+    if (!serial || clipboardSyncing) return;
+    setClipboardSyncing("pull");
+    try {
+      const text = await adbPullDeviceClipboard(serial);
+      if (!text) {
+        showToast(t.toastClipDeviceEmpty);
+      } else {
+        showToast(t.toastClipPulled(formatClipboardPreview(text)));
+      }
+    } catch (e) {
+      showToast(t.toastActionFailed(`${t.errPrefixClipboard}: ${formatBackendError(e, t)}`));
+    } finally {
+      setClipboardSyncing(null);
+    }
+  };
+
+  const handlePushClipboard = async () => {
+    if (!serial || clipboardSyncing) return;
+    setClipboardSyncing("push");
+    try {
+      const text = await adbPushDeviceClipboard(serial);
+      if (!text) {
+        showToast(t.toastClipHostEmpty);
+      } else {
+        showToast(t.toastClipPushed(formatClipboardPreview(text)));
+      }
+    } catch (e) {
+      showToast(t.toastActionFailed(`${t.errPrefixClipboard}: ${formatBackendError(e, t)}`));
+    } finally {
+      setClipboardSyncing(null);
+    }
+  };
+
   const handleReconnect = async () => {
     if (!serial || reconnecting) return;
     setReconnecting(true);
@@ -459,6 +505,36 @@ export default function IosMirrorApp() {
             onClick={() => void handleFitAspect()}
           >
             <Maximize2 size={12} strokeWidth={1.6} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ width: 22, height: 22 }}
+            title={clipboardSyncing === "pull" ? t.syncingClipboard : t.pullDeviceClipboard}
+            aria-label={clipboardSyncing === "pull" ? t.syncingClipboard : t.pullDeviceClipboard}
+            disabled={!serial || clipboardSyncing !== null}
+            onClick={() => void handlePullClipboard()}
+          >
+            {clipboardSyncing === "pull" ? (
+              <Loader2 size={12} strokeWidth={1.6} className="spin-icon" aria-hidden="true" />
+            ) : (
+              <ClipboardCopy size={12} strokeWidth={1.6} aria-hidden="true" />
+            )}
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ width: 22, height: 22 }}
+            title={clipboardSyncing === "push" ? t.syncingClipboard : t.pushDeviceClipboard}
+            aria-label={clipboardSyncing === "push" ? t.syncingClipboard : t.pushDeviceClipboard}
+            disabled={!serial || clipboardSyncing !== null}
+            onClick={() => void handlePushClipboard()}
+          >
+            {clipboardSyncing === "push" ? (
+              <Loader2 size={12} strokeWidth={1.6} className="spin-icon" aria-hidden="true" />
+            ) : (
+              <ClipboardPaste size={12} strokeWidth={1.6} aria-hidden="true" />
+            )}
           </button>
           <button
             type="button"

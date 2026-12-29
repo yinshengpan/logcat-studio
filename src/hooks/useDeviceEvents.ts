@@ -82,8 +82,25 @@ export function useDeviceEvents({
       : list;
   }, []);
   const mountedRef = useRef(true);
+  const receivedNonEmptyPushRef = useRef(false);
   const pushSeqRef = useRef(0);
   const refreshSeqRef = useRef(0);
+  const applyPulledDevices = useCallback(
+    (list: DeviceInfo[], allowEmptyOverwrite: boolean) => {
+      const filtered = filterDevicesForIosPolicy(list);
+      if (
+        !allowEmptyOverwrite &&
+        filtered.length === 0 &&
+        (receivedNonEmptyPushRef.current || devicesRef.current.some((d) => !d.isOfflineFile))
+      ) {
+        return filtered;
+      }
+      setDevices(filtered);
+      setDevicesLoaded(true);
+      return filtered;
+    },
+    [filterDevicesForIosPolicy]
+  );
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -134,8 +151,7 @@ export function useDeviceEvents({
           listConnectedDevices()
             .then((list) => {
               if (cancelled || pushSeqRef.current !== seq) return;
-              setDevices(filterDevicesForIosPolicy(list));
-              setDevicesLoaded(true);
+              applyPulledDevices(list, false);
             })
             .catch(() => {});
         }
@@ -149,7 +165,7 @@ export function useDeviceEvents({
     return () => {
       cancelled = true;
     };
-  }, [adbPath, filterDevicesForIosPolicy, showAppToast, tRef]);
+  }, [adbPath, applyPulledDevices, showAppToast, tRef]);
 
   /** 重新探测本机 scrcpy（带单飞保护与 1.5s 节流，避免窗口频繁切回时重复拉起探测子进程） */
   const refreshScrcpy = useCallback(async (force = false) => {
@@ -212,6 +228,7 @@ export function useDeviceEvents({
       .then(async () => {
         if (cancelled) return;
         if (!iosEnabled) {
+          receivedNonEmptyPushRef.current = false;
           try {
             const res = await getIosBackendStatus();
             if (cancelled || !mountedRef.current) return;
@@ -236,8 +253,7 @@ export function useDeviceEvents({
         try {
           const list = await listConnectedDevices();
           if (cancelled || pushSeqRef.current !== seq) return;
-          setDevices(filterDevicesForIosPolicy(list));
-          setDevicesLoaded(true);
+          applyPulledDevices(list, !iosEnabled);
         } catch {
           // 忽略列表刷新瞬态异常，由 watcher 后续推送补齐
         }
@@ -246,7 +262,7 @@ export function useDeviceEvents({
     return () => {
       cancelled = true;
     };
-  }, [iosEnabled, refreshIosBackendStatus, filterDevicesForIosPolicy]);
+  }, [iosEnabled, refreshIosBackendStatus, applyPulledDevices]);
 
   // 启动时自动探测一次 scrcpy，并订阅活跃投屏会话列表与晚退异常事件
   useEffect(() => {
@@ -330,10 +346,13 @@ export function useDeviceEvents({
           const filtered = filterDevicesForIosPolicy(list);
           if (filtered.length > 0) {
             receivedNonEmptyPush = true;
+            receivedNonEmptyPushRef.current = true;
             if (retryTimer !== null) {
               window.clearTimeout(retryTimer);
               retryTimer = null;
             }
+          } else if (receivedNonEmptyPushRef.current) {
+            receivedNonEmptyPushRef.current = false;
           }
           pushSeqRef.current += 1;
           setDevices(filtered);
@@ -353,13 +372,8 @@ export function useDeviceEvents({
         try {
           const list = await listConnectedDevices();
           if (cancelled || pushSeqRef.current !== seq) return;
-          const filtered = filterDevicesForIosPolicy(list);
-          if (filtered.length === 0 && receivedNonEmptyPush) return;
-          if (filtered.length > 0 || !receivedNonEmptyPush) {
-            setDevices(filtered);
-            setDevicesLoaded(true);
-          }
-          if (!isRetry && filtered.length === 0 && !receivedNonEmptyPush) {
+          const filtered = applyPulledDevices(list, false);
+          if (!isRetry && filtered.length === 0 && !receivedNonEmptyPush && !receivedNonEmptyPushRef.current) {
             retryTimer = window.setTimeout(() => {
               retryTimer = null;
               if (!cancelled && !receivedNonEmptyPush) {
@@ -384,7 +398,7 @@ export function useDeviceEvents({
       }
       if (unlistenFn) unlistenFn();
     };
-  }, [filterDevicesForIosPolicy]);
+  }, [filterDevicesForIosPolicy, applyPulledDevices]);
 
   // 仅在首次设备列表加载完成后，同步复位引用失效 offline://N 的窗格
   useEffect(() => {

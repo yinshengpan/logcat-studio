@@ -40,6 +40,7 @@ unsafe extern "C" {
     ) -> c_int;
     fn lcs_ios_record_abort(udid: *const c_char);
     fn lcs_ios_capture_cleanup_all(clear_callback: c_int);
+    fn lcs_ios_capture_prewarm();
     fn lcs_ios_is_camera_authorized() -> c_int;
     fn lcs_ios_capture_screenshot_png(
         udid: *const c_char,
@@ -109,19 +110,23 @@ extern "C" fn on_mirror_state_changed(udid_ptr: *const c_char, is_open: c_int) {
         return;
     }
     let serial = format!("{}{udid}", crate::ios::IOS_SERIAL_PREFIX);
-    let list = {
+    {
         let mut set = ACTIVE_IOS_MIRRORS.lock().unwrap_or_else(|e| e.into_inner());
         if is_open != 0 {
             set.insert(serial);
         } else {
             set.remove(&serial);
         }
-        let mut out: Vec<String> = set.iter().cloned().collect();
-        out.sort();
-        out
-    };
+    }
     if let Some(app) = MIRROR_APP_HANDLE.get() {
-        let _ = app.emit("ios-mirror-sessions", list);
+        use tauri::Manager;
+        if let Some(state) = app.try_state::<crate::session::AppState>() {
+            state.ios.mark_capture_transition(&udid);
+        }
+        let _ = app.emit(
+            "ios-mirror-sessions",
+            crate::session::media::list_device_screen_mirrors(),
+        );
     }
 }
 
@@ -257,6 +262,14 @@ pub(crate) fn list_active_ios_mirrors() -> Vec<String> {
     #[cfg(not(target_os = "macos"))]
     {
         Vec::new()
+    }
+}
+
+/// 在应用启动阶段预热 macOS CoreMediaIO 屏幕采集插件（不触发相机权限弹窗）。
+pub(crate) fn prewarm_macos_capture() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe { lcs_ios_capture_prewarm() };
     }
 }
 

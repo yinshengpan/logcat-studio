@@ -84,11 +84,16 @@ struct RecorderSink {
     temp_path: PathBuf,
 }
 
+#[derive(Clone)]
+struct SharedDisplayRsd {
+    handle: idevice::tcp::handle::AdapterHandle,
+    service_ports: HashMap<String, u16>,
+}
+
 struct HubSharedState {
     mirror_active: bool,
-    /// 递增预览窗口世代号，防止快速关窗重开时旧窗口的 Destroyed 回调误清新窗口状态。
-    mirror_gen: u64,
     recorder: Option<RecorderSink>,
+    rsd_shared: Option<SharedDisplayRsd>,
     last_keyframe: Option<CachedKeyframe>,
     last_error: Option<String>,
     stream_started_at: Instant,
@@ -120,8 +125,21 @@ static IOS_DISPLAY_RECORDINGS: LazyLock<Mutex<HashMap<String, DisplayRecordingEn
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static ACTIVE_DISPLAY_MIRRORS: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
+static ACTIVE_MIRROR_GENS: LazyLock<Mutex<HashMap<String, u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static MIRROR_GEN_SEQ: AtomicU64 = AtomicU64::new(1);
 static DISPLAY_REC_SEQ: AtomicU64 = AtomicU64::new(1);
 static DISPLAY_EXITING: AtomicBool = AtomicBool::new(false);
+
+/// 仅当当前登记的预览窗口世代号匹配 `expected_gen` 时原子移除，避免旧窗口回调误清新窗口状态。
+fn claim_mirror_gen(map: &mut HashMap<String, u64>, udid: &str, expected_gen: u64) -> bool {
+    if map.get(udid).copied() == Some(expected_gen) {
+        map.remove(udid);
+        true
+    } else {
+        false
+    }
+}
 
 fn get_display_rec_lock(udid: &str) -> Arc<tokio::sync::Mutex<()>> {
     let mut map = DISPLAY_REC_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
@@ -195,7 +213,10 @@ fn snapshot_active_mirrors() -> Vec<String> {
 }
 
 fn emit_mirror_sessions(app: &AppHandle) {
-    let _ = app.emit("ios-mirror-sessions", snapshot_active_mirrors());
+    let _ = app.emit(
+        "ios-mirror-sessions",
+        crate::session::media::list_device_screen_mirrors(),
+    );
 }
 
 fn emit_mirror_status(
@@ -275,9 +296,76 @@ pub(crate) async fn is_display_hub_active(udid: &str) -> bool {
 }
 
 /// 返回当前处于打开状态的 CoreDevice 投屏预览窗口设备序列号列表（带 `ios://` 前缀）。
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn list_active_display_mirrors() -> Vec<String> {
     snapshot_active_mirrors()
+}
+
+/// 瞬时检查指定设备当前是否存在活跃的 CoreDevice `displayservice` 录屏会话。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn has_active_display_recording(udid: &str) -> bool {
+    IOS_DISPLAY_RECORDINGS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(udid)
+}
+
+/// 若目标设备存在活跃的 CoreDevice 屏幕流共享枢纽，则在其 `jktcp` 隧道上并发复用一条指定 RSD 服务流。
+///
+/// 返回 `Ok(None)` 表示当前无活跃屏幕流，调用方应走独立隧道流程；
+/// 切勿对复用所得的 `AdapterHandle` 调用 `close()`，只需 drop 返回的 `StreamHandle` 即可仅释放该子连接。
+pub(crate) async fn try_connect_rsd_service_on_active_hub(
+    udid: &str,
+    service_name: &str,
+    short_label: &str,
+) -> Result<Option<Box<dyn ReadWrite>>, String> {
+    let Some(hub) = DISPLAY_HUBS.lock().await.get(udid).cloned() else {
+        return Ok(None);
+    };
+    let mut rx = hub.ready_rx.clone();
+    let ready_res = tokio::time::timeout(crate::ios::rsd::TUNNEL_CONNECT_TIMEOUT, async {
+        loop {
+            if let Some(status) = rx.borrow().clone() {
+                return status;
+            }
+            if rx.changed().await.is_err() {
+                return Err("display stream closed".to_string());
+            }
+        }
+    })
+    .await;
+    if !matches!(ready_res, Ok(Ok(()))) {
+        return Ok(None);
+    }
+
+    let shared_opt = {
+        let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.closed {
+            None
+        } else {
+            st.rsd_shared.clone()
+        }
+    };
+    let Some(shared) = shared_opt else {
+        return Ok(None);
+    };
+    let Some(port) = shared.service_ports.get(service_name).copied() else {
+        return Err(format!("ERR_CODE:IOS_SERVICE_UNSUPPORTED|{short_label}"));
+    };
+
+    use idevice::provider::RsdProvider;
+    let mut handle = shared.handle;
+    let stream = tokio::time::timeout(
+        crate::ios::rsd::TUNNEL_CONNECT_TIMEOUT,
+        handle.connect_to_service_port(port),
+    )
+    .await
+    .map_err(|_| {
+        crate::ios::rsd::format_tunnel_unavailable("Timed out opening shared RSD service")
+    })?
+    .map_err(|e| {
+        crate::ios::rsd::map_ios_idevice_error(&e, "Failed to open shared CoreDevice service")
+    })?;
+    Ok(Some(stream))
 }
 
 /// 确保目标设备的共享 CoreDevice `displayservice` 会话已建立并就绪。
@@ -323,8 +411,8 @@ async fn ensure_display_hub(
         serial: serial.clone(),
         state: Mutex::new(HubSharedState {
             mirror_active: false,
-            mirror_gen: 0,
             recorder: None,
+            rsd_shared: None,
             last_keyframe: None,
             last_error: None,
             stream_started_at: Instant::now(),
@@ -395,7 +483,7 @@ async fn stop_hub_if_idle(udid: &str) {
     if let Some(hub) = hub_opt {
         let notified = hub.done_notify.notified();
         let _ = hub.stop_tx.send(true);
-        let _ = tokio::time::timeout(Duration::from_secs(2), notified).await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), notified).await;
     }
 }
 
@@ -453,6 +541,20 @@ async fn run_display_hub_task(
             return;
         }
     };
+
+    {
+        let service_ports: HashMap<String, u16> = session
+            .handshake
+            .services
+            .iter()
+            .map(|(k, v)| (k.clone(), v.port))
+            .collect();
+        let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.rsd_shared = Some(SharedDisplayRsd {
+            handle: session.handle.clone(),
+            service_ports,
+        });
+    }
 
     let stream = match connect_rsd_stream(&mut session, RSD_DISPLAY_SERVICE).await {
         Ok(s) => s,
@@ -634,14 +736,15 @@ async fn run_display_hub_task(
     let (mirror_tx, mut mirror_rx) = mpsc::channel::<IosMirrorFrameEvent>(MIRROR_FRAME_QUEUE_CAP);
     let app_emit = app.clone();
     let target_label = mirror_window_label(&udid);
+    let target_label_emit = target_label.clone();
     let emit_task = tauri::async_runtime::spawn(async move {
         let mut last_resized_dims: Option<(u32, u32)> = None;
         while let Some(ev) = mirror_rx.recv().await {
             if ev.width > 0 && ev.height > 0 && last_resized_dims != Some((ev.width, ev.height)) {
                 last_resized_dims = Some((ev.width, ev.height));
-                resize_mirror_window_for_aspect(&app_emit, &target_label, ev.width, ev.height);
+                resize_mirror_window_for_aspect(&app_emit, &target_label_emit, ev.width, ev.height);
             }
-            let _ = app_emit.emit_to(&target_label, "ios-mirror-frame", ev);
+            let _ = app_emit.emit_to(&target_label_emit, "ios-mirror-frame", ev);
         }
     });
 
@@ -703,6 +806,31 @@ async fn run_display_hub_task(
                 let _ = video_udp.send_to(rtcp_peer_port, rctl).await;
             }
             _ = liveness_tick.tick() => {
+                // 自愈兜底：若仅剩投屏引用但对应预览窗口已不存在，主动释放 Hub 防止长期占用隧道
+                if !DISPLAY_EXITING.load(Ordering::Acquire) {
+                    let orphan_mirror = {
+                        let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                        st.mirror_active
+                            && st.recorder.is_none()
+                            && st.stream_started_at.elapsed() >= Duration::from_secs(2)
+                    };
+                    if orphan_mirror && app.get_webview_window(&target_label).is_none() {
+                        {
+                            let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                            st.mirror_active = false;
+                        }
+                        ACTIVE_MIRROR_GENS
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&udid);
+                        ACTIVE_DISPLAY_MIRRORS
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&hub.serial);
+                        emit_mirror_sessions(&app);
+                        break;
+                    }
+                }
                 let blocks = build_report_blocks(media_ssrc, last_lsr, seq_cycles | u32::from(highest_seq));
                 let live = rtcp::build_liveness(our_ssrc, &cname, &blocks);
                 let _ = video_udp.send_to(rtcp_peer_port, live).await;
@@ -899,10 +1027,14 @@ async fn run_display_hub_task(
         }
     }
 
+    {
+        let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.rsd_shared = None;
+    }
     drop(mirror_tx);
     let _ = emit_task.await;
-    let _ = tokio::time::timeout(Duration::from_secs(2), client.stop_media_stream()).await;
-    session.close().await;
+    let _ = tokio::time::timeout(Duration::from_millis(800), client.stop_media_stream()).await;
+    let _ = tokio::time::timeout(Duration::from_millis(800), session.close()).await;
 
     let err_msg = disconnect_err.clone();
     let dropped_rec = {
@@ -987,7 +1119,6 @@ async fn finish_hub_with_error(
 }
 
 /// 开始经 CoreDevice `displayservice` 录制指定 iOS 真机屏幕到临时 `.mp4` 文件。
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) async fn start_display_screen_record(
     app: &AppHandle,
     cache: &Arc<IosDeviceCache>,
@@ -1177,14 +1308,12 @@ async fn abort_display_recording(udid: &str) {
 }
 
 /// 停止指定 iOS 真机的 `displayservice` 录屏并封尾写入 `moov`，随后校验 MP4 完整性。
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) async fn finish_display_screen_record(udid: &str) -> Result<(), String> {
     let rec_lock = get_display_rec_lock(udid);
     let _rec_guard = rec_lock.lock().await;
     finish_display_screen_record_locked(udid).await
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 async fn finish_display_screen_record_locked(udid: &str) -> Result<(), String> {
     let (temp_path, already_finalized) = {
         let recs = IOS_DISPLAY_RECORDINGS
@@ -1291,7 +1420,6 @@ async fn finish_display_screen_record_locked(udid: &str) -> Result<(), String> {
 }
 
 /// 保存（`save_path = Some`）或放弃清理（`save_path = None`）临时 `.mp4` 录像。
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) async fn stop_display_screen_record(
     udid: &str,
     save_path: Option<&str>,
@@ -1344,7 +1472,6 @@ pub(crate) async fn stop_display_screen_record(
 }
 
 /// 打开或前置聚焦指定 iOS 真机的 WebCodecs 只读投屏预览独立窗口。
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) async fn open_display_screen_mirror(
     app: &AppHandle,
     cache: &Arc<IosDeviceCache>,
@@ -1394,7 +1521,7 @@ pub(crate) async fn open_display_screen_mirror(
     }
 
     let hub = ensure_display_hub(app, cache, udid).await?;
-    let my_mirror_gen = {
+    {
         let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.closed {
             return Err(st.last_error.clone().unwrap_or_else(|| {
@@ -1402,9 +1529,14 @@ pub(crate) async fn open_display_screen_mirror(
             }));
         }
         st.mirror_active = true;
-        st.mirror_gen = st.mirror_gen.wrapping_add(1);
-        st.mirror_gen
-    };
+    }
+    let my_mirror_gen = MIRROR_GEN_SEQ.fetch_add(1, Ordering::Relaxed);
+    {
+        ACTIVE_MIRROR_GENS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(udid.to_string(), my_mirror_gen);
+    }
 
     let serial = format!("{IOS_SERIAL_PREFIX}{udid}");
     let clean_title: String = device_label
@@ -1447,11 +1579,15 @@ pub(crate) async fn open_display_screen_mirror(
     let win = match win_builder.build() {
         Ok(w) => w,
         Err(e) => {
-            {
-                let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                if st.mirror_gen == my_mirror_gen {
-                    st.mirror_active = false;
-                }
+            let cleared = {
+                let mut gens = ACTIVE_MIRROR_GENS
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                claim_mirror_gen(&mut gens, udid, my_mirror_gen)
+            };
+            if cleared {
+                let mut st = hub.state.lock().unwrap_or_else(|err| err.into_inner());
+                st.mirror_active = false;
             }
             stop_hub_if_idle(udid).await;
             return Err(format!("Failed to create iOS mirror window: {e}"));
@@ -1478,15 +1614,21 @@ pub(crate) async fn open_display_screen_mirror(
     let udid_destroy = udid.to_string();
     let serial_destroy = serial.clone();
     win.on_window_event(move |ev| {
-        if matches!(ev, tauri::WindowEvent::Destroyed) {
+        if matches!(
+            ev,
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+        ) {
             let udid_bg = udid_destroy.clone();
             let serial_bg = serial_destroy.clone();
             let app_bg = app_destroy.clone();
-            let label_bg = mirror_window_label(&udid_destroy);
             tauri::async_runtime::spawn(async move {
                 let win_lock = get_mirror_window_lock(&udid_bg);
                 let _guard = win_lock.lock().await;
-                if app_bg.get_webview_window(&label_bg).is_none() {
+                let claimed = {
+                    let mut gens = ACTIVE_MIRROR_GENS.lock().unwrap_or_else(|e| e.into_inner());
+                    claim_mirror_gen(&mut gens, &udid_bg, my_mirror_gen)
+                };
+                if claimed {
                     ACTIVE_DISPLAY_MIRRORS
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -1494,9 +1636,7 @@ pub(crate) async fn open_display_screen_mirror(
                     emit_mirror_sessions(&app_bg);
                     if let Some(hub) = DISPLAY_HUBS.lock().await.get(&udid_bg).cloned() {
                         let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                        if st.mirror_gen == my_mirror_gen {
-                            st.mirror_active = false;
-                        }
+                        st.mirror_active = false;
                     }
                     stop_hub_if_idle(&udid_bg).await;
                 }
@@ -1547,16 +1687,16 @@ pub(crate) async fn notify_mirror_window_ready(
 }
 
 /// 关闭指定 iOS 真机的 WebCodecs 只读投屏预览窗口。
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) async fn close_display_screen_mirror(app: &AppHandle, udid: &str) -> Result<(), String> {
     let win_lock = get_mirror_window_lock(udid);
     let _win_guard = win_lock.lock().await;
     let label = mirror_window_label(udid);
-    if let Some(win) = app.get_webview_window(&label) {
-        let _ = win.close();
-    }
     let serial = format!("{IOS_SERIAL_PREFIX}{udid}");
     {
+        ACTIVE_MIRROR_GENS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(udid);
         ACTIVE_DISPLAY_MIRRORS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1568,6 +1708,9 @@ pub(crate) async fn close_display_screen_mirror(app: &AppHandle, udid: &str) -> 
         st.mirror_active = false;
     }
     stop_hub_if_idle(udid).await;
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.close();
+    }
     Ok(())
 }
 
@@ -1610,6 +1753,10 @@ pub(crate) async fn stop_all_display_sessions(app: &AppHandle) {
         let _ = hub.stop_tx.send(true);
         let _ = tokio::time::timeout(Duration::from_millis(800), notified).await;
     }
+    ACTIVE_MIRROR_GENS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     ACTIVE_DISPLAY_MIRRORS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1637,6 +1784,10 @@ pub(crate) async fn cleanup_display_sessions_async() {
         let _ = hub.stop_tx.send(true);
         let _ = tokio::time::timeout(Duration::from_millis(700), notified).await;
     }
+    ACTIVE_MIRROR_GENS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     ACTIVE_DISPLAY_MIRRORS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1670,4 +1821,23 @@ fn urlencoding_encode(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claim_mirror_gen_guards_against_stale_and_duplicate_close_events() {
+        let mut gens = HashMap::new();
+        gens.insert("udid-1".to_string(), 2);
+        // 旧世代窗口销毁事件不得清除新窗口世代号
+        assert!(!claim_mirror_gen(&mut gens, "udid-1", 1));
+        assert_eq!(gens.get("udid-1").copied(), Some(2));
+        // 首次匹配成功移除
+        assert!(claim_mirror_gen(&mut gens, "udid-1", 2));
+        assert!(!gens.contains_key("udid-1"));
+        // 重复的 CloseRequested/Destroyed 事件为空操作
+        assert!(!claim_mirror_gen(&mut gens, "udid-1", 2));
+    }
 }

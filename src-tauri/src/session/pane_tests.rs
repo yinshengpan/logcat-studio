@@ -193,6 +193,24 @@ fn reconnect_delay_backs_off_and_caps() {
     assert!(ms(0) <= ms(1));
 }
 
+/// 测试意图：验证硬错误（未授权/无权限/多设备/启动失败）不会被静默重连吞掉，瞬态断连允许静默重连。
+#[test]
+fn android_hard_stream_error_detection() {
+    assert!(!is_hard_android_stream_error(None));
+    assert!(!is_hard_android_stream_error(Some("device offline")));
+    assert!(!is_hard_android_stream_error(Some("closed")));
+    assert!(is_hard_android_stream_error(Some("device unauthorized.")));
+    assert!(is_hard_android_stream_error(Some(
+        "insufficient permissions / no permissions"
+    )));
+    assert!(is_hard_android_stream_error(Some(
+        "more than one device/emulator"
+    )));
+    assert!(is_hard_android_stream_error(Some(
+        "Failed to start adb: not found"
+    )));
+}
+
 /// 测试意图：验证崩溃分类、单行摘要提取及 `collect_pane_crashes` 对 Java 崩溃、ANR 和 Native 崩溃的处理结果。
 #[test]
 fn crash_summary_classifies_summarizes_and_collects() {

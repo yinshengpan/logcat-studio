@@ -164,7 +164,7 @@ pub async fn list_connected_devices(
     if let Some(driver::PlatformDiscoveryResult::Ok(live)) = snapshot.get(DevicePlatform::Android) {
         prune_disconnected_device_caches(&state, live).await;
     }
-    let mut devs = snapshot.flatten_ok();
+    let mut devs = snapshot.flatten_with_ios_fallback(&state.ios);
     let offline = state.log_streams.offline_devices.lock().await.clone();
     devs.extend(offline);
     if devs.is_empty() {

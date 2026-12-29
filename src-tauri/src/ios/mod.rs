@@ -33,7 +33,7 @@ use idevice::services::installation_proxy::InstallationProxyClient;
 use idevice::services::lockdown::LockdownClient;
 use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice};
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// iOS 设备在 `DeviceInfo.serial` 与前端状态中使用的虚拟命名空间前缀。
 ///
@@ -46,17 +46,34 @@ const USBMUXD_LABEL: &str = "logcat-studio";
 const USBMUXD_TAG: u32 = 1;
 /// 探测 `usbmuxd` 连通性超时。
 const USBMUXD_PROBE_TIMEOUT: Duration = Duration::from_millis(800);
-/// 枚举阶段建立 `usbmuxd` 连接超时（Unix 给足 1200ms 防冷启动抖动，Windows 收紧至 500ms 减少未装服务时的 SYN 等待）。
-#[cfg(not(target_os = "windows"))]
-const USBMUXD_CONNECT_TIMEOUT: Duration = Duration::from_millis(1200);
+/// 枚举阶段建立 `usbmuxd` 连接的常规超时（Unix 默认与 Windows 已确认 AMDS 可用后均放宽至 2000ms）。
+const USBMUXD_CONNECT_TIMEOUT_WARM: Duration = Duration::from_millis(2000);
+/// Windows 从未连通过 AMDS 时的冷探测快速超时（500ms），减少未装服务的纯 Android 用户 SYN 等待。
 #[cfg(target_os = "windows")]
-const USBMUXD_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+const USBMUXD_CONNECT_TIMEOUT_COLD_WINDOWS: Duration = Duration::from_millis(500);
 /// 枚举设备列表超时。
-const USBMUXD_LIST_TIMEOUT: Duration = Duration::from_millis(1500);
-/// 查询单个设备 Lockdown 元数据超时（放宽至 3.5s 兼容刚唤醒的 USB 设备）。
-const LOCKDOWN_META_TIMEOUT: Duration = Duration::from_millis(3500);
+const USBMUXD_LIST_TIMEOUT: Duration = Duration::from_millis(2500);
+/// 查询单个设备 Lockdown 元数据超时（放宽至 5s 兼容启动前久插待机唤醒的 USB 设备）。
+const LOCKDOWN_META_TIMEOUT: Duration = Duration::from_millis(5000);
 /// 查询已安装用户应用列表超时。
 const INSTALL_PROXY_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// 根据平台与历史连通状态选择 `usbmuxd` / AMDS 建连超时。
+fn usbmuxd_connect_timeout(cache: &IosDeviceCache) -> Duration {
+    #[cfg(target_os = "windows")]
+    {
+        if cache.has_usbmuxd_ever_connected() {
+            USBMUXD_CONNECT_TIMEOUT_WARM
+        } else {
+            USBMUXD_CONNECT_TIMEOUT_COLD_WINDOWS
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cache;
+        USBMUXD_CONNECT_TIMEOUT_WARM
+    }
+}
 
 /// 判断序列号是否属于 iOS 虚拟命名空间（`ios://...`）。
 pub fn is_ios_serial(serial: &str) -> bool {
@@ -229,17 +246,21 @@ pub(crate) async fn find_usbmuxd_device(
     }
     let addr = resolve_usbmuxd_addr();
     let mut conn =
-        match tokio::time::timeout(USBMUXD_CONNECT_TIMEOUT, addr.connect(USBMUXD_TAG)).await {
+        match tokio::time::timeout(usbmuxd_connect_timeout(cache), addr.connect(USBMUXD_TAG)).await
+        {
             Ok(Ok(c)) => {
-                cache.clear_unavailable_backoff();
+                cache.mark_usbmuxd_connected();
                 c
             }
             Ok(Err(e)) => {
-                cache.mark_unavailable();
+                if !cache.has_usbmuxd_ever_connected() || cache.record_usbmuxd_timeout() >= 3 {
+                    cache.mark_unavailable();
+                }
                 return Err(format!("ERR_CODE:IOS_USBMUXD_UNAVAILABLE|{e}"));
             }
             Err(_) => {
-                if cfg!(target_os = "windows") {
+                #[cfg(target_os = "windows")]
+                if !cache.has_usbmuxd_ever_connected() || cache.record_usbmuxd_timeout() >= 3 {
                     cache.mark_unavailable();
                 }
                 return Err("ERR_CODE:IOS_OPERATION_TIMEOUT|usbmuxd".to_string());
@@ -263,15 +284,16 @@ pub enum IosListResult {
     TransientError,
 }
 
-/// 通过 Lockdown 采集设备名称、型号标识、系统版本及信任/锁屏状态。
-async fn fetch_ios_meta(dev: &UsbmuxdDevice) -> CachedIosMeta {
+/// 单次通过 Lockdown 采集设备名称、型号标识、系统版本及信任/锁屏状态。
+/// 返回 `(元数据, 是否为可容忍的瞬态超时/握手失败)`。
+async fn fetch_ios_meta_once(dev: &UsbmuxdDevice) -> (CachedIosMeta, bool) {
     let provider = build_provider(dev);
     let mut device_name = String::new();
     let mut product_type = String::new();
     let mut os_version = String::new();
     let mut has_pair_record = false;
 
-    let state = match tokio::time::timeout(LOCKDOWN_META_TIMEOUT, async {
+    let (state, is_transient) = match tokio::time::timeout(LOCKDOWN_META_TIMEOUT, async {
         let mut lockdown = LockdownClient::connect(&provider).await?;
         if let Ok(v) = lockdown.get_value(Some("DeviceName"), None).await
             && let Some(s) = v.as_string()
@@ -296,7 +318,7 @@ async fn fetch_ios_meta(dev: &UsbmuxdDevice) -> CachedIosMeta {
     })
     .await
     {
-        Ok(Ok(())) => "device".to_string(),
+        Ok(Ok(())) => ("device".to_string(), false),
         Ok(Err(e)) => {
             if has_pair_record
                 && matches!(
@@ -304,23 +326,30 @@ async fn fetch_ios_meta(dev: &UsbmuxdDevice) -> CachedIosMeta {
                     idevice::IdeviceError::DeviceLocked | idevice::IdeviceError::PasswordProtected
                 )
             {
-                "locked".to_string()
+                ("locked".to_string(), false)
             } else if is_pairing_or_trust_idevice_error(&e) {
-                "unauthorized".to_string()
+                ("unauthorized".to_string(), false)
             } else {
-                "offline".to_string()
+                ("offline".to_string(), true)
             }
         }
-        Err(_) => "offline".to_string(),
+        Err(_) => ("offline".to_string(), true),
     };
 
-    CachedIosMeta {
-        device_name,
-        product_type,
-        os_version,
-        state,
-        fetched_at: Instant::now(),
+    (
+        CachedIosMeta::new(device_name, product_type, os_version, state),
+        is_transient,
+    )
+}
+
+/// 采集设备元数据；冷启动或非在线态遇到瞬态超时时轻重试一次以唤醒待机 USB `lockdownd`。
+async fn fetch_ios_meta(dev: &UsbmuxdDevice, retry_on_transient: bool) -> (CachedIosMeta, bool) {
+    let first = fetch_ios_meta_once(dev).await;
+    if first.1 && retry_on_transient {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        return fetch_ios_meta_once(dev).await;
     }
+    first
 }
 
 /// 枚举当前经 `usbmuxd` 连接的所有 iOS 设备，区分正常快照、服务不可用与瞬态超时/失败。
@@ -338,23 +367,28 @@ pub async fn list_ios_devices_cached(cache: &IosDeviceCache) -> IosListResult {
     }
     let addr = resolve_usbmuxd_addr();
     let mut conn =
-        match tokio::time::timeout(USBMUXD_CONNECT_TIMEOUT, addr.connect(USBMUXD_TAG)).await {
+        match tokio::time::timeout(usbmuxd_connect_timeout(cache), addr.connect(USBMUXD_TAG)).await
+        {
             Ok(Ok(c)) => {
-                cache.clear_unavailable_backoff();
+                cache.mark_usbmuxd_connected();
                 c
             }
             Ok(Err(_)) => {
-                cache.clear_all();
-                cache.mark_unavailable();
-                return IosListResult::Unavailable;
-            }
-            Err(_) => {
-                // Unix 下偶发连接超时不清空缓存也不进入长退避；Windows 下保留退避避免持续卡顿
-                if cfg!(target_os = "windows") {
+                if !cache.has_usbmuxd_ever_connected() || cache.record_usbmuxd_timeout() >= 3 {
                     cache.clear_all();
                     cache.mark_unavailable();
                     return IosListResult::Unavailable;
                 }
+                return IosListResult::TransientError;
+            }
+            Err(_) => {
+                #[cfg(target_os = "windows")]
+                if !cache.has_usbmuxd_ever_connected() || cache.record_usbmuxd_timeout() >= 3 {
+                    cache.clear_all();
+                    cache.mark_unavailable();
+                    return IosListResult::Unavailable;
+                }
+                // Unix 下或 Windows 已确认 AMDS 可用时的偶发连接超时不清空缓存，按瞬态错误保留旧快照
                 return IosListResult::TransientError;
             }
         };
@@ -369,7 +403,22 @@ pub async fn list_ios_devices_cached(cache: &IosDeviceCache) -> IosListResult {
 
     let deduped = dedupe_usbmuxd_devices(raw_devices);
     let active_udids: HashSet<String> = deduped.iter().map(|d| d.udid.clone()).collect();
-    cache.retain_devices(&active_udids);
+    let mut retain_udids = active_udids.clone();
+    let preserved_transition_devs: Vec<DeviceInfo> = cache
+        .get_last_devices_snapshot()
+        .into_iter()
+        .filter(|d| {
+            strip_ios_udid(&d.serial).is_some_and(|udid| {
+                !active_udids.contains(udid) && cache.is_in_capture_transition(udid)
+            })
+        })
+        .collect();
+    for dev in &preserved_transition_devs {
+        if let Some(udid) = strip_ios_udid(&dev.serial) {
+            retain_udids.insert(udid.to_string());
+        }
+    }
+    cache.retain_devices(&retain_udids);
 
     let mut metas: HashMap<String, CachedIosMeta> = HashMap::with_capacity(deduped.len());
     let mut to_fetch = tokio::task::JoinSet::new();
@@ -377,19 +426,32 @@ pub async fn list_ios_devices_cached(cache: &IosDeviceCache) -> IosListResult {
         if let Some(cached) = cache.get_fresh_meta(&dev.udid) {
             metas.insert(dev.udid.clone(), cached);
         } else {
+            let prev_ready = cache
+                .get_cached_meta_any_age(&dev.udid)
+                .filter(|m| m.state == "device");
+            let retry_on_transient = prev_ready.is_none();
             let dev_clone = dev.clone();
             to_fetch.spawn(async move {
                 let udid = dev_clone.udid.clone();
-                let fetched = fetch_ios_meta(&dev_clone).await;
-                (udid, fetched)
+                let (fetched, is_transient) = fetch_ios_meta(&dev_clone, retry_on_transient).await;
+                (udid, fetched, is_transient, prev_ready)
             });
         }
     }
     while let Some(res) = to_fetch.join_next().await {
-        if let Ok((udid, fetched)) = res {
+        if let Ok((udid, fetched, is_transient, prev_ready)) = res {
             if !cache.is_effective_enabled() {
                 return IosListResult::Unavailable;
             }
+            if is_transient && let Some(prev) = prev_ready {
+                let fails = cache.record_meta_failure(&udid);
+                if fails < 3 {
+                    cache.keep_ready_meta_for_short_retry(&udid, prev.clone());
+                    metas.insert(udid, prev);
+                    continue;
+                }
+            }
+            cache.clear_meta_failure(&udid);
             cache.insert_meta(udid.clone(), fetched.clone());
             metas.insert(udid, fetched);
         }
@@ -422,6 +484,9 @@ pub async fn list_ios_devices_cached(cache: &IosDeviceCache) -> IosListResult {
             capabilities,
         });
     }
+    out.extend(preserved_transition_devs);
+    out.sort_by(|a, b| a.serial.cmp(&b.serial));
+    cache.set_last_devices_snapshot(&out);
     IosListResult::Ok(out)
 }
 
@@ -726,5 +791,61 @@ mod tests {
         cache.set_enabled(true);
         assert!(cache.is_enabled());
         assert!(!cache.is_in_unavailable_backoff());
+    }
+
+    #[test]
+    fn test_meta_failure_debounce_and_snapshot_lifecycle() {
+        let cache = IosDeviceCache::new();
+        let udid = "00008110-001234567890001E";
+        assert_eq!(cache.record_meta_failure(udid), 1);
+        assert_eq!(cache.record_meta_failure(udid), 2);
+        cache.clear_meta_failure(udid);
+        assert_eq!(cache.record_meta_failure(udid), 1);
+
+        let ready = CachedIosMeta::new(
+            "iPhone".to_string(),
+            "iPhone14,2".to_string(),
+            "18.0".to_string(),
+            "device".to_string(),
+        );
+        cache.keep_ready_meta_for_short_retry(udid, ready);
+        assert!(cache.get_fresh_meta(udid).is_some());
+        assert_eq!(
+            cache.get_cached_meta_any_age(udid).map(|m| m.state),
+            Some("device".to_string())
+        );
+
+        assert!(!cache.has_usbmuxd_ever_connected());
+        assert_eq!(cache.record_usbmuxd_timeout(), 1);
+        assert_eq!(cache.record_usbmuxd_timeout(), 2);
+        cache.mark_usbmuxd_connected();
+        assert!(cache.has_usbmuxd_ever_connected());
+        assert_eq!(cache.record_usbmuxd_timeout(), 1);
+
+        let dev = DeviceInfo {
+            serial: format!("{IOS_SERIAL_PREFIX}{udid}"),
+            state: "device".to_string(),
+            model: "iPhone 13 Pro".to_string(),
+            product: "iPhone14,2".to_string(),
+            android_version: "18.0".to_string(),
+            api_level: None,
+            connection_type: "usb".to_string(),
+            is_offline_file: false,
+            offline_truncated_count: None,
+            platform: DevicePlatform::Ios,
+            capabilities: DeviceCapabilities::ios_online_for("usb", "18.0"),
+        };
+        cache.set_last_devices_snapshot(&[dev]);
+        assert_eq!(cache.get_last_devices_snapshot().len(), 1);
+
+        cache.mark_capture_transition(udid);
+        assert!(cache.is_in_capture_transition(udid));
+        cache.retain_devices(&HashSet::new());
+        assert!(cache.is_in_capture_transition(udid));
+        assert!(cache.get_cached_meta_any_age(udid).is_none());
+        assert_eq!(cache.record_meta_failure(udid), 1);
+        cache.clear_all();
+        assert!(!cache.is_in_capture_transition(udid));
+        assert!(cache.get_last_devices_snapshot().is_empty());
     }
 }

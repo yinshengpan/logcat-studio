@@ -828,6 +828,31 @@ impl StreamDriver for AndroidDeviceDriver {
     }
 }
 
+/// 判断 macOS `CoreMediaIO` 采集错误是否适合自动回退至同源 CoreDevice `displayservice` 通道。
+#[cfg(target_os = "macos")]
+fn should_fallback_macos_capture_to_display_stream(err: &str) -> bool {
+    err.contains("ERR_CODE:IOS_CAPTURE_DEVICE_NOT_FOUND")
+        || err.contains("ERR_CODE:IOS_MACOS_CAMERA_PERMISSION")
+}
+
+/// 合并 macOS `CoreMediaIO` 原始错误与 `displayservice` 回退错误，避免相机权限拒绝被缺少 DDI 等错误码掩盖。
+#[cfg(target_os = "macos")]
+fn select_macos_fallback_error(orig_err: String, fb_err: String) -> String {
+    if orig_err.contains("ERR_CODE:IOS_MACOS_CAMERA_PERMISSION")
+        && !matches!(
+            fb_err.as_str(),
+            "ERR_CODE:IOS_LOCKED" | "ERR_CODE:IOS_UNTRUSTED" | "ERR_CODE:IOS_REQUIRES_USB"
+        )
+    {
+        return orig_err;
+    }
+    if fb_err.starts_with("ERR_CODE:") {
+        fb_err
+    } else {
+        orig_err
+    }
+}
+
 impl DevicePlatformDriver for IosDeviceDriver {
     async fn take_screenshot(&self, state: &AppState, id: &str) -> Result<String, String> {
         crate::ios::tunnel::take_ios_screenshot(&state.ios, id).await
@@ -847,16 +872,33 @@ impl DevicePlatformDriver for IosDeviceDriver {
         ) {
             return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
         }
+        state.ios.mark_capture_transition(id);
         #[cfg(target_os = "macos")]
         {
-            let _ = app;
-            crate::ios::macos_capture::start_ios_screen_record(
+            if crate::ios::display_stream::has_active_display_recording(id) {
+                return Err("A recording is already active for this device".to_string());
+            }
+            match crate::ios::macos_capture::start_ios_screen_record(
                 id,
                 opts.size.as_deref(),
                 opts.bit_rate,
                 opts.record_audio.unwrap_or(false),
             )
             .await
+            {
+                Ok(()) => Ok(()),
+                Err(orig_err) if should_fallback_macos_capture_to_display_stream(&orig_err) => {
+                    match crate::ios::display_stream::start_display_screen_record(
+                        app, &state.ios, id,
+                    )
+                    .await
+                    {
+                        Ok(()) => Ok(()),
+                        Err(fb_err) => Err(select_macos_fallback_error(orig_err, fb_err)),
+                    }
+                }
+                Err(e) => Err(e),
+            }
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -865,10 +907,15 @@ impl DevicePlatformDriver for IosDeviceDriver {
         }
     }
 
-    async fn finish_screen_record(&self, _state: &AppState, id: &str) -> Result<(), String> {
+    async fn finish_screen_record(&self, state: &AppState, id: &str) -> Result<(), String> {
+        state.ios.mark_capture_transition(id);
         #[cfg(target_os = "macos")]
         {
-            crate::ios::macos_capture::finish_ios_screen_record(id).await
+            if crate::ios::display_stream::has_active_display_recording(id) {
+                crate::ios::display_stream::finish_display_screen_record(id).await
+            } else {
+                crate::ios::macos_capture::finish_ios_screen_record(id).await
+            }
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -878,13 +925,25 @@ impl DevicePlatformDriver for IosDeviceDriver {
 
     async fn stop_screen_record(
         &self,
-        _state: &AppState,
+        state: &AppState,
         id: &str,
         save_path: Option<String>,
     ) -> Result<(), String> {
+        state.ios.mark_capture_transition(id);
         #[cfg(target_os = "macos")]
         {
-            crate::ios::macos_capture::stop_ios_screen_record(id, save_path.as_deref()).await
+            if crate::ios::display_stream::has_active_display_recording(id) {
+                crate::ios::display_stream::stop_display_screen_record(id, save_path.as_deref())
+                    .await
+            } else {
+                let res =
+                    crate::ios::macos_capture::stop_ios_screen_record(id, save_path.as_deref())
+                        .await;
+                if save_path.is_none() {
+                    let _ = crate::ios::display_stream::stop_display_screen_record(id, None).await;
+                }
+                res
+            }
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -906,9 +965,26 @@ impl DevicePlatformDriver for IosDeviceDriver {
         ) {
             return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
         }
+        state.ios.mark_capture_transition(id);
         #[cfg(target_os = "macos")]
         {
-            crate::ios::macos_capture::open_ios_screen_mirror(app, id, device_label).await
+            match crate::ios::macos_capture::open_ios_screen_mirror(app, id, device_label).await {
+                Ok(()) => Ok(()),
+                Err(orig_err) if should_fallback_macos_capture_to_display_stream(&orig_err) => {
+                    match crate::ios::display_stream::open_display_screen_mirror(
+                        app,
+                        &state.ios,
+                        id,
+                        device_label,
+                    )
+                    .await
+                    {
+                        Ok(()) => Ok(()),
+                        Err(fb_err) => Err(select_macos_fallback_error(orig_err, fb_err)),
+                    }
+                }
+                Err(e) => Err(e),
+            }
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -925,13 +1001,15 @@ impl DevicePlatformDriver for IosDeviceDriver {
     async fn close_screen_mirror(
         &self,
         app: &AppHandle,
-        _state: &AppState,
+        state: &AppState,
         id: &str,
     ) -> Result<(), String> {
+        state.ios.mark_capture_transition(id);
         #[cfg(target_os = "macos")]
         {
-            let _ = app;
-            crate::ios::macos_capture::close_ios_screen_mirror(id).await
+            let _ = crate::ios::macos_capture::close_ios_screen_mirror(id).await;
+            let _ = crate::ios::display_stream::close_display_screen_mirror(app, id).await;
+            Ok(())
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -1177,11 +1255,34 @@ impl DeviceDiscoverySnapshot {
     }
 
     /// 按固定平台顺序展平本次成功枚举到的所有在线设备。
+    #[cfg(test)]
     pub(crate) fn flatten_ok(&self) -> Vec<DeviceInfo> {
         let mut out = Vec::new();
         for platform in Self::platform_order() {
             if let Some(PlatformDiscoveryResult::Ok(devs)) = self.by_platform.get(platform) {
                 out.extend(devs.iter().cloned());
+            }
+        }
+        out
+    }
+
+    /// 按固定平台顺序展平在线设备；当 iOS 枚举发生瞬态超时且平台仍启用时，回退复用最近一次快照防闪断。
+    pub(crate) fn flatten_with_ios_fallback(
+        &self,
+        ios: &crate::ios::IosDeviceCache,
+    ) -> Vec<DeviceInfo> {
+        let mut out = Vec::new();
+        for &platform in Self::platform_order() {
+            match self.get(platform) {
+                Some(PlatformDiscoveryResult::Ok(devs)) => {
+                    out.extend(devs.iter().cloned());
+                }
+                Some(PlatformDiscoveryResult::TransientError)
+                    if platform == DevicePlatform::Ios && ios.is_effective_enabled() =>
+                {
+                    out.extend(ios.get_last_devices_snapshot());
+                }
+                _ => {}
             }
         }
         out
@@ -1299,5 +1400,38 @@ mod tests {
             by_platform: transient,
         };
         assert!(empty.flatten_ok().is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_fallback_error_preserves_camera_permission_over_ddi_errors() {
+        assert_eq!(
+            select_macos_fallback_error(
+                "ERR_CODE:IOS_MACOS_CAMERA_PERMISSION".to_string(),
+                "ERR_CODE:IOS_DDI_REQUIRED".to_string(),
+            ),
+            "ERR_CODE:IOS_MACOS_CAMERA_PERMISSION"
+        );
+        assert_eq!(
+            select_macos_fallback_error(
+                "ERR_CODE:IOS_MACOS_CAMERA_PERMISSION".to_string(),
+                "ERR_CODE:IOS_LOCKED".to_string(),
+            ),
+            "ERR_CODE:IOS_LOCKED"
+        );
+        assert_eq!(
+            select_macos_fallback_error(
+                "ERR_CODE:IOS_CAPTURE_DEVICE_NOT_FOUND".to_string(),
+                "ERR_CODE:IOS_DEV_MODE_OFF".to_string(),
+            ),
+            "ERR_CODE:IOS_DEV_MODE_OFF"
+        );
+        assert_eq!(
+            select_macos_fallback_error(
+                "ERR_CODE:IOS_CAPTURE_DEVICE_NOT_FOUND".to_string(),
+                "plain error".to_string(),
+            ),
+            "ERR_CODE:IOS_CAPTURE_DEVICE_NOT_FOUND"
+        );
     }
 }

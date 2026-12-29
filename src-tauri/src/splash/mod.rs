@@ -20,7 +20,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::time::{Duration, Instant};
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 use tauri::Manager;
 
 /// 小屏启动卡最短展示时长（ms），确保启动卡片清晰可见且不拖慢冷启动体感。
@@ -91,6 +90,12 @@ pub async fn dismiss_startup_splash(
     app: tauri::AppHandle,
     immediate: Option<bool>,
 ) -> Result<(), String> {
+    // macOS / Windows 主窗口冷启动走本命令而非 show_main_window，同样触发 watcher 重发首帧设备快照
+    if let Some(log_streams) = app.try_state::<std::sync::Arc<crate::session::LogStreamService>>() {
+        log_streams
+            .device_watcher_resync
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
     dismiss_main_window_splash(app, immediate.unwrap_or(false)).await;
     Ok(())
 }

@@ -339,11 +339,62 @@ async fn acquire_control_tunnel_guard(
 }
 
 /// 经 USB `CoreDeviceProxy` / DVT 或旧版 Lockdown `screenshotr` 执行一次截屏。
+///
+/// 若当前设备存在活跃的 `displayservice` 屏幕流，直接在其 `jktcp` 隧道上并发复用截屏服务流。
 async fn take_ios_screenshot_via_core_device(
     cache: &IosDeviceCache,
     udid: &str,
     provider: &idevice::provider::UsbmuxdProvider,
 ) -> Result<String, String> {
+    match crate::ios::display_stream::try_connect_rsd_service_on_active_hub(
+        udid,
+        RSD_SCREEN_CAPTURE,
+        "screencaptureservice",
+    )
+    .await
+    {
+        Ok(Some(stream)) => {
+            let bytes = tokio::time::timeout(SCREENSHOT_TIMEOUT, async {
+                let mut client =
+                    <ScreenCaptureServiceClient<Box<dyn ReadWrite>> as RsdService>::from_stream(
+                        stream,
+                    )
+                    .await?;
+                client
+                    .take_screenshot(None, CoreDeviceImageFormat::Png)
+                    .await
+            })
+            .await
+            .map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|screenshot".to_string())?
+            .map_err(|e| map_ios_idevice_error(&e, "iOS screenshot failed"))?;
+            return encode_screenshot_data_url(bytes).await;
+        }
+        Ok(None) => {}
+        Err(e) if e.starts_with("ERR_CODE:IOS_SERVICE_UNSUPPORTED|") => {
+            if let Ok(Some(dvt_stream)) =
+                crate::ios::display_stream::try_connect_rsd_service_on_active_hub(
+                    udid,
+                    RSD_DVT_SERVICE_HUB,
+                    "dtservicehub",
+                )
+                .await
+            {
+                let bytes = tokio::time::timeout(SCREENSHOT_TIMEOUT, async {
+                    let mut remote = RemoteServerClient::new(dvt_stream);
+                    let _ = remote.read_message(0).await?;
+                    let mut screenshot = ScreenshotClient::new(&mut remote).await?;
+                    screenshot.take_screenshot().await
+                })
+                .await
+                .map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|screenshot".to_string())?
+                .map_err(|err| map_ios_idevice_error(&err, "iOS screenshot failed"))?;
+                return encode_screenshot_data_url(bytes).await;
+            }
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+    }
+
     // 经 per-device tunnel_lock 协调并等待既有 stdio 隧道退出，防止双 CoreDeviceProxy 并发冲突
     let _tunnel_guard = acquire_control_tunnel_guard(cache, udid).await?;
     cache
@@ -466,7 +517,76 @@ async fn take_ios_screenshot_via_core_device(
     }
 }
 
+/// 在已建立的 `pasteboardservice` RSD 流上读取通用剪贴板中的 UTF-8 文本。
+async fn pull_ios_clipboard_from_stream(stream: Box<dyn ReadWrite>) -> Result<String, String> {
+    let mut client =
+        <PasteboardServiceClient<Box<dyn ReadWrite>> as RsdService>::from_stream(stream)
+            .await
+            .map_err(|e| map_ios_idevice_error(&e, "Failed to read iOS clipboard"))?;
+    // 仅拉取 promised 元数据与大小，避免设备剪贴板为大图/视频时内联回传数十 MB 导致内存尖峰或超时
+    let snapshot = client
+        .get_with_policy(GENERAL_PASTEBOARD, DataInclusionPolicy::AllPromised)
+        .await
+        .map_err(|e| map_ios_idevice_error(&e, "Failed to read iOS clipboard"))?;
+
+    const PREFERRED_TEXT_UTIS: [&str; 3] =
+        ["public.utf8-plain-text", "public.plain-text", "public.text"];
+    let mut candidate: Option<(usize, String, PasteboardPayload)> = None;
+    'outer: for uti in PREFERRED_TEXT_UTIS {
+        for item in &snapshot.items {
+            if let Some(entry) = item.data.iter().find(|e| e.uti == uti) {
+                candidate = Some((item.index, uti.to_string(), entry.payload.clone()));
+                break 'outer;
+            }
+        }
+    }
+    let Some((item_idx, uti, payload)) = candidate else {
+        return Ok(String::new());
+    };
+    let bytes = match payload {
+        PasteboardPayload::Inline(b) => b,
+        PasteboardPayload::Promised { size } => {
+            if let Some(sz) = size
+                && sz > 0
+                && (sz as u64) > MAX_IOS_CLIPBOARD_BYTES as u64
+            {
+                return Err("ERR_CODE:CLIPBOARD_TOO_LARGE".to_string());
+            }
+            match client
+                .resolve(GENERAL_PASTEBOARD, item_idx as i64, &uti)
+                .await
+                .map_err(|e| map_ios_idevice_error(&e, "Failed to read iOS clipboard"))?
+            {
+                Some(b) => b,
+                None => return Ok(String::new()),
+            }
+        }
+        PasteboardPayload::Error(_) => return Ok(String::new()),
+    };
+    if bytes.len() > MAX_IOS_CLIPBOARD_BYTES {
+        return Err("ERR_CODE:CLIPBOARD_TOO_LARGE".to_string());
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// 在已建立的 `pasteboardservice` RSD 流上写入通用剪贴板文本。
+async fn push_ios_clipboard_to_stream(
+    stream: Box<dyn ReadWrite>,
+    normalized: &str,
+) -> Result<(), String> {
+    let mut client =
+        <PasteboardServiceClient<Box<dyn ReadWrite>> as RsdService>::from_stream(stream)
+            .await
+            .map_err(|e| map_ios_idevice_error(&e, "Failed to write iOS clipboard"))?;
+    client
+        .set_text(normalized, GENERAL_PASTEBOARD)
+        .await
+        .map_err(|e| map_ios_idevice_error(&e, "Failed to write iOS clipboard"))
+}
+
 /// 读取 iOS 设备通用剪贴板中的 UTF-8 文本（需 iOS 17+ CoreDevice `pasteboardservice`）。
+///
+/// 若当前设备存在活跃的 `displayservice` 屏幕流，直接在其 `jktcp` 隧道上并发复用，支持投屏/录屏期间无中断读取。
 pub async fn pull_ios_clipboard(cache: &IosDeviceCache, udid: &str) -> Result<String, String> {
     cache.ensure_allowed()?;
     if !is_valid_ios_udid(udid) {
@@ -476,6 +596,18 @@ pub async fn pull_ios_clipboard(cache: &IosDeviceCache, udid: &str) -> Result<St
     if matches!(dev.connection_type, Connection::Network(_)) {
         return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
     }
+    if let Some(stream) = crate::ios::display_stream::try_connect_rsd_service_on_active_hub(
+        udid,
+        RSD_PASTEBOARD,
+        "pasteboardservice",
+    )
+    .await?
+    {
+        return tokio::time::timeout(CLIPBOARD_TIMEOUT, pull_ios_clipboard_from_stream(stream))
+            .await
+            .map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|clipboard_pull".to_string())?;
+    }
+
     let provider = build_provider(&dev);
     let _tunnel_guard = acquire_control_tunnel_guard(cache, udid).await?;
     cache
@@ -492,54 +624,7 @@ pub async fn pull_ios_clipboard(cache: &IosDeviceCache, udid: &str) -> Result<St
         let stream = connect_rsd_stream(&mut session, RSD_PASTEBOARD)
             .await
             .map_err(|e| map_ios_idevice_error(&e, "Failed to read iOS clipboard"))?;
-        let mut client =
-            <PasteboardServiceClient<Box<dyn ReadWrite>> as RsdService>::from_stream(stream)
-                .await
-                .map_err(|e| map_ios_idevice_error(&e, "Failed to read iOS clipboard"))?;
-        // 仅拉取 promised 元数据与大小，避免设备剪贴板为大图/视频时内联回传数十 MB 导致内存尖峰或超时
-        let snapshot = client
-            .get_with_policy(GENERAL_PASTEBOARD, DataInclusionPolicy::AllPromised)
-            .await
-            .map_err(|e| map_ios_idevice_error(&e, "Failed to read iOS clipboard"))?;
-
-        const PREFERRED_TEXT_UTIS: [&str; 3] =
-            ["public.utf8-plain-text", "public.plain-text", "public.text"];
-        let mut candidate: Option<(usize, String, PasteboardPayload)> = None;
-        'outer: for uti in PREFERRED_TEXT_UTIS {
-            for item in &snapshot.items {
-                if let Some(entry) = item.data.iter().find(|e| e.uti == uti) {
-                    candidate = Some((item.index, uti.to_string(), entry.payload.clone()));
-                    break 'outer;
-                }
-            }
-        }
-        let Some((item_idx, uti, payload)) = candidate else {
-            return Ok(String::new());
-        };
-        let bytes = match payload {
-            PasteboardPayload::Inline(b) => b,
-            PasteboardPayload::Promised { size } => {
-                if let Some(sz) = size
-                    && sz > 0
-                    && (sz as u64) > MAX_IOS_CLIPBOARD_BYTES as u64
-                {
-                    return Err("ERR_CODE:CLIPBOARD_TOO_LARGE".to_string());
-                }
-                match client
-                    .resolve(GENERAL_PASTEBOARD, item_idx as i64, &uti)
-                    .await
-                    .map_err(|e| map_ios_idevice_error(&e, "Failed to read iOS clipboard"))?
-                {
-                    Some(b) => b,
-                    None => return Ok(String::new()),
-                }
-            }
-            PasteboardPayload::Error(_) => return Ok(String::new()),
-        };
-        if bytes.len() > MAX_IOS_CLIPBOARD_BYTES {
-            return Err("ERR_CODE:CLIPBOARD_TOO_LARGE".to_string());
-        }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        pull_ios_clipboard_from_stream(stream).await
     })
     .await;
     session.close().await;
@@ -548,6 +633,8 @@ pub async fn pull_ios_clipboard(cache: &IosDeviceCache, udid: &str) -> Result<St
 }
 
 /// 将 UTF-8 文本写入 iOS 设备通用剪贴板（需 iOS 17+ CoreDevice `pasteboardservice`）。
+///
+/// 若当前设备存在活跃的 `displayservice` 屏幕流，直接在其 `jktcp` 隧道上并发复用，支持投屏/录屏期间无中断写入。
 pub async fn push_ios_clipboard(
     cache: &IosDeviceCache,
     udid: &str,
@@ -572,6 +659,22 @@ pub async fn push_ios_clipboard(
     if matches!(dev.connection_type, Connection::Network(_)) {
         return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
     }
+    if let Some(stream) = crate::ios::display_stream::try_connect_rsd_service_on_active_hub(
+        udid,
+        RSD_PASTEBOARD,
+        "pasteboardservice",
+    )
+    .await?
+    {
+        tokio::time::timeout(
+            CLIPBOARD_TIMEOUT,
+            push_ios_clipboard_to_stream(stream, &normalized),
+        )
+        .await
+        .map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|clipboard_push".to_string())??;
+        return Ok(normalized);
+    }
+
     let provider = build_provider(&dev);
     let _tunnel_guard = acquire_control_tunnel_guard(cache, udid).await?;
     cache
@@ -585,17 +688,15 @@ pub async fn push_ios_clipboard(
         open_rsd_for_service(cache, &provider, RSD_PASTEBOARD, "pasteboardservice").await?;
 
     let res = tokio::time::timeout(CLIPBOARD_TIMEOUT, async {
-        let stream = connect_rsd_stream(&mut session, RSD_PASTEBOARD).await?;
-        let mut client =
-            <PasteboardServiceClient<Box<dyn ReadWrite>> as RsdService>::from_stream(stream)
-                .await?;
-        client.set_text(&normalized, GENERAL_PASTEBOARD).await
+        let stream = connect_rsd_stream(&mut session, RSD_PASTEBOARD)
+            .await
+            .map_err(|e| map_ios_idevice_error(&e, "Failed to write iOS clipboard"))?;
+        push_ios_clipboard_to_stream(stream, &normalized).await
     })
     .await;
     session.close().await;
 
-    res.map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|clipboard_push".to_string())?
-        .map_err(|e| map_ios_idevice_error(&e, "Failed to write iOS clipboard"))?;
+    res.map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|clipboard_push".to_string())??;
     Ok(normalized)
 }
 

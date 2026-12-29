@@ -194,6 +194,9 @@ export function usePaneStreamSync({
   showPaneToast,
 }: UsePaneStreamSyncParams): UsePaneStreamSyncResult {
   const [streamKey, setStreamKey] = useState("");
+  const streamKeyRef = useRef(streamKey);
+  streamKeyRef.current = streamKey;
+  const activeStreamSpecRef = useRef<{ serial: string; buffersKey: string } | null>(null);
   const [streamEpoch, setStreamEpoch] = useState(0);
   const [evalRes, setEvalRes] = useState<QueryEvalResult>(EMPTY_EVAL_RES);
   const [evalVersion, setEvalVersion] = useState(0);
@@ -323,6 +326,7 @@ export function usePaneStreamSync({
   useEffect(() => {
     if (!pane.deviceSerial || (!iosEffectiveEnabled && isLiveIosSerial(pane.deviceSerial))) {
       prevStreamSerialRef.current = "";
+      activeStreamSpecRef.current = null;
       onStreamResetRef.current();
       setStreamKey("");
       setEvalRes(EMPTY_EVAL_RES);
@@ -336,6 +340,7 @@ export function usePaneStreamSync({
         return;
       }
       prevStreamSerialRef.current = pane.deviceSerial;
+      activeStreamSpecRef.current = null;
       onStreamResetRef.current();
       setStreamKey(pane.deviceSerial);
       setEvalRes(EMPTY_EVAL_RES);
@@ -348,6 +353,7 @@ export function usePaneStreamSync({
     if (!dev || dev.state !== "device") {
       if (prevStreamSerialRef.current !== pane.deviceSerial) {
         prevStreamSerialRef.current = pane.deviceSerial;
+        activeStreamSpecRef.current = null;
         onStreamResetRef.current();
         setStreamKey("");
         setEvalRes(EMPTY_EVAL_RES);
@@ -356,7 +362,27 @@ export function usePaneStreamSync({
       }
       return;
     }
+    // 设备状态在 offline -> device 间瞬态抖动但序列号与缓冲区配置未变时，静默保活视图不清空当前日志
+    if (
+      prevStreamSerialRef.current === pane.deviceSerial &&
+      activeStreamSpecRef.current?.serial === pane.deviceSerial &&
+      activeStreamSpecRef.current?.buffersKey === buffersKey &&
+      streamKeyRef.current
+    ) {
+      let cancelled = false;
+      startDeviceStream(pane.deviceSerial, settingsBuffers)
+        .then((key) => {
+          if (!cancelled && key !== streamKeyRef.current) {
+            setStreamKey(key);
+          }
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }
     prevStreamSerialRef.current = pane.deviceSerial;
+    activeStreamSpecRef.current = { serial: pane.deviceSerial, buffersKey };
     onStreamResetRef.current();
     // 切换在线设备或缓冲配置时先清空旧 streamKey，避免窗口期内清屏/暂停误操作上一路流
     setStreamKey("");
@@ -432,22 +458,40 @@ export function usePaneStreamSync({
     };
   }, [streamKey, pane.id, onUpdatePane]);
 
-  // 监听后端流读取器推送的 ADB 连接状态（如正在重连 / 异常报错）
+  // 监听后端流读取器推送的连接状态（对短暂 reconnecting 增加 400ms 防抖，硬错误立即显示）
   useEffect(() => {
     setStreamStatus(null);
     if (!streamKey || streamKey.startsWith("offline://")) return;
     let disposed = false;
+    let reconnectTimer: number | null = null;
+    const clearReconnectTimer = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
     const unlistenPromise = onStreamStatus((payload) => {
       if (disposed || payload.streamKey !== streamKey) return;
       const { state, message, attempt } = payload;
       if (state === "streaming" || state === "connecting") {
+        clearReconnectTimer();
         setStreamStatus(null);
+      } else if (state === "reconnecting") {
+        clearReconnectTimer();
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          if (!disposed) {
+            setStreamStatus({ state, message, attempt });
+          }
+        }, 400);
       } else {
+        clearReconnectTimer();
         setStreamStatus({ state, message, attempt });
       }
     });
     return () => {
       disposed = true;
+      clearReconnectTimer();
       unlistenPromise.then((fn) => fn()).catch(() => {});
     };
   }, [streamKey]);

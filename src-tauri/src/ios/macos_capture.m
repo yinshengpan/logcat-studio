@@ -32,19 +32,28 @@ static NSString *lcs_normalize_udid(NSString *raw) {
     if (!raw) {
         return @"";
     }
-    return [[raw stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString];
+    NSString *s = [raw stringByReplacingOccurrencesOfString:@"-" withString:@""];
+    s = [s stringByReplacingOccurrencesOfString:@":" withString:@""];
+    return [s lowercaseString];
 }
 
 static void lcs_enable_screen_capture_devices(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        CMIOObjectPropertyAddress prop = {
-            kCMIOHardwarePropertyAllowScreenCaptureDevices,
-            kCMIOObjectPropertyScopeGlobal,
-            kCMIOObjectPropertyElementMain
+        dispatch_block_t enableBlock = ^{
+            CMIOObjectPropertyAddress prop = {
+                kCMIOHardwarePropertyAllowScreenCaptureDevices,
+                kCMIOObjectPropertyScopeGlobal,
+                kCMIOObjectPropertyElementMain
+            };
+            UInt32 allow = 1;
+            CMIOObjectSetPropertyData(kCMIOObjectSystemObject, &prop, 0, NULL, sizeof(allow), &allow);
         };
-        UInt32 allow = 1;
-        CMIOObjectSetPropertyData(kCMIOObjectSystemObject, &prop, 0, NULL, sizeof(allow), &allow);
+        if ([NSThread isMainThread]) {
+            enableBlock();
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), enableBlock);
+        }
     });
 }
 
@@ -139,18 +148,47 @@ static AVCaptureDevice *lcs_find_ios_capture_device_once(NSString *norm_udid) {
             }
         }
     }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    for (AVMediaType mediaType in mediaTypes) {
+        for (AVCaptureDevice *dev in [AVCaptureDevice devicesWithMediaType:mediaType]) {
+            NSString *devId = lcs_normalize_udid(dev.uniqueID);
+            if ([devId isEqualToString:norm_udid] || [devId containsString:norm_udid]) {
+                return dev;
+            }
+        }
+    }
+#pragma clang diagnostic pop
     return nil;
 }
 
 static AVCaptureDevice *lcs_wait_for_ios_capture_device(NSString *norm_udid) {
-    for (int i = 0; i < 25; i++) {
-        AVCaptureDevice *dev = lcs_find_ios_capture_device_once(norm_udid);
-        if (dev) {
-            return dev;
-        }
-        usleep(100 * 1000);
+    AVCaptureDevice *immediate = lcs_find_ios_capture_device_once(norm_udid);
+    if (immediate) {
+        return immediate;
     }
-    return nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    id observer = [[NSNotificationCenter defaultCenter]
+        addObserverForName:AVCaptureDeviceWasConnectedNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification *note) {
+        (void)note;
+        dispatch_semaphore_signal(sem);
+    }];
+    AVCaptureDevice *found = nil;
+    for (int i = 0; i < 35; i++) {
+        found = lcs_find_ios_capture_device_once(norm_udid);
+        if (found) {
+            break;
+        }
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(100 * NSEC_PER_MSEC)));
+    }
+    if (!found) {
+        found = lcs_find_ios_capture_device_once(norm_udid);
+    }
+    [[NSNotificationCenter defaultCenter] removeObserver:observer];
+    return found;
 }
 
 static void lcs_compute_even_output_size(
@@ -1254,6 +1292,12 @@ void lcs_ios_capture_cleanup_all(int clear_callback) {
         } else {
             dispatch_sync(dispatch_get_main_queue(), closeWindowsBlock);
         }
+    }
+}
+
+void lcs_ios_capture_prewarm(void) {
+    @autoreleasepool {
+        lcs_enable_screen_capture_devices();
     }
 }
 

@@ -180,6 +180,22 @@ pub(super) async fn stop_stream_stores(stores: Vec<Arc<Mutex<StreamStore>>>) {
 const MAX_LOG_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// `commit_batch` 广播 `stream-updated` 的最小间隔（约 30 Hz），抑制高吞吐日志风暴的 IPC 压力。
 const STREAM_EMIT_MIN_INTERVAL: Duration = Duration::from_millis(33);
+/// Android 活跃日志流发生偶发瞬态中断后的静默快重连退避（ms），避免短抖动立即闪现中断横幅。
+const ANDROID_SILENT_RECONNECT_DELAYS_MS: &[u64] = &[200, 400, 600];
+/// 空闲 Android 设备在 `adb logcat` 稳定存活该时长且无 stderr 错误时确认流就绪（消除 `-T` 重连后横幅卡死）。
+const ANDROID_IDLE_ALIVE_CONFIRM: Duration = Duration::from_millis(800);
+
+/// 判定 Android 日志流错误是否为不可静默吞掉的硬错误（权限/多设备/启动失败）。
+pub(super) fn is_hard_android_stream_error(err_msg: Option<&str>) -> bool {
+    let Some(msg) = err_msg else {
+        return false;
+    };
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("unauthorized")
+        || lower.contains("no permissions")
+        || lower.contains("more than one device")
+        || lower.contains("failed to start adb")
+}
 
 /// 可取消安全的有界单行读取：超出 `max_bytes` 的字节直接丢弃不压入 `buf`，防止无换行巨行导致 OOM。
 async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
@@ -270,12 +286,14 @@ pub(super) fn spawn_logcat_reader(
         let mut last_seen_fps: HashSet<u64> = HashSet::new();
         let mut epoch_probed = false;
         let mut attempt: u32 = 0;
+        let mut had_active_stream = false;
+        let mut silent_retries_used: usize = 0;
         loop {
             if *cancel_rx.borrow() {
                 break;
             }
 
-            if attempt == 0 {
+            if attempt == 0 && !had_active_stream {
                 emit_stream_status(&app, &stream_key, "connecting", None, 0);
             }
 
@@ -350,6 +368,7 @@ pub(super) fn spawn_logcat_reader(
                     continue;
                 }
             };
+            let spawned_at = std::time::Instant::now();
 
             let Some(stdout) = child.stdout.take() else {
                 let _ = child.kill().await;
@@ -433,6 +452,18 @@ pub(super) fn spawn_logcat_reader(
                         }
                     }
                     _ = flush_tick.tick() => {
+                        if !announced
+                            && spawned_at.elapsed() >= ANDROID_IDLE_ALIVE_CONFIRM
+                            && child.try_wait().ok().flatten().is_none()
+                            && stderr_last.lock().map(|g| g.is_empty()).unwrap_or(false)
+                        {
+                            announced = true;
+                            first_connect = false;
+                            had_active_stream = true;
+                            attempt = 0;
+                            silent_retries_used = 0;
+                            emit_stream_status(&app, &stream_key, "streaming", None, 0);
+                        }
                         // 仅在回放突发期结束（空闲 >= 400ms 或持续去重超过 3s 防持续日志流饿死）后才允许大时钟回拨退出去重
                         if skipping_dups
                             && skipped_any_dup
@@ -531,7 +562,9 @@ pub(super) fn spawn_logcat_reader(
                                 if !announced {
                                     announced = true;
                                     first_connect = false;
+                                    had_active_stream = true;
                                     attempt = 0;
+                                    silent_retries_used = 0;
                                     emit_stream_status(&app, &stream_key, "streaming", None, 0);
                                 }
                                 if raw_buf.ends_with(b"\n") {
@@ -592,6 +625,16 @@ pub(super) fn spawn_logcat_reader(
                 .ok()
                 .map(|g| g.clone())
                 .filter(|s| !s.is_empty());
+            if had_active_stream
+                && !is_hard_android_stream_error(err_msg.as_deref())
+                && let Some(&delay_ms) = ANDROID_SILENT_RECONNECT_DELAYS_MS.get(silent_retries_used)
+            {
+                silent_retries_used = silent_retries_used.saturating_add(1);
+                if cancellable_sleep(&mut cancel_rx, Duration::from_millis(delay_ms)).await {
+                    break;
+                }
+                continue;
+            }
             // 若本次连接曾成功输出过日志（announced），重连计数重置为 1，从最短退避重新开始。
             attempt = if announced {
                 1
