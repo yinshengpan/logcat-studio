@@ -321,17 +321,12 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
           </div>
         );
       })}
-      {/* 顶栏剩余空白区单独挂载拖拽属性并撑满高度；非 macOS 下双击空白处新建标签页（macOS 保留原生双击缩放窗口语义） */}
-      <div
-        style={{ flex: 1, height: "100%", alignSelf: "stretch", minWidth: IS_MAC ? 0 : 16 }}
-        {...(!IS_MAC ? { onDoubleClick: () => createNewTab() } : {})}
-        {...(IS_MAC ? { "data-tauri-drag-region": "" } : {})}
-      />
     </div>
 
     <button
       type="button"
       className="icon-btn"
+      style={{ marginLeft: 2 }}
       title={newTabTooltip}
       aria-label={newTabTooltip}
       onClick={() => createNewTab()}
@@ -339,10 +334,13 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
       <Plus size={15} aria-hidden="true" />
     </button>
 
-    {/* macOS 下在滚动区外固定保留一段拖拽区，避免标签页溢出滚动后无处可拖 */}
-    {IS_MAC && (
-      <div className="tabbar-drag-region tabbar-drag-handle" data-tauri-drag-region="" />
-    )}
+    {/* 顶栏剩余空白区单独挂载拖拽属性并撑满高度；非 macOS 下双击空白处新建标签页（macOS 保留原生双击缩放窗口语义） */}
+    <div
+      className="tabbar-drag-region"
+      style={{ flex: 1, minWidth: IS_MAC ? 24 : 16 }}
+      {...(!IS_MAC ? { onDoubleClick: () => createNewTab() } : {})}
+      {...(IS_MAC ? { "data-tauri-drag-region": "" } : {})}
+    />
 
     {/* 右侧全局控制按钮组（时间轴联动、使用指南、语言、主题、设置） */}
     <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>

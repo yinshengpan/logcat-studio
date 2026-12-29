@@ -31,10 +31,6 @@
   width: 78px; /* 为 macOS 左上角红绿灯窗口控制按钮预留安全边距，并保持该区域可拖动窗口 */
 }
 
-.tabbar-drag-handle {
-  width: 24px; /* 标签页溢出横向滚动时，仍在可视区保留固定可拖动区域 */
-}
-
 .tabbar-right-pad {
   width: 10px;
 }
@@ -43,7 +39,7 @@
   display: flex;
   align-items: center;
   gap: 2px;
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   height: 100%;
   overflow-x: auto;
@@ -358,45 +354,6 @@ body.resizing-explorer-dock * {
     min-width: 88px;
     flex-basis: 120px;
   }
-}
-
-/* 窗格顶部栏底边 1px 细水平缓冲水位线（预留 5px 透明悬停区便于触发 Tooltip，不挤占布局空间） */
-.pane-buffer-bar {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 5px;
-  z-index: 2;
-  cursor: default;
-}
-
-.pane-buffer-bar-fill {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 1px;
-  background: var(--accent);
-  opacity: 0.24;
-  transform-origin: left center;
-  transition: transform 0.18s ease-out, background-color 0.18s ease, opacity 0.14s ease, height 0.14s ease;
-  will-change: transform;
-}
-
-.pane-buffer-bar.is-warn .pane-buffer-bar-fill {
-  background: var(--marker-warn);
-  opacity: 0.38;
-}
-
-.pane-buffer-bar.is-danger .pane-buffer-bar-fill {
-  background: var(--marker-error);
-  opacity: 0.46;
-}
-
-.pane-buffer-bar:hover .pane-buffer-bar-fill {
-  height: 2px;
-  opacity: 0.75;
 }
 
 @keyframes rec-pulse {

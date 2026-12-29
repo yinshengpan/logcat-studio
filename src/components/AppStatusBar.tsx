@@ -1,5 +1,5 @@
 /**
- * @file 主窗口细粒度运行态订阅组件（标签页标题、窗格缓冲水位线 & 底部状态栏运行态区段）
+ * @file 主窗口细粒度运行态订阅组件（标签页标题 & 底部状态栏运行态区段）
  * 通过 `paneRuntimeStore` 的 `useSyncExternalStore` 独立订阅当前聚焦窗格的高频统计、选区、录屏与流异常状态，
  * 使实时日志流每 ~110ms 的刷新仅重渲染对应局部节点，彻底消除 `App.tsx` / `LogcatPane.tsx` 整树重渲染。
  */
@@ -122,44 +122,5 @@ export const StatusBarStatsGroup: React.FC<{
         </>
       )}
     </>
-  );
-});
-
-/**
- * 窗格顶部栏底边的 1px 细水平缓冲水位线：
- * 仅订阅本窗格的 `bufferBytes` 避免高频刷新拖慢 `LogcatPane`；
- * 离线文件由后端按体积动态扩容（64–512 MB），跳过与全局 `maxBufferMb` 的百分比比较以免失真。
- */
-export const PaneBufferBar: React.FC<{
-  paneId: string;
-  maxBufferMb: number;
-  isOfflineFile: boolean;
-  t: I18nMessages;
-}> = React.memo(({ paneId, maxBufferMb, isOfflineFile, t }) => {
-  const stats = usePaneRuntimeStats(paneId);
-  if (isOfflineFile || !stats || stats.bufferBytes <= 0) return null;
-
-  const maxBytes = Math.max(1, maxBufferMb) * 1024 * 1024;
-  const rawRatio = stats.bufferBytes / maxBytes;
-  const ratio = Math.max(0, Math.min(1, rawRatio));
-  const percent = Math.min(100, Math.round(rawRatio * 100));
-  const levelClass = rawRatio >= 0.95 ? "is-danger" : rawRatio >= 0.8 ? "is-warn" : "";
-  const tip = `${t.bufferStats(formatBytes(stats.bufferBytes), maxBufferMb)} · ${percent}%`;
-
-  return (
-    <div
-      className={`pane-buffer-bar ${levelClass}`}
-      role="progressbar"
-      aria-label={tip}
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={percent}
-      title={tip}
-    >
-      <div
-        className="pane-buffer-bar-fill"
-        style={{ transform: `scaleX(${ratio})` }}
-      />
-    </div>
   );
 });

@@ -82,7 +82,6 @@ import {
   patchPaneSession,
 } from "../stores/paneSessionStore";
 import { matchesShortcut, resolveKeymap, withShortcutTooltip } from "../utils/keymap";
-import { PaneBufferBar } from "./AppStatusBar";
 import { BookmarksDrawer } from "./BookmarksDrawer";
 import { CrashSummaryDrawer } from "./CrashSummaryDrawer";
 import { LogDetailDrawer } from "./LogDetailDrawer";
@@ -1487,13 +1486,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             <X size={14} aria-hidden="true" />
           </button>
         )}
-
-        <PaneBufferBar
-          paneId={pane.id}
-          maxBufferMb={settings.maxBufferMb}
-          isOfflineFile={Boolean(selectedDevice?.isOfflineFile)}
-          t={t}
-        />
       </div>
 
       {/* 窗格主体：左侧垂直操作工具栏 + 右侧查找栏/状态横幅/日志视口/崩溃抽屉 */}
