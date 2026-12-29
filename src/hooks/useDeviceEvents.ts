@@ -56,7 +56,8 @@ export function useDeviceEvents({
   const [adbSourceResolved, setAdbSourceResolved] = useState<AdbSource | null>(null);
   const [scrcpyStatus, setScrcpyStatus] = useState<ScrcpyStatus | null>(null);
   const [iosBackendStatus, setIosBackendStatus] = useState<IosBackendStatus | null>(null);
-  const [iosSupported, setIosSupported] = useState(true);
+  // 三态设计：null 表示冷启动尚未完成平台权限探测，避免无管理员权限 Windows 首帧误发 setIosDdiDir 或闪现 iOS UI
+  const [iosSupported, setIosSupported] = useState<boolean | null>(null);
   const [activeScrcpySerials, setActiveScrcpySerials] = useState<string[]>([]);
   const scrcpyInflightRef = useRef(false);
   const lastScrcpyProbeAtRef = useRef(0);
@@ -69,8 +70,13 @@ export function useDeviceEvents({
   panesRef.current = panes;
   const iosEnabledRef = useRef(iosEnabled);
   iosEnabledRef.current = iosEnabled;
-  const iosSupportedRef = useRef(iosSupported);
+  const iosSupportedRef = useRef<boolean | null>(iosSupported);
   iosSupportedRef.current = iosSupported;
+  const filterDevicesForIosPolicy = useCallback((list: DeviceInfo[]) => {
+    return !iosEnabledRef.current || iosSupportedRef.current === false
+      ? list.filter((d) => !isLiveIosSerial(d.serial))
+      : list;
+  }, []);
   const mountedRef = useRef(true);
   const pushSeqRef = useRef(0);
   const refreshSeqRef = useRef(0);
@@ -81,9 +87,9 @@ export function useDeviceEvents({
     };
   }, []);
 
-  // 同步用户手动配置的本地 iOS DDI 搜索目录（仅本机生效；非管理员 Windows 等受限平台跳过）
+  // 同步用户手动配置的本地 iOS DDI 搜索目录（仅在确认宿主机支持 iOS 后执行，避免受限 Windows 冷启动弹错）
   useEffect(() => {
-    if (!iosSupported) return;
+    if (iosSupported !== true) return;
     void setIosDdiDir(iosDdiDir || null).catch((e) => {
       if (mountedRef.current) {
         showAppToast(formatBackendError(e, tRef.current), 4000);
@@ -107,7 +113,7 @@ export function useDeviceEvents({
           listConnectedDevices()
             .then((list) => {
               if (cancelled || pushSeqRef.current !== seq) return;
-              setDevices(list);
+              setDevices(filterDevicesForIosPolicy(list));
               setDevicesLoaded(true);
             })
             .catch(() => {});
@@ -122,7 +128,7 @@ export function useDeviceEvents({
     return () => {
       cancelled = true;
     };
-  }, [adbPath, showAppToast, tRef]);
+  }, [adbPath, filterDevicesForIosPolicy, showAppToast, tRef]);
 
   /** 重新探测本机 scrcpy（带单飞保护与 1.5s 节流，避免窗口频繁切回时重复拉起探测子进程） */
   const refreshScrcpy = useCallback(async (force = false) => {
@@ -156,11 +162,18 @@ export function useDeviceEvents({
     try {
       const res = await getIosBackendStatus();
       if (mountedRef.current) {
-        setIosSupported(res.supported !== false);
+        const supported = res.supported !== false;
+        iosSupportedRef.current = supported;
+        setIosSupported(supported);
         setIosBackendStatus(res);
       }
     } catch {
       if (mountedRef.current) {
+        setIosSupported((prev) => {
+          const next = prev ?? true;
+          iosSupportedRef.current = next;
+          return next;
+        });
         setIosBackendStatus({ available: false, detail: null });
       }
     } finally {
@@ -168,44 +181,51 @@ export function useDeviceEvents({
     }
   }, []);
 
-  // 同步 iOS 设备支持开关（停用时仍拉取一次零开销平台受限状态；启用时先置 null 避免闪现旧提示并立即探测）
+  // 同步 iOS 设备支持开关（停用时仍拉取一次零开销平台受限状态；启用时先完成平台探测再刷新设备列表，消除冷启动竞态）
   useEffect(() => {
     let cancelled = false;
     if (iosEnabled) {
       setIosBackendStatus(null);
     }
-    setIosEnabled(iosEnabled)
-      .then(() => {
+    void setIosEnabled(iosEnabled)
+      .then(async () => {
+        if (cancelled) return;
+        if (!iosEnabled) {
+          try {
+            const res = await getIosBackendStatus();
+            if (cancelled || !mountedRef.current) return;
+            const supported = res.supported !== false;
+            iosSupportedRef.current = supported;
+            setIosSupported(supported);
+            setIosBackendStatus(res);
+          } catch {
+            if (!cancelled && mountedRef.current) {
+              setIosSupported((prev) => {
+                const next = prev ?? true;
+                iosSupportedRef.current = next;
+                return next;
+              });
+            }
+          }
+        } else {
+          await refreshIosBackendStatus(true);
+        }
         if (cancelled) return;
         const seq = pushSeqRef.current;
-        if (!iosEnabled) {
-          void getIosBackendStatus()
-            .then((res) => {
-              if (cancelled || !mountedRef.current) return;
-              setIosSupported(res.supported !== false);
-              setIosBackendStatus(res);
-            })
-            .catch(() => {});
-        } else {
-          void refreshIosBackendStatus(true);
+        try {
+          const list = await listConnectedDevices();
+          if (cancelled || pushSeqRef.current !== seq) return;
+          setDevices(filterDevicesForIosPolicy(list));
+          setDevicesLoaded(true);
+        } catch {
+          // 忽略列表刷新瞬态异常，由 watcher 后续推送补齐
         }
-        listConnectedDevices()
-          .then((list) => {
-            if (cancelled || pushSeqRef.current !== seq) return;
-            const filtered =
-              !iosEnabledRef.current || !iosSupportedRef.current
-                ? list.filter((d) => !isLiveIosSerial(d.serial))
-                : list;
-            setDevices(filtered);
-            setDevicesLoaded(true);
-          })
-          .catch(() => {});
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [iosEnabled, refreshIosBackendStatus]);
+  }, [iosEnabled, refreshIosBackendStatus, filterDevicesForIosPolicy]);
 
   // 启动时自动探测一次 scrcpy，并订阅活跃投屏会话列表与晚退异常事件
   useEffect(() => {
@@ -226,9 +246,9 @@ export function useDeviceEvents({
     };
   }, [refreshScrcpy, showAppToast, tRef]);
 
-  // 尚未检测到 iOS 连接服务时，窗口聚焦或可见时自动复检（就绪、已停用或平台受限时立即解绑）
+  // 尚未检测到 iOS 连接服务时，窗口聚焦或可见时自动复检（就绪、已停用、探测中或平台受限时立即解绑）
   useEffect(() => {
-    if (!iosEnabled || !iosSupported || iosBackendStatus?.available) return;
+    if (!iosEnabled || iosSupported !== true || iosBackendStatus?.available) return;
     const onFocus = () => {
       void refreshIosBackendStatus(false);
     };
@@ -277,10 +297,7 @@ export function useDeviceEvents({
       try {
         const fn = await onDevicesChanged((list) => {
           if (cancelled) return;
-          const filtered =
-            !iosEnabledRef.current || !iosSupportedRef.current
-              ? list.filter((d) => !isLiveIosSerial(d.serial))
-              : list;
+          const filtered = filterDevicesForIosPolicy(list);
           if (filtered.length > 0) {
             receivedNonEmptyPush = true;
             if (retryTimer !== null) {
@@ -306,10 +323,7 @@ export function useDeviceEvents({
         try {
           const list = await listConnectedDevices();
           if (cancelled || pushSeqRef.current !== seq) return;
-          const filtered =
-            !iosEnabledRef.current || !iosSupportedRef.current
-              ? list.filter((d) => !isLiveIosSerial(d.serial))
-              : list;
+          const filtered = filterDevicesForIosPolicy(list);
           if (filtered.length === 0 && receivedNonEmptyPush) return;
           if (filtered.length > 0 || !receivedNonEmptyPush) {
             setDevices(filtered);
@@ -340,7 +354,7 @@ export function useDeviceEvents({
       }
       if (unlistenFn) unlistenFn();
     };
-  }, []);
+  }, [filterDevicesForIosPolicy]);
 
   // 仅在首次设备列表加载完成后，同步复位引用失效 offline://N 的窗格
   useEffect(() => {
@@ -376,9 +390,9 @@ export function useDeviceEvents({
     }
   }, [devices, devicesLoaded, setPanes]);
 
-  // 停用 iOS 支持或平台受限时，统一复位所有引用实时 ios:// 的窗格，防止僵尸状态残留
+  // 停用 iOS 支持或确认平台受限时，统一复位所有引用实时 ios:// 的窗格，防止僵尸状态残留（探测中 null 不误清）
   useEffect(() => {
-    if (iosEnabled && iosSupported) return;
+    if (iosEnabled && iosSupported !== false) return;
     const affectedIds = Object.values(panesRef.current)
       .filter((p) => isLiveIosSerial(p.deviceSerial))
       .map((p) => p.id);
@@ -418,7 +432,7 @@ export function useDeviceEvents({
   }, [iosEnabled, iosSupported, devices, setPanes]);
 
   const handleRefreshDevices = useCallback(async () => {
-    if (iosEnabled && iosSupported) {
+    if (iosEnabled && iosSupported === true) {
       void refreshIosBackendStatus(false);
     }
     const reqSeq = ++refreshSeqRef.current;
@@ -428,16 +442,17 @@ export function useDeviceEvents({
       if (!mountedRef.current || reqSeq !== refreshSeqRef.current || pushSeqRef.current !== seenPush) {
         return devicesRef.current;
       }
-      setDevices(list);
+      const filtered = filterDevicesForIosPolicy(list);
+      setDevices(filtered);
       setDevicesLoaded(true);
-      return list;
+      return filtered;
     } catch (e) {
       if (mountedRef.current) {
         showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
       }
       return devicesRef.current;
     }
-  }, [iosEnabled, iosSupported, refreshIosBackendStatus, showAppToast, tRef]);
+  }, [iosEnabled, iosSupported, refreshIosBackendStatus, filterDevicesForIosPolicy, showAppToast, tRef]);
 
   const handleSelectWifiDevice = useCallback(
     async (serial: string) => {
@@ -446,7 +461,7 @@ export function useDeviceEvents({
       try {
         const list = await listConnectedDevices();
         if (mountedRef.current && reqSeq === refreshSeqRef.current && pushSeqRef.current === seenPush) {
-          setDevices(list);
+          setDevices(filterDevicesForIosPolicy(list));
           setDevicesLoaded(true);
         }
       } catch {
@@ -476,7 +491,7 @@ export function useDeviceEvents({
       }
       onCloseWifiModal();
     },
-    [activePaneIdRef, updatePane, onCloseWifiModal]
+    [activePaneIdRef, updatePane, onCloseWifiModal, filterDevicesForIosPolicy]
   );
 
   const handleRemoveOfflineDevice = useCallback(

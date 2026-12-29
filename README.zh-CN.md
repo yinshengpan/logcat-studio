@@ -53,7 +53,7 @@
 - **IntelliJ IDEA New UI 与原生桌面体验**：跟随系统/深色/浅色主题、中英双语、各平台冷启动小屏启动卡、可选菜单栏/系统托盘模式，以及自动剥离本机路径与私钥的 JSON 配置导入导出。
 - **1:1 Android Studio 查询语法**：双层语义高亮、`Ctrl+Space` 智能补全、收藏全量保留与最近 20 条去重历史，内置 `package:mine` 及从 `build.gradle(.kts)` 自动探测 `applicationId`。
 - **零配置内置 ADB 与设备工具**：优先复用本机 SDK 并回退随包精简 `platform-tools`（共享 `:5037`），支持 Wi-Fi 配对/mDNS、右侧停靠式设备文件浏览器、独立 ADB 工具箱与 `scrcpy` 自动探测。
-- **iOS 实时日志、配对、CoreDevice 控制与沙盒浏览（纯 Rust `idevice` / `usbmuxd`）**：免提权、无需 Xcode 即可发现 USB/Wi-Fi iOS 设备，提供一键「请求信任配对」（补齐 Windows 首次信任断点），优先通过 `os_trace_relay` 采集结构化 `os_log`（异常自动回退 `syslog_relay`）、映射 Bundle ID，切入 iOS 默认启用「仅应用」（`-buffer:system`）过滤 `com.apple.*` 与裸名 Apple 框架噪音并支持 Darwin 崩溃识别；在右侧设备文件浏览器中免越狱开放 `/CrashReports`（`.ips`/`.crash`）、`/Apps/<bundle_id>`（Debuggable 开发包或开启文件共享的应用沙盒，支持二进制 `.plist` 自动转 XML 预览及 SQLite 只读打开）与 `/Media`。同时基于纯用户态 `CoreDeviceProxy` + `jktcp` RSD 隧道（零 WinTun / 免管理员权限）提供**设备截屏**（iOS 17+ `screencaptureservice` / DVT 回退；iOS ≤16 `screenshotr`）、**双向剪贴板同步**（iOS 17+ `pasteboardservice`）以及**应用强制停止与重启**（iOS 17+ `appservice`，重启时尽力挂载 `openstdiosocket` 实时捕获 `stdout`/`stderr` 明文输出）；仅在服务未就绪时按需检查开发者模式并自动挂载本机 DDI（解析 `BuildManifest.plist` 兼容新版 Xcode 编号镜像，也可在「设置 → 工具 → iOS DDI 目录」指定，或使用 `%LOCALAPPDATA%\LogcatStudio\ios-ddi` / `~/.logcat-studio/ios-ddi` / `LOGCAT_STUDIO_IOS_DDI_DIR`；首次个性化签名需直连 `http://gs.apple.com`，`idevice` TSS 不走系统 HTTP 代理）。
+- **iOS 实时日志、配对、CoreDevice 控制与沙盒浏览（纯 Rust `idevice` / `usbmuxd`）**：无需 Xcode 即可发现 USB/Wi-Fi iOS 设备（macOS / Linux 免提权；Windows 需管理员账户，无管理员权限的标准账户自动禁用 iOS），提供一键「请求信任配对」（补齐 Windows 首次信任断点），优先通过 `os_trace_relay` 采集结构化 `os_log`（异常自动回退 `syslog_relay`）、映射 Bundle ID，切入 iOS 默认启用「仅应用」（`-buffer:system`）过滤 `com.apple.*` 与裸名 Apple 框架噪音并支持 Darwin 崩溃识别；在右侧设备文件浏览器中免越狱开放 `/CrashReports`（`.ips`/`.crash`）、`/Apps/<bundle_id>`（Debuggable 开发包或开启文件共享的应用沙盒，支持二进制 `.plist` 自动转 XML 预览及 SQLite 只读打开）与 `/Media`。同时基于纯用户态 `CoreDeviceProxy` + `jktcp` RSD 隧道（零 WinTun）提供**设备截屏**（iOS 17+ `screencaptureservice` / DVT 回退；iOS ≤16 `screenshotr`）、**双向剪贴板同步**（iOS 17+ `pasteboardservice`）以及**应用强制停止与重启**（iOS 17+ `appservice`，重启时尽力挂载 `openstdiosocket` 实时捕获 `stdout`/`stderr` 明文输出）；仅在服务未就绪时按需检查开发者模式并自动挂载本机 DDI（解析 `BuildManifest.plist` 兼容新版 Xcode 编号镜像，也可在「设置 → 工具 → iOS DDI 目录」指定，或使用 `%LOCALAPPDATA%\LogcatStudio\ios-ddi` / `~/.logcat-studio/ios-ddi` / `LOGCAT_STUDIO_IOS_DDI_DIR`；首次个性化签名需直连 `http://gs.apple.com`，`idevice` TSS 不走系统 HTTP 代理）。
 - **多窗格分屏与时间轴分析**：支持横向/纵向递归分屏与防循环时间轴同步、`+Δt` 耗时差列、书签备注与 Markdown 时间线导出，以及智能 `{JSON}` 预览与 `ChunkedDebugTree` 自动拼装。
 - **崩溃 / ANR 去重与 R8 Retrace**：自动汇总并去重 Java Crash、Native Crash（tombstone / Scudo / ART Abort）与重复 ANR；流式索引最高支持 `2 GiB` `mapping.txt`，点击蓝色栈帧跳转外部编辑器。
 - **纯 Rust Mars Xlog 解密**：独立窗口原生实现 `secp256k1` ECDH（会话密钥缓存）+ 16 轮 TEA 与 `zlib` / `zstd` 解压，采用流式 `BufWriter` 原子输出、支持批量目录解密、损坏块与崩溃尾块挽救，私钥档案仅存本机。
@@ -150,7 +150,7 @@ Rust Backend (src-tauri/)
   ├─ apk_analyzer / dex_index    (ZIP/ZIP64 · ELF 16 KB 检查 · AXML 与 ARSC 浏览器 · DEX 64K)
   ├─ proxy                       (hyper + rustls MITM · WS/SSE 嗅探 · CA 安装 · HAR 1.2)
   └─ adb / explorer / bugreport  (6 级探测 · ClipBridge DEX · scrcpy 自动探测)
-            │  Tauri IPC (151 commands · 22 events)
+            │  Tauri IPC (157 commands · 22 events)
             ▼
 React 19 UI (src/)
   └─ Virtual Viewport · QueryBar · SplitView · Crash/Bookmarks · Standalone Tool Windows
@@ -176,11 +176,12 @@ pnpm check       # 全量自检：version:check + lint + test + build + fmt:chec
 │   └── i18n.ts / types.ts       # 完整中英文文案（含一致性校验）与共享类型模型
 ├── src-tauri/                   # Tauri v2 + Rust 后端引擎
 │   ├── src/
-│   │   ├── session/             # 会话状态、流式读取、pane/ 增量引擎、device_explorer/、存储与媒体命令
+│   │   ├── session/             # 会话状态、流式读取、driver.rs、pane/ 增量引擎、device_explorer/、存储与媒体命令
+│   │   ├── ios/                 # 纯 Rust iOS 发现、os_trace/syslog 流、AFC 沙盒浏览与 CoreDevice/RSD 隧道
 │   │   ├── apk_analyzer/        # 纯 Rust APK/AAB 包体分析器（AXML、ARSC、ELF 16 KB、Diff）
 │   │   ├── proxy/               # 纯 Rust HTTP/HTTPS MITM 代理、WS/SSE 嗅探、CA、规则与 HAR 1.2
 │   │   ├── storage/             # SQLite 只读快照、SharedPreferences XML 与 DataStore 编解码
-│   │   ├── adb.rs / parser.rs / query.rs / xlog.rs / retrace.rs / logcat_io.rs / apk_label.rs / dex_index.rs
+│   │   ├── adb.rs / parser.rs / query.rs / xlog.rs / xlog_vault.rs / retrace.rs / logcat_io.rs / apk_label.rs / dex_index.rs
 │   │   ├── project.rs / update.rs / models.rs / splash.rs / tray.rs / lib.rs
 │   ├── resources/               # 内嵌 clip-bridge.dex 与各平台官方精简 platform-tools
 │   └── tauri.*.conf.json        # 公共与分平台打包资源覆盖配置

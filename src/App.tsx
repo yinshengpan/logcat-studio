@@ -305,7 +305,7 @@ export function App() {
     showAppToast,
     tRef,
   });
-  const iosEffectiveEnabled = iosSupported && settings.iosEnabled;
+  const iosEffectiveEnabled = iosSupported === true && settings.iosEnabled;
 
   // 当配置了 R8/ProGuard mapping.txt 路径时通知后端加载映射表；清空时同步清除后端已加载映射
   useEffect(() => {
@@ -961,7 +961,7 @@ export function App() {
     panes,
     scrcpyStatus,
     iosBackendStatus,
-    iosEnabled: settings.iosEnabled,
+    iosEnabled: iosEffectiveEnabled,
     buffers: settings.buffers,
     language: settings.language,
     themeMode: settings.themeMode,
@@ -975,7 +975,7 @@ export function App() {
     panes,
     scrcpyStatus,
     iosBackendStatus,
-    iosEnabled: settings.iosEnabled,
+    iosEnabled: iosEffectiveEnabled,
     buffers: settings.buffers,
     language: settings.language,
     themeMode: settings.themeMode,
@@ -2199,7 +2199,7 @@ export function App() {
         adbPathResolved={adbPathResolved}
         adbSourceResolved={adbSourceResolved}
         iosBackendStatus={iosBackendStatus}
-        iosSupported={iosSupported}
+        iosSupported={iosSupported === true}
         jadxStatus={jadxStatus}
         configImportRevision={configImportRevision}
         settingsInitialSection={settingsInitialSection}

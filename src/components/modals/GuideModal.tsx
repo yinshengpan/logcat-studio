@@ -237,6 +237,8 @@ interface GuideModalProps {
   lang: "zh" | "en";
   /** 当前生效的快捷键映射表（缺省使用默认方案）。 */
   keymap?: Record<ShortcutActionId, string>;
+  /** 当前宿主机是否具备使用 iOS 功能的平台权限（非管理员 Windows 为 false）。 */
+  iosSupported?: boolean;
   /** 跳转打开「设置 → 快捷键」回调。 */
   onOpenKeymapSettings?: () => void;
   /** 跳转打开指定设置分区回调。 */
@@ -258,6 +260,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
   t,
   lang,
   keymap = DEFAULT_KEYMAP,
+  iosSupported = true,
   onOpenKeymapSettings,
   onOpenSettingsSection,
   onOpenAliases,
@@ -422,58 +425,63 @@ export const GuideModal: React.FC<GuideModalProps> = ({
           </>
         ),
       },
-      {
-        id: "ios",
-        title: isZh ? "iOS 真机连接与日志" : "iOS Devices & Logging",
-        icon: (
-          <MonitorSmartphone
-            size={13}
-            strokeWidth={1.6}
-            className="guide-card-icon"
-            aria-hidden="true"
-          />
-        ),
-        keywords: "ios iphone ipad usbmuxd amds apple devices ddi private stdout logger 信任 配对 脱敏",
-        body: (
-          <>
-            {isZh ? (
-              <ul className="guide-list">
-                <li>
-                  macOS 直接复用系统 <code className="guide-code">usbmuxd</code> 并自动探测 Xcode DDI；Windows 仅需安装 <strong>Apple Devices</strong> 或 <strong>iTunes</strong>（AMDS，免提权、免 WinTun），可在 <strong>设置 → 工具 → iOS DDI 目录</strong> 指定本地 DDI。
-                </li>
-                <li>
-                  实时日志与文件浏览支持 USB 和 Wi-Fi 同步；截屏、双向剪贴板及强停/重启应用需使用 <strong>USB 数据线</strong>（首次挂载 DDI 需直连 <code className="guide-code">gs.apple.com</code>）。
-                </li>
-                <li>
-                  出现 <code className="guide-code">&lt;private&gt;</code> 脱敏时：① 在 Swift <code className="guide-code">Logger</code> / <code className="guide-code">os_log</code> 标记 <code className="guide-code">privacy: .public</code> 或 <code className="guide-code">%&#123;public&#125;@</code>；② 使用右键「重启应用（捕获 stdout）」获取 <code className="guide-code">print()</code> 明文；③ 通过设备文件浏览器 <code className="guide-code">/Apps/&lt;Bundle ID&gt;</code> 直接查看沙盒日志文件。
-                </li>
-              </ul>
-            ) : (
-              <ul className="guide-list">
-                <li>
-                  macOS reuses native <code className="guide-code">usbmuxd</code> and auto-detects Xcode DDIs; Windows only needs <strong>Apple Devices</strong> or <strong>iTunes</strong> (AMDS, no admin or WinTun), with optional <strong>Settings → Tools → iOS DDI Directory</strong>.
-                </li>
-                <li>
-                  Live logs and File Explorer work over USB and Wi-Fi sync; screenshot, clipboard sync, and force-stop/restart require a <strong>USB cable</strong> (initial DDI personalization requires direct access to <code className="guide-code">gs.apple.com</code>).
-                </li>
-                <li>
-                  When seeing <code className="guide-code">&lt;private&gt;</code> redactions: (1) mark debug values with <code className="guide-code">privacy: .public</code> / <code className="guide-code">%&#123;public&#125;@</code>; (2) use context menu <strong>Restart App (Capture stdout)</strong> for plain <code className="guide-code">print()</code> output; (3) open sandbox log files under <code className="guide-code">/Apps/&lt;Bundle ID&gt;</code> in Device Explorer.
-                </li>
-              </ul>
-            )}
-            {onOpenSettingsSection && (
-              <button
-                type="button"
-                className="guide-card-action"
-                onClick={() => onOpenSettingsSection("tools")}
-              >
-                <span>{t.guideOpenSettingsBtn}</span>
-                <ArrowRight size={11} strokeWidth={1.8} aria-hidden="true" />
-              </button>
-            )}
-          </>
-        ),
-      },
+      ...(iosSupported
+        ? [
+            {
+              id: "ios",
+              title: isZh ? "iOS 真机连接与日志" : "iOS Devices & Logging",
+              icon: (
+                <MonitorSmartphone
+                  size={13}
+                  strokeWidth={1.6}
+                  className="guide-card-icon"
+                  aria-hidden="true"
+                />
+              ),
+              keywords:
+                "ios iphone ipad usbmuxd amds apple devices ddi private stdout logger 信任 配对 脱敏",
+              body: (
+                <>
+                  {isZh ? (
+                    <ul className="guide-list">
+                      <li>
+                        macOS 直接复用系统 <code className="guide-code">usbmuxd</code> 并自动探测 Xcode DDI；Windows 仅需安装 <strong>Apple Devices</strong> 或 <strong>iTunes</strong>（AMDS，需管理员账户，免 WinTun），可在 <strong>设置 → 工具 → iOS DDI 目录</strong> 指定本地 DDI。
+                      </li>
+                      <li>
+                        实时日志与文件浏览支持 USB 和 Wi-Fi 同步；截屏、双向剪贴板及强停/重启应用需使用 <strong>USB 数据线</strong>（首次挂载 DDI 需直连 <code className="guide-code">gs.apple.com</code>）。
+                      </li>
+                      <li>
+                        出现 <code className="guide-code">&lt;private&gt;</code> 脱敏时：① 在 Swift <code className="guide-code">Logger</code> / <code className="guide-code">os_log</code> 标记 <code className="guide-code">privacy: .public</code> 或 <code className="guide-code">%&#123;public&#125;@</code>；② 使用右键「重启应用（捕获 stdout）」获取 <code className="guide-code">print()</code> 明文；③ 通过设备文件浏览器 <code className="guide-code">/Apps/&lt;Bundle ID&gt;</code> 直接查看沙盒日志文件。
+                      </li>
+                    </ul>
+                  ) : (
+                    <ul className="guide-list">
+                      <li>
+                        macOS reuses native <code className="guide-code">usbmuxd</code> and auto-detects Xcode DDIs; Windows only needs <strong>Apple Devices</strong> or <strong>iTunes</strong> (AMDS, admin account required, no WinTun), with optional <strong>Settings → Tools → iOS DDI Directory</strong>.
+                      </li>
+                      <li>
+                        Live logs and File Explorer work over USB and Wi-Fi sync; screenshot, clipboard sync, and force-stop/restart require a <strong>USB cable</strong> (initial DDI personalization requires direct access to <code className="guide-code">gs.apple.com</code>).
+                      </li>
+                      <li>
+                        When seeing <code className="guide-code">&lt;private&gt;</code> redactions: (1) mark debug values with <code className="guide-code">privacy: .public</code> / <code className="guide-code">%&#123;public&#125;@</code>; (2) use context menu <strong>Restart App (Capture stdout)</strong> for plain <code className="guide-code">print()</code> output; (3) open sandbox log files under <code className="guide-code">/Apps/&lt;Bundle ID&gt;</code> in Device Explorer.
+                      </li>
+                    </ul>
+                  )}
+                  {onOpenSettingsSection && (
+                    <button
+                      type="button"
+                      className="guide-card-action"
+                      onClick={() => onOpenSettingsSection("tools")}
+                    >
+                      <span>{t.guideOpenSettingsBtn}</span>
+                      <ArrowRight size={11} strokeWidth={1.8} aria-hidden="true" />
+                    </button>
+                  )}
+                </>
+              ),
+            },
+          ]
+        : []),
       {
         id: "aliases",
         title: isZh ? "包名别名与互斥筛选" : "Package Aliases & Switching",
@@ -515,7 +523,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         ),
       },
     ],
-    [isZh, settingsShortcutLabel, onOpenSettingsSection, onOpenAliases, t]
+    [isZh, iosSupported, settingsShortcutLabel, onOpenSettingsSection, onOpenAliases, t]
   );
 
   // 2. 独立工具套件（单列横排卡片，统一图标语义与视觉节奏）

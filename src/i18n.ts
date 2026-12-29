@@ -406,7 +406,7 @@ export const I18N = {
     iosBackendUnavailable:
       "Optional — Apple device service not detected (only needed when connecting an iOS device; on Linux, start usbmuxd)",
     iosBackendUnavailableWin:
-      "Optional — Apple Mobile Device Service (AMDS) not detected. Only needed for iOS devices (install Apple Devices from Microsoft Store or iTunes; Logcat Studio requires no admin elevation).",
+      "Optional — Apple Mobile Device Service (AMDS) not detected. Only needed for iOS devices (install Apple Devices from Microsoft Store or iTunes; requires a Windows administrator account).",
     iosDdiDirLabel: "iOS DDI Directory",
     iosDdiDirPlaceholder: "Auto-detect (Xcode / ~/.logcat-studio/ios-ddi)",
     iosDdiDirHint:
@@ -2245,7 +2245,7 @@ export const I18N = {
     iosBackendUnavailable:
       "可选：未检测到 Apple 设备服务（仅连接 iOS 设备时需要；Linux 请启动 usbmuxd，不影响 Android）",
     iosBackendUnavailableWin:
-      "可选：未检测到 Apple Mobile Device Service (AMDS)，不影响 Android 使用。连接 iOS 时请在微软商店安装「Apple Devices」或 iTunes（本软件无需管理员权限）。",
+      "可选：未检测到 Apple Mobile Device Service (AMDS)，不影响 Android 使用。连接 iOS 时请在微软商店安装「Apple Devices」或 iTunes（Windows 需管理员账户）。",
     iosDdiDirLabel: "iOS DDI 目录",
     iosDdiDirPlaceholder: "自动探测（Xcode / ~/.logcat-studio/ios-ddi）",
     iosDdiDirHint:

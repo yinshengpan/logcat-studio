@@ -113,9 +113,11 @@ const DEFAULT_OFFLINE_CAPS: DeviceCapabilities = {
   buffers: false,
 };
 
-/** 判断设备记录是否属于 iOS 设备（兼容 `platform` 与 `ios://` 前缀）。 */
+/** 判断设备记录是否属于在线/实时 iOS 设备（显式排除离线文件，兼容 `platform` 与 `ios://` 前缀）。 */
 export function isIosDeviceInfo(device?: DeviceInfo | null): boolean {
-  return Boolean(device && (device.platform === "ios" || device.serial.startsWith("ios://")));
+  return Boolean(
+    device && !device.isOfflineFile && (device.platform === "ios" || device.serial.startsWith("ios://"))
+  );
 }
 
 /** 判断设备是否为在线可用的 Android（ADB）设备（排除离线文件与 iOS 设备）。 */

@@ -273,6 +273,7 @@ export const AppModals: React.FC<AppModalsProps> = ({
             t={t}
             lang={resolvedLang}
             keymap={resolvedKeymap}
+            iosSupported={iosSupported}
             onOpenKeymapSettings={onOpenKeymapFromGuide}
             onOpenSettingsSection={onOpenSettingsFromGuide}
             onOpenAliases={onOpenAliasesFromGuide}

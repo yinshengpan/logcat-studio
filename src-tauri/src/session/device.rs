@@ -368,10 +368,8 @@ pub async fn restart_device_stream(
     serial: String,
     buffers: Vec<String>,
 ) -> Result<String, String> {
-    if !is_valid_live_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
-    let is_ios = crate::ios::is_ios_serial(&serial);
+    let (drv, _id) = driver::PlatformDriver::resolve(&state, &serial)?;
+    let is_ios = matches!(drv, driver::PlatformDriver::Ios(_));
     let norm = if is_ios {
         Vec::new()
     } else {

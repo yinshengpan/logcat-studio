@@ -61,6 +61,43 @@ impl Drop for AbortOnDropGuard {
     }
 }
 
+/// 将后台刷新得到的 `IosAppIndex` 回填至缓冲区尚缺包名的条目，同步维护 `total_bytes` 与 `max_bytes` 淘汰不变量。
+fn backfill_store_package_names(guard: &mut StreamStore, idx: &IosAppIndex) -> bool {
+    for pkg in &idx.user_bundle_ids {
+        guard.known_packages.insert(pkg);
+    }
+    let mut backfilled = false;
+    for item in &mut guard.entries {
+        if item.package_name.is_empty() && !item.process_name.is_empty() {
+            let pkg = lookup_bundle_id(idx, &item.process_name, "");
+            if !pkg.is_empty() {
+                let before_bytes = item.approx_bytes();
+                let mutable = Arc::make_mut(item);
+                mutable.package_name = pkg;
+                let after_bytes = mutable.approx_bytes();
+                if after_bytes >= before_bytes {
+                    guard.total_bytes =
+                        guard.total_bytes.saturating_add(after_bytes - before_bytes);
+                } else {
+                    guard.total_bytes =
+                        guard.total_bytes.saturating_sub(before_bytes - after_bytes);
+                }
+                backfilled = true;
+            }
+        }
+    }
+    if backfilled {
+        while guard.total_bytes > guard.max_bytes && guard.entries.len() > 1 {
+            if let Some(popped) = guard.entries.pop_front() {
+                guard.total_bytes = guard.total_bytes.saturating_sub(popped.approx_bytes());
+            }
+        }
+        guard.backfill_version = guard.backfill_version.saturating_add(1);
+        guard.has_unemitted = true;
+    }
+    backfilled
+}
+
 /// 启动后台 iOS 实时日志采集任务。
 ///
 /// # 并发与取消
@@ -256,28 +293,9 @@ pub(crate) fn spawn_ios_log_reader(
                 if let Some(rx) = &mut app_refresh_rx {
                     match rx.try_recv() {
                         Ok(idx) => {
-                            let mut backfilled = false;
                             {
                                 let mut guard = store.lock().await;
-                                for pkg in &idx.user_bundle_ids {
-                                    guard.known_packages.insert(pkg);
-                                }
-                                for item in &mut guard.entries {
-                                    if item.package_name.is_empty() && !item.process_name.is_empty()
-                                    {
-                                        let pkg = lookup_bundle_id(&idx, &item.process_name, "");
-                                        if !pkg.is_empty() {
-                                            let mutable = Arc::make_mut(item);
-                                            mutable.package_name = pkg;
-                                            backfilled = true;
-                                        }
-                                    }
-                                }
-                                if backfilled {
-                                    guard.backfill_version =
-                                        guard.backfill_version.saturating_add(1);
-                                    guard.has_unemitted = true;
-                                }
+                                backfill_store_package_names(&mut guard, &idx);
                             }
                             app_index = idx;
                             app_refresh_rx = None;
@@ -390,4 +408,58 @@ pub(crate) fn spawn_ios_log_reader(
         }
         ios_cache.stop_stdio_for_device(&udid);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{EntryType, LogLevel};
+    use std::collections::HashMap;
+
+    fn make_entry(proc_name: &str, msg: &str) -> LogEntry {
+        LogEntry {
+            id: 0,
+            entry_type: EntryType::Log,
+            timestamp_sec: 1,
+            timestamp_nanos: 0,
+            pid: 100,
+            tid: 100,
+            uid: None,
+            level: LogLevel::Info,
+            tag: "App".to_string(),
+            package_name: String::new(),
+            process_name: proc_name.to_string(),
+            message: msg.to_string(),
+            is_crash: false,
+            is_stacktrace: false,
+            line_count: 1,
+            buffer: "app".to_string(),
+        }
+    }
+
+    #[test]
+    fn backfill_updates_total_bytes_and_enforces_max_bytes() {
+        let mut store = StreamStore::new("ios://test".to_string(), false, 1024);
+        store.push_entry(make_entry("MyApp", "first"));
+        store.push_entry(make_entry("MyApp", "second"));
+        let entry_bytes = store.entries[0].approx_bytes();
+        // 精确设置上限使回填 2 条长包名后必然超限并触发头部淘汰
+        store.max_bytes = entry_bytes * 2 + 10;
+        let long_pkg = "com.example.very.long.bundle.identifier.for.eviction";
+        let mut exec_to_bundle = HashMap::new();
+        exec_to_bundle.insert("MyApp".to_string(), long_pkg.to_string());
+        let idx = IosAppIndex {
+            path_to_bundle: HashMap::new(),
+            exec_to_bundle,
+            user_bundle_ids: vec![long_pkg.to_string()],
+        };
+
+        assert!(backfill_store_package_names(&mut store, &idx));
+        let actual_sum: usize = store.entries.iter().map(|e| e.approx_bytes()).sum();
+        assert_eq!(store.total_bytes, actual_sum);
+        assert!(store.total_bytes <= store.max_bytes);
+        assert_eq!(store.entries.len(), 1);
+        assert_eq!(store.entries[0].package_name, long_pkg);
+        assert_eq!(store.backfill_version, 1);
+    }
 }
