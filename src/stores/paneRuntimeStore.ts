@@ -219,6 +219,27 @@ export function usePaneRuntimeRecording(paneId: string | undefined): number | nu
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+/** 订阅一组窗格中是否存在任意正在录屏的窗格（仅返回布尔值，避免每秒重渲染标签栏） */
+export function useAnyPaneRecording(paneIds: readonly string[]): boolean {
+  const key = paneIds.join(",");
+  const subscribe = useCallback(
+    (listener: Listener) => {
+      if (!key) return () => {};
+      const ids = key.split(",");
+      const unsubs = ids.map((id) => subscribeKey(recordingListeners, id, listener));
+      return () => {
+        for (const unsub of unsubs) unsub();
+      };
+    },
+    [key]
+  );
+  const getSnapshot = useCallback(() => {
+    if (!key) return false;
+    return key.split(",").some((id) => recordingMap.get(id) != null);
+  }, [key]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
 /** 订阅指定窗格的流重连/错误状态 */
 export function usePaneRuntimeStreamIssue(
   paneId: string | undefined

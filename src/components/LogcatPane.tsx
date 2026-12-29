@@ -1264,6 +1264,20 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           autocompleteShortcut={resolvedKeymap.triggerAutocomplete}
         />
 
+        {isRecording && (
+          <button
+            type="button"
+            className="pane-recording-pill mono"
+            title={`${t.stopRecordScreen} (${formattedRecordTimer})`}
+            aria-label={`${t.stopRecordScreen} (${formattedRecordTimer})`}
+            disabled={isStoppingRecord}
+            onClick={() => void handleToggleRecord()}
+          >
+            <span className="recording-pulse-dot" aria-hidden="true" />
+            <span>{formattedRecordTimer}</span>
+          </button>
+        )}
+
         {onSplitHorizontal && (
           <button
             type="button"

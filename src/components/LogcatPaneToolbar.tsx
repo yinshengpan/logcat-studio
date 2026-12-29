@@ -763,7 +763,11 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           <button
             type="button"
             className={`icon-btn ${isRecording ? "active" : ""}`}
-            title={isRecording ? t.stopRecordScreen : needOnline(t.recordScreen)}
+            title={
+              isRecording
+                ? `${t.stopRecordScreen} (${formattedRecordTimer})`
+                : needOnline(t.recordScreen)
+            }
             aria-label={
               isRecording
                 ? `${t.stopRecordScreen} (${formattedRecordTimer})`

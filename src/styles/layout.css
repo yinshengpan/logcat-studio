@@ -305,7 +305,7 @@ body.resizing-explorer-dock * {
   transition: box-shadow 0.14s ease, background-color 0.14s ease;
 }
 
-/* 窗格顶部栏底边 2px 水平缓冲水位线（预留 5px 透明悬停区便于触发 Tooltip，不挤占布局空间） */
+/* 窗格顶部栏底边 1px 细水平缓冲水位线（预留 5px 透明悬停区便于触发 Tooltip，不挤占布局空间） */
 .pane-buffer-bar {
   position: absolute;
   left: 0;
@@ -321,26 +321,90 @@ body.resizing-explorer-dock * {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 2px;
+  height: 1px;
   background: var(--accent);
-  opacity: 0.32;
+  opacity: 0.24;
   transform-origin: left center;
-  transition: transform 0.18s ease-out, background-color 0.18s ease, opacity 0.14s ease;
+  transition: transform 0.18s ease-out, background-color 0.18s ease, opacity 0.14s ease, height 0.14s ease;
   will-change: transform;
 }
 
 .pane-buffer-bar.is-warn .pane-buffer-bar-fill {
   background: var(--marker-warn);
-  opacity: 0.44;
+  opacity: 0.38;
 }
 
 .pane-buffer-bar.is-danger .pane-buffer-bar-fill {
   background: var(--marker-error);
-  opacity: 0.42;
+  opacity: 0.46;
 }
 
 .pane-buffer-bar:hover .pane-buffer-bar-fill {
-  opacity: 0.78;
+  height: 2px;
+  opacity: 0.75;
+}
+
+@keyframes rec-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.32;
+  }
+}
+
+.pane-recording-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-error);
+  background: var(--error-surface);
+  color: var(--error-text);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.pane-recording-pill:hover:not(:disabled) {
+  background: var(--danger-bg);
+  border-color: var(--danger-bg);
+  color: #ffffff;
+}
+
+.pane-recording-pill:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.recording-pulse-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--marker-error);
+  animation: rec-pulse 1.2s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+.pane-recording-pill:hover:not(:disabled) .recording-pulse-dot {
+  background: #ffffff;
+}
+
+.tab-recording-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--marker-error);
+  margin-right: 5px;
+  flex-shrink: 0;
+  animation: rec-pulse 1.2s ease-in-out infinite;
 }
 
 .pane-header-action {

@@ -6,6 +6,7 @@
 import React from "react";
 import type { I18nMessages } from "../i18n";
 import {
+  useAnyPaneRecording,
   usePaneQueryName,
   usePaneRuntimeRecording,
   usePaneRuntimeSelection,
@@ -17,6 +18,16 @@ import { formatBytes } from "../utils/formatters";
 function formatDeltaTime(ms: number): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`;
 }
+
+/** 标签页录屏呼吸红点：仅订阅所属窗格集合是否正在录屏（布尔值，不随秒数跳动重渲染） */
+export const TabRecordingDot: React.FC<{
+  paneIds: readonly string[];
+  title: string;
+}> = React.memo(({ paneIds, title }) => {
+  const isRecording = useAnyPaneRecording(paneIds);
+  if (!isRecording) return null;
+  return <span className="tab-recording-dot" title={title} aria-label={title} />;
+});
 
 /** 标签页标题节点：仅订阅首窗格的 `queryName`，不受统计计数高频变化影响 */
 export const TabTitleLabel: React.FC<{
@@ -115,7 +126,7 @@ export const StatusBarStatsGroup: React.FC<{
 });
 
 /**
- * 窗格顶部栏底边的 2px 水平缓冲水位线：
+ * 窗格顶部栏底边的 1px 细水平缓冲水位线：
  * 仅订阅本窗格的 `bufferBytes` 避免高频刷新拖慢 `LogcatPane`；
  * 离线文件由后端按体积动态扩容（64–512 MB），跳过与全局 `maxBufferMb` 的百分比比较以免失真。
  */

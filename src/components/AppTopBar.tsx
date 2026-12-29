@@ -26,7 +26,7 @@ import type { AppSettings, LogcatTab, PaneState } from "../types";
 import { IS_MAC } from "../utils/hostPlatform";
 import { collectPaneIds } from "../utils/splitTree";
 import { GITHUB_REPO_URL } from "../utils/updateCheck";
-import { TabTitleLabel } from "./AppStatusBar";
+import { TabRecordingDot, TabTitleLabel } from "./AppStatusBar";
 import { GitHubIcon } from "./Icons";
 
 /** 右侧工具窗口启动器种类 */
@@ -121,7 +121,8 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
     <div className="tabs-scroll" role="tablist">
       {tabs.map((tab, tabIdx) => {
         const isActive = tab.id === activeTab?.id;
-        const firstPaneId = collectPaneIds(tab.root)[0];
+        const paneIds = collectPaneIds(tab.root);
+        const firstPaneId = paneIds[0];
         const fallbackLabel = getTabFallbackTitle(tab);
         return (
           <div
@@ -252,11 +253,14 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
                 }}
               />
             ) : (
-              <TabTitleLabel
-                paneId={firstPaneId}
-                customTitle={tab.customTitle}
-                fallbackTitle={fallbackLabel}
-              />
+              <>
+                <TabRecordingDot paneIds={paneIds} title={t.stopRecordScreen} />
+                <TabTitleLabel
+                  paneId={firstPaneId}
+                  customTitle={tab.customTitle}
+                  fallbackTitle={fallbackLabel}
+                />
+              </>
             )}
             {tabs.length > 1 && (
               <button
