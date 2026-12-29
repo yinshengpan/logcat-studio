@@ -12,7 +12,6 @@ import {
   Copy,
   Download,
   Loader2,
-  Maximize2,
   MonitorSmartphone,
   Pin,
   PinOff,
@@ -24,10 +23,9 @@ import {
   closeDeviceScreenMirror,
   copyBase64PngToClipboard,
   iosMirrorWindowReady,
+  onDevicesChanged,
   onIosMirrorFrame,
   onIosMirrorStatus,
-  openDeviceScreenMirror,
-  resizeCurrentWindowLogical,
   saveBase64Png,
   setCurrentWindowAlwaysOnTop,
   type IosMirrorFrameEvent,
@@ -36,6 +34,21 @@ import { useToolWindowEnv } from "../../hooks/useToolWindowEnv";
 import { copyText } from "../../utils/clipboard";
 import { formatBackendError } from "../../utils/errorMessages";
 import { GlobalTooltip } from "../GlobalTooltip";
+
+const NON_AUTO_RETRYABLE_MIRROR_ERRORS = [
+  "ERR_CODE:IOS_DISABLED",
+  "ERR_CODE:IOS_WINDOWS_ADMIN_REQUIRED",
+  "ERR_CODE:IOS_REQUIRES_IOS17",
+  "ERR_CODE:IOS_REQUIRES_USB",
+  "ERR_CODE:IOS_SERVICE_UNSUPPORTED",
+];
+
+const AUTO_RECONNECT_BACKOFF_MS = [1500, 2500, 4000, 6000, 8000];
+
+/** 判断投屏错误是否为永久性配置/版本受限错误（此类错误无需自动重试）。 */
+function isNonAutoRetryableMirrorError(raw: string): boolean {
+  return NON_AUTO_RETRYABLE_MIRROR_ERRORS.some((code) => raw.includes(code));
+}
 
 /** 将 Base64 字符串解码为二进制字节数组。 */
 function base64ToBytes(b64: string): Uint8Array {
@@ -48,16 +61,18 @@ function base64ToBytes(b64: string): Uint8Array {
 }
 
 /** 读取预览窗口 URL 查询参数。 */
-function parseMirrorParams(): { serial: string; label: string } {
+function parseMirrorParams(): { serial: string; label: string; os: string } {
   const params = new URLSearchParams(window.location.search);
   const serial = params.get("serial") ?? "";
   const label = params.get("label") ?? (serial || "iOS Device");
-  return { serial, label };
+  const os = params.get("os")?.trim() || "iOS";
+  return { serial, label, os };
 }
 
 /** Windows / Linux 独立 iOS 只读投屏预览窗口根组件。 */
 export default function IosMirrorApp() {
-  const [{ serial, label }] = useState(parseMirrorParams);
+  const [{ serial, label, os: initialOs }] = useState(parseMirrorParams);
+  const [osLabel, setOsLabel] = useState(initialOs);
   const closeSelf = useCallback(async () => {
     if (serial) {
       await closeDeviceScreenMirror(serial).catch(() => {});
@@ -66,19 +81,23 @@ export default function IosMirrorApp() {
   }, [serial]);
 
   const { t, toast, showToast } = useToolWindowEnv({
-    getWindowTitle: (msg) => `${label} — ${msg.iosMirrorBtnTitle}`,
+    getWindowTitle: () => label,
     onCloseWindow: closeSelf,
   });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const mountedRef = useRef(true);
+  const reconnectingRef = useRef(false);
+  const rawErrorRef = useRef("");
+  const autoRetryAttemptRef = useRef(0);
+  const autoRetryTimerRef = useRef<number | null>(null);
   const decoderRef = useRef<VideoDecoder | null>(null);
   const configKeyRef = useRef<string>("");
   const waitingKeyframeRef = useRef(true);
   const unsupportedRef = useRef(false);
   const lastFrameSeqRef = useRef(0);
   const lastKfReqAtRef = useRef(0);
-  const fpsCountRef = useRef(0);
-  const lastFpsAtRef = useRef(0);
+  const consecutiveDecodeErrorsRef = useRef(0);
   const tRef = useRef(t);
   tRef.current = t;
 
@@ -87,12 +106,23 @@ export default function IosMirrorApp() {
   streamStateRef.current = streamState;
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [hasFrame, setHasFrame] = useState(false);
-  const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
-  const [fps, setFps] = useState(0);
+  const hasFrameRef = useRef(hasFrame);
+  hasFrameRef.current = hasFrame;
   const [hevcUnsupported, setHevcUnsupported] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [clipboardSyncing, setClipboardSyncing] = useState<"pull" | "push" | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (autoRetryTimerRef.current !== null) {
+        window.clearTimeout(autoRetryTimerRef.current);
+        autoRetryTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const requestKeyframeThrottled = useCallback(() => {
     if (!serial) return;
@@ -182,26 +212,17 @@ export default function IosMirrorApp() {
             if (fw > 0 && fh > 0 && (canvas.width !== fw || canvas.height !== fh)) {
               canvas.width = fw;
               canvas.height = fh;
-              setDimensions({ width: fw, height: fh });
             }
             const ctx = canvas.getContext("2d");
             if (ctx) {
               ctx.drawImage(videoFrame, 0, 0, canvas.width, canvas.height);
             }
             setHasFrame(true);
+            consecutiveDecodeErrorsRef.current = 0;
             // 若解码器此前报错但后续关键帧已成功恢复出图，清除残留错误横幅
             if (streamStateRef.current !== "streaming") {
               setStreamState("streaming");
               setErrorMsg("");
-            }
-            fpsCountRef.current += 1;
-            const now = performance.now();
-            if (lastFpsAtRef.current === 0) {
-              lastFpsAtRef.current = now;
-            } else if (now - lastFpsAtRef.current >= 1000) {
-              setFps(Math.round((fpsCountRef.current * 1000) / (now - lastFpsAtRef.current)));
-              fpsCountRef.current = 0;
-              lastFpsAtRef.current = now;
             }
           } finally {
             // 务必及时释放 GPU VideoFrame，防止显存池耗尽导致画面冻结
@@ -209,9 +230,15 @@ export default function IosMirrorApp() {
           }
         },
         error: (err) => {
+          disposeDecoder();
+          consecutiveDecodeErrorsRef.current += 1;
+          // 首帧或切换期间的偶发解码错误先静默请求关键帧自愈，避免闪现「投屏流已断开」
+          if (consecutiveDecodeErrorsRef.current < 3) {
+            requestKeyframeThrottled();
+            return;
+          }
           setStreamState("error");
           setErrorMsg(err.message || tRef.current.iosMirrorHevcUnsupportedDesc);
-          disposeDecoder();
         },
       });
       dec.configure(chosen);
@@ -220,7 +247,7 @@ export default function IosMirrorApp() {
       waitingKeyframeRef.current = true;
       return dec;
     },
-    [disposeDecoder]
+    [disposeDecoder, requestKeyframeThrottled]
   );
 
   useEffect(() => {
@@ -243,6 +270,20 @@ export default function IosMirrorApp() {
         while (!cancelled && !unsupportedRef.current && pendingQueue.length > 0) {
           const ev = pendingQueue.shift()!;
           try {
+            // 跳过比已解码帧更旧的缓存回放关键帧，防止乱序喂入解码器触发 EncodingError
+            if (
+              hasFrameRef.current &&
+              ev.frameSeq > 0 &&
+              lastFrameSeqRef.current > 0 &&
+              ev.frameSeq <= lastFrameSeqRef.current
+            ) {
+              continue;
+            }
+            // 解码器尚未就绪时遇到增量帧，先请求关键帧再配置，避免无意义的瞬态报错
+            if (!decoderRef.current && !ev.isKeyframe) {
+              requestKeyframeThrottled();
+              continue;
+            }
             const dec = await ensureDecoderConfigured(ev);
             if (!dec || dec.state !== "configured") {
               if (!unsupportedRef.current) {
@@ -289,10 +330,17 @@ export default function IosMirrorApp() {
     const setup = async () => {
       const statusUnlisten = await onIosMirrorStatus((ev) => {
         if (cancelled || ev.serial !== serial) return;
+        // 重连过程中忽略无明确错误码的瞬态 disconnected 广播，防止 UI 闪烁
+        if (reconnectingRef.current && ev.state === "disconnected" && !ev.message) {
+          return;
+        }
         setStreamState(ev.state);
         if (ev.message) {
+          rawErrorRef.current = ev.message;
           setErrorMsg(formatBackendError(ev.message, tRef.current));
         } else if (ev.state === "streaming") {
+          rawErrorRef.current = "";
+          autoRetryAttemptRef.current = 0;
           setErrorMsg("");
         }
       });
@@ -354,28 +402,98 @@ export default function IosMirrorApp() {
     }
   };
 
-  const handleFitAspect = async () => {
-    if (!dimensions || dimensions.width <= 0 || dimensions.height <= 0) return;
-    const topbarH = 34;
-    const maxW = Math.max(300, (window.screen?.availWidth || 1440) - 60);
-    const maxH = Math.max(360, (window.screen?.availHeight || 900) - 100 - topbarH);
-    const ratio = dimensions.width / dimensions.height;
-    let targetH = Math.min(maxH, Math.max(420, window.innerHeight - topbarH));
-    let targetW = targetH * ratio;
-    if (targetW > maxW) {
-      targetW = maxW;
-      targetH = targetW / ratio;
+  const attemptReconnect = useCallback(
+    async (manual: boolean) => {
+      if (!serial || reconnectingRef.current || unsupportedRef.current) return;
+      if (autoRetryTimerRef.current !== null) {
+        window.clearTimeout(autoRetryTimerRef.current);
+        autoRetryTimerRef.current = null;
+      }
+      reconnectingRef.current = true;
+      consecutiveDecodeErrorsRef.current = 0;
+      setReconnecting(true);
+      if (manual) {
+        autoRetryAttemptRef.current = 0;
+        rawErrorRef.current = "";
+        setErrorMsg("");
+        if (!hasFrameRef.current) {
+          setStreamState("connecting");
+        }
+      }
+      disposeDecoder();
+      try {
+        await iosMirrorWindowReady(serial, false, true);
+        if (!mountedRef.current) return;
+        autoRetryAttemptRef.current = 0;
+        rawErrorRef.current = "";
+      } catch (e) {
+        if (!mountedRef.current) return;
+        const raw = String(e);
+        rawErrorRef.current = raw;
+        autoRetryAttemptRef.current += 1;
+        setStreamState("error");
+        setErrorMsg(formatBackendError(e, tRef.current));
+      } finally {
+        reconnectingRef.current = false;
+        if (mountedRef.current) {
+          setReconnecting(false);
+        }
+      }
+    },
+    [serial, disposeDecoder]
+  );
+
+  // 断线或错误态下按退避节奏静默自动重连（永久性受限错误不重试）
+  useEffect(() => {
+    if (
+      !serial ||
+      hevcUnsupported ||
+      reconnecting ||
+      (streamState !== "disconnected" && streamState !== "error") ||
+      isNonAutoRetryableMirrorError(rawErrorRef.current)
+    ) {
+      return;
     }
-    if (targetW < 300) {
-      targetW = 300;
-      targetH = Math.min(maxH, targetW / ratio);
-    }
-    try {
-      await resizeCurrentWindowLogical(targetW, targetH + topbarH);
-    } catch (e) {
-      showToast(formatBackendError(e, t));
-    }
-  };
+    const delay =
+      AUTO_RECONNECT_BACKOFF_MS[
+        Math.min(autoRetryAttemptRef.current, AUTO_RECONNECT_BACKOFF_MS.length - 1)
+      ];
+    autoRetryTimerRef.current = window.setTimeout(() => {
+      autoRetryTimerRef.current = null;
+      void attemptReconnect(false);
+    }, delay);
+    return () => {
+      if (autoRetryTimerRef.current !== null) {
+        window.clearTimeout(autoRetryTimerRef.current);
+        autoRetryTimerRef.current = null;
+      }
+    };
+  }, [serial, streamState, hevcUnsupported, reconnecting, attemptReconnect]);
+
+  // 监听设备列表变更：同步最新系统版本信息，并在目标设备恢复在线态时立即触发一次重连
+  useEffect(() => {
+    if (!serial) return;
+    let disposed = false;
+    const unlistenPromise = onDevicesChanged((list) => {
+      if (disposed) return;
+      const matched = list.find((d) => d.serial === serial);
+      if (matched?.androidVersion) {
+        const family = matched.product?.startsWith("iPad") ? "iPadOS" : "iOS";
+        setOsLabel(`${family} ${matched.androidVersion}`);
+      }
+      if (unsupportedRef.current || reconnectingRef.current) return;
+      if (streamStateRef.current !== "disconnected" && streamStateRef.current !== "error") return;
+      if (isNonAutoRetryableMirrorError(rawErrorRef.current)) return;
+      if (matched?.state === "device") {
+        autoRetryAttemptRef.current = 0;
+        void attemptReconnect(false);
+      }
+    });
+    return () => {
+      disposed = true;
+      unlistenPromise.then((fn) => fn()).catch(() => {});
+    };
+  }, [serial, attemptReconnect]);
 
   const handleCopyFrame = async () => {
     const canvas = canvasRef.current;
@@ -445,21 +563,8 @@ export default function IosMirrorApp() {
     }
   };
 
-  const handleReconnect = async () => {
-    if (!serial || reconnecting) return;
-    setReconnecting(true);
-    setStreamState("connecting");
-    setErrorMsg("");
-    disposeDecoder();
-    try {
-      await openDeviceScreenMirror(serial, label);
-      await iosMirrorWindowReady(serial, true);
-    } catch (e) {
-      setStreamState("error");
-      setErrorMsg(formatBackendError(e, t));
-    } finally {
-      setReconnecting(false);
-    }
+  const handleReconnect = () => {
+    void attemptReconnect(true);
   };
 
   return (
@@ -468,18 +573,11 @@ export default function IosMirrorApp() {
       <header className="ios-mirror-topbar" data-tauri-drag-region>
         <div className="ios-mirror-title-group" data-tauri-drag-region>
           <MonitorSmartphone size={13} strokeWidth={1.6} aria-hidden="true" />
-          <span className="ios-mirror-title" title={label}>
-            {label}
+          <span className="ios-mirror-title" title={osLabel}>
+            {osLabel}
           </span>
-          <span className="ios-mirror-badge">{t.iosMirrorReadOnlyBadge}</span>
         </div>
         <div className="ios-mirror-meta">
-          {dimensions && (
-            <span className="mono">
-              {dimensions.width}×{dimensions.height}
-            </span>
-          )}
-          {hasFrame && fps > 0 && <span className="mono">{fps} fps</span>}
           <button
             type="button"
             className={`icon-btn ${alwaysOnTop ? "active" : ""}`}
@@ -494,17 +592,6 @@ export default function IosMirrorApp() {
             ) : (
               <Pin size={13} strokeWidth={1.6} aria-hidden="true" />
             )}
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            style={{ width: 22, height: 22 }}
-            title={t.iosMirrorFitAspectTip}
-            aria-label={t.iosMirrorFitAspectTip}
-            disabled={!dimensions}
-            onClick={() => void handleFitAspect()}
-          >
-            <Maximize2 size={12} strokeWidth={1.6} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -633,7 +720,11 @@ export default function IosMirrorApp() {
         ) : null}
       </main>
 
-      {toast && <div className="tw-toast">{toast}</div>}
+      {toast && (
+        <div className="tw-toast ios-mirror-toast" role="status">
+          {toast}
+        </div>
+      )}
     </div>
   );
 }

@@ -239,12 +239,13 @@ fn emit_mirror_status(
 }
 
 /// 按真实视频宽高比自动调整预览窗口大小（竖屏宽 360、横屏宽 680，含顶部 32px 状态栏补偿）。
-fn resize_mirror_window_for_aspect(app: &AppHandle, label: &str, vid_w: u32, vid_h: u32) {
+/// 返回 `true` 表示窗口已存在并已发起尺寸调整。
+fn resize_mirror_window_for_aspect(app: &AppHandle, label: &str, vid_w: u32, vid_h: u32) -> bool {
     if vid_w == 0 || vid_h == 0 {
-        return;
+        return false;
     }
     let Some(win) = app.get_webview_window(label) else {
-        return;
+        return false;
     };
     let (work_w, work_h) = win
         .current_monitor()
@@ -266,8 +267,8 @@ fn resize_mirror_window_for_aspect(app: &AppHandle, label: &str, vid_w: u32, vid
         })
         .unwrap_or((1440.0, 900.0));
 
-    let max_w = work_w * 0.82;
-    let max_h = (work_h * 0.82 - MIRROR_TOPBAR_HEIGHT).max(200.0);
+    let max_w = (work_w * 0.82).max(MIRROR_WIN_MIN_SIZE.0);
+    let max_h = (work_h * 0.82 - MIRROR_TOPBAR_HEIGHT).max(MIRROR_WIN_MIN_SIZE.1);
     let ratio = vid_h as f64 / vid_w as f64;
     let base_w = if vid_w > vid_h {
         MIRROR_LANDSCAPE_WIDTH
@@ -280,13 +281,21 @@ fn resize_mirror_window_for_aspect(app: &AppHandle, label: &str, vid_w: u32, vid
         target_h = max_h;
         target_w = target_h / ratio;
     }
-    let final_w = target_w.round().max(MIRROR_WIN_MIN_SIZE.0);
-    let final_h = (target_h + MIRROR_TOPBAR_HEIGHT)
-        .round()
-        .max(MIRROR_WIN_MIN_SIZE.1);
+    if target_w < MIRROR_WIN_MIN_SIZE.0 {
+        target_w = MIRROR_WIN_MIN_SIZE.0;
+        target_h = (target_w * ratio).min(max_h);
+    }
+    let min_stage_h = (MIRROR_WIN_MIN_SIZE.1 - MIRROR_TOPBAR_HEIGHT).max(1.0);
+    if target_h < min_stage_h {
+        target_h = min_stage_h;
+        target_w = (target_h / ratio).min(max_w);
+    }
+    let final_w = target_w.round();
+    let final_h = (target_h + MIRROR_TOPBAR_HEIGHT).round();
     let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
         final_w, final_h,
     )));
+    true
 }
 
 /// 返回指定设备当前是否存在活跃的 CoreDevice `displayservice` 共享枢纽。
@@ -740,9 +749,17 @@ async fn run_display_hub_task(
     let emit_task = tauri::async_runtime::spawn(async move {
         let mut last_resized_dims: Option<(u32, u32)> = None;
         while let Some(ev) = mirror_rx.recv().await {
-            if ev.width > 0 && ev.height > 0 && last_resized_dims != Some((ev.width, ev.height)) {
+            if ev.width > 0
+                && ev.height > 0
+                && last_resized_dims != Some((ev.width, ev.height))
+                && resize_mirror_window_for_aspect(
+                    &app_emit,
+                    &target_label_emit,
+                    ev.width,
+                    ev.height,
+                )
+            {
                 last_resized_dims = Some((ev.width, ev.height));
-                resize_mirror_window_for_aspect(&app_emit, &target_label_emit, ev.width, ev.height);
             }
             let _ = app_emit.emit_to(&target_label_emit, "ios-mirror-frame", ev);
         }
@@ -1065,15 +1082,22 @@ async fn run_display_hub_task(
         };
         let _ = tokio::fs::remove_file(stale_path.unwrap_or(rec.temp_path)).await;
     }
-    if let Some(err) = err_msg {
-        emit_mirror_status(&app, &udid, &hub.serial, "error", Some(err));
-    } else {
-        emit_mirror_status(&app, &udid, &hub.serial, "disconnected", None);
-    }
-    {
+    let was_active_hub = {
         let mut hubs = DISPLAY_HUBS.lock().await;
         if hubs.get(&udid).is_some_and(|h| Arc::ptr_eq(h, &hub)) {
             hubs.remove(&udid);
+            true
+        } else {
+            false
+        }
+    };
+    let intentional_stop = *stop_rx.borrow();
+    // 仅当前活跃且非主动停止的枢纽才广播断流状态，避免旧枢纽收尾覆盖新窗口
+    if was_active_hub && !intentional_stop {
+        if let Some(err) = err_msg {
+            emit_mirror_status(&app, &udid, &hub.serial, "error", Some(err));
+        } else {
+            emit_mirror_status(&app, &udid, &hub.serial, "disconnected", None);
         }
     }
     hub.done_notify.notify_waiters();
@@ -1110,10 +1134,17 @@ async fn finish_hub_with_error(
     if let Some(tx) = ready_tx {
         let _ = tx.send(Some(Err(err.clone())));
     }
-    emit_mirror_status(app, udid, &hub.serial, "error", Some(err));
-    let mut hubs = DISPLAY_HUBS.lock().await;
-    if hubs.get(udid).is_some_and(|h| Arc::ptr_eq(h, hub)) {
-        hubs.remove(udid);
+    let was_active_hub = {
+        let mut hubs = DISPLAY_HUBS.lock().await;
+        if hubs.get(udid).is_some_and(|h| Arc::ptr_eq(h, hub)) {
+            hubs.remove(udid);
+            true
+        } else {
+            false
+        }
+    };
+    if was_active_hub {
+        emit_mirror_status(app, udid, &hub.serial, "error", Some(err));
     }
     hub.done_notify.notify_waiters();
 }
@@ -1539,16 +1570,43 @@ pub(crate) async fn open_display_screen_mirror(
     }
 
     let serial = format!("{IOS_SERIAL_PREFIX}{udid}");
+    let cached_meta = cache.get_cached_meta_any_age(udid);
     let clean_title: String = device_label
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().filter(|c| !c.is_control()).take(80).collect())
+        .or_else(|| {
+            cached_meta
+                .as_ref()
+                .map(|m| crate::ios::cache::resolve_display_model(m, udid))
+        })
         .unwrap_or_else(|| format!("iOS ({udid})"));
-    let win_title = format!("{clean_title} — iOS Screen Preview");
+    let os_family = if cached_meta
+        .as_ref()
+        .is_some_and(|m| m.product_type.starts_with("iPad"))
+    {
+        "iPadOS"
+    } else {
+        "iOS"
+    };
+    let os_text = cached_meta
+        .as_ref()
+        .map(|m| {
+            m.os_version
+                .trim()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(32)
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| os_family.to_string(), |ver| format!("{os_family} {ver}"));
+    let win_title = clean_title.clone();
     let query_url = format!(
-        "index.html?window=ios-mirror&serial={}&label={}",
+        "index.html?window=ios-mirror&serial={}&label={}&os={}",
         urlencoding_encode(&serial),
-        urlencoding_encode(&clean_title)
+        urlencoding_encode(&clean_title),
+        urlencoding_encode(&os_text)
     );
 
     let saved_theme = app
@@ -1601,6 +1659,17 @@ pub(crate) async fn open_display_screen_mirror(
         MIRROR_WIN_INIT_SIZE,
         MIRROR_WIN_MIN_SIZE,
     );
+    // 若枢纽已缓存关键帧尺寸，建窗后立即按真实视频比例等比缩放，覆盖 fit_window_to_work_area 可能的单边裁剪
+    let cached_dims = {
+        let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.last_keyframe
+            .as_ref()
+            .filter(|k| k.event.width > 0 && k.event.height > 0)
+            .map(|k| (k.event.width, k.event.height))
+    };
+    if let Some((w, h)) = cached_dims {
+        resize_mirror_window_for_aspect(app, &label, w, h);
+    }
 
     {
         ACTIVE_DISPLAY_MIRRORS
@@ -1659,14 +1728,77 @@ pub(crate) async fn open_display_screen_mirror(
 }
 
 /// 预览窗口完成事件监听挂载后通知后端：立即回放最近关键帧并触发一次 RTCP PLI/FIR；
-/// 当 `request_keyframe_only` 为 `true` 时仅触发关键帧请求，不重复回放旧缓存帧。
+/// - `request_keyframe_only` 为 `true` 时仅触发关键帧请求，不重复回放旧缓存帧；
+/// - `reconnect` 为 `true` 时在窗口仍存活的前提下静默重建断线的屏幕流枢纽（不抢夺焦点、不触发 macOS 采集）。
 pub(crate) async fn notify_mirror_window_ready(
     app: &AppHandle,
+    cache: &Arc<IosDeviceCache>,
     udid: &str,
     request_keyframe_only: bool,
+    reconnect: bool,
 ) -> Result<(), String> {
-    let Some(hub) = DISPLAY_HUBS.lock().await.get(udid).cloned() else {
-        return Ok(());
+    let hub = if reconnect {
+        let win_lock = get_mirror_window_lock(udid);
+        let _win_guard = win_lock.lock().await;
+        let has_live_session = {
+            app.get_webview_window(&mirror_window_label(udid)).is_some()
+                && ACTIVE_MIRROR_GENS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains_key(udid)
+        };
+        if !has_live_session {
+            return Ok(());
+        }
+        let existing_alive = DISPLAY_HUBS
+            .lock()
+            .await
+            .get(udid)
+            .cloned()
+            .filter(|h| !h.state.lock().unwrap_or_else(|e| e.into_inner()).closed);
+        let hub = if let Some(h) = existing_alive {
+            h
+        } else {
+            cache.mark_capture_transition(udid);
+            let new_hub = ensure_display_hub(app, cache, udid).await?;
+            // 建连期间若用户已触发关窗并释放会话代数，立即回收新建枢纽避免短暂占用隧道
+            let still_live = app.get_webview_window(&mirror_window_label(udid)).is_some()
+                && ACTIVE_MIRROR_GENS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains_key(udid);
+            if !still_live {
+                stop_hub_if_idle(udid).await;
+                return Ok(());
+            }
+            new_hub
+        };
+        let closed = {
+            let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.closed {
+                true
+            } else {
+                st.mirror_active = true;
+                false
+            }
+        };
+        if closed {
+            return Err("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|display stream closed".to_string());
+        }
+        let serial = format!("{IOS_SERIAL_PREFIX}{udid}");
+        let inserted = ACTIVE_DISPLAY_MIRRORS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(serial);
+        if inserted {
+            emit_mirror_sessions(app);
+        }
+        hub
+    } else {
+        let Some(hub) = DISPLAY_HUBS.lock().await.get(udid).cloned() else {
+            return Ok(());
+        };
+        hub
     };
     if request_keyframe_only {
         hub.keyframe_notify.notify_one();

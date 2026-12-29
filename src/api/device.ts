@@ -375,12 +375,13 @@ export interface IosMirrorStatusEvent {
   message?: string;
 }
 
-/** 通知后端指定设备的 WebCodecs 投屏预览窗口已挂载就绪，触发关键帧回放或单独请求关键帧 */
+/** 通知后端指定设备的 WebCodecs 投屏预览窗口已挂载就绪，触发关键帧回放、单独请求关键帧或静默重连 */
 export function iosMirrorWindowReady(
   serial: string,
-  requestKeyframeOnly?: boolean
+  requestKeyframeOnly?: boolean,
+  reconnect?: boolean
 ): Promise<void> {
-  return invoke<void>("ios_mirror_window_ready", { serial, requestKeyframeOnly });
+  return invoke<void>("ios_mirror_window_ready", { serial, requestKeyframeOnly, reconnect });
 }
 
 /** 监听原生只读投屏预览窗口会话列表变更事件 */

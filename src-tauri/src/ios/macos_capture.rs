@@ -192,11 +192,8 @@ pub(crate) async fn open_ios_screen_mirror(
         let title_owned = device_label
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|lbl| {
-                let clean: String = lbl.chars().filter(|c| !c.is_control()).take(80).collect();
-                format!("{clean} (iOS Mirror)")
-            })
-            .unwrap_or_else(|| format!("iOS Mirror ({udid_owned})"));
+            .map(|lbl| lbl.chars().filter(|c| !c.is_control()).take(80).collect())
+            .unwrap_or_else(|| format!("iOS ({udid_owned})"));
         tokio::task::spawn_blocking(move || {
             let c_udid = CString::new(udid_owned).map_err(|_| "Invalid iOS UDID".to_string())?;
             let c_title =

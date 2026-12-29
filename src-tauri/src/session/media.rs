@@ -1214,14 +1214,17 @@ pub async fn ios_mirror_window_ready(
     state: tauri::State<'_, AppState>,
     serial: String,
     request_keyframe_only: Option<bool>,
+    reconnect: Option<bool>,
 ) -> Result<(), String> {
     let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
     match drv {
         super::driver::PlatformDriver::Ios(_) => {
             crate::ios::display_stream::notify_mirror_window_ready(
                 &app,
+                &state.ios,
                 &id,
                 request_keyframe_only.unwrap_or(false),
+                reconnect.unwrap_or(false),
             )
             .await
         }
