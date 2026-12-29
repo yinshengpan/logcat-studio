@@ -50,6 +50,7 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
 }) => {
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
+  const backdropPressRef = useRef(false);
   const preRef = useRef<HTMLPreElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -150,7 +151,16 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
   );
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        backdropPressRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (backdropPressRef.current && e.target === e.currentTarget) onClose();
+        backdropPressRef.current = false;
+      }}
+    >
       <div
         ref={cardRef}
         tabIndex={-1}
@@ -296,6 +306,9 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
           </pre>
         </div>
         <div className="modal-footer">
+          <button type="button" className="ij-btn" onClick={onClose}>
+            {t.close}
+          </button>
           {jsonInfo.isValidJson && jsonInfo.minified !== null ? (
             <>
               <button
@@ -322,9 +335,6 @@ export const JsonViewerModal: React.FC<JsonViewerModalProps> = ({
               <Copy size={13} /> {copiedMode === "pretty" ? t.copiedBtn : t.copyContent}
             </button>
           )}
-          <button type="button" className="ij-btn" onClick={onClose}>
-            {t.close}
-          </button>
         </div>
       </div>
     </div>

@@ -132,6 +132,7 @@ interface LogViewportProps {
     nonce: number;
     alignEnd?: boolean;
     isTimelineSync?: boolean;
+    selectAndFlash?: boolean;
   } | null;
   /** 全局包名别名映射（用于右键菜单快速绑定包名到别名） */
   aliases: PackageAliases;
@@ -195,6 +196,12 @@ interface LogViewportProps {
   onOpenWifi?: () => void;
   /** 空状态点击「导入离线日志」 */
   onImportFile?: () => void;
+  /** 暂停空状态点击「恢复接收」回调 */
+  onResume?: () => void;
+  /** 软清屏后缓冲区是否仍保留可恢复的历史日志 */
+  canRestoreCleared?: boolean;
+  /** 恢复被软清屏隐藏的日志回调 */
+  onRestoreCleared?: () => void;
   /** 当前是否激活了过滤查询 */
   hasQuery?: boolean;
   /** 空列表时的原因：日志流启动中、设备未就绪（未授权/离线）或离线文件本身为空，用于替代误导性的「暂无匹配」或「等待日志」 */
@@ -214,6 +221,8 @@ interface LogViewportProps {
   }) => void;
   /** 供父级窗格兜底派发复制/书签快捷键的命令句柄 */
   actionsRef?: React.MutableRefObject<LogViewportActions | null>;
+  /** 可选：将视口轻量提示统一委托给父级 `LogcatPane` Toast，避免双 Toast 位置打架 */
+  onShowToast?: (msg: string) => void;
 }
 
 /** 日志虚拟滚动视口组件 */
@@ -274,6 +283,9 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   adbReady = true,
   iosActive = false,
   hasDevices = true,
+  onResume,
+  canRestoreCleared = false,
+  onRestoreCleared,
   onOpenSettings,
   onOpenWifi,
   onImportFile,
@@ -284,6 +296,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   onOpenStorageForPackage,
   onOpenApkInspector,
   actionsRef,
+  onShowToast,
 }) => {
   const viewportWrapperRef = useRef<HTMLDivElement>(null);
   const scrollParentRef = useRef<HTMLDivElement>(null);
@@ -385,11 +398,18 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     }
   }, []);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 1700);
-  }, []);
+  const showToast = useCallback(
+    (msg: string) => {
+      if (onShowToast) {
+        onShowToast(msg);
+        return;
+      }
+      setToast(msg);
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => setToast(null), 1700);
+    },
+    [onShowToast]
+  );
 
   /** 按需向后端收集 `ChunkedDebugTree` 同源分片并还原格式化 JSON（带请求序号防并发错乱） */
   const handleInspectChunkedJson = useCallback(
@@ -591,7 +611,28 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   // 记录上一次已消费的跳转请求引用，避免实时日志使 filteredCount 递增时重复触发旧跳转
   const lastHandledScrollReqRef = useRef<typeof scrollToIndexRequest>(null);
 
-  // 响应外部跳转请求（上/下堆栈、页内查找命中、崩溃抽屉点击、时间轴同步或一键回底等）
+  const selectAndFlashRow = useCallback((clamped: number) => {
+    const targetRow = getRowRef.current(clamped);
+    const entryMs = targetRow
+      ? targetRow.entry.timestampSec * 1000 + targetRow.entry.timestampNanos / 1_000_000
+      : null;
+    anchorIdxRef.current = clamped;
+    activeIdxRef.current = clamped;
+    anchorTimestampMsRef.current = entryMs;
+    activeTimestampMsRef.current = entryMs;
+    setSelAnchor(clamped);
+    setSelEnd(clamped);
+    setSyncedFlashIndex(clamped);
+    if (syncedFlashTimerRef.current !== null) {
+      window.clearTimeout(syncedFlashTimerRef.current);
+    }
+    syncedFlashTimerRef.current = window.setTimeout(() => {
+      syncedFlashTimerRef.current = null;
+      if (mountedRef.current) setSyncedFlashIndex(null);
+    }, 1600);
+  }, []);
+
+  // 响应外部跳转请求（上/下堆栈、页内查找命中、崩溃/书签抽屉点击、时间轴同步或一键回底等）
   useEffect(() => {
     if (!scrollToIndexRequest) {
       lastHandledScrollReqRef.current = null;
@@ -611,25 +652,8 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       onAutoScrollChange(false);
       virtualizer.scrollToIndex(clamped, { align: "center" });
     }
-    if (scrollToIndexRequest.isTimelineSync) {
-      const targetRow = getRowRef.current(clamped);
-      const entryMs = targetRow
-        ? targetRow.entry.timestampSec * 1000 + targetRow.entry.timestampNanos / 1_000_000
-        : null;
-      anchorIdxRef.current = clamped;
-      activeIdxRef.current = clamped;
-      anchorTimestampMsRef.current = entryMs;
-      activeTimestampMsRef.current = entryMs;
-      setSelAnchor(clamped);
-      setSelEnd(clamped);
-      setSyncedFlashIndex(clamped);
-      if (syncedFlashTimerRef.current !== null) {
-        window.clearTimeout(syncedFlashTimerRef.current);
-      }
-      syncedFlashTimerRef.current = window.setTimeout(() => {
-        syncedFlashTimerRef.current = null;
-        if (mountedRef.current) setSyncedFlashIndex(null);
-      }, 1600);
+    if (scrollToIndexRequest.isTimelineSync || scrollToIndexRequest.selectAndFlash) {
+      selectAndFlashRow(clamped);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scrollToIndexRequest, filteredCount]);
@@ -834,8 +858,19 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   }, [actionsRef, selectedRange, copySelectedRows, toggleSelectedBookmark]);
 
   // 当用户未在浏览器中拖选原生文本时，按自定义 Keymap 拦截复制、书签、折叠行展开及上下方向键移动选中行
-  const handleContainerKeyDown = (e: React.KeyboardEvent) => {
+    const handleContainerKeyDown = (e: React.KeyboardEvent) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229 || getModalStackSize() > 0) return;
+    if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (selectedRange) {
+        e.preventDefault();
+        e.stopPropagation();
+        anchorIdxRef.current = null;
+        activeIdxRef.current = null;
+        setSelAnchor(null);
+        setSelEnd(null);
+      }
+      return;
+    }
     if ((e.key === "Enter" || e.key === " ") && !e.metaKey && !e.ctrlKey && !e.altKey) {
       if (selAnchor !== null) {
         const row = getRow(selEnd ?? selAnchor);
@@ -845,7 +880,85 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           onToggleFoldGroup(row.entry.id);
           return;
         }
+        if (e.key === "Enter" && row && onOpenDetail) {
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenDetail(row.entry);
+          return;
+        }
       }
+    }
+    if (
+      (e.key === "PageUp" || e.key === "PageDown") &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey
+    ) {
+      const el = scrollParentRef.current;
+      if (!el) return;
+      e.preventDefault();
+      const deltaPx = Math.max(100, el.clientHeight - 40);
+      const dir = e.key === "PageUp" ? -1 : 1;
+      if (dir < 0) {
+        userScrollIntentRef.current = true;
+        suppressAutoScrollReengageRef.current = true;
+        onAutoScrollChange(false);
+      }
+      if (selAnchor !== null && filteredCount > 0) {
+        const stepRows = Math.max(1, Math.floor(deltaPx / 22));
+        const cur = activeIdxRef.current ?? anchorIdxRef.current ?? 0;
+        const next = Math.max(0, Math.min(filteredCount - 1, cur + dir * stepRows));
+        if (!e.shiftKey) {
+          anchorIdxRef.current = next;
+          setSelAnchor(next);
+        }
+        activeIdxRef.current = next;
+        setSelEnd(next);
+        virtualizer.scrollToIndex(next, { align: "auto" });
+      } else {
+        el.scrollTop = Math.max(0, el.scrollTop + dir * deltaPx);
+      }
+      return;
+    }
+    if (
+      (e.key === "Home" || e.key === "End") &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey
+    ) {
+      if (filteredCount <= 0) return;
+      e.preventDefault();
+      if (e.key === "Home") {
+        userScrollIntentRef.current = true;
+        suppressAutoScrollReengageRef.current = true;
+        onAutoScrollChange(false);
+        if (selAnchor !== null) {
+          if (!e.shiftKey) {
+            anchorIdxRef.current = 0;
+            setSelAnchor(0);
+          }
+          activeIdxRef.current = 0;
+          setSelEnd(0);
+        }
+        virtualizer.scrollToIndex(0, { align: "start" });
+      } else {
+        const last = filteredCount - 1;
+        if (selAnchor !== null) {
+          if (!e.shiftKey) {
+            anchorIdxRef.current = last;
+            setSelAnchor(last);
+          }
+          activeIdxRef.current = last;
+          setSelEnd(last);
+        }
+        if (!e.shiftKey) {
+          userScrollIntentRef.current = false;
+          suppressAutoScrollReengageRef.current = false;
+          onAutoScrollChange(true);
+        }
+        virtualizer.scrollToIndex(last, { align: "end" });
+      }
+      return;
     }
     if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home") {
       userScrollIntentRef.current = true;
@@ -1264,8 +1377,9 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     (targetIdx: number) => {
       onAutoScrollChange(false);
       virtualizer.scrollToIndex(targetIdx, { align: "center" });
+      selectAndFlashRow(targetIdx);
     },
-    [onAutoScrollChange, virtualizer]
+    [onAutoScrollChange, virtualizer, selectAndFlashRow]
   );
 
   const handleCloseContextMenu = useCallback(() => setContextMenu(null), []);
@@ -1343,6 +1457,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
               hasDevices={hasDevices}
               iosActive={iosActive}
               emptyKind={emptyKind}
+              isPaused={isPaused}
+              onResume={onResume ?? onJumpToLatest}
+              canRestoreCleared={canRestoreCleared}
+              onRestoreCleared={onRestoreCleared}
               hasQuery={hasQuery}
               onOpenSettings={onOpenSettings}
               onOpenWifi={onOpenWifi}
@@ -1585,9 +1703,6 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                           : undefined),
                       } as React.CSSProperties
                     }
-                    onDoubleClick={() => {
-                      if (onOpenDetail) onOpenDetail(entry);
-                    }}
                     onClick={(e) => {
                       const entryMs =
                         entry.timestampSec * 1000 + entry.timestampNanos / 1_000_000;
@@ -1748,12 +1863,12 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           onJumpToIndex={handleRulerJump}
         />
 
-        {/* 上滑查看历史或暂停时悬浮于右下角的「回到底部 / N 条新日志」胶囊按钮 */}
-        {(!autoScroll || isPaused) && filteredCount > 0 && (
+        {/* 上滑查看历史或暂停时悬浮于右下角的「回到底部 / 恢复接收 / N 条新日志」胶囊按钮 */}
+        {((!autoScroll && filteredCount > 0) || isPaused) && (
           <button
             type="button"
             className={`scroll-to-bottom-pill ${unreadCount > 0 ? "has-unread" : ""}`}
-            title={t.scrollToEnd}
+            title={isPaused && filteredCount === 0 ? t.emptyActionResume : t.scrollToEnd}
             onClick={() => {
               suppressAutoScrollReengageRef.current = false;
               userScrollIntentRef.current = false;
@@ -1771,7 +1886,9 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
             <span>
               {unreadCount > 0
                 ? t.scrollToLatestWithCount(unreadCount)
-                : t.scrollToLatestBtn}
+                : isPaused && filteredCount === 0
+                  ? t.emptyActionResume
+                  : t.scrollToLatestBtn}
             </span>
           </button>
         )}
@@ -1782,7 +1899,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
             className="ij-balloon"
             style={{
               position: "absolute",
-              bottom: (!autoScroll || isPaused) && filteredCount > 0 ? 46 : 14,
+              bottom: (!autoScroll && filteredCount > 0) || isPaused ? 46 : 14,
               right: 22,
               zIndex: 50,
             }}
@@ -1831,6 +1948,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           returnFocusToRef={viewportWrapperRef}
           onClose={handleCloseContextMenu}
           onCopySelected={copySelectedRows}
+          onOpenDetail={onOpenDetail}
           onRetrace={handleRetraceFromMenu}
           onUpdateQuery={onUpdateQuery}
           onBindPackageToAlias={onBindPackageToAlias}

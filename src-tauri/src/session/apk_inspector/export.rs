@@ -774,6 +774,10 @@ pub async fn apk_start_full_export(
     emit_export_progress(&app, &last_event, initial_event);
 
     let apk_state_arc = Arc::clone(&apk_state);
+    apk_state_arc
+        .active_job_count
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    let active_guard_state = Arc::clone(&apk_state_arc);
     let app_c = app.clone();
     let last_event_c = Arc::clone(&last_event);
     let job_id_c = job_id.clone();
@@ -783,6 +787,15 @@ pub async fn apk_start_full_export(
     let session_keep = Arc::clone(&session);
 
     let handle = tauri::async_runtime::spawn(async move {
+        struct ActiveJobGuard(Arc<ApkInspectorState>);
+        impl Drop for ActiveJobGuard {
+            fn drop(&mut self) {
+                self.0
+                    .active_job_count
+                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            }
+        }
+        let _active_guard = ActiveJobGuard(active_guard_state);
         let start = std::time::Instant::now();
         let final_event = if let Err(dir_err) = tokio::fs::create_dir_all(&output_dir_c).await {
             ApkExportProgressEvent {
@@ -1260,8 +1273,21 @@ pub async fn apk_start_workspace_decompile(
     let session_keep = Arc::clone(&session);
     // 持 active_workspace_job 锁完成同步 spawn 与句柄写入（无异步 I/O 跨锁），避免瞬时结束时写入过期句柄
     let mut job_slot = apk_state.active_workspace_job.lock().await;
+    apk_state_arc
+        .active_job_count
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    let ws_guard_state = Arc::clone(&apk_state_arc);
 
     let handle = tauri::async_runtime::spawn(async move {
+        struct ActiveJobGuard(Arc<ApkInspectorState>);
+        impl Drop for ActiveJobGuard {
+            fn drop(&mut self) {
+                self.0
+                    .active_job_count
+                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            }
+        }
+        let _active_guard = ActiveJobGuard(ws_guard_state);
         let start = std::time::Instant::now();
         let apk_path_c = session_keep.apk_path.clone();
 

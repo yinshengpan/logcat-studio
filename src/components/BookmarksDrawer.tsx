@@ -58,6 +58,8 @@ interface BookmarksDrawerProps {
   onRemoveBookmark: (entryId: number) => void;
   /** 清空全部书签 */
   onClearBookmarks: () => void;
+  /** 可选：所有书签均被过滤条件隐藏时点击「清空筛选条件」 */
+  onClearFilter?: () => void;
   /** 是否嵌入 BottomToolWindow 容器 */
   embedded?: boolean;
 }
@@ -91,6 +93,7 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
   onJumpStep,
   onRemoveBookmark,
   onClearBookmarks,
+  onClearFilter,
   embedded = false,
 }) => {
   const [rows, setRows] = useState<ResolvedBookmarkRow[]>([]);
@@ -264,8 +267,11 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
             style={{ height: 22, fontSize: 10.5, padding: "0 6px" }}
             title={t.exportTimelineMdTip}
             aria-label={t.exportTimelineMdTip}
-            disabled={rowsWithDelta.length === 0}
-            onClick={() => void handleExportTimeline("md")}
+            aria-disabled={rowsWithDelta.length === 0}
+            onClick={() => {
+              if (rowsWithDelta.length === 0) return;
+              void handleExportTimeline("md");
+            }}
           >
             <Download size={11} strokeWidth={1.6} aria-hidden="true" />
             <span>MD</span>
@@ -276,8 +282,11 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
             style={{ height: 22, fontSize: 10.5, padding: "0 6px" }}
             title={t.exportTimelineTxtTip}
             aria-label={t.exportTimelineTxtTip}
-            disabled={rowsWithDelta.length === 0}
-            onClick={() => void handleExportTimeline("txt")}
+            aria-disabled={rowsWithDelta.length === 0}
+            onClick={() => {
+              if (rowsWithDelta.length === 0) return;
+              void handleExportTimeline("txt");
+            }}
           >
             <Download size={11} strokeWidth={1.6} aria-hidden="true" />
             <span>TXT</span>
@@ -288,8 +297,11 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
             style={{ width: 22, height: 22 }}
             title={t.prevBookmarkTip}
             aria-label={t.prevBookmarkTip}
-            disabled={bookmarkIndices.length === 0}
-            onClick={() => onJumpStep(-1)}
+            aria-disabled={bookmarkIndices.length === 0}
+            onClick={() => {
+              if (bookmarkIndices.length === 0) return;
+              onJumpStep(-1);
+            }}
           >
             <ChevronUp size={13} strokeWidth={1.6} aria-hidden="true" />
           </button>
@@ -299,8 +311,11 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
             style={{ width: 22, height: 22 }}
             title={t.nextBookmarkTip}
             aria-label={t.nextBookmarkTip}
-            disabled={bookmarkIndices.length === 0}
-            onClick={() => onJumpStep(1)}
+            aria-disabled={bookmarkIndices.length === 0}
+            onClick={() => {
+              if (bookmarkIndices.length === 0) return;
+              onJumpStep(1);
+            }}
           >
             <ChevronDown size={13} strokeWidth={1.6} aria-hidden="true" />
           </button>
@@ -310,8 +325,11 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
             style={{ width: 22, height: 22 }}
             title={t.clearBookmarksTip}
             aria-label={t.clearBookmarksTip}
-            disabled={bookmarkedIds.length === 0}
-            onClick={onClearBookmarks}
+            aria-disabled={bookmarkedIds.length === 0}
+            onClick={() => {
+              if (bookmarkedIds.length === 0) return;
+              onClearBookmarks();
+            }}
           >
             <BookmarkX size={13} strokeWidth={1.6} aria-hidden="true" />
           </button>
@@ -322,8 +340,13 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
         {bookmarkedIds.length === 0 ? (
           <div className="crash-drawer-empty">{t.bookmarksEmpty}</div>
         ) : bookmarkIndices.length === 0 ? (
-          <div className="crash-drawer-empty">
-            {t.bookmarksHiddenNotice(hiddenCount, bookmarkedIds.length)}
+          <div className="crash-drawer-empty" style={{ flexDirection: "column", gap: 8 }}>
+            <span>{t.bookmarksHiddenNotice(hiddenCount, bookmarkedIds.length)}</span>
+            {onClearFilter && (
+              <button type="button" className="ij-btn" onClick={onClearFilter}>
+                {t.emptyActionClearFilter}
+              </button>
+            )}
           </div>
         ) : loading && rowsWithDelta.length === 0 ? (
           <div className="crash-drawer-empty">{t.storageLoading}</div>

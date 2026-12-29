@@ -23,6 +23,8 @@ export interface LogcatPaneFindBarProps {
   jumpFindHit: (delta: -1 | 1) => void;
   onUpdatePane: (patch: Partial<PaneState>) => void;
   onApplyAndRecordQuery: (nextQuery: string) => void;
+  /** 关闭查找栏并将焦点归还给日志视口（缺省仅置 `findOpen: false`） */
+  onCloseFind?: () => void;
 }
 
 /** 渲染单窗格内联页内查找条（Cmd+F）。 */
@@ -40,7 +42,13 @@ export const LogcatPaneFindBar: React.FC<LogcatPaneFindBarProps> = ({
   jumpFindHit,
   onUpdatePane,
   onApplyAndRecordQuery,
-}) => (
+  onCloseFind,
+}) => {
+  const closeFind = () => {
+    if (onCloseFind) onCloseFind();
+    else onUpdatePane({ findOpen: false });
+  };
+  return (
   <div className="find-bar">
     <input
       ref={findInputRef}
@@ -56,12 +64,18 @@ export const LogcatPaneFindBar: React.FC<LogcatPaneFindBarProps> = ({
           e.preventDefault();
           jumpFindHit(e.shiftKey ? -1 : 1);
         } else if (e.key === "Escape") {
-          onUpdatePane({ findOpen: false });
+          e.preventDefault();
+          e.stopPropagation();
+          closeFind();
         }
       }}
     />
     <span style={{ fontSize: 11.5, color: "var(--text-secondary)", minWidth: 52 }}>
-      {findHitsCount > 0 ? `${activeFindPos + 1}/${findHitsCount}` : t.findZeroResults}
+      {findQuery.trim().length > 0
+        ? findHitsCount > 0
+          ? `${activeFindPos + 1}/${findHitsCount}`
+          : t.findZeroResults
+        : ""}
     </span>
     <button
       type="button"
@@ -134,9 +148,10 @@ export const LogcatPaneFindBar: React.FC<LogcatPaneFindBarProps> = ({
       style={{ marginLeft: "auto" }}
       title={t.closeFindTip}
       aria-label={t.closeFindTip}
-      onClick={() => onUpdatePane({ findOpen: false })}
+      onClick={closeFind}
     >
       <X size={14} aria-hidden="true" />
     </button>
   </div>
-);
+  );
+};

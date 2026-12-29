@@ -2,7 +2,8 @@
  * @file 编辑并重放 HTTP/HTTPS 请求弹窗（ProxyReplayModal）
  */
 import React, { useEffect, useRef, useState } from "react";
-import { Loader2, Send, Sparkles, X } from "lucide-react";
+import { AlertTriangle, Copy, Loader2, Send, Sparkles, X } from "lucide-react";
+import { copyText } from "../../utils/clipboard";
 import { proxyReplayRequest } from "../../api/tauri";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import type { I18nMessages } from "../../i18n";
@@ -39,6 +40,7 @@ export const ProxyReplayModal: React.FC<ProxyReplayModalProps> = ({
   const [headersText, setHeadersText] = useState("");
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
   const openSeqRef = useRef(0);
 
   useEffect(() => {
@@ -50,6 +52,7 @@ export const ProxyReplayModal: React.FC<ProxyReplayModalProps> = ({
     setHeadersText(filtered.map((h) => `${h.name}: ${h.value}`).join("\n"));
     setBody(source.reqBody.kind === "empty" ? "" : (source.reqBody.text ?? ""));
     setSending(false);
+    setModalError(null);
   }, [open, source]);
 
   useEffect(() => {
@@ -66,6 +69,7 @@ export const ProxyReplayModal: React.FC<ProxyReplayModalProps> = ({
     if (!url.trim() || sending) return;
     const seq = openSeqRef.current;
     setSending(true);
+    setModalError(null);
     try {
       const flowId = await proxyReplayRequest({
         method,
@@ -78,7 +82,9 @@ export const ProxyReplayModal: React.FC<ProxyReplayModalProps> = ({
       onClose();
     } catch (e) {
       if (openSeqRef.current === seq) {
-        onToast(formatBackendError(e, t));
+        const msg = formatBackendError(e, t);
+        setModalError(msg);
+        onToast(msg);
       }
     } finally {
       if (openSeqRef.current === seq) {
@@ -88,7 +94,7 @@ export const ProxyReplayModal: React.FC<ProxyReplayModalProps> = ({
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+    <div className="modal-backdrop">
       <div
         ref={cardRef}
         className="modal-card proxy-replay-modal"
@@ -125,6 +131,32 @@ export const ProxyReplayModal: React.FC<ProxyReplayModalProps> = ({
         </div>
 
         <div className="modal-body proxy-rules-body">
+          {modalError && (
+            <div className="tw-error-banner" role="alert" style={{ borderRadius: 6, marginBottom: 4 }}>
+              <AlertTriangle size={13} strokeWidth={1.6} aria-hidden="true" />
+              <span style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{modalError}</span>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 20, height: 20 }}
+                title={t.copyContent}
+                aria-label={t.copyContent}
+                onClick={() => void copyText(modalError).then(() => onToast(t.copiedBtn))}
+              >
+                <Copy size={12} strokeWidth={1.6} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 20, height: 20 }}
+                title={t.close}
+                aria-label={t.close}
+                onClick={() => setModalError(null)}
+              >
+                <X size={12} strokeWidth={1.6} aria-hidden="true" />
+              </button>
+            </div>
+          )}
           <div className="proxy-app-check-row">
             <select
               className="ij-input mono"

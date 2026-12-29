@@ -26,6 +26,9 @@ export interface UseGlobalShortcutsParams {
   updatePane: (paneId: string, patch: Partial<PaneState>) => void;
   onOpenSettings: () => void;
   onReopenClosedTab?: () => void;
+  showExplorerDock?: boolean;
+  onCloseExplorerDock?: () => void;
+  onCycleSplitPane?: (delta: 1 | -1) => void;
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -52,6 +55,9 @@ export function useGlobalShortcuts({
   updatePane,
   onOpenSettings,
   onReopenClosedTab,
+  showExplorerDock = false,
+  onCloseExplorerDock,
+  onCycleSplitPane,
 }: UseGlobalShortcutsParams): void {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -82,6 +88,20 @@ export function useGlobalShortcuts({
 
       if (editingTabId !== null) return;
       if (alreadyPrevented || e.isComposing || e.keyCode === 229) return;
+      // Shift+Escape 关闭右侧停靠的设备文件浏览器（若底部 Tool Window 已先行拦截则不再重复触发）
+      if (
+        e.key === "Escape" &&
+        e.shiftKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        showExplorerDock &&
+        onCloseExplorerDock
+      ) {
+        e.preventDefault();
+        onCloseExplorerDock();
+        return;
+      }
       // macOS 编辑框内跳过仅含 Alt 的快捷键，避免劫持 Option 符号输入；
       // Windows 国际键盘（DE/FR/PL/ES 等）输入 AltGr 符号（@ \ [ ] { }）时同样跳过
       if (
@@ -172,6 +192,55 @@ export function useGlobalShortcuts({
         return;
       }
 
+      // 切换上/下标签页（Ctrl+Tab / Ctrl+Shift+Tab；Win/Linux 额外支持 Ctrl+PageDown/PageUp；macOS 额外支持 Cmd+Shift+[/]）
+      if (tabs.length > 1) {
+        const isCtrlTab = e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab";
+        const isWinPageTab =
+          !IS_MAC &&
+          e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !e.shiftKey &&
+          (e.key === "PageDown" || e.key === "PageUp");
+        const isMacBracketTab =
+          IS_MAC &&
+          meta &&
+          e.shiftKey &&
+          !e.altKey &&
+          (e.code === "BracketRight" ||
+            e.code === "BracketLeft" ||
+            e.key === "]" ||
+            e.key === "[" ||
+            e.key === "}" ||
+            e.key === "{");
+        if (isCtrlTab || isWinPageTab || isMacBracketTab) {
+          e.preventDefault();
+          const curIdx = activeTab ? tabs.findIndex((tb) => tb.id === activeTab.id) : 0;
+          const isPrev = isCtrlTab
+            ? e.shiftKey
+            : isWinPageTab
+              ? e.key === "PageUp"
+              : e.code === "BracketLeft" || e.key === "[" || e.key === "{";
+          const nextIdx = (Math.max(0, curIdx) + (isPrev ? -1 : 1) + tabs.length) % tabs.length;
+          setActiveTabId(tabs[nextIdx].id);
+          return;
+        }
+      }
+
+      // 分屏窗格循环切换（Mod+Alt+ArrowLeft/Right 与非编辑区 F6 / Shift+F6）
+      if (onCycleSplitPane && activeTab && collectPaneIds(activeTab.root).length > 1) {
+        if (meta && e.altKey && !e.shiftKey && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
+          e.preventDefault();
+          onCycleSplitPane(e.key === "ArrowRight" ? 1 : -1);
+          return;
+        }
+        if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "F6" && !isEditableTarget(e.target)) {
+          e.preventDefault();
+          onCycleSplitPane(e.shiftKey ? -1 : 1);
+          return;
+        }
+      }
+
       // macOS 使用 Cmd；Windows/Linux 使用 Ctrl 保留固定的标签页切换与撤销关闭快捷键（置于自定义 keymap 之后）
       if (!meta) return;
 
@@ -208,5 +277,8 @@ export function useGlobalShortcuts({
     updatePane,
     onOpenSettings,
     onReopenClosedTab,
+    showExplorerDock,
+    onCloseExplorerDock,
+    onCycleSplitPane,
   ]);
 }

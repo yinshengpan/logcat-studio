@@ -4,16 +4,34 @@
  * 优先使用硬件加速 `VideoDecoder` 渲染至 `<canvas>`，并确保每次 `VideoFrame` 及时 `close()` 防显存泄漏。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Loader2, MonitorSmartphone, X } from "lucide-react";
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+import {
+  AlertTriangle,
+  Copy,
+  Download,
+  Loader2,
+  Maximize2,
+  MonitorSmartphone,
+  Pin,
+  PinOff,
+  RotateCw,
+} from "lucide-react";
 import {
   closeDeviceScreenMirror,
+  copyBase64PngToClipboard,
   iosMirrorWindowReady,
   onIosMirrorFrame,
   onIosMirrorStatus,
+  openDeviceScreenMirror,
+  resizeCurrentWindowLogical,
+  saveBase64Png,
+  setCurrentWindowAlwaysOnTop,
   type IosMirrorFrameEvent,
 } from "../../api/tauri";
 import { useToolWindowEnv } from "../../hooks/useToolWindowEnv";
+import { copyText } from "../../utils/clipboard";
 import { formatBackendError } from "../../utils/errorMessages";
+import { GlobalTooltip } from "../GlobalTooltip";
 
 /** 将 Base64 字符串解码为二进制字节数组。 */
 function base64ToBytes(b64: string): Uint8Array {
@@ -43,7 +61,7 @@ export default function IosMirrorApp() {
     window.close();
   }, [serial]);
 
-  const { t, toast } = useToolWindowEnv({
+  const { t, toast, showToast } = useToolWindowEnv({
     getWindowTitle: (msg) => `${label} — ${msg.iosMirrorBtnTitle}`,
     onCloseWindow: closeSelf,
   });
@@ -68,6 +86,8 @@ export default function IosMirrorApp() {
   const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
   const [fps, setFps] = useState(0);
   const [hevcUnsupported, setHevcUnsupported] = useState(false);
+  const [alwaysOnTop, setAlwaysOnTop] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
 
   const requestKeyframeThrottled = useCallback(() => {
     if (!serial) return;
@@ -319,8 +339,86 @@ export default function IosMirrorApp() {
     };
   }, [serial, ensureDecoderConfigured, disposeDecoder, requestKeyframeThrottled]);
 
+  const handleTogglePin = async () => {
+    const next = !alwaysOnTop;
+    try {
+      await setCurrentWindowAlwaysOnTop(next);
+      setAlwaysOnTop(next);
+    } catch (e) {
+      showToast(formatBackendError(e, t));
+    }
+  };
+
+  const handleFitAspect = async () => {
+    if (!dimensions || dimensions.width <= 0 || dimensions.height <= 0) return;
+    const topbarH = 34;
+    const maxW = Math.max(300, (window.screen?.availWidth || 1440) - 60);
+    const maxH = Math.max(360, (window.screen?.availHeight || 900) - 100 - topbarH);
+    const ratio = dimensions.width / dimensions.height;
+    let targetH = Math.min(maxH, Math.max(420, window.innerHeight - topbarH));
+    let targetW = targetH * ratio;
+    if (targetW > maxW) {
+      targetW = maxW;
+      targetH = targetW / ratio;
+    }
+    if (targetW < 300) {
+      targetW = 300;
+      targetH = Math.min(maxH, targetW / ratio);
+    }
+    try {
+      await resizeCurrentWindowLogical(targetW, targetH + topbarH);
+    } catch (e) {
+      showToast(formatBackendError(e, t));
+    }
+  };
+
+  const handleCopyFrame = async () => {
+    const canvas = canvasRef.current;
+    if (!canvas || !hasFrame) return;
+    try {
+      await copyBase64PngToClipboard(canvas.toDataURL("image/png"));
+      showToast(t.iosMirrorFrameCopied);
+    } catch (e) {
+      showToast(formatBackendError(e, t));
+    }
+  };
+
+  const handleSaveFrame = async () => {
+    const canvas = canvasRef.current;
+    if (!canvas || !hasFrame) return;
+    try {
+      const dest = await saveDialog({
+        defaultPath: `ios-mirror-${Date.now()}.png`,
+        filters: [{ name: "PNG Image", extensions: ["png"] }],
+      });
+      if (!dest) return;
+      await saveBase64Png(canvas.toDataURL("image/png"), dest);
+      showToast(t.iosMirrorFrameSaved);
+    } catch (e) {
+      showToast(formatBackendError(e, t));
+    }
+  };
+
+  const handleReconnect = async () => {
+    if (!serial || reconnecting) return;
+    setReconnecting(true);
+    setStreamState("connecting");
+    setErrorMsg("");
+    disposeDecoder();
+    try {
+      await openDeviceScreenMirror(serial, label);
+      await iosMirrorWindowReady(serial, true);
+    } catch (e) {
+      setStreamState("error");
+      setErrorMsg(formatBackendError(e, t));
+    } finally {
+      setReconnecting(false);
+    }
+  };
+
   return (
     <div className="ios-mirror-shell">
+      <GlobalTooltip />
       <header className="ios-mirror-topbar" data-tauri-drag-region>
         <div className="ios-mirror-title-group" data-tauri-drag-region>
           <MonitorSmartphone size={13} strokeWidth={1.6} aria-hidden="true" />
@@ -338,12 +436,51 @@ export default function IosMirrorApp() {
           {hasFrame && fps > 0 && <span className="mono">{fps} fps</span>}
           <button
             type="button"
-            className="icon-btn"
-            title={t.close}
-            aria-label={t.close}
-            onClick={() => void closeSelf()}
+            className={`icon-btn ${alwaysOnTop ? "active" : ""}`}
+            style={{ width: 22, height: 22 }}
+            title={alwaysOnTop ? t.iosMirrorUnpinTip : t.iosMirrorPinTip}
+            aria-label={alwaysOnTop ? t.iosMirrorUnpinTip : t.iosMirrorPinTip}
+            aria-pressed={alwaysOnTop}
+            onClick={() => void handleTogglePin()}
           >
-            <X size={13} strokeWidth={1.6} aria-hidden="true" />
+            {alwaysOnTop ? (
+              <PinOff size={13} strokeWidth={1.6} aria-hidden="true" />
+            ) : (
+              <Pin size={13} strokeWidth={1.6} aria-hidden="true" />
+            )}
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ width: 22, height: 22 }}
+            title={t.iosMirrorFitAspectTip}
+            aria-label={t.iosMirrorFitAspectTip}
+            disabled={!dimensions}
+            onClick={() => void handleFitAspect()}
+          >
+            <Maximize2 size={12} strokeWidth={1.6} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ width: 22, height: 22 }}
+            title={t.iosMirrorCopyFrameTip}
+            aria-label={t.iosMirrorCopyFrameTip}
+            disabled={!hasFrame}
+            onClick={() => void handleCopyFrame()}
+          >
+            <Copy size={12} strokeWidth={1.6} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ width: 22, height: 22 }}
+            title={t.iosMirrorSaveFrameTip}
+            aria-label={t.iosMirrorSaveFrameTip}
+            disabled={!hasFrame}
+            onClick={() => void handleSaveFrame()}
+          >
+            <Download size={12} strokeWidth={1.6} aria-hidden="true" />
           </button>
         </div>
       </header>
@@ -370,14 +507,52 @@ export default function IosMirrorApp() {
             <Loader2 size={20} strokeWidth={1.6} className="spin-icon" aria-hidden="true" />
             <div className="ios-mirror-overlay-desc">{t.iosMirrorWaitingFrame}</div>
           </div>
+        ) : !hasFrame && (streamState === "disconnected" || streamState === "error") ? (
+          <div className="ios-mirror-overlay-card">
+            <AlertTriangle size={22} strokeWidth={1.6} className="ios-mirror-warn-icon" aria-hidden="true" />
+            <div className="ios-mirror-overlay-title">{t.iosMirrorDisconnected}</div>
+            {errorMsg && <div className="ios-mirror-overlay-desc mono">{errorMsg}</div>}
+            <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+              <button
+                type="button"
+                className="ij-btn primary"
+                disabled={reconnecting || !serial}
+                onClick={() => void handleReconnect()}
+              >
+                <RotateCw size={12} strokeWidth={1.6} className={reconnecting ? "spin-icon" : ""} aria-hidden="true" />
+                <span>{t.iosMirrorReconnectBtn}</span>
+              </button>
+              {errorMsg && (
+                <button
+                  type="button"
+                  className="ij-btn"
+                  onClick={() => {
+                    void copyText(errorMsg).then(() => showToast(t.copiedBtn));
+                  }}
+                >
+                  <Copy size={12} strokeWidth={1.6} aria-hidden="true" />
+                  <span>{t.iosMirrorCopyErrorBtn}</span>
+                </button>
+              )}
+            </div>
+          </div>
         ) : streamState === "disconnected" || streamState === "error" ? (
           <div className="ios-mirror-status-banner">
             <AlertTriangle size={13} strokeWidth={1.6} aria-hidden="true" />
-            <span>
+            <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
               {streamState === "disconnected"
                 ? t.iosMirrorDisconnected
                 : errorMsg || t.iosMirrorDisconnected}
             </span>
+            <button
+              type="button"
+              className="ij-btn"
+              style={{ height: 22, fontSize: 11, padding: "0 8px" }}
+              disabled={reconnecting || !serial}
+              onClick={() => void handleReconnect()}
+            >
+              {t.iosMirrorReconnectBtn}
+            </button>
           </div>
         ) : null}
       </main>

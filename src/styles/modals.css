@@ -574,6 +574,13 @@
   flex-shrink: 0;
 }
 
+.settings-search-match {
+  background: var(--accent-soft);
+  border-radius: 5px;
+  box-shadow: inset 2px 0 0 var(--border-focus);
+  transition: background-color 0.16s ease;
+}
+
 .settings-rule-list {
   display: flex;
   flex-direction: column;

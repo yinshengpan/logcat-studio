@@ -10,6 +10,8 @@ import { DeviceInfo, PackageAliases } from "../../types";
 import { I18nMessages } from "../../i18n";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import { isValidAliasName } from "../../utils/aliases";
+import { IS_MAC } from "../../utils/hostPlatform";
+import { ConfirmModal } from "./ConfirmModal";
 
 /** PackageAliasesModal 组件的入参定义。 */
 interface PackageAliasesModalProps {
@@ -51,12 +53,24 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
 }) => {
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(cardRef, true, { onEscape: onClose });
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   // 深拷贝别名配置作为本地草稿，并确保内置保留别名 `mine` 始终存在
   const [draft, setDraft] = useState<PackageAliases>(() => {
     const copy: PackageAliases = { mine: [], ...aliases };
     return Object.fromEntries(Object.entries(copy).map(([k, v]) => [k, [...v]]));
   });
+  const baselineJson = useRef(JSON.stringify(draft));
+  const isDirty = JSON.stringify(draft) !== baselineJson.current;
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+  const requestClose = useCallback(() => {
+    if (isDirtyRef.current) {
+      setConfirmDiscardOpen(true);
+    } else {
+      onClose();
+    }
+  }, [onClose]);
+  useFocusTrap(cardRef, true, { onEscape: requestClose });
   // 当前正在编辑的别名键名
   const [selectedAlias, setSelectedAlias] = useState<string>(
     Object.keys(aliases)[0] || "mine"
@@ -69,8 +83,9 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
   const [manualPkgInput, setManualPkgInput] = useState("");
   // 通过 ADB 从在线设备获取的已安装包名列表
   const [devicePackages, setDevicePackages] = useState<string[]>([]);
-  // 候选包名列表搜索关键字
+  // 候选包名列表搜索关键字与分页上限
   const [pkgSearch, setPkgSearch] = useState("");
+  const [visiblePkgLimit, setVisiblePkgLimit] = useState(120);
   // 是否正在请求设备已安装包名列表
   const [loadingPkgs, setLoadingPkgs] = useState(false);
   const manualPkgInputRef = useRef<HTMLInputElement>(null);
@@ -78,6 +93,10 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
   useEffect(() => {
     manualPkgInputRef.current?.focus();
   }, []);
+
+  useEffect(() => {
+    setVisiblePkgLimit(120);
+  }, [pkgSearch]);
 
   // 仅当设备在线且非离线导入文件时，调用 Rust 后端 `pm list packages` 获取完整包名列表
   const pkgReqSeqRef = useRef(0);
@@ -159,8 +178,23 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
     setNewAliasName("");
   };
 
+  const buildCommitDraft = (): PackageAliases => {
+    const pending = manualPkgInput.trim();
+    if (!pending) return draft;
+    const list =
+      Object.prototype.hasOwnProperty.call(draft, selectedAlias) &&
+      Array.isArray(draft[selectedAlias])
+        ? draft[selectedAlias]
+        : [];
+    if (list.includes(pending)) return draft;
+    return {
+      ...draft,
+      [selectedAlias]: [...list, pending],
+    };
+  };
+
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+    <div className="modal-backdrop">
       <div
         ref={cardRef}
         tabIndex={-1}
@@ -168,7 +202,15 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
         aria-modal="true"
         aria-labelledby={titleId}
         className="modal-card wide"
-        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+          if (mod && e.key === "Enter") {
+            e.preventDefault();
+            onSave(buildCommitDraft());
+            onClose();
+          }
+        }}
       >
         <div className="modal-header">
           <span id={titleId}>{t.aliasesModalTitle}</span>
@@ -177,7 +219,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
             className="icon-btn"
             title={t.close}
             aria-label={t.close}
-            onClick={onClose}
+            onClick={requestClose}
           >
             <X size={15} aria-hidden="true" />
           </button>
@@ -330,7 +372,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
                   className="ij-btn"
                   style={{ height: 24, fontSize: 11.5 }}
                   onClick={() => {
-                    onSave(draft);
+                    onSave(buildCommitDraft());
                     onApplyAliasFilter(selectedAlias);
                     onClose();
                   }}
@@ -452,7 +494,7 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
               </div>
 
               <div style={{ flex: 1, overflowY: "auto", maxHeight: 170 }}>
-                {filteredPackages.slice(0, 120).map((pkg) => {
+                {filteredPackages.slice(0, visiblePkgLimit).map((pkg) => {
                   const checked = currentTargets.includes(pkg);
                   return (
                     <label
@@ -483,10 +525,15 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
                     </label>
                   );
                 })}
-                {filteredPackages.length > 120 && (
-                  <div style={{ padding: "6px 8px", color: "var(--text-muted)", fontSize: 11 }}>
-                    {t.aliasesTruncatedHint(120, filteredPackages.length)}
-                  </div>
+                {filteredPackages.length > visiblePkgLimit && (
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    style={{ width: "100%", height: 24, marginTop: 4, fontSize: 11 }}
+                    onClick={() => setVisiblePkgLimit((n) => n + 200)}
+                  >
+                    {t.aliasesShowMore(filteredPackages.length - visiblePkgLimit)}
+                  </button>
                 )}
                 {filteredPackages.length === 0 && (
                   <div style={{ padding: 8, color: "var(--text-muted)", fontSize: 12 }}>
@@ -499,14 +546,14 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
         </div>
 
         <div className="modal-footer">
-          <button type="button" className="ij-btn" onClick={onClose}>
+          <button type="button" className="ij-btn" onClick={requestClose}>
             {t.cancel}
           </button>
           <button
             type="button"
             className="ij-btn primary"
             onClick={() => {
-              onSave(draft);
+              onSave(buildCommitDraft());
               onClose();
             }}
           >
@@ -514,6 +561,20 @@ export const PackageAliasesModal: React.FC<PackageAliasesModalProps> = React.mem
           </button>
         </div>
       </div>
+      {confirmDiscardOpen && (
+        <ConfirmModal
+          danger
+          title={t.unsavedDiscardTitle}
+          message={t.unsavedDiscardMsg}
+          confirmLabel={t.unsavedDiscardConfirm}
+          cancelLabel={t.unsavedStayBtn}
+          onConfirm={() => {
+            setConfirmDiscardOpen(false);
+            onClose();
+          }}
+          onCancel={() => setConfirmDiscardOpen(false)}
+        />
+      )}
     </div>
   );
 });

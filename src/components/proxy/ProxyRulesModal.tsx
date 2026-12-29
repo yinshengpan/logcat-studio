@@ -5,6 +5,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
+  AlertTriangle,
+  Copy,
   Download,
   Eye,
   EyeOff,
@@ -21,6 +23,7 @@ import {
 import { readTextFile, writeTextFile } from "../../api/tauri";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import type { I18nMessages } from "../../i18n";
+import { copyText } from "../../utils/clipboard";
 import { formatBackendError } from "../../utils/errorMessages";
 import { formatBytes } from "../../utils/formatters";
 import { parseJsonView } from "../../utils/jsonHighlight";
@@ -158,6 +161,15 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
   const [editingDecrypt, setEditingDecrypt] = useState<ProxyDecryptRule | null>(null);
   const [algoMapDraft, setAlgoMapDraft] = useState("");
   const [showStaticKey, setShowStaticKey] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+  useEffect(() => {
+    if (open) setModalError(null);
+  }, [open]);
+  const reportError = (e: unknown) => {
+    const msg = formatBackendError(e, t);
+    setModalError(msg);
+    onToast?.(msg);
+  };
 
   const localBodyText = editingRewrite?.localBody ?? "";
   const parsedLocalJson = useMemo(() => parseJsonView(localBodyText), [localBodyText]);
@@ -231,14 +243,14 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
       rewriteRules: debugConfig.rewriteRules.map((r) =>
         r.id === id ? { ...r, enabled: !r.enabled } : r
       ),
-    }).catch((e) => onToast?.(formatBackendError(e, t)));
+    }).catch((e) => reportError(e));
   };
 
   const handleDeleteRewrite = (id: string) => {
     void onSaveConfig({
       ...debugConfig,
       rewriteRules: debugConfig.rewriteRules.filter((r) => r.id !== id),
-    }).catch((e) => onToast?.(formatBackendError(e, t)));
+    }).catch((e) => reportError(e));
     if (editingRewrite?.id === id) setEditingRewrite(null);
   };
 
@@ -289,14 +301,14 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
       breakpointRules: debugConfig.breakpointRules.map((r) =>
         r.id === id ? { ...r, enabled: !r.enabled } : r
       ),
-    }).catch((e) => onToast?.(formatBackendError(e, t)));
+    }).catch((e) => reportError(e));
   };
 
   const handleDeleteBp = (id: string) => {
     void onSaveConfig({
       ...debugConfig,
       breakpointRules: debugConfig.breakpointRules.filter((r) => r.id !== id),
-    }).catch((e) => onToast?.(formatBackendError(e, t)));
+    }).catch((e) => reportError(e));
     if (editingBp?.id === id) setEditingBp(null);
   };
 
@@ -325,14 +337,14 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
       decryptRules: debugConfig.decryptRules.map((r) =>
         r.id === id ? { ...r, enabled: !r.enabled } : r
       ),
-    }).catch((e) => onToast?.(formatBackendError(e, t)));
+    }).catch((e) => reportError(e));
   };
 
   const handleDeleteDecrypt = (id: string) => {
     void onSaveConfig({
       ...debugConfig,
       decryptRules: debugConfig.decryptRules.filter((r) => r.id !== id),
-    }).catch((e) => onToast?.(formatBackendError(e, t)));
+    }).catch((e) => reportError(e));
     if (editingDecrypt?.id === id) setEditingDecrypt(null);
   };
 
@@ -439,7 +451,7 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+    <div className="modal-backdrop">
       <div
         ref={cardRef}
         className="modal-card proxy-rules-modal"
@@ -512,6 +524,32 @@ export const ProxyRulesModal: React.FC<ProxyRulesModalProps> = ({
         </div>
 
         <div className="modal-body proxy-rules-body">
+          {modalError && (
+            <div className="tw-error-banner" role="alert" style={{ borderRadius: 6, marginBottom: 4 }}>
+              <AlertTriangle size={13} strokeWidth={1.6} aria-hidden="true" />
+              <span style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{modalError}</span>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 20, height: 20 }}
+                title={t.copyContent}
+                aria-label={t.copyContent}
+                onClick={() => void copyText(modalError).then(() => onToast?.(t.copiedBtn))}
+              >
+                <Copy size={12} strokeWidth={1.6} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 20, height: 20 }}
+                title={t.close}
+                aria-label={t.close}
+                onClick={() => setModalError(null)}
+              >
+                <X size={12} strokeWidth={1.6} aria-hidden="true" />
+              </button>
+            </div>
+          )}
           {tab === "rewrite" && (
             <>
               {editingRewrite && (

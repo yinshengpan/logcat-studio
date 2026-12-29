@@ -88,8 +88,8 @@
 }
 
 .tab-close {
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   border-radius: 4px;
   display: inline-flex;
   align-items: center;
@@ -122,7 +122,7 @@
   flex-shrink: 0;
 }
 
-.icon-btn:hover:not(:disabled) {
+.icon-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -132,7 +132,8 @@
   color: var(--accent);
 }
 
-.icon-btn:disabled {
+.icon-btn:disabled,
+.icon-btn[aria-disabled="true"] {
   opacity: 0.35;
   cursor: default;
 }
@@ -302,7 +303,61 @@ body.resizing-explorer-dock * {
   flex-shrink: 0;
   min-width: 0;
   overflow: hidden;
+  container-type: inline-size;
+  container-name: pane-header;
   transition: box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+.pane-filters-overflow-btn {
+  display: none;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.pane-filters-overflow-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.pane-filters-popover {
+  position: fixed;
+  z-index: 1050;
+  min-width: 220px;
+  max-width: 320px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pane-filters-popover-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+@container pane-header (max-width: 680px) {
+  .alias-pill-group,
+  .quick-level-group {
+    display: none;
+  }
+  .pane-filters-overflow-btn {
+    display: inline-flex;
+  }
+  .device-select-wrap {
+    min-width: 82px;
+    max-width: 145px;
+  }
+  .query-bar-outer {
+    min-width: 88px;
+    flex-basis: 120px;
+  }
 }
 
 /* 窗格顶部栏底边 1px 细水平缓冲水位线（预留 5px 透明悬停区便于触发 Tooltip，不挤占布局空间） */
@@ -878,6 +933,24 @@ body.resizing-explorer-dock * {
   color: var(--text-primary);
 }
 
+.popup-submenu-trigger {
+  justify-content: space-between;
+}
+
+.popup-submenu-trigger[aria-expanded="true"] {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.popup-submenu {
+  position: fixed;
+  z-index: 1001;
+  min-width: 210px;
+  max-width: 280px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
+
 
 .ij-btn {
   height: 28px;
@@ -921,6 +994,11 @@ body.resizing-explorer-dock * {
   opacity: 0.38;
   cursor: default;
   pointer-events: none;
+}
+
+.ij-btn[aria-disabled="true"] {
+  opacity: 0.38;
+  cursor: default;
 }
 
 .ij-input {

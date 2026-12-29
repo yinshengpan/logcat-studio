@@ -73,6 +73,7 @@ export interface ApkAnalyzerPanelProps {
   onJumpToPackage: (prefix: string) => void;
   onJumpToClass: (className: string) => void;
   onCopy: (text: string) => void;
+  searchInputRef?: React.RefObject<HTMLInputElement | null>;
   t: I18nMessages;
 }
 
@@ -92,6 +93,7 @@ export const ApkAnalyzerPanel: React.FC<ApkAnalyzerPanelProps> = ({
   onJumpToPackage,
   onJumpToClass,
   onCopy,
+  searchInputRef,
   t,
 }) => {
   const [catFilter, setCatFilter] = useState<ApkEntryCategory | "all">("all");
@@ -579,6 +581,7 @@ export const ApkAnalyzerPanel: React.FC<ApkAnalyzerPanelProps> = ({
                 <div className="tw-search-wrap" style={{ flex: "1 1 220px", maxWidth: 360 }}>
                   <Search size={12} className="tw-search-icon" aria-hidden="true" />
                   <input
+                    ref={searchInputRef}
                     type="text"
                     className="ij-input tw-search-input"
                     style={{ height: 24, fontSize: 11.5 }}
@@ -767,6 +770,7 @@ export const ApkAnalyzerPanel: React.FC<ApkAnalyzerPanelProps> = ({
                 <div className="tw-search-wrap" style={{ flex: "1 1 220px", maxWidth: 360 }}>
                   <Search size={12} className="tw-search-icon" aria-hidden="true" />
                   <input
+                    ref={searchInputRef}
                     type="text"
                     className="ij-input tw-search-input"
                     style={{ height: 24, fontSize: 11.5 }}

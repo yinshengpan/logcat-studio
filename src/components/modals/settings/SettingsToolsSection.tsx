@@ -3,7 +3,7 @@
  */
 import React, { useMemo, useRef } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { FolderOpen, HelpCircle } from "lucide-react";
+import { FolderOpen, HelpCircle, RefreshCw, X } from "lucide-react";
 import { AppSettings, JadxStatus } from "../../../types";
 import { I18nMessages } from "../../../i18n";
 import type { AdbSource, IosBackendStatus } from "../../../api/tauri";
@@ -24,6 +24,7 @@ export interface SettingsToolsSectionProps {
   setDraft: React.Dispatch<React.SetStateAction<AppSettings>>;
   savedAdbPath: string;
   jadxStatus: JadxStatus | null;
+  onRedetectJadx?: () => void;
   adbPathResolved: string | null;
   adbSourceResolved: AdbSource | null;
   savedIosEnabled?: boolean;
@@ -37,6 +38,7 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
   setDraft,
   savedAdbPath,
   jadxStatus,
+  onRedetectJadx,
   adbPathResolved,
   adbSourceResolved,
   savedIosEnabled = true,
@@ -191,6 +193,17 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
               >
                 <FolderOpen size={13} strokeWidth={1.5} aria-hidden="true" />
               </button>
+              {draft.adbPath && (
+                <button
+                  type="button"
+                  className="ij-btn"
+                  title={t.clearBtn}
+                  aria-label={t.clearBtn}
+                  onClick={() => setDraft((prev) => ({ ...prev, adbPath: "" }))}
+                >
+                  <X size={13} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+              )}
             </div>
             <div className="settings-adb-status" title={adbPathResolved || t.adbNotFound}>
               <span
@@ -279,6 +292,17 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
               >
                 <FolderOpen size={13} strokeWidth={1.5} aria-hidden="true" />
               </button>
+              {draft.projectRoot && (
+                <button
+                  type="button"
+                  className="ij-btn"
+                  title={t.clearBtn}
+                  aria-label={t.clearBtn}
+                  onClick={() => setDraft((prev) => ({ ...prev, projectRoot: "" }))}
+                >
+                  <X size={13} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+              )}
             </div>
             <div className="settings-field-hint">{t.projectRootHint}</div>
           </div>
@@ -305,6 +329,17 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
               >
                 <FolderOpen size={13} strokeWidth={1.5} aria-hidden="true" />
               </button>
+              {draft.mappingPath && (
+                <button
+                  type="button"
+                  className="ij-btn"
+                  title={t.clearBtn}
+                  aria-label={t.clearBtn}
+                  onClick={() => setDraft((prev) => ({ ...prev, mappingPath: "" }))}
+                >
+                  <X size={13} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+              )}
             </div>
             <div className="settings-field-hint">{t.mappingPathHint}</div>
           </div>
@@ -336,6 +371,17 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
               >
                 <FolderOpen size={13} strokeWidth={1.5} aria-hidden="true" />
               </button>
+              {draft.jadxPath && (
+                <button
+                  type="button"
+                  className="ij-btn"
+                  title={t.clearBtn}
+                  aria-label={t.clearBtn}
+                  onClick={() => setDraft((prev) => ({ ...prev, jadxPath: "" }))}
+                >
+                  <X size={13} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+              )}
             </div>
             <div className="settings-adb-status">
               <span
@@ -345,6 +391,7 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
               />
               <span
                 className="settings-adb-status-text mono"
+                style={{ flex: 1, minWidth: 0 }}
                 title={jadxStatus?.error ?? undefined}
               >
                 {jadxStatus === null
@@ -355,6 +402,18 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
                       ? `${t.jadxNotDetected} (${jadxStatus.error})`
                       : t.jadxNotDetected}
               </span>
+              {onRedetectJadx && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 20, height: 20 }}
+                  title={t.settingsRedetectJadxTip}
+                  aria-label={t.settingsRedetectJadxTip}
+                  onClick={onRedetectJadx}
+                >
+                  <RefreshCw size={11} strokeWidth={1.6} aria-hidden="true" />
+                </button>
+              )}
             </div>
           </div>
         </div>

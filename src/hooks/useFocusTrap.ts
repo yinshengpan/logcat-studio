@@ -81,6 +81,8 @@ export interface UseFocusTrapOptions {
   restoreFocus?: boolean;
   /** 可选的顶层 Escape 关闭回调（内置 IME 组合态与 LIFO 栈顶校验） */
   onEscape?: () => void;
+  /** 当该 Ref 为 true 时临时放行 Tab 键（供快捷键录制器捕获 Tab 组合键或退出录制） */
+  suspendTabTrapRef?: React.RefObject<boolean>;
 }
 
 /**
@@ -95,6 +97,7 @@ export function useFocusTrap(
   const allowOutsideRefs = options?.allowOutsideRefs;
   const restoreFocus = options?.restoreFocus ?? true;
   const onEscape = options?.onEscape;
+  const suspendTabTrapRef = options?.suspendTabTrapRef;
 
   const allowOutsideRefsRef = useRef(allowOutsideRefs);
   allowOutsideRefsRef.current = allowOutsideRefs;
@@ -102,6 +105,8 @@ export function useFocusTrap(
   initialFocusRefRef.current = initialFocusRef;
   const onEscapeRef = useRef(onEscape);
   onEscapeRef.current = onEscape;
+  const suspendTabTrapRefRef = useRef(suspendTabTrapRef);
+  suspendTabTrapRefRef.current = suspendTabTrapRef;
 
   // 在 render 阶段（React autoFocus 提交之前）捕获打开弹窗前的焦点元素，防 autoFocus/StrictMode 覆盖
   const prevFocusedRef = useRef<HTMLElement | null>(null);
@@ -174,6 +179,7 @@ export function useFocusTrap(
       }
 
       if (e.key !== "Tab" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (suspendTabTrapRefRef.current?.current) return;
 
       const roots = getRoots();
       const focusables = getVisibleFocusableElements(roots);

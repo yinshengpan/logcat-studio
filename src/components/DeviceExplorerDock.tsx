@@ -9,8 +9,8 @@ import { FolderTree, X } from "lucide-react";
 import type { DeviceInfo, StorageKind } from "../types";
 import type { I18nMessages } from "../i18n";
 import { useExplorerOnlineDevice } from "../hooks/useDeviceExplorer";
-import { getDevicePlatformDescriptor } from "../utils/devicePlatform";
 import { formatBackendError } from "../utils/errorMessages";
+import { DeviceSelector } from "./DeviceSelector";
 import { AdbExplorerSection } from "./modals/adb/AdbExplorerSection";
 
 export interface DeviceExplorerDockProps {
@@ -64,21 +64,14 @@ export const DeviceExplorerDock: React.FC<DeviceExplorerDockProps> = React.memo(
           </span>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0 }}>
             {onlineDevices.length > 0 && (
-              <select
-                className="ij-select mono device-explorer-dock-select"
-                aria-label={t.adbToolsDeviceLabel}
-                value={selectedSerial}
-                onChange={(e) => selectSerial(e.target.value)}
-              >
-                {onlineDevices.map((d) => {
-                  const label = getDevicePlatformDescriptor(d).formatExplorerOptionLabel(d, t);
-                  return (
-                    <option key={d.serial} value={d.serial}>
-                      {label}
-                    </option>
-                  );
-                })}
-              </select>
+              <div style={{ maxWidth: 160, minWidth: 0 }}>
+                <DeviceSelector
+                  t={t}
+                  devices={onlineDevices}
+                  value={selectedSerial}
+                  onChange={selectSerial}
+                />
+              </div>
             )}
             <button
               type="button"

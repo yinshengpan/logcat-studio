@@ -26,7 +26,7 @@ import {
 import type { AdbPackageInfo, AdbPackageTimestamps, PackageAliases } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 import { copyText } from "../../../utils/clipboard";
-import { DEFAULT_KEYMAP, matchesShortcut } from "../../../utils/keymap";
+import { DEFAULT_KEYMAP, matchesFindShortcut } from "../../../utils/keymap";
 import { ConfirmModal } from "../ConfirmModal";
 import { AdbAppDetailPane } from "./AdbAppDetailPane";
 
@@ -119,11 +119,11 @@ export const AdbAppsSection: React.FC<AdbAppsSectionProps> = ({
 
   // 支持与主窗口同步的查找快捷键聚焦应用搜索框（忽略 IME 拼词、模态框存在或非激活 Tab）
   useEffect(() => {
-    if (!isActive || !findShortcut) return;
+    if (!isActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (document.querySelector('[aria-modal="true"]')) return;
-      if (matchesShortcut(e, findShortcut)) {
+      if (matchesFindShortcut(e, findShortcut)) {
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();

@@ -270,7 +270,21 @@ pub async fn adb_start_bugreport(
         // 先推送初始 running 事件再 spawn 后台任务，保证极端快失败场景下事件顺序严格为 running -> error
         emit_progress(&app, &last_event, initial_event);
 
+        let tools_for_guard = Arc::clone(&state.device_tools);
+        tools_for_guard
+            .active_bugreport_count
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+
         let handle = tauri::async_runtime::spawn(async move {
+            struct ActiveBugreportGuard(Arc<super::DeviceToolsState>);
+            impl Drop for ActiveBugreportGuard {
+                fn drop(&mut self) {
+                    self.0
+                        .active_bugreport_count
+                        .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                }
+            }
+            let _active_guard = ActiveBugreportGuard(tools_for_guard);
             let work_zip_arg = work_zip_c.to_string_lossy().to_string();
             let mut cmd = Command::new(&adb);
             cmd.args(["-s", &serial_c, "bugreport", &work_zip_arg])

@@ -187,10 +187,14 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
     ? selected.isOfflineFile
       ? selected.model.replace(/^📄\s*/, "")
       : selected.model
-    : t.noDevices;
+    : value
+      ? t.deviceDisconnectedLabel(value)
+      : t.noDevices;
   const triggerTitle = selected
     ? getDevicePlatformDescriptor(selected).formatTriggerTitle(selected, t)
-    : t.noDevices;
+    : value
+      ? t.deviceDisconnectedLabel(value)
+      : t.noDevices;
 
   return (
     <div ref={wrapRef} className="device-selector-wrap">
@@ -214,12 +218,14 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
           }
         }}
       >
-        {selected && (
+        {selected ? (
           <>
             <span className="device-type-icon" aria-hidden="true">{renderDeviceIcon(selected)}</span>
             <span className={`status-dot ${statusDotClass(selected)}`} aria-hidden="true" style={{ marginRight: 0 }} />
           </>
-        )}
+        ) : value ? (
+          <span className="status-dot err" aria-hidden="true" style={{ marginRight: 0 }} />
+        ) : null}
         <span className="device-trigger-label">{triggerLabel}</span>
         <ChevronDown size={12} strokeWidth={1.5} aria-hidden="true" style={{ opacity: 0.7, flexShrink: 0 }} />
       </button>

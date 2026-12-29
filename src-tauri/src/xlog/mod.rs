@@ -48,6 +48,10 @@ impl XlogJobRegistry {
         flag
     }
 
+    pub fn has_active_jobs(&self) -> bool {
+        self.0.try_lock().map(|map| !map.is_empty()).unwrap_or(true)
+    }
+
     fn cancel(&self, job_id: &str) {
         if let Ok(map) = self.0.lock()
             && let Some(flag) = map.get(job_id)

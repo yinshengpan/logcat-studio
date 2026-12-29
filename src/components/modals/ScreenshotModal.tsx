@@ -2,12 +2,13 @@
  * @file 设备截屏预览与导出弹窗组件。
  * 展示通过 ADB 抓取的设备屏幕 PNG（Base64 Data URL），支持一键复制到系统剪贴板或另存为 PNG 文件。
  */
-import React, { useId, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { copyBase64PngToClipboard, saveBase64Png } from "../../api/tauri";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Copy, Download, X } from "lucide-react";
 import { I18nMessages } from "../../i18n";
-import { useFocusTrap } from "../../hooks/useFocusTrap";
+import { isTopMostModal, useFocusTrap } from "../../hooks/useFocusTrap";
+import { IS_MAC } from "../../utils/hostPlatform";
 
 /** ScreenshotModal 组件的入参定义。 */
 interface ScreenshotModalProps {
@@ -37,13 +38,15 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
 }) => {
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
+  const backdropPressRef = useRef(false);
   useFocusTrap(cardRef, true, { onEscape: onClose });
   // 操作结果提示文本与错误标识（区分强调色成功与错误色失败）
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [imgDims, setImgDims] = useState<{ w: number; h: number } | null>(null);
 
   // 调用 Rust 后端将 Base64 PNG 解码并写入系统原生剪贴板，绕过 WebView 剪贴板权限与图片格式限制
-  const copyImage = async () => {
+  const copyImage = useCallback(async () => {
     if (busy) return;
     setBusy(true);
     try {
@@ -54,7 +57,22 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
     } finally {
       setBusy(false);
     }
-  };
+  }, [busy, dataUrl, t.copiedImageNotice]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (!isTopMostModal(cardRef.current)) return;
+      const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "c") {
+        if (window.getSelection()?.toString()) return;
+        e.preventDefault();
+        void copyImage();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [copyImage]);
 
   // 打开系统原生保存对话框并由后端写入 PNG 文件
   const savePng = async () => {
@@ -77,7 +95,16 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        backdropPressRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (backdropPressRef.current && e.target === e.currentTarget) onClose();
+        backdropPressRef.current = false;
+      }}
+    >
       <div
         ref={cardRef}
         tabIndex={-1}
@@ -90,7 +117,14 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
       >
         {/* 弹窗标题栏 */}
         <div className="modal-header">
-          <span id={titleId}>{t.screenshotTitle(deviceModel)}</span>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+            <span id={titleId}>{t.screenshotTitle(deviceModel)}</span>
+            {imgDims && (
+              <span className="mono" style={{ fontSize: 11, color: "var(--text-secondary)", fontWeight: 400 }}>
+                {imgDims.w}×{imgDims.h}
+              </span>
+            )}
+          </div>
           <button
             type="button"
             className="icon-btn"
@@ -106,6 +140,10 @@ export const ScreenshotModal: React.FC<ScreenshotModalProps> = ({
           <img
             src={dataUrl}
             alt={t.screenshotAlt}
+            onLoad={(e) => {
+              const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+              if (w > 0 && h > 0) setImgDims({ w, h });
+            }}
             style={{
               maxHeight: "62vh",
               maxWidth: "100%",

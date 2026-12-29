@@ -3,7 +3,8 @@
  * 展示挂起中的请求/响应断点队列，支持实时修改 Method/URL/Status/Headers/Body 后应用继续、原样放行或中止返回 502。
  */
 import React, { useEffect, useRef, useState } from "react";
-import { AlertTriangle, FastForward, OctagonPause, Play, Sparkles, X, XOctagon } from "lucide-react";
+import { AlertTriangle, Copy, FastForward, OctagonPause, Play, Sparkles, X, XOctagon } from "lucide-react";
+import { copyText } from "../../utils/clipboard";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import type { I18nMessages } from "../../i18n";
 import type {
@@ -42,6 +43,7 @@ export const ProxyBreakpointModal: React.FC<ProxyBreakpointModalProps> = ({
   const [headersText, setHeadersText] = useState("");
   const [bodyText, setBodyText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const activeHit = hits.find((h) => h.id === selectedId) ?? hits[0] ?? null;
 
@@ -53,6 +55,7 @@ export const ProxyBreakpointModal: React.FC<ProxyBreakpointModalProps> = ({
     setStatus(String(activeHit.status ?? 200));
     setHeadersText(activeHit.headers.map((h) => `${h.name}: ${h.value}`).join("\n"));
     setBodyText(activeHit.bodyText);
+    setModalError(null);
   }, [activeHit?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!open || !activeHit) return null;
@@ -64,6 +67,7 @@ export const ProxyBreakpointModal: React.FC<ProxyBreakpointModalProps> = ({
   const submit = async (action: ProxyBreakpointResolution["action"]) => {
     if (busy || (action === "continue" && !canContinue)) return;
     setBusy(true);
+    setModalError(null);
     try {
       if (action === "continue") {
         await onResolve(activeHit.id, {
@@ -78,14 +82,16 @@ export const ProxyBreakpointModal: React.FC<ProxyBreakpointModalProps> = ({
         await onResolve(activeHit.id, { action });
       }
     } catch (e) {
-      onToast?.(formatBackendError(e, t));
+      const msg = formatBackendError(e, t);
+      setModalError(msg);
+      onToast?.(msg);
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+    <div className="modal-backdrop">
       <div
         ref={cardRef}
         className="modal-card proxy-bp-modal"
@@ -144,6 +150,32 @@ export const ProxyBreakpointModal: React.FC<ProxyBreakpointModalProps> = ({
         )}
 
         <div className="modal-body proxy-rules-body">
+          {modalError && (
+            <div className="tw-error-banner" role="alert" style={{ borderRadius: 6, marginBottom: 4 }}>
+              <AlertTriangle size={13} strokeWidth={1.6} aria-hidden="true" />
+              <span style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{modalError}</span>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 20, height: 20 }}
+                title={t.copyContent}
+                aria-label={t.copyContent}
+                onClick={() => void copyText(modalError).then(() => onToast?.(t.copiedBtn))}
+              >
+                <Copy size={12} strokeWidth={1.6} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 20, height: 20 }}
+                title={t.close}
+                aria-label={t.close}
+                onClick={() => setModalError(null)}
+              >
+                <X size={12} strokeWidth={1.6} aria-hidden="true" />
+              </button>
+            </div>
+          )}
           {isReq ? (
             <div className="proxy-app-check-row">
               <input

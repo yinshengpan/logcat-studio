@@ -37,7 +37,7 @@ import {
   extractBaseName,
   sanitizeDownloadFilename,
 } from "../../utils/formatters";
-import { matchesShortcut } from "../../utils/keymap";
+import { matchesFindShortcut } from "../../utils/keymap";
 import { IS_MAC } from "../../utils/hostPlatform";
 import {
   buildCsv,
@@ -58,6 +58,7 @@ import {
 import { ConfirmModal } from "../modals/ConfirmModal";
 import { JsonViewerModal } from "../modals/JsonViewerModal";
 import { ToolWindowShell } from "../window/ToolWindowShell";
+import { ToolWindowDeviceSelect } from "../window/ToolWindowDeviceSelect";
 import { KvEditor } from "./KvEditor";
 import { SqliteViewer } from "./SqliteViewer";
 import { StoragePackageCombobox } from "./StoragePackageCombobox";
@@ -344,11 +345,13 @@ export const StorageInspectorApp: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (document.querySelector('[aria-modal="true"]')) return;
+      if (e.key === "Escape" && cellDetail !== null) {
+        e.preventDefault();
+        setCellDetail(null);
+        return;
+      }
       const meta = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      const isFindShortcut =
-        (meta && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") ||
-        matchesShortcut(e, prefs.keymap.findInPane);
-      if (isFindShortcut) {
+      if (matchesFindShortcut(e, prefs.keymap.findInPane)) {
         const target =
           viewMode === "sqlite" && sqliteTab === "data"
             ? tableFilterInputRef.current
@@ -377,6 +380,7 @@ export const StorageInspectorApp: React.FC = () => {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    cellDetail,
     viewMode,
     sqliteTab,
     prefs.keymap.findInPane,
@@ -852,29 +856,20 @@ export const StorageInspectorApp: React.FC = () => {
 
   const toolbar = (
     <>
-      <select
-        className="ij-select mono"
-        style={{ maxWidth: 260 }}
-        aria-label={t.adbToolsDeviceLabel}
+      <ToolWindowDeviceSelect
+        devices={onlineDevices}
         value={activeOnlineSerial}
-        onChange={(e) => {
+        ariaLabel={t.adbToolsDeviceLabel}
+        emptyLabel={t.explorerNoOnlineDevice}
+        style={{ maxWidth: 260 }}
+        onChange={(nextSerial) => {
           scanSeqRef.current += 1;
-          setSerial(e.target.value);
+          setSerial(nextSerial);
           setCatalog(null);
           setLoadingCatalog(false);
           setErrorMsg(null);
         }}
-      >
-        {onlineDevices.length === 0 ? (
-          <option value="">{t.explorerNoOnlineDevice}</option>
-        ) : (
-          onlineDevices.map((d) => (
-            <option key={d.serial} value={d.serial}>
-              {d.model ? `${d.model} (${d.serial})` : d.serial}
-            </option>
-          ))
-        )}
-      </select>
+      />
 
       <StoragePackageCombobox
         value={packageName}

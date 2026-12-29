@@ -478,7 +478,7 @@ export const ProxyCaModal: React.FC<ProxyCaModalProps> = ({
         : "is-info";
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+    <div className="modal-backdrop">
       <div
         ref={cardRef}
         className="modal-card proxy-ca-modal"

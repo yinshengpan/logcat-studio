@@ -456,25 +456,85 @@ where
     let label = spec.label;
     let window_kind = spec.kind;
     win.on_window_event(move |ev| {
-        if let tauri::WindowEvent::CloseRequested { api, .. } = ev
-            && matches!(window_kind, ToolWindowKind::Storage)
-        {
-            let storage_st = app_for_close.state::<Arc<StorageInspectorState>>();
-            let dirty = storage_st
-                .storage_kv_dirty
-                .load(std::sync::atomic::Ordering::SeqCst);
+        if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
             let quitting = app_for_close.state::<tray::TrayState>().is_quitting();
             let has_main = app_for_close.get_webview_window("main").is_some();
-            if dirty && !quitting && has_main {
-                api.prevent_close();
-                if let Some(storage_win) =
-                    app_for_close.get_webview_window(STORAGE_WINDOW_SPEC.label)
-                {
-                    let _ = storage_win.emit("storage-close-requested", ());
-                    let _ = storage_win.unminimize();
-                    let _ = storage_win.set_focus();
+            if !quitting && has_main {
+                match window_kind {
+                    ToolWindowKind::Storage => {
+                        let storage_st = app_for_close.state::<Arc<StorageInspectorState>>();
+                        let dirty = storage_st
+                            .storage_kv_dirty
+                            .load(std::sync::atomic::Ordering::SeqCst);
+                        if dirty {
+                            api.prevent_close();
+                            if let Some(storage_win) =
+                                app_for_close.get_webview_window(STORAGE_WINDOW_SPEC.label)
+                            {
+                                let _ = storage_win.emit("storage-close-requested", ());
+                                let _ = storage_win.unminimize();
+                                let _ = storage_win.set_focus();
+                            }
+                            return;
+                        }
+                    }
+                    ToolWindowKind::NetworkProxy => {
+                        if app_for_close
+                            .state::<Arc<ProxyInspectorState>>()
+                            .is_active_for_close_guard()
+                        {
+                            api.prevent_close();
+                            if let Some(w) = app_for_close.get_webview_window(label) {
+                                let _ = w.emit("tool-window-close-requested", ());
+                                let _ = w.unminimize();
+                                let _ = w.set_focus();
+                            }
+                            return;
+                        }
+                    }
+                    ToolWindowKind::Xlog => {
+                        if app_for_close
+                            .state::<xlog::XlogJobRegistry>()
+                            .has_active_jobs()
+                        {
+                            api.prevent_close();
+                            if let Some(w) = app_for_close.get_webview_window(label) {
+                                let _ = w.emit("tool-window-close-requested", ());
+                                let _ = w.unminimize();
+                                let _ = w.set_focus();
+                            }
+                            return;
+                        }
+                    }
+                    ToolWindowKind::ApkInspector => {
+                        if app_for_close
+                            .state::<Arc<ApkInspectorState>>()
+                            .has_active_jobs()
+                        {
+                            api.prevent_close();
+                            if let Some(w) = app_for_close.get_webview_window(label) {
+                                let _ = w.emit("tool-window-close-requested", ());
+                                let _ = w.unminimize();
+                                let _ = w.set_focus();
+                            }
+                            return;
+                        }
+                    }
+                    ToolWindowKind::AdbTools => {
+                        if app_for_close
+                            .state::<Arc<DeviceToolsState>>()
+                            .has_active_bugreports()
+                        {
+                            api.prevent_close();
+                            if let Some(w) = app_for_close.get_webview_window(label) {
+                                let _ = w.emit("tool-window-close-requested", ());
+                                let _ = w.unminimize();
+                                let _ = w.set_focus();
+                            }
+                            return;
+                        }
+                    }
                 }
-                return;
             }
         }
         if matches!(ev, tauri::WindowEvent::Destroyed) {
@@ -600,7 +660,7 @@ pub(crate) async fn open_storage_window(
 #[tauri::command]
 pub(crate) fn close_adb_tools_window(window: tauri::Window) -> Result<(), String> {
     if window.label() == ADB_TOOLS_WINDOW_SPEC.label {
-        window.close().map_err(|e| e.to_string())?;
+        window.destroy().map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -664,7 +724,7 @@ pub(crate) fn filter_package_in_main(
 #[tauri::command]
 pub(crate) fn close_xlog_window(window: tauri::Window) -> Result<(), String> {
     if window.label() == XLOG_WINDOW_SPEC.label {
-        window.close().map_err(|e| e.to_string())?;
+        window.destroy().map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -709,7 +769,7 @@ pub(crate) async fn open_xlog_window(
 #[tauri::command]
 pub(crate) fn close_apk_inspector_window(window: tauri::Window) -> Result<(), String> {
     if window.label() == APK_INSPECTOR_WINDOW_SPEC.label {
-        window.close().map_err(|e| e.to_string())?;
+        window.destroy().map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -746,7 +806,7 @@ pub(crate) async fn open_apk_inspector_window_impl(
 #[tauri::command]
 pub(crate) fn close_network_proxy_window(window: tauri::Window) -> Result<(), String> {
     if window.label() == NETWORK_PROXY_WINDOW_SPEC.label {
-        window.close().map_err(|e| e.to_string())?;
+        window.destroy().map_err(|e| e.to_string())?;
     }
     Ok(())
 }

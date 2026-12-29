@@ -50,6 +50,7 @@ import { useSingleFlightLaunch } from "../../hooks/useSingleFlightLaunch";
 import { useTauriFileDrop } from "../../hooks/useTauriFileDrop";
 import { useToolWindowDevices } from "../../hooks/useToolWindowDevices";
 import { useToolWindowEnv } from "../../hooks/useToolWindowEnv";
+import { ConfirmModal } from "../modals/ConfirmModal";
 import type {
   ApkAnalysisReport,
   ApkClassDetail,
@@ -69,6 +70,8 @@ import { IS_MAC } from "../../utils/hostPlatform";
 import { STORAGE_KEYS } from "../../utils/storageKeys";
 import { StoragePackageCombobox } from "../storage/StoragePackageCombobox";
 import { ToolWindowShell } from "../window/ToolWindowShell";
+import { ToolWindowDeviceSelect } from "../window/ToolWindowDeviceSelect";
+import { matchesFindShortcut } from "../../utils/keymap";
 import { ApkAnalyzerPanel, type AnalyzerTab } from "./ApkAnalyzerPanel";
 import { ApkClassSidebar } from "./ApkClassSidebar";
 import { ApkCodePanel } from "./ApkCodePanel";
@@ -103,9 +106,12 @@ function readInitialSidebarWidth(): number {
  * 独立「APK 检查器 / 反编译」窗口根组件。
  */
 export const ApkInspectorApp: React.FC = () => {
+  const closeGuardRef = useRef<() => boolean>(() => true);
+  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const { prefs, t, toast, showToast, copyErrorText } = useToolWindowEnv({
     getWindowTitle: (msg) => msg.apkInspectorWindowTitle,
     onCloseWindow: closeApkInspectorWindow,
+    onBeforeCloseWindow: () => closeGuardRef.current(),
   });
 
   const {
@@ -173,6 +179,7 @@ export const ApkInspectorApp: React.FC = () => {
   const [decompileError, setDecompileError] = useState<string | null>(null);
 
   const classSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const analyzeSearchInputRef = useRef<HTMLInputElement | null>(null);
   const selectedClassRef = useRef<string | null>(null);
   selectedClassRef.current = selectedClass;
   const sessionIdRef = useRef<string | null>(null);
@@ -234,6 +241,13 @@ export const ApkInspectorApp: React.FC = () => {
     showToast,
     t,
   });
+  closeGuardRef.current = () => {
+    if (exportJob?.status === "running" || workspaceStatus?.status === "running") {
+      setConfirmCloseOpen(true);
+      return false;
+    }
+    return true;
+  };
 
   const {
     codeSearch,
@@ -1182,15 +1196,20 @@ export const ApkInspectorApp: React.FC = () => {
       const keyLower = e.key.toLowerCase();
       if (
         mode === "decompile" &&
-        mod &&
-        !e.altKey &&
-        !e.shiftKey &&
-        keyLower === "f" &&
+        matchesFindShortcut(e, prefs.keymap.findInPane) &&
         classDetail
       ) {
         e.preventDefault();
         codeSearchInputRef.current?.focus();
         codeSearchInputRef.current?.select();
+      } else if (
+        mode === "analyze" &&
+        matchesFindShortcut(e, prefs.keymap.findInPane) &&
+        session
+      ) {
+        e.preventDefault();
+        analyzeSearchInputRef.current?.focus();
+        analyzeSearchInputRef.current?.select();
       } else if (
         mode === "decompile" &&
         mod &&
@@ -1277,6 +1296,7 @@ export const ApkInspectorApp: React.FC = () => {
     goToLineInputRef,
     handleHistoryStep,
     mode,
+    prefs.keymap.findInPane,
     searchQuery,
     session,
     setActiveHitIdx,
@@ -1420,23 +1440,14 @@ export const ApkInspectorApp: React.FC = () => {
       toolbar={
         <div className="apk-toolbar-row">
           <div className="apk-toolbar-group source">
-            <select
-              className="ij-select"
-              style={{ maxWidth: 165, height: 25 }}
+            <ToolWindowDeviceSelect
+              devices={onlineDevices}
               value={serial}
-              onChange={(e) => setSerial(e.target.value)}
-              aria-label={t.deviceListLabel}
-            >
-              {onlineDevices.length === 0 ? (
-                <option value="">{t.noDevices}</option>
-              ) : (
-                onlineDevices.map((d) => (
-                  <option key={d.serial} value={d.serial}>
-                    {d.model || d.serial}
-                  </option>
-                ))
-              )}
-            </select>
+              ariaLabel={t.deviceListLabel}
+              emptyLabel={t.noDevices}
+              style={{ maxWidth: 165, height: 25 }}
+              onChange={setSerial}
+            />
 
             <div className="apk-pkg-box">
               <StoragePackageCombobox
@@ -1849,6 +1860,7 @@ export const ApkInspectorApp: React.FC = () => {
           <ApkAnalyzerPanel
             activeTab={analyzerTab}
             onChangeTab={setAnalyzerTab}
+            searchInputRef={analyzeSearchInputRef}
             report={analysisReport?.sessionId === session.sessionId ? analysisReport : null}
             loading={analysisLoading}
             error={analysisError}
@@ -1960,6 +1972,20 @@ export const ApkInspectorApp: React.FC = () => {
           t={t}
           onClose={() => setExportModalOpen(false)}
           onConfirm={handleStartFullExport}
+        />
+      )}
+      {confirmCloseOpen && (
+        <ConfirmModal
+          danger
+          title={t.toolWinCloseActiveTitle}
+          message={t.toolWinCloseApkMsg}
+          confirmLabel={t.toolWinCloseConfirm}
+          cancelLabel={t.cancel}
+          onConfirm={() => {
+            setConfirmCloseOpen(false);
+            void closeApkInspectorWindow();
+          }}
+          onCancel={() => setConfirmCloseOpen(false)}
         />
       )}
     </ToolWindowShell>

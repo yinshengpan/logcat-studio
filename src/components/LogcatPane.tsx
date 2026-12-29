@@ -8,6 +8,7 @@
  * 4. 查询同步与事件联动：采用单飞合并（single-flight coalescing）防抖/节流机制调用 `sync_pane_query`，并联动 `LogViewport` 与非模态 `CrashSummaryDrawer` 以及多窗格时间轴同步。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   findIndexByTimestamp,
   getAutocompleteSuggestions,
@@ -75,6 +76,11 @@ import {
   setPaneRuntimeStats,
   setPaneRuntimeStreamIssue,
 } from "../stores/paneRuntimeStore";
+import {
+  clearPaneSessionStreamState,
+  getPaneSession,
+  patchPaneSession,
+} from "../stores/paneSessionStore";
 import { matchesShortcut, resolveKeymap, withShortcutTooltip } from "../utils/keymap";
 import { PaneBufferBar } from "./AppStatusBar";
 import { BookmarksDrawer } from "./BookmarksDrawer";
@@ -83,6 +89,8 @@ import { LogDetailDrawer } from "./LogDetailDrawer";
 import { BottomToolTab, BottomToolWindow } from "./BottomToolWindow";
 import { DeviceSelector } from "./DeviceSelector";
 import { LogcatPaneBanners } from "./LogcatPaneBanners";
+import { ConfirmModal } from "./modals/ConfirmModal";
+import { IS_MAC } from "../utils/hostPlatform";
 
 /** LogcatPane 组件属性 */
 interface LogcatPaneProps {
@@ -293,6 +301,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     nonce: number;
     alignEnd?: boolean;
     isTimelineSync?: boolean;
+    selectAndFlash?: boolean;
   } | null>(null);
   const [timelineSyncNotice, setTimelineSyncNotice] = useState<{
     deltaMs: number;
@@ -304,7 +313,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     id: number;
     timestampSec: number;
     timestampNanos: number;
-  } | null>(null);
+  } | null>(() => getPaneSession(pane.id).deltaBaseEntry);
   const [showIoMenu, setShowIoMenu] = useState(false);
   const handleCloseIoMenu = useCallback(() => setShowIoMenu(false), []);
   const fgPkgSeqRef = useRef(0);
@@ -315,10 +324,14 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       paneMountedRef.current = false;
     };
   }, []);
-  const [bookmarkedIds, setBookmarkedIds] = useState<number[]>([]);
+  const [bookmarkedIds, setBookmarkedIds] = useState<number[]>(
+    () => getPaneSession(pane.id).bookmarkedIds
+  );
   const bookmarkedIdsRef = useRef<number[]>(bookmarkedIds);
   bookmarkedIdsRef.current = bookmarkedIds;
-  const [bookmarkNotes, setBookmarkNotes] = useState<Record<number, string>>({});
+  const [bookmarkNotes, setBookmarkNotes] = useState<Record<number, string>>(
+    () => getPaneSession(pane.id).bookmarkNotes
+  );
   const [bookmarkIndices, setBookmarkIndices] = useState<number[]>([]);
   const [bookmarkCursor, setBookmarkCursor] = useState(-1);
   const [selectedEntry, setSelectedEntry] = useState<LogEntry | null>(null);
@@ -340,12 +353,36 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     []
   );
   /** 底部统一 Tool Window 当前激活 Tab（crash / detail / null）与可拖拽高度 */
-  const [bottomTab, setBottomTab] = useState<BottomToolTab | null>(null);
+  const [bottomTab, setBottomTab] = useState<BottomToolTab | null>(
+    () => getPaneSession(pane.id).bottomTab
+  );
+  const bottomTabRef = useRef<BottomToolTab | null>(bottomTab);
+  bottomTabRef.current = bottomTab;
+  const [confirmClearBookmarks, setConfirmClearBookmarks] = useState(false);
+  const [showQuickFiltersMenu, setShowQuickFiltersMenu] = useState(false);
+  const [quickFiltersPos, setQuickFiltersPos] = useState<{ left: number; top: number } | null>(null);
+  const quickFiltersBtnRef = useRef<HTMLButtonElement>(null);
+  const quickFiltersMenuRef = useRef<HTMLDivElement>(null);
   const [dismissedTruncatedSerials, setDismissedTruncatedSerials] = useState<Record<string, boolean>>({});
-  const [bottomHeight, setBottomHeight] = useState(230);
+  const [bottomHeight, setBottomHeight] = useState(
+    () => getPaneSession(pane.id).bottomHeight
+  );
   const [crashItems, setCrashItems] = useState<CrashSummaryItem[]>([]);
   /** 用户在视口中手动点开展开的折叠分组首行 ID 集合 */
-  const [expandedFoldIds, setExpandedFoldIds] = useState<number[]>([]);
+  const [expandedFoldIds, setExpandedFoldIds] = useState<number[]>(
+    () => getPaneSession(pane.id).expandedFoldIds
+  );
+  // 同步会话态到外部 Store，保证切换标签页卸载 LogcatPane 后书签/笔记/抽屉高度/折叠展开态无损保留
+  useEffect(() => {
+    patchPaneSession(pane.id, {
+      bookmarkedIds,
+      bookmarkNotes,
+      bottomTab,
+      bottomHeight,
+      expandedFoldIds,
+      deltaBaseEntry,
+    });
+  }, [pane.id, bookmarkedIds, bookmarkNotes, bottomTab, bottomHeight, expandedFoldIds, deltaBaseEntry]);
   const paneRef = useRef(pane);
   paneRef.current = pane;
 
@@ -406,6 +443,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
   const resetMediaActionsRef = useRef<() => void>(() => {});
   const handleStreamReset = useCallback(() => {
+    clearPaneSessionStreamState(paneRef.current.id);
     setExpandedFoldIds([]);
     setBookmarkedIds([]);
     setBookmarkNotes({});
@@ -525,11 +563,80 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   });
 
   const paneRootRef = useRef<HTMLDivElement>(null);
+  const findHitsLenRef = useRef(0);
+  findHitsLenRef.current = findHits.length;
 
-  // 消除焦点盲区（R17）：当前窗格处于焦点激活态时，即使焦点已移至底部详情/书签抽屉或顶栏芯片，
-  // 按 toggleBookmark / copySelected 仍响应当前选中日志行（但绝不劫持输入框、弹出菜单、其他停靠面板或原生文本拖选复制）
+  const focusViewport = useCallback(() => {
+    paneRootRef.current
+      ?.querySelector<HTMLElement>(".log-viewport-wrapper")
+      ?.focus({ preventScroll: true });
+  }, []);
+
+  const handleCloseFind = useCallback(() => {
+    onUpdatePane({ findOpen: false });
+    requestAnimationFrame(() => focusViewport());
+  }, [onUpdatePane, focusViewport]);
+
+  // 窄分屏快捷筛选溢出浮层：点击外部、Esc 或 resize 时关闭
+  useEffect(() => {
+    if (!showQuickFiltersMenu) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        quickFiltersBtnRef.current?.contains(target) ||
+        quickFiltersMenuRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setShowQuickFiltersMenu(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowQuickFiltersMenu(false);
+        requestAnimationFrame(() => quickFiltersBtnRef.current?.focus({ preventScroll: true }));
+      }
+    };
+    const onResize = () => setShowQuickFiltersMenu(false);
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", onResize);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [showQuickFiltersMenu]);
+
+  // 消除焦点盲区（R17）及统一 Esc / Shift+Esc / F3 / Mod+G 键盘流：
+  // 捕获阶段抢在 useGlobalShortcuts 浏览器默认拦截之前响应 F3 / Mod+G 查找跳转
   useEffect(() => {
     if (!isFocused) return;
+    const onKeyDownCapture = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (!paneRef.current.findOpen || findHitsLenRef.current === 0) return;
+      if (document.querySelector('[aria-modal="true"], [role="menu"], [role="listbox"]')) return;
+      const target = e.target;
+      if (
+        target instanceof Node &&
+        target !== document.body &&
+        target !== document.documentElement &&
+        !paneRootRef.current?.contains(target)
+      ) {
+        return;
+      }
+      if (target instanceof HTMLElement && target.closest(".detail-drawer")) return;
+      const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      const isFindNext =
+        (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "F3") ||
+        (mod && !e.altKey && e.key.toLowerCase() === "g");
+      if (isFindNext) {
+        e.preventDefault();
+        e.stopPropagation();
+        jumpFindHit(e.shiftKey ? -1 : 1);
+      }
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (document.querySelector('[aria-modal="true"], [role="menu"], [role="listbox"]')) return;
@@ -540,6 +647,35 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
         target !== document.documentElement &&
         !paneRootRef.current?.contains(target)
       ) {
+        return;
+      }
+      // Shift+Escape 关闭当前窗格的底部 Tool Window（即便焦点位于抽屉输入框内也允许一键收回）
+      if (
+        e.key === "Escape" &&
+        e.shiftKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        bottomTabRef.current !== null
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        setBottomTab(null);
+        requestAnimationFrame(() => focusViewport());
+        return;
+      }
+      // 裸 Escape 在视口已清空选区或无选区时关闭页内查找栏
+      if (
+        e.key === "Escape" &&
+        !e.shiftKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        paneRef.current.findOpen
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleCloseFind();
         return;
       }
       if (
@@ -566,9 +702,13 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
         }
       }
     };
+    window.addEventListener("keydown", onKeyDownCapture, true);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isFocused, resolvedKeymap.toggleBookmark, resolvedKeymap.copySelected]);
+    return () => {
+      window.removeEventListener("keydown", onKeyDownCapture, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isFocused, resolvedKeymap.toggleBookmark, resolvedKeymap.copySelected, jumpFindHit, handleCloseFind, focusViewport]);
 
   const handleOpenStorageForPackage = useCallback(
     (pkg: string) => {
@@ -970,6 +1110,12 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     setBookmarkCursor(-1);
   }, []);
 
+  /** 带确认对话框的清空书签请求 */
+  const requestClearBookmarks = useCallback(() => {
+    if (bookmarkedIdsRef.current.length === 0) return;
+    setConfirmClearBookmarks(true);
+  }, []);
+
   /** 设置行级耗时差（+Δt）基准行并自动展开 +Δt 列 */
   const handleSetDeltaBase = useCallback(
     (entry: LogEntry) => {
@@ -1030,7 +1176,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     if (nextPos < 0) nextPos = bookmarkIndices.length - 1;
     if (nextPos >= bookmarkIndices.length) nextPos = 0;
     setBookmarkCursor(nextPos);
-    setScrollToReq({ index: bookmarkIndices[nextPos], nonce: Date.now() });
+    setScrollToReq({ index: bookmarkIndices[nextPos], nonce: Date.now(), selectAndFlash: true });
   };
 
   /** 快捷级别筛选芯片互斥切换：All / W+ / E+ / Crash */
@@ -1089,8 +1235,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   return (
     <div
       ref={paneRootRef}
+      data-pane-id={pane.id}
       className={`logcat-pane ${canCloseSplit ? "split-pane" : ""} ${isFocused ? "focused-pane" : ""}`}
       onMouseDown={onFocus}
+      onFocusCapture={onFocus}
     >
       {paneToast && (
         <div className="pane-toast-host">
@@ -1189,10 +1337,13 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
               type="button"
               className="icon-btn"
               style={{ width: 20, height: 20 }}
-              title={t.foregroundAppTip}
-              aria-label={t.foregroundAppTip}
-              disabled={!isLiveDeviceOnline}
-              onClick={handleFilterForegroundApp}
+              title={needOnline(t.foregroundAppTip)}
+              aria-label={needOnline(t.foregroundAppTip)}
+              aria-disabled={!isLiveDeviceOnline}
+              onClick={() => {
+                if (!isLiveDeviceOnline) return;
+                handleFilterForegroundApp();
+              }}
             >
               <Crosshair size={12} strokeWidth={1.5} />
             </button>
@@ -1245,6 +1396,28 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           )}
         </div>
 
+        <button
+          ref={quickFiltersBtnRef}
+          type="button"
+          className={`icon-btn pane-filters-overflow-btn ${showQuickFiltersMenu ? "active" : ""}`}
+          title={t.paneQuickFiltersTip}
+          aria-label={t.paneQuickFiltersTip}
+          aria-haspopup="true"
+          aria-expanded={showQuickFiltersMenu}
+          onClick={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const left = Math.max(8, Math.min(rect.left, window.innerWidth - 280));
+            const top = Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 140));
+            setQuickFiltersPos({ left, top });
+            setShowQuickFiltersMenu((v) => !v);
+          }}
+        >
+          <SlidersHorizontal size={13} strokeWidth={1.5} aria-hidden="true" />
+          {(activeAliasInQuery !== null || activeQuickLevel !== "all" || hideSysBufferActive) && (
+            <span className="pane-filters-overflow-dot" aria-hidden="true" />
+          )}
+        </button>
+
         <QueryBar
           paneId={pane.id}
           t={t}
@@ -1262,6 +1435,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           onDeleteHistory={onDeleteHistory}
           onOpenAliasesModal={onOpenAliasesModal}
           autocompleteShortcut={resolvedKeymap.triggerAutocomplete}
+          onEscapeToViewport={focusViewport}
         />
 
         {isRecording && (
@@ -1373,7 +1547,6 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           onChangeMappingPath={onChangeMappingPath}
           onReloadMapping={onReloadMapping}
           onClearRecentMappings={onClearRecentMappings}
-          onClearBookmarks={handleClearBookmarks}
           onScreenshot={onScreenshotStable}
           onToggleRecord={handleToggleRecord}
           onLaunchScrcpy={onLaunchScrcpyStable}
@@ -1402,6 +1575,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
               jumpFindHit={jumpFindHit}
               onUpdatePane={onUpdatePane}
               onApplyAndRecordQuery={applyAndRecordQuery}
+              onCloseFind={handleCloseFind}
             />
           )}
 
@@ -1510,7 +1684,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             bookmarkedIds={bookmarkedIds}
             bookmarkIndices={bookmarkIndices}
             onToggleBookmark={handleToggleBookmark}
-            onClearBookmarks={handleClearBookmarks}
+            onClearBookmarks={requestClearBookmarks}
             deltaBaseEntry={deltaBaseEntry}
             onSetDeltaBase={handleSetDeltaBase}
             onClearDeltaBase={handleClearDeltaBase}
@@ -1519,11 +1693,19 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             adbReady={adbReady || !platformDescriptor.requiresAdb}
             iosActive={iosEffectiveEnabled}
             hasDevices={devices.length > 0}
+            onResume={handleJumpToLatest}
+            canRestoreCleared={
+              pane.minEntryId > 0 &&
+              (evalRes.bufferFirstEntryId ?? 0) > 0 &&
+              (evalRes.bufferFirstEntryId ?? 0) < pane.minEntryId
+            }
+            onRestoreCleared={handleRestoreCleared}
             hasQuery={pane.query.trim().length > 0}
             emptyKind={emptyKind}
             onOpenSettings={onOpenSettings}
             onOpenWifi={onOpenWifiModal}
             onImportFile={handleImport}
+            onShowToast={showPaneToast}
           />
           </div>
 
@@ -1548,7 +1730,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                   projectRoot={settings.projectRoot || ""}
                   onJumpToIndex={(idx) => {
                     onUpdatePane({ autoScroll: false });
-                    setScrollToReq({ index: idx, nonce: Date.now() });
+                    setScrollToReq({ index: idx, nonce: Date.now(), selectAndFlash: true });
                   }}
                   onOpenRetraceModal={deviceCaps.mapping ? onOpenRetraceModal : undefined}
                   onOpenApkInspector={deviceCaps.apkInspector ? handleOpenApkInspector : undefined}
@@ -1572,14 +1754,15 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                   timestampFormat={pane.formatting.timestampFormat}
                   onJumpToIndex={(idx) => {
                     onUpdatePane({ autoScroll: false });
-                    setScrollToReq({ index: idx, nonce: Date.now() });
+                    setScrollToReq({ index: idx, nonce: Date.now(), selectAndFlash: true });
                   }}
                   onJumpStep={(delta) => {
                     onUpdatePane({ autoScroll: false });
                     jumpBookmark(delta);
                   }}
                   onRemoveBookmark={handleRemoveBookmark}
-                  onClearBookmarks={handleClearBookmarks}
+                  onClearBookmarks={requestClearBookmarks}
+                  onClearFilter={() => applyAndRecordQuery("")}
                   embedded
                 />
               ) : (
@@ -1603,6 +1786,127 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           )}
         </div>
       </div>
+
+      {showQuickFiltersMenu &&
+        quickFiltersPos &&
+        createPortal(
+          <div
+            ref={quickFiltersMenuRef}
+            className="popup-menu pane-filters-popover"
+            style={{ left: quickFiltersPos.left, top: quickFiltersPos.top }}
+            aria-label={t.paneQuickFiltersTip}
+          >
+            <div className="pane-filters-popover-row">
+              {Object.keys(aliases).map((aliasKey) => {
+                const configured = (aliases[aliasKey] || []).length > 0;
+                const isActive = activeAliasInQuery === aliasKey;
+                return (
+                  <button
+                    key={aliasKey}
+                    type="button"
+                    className={`alias-chip ${isActive ? "active" : ""}`}
+                    onClick={() => {
+                      setShowQuickFiltersMenu(false);
+                      if (!configured) onOpenAliasesModal();
+                      else toggleQuickAlias(aliasKey);
+                    }}
+                  >
+                    <span>{aliasKey}</span>
+                    {!configured && <span style={{ opacity: 0.55 }}>?</span>}
+                  </button>
+                );
+              })}
+              {deviceCaps.foregroundApp && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 22, height: 22 }}
+                  title={needOnline(t.foregroundAppTip)}
+                  aria-label={needOnline(t.foregroundAppTip)}
+                  aria-disabled={!isLiveDeviceOnline}
+                  onClick={() => {
+                    if (!isLiveDeviceOnline) return;
+                    setShowQuickFiltersMenu(false);
+                    handleFilterForegroundApp();
+                  }}
+                >
+                  <Crosshair size={12} strokeWidth={1.5} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 22, height: 22 }}
+                title={t.configureAliasesTip}
+                aria-label={t.configureAliasesTip}
+                onClick={() => {
+                  setShowQuickFiltersMenu(false);
+                  onOpenAliasesModal();
+                }}
+              >
+                <SlidersHorizontal size={12} strokeWidth={1.5} />
+              </button>
+            </div>
+            <div className="pane-filters-popover-row">
+              {(
+                [
+                  { id: "all", label: t.quickAll, tip: t.quickLevelTipAll },
+                  { id: "warn", label: "W+", tip: t.quickLevelTipWarn },
+                  { id: "error", label: "E+", tip: t.quickLevelTipError },
+                  { id: "crash", label: t.quickCrash, tip: t.quickLevelTipCrash },
+                ] as const
+              ).map((lv) => (
+                <button
+                  key={lv.id}
+                  type="button"
+                  className={`alias-chip ${activeQuickLevel === lv.id ? "active" : ""}`}
+                  style={{ padding: "0 6px", fontSize: 11 }}
+                  title={lv.tip}
+                  onClick={() => {
+                    applyQuickLevel(lv.id);
+                    setShowQuickFiltersMenu(false);
+                  }}
+                >
+                  {lv.label}
+                </button>
+              ))}
+              {platformDescriptor.supportsHideSystemBufferChip && (
+                <button
+                  type="button"
+                  className={`alias-chip ${hideSysBufferActive ? "active" : ""}`}
+                  style={{ padding: "0 6px", fontSize: 11 }}
+                  title={t.quickHideSysTip}
+                  aria-pressed={hideSysBufferActive}
+                  onClick={() => {
+                    applyAndRecordQuery(toggleHideSystemBufferQuery(pane.query));
+                    setShowQuickFiltersMenu(false);
+                  }}
+                >
+                  {t.quickHideSys}
+                </button>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {confirmClearBookmarks && (
+        <ConfirmModal
+          title={t.confirmClearBookmarksTitle}
+          message={t.confirmClearBookmarksMsg(
+            bookmarkedIds.length,
+            Object.keys(bookmarkNotes).length
+          )}
+          confirmLabel={t.confirmBtn}
+          cancelLabel={t.cancel}
+          danger
+          onCancel={() => setConfirmClearBookmarks(false)}
+          onConfirm={() => {
+            setConfirmClearBookmarks(false);
+            handleClearBookmarks();
+          }}
+        />
+      )}
     </div>
   );
 });

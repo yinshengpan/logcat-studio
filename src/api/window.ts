@@ -4,6 +4,7 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import type { ThemeMode } from "../types";
 
 /** `set_app_tray_mode` 参数对象 */
@@ -62,4 +63,19 @@ export function fetchLatestReleaseTag(): Promise<string | null> {
 /** 监听菜单栏/系统托盘右键触发的「设置...」入口事件 */
 export function onTrayOpenSettings(handler: () => void): Promise<UnlistenFn> {
   return listen("tray-open-settings", () => handler());
+}
+
+/** 监听后端在活跃任务/运行中代理状态下拦截原生关窗后下发的确认事件 */
+export function onToolWindowCloseRequested(handler: () => void): Promise<UnlistenFn> {
+  return listen("tool-window-close-requested", () => handler());
+}
+
+/** 切换当前独立窗口的「窗口置顶」状态 */
+export function setCurrentWindowAlwaysOnTop(alwaysOnTop: boolean): Promise<void> {
+  return getCurrentWindow().setAlwaysOnTop(alwaysOnTop);
+}
+
+/** 按逻辑像素调整当前独立窗口尺寸（例如按投屏分辨率比例自适应窗口） */
+export function resizeCurrentWindowLogical(width: number, height: number): Promise<void> {
+  return getCurrentWindow().setSize(new LogicalSize(Math.round(width), Math.round(height)));
 }

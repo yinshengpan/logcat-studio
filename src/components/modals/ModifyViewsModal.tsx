@@ -2,11 +2,13 @@
  * @file 日志视图列格式自定义弹窗组件。
  * 允许用户切换 Standard/Compact 预设，或自定义时间戳、PID/TID、Tag、包名列的显示状态、列宽与重复折叠行为，并提供实时单行预览。
  */
-import React, { useId, useRef, useState } from "react";
+import React, { useCallback, useId, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { FormattingOptions, STANDARD_FORMATTING, COMPACT_FORMATTING } from "../../types";
 import { I18nMessages } from "../../i18n";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
+import { IS_MAC } from "../../utils/hostPlatform";
+import { ConfirmModal } from "./ConfirmModal";
 
 /** ModifyViewsModal 组件的入参定义。 */
 interface ModifyViewsModalProps {
@@ -36,17 +38,38 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
 }) => {
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(cardRef, true, { onEscape: onClose });
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   // 在本地维护一份草稿副本，避免未点确定前直接污染主视图状态
   const [draft, setDraft] = useState<FormattingOptions>({ ...formatting });
+  const baselineJson = useRef(JSON.stringify(draft));
+  const isDirty = JSON.stringify(draft) !== baselineJson.current;
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+  const requestClose = useCallback(() => {
+    if (isDirtyRef.current) {
+      setConfirmDiscardOpen(true);
+    } else {
+      onClose();
+    }
+  }, [onClose]);
+  useFocusTrap(cardRef, true, { onEscape: requestClose });
 
   // 手动调整任意细项时自动将 preset 标记为 custom，使顶部预设按钮取消高亮
   const update = (patch: Partial<FormattingOptions>) => {
     setDraft((prev) => ({ ...prev, ...patch, preset: "custom" }));
   };
 
+  const commitAndClose = () => {
+    onApply({
+      ...draft,
+      tagWidth: Math.max(8, Math.min(60, Number(draft.tagWidth) || 23)),
+      packageWidth: Math.max(10, Math.min(80, Number(draft.packageWidth) || 32)),
+    });
+    onClose();
+  };
+
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+    <div className="modal-backdrop">
       <div
         ref={cardRef}
         tabIndex={-1}
@@ -54,7 +77,14 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
         aria-modal="true"
         aria-labelledby={titleId}
         className="modal-card"
-        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+          if (mod && e.key === "Enter") {
+            e.preventDefault();
+            commitAndClose();
+          }
+        }}
       >
         <div className="modal-header">
           <span id={titleId}>{t.modifyViewsTitle}</span>
@@ -63,7 +93,7 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
             className="icon-btn"
             title={t.close}
             aria-label={t.close}
-            onClick={onClose}
+            onClick={requestClose}
           >
             <X size={15} aria-hidden="true" />
           </button>
@@ -258,55 +288,102 @@ export const ModifyViewsModal: React.FC<ModifyViewsModalProps> = React.memo(({
                 fontSize: 12,
                 overflowX: "auto",
                 whiteSpace: "pre",
+                lineHeight: 1.55,
               }}
             >
-              {[
-                draft.showTimestamp
-                  ? draft.timestampFormat === "datetime"
-                    ? "2026-12-18 14:20:05.128"
-                    : "14:20:05.128"
-                  : null,
-                draft.showDeltaTime ? "   +128 ms" : null,
-                draft.showPid ? (draft.showTid ? "14820-14820" : "14820") : null,
-                draft.showTag
-                  ? "MainActivity"
-                      .padEnd(Math.max(8, Math.min(60, Number(draft.tagWidth) || 23)))
-                      .slice(0, Math.max(8, Math.min(60, Number(draft.tagWidth) || 23)))
-                  : null,
-                draft.showPackage
-                  ? "com.example.app.eu"
-                      .padEnd(Math.max(10, Math.min(80, Number(draft.packageWidth) || 32)))
-                      .slice(0, Math.max(10, Math.min(80, Number(draft.packageWidth) || 32)))
-                  : null,
-                "I",
-                "User signed in successfully",
-              ]
-                .filter(Boolean)
-                .join("  ")}
+              {(() => {
+                const tagW = Math.max(8, Math.min(60, Number(draft.tagWidth) || 23));
+                const pkgW = Math.max(10, Math.min(80, Number(draft.packageWidth) || 32));
+                const samples = [
+                  {
+                    dt: "2026-12-18 14:20:05.128",
+                    tm: "14:20:05.128",
+                    delta: "        —",
+                    tag: "MainActivity",
+                    pkg: "com.example.app.eu",
+                    lvl: "I",
+                    msg: "User signed in successfully",
+                    sameTag: false,
+                    samePkg: false,
+                  },
+                  {
+                    dt: "2026-12-18 14:20:05.140",
+                    tm: "14:20:05.140",
+                    delta: "   +12 ms",
+                    tag: "MainActivity",
+                    pkg: "com.example.app.eu",
+                    lvl: "D",
+                    msg: "Loading dashboard preferences",
+                    sameTag: true,
+                    samePkg: true,
+                  },
+                  {
+                    dt: "2026-12-18 14:20:05.188",
+                    tm: "14:20:05.188",
+                    delta: "   +48 ms",
+                    tag: "OkHttp",
+                    pkg: "com.example.app.eu",
+                    lvl: "I",
+                    msg: "GET /api/v1/profile 200 OK",
+                    sameTag: false,
+                    samePkg: true,
+                  },
+                ];
+                return samples
+                  .map((s) =>
+                    [
+                      draft.showTimestamp ? (draft.timestampFormat === "datetime" ? s.dt : s.tm) : null,
+                      draft.showDeltaTime ? s.delta : null,
+                      draft.showPid ? (draft.showTid ? "14820-14820" : "14820") : null,
+                      draft.showTag
+                        ? (s.sameTag && !draft.showRepeatedTags ? "" : s.tag)
+                            .padEnd(tagW)
+                            .slice(0, tagW)
+                        : null,
+                      draft.showPackage
+                        ? (s.samePkg && !draft.showRepeatedPackages ? "" : s.pkg)
+                            .padEnd(pkgW)
+                            .slice(0, pkgW)
+                        : null,
+                      s.lvl,
+                      s.msg,
+                    ]
+                      .filter((part) => part !== null)
+                      .join("  ")
+                  )
+                  .join("\n");
+              })()}
             </div>
           </div>
         </div>
 
         <div className="modal-footer">
-          <button type="button" className="ij-btn" onClick={onClose}>
+          <button type="button" className="ij-btn" onClick={requestClose}>
             {t.cancel}
           </button>
           <button
             type="button"
             className="ij-btn primary"
-            onClick={() => {
-              onApply({
-                ...draft,
-                tagWidth: Math.max(8, Math.min(60, Number(draft.tagWidth) || 23)),
-                packageWidth: Math.max(10, Math.min(80, Number(draft.packageWidth) || 32)),
-              });
-              onClose();
-            }}
+            onClick={commitAndClose}
           >
             {t.ok}
           </button>
         </div>
       </div>
+      {confirmDiscardOpen && (
+        <ConfirmModal
+          danger
+          title={t.unsavedDiscardTitle}
+          message={t.unsavedDiscardMsg}
+          confirmLabel={t.unsavedDiscardConfirm}
+          cancelLabel={t.unsavedStayBtn}
+          onConfirm={() => {
+            setConfirmDiscardOpen(false);
+            onClose();
+          }}
+          onCancel={() => setConfirmDiscardOpen(false)}
+        />
+      )}
     </div>
   );
 });

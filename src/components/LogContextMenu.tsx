@@ -1,8 +1,10 @@
 /**
- * @file 日志视口右键上下文菜单组件（Portal 渲染 + 完整无障碍与键盘导航）。
- * 支持 ArrowUp/ArrowDown 循环聚焦、Home/End、Enter/Space 激活、Escape 关闭并按需归还焦点。
+ * @file 日志视口右键上下文菜单组件（Portal 渲染 + 级联子菜单 + 完整无障碍与键盘导航）。
+ * 支持一级菜单精简分组、ArrowRight/ArrowLeft 展开/收起子菜单、ArrowUp/ArrowDown 循环聚焦、
+ * Home/End、Enter/Space 激活与分层 Escape 关闭。
  */
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { formatBackendError } from "../utils/errorMessages";
 import { createPortal } from "react-dom";
 import type { ProcessDebugAction } from "../api/tauri";
@@ -64,6 +66,7 @@ export interface LogContextMenuProps {
   returnFocusToRef: React.RefObject<HTMLElement | null>;
   onClose: () => void;
   onCopySelected: () => void;
+  onOpenDetail?: (entry: LogEntry) => void;
   onRetrace: (msg: string) => void;
   onUpdateQuery: (fn: (prev: string) => string) => void;
   onBindPackageToAlias: (alias: string, pkg: string) => void;
@@ -107,6 +110,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
   returnFocusToRef,
   onClose,
   onCopySelected,
+  onOpenDetail,
   onRetrace,
   onUpdateQuery,
   onBindPackageToAlias,
@@ -131,7 +135,39 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
   const bookmarkShortcutLabel = formatShortcutForTooltip(keymap.toggleBookmark, IS_MAC);
   const clearShortcutLabel = formatShortcutForTooltip(keymap.clearLogcat, IS_MAC);
   const menuRef = useRef<HTMLDivElement>(null);
+  const subMenuRef = useRef<HTMLDivElement>(null);
+  const activeSubTriggerRef = useRef<HTMLDivElement | null>(null);
+  const openSubRef = useRef<"filter" | "alias" | "app" | "time" | null>(null);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [openSub, setOpenSub] = useState<"filter" | "alias" | "app" | "time" | null>(null);
+  const [subPos, setSubPos] = useState<{ left: number; top: number } | null>(null);
+  openSubRef.current = openSub;
+
+  const closeSub = (restoreFocus = false) => {
+    const trigger = activeSubTriggerRef.current;
+    setOpenSub(null);
+    setSubPos(null);
+    if (restoreFocus) {
+      requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
+    }
+  };
+
+  const openSubmenu = (
+    id: "filter" | "alias" | "app" | "time",
+    triggerEl: HTMLDivElement | null,
+    focusFirst = false
+  ) => {
+    activeSubTriggerRef.current = triggerEl;
+    setOpenSub(id);
+    if (focusFirst) {
+      requestAnimationFrame(() => {
+        const first = subMenuRef.current?.querySelector<HTMLElement>(
+          '[role="menuitem"]:not([aria-disabled="true"])'
+        );
+        first?.focus({ preventScroll: true });
+      });
+    }
+  };
 
   const closeAndRestoreFocus = () => {
     onClose();
@@ -150,6 +186,10 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        if (openSubRef.current) {
+          closeSub(true);
+          return;
+        }
         onClose();
         requestAnimationFrame(() => returnFocusToRef.current?.focus({ preventScroll: true }));
       }
@@ -178,33 +218,88 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
     menuRef.current?.focus({ preventScroll: true });
   }, [menuPos]);
 
+  // 子菜单打开时基于真实宽高贴边定位：默认右侧展开，空间不足时自动翻向左翼
+  useLayoutEffect(() => {
+    if (!openSub || !activeSubTriggerRef.current || !menuRef.current) {
+      setSubPos(null);
+      return;
+    }
+    const rootRect = menuRef.current.getBoundingClientRect();
+    const trigRect = activeSubTriggerRef.current.getBoundingClientRect();
+    const subW = subMenuRef.current?.offsetWidth ?? 230;
+    const subH = subMenuRef.current?.offsetHeight ?? 200;
+    const spaceRight = window.innerWidth - rootRect.right - 8;
+    const left =
+      spaceRight >= subW || rootRect.left < subW + 8
+        ? Math.max(6, Math.min(rootRect.right - 2, window.innerWidth - subW - 6))
+        : Math.max(6, rootRect.left - subW + 2);
+    const top = Math.max(8, Math.min(trigRect.top - 4, window.innerHeight - subH - 8));
+    setSubPos({ left, top });
+  }, [openSub]);
+
   const handleMenuMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(
       '[role="menuitem"]:not([aria-disabled="true"])'
     );
-    if (target && target !== document.activeElement && menuRef.current?.contains(target)) {
+    if (!target || !menuRef.current?.contains(target)) return;
+    if (target !== document.activeElement) {
       target.focus({ preventScroll: true });
+    }
+    const inSub = Boolean(subMenuRef.current?.contains(target));
+    const subId = target.dataset.submenu as "filter" | "alias" | "app" | "time" | undefined;
+    if (!inSub && !subId && openSubRef.current) {
+      closeSub(false);
     }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    const container = menuRef.current;
-    if (!container) return;
+    const root = menuRef.current;
+    if (!root) return;
 
-    if (e.key === "Escape" || e.key === "Tab") {
+    if (e.key === "Tab") {
       e.preventDefault();
       e.stopPropagation();
       closeAndRestoreFocus();
       return;
     }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (openSubRef.current) {
+        closeSub(true);
+      } else {
+        closeAndRestoreFocus();
+      }
+      return;
+    }
 
+    const activeEl = document.activeElement as HTMLElement | null;
+    const inSub = Boolean(openSub && subMenuRef.current && activeEl && subMenuRef.current.contains(activeEl));
+    if (inSub && e.key === "ArrowLeft") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSub(true);
+      return;
+    }
+
+    const container = inSub && subMenuRef.current ? subMenuRef.current : root;
     const items = Array.from(
       container.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')
-    );
+    ).filter((el) => (inSub ? true : !subMenuRef.current?.contains(el)));
     if (items.length === 0) return;
 
-    const currentIdx = items.indexOf(document.activeElement as HTMLElement);
+    const currentIdx = items.indexOf(activeEl as HTMLElement);
+    const activeSubAttr = !inSub
+      ? (activeEl?.dataset.submenu as "filter" | "alias" | "app" | "time" | undefined)
+      : undefined;
+
+    if (activeSubAttr && (e.key === "ArrowRight" || e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      e.stopPropagation();
+      openSubmenu(activeSubAttr, activeEl as HTMLDivElement, true);
+      return;
+    }
 
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -268,359 +363,248 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
       danger: action === "clear_data" || action === "clear_data_restart",
     }));
 
-  return createPortal(
-    <div
-      ref={menuRef}
-      role="menu"
-      tabIndex={-1}
-      aria-label={t.ctxMenuLabel}
-      className="popup-menu"
-      style={{
-        position: "fixed",
-        left: menuPos?.left ?? menu.x,
-        top: menuPos?.top ?? menu.y,
-        opacity: menuPos ? 1 : 0,
-        pointerEvents: menuPos ? "auto" : "none",
-        width: 260,
-        maxHeight: "calc(100vh - 16px)",
-        zIndex: 1000,
-      }}
-      onMouseMove={handleMenuMouseMove}
-      onKeyDown={handleKeyDown}
-    >
-      {selectedCount > 1 && (
+  const aliasKeys = Object.keys(aliases);
+  const hasFilterItems = Boolean(
+    entry.tag || entry.pid > 0 || entry.tid > 0 || entry.packageName || entry.processName
+  );
+  const hasAliasSub = Boolean((entry.packageName || entry.processName) && aliasKeys.length > 0);
+  const hasAppActionsSub = Boolean(
+    isLiveDeviceOnline &&
+      hasValidPkg &&
+      (deviceCapabilities?.processActions !== false ||
+        deviceCapabilities?.storageInspector !== false ||
+        deviceCapabilities?.apkInspector !== false)
+  );
+  const hasTimeDeltaSub = entry.timestampSec > 0;
+  const showOfflineApkItem = Boolean(
+    deviceCapabilities?.apkInspector !== false &&
+      !(isLiveDeviceOnline && hasValidPkg) &&
+      onOpenApkInspector &&
+      (hasValidPkg || crashSym)
+  );
+
+  const renderSubmenuContent = () => {
+    if (!openSub) return null;
+    if (openSub === "filter") {
+      return (
         <>
-          <div
-            role="menuitem"
-            tabIndex={-1}
-            className="popup-item"
-            style={{ fontWeight: 600, color: "var(--accent)" }}
-            onClick={() => {
-              onCopySelected();
-              closeAndRestoreFocus();
-            }}
-          >
-            <span>{t.ctxCopySelected(selectedCount)}</span>
-            {copyShortcutLabel && <span className="popup-shortcut">{copyShortcutLabel}</span>}
-          </div>
-          <div role="separator" className="popup-divider" />
-        </>
-      )}
-
-      {deviceCapabilities?.mapping !== false && (entry.isStacktrace || entry.isCrash) && (
-        <>
-          <div
-            role="menuitem"
-            tabIndex={-1}
-            className="popup-item"
-            onClick={() => {
-              const msg = entry.message;
-              onClose();
-              onRetrace(msg);
-            }}
-          >
-            {t.ctxRetrace}
-          </div>
-          <div role="separator" className="popup-divider" />
-        </>
-      )}
-
-      {entry.tag && (
-        <>
-          <div
-            role="menuitem"
-            tabIndex={-1}
-            className="popup-item"
-            onClick={() => {
-              const tagVal = quoteQueryValue(entry.tag);
-              onUpdateQuery((q) => appendAndCondition(q, `tag=:${tagVal}`));
-              closeAndRestoreFocus();
-            }}
-          >
-            {t.ctxFilterTag(entry.tag)}
-          </div>
-          <div
-            role="menuitem"
-            tabIndex={-1}
-            className="popup-item"
-            onClick={() => {
-              const tagVal = quoteQueryValue(entry.tag);
-              onUpdateQuery((q) => appendAndCondition(q, `-tag=:${tagVal}`));
-              closeAndRestoreFocus();
-            }}
-          >
-            {t.ctxIgnoreTag(entry.tag)}
-          </div>
-        </>
-      )}
-
-      {entry.pid > 0 && (
-        <div
-          role="menuitem"
-          tabIndex={-1}
-          className="popup-item"
-          onClick={() => {
-            onUpdateQuery((q) => setPidFilterQuery(q, entry.pid));
-            closeAndRestoreFocus();
-          }}
-        >
-          {t.ctxFilterPid(entry.pid)}
-        </div>
-      )}
-
-      {entry.tid > 0 && (
-        <div
-          role="menuitem"
-          tabIndex={-1}
-          className="popup-item"
-          onClick={() => {
-            onUpdateQuery((q) => appendAndCondition(q, `tid:${entry.tid}`));
-            closeAndRestoreFocus();
-          }}
-        >
-          {t.ctxFilterTid(entry.tid)}
-        </div>
-      )}
-
-      {(entry.packageName || entry.processName) && (
-        <>
-          <div
-            role="menuitem"
-            tabIndex={-1}
-            className="popup-item"
-            onClick={() => {
-              const p = entry.packageName || entry.processName;
-              onUpdateQuery((q) => setPackageFilterQuery(q, p));
-              closeAndRestoreFocus();
-            }}
-          >
-            {t.ctxFilterPkg}
-          </div>
-          <div
-            role="menuitem"
-            tabIndex={-1}
-            className="popup-item"
-            onClick={() => {
-              const p = quoteQueryValue(entry.packageName || entry.processName);
-              onUpdateQuery((q) => appendAndCondition(q, `-package:${p}`));
-              closeAndRestoreFocus();
-            }}
-          >
-            {t.ctxIgnorePkg}
-          </div>
-          <div role="separator" className="popup-divider" />
-          <div
-            style={{
-              padding: "3px 8px",
-              fontSize: 11,
-              color: "var(--text-secondary)",
-            }}
-          >
-            {t.ctxBindPkgTitle(entry.packageName || entry.processName)}
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 4, padding: "2px 8px 6px" }}>
-            {Object.keys(aliases).map((aliasKey) => (
-              <button
-                key={aliasKey}
-                type="button"
-                role="menuitem"
-                tabIndex={-1}
-                className="alias-chip active"
-                onClick={() => {
-                  const p = entry.packageName || entry.processName;
-                  onBindPackageToAlias(aliasKey, p);
-                  onShowToast(t.toastBoundAlias(p, aliasKey));
-                  closeAndRestoreFocus();
-                }}
-              >
-                package:{aliasKey}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-
-      {isLiveDeviceOnline &&
-        hasValidPkg &&
-        (deviceCapabilities?.processActions !== false ||
-          deviceCapabilities?.storageInspector !== false ||
-          deviceCapabilities?.apkInspector !== false) && (
-          <>
-            <div role="separator" className="popup-divider" />
-            <div style={{ padding: "3px 8px", fontSize: 11, color: "var(--text-secondary)" }}>
-              {t.ctxAppActionsTitle(basePkg)}
-            </div>
-            {deviceCapabilities?.processActions !== false &&
-              processItems.map((it) => (
-                <div
-                  key={it.action}
-                  role="menuitem"
-                  tabIndex={-1}
-                  className={`popup-item ${it.danger ? "danger" : ""}`}
-                  onClick={() => {
-                    // 高危动作可能打开 ConfirmModal，不强制把焦点抢回视口
-                    onRunProcessAction(it.action, it.label, basePkg);
-                    if (!it.danger) {
-                      requestAnimationFrame(() =>
-                        returnFocusToRef.current?.focus({ preventScroll: true })
-                      );
-                    }
-                  }}
-                >
-                  {it.label}
-                </div>
-              ))}
-            {deviceCapabilities?.storageInspector !== false && onOpenStorageForPackage && (
+          {entry.tag && (
+            <>
               <div
                 role="menuitem"
                 tabIndex={-1}
                 className="popup-item"
                 onClick={() => {
-                  onClose();
-                  onOpenStorageForPackage(basePkg);
+                  const tagVal = quoteQueryValue(entry.tag);
+                  onUpdateQuery((q) => appendAndCondition(q, `tag=:${tagVal}`));
+                  closeAndRestoreFocus();
                 }}
               >
-                {t.ctxInspectStorage}
+                {t.ctxFilterTag(entry.tag)}
               </div>
-            )}
-            {deviceCapabilities?.apkInspector !== false && openApkInspectorItem}
-          </>
-        )}
-
-      {deviceCapabilities?.apkInspector !== false &&
-        !(isLiveDeviceOnline && hasValidPkg) &&
-        onOpenApkInspector &&
-        (hasValidPkg || crashSym) && (
+              <div
+                role="menuitem"
+                tabIndex={-1}
+                className="popup-item"
+                onClick={() => {
+                  const tagVal = quoteQueryValue(entry.tag);
+                  onUpdateQuery((q) => appendAndCondition(q, `-tag=:${tagVal}`));
+                  closeAndRestoreFocus();
+                }}
+              >
+                {t.ctxIgnoreTag(entry.tag)}
+              </div>
+            </>
+          )}
+          {entry.pid > 0 && (
+            <div
+              role="menuitem"
+              tabIndex={-1}
+              className="popup-item"
+              onClick={() => {
+                onUpdateQuery((q) => setPidFilterQuery(q, entry.pid));
+                closeAndRestoreFocus();
+              }}
+            >
+              {t.ctxFilterPid(entry.pid)}
+            </div>
+          )}
+          {entry.tid > 0 && (
+            <div
+              role="menuitem"
+              tabIndex={-1}
+              className="popup-item"
+              onClick={() => {
+                onUpdateQuery((q) => appendAndCondition(q, `tid:${entry.tid}`));
+                closeAndRestoreFocus();
+              }}
+            >
+              {t.ctxFilterTid(entry.tid)}
+            </div>
+          )}
+          {(entry.packageName || entry.processName) && (
+            <>
+              <div
+                role="menuitem"
+                tabIndex={-1}
+                className="popup-item"
+                onClick={() => {
+                  const p = entry.packageName || entry.processName;
+                  onUpdateQuery((q) => setPackageFilterQuery(q, p));
+                  closeAndRestoreFocus();
+                }}
+              >
+                {t.ctxFilterPkg}
+              </div>
+              <div
+                role="menuitem"
+                tabIndex={-1}
+                className="popup-item"
+                onClick={() => {
+                  const p = quoteQueryValue(entry.packageName || entry.processName);
+                  onUpdateQuery((q) => appendAndCondition(q, `-package:${p}`));
+                  closeAndRestoreFocus();
+                }}
+              >
+                {t.ctxIgnorePkg}
+              </div>
+            </>
+          )}
+          {entry.tag && (
+            <>
+              <div role="separator" className="popup-divider" />
+              <div
+                role="menuitem"
+                tabIndex={-1}
+                className="popup-item"
+                onClick={() => {
+                  onAddFoldRule({
+                    id: `fold-${Date.now()}`,
+                    kind: "tag",
+                    pattern: entry.tag,
+                    enabled: true,
+                  });
+                  onShowToast(t.toastFoldingTag(entry.tag));
+                  closeAndRestoreFocus();
+                }}
+              >
+                {t.ctxFoldLikeThis(entry.tag)}
+              </div>
+            </>
+          )}
+        </>
+      );
+    }
+    if (openSub === "alias") {
+      const targetPkg = entry.packageName || entry.processName;
+      return (
+        <>
+          <div style={{ padding: "3px 8px", fontSize: 11, color: "var(--text-secondary)" }}>
+            {t.ctxBindPkgTitle(targetPkg)}
+          </div>
+          {aliasKeys.map((aliasKey) => (
+            <div
+              key={aliasKey}
+              role="menuitem"
+              tabIndex={-1}
+              className="popup-item"
+              onClick={() => {
+                onBindPackageToAlias(aliasKey, targetPkg);
+                onShowToast(t.toastBoundAlias(targetPkg, aliasKey));
+                closeAndRestoreFocus();
+              }}
+            >
+              package:{aliasKey}
+            </div>
+          ))}
+        </>
+      );
+    }
+    if (openSub === "app") {
+      return (
+        <>
+          <div style={{ padding: "3px 8px", fontSize: 11, color: "var(--text-secondary)" }}>
+            {t.ctxAppActionsTitle(basePkg)}
+          </div>
+          {deviceCapabilities?.processActions !== false &&
+            processItems.map((it) => (
+              <div
+                key={it.action}
+                role="menuitem"
+                tabIndex={-1}
+                className={`popup-item ${it.danger ? "danger" : ""}`}
+                onClick={() => {
+                  onRunProcessAction(it.action, it.label, basePkg);
+                  if (!it.danger) {
+                    requestAnimationFrame(() =>
+                      returnFocusToRef.current?.focus({ preventScroll: true })
+                    );
+                  }
+                }}
+              >
+                {it.label}
+              </div>
+            ))}
+          {deviceCapabilities?.storageInspector !== false && onOpenStorageForPackage && (
+            <div
+              role="menuitem"
+              tabIndex={-1}
+              className="popup-item"
+              onClick={() => {
+                onClose();
+                onOpenStorageForPackage(basePkg);
+              }}
+            >
+              {t.ctxInspectStorage}
+            </div>
+          )}
+          {deviceCapabilities?.apkInspector !== false && openApkInspectorItem}
+        </>
+      );
+    }
+    return (
+      <>
+        <div
+          role="menuitem"
+          tabIndex={-1}
+          className="popup-item"
+          onClick={() => {
+            const tsStr = formatReadableTimeBound(entry.timestampSec);
+            onUpdateQuery((q) => setTimeBoundsQuery(q, { from: tsStr }));
+            closeAndRestoreFocus();
+          }}
+        >
+          {t.ctxTimeFrom}
+        </div>
+        <div
+          role="menuitem"
+          tabIndex={-1}
+          className="popup-item"
+          onClick={() => {
+            const tsStr = formatReadableTimeBound(entry.timestampSec);
+            onUpdateQuery((q) => setTimeBoundsQuery(q, { to: tsStr }));
+            closeAndRestoreFocus();
+          }}
+        >
+          {t.ctxTimeTo}
+        </div>
+        <div
+          role="menuitem"
+          tabIndex={-1}
+          className="popup-item"
+          onClick={() => {
+            const fromStr = formatReadableTimeBound(Math.max(0, entry.timestampSec - 5));
+            const toStr = formatReadableTimeBound(entry.timestampSec + 5);
+            onUpdateQuery((q) => setTimeBoundsQuery(q, { from: fromStr, to: toStr }));
+            closeAndRestoreFocus();
+          }}
+        >
+          {t.ctxTimeAround}
+        </div>
+        {onSetDeltaBase && onClearDeltaBase && (
           <>
             <div role="separator" className="popup-divider" />
-            {openApkInspectorItem}
-          </>
-        )}
-
-      <div role="separator" className="popup-divider" />
-
-      {entry.tag && (
-        <div
-          role="menuitem"
-          tabIndex={-1}
-          className="popup-item"
-          onClick={() => {
-            onAddFoldRule({
-              id: `fold-${Date.now()}`,
-              kind: "tag",
-              pattern: entry.tag,
-              enabled: true,
-            });
-            onShowToast(t.toastFoldingTag(entry.tag));
-            closeAndRestoreFocus();
-          }}
-        >
-          {t.ctxFoldLikeThis(entry.tag)}
-        </div>
-      )}
-
-      {chunkHeader && onInspectChunkedJson ? (
-        <div
-          role="menuitem"
-          tabIndex={-1}
-          className="popup-item"
-          onClick={() => {
-            onClose();
-            onInspectChunkedJson(entry);
-          }}
-        >
-          {t.ctxInspectChunkedJson(chunkHeader.seq, chunkHeader.total)}
-        </div>
-      ) : (
-        jsonPayload && (
-          <div
-            role="menuitem"
-            tabIndex={-1}
-            className="popup-item"
-            onClick={() => {
-              // 打开 JsonViewerModal，不抢回焦点
-              onOpenJsonModal(jsonPayload);
-              onClose();
-            }}
-          >
-            {t.ctxInspectJson}
-          </div>
-        )
-      )}
-
-      <div role="separator" className="popup-divider" />
-
-      {onToggleBookmark && (
-        <div
-          role="menuitem"
-          tabIndex={-1}
-          className="popup-item"
-          onClick={() => {
-            onToggleBookmark(entry.id);
-            closeAndRestoreFocus();
-          }}
-        >
-          <span>{isBookmarked ? t.ctxRemoveBookmark : t.ctxToggleBookmark}</span>
-          {bookmarkShortcutLabel && (
-            <span className="popup-shortcut">{bookmarkShortcutLabel}</span>
-          )}
-        </div>
-      )}
-      {onClearBookmarks && bookmarkCount > 0 && (
-        <div
-          role="menuitem"
-          tabIndex={-1}
-          className="popup-item"
-          onClick={() => {
-            onClearBookmarks();
-            closeAndRestoreFocus();
-          }}
-        >
-          {t.ctxClearBookmarks(bookmarkCount)}
-        </div>
-      )}
-
-      {entry.timestampSec > 0 && (
-        <>
-          <div
-            role="menuitem"
-            tabIndex={-1}
-            className="popup-item"
-            onClick={() => {
-              const tsStr = formatReadableTimeBound(entry.timestampSec);
-              onUpdateQuery((q) => setTimeBoundsQuery(q, { from: tsStr }));
-              closeAndRestoreFocus();
-            }}
-          >
-            {t.ctxTimeFrom}
-          </div>
-          <div
-            role="menuitem"
-            tabIndex={-1}
-            className="popup-item"
-            onClick={() => {
-              const tsStr = formatReadableTimeBound(entry.timestampSec);
-              onUpdateQuery((q) => setTimeBoundsQuery(q, { to: tsStr }));
-              closeAndRestoreFocus();
-            }}
-          >
-            {t.ctxTimeTo}
-          </div>
-          <div
-            role="menuitem"
-            tabIndex={-1}
-            className="popup-item"
-            onClick={() => {
-              const fromStr = formatReadableTimeBound(Math.max(0, entry.timestampSec - 5));
-              const toStr = formatReadableTimeBound(entry.timestampSec + 5);
-              onUpdateQuery((q) => setTimeBoundsQuery(q, { from: fromStr, to: toStr }));
-              closeAndRestoreFocus();
-            }}
-          >
-            {t.ctxTimeAround}
-          </div>
-          {onSetDeltaBase && onClearDeltaBase && (
-            deltaBaseEntryId === entry.id ? (
+            {deltaBaseEntryId === entry.id ? (
               <div
                 role="menuitem"
                 tabIndex={-1}
@@ -659,12 +643,229 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
                   </div>
                 )}
               </>
-            )
-          )}
-        </>
+            )}
+          </>
+        )}
+        {canSyncTimeline && onSyncAllToTimestamp && (
+          <>
+            <div role="separator" className="popup-divider" />
+            <div
+              role="menuitem"
+              tabIndex={-1}
+              className="popup-item"
+              onClick={() => {
+                onSyncAllToTimestamp(entry.timestampSec, entry.timestampNanos);
+                onShowToast(t.toastTimelineSynced);
+                closeAndRestoreFocus();
+              }}
+            >
+              {t.ctxSyncTimeline}
+            </div>
+          </>
+        )}
+      </>
+    );
+  };
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      role="menu"
+      tabIndex={-1}
+      aria-label={t.ctxMenuLabel}
+      className="popup-menu"
+      style={{
+        position: "fixed",
+        left: menuPos?.left ?? menu.x,
+        top: menuPos?.top ?? menu.y,
+        opacity: menuPos ? 1 : 0,
+        pointerEvents: menuPos ? "auto" : "none",
+        width: 248,
+        maxHeight: "calc(100vh - 16px)",
+        zIndex: 1000,
+      }}
+      onMouseMove={handleMenuMouseMove}
+      onKeyDown={handleKeyDown}
+    >
+      {selectedCount > 1 && (
+        <div
+          role="menuitem"
+          tabIndex={-1}
+          className="popup-item"
+          style={{ fontWeight: 600, color: "var(--accent)" }}
+          onClick={() => {
+            onCopySelected();
+            closeAndRestoreFocus();
+          }}
+        >
+          <span>{t.ctxCopySelected(selectedCount)}</span>
+          {copyShortcutLabel && <span className="popup-shortcut">{copyShortcutLabel}</span>}
+        </div>
       )}
 
-      <div role="separator" className="popup-divider" />
+      {onOpenDetail && (
+        <div
+          role="menuitem"
+          tabIndex={-1}
+          className="popup-item"
+          onClick={() => {
+            onOpenDetail(entry);
+            onClose();
+          }}
+        >
+          <span>{t.ctxInspectDetail}</span>
+          <span className="popup-shortcut">↵</span>
+        </div>
+      )}
+
+      {deviceCapabilities?.mapping !== false && (entry.isStacktrace || entry.isCrash) && (
+        <div
+          role="menuitem"
+          tabIndex={-1}
+          className="popup-item"
+          onClick={() => {
+            const msg = entry.message;
+            onClose();
+            onRetrace(msg);
+          }}
+        >
+          {t.ctxRetrace}
+        </div>
+      )}
+
+      {chunkHeader && onInspectChunkedJson ? (
+        <div
+          role="menuitem"
+          tabIndex={-1}
+          className="popup-item"
+          onClick={() => {
+            onClose();
+            onInspectChunkedJson(entry);
+          }}
+        >
+          {t.ctxInspectChunkedJson(chunkHeader.seq, chunkHeader.total)}
+        </div>
+      ) : (
+        jsonPayload && (
+          <div
+            role="menuitem"
+            tabIndex={-1}
+            className="popup-item"
+            onClick={() => {
+              onOpenJsonModal(jsonPayload);
+              onClose();
+            }}
+          >
+            {t.ctxInspectJson}
+          </div>
+        )
+      )}
+
+      {(selectedCount > 1 ||
+        onOpenDetail ||
+        (deviceCapabilities?.mapping !== false && (entry.isStacktrace || entry.isCrash)) ||
+        (chunkHeader && onInspectChunkedJson) ||
+        jsonPayload) && <div role="separator" className="popup-divider" />}
+
+      {hasFilterItems && (
+        <div
+          role="menuitem"
+          tabIndex={-1}
+          data-submenu="filter"
+          aria-haspopup="menu"
+          aria-expanded={openSub === "filter"}
+          className="popup-item popup-submenu-trigger"
+          onMouseEnter={(e) => openSubmenu("filter", e.currentTarget)}
+          onClick={(e) => openSubmenu("filter", e.currentTarget, true)}
+        >
+          <span>{t.ctxSubFilter}</span>
+          <ChevronRight size={13} aria-hidden="true" style={{ opacity: 0.7 }} />
+        </div>
+      )}
+
+      {hasAliasSub && (
+        <div
+          role="menuitem"
+          tabIndex={-1}
+          data-submenu="alias"
+          aria-haspopup="menu"
+          aria-expanded={openSub === "alias"}
+          className="popup-item popup-submenu-trigger"
+          onMouseEnter={(e) => openSubmenu("alias", e.currentTarget)}
+          onClick={(e) => openSubmenu("alias", e.currentTarget, true)}
+        >
+          <span>{t.ctxSubBindAlias}</span>
+          <ChevronRight size={13} aria-hidden="true" style={{ opacity: 0.7 }} />
+        </div>
+      )}
+
+      {hasAppActionsSub && (
+        <div
+          role="menuitem"
+          tabIndex={-1}
+          data-submenu="app"
+          aria-haspopup="menu"
+          aria-expanded={openSub === "app"}
+          className="popup-item popup-submenu-trigger"
+          onMouseEnter={(e) => openSubmenu("app", e.currentTarget)}
+          onClick={(e) => openSubmenu("app", e.currentTarget, true)}
+        >
+          <span>{t.ctxSubAppActions}</span>
+          <ChevronRight size={13} aria-hidden="true" style={{ opacity: 0.7 }} />
+        </div>
+      )}
+
+      {showOfflineApkItem && openApkInspectorItem}
+
+      {hasTimeDeltaSub && (
+        <div
+          role="menuitem"
+          tabIndex={-1}
+          data-submenu="time"
+          aria-haspopup="menu"
+          aria-expanded={openSub === "time"}
+          className="popup-item popup-submenu-trigger"
+          onMouseEnter={(e) => openSubmenu("time", e.currentTarget)}
+          onClick={(e) => openSubmenu("time", e.currentTarget, true)}
+        >
+          <span>{t.ctxSubTimeDelta}</span>
+          <ChevronRight size={13} aria-hidden="true" style={{ opacity: 0.7 }} />
+        </div>
+      )}
+
+      {(hasFilterItems || hasAliasSub || hasAppActionsSub || showOfflineApkItem || hasTimeDeltaSub) && (
+        <div role="separator" className="popup-divider" />
+      )}
+
+      {onToggleBookmark && (
+        <div
+          role="menuitem"
+          tabIndex={-1}
+          className="popup-item"
+          onClick={() => {
+            onToggleBookmark(entry.id);
+            closeAndRestoreFocus();
+          }}
+        >
+          <span>{isBookmarked ? t.ctxRemoveBookmark : t.ctxToggleBookmark}</span>
+          {bookmarkShortcutLabel && (
+            <span className="popup-shortcut">{bookmarkShortcutLabel}</span>
+          )}
+        </div>
+      )}
+      {onClearBookmarks && bookmarkCount > 0 && (
+        <div
+          role="menuitem"
+          tabIndex={-1}
+          className="popup-item"
+          onClick={() => {
+            onClearBookmarks();
+            closeAndRestoreFocus();
+          }}
+        >
+          {t.ctxClearBookmarks(bookmarkCount)}
+        </div>
+      )}
 
       <div
         role="menuitem"
@@ -692,7 +893,9 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
       >
         {t.ctxCopyLine}
       </div>
+
       <div role="separator" className="popup-divider" />
+
       <div
         role="menuitem"
         tabIndex={-1}
@@ -720,22 +923,21 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
           {t.ctxClearDeviceBuffer}
         </div>
       )}
-      {canSyncTimeline && onSyncAllToTimestamp && (
-        <>
-          <div role="separator" className="popup-divider" />
-          <div
-            role="menuitem"
-            tabIndex={-1}
-            className="popup-item"
-            onClick={() => {
-              onSyncAllToTimestamp(entry.timestampSec, entry.timestampNanos);
-              onShowToast(t.toastTimelineSynced);
-              closeAndRestoreFocus();
-            }}
-          >
-            {t.ctxSyncTimeline}
-          </div>
-        </>
+
+      {openSub && (
+        <div
+          ref={subMenuRef}
+          role="menu"
+          className="popup-menu popup-submenu"
+          style={{
+            left: subPos?.left ?? -9999,
+            top: subPos?.top ?? -9999,
+            opacity: subPos ? 1 : 0,
+            pointerEvents: subPos ? "auto" : "none",
+          }}
+        >
+          {renderSubmenuContent()}
+        </div>
       )}
     </div>,
     document.body

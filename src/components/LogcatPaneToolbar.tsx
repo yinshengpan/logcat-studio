@@ -4,11 +4,11 @@
  * 截屏、录屏、scrcpy、剪贴板同步与导入/导出全部图标按钮及三套锚点菜单（`fmt`/`io`/`mapping`）。
  */
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { formatBackendError } from "../utils/errorMessages";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   Bookmark,
-  BookmarkX,
   ClipboardCopy,
   ClipboardPaste,
   FileCode2,
@@ -91,7 +91,6 @@ export interface LogcatPaneToolbarProps {
   onChangeMappingPath?: (nextPath: string) => void;
   onReloadMapping?: () => void;
   onClearRecentMappings?: () => void;
-  onClearBookmarks: () => void;
   onScreenshot: () => void;
   onToggleRecord: () => void;
   onLaunchScrcpy: () => void;
@@ -185,7 +184,6 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
     onChangeMappingPath,
     onReloadMapping,
     onClearRecentMappings,
-    onClearBookmarks,
     onScreenshot,
     onToggleRecord,
     onLaunchScrcpy,
@@ -218,16 +216,27 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
       if (!showFmtMenu && !showIoMenu && !showMappingMenu) return;
       const onDocDown = (e: MouseEvent) => {
         const target = e.target as Node;
-        if (showFmtMenu && fmtMenuWrapRef.current && !fmtMenuWrapRef.current.contains(target)) {
+        if (
+          showFmtMenu &&
+          fmtMenuWrapRef.current &&
+          !fmtMenuWrapRef.current.contains(target) &&
+          !(fmtMenuRef.current && fmtMenuRef.current.contains(target))
+        ) {
           setShowFmtMenu(false);
         }
-        if (showIoMenu && ioMenuWrapRef.current && !ioMenuWrapRef.current.contains(target)) {
+        if (
+          showIoMenu &&
+          ioMenuWrapRef.current &&
+          !ioMenuWrapRef.current.contains(target) &&
+          !(ioMenuRef.current && ioMenuRef.current.contains(target))
+        ) {
           setShowIoMenu(false);
         }
         if (
           showMappingMenu &&
           mappingMenuWrapRef.current &&
-          !mappingMenuWrapRef.current.contains(target)
+          !mappingMenuWrapRef.current.contains(target) &&
+          !(mappingMenuRef.current && mappingMenuRef.current.contains(target))
         ) {
           setShowMappingMenu(false);
         }
@@ -333,6 +342,19 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
       }
     };
 
+    const handleToolbarMenuMouseMove = (
+      e: React.MouseEvent<HTMLDivElement>,
+      container: HTMLDivElement | null
+    ) => {
+      if (!container) return;
+      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(
+        '[role="menuitem"]:not([aria-disabled="true"])'
+      );
+      if (target && target !== document.activeElement && container.contains(target)) {
+        target.focus({ preventScroll: true });
+      }
+    };
+
     const setFormatting = (opts: FormattingOptions) => {
       onUpdateFormatting(opts);
       setShowFmtMenu(false);
@@ -373,8 +395,11 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           title={findBtnTooltip}
           aria-label={findBtnTooltip}
           aria-pressed={findOpen}
-          disabled={!hasActiveStream}
-          onClick={onToggleFind}
+          aria-disabled={!hasActiveStream}
+          onClick={() => {
+            if (!hasActiveStream) return;
+            onToggleFind();
+          }}
         >
           <Search size={14} strokeWidth={1.5} aria-hidden="true" />
         </button>
@@ -384,8 +409,11 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           className="icon-btn"
           title={clearBtnTooltip}
           aria-label={clearBtnTooltip}
-          disabled={!hasActiveStream || (clearDeviceOnClear && !isLiveDeviceOnline)}
-          onClick={onClear}
+          aria-disabled={!hasActiveStream || (clearDeviceOnClear && !isLiveDeviceOnline)}
+          onClick={() => {
+            if (!hasActiveStream || (clearDeviceOnClear && !isLiveDeviceOnline)) return;
+            onClear();
+          }}
         >
           <ClearIcon />
         </button>
@@ -395,8 +423,12 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           className={`icon-btn ${isPaused ? "active" : ""}`}
           title={needOnline(isPaused ? t.resumeLogcat : t.pauseLogcat)}
           aria-label={needOnline(isPaused ? t.resumeLogcat : t.pauseLogcat)}
-          disabled={!isLiveDeviceOnline}
-          onClick={onTogglePause}
+          aria-pressed={isPaused}
+          aria-disabled={!isLiveDeviceOnline}
+          onClick={() => {
+            if (!isLiveDeviceOnline) return;
+            onTogglePause();
+          }}
         >
           {isPaused ? <ResumeIcon /> : <PauseIcon />}
         </button>
@@ -406,8 +438,11 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           className="icon-btn"
           title={needOnline(t.restartLogcat)}
           aria-label={needOnline(t.restartLogcat)}
-          disabled={!isLiveDeviceOnline}
-          onClick={onRestart}
+          aria-disabled={!isLiveDeviceOnline}
+          onClick={() => {
+            if (!isLiveDeviceOnline) return;
+            onRestart();
+          }}
         >
           <RestartIcon />
         </button>
@@ -417,8 +452,12 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           className={`icon-btn ${autoScroll ? "active" : ""}`}
           title={autoScroll ? t.scrollToEndAutoOn : t.scrollToEndAutoOff}
           aria-label={autoScroll ? t.scrollToEndAutoOn : t.scrollToEndAutoOff}
-          disabled={!hasActiveStream || !hasFilteredLogs}
-          onClick={onJumpToLatest}
+          aria-pressed={autoScroll}
+          aria-disabled={!hasActiveStream || !hasFilteredLogs}
+          onClick={() => {
+            if (!hasActiveStream || !hasFilteredLogs) return;
+            onJumpToLatest();
+          }}
         >
           <ScrollEndIcon />
         </button>
@@ -430,6 +469,7 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           className={`icon-btn ${formatting.softWrap ? "active" : ""}`}
           title={t.softWrap}
           aria-label={t.softWrap}
+          aria-pressed={formatting.softWrap}
           onClick={() => onUpdateFormatting({ ...formatting, softWrap: !formatting.softWrap })}
         >
           <SoftWrapIcon />
@@ -453,14 +493,21 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           >
             <FormattingIcon />
           </button>
-          {showFmtMenu && fmtMenuPos && (
+          {showFmtMenu && fmtMenuPos && createPortal(
             <div
               ref={fmtMenuRef}
               role="menu"
               tabIndex={-1}
               aria-label={t.formattingOptions}
               className="popup-menu"
-              style={{ position: "fixed", left: fmtMenuPos.left, top: fmtMenuPos.top, width: 210 }}
+              style={{
+                position: "fixed",
+                left: fmtMenuPos.left,
+                top: fmtMenuPos.top,
+                width: 210,
+                zIndex: 1050,
+              }}
+              onMouseMove={(e) => handleToolbarMenuMouseMove(e, fmtMenuRef.current)}
               onKeyDown={(e) => handleToolbarMenuKeyDown(e, fmtMenuRef.current)}
             >
               <div
@@ -503,7 +550,8 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
               >
                 <span>{t.modifyViews}</span>
               </div>
-            </div>
+            </div>,
+            document.body
           )}
         </div>
 
@@ -515,8 +563,12 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           style={{ position: "relative" }}
           title={t.crashSummaryBtn}
           aria-label={t.crashSummaryBtn}
-          disabled={!hasActiveStream}
-          onClick={() => onToggleBottomTab("crash")}
+          aria-pressed={bottomTab === "crash"}
+          aria-disabled={!hasActiveStream}
+          onClick={() => {
+            if (!hasActiveStream) return;
+            onToggleBottomTab("crash");
+          }}
         >
           <CrashSummaryIcon />
           {crashCount > 0 && (
@@ -529,6 +581,7 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           className={`icon-btn ${bottomTab === "detail" ? "active" : ""}`}
           title={t.detailInspectorBtn}
           aria-label={t.detailInspectorBtn}
+          aria-pressed={bottomTab === "detail"}
           onClick={() => onToggleBottomTab("detail")}
         >
           <FileText size={14} strokeWidth={1.5} aria-hidden="true" />
@@ -559,7 +612,7 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
               <FileCode2 size={14} strokeWidth={1.5} aria-hidden="true" />
               {mappingInfo && <span className="toolbar-dot-ok" aria-hidden="true" />}
             </button>
-            {showMappingMenu && mappingMenuPos && (
+            {showMappingMenu && mappingMenuPos && createPortal(
               <div
                 ref={mappingMenuRef}
                 role="menu"
@@ -571,7 +624,9 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
                   left: mappingMenuPos.left,
                   top: mappingMenuPos.top,
                   width: 290,
+                  zIndex: 1050,
                 }}
+                onMouseMove={(e) => handleToolbarMenuMouseMove(e, mappingMenuRef.current)}
                 onKeyDown={(e) => handleToolbarMenuKeyDown(e, mappingMenuRef.current)}
               >
                 <div className="mapping-menu-header">
@@ -697,7 +752,8 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
                     )}
                   </>
                 )}
-              </div>
+              </div>,
+              document.body
             )}
           </div>
         )}
@@ -708,6 +764,7 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           style={{ position: "relative" }}
           title={bookmarkTip}
           aria-label={bookmarkTip}
+          aria-pressed={bottomTab === "bookmarks"}
           onClick={() => onToggleBottomTab("bookmarks")}
         >
           <Bookmark size={14} strokeWidth={1.5} aria-hidden="true" />
@@ -723,18 +780,6 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           )}
         </button>
 
-        {bookmarkedCount > 0 && (
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.clearBookmarksTip}
-            aria-label={t.clearBookmarksTip}
-            onClick={onClearBookmarks}
-          >
-            <BookmarkX size={14} strokeWidth={1.5} aria-hidden="true" />
-          </button>
-        )}
-
         {(deviceCapabilities.screenshot ||
           deviceCapabilities.screenRecord ||
           (deviceCapabilities.scrcpy && scrcpyStatus?.path) ||
@@ -748,8 +793,11 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
             className="icon-btn"
             title={isTakingScreenshot ? t.takingScreenshot : needOnline(t.takeScreenshot)}
             aria-label={isTakingScreenshot ? t.takingScreenshot : needOnline(t.takeScreenshot)}
-            disabled={!isLiveDeviceOnline || isTakingScreenshot}
-            onClick={onScreenshot}
+            aria-disabled={!isLiveDeviceOnline || isTakingScreenshot}
+            onClick={() => {
+              if (!isLiveDeviceOnline || isTakingScreenshot) return;
+              onScreenshot();
+            }}
           >
             {isTakingScreenshot ? (
               <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
@@ -773,8 +821,12 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
                 ? `${t.stopRecordScreen} (${formattedRecordTimer})`
                 : needOnline(t.recordScreen)
             }
-            disabled={(!isLiveDeviceOnline && !isRecording) || isStartingRecord || isStoppingRecord}
-            onClick={onToggleRecord}
+            aria-pressed={isRecording}
+            aria-disabled={(!isLiveDeviceOnline && !isRecording) || isStartingRecord || isStoppingRecord}
+            onClick={() => {
+              if ((!isLiveDeviceOnline && !isRecording) || isStartingRecord || isStoppingRecord) return;
+              onToggleRecord();
+            }}
           >
             <RecordIcon recording={isRecording} />
           </button>
@@ -786,8 +838,11 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
             className={`icon-btn ${isScrcpyRunning ? "active" : ""}`}
             title={scrcpyTitle}
             aria-label={scrcpyTitle}
-            disabled={!isLiveDeviceOnline || isLaunchingScrcpy || isScrcpyRunning}
-            onClick={onLaunchScrcpy}
+            aria-disabled={!isLiveDeviceOnline || isLaunchingScrcpy || isScrcpyRunning}
+            onClick={() => {
+              if (!isLiveDeviceOnline || isLaunchingScrcpy || isScrcpyRunning) return;
+              onLaunchScrcpy();
+            }}
           >
             {isLaunchingScrcpy ? (
               <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
@@ -803,8 +858,11 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
             className={`icon-btn ${isMirrorRunning ? "active" : ""}`}
             title={mirrorTitle}
             aria-label={mirrorTitle}
-            disabled={!isLiveDeviceOnline || isOpeningMirror}
-            onClick={onOpenMirror}
+            aria-disabled={!isLiveDeviceOnline || isOpeningMirror}
+            onClick={() => {
+              if (!isLiveDeviceOnline || isOpeningMirror) return;
+              onOpenMirror();
+            }}
           >
             {isOpeningMirror ? (
               <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
@@ -822,8 +880,11 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
             aria-label={
               clipboardSyncing === "pull" ? t.syncingClipboard : needOnline(t.pullDeviceClipboard)
             }
-            disabled={!isLiveDeviceOnline || clipboardSyncing !== null}
-            onClick={onPullClipboard}
+            aria-disabled={!isLiveDeviceOnline || clipboardSyncing !== null}
+            onClick={() => {
+              if (!isLiveDeviceOnline || clipboardSyncing !== null) return;
+              onPullClipboard();
+            }}
           >
             {clipboardSyncing === "pull" ? (
               <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
@@ -841,8 +902,11 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
             aria-label={
               clipboardSyncing === "push" ? t.syncingClipboard : needOnline(t.pushDeviceClipboard)
             }
-            disabled={!isLiveDeviceOnline || clipboardSyncing !== null}
-            onClick={onPushClipboard}
+            aria-disabled={!isLiveDeviceOnline || clipboardSyncing !== null}
+            onClick={() => {
+              if (!isLiveDeviceOnline || clipboardSyncing !== null) return;
+              onPushClipboard();
+            }}
           >
             {clipboardSyncing === "push" ? (
               <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
@@ -870,14 +934,21 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           >
             <ExportImportIcon />
           </button>
-          {showIoMenu && ioMenuPos && (
+          {showIoMenu && ioMenuPos && createPortal(
             <div
               ref={ioMenuRef}
               role="menu"
               tabIndex={-1}
               aria-label={t.exportImport}
               className="popup-menu"
-              style={{ position: "fixed", left: ioMenuPos.left, top: ioMenuPos.top, width: 240 }}
+              style={{
+                position: "fixed",
+                left: ioMenuPos.left,
+                top: ioMenuPos.top,
+                width: 240,
+                zIndex: 1050,
+              }}
+              onMouseMove={(e) => handleToolbarMenuMouseMove(e, ioMenuRef.current)}
               onKeyDown={(e) => handleToolbarMenuKeyDown(e, ioMenuRef.current)}
             >
               <div
@@ -906,7 +977,8 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
               <div role="menuitem" tabIndex={-1} className="popup-item" onClick={onImport}>
                 {t.importLogcat}
               </div>
-            </div>
+            </div>,
+            document.body
           )}
         </div>
       </div>

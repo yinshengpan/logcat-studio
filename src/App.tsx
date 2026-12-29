@@ -8,6 +8,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { formatBackendError } from "./utils/errorMessages";
 import { getModalStackSize } from "./hooks/useFocusTrap";
 import { getPaneQueryName } from "./stores/paneRuntimeStore";
+import { reconcileRecordingsWithDevices } from "./stores/paneRecordingStore";
 import { STORAGE_KEYS } from "./utils/storageKeys";
 import {
   StatusBarStatsGroup,
@@ -140,6 +141,8 @@ export function App() {
 
   const [tabCtxMenu, setTabCtxMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
   const tabCtxMenuRef = useRef<HTMLDivElement>(null);
+  const tabCtxReturnFocusRef = useRef<HTMLElement | null>(null);
+  const [tabCtxPos, setTabCtxPos] = useState<{ left: number; top: number } | null>(null);
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     window.matchMedia("(prefers-color-scheme: dark)").matches
   );
@@ -297,6 +300,11 @@ export function App() {
   });
   const iosEffectiveEnabled = iosSupported === true && settings.iosEnabled;
 
+  // 设备列表更新时清理已掉线设备的活跃录屏（即使对应窗格位于非活跃标签页）
+  useEffect(() => {
+    reconcileRecordingsWithDevices(devices);
+  }, [devices]);
+
   // 当配置了 R8/ProGuard mapping.txt 路径时通知后端加载映射表；清空时同步清除后端已加载映射
   useEffect(() => {
     const path = settings.mappingPath;
@@ -438,9 +446,25 @@ export function App() {
     Boolean(jsonModal) ||
     retraceModalText !== null;
 
-  // 点击外部或按 Esc 关闭标签页右键菜单，打开时自动聚焦首个可用菜单项
+  // 动态钳制标签页右键菜单位置至视口内部，避免靠右/底部裁切
+  useLayoutEffect(() => {
+    if (!tabCtxMenu) {
+      setTabCtxPos(null);
+      return;
+    }
+    const el = tabCtxMenuRef.current;
+    const w = el?.offsetWidth ?? 220;
+    const h = el?.offsetHeight ?? 260;
+    setTabCtxPos({
+      left: Math.max(8, Math.min(tabCtxMenu.x, window.innerWidth - w - 8)),
+      top: Math.max(8, Math.min(tabCtxMenu.y, window.innerHeight - h - 8)),
+    });
+  }, [tabCtxMenu]);
+
+  // 点击外部或按 Esc 关闭标签页右键菜单，打开时记住焦点并在 Esc 关闭后恢复
   useEffect(() => {
     if (!tabCtxMenu) return;
+    tabCtxReturnFocusRef.current = document.activeElement as HTMLElement | null;
     const rafId = window.requestAnimationFrame(() => {
       const first = tabCtxMenuRef.current?.querySelector<HTMLElement>(
         '[role="menuitem"]:not([aria-disabled="true"])'
@@ -453,15 +477,18 @@ export function App() {
       if (getModalStackSize() > 0) return;
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         setTabCtxMenu(null);
+        const prevEl = tabCtxReturnFocusRef.current;
+        requestAnimationFrame(() => prevEl?.focus?.({ preventScroll: true }));
       }
     };
     window.addEventListener("mousedown", close);
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     return () => {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener("mousedown", close);
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
     };
   }, [tabCtxMenu]);
 
@@ -799,6 +826,7 @@ export function App() {
     closeOtherTabs,
     closeTabsToRight,
     duplicateTab,
+    hasClosedTabs,
   } = useWorkspaceTabs({
     tabs,
     panes,
@@ -832,6 +860,30 @@ export function App() {
     setShowSettingsModal(true);
   }, []);
 
+  const handleCloseExplorerDock = useCallback(() => {
+    setShowExplorerDock(false);
+  }, []);
+
+  const handleCycleSplitPane = useCallback(
+    (delta: 1 | -1) => {
+      const curTab = tabsRef.current.find((tb) => tb.id === activeTabId);
+      if (!curTab) return;
+      const paneIds = collectPaneIds(curTab.root);
+      if (paneIds.length <= 1) return;
+      const curIdx = Math.max(0, paneIds.indexOf(curTab.activePaneId));
+      const nextPaneId = paneIds[(curIdx + delta + paneIds.length) % paneIds.length];
+      setTabs((prev) =>
+        prev.map((tb) => (tb.id === curTab.id ? { ...tb, activePaneId: nextPaneId } : tb))
+      );
+      window.requestAnimationFrame(() => {
+        document
+          .querySelector<HTMLElement>(`[data-pane-id="${nextPaneId}"] .log-viewport-wrapper`)
+          ?.focus({ preventScroll: true });
+      });
+    },
+    [activeTabId, setTabs]
+  );
+
   useGlobalShortcuts({
     keymap: resolvedKeymap,
     hasOpenModal,
@@ -849,6 +901,9 @@ export function App() {
     updatePane,
     onOpenSettings: handleOpenSettings,
     onReopenClosedTab: reopenClosedTab,
+    showExplorerDock,
+    onCloseExplorerDock: handleCloseExplorerDock,
+    onCycleSplitPane: handleCycleSplitPane,
   });
 
   /** 将查询语句写入最近历史（去重后最多保留 20 条，收藏项全量保留），并支持提取 `name:` 名称或切换收藏星标 */
@@ -1203,6 +1258,15 @@ export function App() {
     createNewTabRef,
   });
 
+  const handleRedetectJadx = useCallback(() => {
+    setJadxStatus(null);
+    detectJadx(true)
+      .then((res) => {
+        if (mountedRef.current) setJadxStatus(res);
+      })
+      .catch(() => {});
+  }, []);
+
   const handleCloseSettings = useCallback(() => {
     setShowSettingsModal(false);
     setSettingsInitialSection("appearance");
@@ -1211,9 +1275,6 @@ export function App() {
   const handleToggleExplorerDock = useCallback(() => {
     setHasOpenedExplorerDock(true);
     setShowExplorerDock((prev) => !prev);
-  }, []);
-  const handleCloseExplorerDock = useCallback(() => {
-    setShowExplorerDock(false);
   }, []);
   // 视口缩窄时将停靠面板宽度夹紧到合法范围，确保主日志区至少保留 320px；卸载时清理可能进行中的拖拽监听
   useEffect(() => {
@@ -1516,8 +1577,33 @@ export function App() {
               <div
                 role="separator"
                 aria-orientation="vertical"
+                aria-label={t.dragResizeTip}
+                aria-valuenow={Math.round(explorerDockWidth)}
+                aria-valuemin={280}
+                aria-valuemax={Math.round(Math.min(window.innerWidth * 0.65, window.innerWidth - 320))}
+                tabIndex={0}
                 className={`split-divider horizontal ${isDraggingExplorerDock ? "dragging" : ""}`}
                 onMouseDown={handleStartResizeExplorerDock}
+                onDoubleClick={() => {
+                  setExplorerDockWidth(340);
+                  try {
+                    localStorage.setItem(STORAGE_KEYS.EXPLORER_DOCK_WIDTH, "340");
+                  } catch {
+                    // 忽略受限存储异常
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                  e.preventDefault();
+                  const delta = e.key === "ArrowLeft" ? 20 : -20;
+                  const next = clampExplorerDockWidth(explorerDockWidth + delta, window.innerWidth);
+                  setExplorerDockWidth(next);
+                  try {
+                    localStorage.setItem(STORAGE_KEYS.EXPLORER_DOCK_WIDTH, String(Math.round(next)));
+                  } catch {
+                    // 忽略受限存储异常
+                  }
+                }}
               />
             )}
             <ModalErrorBoundary onError={handleExplorerDockError}>
@@ -1632,6 +1718,7 @@ export function App() {
         iosBackendStatus={iosBackendStatus}
         iosSupported={iosSupported === true}
         jadxStatus={jadxStatus}
+        onRedetectJadx={handleRedetectJadx}
         configImportRevision={configImportRevision}
         settingsInitialSection={settingsInitialSection}
         showWifiModal={showWifiModal}
@@ -1686,8 +1773,9 @@ export function App() {
             aria-label={getTabDisplayTitle(targetTab)}
             className="popup-menu"
             style={{
-              left: Math.max(8, Math.min(tabCtxMenu.x, window.innerWidth - 220)),
-              top: Math.max(8, Math.min(tabCtxMenu.y, window.innerHeight - 190)),
+              left: tabCtxPos?.left ?? Math.max(8, Math.min(tabCtxMenu.x, window.innerWidth - 220)),
+              top: tabCtxPos?.top ?? Math.max(8, Math.min(tabCtxMenu.y, window.innerHeight - 260)),
+              opacity: tabCtxPos ? 1 : 0,
             }}
             onMouseDown={(e) => e.stopPropagation()}
             onKeyDown={handleTabCtxMenuKeyDown}
@@ -1704,6 +1792,23 @@ export function App() {
             >
               {t.tabCtxRename}
             </div>
+            {targetTab.customTitle && (
+              <div
+                role="menuitem"
+                tabIndex={-1}
+                className="popup-item"
+                onClick={() => {
+                  setTabs((prev) =>
+                    prev.map((item) =>
+                      item.id === targetTab.id ? { ...item, customTitle: false } : item
+                    )
+                  );
+                  setTabCtxMenu(null);
+                }}
+              >
+                {t.tabCtxResetName}
+              </div>
+            )}
             <div
               role="menuitem"
               tabIndex={-1}
@@ -1721,6 +1826,7 @@ export function App() {
               tabIndex={-1}
               className="popup-item"
               onClick={() => {
+                setActiveTabId(targetTab.id);
                 splitPane(targetTab.id, targetTab.activePaneId, "horizontal");
                 setTabCtxMenu(null);
               }}
@@ -1737,6 +1843,7 @@ export function App() {
               tabIndex={-1}
               className="popup-item"
               onClick={() => {
+                setActiveTabId(targetTab.id);
                 splitPane(targetTab.id, targetTab.activePaneId, "vertical");
                 setTabCtxMenu(null);
               }}
@@ -1745,6 +1852,25 @@ export function App() {
               {formatShortcutForTooltip(resolvedKeymap.splitDown, IS_MAC) && (
                 <span className="popup-shortcut">
                   {formatShortcutForTooltip(resolvedKeymap.splitDown, IS_MAC)}
+                </span>
+              )}
+            </div>
+            <div role="separator" className="popup-divider" />
+            <div
+              role="menuitem"
+              tabIndex={-1}
+              aria-disabled={!hasClosedTabs || undefined}
+              className={`popup-item ${!hasClosedTabs ? "disabled" : ""}`}
+              onClick={() => {
+                if (!hasClosedTabs) return;
+                reopenClosedTab();
+                setTabCtxMenu(null);
+              }}
+            >
+              <span>{t.tabCtxReopenClosed}</span>
+              {formatShortcutForTooltip("Mod+Shift+T", IS_MAC) && (
+                <span className="popup-shortcut">
+                  {formatShortcutForTooltip("Mod+Shift+T", IS_MAC)}
                 </span>
               )}
             </div>

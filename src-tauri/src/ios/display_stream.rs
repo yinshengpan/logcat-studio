@@ -1419,6 +1419,15 @@ pub(crate) async fn open_display_screen_mirror(
         urlencoding_encode(&clean_title)
     );
 
+    let saved_theme = app
+        .try_state::<Arc<crate::session::DeviceToolsState>>()
+        .and_then(|tools| tools.current_window_theme.read().ok().and_then(|g| *g));
+    let bg_color = if saved_theme == Some(tauri::Theme::Light) {
+        tauri::window::Color(0xf2, 0xf3, 0xf5, 0xff)
+    } else {
+        tauri::window::Color(0x1e, 0x1f, 0x22, 0xff)
+    };
+
     #[cfg_attr(target_os = "linux", allow(unused_mut))]
     let mut win_builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(query_url.into()))
         .title(win_title)
@@ -1426,7 +1435,10 @@ pub(crate) async fn open_display_screen_mirror(
         .min_inner_size(MIRROR_WIN_MIN_SIZE.0, MIRROR_WIN_MIN_SIZE.1)
         .resizable(true)
         .visible(false)
-        .background_color(tauri::window::Color(0x1e, 0x1f, 0x22, 0xff));
+        .background_color(bg_color);
+    if let Some(t) = saved_theme {
+        win_builder = win_builder.theme(Some(t));
+    }
     #[cfg(not(target_os = "linux"))]
     if let Some(data_dir) = crate::cached_portable_data_dir() {
         win_builder = win_builder.data_directory(data_dir);
@@ -1446,11 +1458,6 @@ pub(crate) async fn open_display_screen_mirror(
         }
     };
 
-    if let Some(tools) = app.try_state::<Arc<crate::session::DeviceToolsState>>()
-        && let Ok(theme) = tools.current_window_theme.read()
-    {
-        let _ = win.set_theme(*theme);
-    }
     let anchor = app.get_webview_window("main");
     crate::tool_windows::fit_window_to_work_area(
         &win,

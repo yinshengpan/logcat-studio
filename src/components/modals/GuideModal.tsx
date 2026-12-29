@@ -275,6 +275,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
   const isZh = lang === "zh";
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
+  const backdropPressRef = useRef(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [shortcutOs, setShortcutOs] = useState<"mac" | "win">(() => (IS_MAC ? "mac" : "win"));
@@ -1294,7 +1295,16 @@ export const GuideModal: React.FC<GuideModalProps> = ({
   );
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        backdropPressRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (backdropPressRef.current && e.target === e.currentTarget) onClose();
+        backdropPressRef.current = false;
+      }}
+    >
       <div
         ref={cardRef}
         tabIndex={-1}

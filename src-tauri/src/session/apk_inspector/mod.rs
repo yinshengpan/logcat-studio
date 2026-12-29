@@ -153,6 +153,8 @@ pub struct ApkInspectorState {
     pub(super) active_workspace_job: Mutex<Option<WorkspaceDecompileJobHandle>>,
     /// 串行化工作区整包反编译任务的启动与取消，避免并发双启动竞态与锁嵌套。
     pub(super) workspace_op_lock: Mutex<()>,
+    /// 无锁记录活跃后台导出/反编译任务数量，供窗口关闭拦截使用。
+    pub(super) active_job_count: std::sync::atomic::AtomicUsize,
 }
 
 impl ApkInspectorState {
@@ -173,7 +175,13 @@ impl ApkInspectorState {
             workspace_cache: Mutex::new(None),
             active_workspace_job: Mutex::new(None),
             workspace_op_lock: Mutex::new(()),
+            active_job_count: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// 无锁判断是否存在正在运行的导出或全量工作区反编译任务。
+    pub fn has_active_jobs(&self) -> bool {
+        self.active_job_count.load(Ordering::Acquire) > 0
     }
 }
 

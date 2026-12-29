@@ -78,6 +78,8 @@ pub struct ProxyInspectorState {
     breakpoints: Arc<BreakpointHub>,
     lifecycle_lock: Mutex<()>,
     runtime: Mutex<ProxyRuntime>,
+    /// 无锁运行态标记，供独立抓包窗口 `CloseRequested` 拦截校验使用。
+    is_active: std::sync::atomic::AtomicBool,
 }
 
 impl ProxyInspectorState {
@@ -94,7 +96,13 @@ impl ProxyInspectorState {
             breakpoints: Arc::new(BreakpointHub::new()),
             lifecycle_lock: Mutex::new(()),
             runtime: Mutex::new(ProxyRuntime::default()),
+            is_active: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// 无锁判断抓包代理是否正在运行（供主 UI 线程 `CloseRequested` 防误关拦截使用）。
+    pub fn is_active_for_close_guard(&self) -> bool {
+        self.is_active.load(Ordering::Acquire)
     }
 
     /// 懒加载或重新生成本机 Root CA 证书机构（由 `ca_init_lock` 串行化防止冷启动并发竞写）。
@@ -145,6 +153,7 @@ impl ProxyInspectorState {
 
 /// 调用方已持有 `lifecycle_lock` 时执行的实际清理：清空 `rt.ctx` 并并行关闭服务与还原设备代理。
 async fn cleanup_proxy_locked(proxy_state: &ProxyInspectorState, adb: &AdbService) {
+    proxy_state.is_active.store(false, Ordering::Release);
     // 先无条件放行全部挂起中的断点，防止停机期间连接任务阻塞
     proxy_state.breakpoints.release_all().await;
     let (server, emitter, attached_serial, port) = {
@@ -316,6 +325,7 @@ pub async fn proxy_start(
         rt.upstream = options.upstream;
         rt.debug_config = options.debug_config;
     }
+    proxy_state.is_active.store(true, Ordering::Release);
 
     proxy_state.snapshot().await
 }

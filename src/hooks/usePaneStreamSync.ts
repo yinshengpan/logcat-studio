@@ -707,6 +707,7 @@ export function usePaneStreamSync({
           sourcePaneId: pane.id,
           nextId,
         });
+        showPaneToastRef.current(t.toastDeviceBufferCleared);
       }
       onUpdatePane({
         minEntryId: nextId,
@@ -840,6 +841,7 @@ export function usePaneStreamSync({
         streamKey: key,
         sourcePaneId: pane.id,
       });
+      showPaneToastRef.current(t.toastStreamRestarted);
       if (restartSyncTimerRef.current !== null) {
         window.clearTimeout(restartSyncTimerRef.current);
       }

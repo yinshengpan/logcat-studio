@@ -26,6 +26,7 @@ import { useSingleFlightLaunch } from "../../../hooks/useSingleFlightLaunch";
 import { useTauriFileDrop } from "../../../hooks/useTauriFileDrop";
 import { useToolWindowDevices } from "../../../hooks/useToolWindowDevices";
 import { useToolWindowEnv } from "../../../hooks/useToolWindowEnv";
+import { ConfirmModal } from "../ConfirmModal";
 import { getActiveAndroidSerial } from "../../../utils/devicePlatform";
 import { formatBackendError } from "../../../utils/errorMessages";
 import type {
@@ -34,6 +35,7 @@ import type {
   BugreportProgressEvent,
 } from "../../../types";
 import { ToolWindowShell } from "../../window/ToolWindowShell";
+import { ToolWindowDeviceSelect } from "../../window/ToolWindowDeviceSelect";
 import { AdbAppsSection } from "./AdbAppsSection";
 import { AdbDeviceSection } from "./AdbDeviceSection";
 import { AdbProxySection } from "./AdbProxySection";
@@ -52,9 +54,12 @@ function isValidTabId(v: unknown): v is AdbToolsTabId {
  * 独立「ADB 工具箱」窗口主组件。
  */
 export const AdbToolsApp: React.FC = () => {
+  const closeGuardRef = useRef<() => boolean>(() => true);
+  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const { prefs, resolvedLang, t, toast, showToast, copyErrorText } = useToolWindowEnv({
     getWindowTitle: (msg) => msg.adbToolsModalTitle,
     onCloseWindow: closeAdbToolsWindow,
+    onBeforeCloseWindow: () => closeGuardRef.current(),
   });
   const tRef = useRef(t);
   tRef.current = t;
@@ -75,6 +80,13 @@ export const AdbToolsApp: React.FC = () => {
   } | null>(null);
   const [pkgCount, setPkgCount] = useState<number | null>(null);
   const [bugreportJobs, setBugreportJobs] = useState<Record<string, BugreportProgressEvent>>({});
+  closeGuardRef.current = () => {
+    if (Object.values(bugreportJobs).some((j) => j.status === "running")) {
+      setConfirmCloseOpen(true);
+      return false;
+    }
+    return true;
+  };
   const [bugreportStartedAt, setBugreportStartedAt] = useState<Record<string, number>>({});
   const [bugreportHistory, setBugreportHistory] = useState<BugreportHistoryItem[]>([]);
 
@@ -267,27 +279,17 @@ export const AdbToolsApp: React.FC = () => {
   );
 
   const topbarRight = (
-    <select
-      className="ij-select mono"
+    <ToolWindowDeviceSelect
+      devices={onlineDevices}
+      value={selectedSerial}
+      ariaLabel={t.adbToolsDeviceLabel}
+      emptyLabel={t.explorerNoOnlineDevice}
       style={{ height: 24, maxWidth: 280, fontSize: 11.5 }}
-      aria-label={t.adbToolsDeviceLabel}
-      disabled={onlineDevices.length === 0}
-      value={onlineDevices.length === 0 ? "" : selectedSerial}
-      onChange={(e) => {
-        setSelectedSerial(e.target.value);
+      onChange={(nextSerial) => {
+        setSelectedSerial(nextSerial);
         setErrorMsg(null);
       }}
-    >
-      {onlineDevices.length === 0 ? (
-        <option value="">{t.explorerNoOnlineDevice}</option>
-      ) : (
-        onlineDevices.map((d) => (
-          <option key={d.serial} value={d.serial}>
-            {d.model ? `${d.model} (${d.serial})` : d.serial}
-          </option>
-        ))
-      )}
-    </select>
+    />
   );
 
   const sidebar = (
@@ -481,6 +483,20 @@ export const AdbToolsApp: React.FC = () => {
             />
           </div>
         </>
+      )}
+      {confirmCloseOpen && (
+        <ConfirmModal
+          danger
+          title={t.toolWinCloseActiveTitle}
+          message={t.toolWinCloseAdbMsg}
+          confirmLabel={t.toolWinCloseConfirm}
+          cancelLabel={t.cancel}
+          onConfirm={() => {
+            setConfirmCloseOpen(false);
+            void closeAdbToolsWindow();
+          }}
+          onCancel={() => setConfirmCloseOpen(false)}
+        />
       )}
     </ToolWindowShell>
   );

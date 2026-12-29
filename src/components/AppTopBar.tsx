@@ -2,7 +2,7 @@
  * @file 应用顶部标签栏与全局控制工具栏组件（AppTopBar）
  * 管理标签页切换、拖拽排序、内联重命名、中键/按钮关闭、macOS 窗口拖拽区域以及右侧全局工具窗口入口。
  */
-import React, { type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import React, { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import {
   BookOpen,
   CircleArrowUp,
@@ -112,13 +112,24 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
   setShowGuideModal,
   runUpdateCheck,
   handleToggleExplorerDock,
-}) => (
+}) => {
+  const tabsScrollRef = useRef<HTMLDivElement>(null);
+  const cancelRenameRef = useRef(false);
+  const dragFromIdx = draggingTabId ? tabs.findIndex((x) => x.id === draggingTabId) : -1;
+
+  useEffect(() => {
+    tabsScrollRef.current
+      ?.querySelector<HTMLElement>(".tab-item.active")
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeTab?.id]);
+
+  return (
   /* 顶部标签栏（在 macOS 上仅空白占位区域挂载拖拽属性，避免 WKWebView 拦截标签页拖拽排序） */
   <div className={`app-tabbar ${IS_MAC ? "is-macos" : ""}`}>
     {IS_MAC && (
       <div className="tabbar-drag-region tabbar-traffic-spacer" data-tauri-drag-region="" />
     )}
-    <div className="tabs-scroll" role="tablist">
+    <div ref={tabsScrollRef} className="tabs-scroll" role="tablist">
       {tabs.map((tab, tabIdx) => {
         const isActive = tab.id === activeTab?.id;
         const paneIds = collectPaneIds(tab.root);
@@ -136,7 +147,12 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
               draggingTabId === tab.id
                 ? { opacity: 0.5 }
                 : dragOverTabId === tab.id && draggingTabId && draggingTabId !== tab.id
-                  ? { boxShadow: "inset 2px 0 0 var(--accent)" }
+                  ? {
+                      boxShadow:
+                        dragFromIdx >= 0 && dragFromIdx < tabIdx
+                          ? "inset -2px 0 0 var(--accent)"
+                          : "inset 2px 0 0 var(--accent)",
+                    }
                   : undefined
             }
             onClick={() => setActiveTabId(tab.id)}
@@ -233,14 +249,32 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
                 aria-label={t.tabCtxRename}
                 autoFocus
                 value={editingTabTitle}
+                onFocus={(e) => {
+                  cancelRenameRef.current = false;
+                  e.currentTarget.select();
+                }}
+                onClick={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
                 onChange={(e) => setEditingTabTitle(e.target.value)}
                 onBlur={() => {
-                  if (editingTabTitle.trim()) {
+                  if (cancelRenameRef.current) {
+                    cancelRenameRef.current = false;
+                    return;
+                  }
+                  const trimmed = editingTabTitle.trim();
+                  if (trimmed) {
                     setTabs((prev) =>
                       prev.map((item) =>
                         item.id === tab.id
-                          ? { ...item, title: editingTabTitle.trim(), customTitle: true }
+                          ? { ...item, title: trimmed, customTitle: true }
                           : item
+                      )
+                    );
+                  } else {
+                    setTabs((prev) =>
+                      prev.map((item) =>
+                        item.id === tab.id ? { ...item, customTitle: false } : item
                       )
                     );
                   }
@@ -248,8 +282,16 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
                 }}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                  if (e.key === "Escape") setEditingTabId(null);
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    (e.target as HTMLInputElement).blur();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    cancelRenameRef.current = true;
+                    setEditingTabId(null);
+                  }
                 }}
               />
             ) : (
@@ -279,15 +321,6 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
           </div>
         );
       })}
-      <button
-        type="button"
-        className="icon-btn"
-        title={newTabTooltip}
-        aria-label={newTabTooltip}
-        onClick={() => createNewTab()}
-      >
-        <Plus size={15} aria-hidden="true" />
-      </button>
       {/* 顶栏剩余空白区单独挂载拖拽属性并撑满高度；非 macOS 下双击空白处新建标签页（macOS 保留原生双击缩放窗口语义） */}
       <div
         style={{ flex: 1, height: "100%", alignSelf: "stretch", minWidth: IS_MAC ? 0 : 16 }}
@@ -295,6 +328,16 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
         {...(IS_MAC ? { "data-tauri-drag-region": "" } : {})}
       />
     </div>
+
+    <button
+      type="button"
+      className="icon-btn"
+      title={newTabTooltip}
+      aria-label={newTabTooltip}
+      onClick={() => createNewTab()}
+    >
+      <Plus size={15} aria-hidden="true" />
+    </button>
 
     {/* macOS 下在滚动区外固定保留一段拖拽区，避免标签页溢出滚动后无处可拖 */}
     {IS_MAC && (
@@ -485,4 +528,5 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
       <div className="tabbar-drag-region tabbar-right-pad" data-tauri-drag-region="" />
     )}
   </div>
-);
+  );
+};

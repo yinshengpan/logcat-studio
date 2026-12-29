@@ -586,6 +586,10 @@
   font-weight: 700;
 }
 
+.tool-window-count.bookmark {
+  background: var(--marker-bookmark);
+}
+
 .tool-window-content {
   flex: 1;
   min-height: 0;

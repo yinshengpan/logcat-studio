@@ -95,6 +95,8 @@ interface QueryBarProps {
   onOpenAliasesModal: () => void;
   /** 触发自动补全的自定义快捷键（缺省为 Ctrl+Space，同时保留 Alt+/ 备选以避开输入法冲突）。 */
   autocompleteShortcut?: string;
+  /** 补全与历史弹窗均已收起时按 Esc 将焦点归还给日志视口。 */
+  onEscapeToViewport?: () => void;
 }
 
 /**
@@ -132,6 +134,7 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
   onDeleteHistory,
   onOpenAliasesModal,
   autocompleteShortcut = DEFAULT_KEYMAP.triggerAutocomplete,
+  onEscapeToViewport,
 }) => {
   const autoListId = useId();
   const historyListId = useId();
@@ -724,6 +727,20 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
                   setShowAuto(false);
                   return;
                 }
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (showHistory) {
+                  setShowHistory(false);
+                  return;
+                }
+                if (showAuto) {
+                  setShowAuto(false);
+                  return;
+                }
+                inputRef.current?.blur();
+                onEscapeToViewport?.();
+                return;
               } else if (e.key === "Enter" && query.trim()) {
                 // 未打开补全时按 Enter 立即将当前有效查询记录到筛选历史
                 cancelPendingRecord();

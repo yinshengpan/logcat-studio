@@ -64,6 +64,7 @@ export const ProxyBodyExpandModalShell: React.FC<ProxyBodyExpandModalProps> = ({
 }) => {
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
+  const backdropPressRef = useRef(false);
 
   useFocusTrap(cardRef, true, { onEscape: onClose });
 
@@ -89,7 +90,16 @@ export const ProxyBodyExpandModalShell: React.FC<ProxyBodyExpandModalProps> = ({
   }, []);
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        backdropPressRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (backdropPressRef.current && e.target === e.currentTarget) onClose();
+        backdropPressRef.current = false;
+      }}
+    >
       <div
         ref={cardRef}
         tabIndex={-1}

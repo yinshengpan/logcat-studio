@@ -19,6 +19,7 @@ import {
 } from "../../../utils/keymap";
 import { IS_MAC } from "../../../utils/hostPlatform";
 import { isTopMostModal } from "../../../hooks/useFocusTrap";
+import { ConfirmModal } from "../ConfirmModal";
 
 export interface SettingsKeymapSectionProps {
   t: I18nMessages;
@@ -108,6 +109,10 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
   const [recordingAction, setRecordingAction] = useState<ShortcutActionId | null>(null);
   const [errorState, setErrorState] = useState<{ actionId: ShortcutActionId | null; msg: string } | null>(null);
   const [pendingConflict, setPendingConflict] = useState<PendingConflict | null>(null);
+  const [confirmResetAllOpen, setConfirmResetAllOpen] = useState(false);
+  const recorderRef = useRef<HTMLSpanElement | null>(null);
+  const lastRecordedActionRef = useRef<ShortcutActionId | null>(null);
+  const sectionRootRef = useRef<HTMLDivElement | null>(null);
 
   const resolvedKeymap = useMemo(() => resolveKeymap(draft.keymap), [draft.keymap]);
   const hasAnyOverride = useMemo(
@@ -115,9 +120,21 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
     [resolvedKeymap]
   );
 
-  // 同步录制态给 SettingsModal，避免录制期间 Esc / Cmd+Enter 误关闭或保存弹窗
+  // 同步录制态给 SettingsModal，并在进入/退出录制时管理焦点与焦点归还
   useEffect(() => {
     onRecordingChange(Boolean(recordingAction || findByShortcut));
+    if (recordingAction) {
+      lastRecordedActionRef.current = recordingAction;
+      requestAnimationFrame(() => recorderRef.current?.focus({ preventScroll: true }));
+    } else if (lastRecordedActionRef.current) {
+      const actionToRestore = lastRecordedActionRef.current;
+      lastRecordedActionRef.current = null;
+      requestAnimationFrame(() => {
+        sectionRootRef.current
+          ?.querySelector<HTMLElement>(`[data-keymap-action="${actionToRestore}"]`)
+          ?.focus({ preventScroll: true });
+      });
+    }
   }, [recordingAction, findByShortcut, onRecordingChange]);
 
   useEffect(() => {
@@ -332,7 +349,7 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
   }, [actionSearch, findShortcutFilter, resolvedKeymap, t]);
 
   return (
-    <>
+    <div ref={sectionRootRef}>
       <div className="settings-page-title">{t.settingsNavKeymap}</div>
 
       <div className="settings-keymap-toolbar">
@@ -400,7 +417,7 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
           className="ij-btn"
           style={{ marginLeft: "auto" }}
           disabled={!hasAnyOverride}
-          onClick={handleResetAll}
+          onClick={() => setConfirmResetAllOpen(true)}
         >
           <RotateCcw size={12} strokeWidth={1.5} aria-hidden="true" />
           <span>{t.keymapResetAll}</span>
@@ -443,7 +460,12 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
 
                     <div className="settings-keymap-right">
                       {isRecording ? (
-                        <span className="settings-keymap-recorder" data-keymap-interactive="true">
+                        <span
+                          ref={recorderRef}
+                          tabIndex={0}
+                          className="settings-keymap-recorder"
+                          data-keymap-interactive="true"
+                        >
                           <span>{t.keymapRecordingHint}</span>
                           <button
                             type="button"
@@ -463,6 +485,7 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
                         <button
                           type="button"
                           data-keymap-interactive="true"
+                          data-keymap-action={actionId}
                           className="settings-keymap-trigger"
                           title={t.keymapEditTip}
                           onClick={() => {
@@ -578,6 +601,20 @@ export const SettingsKeymapSection: React.FC<SettingsKeymapSectionProps> = ({
       )}
 
       <div className="settings-keymap-tip">{t.keymapBuiltInNote}</div>
-    </>
+      {confirmResetAllOpen && (
+        <ConfirmModal
+          danger
+          title={t.keymapResetAllConfirmTitle}
+          message={t.keymapResetAllConfirmMsg}
+          confirmLabel={t.keymapResetAll}
+          cancelLabel={t.cancel}
+          onConfirm={() => {
+            setConfirmResetAllOpen(false);
+            handleResetAll();
+          }}
+          onCancel={() => setConfirmResetAllOpen(false)}
+        />
+      )}
+    </div>
   );
 };

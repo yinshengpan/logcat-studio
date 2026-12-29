@@ -467,7 +467,24 @@ export function formatShortcutForTooltip(binding: string, isMac: boolean = IS_MA
   return parts.join("+");
 }
 
-/** 拼接带动态快捷键后缀的 Tooltip 文本。 */
+/**
+ * 统一判断快捷键事件是否命中“页内查找”：同时兼容标准 `Cmd/Ctrl+F` 与用户在设置中自定义的 `findInPane` 绑定。
+ */
+export function matchesFindShortcut(
+  e: KeyboardEvent,
+  customBinding?: string,
+  isMac: boolean = IS_MAC
+): boolean {
+  const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+  if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+    return true;
+  }
+  return Boolean(customBinding && matchesShortcut(e, customBinding, isMac));
+}
+
+/**
+ * 拼接带动态快捷键后缀的 Tooltip 文本。
+ */
 export function withShortcutTooltip(
   label: string,
   binding: string,

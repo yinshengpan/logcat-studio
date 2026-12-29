@@ -47,6 +47,7 @@ import {
 } from "../../api/tauri";
 import { useSingleFlightLaunch } from "../../hooks/useSingleFlightLaunch";
 import { useToolWindowDevices } from "../../hooks/useToolWindowDevices";
+import { ConfirmModal } from "../modals/ConfirmModal";
 import { useToolWindowEnv } from "../../hooks/useToolWindowEnv";
 import type {
   ProxyBreakpointHit,
@@ -67,8 +68,10 @@ import type {
 import { copyText } from "../../utils/clipboard";
 import { formatBackendError } from "../../utils/errorMessages";
 import { formatBytes } from "../../utils/formatters";
-import { IS_MAC, IS_WINDOWS } from "../../utils/hostPlatform";
+import { IS_WINDOWS } from "../../utils/hostPlatform";
+import { matchesFindShortcut } from "../../utils/keymap";
 import { ToolWindowShell } from "../window/ToolWindowShell";
+import { ToolWindowDeviceSelect } from "../window/ToolWindowDeviceSelect";
 import { ProxyBreakpointModal } from "./ProxyBreakpointModal";
 import { ProxyCaModal, type ProxyCaModalTab } from "./ProxyCaModal";
 import { ProxyFilterBar } from "./ProxyFilterBar";
@@ -125,9 +128,12 @@ const NON_RESTARTABLE_PACKAGES = new Set([
 
 /** 独立「网络抓包」窗口主组件。 */
 export const NetworkProxyApp: React.FC = () => {
-  const { t, toast, showToast, copyErrorText } = useToolWindowEnv({
+  const closeGuardRef = useRef<() => boolean>(() => true);
+  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
+  const { prefs, t, toast, showToast, copyErrorText } = useToolWindowEnv({
     getWindowTitle: (msgs) => msgs.proxyWindowTitle,
     onCloseWindow: closeNetworkProxyWindow,
+    onBeforeCloseWindow: () => closeGuardRef.current(),
   });
   const tRef = useRef(t);
   tRef.current = t;
@@ -159,6 +165,13 @@ export const NetworkProxyApp: React.FC = () => {
   const [decryptPrefill, setDecryptPrefill] = useState<Partial<ProxyDecryptRule> | null>(null);
   const [replaySource, setReplaySource] = useState<ProxyFlowDetail | null>(null);
   const [pendingBreakpoints, setPendingBreakpoints] = useState<ProxyBreakpointHit[]>([]);
+  closeGuardRef.current = () => {
+    if (status?.running || pendingBreakpoints.length > 0) {
+      setConfirmCloseOpen(true);
+      return false;
+    }
+    return true;
+  };
   const [showBpModal, setShowBpModal] = useState(false);
 
   const [splitLayout, setSplitLayout] = useState<SplitLayout>(initialPrefs.splitLayout);
@@ -518,8 +531,7 @@ export const NetworkProxyApp: React.FC = () => {
       if (ev.isComposing || ev.keyCode === 229) return;
       if (document.querySelector('[aria-modal="true"]')) return;
 
-      const mod = IS_MAC ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey;
-      if (mod && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "f") {
+      if (matchesFindShortcut(ev, prefs.keymap.findInPane)) {
         ev.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
@@ -569,7 +581,14 @@ export const NetworkProxyApp: React.FC = () => {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [flowsRef, scrollToIndexProgrammatically, selectedFlowIdRef, setAutoScroll, setSelectedFlowId]);
+  }, [
+    flowsRef,
+    prefs.keymap.findInPane,
+    scrollToIndexProgrammatically,
+    selectedFlowIdRef,
+    setAutoScroll,
+    setSelectedFlowId,
+  ]);
 
   const handleCopy = useCallback(
     (text: string) => {
@@ -1126,22 +1145,16 @@ export const NetworkProxyApp: React.FC = () => {
         <div className="proxy-control-bar">
           {/* 连接配置组 */}
           <div className="proxy-toolbar-group">
-            <select
-              className="ij-input proxy-device-select"
-              aria-label={t.proxyDeviceSelectLabel}
-              disabled={isRunning}
+            <ToolWindowDeviceSelect
+              className="ij-select mono proxy-device-select"
+              devices={onlineDevices}
               value={selectedSerial}
-              onChange={(e) => setSelectedSerial(e.target.value)}
-            >
-              <option value="">
-                {onlineDevices.length === 0 ? t.proxyDeviceNone : t.proxyDeviceLocalOnly}
-              </option>
-              {onlineDevices.map((d) => (
-                <option key={d.serial} value={d.serial}>
-                  {d.model ? `${d.model} (${d.serial})` : d.serial}
-                </option>
-              ))}
-            </select>
+              ariaLabel={t.proxyDeviceSelectLabel}
+              emptyLabel={t.proxyDeviceNone}
+              localOptionLabel={t.proxyDeviceLocalOnly}
+              disabled={isRunning}
+              onChange={setSelectedSerial}
+            />
 
             <div className="proxy-seg" role="group" aria-label={t.proxyModeGroupLabel}>
               <button
@@ -1604,6 +1617,20 @@ export const NetworkProxyApp: React.FC = () => {
         onClose={() => setShowBpModal(false)}
         t={t}
       />
+      {confirmCloseOpen && (
+        <ConfirmModal
+          danger
+          title={t.toolWinCloseActiveTitle}
+          message={t.toolWinCloseProxyMsg}
+          confirmLabel={t.toolWinCloseConfirm}
+          cancelLabel={t.cancel}
+          onConfirm={() => {
+            setConfirmCloseOpen(false);
+            void closeNetworkProxyWindow();
+          }}
+          onCancel={() => setConfirmCloseOpen(false)}
+        />
+      )}
     </ToolWindowShell>
   );
 };

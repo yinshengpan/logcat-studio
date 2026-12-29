@@ -789,6 +789,8 @@ pub struct DeviceToolsState {
     pub current_window_theme: std::sync::RwLock<Option<tauri::Theme>>,
     /// 有界脱敏错误摘要缓冲（最多保留 64 条，供诊断信息包导出；叶子锁，严禁跨 `.await` 持锁）
     pub recent_errors: std::sync::Mutex<VecDeque<String>>,
+    /// 无锁记录运行中的 Bugreport 数量，供 ADB 工具箱关窗拦截使用。
+    pub active_bugreport_count: std::sync::atomic::AtomicUsize,
 }
 
 impl DeviceToolsState {
@@ -802,7 +804,15 @@ impl DeviceToolsState {
             xlog_window: ToolWindowSlot::default(),
             current_window_theme: std::sync::RwLock::new(None),
             recent_errors: std::sync::Mutex::new(VecDeque::with_capacity(64)),
+            active_bugreport_count: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// 无锁判断是否存在正在执行的 Bugreport 任务。
+    pub fn has_active_bugreports(&self) -> bool {
+        self.active_bugreport_count
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0
     }
 
     /// 追加一条带 UTC 时间戳的脱敏截断错误摘要至有界缓冲（最多保留 64 条）。

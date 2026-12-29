@@ -3,16 +3,19 @@
  * 收敛新建/关闭/恢复/复制标签页、左右/上下分屏、关闭其他/右侧标签页及撤销栈管理，
  * 在关闭窗格时统一释放后端缓存、`paneRuntimeStore` 与回调引用缓存。
  */
-import { useCallback, useRef } from "react";
+import { useCallback, useRef, useState } from "react";
 import { disposePanes } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
 import { removePaneRuntime } from "../stores/paneRuntimeStore";
+import { abortRecordingsForPanes } from "../stores/paneRecordingStore";
+import { removePaneSessions } from "../stores/paneSessionStore";
 import { isLiveIosSerial } from "../utils/devicePlatform";
 import {
   STANDARD_FORMATTING,
   type DeviceInfo,
   type LogcatTab,
   type PaneState,
+  type SplitNode,
 } from "../types";
 import {
   collectPaneIds,
@@ -55,10 +58,24 @@ export function useWorkspaceTabs({
   showAppToast,
   tRef,
 }: UseWorkspaceTabsParams) {
-  /** 最近关闭的标签页快照栈（最多保留 10 个，支持 Cmd/Ctrl+Shift+T 撤销关闭） */
-  const closedTabsRef = useRef<
-    Array<{ tab: LogcatTab; panes: Record<string, PaneState>; index: number }>
-  >([]);
+  /** 最近关闭的标签页或分屏窗格快照栈（最多保留 10 个，支持 Cmd/Ctrl+Shift+T 撤销关闭） */
+  type ClosedEntry =
+    | { kind: "tab"; tab: LogcatTab; panes: Record<string, PaneState>; index: number }
+    | {
+        kind: "split";
+        tabId: string;
+        paneId: string;
+        pane: PaneState;
+        prevRoot: SplitNode;
+        prevActivePaneId: string;
+      };
+  const closedEntriesRef = useRef<ClosedEntry[]>([]);
+  const [hasClosedTabs, setHasClosedTabs] = useState(false);
+  const pushClosedEntries = useCallback((entries: ClosedEntry[]) => {
+    if (entries.length === 0) return;
+    closedEntriesRef.current = [...closedEntriesRef.current, ...entries].slice(-10);
+    setHasClosedTabs(true);
+  }, []);
   // 同步镜像 refs，避免同一渲染帧连续关标签/关分屏读取过期闭包导致幽灵标签页复活
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
@@ -133,6 +150,8 @@ export function useWorkspaceTabs({
       onRemovePaneCallbacks(idsToRemove);
       disposePanes(idsToRemove).catch(() => {});
       removePaneRuntime(idsToRemove);
+      removePaneSessions(idsToRemove);
+      abortRecordingsForPanes(idsToRemove);
       const nextPanes = { ...panesRef.current };
       for (const pid of idsToRemove) delete nextPanes[pid];
       panesRef.current = nextPanes;
@@ -158,10 +177,7 @@ export function useWorkspaceTabs({
       for (const pid of paneIds) {
         if (panesRef.current[pid]) savedPanes[pid] = { ...panesRef.current[pid] };
       }
-      closedTabsRef.current = [
-        ...closedTabsRef.current.slice(-9),
-        { tab: target, panes: savedPanes, index: closedIdx },
-      ];
+      pushClosedEntries([{ kind: "tab", tab: target, panes: savedPanes, index: closedIdx }]);
       const nextTabs = curTabs.filter((t) => t.id !== tabId);
       tabsRef.current = nextTabs;
       setTabs(nextTabs);
@@ -172,12 +188,13 @@ export function useWorkspaceTabs({
         setActiveTabId(nextActive.id);
       }
     },
-    [cleanupRemovedPanes, setActiveTabId, setTabs]
+    [cleanupRemovedPanes, pushClosedEntries, setActiveTabId, setTabs]
   );
 
-  /** 恢复最近关闭的标签页（Cmd/Ctrl+Shift+T）：重置瞬态游标并清理已失效的离线文件引用 */
+  /** 恢复最近关闭的标签页或分屏窗格（Cmd/Ctrl+Shift+T）：重置瞬态游标并清理已失效的离线文件引用 */
   const reopenClosedTab = useCallback(() => {
-    const entry = closedTabsRef.current.pop();
+    const entry = closedEntriesRef.current.pop();
+    setHasClosedTabs(closedEntriesRef.current.length > 0);
     if (!entry) return;
     const offlineSet = new Set(devices.filter((d) => d.isOfflineFile).map((d) => d.serial));
     const candidateDevices = iosEffectiveEnabled
@@ -187,12 +204,11 @@ export function useWorkspaceTabs({
       candidateDevices.find((d) => !d.isOfflineFile && d.state === "device")?.serial ??
       candidateDevices.find((d) => !d.isOfflineFile)?.serial ??
       "";
-    const restoredPanes: Record<string, PaneState> = {};
-    for (const [id, p] of Object.entries(entry.panes)) {
+    const sanitizePane = (p: PaneState): PaneState => {
       const staleOffline =
         p.deviceSerial.startsWith("offline://") && !offlineSet.has(p.deviceSerial);
       const staleIos = !iosEffectiveEnabled && isLiveIosSerial(p.deviceSerial);
-      restoredPanes[id] = {
+      return {
         ...p,
         deviceSerial: staleOffline || staleIos ? fallbackSerial : p.deviceSerial,
         minEntryId: 0,
@@ -200,6 +216,55 @@ export function useWorkspaceTabs({
         isPaused: false,
         autoScroll: true,
       };
+    };
+    if (entry.kind === "split") {
+      const restoredPane = sanitizePane(entry.pane);
+      const nextPanes = { ...panesRef.current, [entry.paneId]: restoredPane };
+      panesRef.current = nextPanes;
+      setPanes(nextPanes);
+      const targetTab = tabsRef.current.find((t) => t.id === entry.tabId);
+      if (targetTab) {
+        const curIds = collectPaneIds(targetTab.root);
+        if (!curIds.includes(entry.paneId)) {
+          const expectedIds = collectPaneIds(entry.prevRoot).filter((id) => id !== entry.paneId);
+          const sameSet =
+            expectedIds.length === curIds.length && expectedIds.every((id) => curIds.includes(id));
+          const nextRoot = sameSet
+            ? entry.prevRoot
+            : splitTreeInsert(targetTab.root, targetTab.activePaneId, entry.paneId, "horizontal");
+          const nextTabs = tabsRef.current.map((t) =>
+            t.id === entry.tabId
+              ? { ...t, root: nextRoot, activePaneId: entry.paneId }
+              : t
+          );
+          tabsRef.current = nextTabs;
+          setTabs(nextTabs);
+        }
+        activeTabIdRef.current = entry.tabId;
+        setActiveTabId(entry.tabId);
+      } else {
+        const newTabId = makeId("tab");
+        const nextTabs: LogcatTab[] = [
+          ...tabsRef.current,
+          {
+            id: newTabId,
+            title: `Logcat ${tabsRef.current.length + 1}`,
+            customTitle: false,
+            root: { type: "leaf", paneId: entry.paneId },
+            activePaneId: entry.paneId,
+          },
+        ];
+        tabsRef.current = nextTabs;
+        setTabs(nextTabs);
+        activeTabIdRef.current = newTabId;
+        setActiveTabId(newTabId);
+      }
+      showAppToast(tRef.current.toastSplitRestored, 2200);
+      return;
+    }
+    const restoredPanes: Record<string, PaneState> = {};
+    for (const [id, p] of Object.entries(entry.panes)) {
+      restoredPanes[id] = sanitizePane(p);
     }
     const nextPanes = { ...panesRef.current, ...restoredPanes };
     panesRef.current = nextPanes;
@@ -251,6 +316,19 @@ export function useWorkspaceTabs({
       if (!tab) return;
       const nextRoot = splitTreeRemove(tab.root, targetPaneId);
       if (!nextRoot) return;
+      const closedPane = panesRef.current[targetPaneId];
+      if (closedPane) {
+        pushClosedEntries([
+          {
+            kind: "split",
+            tabId,
+            paneId: targetPaneId,
+            pane: { ...closedPane },
+            prevRoot: tab.root,
+            prevActivePaneId: tab.activePaneId,
+          },
+        ]);
+      }
       const remainingIds = collectPaneIds(nextRoot);
       const nextTabs = tabsRef.current.map((t) =>
         t.id === tabId
@@ -267,7 +345,7 @@ export function useWorkspaceTabs({
       setTabs(nextTabs);
       cleanupRemovedPanes([targetPaneId]);
     },
-    [cleanupRemovedPanes, setTabs]
+    [cleanupRemovedPanes, pushClosedEntries, setTabs]
   );
 
   /** 关闭除指定标签页外的所有其他标签页，压入撤销栈并释放其关联窗格资源 */
@@ -283,9 +361,9 @@ export function useWorkspaceTabs({
         for (const pid of collectPaneIds(tab.root)) {
           if (panesRef.current[pid]) savedPanes[pid] = { ...panesRef.current[pid] };
         }
-        return { tab, panes: savedPanes, index };
+        return { kind: "tab" as const, tab, panes: savedPanes, index };
       });
-      closedTabsRef.current = [...closedTabsRef.current, ...savedEntries].slice(-10);
+      pushClosedEntries(savedEntries);
       const nextTabs = curTabs.filter((t) => t.id === keepTabId);
       tabsRef.current = nextTabs;
       setTabs(nextTabs);
@@ -293,7 +371,7 @@ export function useWorkspaceTabs({
       activeTabIdRef.current = keepTabId;
       setActiveTabId(keepTabId);
     },
-    [cleanupRemovedPanes, setActiveTabId, setTabs]
+    [cleanupRemovedPanes, pushClosedEntries, setActiveTabId, setTabs]
   );
 
   /** 关闭指定标签页右侧的所有标签页并压入撤销栈 */
@@ -308,9 +386,9 @@ export function useWorkspaceTabs({
         for (const pid of collectPaneIds(tab.root)) {
           if (panesRef.current[pid]) savedPanes[pid] = { ...panesRef.current[pid] };
         }
-        return { tab, panes: savedPanes, index: idx + 1 + offset };
+        return { kind: "tab" as const, tab, panes: savedPanes, index: idx + 1 + offset };
       });
-      closedTabsRef.current = [...closedTabsRef.current, ...savedEntries].slice(-10);
+      pushClosedEntries(savedEntries);
       const kept = curTabs.slice(0, idx + 1);
       tabsRef.current = kept;
       setTabs(kept);
@@ -321,7 +399,7 @@ export function useWorkspaceTabs({
         setActiveTabId(nextActiveId);
       }
     },
-    [cleanupRemovedPanes, setActiveTabId, setTabs]
+    [cleanupRemovedPanes, pushClosedEntries, setActiveTabId, setTabs]
   );
 
   /** 复制指定标签页（继承首窗格设备与查询条件） */
@@ -346,5 +424,6 @@ export function useWorkspaceTabs({
     closeOtherTabs,
     closeTabsToRight,
     duplicateTab,
+    hasClosedTabs,
   };
 }

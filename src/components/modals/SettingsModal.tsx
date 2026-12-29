@@ -27,6 +27,7 @@ import { SettingsColorsSection } from "./settings/SettingsColorsSection";
 import { SettingsRulesSection } from "./settings/SettingsRulesSection";
 import { SettingsKeymapSection } from "./settings/SettingsKeymapSection";
 import { SettingsMediaSection } from "./settings/SettingsMediaSection";
+import { ConfirmModal } from "./ConfirmModal";
 
 /** SettingsModal 组件的入参定义。 */
 interface SettingsModalProps {
@@ -60,6 +61,8 @@ interface SettingsModalProps {
   iosSupported?: boolean;
   /** 主窗口统一托管的本机 jadx 探测状态。 */
   jadxStatus?: JadxStatus | null;
+  /** 手动重新探测本机 jadx CLI 回调。 */
+  onRedetectJadx?: () => void;
   /** 配置 JSON 导入成功后的递增版本号，用于触发草稿同步刷新避免保存倒灌覆盖。 */
   importRevision?: number;
   /** 打开设置弹窗时默认选中的导航分区。 */
@@ -108,13 +111,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   iosBackendStatus = null,
   iosSupported = true,
   jadxStatus = null,
+  onRedetectJadx,
   importRevision = 0,
   initialSection = "appearance",
   onClose,
 }) => {
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(cardRef, true);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const isRecordingKeymapRef = useRef(false);
+  const flushPendingRulesRef = useRef<(() => { rules?: FoldRule[]; hlRules?: HighlightRule[] }) | null>(null);
+  useFocusTrap(cardRef, true, { suspendTabTrapRef: isRecordingKeymapRef });
 
   // 对嵌套对象（如 darkColors/lightColors/buffers）做深拷贝作为草稿，确保点击取消时不污染外部状态
   const [draft, setDraft] = useState<AppSettings>(() => JSON.parse(JSON.stringify(settings)));
@@ -128,7 +135,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(initialSection);
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const isRecordingKeymapRef = useRef(false);
   const handleKeymapRecordingChange = useCallback((recording: boolean) => {
     isRecordingKeymapRef.current = recording;
   }, []);
@@ -160,6 +166,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       JSON.stringify(hlRules) !== JSON.stringify(highlightRules)
     );
   }, [draft, rules, hlRules, settings, foldRules, highlightRules]);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
 
   // 左侧导航项定义及中英文检索关键词
   const navItems = useMemo(
@@ -245,7 +254,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       ? activeSection
       : (filteredNavItems[0]?.id ?? activeSection);
 
-  // 保存草稿到外部但不关闭弹窗（Apply）；保存时统一钳制所有数值范围防止空/越界输入
+  // 搜索关键字变化时高亮当前设置分区内命中的行并滚动到首个匹配项
+  useEffect(() => {
+    const container = contentRef.current;
+    if (!container) return;
+    container.querySelectorAll(".settings-search-match").forEach((el) => {
+      el.classList.remove("settings-search-match");
+    });
+    const tokens = searchQuery
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (tokens.length === 0) return;
+    const candidates = container.querySelectorAll<HTMLElement>(
+      ".settings-row, .settings-keymap-row, .settings-divider-title"
+    );
+    let firstMatch: HTMLElement | null = null;
+    candidates.forEach((el) => {
+      const text = (el.textContent ?? "").toLowerCase();
+      if (tokens.every((tok) => text.includes(tok))) {
+        el.classList.add("settings-search-match");
+        if (!firstMatch) firstMatch = el;
+      }
+    });
+    (firstMatch as HTMLElement | null)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [searchQuery, effectiveSection]);
+
+  // 保存草稿到外部但不关闭弹窗（Apply）；保存时自动提交有效未添加规则并钳制所有数值范围
   const applyChanges = () => {
     const clamped: AppSettings = JSON.parse(JSON.stringify(draft));
     clamped.fontSize = Math.max(10, Math.min(22, Math.round(Number(clamped.fontSize) || 12)));
@@ -253,10 +289,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
     clamped.recordBitRateMb = Math.max(1, Math.min(24, Math.round(Number(clamped.recordBitRateMb) || 4)));
     setDraft(clamped);
     onSaveSettings(clamped);
-    const dedupedRules = dedupeFoldRules(rules).map((r) => ({ ...r }));
+    const flushed = flushPendingRulesRef.current?.();
+    const nextRulesSource = flushed?.rules ?? rules;
+    const nextHlSource = flushed?.hlRules ?? hlRules;
+    const dedupedRules = dedupeFoldRules(nextRulesSource).map((r) => ({ ...r }));
     setRules(dedupedRules);
     onSaveFoldRules(dedupedRules);
-    onSaveHighlightRules(hlRules.map((r) => ({ ...r })));
+    const nextHlCopy = nextHlSource.map((r) => ({ ...r }));
+    setHlRules(nextHlCopy);
+    onSaveHighlightRules(nextHlCopy);
   };
 
   // 保存并关闭弹窗（Save Settings / Cmd+Enter）
@@ -270,6 +311,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   searchQueryRef.current = searchQuery;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const requestClose = useCallback(() => {
+    if (isDirtyRef.current) {
+      setConfirmDiscardOpen(true);
+    } else {
+      onCloseRef.current();
+    }
+  }, []);
   const saveAndCloseRef = useRef(saveAndClose);
   saveAndCloseRef.current = saveAndClose;
 
@@ -280,11 +328,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       if (isRecordingKeymapRef.current) return;
       // 仅当本弹窗处于 LIFO 栈顶时响应快捷键，避免上方 ConfirmModal 弹出时误关本窗口
       if (!isTopMostModal(cardRef.current)) return;
+      const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        e.stopPropagation();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
       if (e.key === "Escape") {
-        if (
-          document.activeElement === searchInputRef.current &&
-          searchQueryRef.current.length > 0
-        ) {
+        if (searchQueryRef.current.length > 0) {
           e.preventDefault();
           e.stopPropagation();
           setSearchQuery("");
@@ -292,10 +345,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
         }
         e.preventDefault();
         e.stopPropagation();
-        onCloseRef.current();
+        requestClose();
         return;
       }
-      const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (mod && e.key === "Enter") {
         e.preventDefault();
         e.stopPropagation();
@@ -304,10 +356,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
     };
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, []);
+  }, [requestClose]);
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+    <div className="modal-backdrop">
       <div
         ref={cardRef}
         tabIndex={-1}
@@ -315,7 +367,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
           <span id={titleId}>{t.settingsModalTitle}</span>
@@ -324,7 +375,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
             className="icon-btn"
             title={t.close}
             aria-label={t.close}
-            onClick={onClose}
+            onClick={requestClose}
           >
             <X size={15} aria-hidden="true" />
           </button>
@@ -375,7 +426,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   {t.settingsNoSearchMatch}
                 </div>
               ) : (
-                filteredNavItems.map((item) => {
+                filteredNavItems.map((item, navIdx) => {
                   const Icon = item.icon;
                   const isActive = effectiveSection === item.id;
                   return (
@@ -385,6 +436,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                       className={`settings-nav-item ${isActive ? "active" : ""}`}
                       aria-current={isActive ? "page" : undefined}
                       onClick={() => setActiveSection(item.id)}
+                      onKeyDown={(e) => {
+                        if (
+                          e.key !== "ArrowDown" &&
+                          e.key !== "ArrowUp" &&
+                          e.key !== "Home" &&
+                          e.key !== "End"
+                        ) {
+                          return;
+                        }
+                        e.preventDefault();
+                        let nextIdx = navIdx;
+                        if (e.key === "ArrowDown") nextIdx = (navIdx + 1) % filteredNavItems.length;
+                        else if (e.key === "ArrowUp")
+                          nextIdx = (navIdx - 1 + filteredNavItems.length) % filteredNavItems.length;
+                        else if (e.key === "Home") nextIdx = 0;
+                        else if (e.key === "End") nextIdx = filteredNavItems.length - 1;
+                        const nextItem = filteredNavItems[nextIdx];
+                        if (nextItem) {
+                          setActiveSection(nextItem.id);
+                          const navEl = e.currentTarget.parentElement;
+                          window.requestAnimationFrame(() => {
+                            const items =
+                              navEl?.querySelectorAll<HTMLElement>(".settings-nav-item");
+                            items?.[nextIdx]?.focus({ preventScroll: true });
+                          });
+                        }
+                      }}
                     >
                       <Icon size={14} strokeWidth={1.5} style={{ flexShrink: 0 }} aria-hidden="true" />
                       <span
@@ -404,7 +482,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
           </aside>
 
           {/* 右侧设置详情页 */}
-          <div className="settings-content">
+          <div ref={contentRef} className="settings-content">
             {effectiveSection === "appearance" && (
               <SettingsAppearanceSection t={t} draft={draft} setDraft={setDraft} />
             )}
@@ -416,6 +494,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 setDraft={setDraft}
                 savedAdbPath={settings.adbPath}
                 jadxStatus={jadxStatus}
+                onRedetectJadx={onRedetectJadx}
                 adbPathResolved={adbPathResolved}
                 adbSourceResolved={adbSourceResolved}
                 savedIosEnabled={settings.iosEnabled}
@@ -441,6 +520,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 setRules={setRules}
                 hlRules={hlRules}
                 setHlRules={setHlRules}
+                flushPendingRef={flushPendingRulesRef}
               />
             )}
 
@@ -488,7 +568,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <button type="button" className="ij-btn" onClick={onClose}>
+            <button type="button" className="ij-btn" onClick={requestClose}>
               {t.cancel}
             </button>
             <button
@@ -505,6 +585,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
           </div>
         </div>
       </div>
+      {confirmDiscardOpen && (
+        <ConfirmModal
+          danger
+          title={t.unsavedDiscardTitle}
+          message={t.unsavedDiscardMsg}
+          confirmLabel={t.unsavedDiscardConfirm}
+          cancelLabel={t.unsavedStayBtn}
+          onConfirm={() => {
+            setConfirmDiscardOpen(false);
+            onClose();
+          }}
+          onCancel={() => setConfirmDiscardOpen(false)}
+        />
+      )}
     </div>
   );
 });

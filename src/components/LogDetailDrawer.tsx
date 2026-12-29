@@ -11,7 +11,18 @@ import {
   resolveChunkedJson,
   retraceText,
 } from "../api/tauri";
-import { ChevronDown, ChevronUp, Copy, Minimize2, PackageSearch, Search, Sparkles, X } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Loader2,
+  Minimize2,
+  PackageSearch,
+  Search,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { IS_MAC } from "../utils/hostPlatform";
 import { LogEntry } from "../types";
 import { extractCrashSymbol } from "../utils/crashSymbol";
 import {
@@ -130,9 +141,11 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
   const [retracedText, setRetracedText] = useState<string | null>(null);
   const [retraceEntryId, setRetraceEntryId] = useState<number | null>(null);
   const [isRetracing, setIsRetracing] = useState(false);
+  const [isAssemblingChunk, setIsAssemblingChunk] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeHit, setActiveHit] = useState(0);
   const contentPreRef = useRef<HTMLPreElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [chunkState, setChunkState] = useState<{
     groupKey: string;
     info: ChunkedGroupStatus;
@@ -202,11 +215,13 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
     chunkReqSeqRef.current += 1;
 
     if (!entry || !chunkHeader || !chunkGroupKey || !streamKey) {
+      setIsAssemblingChunk(false);
       return;
     }
 
     const cached = chunkCacheRef.current.get(chunkGroupKey);
     if (cached && Math.abs(entry.timestampSec - cached.anchorTs) <= CHUNK_CACHE_MAX_TS_GAP_SECS) {
+      setIsAssemblingChunk(false);
       // 命中缓存时移至 Map 尾部以维护真 LRU 顺序
       chunkCacheRef.current.delete(chunkGroupKey);
       chunkCacheRef.current.set(chunkGroupKey, cached);
@@ -250,6 +265,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
 
     chunkTimerRef.current = window.setTimeout(async () => {
       chunkTimerRef.current = null;
+      setIsAssemblingChunk(true);
       try {
         const res = await resolveChunkedJson(streamKey, targetEntryId);
         if (!mountedRef.current || chunkReqSeqRef.current !== reqSeq) return;
@@ -304,6 +320,10 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
               anchorTs: targetAnchorTs,
             },
           });
+        }
+      } finally {
+        if (mountedRef.current && chunkReqSeqRef.current === reqSeq) {
+          setIsAssemblingChunk(false);
         }
       }
     }, 120);
@@ -472,7 +492,29 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
   );
 
   return (
-    <div className={`crash-drawer detail-drawer ${embedded ? "embedded" : ""}`}>
+    <div
+      className={`crash-drawer detail-drawer ${embedded ? "embedded" : ""}`}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229 || !entry) return;
+        const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+        const keyLower = e.key.toLowerCase();
+        if (mod && !e.altKey && !e.shiftKey && keyLower === "f") {
+          e.preventDefault();
+          e.stopPropagation();
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+          return;
+        }
+        const isStepKey =
+          (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "F3") ||
+          (mod && !e.altKey && keyLower === "g");
+        if (isStepKey && searchMatches.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          stepHit(e.shiftKey ? -1 : 1);
+        }
+      }}
+    >
       <div className="crash-drawer-header">
         <div className="crash-drawer-title-group">
           {!embedded && <span className="crash-drawer-title">{t.detailInspectorTitle}</span>}
@@ -522,8 +564,12 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
                   disabled={isRetracing}
                   onClick={handleRetrace}
                 >
-                  <Sparkles size={11} style={{ marginRight: 3, verticalAlign: "-1px" }} />
-                  {t.detailTabRetrace}
+                  {isRetracing ? (
+                    <Loader2 size={11} className="spin-icon" style={{ marginRight: 3, verticalAlign: "-1px" }} aria-hidden="true" />
+                  ) : (
+                    <Sparkles size={11} style={{ marginRight: 3, verticalAlign: "-1px" }} />
+                  )}
+                  {isRetracing ? t.detailRetracing : t.detailTabRetrace}
                 </button>
               )}
               {onOpenApkInspector && (
@@ -558,6 +604,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
               <div className="tw-search-wrap" style={{ width: 150 }}>
                 <Search size={11} strokeWidth={1.5} className="tw-search-icon" aria-hidden="true" />
                 <input
+                  ref={searchInputRef}
                   type="text"
                   className="ij-input tw-search-input"
                   style={{ height: 22, fontSize: 11, paddingLeft: 22, paddingRight: 20 }}
@@ -680,6 +727,12 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
             {entry.tag && <span>Tag: {entry.tag}</span>}
             {(entry.packageName || entry.processName) && (
               <span>{t.detailMetaPkg}: {entry.packageName || entry.processName}</span>
+            )}
+            {isAssemblingChunk && (
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--accent)" }}>
+                <Loader2 size={11} className="spin-icon" aria-hidden="true" />
+                <span>{t.detailLoadingChunk}</span>
+              </span>
             )}
             {activeChunkInfo?.status === "assembled" && (
               <span style={{ color: "var(--accent)" }}>

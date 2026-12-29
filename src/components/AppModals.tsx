@@ -84,6 +84,7 @@ export interface AppModalsProps {
   /** 当前宿主机是否具备使用 iOS 功能的平台权限（非管理员 Windows 为 false）。 */
   iosSupported?: boolean;
   jadxStatus: JadxStatus | null;
+  onRedetectJadx?: () => void;
   configImportRevision: number;
   settingsInitialSection: SettingsSectionId;
   showWifiModal: boolean;
@@ -144,6 +145,7 @@ export const AppModals: React.FC<AppModalsProps> = ({
   iosBackendStatus = null,
   iosSupported = true,
   jadxStatus,
+  onRedetectJadx,
   configImportRevision,
   settingsInitialSection,
   showWifiModal,
@@ -216,6 +218,7 @@ export const AppModals: React.FC<AppModalsProps> = ({
             iosBackendStatus={iosBackendStatus}
             iosSupported={iosSupported}
             jadxStatus={jadxStatus}
+            onRedetectJadx={onRedetectJadx}
             importRevision={configImportRevision}
             onSaveSettings={onSaveSettings}
             onSaveFoldRules={onSaveFoldRules}

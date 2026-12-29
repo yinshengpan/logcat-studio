@@ -40,9 +40,10 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
 }) => {
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
+  const backdropPressRef = useRef(false);
   useFocusTrap(cardRef, true, { onEscape: onClose });
-  // 默认预填常见局域网网段前缀，减少用户手动输入 IP 时的击键次数
-  const [connectAddr, setConnectAddr] = useState("192.168.1.");
+  // 默认留空并展示示例 placeholder，避免用户误点连接无效前缀
+  const [connectAddr, setConnectAddr] = useState("");
   // Android 11+ 无线调试配对地址（IP:配对端口，通常与连接端口不同）
   const [pairAddr, setPairAddr] = useState("");
   // 设备开发者选项中生成的 6 位无线配对码
@@ -57,6 +58,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
   const [mdnsList, setMdnsList] = useState<MdnsService[]>([]);
   const [scanningMdns, setScanningMdns] = useState(false);
   const connectInputRef = useRef<HTMLInputElement>(null);
+  const pairCodeInputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
   const mdnsSeqRef = useRef(0);
 
@@ -153,7 +155,16 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        backdropPressRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (backdropPressRef.current && e.target === e.currentTarget) onClose();
+        backdropPressRef.current = false;
+      }}
+    >
       <div
         ref={cardRef}
         tabIndex={-1}
@@ -247,6 +258,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
                 }}
               />
               <input
+                ref={pairCodeInputRef}
                 className="ij-input mono"
                 style={{ width: 100 }}
                 placeholder={t.pairCodePlaceholder}
@@ -314,7 +326,15 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
                         type="button"
                         className="ij-btn"
                         style={{ height: 20, fontSize: 11, padding: "0 6px", flexShrink: 0, whiteSpace: "nowrap" }}
-                        onClick={() => (isPair ? setPairAddr(svc.address) : setConnectAddr(svc.address))}
+                        onClick={() => {
+                          if (isPair) {
+                            setPairAddr(svc.address);
+                            requestAnimationFrame(() => pairCodeInputRef.current?.focus());
+                          } else {
+                            setConnectAddr(svc.address);
+                            requestAnimationFrame(() => connectInputRef.current?.focus());
+                          }
+                        }}
                       >
                         {t.fillConnectBtn}
                       </button>

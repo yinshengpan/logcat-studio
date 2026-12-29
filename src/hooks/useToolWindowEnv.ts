@@ -4,7 +4,7 @@
  * 别名读取、无延迟显窗、浏览器快捷键拦截、`Cmd/Ctrl+W` 关窗与右下角 Toast 通知。
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { showMainWindow } from "../api/tauri";
+import { onToolWindowCloseRequested, showMainWindow } from "../api/tauri";
 import { I18N, resolveLanguage, type I18nMessages } from "../i18n";
 import type {
   AppSettings,
@@ -226,6 +226,22 @@ export function useToolWindowEnv({
       showMainWindow().catch(() => {});
     }, 0);
     return () => window.clearTimeout(timer);
+  }, []);
+
+  // 监听后端在有活跃任务/代理时拦截原生关窗按钮下发的事件，统一走 onBeforeCloseWindow 确认流
+  useEffect(() => {
+    let disposed = false;
+    const unlistenPromise = onToolWindowCloseRequested(() => {
+      if (disposed) return;
+      if (onBeforeCloseRef.current && !onBeforeCloseRef.current()) {
+        return;
+      }
+      Promise.resolve(onCloseRef.current()).catch(() => {});
+    });
+    return () => {
+      disposed = true;
+      unlistenPromise.then((fn) => fn()).catch(() => {});
+    };
   }, []);
 
   // 独立窗口快捷键守卫：拦截刷新/打印/导航/生产 DevTools，并严格按用户配置的 `closePaneOrTab` 关闭当前窗口

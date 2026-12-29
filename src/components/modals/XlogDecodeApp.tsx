@@ -72,9 +72,12 @@ import { ConfirmModal } from "./ConfirmModal";
  * 独立「Xlog 解密」单栏工具窗口主组件。
  */
 export const XlogDecodeApp: React.FC = () => {
+  const closeGuardRef = useRef<() => boolean>(() => true);
+  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const { t, toast, showToast, copyErrorText } = useToolWindowEnv({
     getWindowTitle: (msg) => msg.xlogModalTitle,
     onCloseWindow: closeXlogWindow,
+    onBeforeCloseWindow: () => closeGuardRef.current(),
   });
   const tRef = useRef(t);
   tRef.current = t;
@@ -148,8 +151,9 @@ export const XlogDecodeApp: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
 
-  // 源文件/目录扫描状态
+  // 源文件/目录扫描与可编辑输出路径状态
   const [sourcePath, setSourcePath] = useState("");
+  const [outputPath, setOutputPath] = useState("");
   const [recursive, setRecursive] = useState(true);
   const [scan, setScan] = useState<XlogScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -159,6 +163,13 @@ export const XlogDecodeApp: React.FC = () => {
   const [decoding, setDecoding] = useState(false);
   const decodingRef = useRef(false);
   decodingRef.current = decoding;
+  closeGuardRef.current = () => {
+    if (decodingRef.current || (showManage && (draftName.trim().length > 0 || draftKey.trim().length > 0))) {
+      setConfirmCloseOpen(true);
+      return false;
+    }
+    return true;
+  };
   const [progress, setProgress] = useState<XlogDecodeProgress | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<XlogDecodeResult | null>(null);
@@ -244,7 +255,10 @@ export const XlogDecodeApp: React.FC = () => {
       setErrorMsg(null);
       scanXlogTarget(target, recursive)
         .then((res) => {
-          if (!cancelled) setScan(res);
+          if (!cancelled) {
+            setScan(res);
+            setOutputPath(res.isDir ? res.defaultSaveDir : res.defaultSavePath);
+          }
         })
         .catch((e) => {
           if (!cancelled) {
@@ -416,8 +430,39 @@ export const XlogDecodeApp: React.FC = () => {
     }
   };
 
+  const handlePickOutput = async () => {
+    if (!scan || pickingDialogRef.current || decoding) return;
+    pickingDialogRef.current = true;
+    try {
+      const picked = scan.isDir
+        ? await openDialog({
+            directory: true,
+            multiple: false,
+            defaultPath: outputPath.trim() || scan.defaultSaveDir,
+            title: tRef.current.xlogSelectOutDirTitle,
+          })
+        : await saveDialog({
+            defaultPath: outputPath.trim() || scan.defaultSavePath,
+            title: tRef.current.xlogSaveFileTitle,
+            filters: [{ name: "Log File", extensions: ["log", "txt"] }],
+          });
+      if (mountedRef.current && typeof picked === "string" && picked.trim()) {
+        setOutputPath(picked);
+      }
+    } catch (e) {
+      if (mountedRef.current) setErrorMsg(String(e));
+    } finally {
+      pickingDialogRef.current = false;
+    }
+  };
+
   const canDecrypt = Boolean(
-    scan && scan.fileCount > 0 && scan.inputPath === sourcePath.trim() && !scanning && !decoding
+    scan &&
+      scan.fileCount > 0 &&
+      scan.inputPath === sourcePath.trim() &&
+      !scanning &&
+      !decoding &&
+      !(scan.requiresKey && selectedAppId === XLOG_NO_KEY_ID)
   );
 
   const handleDecrypt = useCallback(async () => {
@@ -432,6 +477,11 @@ export const XlogDecodeApp: React.FC = () => {
     }
     setErrorMsg(null);
 
+    if (scan.requiresKey && selectedAppId === XLOG_NO_KEY_ID) {
+      setErrorMsg(tRef.current.xlogNoKeyBlockedErr);
+      return;
+    }
+
     let profileId: string | null = null;
     if (selectedAppId !== XLOG_NO_KEY_ID) {
       const active = profiles.find((p) => p.id === selectedAppId);
@@ -442,26 +492,28 @@ export const XlogDecodeApp: React.FC = () => {
       profileId = active.id;
     }
 
-    pickingDialogRef.current = true;
-    let targetOut: string | string[] | null;
-    try {
-      targetOut = scan.isDir
-        ? await openDialog({
-            directory: true,
-            multiple: false,
-            defaultPath: scan.defaultSaveDir,
-            title: tRef.current.xlogSelectOutDirTitle,
-          })
-        : await saveDialog({
-            defaultPath: scan.defaultSavePath,
-            title: tRef.current.xlogSaveFileTitle,
-            filters: [{ name: "Log File", extensions: ["log", "txt"] }],
-          });
-    } catch (e) {
-      if (mountedRef.current) setErrorMsg(String(e));
-      return;
-    } finally {
-      pickingDialogRef.current = false;
+    let targetOut: string | string[] | null = outputPath.trim() || null;
+    if (!targetOut) {
+      pickingDialogRef.current = true;
+      try {
+        targetOut = scan.isDir
+          ? await openDialog({
+              directory: true,
+              multiple: false,
+              defaultPath: scan.defaultSaveDir,
+              title: tRef.current.xlogSelectOutDirTitle,
+            })
+          : await saveDialog({
+              defaultPath: scan.defaultSavePath,
+              title: tRef.current.xlogSaveFileTitle,
+              filters: [{ name: "Log File", extensions: ["log", "txt"] }],
+            });
+      } catch (e) {
+        if (mountedRef.current) setErrorMsg(String(e));
+        return;
+      } finally {
+        pickingDialogRef.current = false;
+      }
     }
     if (!mountedRef.current || typeof targetOut !== "string" || !targetOut.trim()) return;
 
@@ -491,7 +543,7 @@ export const XlogDecodeApp: React.FC = () => {
         setProgress(null);
       }
     }
-  }, [scan, sourcePath, decoding, selectedAppId, profiles, recursive, resetForm]);
+  }, [scan, sourcePath, outputPath, decoding, selectedAppId, profiles, recursive, resetForm]);
 
   const handleCancelDecode = () => {
     const jobId = activeJobIdRef.current;
@@ -810,8 +862,30 @@ export const XlogDecodeApp: React.FC = () => {
                   </div>
                 )}
                 {scan.fileCount > 0 && (
-                  <div className="xlog-default-out mono" title={scan.defaultSavePath}>
-                    {t.xlogDefaultOutHint(scan.defaultSavePath)}
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 2 }}>
+                    <span style={{ fontSize: 11.5, color: "var(--text-secondary)", flexShrink: 0 }}>
+                      {t.xlogOutPathLabel}
+                    </span>
+                    <input
+                      className="ij-input mono"
+                      style={{ flex: 1, minWidth: 0, height: 24, fontSize: 11.5 }}
+                      placeholder={t.xlogOutPathPlaceholder}
+                      aria-label={t.xlogOutPathLabel}
+                      disabled={decoding}
+                      value={outputPath}
+                      onChange={(e) => setOutputPath(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="ij-btn"
+                      style={{ height: 24, padding: "0 8px" }}
+                      title={scan.isDir ? t.xlogSelectOutDirTitle : t.xlogSaveFileTitle}
+                      aria-label={scan.isDir ? t.xlogSelectOutDirTitle : t.xlogSaveFileTitle}
+                      disabled={decoding}
+                      onClick={() => void handlePickOutput()}
+                    >
+                      <FolderOpen size={12} strokeWidth={1.5} aria-hidden="true" />
+                    </button>
                   </div>
                 )}
               </>
@@ -1446,6 +1520,20 @@ export const XlogDecodeApp: React.FC = () => {
             setPendingDeleteProfile(null);
             void handleDeleteProfile(targetId);
           }}
+        />
+      )}
+      {confirmCloseOpen && (
+        <ConfirmModal
+          danger
+          title={t.toolWinCloseActiveTitle}
+          message={t.toolWinCloseXlogMsg}
+          confirmLabel={t.toolWinCloseConfirm}
+          cancelLabel={t.cancel}
+          onConfirm={() => {
+            setConfirmCloseOpen(false);
+            void closeXlogWindow();
+          }}
+          onCancel={() => setConfirmCloseOpen(false)}
         />
       )}
     </ToolWindowShell>
