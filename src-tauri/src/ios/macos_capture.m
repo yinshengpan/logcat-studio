@@ -117,6 +117,12 @@ static void lcs_compute_even_output_size(
 ) {
     int w = src_w > 0 ? src_w : 1080;
     int h = src_h > 0 ? src_h : 1920;
+    // 长边对长边、短边对短边匹配方向，避免竖屏配置上限把横屏画面过度压缩
+    if (max_w > 0 && max_h > 0 && ((w > h) != (max_w > max_h))) {
+        int tmp = max_w;
+        max_w = max_h;
+        max_h = tmp;
+    }
     double scale = 1.0;
     if (max_w > 0 && w > max_w) {
         double s = (double)max_w / (double)w;
@@ -173,12 +179,12 @@ static void lcs_notify_mirror(NSString *udid, BOOL is_open) {
 @property (nonatomic, strong) AVCaptureDeviceInput *deviceInput;
 @property (nonatomic, strong) dispatch_queue_t sampleQueue;
 
-// 预览窗相关（仅主线程访问）
+// 预览窗相关（mirrorOpen 在 recordLock 下同步读写，其余 UI 对象仅主线程访问）
 @property (nonatomic, strong) NSWindow *mirrorWindow;
 @property (nonatomic, strong) AVCaptureVideoPreviewLayer *previewLayer;
 @property (nonatomic, strong) LcsMirrorWindowDelegate *windowDelegate;
 @property (nonatomic, assign) BOOL mirrorOpen;
-@property (nonatomic, assign) BOOL closingWindowProgrammatically;
+@property (nonatomic, assign) BOOL suppressMirrorCloseNotify;
 @property (nonatomic, assign) CGFloat lastAspectW;
 @property (nonatomic, assign) CGFloat lastAspectH;
 
@@ -192,6 +198,7 @@ static void lcs_notify_mirror(NSString *udid, BOOL is_open) {
 @property (nonatomic, assign) BOOL writerStarted;
 @property (nonatomic, assign) BOOL hasVideoFrame;
 @property (nonatomic, assign) BOOL hasAudioTrack;
+@property (nonatomic, assign) CMTime sessionStartPts;
 @property (nonatomic, assign) int recMaxWidth;
 @property (nonatomic, assign) int recMaxHeight;
 @property (nonatomic, assign) int recBitRate;
@@ -212,8 +219,14 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
     if (!ctx) {
         return;
     }
-    BOOL wasOpen = ctx.mirrorOpen;
-    ctx.mirrorOpen = NO;
+    BOOL wasOpen = NO;
+    BOOL suppress = NO;
+    @synchronized(ctx.recordLock) {
+        wasOpen = ctx.mirrorOpen;
+        suppress = ctx.suppressMirrorCloseNotify;
+        ctx.mirrorOpen = NO;
+        ctx.suppressMirrorCloseNotify = NO;
+    }
     if (ctx.formatObserver) {
         [[NSNotificationCenter defaultCenter] removeObserver:ctx.formatObserver];
         ctx.formatObserver = nil;
@@ -230,7 +243,9 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
         NSString *udid = [ctx.udid copy];
         dispatch_async(gStateQueue, ^{
             lcs_remove_context_if_idle(ctx);
-            lcs_notify_mirror(udid, NO);
+            if (!suppress) {
+                lcs_notify_mirror(udid, NO);
+            }
         });
     }
 }
@@ -245,6 +260,7 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
         _normUdid = [normUdid copy];
         _device = device;
         _recordLock = [[NSObject alloc] init];
+        _sessionStartPts = kCMTimeInvalid;
         _sampleQueue = dispatch_queue_create("com.logcatstudio.ios.capture.samples", DISPATCH_QUEUE_SERIAL);
     }
     return self;
@@ -288,21 +304,23 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
             return;
         }
         dispatch_async(gStateQueue, ^{
+            BOOL hadMirror = NO;
             @synchronized(strongSelf.recordLock) {
                 if (strongSelf.recording) {
                     strongSelf.recError = @"ERR_CODE:IOS_DEVICE_NOT_CONNECTED";
                 }
+                hadMirror = strongSelf.mirrorOpen;
             }
             NSString *udid = [strongSelf.udid copy];
-            BOOL hadMirror = strongSelf.mirrorOpen;
             [strongSelf abortRecordingInternal];
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (strongSelf.mirrorWindow) {
-                    strongSelf.closingWindowProgrammatically = YES;
+                    // 由 windowWillClose: 统一单次触发 lcs_notify_mirror(udid, NO)
                     [strongSelf.mirrorWindow close];
-                    strongSelf.closingWindowProgrammatically = NO;
-                }
-                if (hadMirror) {
+                } else if (hadMirror) {
+                    @synchronized(strongSelf.recordLock) {
+                        strongSelf.mirrorOpen = NO;
+                    }
                     lcs_notify_mirror(udid, NO);
                 }
             });
@@ -382,8 +400,12 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
     NSRect curFrame = self.mirrorWindow.frame;
     NSRect contentRect = NSMakeRect(0, 0, round(targetW), round(targetH));
     NSRect newFrame = [self.mirrorWindow frameRectForContentRect:contentRect];
-    newFrame.origin.x = round(curFrame.origin.x + (curFrame.size.width - newFrame.size.width) * 0.5);
-    newFrame.origin.y = round(curFrame.origin.y + (curFrame.size.height - newFrame.size.height) * 0.5);
+    CGFloat desiredX = round(curFrame.origin.x + (curFrame.size.width - newFrame.size.width) * 0.5);
+    CGFloat desiredY = round(curFrame.origin.y + (curFrame.size.height - newFrame.size.height) * 0.5);
+    CGFloat maxOriginX = visible.origin.x + fmax(0.0, visible.size.width - newFrame.size.width);
+    CGFloat maxOriginY = visible.origin.y + fmax(0.0, visible.size.height - newFrame.size.height);
+    newFrame.origin.x = fmin(fmax(desiredX, visible.origin.x), maxOriginX);
+    newFrame.origin.y = fmin(fmax(desiredY, visible.origin.y), maxOriginY);
     [self.mirrorWindow setFrame:newFrame display:YES animate:YES];
 }
 
@@ -430,7 +452,10 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
     self.windowDelegate = delegate;
     self.previewLayer = layer;
     self.mirrorWindow = win;
-    self.mirrorOpen = YES;
+    @synchronized(self.recordLock) {
+        self.mirrorOpen = YES;
+        self.suppressMirrorCloseNotify = NO;
+    }
     self.lastAspectW = 0;
     self.lastAspectH = 0;
 
@@ -442,7 +467,14 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
                 usingBlock:^(NSNotification *note) {
         (void)note;
         __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf || !strongSelf.mirrorOpen) {
+        if (!strongSelf) {
+            return;
+        }
+        BOOL open = NO;
+        @synchronized(strongSelf.recordLock) {
+            open = strongSelf.mirrorOpen;
+        }
+        if (!open) {
             return;
         }
         [strongSelf applyWindowAspectFromPort];
@@ -520,6 +552,7 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
     }
     CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
     [writer startSessionAtSourceTime:pts];
+    self.sessionStartPts = pts;
     self.writer = writer;
     self.videoWriterInput = vInput;
     self.audioWriterInput = aInput;
@@ -534,20 +567,34 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
         return;
     }
     @synchronized(self.recordLock) {
-        if (!self.recording) {
+        if (!self.recording || self.recError) {
             return;
         }
         if (output == self.videoOutput) {
             if (!self.writerStarted) {
                 [self setupWriterWithFirstVideoBuffer:sampleBuffer];
+                if (self.recError) {
+                    return;
+                }
             }
             if (self.writerStarted && self.writer.status == AVAssetWriterStatusWriting && self.videoWriterInput.isReadyForMoreMediaData) {
                 if ([self.videoWriterInput appendSampleBuffer:sampleBuffer]) {
                     self.hasVideoFrame = YES;
+                } else {
+                    self.recError = self.writer.error ? self.writer.error.localizedDescription : @"Failed to append video sample buffer";
                 }
+            } else if (self.writerStarted && self.writer.status == AVAssetWriterStatusFailed) {
+                self.recError = self.writer.error ? self.writer.error.localizedDescription : @"AVAssetWriter failed";
             }
         } else if (output == self.audioOutput) {
-            if (self.writerStarted && self.audioWriterInput && self.writer.status == AVAssetWriterStatusWriting && self.audioWriterInput.isReadyForMoreMediaData) {
+            CMTime audioPts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+            if (self.writerStarted
+                && self.audioWriterInput
+                && self.writer.status == AVAssetWriterStatusWriting
+                && self.audioWriterInput.isReadyForMoreMediaData
+                && CMTIME_IS_VALID(self.sessionStartPts)
+                && CMTIME_IS_VALID(audioPts)
+                && CMTimeCompare(audioPts, self.sessionStartPts) >= 0) {
                 [self.audioWriterInput appendSampleBuffer:sampleBuffer];
             }
         }
@@ -578,6 +625,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
         self.recording = NO;
         self.writerStarted = NO;
         self.hasVideoFrame = NO;
+        self.sessionStartPts = kCMTimeInvalid;
         writer = self.writer;
         self.writer = nil;
         self.videoWriterInput = nil;
@@ -653,11 +701,17 @@ int lcs_ios_mirror_open(const char *udid_c, const char *title_c, char *err_buf, 
                 LcsIosCaptureContext *existing = gContexts[norm];
                 if (existing) {
                     ctx = existing;
-                    started = YES;
+                    started = [ctx ensureSessionStarted:err_buf errBufLen:err_buf_len];
                 } else {
                     started = [ctx ensureSessionStarted:err_buf errBufLen:err_buf_len];
                     if (started) {
                         gContexts[norm] = ctx;
+                    }
+                }
+                if (started) {
+                    // 在切回主线程建窗前预先占位，防止并发停录误判空闲并提前停掉 AVCaptureSession 导致黑屏
+                    @synchronized(ctx.recordLock) {
+                        ctx.mirrorOpen = YES;
                     }
                 }
             });
@@ -668,6 +722,11 @@ int lcs_ios_mirror_open(const char *udid_c, const char *title_c, char *err_buf, 
             __block BOOL started = NO;
             dispatch_sync(gStateQueue, ^{
                 started = [ctx ensureSessionStarted:err_buf errBufLen:err_buf_len];
+                if (started) {
+                    @synchronized(ctx.recordLock) {
+                        ctx.mirrorOpen = YES;
+                    }
+                }
             });
             if (!started) {
                 return -4;
@@ -697,9 +756,7 @@ void lcs_ios_mirror_close(const char *udid_c) {
         }
         void (^closeBlock)(void) = ^{
             if (ctx.mirrorWindow) {
-                ctx.closingWindowProgrammatically = YES;
                 [ctx.mirrorWindow close];
-                ctx.closingWindowProgrammatically = NO;
             }
         };
         if ([NSThread isMainThread]) {
@@ -787,6 +844,7 @@ int lcs_ios_record_start(
                 ctx.writerStarted = NO;
                 ctx.hasVideoFrame = NO;
                 ctx.hasAudioTrack = NO;
+                ctx.sessionStartPts = kCMTimeInvalid;
             }
 
             AVCaptureVideoDataOutput *vOut = [[AVCaptureVideoDataOutput alloc] init];
@@ -872,7 +930,8 @@ int lcs_ios_record_finish(const char *udid_c, char *err_buf, size_t err_buf_len)
             ctx = gContexts[norm];
         });
         if (!ctx) {
-            return 0;
+            lcs_write_err(err_buf, err_buf_len, @"ERR_CODE:SCREEN_RECORD_INTERRUPTED");
+            return -4;
         }
 
         __block AVAssetWriter *writer = nil;
@@ -964,24 +1023,31 @@ void lcs_ios_record_abort(const char *udid_c) {
     }
 }
 
-void lcs_ios_capture_cleanup_all(void) {
+void lcs_ios_capture_cleanup_all(int clear_callback) {
     @autoreleasepool {
         lcs_init_globals();
+        if (clear_callback) {
+            gMirrorCallback = NULL;
+        }
         __block NSArray<LcsIosCaptureContext *> *all = nil;
         dispatch_sync(gStateQueue, ^{
             all = [gContexts.allValues copy];
             for (LcsIosCaptureContext *ctx in all) {
+                @synchronized(ctx.recordLock) {
+                    ctx.suppressMirrorCloseNotify = YES;
+                }
                 [ctx abortRecordingInternal];
             }
             [gContexts removeAllObjects];
         });
         void (^closeWindowsBlock)(void) = ^{
             for (LcsIosCaptureContext *ctx in all) {
-                ctx.mirrorOpen = NO;
+                @synchronized(ctx.recordLock) {
+                    ctx.mirrorOpen = NO;
+                    ctx.suppressMirrorCloseNotify = YES;
+                }
                 if (ctx.mirrorWindow) {
-                    ctx.closingWindowProgrammatically = YES;
                     [ctx.mirrorWindow close];
-                    ctx.closingWindowProgrammatically = NO;
                 }
                 [ctx stopSessionIfIdle];
             }

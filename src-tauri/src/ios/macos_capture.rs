@@ -38,7 +38,13 @@ unsafe extern "C" {
         err_buf_len: usize,
     ) -> c_int;
     fn lcs_ios_record_abort(udid: *const c_char);
-    fn lcs_ios_capture_cleanup_all();
+    fn lcs_ios_capture_cleanup_all(clear_callback: c_int);
+}
+
+#[cfg(target_os = "macos")]
+struct IosRecordingEntry {
+    temp_path: PathBuf,
+    finalized: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -47,7 +53,7 @@ static MIRROR_APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 static ACTIVE_IOS_MIRRORS: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 #[cfg(target_os = "macos")]
-static IOS_RECORDINGS: LazyLock<Mutex<HashMap<String, PathBuf>>> =
+static IOS_RECORDINGS: LazyLock<Mutex<HashMap<String, IosRecordingEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 #[cfg(target_os = "macos")]
 static CALLBACK_INIT: OnceLock<()> = OnceLock::new();
@@ -124,9 +130,14 @@ fn parse_max_size(size: Option<&str>) -> (c_int, c_int) {
 }
 
 #[cfg(target_os = "macos")]
+fn ios_rec_temp_dir_path() -> PathBuf {
+    std::env::temp_dir().join(format!("logcat-studio-ios-rec-{}", std::process::id()))
+}
+
+#[cfg(target_os = "macos")]
 fn ios_rec_temp_dir() -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join("logcat-studio-ios-rec");
+    let dir = ios_rec_temp_dir_path();
     if let Ok(meta) = std::fs::symlink_metadata(&dir)
         && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
     {
@@ -247,7 +258,13 @@ pub(crate) async fn start_ios_screen_record(
                 std::process::id(),
                 chrono::Utc::now().timestamp_millis()
             ));
-            recs.insert(udid_owned.clone(), path.clone());
+            recs.insert(
+                udid_owned.clone(),
+                IosRecordingEntry {
+                    temp_path: path.clone(),
+                    finalized: false,
+                },
+            );
             path
         };
 
@@ -301,14 +318,17 @@ pub(crate) async fn start_ios_screen_record(
 pub(crate) async fn finish_ios_screen_record(udid: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        let temp_path_opt = IOS_RECORDINGS
+        let entry_opt = IOS_RECORDINGS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(udid)
-            .cloned();
-        let Some(temp_path) = temp_path_opt else {
+            .map(|e| (e.temp_path.clone(), e.finalized));
+        let Some((temp_path, already_finalized)) = entry_opt else {
             return Ok(());
         };
+        if already_finalized {
+            return Ok(());
+        }
         let udid_owned = udid.to_string();
         let finish_res = tokio::task::spawn_blocking(move || {
             let c_udid = CString::new(udid_owned).map_err(|_| "Invalid iOS UDID".to_string())?;
@@ -345,7 +365,16 @@ pub(crate) async fn finish_ios_screen_record(udid: &str) -> Result<(), String> {
         .await
         .map_err(|e| format!("Inspect MP4 task failed: {e}"))?;
         match inspect {
-            Ok(crate::session::media::Mp4Integrity::Valid { .. }) => Ok(()),
+            Ok(crate::session::media::Mp4Integrity::Valid { .. }) => {
+                if let Some(entry) = IOS_RECORDINGS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_mut(udid)
+                {
+                    entry.finalized = true;
+                }
+                Ok(())
+            }
             Ok(invalid) => {
                 IOS_RECORDINGS
                     .lock()
@@ -383,11 +412,21 @@ pub(crate) async fn stop_ios_screen_record(
         let target_opt = save_path.map(str::trim).filter(|s| !s.is_empty());
         if let Some(target) = target_opt {
             crate::session::media::validate_recording_save_path(target)?;
+            // 幂等兜底：若调用方跳过了 finish 直接传 save_path 保存，先自动封尾并校验 MP4 完整性
+            let needs_finalize = IOS_RECORDINGS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(udid)
+                .is_some_and(|e| !e.finalized);
+            if needs_finalize {
+                finish_ios_screen_record(udid).await?;
+            }
         }
         let temp_path_opt = IOS_RECORDINGS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(udid);
+            .remove(udid)
+            .map(|e| e.temp_path);
         let Some(temp_path) = temp_path_opt else {
             let udid_owned = udid.to_string();
             let _ = tokio::task::spawn_blocking(move || {
@@ -434,21 +473,44 @@ pub(crate) async fn stop_ios_screen_record(
     }
 }
 
-/// 应用退出时同步清理全部 iOS 预览窗口、活跃录屏会话与临时目录。
-pub(crate) fn cleanup_ios_captures_on_exit() {
+/// 运行期停用 iOS 设备支持时异步关闭全部预览窗口、中止活跃录屏并清空前端状态。
+pub(crate) async fn stop_all_ios_captures() {
     #[cfg(target_os = "macos")]
     {
-        unsafe { lcs_ios_capture_cleanup_all() };
+        let _ = tokio::task::spawn_blocking(|| unsafe { lcs_ios_capture_cleanup_all(0) }).await;
         let drained: Vec<PathBuf> = IOS_RECORDINGS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .drain()
-            .map(|(_, p)| p)
+            .map(|(_, e)| e.temp_path)
+            .collect();
+        for p in drained {
+            let _ = tokio::fs::remove_file(p).await;
+        }
+        ACTIVE_IOS_MIRRORS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        if let Some(app) = MIRROR_APP_HANDLE.get() {
+            let _ = app.emit("ios-mirror-sessions", Vec::<String>::new());
+        }
+    }
+}
+
+/// 应用退出时同步清理全部 iOS 预览窗口、活跃录屏会话与按 PID 隔离的临时目录。
+pub(crate) fn cleanup_ios_captures_on_exit() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe { lcs_ios_capture_cleanup_all(1) };
+        let drained: Vec<PathBuf> = IOS_RECORDINGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .map(|(_, e)| e.temp_path)
             .collect();
         for p in drained {
             let _ = std::fs::remove_file(p);
         }
-        let dir = std::env::temp_dir().join("logcat-studio-ios-rec");
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(ios_rec_temp_dir_path());
     }
 }

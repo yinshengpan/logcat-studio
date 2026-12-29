@@ -258,6 +258,7 @@ pub async fn set_ios_enabled(
     let effective = crate::ios::is_ios_platform_allowed() && enabled;
     state.ios.set_enabled(effective);
     if !effective {
+        crate::ios::macos_capture::stop_all_ios_captures().await;
         let (to_stop, affected_keys) = {
             let mut streams = state.log_streams.streams.lock().await;
             let ios_keys: Vec<String> = streams
