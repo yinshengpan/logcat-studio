@@ -14,9 +14,13 @@ pub mod android;
 pub mod ca;
 pub mod decrypt;
 pub mod har;
+pub mod replay;
 pub mod rules;
 pub mod server;
 pub mod store;
+pub mod tls_peek;
+pub mod upstream;
+pub mod websocket;
 pub mod ws;
 
 #[cfg(test)]
