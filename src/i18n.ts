@@ -1098,6 +1098,17 @@ export const I18N = {
       `Required iOS developer service is unavailable on this device (${service}).`,
     errIosActionUnsupported: (action: string) =>
       `Action "${action}" is not supported on iOS devices.`,
+    errPlatformActionUnsupported: (action: string) =>
+      `This action is not supported on the selected device platform (${action}).`,
+    errIosUsbmuxdUnavailable: (detail: string) =>
+      detail
+        ? `iOS device connection service (usbmuxd / AMDS) is unavailable: ${detail}`
+        : "iOS device connection service (usbmuxd / AMDS) is unavailable.",
+    errIosDeviceNotConnected: "iOS device is not connected.",
+    errIosOperationTimeout: (op: string) =>
+      op ? `iOS operation timed out (${op}).` : "iOS operation timed out.",
+    errIosTransferTooLarge: "iOS file transfer exceeds the 256 MB limit.",
+    errIosScreenshotInvalid: "Captured iOS screenshot data is empty or invalid.",
     errIosTunnelUnavailable: (detail: string) =>
       `Failed to establish user-space iOS CoreDevice tunnel: ${detail}`,
     errIosDisabled: "iOS device support is disabled in Settings.",
@@ -2933,6 +2944,17 @@ export const I18N = {
       `当前 iOS 设备未提供所需的开发者服务（${service}）。`,
     errIosActionUnsupported: (action: string) =>
       `iOS 设备暂不支持操作「${action}」。`,
+    errPlatformActionUnsupported: (action: string) =>
+      `当前设备平台不支持该操作（${action}）。`,
+    errIosUsbmuxdUnavailable: (detail: string) =>
+      detail
+        ? `iOS 设备连接服务（usbmuxd / AMDS）不可用：${detail}`
+        : "iOS 设备连接服务（usbmuxd / AMDS）不可用。",
+    errIosDeviceNotConnected: "iOS 设备未连接。",
+    errIosOperationTimeout: (op: string) =>
+      op ? `iOS 操作超时（${op}）。` : "iOS 操作超时。",
+    errIosTransferTooLarge: "iOS 文件传输超出 256 MB 上限。",
+    errIosScreenshotInvalid: "捕获的 iOS 截图数据为空或无效。",
     errIosTunnelUnavailable: (detail: string) =>
       `建立用户态 iOS CoreDevice 隧道失败：${detail}`,
     errIosDisabled: "已在设置中停用 iOS 设备支持。",

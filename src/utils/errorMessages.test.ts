@@ -70,6 +70,25 @@ describe("formatBackendError", () => {
     expect(formatBackendError("ERR_CODE:IOS_ACTION_UNSUPPORTED|clear_data", I18N.en)).toContain(
       "clear_data"
     );
+    expect(formatBackendError("ERR_CODE:PLATFORM_ACTION_UNSUPPORTED|android_only", I18N.zh)).toContain(
+      "android_only"
+    );
+    expect(formatBackendError("ERR_CODE:IOS_USBMUXD_UNAVAILABLE|refused", I18N.en)).toContain(
+      "refused"
+    );
+    expect(formatBackendError("ERR_CODE:IOS_DEVICE_NOT_CONNECTED", I18N.zh)).toBe(
+      I18N.zh.errIosDeviceNotConnected
+    );
+    expect(formatBackendError("ERR_CODE:IOS_OPERATION_TIMEOUT|screenshot", I18N.en)).toContain(
+      "screenshot"
+    );
+    expect(formatBackendError("ERR_CODE:IOS_TRANSFER_TOO_LARGE", I18N.zh)).toBe(
+      I18N.zh.errIosTransferTooLarge
+    );
+    expect(formatBackendError("ERR_CODE:IOS_SCREENSHOT_INVALID", I18N.en)).toBe(
+      I18N.en.errIosScreenshotInvalid
+    );
+    expect(formatBackendError("ERR_CODE:NO_MAPPING", I18N.zh)).toBe(I18N.zh.errNoMapping);
     expect(formatBackendError("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|timeout", I18N.zh)).toContain(
       "timeout"
     );

@@ -1,0 +1,528 @@
+//! iOS 设备元数据/应用索引缓存、并发协调锁与营销机型名映射表。
+//!
+//! `poll_lock` 为最外层枚举单飞协调锁（严禁与 `streams` / `StreamStore` / `PaneCache` 嵌套）；
+//! 其余 `std::sync::Mutex` 字段均为叶子锁，严禁跨 `.await` 持锁。
+
+use crate::ios::is_ios_platform_allowed;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+/// `usbmuxd` / AMDS 不可用后的退避冷却时长，避免纯 Android Windows 用户轮询持续打满连接超时。
+const USBMUXD_UNAVAILABLE_BACKOFF: Duration = Duration::from_secs(20);
+/// 已信任设备元数据缓存有效期。
+const META_TTL_READY: Duration = Duration::from_secs(60);
+/// 未信任或离线设备元数据缓存有效期（短 TTL 以便用户点「信任」后快速恢复）。
+const META_TTL_RETRY: Duration = Duration::from_secs(3);
+/// 已安装应用索引缓存有效期。
+const APP_CACHE_TTL: Duration = Duration::from_secs(60);
+
+/// 缓存的单台 iOS 设备 Lockdown 元数据。
+#[derive(Debug, Clone)]
+pub(crate) struct CachedIosMeta {
+    pub(crate) device_name: String,
+    pub(crate) product_type: String,
+    pub(crate) os_version: String,
+    pub(crate) state: String,
+    pub(crate) fetched_at: Instant,
+}
+
+/// 规范化 iOS 应用容器路径（去 `/private` 前缀、转 ASCII 小写、去末尾 `/`）用于精确匹配多环境同名可执行文件。
+pub(crate) fn normalize_ios_app_path(path: &str) -> String {
+    let mut s = path.trim().trim_end_matches('/').to_ascii_lowercase();
+    if let Some(stripped) = s.strip_prefix("/private/") {
+        s = format!("/{stripped}");
+    }
+    s
+}
+
+/// 从任意可执行文件路径中提取 `.app` 结尾的规范化容器目录前缀。
+pub(crate) fn extract_normalized_app_bundle_path(path: &str) -> Option<String> {
+    let norm = normalize_ios_app_path(path);
+    let idx = norm.find(".app")?;
+    let end = idx + 4;
+    if end == norm.len() || norm.as_bytes().get(end) == Some(&b'/') {
+        Some(norm[..end].to_string())
+    } else {
+        None
+    }
+}
+
+/// `installation_proxy` 返回的已安装应用索引（供日志容器路径/进程名 → Bundle ID 反查与别名弹窗列表复用）。
+#[derive(Debug, Clone, Default)]
+pub struct IosAppIndex {
+    /// 精确容器路径（`.app` 前缀，小写去 `/private`）→ Bundle ID，避免同可执行名多环境 App 随机互相覆盖。
+    pub path_to_bundle: HashMap<String, String>,
+    pub exec_to_bundle: HashMap<String, String>,
+    pub user_bundle_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedIosApps {
+    index: IosAppIndex,
+    fetched_at: Instant,
+}
+
+type StdioCancelEntry = (
+    u64,
+    tokio::sync::watch::Sender<bool>,
+    std::sync::Arc<tokio::sync::Notify>,
+);
+
+pub(crate) type StdioCancelHandle = (
+    tokio::sync::watch::Sender<bool>,
+    std::sync::Arc<tokio::sync::Notify>,
+);
+
+/// iOS 设备发现与应用索引进程内缓存。
+///
+/// `poll_lock` 为最外层枚举单飞协调锁（严禁与 `streams` / `StreamStore` / `PaneCache` 嵌套）；
+/// 其余 `std::sync::Mutex` 字段均为叶子锁，严禁跨 `.await` 持锁。
+#[derive(Debug)]
+pub struct IosDeviceCache {
+    /// 是否启用 iOS 设备发现与日志支持（受平台权限与用户开关共同约束）。
+    enabled: std::sync::atomic::AtomicBool,
+    pub(crate) poll_lock: tokio::sync::Mutex<()>,
+    device_cache: std::sync::Mutex<HashMap<String, CachedIosMeta>>,
+    app_cache: std::sync::Mutex<HashMap<String, CachedIosApps>>,
+    unavailable_until: std::sync::Mutex<Option<Instant>>,
+    /// 单调递增的 stdio 捕获取消令牌生成器。
+    next_stdio_token: std::sync::atomic::AtomicU64,
+    /// 每台设备当前活跃的 `OpenStdioSocketClient`（`stdout`/`stderr`）捕获取消句柄与退出完成通知。
+    stdio_cancels: std::sync::Mutex<HashMap<String, StdioCancelEntry>>,
+    /// 每台设备粒度的 DDI 挂载单飞锁（避免并发截屏/剪贴板重复读取 512 MiB 镜像与竞态挂载）。
+    ddi_mount_locks: std::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    /// 每台设备完成 DDI 挂载的递增代际号（并发等待锁的任务据此识别同伴刚挂载完成并重开 RSD）。
+    ddi_mount_epochs: std::sync::Mutex<HashMap<String, u64>>,
+    /// 每台设备粒度的配对单飞锁（防重复点击并发发起多轮信任弹窗互相覆盖）。
+    pair_locks: std::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    /// 每台设备粒度的 CoreDevice / RSD 隧道互斥锁（防止截屏、剪贴板与 `stdio` 泵并发建立双隧道互顶）。
+    tunnel_locks: std::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    /// 用户在设置页手动指定的本地 iOS DDI 目录（仅本机生效，配置备份时剥离）。
+    custom_ddi_dir: std::sync::Mutex<Option<String>>,
+}
+
+impl Default for IosDeviceCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl IosDeviceCache {
+    /// 创建空的 iOS 设备缓存容器（平台允许时默认启用 iOS 设备支持）。
+    pub fn new() -> Self {
+        Self {
+            enabled: std::sync::atomic::AtomicBool::new(is_ios_platform_allowed()),
+            poll_lock: Default::default(),
+            device_cache: Default::default(),
+            app_cache: Default::default(),
+            unavailable_until: Default::default(),
+            next_stdio_token: std::sync::atomic::AtomicU64::new(1),
+            stdio_cancels: Default::default(),
+            ddi_mount_locks: Default::default(),
+            ddi_mount_epochs: Default::default(),
+            pair_locks: Default::default(),
+            tunnel_locks: Default::default(),
+            custom_ddi_dir: Default::default(),
+        }
+    }
+
+    /// 返回用户开关是否启用了 iOS 设备支持（不单独替代 [`Self::is_effective_enabled`]）。
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.enabled.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// 返回平台权限与用户开关合并后的有效启用状态。
+    pub(crate) fn is_effective_enabled(&self) -> bool {
+        is_ios_platform_allowed() && self.is_enabled()
+    }
+
+    /// 权威门控校验：无管理员权限 Windows 或用户停用 iOS 支持时返回结构化错误码。
+    pub(crate) fn ensure_allowed(&self) -> Result<(), String> {
+        if !is_ios_platform_allowed() {
+            return Err("ERR_CODE:IOS_WINDOWS_ADMIN_REQUIRED".to_string());
+        }
+        if !self.is_enabled() {
+            return Err("ERR_CODE:IOS_DISABLED".to_string());
+        }
+        Ok(())
+    }
+
+    /// 停止全部设备的活跃 `stdout`/`stderr` 捕获会话（先取走句柄释放叶子锁再发送取消信号）。
+    pub(crate) fn stop_all_stdio(&self) {
+        let entries: Vec<StdioCancelEntry> = {
+            let mut guard = self.stdio_cancels.lock().unwrap_or_else(|e| e.into_inner());
+            guard.drain().map(|(_, v)| v).collect()
+        };
+        for (_, tx, _) in entries {
+            let _ = tx.send(true);
+        }
+    }
+
+    /// 切换 iOS 设备支持开关；无平台权限时强制保持停用，停用时清空缓存并终止活跃 stdio 捕获。
+    pub(crate) fn set_enabled(&self, enabled: bool) {
+        let effective = is_ios_platform_allowed() && enabled;
+        self.enabled
+            .store(effective, std::sync::atomic::Ordering::Release);
+        if !effective {
+            self.clear_all();
+            self.stop_all_stdio();
+        }
+        self.clear_unavailable_backoff();
+    }
+
+    pub(crate) fn is_in_unavailable_backoff(&self) -> bool {
+        let guard = self
+            .unavailable_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.is_some_and(|until| Instant::now() < until)
+    }
+
+    pub(crate) fn mark_unavailable(&self) {
+        *self
+            .unavailable_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) =
+            Some(Instant::now() + USBMUXD_UNAVAILABLE_BACKOFF);
+    }
+
+    /// 清除 `usbmuxd` 不可用退避状态（例如后端探测确认服务已恢复就绪时调用）。
+    pub(crate) fn clear_unavailable_backoff(&self) {
+        *self
+            .unavailable_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub(crate) fn clear_all(&self) {
+        self.device_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.app_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        // 仅清理未被活跃任务持有的单飞锁，防止 DDI 挂载/配对进行期间误删锁项破坏互斥
+        self.ddi_mount_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, lock| std::sync::Arc::strong_count(lock) > 1);
+        self.pair_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, lock| std::sync::Arc::strong_count(lock) > 1);
+        self.tunnel_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, lock| std::sync::Arc::strong_count(lock) > 1);
+    }
+
+    pub(crate) fn get_fresh_meta(&self, udid: &str) -> Option<CachedIosMeta> {
+        let guard = self.device_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = guard.get(udid)?;
+        let ttl = if cached.state == "device" {
+            META_TTL_READY
+        } else {
+            META_TTL_RETRY
+        };
+        if cached.fetched_at.elapsed() < ttl {
+            Some(cached.clone())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn insert_meta(&self, udid: String, meta: CachedIosMeta) {
+        self.device_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(udid, meta);
+    }
+
+    /// 清除指定设备的元数据与应用索引缓存（配对成功后调用以立即刷新设备状态）。
+    pub(crate) fn invalidate_device(&self, udid: &str) {
+        self.device_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(udid);
+        self.app_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(udid);
+    }
+
+    /// 仅清除指定设备的已安装应用索引缓存（长流发现未知用户 App 路径时调用以穿透 60s 缓存）。
+    pub(crate) fn invalidate_apps(&self, udid: &str) {
+        self.app_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(udid);
+    }
+
+    /// 注册新的活跃 `stdout`/`stderr` 捕获取消句柄，返回代际 token 及需要等待退出的旧会话句柄。
+    pub(crate) fn register_stdio_cancel(
+        &self,
+        udid: &str,
+        tx: tokio::sync::watch::Sender<bool>,
+        done_notify: std::sync::Arc<tokio::sync::Notify>,
+    ) -> (u64, Option<StdioCancelHandle>) {
+        let token = self
+            .next_stdio_token
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let prev = self
+            .stdio_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(udid.to_string(), (token, tx, done_notify));
+        if let Some((_, old_tx, old_done)) = prev {
+            let _ = old_tx.send(true);
+            (token, Some((old_tx, old_done)))
+        } else {
+            (token, None)
+        }
+    }
+
+    /// 任务自然退出或被取消结束时清理自身登记条目（仅当 token 匹配当前活跃会话时移除）。
+    pub(crate) fn finish_stdio_cancel(&self, udid: &str, token: u64) {
+        let mut guard = self.stdio_cancels.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cur_token, _, _)) = guard.get(udid)
+            && *cur_token == token
+            && let Some((_, _, done)) = guard.remove(udid)
+        {
+            done.notify_waiters();
+        }
+    }
+
+    /// 停止并清理指定设备的活跃 `stdout`/`stderr` 捕获会话（不等待异步退出）。
+    pub(crate) fn stop_stdio_for_device(&self, udid: &str) {
+        let prev = self
+            .stdio_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(udid);
+        if let Some((_, old_tx, old_done)) = prev {
+            let _ = old_tx.send(true);
+            old_done.notify_waiters();
+        }
+    }
+
+    /// 停止指定设备的活跃 `stdout`/`stderr` 捕获会话，并限时等待其完成 `session.close()` 避免双 `CoreDeviceProxy` 隧道冲突。
+    pub(crate) async fn stop_stdio_for_device_and_wait(&self, udid: &str, wait_timeout: Duration) {
+        let entry = self
+            .stdio_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(udid)
+            .map(|(_, tx, done)| (tx.clone(), std::sync::Arc::clone(done)));
+        if let Some((tx, done)) = entry {
+            let notified = done.notified();
+            let _ = tx.send(true);
+            let _ = tokio::time::timeout(wait_timeout, notified).await;
+            self.stop_stdio_for_device(udid);
+        }
+    }
+
+    /// 读取指定设备的当前 DDI 挂载完成代际号。
+    pub(crate) fn get_ddi_mount_epoch(&self, udid: &str) -> u64 {
+        *self
+            .ddi_mount_epochs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(udid)
+            .unwrap_or(&0)
+    }
+
+    /// 递增指定设备的 DDI 挂载完成代际号（持单飞锁完成挂载后调用）。
+    pub(crate) fn bump_ddi_mount_epoch(&self, udid: &str) {
+        let mut guard = self
+            .ddi_mount_epochs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = guard.entry(udid.to_string()).or_insert(0);
+        *entry = entry.saturating_add(1);
+    }
+
+    /// 获取指定设备的配对单飞锁句柄。
+    pub(crate) fn pair_lock(&self, udid: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        let mut guard = self.pair_locks.lock().unwrap_or_else(|e| e.into_inner());
+        std::sync::Arc::clone(
+            guard
+                .entry(udid.to_string())
+                .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+
+    /// 设置用户在设置页指定的本地 iOS DDI 搜索目录（自动 trim 并忽略空串）。
+    pub(crate) fn set_custom_ddi_dir(&self, dir: Option<String>) {
+        let cleaned = dir.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        *self
+            .custom_ddi_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = cleaned;
+    }
+
+    /// 读取当前手动配置的本地 iOS DDI 目录快照（瞬时释放叶子锁）。
+    pub(crate) fn get_custom_ddi_dir(&self) -> Option<String> {
+        self.custom_ddi_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// 获取指定设备的 DDI 挂载单飞锁句柄（瞬时释放外层叶子锁，绝不跨 `.await` 持外层锁）。
+    pub(crate) fn ddi_mount_lock(&self, udid: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        let mut guard = self
+            .ddi_mount_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::sync::Arc::clone(
+            guard
+                .entry(udid.to_string())
+                .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+
+    /// 获取指定设备的 CoreDevice / RSD 隧道互斥锁句柄（协调截屏、剪贴板与进程调试隧道）。
+    pub(crate) fn tunnel_lock(&self, udid: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        let mut guard = self.tunnel_locks.lock().unwrap_or_else(|e| e.into_inner());
+        std::sync::Arc::clone(
+            guard
+                .entry(udid.to_string())
+                .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+
+    pub(crate) fn retain_devices(&self, active_udids: &HashSet<String>) {
+        self.device_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, _| active_udids.contains(k));
+        self.app_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, _| active_udids.contains(k));
+        self.ddi_mount_epochs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, _| active_udids.contains(k));
+        self.ddi_mount_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, lock| active_udids.contains(k) || std::sync::Arc::strong_count(lock) > 1);
+        self.pair_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, lock| active_udids.contains(k) || std::sync::Arc::strong_count(lock) > 1);
+        self.tunnel_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, lock| active_udids.contains(k) || std::sync::Arc::strong_count(lock) > 1);
+        let stale_entries: Vec<StdioCancelEntry> = {
+            let mut guard = self.stdio_cancels.lock().unwrap_or_else(|e| e.into_inner());
+            let stale_keys: Vec<String> = guard
+                .keys()
+                .filter(|k| !active_udids.contains(k.as_str()))
+                .cloned()
+                .collect();
+            stale_keys
+                .into_iter()
+                .filter_map(|k| guard.remove(&k))
+                .collect()
+        };
+        for (_, tx, done) in stale_entries {
+            let _ = tx.send(true);
+            done.notify_waiters();
+        }
+    }
+
+    pub(crate) fn get_fresh_apps(&self, udid: &str) -> Option<IosAppIndex> {
+        let guard = self.app_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = guard.get(udid)?;
+        if cached.fetched_at.elapsed() < APP_CACHE_TTL {
+            Some(cached.index.clone())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn insert_apps(&self, udid: String, index: IosAppIndex) {
+        self.app_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                udid,
+                CachedIosApps {
+                    index,
+                    fetched_at: Instant::now(),
+                },
+            );
+    }
+}
+
+/// 常见 iOS `ProductType` → 营销机型名映射表（未命中时回退至设备名称或原始 `ProductType`）。
+fn friendly_model_name(product_type: &str) -> Option<&'static str> {
+    Some(match product_type {
+        "iPhone12,1" => "iPhone 11",
+        "iPhone12,3" => "iPhone 11 Pro",
+        "iPhone12,5" => "iPhone 11 Pro Max",
+        "iPhone12,8" => "iPhone SE (2nd gen)",
+        "iPhone13,1" => "iPhone 12 mini",
+        "iPhone13,2" => "iPhone 12",
+        "iPhone13,3" => "iPhone 12 Pro",
+        "iPhone13,4" => "iPhone 12 Pro Max",
+        "iPhone14,2" => "iPhone 13 Pro",
+        "iPhone14,3" => "iPhone 13 Pro Max",
+        "iPhone14,4" => "iPhone 13 mini",
+        "iPhone14,5" => "iPhone 13",
+        "iPhone14,6" => "iPhone SE (3rd gen)",
+        "iPhone14,7" => "iPhone 14",
+        "iPhone14,8" => "iPhone 14 Plus",
+        "iPhone15,2" => "iPhone 14 Pro",
+        "iPhone15,3" => "iPhone 14 Pro Max",
+        "iPhone15,4" => "iPhone 15",
+        "iPhone15,5" => "iPhone 15 Plus",
+        "iPhone16,1" => "iPhone 15 Pro",
+        "iPhone16,2" => "iPhone 15 Pro Max",
+        "iPhone17,1" => "iPhone 16 Pro",
+        "iPhone17,2" => "iPhone 16 Pro Max",
+        "iPhone17,3" => "iPhone 16",
+        "iPhone17,4" => "iPhone 16 Plus",
+        "iPhone17,5" => "iPhone 16e",
+        "iPhone18,1" => "iPhone 17 Pro",
+        "iPhone18,2" => "iPhone 17 Pro Max",
+        "iPhone18,3" => "iPhone 17",
+        "iPhone18,4" => "iPhone Air",
+        "iPad13,18" | "iPad13,19" => "iPad (10th gen)",
+        "iPad14,1" | "iPad14,2" => "iPad mini (6th gen)",
+        "iPad14,3" | "iPad14,4" => "iPad Pro 11-inch (4th gen)",
+        "iPad14,5" | "iPad14,6" => "iPad Pro 12.9-inch (6th gen)",
+        "iPad14,8" | "iPad14,9" => "iPad Air 11-inch (M2)",
+        "iPad14,10" | "iPad14,11" => "iPad Air 13-inch (M2)",
+        "iPad15,3" | "iPad15,4" => "iPad Air 11-inch (M3)",
+        "iPad15,5" | "iPad15,6" => "iPad Air 13-inch (M3)",
+        "iPad16,1" | "iPad16,2" => "iPad mini (A17 Pro)",
+        "iPad16,3" | "iPad16,4" => "iPad Pro 11-inch (M4)",
+        "iPad16,5" | "iPad16,6" => "iPad Pro 13-inch (M4)",
+        _ => return None,
+    })
+}
+
+/// 生成供设备列表展示的友好名称。
+pub(crate) fn resolve_display_model(meta: &CachedIosMeta, udid: &str) -> String {
+    let marketing = friendly_model_name(&meta.product_type);
+    if let Some(m) = marketing {
+        if !meta.device_name.is_empty() && meta.device_name != m {
+            return format!("{} ({m})", meta.device_name);
+        }
+        return m.to_string();
+    }
+    if !meta.device_name.is_empty() {
+        return meta.device_name.clone();
+    }
+    if !meta.product_type.is_empty() {
+        return meta.product_type.clone();
+    }
+    let short: String = udid.chars().take(12).collect();
+    format!("iOS {short}")
+}

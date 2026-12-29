@@ -88,7 +88,7 @@ pub async fn load_mapping_file(
 
 /// 使用当前已加载的映射表对混淆堆栈文本执行反混淆还原。
 ///
-/// 若尚未加载任何映射文件，则返回错误码 `"NO_MAPPING"` 供前端提示用户选择映射文件。
+/// 若尚未加载任何映射文件，则返回错误码 `"ERR_CODE:NO_MAPPING"` 供前端提示用户选择映射文件。
 #[tauri::command]
 pub async fn retrace_text(
     state: tauri::State<'_, AppState>,
@@ -100,7 +100,7 @@ pub async fn retrace_text(
         .read()
         .await
         .clone()
-        .ok_or_else(|| "NO_MAPPING".to_string())?;
+        .ok_or_else(|| "ERR_CODE:NO_MAPPING".to_string())?;
     tokio::task::spawn_blocking(move || mapping.retrace_checked(&text))
         .await
         .map_err(|e| e.to_string())?

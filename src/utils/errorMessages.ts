@@ -95,8 +95,22 @@ export function formatBackendError(err: unknown, t: I18nMessages): string {
         return t.errIosRequiresUsb;
       case "IOS_SERVICE_UNSUPPORTED":
         return t.errIosServiceUnsupported(detail);
+      case "NO_MAPPING":
+        return t.errNoMapping;
       case "IOS_ACTION_UNSUPPORTED":
         return t.errIosActionUnsupported(detail);
+      case "PLATFORM_ACTION_UNSUPPORTED":
+        return t.errPlatformActionUnsupported(detail);
+      case "IOS_USBMUXD_UNAVAILABLE":
+        return t.errIosUsbmuxdUnavailable(detail);
+      case "IOS_DEVICE_NOT_CONNECTED":
+        return t.errIosDeviceNotConnected;
+      case "IOS_OPERATION_TIMEOUT":
+        return t.errIosOperationTimeout(detail);
+      case "IOS_TRANSFER_TOO_LARGE":
+        return t.errIosTransferTooLarge;
+      case "IOS_SCREENSHOT_INVALID":
+        return t.errIosScreenshotInvalid;
       case "IOS_TUNNEL_UNAVAILABLE":
         return t.errIosTunnelUnavailable(detail);
       default:

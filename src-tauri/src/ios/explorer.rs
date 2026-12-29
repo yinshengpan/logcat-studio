@@ -342,7 +342,7 @@ async fn connect_afc_for_target(
             .await;
             match container_res {
                 Ok(Ok(afc)) => return Ok(afc),
-                Err(_) => return Err("Timed out connecting to iOS app sandbox".to_string()),
+                Err(_) => return Err("ERR_CODE:IOS_OPERATION_TIMEOUT|sandbox".to_string()),
                 Ok(Err(e)) if is_device_locked_idevice_error(&e) => {
                     return Err("ERR_CODE:IOS_LOCKED".to_string());
                 }
@@ -350,7 +350,7 @@ async fn connect_afc_for_target(
                     return Err("ERR_CODE:IOS_UNTRUSTED".to_string());
                 }
                 Ok(Err(idevice::IdeviceError::DeviceNotFound)) => {
-                    return Err("iOS device not connected".to_string());
+                    return Err("ERR_CODE:IOS_DEVICE_NOT_CONNECTED".to_string());
                 }
                 Ok(Err(_)) => {}
             }
@@ -361,7 +361,7 @@ async fn connect_afc_for_target(
             .await;
             match docs_res {
                 Ok(Ok(afc)) => Ok(afc),
-                Err(_) => Err("Timed out connecting to iOS app sandbox".to_string()),
+                Err(_) => Err("ERR_CODE:IOS_OPERATION_TIMEOUT|sandbox".to_string()),
                 Ok(Err(e)) if is_device_locked_idevice_error(&e) => {
                     Err("ERR_CODE:IOS_LOCKED".to_string())
                 }
@@ -421,7 +421,7 @@ pub async fn ios_fs_list(
                     }
                     return Err(format!("Failed to list iOS directory: {e}"));
                 }
-                Err(_) => return Err("Timed out listing iOS directory".to_string()),
+                Err(_) => return Err("ERR_CODE:IOS_OPERATION_TIMEOUT|list".to_string()),
             };
 
             let mut entries = Vec::with_capacity(names.len().min(MAX_IOS_LIST_ENTRIES));
@@ -438,7 +438,7 @@ pub async fn ios_fs_list(
                     break;
                 }
                 if tokio::time::Instant::now() >= list_deadline {
-                    return Err("Timed out listing iOS directory".to_string());
+                    return Err("ERR_CODE:IOS_OPERATION_TIMEOUT|list".to_string());
                 }
                 let child_rel = join_virtual_path(rel, &name);
                 let info = match tokio::time::timeout(
@@ -450,7 +450,7 @@ pub async fn ios_fs_list(
                     Ok(Ok(info)) => info,
                     Ok(Err(_)) => continue,
                     // 单条传输超时会导致同一 AfcClient 的顺序响应帧失步，必须立即中止，严禁复用
-                    Err(_) => return Err("Timed out stating iOS directory entry".to_string()),
+                    Err(_) => return Err("ERR_CODE:IOS_OPERATION_TIMEOUT|stat".to_string()),
                 };
                 let is_dir = info.st_ifmt == "S_IFDIR";
                 let is_symlink = info.st_ifmt == "S_IFLNK";
@@ -655,7 +655,7 @@ async fn pull_single_afc_file(
     }
     let size = info.size as u64;
     if info.st_ifmt == "S_IFREG" && size > *remaining_budget {
-        return Err("iOS transfer exceeds 256 MB limit".to_string());
+        return Err("ERR_CODE:IOS_TRANSFER_TOO_LARGE".to_string());
     }
     if let Some(parent) = local_path.parent() {
         tokio::fs::create_dir_all(parent)
@@ -682,7 +682,7 @@ async fn pull_single_afc_file(
                     Ok(Err(e)) => return Err(format!("Failed to read iOS file: {e}")),
                     Err(_) => {
                         timed_out = true;
-                        return Err("Timed out reading iOS file".to_string());
+                        return Err("ERR_CODE:IOS_OPERATION_TIMEOUT|read".to_string());
                     }
                 };
             if chunk.is_empty() {
@@ -690,7 +690,7 @@ async fn pull_single_afc_file(
             }
             written = written.saturating_add(chunk.len() as u64);
             if written > *remaining_budget {
-                return Err("iOS transfer exceeds 256 MB limit".to_string());
+                return Err("ERR_CODE:IOS_TRANSFER_TOO_LARGE".to_string());
             }
             out.write_all(&chunk)
                 .await
@@ -849,7 +849,7 @@ pub async fn ios_fs_pull(
                     Ok(Ok(info)) => info,
                     Ok(Err(_)) => continue,
                     // 超时会导致 AFC 顺序帧失步，必须立即中止返回错误
-                    Err(_) => return Err("Timed out stating iOS directory entry".to_string()),
+                    Err(_) => return Err("ERR_CODE:IOS_OPERATION_TIMEOUT|stat".to_string()),
                 };
             if info.st_ifmt == "S_IFDIR" {
                 if depth + 1 > MAX_PULL_DEPTH {
@@ -908,7 +908,7 @@ pub async fn ios_fs_push(
         return Err("Local path must be a regular file".to_string());
     }
     if meta.len() > MAX_TRANSFER_BYTES {
-        return Err("File exceeds 256 MB transfer limit".to_string());
+        return Err("ERR_CODE:IOS_TRANSFER_TOO_LARGE".to_string());
     }
     let file_name = src_path
         .file_name()
@@ -955,14 +955,14 @@ pub async fn ios_fs_push(
                 }
                 written_bytes = written_bytes.saturating_add(n as u64);
                 if written_bytes > MAX_TRANSFER_BYTES {
-                    return Err("File exceeds 256 MB transfer limit".to_string());
+                    return Err("ERR_CODE:IOS_TRANSFER_TOO_LARGE".to_string());
                 }
                 match tokio::time::timeout(AFC_TRANSFER_TIMEOUT, fd.write_entire(&buf[..n])).await {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => return Err(format!("Failed to write iOS file: {e}")),
                     Err(_) => {
                         timed_out = true;
-                        return Err("Timed out writing iOS file".to_string());
+                        return Err("ERR_CODE:IOS_OPERATION_TIMEOUT|write".to_string());
                     }
                 }
             }

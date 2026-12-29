@@ -1,0 +1,785 @@
+//! iOS 设备控制能力：截屏、双向剪贴板同步与应用强停/重启。
+//!
+//! 所有操作均经 per-device `tunnel_lock` 协调并先停止既有 `stdio` 泵，
+//! 防止并发建立双 `CoreDeviceProxy` 隧道互顶冲突。
+
+use crate::ios::ddi::{
+    ensure_ios_developer_ready, parse_ios_major_minor, query_lockdown_ecid_and_version,
+};
+use crate::ios::rsd::{
+    IosRsdSession, RSD_APP_SERVICE, RSD_DVT_SERVICE_HUB, RSD_OPEN_STDIO_SOCKET, RSD_PASTEBOARD,
+    RSD_SCREEN_CAPTURE, TUNNEL_CONNECT_TIMEOUT, connect_rsd_stream, err_with_remoted_hint,
+    is_service_unavailable_error, map_ios_idevice_error, open_rsd_for_service, open_rsd_session,
+};
+use crate::ios::stdio::{IosStdioTarget, spawn_ios_stdio_pump};
+use crate::ios::{
+    IosDeviceCache, build_provider, fetch_ios_app_index, find_usbmuxd_device,
+    is_device_locked_idevice_error, is_pairing_or_trust_idevice_error, is_valid_ios_udid,
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use idevice::services::core_device::{
+    AppServiceClient, DataInclusionPolicy, GENERAL_PASTEBOARD,
+    ImageFormat as CoreDeviceImageFormat, OpenStdioSocketClient, PasteboardPayload,
+    PasteboardServiceClient, ProcessToken, ScreenCaptureServiceClient,
+};
+use idevice::services::dvt::remote_server::RemoteServerClient;
+use idevice::services::dvt::screenshot::ScreenshotClient;
+use idevice::services::screenshotr::ScreenshotService;
+use idevice::usbmuxd::Connection;
+use idevice::{IdeviceError, IdeviceService, ReadWrite, RsdService};
+use std::io::Cursor;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::watch;
+
+/// 截屏 RPC 超时。
+const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(15);
+/// 剪贴板读写 RPC 超时。
+const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(10);
+/// 应用强停/重启 RPC 超时。
+const APP_ACTION_TIMEOUT: Duration = Duration::from_secs(15);
+/// 截屏原始/编码体积上限（50 MiB）。
+const MAX_IOS_SCREENSHOT_BYTES: usize = 50 * 1024 * 1024;
+/// 截屏单边尺寸上限（防解压炸弹）。
+const MAX_IOS_SCREENSHOT_DIM: u32 = 16_384;
+/// 截屏总像素上限（防解压炸弹）。
+const MAX_IOS_SCREENSHOT_PIXELS: u64 = 64_000_000;
+/// 剪贴板双向同步最大 UTF-8 字节数（与 Android 侧 900 KiB 保持一致）。
+const MAX_IOS_CLIPBOARD_BYTES: usize = 900 * 1024;
+/// 标准 PNG 魔数头。
+const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+/// `SIGKILL` 信号编号。
+const SIGNAL_KILL: u32 = 9;
+
+/// 校验 iOS Bundle ID 白名单（允许 ASCII 字母、数字、`.`、`_`、`-`，禁止以 `.` 或 `-` 开头或以 `.` 结尾）。
+pub(crate) fn is_valid_ios_bundle_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 256
+        && s.contains('.')
+        && !s.starts_with('.')
+        && !s.ends_with('.')
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// 规范化 iOS 可执行文件路径以便稳定匹配（剥离 `file://` 前缀、归一化 `/private/var/` 与尾部 `/`）。
+pub(crate) fn normalize_ios_path_for_match(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_scheme = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+    let normalized = without_scheme
+        .strip_prefix("/private")
+        .filter(|rest| rest.starts_with("/var/"))
+        .unwrap_or(without_scheme);
+    normalized.trim_end_matches('/').to_string()
+}
+
+/// 从 CoreDevice `list_processes` 结果中匹配目标应用的所有进程 PID（去重并升序排列）。
+///
+/// 优先使用安装目录 `bundle_path` 进行路径前缀匹配，避免不同应用拥有同名可执行文件导致误杀；
+/// 仅当 `bundle_path` 缺失时才回退至精确文件名匹配。
+pub(crate) fn match_process_pids(
+    processes: &[ProcessToken],
+    bundle_path: Option<&str>,
+    exec_names: &[String],
+) -> Vec<u32> {
+    let norm_bundle = bundle_path
+        .map(normalize_ios_path_for_match)
+        .filter(|p| !p.is_empty());
+
+    let mut pids: Vec<u32> = Vec::new();
+    for proc_tok in processes {
+        if proc_tok.pid == 0 {
+            continue;
+        }
+        let Some(exe) = proc_tok
+            .executable_url
+            .as_ref()
+            .map(|u| u.relative.as_str())
+        else {
+            continue;
+        };
+        let norm_exe = normalize_ios_path_for_match(exe);
+        if norm_exe.is_empty() {
+            continue;
+        }
+
+        let matched = if let Some(ref bp) = norm_bundle {
+            norm_exe == *bp
+                || norm_exe
+                    .strip_prefix(bp.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        } else if !exec_names.is_empty() {
+            Path::new(&norm_exe)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| exec_names.iter().any(|target| target == name))
+        } else {
+            false
+        };
+
+        if matched {
+            pids.push(proc_tok.pid);
+        }
+    }
+
+    pids.sort_unstable();
+    pids.dedup();
+    pids
+}
+
+/// 将设备返回的截屏字节流规范化为 PNG（PNG 魔数直接零拷贝透传；TIFF/JPEG 安全校验尺寸后转码）。
+pub(crate) fn normalize_screenshot_to_png(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    if bytes.is_empty() {
+        return Err("ERR_CODE:IOS_SCREENSHOT_INVALID".to_string());
+    }
+    if bytes.len() > MAX_IOS_SCREENSHOT_BYTES {
+        return Err("ERR_CODE:IOS_SCREENSHOT_INVALID".to_string());
+    }
+    if bytes.len() >= PNG_MAGIC.len() && &bytes[..PNG_MAGIC.len()] == PNG_MAGIC {
+        return Ok(bytes);
+    }
+
+    let (w, h) = image::ImageReader::new(Cursor::new(&bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("Failed to read screenshot header: {e}"))?
+        .into_dimensions()
+        .map_err(|e| format!("Invalid screenshot dimensions: {e}"))?;
+    if w == 0
+        || h == 0
+        || w > MAX_IOS_SCREENSHOT_DIM
+        || h > MAX_IOS_SCREENSHOT_DIM
+        || (w as u64) * (h as u64) > MAX_IOS_SCREENSHOT_PIXELS
+    {
+        return Err("ERR_CODE:IOS_SCREENSHOT_INVALID".to_string());
+    }
+
+    let img = image::load_from_memory(&bytes)
+        .map_err(|e| format!("Failed to decode screenshot image: {e}"))?;
+    let mut out = Vec::new();
+    img.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+        .map_err(|e| format!("Failed to encode screenshot as PNG: {e}"))?;
+    if out.len() > MAX_IOS_SCREENSHOT_BYTES {
+        return Err("ERR_CODE:IOS_SCREENSHOT_INVALID".to_string());
+    }
+    Ok(out)
+}
+
+/// 在 RSD 会话上采集一次截屏（优先 `screencaptureservice`，其次 DVT `dtservicehub`）。
+///
+/// 若当前 RSD 握手未广播任何可用的截屏服务，返回 `None` 以便调用方触发开发者模式/DDI 检查。
+async fn capture_screenshot_via_rsd(
+    session: &mut IosRsdSession,
+) -> Option<Result<Vec<u8>, IdeviceError>> {
+    if session.handshake.services.contains_key(RSD_SCREEN_CAPTURE) {
+        let res = async {
+            let stream = connect_rsd_stream(session, RSD_SCREEN_CAPTURE).await?;
+            let mut client =
+                <ScreenCaptureServiceClient<Box<dyn ReadWrite>> as RsdService>::from_stream(stream)
+                    .await?;
+            client
+                .take_screenshot(None, CoreDeviceImageFormat::Png)
+                .await
+        }
+        .await;
+        match res {
+            Ok(bytes) => return Some(Ok(bytes)),
+            Err(e)
+                if !is_pairing_or_trust_idevice_error(&e)
+                    && session.handshake.services.contains_key(RSD_DVT_SERVICE_HUB) =>
+            {
+                // 若 screencaptureservice 异常且同时存在 DVT 服务，继续回退尝试 dtservicehub
+            }
+            Err(e) => return Some(Err(e)),
+        }
+    }
+
+    if session.handshake.services.contains_key(RSD_DVT_SERVICE_HUB) {
+        let res = async {
+            let stream = connect_rsd_stream(session, RSD_DVT_SERVICE_HUB).await?;
+            let mut remote = RemoteServerClient::new(stream);
+            // DVT RemoteServerClient 建立后必须先读取首条能力消息，否则打开通道可能失步或挂起
+            let _ = remote.read_message(0).await?;
+            let mut screenshot = ScreenshotClient::new(&mut remote).await?;
+            screenshot.take_screenshot().await
+        }
+        .await;
+        return Some(res);
+    }
+
+    None
+}
+
+/// 将原始截屏字节转换为 `data:image/png;base64,...` Data URL（解码/转码在阻塞线程池完成）。
+async fn encode_screenshot_data_url(bytes: Vec<u8>) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let png = normalize_screenshot_to_png(bytes)?;
+        Ok(format!("data:image/png;base64,{}", BASE64.encode(&png)))
+    })
+    .await
+    .map_err(|e| format!("Screenshot encode task failed: {e}"))?
+}
+
+/// 通过 `CoreDevice` / DVT（iOS 17+）或 `screenshotr`（iOS ≤16）截取设备屏幕并返回 PNG Data URL。
+pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<String, String> {
+    cache.ensure_allowed()?;
+    if !is_valid_ios_udid(udid) {
+        return Err(format!("Invalid iOS UDID: {udid}"));
+    }
+    let dev = find_usbmuxd_device(cache, udid).await?;
+    let provider = build_provider(&dev);
+
+    // Wi-Fi 同步连接无法建立 CoreDeviceProxy 隧道；iOS ≤16 仍可直走 Lockdown `screenshotr`
+    if matches!(dev.connection_type, Connection::Network(_)) {
+        let first = tokio::time::timeout(SCREENSHOT_TIMEOUT, async {
+            let mut svc = ScreenshotService::connect(&provider).await?;
+            svc.take_screenshot().await
+        })
+        .await
+        .map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|screenshot".to_string())?;
+
+        return match first {
+            Ok(bytes) => encode_screenshot_data_url(bytes).await,
+            Err(e) if is_device_locked_idevice_error(&e) => Err("ERR_CODE:IOS_LOCKED".to_string()),
+            Err(e) if is_pairing_or_trust_idevice_error(&e) => {
+                Err("ERR_CODE:IOS_UNTRUSTED".to_string())
+            }
+            Err(e) if is_service_unavailable_error(&e) => {
+                let (_, version_opt) = query_lockdown_ecid_and_version(&provider)
+                    .await
+                    .unwrap_or((None, None));
+                let major = version_opt
+                    .as_deref()
+                    .and_then(parse_ios_major_minor)
+                    .map(|(m, _)| m);
+                if major.is_none_or(|m| m >= 17) {
+                    return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
+                }
+                if !ensure_ios_developer_ready(cache, &provider, None).await? {
+                    return Err("ERR_CODE:IOS_SERVICE_UNSUPPORTED|screenshotr".to_string());
+                }
+                let retry = tokio::time::timeout(SCREENSHOT_TIMEOUT, async {
+                    let mut svc = ScreenshotService::connect(&provider).await?;
+                    svc.take_screenshot().await
+                })
+                .await
+                .map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|screenshot".to_string())?
+                .map_err(|err| map_ios_idevice_error(&err, "iOS screenshot failed"))?;
+                encode_screenshot_data_url(retry).await
+            }
+            Err(e) => Err(map_ios_idevice_error(&e, "iOS screenshot failed")),
+        };
+    }
+
+    // 经 per-device tunnel_lock 协调并等待既有 stdio 隧道退出，防止双 CoreDeviceProxy 并发冲突
+    let tunnel_lock = cache.tunnel_lock(udid);
+    let _tunnel_guard = tunnel_lock.lock().await;
+    cache
+        .stop_stdio_for_device_and_wait(udid, Duration::from_millis(1500))
+        .await;
+
+    match tokio::time::timeout(
+        TUNNEL_CONNECT_TIMEOUT,
+        Box::pin(open_rsd_session(&provider)),
+    )
+    .await
+    {
+        Ok(Ok(mut session)) => {
+            let first_res =
+                tokio::time::timeout(SCREENSHOT_TIMEOUT, capture_screenshot_via_rsd(&mut session))
+                    .await;
+            let first = match first_res {
+                Ok(v) => v,
+                Err(_) => {
+                    session.close().await;
+                    return Err("ERR_CODE:IOS_OPERATION_TIMEOUT|screenshot".to_string());
+                }
+            };
+
+            if let Some(res) = first {
+                session.close().await;
+                let bytes = res.map_err(|e| map_ios_idevice_error(&e, "iOS screenshot failed"))?;
+                return encode_screenshot_data_url(bytes).await;
+            }
+
+            let mounted = Box::pin(ensure_ios_developer_ready(
+                cache,
+                &provider,
+                Some(&mut session),
+            ))
+            .await;
+            session.close().await;
+            if !mounted? {
+                return Err("ERR_CODE:IOS_SERVICE_UNSUPPORTED|screencaptureservice".to_string());
+            }
+
+            let mut retry_session = tokio::time::timeout(
+                TUNNEL_CONNECT_TIMEOUT,
+                Box::pin(open_rsd_session(&provider)),
+            )
+            .await
+            .map_err(|_| {
+                "ERR_CODE:IOS_TUNNEL_UNAVAILABLE|Timed out opening RSD tunnel".to_string()
+            })?
+            .map_err(|e| {
+                if is_device_locked_idevice_error(&e) {
+                    "ERR_CODE:IOS_LOCKED".to_string()
+                } else if is_pairing_or_trust_idevice_error(&e) {
+                    "ERR_CODE:IOS_UNTRUSTED".to_string()
+                } else {
+                    let detail = err_with_remoted_hint(e.to_string());
+                    format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|{detail}")
+                }
+            })?;
+            let retry_timeout = tokio::time::timeout(
+                SCREENSHOT_TIMEOUT,
+                capture_screenshot_via_rsd(&mut retry_session),
+            )
+            .await;
+            retry_session.close().await;
+            let retry_res = retry_timeout
+                .map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|screenshot".to_string())?;
+
+            match retry_res {
+                Some(Ok(bytes)) => encode_screenshot_data_url(bytes).await,
+                Some(Err(e)) => Err(map_ios_idevice_error(&e, "iOS screenshot failed")),
+                None => Err("ERR_CODE:IOS_SERVICE_UNSUPPORTED|screencaptureservice".to_string()),
+            }
+        }
+        Ok(Err(err)) if is_pairing_or_trust_idevice_error(&err) => {
+            Err("ERR_CODE:IOS_UNTRUSTED".to_string())
+        }
+        tunnel_err => {
+            // 仅当设备不支持 CoreDeviceProxy（iOS ≤16）时回退至 Lockdown `screenshotr`，其余隧道故障直接透传
+            let should_fallback_legacy = match &tunnel_err {
+                Ok(Err(err)) if is_service_unavailable_error(err) => true,
+                _ => {
+                    let (_, version_opt) = query_lockdown_ecid_and_version(&provider)
+                        .await
+                        .unwrap_or((None, None));
+                    version_opt
+                        .as_deref()
+                        .and_then(parse_ios_major_minor)
+                        .is_some_and(|(m, _)| m < 17)
+                }
+            };
+            if !should_fallback_legacy {
+                return match tunnel_err {
+                    Ok(Err(err)) => Err(format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|{err}")),
+                    _ => Err(
+                        "ERR_CODE:IOS_TUNNEL_UNAVAILABLE|Timed out opening CoreDevice RSD tunnel"
+                            .to_string(),
+                    ),
+                };
+            }
+
+            let first = tokio::time::timeout(SCREENSHOT_TIMEOUT, async {
+                let mut svc = ScreenshotService::connect(&provider).await?;
+                svc.take_screenshot().await
+            })
+            .await
+            .map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|screenshot".to_string())?;
+
+            match first {
+                Ok(bytes) => encode_screenshot_data_url(bytes).await,
+                Err(e) if is_pairing_or_trust_idevice_error(&e) => {
+                    Err("ERR_CODE:IOS_UNTRUSTED".to_string())
+                }
+                Err(e) if is_service_unavailable_error(&e) => {
+                    if !Box::pin(ensure_ios_developer_ready(cache, &provider, None)).await? {
+                        return Err("ERR_CODE:IOS_SERVICE_UNSUPPORTED|screenshotr".to_string());
+                    }
+                    let retry = tokio::time::timeout(SCREENSHOT_TIMEOUT, async {
+                        let mut svc = ScreenshotService::connect(&provider).await?;
+                        svc.take_screenshot().await
+                    })
+                    .await
+                    .map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|screenshot".to_string())?
+                    .map_err(|err| map_ios_idevice_error(&err, "iOS screenshot failed"))?;
+                    encode_screenshot_data_url(retry).await
+                }
+                Err(e) => Err(map_ios_idevice_error(&e, "iOS screenshot failed")),
+            }
+        }
+    }
+}
+
+/// 读取 iOS 设备通用剪贴板中的 UTF-8 文本（需 iOS 17+ CoreDevice `pasteboardservice`）。
+pub async fn pull_ios_clipboard(cache: &IosDeviceCache, udid: &str) -> Result<String, String> {
+    cache.ensure_allowed()?;
+    if !is_valid_ios_udid(udid) {
+        return Err(format!("Invalid iOS UDID: {udid}"));
+    }
+    let dev = find_usbmuxd_device(cache, udid).await?;
+    if matches!(dev.connection_type, Connection::Network(_)) {
+        return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
+    }
+    let provider = build_provider(&dev);
+    let tunnel_lock = cache.tunnel_lock(udid);
+    let _tunnel_guard = tunnel_lock.lock().await;
+    cache
+        .stop_stdio_for_device_and_wait(udid, Duration::from_millis(1500))
+        .await;
+    let mut session =
+        open_rsd_for_service(cache, &provider, RSD_PASTEBOARD, "pasteboardservice").await?;
+
+    let res = tokio::time::timeout(CLIPBOARD_TIMEOUT, async {
+        let stream = connect_rsd_stream(&mut session, RSD_PASTEBOARD)
+            .await
+            .map_err(|e| map_ios_idevice_error(&e, "Failed to read iOS clipboard"))?;
+        let mut client =
+            <PasteboardServiceClient<Box<dyn ReadWrite>> as RsdService>::from_stream(stream)
+                .await
+                .map_err(|e| map_ios_idevice_error(&e, "Failed to read iOS clipboard"))?;
+        // 仅拉取 promised 元数据与大小，避免设备剪贴板为大图/视频时内联回传数十 MB 导致内存尖峰或超时
+        let snapshot = client
+            .get_with_policy(GENERAL_PASTEBOARD, DataInclusionPolicy::AllPromised)
+            .await
+            .map_err(|e| map_ios_idevice_error(&e, "Failed to read iOS clipboard"))?;
+
+        const PREFERRED_TEXT_UTIS: [&str; 3] =
+            ["public.utf8-plain-text", "public.plain-text", "public.text"];
+        let mut candidate: Option<(usize, String, PasteboardPayload)> = None;
+        'outer: for uti in PREFERRED_TEXT_UTIS {
+            for item in &snapshot.items {
+                if let Some(entry) = item.data.iter().find(|e| e.uti == uti) {
+                    candidate = Some((item.index, uti.to_string(), entry.payload.clone()));
+                    break 'outer;
+                }
+            }
+        }
+        let Some((item_idx, uti, payload)) = candidate else {
+            return Ok(String::new());
+        };
+        let bytes = match payload {
+            PasteboardPayload::Inline(b) => b,
+            PasteboardPayload::Promised { size } => {
+                if let Some(sz) = size
+                    && sz > 0
+                    && (sz as u64) > MAX_IOS_CLIPBOARD_BYTES as u64
+                {
+                    return Err("ERR_CODE:CLIPBOARD_TOO_LARGE".to_string());
+                }
+                match client
+                    .resolve(GENERAL_PASTEBOARD, item_idx as i64, &uti)
+                    .await
+                    .map_err(|e| map_ios_idevice_error(&e, "Failed to read iOS clipboard"))?
+                {
+                    Some(b) => b,
+                    None => return Ok(String::new()),
+                }
+            }
+            PasteboardPayload::Error(_) => return Ok(String::new()),
+        };
+        if bytes.len() > MAX_IOS_CLIPBOARD_BYTES {
+            return Err("ERR_CODE:CLIPBOARD_TOO_LARGE".to_string());
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    })
+    .await;
+    session.close().await;
+
+    res.map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|clipboard_pull".to_string())?
+}
+
+/// 将 UTF-8 文本写入 iOS 设备通用剪贴板（需 iOS 17+ CoreDevice `pasteboardservice`）。
+pub async fn push_ios_clipboard(
+    cache: &IosDeviceCache,
+    udid: &str,
+    raw_text: &str,
+) -> Result<String, String> {
+    cache.ensure_allowed()?;
+    if !is_valid_ios_udid(udid) {
+        return Err(format!("Invalid iOS UDID: {udid}"));
+    }
+    if raw_text.is_empty() {
+        return Ok(String::new());
+    }
+    if raw_text.len() > MAX_IOS_CLIPBOARD_BYTES * 2 {
+        return Err("ERR_CODE:CLIPBOARD_TOO_LARGE".to_string());
+    }
+    let normalized = raw_text.replace("\r\n", "\n");
+    if normalized.len() > MAX_IOS_CLIPBOARD_BYTES {
+        return Err("ERR_CODE:CLIPBOARD_TOO_LARGE".to_string());
+    }
+
+    let dev = find_usbmuxd_device(cache, udid).await?;
+    if matches!(dev.connection_type, Connection::Network(_)) {
+        return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
+    }
+    let provider = build_provider(&dev);
+    let tunnel_lock = cache.tunnel_lock(udid);
+    let _tunnel_guard = tunnel_lock.lock().await;
+    cache
+        .stop_stdio_for_device_and_wait(udid, Duration::from_millis(1500))
+        .await;
+    let mut session =
+        open_rsd_for_service(cache, &provider, RSD_PASTEBOARD, "pasteboardservice").await?;
+
+    let res = tokio::time::timeout(CLIPBOARD_TIMEOUT, async {
+        let stream = connect_rsd_stream(&mut session, RSD_PASTEBOARD).await?;
+        let mut client =
+            <PasteboardServiceClient<Box<dyn ReadWrite>> as RsdService>::from_stream(stream)
+                .await?;
+        client.set_text(&normalized, GENERAL_PASTEBOARD).await
+    })
+    .await;
+    session.close().await;
+
+    res.map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|clipboard_push".to_string())?
+        .map_err(|e| map_ios_idevice_error(&e, "Failed to write iOS clipboard"))?;
+    Ok(normalized)
+}
+
+/// 在 iOS 设备上执行应用进程控制动作（支持 `"force_stop"` 与 `"restart"`）。
+///
+/// 当 `action == "restart"` 且传入 `stdio_target` 时，会尽力通过 CoreDevice `openstdiosocket`
+/// 挂载应用的 `stdout`/`stderr` 管道，以明文捕获 Swift `print()` / `NSLog` 等控制台输出。
+pub async fn ios_process_debug_action(
+    cache: Arc<IosDeviceCache>,
+    udid: &str,
+    action: &str,
+    package_name: Option<&str>,
+    stdio_target: Option<IosStdioTarget>,
+) -> Result<String, String> {
+    cache.ensure_allowed()?;
+    if !is_valid_ios_udid(udid) {
+        return Err(format!("Invalid iOS UDID: {udid}"));
+    }
+    if action != "force_stop" && action != "restart" {
+        return Err(format!("ERR_CODE:IOS_ACTION_UNSUPPORTED|{action}"));
+    }
+
+    let bundle_id = package_name
+        .map(str::trim)
+        .map(|p| p.split(':').next().unwrap_or(p))
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| "Bundle ID is required".to_string())?;
+    if !is_valid_ios_bundle_id(bundle_id) {
+        return Err(format!("Invalid iOS bundle ID: {bundle_id}"));
+    }
+
+    // 经 per-device tunnel_lock 协调并先等待既有 stdio 隧道完成关闭，防止双 CoreDeviceProxy 并发冲突
+    let tunnel_lock = cache.tunnel_lock(udid);
+    let _tunnel_guard = tunnel_lock.lock().await;
+    cache
+        .stop_stdio_for_device_and_wait(udid, Duration::from_millis(1500))
+        .await;
+    let dev = find_usbmuxd_device(&cache, udid).await?;
+    if matches!(dev.connection_type, Connection::Network(_)) {
+        return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
+    }
+    let provider = build_provider(&dev);
+    let mut session =
+        open_rsd_for_service(&cache, &provider, RSD_APP_SERVICE, "appservice").await?;
+
+    let exec_names_fallback: Vec<String> = if action == "force_stop" {
+        fetch_ios_app_index(&cache, udid)
+            .await
+            .ok()
+            .map(|idx| {
+                idx.exec_to_bundle
+                    .into_iter()
+                    .filter_map(|(exec, bid)| (bid == bundle_id).then_some(exec))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    if action == "restart" {
+        let stdio_pair = if stdio_target.is_some()
+            && session
+                .handshake
+                .services
+                .contains_key(RSD_OPEN_STDIO_SOCKET)
+        {
+            match tokio::time::timeout(Duration::from_secs(4), async {
+                let stream = connect_rsd_stream(&mut session, RSD_OPEN_STDIO_SOCKET).await?;
+                let mut client = OpenStdioSocketClient { inner: stream };
+                let uuid = client.read_uuid().await?;
+                Ok::<_, IdeviceError>((client, uuid))
+            })
+            .await
+            {
+                Ok(Ok(pair)) => Some(pair),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        let stdio_uuid = stdio_pair.as_ref().map(|(_, u)| *u);
+        let launch_res = tokio::time::timeout(APP_ACTION_TIMEOUT, async {
+            let stream = connect_rsd_stream(&mut session, RSD_APP_SERVICE).await?;
+            let mut client = AppServiceClient::new(stream).await?;
+            client
+                .launch_application(bundle_id, &[], true, false, None, None, stdio_uuid)
+                .await
+        })
+        .await;
+
+        match launch_res {
+            Ok(Ok(resp)) => {
+                if let (Some((stdio_client, _)), Some(target)) = (stdio_pair, stdio_target)
+                    && !*target.3.borrow()
+                    && !*target.4.borrow()
+                {
+                    let (cancel_tx, cancel_rx) = watch::channel(false);
+                    let done_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+                    let (token, _) = cache.register_stdio_cancel(udid, cancel_tx, done_notify);
+                    spawn_ios_stdio_pump(
+                        Arc::clone(&cache),
+                        udid.to_string(),
+                        token,
+                        session,
+                        stdio_client,
+                        resp.pid,
+                        bundle_id.to_string(),
+                        target,
+                        cancel_rx,
+                    );
+                } else {
+                    session.close().await;
+                }
+                return Ok(bundle_id.to_string());
+            }
+            Ok(Err(e)) => {
+                session.close().await;
+                return Err(map_ios_idevice_error(&e, "iOS app action failed"));
+            }
+            Err(_) => {
+                session.close().await;
+                return Err("ERR_CODE:IOS_OPERATION_TIMEOUT|app_action".to_string());
+            }
+        }
+    }
+
+    let res = tokio::time::timeout(APP_ACTION_TIMEOUT, async {
+        let stream = connect_rsd_stream(&mut session, RSD_APP_SERVICE).await?;
+        let mut client = AppServiceClient::new(stream).await?;
+        // 优先通过 list_apps（含默认系统内置应用如 Safari）获取真实 .app 安装路径进行精确前缀匹配
+        let bundle_path = client
+            .list_apps(true, true, true, true, true)
+            .await
+            .ok()
+            .and_then(|apps| {
+                apps.into_iter()
+                    .find(|entry| entry.bundle_identifier == bundle_id)
+                    .map(|entry| entry.path)
+            });
+        let processes = client.list_processes().await?;
+        let pids = match_process_pids(&processes, bundle_path.as_deref(), &exec_names_fallback);
+        for pid in pids {
+            if let Err(err) = client.send_signal(pid, SIGNAL_KILL).await {
+                let lower = err.to_string().to_ascii_lowercase();
+                // 并发退出竞态下忽略 ESRCH / 不存在进程错误
+                if !lower.contains("no such process") && !lower.contains("esrch") {
+                    return Err(err);
+                }
+            }
+        }
+        Ok::<String, IdeviceError>(bundle_id.to_string())
+    })
+    .await;
+    session.close().await;
+
+    res.map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|app_action".to_string())?
+        .map_err(|e| map_ios_idevice_error(&e, "iOS app action failed"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ios::ddi::parse_ios_major_minor;
+    use idevice::services::core_device::ExecutableUrl;
+
+    #[test]
+    fn parses_ios_versions_and_validates_bundle_ids() {
+        assert_eq!(parse_ios_major_minor("17.4.1"), Some((17, 4)));
+        assert_eq!(parse_ios_major_minor("18.0"), Some((18, 0)));
+        assert_eq!(parse_ios_major_minor("16"), Some((16, 0)));
+        assert_eq!(parse_ios_major_minor("27.1 beta"), Some((27, 1)));
+        assert_eq!(parse_ios_major_minor(""), None);
+        assert_eq!(parse_ios_major_minor("abc"), None);
+
+        assert!(is_valid_ios_bundle_id("com.example.my-app_1"));
+        assert!(!is_valid_ios_bundle_id(""));
+        assert!(!is_valid_ios_bundle_id("nodot"));
+        assert!(!is_valid_ios_bundle_id(".com.example"));
+        assert!(!is_valid_ios_bundle_id("com.example."));
+        assert!(!is_valid_ios_bundle_id("-com.example"));
+        assert!(!is_valid_ios_bundle_id("com.example.app;rm"));
+    }
+
+    #[test]
+    fn matches_process_pids_by_bundle_path_and_exec_fallback() {
+        let processes = vec![
+            ProcessToken {
+                pid: 101,
+                executable_url: Some(ExecutableUrl {
+                    relative: "file:///private/var/containers/Bundle/Application/UUID-1/Demo.app/Demo".into(),
+                }),
+            },
+            ProcessToken {
+                pid: 102,
+                executable_url: Some(ExecutableUrl {
+                    relative: "/var/containers/Bundle/Application/UUID-1/Demo.app/PlugIns/Widget.appex/Widget".into(),
+                }),
+            },
+            ProcessToken {
+                pid: 202,
+                executable_url: Some(ExecutableUrl {
+                    relative: "/var/containers/Bundle/Application/UUID-2/Demo.app/Demo".into(),
+                }),
+            },
+            ProcessToken {
+                pid: 0,
+                executable_url: Some(ExecutableUrl {
+                    relative: "/var/containers/Bundle/Application/UUID-1/Demo.app/Demo".into(),
+                }),
+            },
+        ];
+
+        assert_eq!(
+            match_process_pids(
+                &processes,
+                Some("/var/containers/Bundle/Application/UUID-1/Demo.app/"),
+                &["Demo".to_string()],
+            ),
+            vec![101, 102]
+        );
+        assert_eq!(
+            match_process_pids(&processes, None, &["Demo".to_string()]),
+            vec![101, 202]
+        );
+        assert_eq!(match_process_pids(&processes, None, &[]), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn normalizes_png_passthrough_and_converts_jpeg_to_png() {
+        let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            2,
+            image::Rgba([10, 20, 30, 255]),
+        ));
+        let mut png_bytes = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .unwrap();
+        assert_eq!(
+            normalize_screenshot_to_png(png_bytes.clone()).unwrap(),
+            png_bytes
+        );
+
+        let mut jpg_bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(img.to_rgb8())
+            .write_to(&mut Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg)
+            .unwrap();
+        let converted = normalize_screenshot_to_png(jpg_bytes).unwrap();
+        assert!(converted.starts_with(PNG_MAGIC));
+
+        assert!(normalize_screenshot_to_png(Vec::new()).is_err());
+    }
+}

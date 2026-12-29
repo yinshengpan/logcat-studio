@@ -166,7 +166,7 @@ impl PlatformDriver {
     /// 显式要求序列号属于在线 Android（ADB）设备，拒绝 `ios://`、`offline://` 及其他未知平台前缀。
     pub(crate) fn require_android_serial(serial: &str) -> Result<String, String> {
         if crate::ios::is_ios_serial(serial) {
-            return Err("ERR_CODE:IOS_ACTION_UNSUPPORTED|android_only".to_string());
+            return Err("ERR_CODE:PLATFORM_ACTION_UNSUPPORTED|android_only".to_string());
         }
         if serial.starts_with("offline://") {
             return Err("Offline log session does not support live Android commands".to_string());
