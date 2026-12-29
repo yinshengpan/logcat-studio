@@ -23,7 +23,7 @@ import {
 import { openExternalUrl } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
 import type { AppSettings, LogcatTab, PaneState } from "../types";
-import { IS_MAC } from "../utils/platform";
+import { IS_MAC } from "../utils/hostPlatform";
 import { collectPaneIds } from "../utils/splitTree";
 import { GITHUB_REPO_URL } from "../utils/updateCheck";
 import { TabTitleLabel } from "./AppStatusBar";

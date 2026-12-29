@@ -47,14 +47,14 @@
 - 所有跨 IPC 返回的 Payload 结构体均标注 `#[serde(rename_all = "camelCase")]`。
 - 进程启停分隔行时间戳基于上一条设备日志时间 `+ 1ns`（`next_banner_timestamp`），避免使用宿主机时钟导致时间轴乱序。
 - 保持 `count_pane_crashes` 与 `collect_pane_crashes` 复用同一套折叠/去重判定逻辑，避免两处漂移。
-- 当前实际契约：`DisplayRow.folded_count` 对未折叠行返回 `1`，对折叠组返回组内总行数 `run_len`（改动时需同步更新 `models.rs` 与 `src/types.ts` 注释及前端渲染）。
+- 当前实际契约：`DisplayRow.folded_count` 对未折叠行返回 `1`，对折叠组返回组内总行数 `run_len`（改动时需同步更新 `models/log.rs` 与 `src/types/log.ts` 注释及前端渲染）。
 
 ## 6. 安全与资源上限
 
 - 传给 `adb` 的 `serial`、`package`、`buffers`、`wifi` 地址必须先经白名单函数校验；保存路径参数拒绝以 `-` 开头（防选项注入）并校验目标扩展名（如 `.mp4`、`.logcat`、`.png`）。
 - 解析 `live:<serial>:<buffers>` 时统一使用 `rsplit_once(':')`（Wi-Fi / IPv6 序列号包含 `:`）；严禁对 `offline://` 流执行 `adb` 命令或按孤儿流回收。
 - 读取文件前先检查 `metadata().len()` 上限，再执行 `fs::read()`。
-- 解压/解密等输出缓冲（如 `xlog.rs`）必须在**正常输出与错误/占位行分支**同时受上限保护，防止畸形输入触发内存放大。
+- 解压/解密等输出缓冲（如 `xlog/decoder.rs`）必须在**正常输出与错误/占位行分支**同时受上限保护，防止畸形输入触发内存放大。
 - `set_adb_path` 与外部编辑器命令执行路径须收紧可执行名与首个参数检查（禁止直接执行项目文件或脚本解释器逃逸）。
 - Xlog 私钥与衍生密钥使用 `Zeroizing` 包装，错误信息中严禁回显密钥内容；导出任务注册表（`XlogJobRegistry`）需在任务 panic 或提前返回时也能可靠清理。
 

@@ -7,7 +7,7 @@ import { X } from "lucide-react";
 import { isTopMostModal, useFocusTrap } from "../../hooks/useFocusTrap";
 import type { I18nMessages } from "../../i18n";
 import type { ProxyDecodedBody } from "../../types";
-import { IS_MAC } from "../../utils/platform";
+import { IS_MAC } from "../../utils/hostPlatform";
 
 export interface ProxyBodyExpandSaveOptions {
   flowId: number;

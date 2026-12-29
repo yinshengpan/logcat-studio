@@ -21,7 +21,7 @@ import {
   normalizeShortcutString,
   SHORTCUT_ACTION_IDS,
 } from "./keymap";
-import { IS_MAC } from "./platform";
+import { IS_MAC } from "./hostPlatform";
 
 const LOG_LEVELS: LogLevel[] = ["VERBOSE", "DEBUG", "INFO", "WARN", "ERROR", "ASSERT"];
 const VALID_BUFFERS = new Set(["main", "system", "crash", "events", "radio"]);

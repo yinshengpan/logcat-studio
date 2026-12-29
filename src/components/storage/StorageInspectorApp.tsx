@@ -45,7 +45,7 @@ import {
   sanitizeDownloadFilename,
 } from "../../utils/formatters";
 import { matchesShortcut } from "../../utils/keymap";
-import { IS_MAC } from "../../utils/platform";
+import { IS_MAC } from "../../utils/hostPlatform";
 import {
   buildCsv,
   buildJsonRows,

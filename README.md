@@ -173,17 +173,18 @@ pnpm check       # Full check: version:check + lint + test + build + fmt:check +
 │   ├── components/              # Viewport, QueryBar, SplitView, drawers, Device Explorer, tool-window shell & modals
 │   ├── utils/                   # Query syntax, keymap, folding, bookmarks, diagnostics, backup utils + tests
 │   ├── styles/                  # Theme tokens and domain stylesheets (tokens/layout/viewport/modals/storage...)
-│   └── i18n.ts / types.ts       # Full EN/ZH localization (with parity tests) and shared models
+│   └── i18n/ / types/           # Full EN/ZH localization (with parity tests) and domain-split shared models
 ├── src-tauri/                   # Tauri v2 + Rust backend
 │   ├── src/
-│   │   ├── session/             # Session state, streaming, driver.rs, pane/, device_explorer/, storage & media commands
+│   │   ├── session/             # Session state, streaming, driver.rs, pane/, device_explorer/, adb_tools/, storage_inspector/ & media
 │   │   ├── host/                # Host OS abstraction (macOS / Windows / Linux)
 │   │   ├── ios/                 # Pure-Rust iOS discovery, os_trace/syslog streaming, AFC explorer & CoreDevice/RSD tunnel
 │   │   ├── apk_analyzer/        # Pure-Rust APK/AAB analyzer (AXML, ARSC, ELF 16 KB, diff)
 │   │   ├── proxy/               # Pure-Rust HTTP/HTTPS MITM proxy, WS/SSE tap, CA, rules & HAR 1.2
 │   │   ├── storage/             # SQLite read-only snapshots, SharedPreferences XML & DataStore codecs
-│   │   ├── adb.rs / parser.rs / query.rs / xlog.rs / xlog_vault.rs / retrace.rs / logcat_io.rs / apk_label.rs / dex_index.rs
-│   │   ├── project.rs / update.rs / models.rs / splash.rs / tray.rs / lib.rs
+│   │   ├── models/ / dex_index/ / xlog/  # Domain-split IPC models, DEX symbol index & Mars Xlog decoder
+│   │   ├── adb.rs / parser.rs / query.rs / xlog_vault.rs / retrace.rs / logcat_io.rs / apk_label.rs
+│   │   ├── portable.rs / tool_windows.rs / project.rs / update.rs / splash.rs / tray.rs / lib.rs
 │   ├── resources/               # Embedded clip-bridge.dex and trimmed official platform-tools
 │   └── tauri.*.conf.json        # Shared and per-OS resource override configs
 ├── scripts/                     # Version sync, OS packaging scripts, and release-manifest generator

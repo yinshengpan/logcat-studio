@@ -6,7 +6,7 @@ import { useEffect } from "react";
 import type { AppSettings, LogcatTab, PaneState, ShortcutActionId } from "../types";
 import { emitAppEvent } from "../utils/appEvents";
 import { isBrowserDefaultShortcut, matchesShortcut } from "../utils/keymap";
-import { IS_MAC } from "../utils/platform";
+import { IS_MAC } from "../utils/hostPlatform";
 import { collectPaneIds } from "../utils/splitTree";
 
 export interface UseGlobalShortcutsParams {

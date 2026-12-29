@@ -20,7 +20,7 @@
 ### 后端最小改动清单
 
 1. **新增驱动实现模块**：创建 `src-tauri/src/harmony/`（设备发现、日志流、文件浏览与控制实现）。
-2. **扩展平台枚举与能力预设**：在 `src-tauri/src/models.rs` 中：
+2. **扩展平台枚举与能力预设**：在 `src-tauri/src/models/log.rs` 中：
    - 为 `DevicePlatform` 增加 `Harmony`；
    - 为 `DeviceCapabilities` 增加 `harmony_online()` 预设。
 3. **注册到多态驱动核心**：仅修改 `src-tauri/src/session/driver.rs`：
@@ -32,11 +32,11 @@
 
 ### 前端最小改动清单
 
-1. **扩展类型**：在 `src/types.ts` 中将 `DevicePlatform` 扩展为 `"android" | "ios" | "harmony"`。
+1. **扩展类型**：在 `src/types/log.ts`（经 `src/types.ts` 重导出）中将 `DevicePlatform` 扩展为 `"android" | "ios" | "harmony"`。
 2. **注册策略描述符**：在 `src/utils/devicePlatform.ts` 中：
    - 将 `DevicePlatformKind` 扩展为 `"android" | "ios" | "harmony" | "offline"`；
    - 定义并注册 `HARMONY_DESCRIPTOR`（含 `defaultCaps`、`requiresAdb`、`storageOpenMode`、`processActions`、`explorer` 策略、`matchesSerial`、`matchesStreamKey`、`streamBuffersKey`、`pidColumnWidth`、`adjustQueryOnEnter/Leave` 等）。
-3. **补齐双语文案**：在 `src/i18n.ts` 的 `en` 与 `zh` 同步补充新平台相关提示（由 `src/i18n.test.ts` 校验）。
+3. **补齐双语文案**：在 `src/i18n/en.ts` 与 `src/i18n/zh.ts` 同步补充新平台相关提示（由 `src/i18n.test.ts` 校验）。
 4. **无需改动的核心组件**：
    - `App.tsx`、`LogcatPane.tsx`、`LogViewport.tsx`、`DeviceSelector.tsx`、`DeviceExplorerDock.tsx`、`LogContextMenu.tsx`、`AdbExplorerSection.tsx`、`usePaneStreamSync.ts`。
 
@@ -59,10 +59,10 @@
    - `default_ios_ddi_search_roots()`
    - `usbmuxd_addr()` / `format_usbmuxd_probe_error()`
    - `supports_tray()` / `supports_hide_dock()`
-2. 在 `src-tauri/src/host/mod.rs` 增加 `#[cfg(target_os = "...")]` 分派，并在 `src-tauri/src/models.rs` 的 `HostOs` 增加对应枚举值。
+2. 在 `src-tauri/src/host/mod.rs` 增加 `#[cfg(target_os = "...")]` 分派，并在 `src-tauri/src/models/log.rs` 的 `HostOs` 增加对应枚举值。
 
 ### 前端最小改动清单
 
 1. 在 `src/utils/hostPlatform.ts` 中扩展 `HostOs` 类型与 `HOST_OS_ADAPTERS` 映射（含 `supportsTray`、`supportsHideDock`、`getAppearanceSearchKeywords`、`getIosUnavailableMessage`）。
-2. 在 `src/i18n.ts` 同步补齐对应提示文案。
+2. 在 `src/i18n/en.ts` 与 `src/i18n/zh.ts` 同步补齐对应提示文案。
 3. 运行 `src/utils/hostPlatform.test.ts` 与 `src/architecture.test.ts` 验证全平台覆盖。

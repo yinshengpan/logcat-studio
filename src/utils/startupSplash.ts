@@ -3,7 +3,7 @@
  * 无顶层 DOM 副作用，确保 Node 环境 Vitest 可安全导入。
  */
 import { dismissStartupSplash, showMainWindow } from "../api/tauri";
-import { IS_MAC, IS_WINDOWS } from "./platform";
+import { IS_MAC, IS_WINDOWS } from "./hostPlatform";
 
 /** HTML 启动层至少展示的最短时长（ms），确保启动卡片清晰可见且不拖慢冷启动体感 */
 const MIN_SPLASH_VISIBLE_MS = 900;

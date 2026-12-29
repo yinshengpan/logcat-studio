@@ -123,6 +123,16 @@ describe("formatBackendError", () => {
     expect(formatBackendError("ERR_CODE:SCREEN_RECORD_EMPTY", I18N.en)).toBe(
       I18N.en.errScreenRecordEmpty
     );
+    expect(formatBackendError("ERR_CODE:ENCRYPTED_OR_INVALID_SQLITE|invalid", I18N.zh)).toBe(
+      I18N.zh.errEncryptedOrInvalidSqlite
+    );
+    expect(formatBackendError("ERR_CODE:ENTRY_EVICTED|gone", I18N.en)).toBe(
+      I18N.en.errEntryEvicted
+    );
+    expect(formatBackendError("ERR_CODE:NOT_CHUNKED|nope", I18N.zh)).toBe(I18N.zh.errNotChunked);
+    expect(formatBackendError("ERR_CODE:JADX_NOT_FOUND", I18N.en)).toBe(
+      I18N.en.apkJadxMissingTitle
+    );
   });
 
   it("handles legacy backend error prefixes and falls back for unknown messages", () => {

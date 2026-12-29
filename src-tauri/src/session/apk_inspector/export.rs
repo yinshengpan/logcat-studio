@@ -725,7 +725,7 @@ pub async fn apk_start_full_export(
         let custom = apk_state.custom_jadx_path.read().await.clone();
         let (jadx_bin, _, _) = resolve_jadx_with_gui_async(custom)
             .await
-            .ok_or_else(|| "JADX_NOT_FOUND".to_string())?;
+            .ok_or_else(|| "ERR_CODE:JADX_NOT_FOUND".to_string())?;
         let java_home = resolve_java_home_cached(&apk_state).await;
         Some((jadx_bin, java_home))
     } else {
@@ -1174,7 +1174,7 @@ pub async fn apk_start_workspace_decompile(
     let custom = apk_state.custom_jadx_path.read().await.clone();
     let (jadx_bin, _, _) = resolve_jadx_with_gui_async(custom)
         .await
-        .ok_or_else(|| "JADX_NOT_FOUND".to_string())?;
+        .ok_or_else(|| "ERR_CODE:JADX_NOT_FOUND".to_string())?;
     let java_home = resolve_java_home_cached(&apk_state).await;
 
     // 异步探测完成后复查会话是否仍存活，避免关闭会话期间仍启动工作区 jadx 任务

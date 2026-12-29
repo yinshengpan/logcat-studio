@@ -45,7 +45,7 @@
 
 - `createInitialWorkspace()` 必须包在 `useMemo` 中仅运行一次，保证初始 `tabs`、`panes`、`activeTabId` 中的随机 ID 一致。
 - 新增 `AppSettings` 字段时同步检查 `configBackup.ts` 白名单与 `settingsVersion` 迁移逻辑；导入配置成功后必须递增 `configImportRevision`，使已打开的 `SettingsModal` 同步刷新草稿而不冲掉普通重渲染中的编辑。
-- `src/i18n.ts` 的 `en` 与 `zh` 严格 1:1 对齐（由 `src/i18n.test.ts` 校验）。
+- `src/i18n/en.ts` 与 `src/i18n/zh.ts`（经 `src/i18n.ts` 门面导出）严格 1:1 对齐（由 `src/i18n.test.ts` 校验）。
 - 编写样式时先核对 `src/styles/tokens.css` 确认变量已在 dark 与 light 两套主题中同时定义（例如错误色 `--border-error` / `--marker-error`、警告色 `--marker-warn`），避免使用未定义的 CSS 变量或硬编码主题色。
 
 ## 7. 独立工具窗口（ADB 工具箱 / Xlog 解密 / 应用存储检查器 / APK 检查器 / 网络抓包）

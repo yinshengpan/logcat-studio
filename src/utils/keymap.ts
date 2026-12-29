@@ -8,7 +8,7 @@
  * - Windows / Linux：`Mod` 与 `Ctrl` 均映射为 Control (`Ctrl`)，匹配与冲突检测视为等价。
  */
 import type { KeymapOverrides, ShortcutActionId } from "../types";
-import { IS_MAC } from "./platform";
+import { IS_MAC } from "./hostPlatform";
 
 export type ShortcutGroupId = "tabs" | "filter" | "logs" | "view";
 

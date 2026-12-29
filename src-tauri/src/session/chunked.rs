@@ -154,16 +154,16 @@ fn collect_chunked_from_source(
 ) -> Result<ChunkedJsonResult, String> {
     let front_id = source
         .front_id()
-        .ok_or_else(|| "ENTRY_EVICTED: Log entry is no longer in buffer".to_string())?;
+        .ok_or_else(|| "ERR_CODE:ENTRY_EVICTED|Log entry is no longer in buffer".to_string())?;
     let anchor = source
         .get_by_id(entry_id)
-        .ok_or_else(|| "ENTRY_EVICTED: Log entry is no longer in buffer".to_string())?;
+        .ok_or_else(|| "ERR_CODE:ENTRY_EVICTED|Log entry is no longer in buffer".to_string())?;
 
     if anchor.entry_type != EntryType::Log {
-        return Err("NOT_CHUNKED: Log entry is not a chunked log".to_string());
+        return Err("ERR_CODE:NOT_CHUNKED|Log entry is not a chunked log".to_string());
     }
     let Some((seq, anchor_index, total, anchor_body)) = parse_chunk_prefix(&anchor.message) else {
-        return Err("NOT_CHUNKED: Log entry is not a chunked log".to_string());
+        return Err("ERR_CODE:NOT_CHUNKED|Log entry is not a chunked log".to_string());
     };
 
     let anchor_pos = (entry_id - front_id) as usize;
@@ -308,7 +308,7 @@ pub async fn resolve_chunked_json(
         collect_chunked_entries(&store, entry_id)
     };
     match live_res {
-        Err(err) if err.starts_with("ENTRY_EVICTED") => {
+        Err(err) if err.contains("ENTRY_EVICTED") => {
             // 锚点条目可能已被实时流环形淘汰，但仍保活在某个暂停窗格的冻结快照中
             let caches = state.snapshot_all_pane_caches().await;
             for (_, cache_arc) in caches {

@@ -70,7 +70,7 @@ import { formatShortcutForTooltip, resolveKeymap, withShortcutTooltip } from "./
 import { isLivePlatformSerial } from "./utils/devicePlatform";
 import type { SettingsSectionId } from "./components/modals/SettingsModal";
 import { checkForUpdate, type UpdateCheckResult } from "./utils/updateCheck";
-import { IS_MAC } from "./utils/platform";
+import { IS_MAC } from "./utils/hostPlatform";
 import { applyQuickLevelQuery, setPackageFilterQuery, setTimeBoundsQuery } from "./utils/querySyntax";
 import {
   collectPaneIds,

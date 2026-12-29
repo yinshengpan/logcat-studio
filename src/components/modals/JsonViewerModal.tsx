@@ -8,7 +8,7 @@ import { ChevronDown, ChevronUp, Copy, Search, X } from "lucide-react";
 import { I18nMessages } from "../../i18n";
 import { copyText } from "../../utils/clipboard";
 import { findSearchMatches, parseJsonView } from "../../utils/jsonHighlight";
-import { IS_MAC } from "../../utils/platform";
+import { IS_MAC } from "../../utils/hostPlatform";
 import { isTopMostModal, useFocusTrap } from "../../hooks/useFocusTrap";
 import { JsonCodeView } from "../JsonCodeView";
 

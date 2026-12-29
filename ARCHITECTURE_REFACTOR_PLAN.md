@@ -473,7 +473,16 @@ export interface DevicePlatformDescriptor {
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Batch 11** | 拆分后端三大核心长文件 `models.rs`、`dex_index.rs` 与 `xlog.rs` | 低 | Batch 10 | `[x] 已完成` | `58f12bb` |
 | **Batch 12** | 拆分 `lib.rs`（便携/独立窗口模块）与 `session/storage_inspector.rs` | 中 | Batch 11 | `[x] 已完成` | `3c12e23` |
-| **Batch 13** | 压缩前端剩余大组件 `LogViewport.tsx`、`App.tsx` 与 `LogcatPane.tsx` | 中 | Batch 11 | `[x] 已完成` | 随本批提交 |
+| **Batch 13** | 压缩前端剩余大组件 `LogViewport.tsx`、`App.tsx` 与 `LogcatPane.tsx` | 中 | Batch 11 | `[x] 已完成` | `ecb4453` |
+
+### Phase 4：架构守卫收口、平台模块拆分与前端状态机解耦（Batch 14 ～ Batch 17）
+
+| 批次 | 核心目标 | 风险 | 依赖 | 状态 | 提交哈希 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Batch 14** | 收口架构守卫、`get_host_capabilities`、`utils/platform.ts`、`ERR_CODE:` 契约与文档 | 低 | Batch 13 | `[x] 已完成` | 随本批提交 |
+| **Batch 15** | 按宿主机平台拆分 `tray.rs` 与 `splash.rs` 为目录模块 | 中 | Batch 14 | `[ ] 待执行` | — |
+| **Batch 16** | 从 `ApkInspectorApp.tsx` 抽离后台任务与代码导航状态 Hook | 中 | Batch 14 | `[ ] 待执行` | — |
+| **Batch 17** | 从 `NetworkProxyApp.tsx` 与 `StorageInspectorApp.tsx` 抽离核心领域状态 Hook | 中 | Batch 14 | `[ ] 待执行` | — |
 
 ---
 

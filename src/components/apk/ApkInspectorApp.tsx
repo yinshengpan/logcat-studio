@@ -80,7 +80,7 @@ import { copyText } from "../../utils/clipboard";
 import { parseDiagnosticQuery } from "../../utils/crashSymbol";
 import { formatBackendError } from "../../utils/errorMessages";
 import { extractBaseName } from "../../utils/formatters";
-import { IS_MAC } from "../../utils/platform";
+import { IS_MAC } from "../../utils/hostPlatform";
 import { STORAGE_KEYS } from "../../utils/storageKeys";
 import { StoragePackageCombobox } from "../storage/StoragePackageCombobox";
 import { ToolWindowShell } from "../window/ToolWindowShell";

@@ -125,6 +125,14 @@ export function formatBackendError(err: unknown, t: I18nMessages): string {
         return t.errIosInvalidUdid(detail);
       case "IOS_TUNNEL_UNAVAILABLE":
         return t.errIosTunnelUnavailable(detail);
+      case "ENCRYPTED_OR_INVALID_SQLITE":
+        return t.errEncryptedOrInvalidSqlite;
+      case "ENTRY_EVICTED":
+        return t.errEntryEvicted;
+      case "NOT_CHUNKED":
+        return t.errNotChunked;
+      case "JADX_NOT_FOUND":
+        return t.apkJadxMissingTitle;
       default:
         return raw;
     }

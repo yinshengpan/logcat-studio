@@ -20,7 +20,7 @@ import {
   matchesShortcut,
   resolveKeymap,
 } from "../utils/keymap";
-import { IS_MAC } from "../utils/platform";
+import { IS_MAC } from "../utils/hostPlatform";
 import { STORAGE_KEYS } from "../utils/storageKeys";
 
 export const WORKSPACE_STORAGE_KEY = STORAGE_KEYS.WORKSPACE;

@@ -5,7 +5,7 @@ import React from "react";
 import { Minus, Plus } from "lucide-react";
 import { AppSettings } from "../../../types";
 import { I18nMessages } from "../../../i18n";
-import { IS_MAC, IS_WINDOWS } from "../../../utils/platform";
+import { getHostOsAdapter, IS_MAC } from "../../../utils/hostPlatform";
 
 export interface SettingsAppearanceSectionProps {
   t: I18nMessages;
@@ -205,8 +205,8 @@ export const SettingsAppearanceSection: React.FC<SettingsAppearanceSectionProps>
       </div>
     </div>
 
-    {/* 顶部菜单栏（macOS）/ 系统托盘（Windows）驻留模式（仅 macOS / Windows 启用；Linux 因 AppIndicator 限制不展示） */}
-    {(IS_MAC || IS_WINDOWS) && (
+    {/* 顶部菜单栏（macOS）/ 系统托盘（Windows）驻留模式（由 HostOsAdapter.supportsTray 驱动） */}
+    {getHostOsAdapter().supportsTray && (
       <>
         <div className="settings-divider-title">
           {IS_MAC ? t.settingsSecMenuBar : t.settingsSecTray}
@@ -239,7 +239,7 @@ export const SettingsAppearanceSection: React.FC<SettingsAppearanceSectionProps>
                 <span>{IS_MAC ? t.showMenuBarIconLabel : t.showTrayIconLabel}</span>
               </label>
 
-              {IS_MAC && (
+              {getHostOsAdapter().supportsHideDock && (
                 <label
                   style={{
                     display: "inline-flex",
@@ -274,17 +274,24 @@ export const SettingsAppearanceSection: React.FC<SettingsAppearanceSectionProps>
                   gap: 6,
                   fontSize: 12,
                   cursor:
-                    draft.showTrayIcon && !(IS_MAC && draft.hideDockIcon)
+                    draft.showTrayIcon && !(getHostOsAdapter().supportsHideDock && draft.hideDockIcon)
                       ? "pointer"
                       : "not-allowed",
-                  opacity: draft.showTrayIcon && !(IS_MAC && draft.hideDockIcon) ? 1 : 0.55,
+                  opacity:
+                    draft.showTrayIcon && !(getHostOsAdapter().supportsHideDock && draft.hideDockIcon)
+                      ? 1
+                      : 0.55,
                 }}
               >
                 <input
                   type="checkbox"
-                  disabled={!draft.showTrayIcon || (IS_MAC && Boolean(draft.hideDockIcon))}
+                  disabled={
+                    !draft.showTrayIcon ||
+                    (getHostOsAdapter().supportsHideDock && Boolean(draft.hideDockIcon))
+                  }
                   checked={Boolean(
-                    draft.showTrayIcon && (draft.closeToTray || (IS_MAC && draft.hideDockIcon))
+                    draft.showTrayIcon &&
+                      (draft.closeToTray || (getHostOsAdapter().supportsHideDock && draft.hideDockIcon))
                   )}
                   onChange={(e) =>
                     setDraft((prev) => ({ ...prev, closeToTray: e.target.checked }))

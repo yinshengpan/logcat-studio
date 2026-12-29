@@ -173,17 +173,18 @@ pnpm check       # 全量自检：version:check + lint + test + build + fmt:chec
 │   ├── components/              # 视口、查询栏、递归分屏、底部抽屉、设备浏览器、独立工具窗口外壳与弹窗
 │   ├── utils/                   # 查询语法、快捷键、折叠规则、书签导出、脱敏诊断、配置备份等工具及单测
 │   ├── styles/                  # 主题令牌与按域拆分的样式层（tokens/layout/viewport/modals/storage...）
-│   └── i18n.ts / types.ts       # 完整中英文文案（含一致性校验）与共享类型模型
+│   └── i18n/ / types/           # 完整中英文文案（含一致性校验）与按领域拆分的共享类型模型
 ├── src-tauri/                   # Tauri v2 + Rust 后端引擎
 │   ├── src/
-│   │   ├── session/             # 会话状态、流式读取、driver.rs、pane/ 增量引擎、device_explorer/、存储与媒体命令
+│   │   ├── session/             # 会话状态、流式读取、driver.rs、pane/ 增量引擎、device_explorer/、adb_tools/、storage_inspector/ 与媒体命令
 │   │   ├── host/                # 宿主机 OS 抽象层（macOS / Windows / Linux）
 │   │   ├── ios/                 # 纯 Rust iOS 发现、os_trace/syslog 流、AFC 沙盒浏览与 CoreDevice/RSD 隧道
 │   │   ├── apk_analyzer/        # 纯 Rust APK/AAB 包体分析器（AXML、ARSC、ELF 16 KB、Diff）
 │   │   ├── proxy/               # 纯 Rust HTTP/HTTPS MITM 代理、WS/SSE 嗅探、CA、规则与 HAR 1.2
 │   │   ├── storage/             # SQLite 只读快照、SharedPreferences XML 与 DataStore 编解码
-│   │   ├── adb.rs / parser.rs / query.rs / xlog.rs / xlog_vault.rs / retrace.rs / logcat_io.rs / apk_label.rs / dex_index.rs
-│   │   ├── project.rs / update.rs / models.rs / splash.rs / tray.rs / lib.rs
+│   │   ├── models/ / dex_index/ / xlog/  # 按领域拆分的 IPC 模型、DEX 符号索引与 Mars Xlog 解密
+│   │   ├── adb.rs / parser.rs / query.rs / xlog_vault.rs / retrace.rs / logcat_io.rs / apk_label.rs
+│   │   ├── portable.rs / tool_windows.rs / project.rs / update.rs / splash.rs / tray.rs / lib.rs
 │   ├── resources/               # 内嵌 clip-bridge.dex 与各平台官方精简 platform-tools
 │   └── tauri.*.conf.json        # 公共与分平台打包资源覆盖配置
 ├── scripts/                     # 版本同步、三端打包脚本与官网 Release 清单生成脚本

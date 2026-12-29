@@ -4,7 +4,7 @@
  * 集中管理草稿隔离编辑、未保存状态提示、应用不关闭（Apply）与快捷键保存逻辑。
  */
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { IS_MAC } from "../../utils/platform";
+import { IS_MAC } from "../../utils/hostPlatform";
 import { getHostOsAdapter } from "../../utils/hostPlatform";
 import {
   Filter,

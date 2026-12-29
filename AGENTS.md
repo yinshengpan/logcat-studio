@@ -28,10 +28,10 @@
 
 | 变更类型 | 必须同步的位置 |
 | :--- | :--- |
-| 新增/修改 Tauri 命令或事件 | `src-tauri/src/session/*.rs`（或对应模块）→ `src-tauri/src/lib.rs`（`generate_handler!`）→ `src-tauri/src/models.rs`（`#[serde(rename_all = "camelCase")]`）→ `src/api/tauri.ts` → `src/types.ts` |
-| 新增/修改 `AppSettings` 字段 | `src/types.ts`（`AppSettings` & `DEFAULT_SETTINGS`）→ `src/utils/configBackup.ts`（加入白名单或显式 `sensitiveKey` 剥离 + 单测）→ `src/hooks/useWorkspacePersistence.ts`（需迁移时递增 `settingsVersion`）→ `src/components/modals/settings/*` |
-| 新增/修改可自定义快捷键 | `src/types.ts`（`ShortcutActionId`）→ `src/utils/keymap.ts` & `keymap.test.ts` → `src/components/modals/settings/SettingsKeymapSection.tsx` → `src/i18n.ts`（`en` & `zh`）→ 动态 Tooltip（`withShortcutTooltip(parseTooltipContent(...).label, ...)`）→ 若含新标点，同步更新 `GlobalTooltip.tsx` 的 `SHORTCUT_SUFFIX_RE` |
-| 新增/修改界面文案 | 同时更新 `src/i18n.ts` 的 `en` 与 `zh`（键名、类型、函数参数个数、非空约束由 `src/i18n.test.ts` 强制校验） |
+| 新增/修改 Tauri 命令或事件 | `src-tauri/src/session/*.rs`（或对应模块）→ `src-tauri/src/lib.rs`（`generate_handler!`）→ `src-tauri/src/models/`（`#[serde(rename_all = "camelCase")]`）→ `src/api/tauri.ts` → `src/types/` |
+| 新增/修改 `AppSettings` 字段 | `src/types/workspace.ts`（`AppSettings` & `DEFAULT_SETTINGS`）→ `src/utils/configBackup.ts`（加入白名单或显式 `sensitiveKey` 剥离 + 单测）→ `src/hooks/useWorkspacePersistence.ts`（需迁移时递增 `settingsVersion`）→ `src/components/modals/settings/*` |
+| 新增/修改可自定义快捷键 | `src/types/workspace.ts`（`ShortcutActionId`）→ `src/utils/keymap.ts` & `keymap.test.ts` → `src/components/modals/settings/SettingsKeymapSection.tsx` → `src/i18n/`（`en.ts` & `zh.ts`）→ 动态 Tooltip（`withShortcutTooltip(parseTooltipContent(...).label, ...)`）→ 若含新标点，同步更新 `GlobalTooltip.tsx` 的 `SHORTCUT_SUFFIX_RE` |
+| 新增/修改界面文案 | 同时更新 `src/i18n/en.ts` 与 `src/i18n/zh.ts`（键名、类型、函数参数个数、非空约束由 `src/i18n.test.ts` 强制校验） |
 
 ## 安全与 Git 守卫
 

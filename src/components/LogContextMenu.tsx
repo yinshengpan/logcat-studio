@@ -17,7 +17,7 @@ import {
   setTimeBoundsQuery,
 } from "../utils/querySyntax";
 import { DEFAULT_KEYMAP, formatShortcutForTooltip } from "../utils/keymap";
-import { IS_MAC } from "../utils/platform";
+import { IS_MAC } from "../utils/hostPlatform";
 import { copyText } from "../utils/clipboard";
 import { getDevicePlatformDescriptor, type DevicePlatformDescriptor } from "../utils/devicePlatform";
 import { getModalStackSize } from "../hooks/useFocusTrap";

@@ -93,7 +93,11 @@ describe("architecture invariants", () => {
   it("keeps PlatformDriver::Ios and raw ios:// branches out of session orchestration", () => {
     const files = walkFiles(path.join(REPO_ROOT, "src-tauri/src/session"), [".rs"]).filter((f) => {
       const rel = path.relative(REPO_ROOT, f).replace(/\\/g, "/");
-      return rel !== "src-tauri/src/session/driver.rs" && !rel.endsWith("_tests.rs");
+      return (
+        rel !== "src-tauri/src/session/driver.rs" &&
+        !rel.endsWith("_tests.rs") &&
+        !rel.endsWith("/tests.rs")
+      );
     });
 
     const violations: string[] = [];
@@ -112,5 +116,17 @@ describe("architecture invariants", () => {
       });
     }
     expect(violations).toEqual([]);
+  });
+
+  it("keeps dark and light theme CSS tokens strictly symmetric", () => {
+    const tokensCss = fs.readFileSync(path.join(REPO_ROOT, "src/styles/tokens.css"), "utf8");
+    const darkMatch = tokensCss.match(/\[data-theme=["']dark["']\]\s*\{([^}]*)\}/);
+    const lightMatch = tokensCss.match(/\[data-theme=["']light["']\]\s*\{([^}]*)\}/);
+    expect(darkMatch, "missing dark theme block in tokens.css").not.toBeNull();
+    expect(lightMatch, "missing light theme block in tokens.css").not.toBeNull();
+
+    const extractVars = (block: string) =>
+      Array.from(new Set(block.match(/--[a-zA-Z0-9_-]+(?=\s*:)/g) ?? [])).sort();
+    expect(extractVars(lightMatch![1])).toEqual(extractVars(darkMatch![1]));
   });
 });

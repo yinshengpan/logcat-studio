@@ -33,7 +33,7 @@ import type { ShortcutActionId } from "../../types";
 import type { I18nMessages } from "../../i18n";
 import { copyText } from "../../utils/clipboard";
 import { DEFAULT_KEYMAP, formatShortcutCaps } from "../../utils/keymap";
-import { IS_LINUX, IS_MAC, IS_WINDOWS } from "../../utils/platform";
+import { IS_LINUX, IS_MAC, IS_WINDOWS } from "../../utils/hostPlatform";
 import { GITHUB_REPO_URL, OFFICIAL_WEBSITE_URL } from "../../utils/updateCheck";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import { GitHubIcon } from "../Icons";

@@ -5,7 +5,7 @@
  */
 import React from "react";
 import { Copy, X } from "lucide-react";
-import { IS_MAC } from "../../utils/platform";
+import { IS_MAC } from "../../utils/hostPlatform";
 import { GlobalTooltip } from "../GlobalTooltip";
 
 export interface ToolWindowDropOverlay {

@@ -73,7 +73,7 @@ import type {
 import { copyText } from "../../utils/clipboard";
 import { formatBackendError } from "../../utils/errorMessages";
 import { formatBytes } from "../../utils/formatters";
-import { IS_MAC } from "../../utils/platform";
+import { IS_MAC } from "../../utils/hostPlatform";
 import { ToolWindowShell } from "../window/ToolWindowShell";
 import { ProxyBreakpointModal } from "./ProxyBreakpointModal";
 import { ProxyCaModal, type ProxyCaModalTab } from "./ProxyCaModal";

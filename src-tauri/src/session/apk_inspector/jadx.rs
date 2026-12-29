@@ -678,7 +678,7 @@ pub async fn apk_open_in_jadx_gui(
     let custom = apk_state.custom_jadx_path.read().await.clone();
     let (_, _, gui_opt) = resolve_jadx_with_gui_async(custom)
         .await
-        .ok_or_else(|| "JADX_NOT_FOUND".to_string())?;
+        .ok_or_else(|| "ERR_CODE:JADX_NOT_FOUND".to_string())?;
     let gui_bin = gui_opt.ok_or_else(|| "jadx-gui executable not found".to_string())?;
     let java_home = resolve_java_home_cached(&apk_state).await;
     let apk_str = session.apk_path.to_string_lossy().to_string();

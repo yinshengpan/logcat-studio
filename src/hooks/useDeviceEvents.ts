@@ -4,7 +4,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   detectScrcpy,
+  getHostCapabilities,
   getIosBackendStatus,
+  type HostCapabilities,
   type IosBackendStatus,
   listConnectedDevices,
   onDevicesChanged,
@@ -56,6 +58,7 @@ export function useDeviceEvents({
   const [adbSourceResolved, setAdbSourceResolved] = useState<AdbSource | null>(null);
   const [scrcpyStatus, setScrcpyStatus] = useState<ScrcpyStatus | null>(null);
   const [iosBackendStatus, setIosBackendStatus] = useState<IosBackendStatus | null>(null);
+  const [hostCapabilities, setHostCapabilities] = useState<HostCapabilities | null>(null);
   // 三态设计：null 表示冷启动尚未完成平台权限探测，避免无管理员权限 Windows 首帧误发 setIosDdiDir 或闪现 iOS UI
   const [iosSupported, setIosSupported] = useState<boolean | null>(null);
   const [activeScrcpySerials, setActiveScrcpySerials] = useState<string[]>([]);
@@ -84,6 +87,26 @@ export function useDeviceEvents({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+    };
+  }, []);
+
+  // 冷启动拉取一次后端宿主机能力快照，在 usbmuxd 探测完成前即可先行确定 iOS 平台受限状态
+  useEffect(() => {
+    let cancelled = false;
+    void getHostCapabilities()
+      .then((caps) => {
+        if (cancelled || !mountedRef.current) return;
+        setHostCapabilities(caps);
+        if (iosSupportedRef.current === null) {
+          iosSupportedRef.current = caps.iosPlatformAllowed;
+          setIosSupported(caps.iosPlatformAllowed);
+        }
+      })
+      .catch(() => {
+        // 降级交由 getIosBackendStatus 探测兜底
+      });
+    return () => {
+      cancelled = true;
     };
   }, []);
 
@@ -555,6 +578,7 @@ export function useDeviceEvents({
     adbPathResolved,
     adbSourceResolved,
     scrcpyStatus,
+    hostCapabilities,
     iosBackendStatus,
     iosSupported,
     activeScrcpySerials,

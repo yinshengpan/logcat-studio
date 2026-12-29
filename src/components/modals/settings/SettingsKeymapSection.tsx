@@ -17,7 +17,7 @@ import {
   SHORTCUT_GROUPS,
   type ShortcutGroupId,
 } from "../../../utils/keymap";
-import { IS_MAC } from "../../../utils/platform";
+import { IS_MAC } from "../../../utils/hostPlatform";
 import { isTopMostModal } from "../../../hooks/useFocusTrap";
 
 export interface SettingsKeymapSectionProps {

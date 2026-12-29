@@ -381,7 +381,7 @@ pub async fn apk_decompile_class(
     let custom = apk_state.custom_jadx_path.read().await.clone();
     let (jadx_bin, _, _) = resolve_jadx_with_gui_async(custom)
         .await
-        .ok_or_else(|| "JADX_NOT_FOUND".to_string())?;
+        .ok_or_else(|| "ERR_CODE:JADX_NOT_FOUND".to_string())?;
     let java_home = resolve_java_home_cached(&apk_state).await;
 
     // 异步探测完成后在 workspace_op_lock 下复查会话存活并原子写入取消通道，消除与关窗/关闭会话的 TOCTOU 竞态
