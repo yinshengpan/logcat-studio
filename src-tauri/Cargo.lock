@@ -2255,6 +2255,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "flate2",
  "futures",
  "indexmap 2.15.0",
  "jktcp",

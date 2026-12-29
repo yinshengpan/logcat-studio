@@ -263,7 +263,7 @@ export function copyTextToClipboard(text: string): Promise<void> {
   return invoke<void>("copy_text_to_clipboard", { text });
 }
 
-/** 启动设备端录屏任务（Android 走 `screenrecord`，macOS USB iOS 走 `CoreMediaIO`） */
+/** 启动设备端录屏任务（Android 走 `screenrecord`，macOS USB iOS 走 `CoreMediaIO`，Windows/Linux USB iOS 走 `CoreDevice displayservice`） */
 export function startScreenRecord(params: {
   serial: string;
   size?: string | null;
@@ -354,9 +354,52 @@ export function listDeviceScreenMirrors(): Promise<string[]> {
   return invoke<string[]>("list_device_screen_mirrors");
 }
 
+/** CoreDevice 只读投屏预览单帧 HEVC 载荷事件 */
+export interface IosMirrorFrameEvent {
+  serial: string;
+  frameSeq: number;
+  paramGen: number;
+  codec: string;
+  descriptionB64?: string;
+  width: number;
+  height: number;
+  isKeyframe: boolean;
+  timestampUs: number;
+  dataB64: string;
+}
+
+/** CoreDevice 只读投屏预览状态事件 */
+export interface IosMirrorStatusEvent {
+  serial: string;
+  state: "streaming" | "disconnected" | "error";
+  message?: string;
+}
+
+/** 通知后端指定设备的 WebCodecs 投屏预览窗口已挂载就绪，触发关键帧回放或单独请求关键帧 */
+export function iosMirrorWindowReady(
+  serial: string,
+  requestKeyframeOnly?: boolean
+): Promise<void> {
+  return invoke<void>("ios_mirror_window_ready", { serial, requestKeyframeOnly });
+}
+
 /** 监听原生只读投屏预览窗口会话列表变更事件 */
 export function onIosMirrorSessionsChanged(
   handler: (serials: string[]) => void
 ): Promise<UnlistenFn> {
   return listen<string[]>("ios-mirror-sessions", (ev) => handler(ev.payload));
+}
+
+/** 监听 CoreDevice 只读投屏预览单帧 HEVC 事件 */
+export function onIosMirrorFrame(
+  handler: (ev: IosMirrorFrameEvent) => void
+): Promise<UnlistenFn> {
+  return listen<IosMirrorFrameEvent>("ios-mirror-frame", (ev) => handler(ev.payload));
+}
+
+/** 监听 CoreDevice 只读投屏预览状态变更事件 */
+export function onIosMirrorStatus(
+  handler: (ev: IosMirrorStatusEvent) => void
+): Promise<UnlistenFn> {
+  return listen<IosMirrorStatusEvent>("ios-mirror-status", (ev) => handler(ev.payload));
 }

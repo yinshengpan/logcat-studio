@@ -22,6 +22,7 @@ pub(crate) const RSD_PASTEBOARD: &str = "com.apple.coredevice.pasteboardservice"
 pub(crate) const RSD_APP_SERVICE: &str = "com.apple.coredevice.appservice";
 pub(crate) const RSD_OPEN_STDIO_SOCKET: &str = "com.apple.coredevice.openstdiosocket";
 pub(crate) const RSD_CRYPTEXD: &str = "com.apple.security.cryptexd.remote";
+pub(crate) const RSD_DISPLAY_SERVICE: &str = "com.apple.coredevice.displayservice";
 
 /// 已建立的纯用户态 CoreDevice / RSD 会话封装。
 pub(crate) struct IosRsdSession {

@@ -316,6 +316,28 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
     core_res
 }
 
+/// 抢占式获取控制类 CoreDevice / RSD 隧道互斥锁：
+/// 若 `display_stream` 屏幕流正在占用该设备隧道，立即快速失败而非无限阻塞 UI。
+async fn acquire_control_tunnel_guard(
+    cache: &IosDeviceCache,
+    udid: &str,
+) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+    if crate::ios::display_stream::is_display_hub_active(udid).await {
+        return Err("ERR_CODE:IOS_DISPLAY_STREAM_BUSY".to_string());
+    }
+    let tunnel_lock = cache.tunnel_lock(udid);
+    match tokio::time::timeout(Duration::from_secs(6), tunnel_lock.lock_owned()).await {
+        Ok(guard) => Ok(guard),
+        Err(_) => {
+            if crate::ios::display_stream::is_display_hub_active(udid).await {
+                Err("ERR_CODE:IOS_DISPLAY_STREAM_BUSY".to_string())
+            } else {
+                Err(format_tunnel_unavailable("CoreDevice tunnel is busy"))
+            }
+        }
+    }
+}
+
 /// 经 USB `CoreDeviceProxy` / DVT 或旧版 Lockdown `screenshotr` 执行一次截屏。
 async fn take_ios_screenshot_via_core_device(
     cache: &IosDeviceCache,
@@ -323,8 +345,7 @@ async fn take_ios_screenshot_via_core_device(
     provider: &idevice::provider::UsbmuxdProvider,
 ) -> Result<String, String> {
     // 经 per-device tunnel_lock 协调并等待既有 stdio 隧道退出，防止双 CoreDeviceProxy 并发冲突
-    let tunnel_lock = cache.tunnel_lock(udid);
-    let _tunnel_guard = tunnel_lock.lock().await;
+    let _tunnel_guard = acquire_control_tunnel_guard(cache, udid).await?;
     cache
         .stop_stdio_for_device_and_wait(
             udid,
@@ -456,8 +477,7 @@ pub async fn pull_ios_clipboard(cache: &IosDeviceCache, udid: &str) -> Result<St
         return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
     }
     let provider = build_provider(&dev);
-    let tunnel_lock = cache.tunnel_lock(udid);
-    let _tunnel_guard = tunnel_lock.lock().await;
+    let _tunnel_guard = acquire_control_tunnel_guard(cache, udid).await?;
     cache
         .stop_stdio_for_device_and_wait(
             udid,
@@ -553,8 +573,7 @@ pub async fn push_ios_clipboard(
         return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
     }
     let provider = build_provider(&dev);
-    let tunnel_lock = cache.tunnel_lock(udid);
-    let _tunnel_guard = tunnel_lock.lock().await;
+    let _tunnel_guard = acquire_control_tunnel_guard(cache, udid).await?;
     cache
         .stop_stdio_for_device_and_wait(
             udid,
@@ -609,8 +628,7 @@ pub async fn ios_process_debug_action(
     }
 
     // 经 per-device tunnel_lock 协调并先等待既有 stdio 隧道完成关闭，防止双 CoreDeviceProxy 并发冲突
-    let tunnel_lock = cache.tunnel_lock(udid);
-    let _tunnel_guard = tunnel_lock.lock().await;
+    let _tunnel_guard = acquire_control_tunnel_guard(&cache, udid).await?;
     let stop_reason = if action == "restart" {
         StdioStopReason::Silent
     } else {

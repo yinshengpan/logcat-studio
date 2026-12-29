@@ -160,6 +160,7 @@ fn ios_rec_temp_dir() -> Result<PathBuf, String> {
 }
 
 /// 打开或前置聚焦指定 iOS 真机的原生只读投屏预览窗口。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) async fn open_ios_screen_mirror(
     app: &tauri::AppHandle,
     udid: &str,
@@ -211,6 +212,7 @@ pub(crate) async fn open_ios_screen_mirror(
 }
 
 /// 关闭指定 iOS 真机的原生只读投屏预览窗口。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) async fn close_ios_screen_mirror(udid: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -232,6 +234,7 @@ pub(crate) async fn close_ios_screen_mirror(udid: &str) -> Result<(), String> {
 }
 
 /// 返回当前处于打开状态的 iOS 原生预览窗口设备序列号列表（带 `ios://` 前缀）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn list_active_ios_mirrors() -> Vec<String> {
     #[cfg(target_os = "macos")]
     {
@@ -310,6 +313,7 @@ pub(crate) async fn capture_ios_screenshot_png(
 }
 
 /// 开始录制指定 iOS 真机屏幕到临时 `.mp4` 文件。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) async fn start_ios_screen_record(
     udid: &str,
     size: Option<&str>,
@@ -395,6 +399,7 @@ pub(crate) async fn start_ios_screen_record(
 }
 
 /// 停止指定 iOS 真机录屏并封尾写入 `moov`，随后校验 MP4 完整性。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) async fn finish_ios_screen_record(udid: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -483,6 +488,7 @@ pub(crate) async fn finish_ios_screen_record(udid: &str) -> Result<(), String> {
 }
 
 /// 保存（`save_path = Some`）或放弃并清理（`save_path = None`）指定 iOS 真机的临时 `.mp4` 录像。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) async fn stop_ios_screen_record(
     udid: &str,
     save_path: Option<&str>,

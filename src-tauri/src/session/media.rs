@@ -849,6 +849,7 @@ async fn spawn_and_check_screenrecord(
 /// 启动指定设备的屏幕录制（经多态设备驱动分发：Android 走 `screenrecord`，macOS USB iOS 走 `CoreMediaIO` + `AVAssetWriter`）。
 #[tauri::command]
 pub async fn start_screen_record(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
     serial: String,
     size: Option<String>,
@@ -856,10 +857,20 @@ pub async fn start_screen_record(
     show_touches: Option<bool>,
     record_audio: Option<bool>,
 ) -> Result<(), String> {
-    use super::driver::DevicePlatformDriver;
+    use super::driver::{DevicePlatformDriver, ScreenRecordOptions};
     let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
-    drv.start_screen_record(&state, &id, size, bit_rate, show_touches, record_audio)
-        .await
+    drv.start_screen_record(
+        &app,
+        &state,
+        &id,
+        ScreenRecordOptions {
+            size,
+            bit_rate,
+            show_touches,
+            record_audio,
+        },
+    )
+    .await
 }
 
 /// 在指定 Android 设备上启动后台 `screenrecord` 录屏进程，支持可选分辨率、码率与显示触摸点。
@@ -1187,18 +1198,48 @@ pub async fn open_device_screen_mirror(
 /// 关闭指定设备的原生只读投屏预览窗口。
 #[tauri::command]
 pub async fn close_device_screen_mirror(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
     serial: String,
 ) -> Result<(), String> {
     use super::driver::DevicePlatformDriver;
     let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
-    drv.close_screen_mirror(&state, &id).await
+    drv.close_screen_mirror(&app, &state, &id).await
+}
+
+/// 通知后端指定设备的 WebCodecs 只读投屏预览窗口已完成挂载并准备接收关键帧。
+#[tauri::command]
+pub async fn ios_mirror_window_ready(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    serial: String,
+    request_keyframe_only: Option<bool>,
+) -> Result<(), String> {
+    let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
+    match drv {
+        super::driver::PlatformDriver::Ios(_) => {
+            crate::ios::display_stream::notify_mirror_window_ready(
+                &app,
+                &id,
+                request_keyframe_only.unwrap_or(false),
+            )
+            .await
+        }
+        super::driver::PlatformDriver::Android(_) => Ok(()),
+    }
 }
 
 /// 返回当前处于打开状态的原生只读投屏预览设备序列号列表。
 #[tauri::command]
 pub fn list_device_screen_mirrors() -> Vec<String> {
-    crate::ios::macos_capture::list_active_ios_mirrors()
+    #[cfg(target_os = "macos")]
+    {
+        crate::ios::macos_capture::list_active_ios_mirrors()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        crate::ios::display_stream::list_active_display_mirrors()
+    }
 }
 
 /// 停止指定 Android 设备的录屏进程；当传入 `save_path` 时拉取 MP4 到本地，传 `None` 时仅停止并清理临时文件。

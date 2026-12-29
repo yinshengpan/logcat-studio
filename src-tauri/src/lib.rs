@@ -47,22 +47,22 @@ use session::{
     detect_project_packages, detect_scrcpy, dispose_panes, export_pane_logs, find_in_pane,
     find_index_by_timestamp, finish_screen_record, get_autocomplete_suggestions,
     get_foreground_package, get_host_capabilities, get_installed_packages, get_ios_backend_status,
-    get_latest_entry_id, get_pane_crashes, get_pane_slice, import_logcat_file, launch_scrcpy,
-    list_connected_devices, list_device_screen_mirrors, list_mdns_devices, load_mapping_file,
-    open_device_screen_mirror, open_in_external_editor, pair_ios_device, process_debug_action,
-    proxy_check_app_trust, proxy_check_device_ca, proxy_clear_flows, proxy_export_ca,
-    proxy_export_flow_body, proxy_export_har, proxy_get_flow_detail, proxy_get_status,
-    proxy_install_device_ca, proxy_jump_to_logcat, proxy_list_breakpoints, proxy_list_flows,
-    proxy_replay_request, proxy_reset_ca, proxy_resolve_breakpoint, proxy_start, proxy_stop,
-    proxy_update_debug_config, proxy_update_policy, read_text_file, remove_offline_device,
-    resolve_chunked_json, resolve_entry_indices, restart_device_stream, retrace_text,
-    reveal_in_file_manager, save_base64_png, set_adb_path, set_ios_ddi_dir, set_ios_enabled,
-    set_jadx_path, set_max_buffer_mb, set_package_aliases, start_device_stream,
-    start_device_watcher, start_screen_record, stop_screen_record, storage_exec_sqlite_sql,
-    storage_export_file, storage_list_app_files, storage_open_sqlite, storage_query_sqlite_table,
-    storage_read_kv_file, storage_write_kv_file, switch_usb_to_wifi, sync_pane_query,
-    take_device_screenshot, wifi_adb_connect, wifi_adb_pair, write_export_text_file,
-    write_text_file,
+    get_latest_entry_id, get_pane_crashes, get_pane_slice, import_logcat_file,
+    ios_mirror_window_ready, launch_scrcpy, list_connected_devices, list_device_screen_mirrors,
+    list_mdns_devices, load_mapping_file, open_device_screen_mirror, open_in_external_editor,
+    pair_ios_device, process_debug_action, proxy_check_app_trust, proxy_check_device_ca,
+    proxy_clear_flows, proxy_export_ca, proxy_export_flow_body, proxy_export_har,
+    proxy_get_flow_detail, proxy_get_status, proxy_install_device_ca, proxy_jump_to_logcat,
+    proxy_list_breakpoints, proxy_list_flows, proxy_replay_request, proxy_reset_ca,
+    proxy_resolve_breakpoint, proxy_start, proxy_stop, proxy_update_debug_config,
+    proxy_update_policy, read_text_file, remove_offline_device, resolve_chunked_json,
+    resolve_entry_indices, restart_device_stream, retrace_text, reveal_in_file_manager,
+    save_base64_png, set_adb_path, set_ios_ddi_dir, set_ios_enabled, set_jadx_path,
+    set_max_buffer_mb, set_package_aliases, start_device_stream, start_device_watcher,
+    start_screen_record, stop_screen_record, storage_exec_sqlite_sql, storage_export_file,
+    storage_list_app_files, storage_open_sqlite, storage_query_sqlite_table, storage_read_kv_file,
+    storage_write_kv_file, switch_usb_to_wifi, sync_pane_query, take_device_screenshot,
+    wifi_adb_connect, wifi_adb_pair, write_export_text_file, write_text_file,
 };
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
@@ -410,6 +410,7 @@ pub fn run() {
             launch_scrcpy,
             open_device_screen_mirror,
             close_device_screen_mirror,
+            ios_mirror_window_ready,
             list_device_screen_mirrors,
             list_connected_devices,
             get_host_capabilities,
@@ -606,6 +607,7 @@ pub fn run() {
                 cleanup_bugreport_temp_dir_on_exit();
                 cleanup_apk_inspector_temp_dir_on_exit();
                 ios::macos_capture::cleanup_ios_captures_on_exit();
+                ios::display_stream::cleanup_display_sessions_on_exit();
             }
         });
 }

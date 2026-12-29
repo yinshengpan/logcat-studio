@@ -1,0 +1,1457 @@
+//! CoreDevice `com.apple.coredevice.displayservice` 屏幕流共享枢纽。
+//!
+//! 为 Windows / Linux 提供免管理员、零 WinTun、零外部依赖的 iOS 原生 **MP4 录屏（HEVC）**
+//! 与 **实时只读投屏预览（WebCodecs）**，同一台设备并发开启预览与录屏时复用同一条 RSD/UDP 隧道。
+
+use crate::ios::cache::StdioStopReason;
+use crate::ios::hevc_mp4::{HevcAuAssembler, HevcMp4Writer};
+use crate::ios::rsd::{RSD_DISPLAY_SERVICE, connect_rsd_stream, open_rsd_for_service};
+use crate::ios::{IOS_SERIAL_PREFIX, IosDeviceCache, build_provider, find_usbmuxd_device};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use idevice::services::core_device::display_stream::{
+    CallInfoBlob, DisplayServiceClient, RtpPacket, build_screen_audio_offer,
+    build_screen_video_offer, build_start_audio_parameters, build_start_video_parameters, rtcp,
+};
+use idevice::usbmuxd::Connection;
+use idevice::{ReadWrite, RsdService};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
+
+/// Device Hub 在 `startmediastream` 协商中上报的控制器特性掩码。
+const CLIENT_SUPPORTED_FEATURES: u64 = 140;
+/// 音频流占位端口（设备侧发送端）。
+const AUDIO_SENDER_PORT: u16 = 50_000;
+/// 视频流占位端口（设备侧发送端）。
+const VIDEO_SENDER_PORT: u16 = 50_001;
+/// 预览帧推流有界通道容量（背压丢弃非关键帧防内存膨胀）。
+const MIRROR_FRAME_QUEUE_CAP: usize = 4;
+/// 录屏等待首帧关键帧超时。
+const RECORD_FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(4);
+/// 单次 `start_media_stream` 协商超时。
+const START_STREAM_TIMEOUT: Duration = Duration::from_secs(10);
+/// 预览窗口默认竖屏/横屏内容宽度、顶部状态栏高度、初始尺寸与最小尺寸（与 `scrcpy` 及 macOS 保持一致）。
+const MIRROR_PORTRAIT_WIDTH: f64 = 360.0;
+const MIRROR_LANDSCAPE_WIDTH: f64 = 680.0;
+const MIRROR_TOPBAR_HEIGHT: f64 = 32.0;
+const MIRROR_WIN_INIT_SIZE: (f64, f64) = (MIRROR_PORTRAIT_WIDTH, 780.0 + MIRROR_TOPBAR_HEIGHT);
+const MIRROR_WIN_MIN_SIZE: (f64, f64) = (240.0, 240.0);
+
+/// 推送给只读预览窗口的单帧 HEVC 载荷事件。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IosMirrorFrameEvent {
+    pub serial: String,
+    pub frame_seq: u64,
+    pub param_gen: u64,
+    pub codec: String,
+    /// `HEVCDecoderConfigurationRecord` (`hvcC`) Base64（参数集变化或关键帧时附带）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description_b64: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub is_keyframe: bool,
+    pub timestamp_us: u64,
+    /// HVCC 4 字节大端长度前缀编码的单帧数据 Base64。
+    pub data_b64: String,
+}
+
+/// 推送给只读预览窗口的连接/断线状态事件。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IosMirrorStatusEvent {
+    pub serial: String,
+    /// `"streaming"` | `"disconnected"` | `"error"`
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+struct CachedKeyframe {
+    event: IosMirrorFrameEvent,
+}
+
+struct RecorderSink {
+    writer: HevcMp4Writer,
+    first_frame_tx: Option<oneshot::Sender<Result<(), String>>>,
+    temp_path: PathBuf,
+    /// 记录中途写盘错误（如磁盘满），封尾时强制判定失败防止保存残缺 MP4。
+    write_error: Option<String>,
+}
+
+struct HubSharedState {
+    mirror_active: bool,
+    recorder: Option<RecorderSink>,
+    last_keyframe: Option<CachedKeyframe>,
+    last_error: Option<String>,
+    stream_started_at: Instant,
+    closed: bool,
+}
+
+struct DeviceDisplayHub {
+    serial: String,
+    state: Mutex<HubSharedState>,
+    stop_tx: watch::Sender<bool>,
+    keyframe_notify: Arc<Notify>,
+    done_notify: Arc<Notify>,
+    /// 记录建链就绪结果（供并发启动的第二个消费方复用）。
+    ready_rx: watch::Receiver<Option<Result<(), String>>>,
+}
+
+struct DisplayRecordingEntry {
+    temp_path: PathBuf,
+    finalized: bool,
+}
+
+static DISPLAY_HUBS: LazyLock<tokio::sync::Mutex<HashMap<String, Arc<DeviceDisplayHub>>>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(HashMap::new()));
+static IOS_DISPLAY_RECORDINGS: LazyLock<Mutex<HashMap<String, DisplayRecordingEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static ACTIVE_DISPLAY_MIRRORS: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+static DISPLAY_REC_SEQ: AtomicU64 = AtomicU64::new(1);
+static DISPLAY_EXITING: AtomicBool = AtomicBool::new(false);
+
+fn sanitize_window_label_part(udid: &str) -> String {
+    udid.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+pub(crate) fn mirror_window_label(udid: &str) -> String {
+    format!("ios-mirror-{}", sanitize_window_label_part(udid))
+}
+
+fn display_rec_temp_dir_path() -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "logcat-studio-ios-display-rec-{}",
+        std::process::id()
+    ))
+}
+
+fn ensure_display_rec_temp_dir() -> Result<PathBuf, String> {
+    let dir = display_rec_temp_dir_path();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::symlink_metadata(&dir)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+        {
+            return Err("Unsafe iOS recording temp directory".to_string());
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create temp dir: {e}"))?;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        if let Ok(meta) = std::fs::symlink_metadata(&dir)
+            && (!meta.file_type().is_dir() || crate::host::is_symlink_or_junction(&dir, &meta))
+        {
+            return Err("Unsafe iOS recording temp directory".to_string());
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create temp dir: {e}"))?;
+    }
+    Ok(dir)
+}
+
+fn snapshot_active_mirrors() -> Vec<String> {
+    let mut out: Vec<String> = ACTIVE_DISPLAY_MIRRORS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .cloned()
+        .collect();
+    out.sort();
+    out
+}
+
+fn emit_mirror_sessions(app: &AppHandle) {
+    let _ = app.emit("ios-mirror-sessions", snapshot_active_mirrors());
+}
+
+fn emit_mirror_status(
+    app: &AppHandle,
+    udid: &str,
+    serial: &str,
+    state: &str,
+    message: Option<String>,
+) {
+    let label = mirror_window_label(udid);
+    let _ = app.emit_to(
+        &label,
+        "ios-mirror-status",
+        IosMirrorStatusEvent {
+            serial: serial.to_string(),
+            state: state.to_string(),
+            message,
+        },
+    );
+}
+
+/// 按真实视频宽高比自动调整预览窗口大小（竖屏宽 360、横屏宽 680，含顶部 32px 状态栏补偿）。
+fn resize_mirror_window_for_aspect(app: &AppHandle, label: &str, vid_w: u32, vid_h: u32) {
+    if vid_w == 0 || vid_h == 0 {
+        return;
+    }
+    let Some(win) = app.get_webview_window(label) else {
+        return;
+    };
+    let (work_w, work_h) = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten())
+        .map(|m| {
+            let scale = m.scale_factor();
+            let safe_scale = if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            };
+            let area = m.work_area();
+            (
+                f64::from(area.size.width) / safe_scale,
+                f64::from(area.size.height) / safe_scale,
+            )
+        })
+        .unwrap_or((1440.0, 900.0));
+
+    let max_w = work_w * 0.82;
+    let max_h = (work_h * 0.82 - MIRROR_TOPBAR_HEIGHT).max(200.0);
+    let ratio = vid_h as f64 / vid_w as f64;
+    let base_w = if vid_w > vid_h {
+        MIRROR_LANDSCAPE_WIDTH
+    } else {
+        MIRROR_PORTRAIT_WIDTH
+    };
+    let mut target_w = base_w.min(max_w);
+    let mut target_h = target_w * ratio;
+    if target_h > max_h {
+        target_h = max_h;
+        target_w = target_h / ratio;
+    }
+    let final_w = target_w.round().max(MIRROR_WIN_MIN_SIZE.0);
+    let final_h = (target_h + MIRROR_TOPBAR_HEIGHT)
+        .round()
+        .max(MIRROR_WIN_MIN_SIZE.1);
+    let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+        final_w, final_h,
+    )));
+}
+
+/// 返回指定设备当前是否存在活跃的 CoreDevice `displayservice` 共享枢纽。
+pub(crate) async fn is_display_hub_active(udid: &str) -> bool {
+    let hub_opt = { DISPLAY_HUBS.lock().await.get(udid).cloned() };
+    hub_opt.is_some_and(|h| !h.state.lock().unwrap_or_else(|e| e.into_inner()).closed)
+}
+
+/// 返回当前处于打开状态的 CoreDevice 投屏预览窗口设备序列号列表（带 `ios://` 前缀）。
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn list_active_display_mirrors() -> Vec<String> {
+    snapshot_active_mirrors()
+}
+
+/// 确保目标设备的共享 CoreDevice `displayservice` 会话已建立并就绪。
+async fn ensure_display_hub(
+    app: &AppHandle,
+    cache: &Arc<IosDeviceCache>,
+    udid: &str,
+) -> Result<Arc<DeviceDisplayHub>, String> {
+    cache.ensure_allowed()?;
+    let existing = { DISPLAY_HUBS.lock().await.get(udid).cloned() };
+    if let Some(hub) = existing {
+        let mut rx = hub.ready_rx.clone();
+        let wait_res = loop {
+            if let Some(status) = rx.borrow().clone() {
+                break status;
+            }
+            if rx.changed().await.is_err() {
+                break Err("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|display stream closed".to_string());
+            }
+        };
+        if wait_res.is_ok() {
+            let alive = !hub.state.lock().unwrap_or_else(|e| e.into_inner()).closed;
+            if alive {
+                return Ok(hub);
+            }
+        }
+        // 旧会话已失效，清理后重建
+        let mut hubs = DISPLAY_HUBS.lock().await;
+        if hubs.get(udid).is_some_and(|h| Arc::ptr_eq(h, &hub)) {
+            hubs.remove(udid);
+        }
+    }
+
+    let dev = find_usbmuxd_device(cache, udid).await?;
+    if matches!(dev.connection_type, Connection::Network(_)) {
+        return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
+    }
+
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let (ready_tx, ready_rx) = watch::channel::<Option<Result<(), String>>>(None);
+    let serial = format!("{IOS_SERIAL_PREFIX}{udid}");
+    let hub = Arc::new(DeviceDisplayHub {
+        serial: serial.clone(),
+        state: Mutex::new(HubSharedState {
+            mirror_active: false,
+            recorder: None,
+            last_keyframe: None,
+            last_error: None,
+            stream_started_at: Instant::now(),
+            closed: false,
+        }),
+        stop_tx,
+        keyframe_notify: Arc::new(Notify::new()),
+        done_notify: Arc::new(Notify::new()),
+        ready_rx,
+    });
+
+    // 入表前短暂持锁防止同设备并发建双会话
+    {
+        let mut hubs = DISPLAY_HUBS.lock().await;
+        if let Some(race_hub) = hubs.get(udid).cloned() {
+            drop(hubs);
+            let mut rx = race_hub.ready_rx.clone();
+            loop {
+                if let Some(status) = rx.borrow().clone() {
+                    status?;
+                    return Ok(race_hub);
+                }
+                if rx.changed().await.is_err() {
+                    return Err("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|display stream closed".to_string());
+                }
+            }
+        }
+        hubs.insert(udid.to_string(), Arc::clone(&hub));
+    }
+
+    let hub_task = Arc::clone(&hub);
+    let cache_task = Arc::clone(cache);
+    let app_task = app.clone();
+    let udid_task = udid.to_string();
+    tauri::async_runtime::spawn(async move {
+        run_display_hub_task(app_task, cache_task, udid_task, hub_task, stop_rx, ready_tx).await;
+    });
+
+    let mut rx = hub.ready_rx.clone();
+    let init_res = loop {
+        if let Some(status) = rx.borrow().clone() {
+            break status;
+        }
+        if rx.changed().await.is_err() {
+            break Err("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|display stream closed".to_string());
+        }
+    };
+    if let Err(err) = init_res {
+        let mut hubs = DISPLAY_HUBS.lock().await;
+        if hubs.get(udid).is_some_and(|h| Arc::ptr_eq(h, &hub)) {
+            hubs.remove(udid);
+        }
+        return Err(err);
+    }
+    Ok(hub)
+}
+
+/// 若该设备既无活跃预览也无活跃录屏，通知共享枢纽优雅停止并等待回收。
+async fn stop_hub_if_idle(udid: &str) {
+    let hub_opt = {
+        let mut hubs = DISPLAY_HUBS.lock().await;
+        let should_stop = hubs.get(udid).is_some_and(|h| {
+            let st = h.state.lock().unwrap_or_else(|e| e.into_inner());
+            !st.mirror_active && st.recorder.is_none()
+        });
+        if should_stop { hubs.remove(udid) } else { None }
+    };
+    if let Some(hub) = hub_opt {
+        let notified = hub.done_notify.notified();
+        let _ = hub.stop_tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(2), notified).await;
+    }
+}
+
+/// CoreDevice `displayservice` 后台收发循环：建立 RSD 隧道、协商 AVConference 会话、解包 HEVC 并分发。
+async fn run_display_hub_task(
+    app: AppHandle,
+    cache: Arc<IosDeviceCache>,
+    udid: String,
+    hub: Arc<DeviceDisplayHub>,
+    mut stop_rx: watch::Receiver<bool>,
+    ready_tx: watch::Sender<Option<Result<(), String>>>,
+) {
+    // 通过 per-device tunnel_lock 协调并等待 stdio 泵关闭，避免双 CoreDeviceProxy 互顶
+    let tunnel_lock = cache.tunnel_lock(&udid);
+    let _tunnel_guard = tunnel_lock.lock().await;
+    cache
+        .stop_stdio_for_device_and_wait(
+            &udid,
+            Duration::from_millis(1500),
+            StdioStopReason::PreemptedByTunnel,
+        )
+        .await;
+
+    let dev = match find_usbmuxd_device(&cache, &udid).await {
+        Ok(d) => d,
+        Err(e) => {
+            finish_hub_with_error(&app, &hub, &udid, Some(&ready_tx), e).await;
+            return;
+        }
+    };
+    if matches!(dev.connection_type, Connection::Network(_)) {
+        finish_hub_with_error(
+            &app,
+            &hub,
+            &udid,
+            Some(&ready_tx),
+            "ERR_CODE:IOS_REQUIRES_USB".to_string(),
+        )
+        .await;
+        return;
+    }
+    let provider = build_provider(&dev);
+
+    let mut session = match open_rsd_for_service(
+        &cache,
+        &provider,
+        RSD_DISPLAY_SERVICE,
+        "displayservice",
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(e) => {
+            finish_hub_with_error(&app, &hub, &udid, Some(&ready_tx), e).await;
+            return;
+        }
+    };
+
+    let stream = match connect_rsd_stream(&mut session, RSD_DISPLAY_SERVICE).await {
+        Ok(s) => s,
+        Err(e) => {
+            session.close().await;
+            finish_hub_with_error(
+                &app,
+                &hub,
+                &udid,
+                Some(&ready_tx),
+                format!("ERR_CODE:IOS_SERVICE_UNSUPPORTED|displayservice ({e})"),
+            )
+            .await;
+            return;
+        }
+    };
+
+    let mut client =
+        match <DisplayServiceClient<Box<dyn ReadWrite>> as RsdService>::from_stream(stream).await {
+            Ok(c) => c,
+            Err(e) => {
+                session.close().await;
+                finish_hub_with_error(
+                    &app,
+                    &hub,
+                    &udid,
+                    Some(&ready_tx),
+                    format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|displayservice init failed: {e}"),
+                )
+                .await;
+                return;
+            }
+        };
+
+    let audio_udp = match session.handle.bind_udp(0).await {
+        Ok(u) => u,
+        Err(e) => {
+            session.close().await;
+            finish_hub_with_error(
+                &app,
+                &hub,
+                &udid,
+                Some(&ready_tx),
+                format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|bind_udp(audio) failed: {e}"),
+            )
+            .await;
+            return;
+        }
+    };
+    let video_udp = match session.handle.bind_udp(0).await {
+        Ok(u) => u,
+        Err(e) => {
+            session.close().await;
+            finish_hub_with_error(
+                &app,
+                &hub,
+                &udid,
+                Some(&ready_tx),
+                format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|bind_udp(video) failed: {e}"),
+            )
+            .await;
+            return;
+        }
+    };
+
+    let receiver_ip = session.handle.host_ip().to_string();
+    let sender_ip = session.handle.peer_ip().to_string();
+    let audio_receiver_port = audio_udp.local_port();
+    let video_receiver_port = video_udp.local_port();
+
+    let call_info = CallInfoBlob {
+        call_id: 0,
+        client_version: 1,
+        device_type: "Mac17,7".into(),
+        framework_version: "2205.3.1".into(),
+        os_version: "25F71".into(),
+        device_name: None,
+        audio_device_uid: None,
+    };
+    let client_session_id = uuid::Uuid::new_v4();
+    let audio_call_id = uuid::Uuid::new_v4().to_string().to_uppercase();
+    let audio_offer = match build_screen_audio_offer(&audio_call_id, &call_info) {
+        Ok(o) => o,
+        Err(e) => {
+            session.close().await;
+            finish_hub_with_error(
+                &app,
+                &hub,
+                &udid,
+                Some(&ready_tx),
+                format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|audio offer failed: {e}"),
+            )
+            .await;
+            return;
+        }
+    };
+    let audio_params = build_start_audio_parameters(
+        &receiver_ip,
+        audio_receiver_port,
+        &sender_ip,
+        AUDIO_SENDER_PORT,
+        audio_offer,
+        CLIENT_SUPPORTED_FEATURES,
+        client_session_id,
+    );
+    if let Err(e) = tokio::time::timeout(
+        START_STREAM_TIMEOUT,
+        client.start_media_stream(audio_params),
+    )
+    .await
+    .map_err(|_| "timeout".to_string())
+    .and_then(|r| r.map_err(|err| err.to_string()))
+    {
+        session.close().await;
+        finish_hub_with_error(
+            &app,
+            &hub,
+            &udid,
+            Some(&ready_tx),
+            format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|audio startMediaStream failed: {e}"),
+        )
+        .await;
+        return;
+    }
+
+    let video_call_id = uuid::Uuid::new_v4().to_string().to_uppercase();
+    let our_ssrc = uuid::Uuid::new_v4().as_u128() as u32;
+    let video_offer = match build_screen_video_offer(&video_call_id, &call_info, our_ssrc) {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = client.stop_media_stream().await;
+            session.close().await;
+            finish_hub_with_error(
+                &app,
+                &hub,
+                &udid,
+                Some(&ready_tx),
+                format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|video offer failed: {e}"),
+            )
+            .await;
+            return;
+        }
+    };
+    let video_params = build_start_video_parameters(
+        &receiver_ip,
+        video_receiver_port,
+        &sender_ip,
+        VIDEO_SENDER_PORT,
+        video_offer,
+        CLIENT_SUPPORTED_FEATURES,
+        1,
+        client_session_id,
+    );
+    if let Err(e) = tokio::time::timeout(
+        START_STREAM_TIMEOUT,
+        client.start_media_stream(video_params),
+    )
+    .await
+    .map_err(|_| "timeout".to_string())
+    .and_then(|r| r.map_err(|err| err.to_string()))
+    {
+        let _ = client.stop_media_stream().await;
+        session.close().await;
+        finish_hub_with_error(
+            &app,
+            &hub,
+            &udid,
+            Some(&ready_tx),
+            format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|video startMediaStream failed: {e}"),
+        )
+        .await;
+        return;
+    }
+
+    let _ = ready_tx.send(Some(Ok(())));
+    emit_mirror_status(&app, &udid, &hub.serial, "streaming", None);
+
+    // 独立异步定向发送通道：仅推送给对应预览窗口，防止无关 WebView 序列化与洪泛
+    let (mirror_tx, mut mirror_rx) = mpsc::channel::<IosMirrorFrameEvent>(MIRROR_FRAME_QUEUE_CAP);
+    let app_emit = app.clone();
+    let target_label = mirror_window_label(&udid);
+    let emit_task = tauri::async_runtime::spawn(async move {
+        let mut last_resized_dims: Option<(u32, u32)> = None;
+        while let Some(ev) = mirror_rx.recv().await {
+            if ev.width > 0 && ev.height > 0 && last_resized_dims != Some((ev.width, ev.height)) {
+                last_resized_dims = Some((ev.width, ev.height));
+                resize_mirror_window_for_aspect(&app_emit, &target_label, ev.width, ev.height);
+            }
+            let _ = app_emit.emit_to(&target_label, "ios-mirror-frame", ev);
+        }
+    });
+
+    let cname = format!("logcat-studio@{receiver_ip}");
+    let mut assembler = HevcAuAssembler::new();
+    let mut media_ssrc: u32 = 0;
+    let mut sent_ssrc_kf = false;
+    let mut last_lsr: u32 = 0;
+    let mut base_seq: Option<u16> = None;
+    let mut highest_seq: u16 = 0;
+    let mut frame_counter: u16 = 0;
+    let mut mirror_frame_seq: u64 = 0;
+    let mut last_drop_kf_req: Option<Instant> = None;
+    let mut fir_seq: u8 = 0;
+    let mut last_sent_param_gen: u64 = 0;
+    let mut rtcp_peer_port: u16 = VIDEO_SENDER_PORT;
+    let start_instant = Instant::now();
+    let mut last_rx_at = Instant::now();
+
+    let mut rctl_tick = tokio::time::interval(Duration::from_millis(50));
+    rctl_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut liveness_tick = tokio::time::interval(Duration::from_secs(1));
+    liveness_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut keyframe_tick = tokio::time::interval(Duration::from_millis(1200));
+    keyframe_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    let mut disconnect_err: Option<String> = None;
+
+    // 建链后立即发一次 PLI/FIR 请求关键帧，加快首帧出画面与 MP4 起录
+    let init_kf = rtcp::build_keyframe_request(our_ssrc, &cname, media_ssrc, &[], fir_seq);
+    fir_seq = fir_seq.wrapping_add(1);
+    let _ = video_udp.send_to(rtcp_peer_port, init_kf).await;
+
+    loop {
+        if *stop_rx.borrow()
+            || !cache.is_effective_enabled()
+            || DISPLAY_EXITING.load(Ordering::Acquire)
+        {
+            break;
+        }
+        tokio::select! {
+            _ = stop_rx.changed() => {
+                if *stop_rx.borrow() {
+                    break;
+                }
+            }
+            _ = hub.keyframe_notify.notified() => {
+                let blocks = build_report_blocks(media_ssrc, last_lsr, highest_seq);
+                let kf = rtcp::build_keyframe_request(our_ssrc, &cname, media_ssrc, &blocks, fir_seq);
+                fir_seq = fir_seq.wrapping_add(1);
+                let _ = video_udp.send_to(rtcp_peer_port, kf).await;
+            }
+            _ = rctl_tick.tick() => {
+                let clock_ms = (start_instant.elapsed().as_millis() & 0xFFFF) as u16;
+                let rel_seq = base_seq.map(|b| highest_seq.wrapping_sub(b)).unwrap_or(0);
+                let rctl = rtcp::build_rctl(our_ssrc, clock_ms, frame_counter, rel_seq);
+                let _ = video_udp.send_to(rtcp_peer_port, rctl).await;
+            }
+            _ = liveness_tick.tick() => {
+                let blocks = build_report_blocks(media_ssrc, last_lsr, highest_seq);
+                let live = rtcp::build_liveness(our_ssrc, &cname, &blocks);
+                let _ = video_udp.send_to(rtcp_peer_port, live).await;
+                if last_rx_at.elapsed() >= Duration::from_secs(6)
+                    && find_usbmuxd_device(&cache, &udid).await.is_err()
+                {
+                    disconnect_err = Some("ERR_CODE:IOS_DEVICE_NOT_CONNECTED".to_string());
+                    break;
+                }
+            }
+            _ = keyframe_tick.tick() => {
+                let needs_kf = {
+                    let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.last_keyframe.is_none()
+                        || st.recorder.as_ref().is_some_and(|r| !r.writer.has_frames())
+                };
+                if needs_kf {
+                    let blocks = build_report_blocks(media_ssrc, last_lsr, highest_seq);
+                    let kf = rtcp::build_keyframe_request(our_ssrc, &cname, media_ssrc, &blocks, fir_seq);
+                    fir_seq = fir_seq.wrapping_add(1);
+                    let _ = video_udp.send_to(rtcp_peer_port, kf).await;
+                }
+            }
+            audio_res = audio_udp.recv() => {
+                if let Ok(_dg) = audio_res {
+                    last_rx_at = Instant::now();
+                }
+            }
+            video_res = video_udp.recv() => {
+                match video_res {
+                    Ok(dg) => {
+                        last_rx_at = Instant::now();
+                        if dg.source_port != 0 {
+                            rtcp_peer_port = dg.source_port;
+                        }
+                        if rtcp::is_rtcp(&dg.data) {
+                            if let Some(sr) = rtcp::SenderReport::parse_first(&dg.data) {
+                                let learned_ssrc = media_ssrc == 0 && sr.ssrc != 0;
+                                media_ssrc = sr.ssrc;
+                                last_lsr = sr.ntp_middle;
+                                if learned_ssrc && !sent_ssrc_kf {
+                                    sent_ssrc_kf = true;
+                                    let needs_kf = hub
+                                        .state
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .last_keyframe
+                                        .is_none();
+                                    if needs_kf {
+                                        let blocks =
+                                            build_report_blocks(media_ssrc, last_lsr, highest_seq);
+                                        let kf = rtcp::build_keyframe_request(
+                                            our_ssrc, &cname, media_ssrc, &blocks, fir_seq,
+                                        );
+                                        fir_seq = fir_seq.wrapping_add(1);
+                                        let _ = video_udp.send_to(rtcp_peer_port, kf).await;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        let Some(pkt) = RtpPacket::parse(&dg.data) else {
+                            continue;
+                        };
+                        if media_ssrc == 0 && pkt.ssrc != 0 {
+                            media_ssrc = pkt.ssrc;
+                            if !sent_ssrc_kf {
+                                sent_ssrc_kf = true;
+                                let needs_kf = hub
+                                    .state
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .last_keyframe
+                                    .is_none();
+                                if needs_kf {
+                                    let blocks =
+                                        build_report_blocks(media_ssrc, last_lsr, highest_seq);
+                                    let kf = rtcp::build_keyframe_request(
+                                        our_ssrc, &cname, media_ssrc, &blocks, fir_seq,
+                                    );
+                                    fir_seq = fir_seq.wrapping_add(1);
+                                    let _ = video_udp.send_to(rtcp_peer_port, kf).await;
+                                }
+                            }
+                        }
+                        if base_seq.is_none() {
+                            base_seq = Some(pkt.sequence_number);
+                            highest_seq = pkt.sequence_number;
+                        } else if pkt.sequence_number.wrapping_sub(highest_seq) < 0x8000 {
+                            highest_seq = pkt.sequence_number;
+                        }
+                        let aus = assembler.push(
+                            pkt.sequence_number,
+                            pkt.timestamp,
+                            pkt.marker,
+                            pkt.payload,
+                        );
+                        if aus.is_empty() {
+                            continue;
+                        }
+
+                        for au in aus {
+                            let Some(params) = au.params.clone() else {
+                                continue;
+                            };
+                            let ack = rtcp::build_frame_ack(our_ssrc, au.rtp_ts);
+                            let _ = video_udp.send_to(rtcp_peer_port, ack).await;
+                            frame_counter = frame_counter.wrapping_add(1);
+                            let mut emit_ev: Option<IosMirrorFrameEvent> = None;
+                            {
+                                let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                                if let Some(ref mut rec) = st.recorder
+                                    && rec.write_error.is_none()
+                                {
+                                    match rec.writer.write_access_unit(&au, &params) {
+                                        Ok(true) => {
+                                            if let Some(tx) = rec.first_frame_tx.take() {
+                                                let _ = tx.send(Ok(()));
+                                            }
+                                        }
+                                        Ok(false) => {}
+                                        Err(e) => {
+                                            rec.write_error = Some(e.clone());
+                                            if let Some(tx) = rec.first_frame_tx.take() {
+                                                let _ = tx.send(Err(e.clone()));
+                                            }
+                                            st.last_error = Some(e);
+                                        }
+                                    }
+                                }
+                                let attach_desc = au.is_sync || au.param_gen != last_sent_param_gen;
+                                if au.is_sync || st.mirror_active {
+                                    let desc_b64 = attach_desc.then(|| BASE64.encode(&params.hvcc));
+                                    let frame_seq = if st.mirror_active {
+                                        mirror_frame_seq = mirror_frame_seq.wrapping_add(1);
+                                        mirror_frame_seq
+                                    } else {
+                                        0
+                                    };
+                                    let ev = IosMirrorFrameEvent {
+                                        serial: hub.serial.clone(),
+                                        frame_seq,
+                                        param_gen: params.param_gen,
+                                        codec: params.codec_string.clone(),
+                                        description_b64: desc_b64,
+                                        width: params.sps_info.width,
+                                        height: params.sps_info.height,
+                                        is_keyframe: au.is_sync,
+                                        timestamp_us: start_instant.elapsed().as_micros() as u64,
+                                        data_b64: BASE64.encode(&au.hvcc_data),
+                                    };
+                                    if au.is_sync {
+                                        // 缓存事件总是自带 description，供刚打开的预览窗立即初始化解码器
+                                        let mut cached_ev = ev.clone();
+                                        cached_ev.frame_seq = 0;
+                                        if cached_ev.description_b64.is_none() {
+                                            cached_ev.description_b64 =
+                                                Some(BASE64.encode(&params.hvcc));
+                                        }
+                                        st.last_keyframe = Some(CachedKeyframe { event: cached_ev });
+                                    }
+                                    if st.mirror_active {
+                                        emit_ev = Some(ev);
+                                    }
+                                }
+                            }
+                            if let Some(ev) = emit_ev {
+                                let sent = if ev.is_keyframe || mirror_tx.capacity() > 1 {
+                                    mirror_tx.try_send(ev).is_ok()
+                                } else {
+                                    false
+                                };
+                                if sent {
+                                    last_sent_param_gen = params.param_gen;
+                                } else if last_drop_kf_req
+                                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(400))
+                                {
+                                    last_drop_kf_req = Some(Instant::now());
+                                    hub.keyframe_notify.notify_one();
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        disconnect_err = Some(format!("ERR_CODE:IOS_DEVICE_NOT_CONNECTED|{e}"));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    drop(mirror_tx);
+    let _ = emit_task.await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), client.stop_media_stream()).await;
+    session.close().await;
+
+    let err_msg = disconnect_err.clone();
+    {
+        let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.closed = true;
+        if let Some(ref e) = err_msg {
+            st.last_error = Some(e.clone());
+        }
+        if let Some(ref mut rec) = st.recorder
+            && let Some(tx) = rec.first_frame_tx.take()
+        {
+            let _ = tx.send(Err(err_msg
+                .clone()
+                .unwrap_or_else(|| "ERR_CODE:SCREEN_RECORD_INTERRUPTED".to_string())));
+        }
+    }
+    if let Some(err) = err_msg {
+        emit_mirror_status(&app, &udid, &hub.serial, "error", Some(err));
+    } else {
+        emit_mirror_status(&app, &udid, &hub.serial, "disconnected", None);
+    }
+    {
+        let mut hubs = DISPLAY_HUBS.lock().await;
+        if hubs.get(&udid).is_some_and(|h| Arc::ptr_eq(h, &hub)) {
+            hubs.remove(&udid);
+        }
+    }
+    hub.done_notify.notify_waiters();
+}
+
+fn build_report_blocks(media_ssrc: u32, last_lsr: u32, highest_seq: u16) -> Vec<rtcp::ReportBlock> {
+    if media_ssrc == 0 {
+        return Vec::new();
+    }
+    vec![rtcp::ReportBlock {
+        source_ssrc: media_ssrc,
+        highest_seq: highest_seq as u32,
+        lsr: last_lsr,
+        ..Default::default()
+    }]
+}
+
+async fn finish_hub_with_error(
+    app: &AppHandle,
+    hub: &Arc<DeviceDisplayHub>,
+    udid: &str,
+    ready_tx: Option<&watch::Sender<Option<Result<(), String>>>>,
+    err: String,
+) {
+    {
+        let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.closed = true;
+        st.last_error = Some(err.clone());
+    }
+    if let Some(tx) = ready_tx {
+        let _ = tx.send(Some(Err(err.clone())));
+    }
+    emit_mirror_status(app, udid, &hub.serial, "error", Some(err));
+    let mut hubs = DISPLAY_HUBS.lock().await;
+    if hubs.get(udid).is_some_and(|h| Arc::ptr_eq(h, hub)) {
+        hubs.remove(udid);
+    }
+    hub.done_notify.notify_waiters();
+}
+
+/// 开始经 CoreDevice `displayservice` 录制指定 iOS 真机屏幕到临时 `.mp4` 文件。
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) async fn start_display_screen_record(
+    app: &AppHandle,
+    cache: &Arc<IosDeviceCache>,
+    udid: &str,
+) -> Result<(), String> {
+    {
+        let recs = IOS_DISPLAY_RECORDINGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if recs.contains_key(udid) {
+            return Err("A recording is already active for this device".to_string());
+        }
+    }
+    let hub = ensure_display_hub(app, cache, udid).await?;
+    let dir = ensure_display_rec_temp_dir()?;
+    let seq = DISPLAY_REC_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp_path = dir.join(format!(
+        "ios_display_rec_{}_{}_{seq}.mp4",
+        std::process::id(),
+        chrono::Utc::now().timestamp_millis()
+    ));
+    let writer = HevcMp4Writer::create(&temp_path)?;
+    let (first_tx, first_rx) = oneshot::channel::<Result<(), String>>();
+    {
+        let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.closed {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(st
+                .last_error
+                .clone()
+                .unwrap_or_else(|| "ERR_CODE:SCREEN_RECORD_INTERRUPTED".to_string()));
+        }
+        if st.recorder.is_some() {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err("A recording is already active for this device".to_string());
+        }
+        st.recorder = Some(RecorderSink {
+            writer,
+            first_frame_tx: Some(first_tx),
+            temp_path: temp_path.clone(),
+            write_error: None,
+        });
+        st.stream_started_at = Instant::now();
+        st.last_error = None;
+    }
+    {
+        IOS_DISPLAY_RECORDINGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                udid.to_string(),
+                DisplayRecordingEntry {
+                    temp_path: temp_path.clone(),
+                    finalized: false,
+                },
+            );
+    }
+    // 主动请求一次关键帧加快起录
+    hub.keyframe_notify.notify_one();
+
+    match tokio::time::timeout(RECORD_FIRST_FRAME_TIMEOUT, first_rx).await {
+        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Err(e))) => {
+            abort_display_recording(udid).await;
+            Err(e)
+        }
+        Ok(Err(_)) | Err(_) => {
+            // 超时但流未出错时允许继续等待，避免静态屏幕下误报启动失败
+            let err_opt = hub
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .last_error
+                .clone();
+            if let Some(err) = err_opt {
+                abort_display_recording(udid).await;
+                Err(err)
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+async fn abort_display_recording(udid: &str) {
+    let hub_opt = { DISPLAY_HUBS.lock().await.get(udid).cloned() };
+    let mut removed_paths = Vec::new();
+    if let Some(hub) = hub_opt {
+        let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rec) = st.recorder.take() {
+            removed_paths.push(rec.temp_path);
+        }
+    }
+    if let Some(entry) = IOS_DISPLAY_RECORDINGS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(udid)
+    {
+        removed_paths.push(entry.temp_path);
+    }
+    for p in removed_paths {
+        let _ = tokio::fs::remove_file(p).await;
+    }
+    stop_hub_if_idle(udid).await;
+}
+
+/// 停止指定 iOS 真机的 `displayservice` 录屏并封尾写入 `moov`，随后校验 MP4 完整性。
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) async fn finish_display_screen_record(udid: &str) -> Result<(), String> {
+    let (temp_path, already_finalized) = {
+        let recs = IOS_DISPLAY_RECORDINGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = recs.get(udid) else {
+            return Ok(());
+        };
+        (entry.temp_path.clone(), entry.finalized)
+    };
+    if already_finalized {
+        return Ok(());
+    }
+
+    let hub_opt = { DISPLAY_HUBS.lock().await.get(udid).cloned() };
+    let rec_opt = hub_opt.and_then(|hub| {
+        let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.recorder.take().map(|r| (r, st.last_error.clone()))
+    });
+    let Some((rec, last_err)) = rec_opt else {
+        IOS_DISPLAY_RECORDINGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(udid);
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err("ERR_CODE:SCREEN_RECORD_INTERRUPTED".to_string());
+    };
+    if let Some(write_err) = rec.write_error {
+        drop(rec.writer);
+        IOS_DISPLAY_RECORDINGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(udid);
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        stop_hub_if_idle(udid).await;
+        return Err(write_err);
+    }
+
+    let finish_res = tokio::task::spawn_blocking(move || rec.writer.finish())
+        .await
+        .map_err(|e| format!("Finish iOS display MP4 task failed: {e}"))?;
+    if let Err(err) = finish_res {
+        IOS_DISPLAY_RECORDINGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(udid);
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        stop_hub_if_idle(udid).await;
+        return Err(last_err.unwrap_or(err));
+    }
+
+    let check_path = temp_path.clone();
+    let inspect = tokio::task::spawn_blocking(move || {
+        crate::session::media::inspect_mp4_integrity(&check_path)
+    })
+    .await
+    .map_err(|e| format!("Inspect MP4 task failed: {e}"))?;
+
+    stop_hub_if_idle(udid).await;
+
+    match inspect {
+        Ok(crate::session::media::Mp4Integrity::Valid { .. }) => {
+            if let Some(entry) = IOS_DISPLAY_RECORDINGS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(udid)
+            {
+                entry.finalized = true;
+            }
+            Ok(())
+        }
+        Ok(invalid) => {
+            IOS_DISPLAY_RECORDINGS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(udid);
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            Err(crate::session::media::format_invalid_recording_error(
+                &invalid, "", false, false,
+            ))
+        }
+        Err(e) => {
+            IOS_DISPLAY_RECORDINGS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(udid);
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            Err(e)
+        }
+    }
+}
+
+/// 保存（`save_path = Some`）或放弃清理（`save_path = None`）临时 `.mp4` 录像。
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) async fn stop_display_screen_record(
+    udid: &str,
+    save_path: Option<&str>,
+) -> Result<(), String> {
+    let target_opt = save_path.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(target) = target_opt {
+        crate::session::media::validate_recording_save_path(target)?;
+        let needs_finalize = IOS_DISPLAY_RECORDINGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(udid)
+            .is_some_and(|e| !e.finalized);
+        if needs_finalize {
+            finish_display_screen_record(udid).await?;
+        }
+    }
+    let temp_path_opt = IOS_DISPLAY_RECORDINGS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(udid)
+        .map(|e| e.temp_path);
+    let Some(temp_path) = temp_path_opt else {
+        if target_opt.is_none() {
+            abort_display_recording(udid).await;
+            return Ok(());
+        }
+        return Err("No active recording for device".to_string());
+    };
+
+    if let Some(target) = target_opt {
+        let src = temp_path.clone();
+        let dst = PathBuf::from(target);
+        tokio::task::spawn_blocking(move || {
+            if std::fs::rename(&src, &dst).is_err() {
+                std::fs::copy(&src, &dst).map_err(|e| format!("Failed to save MP4: {e}"))?;
+                let _ = std::fs::remove_file(&src);
+            }
+            Ok::<(), String>(())
+        })
+        .await
+        .map_err(|e| format!("Save MP4 task failed: {e}"))??;
+        Ok(())
+    } else {
+        abort_display_recording(udid).await;
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        Ok(())
+    }
+}
+
+/// 打开或前置聚焦指定 iOS 真机的 WebCodecs 只读投屏预览独立窗口。
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) async fn open_display_screen_mirror(
+    app: &AppHandle,
+    cache: &Arc<IosDeviceCache>,
+    udid: &str,
+    device_label: Option<&str>,
+) -> Result<(), String> {
+    let label = mirror_window_label(udid);
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        let active_hub = {
+            DISPLAY_HUBS
+                .lock()
+                .await
+                .get(udid)
+                .cloned()
+                .filter(|h| !h.state.lock().unwrap_or_else(|e| e.into_inner()).closed)
+        };
+        if let Some(hub) = active_hub {
+            {
+                let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.mirror_active = true;
+            }
+            hub.keyframe_notify.notify_one();
+            return Ok(());
+        }
+        // 断线后预览窗口仍在打开状态时自动重建屏幕流会话并恢复推送
+        let hub = ensure_display_hub(app, cache, udid).await?;
+        let closed = {
+            let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.closed {
+                true
+            } else {
+                st.mirror_active = true;
+                false
+            }
+        };
+        if closed {
+            return Err("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|display stream closed".to_string());
+        }
+        emit_mirror_status(app, udid, &hub.serial, "streaming", None);
+        hub.keyframe_notify.notify_one();
+        return Ok(());
+    }
+
+    let hub = ensure_display_hub(app, cache, udid).await?;
+    {
+        let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.closed {
+            return Err(st.last_error.clone().unwrap_or_else(|| {
+                "ERR_CODE:IOS_TUNNEL_UNAVAILABLE|display stream closed".to_string()
+            }));
+        }
+        st.mirror_active = true;
+    }
+
+    let serial = format!("{IOS_SERIAL_PREFIX}{udid}");
+    let clean_title: String = device_label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().filter(|c| !c.is_control()).take(80).collect())
+        .unwrap_or_else(|| format!("iOS ({udid})"));
+    let win_title = format!("{clean_title} — iOS Screen Preview");
+    let query_url = format!(
+        "index.html?window=ios-mirror&serial={}&label={}",
+        urlencoding_encode(&serial),
+        urlencoding_encode(&clean_title)
+    );
+
+    let win = match WebviewWindowBuilder::new(app, &label, WebviewUrl::App(query_url.into()))
+        .title(win_title)
+        .inner_size(MIRROR_WIN_INIT_SIZE.0, MIRROR_WIN_INIT_SIZE.1)
+        .min_inner_size(MIRROR_WIN_MIN_SIZE.0, MIRROR_WIN_MIN_SIZE.1)
+        .resizable(true)
+        .visible(false)
+        .build()
+    {
+        Ok(w) => w,
+        Err(e) => {
+            {
+                let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.mirror_active = false;
+            }
+            stop_hub_if_idle(udid).await;
+            return Err(format!("Failed to create iOS mirror window: {e}"));
+        }
+    };
+
+    if let Some(tools) = app.try_state::<Arc<crate::session::DeviceToolsState>>()
+        && let Ok(theme) = tools.current_window_theme.read()
+    {
+        let _ = win.set_theme(*theme);
+    }
+    let anchor = app.get_webview_window("main");
+    crate::tool_windows::fit_window_to_work_area(
+        &win,
+        anchor.as_ref(),
+        MIRROR_WIN_INIT_SIZE,
+        MIRROR_WIN_MIN_SIZE,
+    );
+
+    {
+        ACTIVE_DISPLAY_MIRRORS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(serial.clone());
+    }
+    emit_mirror_sessions(app);
+
+    let app_destroy = app.clone();
+    let udid_destroy = udid.to_string();
+    let serial_destroy = serial.clone();
+    win.on_window_event(move |ev| {
+        if matches!(ev, tauri::WindowEvent::Destroyed) {
+            {
+                ACTIVE_DISPLAY_MIRRORS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&serial_destroy);
+            }
+            emit_mirror_sessions(&app_destroy);
+            let udid_bg = udid_destroy.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Some(hub) = DISPLAY_HUBS.lock().await.get(&udid_bg).cloned() {
+                    let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.mirror_active = false;
+                }
+                stop_hub_if_idle(&udid_bg).await;
+            });
+        }
+    });
+
+    // 由预览窗口内 useToolWindowEnv 挂载完成后统一调用 show_main_window 显窗聚焦，避免首帧白底闪烁
+    hub.keyframe_notify.notify_one();
+    Ok(())
+}
+
+/// 预览窗口完成事件监听挂载后通知后端：立即回放最近关键帧并触发一次 RTCP PLI/FIR；
+/// 当 `request_keyframe_only` 为 `true` 时仅触发关键帧请求，不重复回放旧缓存帧。
+pub(crate) async fn notify_mirror_window_ready(
+    app: &AppHandle,
+    udid: &str,
+    request_keyframe_only: bool,
+) -> Result<(), String> {
+    let Some(hub) = DISPLAY_HUBS.lock().await.get(udid).cloned() else {
+        return Ok(());
+    };
+    if request_keyframe_only {
+        hub.keyframe_notify.notify_one();
+        return Ok(());
+    }
+    let cached = {
+        let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.last_keyframe.as_ref().map(|k| k.event.clone())
+    };
+    emit_mirror_status(app, udid, &hub.serial, "streaming", None);
+    if let Some(ev) = cached {
+        let label = mirror_window_label(udid);
+        resize_mirror_window_for_aspect(app, &label, ev.width, ev.height);
+        let _ = app.emit_to(&label, "ios-mirror-frame", ev);
+    }
+    hub.keyframe_notify.notify_one();
+    Ok(())
+}
+
+/// 关闭指定 iOS 真机的 WebCodecs 只读投屏预览窗口。
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) async fn close_display_screen_mirror(app: &AppHandle, udid: &str) -> Result<(), String> {
+    let label = mirror_window_label(udid);
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.close();
+    }
+    let serial = format!("{IOS_SERIAL_PREFIX}{udid}");
+    {
+        ACTIVE_DISPLAY_MIRRORS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&serial);
+    }
+    emit_mirror_sessions(app);
+    if let Some(hub) = DISPLAY_HUBS.lock().await.get(udid).cloned() {
+        let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.mirror_active = false;
+    }
+    stop_hub_if_idle(udid).await;
+    Ok(())
+}
+
+/// 运行期停用 iOS 支持时异步关闭全部 CoreDevice 屏幕流会话、预览窗口与临时录像。
+pub(crate) async fn stop_all_display_sessions(app: &AppHandle) {
+    let udids: Vec<String> = {
+        let mut set = std::collections::HashSet::new();
+        for s in ACTIVE_DISPLAY_MIRRORS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            if let Some(u) = crate::ios::strip_ios_udid(s) {
+                set.insert(u.to_string());
+            }
+        }
+        for u in DISPLAY_HUBS.lock().await.keys() {
+            set.insert(u.clone());
+        }
+        for u in IOS_DISPLAY_RECORDINGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+        {
+            set.insert(u.clone());
+        }
+        set.into_iter().collect()
+    };
+    for udid in &udids {
+        let label = mirror_window_label(udid);
+        if let Some(win) = app.get_webview_window(&label) {
+            let _ = win.close();
+        }
+        abort_display_recording(udid).await;
+    }
+    let hubs: Vec<Arc<DeviceDisplayHub>> =
+        DISPLAY_HUBS.lock().await.drain().map(|(_, h)| h).collect();
+    for hub in hubs {
+        let notified = hub.done_notify.notified();
+        let _ = hub.stop_tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_millis(800), notified).await;
+    }
+    ACTIVE_DISPLAY_MIRRORS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    emit_mirror_sessions(app);
+}
+
+/// 应用退出时同步中止全部 CoreDevice 屏幕流会话并清理临时录像目录。
+pub(crate) fn cleanup_display_sessions_on_exit() {
+    DISPLAY_EXITING.store(true, Ordering::Release);
+    let drained_paths: Vec<PathBuf> = IOS_DISPLAY_RECORDINGS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain()
+        .map(|(_, e)| e.temp_path)
+        .collect();
+    for p in drained_paths {
+        let _ = std::fs::remove_file(p);
+    }
+    let _ = std::fs::remove_dir_all(display_rec_temp_dir_path());
+}
+
+/// 最小化 URL query 百分号编码（避免引入额外 crate）。
+fn urlencoding_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}

@@ -252,6 +252,7 @@ pub fn set_ios_ddi_dir(
 /// 启用或停用 iOS 设备支持（无平台权限时不可开启；停用时立即停止活跃 iOS 流、重置窗格缓存并跳过后台探测）。
 #[tauri::command]
 pub async fn set_ios_enabled(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
     enabled: bool,
 ) -> Result<(), String> {
@@ -259,6 +260,7 @@ pub async fn set_ios_enabled(
     state.ios.set_enabled(effective);
     if !effective {
         crate::ios::macos_capture::stop_all_ios_captures().await;
+        crate::ios::display_stream::stop_all_display_sessions(&app).await;
         let (to_stop, affected_keys) = {
             let mut streams = state.log_streams.streams.lock().await;
             let ios_keys: Vec<String> = streams

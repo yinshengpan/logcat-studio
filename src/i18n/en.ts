@@ -249,6 +249,13 @@ export const enMessages = {
       `Screen preview is open for ${device} (click to bring forward)`,
     iosMirrorLaunchedToast: (device: string) => `Opened live screen preview for ${device}`,
     iosMirrorLaunchFailed: (err: string) => `Failed to open iOS screen preview: ${err}`,
+    iosMirrorReadOnlyBadge: "Read-only",
+    iosMirrorConnecting: "Connecting to CoreDevice display stream…",
+    iosMirrorWaitingFrame: "Connected, waiting for the first video frame…",
+    iosMirrorDisconnected: "iOS display stream disconnected",
+    iosMirrorHevcUnsupportedTitle: "HEVC live decoding is unavailable",
+    iosMirrorHevcUnsupportedDesc:
+      "The preview window relies on WebView2 WebCodecs HEVC decoding. Install HEVC Video Extensions from Microsoft Store, or use the main toolbar Record button to export MP4 directly.",
     scrcpyRunningTip: (device: string) =>
       `scrcpy is running for ${device} (close its window to relaunch)`,
     scrcpyLaunchedToast: (device: string) => `Started scrcpy for ${device}`,
@@ -1117,6 +1124,8 @@ export const enMessages = {
       udid ? `Invalid iOS device UDID: ${udid}` : "Invalid iOS device UDID.",
     errIosTunnelUnavailable: (detail: string) =>
       `Failed to establish user-space iOS CoreDevice tunnel: ${detail}`,
+    errIosDisplayStreamBusy:
+      "The CoreDevice tunnel is currently in use by iOS screen preview or recording. Close preview or stop recording and try again.",
     errIosDisabled: "iOS device support is disabled in Settings.",
     errIosWindowsAdminRequired:
       "Administrator privileges on Windows are required to enable iOS device support.",

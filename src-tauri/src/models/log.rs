@@ -237,16 +237,20 @@ impl DeviceCapabilities {
     /// 按连接方式（`"usb"` / `"wifi"`）与系统版本精确计算在线 iOS 设备能力：
     /// CoreDevice/RSD 能力（剪贴板与进程控制）仅在 USB + iOS 17+（或版本未知时）开放；
     /// 截屏在 USB 全版本开放，Wi-Fi 下仅 iOS ≤ 16 可走 Lockdown `screenshotr`；
-    /// 原生 MP4 录屏与只读投屏预览在 macOS + USB 全版本 iOS 开放（免开发者模式、免 DDI）。
+    /// 原生 MP4 录屏与只读投屏预览在 macOS + USB 全版本开放（免开发者模式、免 DDI），
+    /// 在 Windows / Linux 下于 USB + iOS 26+（或版本未知）经 CoreDevice `displayservice` 开放。
     pub fn ios_online_for(connection_type: &str, os_version: &str) -> Self {
         let is_wifi = connection_type.eq_ignore_ascii_case("wifi");
-        let is_legacy_ios = matches!(parse_ios_major_version(os_version), Some(m) if m < 17);
+        let major = parse_ios_major_version(os_version);
+        let is_legacy_ios = matches!(major, Some(m) if m < 17);
         let core_device_ready = !is_wifi && !is_legacy_ios;
         let macos_usb_capture = cfg!(target_os = "macos") && !is_wifi;
+        let display_service_ready = !is_wifi && !matches!(major, Some(m) if m < 26);
+        let display_capture_ready = macos_usb_capture || display_service_ready;
         Self {
             screenshot: !is_wifi || is_legacy_ios,
-            screen_record: macos_usb_capture,
-            screen_mirror: macos_usb_capture,
+            screen_record: display_capture_ready,
+            screen_mirror: display_capture_ready,
             clipboard_pull: core_device_ready,
             clipboard_push: core_device_ready,
             process_actions: core_device_ready,
@@ -592,6 +596,14 @@ mod tests {
 
     #[test]
     fn ios_online_for_scopes_capabilities_by_connection_and_os_version() {
+        let usb_26 = DeviceCapabilities::ios_online_for("usb", "26.2");
+        assert!(usb_26.screenshot);
+        assert!(usb_26.screen_record);
+        assert!(usb_26.screen_mirror);
+        assert!(usb_26.clipboard_pull);
+        assert!(usb_26.clipboard_push);
+        assert!(usb_26.process_actions);
+
         let usb_18 = DeviceCapabilities::ios_online_for("usb", "18.3.1");
         assert!(usb_18.screenshot);
         assert_eq!(usb_18.screen_record, cfg!(target_os = "macos"));
@@ -610,8 +622,8 @@ mod tests {
 
         let usb_unknown = DeviceCapabilities::ios_online_for("usb", "");
         assert!(usb_unknown.screenshot);
-        assert_eq!(usb_unknown.screen_record, cfg!(target_os = "macos"));
-        assert_eq!(usb_unknown.screen_mirror, cfg!(target_os = "macos"));
+        assert!(usb_unknown.screen_record);
+        assert!(usb_unknown.screen_mirror);
         assert!(usb_unknown.clipboard_pull);
         assert!(usb_unknown.clipboard_push);
         assert!(usb_unknown.process_actions);

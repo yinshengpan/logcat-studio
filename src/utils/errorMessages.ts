@@ -129,6 +129,8 @@ export function formatBackendError(err: unknown, t: I18nMessages): string {
         return t.errIosInvalidUdid(detail);
       case "IOS_TUNNEL_UNAVAILABLE":
         return t.errIosTunnelUnavailable(detail);
+      case "IOS_DISPLAY_STREAM_BUSY":
+        return t.errIosDisplayStreamBusy;
       case "ENCRYPTED_OR_INVALID_SQLITE":
         return t.errEncryptedOrInvalidSqlite;
       case "ENTRY_EVICTED":

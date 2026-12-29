@@ -13,7 +13,9 @@
 pub mod cache;
 pub(crate) mod control;
 pub(crate) mod ddi;
+pub(crate) mod display_stream;
 pub mod explorer;
+pub(crate) mod hevc_mp4;
 pub(crate) mod macos_capture;
 pub mod parser;
 pub(crate) mod rsd;

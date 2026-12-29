@@ -248,6 +248,13 @@ export const zhMessages = {
     iosMirrorRunningTip: (device: string) => `${device} 投屏预览已打开（点击前置聚焦窗口）`,
     iosMirrorLaunchedToast: (device: string) => `已打开 ${device} 的实时只读投屏预览`,
     iosMirrorLaunchFailed: (err: string) => `打开 iOS 投屏预览失败：${err}`,
+    iosMirrorReadOnlyBadge: "只读",
+    iosMirrorConnecting: "正在建立 CoreDevice 屏幕流连接…",
+    iosMirrorWaitingFrame: "已连接，等待设备发送首帧画面…",
+    iosMirrorDisconnected: "iOS 投屏流已断开",
+    iosMirrorHevcUnsupportedTitle: "当前系统暂不支持 HEVC 实时解码",
+    iosMirrorHevcUnsupportedDesc:
+      "Windows 预览窗口依赖 WebView2 WebCodecs HEVC 硬解。你可在微软商店安装「HEVC 视频扩展」，或直接使用主窗口工具栏的「录屏」按钮导出 MP4。",
     scrcpyRunningTip: (device: string) =>
       `${device} 正在投屏中（关闭投屏窗口后可重新启动）`,
     scrcpyLaunchedToast: (device: string) => `已为 ${device} 启动 scrcpy 投屏`,
@@ -1110,6 +1117,8 @@ export const zhMessages = {
       udid ? `无效的 iOS 设备 UDID：${udid}` : "无效的 iOS 设备 UDID。",
     errIosTunnelUnavailable: (detail: string) =>
       `建立用户态 iOS CoreDevice 隧道失败：${detail}`,
+    errIosDisplayStreamBusy:
+      "当前正在进行 iOS 投屏预览或录屏，CoreDevice 隧道被占用；请先关闭预览或停止录屏后再试。",
     errIosDisabled: "已在设置中停用 iOS 设备支持。",
     errIosWindowsAdminRequired:
       "当前 Windows 账户无管理员权限，已禁用 iOS 设备相关功能。",

@@ -65,6 +65,9 @@ const ApkInspectorApp = React.lazy(
 const NetworkProxyApp = React.lazy(
   () => import("./components/proxy/NetworkProxyApp")
 );
+const IosMirrorApp = React.lazy(
+  () => import("./components/ios/IosMirrorApp")
+);
 
 /**
  * 将前端运行时错误信息上报给 Tauri Rust 后端记录日志。
@@ -243,6 +246,8 @@ const mountRoot = () => {
             <ApkInspectorApp />
           ) : windowKind === "network-proxy" ? (
             <NetworkProxyApp />
+          ) : windowKind === "ios-mirror" ? (
+            <IosMirrorApp />
           ) : (
             <App />
           )}
