@@ -53,12 +53,13 @@ use session::{
     proxy_replay_request, proxy_reset_ca, proxy_resolve_breakpoint, proxy_start, proxy_stop,
     proxy_update_debug_config, proxy_update_policy, read_text_file, remove_offline_device,
     resolve_chunked_json, resolve_entry_indices, restart_device_stream, retrace_text,
-    reveal_in_file_manager, save_base64_png, set_adb_path, set_ios_ddi_dir, set_jadx_path,
-    set_max_buffer_mb, set_package_aliases, start_device_stream, start_device_watcher,
-    start_screen_record, stop_screen_record, storage_exec_sqlite_sql, storage_export_file,
-    storage_list_app_files, storage_open_sqlite, storage_query_sqlite_table, storage_read_kv_file,
-    storage_write_kv_file, switch_usb_to_wifi, sync_pane_query, take_device_screenshot,
-    wifi_adb_connect, wifi_adb_pair, write_export_text_file, write_text_file,
+    reveal_in_file_manager, save_base64_png, set_adb_path, set_ios_ddi_dir, set_ios_enabled,
+    set_jadx_path, set_max_buffer_mb, set_package_aliases, start_device_stream,
+    start_device_watcher, start_screen_record, stop_screen_record, storage_exec_sqlite_sql,
+    storage_export_file, storage_list_app_files, storage_open_sqlite, storage_query_sqlite_table,
+    storage_read_kv_file, storage_write_kv_file, switch_usb_to_wifi, sync_pane_query,
+    take_device_screenshot, wifi_adb_connect, wifi_adb_pair, write_export_text_file,
+    write_text_file,
 };
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
@@ -1518,6 +1519,7 @@ pub fn run() {
             get_ios_backend_status,
             pair_ios_device,
             set_ios_ddi_dir,
+            set_ios_enabled,
             list_mdns_devices,
             switch_usb_to_wifi,
             get_foreground_package,

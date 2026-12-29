@@ -31,6 +31,7 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
         let mut last_snapshot = String::new();
         let mut last_online_serials: HashSet<String> = HashSet::new();
         let mut last_android_devs: Vec<DeviceInfo> = Vec::new();
+        let mut last_ios_devs: Vec<DeviceInfo> = Vec::new();
         let mut last_orphan_prune = std::time::Instant::now();
         loop {
             if *shutdown_rx.borrow() {
@@ -40,8 +41,8 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
             let adb_opt = state.get_adb_path().await;
 
             // 并行枚举 Android 与 iOS 设备，避免单平台超时阻塞另一平台热插拔发现；
-            // ADB 瞬态失败时沿用上次成功的 Android 快照，不阻断 iOS 设备状态推送。
-            let (android_res, (_, ios_devs)) = tokio::select! {
+            // 单平台瞬态失败时沿用上次成功快照，避免设备列表闪烁。
+            let (android_res, ios_res) = tokio::select! {
                 res = async {
                     let android_fut = async {
                         match adb_opt.as_ref() {
@@ -78,10 +79,22 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
                 }
             }
 
+            match ios_res {
+                crate::ios::IosListResult::Ok(ios_devs) => {
+                    last_ios_devs = ios_devs;
+                }
+                crate::ios::IosListResult::Unavailable => {
+                    last_ios_devs.clear();
+                }
+                crate::ios::IosListResult::TransientError => {
+                    // iOS 本次瞬态超时/读取失败：保留 last_ios_devs 避免 UI 闪断消失
+                }
+            }
+
             let mut devs: Vec<DeviceInfo> =
-                Vec::with_capacity(last_android_devs.len() + ios_devs.len());
+                Vec::with_capacity(last_android_devs.len() + last_ios_devs.len());
             devs.extend(last_android_devs.iter().cloned());
-            devs.extend(ios_devs);
+            devs.extend(last_ios_devs.iter().cloned());
 
             let offline = state.log_streams.offline_devices.lock().await.clone();
             devs.extend(offline);
@@ -139,6 +152,9 @@ pub async fn ensure_stream_started(
         return Err(format!("Invalid device serial: {serial}"));
     }
     if let Some(udid) = crate::ios::strip_ios_udid(serial) {
+        if !state.ios.is_enabled() {
+            return Err("iOS device support is disabled in Settings".to_string());
+        }
         let stream_key = crate::ios::ios_stream_key(serial);
         {
             let streams = state.log_streams.streams.lock().await;

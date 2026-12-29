@@ -164,7 +164,18 @@ pub async fn process_debug_action(
                 .get(&stream_key)
                 .cloned();
             let shutdown_rx = state.log_streams.shutdown_tx.subscribe();
-            store_opt.map(|store| (app, stream_key, store, shutdown_rx))
+            if let Some(store) = store_opt {
+                let stream_cancel_rx = {
+                    let guard = store.lock().await;
+                    guard.cancel_tx.as_ref().map(|tx| tx.subscribe())
+                };
+                match stream_cancel_rx {
+                    Some(rx) if !*rx.borrow() => Some((app, stream_key, store, shutdown_rx, rx)),
+                    _ => None,
+                }
+            } else {
+                None
+            }
         } else {
             None
         };

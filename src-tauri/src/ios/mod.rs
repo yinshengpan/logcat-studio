@@ -142,22 +142,68 @@ struct CachedIosApps {
 ///
 /// `poll_lock` 为最外层枚举单飞协调锁（严禁与 `streams` / `StreamStore` / `PaneCache` 嵌套）；
 /// 其余 `std::sync::Mutex` 字段均为叶子锁，严禁跨 `.await` 持锁。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct IosDeviceCache {
+    /// 是否启用 iOS 设备发现与日志支持（默认启用，关闭后跳过全部 `usbmuxd` 探测）。
+    enabled: std::sync::atomic::AtomicBool,
     poll_lock: tokio::sync::Mutex<()>,
     device_cache: std::sync::Mutex<HashMap<String, CachedIosMeta>>,
     app_cache: std::sync::Mutex<HashMap<String, CachedIosApps>>,
     unavailable_until: std::sync::Mutex<Option<Instant>>,
     /// 每台设备当前活跃的 `OpenStdioSocketClient`（`stdout`/`stderr`）捕获取消句柄。
     stdio_cancels: std::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
+    /// 每台设备粒度的 DDI 挂载单飞锁（避免并发截屏/剪贴板重复读取 512 MiB 镜像与竞态挂载）。
+    ddi_mount_locks: std::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
     /// 用户在设置页手动指定的本地 iOS DDI 目录（仅本机生效，配置备份时剥离）。
     custom_ddi_dir: std::sync::Mutex<Option<String>>,
 }
 
+impl Default for IosDeviceCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl IosDeviceCache {
-    /// 创建空的 iOS 设备缓存容器。
+    /// 创建空的 iOS 设备缓存容器（默认启用 iOS 设备支持）。
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            enabled: std::sync::atomic::AtomicBool::new(true),
+            poll_lock: Default::default(),
+            device_cache: Default::default(),
+            app_cache: Default::default(),
+            unavailable_until: Default::default(),
+            stdio_cancels: Default::default(),
+            ddi_mount_locks: Default::default(),
+            custom_ddi_dir: Default::default(),
+        }
+    }
+
+    /// 返回当前是否启用了 iOS 设备支持。
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.enabled.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// 停止全部设备的活跃 `stdout`/`stderr` 捕获会话（先取走句柄释放叶子锁再发送取消信号）。
+    pub(crate) fn stop_all_stdio(&self) {
+        let txs: Vec<tokio::sync::watch::Sender<bool>> = {
+            let mut guard = self.stdio_cancels.lock().unwrap_or_else(|e| e.into_inner());
+            guard.drain().map(|(_, tx)| tx).collect()
+        };
+        for tx in txs {
+            let _ = tx.send(true);
+        }
+    }
+
+    /// 切换 iOS 设备支持开关；停用时清空缓存并终止活跃 stdio 捕获，重新启用时立即解除旧退避。
+    pub(crate) fn set_enabled(&self, enabled: bool) {
+        self.enabled
+            .store(enabled, std::sync::atomic::Ordering::Release);
+        if !enabled {
+            self.clear_all();
+            self.stop_all_stdio();
+        }
+        self.clear_unavailable_backoff();
     }
 
     fn is_in_unavailable_backoff(&self) -> bool {
@@ -190,6 +236,10 @@ impl IosDeviceCache {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
         self.app_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.ddi_mount_locks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
@@ -270,12 +320,29 @@ impl IosDeviceCache {
             .clone()
     }
 
+    /// 获取指定设备的 DDI 挂载单飞锁句柄（瞬时释放外层叶子锁，绝不跨 `.await` 持外层锁）。
+    pub(crate) fn ddi_mount_lock(&self, udid: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        let mut guard = self
+            .ddi_mount_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::sync::Arc::clone(
+            guard
+                .entry(udid.to_string())
+                .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+
     fn retain_devices(&self, active_udids: &HashSet<String>) {
         self.device_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|k, _| active_udids.contains(k));
         self.app_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, _| active_udids.contains(k));
+        self.ddi_mount_locks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|k, _| active_udids.contains(k));
@@ -386,12 +453,21 @@ pub(crate) async fn find_usbmuxd_device(udid: &str) -> Result<UsbmuxdDevice, Str
         .ok_or_else(|| "iOS device not connected".to_string())
 }
 
-/// 通过 Lockdown 采集设备名称、型号标识、系统版本及信任状态。
+/// 枚举 iOS 设备的结果分类：区分正常快照、服务不可用与瞬态超时/失败（供 watcher 保留旧快照防闪断）。
+#[derive(Debug, Clone)]
+pub enum IosListResult {
+    Ok(Vec<DeviceInfo>),
+    Unavailable,
+    TransientError,
+}
+
+/// 通过 Lockdown 采集设备名称、型号标识、系统版本及信任/锁屏状态。
 async fn fetch_ios_meta(dev: &UsbmuxdDevice) -> CachedIosMeta {
     let provider = build_provider(dev);
     let mut device_name = String::new();
     let mut product_type = String::new();
     let mut os_version = String::new();
+    let mut has_pair_record = false;
 
     let state = match tokio::time::timeout(LOCKDOWN_META_TIMEOUT, async {
         let mut lockdown = LockdownClient::connect(&provider).await?;
@@ -411,6 +487,7 @@ async fn fetch_ios_meta(dev: &UsbmuxdDevice) -> CachedIosMeta {
             os_version = s.trim().to_string();
         }
         let pairing = provider.get_pairing_file().await?;
+        has_pair_record = true;
         lockdown.start_session(&pairing).await?;
         let _ = lockdown.stop_session().await;
         Ok::<(), idevice::IdeviceError>(())
@@ -419,7 +496,14 @@ async fn fetch_ios_meta(dev: &UsbmuxdDevice) -> CachedIosMeta {
     {
         Ok(Ok(())) => "device".to_string(),
         Ok(Err(e)) => {
-            if is_pairing_or_trust_idevice_error(&e) {
+            if has_pair_record
+                && matches!(
+                    e,
+                    idevice::IdeviceError::DeviceLocked | idevice::IdeviceError::PasswordProtected
+                )
+            {
+                "locked".to_string()
+            } else if is_pairing_or_trust_idevice_error(&e) {
                 "unauthorized".to_string()
             } else {
                 "offline".to_string()
@@ -504,14 +588,18 @@ fn resolve_display_model(meta: &CachedIosMeta, udid: &str) -> String {
     format!("iOS {short}")
 }
 
-/// 枚举当前经 `usbmuxd` 连接的所有 iOS 设备并返回 `(backend_available, devices)`。
+/// 枚举当前经 `usbmuxd` 连接的所有 iOS 设备，区分正常快照、服务不可用与瞬态超时/失败。
 ///
-/// 当本机未安装或未运行 `usbmuxd` / AMDS 时静默返回 `(false, Vec::new())` 并进入退避窗口，不影响 Android 功能。
-pub async fn list_ios_devices_cached(cache: &IosDeviceCache) -> (bool, Vec<DeviceInfo>) {
+/// 当本机未安装或未运行 `usbmuxd` / AMDS 时静默返回 [`IosListResult::Unavailable`] 并进入退避窗口，
+/// 不影响 Android 功能；偶发超时返回 [`IosListResult::TransientError`] 以便调用方保留旧快照避免 UI 闪断。
+pub async fn list_ios_devices_cached(cache: &IosDeviceCache) -> IosListResult {
+    if !cache.is_enabled() {
+        return IosListResult::Unavailable;
+    }
     // 串行化枚举避免冷启动多路并发轰炸同一台 iPhone 的 lockdownd；后续并发调用直接复用刚写入的新鲜缓存
     let _poll_guard = cache.poll_lock.lock().await;
     if cache.is_in_unavailable_backoff() {
-        return (false, Vec::new());
+        return IosListResult::Unavailable;
     }
     let addr = resolve_usbmuxd_addr();
     let mut conn =
@@ -523,20 +611,21 @@ pub async fn list_ios_devices_cached(cache: &IosDeviceCache) -> (bool, Vec<Devic
             Ok(Err(_)) => {
                 cache.clear_all();
                 cache.mark_unavailable();
-                return (false, Vec::new());
+                return IosListResult::Unavailable;
             }
             Err(_) => {
                 // Unix 下偶发连接超时不清空缓存也不进入长退避；Windows 下保留退避避免持续卡顿
                 if cfg!(target_os = "windows") {
                     cache.clear_all();
                     cache.mark_unavailable();
+                    return IosListResult::Unavailable;
                 }
-                return (false, Vec::new());
+                return IosListResult::TransientError;
             }
         };
     let raw_devices = match tokio::time::timeout(USBMUXD_LIST_TIMEOUT, conn.get_devices()).await {
         Ok(Ok(devs)) => devs,
-        _ => return (true, Vec::new()),
+        _ => return IosListResult::TransientError,
     };
 
     let deduped = dedupe_usbmuxd_devices(raw_devices);
@@ -587,7 +676,7 @@ pub async fn list_ios_devices_cached(cache: &IosDeviceCache) -> (bool, Vec<Devic
             capabilities: DeviceCapabilities::ios_phase1(),
         });
     }
-    (true, out)
+    IosListResult::Ok(out)
 }
 
 /// 从 `installation_proxy` 的应用 plist 字典构建可执行文件名 → Bundle ID 索引。
@@ -854,6 +943,23 @@ mod tests {
         cache.mark_unavailable();
         assert!(cache.is_in_unavailable_backoff());
         cache.clear_unavailable_backoff();
+        assert!(!cache.is_in_unavailable_backoff());
+    }
+
+    #[tokio::test]
+    async fn test_ios_enabled_toggle_skips_probe_and_clears_backoff() {
+        let cache = IosDeviceCache::default();
+        assert!(cache.is_enabled());
+        cache.mark_unavailable();
+        cache.set_enabled(false);
+        assert!(!cache.is_enabled());
+        assert!(!cache.is_in_unavailable_backoff());
+        let res = list_ios_devices_cached(&cache).await;
+        assert!(matches!(res, IosListResult::Unavailable));
+        assert!(!cache.is_in_unavailable_backoff());
+        cache.mark_unavailable();
+        cache.set_enabled(true);
+        assert!(cache.is_enabled());
         assert!(!cache.is_in_unavailable_backoff());
     }
 }

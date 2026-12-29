@@ -177,8 +177,10 @@ pub async fn list_connected_devices(
         }
     };
     let ios_fut = crate::ios::list_ios_devices_cached(&state.ios);
-    let (mut devs, (_, ios_devs)) = tokio::join!(android_fut, ios_fut);
-    devs.extend(ios_devs);
+    let (mut devs, ios_res) = tokio::join!(android_fut, ios_fut);
+    if let crate::ios::IosListResult::Ok(ios_devs) = ios_res {
+        devs.extend(ios_devs);
+    }
     let offline = state.log_streams.offline_devices.lock().await.clone();
     devs.extend(offline);
     if devs.is_empty() {
@@ -196,6 +198,12 @@ pub async fn list_connected_devices(
 pub async fn get_ios_backend_status(
     state: tauri::State<'_, AppState>,
 ) -> Result<crate::models::IosBackendStatus, String> {
+    if !state.ios.is_enabled() {
+        return Ok(crate::models::IosBackendStatus {
+            available: false,
+            detail: Some("iOS device support is disabled in Settings".to_string()),
+        });
+    }
     let status = crate::ios::check_ios_backend_status().await;
     if status.available {
         state.ios.clear_unavailable_backoff();
@@ -221,11 +229,43 @@ pub fn set_ios_ddi_dir(
     path: Option<String>,
 ) -> Result<(), String> {
     if let Some(p) = path.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && p.starts_with('-')
+        && (p.starts_with('-') || std::path::Path::new(p).parent().is_none())
     {
         return Err("Invalid iOS DDI directory path".to_string());
     }
     state.ios.set_custom_ddi_dir(path);
+    Ok(())
+}
+
+/// 启用或停用 iOS 设备支持（停用时立即停止活跃 iOS 日志流并跳过后台 `usbmuxd` 探测）。
+#[tauri::command]
+pub async fn set_ios_enabled(
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    state.ios.set_enabled(enabled);
+    if !enabled {
+        let to_stop = {
+            let mut streams = state.log_streams.streams.lock().await;
+            let ios_keys: Vec<String> = streams
+                .keys()
+                .filter(|k| k.starts_with("live:ios://"))
+                .cloned()
+                .collect();
+            let mut removed = Vec::with_capacity(ios_keys.len());
+            for key in ios_keys {
+                if let Some(store) = streams.remove(&key) {
+                    removed.push(store);
+                }
+            }
+            removed
+        };
+        stream::stop_stream_stores(to_stop).await;
+    }
+    state
+        .log_streams
+        .device_watcher_resync
+        .store(true, std::sync::atomic::Ordering::Release);
     Ok(())
 }
 

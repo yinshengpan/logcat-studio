@@ -41,6 +41,27 @@ enum RawIosItem {
     Syslog(String),
 }
 
+/// RAII 守卫：当外层 `spawn_ios_log_reader` 被 `stop_stream_stores` 强制 `abort()` 时，
+/// 同步中止底层 `pump_handle` 读取任务，防止孤儿任务持续占用 `usbmuxd` 连接。
+struct AbortOnDropGuard(Option<tauri::async_runtime::JoinHandle<()>>);
+
+impl AbortOnDropGuard {
+    async fn stop(mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
+    }
+}
+
+impl Drop for AbortOnDropGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
 /// 启动后台 iOS 实时日志采集任务。
 ///
 /// # 并发与取消
@@ -191,7 +212,7 @@ pub(crate) fn spawn_ios_log_reader(
             // 将非 cancellation-safe 的 socket 帧读取隔离到独立任务中，避免 `select!` 的 100ms 刷新定时器取消半包读取引发协议失步。
             let (item_tx, mut item_rx) =
                 mpsc::channel::<Result<RawIosItem, String>>(IOS_BATCH_MAX * 2);
-            let pump_handle = tauri::async_runtime::spawn(async move {
+            let pump_guard = AbortOnDropGuard(Some(tauri::async_runtime::spawn(async move {
                 let mut stream = active_stream;
                 loop {
                     let next_item = match &mut stream {
@@ -210,7 +231,7 @@ pub(crate) fn spawn_ios_log_reader(
                         }
                     }
                 }
-            });
+            })));
 
             let mut batch: Vec<LogEntry> = Vec::with_capacity(IOS_BATCH_MAX);
             let mut flush_tick = tokio::time::interval(Duration::from_millis(100));
@@ -270,7 +291,12 @@ pub(crate) fn spawn_ios_log_reader(
                                 last_rx_at = Instant::now();
                                 let entry_opt = match raw_item {
                                     RawIosItem::OsTrace(log) => {
-                                        let is_user_app_path = log.filename.contains(".app/");
+                                        // 仅针对用户安装目录 `/containers/Bundle/Application/` 触发应用索引刷新，
+                                        // 排除 SpringBoard.app / Applications/*.app 等系统应用避免每 60s 无效重拉。
+                                        let is_user_app_path = log
+                                            .filename
+                                            .to_ascii_lowercase()
+                                            .contains("/containers/bundle/application/");
                                         let entry = os_trace_to_log_entry(log, &exec_to_bundle);
                                         if is_user_app_path
                                             && entry.package_name.is_empty()
@@ -308,8 +334,7 @@ pub(crate) fn spawn_ios_log_reader(
                 }
             };
 
-            pump_handle.abort();
-            let _ = pump_handle.await;
+            pump_guard.stop().await;
 
             if !batch.is_empty() {
                 commit_batch(&app, &stream_key, &store, &mut batch, true).await;

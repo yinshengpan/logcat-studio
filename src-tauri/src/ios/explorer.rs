@@ -40,6 +40,10 @@ const MAX_PULL_FILES: usize = 500;
 const MAX_PLIST_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
 /// 分块读/写缓冲区大小（1 MiB 堆分配，兼容 Windows 1 MiB 栈上限）。
 const IO_CHUNK_BYTES: usize = 1024 * 1024;
+/// 递归拉取目录的最大子目录数上限。
+const MAX_PULL_DIRS: usize = 500;
+/// 操作未超时时关闭 AFC 文件句柄的保护超时。
+const AFC_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// iOS 虚拟路径解析结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +79,51 @@ impl IosVirtualTarget {
                 Some(rel.as_str())
             }
         }
+    }
+
+    /// 返回规范化后的 iOS 虚拟路径（统一前导 `/`、无重复 `/` 与 `.`），避免用户输入非规范路径破坏前端树。
+    pub(crate) fn canonical_virtual_path(&self) -> String {
+        let format_mount = |mount: &str, rel: &str| {
+            if rel == "/" {
+                mount.to_string()
+            } else {
+                format!("{mount}{rel}")
+            }
+        };
+        match self {
+            Self::Root => "/".to_string(),
+            Self::AppsRoot => "/Apps".to_string(),
+            Self::CrashReports(rel) => format_mount("/CrashReports", rel),
+            Self::Media(rel) => format_mount("/Media", rel),
+            Self::AppSandbox { bundle_id, rel } => format_mount(&format!("/Apps/{bundle_id}"), rel),
+        }
+    }
+}
+
+/// 裁去截断缓冲尾部残留的不完整 UTF-8 多字节序列，防止产生 `\u{FFFD}`。
+fn trim_incomplete_utf8_tail(data: &mut Vec<u8>) {
+    let len = data.len();
+    let check_start = len.saturating_sub(4);
+    for i in (check_start..len).rev() {
+        let b = data[i];
+        if (b & 0xC0) == 0x80 {
+            continue;
+        }
+        let expected = if b < 0x80 {
+            1
+        } else if (b & 0xE0) == 0xC0 {
+            2
+        } else if (b & 0xF0) == 0xE0 {
+            3
+        } else if (b & 0xF8) == 0xF0 {
+            4
+        } else {
+            return;
+        };
+        if len - i < expected {
+            data.truncate(i);
+        }
+        return;
     }
 }
 
@@ -278,17 +327,26 @@ pub async fn ios_fs_list(
             if is_crash_mount && rel == "/" {
                 let _ = tokio::time::timeout(CRASH_FLUSH_TIMEOUT, flush_reports(&provider)).await;
             }
+            let canonical_parent = target.canonical_virtual_path();
             let mut afc = connect_afc_for_target(&provider, &target).await?;
-            let names = tokio::time::timeout(AFC_OP_TIMEOUT, afc.list_dir(rel.as_str()))
-                .await
-                .map_err(|_| "Timed out listing iOS directory".to_string())?
-                .map_err(|e| format!("Failed to list iOS directory: {e}"))?;
-
-            let virtual_parent = if path.trim().is_empty() {
-                "/"
-            } else {
-                path.trim().trim_end_matches('/')
+            let names = match tokio::time::timeout(AFC_OP_TIMEOUT, afc.list_dir(rel.as_str())).await
+            {
+                Ok(Ok(names)) => names,
+                Ok(Err(e)) => {
+                    // 对齐 Android 契约：若对文件/指向文件的软链调用 list_dir，明确返回 "Not a directory" 供前端回退预览
+                    if rel != "/"
+                        && let Ok(Ok(info)) =
+                            tokio::time::timeout(Duration::from_secs(3), afc.get_file_info(rel))
+                                .await
+                        && info.st_ifmt != "S_IFDIR"
+                    {
+                        return Err(format!("Not a directory: {canonical_parent}"));
+                    }
+                    return Err(format!("Failed to list iOS directory: {e}"));
+                }
+                Err(_) => return Err("Timed out listing iOS directory".to_string()),
             };
+
             let mut entries = Vec::with_capacity(names.len());
             for name in names {
                 if name == "." || name == ".." || name.is_empty() {
@@ -302,13 +360,15 @@ pub async fn ios_fs_list(
                 .await
                 {
                     Ok(Ok(info)) => info,
-                    _ => continue,
+                    Ok(Err(_)) => continue,
+                    // 单条传输超时会导致同一 AfcClient 的顺序响应帧失步，必须立即中止，严禁复用
+                    Err(_) => return Err("Timed out stating iOS directory entry".to_string()),
                 };
                 let is_dir = info.st_ifmt == "S_IFDIR";
                 let is_symlink = info.st_ifmt == "S_IFLNK";
                 entries.push(DeviceFileEntry {
                     name: name.clone(),
-                    path: join_virtual_path(virtual_parent, &name),
+                    path: join_virtual_path(&canonical_parent, &name),
                     is_dir,
                     is_symlink,
                     link_target: info.st_link_target,
@@ -380,6 +440,7 @@ pub async fn ios_fs_read_preview(
         .map_err(|_| "Timed out opening iOS file".to_string())?
         .map_err(|e| format!("Failed to open iOS file: {e}"))?;
 
+    let canonical_path = target.canonical_virtual_path();
     let read_res = tokio::time::timeout(AFC_TRANSFER_TIMEOUT, async {
         let mut buf: Vec<u8> = Vec::with_capacity(read_cap.min(256 * 1024));
         while buf.len() < read_cap {
@@ -393,13 +454,15 @@ pub async fn ios_fs_read_preview(
         Ok::<Vec<u8>, idevice::IdeviceError>(buf)
     })
     .await;
-    let _ = fd.close().await;
+    if read_res.is_ok() {
+        let _ = tokio::time::timeout(AFC_CLOSE_TIMEOUT, fd.close()).await;
+    }
 
     let mut data = read_res
         .map_err(|_| "Timed out reading iOS file".to_string())?
         .map_err(|e| format!("Failed to read iOS file: {e}"))?;
 
-    if let Some(xml) = decode_bplist_if_plist(path, &data) {
+    if let Some(xml) = decode_bplist_if_plist(&canonical_path, &data) {
         let bytes_read = data.len();
         let truncated = xml.len() > limit;
         let mut content = xml;
@@ -411,7 +474,7 @@ pub async fn ios_fs_read_preview(
             content.truncate(end);
         }
         return Ok(DeviceFilePreview {
-            path: path.to_string(),
+            path: canonical_path,
             content,
             truncated,
             is_binary: false,
@@ -428,11 +491,14 @@ pub async fn ios_fs_read_preview(
     let content = if is_binary {
         String::new()
     } else {
+        if truncated {
+            trim_incomplete_utf8_tail(&mut data);
+        }
         String::from_utf8_lossy(&data).into_owned()
     };
 
     Ok(DeviceFilePreview {
-        path: path.to_string(),
+        path: canonical_path,
         content,
         truncated,
         is_binary,
@@ -486,8 +552,11 @@ async fn pull_single_afc_file(
         .await
         .map_err(|_| "Timed out stating iOS file".to_string())?
         .map_err(|e| format!("Failed to stat iOS file: {e}"))?;
+    if info.st_ifmt == "S_IFDIR" {
+        return Err("Target is a directory".to_string());
+    }
     let size = info.size as u64;
-    if size > *remaining_budget {
+    if info.st_ifmt == "S_IFREG" && size > *remaining_budget {
         return Err("iOS transfer exceeds 256 MB limit".to_string());
     }
     if let Some(parent) = local_path.parent() {
@@ -502,16 +571,22 @@ async fn pull_single_afc_file(
         .map_err(|e| format!("Failed to open iOS file: {e}"))?;
 
     let part_path = build_ios_pull_part_path(local_path);
+    let mut timed_out = false;
     let copy_res = async {
         let mut out = tokio::fs::File::create(&part_path)
             .await
             .map_err(|e| format!("Failed to create local file: {e}"))?;
         let mut written: u64 = 0;
         loop {
-            let chunk = tokio::time::timeout(AFC_TRANSFER_TIMEOUT, fd.read_n(IO_CHUNK_BYTES))
-                .await
-                .map_err(|_| "Timed out reading iOS file".to_string())?
-                .map_err(|e| format!("Failed to read iOS file: {e}"))?;
+            let chunk =
+                match tokio::time::timeout(AFC_TRANSFER_TIMEOUT, fd.read_n(IO_CHUNK_BYTES)).await {
+                    Ok(Ok(c)) => c,
+                    Ok(Err(e)) => return Err(format!("Failed to read iOS file: {e}")),
+                    Err(_) => {
+                        timed_out = true;
+                        return Err("Timed out reading iOS file".to_string());
+                    }
+                };
             if chunk.is_empty() {
                 break;
             }
@@ -531,7 +606,9 @@ async fn pull_single_afc_file(
         Ok::<u64, String>(written)
     }
     .await;
-    let _ = fd.close().await;
+    if !timed_out {
+        let _ = tokio::time::timeout(AFC_CLOSE_TIMEOUT, fd.close()).await;
+    }
 
     let written = match copy_res {
         Ok(w) => w,
@@ -646,6 +723,7 @@ pub async fn ios_fs_pull(
     let mut queue: VecDeque<(String, PathBuf)> = VecDeque::new();
     queue.push_back((rel.to_string(), dest_path.clone()));
     let mut pulled_files: usize = 0;
+    let mut pulled_dirs: usize = 1;
 
     while let Some((cur_rel, cur_local)) = queue.pop_front() {
         let names = tokio::time::timeout(AFC_OP_TIMEOUT, afc.list_dir(&cur_rel))
@@ -663,17 +741,27 @@ pub async fn ios_fs_pull(
             let child_rel = join_virtual_path(&cur_rel, &name);
             let local_name = dedup_pull_filename(&mut used_lower, &name);
             let child_local = cur_local.join(local_name);
-            let Ok(Ok(info)) =
-                tokio::time::timeout(Duration::from_secs(3), afc.get_file_info(&child_rel)).await
-            else {
-                continue;
-            };
+            let info =
+                match tokio::time::timeout(Duration::from_secs(3), afc.get_file_info(&child_rel))
+                    .await
+                {
+                    Ok(Ok(info)) => info,
+                    Ok(Err(_)) => continue,
+                    // 超时会导致 AFC 顺序帧失步，必须立即中止返回错误
+                    Err(_) => return Err("Timed out stating iOS directory entry".to_string()),
+                };
             if info.st_ifmt == "S_IFDIR" {
+                pulled_dirs += 1;
+                if pulled_dirs > MAX_PULL_DIRS {
+                    return Err(format!(
+                        "iOS directory download exceeds {MAX_PULL_DIRS} directories limit"
+                    ));
+                }
                 tokio::fs::create_dir_all(&child_local)
                     .await
                     .map_err(|e| format!("Failed to create local directory: {e}"))?;
                 queue.push_back((child_rel, child_local));
-            } else if info.st_ifmt != "S_IFLNK" {
+            } else if info.st_ifmt == "S_IFREG" {
                 pulled_files += 1;
                 if pulled_files > MAX_PULL_FILES {
                     return Err(format!(
@@ -720,7 +808,7 @@ pub async fn ios_fs_push(udid: &str, local_path: &str, remote_dir: &str) -> Resu
         .ok_or_else(|| "Invalid local file name".to_string())?;
 
     let remote_file_rel = join_virtual_path(dir_rel, file_name);
-    let remote_virtual_full = join_virtual_path(remote_dir, file_name);
+    let remote_virtual_full = join_virtual_path(&target.canonical_virtual_path(), file_name);
     let provider = provider_for_udid(udid).await?;
     let mut afc = connect_afc_for_target(&provider, &target).await?;
 
@@ -732,6 +820,7 @@ pub async fn ios_fs_push(udid: &str, local_path: &str, remote_dir: &str) -> Resu
     .map_err(|_| "Timed out opening remote iOS file for writing".to_string())?
     .map_err(|e| format!("Failed to open remote iOS file: {e}"))?;
 
+    let mut timed_out = false;
     let push_res = async {
         let mut src = tokio::fs::File::open(&src_path)
             .await
@@ -745,15 +834,21 @@ pub async fn ios_fs_push(udid: &str, local_path: &str, remote_dir: &str) -> Resu
             if n == 0 {
                 break;
             }
-            tokio::time::timeout(AFC_TRANSFER_TIMEOUT, fd.write_entire(&buf[..n]))
-                .await
-                .map_err(|_| "Timed out writing iOS file".to_string())?
-                .map_err(|e| format!("Failed to write iOS file: {e}"))?;
+            match tokio::time::timeout(AFC_TRANSFER_TIMEOUT, fd.write_entire(&buf[..n])).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => return Err(format!("Failed to write iOS file: {e}")),
+                Err(_) => {
+                    timed_out = true;
+                    return Err("Timed out writing iOS file".to_string());
+                }
+            }
         }
         Ok::<(), String>(())
     }
     .await;
-    let _ = fd.close().await;
+    if !timed_out {
+        let _ = tokio::time::timeout(AFC_CLOSE_TIMEOUT, fd.close()).await;
+    }
     push_res?;
 
     Ok(remote_virtual_full)
@@ -800,6 +895,12 @@ pub async fn ios_fs_rename(udid: &str, from_path: &str, to_path: &str) -> Result
     }
     let provider = provider_for_udid(udid).await?;
     let mut afc = connect_afc_for_target(&provider, &from_target).await?;
+    // 禁止静默覆盖已存在的目标文件/目录（对齐 Android adb_fs_rename 行为）
+    match tokio::time::timeout(Duration::from_secs(3), afc.get_file_info(to_rel)).await {
+        Ok(Ok(_)) => return Err("Destination path already exists".to_string()),
+        Ok(Err(_)) => {}
+        Err(_) => return Err("Timed out checking destination path".to_string()),
+    }
     tokio::time::timeout(AFC_OP_TIMEOUT, afc.rename(from_rel, to_rel))
         .await
         .map_err(|_| "Timed out renaming iOS entry".to_string())?
@@ -925,5 +1026,31 @@ mod tests {
         let mut used = HashSet::new();
         assert_eq!(dedup_pull_filename(&mut used, "Log:1.ips"), "Log_1.ips");
         assert_eq!(dedup_pull_filename(&mut used, "log_1.ips"), "log_1_1.ips");
+    }
+
+    #[test]
+    fn test_canonical_virtual_path_and_utf8_tail_trim() {
+        assert_eq!(
+            parse_ios_virtual_path("Media//DCIM/.")
+                .unwrap()
+                .canonical_virtual_path(),
+            "/Media/DCIM"
+        );
+        assert_eq!(
+            parse_ios_virtual_path("Apps/com.demo//Documents/")
+                .unwrap()
+                .canonical_virtual_path(),
+            "/Apps/com.demo/Documents"
+        );
+        assert_eq!(
+            parse_ios_virtual_path("CrashReports/")
+                .unwrap()
+                .canonical_virtual_path(),
+            "/CrashReports"
+        );
+        let mut bytes = "你好".as_bytes().to_vec();
+        bytes.truncate(5); // 截断在第二个汉字中间
+        trim_incomplete_utf8_tail(&mut bytes);
+        assert_eq!(String::from_utf8(bytes).unwrap(), "你");
     }
 }
