@@ -1273,6 +1273,7 @@ export const ApkInspectorApp: React.FC = () => {
     };
     const onMouseUp = (e: MouseEvent) => {
       if (mode !== "decompile" || !session) return;
+      if (exportModalOpen || document.querySelector('[aria-modal="true"]')) return;
       if (e.button === 3) {
         e.preventDefault();
         handleHistoryStep(-1);

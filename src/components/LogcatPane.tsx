@@ -82,6 +82,7 @@ import {
   patchPaneSession,
 } from "../stores/paneSessionStore";
 import { matchesShortcut, resolveKeymap, withShortcutTooltip } from "../utils/keymap";
+import { getModalStackSize } from "../hooks/useFocusTrap";
 import { BookmarksDrawer } from "./BookmarksDrawer";
 import { CrashSummaryDrawer } from "./CrashSummaryDrawer";
 import { LogDetailDrawer } from "./LogDetailDrawer";
@@ -338,6 +339,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const toastTimerRef = useRef<number | null>(null);
   /** 展示窗格级 Toast 提示，4 秒后自动消失，并清理上一次残留定时器 */
   const showPaneToast = useCallback((msg: string) => {
+    if (!paneMountedRef.current) return;
     setPaneToast(msg);
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setPaneToast(null), 4000);
@@ -590,6 +592,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       setShowQuickFiltersMenu(false);
     };
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || getModalStackSize() > 0) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();

@@ -253,9 +253,13 @@ export async function stopOrSaveRecordingForPane(params: {
       filters: [{ name: "MP4 Video", extensions: ["mp4"] }],
     });
     await stopScreenRecord(serial, savePath || null);
-    entries.delete(paneId);
-    notify(paneId);
-    if (savePath) {
+    const latestAfterSave = entries.get(paneId);
+    // 保存对话框期间若窗格被关闭后又被恢复并重开新录屏，严禁误删新会话条目
+    if (latestAfterSave && latestAfterSave.isStopping && latestAfterSave.serial === serial) {
+      entries.delete(paneId);
+      notify(paneId);
+    }
+    if (savePath && activePaneIds.has(paneId)) {
       showToast(t.toastRecordingSaved);
     }
   } catch (e) {

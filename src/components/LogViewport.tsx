@@ -182,7 +182,7 @@ interface LogViewportProps {
   onClearDeltaBase?: () => void;
   /** 选中行变化回调（用于详情检查器与状态栏 Δ Time 测量） */
   onSelectionChange?: (entry: LogEntry | null, info: SelectionInfo | null) => void;
-  /** 双击某条日志打开详情检查器 */
+  /** 按回车或右键打开详情检查器 */
   onOpenDetail?: (entry: LogEntry) => void;
   /** 当前 ADB 是否就绪（用于空状态引导） */
   adbReady?: boolean;
@@ -866,6 +866,8 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         e.stopPropagation();
         anchorIdxRef.current = null;
         activeIdxRef.current = null;
+        anchorTimestampMsRef.current = null;
+        activeTimestampMsRef.current = null;
         setSelAnchor(null);
         setSelEnd(null);
       }
@@ -908,11 +910,17 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         const stepRows = Math.max(1, Math.floor(deltaPx / 22));
         const cur = activeIdxRef.current ?? anchorIdxRef.current ?? 0;
         const next = Math.max(0, Math.min(filteredCount - 1, cur + dir * stepRows));
+        const nextRow = getRow(next);
+        const nextTs = nextRow
+          ? nextRow.entry.timestampSec * 1000 + nextRow.entry.timestampNanos / 1_000_000
+          : null;
         if (!e.shiftKey) {
           anchorIdxRef.current = next;
+          anchorTimestampMsRef.current = nextTs;
           setSelAnchor(next);
         }
         activeIdxRef.current = next;
+        activeTimestampMsRef.current = nextTs;
         setSelEnd(next);
         virtualizer.scrollToIndex(next, { align: "auto" });
       } else {
@@ -933,22 +941,34 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         suppressAutoScrollReengageRef.current = true;
         onAutoScrollChange(false);
         if (selAnchor !== null) {
+          const nextRow = getRow(0);
+          const nextTs = nextRow
+            ? nextRow.entry.timestampSec * 1000 + nextRow.entry.timestampNanos / 1_000_000
+            : null;
           if (!e.shiftKey) {
             anchorIdxRef.current = 0;
+            anchorTimestampMsRef.current = nextTs;
             setSelAnchor(0);
           }
           activeIdxRef.current = 0;
+          activeTimestampMsRef.current = nextTs;
           setSelEnd(0);
         }
         virtualizer.scrollToIndex(0, { align: "start" });
       } else {
         const last = filteredCount - 1;
         if (selAnchor !== null) {
+          const nextRow = getRow(last);
+          const nextTs = nextRow
+            ? nextRow.entry.timestampSec * 1000 + nextRow.entry.timestampNanos / 1_000_000
+            : null;
           if (!e.shiftKey) {
             anchorIdxRef.current = last;
+            anchorTimestampMsRef.current = nextTs;
             setSelAnchor(last);
           }
           activeIdxRef.current = last;
+          activeTimestampMsRef.current = nextTs;
           setSelEnd(last);
         }
         if (!e.shiftKey) {
@@ -1167,7 +1187,6 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
               tabIndex={0}
               className="log-url-link"
               title={t.clickOpenUrl}
-              onDoubleClick={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
                 handleUrlLinkClick(range.raw);
@@ -1192,7 +1211,6 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
               tabIndex={0}
               className="stack-link"
               title={t.clickCopySource}
-              onDoubleClick={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
                 handleStackLinkClick(range.raw, range.packageHint);
@@ -1231,7 +1249,6 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
             className="json-chip-btn"
             title={t.chunkedJsonBtnTip(chunkStart.seq, chunkStart.total)}
             aria-label={t.chunkedJsonBtnTip(chunkStart.seq, chunkStart.total)}
-            onDoubleClick={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
               void handleInspectChunkedJson(entry);
@@ -1246,7 +1263,6 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
               className="json-chip-btn"
               title={t.inspectJsonBtn}
               aria-label={t.inspectJsonBtn}
-              onDoubleClick={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
                 const formatted = formatJsonSlice(text, jsonSlice);

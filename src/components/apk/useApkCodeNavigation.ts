@@ -258,6 +258,8 @@ export function useApkCodeNavigation({
     pendingScrollRestoreRef.current = null;
     pendingJumpLineRef.current = null;
     prevCodeSearchRef.current = "";
+    setCodeSearch("");
+    setActiveHitIdx(0);
     setHighlightLine(-1);
     setShowGoToLine(false);
     setGoToLineInput("");

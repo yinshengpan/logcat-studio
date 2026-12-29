@@ -63,6 +63,7 @@ export function useProxyFlows({
   const prevFlowCountRef = useRef(0);
   const isProgrammaticScrollRef = useRef(false);
   const scrollTimerRef = useRef<number | null>(null);
+  const clearInFlightRef = useRef(false);
   const onPendingBpRef = useRef(onPendingBreakpointsCount);
   onPendingBpRef.current = onPendingBreakpointsCount;
 
@@ -79,6 +80,10 @@ export function useProxyFlows({
     if (activeFilter) {
       filterRef.current = activeFilter;
     }
+    if (clearInFlightRef.current) {
+      listDirtyRef.current = true;
+      return;
+    }
     if (listInFlightRef.current) {
       listDirtyRef.current = true;
       return;
@@ -86,19 +91,20 @@ export function useProxyFlows({
     listInFlightRef.current = true;
     try {
       do {
+        if (clearInFlightRef.current) break;
         listDirtyRef.current = false;
         const seq = listSeqRef.current + 1;
         listSeqRef.current = seq;
         try {
           const page = await proxyListFlows(filterRef.current);
-          if (!mountedRef.current || listSeqRef.current !== seq) continue;
+          if (!mountedRef.current || listSeqRef.current !== seq || clearInFlightRef.current) continue;
           setFlows(page.items);
           setTotalCount(page.totalCount);
           setTotalBytes(page.totalBytes);
         } catch {
           // 忽略瞬时轮询/刷新失败
         }
-      } while (mountedRef.current && listDirtyRef.current);
+      } while (mountedRef.current && listDirtyRef.current && !clearInFlightRef.current);
     } finally {
       listInFlightRef.current = false;
     }
@@ -304,8 +310,13 @@ export function useProxyFlows({
     detailSeqRef.current += 1;
     detailInFlightIdRef.current = null;
     detailDirtyRef.current = false;
+    clearInFlightRef.current = true;
+    listSeqRef.current += 1;
     try {
       await proxyClearFlows();
+      // 清空完成后再次递增序号，确保任何清空前发出的列表快照都被丢弃
+      listSeqRef.current += 1;
+      if (!mountedRef.current) return;
       setFlows([]);
       setTotalCount(0);
       setTotalBytes(0);
@@ -314,9 +325,13 @@ export function useProxyFlows({
       setDetailError(null);
       onAfterClear();
     } catch (e) {
-      setErrorMsg(formatBackendError(e, tRef.current));
+      if (mountedRef.current) {
+        setErrorMsg(formatBackendError(e, tRef.current));
+      }
+    } finally {
+      clearInFlightRef.current = false;
     }
-  }, [onAfterClear, setErrorMsg, tRef]);
+  }, [mountedRef, onAfterClear, setErrorMsg, tRef]);
 
   return {
     flows,

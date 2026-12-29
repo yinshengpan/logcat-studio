@@ -232,6 +232,8 @@ export function App() {
   tabsRef.current = tabs;
   /** 由 APK 检查器跨窗口写入的 mapping 路径（后端已加载），用于跳过重复的 `loadMappingFile` 反向触发 */
   const externalMappingPathRef = useRef<string | null>(null);
+  const mappingPathRef = useRef(settings.mappingPath);
+  mappingPathRef.current = settings.mappingPath;
   const activePaneSerialRef = useRef<string | undefined>(activePane?.deviceSerial);
   activePaneSerialRef.current = activePane?.deviceSerial;
   const panesRef = useRef(panes);
@@ -309,7 +311,7 @@ export function App() {
   useEffect(() => {
     const path = settings.mappingPath;
     let cancelled = false;
-    if (path && externalMappingPathRef.current === path) {
+    if (externalMappingPathRef.current !== null && externalMappingPathRef.current === path) {
       externalMappingPathRef.current = null;
       return;
     }
@@ -374,11 +376,10 @@ export function App() {
       if (disposed) return;
       setMappingInfo(status.loaded ? { classes: status.classes, methods: status.methods } : null);
       const nextPath = status.loaded ? (status.path ?? "") : "";
-      setSettings((s) => {
-        if (s.mappingPath === nextPath) return s;
-        if (nextPath) externalMappingPathRef.current = nextPath;
-        return { ...s, mappingPath: nextPath };
-      });
+      if (mappingPathRef.current !== nextPath) {
+        externalMappingPathRef.current = nextPath;
+        setSettings((s) => (s.mappingPath === nextPath ? s : { ...s, mappingPath: nextPath }));
+      }
       setMappingAppliedTick((n) => n + 1);
     })
       .then((fn) => {

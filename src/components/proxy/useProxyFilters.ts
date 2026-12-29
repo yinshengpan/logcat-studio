@@ -4,6 +4,7 @@
  * Host 过滤 Popover 定位及键盘/外部点击收起逻辑。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { getModalStackSize } from "../../hooks/useFocusTrap";
 import type { I18nMessages } from "../../i18n";
 import type { ProxyFlowFilter } from "../../types";
 import { parseHostPatterns } from "./proxyStorage";
@@ -41,6 +42,8 @@ export function useProxyFilters({
 
   const hostFilterBtnRef = useRef<HTMLButtonElement | null>(null);
   const hostFilterPopoverRef = useRef<HTMLDivElement | null>(null);
+  const showHostFilterPopoverRef = useRef(showHostFilterPopover);
+  showHostFilterPopoverRef.current = showHostFilterPopover;
   const includeHostsRef = useRef(includeHosts);
   includeHostsRef.current = includeHosts;
   const excludeHostsRef = useRef(excludeHosts);
@@ -79,19 +82,20 @@ export function useProxyFilters({
   );
 
   const handleToggleHostFilterPopover = useCallback(() => {
-    setShowHostFilterPopover((prev) => {
-      if (prev) return false;
-      setIncludeHostsDraft(includeHostsRef.current.join("\n"));
-      setExcludeHostsDraft(excludeHostsRef.current.join("\n"));
-      const rect = hostFilterBtnRef.current?.getBoundingClientRect();
-      if (rect) {
-        const width = 300;
-        const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-        const top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 260));
-        setHostPopoverPos({ left, top });
-      }
-      return true;
-    });
+    if (showHostFilterPopoverRef.current) {
+      setShowHostFilterPopover(false);
+      return;
+    }
+    setIncludeHostsDraft(includeHostsRef.current.join("\n"));
+    setExcludeHostsDraft(excludeHostsRef.current.join("\n"));
+    const rect = hostFilterBtnRef.current?.getBoundingClientRect();
+    if (rect) {
+      const width = 300;
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+      const top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 260));
+      setHostPopoverPos({ left, top });
+    }
+    setShowHostFilterPopover(true);
   }, []);
 
   const handleApplyHostFilterPopover = useCallback(() => {
@@ -150,18 +154,19 @@ export function useProxyFilters({
       setShowHostFilterPopover(false);
     };
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.isComposing || ev.keyCode === 229 || getModalStackSize() > 0) return;
       if (ev.key === "Escape") {
         ev.preventDefault();
+        ev.stopPropagation();
         setShowHostFilterPopover(false);
         hostFilterBtnRef.current?.focus({ preventScroll: true });
       }
     };
     window.addEventListener("mousedown", onMouseDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("mousedown", onMouseDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [showHostFilterPopover]);
 

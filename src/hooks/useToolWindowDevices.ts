@@ -147,8 +147,15 @@ export function useToolWindowDevices(
       }
 
       try {
+        const startPushSeq = pushSeqRef.current;
         const list = await listConnectedDevices();
-        if (disposed || (list.length === 0 && receivedNonEmptyPush)) return;
+        if (
+          disposed ||
+          pushSeqRef.current !== startPushSeq ||
+          (list.length === 0 && receivedNonEmptyPush)
+        ) {
+          return;
+        }
         setDevices(list);
         setDevicesLoaded(true);
         setSelectedSerialState((prev) => resolveNextSerial(list, prev));

@@ -2230,7 +2230,7 @@
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
   background: var(--bg-surface);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  box-shadow: var(--shadow-popup);
 }
 
 .proxy-host-popover-title {
