@@ -78,6 +78,8 @@ interface LogViewportProps {
   deviceSerial: string;
   /** 设备当前是否处于在线（`device`）状态，决定右键应用调试菜单是否可用 */
   isLiveDeviceOnline: boolean;
+  /** 是否为 iOS 窗格（兼容离线导入的 iOS `.logcat` 文件，决定 PID-TID 15ch 列宽与右键菜单） */
+  isIosDevice?: boolean;
   /** 后端下发的设备能力声明 */
   deviceCapabilities?: import("../types").DeviceCapabilities;
   /** 后端日志流唯一键 */
@@ -216,6 +218,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   paneId,
   deviceSerial,
   isLiveDeviceOnline,
+  isIosDevice,
   deviceCapabilities,
   streamKey,
   filteredCount,
@@ -1192,7 +1195,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     window.addEventListener("blur", onUp);
   };
 
-  const isIosPane = deviceSerial.startsWith("ios://");
+  const isIosPane = isIosDevice ?? deviceSerial.startsWith("ios://");
   const tsWidthChars = formatting.timestampFormat === "datetime" ? 23 : 12;
   // iOS/Darwin 的 Mach thread_id 通常为 7~9 位数字（PID-TID 可达 13~15 字符），预留充足宽度避免压盖 Tag 列
   const pidWidthChars = formatting.showTid ? (isIosPane ? 15 : 13) : isIosPane ? 6 : 5;
@@ -1938,7 +1941,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           selectedCount={selectedRange ? selectedRange.end - selectedRange.start + 1 : 0}
           aliases={aliases}
           isLiveDeviceOnline={isLiveDeviceOnline}
-          isIosDevice={deviceSerial.startsWith("ios://")}
+          isIosDevice={isIosPane}
           deviceCapabilities={deviceCapabilities}
           isBookmarked={bookmarkSet.has(contextMenu.entry.id)}
           bookmarkCount={bookmarkedIds.length}

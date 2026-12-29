@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  adjustQueryForDeviceSwitch,
   appendAndCondition,
   applyQuickLevelQuery,
   computeAutocomplete,
@@ -303,5 +304,27 @@ describe("querySyntax: quick levels and Wi-Fi serial", () => {
     expect(
       computeAutocomplete("buf:sy", 6, empty, {}).map((i) => i.insertText)
     ).toEqual(["system", "syslog"]);
+  });
+
+  it("adjusts -buffer:system when switching between iOS and Android devices", () => {
+    expect(adjustQueryForDeviceSwitch("emulator-5554", "ios://UDID1234567890", "")).toBe(
+      "-buffer:system"
+    );
+    expect(
+      adjustQueryForDeviceSwitch("emulator-5554", "ios://UDID1234567890", "buffer:app")
+    ).toBeUndefined();
+    expect(
+      adjustQueryForDeviceSwitch("ios://UDID1234567890", "emulator-5554", "package:mine -buffer:system")
+    ).toBe("package:mine");
+    expect(
+      adjustQueryForDeviceSwitch("ios://UDID1234567890", "offline://1", "-buffer:system")
+    ).toBeUndefined();
+    expect(
+      adjustQueryForDeviceSwitch(
+        "ios://UDID1234567890",
+        "emulator-5554",
+        'message:"-buffer:system"'
+      )
+    ).toBeUndefined();
   });
 });

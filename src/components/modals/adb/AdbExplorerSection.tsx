@@ -384,7 +384,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   const openOrPreviewFile = (entry: DeviceFileEntry) => {
     if (onOpenStorageFile && serial && isStorageAutoOpenOnDblClick(entry.path, entry.name)) {
       const kind = detectStorageFileKind(entry.path, entry.name);
-      if (kind) {
+      if (kind && (!isIos || kind === "sqlite")) {
         onOpenStorageFile(serial, entry.path, kind);
         return;
       }
@@ -1056,7 +1056,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                     {onOpenStorageFile &&
                       (() => {
                         const sKind = detectStorageFileKind(entry.path, entry.name);
-                        if (!sKind) return null;
+                        if (!sKind || (isIos && sKind !== "sqlite")) return null;
                         return (
                           <div
                             role="menuitem"

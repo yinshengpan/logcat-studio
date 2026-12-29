@@ -30,6 +30,7 @@ import { formatBackendError } from "../utils/errorMessages";
 import { ChevronDown, ChevronUp, Columns2, Crosshair, Filter, Rows2, SlidersHorizontal, Wifi, X } from "lucide-react";
 import { isRecordableFilterQuery } from "../utils/filterHistory";
 import {
+  adjustQueryForDeviceSwitch,
   appendAndCondition,
   applyQuickLevelQuery,
   detectActiveQuickLevel,
@@ -407,6 +408,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       timelineSyncNoticeTimerRef.current = null;
     }
     fgPkgSeqRef.current += 1;
+    pairingSeqRef.current += 1;
+    setIsPairingIos(false);
     resetMediaActionsRef.current();
   }, []);
 
@@ -618,12 +621,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       evalRes.totalBuffered === 0;
     if (!pane.deviceSerial || shouldFallbackStaleStartup) {
       const preferred = devices.find((d) => !d.isOfflineFile && d.state === "device") || devices[0];
-      const nextIsIos = preferred.serial.startsWith("ios://");
-      const currentQuery = paneRef.current.query;
-      const nextQuery =
-        nextIsIos && !hasBufferFilter(currentQuery)
-          ? toggleHideSystemBufferQuery(currentQuery)
-          : undefined;
+      const nextQuery = adjustQueryForDeviceSwitch(
+        paneRef.current.deviceSerial,
+        preferred.serial,
+        paneRef.current.query
+      );
       hasResolvedInitialDeviceRef.current = true;
       onUpdatePane({
         deviceSerial: preferred.serial,
@@ -1096,20 +1098,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             onChange={(serial) => {
               abortRecordingIfSerialChanges(serial);
               setExpandedFoldIds([]);
-              const prevIsIos = pane.deviceSerial.startsWith("ios://");
-              const nextIsIos = serial.startsWith("ios://");
-              const nextIsOffline = serial.startsWith("offline://");
-              let nextQuery: string | undefined;
-              if (!prevIsIos && nextIsIos && !hasBufferFilter(pane.query)) {
-                nextQuery = toggleHideSystemBufferQuery(pane.query);
-              } else if (
-                prevIsIos &&
-                !nextIsIos &&
-                !nextIsOffline &&
-                isHideSystemBufferActive(pane.query)
-              ) {
-                nextQuery = toggleHideSystemBufferQuery(pane.query);
-              }
+              const nextQuery = adjustQueryForDeviceSwitch(
+                pane.deviceSerial,
+                serial,
+                pane.query
+              );
               onUpdatePane({
                 deviceSerial: serial,
                 minEntryId: 0,
@@ -1457,17 +1450,21 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             </div>
           )}
 
-          {/* USB 设备未授权或离线提示横幅 */}
+          {/* USB 设备未授权、已锁屏或离线提示横幅 */}
           {selectedDevice &&
             !selectedDevice.isOfflineFile &&
-            (selectedDevice.state === "unauthorized" || selectedDevice.state === "offline") && (
+            (selectedDevice.state === "unauthorized" ||
+              selectedDevice.state === "locked" ||
+              selectedDevice.state === "offline") && (
               <div className="device-warning-banner">
                 <span>
-                  {selectedDevice.state === "unauthorized"
-                    ? isIosDevice
-                      ? t.iosUnauthorizedBanner
-                      : t.deviceUnauthorizedBanner
-                    : t.deviceOfflineBanner}
+                  {selectedDevice.state === "locked"
+                    ? t.iosLockedBanner
+                    : selectedDevice.state === "unauthorized"
+                      ? isIosDevice
+                        ? t.iosUnauthorizedBanner
+                        : t.deviceUnauthorizedBanner
+                      : t.deviceOfflineBanner}
                 </span>
                 <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
                   {selectedDevice.state === "unauthorized" && isIosDevice && (
@@ -1591,6 +1588,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             paneId={pane.id}
             deviceSerial={pane.deviceSerial}
             isLiveDeviceOnline={isLiveDeviceOnline}
+            isIosDevice={isIosDevice}
             deviceCapabilities={deviceCaps}
             streamKey={streamKey}
             filteredCount={evalRes.filteredCount}

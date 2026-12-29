@@ -33,7 +33,7 @@ function renderDeviceIcon(dev: DeviceInfo) {
 function statusDotClass(dev: DeviceInfo): string {
   if (dev.isOfflineFile) return "file";
   if (dev.state === "device") return "ok";
-  if (dev.state === "unauthorized") return "warn";
+  if (dev.state === "unauthorized" || dev.state === "locked") return "warn";
   return "err";
 }
 
@@ -293,11 +293,13 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
                         <span className="device-state-pill">
                           {d.state === "offline"
                             ? t.deviceStateOffline
-                            : d.state === "unauthorized"
-                              ? isIos
-                                ? t.deviceStateUntrusted
-                                : t.deviceStateUnauthorized
-                              : d.state}
+                            : d.state === "locked"
+                              ? t.deviceStateLocked
+                              : d.state === "unauthorized"
+                                ? isIos
+                                  ? t.deviceStateUntrusted
+                                  : t.deviceStateUnauthorized
+                                : d.state}
                         </span>
                       )}
                     </div>

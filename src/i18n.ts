@@ -49,8 +49,11 @@ export const I18N = {
     deviceStateOffline: "Offline",
     deviceStateUnauthorized: "Unauthorized",
     deviceStateUntrusted: "Untrusted",
+    deviceStateLocked: "Locked",
     iosUnauthorizedBanner:
       'iOS device is not trusted yet. Unlock the device, tap "Trust This Computer", then click Retry. On Windows, open Apple Devices or iTunes once if no prompt appears.',
+    iosLockedBanner:
+      "iOS device is locked. Unlock the device with passcode, then click Retry.",
     iosPairBtn: "Trust & Pair",
     iosPairingBtn: "Waiting for Trust…",
     iosPairSuccessToast: "iOS device paired successfully",
@@ -390,12 +393,17 @@ export const I18N = {
     settingsSecBehavior: "Editor & Buffer",
     settingsSecAdb: "ADB Connection",
     settingsSecIos: "iOS Device Support (idevice)",
+    iosEnableCheck: "Enable iOS device discovery & logs",
+    iosEnableTooltip:
+      "When disabled, skips background usbmuxd / AMDS probing and hides iOS devices. Useful on Android-only workstations.",
+    iosDisabledHint: "iOS support is disabled. Background probing is skipped.",
+    iosBackendPendingSave: "Save settings to check iOS connection service",
     iosBackendLabel: "Connection Service",
     iosBackendReady: "usbmuxd service ready",
     iosBackendUnavailable:
-      "Apple device service unavailable (on Windows, install Apple Devices or iTunes; on Linux, start usbmuxd)",
+      "Optional — Apple device service not detected (only needed when connecting an iOS device; on Linux, start usbmuxd)",
     iosBackendUnavailableWin:
-      "Apple Mobile Device Service (AMDS) not detected. Install Apple Devices (Microsoft Store) or iTunes — no administrator elevation required for Logcat Studio.",
+      "Optional — Apple Mobile Device Service (AMDS) not detected. Only needed for iOS devices (install Apple Devices from Microsoft Store or iTunes; Logcat Studio requires no admin elevation).",
     iosDdiDirLabel: "iOS DDI Directory",
     iosDdiDirPlaceholder: "Auto-detect (Xcode / ~/.logcat-studio/ios-ddi)",
     iosDdiDirHint:
@@ -1874,8 +1882,11 @@ export const I18N = {
     deviceStateOffline: "离线",
     deviceStateUnauthorized: "未授权",
     deviceStateUntrusted: "未信任",
+    deviceStateLocked: "已锁屏",
     iosUnauthorizedBanner:
       "iOS 设备尚未信任此电脑，请在设备上解锁并点击「信任」，完成后点击重试（Windows 上若未弹出提示，请先打开一次 Apple Devices 或 iTunes）。",
+    iosLockedBanner:
+      "iOS 设备已锁屏，请先在设备上输入密码解锁，完成后点击重试。",
     iosPairBtn: "请求信任配对",
     iosPairingBtn: "等待设备信任…",
     iosPairSuccessToast: "iOS 设备信任配对成功",
@@ -2215,12 +2226,17 @@ export const I18N = {
     settingsSecBehavior: "字体与缓存",
     settingsSecAdb: "ADB 连接与缓冲",
     settingsSecIos: "iOS 设备支持（idevice）",
+    iosEnableCheck: "启用 iOS 设备发现与日志支持",
+    iosEnableTooltip:
+      "关闭后彻底跳过后台 usbmuxd / AMDS 探测并隐藏 iOS 设备，适合纯 Android 开发环境。",
+    iosDisabledHint: "已停用 iOS 支持，不会执行后台服务探测。",
+    iosBackendPendingSave: "保存设置后将自动检测 iOS 连接服务",
     iosBackendLabel: "连接服务状态",
     iosBackendReady: "usbmuxd 服务就绪",
     iosBackendUnavailable:
-      "未检测到 Apple 设备服务（Windows 需由管理员/软件中心安装 Apple Devices 或 iTunes；Linux 需启动 usbmuxd）",
+      "可选：未检测到 Apple 设备服务（仅连接 iOS 设备时需要；Linux 请启动 usbmuxd，不影响 Android）",
     iosBackendUnavailableWin:
-      "未检测到 Apple Mobile Device Service (AMDS)。请在微软商店安装「Apple Devices」或安装 iTunes（Logcat Studio 本身无需管理员提权）。",
+      "可选：未检测到 Apple Mobile Device Service (AMDS)，不影响 Android 使用。连接 iOS 时请在微软商店安装「Apple Devices」或 iTunes（本软件无需管理员权限）。",
     iosDdiDirLabel: "iOS DDI 目录",
     iosDdiDirPlaceholder: "自动探测（Xcode / ~/.logcat-studio/ios-ddi）",
     iosDdiDirHint:

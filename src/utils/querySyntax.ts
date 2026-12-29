@@ -743,6 +743,28 @@ export function toggleHideSystemBufferQuery(query: string): string {
 }
 
 /**
+ * 切换设备时自动维护 `-buffer:system` 去噪条件：
+ * - 从 iOS 切往在线 Android 设备时剥离 `-buffer:system`，避免隐藏的开关导致静默丢失 system 缓冲区；
+ * - 从非 iOS 切往 iOS 且当前未指定任何 `buffer:` 条件时默认开启 `-buffer:system`。
+ */
+export function adjustQueryForDeviceSwitch(
+  prevSerial: string,
+  nextSerial: string,
+  query: string
+): string | undefined {
+  const prevIsIos = prevSerial.startsWith("ios://");
+  const nextIsIos = nextSerial.startsWith("ios://");
+  const nextIsOffline = nextSerial.startsWith("offline://");
+  if (!prevIsIos && nextIsIos && !hasBufferFilter(query)) {
+    return toggleHideSystemBufferQuery(query);
+  }
+  if (prevIsIos && !nextIsIos && !nextIsOffline && isHideSystemBufferActive(query)) {
+    return toggleHideSystemBufferQuery(query);
+  }
+  return undefined;
+}
+
+/**
  * 从 `adb connect` 或一键转 Wi-Fi 的输出中提取已成功连接的设备序列号（如 `192.168.1.50:5555`）。
  * 若输出包含失败关键词则返回 `null`。
  */
