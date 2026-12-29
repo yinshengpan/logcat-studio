@@ -395,7 +395,7 @@ export const zhMessages = {
     iosBackendUnavailableLinux:
       "可选：未检测到 usbmuxd 服务（仅连接 iOS 设备时需要；请安装并启动 usbmuxd，并检查 udev / plugdev 权限）。",
     iosBackendUnavailableWin:
-      "可选：未检测到 Apple Mobile Device Service (AMDS)，不影响 Android 使用。连接 iOS 时请在微软商店安装「Apple Devices」或 iTunes（应用运行免提权；若系统已预装 AMDS，标准用户亦可直接使用）。",
+      "可选：未检测到 Apple Mobile Device Service (AMDS)，不影响 Android 使用。连接 iOS 时请在微软商店免管理员安装「Apple 设备（Apple Devices）」（或 iTunes），打开并保持最小化在后台运行以监听 127.0.0.1:27015（应用运行免提权）。",
     iosDdiDirLabel: "iOS DDI 目录",
     iosDdiDirPlaceholder: "自动探测（Xcode / ~/.logcat-studio/ios-ddi）",
     iosDdiDirHint:
@@ -1079,7 +1079,7 @@ export const zhMessages = {
     errIosDdiMountFailed: (detail: string) =>
       `挂载 Developer Disk Image 失败：${detail}`,
     errIosRequiresIos17:
-      "该 iOS 操作需要 iOS 17+ 的 CoreDevice 协议支持。",
+      "该 iOS 操作需要 iOS 17.4+ 的免提权 CoreDevice 用户态隧道支持（iOS 17.0–17.3 需管理员内核隧道，暂不支持）。",
     errIosRequiresUsb:
       "该 iOS 操作需要通过 USB 数据线连接（Wi-Fi 同步模式下无法建立 CoreDevice 隧道）。",
     errIosServiceUnsupported: (service: string) =>

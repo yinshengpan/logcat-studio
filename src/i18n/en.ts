@@ -396,7 +396,7 @@ export const enMessages = {
     iosBackendUnavailableLinux:
       "Optional — usbmuxd service not detected (only needed for iOS devices; install & start usbmuxd via systemd and check udev/plugdev permissions).",
     iosBackendUnavailableWin:
-      "Optional — Apple Mobile Device Service (AMDS) not detected. Only needed for iOS devices (install Apple Devices from Microsoft Store or iTunes; app runs without elevation and works for standard users when AMDS is installed).",
+      "Optional — Apple Mobile Device Service (AMDS) not detected. Only needed for iOS devices (install Apple Devices from Microsoft Store without admin or iTunes, then keep Apple Devices open/minimized in the background so 127.0.0.1:27015 stays listening).",
     iosDdiDirLabel: "iOS DDI Directory",
     iosDdiDirPlaceholder: "Auto-detect (Xcode / ~/.logcat-studio/ios-ddi)",
     iosDdiDirHint:
@@ -1086,7 +1086,7 @@ export const enMessages = {
     errIosDdiMountFailed: (detail: string) =>
       `Failed to mount Developer Disk Image: ${detail}`,
     errIosRequiresIos17:
-      "This iOS action requires iOS 17+ CoreDevice support.",
+      "This iOS action requires the no-admin CoreDevice userspace tunnel available on iOS 17.4+ (iOS 17.0–17.3 requires an admin kernel tunnel and is unsupported).",
     errIosRequiresUsb:
       "This iOS action requires a USB cable connection (CoreDevice tunnel is unavailable over Wi-Fi sync).",
     errIosServiceUnsupported: (service: string) =>

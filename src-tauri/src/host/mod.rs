@@ -103,18 +103,19 @@ pub fn default_ios_ddi_search_roots() -> Vec<PathBuf> {
 }
 
 /// 跨平台通用的用户主目录 DDI 候选路径。
+/// 同时检查 `HOME` 与 `USERPROFILE`，避免 Windows 上 Git Bash / MSYS2 覆盖 `HOME` 时漏扫
+/// `pymobiledevice3` 默认写入的 `%USERPROFILE%\.pymobiledevice3`。
 #[allow(dead_code)]
 pub(super) fn common_home_ddi_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    if let Some(home) = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-    {
-        roots.push(home.join(".pymobiledevice3/DeveloperDiskImages"));
-        roots.push(home.join(".pymobiledevice3"));
-        roots.push(home.join(".logcat-studio/ios-ddi"));
+    for var in ["HOME", "USERPROFILE"] {
+        if let Some(home) = std::env::var_os(var).map(PathBuf::from) {
+            roots.push(home.join(".pymobiledevice3/DeveloperDiskImages"));
+            roots.push(home.join(".pymobiledevice3"));
+            roots.push(home.join(".logcat-studio/ios-ddi"));
+        }
     }
-    roots
+    dedup_paths(roots)
 }
 
 /// 按序去重路径列表（保留最先出现的更高优先级路径）。

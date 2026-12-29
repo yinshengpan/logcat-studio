@@ -480,6 +480,97 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                 </>
               ),
             },
+            {
+              id: "ios-windows",
+              title: isZh
+                ? "Windows 免管理员配置 iOS 指南"
+                : "Windows Setup for iOS (No Admin Required)",
+              icon: (
+                <MonitorSmartphone
+                  size={13}
+                  strokeWidth={1.6}
+                  className="guide-card-icon"
+                  aria-hidden="true"
+                />
+              ),
+              keywords:
+                "windows ios amds apple devices 27015 winget ddi pymobiledevice3 cryptex usbmuxd 管理员 驱动 代理 最小化",
+              body: (
+                <>
+                  {isZh ? (
+                    <ul className="guide-list">
+                      <li>
+                        <strong>安装并激活 Apple USB 通信（免管理员）：</strong>通过 Microsoft Store 或下方 <code className="guide-code">winget</code> 命令安装 <strong>Apple 设备（Apple Devices）</strong>。安装后<strong>打开「Apple 设备」并最小化保持后台运行（切勿关闭窗口）</strong>，插拔解锁 iPhone 并点击「信任」，等待 <code className="guide-code">127.0.0.1:27015</code> 端口就绪。
+                      </li>
+                      <li>
+                        <strong>能力边界（零 WinTun、免提权）：</strong>实时日志、一键信任配对、文件浏览器（<code className="guide-code">/CrashReports</code>、<code className="guide-code">/Apps</code>、<code className="guide-code">/Media</code>、二进制 <code className="guide-code">.plist</code> 预览与 SQLite 只读查看）在 USB 与 Wi-Fi 下开箱即用；截屏、双向剪贴板与强停/重启应用捕获 <code className="guide-code">stdout</code> 需 <strong>USB + 开发者模式 + DDI</strong>（支持 <strong>iOS 17.4+</strong> 免提权用户态隧道及 <strong>iOS ≤16</strong>；iOS 17.0–17.3 强制需管理员内核隧道，暂不支持；原生 MP4 录屏与投屏预览仅 macOS 可用）。
+                      </li>
+                      <li>
+                        <strong>准备或挂载 DDI（二选一）：</strong>① 从 Mac 拷贝 Xcode DDI 到 <code className="guide-code">%LOCALAPPDATA%\LogcatStudio\ios-ddi</code>（或在 <strong>设置 → 工具 → iOS DDI 目录</strong> 指定）；② 纯 Windows 或公司代理环境下，普通 PowerShell 执行 <code className="guide-code">python -m pip install --user -U pymobiledevice3</code> 后运行下方挂载命令（支持 <code className="guide-code">$env:HTTPS_PROXY</code>，覆盖 Personalized 与 iOS 27+ Cryptex1 DDI，自动缓存至 <code className="guide-code">%USERPROFILE%\.pymobiledevice3</code>，Logcat Studio 自动识别并复用已挂载状态）。
+                      </li>
+                      <li>
+                        <strong>日常注意：</strong>彻底关闭「Apple 设备」窗口会导致 <code className="guide-code">27015</code> 断开；iPhone 重启后 DDI 会卸载，重跑 <code className="guide-code">auto-mount</code> 或在 Logcat Studio 触发自动挂载即可。若公司组策略禁用了商店或 Windows Update 驱动，联系 IT 一次性安装 Apple Devices 或 AMDS 驱动。
+                      </li>
+                    </ul>
+                  ) : (
+                    <ul className="guide-list">
+                      <li>
+                        <strong>Install &amp; activate Apple USB transport (no admin):</strong> Install <strong>Apple Devices</strong> from Microsoft Store or via the <code className="guide-code">winget</code> command below. After installing, <strong>open Apple Devices and keep it minimized in the background (do not close it)</strong>, replug and unlock your iPhone, tap <strong>Trust</strong>, and wait for <code className="guide-code">127.0.0.1:27015</code> to listen.
+                      </li>
+                      <li>
+                        <strong>Capability scope (zero WinTun, no elevation):</strong> Live logs, 1-click pairing, and File Explorer (<code className="guide-code">/CrashReports</code>, <code className="guide-code">/Apps</code>, <code className="guide-code">/Media</code>, binary <code className="guide-code">.plist</code> preview, read-only SQLite) work out of the box over USB and Wi-Fi. Screenshot, clipboard sync, and force-stop/restart with <code className="guide-code">stdout</code> capture require <strong>USB + Developer Mode + DDI</strong> (<strong>iOS 17.4+</strong> userspace tunnel or <strong>iOS ≤16</strong>; iOS 17.0–17.3 requires an admin kernel tunnel and is unsupported; native MP4 recording &amp; screen preview are macOS-only).
+                      </li>
+                      <li>
+                        <strong>Provide or mount DDI (pick one):</strong> (1) Copy Xcode DDIs from a Mac into <code className="guide-code">%LOCALAPPDATA%\LogcatStudio\ios-ddi</code> (or pick any folder in <strong>Settings → Tools → iOS DDI Directory</strong>); (2) On Windows-only or corporate-proxy machines, run <code className="guide-code">python -m pip install --user -U pymobiledevice3</code> in standard PowerShell and run the mount command below (honors <code className="guide-code">$env:HTTPS_PROXY</code>, supports Personalized and iOS 27+ Cryptex1 DDIs, and caches into <code className="guide-code">%USERPROFILE%\.pymobiledevice3</code>, which Logcat Studio detects automatically).
+                      </li>
+                      <li>
+                        <strong>Daily tips:</strong> Closing the Apple Devices window stops <code className="guide-code">27015</code>. Rebooting the iPhone unmounts the DDI—just rerun <code className="guide-code">auto-mount</code> or trigger auto-mount in Logcat Studio. If corporate Group Policy blocks Microsoft Store or Windows Update drivers, ask IT for a one-time Apple Devices or AMDS install.
+                      </li>
+                    </ul>
+                  )}
+                  <div className="guide-cmd-grid" style={{ marginTop: 8 }}>
+                    <CopyableCommand
+                      osLabel={isZh ? "1. 安装 Apple 设备" : "1. Install Apple Devices"}
+                      command="winget install --id 9NP83LWLPZ9K --source msstore --accept-package-agreements --accept-source-agreements"
+                      copyLabel={t.guideCopyCmd}
+                      copiedLabel={t.guideCopiedCmd}
+                      ariaLabel={t.guideCopyCmdAria(
+                        "winget install --id 9NP83LWLPZ9K --source msstore --accept-package-agreements --accept-source-agreements"
+                      )}
+                      onCopied={announceCopied}
+                    />
+                    <CopyableCommand
+                      osLabel={isZh ? "2. 验证 27015 端口" : "2. Check Port 27015"}
+                      command="Test-NetConnection -ComputerName 127.0.0.1 -Port 27015"
+                      copyLabel={t.guideCopyCmd}
+                      copiedLabel={t.guideCopiedCmd}
+                      ariaLabel={t.guideCopyCmdAria(
+                        "Test-NetConnection -ComputerName 127.0.0.1 -Port 27015"
+                      )}
+                      onCopied={announceCopied}
+                    />
+                    <CopyableCommand
+                      osLabel={isZh ? "3. 挂载 DDI（可选）" : "3. Mount DDI (Optional)"}
+                      command="pymobiledevice3 mounter auto-mount"
+                      copyLabel={t.guideCopyCmd}
+                      copiedLabel={t.guideCopiedCmd}
+                      ariaLabel={t.guideCopyCmdAria("pymobiledevice3 mounter auto-mount")}
+                      onCopied={announceCopied}
+                    />
+                  </div>
+                  {onOpenSettingsSection && (
+                    <button
+                      type="button"
+                      className="guide-card-action"
+                      onClick={() => onOpenSettingsSection("tools")}
+                    >
+                      <span>{t.guideOpenSettingsBtn}</span>
+                      <ArrowRight size={11} strokeWidth={1.8} aria-hidden="true" />
+                    </button>
+                  )}
+                </>
+              ),
+            },
           ]
         : []),
       {
@@ -523,7 +614,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         ),
       },
     ],
-    [isZh, iosSupported, settingsShortcutLabel, onOpenSettingsSection, onOpenAliases, t]
+    [isZh, iosSupported, settingsShortcutLabel, onOpenSettingsSection, onOpenAliases, announceCopied, t]
   );
 
   // 2. 独立工具套件（单列横排卡片，统一图标语义与视觉节奏）
