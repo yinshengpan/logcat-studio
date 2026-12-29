@@ -8,6 +8,7 @@ import { finishScreenRecord, startScreenRecord, stopScreenRecord } from "../api/
 import type { I18nMessages } from "../i18n";
 import type { AppSettings } from "../types";
 import { formatBackendError } from "../utils/errorMessages";
+import { getDevicePlatformDescriptor } from "../utils/devicePlatform";
 
 export interface UsePaneRecordingParams {
   paneId: string;
@@ -113,13 +114,14 @@ export function usePaneRecording({
     return () => window.clearInterval(timer);
   }, [isRecording]);
 
-  // 接近 Android 默认 3 分钟上限（165s）时温和提醒
+  // 接近 Android 默认 3 分钟上限（165s）时温和提醒（macOS 原生 iOS 录屏无硬上限）
   useEffect(() => {
-    if (isRecording && recordElapsedSec >= 165 && !recordLimitWarned) {
+    const hasLimit = getDevicePlatformDescriptor(undefined, deviceSerial).hasRecordingTimeLimit;
+    if (hasLimit && isRecording && recordElapsedSec >= 165 && !recordLimitWarned) {
       setRecordLimitWarned(true);
       showPaneToastRef.current(t.recordNearLimit);
     }
-  }, [isRecording, recordElapsedSec, recordLimitWarned, t.recordNearLimit]);
+  }, [deviceSerial, isRecording, recordElapsedSec, recordLimitWarned, t.recordNearLimit]);
 
   useEffect(() => {
     if (onRecordingStatusChange) {

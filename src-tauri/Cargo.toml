@@ -84,6 +84,9 @@ tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemServices"] }
 
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 security-framework = "3"

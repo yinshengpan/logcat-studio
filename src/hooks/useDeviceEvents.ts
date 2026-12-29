@@ -8,7 +8,9 @@ import {
   getIosBackendStatus,
   type IosBackendStatus,
   listConnectedDevices,
+  listDeviceScreenMirrors,
   onDevicesChanged,
+  onIosMirrorSessionsChanged,
   onScrcpyError,
   onScrcpySessionsChanged,
   removeOfflineDevice,
@@ -60,6 +62,7 @@ export function useDeviceEvents({
   // 三态设计：null 表示冷启动尚未完成平台权限探测，避免无管理员权限 Windows 首帧误发 setIosDdiDir 或闪现 iOS UI
   const [iosSupported, setIosSupported] = useState<boolean | null>(null);
   const [activeScrcpySerials, setActiveScrcpySerials] = useState<string[]>([]);
+  const [activeMirrorSerials, setActiveMirrorSerials] = useState<string[]>([]);
   const scrcpyInflightRef = useRef(false);
   const lastScrcpyProbeAtRef = useRef(0);
   const iosProbeInflightRef = useRef(false);
@@ -257,10 +260,19 @@ export function useDeviceEvents({
         showAppToast(tRef.current.scrcpyLaunchFailed(ev.message), 5000);
       }
     });
+    void listDeviceScreenMirrors()
+      .then((list) => {
+        if (!cancelled) setActiveMirrorSerials(list);
+      })
+      .catch(() => {});
+    const unlistenMirrors = onIosMirrorSessionsChanged((serials) => {
+      if (!cancelled) setActiveMirrorSerials(serials);
+    });
     return () => {
       cancelled = true;
       unlistenSessions.then((fn) => fn()).catch(() => {});
       unlistenError.then((fn) => fn()).catch(() => {});
+      unlistenMirrors.then((fn) => fn()).catch(() => {});
     };
   }, [refreshScrcpy, showAppToast, tRef]);
 
@@ -576,6 +588,7 @@ export function useDeviceEvents({
     iosBackendStatus,
     iosSupported,
     activeScrcpySerials,
+    activeMirrorSerials,
     refreshScrcpy,
     devicesRef,
     registerOfflineDevice,

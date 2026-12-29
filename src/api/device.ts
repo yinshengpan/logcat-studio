@@ -330,3 +330,31 @@ export function onScrcpyError(
 ): Promise<UnlistenFn> {
   return listen<ScrcpyErrorEvent>("scrcpy-error", (ev) => handler(ev.payload));
 }
+
+/** 打开或前置聚焦指定设备的原生只读投屏预览窗口（macOS + USB iOS 真机） */
+export function openDeviceScreenMirror(
+  serial: string,
+  deviceLabel?: string | null
+): Promise<void> {
+  return invoke<void>("open_device_screen_mirror", {
+    serial,
+    deviceLabel: deviceLabel ?? null,
+  });
+}
+
+/** 关闭指定设备的原生只读投屏预览窗口 */
+export function closeDeviceScreenMirror(serial: string): Promise<void> {
+  return invoke<void>("close_device_screen_mirror", { serial });
+}
+
+/** 获取当前处于打开状态的原生只读投屏预览设备序列号列表 */
+export function listDeviceScreenMirrors(): Promise<string[]> {
+  return invoke<string[]>("list_device_screen_mirrors");
+}
+
+/** 监听原生只读投屏预览窗口会话列表变更事件 */
+export function onIosMirrorSessionsChanged(
+  handler: (serials: string[]) => void
+): Promise<UnlistenFn> {
+  return listen<string[]>("ios-mirror-sessions", (ev) => handler(ev.payload));
+}

@@ -1,0 +1,995 @@
+#import <AVFoundation/AVFoundation.h>
+#import <Cocoa/Cocoa.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreMediaIO/CMIOHardware.h>
+#import <CoreVideo/CoreVideo.h>
+#import <QuartzCore/QuartzCore.h>
+#import <dispatch/dispatch.h>
+#import <stdint.h>
+#import <stdlib.h>
+#import <string.h>
+
+typedef void (*LcsMirrorCallback)(const char *udid, int is_open);
+
+static void lcs_write_err(char *buf, size_t len, NSString *msg) {
+    if (!buf || len == 0) {
+        return;
+    }
+    const char *utf8 = msg ? msg.UTF8String : "Unknown capture error";
+    if (!utf8) {
+        utf8 = "Unknown capture error";
+    }
+    size_t n = strlen(utf8);
+    if (n >= len) {
+        n = len - 1;
+    }
+    memcpy(buf, utf8, n);
+    buf[n] = '\0';
+}
+
+static NSString *lcs_normalize_udid(NSString *raw) {
+    if (!raw) {
+        return @"";
+    }
+    return [[raw stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString];
+}
+
+static void lcs_enable_screen_capture_devices(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        CMIOObjectPropertyAddress prop = {
+            kCMIOHardwarePropertyAllowScreenCaptureDevices,
+            kCMIOObjectPropertyScopeGlobal,
+            kCMIOObjectPropertyElementMain
+        };
+        UInt32 allow = 1;
+        CMIOObjectSetPropertyData(kCMIOObjectSystemObject, &prop, 0, NULL, sizeof(allow), &allow);
+    });
+}
+
+static BOOL lcs_ensure_camera_permission(char *err_buf, size_t err_buf_len) {
+    AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+    if (status == AVAuthorizationStatusAuthorized) {
+        return YES;
+    }
+    if (status == AVAuthorizationStatusDenied || status == AVAuthorizationStatusRestricted) {
+        lcs_write_err(err_buf, err_buf_len, @"ERR_CODE:IOS_MACOS_CAMERA_PERMISSION");
+        return NO;
+    }
+    // NotDetermined：在后台线程等待系统授权弹窗（最多 60s）
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block BOOL granted = NO;
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo
+                             completionHandler:^(BOOL ok) {
+        granted = ok;
+        dispatch_semaphore_signal(sem);
+    }];
+    dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC));
+    if (dispatch_semaphore_wait(sem, timeout) != 0 || !granted) {
+        lcs_write_err(err_buf, err_buf_len, @"ERR_CODE:IOS_MACOS_CAMERA_PERMISSION");
+        return NO;
+    }
+    return YES;
+}
+
+static AVCaptureDevice *lcs_find_ios_capture_device_once(NSString *norm_udid) {
+    NSMutableArray<AVCaptureDeviceType> *types = [NSMutableArray array];
+    if (@available(macOS 14.0, *)) {
+        [types addObject:AVCaptureDeviceTypeExternal];
+    } else {
+        [types addObject:AVCaptureDeviceTypeExternalUnknown];
+    }
+
+    NSArray<AVMediaType> *mediaTypes = @[AVMediaTypeMuxed, AVMediaTypeVideo];
+    for (AVMediaType mediaType in mediaTypes) {
+        AVCaptureDeviceDiscoverySession *discovery = [AVCaptureDeviceDiscoverySession
+            discoverySessionWithDeviceTypes:types
+                                  mediaType:mediaType
+                                   position:AVCaptureDevicePositionUnspecified];
+        for (AVCaptureDevice *dev in discovery.devices) {
+            NSString *devId = lcs_normalize_udid(dev.uniqueID);
+            if ([devId isEqualToString:norm_udid] || [devId containsString:norm_udid]) {
+                return dev;
+            }
+        }
+    }
+    return nil;
+}
+
+static AVCaptureDevice *lcs_wait_for_ios_capture_device(NSString *norm_udid) {
+    for (int i = 0; i < 25; i++) {
+        AVCaptureDevice *dev = lcs_find_ios_capture_device_once(norm_udid);
+        if (dev) {
+            return dev;
+        }
+        usleep(100 * 1000);
+    }
+    return nil;
+}
+
+static void lcs_compute_even_output_size(
+    int src_w,
+    int src_h,
+    int max_w,
+    int max_h,
+    int *out_w,
+    int *out_h
+) {
+    int w = src_w > 0 ? src_w : 1080;
+    int h = src_h > 0 ? src_h : 1920;
+    double scale = 1.0;
+    if (max_w > 0 && w > max_w) {
+        double s = (double)max_w / (double)w;
+        if (s < scale) scale = s;
+    }
+    if (max_h > 0 && h > max_h) {
+        double s = (double)max_h / (double)h;
+        if (s < scale) scale = s;
+    }
+    int rw = (int)llround((double)w * scale);
+    int rh = (int)llround((double)h * scale);
+    rw &= ~1;
+    rh &= ~1;
+    if (rw < 2) rw = 2;
+    if (rh < 2) rh = 2;
+    *out_w = rw;
+    *out_h = rh;
+}
+
+static LcsMirrorCallback gMirrorCallback = NULL;
+static NSMutableDictionary<NSString *, id> *gContexts = nil;
+static dispatch_queue_t gStateQueue = nil;
+
+static void lcs_init_globals(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gContexts = [NSMutableDictionary dictionary];
+        gStateQueue = dispatch_queue_create("com.logcatstudio.ios.capture.state", DISPATCH_QUEUE_SERIAL);
+    });
+}
+
+static void lcs_notify_mirror(NSString *udid, BOOL is_open) {
+    LcsMirrorCallback cb = gMirrorCallback;
+    if (!cb || !udid) {
+        return;
+    }
+    cb(udid.UTF8String, is_open ? 1 : 0);
+}
+
+@class LcsIosCaptureContext;
+
+@interface LcsMirrorWindowDelegate : NSObject <NSWindowDelegate>
+@property (nonatomic, weak) LcsIosCaptureContext *ctx;
+@end
+
+@interface LcsIosCaptureContext : NSObject <
+    AVCaptureVideoDataOutputSampleBufferDelegate,
+    AVCaptureAudioDataOutputSampleBufferDelegate
+>
+@property (nonatomic, copy) NSString *udid;
+@property (nonatomic, copy) NSString *normUdid;
+@property (nonatomic, strong) AVCaptureDevice *device;
+@property (nonatomic, strong) AVCaptureSession *session;
+@property (nonatomic, strong) AVCaptureDeviceInput *deviceInput;
+@property (nonatomic, strong) dispatch_queue_t sampleQueue;
+
+// 预览窗相关（仅主线程访问）
+@property (nonatomic, strong) NSWindow *mirrorWindow;
+@property (nonatomic, strong) AVCaptureVideoPreviewLayer *previewLayer;
+@property (nonatomic, strong) LcsMirrorWindowDelegate *windowDelegate;
+@property (nonatomic, assign) BOOL mirrorOpen;
+@property (nonatomic, assign) BOOL closingWindowProgrammatically;
+@property (nonatomic, assign) CGFloat lastAspectW;
+@property (nonatomic, assign) CGFloat lastAspectH;
+
+// 录屏相关（sampleQueue / recordLock 保护）
+@property (nonatomic, strong) AVCaptureVideoDataOutput *videoOutput;
+@property (nonatomic, strong) AVCaptureAudioDataOutput *audioOutput;
+@property (nonatomic, strong) AVAssetWriter *writer;
+@property (nonatomic, strong) AVAssetWriterInput *videoWriterInput;
+@property (nonatomic, strong) AVAssetWriterInput *audioWriterInput;
+@property (nonatomic, assign) BOOL recording;
+@property (nonatomic, assign) BOOL writerStarted;
+@property (nonatomic, assign) BOOL hasVideoFrame;
+@property (nonatomic, assign) BOOL hasAudioTrack;
+@property (nonatomic, assign) int recMaxWidth;
+@property (nonatomic, assign) int recMaxHeight;
+@property (nonatomic, assign) int recBitRate;
+@property (nonatomic, copy) NSString *recOutputPath;
+@property (nonatomic, copy) NSString *recError;
+@property (nonatomic, strong) NSObject *recordLock;
+
+@property (nonatomic, strong) id disconnectObserver;
+@property (nonatomic, strong) id formatObserver;
+@end
+
+static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
+
+@implementation LcsMirrorWindowDelegate
+- (void)windowWillClose:(NSNotification *)notification {
+    (void)notification;
+    LcsIosCaptureContext *ctx = self.ctx;
+    if (!ctx) {
+        return;
+    }
+    BOOL wasOpen = ctx.mirrorOpen;
+    ctx.mirrorOpen = NO;
+    if (ctx.formatObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:ctx.formatObserver];
+        ctx.formatObserver = nil;
+    }
+    if (ctx.previewLayer) {
+        [ctx.previewLayer removeFromSuperlayer];
+        ctx.previewLayer.session = nil;
+        ctx.previewLayer = nil;
+    }
+    ctx.mirrorWindow = nil;
+    ctx.windowDelegate = nil;
+
+    if (wasOpen) {
+        NSString *udid = [ctx.udid copy];
+        dispatch_async(gStateQueue, ^{
+            lcs_remove_context_if_idle(ctx);
+            lcs_notify_mirror(udid, NO);
+        });
+    }
+}
+@end
+
+@implementation LcsIosCaptureContext
+
+- (instancetype)initWithDevice:(AVCaptureDevice *)device udid:(NSString *)udid normUdid:(NSString *)normUdid {
+    self = [super init];
+    if (self) {
+        _udid = [udid copy];
+        _normUdid = [normUdid copy];
+        _device = device;
+        _recordLock = [[NSObject alloc] init];
+        _sampleQueue = dispatch_queue_create("com.logcatstudio.ios.capture.samples", DISPATCH_QUEUE_SERIAL);
+    }
+    return self;
+}
+
+- (BOOL)ensureSessionStarted:(char *)err_buf errBufLen:(size_t)err_buf_len {
+    if (self.session) {
+        if (!self.session.running) {
+            [self.session startRunning];
+        }
+        return YES;
+    }
+    NSError *inputErr = nil;
+    AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:self.device error:&inputErr];
+    if (!input || inputErr) {
+        lcs_write_err(err_buf, err_buf_len, inputErr ? inputErr.localizedDescription : @"Failed to open iOS video input");
+        return NO;
+    }
+    AVCaptureSession *session = [[AVCaptureSession alloc] init];
+    [session beginConfiguration];
+    if ([session canAddInput:input]) {
+        [session addInput:input];
+    } else {
+        [session commitConfiguration];
+        lcs_write_err(err_buf, err_buf_len, @"Unable to add iOS capture input to session");
+        return NO;
+    }
+    [session commitConfiguration];
+    self.deviceInput = input;
+    self.session = session;
+
+    __weak typeof(self) weakSelf = self;
+    self.disconnectObserver = [[NSNotificationCenter defaultCenter]
+        addObserverForName:AVCaptureDeviceWasDisconnectedNotification
+                    object:self.device
+                     queue:nil
+                usingBlock:^(NSNotification *note) {
+        (void)note;
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) {
+            return;
+        }
+        dispatch_async(gStateQueue, ^{
+            @synchronized(strongSelf.recordLock) {
+                if (strongSelf.recording) {
+                    strongSelf.recError = @"ERR_CODE:IOS_DEVICE_NOT_CONNECTED";
+                }
+            }
+            NSString *udid = [strongSelf.udid copy];
+            BOOL hadMirror = strongSelf.mirrorOpen;
+            [strongSelf abortRecordingInternal];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (strongSelf.mirrorWindow) {
+                    strongSelf.closingWindowProgrammatically = YES;
+                    [strongSelf.mirrorWindow close];
+                    strongSelf.closingWindowProgrammatically = NO;
+                }
+                if (hadMirror) {
+                    lcs_notify_mirror(udid, NO);
+                }
+            });
+            lcs_remove_context_if_idle(strongSelf);
+        });
+    }];
+
+    [session startRunning];
+    return YES;
+}
+
+- (void)stopSessionIfIdle {
+    BOOL shouldStop = NO;
+    @synchronized(self.recordLock) {
+        shouldStop = !self.recording && !self.mirrorOpen;
+    }
+    if (!shouldStop) {
+        return;
+    }
+    if (self.disconnectObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:self.disconnectObserver];
+        self.disconnectObserver = nil;
+    }
+    if (self.formatObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:self.formatObserver];
+        self.formatObserver = nil;
+    }
+    if (self.session) {
+        if (self.session.running) {
+            [self.session stopRunning];
+        }
+        self.session = nil;
+        self.deviceInput = nil;
+    }
+}
+
+- (void)applyWindowAspectFromPort {
+    if (!self.mirrorWindow || !self.deviceInput) {
+        return;
+    }
+    CGFloat vidW = 0;
+    CGFloat vidH = 0;
+    for (AVCaptureInputPort *port in self.deviceInput.ports) {
+        if ([port.mediaType isEqualToString:AVMediaTypeVideo] || [port.mediaType isEqualToString:AVMediaTypeMuxed]) {
+            CMFormatDescriptionRef desc = port.formatDescription;
+            if (desc && CMFormatDescriptionGetMediaType(desc) == kCMMediaType_Video) {
+                CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(desc);
+                if (dims.width > 0 && dims.height > 0) {
+                    vidW = (CGFloat)dims.width;
+                    vidH = (CGFloat)dims.height;
+                    break;
+                }
+            }
+        }
+    }
+    if (vidW <= 0 || vidH <= 0) {
+        return;
+    }
+    if (fabs(self.lastAspectW - vidW) < 1.0 && fabs(self.lastAspectH - vidH) < 1.0) {
+        return;
+    }
+    self.lastAspectW = vidW;
+    self.lastAspectH = vidH;
+    self.mirrorWindow.contentAspectRatio = NSMakeSize(vidW, vidH);
+
+    NSScreen *screen = self.mirrorWindow.screen ?: [NSScreen mainScreen];
+    NSRect visible = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1440, 900);
+    CGFloat maxW = visible.size.width * 0.82;
+    CGFloat maxH = visible.size.height * 0.82;
+    CGFloat ratio = vidH / vidW;
+    CGFloat targetW = (vidW > vidH) ? fmin(680.0, maxW) : fmin(360.0, maxW);
+    CGFloat targetH = targetW * ratio;
+    if (targetH > maxH) {
+        targetH = maxH;
+        targetW = targetH / ratio;
+    }
+    NSRect curFrame = self.mirrorWindow.frame;
+    NSRect contentRect = NSMakeRect(0, 0, round(targetW), round(targetH));
+    NSRect newFrame = [self.mirrorWindow frameRectForContentRect:contentRect];
+    newFrame.origin.x = round(curFrame.origin.x + (curFrame.size.width - newFrame.size.width) * 0.5);
+    newFrame.origin.y = round(curFrame.origin.y + (curFrame.size.height - newFrame.size.height) * 0.5);
+    [self.mirrorWindow setFrame:newFrame display:YES animate:YES];
+}
+
+- (void)openOrFocusMirrorWindowWithTitle:(NSString *)title {
+    if (self.mirrorWindow) {
+        if (self.mirrorWindow.isMiniaturized) {
+            [self.mirrorWindow deminiaturize:nil];
+        }
+        [NSApp activateIgnoringOtherApps:YES];
+        [self.mirrorWindow makeKeyAndOrderFront:nil];
+        return;
+    }
+
+    NSRect initialRect = NSMakeRect(0, 0, 360, 780);
+    NSWindowStyleMask mask =
+        NSWindowStyleMaskTitled |
+        NSWindowStyleMaskClosable |
+        NSWindowStyleMaskMiniaturizable |
+        NSWindowStyleMaskResizable;
+    NSWindow *win = [[NSWindow alloc] initWithContentRect:initialRect
+                                                styleMask:mask
+                                                  backing:NSBackingStoreBuffered
+                                                    defer:NO];
+    win.releasedWhenClosed = NO;
+    win.title = title ?: @"iOS Screen Mirror";
+    win.backgroundColor = [NSColor colorWithSRGBRed:18.0/255.0 green:18.0/255.0 blue:20.0/255.0 alpha:1.0];
+    win.contentAspectRatio = NSMakeSize(360, 780);
+    [win center];
+
+    NSView *content = win.contentView;
+    content.wantsLayer = YES;
+    content.layer.backgroundColor = [NSColor colorWithSRGBRed:18.0/255.0 green:18.0/255.0 blue:20.0/255.0 alpha:1.0].CGColor;
+
+    AVCaptureVideoPreviewLayer *layer = [AVCaptureVideoPreviewLayer layerWithSession:self.session];
+    layer.videoGravity = AVLayerVideoGravityResizeAspect;
+    layer.frame = content.bounds;
+    layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+    [content.layer addSublayer:layer];
+
+    LcsMirrorWindowDelegate *delegate = [[LcsMirrorWindowDelegate alloc] init];
+    delegate.ctx = self;
+    win.delegate = delegate;
+
+    self.windowDelegate = delegate;
+    self.previewLayer = layer;
+    self.mirrorWindow = win;
+    self.mirrorOpen = YES;
+    self.lastAspectW = 0;
+    self.lastAspectH = 0;
+
+    __weak typeof(self) weakSelf = self;
+    self.formatObserver = [[NSNotificationCenter defaultCenter]
+        addObserverForName:AVCaptureInputPortFormatDescriptionDidChangeNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        (void)note;
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf.mirrorOpen) {
+            return;
+        }
+        [strongSelf applyWindowAspectFromPort];
+    }];
+
+    [self applyWindowAspectFromPort];
+    [NSApp activateIgnoringOtherApps:YES];
+    [win makeKeyAndOrderFront:nil];
+    lcs_notify_mirror(self.udid, YES);
+}
+
+- (void)setupWriterWithFirstVideoBuffer:(CMSampleBufferRef)sampleBuffer {
+    CVImageBufferRef imgBuf = CMSampleBufferGetImageBuffer(sampleBuffer);
+    if (!imgBuf) {
+        return;
+    }
+    int srcW = (int)CVPixelBufferGetWidth(imgBuf);
+    int srcH = (int)CVPixelBufferGetHeight(imgBuf);
+    int outW = 0, outH = 0;
+    lcs_compute_even_output_size(srcW, srcH, self.recMaxWidth, self.recMaxHeight, &outW, &outH);
+
+    NSURL *outURL = [NSURL fileURLWithPath:self.recOutputPath];
+    [[NSFileManager defaultManager] removeItemAtURL:outURL error:nil];
+
+    NSError *writerErr = nil;
+    AVAssetWriter *writer = [[AVAssetWriter alloc] initWithURL:outURL fileType:AVFileTypeMPEG4 error:&writerErr];
+    if (!writer || writerErr) {
+        self.recError = writerErr ? writerErr.localizedDescription : @"Failed to create AVAssetWriter";
+        return;
+    }
+    writer.shouldOptimizeForNetworkUse = YES;
+
+    int bitRate = self.recBitRate > 0 ? self.recBitRate : 6 * 1000 * 1000;
+    NSDictionary *videoSettings = @{
+        AVVideoCodecKey: AVVideoCodecTypeH264,
+        AVVideoWidthKey: @(outW),
+        AVVideoHeightKey: @(outH),
+        AVVideoScalingModeKey: AVVideoScalingModeResizeAspect,
+        AVVideoCompressionPropertiesKey: @{
+            AVVideoAverageBitRateKey: @(bitRate),
+            AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+            AVVideoExpectedSourceFrameRateKey: @(60),
+        }
+    };
+    AVAssetWriterInput *vInput = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo
+                                                                    outputSettings:videoSettings];
+    vInput.expectsMediaDataInRealTime = YES;
+    if ([writer canAddInput:vInput]) {
+        [writer addInput:vInput];
+    } else {
+        self.recError = @"Failed to add H.264 video input to AVAssetWriter";
+        return;
+    }
+
+    AVAssetWriterInput *aInput = nil;
+    if (self.hasAudioTrack) {
+        NSDictionary *audioSettings = @{
+            AVFormatIDKey: @(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: @(48000),
+            AVNumberOfChannelsKey: @(2),
+            AVEncoderBitRateKey: @(128000),
+        };
+        AVAssetWriterInput *cand = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio
+                                                                      outputSettings:audioSettings];
+        cand.expectsMediaDataInRealTime = YES;
+        if ([writer canAddInput:cand]) {
+            [writer addInput:cand];
+            aInput = cand;
+        }
+    }
+
+    if (![writer startWriting]) {
+        self.recError = writer.error ? writer.error.localizedDescription : @"Failed to start MP4 writer";
+        return;
+    }
+    CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+    [writer startSessionAtSourceTime:pts];
+    self.writer = writer;
+    self.videoWriterInput = vInput;
+    self.audioWriterInput = aInput;
+    self.writerStarted = YES;
+}
+
+- (void)captureOutput:(AVCaptureOutput *)output
+didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
+       fromConnection:(AVCaptureConnection *)connection {
+    (void)connection;
+    if (!CMSampleBufferDataIsReady(sampleBuffer)) {
+        return;
+    }
+    @synchronized(self.recordLock) {
+        if (!self.recording) {
+            return;
+        }
+        if (output == self.videoOutput) {
+            if (!self.writerStarted) {
+                [self setupWriterWithFirstVideoBuffer:sampleBuffer];
+            }
+            if (self.writerStarted && self.writer.status == AVAssetWriterStatusWriting && self.videoWriterInput.isReadyForMoreMediaData) {
+                if ([self.videoWriterInput appendSampleBuffer:sampleBuffer]) {
+                    self.hasVideoFrame = YES;
+                }
+            }
+        } else if (output == self.audioOutput) {
+            if (self.writerStarted && self.audioWriterInput && self.writer.status == AVAssetWriterStatusWriting && self.audioWriterInput.isReadyForMoreMediaData) {
+                [self.audioWriterInput appendSampleBuffer:sampleBuffer];
+            }
+        }
+    }
+}
+
+- (void)detachRecordOutputs {
+    if (self.session) {
+        [self.session beginConfiguration];
+        if (self.videoOutput) {
+            [self.session removeOutput:self.videoOutput];
+            [self.videoOutput setSampleBufferDelegate:nil queue:nil];
+            self.videoOutput = nil;
+        }
+        if (self.audioOutput) {
+            [self.session removeOutput:self.audioOutput];
+            [self.audioOutput setSampleBufferDelegate:nil queue:nil];
+            self.audioOutput = nil;
+        }
+        [self.session commitConfiguration];
+    }
+}
+
+- (void)abortRecordingInternal {
+    AVAssetWriter *writer = nil;
+    NSString *outPath = nil;
+    @synchronized(self.recordLock) {
+        self.recording = NO;
+        self.writerStarted = NO;
+        self.hasVideoFrame = NO;
+        writer = self.writer;
+        self.writer = nil;
+        self.videoWriterInput = nil;
+        self.audioWriterInput = nil;
+        outPath = self.recOutputPath;
+        self.recOutputPath = nil;
+    }
+    [self detachRecordOutputs];
+    if (writer && writer.status == AVAssetWriterStatusWriting) {
+        [writer cancelWriting];
+    }
+    if (outPath) {
+        [[NSFileManager defaultManager] removeItemAtPath:outPath error:nil];
+    }
+}
+
+@end
+
+static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx) {
+    if (!ctx) {
+        return;
+    }
+    BOOL idle = NO;
+    @synchronized(ctx.recordLock) {
+        idle = !ctx.recording && !ctx.mirrorOpen;
+    }
+    if (idle) {
+        [ctx stopSessionIfIdle];
+        id current = gContexts[ctx.normUdid];
+        if (current == ctx) {
+            [gContexts removeObjectForKey:ctx.normUdid];
+        }
+    }
+}
+
+void lcs_ios_capture_set_mirror_callback(LcsMirrorCallback cb) {
+    lcs_init_globals();
+    gMirrorCallback = cb;
+}
+
+int lcs_ios_mirror_open(const char *udid_c, const char *title_c, char *err_buf, size_t err_buf_len) {
+    @autoreleasepool {
+        lcs_init_globals();
+        if (!udid_c || udid_c[0] == '\0') {
+            lcs_write_err(err_buf, err_buf_len, @"Invalid iOS UDID");
+            return -1;
+        }
+        NSString *udid = [NSString stringWithUTF8String:udid_c];
+        NSString *norm = lcs_normalize_udid(udid);
+        NSString *title = (title_c && title_c[0] != '\0')
+            ? [NSString stringWithUTF8String:title_c]
+            : [NSString stringWithFormat:@"iOS Mirror (%@)", udid];
+
+        if (!lcs_ensure_camera_permission(err_buf, err_buf_len)) {
+            return -2;
+        }
+        lcs_enable_screen_capture_devices();
+
+        __block LcsIosCaptureContext *ctx = nil;
+        dispatch_sync(gStateQueue, ^{
+            ctx = gContexts[norm];
+        });
+
+        if (!ctx) {
+            AVCaptureDevice *dev = lcs_wait_for_ios_capture_device(norm);
+            if (!dev) {
+                lcs_write_err(err_buf, err_buf_len, @"ERR_CODE:IOS_CAPTURE_DEVICE_NOT_FOUND");
+                return -3;
+            }
+            ctx = [[LcsIosCaptureContext alloc] initWithDevice:dev udid:udid normUdid:norm];
+            __block BOOL started = NO;
+            dispatch_sync(gStateQueue, ^{
+                LcsIosCaptureContext *existing = gContexts[norm];
+                if (existing) {
+                    ctx = existing;
+                    started = YES;
+                } else {
+                    started = [ctx ensureSessionStarted:err_buf errBufLen:err_buf_len];
+                    if (started) {
+                        gContexts[norm] = ctx;
+                    }
+                }
+            });
+            if (!started) {
+                return -4;
+            }
+        } else {
+            __block BOOL started = NO;
+            dispatch_sync(gStateQueue, ^{
+                started = [ctx ensureSessionStarted:err_buf errBufLen:err_buf_len];
+            });
+            if (!started) {
+                return -4;
+            }
+        }
+
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            [ctx openOrFocusMirrorWindowWithTitle:title];
+        });
+        return 0;
+    }
+}
+
+void lcs_ios_mirror_close(const char *udid_c) {
+    @autoreleasepool {
+        if (!udid_c || udid_c[0] == '\0') {
+            return;
+        }
+        lcs_init_globals();
+        NSString *norm = lcs_normalize_udid([NSString stringWithUTF8String:udid_c]);
+        __block LcsIosCaptureContext *ctx = nil;
+        dispatch_sync(gStateQueue, ^{
+            ctx = gContexts[norm];
+        });
+        if (!ctx) {
+            return;
+        }
+        void (^closeBlock)(void) = ^{
+            if (ctx.mirrorWindow) {
+                ctx.closingWindowProgrammatically = YES;
+                [ctx.mirrorWindow close];
+                ctx.closingWindowProgrammatically = NO;
+            }
+        };
+        if ([NSThread isMainThread]) {
+            closeBlock();
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), closeBlock);
+        }
+    }
+}
+
+int lcs_ios_record_start(
+    const char *udid_c,
+    const char *output_mp4_path_c,
+    int max_width,
+    int max_height,
+    int bit_rate,
+    char *err_buf,
+    size_t err_buf_len
+) {
+    @autoreleasepool {
+        lcs_init_globals();
+        if (!udid_c || udid_c[0] == '\0' || !output_mp4_path_c || output_mp4_path_c[0] == '\0') {
+            lcs_write_err(err_buf, err_buf_len, @"Invalid iOS recording parameters");
+            return -1;
+        }
+        NSString *udid = [NSString stringWithUTF8String:udid_c];
+        NSString *norm = lcs_normalize_udid(udid);
+        NSString *outPath = [NSString stringWithUTF8String:output_mp4_path_c];
+
+        if (!lcs_ensure_camera_permission(err_buf, err_buf_len)) {
+            return -2;
+        }
+        lcs_enable_screen_capture_devices();
+
+        __block LcsIosCaptureContext *ctx = nil;
+        dispatch_sync(gStateQueue, ^{
+            ctx = gContexts[norm];
+        });
+        if (!ctx) {
+            AVCaptureDevice *dev = lcs_wait_for_ios_capture_device(norm);
+            if (!dev) {
+                lcs_write_err(err_buf, err_buf_len, @"ERR_CODE:IOS_CAPTURE_DEVICE_NOT_FOUND");
+                return -3;
+            }
+            ctx = [[LcsIosCaptureContext alloc] initWithDevice:dev udid:udid normUdid:norm];
+            __block BOOL ok = NO;
+            dispatch_sync(gStateQueue, ^{
+                LcsIosCaptureContext *existing = gContexts[norm];
+                if (existing) {
+                    ctx = existing;
+                    ok = YES;
+                } else {
+                    ok = [ctx ensureSessionStarted:err_buf errBufLen:err_buf_len];
+                    if (ok) {
+                        gContexts[norm] = ctx;
+                    }
+                }
+            });
+            if (!ok) {
+                return -4;
+            }
+        } else {
+            __block BOOL ok = NO;
+            dispatch_sync(gStateQueue, ^{
+                ok = [ctx ensureSessionStarted:err_buf errBufLen:err_buf_len];
+            });
+            if (!ok) {
+                return -4;
+            }
+        }
+
+        __block int startRc = 0;
+        dispatch_sync(gStateQueue, ^{
+            @synchronized(ctx.recordLock) {
+                if (ctx.recording) {
+                    lcs_write_err(err_buf, err_buf_len, @"A recording is already active for this device");
+                    startRc = -5;
+                    return;
+                }
+                ctx.recMaxWidth = max_width;
+                ctx.recMaxHeight = max_height;
+                ctx.recBitRate = bit_rate;
+                ctx.recOutputPath = outPath;
+                ctx.recError = nil;
+                ctx.writerStarted = NO;
+                ctx.hasVideoFrame = NO;
+                ctx.hasAudioTrack = NO;
+            }
+
+            AVCaptureVideoDataOutput *vOut = [[AVCaptureVideoDataOutput alloc] init];
+            vOut.alwaysDiscardsLateVideoFrames = NO;
+            vOut.videoSettings = @{
+                (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+            };
+            [vOut setSampleBufferDelegate:ctx queue:ctx.sampleQueue];
+
+            AVCaptureAudioDataOutput *aOut = nil;
+            AVAuthorizationStatus audioStatus = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+            if (audioStatus == AVAuthorizationStatusAuthorized) {
+                AVCaptureAudioDataOutput *cand = [[AVCaptureAudioDataOutput alloc] init];
+                [cand setSampleBufferDelegate:ctx queue:ctx.sampleQueue];
+                aOut = cand;
+            }
+
+            [ctx.session beginConfiguration];
+            if ([ctx.session canAddOutput:vOut]) {
+                [ctx.session addOutput:vOut];
+                ctx.videoOutput = vOut;
+            } else {
+                [ctx.session commitConfiguration];
+                lcs_write_err(err_buf, err_buf_len, @"Unable to attach video output for iOS recording");
+                startRc = -6;
+                return;
+            }
+            if (aOut && [ctx.session canAddOutput:aOut]) {
+                [ctx.session addOutput:aOut];
+                ctx.audioOutput = aOut;
+                @synchronized(ctx.recordLock) {
+                    ctx.hasAudioTrack = YES;
+                }
+            }
+            [ctx.session commitConfiguration];
+
+            @synchronized(ctx.recordLock) {
+                ctx.recording = YES;
+            }
+        });
+
+        if (startRc != 0) {
+            dispatch_sync(gStateQueue, ^{
+                lcs_remove_context_if_idle(ctx);
+            });
+            return startRc;
+        }
+
+        // 等待最多 2.0s 确认采集会话成功出帧或无初始写入错误
+        for (int i = 0; i < 40; i++) {
+            __block BOOL hasFrame = NO;
+            __block NSString *err = nil;
+            @synchronized(ctx.recordLock) {
+                hasFrame = ctx.hasVideoFrame;
+                err = ctx.recError;
+            }
+            if (err) {
+                dispatch_sync(gStateQueue, ^{
+                    [ctx abortRecordingInternal];
+                    lcs_remove_context_if_idle(ctx);
+                });
+                lcs_write_err(err_buf, err_buf_len, err);
+                return -7;
+            }
+            if (hasFrame) {
+                break;
+            }
+            usleep(50 * 1000);
+        }
+        return 0;
+    }
+}
+
+int lcs_ios_record_finish(const char *udid_c, char *err_buf, size_t err_buf_len) {
+    @autoreleasepool {
+        if (!udid_c || udid_c[0] == '\0') {
+            return 0;
+        }
+        lcs_init_globals();
+        NSString *norm = lcs_normalize_udid([NSString stringWithUTF8String:udid_c]);
+        __block LcsIosCaptureContext *ctx = nil;
+        dispatch_sync(gStateQueue, ^{
+            ctx = gContexts[norm];
+        });
+        if (!ctx) {
+            return 0;
+        }
+
+        __block AVAssetWriter *writer = nil;
+        __block AVAssetWriterInput *vInput = nil;
+        __block AVAssetWriterInput *aInput = nil;
+        __block BOOL hadVideoFrame = NO;
+        __block NSString *recErr = nil;
+
+        dispatch_sync(gStateQueue, ^{
+            @synchronized(ctx.recordLock) {
+                if (!ctx.recording && !ctx.writer) {
+                    return;
+                }
+                ctx.recording = NO;
+                hadVideoFrame = ctx.hasVideoFrame;
+                recErr = ctx.recError;
+                writer = ctx.writer;
+                vInput = ctx.videoWriterInput;
+                aInput = ctx.audioWriterInput;
+                ctx.writer = nil;
+                ctx.videoWriterInput = nil;
+                ctx.audioWriterInput = nil;
+                ctx.writerStarted = NO;
+            }
+            [ctx detachRecordOutputs];
+        });
+
+        // 等待已排队的最后一帧回调完成
+        dispatch_sync(ctx.sampleQueue, ^{});
+
+        if (!hadVideoFrame || !writer) {
+            if (writer && writer.status == AVAssetWriterStatusWriting) {
+                [writer cancelWriting];
+            }
+            dispatch_sync(gStateQueue, ^{
+                lcs_remove_context_if_idle(ctx);
+            });
+            lcs_write_err(err_buf, err_buf_len, recErr ?: @"ERR_CODE:SCREEN_RECORD_EMPTY");
+            return -1;
+        }
+
+        [vInput markAsFinished];
+        if (aInput) {
+            [aInput markAsFinished];
+        }
+
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        [writer finishWritingWithCompletionHandler:^{
+            dispatch_semaphore_signal(sem);
+        }];
+        dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC));
+        long waited = dispatch_semaphore_wait(sem, timeout);
+
+        int rc = 0;
+        if (waited != 0) {
+            [writer cancelWriting];
+            lcs_write_err(err_buf, err_buf_len, @"ERR_CODE:SCREEN_RECORD_FINALIZE_TIMEOUT");
+            rc = -2;
+        } else if (writer.status != AVAssetWriterStatusCompleted) {
+            NSString *detail = writer.error ? writer.error.localizedDescription : @"MP4 finalize failed";
+            lcs_write_err(err_buf, err_buf_len, [NSString stringWithFormat:@"ERR_CODE:SCREEN_RECORD_ABNORMAL|%@", detail]);
+            rc = -3;
+        }
+
+        dispatch_sync(gStateQueue, ^{
+            ctx.recOutputPath = nil;
+            ctx.recError = nil;
+            lcs_remove_context_if_idle(ctx);
+        });
+        return rc;
+    }
+}
+
+void lcs_ios_record_abort(const char *udid_c) {
+    @autoreleasepool {
+        if (!udid_c || udid_c[0] == '\0') {
+            return;
+        }
+        lcs_init_globals();
+        NSString *norm = lcs_normalize_udid([NSString stringWithUTF8String:udid_c]);
+        dispatch_sync(gStateQueue, ^{
+            LcsIosCaptureContext *ctx = gContexts[norm];
+            if (!ctx) {
+                return;
+            }
+            [ctx abortRecordingInternal];
+            lcs_remove_context_if_idle(ctx);
+        });
+    }
+}
+
+void lcs_ios_capture_cleanup_all(void) {
+    @autoreleasepool {
+        lcs_init_globals();
+        __block NSArray<LcsIosCaptureContext *> *all = nil;
+        dispatch_sync(gStateQueue, ^{
+            all = [gContexts.allValues copy];
+            for (LcsIosCaptureContext *ctx in all) {
+                [ctx abortRecordingInternal];
+            }
+            [gContexts removeAllObjects];
+        });
+        void (^closeWindowsBlock)(void) = ^{
+            for (LcsIosCaptureContext *ctx in all) {
+                ctx.mirrorOpen = NO;
+                if (ctx.mirrorWindow) {
+                    ctx.closingWindowProgrammatically = YES;
+                    [ctx.mirrorWindow close];
+                    ctx.closingWindowProgrammatically = NO;
+                }
+                [ctx stopSessionIfIdle];
+            }
+        };
+        if ([NSThread isMainThread]) {
+            closeWindowsBlock();
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), closeWindowsBlock);
+        }
+    }
+}

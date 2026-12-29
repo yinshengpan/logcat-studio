@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSCameraUsageDescription</key>
+  <string>Logcat Studio uses macOS CoreMediaIO screen capture to preview and record the screen of USB-connected iOS devices (read-only mirror and MP4 recording).</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Logcat Studio optionally captures audio from USB-connected iOS devices when recording MP4 screen videos.</string>
+</dict>
+</plist>

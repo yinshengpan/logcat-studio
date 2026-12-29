@@ -89,6 +89,10 @@ export function formatBackendError(err: unknown, t: I18nMessages): string {
         return t.errIosDdiRequired;
       case "IOS_DDI_MOUNT_FAILED":
         return t.errIosDdiMountFailed(detail);
+      case "IOS_MACOS_CAMERA_PERMISSION":
+        return t.errIosMacosCameraPermission;
+      case "IOS_CAPTURE_DEVICE_NOT_FOUND":
+        return t.errIosCaptureDeviceNotFound;
       case "IOS_REQUIRES_IOS17":
         return t.errIosRequiresIos17;
       case "IOS_REQUIRES_USB":

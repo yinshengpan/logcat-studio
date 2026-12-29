@@ -1,6 +1,24 @@
-//! Tauri 构建脚本，负责在编译期生成应用资源与上下文元数据。
+//! Tauri 构建脚本，负责在编译期生成应用资源与上下文元数据，并在 macOS 上编译原生 CoreMediaIO iOS 采集桥接。
 
-/// 构建脚本入口，委托 `tauri_build::build()` 执行 Tauri 编译期代码生成。
+/// 构建脚本入口：macOS 下编译 `src/ios/macos_capture.m` 并链接音视频框架，再执行 `tauri_build::build()`。
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/ios/macos_capture.m");
+        cc::Build::new()
+            .file("src/ios/macos_capture.m")
+            .flag("-fobjc-arc")
+            .flag("-Wno-deprecated-declarations")
+            .compile("ios_macos_capture");
+        for fw in [
+            "CoreMediaIO",
+            "AVFoundation",
+            "CoreMedia",
+            "CoreVideo",
+            "Cocoa",
+            "QuartzCore",
+        ] {
+            println!("cargo:rustc-link-lib=framework={fw}");
+        }
+    }
     tauri_build::build()
 }

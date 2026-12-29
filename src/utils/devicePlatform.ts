@@ -41,6 +41,8 @@ export interface DevicePlatformDescriptor extends QuerySwitchPolicy {
   readonly requiresAdb: boolean;
   /** 窗格顶栏是否展示快捷 `-buffer:system` 去噪芯片 */
   readonly supportsHideSystemBufferChip: boolean;
+  /** 设备端录屏是否有系统硬时长上限提醒（Android `screenrecord` 为 3 分钟，macOS iOS 无硬上限） */
+  readonly hasRecordingTimeLimit: boolean;
   /** 从设备文件浏览器打开存储文件的方式 */
   readonly storageOpenMode: "direct" | "pull_with_sidecars" | "none";
   /** 右键菜单允许展示的应用进程调试动作列表 */
@@ -84,6 +86,7 @@ const DEFAULT_ANDROID_CAPS: DeviceCapabilities = {
   clipboardPush: true,
   clearDeviceBuffer: true,
   scrcpy: true,
+  screenMirror: false,
   foregroundApp: true,
   processActions: true,
   storageInspector: true,
@@ -104,6 +107,7 @@ const DEFAULT_IOS_ONLINE_CAPS: DeviceCapabilities = {
   clipboardPush: true,
   clearDeviceBuffer: false,
   scrcpy: false,
+  screenMirror: false,
   foregroundApp: false,
   processActions: true,
   storageInspector: false,
@@ -124,6 +128,7 @@ const DEFAULT_OFFLINE_CAPS: DeviceCapabilities = {
   clipboardPush: false,
   clearDeviceBuffer: false,
   scrcpy: false,
+  screenMirror: false,
   foregroundApp: false,
   processActions: false,
   storageInspector: false,
@@ -179,6 +184,7 @@ const ANDROID_DESCRIPTOR: DevicePlatformDescriptor = {
   defaultCaps: DEFAULT_ANDROID_CAPS,
   requiresAdb: true,
   supportsHideSystemBufferChip: false,
+  hasRecordingTimeLimit: true,
   storageOpenMode: "direct",
   processActions: ANDROID_PROCESS_ACTIONS,
   explorer: {
@@ -224,6 +230,7 @@ const IOS_DESCRIPTOR: DevicePlatformDescriptor = {
   defaultCaps: DEFAULT_IOS_ONLINE_CAPS,
   requiresAdb: false,
   supportsHideSystemBufferChip: true,
+  hasRecordingTimeLimit: false,
   storageOpenMode: "pull_with_sidecars",
   processActions: IOS_PROCESS_ACTIONS,
   explorer: {
@@ -277,6 +284,7 @@ const OFFLINE_DESCRIPTOR: DevicePlatformDescriptor = {
   defaultCaps: DEFAULT_OFFLINE_CAPS,
   requiresAdb: false,
   supportsHideSystemBufferChip: false,
+  hasRecordingTimeLimit: false,
   storageOpenMode: "none",
   processActions: [],
   explorer: {

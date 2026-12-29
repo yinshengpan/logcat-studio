@@ -14,6 +14,7 @@ pub mod cache;
 pub(crate) mod control;
 pub(crate) mod ddi;
 pub mod explorer;
+pub(crate) mod macos_capture;
 pub mod parser;
 pub(crate) mod rsd;
 pub(crate) mod stdio;

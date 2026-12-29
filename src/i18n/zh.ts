@@ -242,6 +242,12 @@ export const zhMessages = {
         ? `使用 scrcpy 投屏 ${device} (v${version})`
         : `使用 scrcpy 投屏 ${device}`,
     scrcpyLaunching: "正在启动 scrcpy…",
+    iosMirrorBtnTitle: "实时只读投屏预览",
+    iosMirrorBtnTitleWithDevice: (device: string) => `打开 ${device} 的实时只读投屏预览`,
+    iosMirrorLaunching: "正在打开投屏预览…",
+    iosMirrorRunningTip: (device: string) => `${device} 投屏预览已打开（点击前置聚焦窗口）`,
+    iosMirrorLaunchedToast: (device: string) => `已打开 ${device} 的实时只读投屏预览`,
+    iosMirrorLaunchFailed: (err: string) => `打开 iOS 投屏预览失败：${err}`,
     scrcpyRunningTip: (device: string) =>
       `${device} 正在投屏中（关闭投屏窗口后可重新启动）`,
     scrcpyLaunchedToast: (device: string) => `已为 ${device} 启动 scrcpy 投屏`,
@@ -1063,6 +1069,10 @@ export const zhMessages = {
       "当前 iOS 设备未开启开发者模式。已尝试在设备设置中显示该选项，请前往「设置 → 隐私与安全性 → 开发者模式」开启并重启设备。",
     errIosDdiRequired:
       "本机未找到匹配的 Developer Disk Image (DDI)。macOS 请先用 Xcode 连接一次设备；Windows / Linux 请在「设置 → 工具 → iOS DDI 目录」指定本地目录（Windows：%LOCALAPPDATA%\\LogcatStudio\\ios-ddi；Linux：$XDG_DATA_HOME/logcat-studio/ios-ddi 或 ~/.logcat-studio/ios-ddi）。",
+    errIosMacosCameraPermission:
+      "缺少 macOS 相机权限，无法经 CoreMediaIO 读取 iOS 屏幕画面。请前往「系统设置 → 隐私与安全性 → 相机」为 Logcat Studio 开启权限后重试。",
+    errIosCaptureDeviceNotFound:
+      "macOS CoreMediaIO 未发现该 USB 连接的 iOS 真机视频通道。请确认已用数据线直连、解锁屏幕并点击「信任此电脑」后重试。",
     errIosDdiMountFailed: (detail: string) =>
       `挂载 Developer Disk Image 失败：${detail}`,
     errIosRequiresIos17:

@@ -27,6 +27,29 @@ pub(crate) enum PlatformDriver {
 /// 跨平台在线设备能力契约（Android / iOS 各提供真实实现，零死桩）。
 pub(crate) trait DevicePlatformDriver {
     async fn take_screenshot(&self, state: &AppState, id: &str) -> Result<String, String>;
+    async fn start_screen_record(
+        &self,
+        state: &AppState,
+        id: &str,
+        size: Option<String>,
+        bit_rate: Option<u32>,
+        show_touches: Option<bool>,
+    ) -> Result<(), String>;
+    async fn finish_screen_record(&self, state: &AppState, id: &str) -> Result<(), String>;
+    async fn stop_screen_record(
+        &self,
+        state: &AppState,
+        id: &str,
+        save_path: Option<String>,
+    ) -> Result<(), String>;
+    async fn open_screen_mirror(
+        &self,
+        app: &AppHandle,
+        state: &AppState,
+        id: &str,
+        device_label: Option<&str>,
+    ) -> Result<(), String>;
+    async fn close_screen_mirror(&self, state: &AppState, id: &str) -> Result<(), String>;
     async fn pull_clipboard_text(&self, state: &AppState, id: &str) -> Result<String, String>;
     async fn push_clipboard_text(
         &self,
@@ -196,6 +219,65 @@ impl DevicePlatformDriver for PlatformDriver {
         match self {
             Self::Android(d) => d.take_screenshot(state, id).await,
             Self::Ios(d) => d.take_screenshot(state, id).await,
+        }
+    }
+
+    async fn start_screen_record(
+        &self,
+        state: &AppState,
+        id: &str,
+        size: Option<String>,
+        bit_rate: Option<u32>,
+        show_touches: Option<bool>,
+    ) -> Result<(), String> {
+        match self {
+            Self::Android(d) => {
+                d.start_screen_record(state, id, size, bit_rate, show_touches)
+                    .await
+            }
+            Self::Ios(d) => {
+                d.start_screen_record(state, id, size, bit_rate, show_touches)
+                    .await
+            }
+        }
+    }
+
+    async fn finish_screen_record(&self, state: &AppState, id: &str) -> Result<(), String> {
+        match self {
+            Self::Android(d) => d.finish_screen_record(state, id).await,
+            Self::Ios(d) => d.finish_screen_record(state, id).await,
+        }
+    }
+
+    async fn stop_screen_record(
+        &self,
+        state: &AppState,
+        id: &str,
+        save_path: Option<String>,
+    ) -> Result<(), String> {
+        match self {
+            Self::Android(d) => d.stop_screen_record(state, id, save_path).await,
+            Self::Ios(d) => d.stop_screen_record(state, id, save_path).await,
+        }
+    }
+
+    async fn open_screen_mirror(
+        &self,
+        app: &AppHandle,
+        state: &AppState,
+        id: &str,
+        device_label: Option<&str>,
+    ) -> Result<(), String> {
+        match self {
+            Self::Android(d) => d.open_screen_mirror(app, state, id, device_label).await,
+            Self::Ios(d) => d.open_screen_mirror(app, state, id, device_label).await,
+        }
+    }
+
+    async fn close_screen_mirror(&self, state: &AppState, id: &str) -> Result<(), String> {
+        match self {
+            Self::Android(d) => d.close_screen_mirror(state, id).await,
+            Self::Ios(d) => d.close_screen_mirror(state, id).await,
         }
     }
 
@@ -447,6 +529,44 @@ impl DevicePlatformDriver for AndroidDeviceDriver {
         media::take_android_screenshot(state, id).await
     }
 
+    async fn start_screen_record(
+        &self,
+        state: &AppState,
+        id: &str,
+        size: Option<String>,
+        bit_rate: Option<u32>,
+        show_touches: Option<bool>,
+    ) -> Result<(), String> {
+        media::start_android_screen_record(state, id, size, bit_rate, show_touches).await
+    }
+
+    async fn finish_screen_record(&self, state: &AppState, id: &str) -> Result<(), String> {
+        media::finish_android_screen_record(state, id).await
+    }
+
+    async fn stop_screen_record(
+        &self,
+        state: &AppState,
+        id: &str,
+        save_path: Option<String>,
+    ) -> Result<(), String> {
+        media::stop_android_screen_record(state, id, save_path).await
+    }
+
+    async fn open_screen_mirror(
+        &self,
+        _app: &AppHandle,
+        _state: &AppState,
+        _id: &str,
+        _device_label: Option<&str>,
+    ) -> Result<(), String> {
+        Err("ERR_CODE:PLATFORM_ACTION_UNSUPPORTED|screen_mirror".to_string())
+    }
+
+    async fn close_screen_mirror(&self, _state: &AppState, _id: &str) -> Result<(), String> {
+        Err("ERR_CODE:PLATFORM_ACTION_UNSUPPORTED|screen_mirror".to_string())
+    }
+
     async fn pull_clipboard_text(&self, state: &AppState, id: &str) -> Result<String, String> {
         clipboard::pull_android_clipboard_text(state, id).await
     }
@@ -695,6 +815,58 @@ impl StreamDriver for AndroidDeviceDriver {
 impl DevicePlatformDriver for IosDeviceDriver {
     async fn take_screenshot(&self, state: &AppState, id: &str) -> Result<String, String> {
         crate::ios::tunnel::take_ios_screenshot(&state.ios, id).await
+    }
+
+    async fn start_screen_record(
+        &self,
+        state: &AppState,
+        id: &str,
+        size: Option<String>,
+        bit_rate: Option<u32>,
+        _show_touches: Option<bool>,
+    ) -> Result<(), String> {
+        let dev = crate::ios::find_usbmuxd_device(&state.ios, id).await?;
+        if matches!(
+            dev.connection_type,
+            idevice::usbmuxd::Connection::Network(_)
+        ) {
+            return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
+        }
+        crate::ios::macos_capture::start_ios_screen_record(id, size.as_deref(), bit_rate).await
+    }
+
+    async fn finish_screen_record(&self, _state: &AppState, id: &str) -> Result<(), String> {
+        crate::ios::macos_capture::finish_ios_screen_record(id).await
+    }
+
+    async fn stop_screen_record(
+        &self,
+        _state: &AppState,
+        id: &str,
+        save_path: Option<String>,
+    ) -> Result<(), String> {
+        crate::ios::macos_capture::stop_ios_screen_record(id, save_path.as_deref()).await
+    }
+
+    async fn open_screen_mirror(
+        &self,
+        app: &AppHandle,
+        state: &AppState,
+        id: &str,
+        device_label: Option<&str>,
+    ) -> Result<(), String> {
+        let dev = crate::ios::find_usbmuxd_device(&state.ios, id).await?;
+        if matches!(
+            dev.connection_type,
+            idevice::usbmuxd::Connection::Network(_)
+        ) {
+            return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
+        }
+        crate::ios::macos_capture::open_ios_screen_mirror(app, id, device_label).await
+    }
+
+    async fn close_screen_mirror(&self, _state: &AppState, id: &str) -> Result<(), String> {
+        crate::ios::macos_capture::close_ios_screen_mirror(id).await
     }
 
     async fn pull_clipboard_text(&self, state: &AppState, id: &str) -> Result<String, String> {

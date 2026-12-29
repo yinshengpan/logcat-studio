@@ -277,6 +277,7 @@ export function App() {
     iosBackendStatus,
     iosSupported,
     activeScrcpySerials,
+    activeMirrorSerials,
     refreshScrcpy,
     registerOfflineDevice,
     handleRefreshDevices,
@@ -1462,6 +1463,7 @@ export function App() {
                     highlightRules={highlightRules}
                     scrcpyStatus={scrcpyStatus}
                     activeScrcpySerials={activeScrcpySerials}
+                    activeMirrorSerials={activeMirrorSerials}
                     onRefreshScrcpy={refreshScrcpy}
                     adbReady={Boolean(
                       adbPathResolved || (iosEffectiveEnabled && iosBackendStatus?.available)

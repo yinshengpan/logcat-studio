@@ -162,6 +162,8 @@ pub struct DeviceCapabilities {
     pub clipboard_push: bool,
     pub clear_device_buffer: bool,
     pub scrcpy: bool,
+    #[serde(default = "default_false")]
+    pub screen_mirror: bool,
     pub foreground_app: bool,
     pub process_actions: bool,
     pub storage_inspector: bool,
@@ -193,6 +195,7 @@ impl DeviceCapabilities {
             clipboard_push: true,
             clear_device_buffer: true,
             scrcpy: true,
+            screen_mirror: false,
             foreground_app: true,
             process_actions: true,
             storage_inspector: true,
@@ -217,6 +220,7 @@ impl DeviceCapabilities {
             clipboard_push: true,
             clear_device_buffer: false,
             scrcpy: false,
+            screen_mirror: false,
             foreground_app: false,
             process_actions: true,
             storage_inspector: false,
@@ -232,13 +236,17 @@ impl DeviceCapabilities {
 
     /// 按连接方式（`"usb"` / `"wifi"`）与系统版本精确计算在线 iOS 设备能力：
     /// CoreDevice/RSD 能力（剪贴板与进程控制）仅在 USB + iOS 17+（或版本未知时）开放；
-    /// 截屏在 USB 全版本开放，Wi-Fi 下仅 iOS ≤ 16 可走 Lockdown `screenshotr`。
+    /// 截屏在 USB 全版本开放，Wi-Fi 下仅 iOS ≤ 16 可走 Lockdown `screenshotr`；
+    /// 原生 MP4 录屏与只读投屏预览在 macOS + USB 全版本 iOS 开放（免开发者模式、免 DDI）。
     pub fn ios_online_for(connection_type: &str, os_version: &str) -> Self {
         let is_wifi = connection_type.eq_ignore_ascii_case("wifi");
         let is_legacy_ios = matches!(parse_ios_major_version(os_version), Some(m) if m < 17);
         let core_device_ready = !is_wifi && !is_legacy_ios;
+        let macos_usb_capture = cfg!(target_os = "macos") && !is_wifi;
         Self {
             screenshot: !is_wifi || is_legacy_ios,
+            screen_record: macos_usb_capture,
+            screen_mirror: macos_usb_capture,
             clipboard_pull: core_device_ready,
             clipboard_push: core_device_ready,
             process_actions: core_device_ready,
@@ -256,6 +264,7 @@ impl DeviceCapabilities {
             clipboard_push: false,
             clear_device_buffer: false,
             scrcpy: false,
+            screen_mirror: false,
             foreground_app: false,
             process_actions: false,
             storage_inspector: false,
@@ -585,36 +594,48 @@ mod tests {
     fn ios_online_for_scopes_capabilities_by_connection_and_os_version() {
         let usb_18 = DeviceCapabilities::ios_online_for("usb", "18.3.1");
         assert!(usb_18.screenshot);
+        assert_eq!(usb_18.screen_record, cfg!(target_os = "macos"));
+        assert_eq!(usb_18.screen_mirror, cfg!(target_os = "macos"));
         assert!(usb_18.clipboard_pull);
         assert!(usb_18.clipboard_push);
         assert!(usb_18.process_actions);
 
         let usb_16 = DeviceCapabilities::ios_online_for("usb", "16.7.8");
         assert!(usb_16.screenshot);
+        assert_eq!(usb_16.screen_record, cfg!(target_os = "macos"));
+        assert_eq!(usb_16.screen_mirror, cfg!(target_os = "macos"));
         assert!(!usb_16.clipboard_pull);
         assert!(!usb_16.clipboard_push);
         assert!(!usb_16.process_actions);
 
         let usb_unknown = DeviceCapabilities::ios_online_for("usb", "");
         assert!(usb_unknown.screenshot);
+        assert_eq!(usb_unknown.screen_record, cfg!(target_os = "macos"));
+        assert_eq!(usb_unknown.screen_mirror, cfg!(target_os = "macos"));
         assert!(usb_unknown.clipboard_pull);
         assert!(usb_unknown.clipboard_push);
         assert!(usb_unknown.process_actions);
 
         let wifi_18 = DeviceCapabilities::ios_online_for("wifi", "18.0");
         assert!(!wifi_18.screenshot);
+        assert!(!wifi_18.screen_record);
+        assert!(!wifi_18.screen_mirror);
         assert!(!wifi_18.clipboard_pull);
         assert!(!wifi_18.clipboard_push);
         assert!(!wifi_18.process_actions);
 
         let wifi_16 = DeviceCapabilities::ios_online_for("wifi", "16.6");
         assert!(wifi_16.screenshot);
+        assert!(!wifi_16.screen_record);
+        assert!(!wifi_16.screen_mirror);
         assert!(!wifi_16.clipboard_pull);
         assert!(!wifi_16.clipboard_push);
         assert!(!wifi_16.process_actions);
 
         let wifi_unknown = DeviceCapabilities::ios_online_for("WIFI", "");
         assert!(!wifi_unknown.screenshot);
+        assert!(!wifi_unknown.screen_record);
+        assert!(!wifi_unknown.screen_mirror);
         assert!(!wifi_unknown.clipboard_pull);
         assert!(!wifi_unknown.clipboard_push);
         assert!(!wifi_unknown.process_actions);

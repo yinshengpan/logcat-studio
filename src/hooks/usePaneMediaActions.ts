@@ -11,6 +11,7 @@ import {
   exportPaneLogs,
   importLogcatFile,
   launchScrcpy,
+  openDeviceScreenMirror,
   takeDeviceScreenshot,
 } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
@@ -24,6 +25,7 @@ export interface UsePaneMediaActionsParams {
   selectedDevice: DeviceInfo | undefined;
   isLiveDeviceOnline: boolean;
   activeScrcpySerials: string[];
+  activeMirrorSerials?: string[];
   t: I18nMessages;
   paneRef: React.MutableRefObject<PaneState>;
   paneMountedRef: React.MutableRefObject<boolean>;
@@ -49,6 +51,7 @@ export function usePaneMediaActions({
   selectedDevice,
   isLiveDeviceOnline,
   activeScrcpySerials,
+  activeMirrorSerials = [],
   t,
   paneRef,
   paneMountedRef,
@@ -64,11 +67,17 @@ export function usePaneMediaActions({
   const [isLaunchingScrcpy, setIsLaunchingScrcpy] = useState(false);
   const launchingScrcpyRef = useRef(false);
   const scrcpySeqRef = useRef(0);
+  const [isOpeningMirror, setIsOpeningMirror] = useState(false);
+  const openingMirrorRef = useRef(false);
+  const mirrorSeqRef = useRef(0);
   const [clipboardSyncing, setClipboardSyncing] = useState<"pull" | "push" | null>(null);
   const clipSyncSeqRef = useRef(0);
 
   const isScrcpyRunning = Boolean(
     isLiveDeviceOnline && deviceSerial && activeScrcpySerials.includes(deviceSerial)
+  );
+  const isMirrorRunning = Boolean(
+    isLiveDeviceOnline && deviceSerial && activeMirrorSerials.includes(deviceSerial)
   );
 
   /** 将剪贴板文本压缩为单行短预览（按 Unicode 码点最多 40 字符，避免截断 Emoji 代理对） */
@@ -124,6 +133,48 @@ export function usePaneMediaActions({
         launchingScrcpyRef.current = false;
         if (paneMountedRef.current) {
           setIsLaunchingScrcpy(false);
+        }
+      }
+    }
+  };
+
+  /** 打开或前置聚焦 macOS 原生只读 iOS 投屏预览窗口 */
+  const handleOpenMirror = async () => {
+    if (!isLiveDeviceOnline || !deviceSerial || openingMirrorRef.current || isOpeningMirror) {
+      return;
+    }
+    const capturedSerial = deviceSerial;
+    const capturedModel = selectedDevice?.model || capturedSerial;
+    const wasOpen = activeMirrorSerials.includes(capturedSerial);
+    const seq = ++mirrorSeqRef.current;
+    openingMirrorRef.current = true;
+    setIsOpeningMirror(true);
+    try {
+      await openDeviceScreenMirror(capturedSerial, capturedModel);
+      if (
+        !paneMountedRef.current ||
+        mirrorSeqRef.current !== seq ||
+        paneRef.current.deviceSerial !== capturedSerial
+      ) {
+        return;
+      }
+      if (!wasOpen) {
+        showPaneToast(t.iosMirrorLaunchedToast(capturedModel));
+      }
+    } catch (e) {
+      if (
+        !paneMountedRef.current ||
+        mirrorSeqRef.current !== seq ||
+        paneRef.current.deviceSerial !== capturedSerial
+      ) {
+        return;
+      }
+      showPaneToast(t.iosMirrorLaunchFailed(formatBackendError(e, t)));
+    } finally {
+      if (mirrorSeqRef.current === seq) {
+        openingMirrorRef.current = false;
+        if (paneMountedRef.current) {
+          setIsOpeningMirror(false);
         }
       }
     }
@@ -320,18 +371,24 @@ export function usePaneMediaActions({
     screenshotSeqRef.current += 1;
     scrcpySeqRef.current += 1;
     launchingScrcpyRef.current = false;
+    mirrorSeqRef.current += 1;
+    openingMirrorRef.current = false;
     setClipboardSyncing(null);
     setIsTakingScreenshot(false);
     setIsLaunchingScrcpy(false);
+    setIsOpeningMirror(false);
   }, []);
 
   return {
     isTakingScreenshot,
     isLaunchingScrcpy,
     isScrcpyRunning,
+    isOpeningMirror,
+    isMirrorRunning,
     clipboardSyncing,
     resetMediaActions,
     handleLaunchScrcpy,
+    handleOpenMirror,
     handleScreenshot,
     handlePullDeviceClipboard,
     handlePushDeviceClipboard,

@@ -72,6 +72,8 @@ export interface LogcatPaneToolbarProps {
   scrcpyStatus: ScrcpyStatus | null;
   isLaunchingScrcpy: boolean;
   isScrcpyRunning: boolean;
+  isOpeningMirror: boolean;
+  isMirrorRunning: boolean;
   clipboardSyncing: "pull" | "push" | null;
   pickingDialogRef: React.MutableRefObject<boolean>;
   paneMountedRef: React.MutableRefObject<boolean>;
@@ -93,6 +95,7 @@ export interface LogcatPaneToolbarProps {
   onScreenshot: () => void;
   onToggleRecord: () => void;
   onLaunchScrcpy: () => void;
+  onOpenMirror: () => void;
   onPullClipboard: () => void;
   onPushClipboard: () => void;
   onExport: (format: "logcat" | "txt") => void;
@@ -163,6 +166,8 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
     scrcpyStatus,
     isLaunchingScrcpy,
     isScrcpyRunning,
+    isOpeningMirror,
+    isMirrorRunning,
     clipboardSyncing,
     pickingDialogRef,
     paneMountedRef,
@@ -184,6 +189,7 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
     onScreenshot,
     onToggleRecord,
     onLaunchScrcpy,
+    onOpenMirror,
     onPullClipboard,
     onPushClipboard,
     onExport,
@@ -350,6 +356,14 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
         : !isLiveDeviceOnline
           ? needOnline(t.scrcpyBtnTitle)
           : t.scrcpyBtnTitleWithDevice(devModel, scrcpyStatus?.version ?? "");
+
+    const mirrorTitle = isOpeningMirror
+      ? t.iosMirrorLaunching
+      : isMirrorRunning
+        ? t.iosMirrorRunningTip(devModel)
+        : !isLiveDeviceOnline
+          ? needOnline(t.iosMirrorBtnTitle)
+          : t.iosMirrorBtnTitleWithDevice(devModel);
 
     return (
       <div className="left-toolbar">
@@ -724,6 +738,7 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
         {(deviceCapabilities.screenshot ||
           deviceCapabilities.screenRecord ||
           (deviceCapabilities.scrcpy && scrcpyStatus?.path) ||
+          deviceCapabilities.screenMirror ||
           deviceCapabilities.clipboardPull ||
           deviceCapabilities.clipboardPush) && <div className="toolbar-sep" />}
 
@@ -771,6 +786,23 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
             onClick={onLaunchScrcpy}
           >
             {isLaunchingScrcpy ? (
+              <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
+            ) : (
+              <MonitorSmartphone size={14} strokeWidth={1.5} aria-hidden="true" />
+            )}
+          </button>
+        )}
+
+        {deviceCapabilities.screenMirror && (
+          <button
+            type="button"
+            className={`icon-btn ${isMirrorRunning ? "active" : ""}`}
+            title={mirrorTitle}
+            aria-label={mirrorTitle}
+            disabled={!isLiveDeviceOnline || isOpeningMirror}
+            onClick={onOpenMirror}
+          >
+            {isOpeningMirror ? (
               <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
             ) : (
               <MonitorSmartphone size={14} strokeWidth={1.5} aria-hidden="true" />

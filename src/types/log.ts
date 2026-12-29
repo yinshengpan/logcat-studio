@@ -57,6 +57,7 @@ export interface DeviceCapabilities {
   clipboardPush: boolean;
   clearDeviceBuffer: boolean;
   scrcpy: boolean;
+  screenMirror?: boolean;
   foregroundApp: boolean;
   processActions: boolean;
   storageInspector: boolean;

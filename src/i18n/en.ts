@@ -242,6 +242,13 @@ export const enMessages = {
         ? `Mirror ${device} with scrcpy (v${version})`
         : `Mirror ${device} with scrcpy`,
     scrcpyLaunching: "Starting scrcpy…",
+    iosMirrorBtnTitle: "Live Read-Only Screen Preview",
+    iosMirrorBtnTitleWithDevice: (device: string) => `Open live screen preview for ${device}`,
+    iosMirrorLaunching: "Opening screen preview…",
+    iosMirrorRunningTip: (device: string) =>
+      `Screen preview is open for ${device} (click to bring forward)`,
+    iosMirrorLaunchedToast: (device: string) => `Opened live screen preview for ${device}`,
+    iosMirrorLaunchFailed: (err: string) => `Failed to open iOS screen preview: ${err}`,
     scrcpyRunningTip: (device: string) =>
       `scrcpy is running for ${device} (close its window to relaunch)`,
     scrcpyLaunchedToast: (device: string) => `Started scrcpy for ${device}`,
@@ -1069,6 +1076,10 @@ export const enMessages = {
       "Developer Mode is turned off on this iOS device. Enable Settings → Privacy & Security → Developer Mode (revealed on device) and reboot.",
     errIosDdiRequired:
       "No compatible Developer Disk Image (DDI) found locally. On macOS connect via Xcode once; on Windows/Linux configure Settings → Tools → iOS DDI Directory (Windows: %LOCALAPPDATA%\\LogcatStudio\\ios-ddi; Linux: $XDG_DATA_HOME/logcat-studio/ios-ddi or ~/.logcat-studio/ios-ddi).",
+    errIosMacosCameraPermission:
+      "macOS Camera permission is required for CoreMediaIO iOS screen capture. Enable Logcat Studio in System Settings → Privacy & Security → Camera and retry.",
+    errIosCaptureDeviceNotFound:
+      "Could not locate the USB-connected iOS device in macOS CoreMediaIO. Make sure it is connected via USB, unlocked, and trusted, then retry.",
     errIosDdiMountFailed: (detail: string) =>
       `Failed to mount Developer Disk Image: ${detail}`,
     errIosRequiresIos17:

@@ -285,7 +285,7 @@ fn is_likely_tmp_path_error(err_tail: &str) -> bool {
 
 /// MP4 容器完整性与时长检查结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Mp4Integrity {
+pub(crate) enum Mp4Integrity {
     Empty,
     MissingMoov,
     ZeroDuration,
@@ -380,7 +380,7 @@ fn parse_mvhd_duration_ms(payload: &[u8]) -> Option<u64> {
 }
 
 /// 纯 Rust 检查本地 MP4 文件完整性与时长（基于 `Seek` 跳过 `mdat`，不把大视频读入内存）。
-fn inspect_mp4_integrity(path: &std::path::Path) -> Result<Mp4Integrity, String> {
+pub(crate) fn inspect_mp4_integrity(path: &std::path::Path) -> Result<Mp4Integrity, String> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file =
         std::fs::File::open(path).map_err(|e| format!("Failed to open recorded MP4: {e}"))?;
@@ -455,7 +455,7 @@ fn inspect_mp4_integrity(path: &std::path::Path) -> Result<Mp4Integrity, String>
 }
 
 /// 将 MP4 校验失败结果结合诊断输出格式化为结构化错误码，交由前端按当前界面语言翻译展示。
-fn format_invalid_recording_error(
+pub(crate) fn format_invalid_recording_error(
     integrity: &Mp4Integrity,
     output_tail: &str,
     exited_early: bool,
@@ -846,10 +846,7 @@ async fn spawn_and_check_screenrecord(
     Ok((child, remote_pid, output_tail))
 }
 
-/// 在指定设备上启动后台 `screenrecord` 录屏进程，支持可选分辨率、码率与显示触摸点。
-///
-/// 优先写入 `/data/local/tmp/` 绕过 Android 11+ `/sdcard/` FUSE 刷盘延迟（不可写时自动回退 `/sdcard/`）；
-/// 通过 `echo __REC_PID__:$$ && exec screenrecord` 精准记录远端 PID 并有界捕获 `stderr` 报错。
+/// 启动指定设备的屏幕录制（经多态设备驱动分发：Android 走 `screenrecord`，macOS USB iOS 走 `CoreMediaIO` + `AVAssetWriter`）。
 #[tauri::command]
 pub async fn start_screen_record(
     state: tauri::State<'_, AppState>,
@@ -858,12 +855,29 @@ pub async fn start_screen_record(
     bit_rate: Option<u32>,
     show_touches: Option<bool>,
 ) -> Result<(), String> {
-    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
+    use super::driver::DevicePlatformDriver;
+    let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
+    drv.start_screen_record(&state, &id, size, bit_rate, show_touches)
+        .await
+}
+
+/// 在指定 Android 设备上启动后台 `screenrecord` 录屏进程，支持可选分辨率、码率与显示触摸点。
+///
+/// 优先写入 `/data/local/tmp/` 绕过 Android 11+ `/sdcard/` FUSE 刷盘延迟（不可写时自动回退 `/sdcard/`）；
+/// 通过 `echo __REC_PID__:$$ && exec screenrecord` 精准记录远端 PID 并有界捕获 `stderr` 报错。
+pub(super) async fn start_android_screen_record(
+    state: &AppState,
+    serial: &str,
+    size: Option<String>,
+    bit_rate: Option<u32>,
+    show_touches: Option<bool>,
+) -> Result<(), String> {
+    let serial = serial.to_string();
     let adb = state
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
-    let use_shell_t = super::is_shell_t_binary_safe_cached(&state, &adb, &serial).await;
+    let use_shell_t = super::is_shell_t_binary_safe_cached(state, &adb, &serial).await;
 
     // 每场录屏分配唯一设备端文件名，避免同毫秒启停撞名或误删新会话文件
     let seq = RECORD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1028,7 +1042,7 @@ pub async fn start_screen_record(
 }
 
 /// 校验录屏本地保存路径：拒绝 `-` 开头的选项注入并强制 `.mp4` 扩展名。
-fn validate_recording_save_path(target: &str) -> Result<(), String> {
+pub(crate) fn validate_recording_save_path(target: &str) -> Result<(), String> {
     if target.starts_with('-') {
         return Err("Invalid recording save path: cannot start with '-'".to_string());
     }
@@ -1042,16 +1056,26 @@ fn validate_recording_save_path(target: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 立即终止设备端 `screenrecord` 并还原 `show_touches`，但保留设备端临时 MP4 以便在保存对话框确认后再拉取。
-///
-/// 保持会话句柄留在 `screen_records` 映射中并仅锁定单设备 `Arc`，确保并发 `stop_screen_record`
-/// 可顺序等待封尾完成，而不会误报“无活跃录屏”或误删新启动的录屏文件。
+/// 结束设备录屏并封尾 MP4（经多态设备驱动分发）。
 #[tauri::command]
 pub async fn finish_screen_record(
     state: tauri::State<'_, AppState>,
     serial: String,
 ) -> Result<(), String> {
-    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
+    use super::driver::DevicePlatformDriver;
+    let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
+    drv.finish_screen_record(&state, &id).await
+}
+
+/// 立即终止设备端 `screenrecord` 并还原 `show_touches`，但保留设备端临时 MP4 以便在保存对话框确认后再拉取。
+///
+/// 保持会话句柄留在 `screen_records` 映射中并仅锁定单设备 `Arc`，确保并发 `stop_screen_record`
+/// 可顺序等待封尾完成，而不会误报“无活跃录屏”或误删新启动的录屏文件。
+pub(super) async fn finish_android_screen_record(
+    state: &AppState,
+    serial: &str,
+) -> Result<(), String> {
+    let serial = serial.to_string();
     let adb = state
         .get_adb_path()
         .await
@@ -1133,14 +1157,56 @@ pub async fn finish_screen_record(
     Ok(())
 }
 
-/// 停止指定设备的录屏进程；当传入 `save_path` 时拉取 MP4 到本地，传 `None` 时仅停止并清理临时文件。
+/// 停止指定设备录屏并按需保存到本地或清理临时文件（经多态设备驱动分发）。
 #[tauri::command]
 pub async fn stop_screen_record(
     state: tauri::State<'_, AppState>,
     serial: String,
     save_path: Option<String>,
 ) -> Result<(), String> {
-    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
+    use super::driver::DevicePlatformDriver;
+    let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
+    drv.stop_screen_record(&state, &id, save_path).await
+}
+
+/// 打开或前置聚焦指定设备的原生只读投屏预览窗口（当前仅 macOS + USB iOS 真机开放）。
+#[tauri::command]
+pub async fn open_device_screen_mirror(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    serial: String,
+    device_label: Option<String>,
+) -> Result<(), String> {
+    use super::driver::DevicePlatformDriver;
+    let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
+    drv.open_screen_mirror(&app, &state, &id, device_label.as_deref())
+        .await
+}
+
+/// 关闭指定设备的原生只读投屏预览窗口。
+#[tauri::command]
+pub async fn close_device_screen_mirror(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+) -> Result<(), String> {
+    use super::driver::DevicePlatformDriver;
+    let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
+    drv.close_screen_mirror(&state, &id).await
+}
+
+/// 返回当前处于打开状态的原生只读投屏预览设备序列号列表。
+#[tauri::command]
+pub fn list_device_screen_mirrors() -> Vec<String> {
+    crate::ios::macos_capture::list_active_ios_mirrors()
+}
+
+/// 停止指定 Android 设备的录屏进程；当传入 `save_path` 时拉取 MP4 到本地，传 `None` 时仅停止并清理临时文件。
+pub(super) async fn stop_android_screen_record(
+    state: &AppState,
+    serial: &str,
+    save_path: Option<String>,
+) -> Result<(), String> {
+    let serial = serial.to_string();
     let target_opt = save_path
         .as_deref()
         .map(str::trim)

@@ -116,6 +116,8 @@ interface LogcatPaneProps {
   scrcpyStatus?: ScrcpyStatus | null;
   /** 当前正在运行 scrcpy 投屏的设备序列号列表 */
   activeScrcpySerials?: string[];
+  /** 当前正在打开原生只读投屏预览窗的设备序列号列表 */
+  activeMirrorSerials?: string[];
   /** 重新探测本机 scrcpy（如启动时发现已卸载） */
   onRefreshScrcpy?: (force?: boolean) => void;
   /** 当前 ADB 是否已探测就绪 */
@@ -212,6 +214,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   highlightRules = [],
   scrcpyStatus = null,
   activeScrcpySerials = [],
+  activeMirrorSerials = [],
   onRefreshScrcpy,
   adbReady = true,
   iosEffectiveEnabled = true,
@@ -755,9 +758,12 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     isTakingScreenshot,
     isLaunchingScrcpy,
     isScrcpyRunning,
+    isOpeningMirror,
+    isMirrorRunning,
     clipboardSyncing,
     resetMediaActions,
     handleLaunchScrcpy,
+    handleOpenMirror,
     handleScreenshot,
     handlePullDeviceClipboard,
     handlePushDeviceClipboard,
@@ -770,6 +776,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     selectedDevice,
     isLiveDeviceOnline,
     activeScrcpySerials,
+    activeMirrorSerials,
     t,
     paneRef,
     paneMountedRef,
@@ -794,6 +801,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const mediaActionsRef = useRef({
     handleScreenshot,
     handleLaunchScrcpy,
+    handleOpenMirror,
     handlePullDeviceClipboard,
     handlePushDeviceClipboard,
     handleExport,
@@ -801,12 +809,14 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   mediaActionsRef.current = {
     handleScreenshot,
     handleLaunchScrcpy,
+    handleOpenMirror,
     handlePullDeviceClipboard,
     handlePushDeviceClipboard,
     handleExport,
   };
   const onScreenshotStable = useCallback(() => void mediaActionsRef.current.handleScreenshot(), []);
   const onLaunchScrcpyStable = useCallback(() => void mediaActionsRef.current.handleLaunchScrcpy(), []);
+  const onOpenMirrorStable = useCallback(() => void mediaActionsRef.current.handleOpenMirror(), []);
   const onPullClipboardStable = useCallback(
     () => void mediaActionsRef.current.handlePullDeviceClipboard(),
     []
@@ -1330,6 +1340,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           scrcpyStatus={scrcpyStatus}
           isLaunchingScrcpy={isLaunchingScrcpy}
           isScrcpyRunning={isScrcpyRunning}
+          isOpeningMirror={isOpeningMirror}
+          isMirrorRunning={isMirrorRunning}
           clipboardSyncing={clipboardSyncing}
           pickingDialogRef={pickingDialogRef}
           paneMountedRef={paneMountedRef}
@@ -1351,6 +1363,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
           onScreenshot={onScreenshotStable}
           onToggleRecord={handleToggleRecord}
           onLaunchScrcpy={onLaunchScrcpyStable}
+          onOpenMirror={onOpenMirrorStable}
           onPullClipboard={onPullClipboardStable}
           onPushClipboard={onPushClipboardStable}
           onExport={onExportStable}
