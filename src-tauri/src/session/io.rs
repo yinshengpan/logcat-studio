@@ -290,6 +290,49 @@ fn ensure_export_text_path(file_path: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// 编译期嵌入的 Windows 免管理员 iOS 一键安装与环境体检脚本单一真相源。
+const WINDOWS_IOS_SETUP_SCRIPT: &str = include_str!("../../../scripts/windows-ios-setup.cmd");
+
+/// 将文本换行归一化为标准 Windows CRLF，确保非 Windows 宿主导出的 `.cmd` 亦可正常执行。
+fn normalize_crlf(content: &str) -> String {
+    content.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// 校验导出脚本文件路径必须为 `.cmd` 扩展名且非空/非选项前缀。
+fn ensure_cmd_script_path(file_path: &str) -> Result<PathBuf, String> {
+    let clean = file_path.trim();
+    if clean.is_empty() || clean.starts_with('-') {
+        return Err("Invalid export script path".to_string());
+    }
+    let path = PathBuf::from(clean);
+    let is_cmd = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd"));
+    if !is_cmd {
+        return Err("Only .cmd setup script export files are allowed".to_string());
+    }
+    Ok(path)
+}
+
+/// 将内置的 Windows 免管理员 iOS 一键安装与体检脚本写入指定 `.cmd` 文件。
+#[tauri::command]
+pub async fn export_windows_ios_setup_script(
+    app: tauri::AppHandle,
+    file_path: String,
+) -> Result<(), String> {
+    let path = ensure_cmd_script_path(&file_path)?;
+    crate::host::check_local_path_length(&path)?;
+    let blocked_dirs = collect_app_blocked_dirs(&app);
+    tokio::task::spawn_blocking(move || {
+        validate_user_file_path_not_in_blocked_dirs(&path, &blocked_dirs)?;
+        let content = normalize_crlf(WINDOWS_IOS_SETUP_SCRIPT);
+        std::fs::write(&path, content).map_err(|e| format!("Failed to write setup script: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Write setup script task failed: {e}"))?
+}
+
 /// 将书签排障时间线或反编译源码等纯文本内容写入指定 `.md`、`.txt` 或 `.java` 文件（上限 10 MB）。
 #[tauri::command]
 pub async fn write_export_text_file(file_path: String, content: String) -> Result<(), String> {
@@ -552,5 +595,62 @@ mod tests {
         assert!(ensure_export_text_path("/tmp/script.sh").is_err());
         assert!(ensure_export_text_path("-bad.md").is_err());
         assert!(ensure_export_text_path("   ").is_err());
+    }
+
+    #[test]
+    fn validates_cmd_script_export_paths() {
+        assert!(ensure_cmd_script_path("/tmp/logcat-studio-windows-ios-setup.cmd").is_ok());
+        assert!(ensure_cmd_script_path("/tmp/SETUP.CMD").is_ok());
+        assert!(ensure_cmd_script_path("/tmp/setup.ps1").is_err());
+        assert!(ensure_cmd_script_path("/tmp/setup.bat").is_err());
+        assert!(ensure_cmd_script_path("/tmp/setup.exe").is_err());
+        assert!(ensure_cmd_script_path("/tmp/setup.md").is_err());
+        assert!(ensure_cmd_script_path("-bad.cmd").is_err());
+        assert!(ensure_cmd_script_path("   ").is_err());
+    }
+
+    #[test]
+    fn windows_ios_setup_script_invariants() {
+        assert!(!WINDOWS_IOS_SETUP_SCRIPT.is_empty());
+        assert!(WINDOWS_IOS_SETUP_SCRIPT.contains("###_LOGCAT_STUDIO_PS_BEGIN###"));
+        assert!(!WINDOWS_IOS_SETUP_SCRIPT.contains("-EncodedCommand"));
+        assert!(!WINDOWS_IOS_SETUP_SCRIPT.contains("-Verb RunAs"));
+        for anchor in [
+            "9NP83LWLPZ9K",
+            "27015",
+            "VID_05AC",
+            "gs.apple.com",
+            "HEVCVideoExtension",
+            "pymobiledevice3",
+            r"LogcatStudio\ios-ddi",
+        ] {
+            assert!(
+                WINDOWS_IOS_SETUP_SCRIPT.contains(anchor),
+                "missing expected anchor: {anchor}"
+            );
+        }
+        let normalized = normalize_crlf(WINDOWS_IOS_SETUP_SCRIPT);
+        let stripped = normalized.replace("\r\n", "");
+        assert!(
+            !stripped.contains('\n'),
+            "normalized script must not contain bare LF"
+        );
+        let (head, _) = normalized
+            .split_once("\r\n###_LOGCAT_STUDIO_PS_BEGIN###\r\n")
+            .expect("marker line must separate CMD header and PS body");
+        assert!(head.is_ascii(), "CMD header must be pure ASCII");
+        let ps_line = head
+            .lines()
+            .find(|l| l.starts_with("powershell.exe "))
+            .expect("CMD header must invoke powershell.exe");
+        assert_eq!(
+            ps_line.matches('"').count(),
+            2,
+            "powershell.exe CMD line must have only the outer pair of double quotes"
+        );
+        assert!(
+            !ps_line.contains(r#"\""#),
+            "escaped double quotes break cmd.exe parsing"
+        );
     }
 }

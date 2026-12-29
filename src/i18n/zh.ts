@@ -404,9 +404,9 @@ export const zhMessages = {
     iosBackendUnavailableWin:
       "可选：未检测到 Apple Mobile Device Service (AMDS)，不影响 Android 使用。连接 iOS 时请在微软商店免管理员安装「Apple 设备（Apple Devices）」（或 iTunes），打开并保持最小化在后台运行以监听 127.0.0.1:27015（应用运行免提权）。",
     iosDdiDirLabel: "iOS DDI 目录",
-    iosDdiDirPlaceholder: "自动探测（Xcode / ~/.logcat-studio/ios-ddi）",
+    iosDdiDirPlaceholder: "自动探测（Xcode / %USERPROFILE%\\.pymobiledevice3 / ~/.logcat-studio/ios-ddi）",
     iosDdiDirHint:
-      "可选：用于 iOS 截屏/剪贴板/应用控制的本地 Developer Disk Image 目录。macOS 自动识别 Xcode 目录（含 xcode-select）；Windows 默认扫描 %LOCALAPPDATA%\\LogcatStudio\\ios-ddi；Linux 默认扫描 $XDG_DATA_HOME/logcat-studio/ios-ddi 或 ~/.logcat-studio/ios-ddi。首次个性化签名需直连 http://gs.apple.com。",
+      "可选：用于 iOS 截屏/剪贴板/应用控制/录屏的本地 Developer Disk Image 目录。macOS 自动识别 Xcode 目录（含 xcode-select）；Windows 默认扫描 %LOCALAPPDATA%\\LogcatStudio\\ios-ddi 与 %USERPROFILE%\\.pymobiledevice3（可使用「使用指南」中的一键脚本免管理员配置）；Linux 默认扫描 $XDG_DATA_HOME/logcat-studio/ios-ddi 或 ~/.logcat-studio/ios-ddi。内置个性化签名需直连 http://gs.apple.com。",
     selectIosDdiDirTitle: "选择本地 iOS Developer Disk Image (DDI) 目录",
     clearBtn: "清空",
     settingsSecSource: "源码跳转与反混淆",
@@ -682,6 +682,10 @@ export const zhMessages = {
     guideOpenStorageBtn: "打开存储检查器",
     guideOpenAdbToolsBtn: "打开 ADB 工具箱",
     guideOpenXlogBtn: "打开 Xlog 解密",
+    guideExportWinIosScriptBtn: "一键导出安装与体检脚本 (.cmd)",
+    guideExportWinIosScriptDialogTitle: "导出 Windows 免管理员 iOS 安装与体检脚本",
+    guideExportWinIosScriptSuccess: "已导出 Windows 配置脚本（双击运行，免管理员权限）",
+    guideExportWinIosScriptFailed: (err: string) => `导出 Windows 配置脚本失败：${err}`,
 
     // ADB 工具箱
     adbToolsBtnTitle: "ADB 工具箱（应用管理、设备调试、HTTP 代理、页面与输入、故障报告）",

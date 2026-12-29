@@ -405,9 +405,9 @@ export const enMessages = {
     iosBackendUnavailableWin:
       "Optional — Apple Mobile Device Service (AMDS) not detected. Only needed for iOS devices (install Apple Devices from Microsoft Store without admin or iTunes, then keep Apple Devices open/minimized in the background so 127.0.0.1:27015 stays listening).",
     iosDdiDirLabel: "iOS DDI Directory",
-    iosDdiDirPlaceholder: "Auto-detect (Xcode / ~/.logcat-studio/ios-ddi)",
+    iosDdiDirPlaceholder: "Auto-detect (Xcode / %USERPROFILE%\\.pymobiledevice3 / ~/.logcat-studio/ios-ddi)",
     iosDdiDirHint:
-      "Optional local Developer Disk Image directory for iOS screenshot/clipboard/app actions. macOS auto-detects Xcode DDIs (including xcode-select); Windows uses %LOCALAPPDATA%\\LogcatStudio\\ios-ddi; Linux uses $XDG_DATA_HOME/logcat-studio/ios-ddi or ~/.logcat-studio/ios-ddi. Initial personalization requires direct access to http://gs.apple.com.",
+      "Optional local Developer Disk Image directory for iOS screenshot/clipboard/app/recording actions. macOS auto-detects Xcode DDIs (including xcode-select); Windows scans %LOCALAPPDATA%\\LogcatStudio\\ios-ddi and %USERPROFILE%\\.pymobiledevice3 (configurable via the 1-click setup script in User Guide); Linux scans $XDG_DATA_HOME/logcat-studio/ios-ddi or ~/.logcat-studio/ios-ddi. Built-in personalization requires direct access to http://gs.apple.com.",
     selectIosDdiDirTitle: "Select Local iOS Developer Disk Image (DDI) Directory",
     clearBtn: "Clear",
     settingsSecSource: "Source & Retrace",
@@ -683,6 +683,10 @@ export const enMessages = {
     guideOpenStorageBtn: "Open Storage Inspector",
     guideOpenAdbToolsBtn: "Open ADB Tools",
     guideOpenXlogBtn: "Open Xlog Decryptor",
+    guideExportWinIosScriptBtn: "Export Setup & Check Script (.cmd)",
+    guideExportWinIosScriptDialogTitle: "Export Windows No-Admin iOS Setup & Check Script",
+    guideExportWinIosScriptSuccess: "Exported Windows setup script (double-click to run, no admin required)",
+    guideExportWinIosScriptFailed: (err: string) => `Failed to export Windows setup script: ${err}`,
 
     // ADB 工具箱
     adbToolsBtnTitle: "ADB Tools (Apps, Device Debug, HTTP Proxy, Activity & Input, Bugreport)",

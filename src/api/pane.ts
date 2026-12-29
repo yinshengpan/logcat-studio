@@ -203,6 +203,11 @@ export function writeExportTextFile(filePath: string, content: string): Promise<
   return invoke<void>("write_export_text_file", { filePath, content });
 }
 
+/** 将内置的 Windows 免管理员 iOS 一键安装与环境体检脚本导出到指定 `.cmd` 文件 */
+export function exportWindowsIosSetupScript(filePath: string): Promise<void> {
+  return invoke<void>("export_windows_ios_setup_script", { filePath });
+}
+
 /** 读取指定 `.json` 配置文件文本内容 */
 export function readTextFile(filePath: string): Promise<string> {
   return invoke<string>("read_text_file", { filePath });

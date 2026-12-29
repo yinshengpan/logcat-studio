@@ -1,6 +1,7 @@
 # Enforce consistent line endings across Windows / macOS / Linux (prevents CRLF breaks in WSL/Docker mounts)
 * text=auto eol=lf
 *.ps1 text eol=crlf
+*.cmd text eol=crlf
 *.sh text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
