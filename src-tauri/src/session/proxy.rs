@@ -782,9 +782,7 @@ pub async fn proxy_jump_to_logcat(
     duration_ms: u64,
     host: String,
 ) -> Result<(), String> {
-    if !is_valid_serial(&serial) {
-        return Err("Invalid device serial".to_string());
-    }
+    let serial = crate::session::driver::PlatformDriver::require_android_serial(&serial)?;
     let from_ms = started_at_ms.saturating_sub(2_000);
     let dur_i64 = i64::try_from(duration_ms).unwrap_or(i64::MAX);
     let to_ms = started_at_ms.saturating_add(dur_i64).saturating_add(2_000);

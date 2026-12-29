@@ -30,10 +30,7 @@ pub async fn take_device_screenshot(
 ) -> Result<String, String> {
     use super::driver::DevicePlatformDriver;
     let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
-    match drv {
-        super::driver::PlatformDriver::Android(d) => d.take_screenshot(&state, &id).await,
-        super::driver::PlatformDriver::Ios(d) => d.take_screenshot(&state, &id).await,
-    }
+    drv.take_screenshot(&state, &id).await
 }
 
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
@@ -861,9 +858,7 @@ pub async fn start_screen_record(
     bit_rate: Option<u32>,
     show_touches: Option<bool>,
 ) -> Result<(), String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     let adb = state
         .get_adb_path()
         .await
@@ -1056,9 +1051,7 @@ pub async fn finish_screen_record(
     state: tauri::State<'_, AppState>,
     serial: String,
 ) -> Result<(), String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     let adb = state
         .get_adb_path()
         .await
@@ -1147,9 +1140,7 @@ pub async fn stop_screen_record(
     serial: String,
     save_path: Option<String>,
 ) -> Result<(), String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     let target_opt = save_path
         .as_deref()
         .map(str::trim)

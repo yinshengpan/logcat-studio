@@ -128,9 +128,7 @@ pub async fn storage_list_app_files(
     package_name: String,
     user_id: Option<String>,
 ) -> Result<AppStorageCatalog, String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     let pkg = package_name.trim().to_string();
     if !is_valid_package_name(&pkg) {
         return Err(format!("Invalid package name: {pkg}"));
@@ -597,9 +595,7 @@ pub async fn storage_open_sqlite(
             remote_path,
             run_as_pkg,
         } => {
-            if !is_valid_serial(&serial) {
-                return Err(format!("Invalid device serial: {serial}"));
-            }
+            let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
             let display_name = extract_display_name(&remote_path);
             let safe_name = sanitize_storage_filename(&display_name);
             let temp_dir = storage_local_temp_root().join(&snapshot_id);
@@ -976,9 +972,7 @@ pub async fn storage_read_kv_file(
             remote_path,
             run_as_pkg,
         } => {
-            if !is_valid_serial(&serial) {
-                return Err(format!("Invalid device serial: {serial}"));
-            }
+            let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
             let display_name = extract_display_name(&remote_path);
             let tmp_dir = storage_local_temp_root();
             let td_mk = tmp_dir.clone();
@@ -1271,9 +1265,7 @@ pub async fn storage_write_kv_file(
             remote_path,
             run_as_pkg,
         } => {
-            if !is_valid_serial(&serial) {
-                return Err(format!("Invalid device serial: {serial}"));
-            }
+            let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
             let norm_remote =
                 super::device_explorer::normalize_and_validate_device_path(&remote_path)?;
             let lower = norm_remote.to_ascii_lowercase();

@@ -1022,24 +1022,6 @@ pub(super) fn is_valid_wifi_addr(addr: &str) -> bool {
         })
 }
 
-/// 校验在线设备序列号（兼容裸 Android 序列号与 `ios://<udid>`，严禁用于直接拼装 ADB 参数）。
-pub(super) fn is_valid_live_serial(serial: &str) -> bool {
-    if let Some(udid) = crate::ios::strip_ios_udid(serial) {
-        crate::ios::is_valid_ios_udid(udid)
-    } else {
-        is_valid_serial(serial)
-    }
-}
-
-/// 校验离线流、`ios://` 或在线 Android 设备序列号。
-pub(super) fn is_valid_stream_serial(serial: &str) -> bool {
-    if let Some(rest) = serial.strip_prefix("offline://") {
-        !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
-    } else {
-        is_valid_live_serial(serial)
-    }
-}
-
 #[cfg(test)]
 mod pane_tests;
 

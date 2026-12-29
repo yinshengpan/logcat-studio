@@ -219,6 +219,8 @@ pub struct IosDeviceCache {
     ddi_mount_epochs: std::sync::Mutex<HashMap<String, u64>>,
     /// 每台设备粒度的配对单飞锁（防重复点击并发发起多轮信任弹窗互相覆盖）。
     pair_locks: std::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    /// 每台设备粒度的 CoreDevice / RSD 隧道互斥锁（防止截屏、剪贴板与 `stdio` 泵并发建立双隧道互顶）。
+    tunnel_locks: std::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
     /// 用户在设置页手动指定的本地 iOS DDI 目录（仅本机生效，配置备份时剥离）。
     custom_ddi_dir: std::sync::Mutex<Option<String>>,
 }
@@ -243,6 +245,7 @@ impl IosDeviceCache {
             ddi_mount_locks: Default::default(),
             ddi_mount_epochs: Default::default(),
             pair_locks: Default::default(),
+            tunnel_locks: Default::default(),
             custom_ddi_dir: Default::default(),
         }
     }
@@ -330,6 +333,10 @@ impl IosDeviceCache {
             .unwrap_or_else(|e| e.into_inner())
             .retain(|_, lock| std::sync::Arc::strong_count(lock) > 1);
         self.pair_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, lock| std::sync::Arc::strong_count(lock) > 1);
+        self.tunnel_locks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|_, lock| std::sync::Arc::strong_count(lock) > 1);
@@ -500,6 +507,16 @@ impl IosDeviceCache {
         )
     }
 
+    /// 获取指定设备的 CoreDevice / RSD 隧道互斥锁句柄（协调截屏、剪贴板与进程调试隧道）。
+    pub(crate) fn tunnel_lock(&self, udid: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        let mut guard = self.tunnel_locks.lock().unwrap_or_else(|e| e.into_inner());
+        std::sync::Arc::clone(
+            guard
+                .entry(udid.to_string())
+                .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+
     fn retain_devices(&self, active_udids: &HashSet<String>) {
         self.device_cache
             .lock()
@@ -518,6 +535,10 @@ impl IosDeviceCache {
             .unwrap_or_else(|e| e.into_inner())
             .retain(|k, lock| active_udids.contains(k) || std::sync::Arc::strong_count(lock) > 1);
         self.pair_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, lock| active_udids.contains(k) || std::sync::Arc::strong_count(lock) > 1);
+        self.tunnel_locks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|k, lock| active_udids.contains(k) || std::sync::Arc::strong_count(lock) > 1);
@@ -904,7 +925,7 @@ pub async fn list_ios_devices_cached(cache: &IosDeviceCache) -> IosListResult {
             is_offline_file: false,
             offline_truncated_count: None,
             platform: DevicePlatform::Ios,
-            capabilities: DeviceCapabilities::ios_phase1(),
+            capabilities: DeviceCapabilities::ios_online(),
         });
     }
     IosListResult::Ok(out)

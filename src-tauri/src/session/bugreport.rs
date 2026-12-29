@@ -207,9 +207,7 @@ pub async fn adb_start_bugreport(
     serial: String,
     save_path: String,
 ) -> Result<String, String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     let target = save_path.trim().to_string();
     if target.is_empty() || target.starts_with('-') {
         return Err("Invalid bugreport save path".to_string());
@@ -586,9 +584,7 @@ pub async fn adb_cancel_bugreport(
     state: tauri::State<'_, AppState>,
     serial: String,
 ) -> Result<(), String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     if let Some(job) = state.device_tools.bugreport_jobs.lock().await.get(&serial) {
         let _ = job.cancel_tx.send(true);
     }

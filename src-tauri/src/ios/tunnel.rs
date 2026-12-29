@@ -1285,6 +1285,13 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
         };
     }
 
+    // 经 per-device tunnel_lock 协调并等待既有 stdio 隧道退出，防止双 CoreDeviceProxy 并发冲突
+    let tunnel_lock = cache.tunnel_lock(udid);
+    let _tunnel_guard = tunnel_lock.lock().await;
+    cache
+        .stop_stdio_for_device_and_wait(udid, Duration::from_millis(1500))
+        .await;
+
     match tokio::time::timeout(
         TUNNEL_CONNECT_TIMEOUT,
         Box::pin(open_rsd_session(&provider)),
@@ -1492,6 +1499,11 @@ pub async fn pull_ios_clipboard(cache: &IosDeviceCache, udid: &str) -> Result<St
         return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
     }
     let provider = build_provider(&dev);
+    let tunnel_lock = cache.tunnel_lock(udid);
+    let _tunnel_guard = tunnel_lock.lock().await;
+    cache
+        .stop_stdio_for_device_and_wait(udid, Duration::from_millis(1500))
+        .await;
     let mut session =
         open_rsd_for_service(cache, &provider, RSD_PASTEBOARD, "pasteboardservice").await?;
 
@@ -1580,6 +1592,11 @@ pub async fn push_ios_clipboard(
         return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
     }
     let provider = build_provider(&dev);
+    let tunnel_lock = cache.tunnel_lock(udid);
+    let _tunnel_guard = tunnel_lock.lock().await;
+    cache
+        .stop_stdio_for_device_and_wait(udid, Duration::from_millis(1500))
+        .await;
     let mut session =
         open_rsd_for_service(cache, &provider, RSD_PASTEBOARD, "pasteboardservice").await?;
 
@@ -1849,7 +1866,9 @@ pub async fn ios_process_debug_action(
         return Err(format!("Invalid iOS bundle ID: {bundle_id}"));
     }
 
-    // 先等待既有 stdio 隧道完成关闭，防止双 CoreDeviceProxy 并发冲突或 force_stop 后旧隧道滞留
+    // 经 per-device tunnel_lock 协调并先等待既有 stdio 隧道完成关闭，防止双 CoreDeviceProxy 并发冲突
+    let tunnel_lock = cache.tunnel_lock(udid);
+    let _tunnel_guard = tunnel_lock.lock().await;
     cache
         .stop_stdio_for_device_and_wait(udid, Duration::from_millis(1500))
         .await;

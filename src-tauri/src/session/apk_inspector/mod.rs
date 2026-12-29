@@ -406,9 +406,7 @@ pub async fn apk_pull_from_device(
     serial: String,
     package_name: String,
 ) -> Result<ApkSessionSummary, String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = crate::session::driver::PlatformDriver::require_android_serial(&serial)?;
     if !is_valid_package_name(&package_name) {
         return Err(format!("Invalid package name: {package_name}"));
     }

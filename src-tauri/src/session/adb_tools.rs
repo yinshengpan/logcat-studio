@@ -1212,9 +1212,7 @@ pub async fn adb_list_packages(
     serial: String,
     include_system: bool,
 ) -> Result<Vec<String>, String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     let adb = state
         .get_adb_path()
         .await
@@ -1395,9 +1393,7 @@ pub async fn adb_get_app_labels(
     packages: Vec<String>,
     prefer_zh: bool,
 ) -> Result<HashMap<String, String>, String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     let adb = state
         .get_adb_path()
         .await
@@ -1526,9 +1522,7 @@ pub async fn adb_get_package_info(
     package_name: String,
     prefer_zh: Option<bool>,
 ) -> Result<AdbPackageInfo, String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     if !is_valid_package_name(&package_name) {
         return Err(format!("Invalid package name: {package_name}"));
     }
@@ -1573,9 +1567,7 @@ pub async fn adb_get_package_timestamps(
     state: tauri::State<'_, AppState>,
     serial: String,
 ) -> Result<HashMap<String, AdbPackageTimestamps>, String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     let adb = state
         .get_adb_path()
         .await
@@ -1612,9 +1604,7 @@ pub async fn adb_install_apk(
     grant_permissions: bool,
     allow_test_only: Option<bool>,
 ) -> Result<String, String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     let trimmed = apk_path.trim().to_string();
     if trimmed.is_empty() || trimmed.starts_with('-') {
         return Err("Invalid APK path".to_string());
@@ -1690,9 +1680,7 @@ pub async fn adb_uninstall_package(
     package_name: String,
     keep_data: bool,
 ) -> Result<String, String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     if !is_valid_package_name(&package_name) {
         return Err(format!("Invalid package name: {package_name}"));
     }
@@ -1730,9 +1718,7 @@ pub async fn adb_pull_apk(
     package_name: String,
     save_path: String,
 ) -> Result<String, String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     if !is_valid_package_name(&package_name) {
         return Err(format!("Invalid package name: {package_name}"));
     }
@@ -1781,9 +1767,7 @@ pub async fn adb_open_app_settings(
     serial: String,
     package_name: String,
 ) -> Result<(), String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     if !is_valid_package_name(&package_name) {
         return Err(format!("Invalid package name: {package_name}"));
     }
@@ -1818,9 +1802,7 @@ pub async fn adb_get_device_overview(
     state: tauri::State<'_, AppState>,
     serial: String,
 ) -> Result<AdbDeviceOverview, String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     let adb = state
         .get_adb_path()
         .await
@@ -1845,9 +1827,7 @@ pub async fn adb_set_dev_toggle(
     toggle: String,
     value: String,
 ) -> Result<(), String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     let adb = state
         .get_adb_path()
         .await
@@ -2049,9 +2029,7 @@ pub async fn adb_get_top_activity(
     state: tauri::State<'_, AppState>,
     serial: String,
 ) -> Result<AdbTopActivity, String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     let adb = state
         .get_adb_path()
         .await
@@ -2097,9 +2075,7 @@ pub async fn adb_quick_action(
     kind: String,
     value: Option<String>,
 ) -> Result<String, String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     let adb = state
         .get_adb_path()
         .await

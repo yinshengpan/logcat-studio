@@ -93,14 +93,29 @@ pub async fn adb_fs_mkdir(
     remote_path: String,
     run_as_pkg: Option<String>,
 ) -> Result<(), String> {
-    use crate::session::driver::{DevicePlatformDriver, PlatformDriver};
+    use crate::session::driver::{DevicePlatformDriver, FsOptions, PlatformDriver};
     let (drv, id) = PlatformDriver::resolve(&state, &serial)?;
-    if let PlatformDriver::Ios(d) = drv {
-        return d.fs_mkdir(&state, &id, &remote_path).await;
-    }
-    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
+    drv.fs_mkdir(
+        &state,
+        &id,
+        &remote_path,
+        FsOptions {
+            run_as_pkg: run_as_pkg.as_deref(),
+        },
+    )
+    .await
+}
+
+/// Android（ADB）创建目录实现（供 `AndroidDeviceDriver::fs_mkdir` 统一调用）。
+pub(in crate::session) async fn android_fs_mkdir(
+    state: &AppState,
+    serial: &str,
+    remote_path: &str,
+    run_as_pkg: Option<&str>,
+) -> Result<(), String> {
+    let explicit_pkg = validate_optional_run_as(run_as_pkg.map(str::to_string))?;
     let has_explicit = explicit_pkg.is_some();
-    let norm_path = normalize_and_validate_device_path(&remote_path)?;
+    let norm_path = normalize_and_validate_device_path(remote_path)?;
     let target = resolve_run_as_target(explicit_pkg, &norm_path);
     let adb = state
         .get_adb_path()
@@ -110,20 +125,14 @@ pub async fn adb_fs_mkdir(
     let direct_cmd = format!("mkdir -p -- {}", shell_single_quote(&norm_path));
     if let Some(ref run_as_target) = target {
         let cmd = wrap_shell_cmd(direct_cmd.clone(), Some(run_as_target));
-        match run_shell_mutation(&state, &adb, &serial, &cmd, Duration::from_secs(10)).await {
+        match run_shell_mutation(state, &adb, serial, &cmd, Duration::from_secs(10)).await {
             Ok(()) => Ok(()),
             Err(err) => {
                 if !has_explicit
                     && is_run_as_fallback_err(&err)
-                    && run_shell_mutation(
-                        &state,
-                        &adb,
-                        &serial,
-                        &direct_cmd,
-                        Duration::from_secs(10),
-                    )
-                    .await
-                    .is_ok()
+                    && run_shell_mutation(state, &adb, serial, &direct_cmd, Duration::from_secs(10))
+                        .await
+                        .is_ok()
                 {
                     return Ok(());
                 }
@@ -131,7 +140,7 @@ pub async fn adb_fs_mkdir(
             }
         }
     } else {
-        run_shell_mutation(&state, &adb, &serial, &direct_cmd, Duration::from_secs(10)).await
+        run_shell_mutation(state, &adb, serial, &direct_cmd, Duration::from_secs(10)).await
     }
 }
 
@@ -172,15 +181,32 @@ pub async fn adb_fs_rename(
     to_path: String,
     run_as_pkg: Option<String>,
 ) -> Result<(), String> {
-    use crate::session::driver::{DevicePlatformDriver, PlatformDriver};
+    use crate::session::driver::{DevicePlatformDriver, FsOptions, PlatformDriver};
     let (drv, id) = PlatformDriver::resolve(&state, &serial)?;
-    if let PlatformDriver::Ios(d) = drv {
-        return d.fs_rename(&state, &id, &from_path, &to_path).await;
-    }
-    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
+    drv.fs_rename(
+        &state,
+        &id,
+        &from_path,
+        &to_path,
+        FsOptions {
+            run_as_pkg: run_as_pkg.as_deref(),
+        },
+    )
+    .await
+}
+
+/// Android（ADB）重命名实现（供 `AndroidDeviceDriver::fs_rename` 统一调用）。
+pub(in crate::session) async fn android_fs_rename(
+    state: &AppState,
+    serial: &str,
+    from_path: &str,
+    to_path: &str,
+    run_as_pkg: Option<&str>,
+) -> Result<(), String> {
+    let explicit_pkg = validate_optional_run_as(run_as_pkg.map(str::to_string))?;
     let has_explicit = explicit_pkg.is_some();
-    let norm_from = normalize_and_validate_device_path(&from_path)?;
-    let norm_to = normalize_and_validate_device_path(&to_path)?;
+    let norm_from = normalize_and_validate_device_path(from_path)?;
+    let norm_to = normalize_and_validate_device_path(to_path)?;
     if norm_from == norm_to {
         return Err("Source and destination paths are identical".to_string());
     }
@@ -203,20 +229,14 @@ pub async fn adb_fs_rename(
     let direct_cmd = build_rename_cmd(&norm_from, &norm_to);
     if let Some(ref run_as_target) = from_target {
         let cmd = build_run_as_rename_cmd(run_as_target, &norm_from, &norm_to);
-        match run_shell_mutation(&state, &adb, &serial, &cmd, Duration::from_secs(10)).await {
+        match run_shell_mutation(state, &adb, serial, &cmd, Duration::from_secs(10)).await {
             Ok(()) => Ok(()),
             Err(err) => {
                 if !has_explicit
                     && is_run_as_fallback_err(&err)
-                    && run_shell_mutation(
-                        &state,
-                        &adb,
-                        &serial,
-                        &direct_cmd,
-                        Duration::from_secs(10),
-                    )
-                    .await
-                    .is_ok()
+                    && run_shell_mutation(state, &adb, serial, &direct_cmd, Duration::from_secs(10))
+                        .await
+                        .is_ok()
                 {
                     return Ok(());
                 }
@@ -224,7 +244,7 @@ pub async fn adb_fs_rename(
             }
         }
     } else {
-        run_shell_mutation(&state, &adb, &serial, &direct_cmd, Duration::from_secs(10)).await
+        run_shell_mutation(state, &adb, serial, &direct_cmd, Duration::from_secs(10)).await
     }
 }
 
@@ -237,14 +257,31 @@ pub async fn adb_fs_delete(
     is_dir: bool,
     run_as_pkg: Option<String>,
 ) -> Result<(), String> {
-    use crate::session::driver::{DevicePlatformDriver, PlatformDriver};
+    use crate::session::driver::{DevicePlatformDriver, FsOptions, PlatformDriver};
     let (drv, id) = PlatformDriver::resolve(&state, &serial)?;
-    if let PlatformDriver::Ios(d) = drv {
-        return d.fs_delete(&state, &id, &remote_path, is_dir).await;
-    }
-    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
+    drv.fs_delete(
+        &state,
+        &id,
+        &remote_path,
+        is_dir,
+        FsOptions {
+            run_as_pkg: run_as_pkg.as_deref(),
+        },
+    )
+    .await
+}
+
+/// Android（ADB）删除文件或目录实现（供 `AndroidDeviceDriver::fs_delete` 统一调用）。
+pub(in crate::session) async fn android_fs_delete(
+    state: &AppState,
+    serial: &str,
+    remote_path: &str,
+    is_dir: bool,
+    run_as_pkg: Option<&str>,
+) -> Result<(), String> {
+    let explicit_pkg = validate_optional_run_as(run_as_pkg.map(str::to_string))?;
     let has_explicit = explicit_pkg.is_some();
-    let norm_path = normalize_and_validate_device_path(&remote_path)?;
+    let norm_path = normalize_and_validate_device_path(remote_path)?;
     let target = resolve_run_as_target(explicit_pkg, &norm_path);
     if is_protected_device_path(&norm_path) {
         return Err(format!("Refusing to delete protected path: {norm_path}"));
@@ -258,20 +295,14 @@ pub async fn adb_fs_delete(
     let direct_cmd = format!("rm {rm_flag} -- {}", shell_single_quote(&norm_path));
     if let Some(ref run_as_target) = target {
         let cmd = wrap_shell_cmd(direct_cmd.clone(), Some(run_as_target));
-        match run_shell_mutation(&state, &adb, &serial, &cmd, Duration::from_secs(15)).await {
+        match run_shell_mutation(state, &adb, serial, &cmd, Duration::from_secs(15)).await {
             Ok(()) => Ok(()),
             Err(err) => {
                 if !has_explicit
                     && is_run_as_fallback_err(&err)
-                    && run_shell_mutation(
-                        &state,
-                        &adb,
-                        &serial,
-                        &direct_cmd,
-                        Duration::from_secs(15),
-                    )
-                    .await
-                    .is_ok()
+                    && run_shell_mutation(state, &adb, serial, &direct_cmd, Duration::from_secs(15))
+                        .await
+                        .is_ok()
                 {
                     return Ok(());
                 }
@@ -279,6 +310,6 @@ pub async fn adb_fs_delete(
             }
         }
     } else {
-        run_shell_mutation(&state, &adb, &serial, &direct_cmd, Duration::from_secs(15)).await
+        run_shell_mutation(state, &adb, serial, &direct_cmd, Duration::from_secs(15)).await
     }
 }

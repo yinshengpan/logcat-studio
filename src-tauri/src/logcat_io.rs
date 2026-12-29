@@ -1087,7 +1087,7 @@ mod tests {
             is_offline_file: false,
             offline_truncated_count: None,
             platform: crate::models::DevicePlatform::Ios,
-            capabilities: crate::models::DeviceCapabilities::ios_phase1(),
+            capabilities: crate::models::DeviceCapabilities::ios_online(),
         };
         let app_crash = LogEntry {
             id: 1,

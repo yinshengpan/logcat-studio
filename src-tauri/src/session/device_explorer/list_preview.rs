@@ -160,14 +160,29 @@ pub async fn adb_fs_list(
     path: String,
     run_as_pkg: Option<String>,
 ) -> Result<Vec<DeviceFileEntry>, String> {
-    use crate::session::driver::{DevicePlatformDriver, PlatformDriver};
+    use crate::session::driver::{DevicePlatformDriver, FsOptions, PlatformDriver};
     let (drv, id) = PlatformDriver::resolve(&state, &serial)?;
-    if let PlatformDriver::Ios(d) = drv {
-        return d.fs_list(&state, &id, &path).await;
-    }
-    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
+    drv.fs_list(
+        &state,
+        &id,
+        &path,
+        FsOptions {
+            run_as_pkg: run_as_pkg.as_deref(),
+        },
+    )
+    .await
+}
+
+/// Android（ADB）目录列表实现（供 `AndroidDeviceDriver::fs_list` 统一调用）。
+pub(in crate::session) async fn android_fs_list(
+    state: &AppState,
+    serial: &str,
+    path: &str,
+    run_as_pkg: Option<&str>,
+) -> Result<Vec<DeviceFileEntry>, String> {
+    let explicit_pkg = validate_optional_run_as(run_as_pkg.map(str::to_string))?;
     let has_explicit = explicit_pkg.is_some();
-    let norm_path = normalize_and_validate_device_path(&path)?;
+    let norm_path = normalize_and_validate_device_path(path)?;
     let effective_target = resolve_run_as_target(explicit_pkg, &norm_path);
     let adb = state
         .get_adb_path()
@@ -183,17 +198,17 @@ pub async fn adb_fs_list(
     let quoted = shell_single_quote(&list_target);
     let direct_cmd = format!("ls -lan {quoted}");
 
-    let use_shell_t = is_shell_t_binary_safe_cached(&state, &adb, &serial).await;
+    let use_shell_t = is_shell_t_binary_safe_cached(state, &adb, serial).await;
     if let Some(ref target) = effective_target {
         let run_as_cmd = wrap_shell_cmd(direct_cmd.clone(), Some(target));
-        match run_ls_once(&adb, &serial, &run_as_cmd, &norm_path, use_shell_t).await {
+        match run_ls_once(&adb, serial, &run_as_cmd, &norm_path, use_shell_t).await {
             Ok(list) => return Ok(list),
             Err(run_as_err) => {
                 // 仅在自动推断 `run-as` 且命中权限/未开启调试类错误时直连重试，避免超时双重等待或绕过显式包名
                 if !has_explicit
                     && is_run_as_fallback_err(&run_as_err)
                     && let Ok(direct_list) =
-                        run_ls_once(&adb, &serial, &direct_cmd, &norm_path, use_shell_t).await
+                        run_ls_once(&adb, serial, &direct_cmd, &norm_path, use_shell_t).await
                 {
                     return Ok(direct_list);
                 }
@@ -202,7 +217,7 @@ pub async fn adb_fs_list(
         }
     }
 
-    let direct_res = run_ls_once(&adb, &serial, &direct_cmd, &norm_path, use_shell_t).await;
+    let direct_res = run_ls_once(&adb, serial, &direct_cmd, &norm_path, use_shell_t).await;
     if let Ok(ref list) = direct_res
         && !list.is_empty()
     {
@@ -231,7 +246,7 @@ pub async fn adb_fs_list(
         "/data/data" | "/data/user/0" => {
             let pm_out = run_adb_capture_timeout(
                 &adb,
-                &["-s", &serial, "shell", "pm", "list", "packages", "-3"],
+                &["-s", serial, "shell", "pm", "list", "packages", "-3"],
                 Duration::from_secs(15),
             )
             .await
@@ -374,14 +389,31 @@ pub async fn adb_fs_read_preview(
     let limit = max_bytes
         .unwrap_or(DEFAULT_PREVIEW_MAX_BYTES)
         .clamp(1024, HARD_PREVIEW_MAX_BYTES);
-    use crate::session::driver::{DevicePlatformDriver, PlatformDriver};
+    use crate::session::driver::{DevicePlatformDriver, FsOptions, PlatformDriver};
     let (drv, id) = PlatformDriver::resolve(&state, &serial)?;
-    if let PlatformDriver::Ios(d) = drv {
-        return d.fs_read_preview(&state, &id, &path, limit).await;
-    }
-    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
+    drv.fs_read_preview(
+        &state,
+        &id,
+        &path,
+        limit,
+        FsOptions {
+            run_as_pkg: run_as_pkg.as_deref(),
+        },
+    )
+    .await
+}
+
+/// Android（ADB）文件流式预览实现（供 `AndroidDeviceDriver::fs_read_preview` 统一调用）。
+pub(in crate::session) async fn android_fs_read_preview(
+    state: &AppState,
+    serial: &str,
+    path: &str,
+    limit: usize,
+    run_as_pkg: Option<&str>,
+) -> Result<DeviceFilePreview, String> {
+    let explicit_pkg = validate_optional_run_as(run_as_pkg.map(str::to_string))?;
     let has_explicit = explicit_pkg.is_some();
-    let norm_path = normalize_and_validate_device_path(&path)?;
+    let norm_path = normalize_and_validate_device_path(path)?;
     let target = resolve_run_as_target(explicit_pkg, &norm_path);
     let adb = state
         .get_adb_path()
@@ -389,12 +421,12 @@ pub async fn adb_fs_read_preview(
         .ok_or_else(|| "ADB not found".to_string())?;
 
     let direct_cmd = format!("cat -- {}", shell_single_quote(&norm_path));
-    let use_shell_t = is_shell_t_binary_safe_cached(&state, &adb, &serial).await;
+    let use_shell_t = is_shell_t_binary_safe_cached(state, &adb, serial).await;
     if let Some(ref run_as_target) = target {
         let run_as_cmd = wrap_shell_cmd(direct_cmd.clone(), Some(run_as_target));
         match stream_preview_once(
             &adb,
-            &serial,
+            serial,
             &run_as_cmd,
             &norm_path,
             Some(run_as_target),
@@ -409,7 +441,7 @@ pub async fn adb_fs_read_preview(
                     && is_run_as_fallback_err(&err)
                     && let Ok(direct_preview) = stream_preview_once(
                         &adb,
-                        &serial,
+                        serial,
                         &direct_cmd,
                         &norm_path,
                         None,
@@ -426,7 +458,7 @@ pub async fn adb_fs_read_preview(
     } else {
         stream_preview_once(
             &adb,
-            &serial,
+            serial,
             &direct_cmd,
             &norm_path,
             None,

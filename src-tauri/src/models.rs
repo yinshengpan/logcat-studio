@@ -142,7 +142,7 @@ impl LogEntry {
 }
 
 /// 设备操作系统平台分类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DevicePlatform {
     #[default]
@@ -168,6 +168,18 @@ pub struct DeviceCapabilities {
     pub apk_inspector: bool,
     pub mapping: bool,
     pub buffers: bool,
+    #[serde(default = "default_false")]
+    pub device_explorer: bool,
+    #[serde(default = "default_false")]
+    pub device_pair: bool,
+    #[serde(default = "default_false")]
+    pub bugreport: bool,
+    #[serde(default = "default_false")]
+    pub network_proxy: bool,
+}
+
+fn default_false() -> bool {
+    false
 }
 
 impl DeviceCapabilities {
@@ -187,12 +199,16 @@ impl DeviceCapabilities {
             apk_inspector: true,
             mapping: true,
             buffers: true,
+            device_explorer: true,
+            device_pair: false,
+            bugreport: true,
+            network_proxy: true,
         }
     }
 
-    /// iOS 设备当前开放的能力集合：跨平台免提权实时日志流、截屏、双向剪贴板同步与强停/重启应用
-    /// （截屏/剪贴板/进程控制通过纯用户态 CoreDevice / RSD 隧道按需连接，无需 WinTun 或管理员权限）。
-    pub fn ios_phase1() -> Self {
+    /// iOS 设备当前开放的能力集合：实时日志流、截屏、双向剪贴板同步、强停/重启应用、配对与沙盒文件浏览
+    /// （截屏/剪贴板/进程控制通过纯用户态 CoreDevice / RSD 隧道按需连接，零 WinTun）。
+    pub fn ios_online() -> Self {
         Self {
             logs: true,
             screenshot: true,
@@ -207,6 +223,10 @@ impl DeviceCapabilities {
             apk_inspector: false,
             mapping: false,
             buffers: false,
+            device_explorer: true,
+            device_pair: true,
+            bugreport: false,
+            network_proxy: false,
         }
     }
 
@@ -226,6 +246,10 @@ impl DeviceCapabilities {
             apk_inspector: false,
             mapping: true,
             buffers: false,
+            device_explorer: false,
+            device_pair: false,
+            bugreport: false,
+            network_proxy: false,
         }
     }
 

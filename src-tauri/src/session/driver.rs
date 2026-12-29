@@ -1,14 +1,22 @@
-//! 跨平台设备驱动多态抽象与统一权威门控模块。
+//! 跨平台设备驱动多态抽象、流生命周期契约与统一权威门控模块。
 //!
-//! 将 Android（ADB）与 iOS（`idevice`）的设备能力收敛到 [`DevicePlatformDriver`] trait
-//! 与静态分派枚举 [`PlatformDriver`] 中：
+//! 将 Android（ADB）与 iOS（`idevice`）的设备能力收敛到 [`DevicePlatformDriver`]、
+//! [`StreamDriver`] trait 与静态分派枚举 [`PlatformDriver`] 中：
 //! - 所有在线设备 IPC 命令统一经 [`PlatformDriver::resolve`] 校验序列号与平台权限
 //!   （`ios://` 必过 `state.ios.ensure_allowed()`，从根本上杜绝新增命令遗漏门控或绕过）；
-//! - 统一聚合在线发现函数 [`discover_live_devices`] 供主动拉取、离线导入刷新与后台监听共享。
+//! - Android 专属命令统一经 [`PlatformDriver::require_android_serial`] 显式拦截非 Android 前缀；
+//! - [`discover_live_devices`] 返回可扩展的 [`DeviceDiscoverySnapshot`]，供主动拉取、离线刷新与后台监听共享。
 
 use super::*;
-use crate::models::{DeviceFileEntry, DeviceFilePreview, DeviceInfo};
+use crate::models::{DeviceFileEntry, DeviceFilePreview, DeviceInfo, DevicePlatform};
+use std::collections::HashMap;
 use std::path::PathBuf;
+
+/// 统一文件系统调用选项（消除 Android `run_as_pkg` 旁路与伪多态）。
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct FsOptions<'a> {
+    pub run_as_pkg: Option<&'a str>,
+}
 
 /// 已通过序列号与平台权限校验的在线设备驱动实例（静态多态分派）。
 pub(crate) enum PlatformDriver {
@@ -16,7 +24,7 @@ pub(crate) enum PlatformDriver {
     Ios(IosDeviceDriver),
 }
 
-/// 跨平台在线设备能力契约（Android / iOS 各提供独立实现）。
+/// 跨平台在线设备能力契约（Android / iOS 各提供真实实现，零死桩）。
 pub(crate) trait DevicePlatformDriver {
     async fn take_screenshot(&self, state: &AppState, id: &str) -> Result<String, String>;
     async fn pull_clipboard_text(&self, state: &AppState, id: &str) -> Result<String, String>;
@@ -45,6 +53,7 @@ pub(crate) trait DevicePlatformDriver {
         state: &AppState,
         id: &str,
         path: &str,
+        opts: FsOptions<'_>,
     ) -> Result<Vec<DeviceFileEntry>, String>;
     async fn fs_read_preview(
         &self,
@@ -52,14 +61,22 @@ pub(crate) trait DevicePlatformDriver {
         id: &str,
         path: &str,
         limit: usize,
+        opts: FsOptions<'_>,
     ) -> Result<DeviceFilePreview, String>;
-    async fn fs_mkdir(&self, state: &AppState, id: &str, remote_path: &str) -> Result<(), String>;
+    async fn fs_mkdir(
+        &self,
+        state: &AppState,
+        id: &str,
+        remote_path: &str,
+        opts: FsOptions<'_>,
+    ) -> Result<(), String>;
     async fn fs_rename(
         &self,
         state: &AppState,
         id: &str,
         from_path: &str,
         to_path: &str,
+        opts: FsOptions<'_>,
     ) -> Result<(), String>;
     async fn fs_delete(
         &self,
@@ -67,6 +84,7 @@ pub(crate) trait DevicePlatformDriver {
         id: &str,
         remote_path: &str,
         is_dir: bool,
+        opts: FsOptions<'_>,
     ) -> Result<(), String>;
     async fn fs_pull(
         &self,
@@ -75,6 +93,7 @@ pub(crate) trait DevicePlatformDriver {
         remote_path: &str,
         local_path: Option<String>,
         is_dir: bool,
+        opts: FsOptions<'_>,
     ) -> Result<String, String>;
     async fn fs_push(
         &self,
@@ -82,7 +101,27 @@ pub(crate) trait DevicePlatformDriver {
         id: &str,
         local_path: &str,
         remote_dir: &str,
+        opts: FsOptions<'_>,
     ) -> Result<String, String>;
+}
+
+/// 跨平台实时日志流生命周期契约。
+pub(crate) trait StreamDriver {
+    /// 规范化并返回 `(stream_key, normalized_buffers)`。
+    fn normalize_stream_spec(
+        &self,
+        serial: &str,
+        buffers: Vec<String>,
+    ) -> Result<(String, Vec<String>), String>;
+    /// 是否支持清空设备端硬件日志缓冲区。
+    fn supports_device_buffer_clear(&self) -> bool;
+    /// 执行设备端日志缓冲区清理（不支持的平台为空操作）。
+    async fn clear_device_buffer(
+        &self,
+        state: &AppState,
+        id: &str,
+        stream_key: &str,
+    ) -> Result<(), String>;
 }
 
 /// Android（ADB）具体设备驱动。
@@ -90,6 +129,20 @@ pub(crate) struct AndroidDeviceDriver;
 
 /// iOS（`idevice` 纯用户态）具体设备驱动。
 pub(crate) struct IosDeviceDriver;
+
+/// 识别 `stream_key` 所属的在线设备平台（`offline://` 返回 `None`）。
+pub(crate) fn stream_key_platform(stream_key: &str) -> Option<DevicePlatform> {
+    if stream_key.starts_with("offline://") {
+        return None;
+    }
+    if stream_key.starts_with("live:ios://") {
+        return Some(DevicePlatform::Ios);
+    }
+    if stream_key.starts_with("live:") {
+        return Some(DevicePlatform::Android);
+    }
+    None
+}
 
 impl PlatformDriver {
     /// 解析序列号并完成白名单与平台权限校验，返回对应的具体驱动与标准化设备标识（Android 序列号 / iOS UDID）。
@@ -101,10 +154,225 @@ impl PlatformDriver {
             }
             return Ok((Self::Ios(IosDeviceDriver), udid.to_string()));
         }
+        if serial.starts_with("offline://") {
+            return Err("Offline log session does not support live device commands".to_string());
+        }
         if !is_valid_serial(serial) {
             return Err(format!("Invalid device serial: {serial}"));
         }
         Ok((Self::Android(AndroidDeviceDriver), serial.to_string()))
+    }
+
+    /// 显式要求序列号属于在线 Android（ADB）设备，拒绝 `ios://`、`offline://` 及其他未知平台前缀。
+    pub(crate) fn require_android_serial(serial: &str) -> Result<String, String> {
+        if crate::ios::is_ios_serial(serial) {
+            return Err("ERR_CODE:IOS_ACTION_UNSUPPORTED|android_only".to_string());
+        }
+        if serial.starts_with("offline://") {
+            return Err("Offline log session does not support live Android commands".to_string());
+        }
+        if serial.contains("://") {
+            return Err(format!("Unsupported non-Android device serial: {serial}"));
+        }
+        if !is_valid_serial(serial) {
+            return Err(format!("Invalid device serial: {serial}"));
+        }
+        Ok(serial.to_string())
+    }
+}
+
+impl DevicePlatformDriver for PlatformDriver {
+    async fn take_screenshot(&self, state: &AppState, id: &str) -> Result<String, String> {
+        match self {
+            Self::Android(d) => d.take_screenshot(state, id).await,
+            Self::Ios(d) => d.take_screenshot(state, id).await,
+        }
+    }
+
+    async fn pull_clipboard_text(&self, state: &AppState, id: &str) -> Result<String, String> {
+        match self {
+            Self::Android(d) => d.pull_clipboard_text(state, id).await,
+            Self::Ios(d) => d.pull_clipboard_text(state, id).await,
+        }
+    }
+
+    async fn push_clipboard_text(
+        &self,
+        state: &AppState,
+        id: &str,
+        raw_text: &str,
+    ) -> Result<String, String> {
+        match self {
+            Self::Android(d) => d.push_clipboard_text(state, id, raw_text).await,
+            Self::Ios(d) => d.push_clipboard_text(state, id, raw_text).await,
+        }
+    }
+
+    async fn process_debug_action(
+        &self,
+        app: AppHandle,
+        state: &AppState,
+        serial: &str,
+        id: &str,
+        action: &str,
+        package_name: Option<&str>,
+    ) -> Result<String, String> {
+        match self {
+            Self::Android(d) => {
+                d.process_debug_action(app, state, serial, id, action, package_name)
+                    .await
+            }
+            Self::Ios(d) => {
+                d.process_debug_action(app, state, serial, id, action, package_name)
+                    .await
+            }
+        }
+    }
+
+    async fn get_installed_packages(
+        &self,
+        state: &AppState,
+        id: &str,
+    ) -> Result<Vec<String>, String> {
+        match self {
+            Self::Android(d) => d.get_installed_packages(state, id).await,
+            Self::Ios(d) => d.get_installed_packages(state, id).await,
+        }
+    }
+
+    async fn fs_list(
+        &self,
+        state: &AppState,
+        id: &str,
+        path: &str,
+        opts: FsOptions<'_>,
+    ) -> Result<Vec<DeviceFileEntry>, String> {
+        match self {
+            Self::Android(d) => d.fs_list(state, id, path, opts).await,
+            Self::Ios(d) => d.fs_list(state, id, path, opts).await,
+        }
+    }
+
+    async fn fs_read_preview(
+        &self,
+        state: &AppState,
+        id: &str,
+        path: &str,
+        limit: usize,
+        opts: FsOptions<'_>,
+    ) -> Result<DeviceFilePreview, String> {
+        match self {
+            Self::Android(d) => d.fs_read_preview(state, id, path, limit, opts).await,
+            Self::Ios(d) => d.fs_read_preview(state, id, path, limit, opts).await,
+        }
+    }
+
+    async fn fs_mkdir(
+        &self,
+        state: &AppState,
+        id: &str,
+        remote_path: &str,
+        opts: FsOptions<'_>,
+    ) -> Result<(), String> {
+        match self {
+            Self::Android(d) => d.fs_mkdir(state, id, remote_path, opts).await,
+            Self::Ios(d) => d.fs_mkdir(state, id, remote_path, opts).await,
+        }
+    }
+
+    async fn fs_rename(
+        &self,
+        state: &AppState,
+        id: &str,
+        from_path: &str,
+        to_path: &str,
+        opts: FsOptions<'_>,
+    ) -> Result<(), String> {
+        match self {
+            Self::Android(d) => d.fs_rename(state, id, from_path, to_path, opts).await,
+            Self::Ios(d) => d.fs_rename(state, id, from_path, to_path, opts).await,
+        }
+    }
+
+    async fn fs_delete(
+        &self,
+        state: &AppState,
+        id: &str,
+        remote_path: &str,
+        is_dir: bool,
+        opts: FsOptions<'_>,
+    ) -> Result<(), String> {
+        match self {
+            Self::Android(d) => d.fs_delete(state, id, remote_path, is_dir, opts).await,
+            Self::Ios(d) => d.fs_delete(state, id, remote_path, is_dir, opts).await,
+        }
+    }
+
+    async fn fs_pull(
+        &self,
+        state: &AppState,
+        id: &str,
+        remote_path: &str,
+        local_path: Option<String>,
+        is_dir: bool,
+        opts: FsOptions<'_>,
+    ) -> Result<String, String> {
+        match self {
+            Self::Android(d) => {
+                d.fs_pull(state, id, remote_path, local_path, is_dir, opts)
+                    .await
+            }
+            Self::Ios(d) => {
+                d.fs_pull(state, id, remote_path, local_path, is_dir, opts)
+                    .await
+            }
+        }
+    }
+
+    async fn fs_push(
+        &self,
+        state: &AppState,
+        id: &str,
+        local_path: &str,
+        remote_dir: &str,
+        opts: FsOptions<'_>,
+    ) -> Result<String, String> {
+        match self {
+            Self::Android(d) => d.fs_push(state, id, local_path, remote_dir, opts).await,
+            Self::Ios(d) => d.fs_push(state, id, local_path, remote_dir, opts).await,
+        }
+    }
+}
+
+impl StreamDriver for PlatformDriver {
+    fn normalize_stream_spec(
+        &self,
+        serial: &str,
+        buffers: Vec<String>,
+    ) -> Result<(String, Vec<String>), String> {
+        match self {
+            Self::Android(d) => d.normalize_stream_spec(serial, buffers),
+            Self::Ios(d) => d.normalize_stream_spec(serial, buffers),
+        }
+    }
+
+    fn supports_device_buffer_clear(&self) -> bool {
+        match self {
+            Self::Android(d) => d.supports_device_buffer_clear(),
+            Self::Ios(d) => d.supports_device_buffer_clear(),
+        }
+    }
+
+    async fn clear_device_buffer(
+        &self,
+        state: &AppState,
+        id: &str,
+        stream_key: &str,
+    ) -> Result<(), String> {
+        match self {
+            Self::Android(d) => d.clear_device_buffer(state, id, stream_key).await,
+            Self::Ios(d) => d.clear_device_buffer(state, id, stream_key).await,
+        }
     }
 }
 
@@ -191,71 +459,124 @@ impl DevicePlatformDriver for AndroidDeviceDriver {
 
     async fn fs_list(
         &self,
-        _state: &AppState,
-        _id: &str,
-        _path: &str,
+        state: &AppState,
+        id: &str,
+        path: &str,
+        opts: FsOptions<'_>,
     ) -> Result<Vec<DeviceFileEntry>, String> {
-        Err("Use Android filesystem command path with run_as_pkg".to_string())
+        device_explorer::android_fs_list(state, id, path, opts.run_as_pkg).await
     }
 
     async fn fs_read_preview(
         &self,
-        _state: &AppState,
-        _id: &str,
-        _path: &str,
-        _limit: usize,
+        state: &AppState,
+        id: &str,
+        path: &str,
+        limit: usize,
+        opts: FsOptions<'_>,
     ) -> Result<DeviceFilePreview, String> {
-        Err("Use Android filesystem command path with run_as_pkg".to_string())
+        device_explorer::android_fs_read_preview(state, id, path, limit, opts.run_as_pkg).await
     }
 
     async fn fs_mkdir(
         &self,
-        _state: &AppState,
-        _id: &str,
-        _remote_path: &str,
+        state: &AppState,
+        id: &str,
+        remote_path: &str,
+        opts: FsOptions<'_>,
     ) -> Result<(), String> {
-        Err("Use Android filesystem command path with run_as_pkg".to_string())
+        device_explorer::android_fs_mkdir(state, id, remote_path, opts.run_as_pkg).await
     }
 
     async fn fs_rename(
         &self,
-        _state: &AppState,
-        _id: &str,
-        _from_path: &str,
-        _to_path: &str,
+        state: &AppState,
+        id: &str,
+        from_path: &str,
+        to_path: &str,
+        opts: FsOptions<'_>,
     ) -> Result<(), String> {
-        Err("Use Android filesystem command path with run_as_pkg".to_string())
+        device_explorer::android_fs_rename(state, id, from_path, to_path, opts.run_as_pkg).await
     }
 
     async fn fs_delete(
         &self,
-        _state: &AppState,
-        _id: &str,
-        _remote_path: &str,
-        _is_dir: bool,
+        state: &AppState,
+        id: &str,
+        remote_path: &str,
+        is_dir: bool,
+        opts: FsOptions<'_>,
     ) -> Result<(), String> {
-        Err("Use Android filesystem command path with run_as_pkg".to_string())
+        device_explorer::android_fs_delete(state, id, remote_path, is_dir, opts.run_as_pkg).await
     }
 
     async fn fs_pull(
         &self,
-        _state: &AppState,
-        _id: &str,
-        _remote_path: &str,
-        _local_path: Option<String>,
-        _is_dir: bool,
+        state: &AppState,
+        id: &str,
+        remote_path: &str,
+        local_path: Option<String>,
+        is_dir: bool,
+        opts: FsOptions<'_>,
     ) -> Result<String, String> {
-        Err("Use Android filesystem command path with run_as_pkg".to_string())
+        device_explorer::android_fs_pull(
+            state,
+            id,
+            remote_path,
+            local_path,
+            is_dir,
+            opts.run_as_pkg,
+        )
+        .await
     }
 
     async fn fs_push(
         &self,
-        _state: &AppState,
-        _id: &str,
-        _local_path: &str,
-        _remote_dir: &str,
+        state: &AppState,
+        id: &str,
+        local_path: &str,
+        remote_dir: &str,
+        opts: FsOptions<'_>,
     ) -> Result<String, String> {
-        Err("Use Android filesystem command path with run_as_pkg".to_string())
+        device_explorer::android_fs_push(state, id, local_path, remote_dir, opts.run_as_pkg).await
+    }
+}
+
+impl StreamDriver for AndroidDeviceDriver {
+    fn normalize_stream_spec(
+        &self,
+        serial: &str,
+        buffers: Vec<String>,
+    ) -> Result<(String, Vec<String>), String> {
+        let norm = normalize_and_validate_buffers(buffers)?;
+        Ok((format!("live:{}:{}", serial, norm.join(",")), norm))
+    }
+
+    fn supports_device_buffer_clear(&self) -> bool {
+        true
+    }
+
+    async fn clear_device_buffer(
+        &self,
+        state: &AppState,
+        id: &str,
+        stream_key: &str,
+    ) -> Result<(), String> {
+        if let Some(adb) = state.get_adb_path().await {
+            let buffers = device::parse_live_stream_key(stream_key)
+                .map(|(_, b)| b)
+                .unwrap_or_default();
+            let mut clear_args: Vec<&str> = Vec::with_capacity(4 + buffers.len() * 2);
+            clear_args.extend_from_slice(&["-s", id, "logcat"]);
+            for b in &buffers {
+                clear_args.push("-b");
+                clear_args.push(b.as_str());
+            }
+            clear_args.push("-c");
+            let _ = run_adb_capture(&adb, &clear_args).await;
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        Ok(())
     }
 }
 
@@ -335,6 +656,7 @@ impl DevicePlatformDriver for IosDeviceDriver {
         state: &AppState,
         id: &str,
         path: &str,
+        _opts: FsOptions<'_>,
     ) -> Result<Vec<DeviceFileEntry>, String> {
         crate::ios::explorer::ios_fs_list(&state.ios, id, path).await
     }
@@ -345,11 +667,18 @@ impl DevicePlatformDriver for IosDeviceDriver {
         id: &str,
         path: &str,
         limit: usize,
+        _opts: FsOptions<'_>,
     ) -> Result<DeviceFilePreview, String> {
         crate::ios::explorer::ios_fs_read_preview(&state.ios, id, path, limit).await
     }
 
-    async fn fs_mkdir(&self, state: &AppState, id: &str, remote_path: &str) -> Result<(), String> {
+    async fn fs_mkdir(
+        &self,
+        state: &AppState,
+        id: &str,
+        remote_path: &str,
+        _opts: FsOptions<'_>,
+    ) -> Result<(), String> {
         crate::ios::explorer::ios_fs_mkdir(&state.ios, id, remote_path).await
     }
 
@@ -359,6 +688,7 @@ impl DevicePlatformDriver for IosDeviceDriver {
         id: &str,
         from_path: &str,
         to_path: &str,
+        _opts: FsOptions<'_>,
     ) -> Result<(), String> {
         crate::ios::explorer::ios_fs_rename(&state.ios, id, from_path, to_path).await
     }
@@ -369,6 +699,7 @@ impl DevicePlatformDriver for IosDeviceDriver {
         id: &str,
         remote_path: &str,
         is_dir: bool,
+        _opts: FsOptions<'_>,
     ) -> Result<(), String> {
         crate::ios::explorer::ios_fs_delete(&state.ios, id, remote_path, is_dir).await
     }
@@ -380,6 +711,7 @@ impl DevicePlatformDriver for IosDeviceDriver {
         remote_path: &str,
         local_path: Option<String>,
         is_dir: bool,
+        _opts: FsOptions<'_>,
     ) -> Result<String, String> {
         let target_path = resolve_ios_pull_target_path(remote_path, local_path).await?;
         crate::ios::explorer::ios_fs_pull(&state.ios, id, remote_path, target_path, is_dir).await
@@ -391,31 +723,182 @@ impl DevicePlatformDriver for IosDeviceDriver {
         id: &str,
         local_path: &str,
         remote_dir: &str,
+        _opts: FsOptions<'_>,
     ) -> Result<String, String> {
         crate::ios::explorer::ios_fs_push(&state.ios, id, local_path, remote_dir).await
     }
 }
 
-/// 并行枚举在线 Android 与 iOS 设备（受 `state.ios.is_effective_enabled()` 统一硬门控）。
-pub(crate) async fn discover_live_devices(
-    state: &AppState,
-) -> (
-    Option<Result<Vec<DeviceInfo>, String>>,
-    crate::ios::IosListResult,
-) {
+impl StreamDriver for IosDeviceDriver {
+    fn normalize_stream_spec(
+        &self,
+        serial: &str,
+        _buffers: Vec<String>,
+    ) -> Result<(String, Vec<String>), String> {
+        Ok((crate::ios::ios_stream_key(serial), Vec::new()))
+    }
+
+    fn supports_device_buffer_clear(&self) -> bool {
+        false
+    }
+
+    async fn clear_device_buffer(
+        &self,
+        _state: &AppState,
+        _id: &str,
+        _stream_key: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// 单平台在线设备发现结果（区分成功、服务不可用/停用与瞬态故障）。
+#[derive(Debug, Clone)]
+pub(crate) enum PlatformDiscoveryResult {
+    Ok(Vec<DeviceInfo>),
+    Unavailable,
+    TransientError,
+}
+
+/// 可扩展的多平台在线设备发现快照（新增设备平台只需在 `platform_order` 与 `discover_live_devices` 注册）。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DeviceDiscoverySnapshot {
+    pub by_platform: HashMap<DevicePlatform, PlatformDiscoveryResult>,
+}
+
+impl DeviceDiscoverySnapshot {
+    /// 固定的多平台展示顺序。
+    pub(crate) fn platform_order() -> &'static [DevicePlatform] {
+        &[DevicePlatform::Android, DevicePlatform::Ios]
+    }
+
+    /// 获取指定平台的本次发现结果。
+    pub(crate) fn get(&self, platform: DevicePlatform) -> Option<&PlatformDiscoveryResult> {
+        self.by_platform.get(&platform)
+    }
+
+    /// 按固定平台顺序展平本次成功枚举到的所有在线设备。
+    pub(crate) fn flatten_ok(&self) -> Vec<DeviceInfo> {
+        let mut out = Vec::new();
+        for platform in Self::platform_order() {
+            if let Some(PlatformDiscoveryResult::Ok(devs)) = self.by_platform.get(platform) {
+                out.extend(devs.iter().cloned());
+            }
+        }
+        out
+    }
+}
+
+/// 并行枚举全部已注册平台的在线设备（受各平台权威开关硬门控）。
+pub(crate) async fn discover_live_devices(state: &AppState) -> DeviceDiscoverySnapshot {
     let adb_opt = state.get_adb_path().await;
     let android_fut = async {
         match adb_opt.as_ref() {
-            Some(adb) => Some(list_devices_cached(adb, &state.adb.prop_cache).await),
-            None => None,
+            Some(adb) => match list_devices_cached(adb, &state.adb.prop_cache).await {
+                Ok(devs) => PlatformDiscoveryResult::Ok(devs),
+                Err(_) => PlatformDiscoveryResult::TransientError,
+            },
+            None => PlatformDiscoveryResult::Unavailable,
         }
     };
     let ios_fut = async {
         if state.ios.is_effective_enabled() {
-            crate::ios::list_ios_devices_cached(&state.ios).await
+            match crate::ios::list_ios_devices_cached(&state.ios).await {
+                crate::ios::IosListResult::Ok(devs) => PlatformDiscoveryResult::Ok(devs),
+                crate::ios::IosListResult::Unavailable => PlatformDiscoveryResult::Unavailable,
+                crate::ios::IosListResult::TransientError => {
+                    PlatformDiscoveryResult::TransientError
+                }
+            }
         } else {
-            crate::ios::IosListResult::Unavailable
+            PlatformDiscoveryResult::Unavailable
         }
     };
-    tokio::join!(android_fut, ios_fut)
+    let (android_res, ios_res) = tokio::join!(android_fut, ios_fut);
+    let mut by_platform = HashMap::with_capacity(2);
+    by_platform.insert(DevicePlatform::Android, android_res);
+    by_platform.insert(DevicePlatform::Ios, ios_res);
+    DeviceDiscoverySnapshot { by_platform }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::DeviceCapabilities;
+
+    fn make_dev(serial: &str, platform: DevicePlatform) -> DeviceInfo {
+        DeviceInfo {
+            serial: serial.to_string(),
+            state: "device".to_string(),
+            model: "Mock".to_string(),
+            product: "mock".to_string(),
+            android_version: "14".to_string(),
+            api_level: None,
+            connection_type: "usb".to_string(),
+            is_offline_file: false,
+            offline_truncated_count: None,
+            platform,
+            capabilities: DeviceCapabilities::android_online(),
+        }
+    }
+
+    #[test]
+    fn require_android_serial_rejects_non_android_prefixes() {
+        assert_eq!(
+            PlatformDriver::require_android_serial("R5CT9988ABC").unwrap(),
+            "R5CT9988ABC"
+        );
+        assert_eq!(
+            PlatformDriver::require_android_serial("192.168.1.5:5555").unwrap(),
+            "192.168.1.5:5555"
+        );
+        assert!(PlatformDriver::require_android_serial("ios://00008110-001234567890001E").is_err());
+        assert!(PlatformDriver::require_android_serial("offline://1").is_err());
+        assert!(PlatformDriver::require_android_serial("hdc://abc123").is_err());
+        assert!(PlatformDriver::require_android_serial("-bad").is_err());
+    }
+
+    #[test]
+    fn stream_key_platform_classifies_all_namespaces() {
+        assert_eq!(stream_key_platform("offline://1"), None);
+        assert_eq!(
+            stream_key_platform("live:ios://00008110-001234567890001E:os_log"),
+            Some(DevicePlatform::Ios)
+        );
+        assert_eq!(
+            stream_key_platform("live:R5CT9988ABC:main,system"),
+            Some(DevicePlatform::Android)
+        );
+        assert_eq!(
+            stream_key_platform("live:192.168.1.5:5555:main,crash"),
+            Some(DevicePlatform::Android)
+        );
+    }
+
+    #[test]
+    fn discovery_snapshot_flattens_in_stable_order() {
+        let mut by_platform = HashMap::new();
+        by_platform.insert(
+            DevicePlatform::Ios,
+            PlatformDiscoveryResult::Ok(vec![make_dev("ios://1", DevicePlatform::Ios)]),
+        );
+        by_platform.insert(
+            DevicePlatform::Android,
+            PlatformDiscoveryResult::Ok(vec![make_dev("emu-5554", DevicePlatform::Android)]),
+        );
+        let snap = DeviceDiscoverySnapshot { by_platform };
+        let serials: Vec<String> = snap.flatten_ok().into_iter().map(|d| d.serial).collect();
+        assert_eq!(serials, vec!["emu-5554", "ios://1"]);
+
+        let mut transient = HashMap::new();
+        transient.insert(
+            DevicePlatform::Android,
+            PlatformDiscoveryResult::TransientError,
+        );
+        transient.insert(DevicePlatform::Ios, PlatformDiscoveryResult::Unavailable);
+        let empty = DeviceDiscoverySnapshot {
+            by_platform: transient,
+        };
+        assert!(empty.flatten_ok().is_empty());
+    }
 }

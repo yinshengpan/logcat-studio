@@ -155,16 +155,8 @@ pub async fn process_debug_action(
 ) -> Result<String, String> {
     use super::driver::DevicePlatformDriver;
     let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
-    match drv {
-        super::driver::PlatformDriver::Android(d) => {
-            d.process_debug_action(app, &state, &serial, &id, &action, package_name.as_deref())
-                .await
-        }
-        super::driver::PlatformDriver::Ios(d) => {
-            d.process_debug_action(app, &state, &serial, &id, &action, package_name.as_deref())
-                .await
-        }
-    }
+    drv.process_debug_action(app, &state, &serial, &id, &action, package_name.as_deref())
+        .await
 }
 
 /// Android 应用进程调试动作实现（供 [`driver::AndroidDeviceDriver`] 分派调用）。

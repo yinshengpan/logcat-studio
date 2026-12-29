@@ -648,9 +648,7 @@ pub async fn launch_scrcpy(
     device_label: Option<String>,
     api_level: Option<u32>,
 ) -> Result<(), String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     let adb = state
         .get_adb_path()
         .await

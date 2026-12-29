@@ -4,6 +4,7 @@
 //! 包名别名配置、缓冲区容量设置及已安装应用包名查询等前端调用接口。
 
 use super::*;
+use crate::models::DevicePlatform;
 
 /// 返回给前端的 ADB 生效状态（路径 + 精确来源分类 + 是否实际重启了活跃实时流）。
 #[derive(Debug, Clone, serde::Serialize)]
@@ -65,11 +66,7 @@ pub async fn set_adb_path(
             let mut streams = state.log_streams.streams.lock().await;
             let live_keys: Vec<String> = streams
                 .keys()
-                .filter(|k| {
-                    !k.starts_with("offline://")
-                        && !k.starts_with("live:ios://")
-                        && k.starts_with("live:")
-                })
+                .filter(|k| driver::stream_key_platform(k) == Some(DevicePlatform::Android))
                 .cloned()
                 .collect();
             for key in live_keys {
@@ -163,18 +160,11 @@ pub async fn list_connected_devices(
     if state.ios.is_effective_enabled() {
         state.ios.clear_unavailable_backoff();
     }
-    let (android_res, ios_res) = driver::discover_live_devices(&state).await;
-    let mut devs = match android_res {
-        Some(Ok(live)) => {
-            prune_disconnected_device_caches(&state, &live).await;
-            live
-        }
-        // 瞬态超时/失败或无 ADB 时保留既有能力缓存，避免误清空
-        Some(Err(_)) | None => Vec::new(),
-    };
-    if let crate::ios::IosListResult::Ok(ios_devs) = ios_res {
-        devs.extend(ios_devs);
+    let snapshot = driver::discover_live_devices(&state).await;
+    if let Some(driver::PlatformDiscoveryResult::Ok(live)) = snapshot.get(DevicePlatform::Android) {
+        prune_disconnected_device_caches(&state, live).await;
     }
+    let mut devs = snapshot.flatten_ok();
     let offline = state.log_streams.offline_devices.lock().await.clone();
     devs.extend(offline);
     if devs.is_empty() {
@@ -272,7 +262,7 @@ pub async fn set_ios_enabled(
             let mut streams = state.log_streams.streams.lock().await;
             let ios_keys: Vec<String> = streams
                 .keys()
-                .filter(|k| k.starts_with("live:ios://"))
+                .filter(|k| driver::stream_key_platform(k) == Some(DevicePlatform::Ios))
                 .cloned()
                 .collect();
             let mut removed = Vec::with_capacity(ios_keys.len());
@@ -374,18 +364,9 @@ pub async fn restart_device_stream(
     serial: String,
     buffers: Vec<String>,
 ) -> Result<String, String> {
+    use driver::StreamDriver;
     let (drv, _id) = driver::PlatformDriver::resolve(&state, &serial)?;
-    let is_ios = matches!(drv, driver::PlatformDriver::Ios(_));
-    let norm = if is_ios {
-        Vec::new()
-    } else {
-        normalize_and_validate_buffers(buffers)?
-    };
-    let stream_key = if is_ios {
-        crate::ios::ios_stream_key(&serial)
-    } else {
-        format!("live:{}:{}", serial, norm.join(","))
-    };
+    let (stream_key, norm) = drv.normalize_stream_spec(&serial, buffers)?;
 
     let old = state.log_streams.streams.lock().await.remove(&stream_key);
     if let Some(old) = old {
@@ -488,27 +469,19 @@ pub async fn clear_stream_buffer(
         let guard = store_arc.lock().await;
         (guard.serial.clone(), guard.is_offline)
     };
-    // 仅针对非离线且非 iOS 的实时流执行 ADB 硬件清屏与跨分屏广播，避免误清离线文件或向 iOS 调用 adb
-    let is_hard_live_clear = clear_device
-        && !is_offline
-        && !serial.starts_with("offline://")
-        && !crate::ios::is_ios_serial(&serial);
-    if is_hard_live_clear && let Some(adb) = state.get_adb_path().await {
-        // 显式携带该流订阅的全部 `-b <buffer>`（如 radio / events），避免仅清默认缓冲遗漏扩展缓冲
-        let buffers = parse_live_stream_key(&stream_key)
-            .map(|(_, b)| b)
-            .unwrap_or_default();
-        let mut clear_args: Vec<&str> = Vec::with_capacity(4 + buffers.len() * 2);
-        clear_args.extend_from_slice(&["-s", &serial, "logcat"]);
-        for b in &buffers {
-            clear_args.push("-b");
-            clear_args.push(b.as_str());
+    // 通过多态驱动判断是否支持清空设备端硬件缓冲区（离线文件与 iOS 均跳过）
+    use driver::StreamDriver;
+    let is_hard_live_clear = if clear_device && !is_offline && !serial.starts_with("offline://") {
+        let (drv, id) = driver::PlatformDriver::resolve(&state, &serial)?;
+        if drv.supports_device_buffer_clear() {
+            drv.clear_device_buffer(&state, &id, &stream_key).await?;
+            true
+        } else {
+            false
         }
-        clear_args.push("-c");
-        let _ = run_adb_capture(&adb, &clear_args).await;
-        // 短暂让步，待 `spawn_logcat_reader` 管道与 BufReader 中在途旧日志落库后再一次性清内存
-        tokio::time::sleep(Duration::from_millis(40)).await;
-    }
+    } else {
+        false
+    };
     let next_id = {
         let mut guard = store_arc.lock().await;
         if is_hard_live_clear && !guard.is_offline {
@@ -636,10 +609,7 @@ pub async fn get_installed_packages(
     }
     use driver::DevicePlatformDriver;
     let (drv, id) = driver::PlatformDriver::resolve(&state, &serial)?;
-    match drv {
-        driver::PlatformDriver::Android(d) => d.get_installed_packages(&state, &id).await,
-        driver::PlatformDriver::Ios(d) => d.get_installed_packages(&state, &id).await,
-    }
+    drv.get_installed_packages(&state, &id).await
 }
 
 /// 查询指定在线设备当前处于前台焦点的应用包名。
@@ -648,9 +618,7 @@ pub async fn get_foreground_package(
     state: tauri::State<'_, AppState>,
     serial: String,
 ) -> Result<String, String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = driver::PlatformDriver::require_android_serial(&serial)?;
     let adb = state
         .get_adb_path()
         .await
@@ -677,9 +645,7 @@ pub async fn switch_usb_to_wifi(
     state: tauri::State<'_, AppState>,
     serial: String,
 ) -> Result<String, String> {
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
+    let serial = driver::PlatformDriver::require_android_serial(&serial)?;
     let adb = state
         .get_adb_path()
         .await

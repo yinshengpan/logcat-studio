@@ -515,16 +515,33 @@ pub async fn adb_fs_pull(
     is_dir: bool,
     run_as_pkg: Option<String>,
 ) -> Result<String, String> {
-    use crate::session::driver::{DevicePlatformDriver, PlatformDriver};
+    use crate::session::driver::{DevicePlatformDriver, FsOptions, PlatformDriver};
     let (drv, id) = PlatformDriver::resolve(&state, &serial)?;
-    if let PlatformDriver::Ios(d) = drv {
-        return d
-            .fs_pull(&state, &id, &remote_path, local_path, is_dir)
-            .await;
-    }
-    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
+    drv.fs_pull(
+        &state,
+        &id,
+        &remote_path,
+        local_path,
+        is_dir,
+        FsOptions {
+            run_as_pkg: run_as_pkg.as_deref(),
+        },
+    )
+    .await
+}
+
+/// Android（ADB）拉取文件或目录实现（供 `AndroidDeviceDriver::fs_pull` 统一调用）。
+pub(in crate::session) async fn android_fs_pull(
+    state: &AppState,
+    serial: &str,
+    remote_path: &str,
+    local_path: Option<String>,
+    is_dir: bool,
+    run_as_pkg: Option<&str>,
+) -> Result<String, String> {
+    let explicit_pkg = validate_optional_run_as(run_as_pkg.map(str::to_string))?;
     let has_explicit = explicit_pkg.is_some();
-    let norm_remote = normalize_and_validate_device_path(&remote_path)?;
+    let norm_remote = normalize_and_validate_device_path(remote_path)?;
     let target = resolve_run_as_target(explicit_pkg, &norm_remote);
     let adb = state
         .get_adb_path()
@@ -564,7 +581,7 @@ pub async fn adb_fs_pull(
     if let Some(ref run_as_target) = target {
         if is_dir {
             if !has_explicit
-                && direct_adb_pull(&adb, &serial, &norm_remote, &target_str, true)
+                && direct_adb_pull(&adb, serial, &norm_remote, &target_str, true)
                     .await
                     .is_ok()
             {
@@ -576,10 +593,10 @@ pub async fn adb_fs_pull(
             format!("cat -- {}", shell_single_quote(&norm_remote)),
             Some(run_as_target),
         );
-        let use_shell_t = is_shell_t_binary_safe_cached(&state, &adb, &serial).await;
+        let use_shell_t = is_shell_t_binary_safe_cached(state, &adb, serial).await;
         match stream_pull_once(
             &adb,
-            &serial,
+            serial,
             &norm_remote,
             Some(run_as_target),
             &remote_cmd,
@@ -593,7 +610,7 @@ pub async fn adb_fs_pull(
             Err(err) => {
                 if !has_explicit
                     && is_run_as_fallback_err(&err)
-                    && direct_adb_pull(&adb, &serial, &norm_remote, &target_str, false)
+                    && direct_adb_pull(&adb, serial, &norm_remote, &target_str, false)
                         .await
                         .is_ok()
                 {
@@ -604,7 +621,7 @@ pub async fn adb_fs_pull(
         }
     }
 
-    direct_adb_pull(&adb, &serial, &norm_remote, &target_str, is_dir).await?;
+    direct_adb_pull(&adb, serial, &norm_remote, &target_str, is_dir).await?;
     Ok(target_str)
 }
 
@@ -801,14 +818,31 @@ pub async fn adb_fs_push(
     remote_dir: String,
     run_as_pkg: Option<String>,
 ) -> Result<String, String> {
-    use crate::session::driver::{DevicePlatformDriver, PlatformDriver};
+    use crate::session::driver::{DevicePlatformDriver, FsOptions, PlatformDriver};
     let (drv, id) = PlatformDriver::resolve(&state, &serial)?;
-    if let PlatformDriver::Ios(d) = drv {
-        return d.fs_push(&state, &id, &local_path, &remote_dir).await;
-    }
-    let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
+    drv.fs_push(
+        &state,
+        &id,
+        &local_path,
+        &remote_dir,
+        FsOptions {
+            run_as_pkg: run_as_pkg.as_deref(),
+        },
+    )
+    .await
+}
+
+/// Android（ADB）上传文件实现（供 `AndroidDeviceDriver::fs_push` 统一调用）。
+pub(in crate::session) async fn android_fs_push(
+    state: &AppState,
+    serial: &str,
+    local_path: &str,
+    remote_dir: &str,
+    run_as_pkg: Option<&str>,
+) -> Result<String, String> {
+    let explicit_pkg = validate_optional_run_as(run_as_pkg.map(str::to_string))?;
     let has_explicit = explicit_pkg.is_some();
-    let norm_dir = normalize_and_validate_device_path(&remote_dir)?;
+    let norm_dir = normalize_and_validate_device_path(remote_dir)?;
     let target = resolve_run_as_target(explicit_pkg, &norm_dir);
     let src_trimmed = local_path.trim().to_string();
     if src_trimmed.is_empty() || src_trimmed.starts_with('-') {
@@ -837,12 +871,12 @@ pub async fn adb_fs_push(
         if meta.len() > MAX_RUN_AS_TRANSFER_BYTES {
             return Err("File exceeds 512 MB transfer limit".to_string());
         }
-        if !is_shell_t_binary_safe_cached(&state, &adb, &serial).await {
+        if !is_shell_t_binary_safe_cached(state, &adb, serial).await {
             if !has_explicit
                 && stage_and_install_root_file(
-                    &state,
+                    state,
                     &adb,
-                    &serial,
+                    serial,
                     &src_path,
                     &src_trimmed,
                     &remote_target,
@@ -856,7 +890,7 @@ pub async fn adb_fs_push(
         }
         match push_via_run_as_stream(
             &adb,
-            &serial,
+            serial,
             run_as_target,
             &remote_target,
             RunAsPushSource::File(&src_path),
@@ -868,9 +902,9 @@ pub async fn adb_fs_push(
             Err(RunAsPushError::FallbackEligible(detail)) => {
                 if !has_explicit
                     && stage_and_install_root_file(
-                        &state,
+                        state,
                         &adb,
-                        &serial,
+                        serial,
                         &src_path,
                         &src_trimmed,
                         &remote_target,
@@ -893,7 +927,7 @@ pub async fn adb_fs_push(
     );
     if let Ok(out) = run_adb_capture_timeout(
         &adb,
-        &["-s", &serial, "shell", &probe_cmd],
+        &["-s", serial, "shell", &probe_cmd],
         Duration::from_secs(8),
     )
     .await
@@ -904,7 +938,7 @@ pub async fn adb_fs_push(
         ));
     }
 
-    direct_adb_push(&adb, &serial, &src_path, &src_trimmed, &remote_target).await?;
+    direct_adb_push(&adb, serial, &src_path, &src_trimmed, &remote_target).await?;
     Ok(remote_target)
 }
 

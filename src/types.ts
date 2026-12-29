@@ -63,6 +63,10 @@ export interface DeviceCapabilities {
   apkInspector: boolean;
   mapping: boolean;
   buffers: boolean;
+  deviceExplorer?: boolean;
+  devicePair?: boolean;
+  bugreport?: boolean;
+  networkProxy?: boolean;
 }
 
 const DEFAULT_ANDROID_CAPS: DeviceCapabilities = {
@@ -79,9 +83,13 @@ const DEFAULT_ANDROID_CAPS: DeviceCapabilities = {
   apkInspector: true,
   mapping: true,
   buffers: true,
+  deviceExplorer: true,
+  devicePair: false,
+  bugreport: true,
+  networkProxy: true,
 };
 
-const DEFAULT_IOS_PHASE1_CAPS: DeviceCapabilities = {
+const DEFAULT_IOS_ONLINE_CAPS: DeviceCapabilities = {
   logs: true,
   screenshot: true,
   screenRecord: false,
@@ -95,6 +103,10 @@ const DEFAULT_IOS_PHASE1_CAPS: DeviceCapabilities = {
   apkInspector: false,
   mapping: false,
   buffers: false,
+  deviceExplorer: true,
+  devicePair: true,
+  bugreport: false,
+  networkProxy: false,
 };
 
 const DEFAULT_OFFLINE_CAPS: DeviceCapabilities = {
@@ -111,6 +123,10 @@ const DEFAULT_OFFLINE_CAPS: DeviceCapabilities = {
   apkInspector: false,
   mapping: true,
   buffers: false,
+  deviceExplorer: false,
+  devicePair: false,
+  bugreport: false,
+  networkProxy: false,
 };
 
 /** 判断设备记录是否属于在线/实时 iOS 设备（显式排除离线文件，兼容 `platform` 与 `ios://` 前缀）。 */
@@ -135,7 +151,7 @@ export function resolveDeviceCapabilities(device?: DeviceInfo | null): DeviceCap
   if (!device) return DEFAULT_ANDROID_CAPS;
   if (device.isOfflineFile) return DEFAULT_OFFLINE_CAPS;
   if (isIosDeviceInfo(device)) {
-    return DEFAULT_IOS_PHASE1_CAPS;
+    return DEFAULT_IOS_ONLINE_CAPS;
   }
   return DEFAULT_ANDROID_CAPS;
 }

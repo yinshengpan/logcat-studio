@@ -4,6 +4,7 @@
 //! （[`ensure_stream_started`]），以及处理断线重连退避、重复日志去重、批量提交和进程启停事件合成。
 
 use super::*;
+use crate::models::DevicePlatform;
 
 /// 可被取消信号中断的异步休眠；收到取消信号时返回 `true`。
 pub(crate) async fn cancellable_sleep(
@@ -30,8 +31,7 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
     tauri::async_runtime::spawn(async move {
         let mut last_snapshot = String::new();
         let mut last_online_serials: HashSet<String> = HashSet::new();
-        let mut last_android_devs: Vec<DeviceInfo> = Vec::new();
-        let mut last_ios_devs: Vec<DeviceInfo> = Vec::new();
+        let mut last_by_platform: HashMap<DevicePlatform, Vec<DeviceInfo>> = HashMap::new();
         let mut last_orphan_prune = std::time::Instant::now();
         loop {
             if *shutdown_rx.borrow() {
@@ -39,52 +39,49 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
             }
             let state = app.state::<AppState>();
 
-            // 并行枚举 Android 与 iOS 设备，避免单平台超时阻塞另一平台热插拔发现；
-            // 单平台瞬态失败时沿用上次成功快照，避免设备列表闪烁；iOS 未启用或平台受限时跳过探测。
-            let (android_res, ios_res) = tokio::select! {
+            // 并行枚举全部已注册平台的在线设备；单平台瞬态失败时沿用上次成功快照防闪烁。
+            let snapshot = tokio::select! {
                 res = driver::discover_live_devices(&state) => res,
                 _ = shutdown_rx.changed() => break,
             };
 
-            match android_res {
-                Some(Ok(android_devs)) => {
-                    let cur_serials: HashSet<String> =
-                        android_devs.iter().map(|d| d.serial.clone()).collect();
-                    if cur_serials != last_online_serials {
-                        last_online_serials = cur_serials;
-                        super::prune_disconnected_device_caches(&state, &android_devs).await;
+            for &platform in driver::DeviceDiscoverySnapshot::platform_order() {
+                match snapshot.get(platform) {
+                    Some(driver::PlatformDiscoveryResult::Ok(live_devs)) => {
+                        if platform == DevicePlatform::Android {
+                            let cur_serials: HashSet<String> =
+                                live_devs.iter().map(|d| d.serial.clone()).collect();
+                            if cur_serials != last_online_serials {
+                                last_online_serials = cur_serials;
+                                super::prune_disconnected_device_caches(&state, live_devs).await;
+                            }
+                        }
+                        last_by_platform.insert(platform, live_devs.clone());
                     }
-                    last_android_devs = android_devs;
-                }
-                Some(Err(_)) => {
-                    // ADB 本次瞬态失败：保留 last_android_devs 避免闪空，仍继续推送 iOS / 离线设备更新
-                }
-                None => {
-                    // 无可用 ADB 时清空在线 Android 快照，防止残留幽灵在线设备
-                    if !last_online_serials.is_empty() || !last_android_devs.is_empty() {
-                        last_online_serials.clear();
-                        last_android_devs.clear();
-                        super::prune_disconnected_device_caches(&state, &[]).await;
+                    Some(driver::PlatformDiscoveryResult::Unavailable) | None => {
+                        if platform == DevicePlatform::Android
+                            && (!last_online_serials.is_empty()
+                                || last_by_platform
+                                    .get(&platform)
+                                    .is_some_and(|v| !v.is_empty()))
+                        {
+                            last_online_serials.clear();
+                            super::prune_disconnected_device_caches(&state, &[]).await;
+                        }
+                        last_by_platform.remove(&platform);
+                    }
+                    Some(driver::PlatformDiscoveryResult::TransientError) => {
+                        // 单平台瞬态超时/失败：保留上次快照避免 UI 闪断消失
                     }
                 }
             }
 
-            match ios_res {
-                crate::ios::IosListResult::Ok(ios_devs) => {
-                    last_ios_devs = ios_devs;
-                }
-                crate::ios::IosListResult::Unavailable => {
-                    last_ios_devs.clear();
-                }
-                crate::ios::IosListResult::TransientError => {
-                    // iOS 本次瞬态超时/读取失败：保留 last_ios_devs 避免 UI 闪断消失
+            let mut devs: Vec<DeviceInfo> = Vec::new();
+            for platform in driver::DeviceDiscoverySnapshot::platform_order() {
+                if let Some(list) = last_by_platform.get(platform) {
+                    devs.extend(list.iter().cloned());
                 }
             }
-
-            let mut devs: Vec<DeviceInfo> =
-                Vec::with_capacity(last_android_devs.len() + last_ios_devs.len());
-            devs.extend(last_android_devs.iter().cloned());
-            devs.extend(last_ios_devs.iter().cloned());
 
             let offline = state.log_streams.offline_devices.lock().await.clone();
             devs.extend(offline);
@@ -138,12 +135,17 @@ pub async fn ensure_stream_started(
     serial: &str,
     buffers: Vec<String>,
 ) -> Result<String, String> {
-    if !is_valid_stream_serial(serial) {
-        return Err(format!("Invalid device serial: {serial}"));
+    if serial.starts_with("offline://") {
+        let streams = state.log_streams.streams.lock().await;
+        if streams.contains_key(serial) {
+            return Ok(serial.to_string());
+        }
+        return Err("Offline stream not found".to_string());
     }
-    if let Some(udid) = crate::ios::strip_ios_udid(serial) {
-        state.ios.ensure_allowed()?;
-        let stream_key = crate::ios::ios_stream_key(serial);
+    use driver::StreamDriver;
+    let (drv, id) = driver::PlatformDriver::resolve(state, serial)?;
+    let (stream_key, norm_buffers) = drv.normalize_stream_spec(serial, buffers)?;
+    if matches!(drv, driver::PlatformDriver::Ios(_)) {
         {
             let streams = state.log_streams.streams.lock().await;
             if streams.contains_key(&stream_key) {
@@ -168,7 +170,7 @@ pub async fn ensure_stream_started(
             .map_err(|_| "Internal error: fresh stream store unexpectedly locked".to_string())?;
         let reader_handle = crate::ios::stream::spawn_ios_log_reader(
             app.clone(),
-            udid.to_string(),
+            id,
             stream_key.clone(),
             store_arc.clone(),
             Arc::clone(&state.ios),
@@ -180,22 +182,11 @@ pub async fn ensure_stream_started(
         return Ok(stream_key);
     }
 
-    let norm_buffers = normalize_and_validate_buffers(buffers)?;
-    let stream_key = if serial.starts_with("offline://") {
-        serial.to_string()
-    } else {
-        format!("live:{}:{}", serial, norm_buffers.join(","))
-    };
-
     {
         let streams = state.log_streams.streams.lock().await;
         if streams.contains_key(&stream_key) {
             return Ok(stream_key);
         }
-    }
-
-    if serial.starts_with("offline://") {
-        return Err("Offline stream not found".to_string());
     }
 
     // 读取 ADB 路径前记录世代号，二次加锁入表前复核 `adb_cache_gen`，防止并发 `set_adb_path` 混跑新旧 adb

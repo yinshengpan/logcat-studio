@@ -245,14 +245,8 @@ pub async fn import_logcat_file(
 ///
 /// 复用 [`driver::discover_live_devices`] 避免导入/删除离线日志时丢弃在线 iOS 设备造成闪断。
 pub(super) async fn list_connected_devices_inner(state: &AppState) -> Vec<DeviceInfo> {
-    let (android_res, ios_res) = driver::discover_live_devices(state).await;
-    let mut devs = match android_res {
-        Some(Ok(live)) => live,
-        _ => Vec::new(),
-    };
-    if let crate::ios::IosListResult::Ok(ios_devs) = ios_res {
-        devs.extend(ios_devs);
-    }
+    let snapshot = driver::discover_live_devices(state).await;
+    let mut devs = snapshot.flatten_ok();
     let offline = state.log_streams.offline_devices.lock().await.clone();
     devs.extend(offline);
     devs

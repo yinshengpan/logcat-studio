@@ -472,10 +472,7 @@ pub async fn adb_pull_device_clipboard(
 ) -> Result<String, String> {
     use super::driver::DevicePlatformDriver;
     let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
-    let text = match drv {
-        super::driver::PlatformDriver::Android(d) => d.pull_clipboard_text(&state, &id).await?,
-        super::driver::PlatformDriver::Ios(d) => d.pull_clipboard_text(&state, &id).await?,
-    };
+    let text = drv.pull_clipboard_text(&state, &id).await?;
     if !text.is_empty() {
         write_host_clipboard_text(text.clone()).await?;
     }
@@ -529,12 +526,7 @@ pub async fn adb_push_device_clipboard(
     use super::driver::DevicePlatformDriver;
     let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
     let text = read_host_clipboard_text().await?;
-    match drv {
-        super::driver::PlatformDriver::Android(d) => {
-            d.push_clipboard_text(&state, &id, &text).await
-        }
-        super::driver::PlatformDriver::Ios(d) => d.push_clipboard_text(&state, &id, &text).await,
-    }
+    drv.push_clipboard_text(&state, &id, &text).await
 }
 
 #[cfg(test)]
