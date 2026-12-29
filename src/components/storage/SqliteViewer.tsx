@@ -3,8 +3,9 @@
  * 聚合数据分页表格（列排序、关键字筛选、JSON 单元格预览、CSV/JSON 导出）、
  * 自定义只读 SQL 查询器（含单库历史快捷回填）以及表 Schema / DDL 视图。
  */
-import React from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   Database,
@@ -23,6 +24,7 @@ import type {
 } from "../../types";
 import { copyText } from "../../utils/clipboard";
 import { formatBytes, formatJsonSlice, type JsonPayloadSlice } from "../../utils/formatters";
+import { SQL_TOKEN_CLASS, tokenizeSqlForHighlight } from "../../utils/sqlHighlight";
 import {
   cellToPlainText,
   getStorageSourceKey,
@@ -30,6 +32,7 @@ import {
   truncatePreviewText,
   type SqliteTab,
 } from "../../utils/storageHelpers";
+import { SqlGuideModal } from "./SqlGuideModal";
 
 export interface SqliteViewerProps {
   t: I18nMessages;
@@ -120,6 +123,25 @@ export const SqliteViewer: React.FC<SqliteViewerProps> = ({
   onOpenCellDetail,
   onCopiedToast,
 }) => {
+  const [sqlGuideOpen, setSqlGuideOpen] = useState(false);
+  const sqlTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const sqlHighlightRef = useRef<HTMLPreElement | null>(null);
+  const sqlTokens = useMemo(() => tokenizeSqlForHighlight(sqlText), [sqlText]);
+
+  const syncSqlScroll = useCallback(() => {
+    const textarea = sqlTextareaRef.current;
+    const highlight = sqlHighlightRef.current;
+    if (!textarea || !highlight) return;
+    highlight.scrollTop = textarea.scrollTop;
+    highlight.scrollLeft = textarea.scrollLeft;
+  }, []);
+
+  useEffect(() => {
+    if (sqliteTab === "sql") {
+      syncSqlScroll();
+    }
+  }, [sqlText, sqliteTab, syncSqlScroll]);
+
   const totalPagesCount = tableResult ? Math.max(1, Math.ceil(tableResult.totalRows / pageSize)) : 1;
   const currentPageNum = Math.floor(pageOffset / pageSize) + 1;
 
@@ -469,20 +491,45 @@ export const SqliteViewer: React.FC<SqliteViewerProps> = ({
       {sqliteTab === "sql" && (
         <>
           <div className="storage-sql-editor">
-            <textarea
-              className="storage-sql-textarea mono"
-              aria-label={t.storageSqlAriaLabel}
-              value={sqlText}
-              placeholder={t.storageSqlPlaceholder}
-              onChange={(e) => onChangeSqlText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                  e.preventDefault();
-                  onRunSql();
-                }
-              }}
-            />
+            <div className="storage-sql-input-wrap">
+              <pre
+                ref={sqlHighlightRef}
+                className="storage-sql-highlight mono"
+                aria-hidden="true"
+              >
+                {sqlTokens.map((tok, idx) => {
+                  const cls = SQL_TOKEN_CLASS[tok.kind];
+                  return cls ? (
+                    <span key={idx} className={cls}>
+                      {tok.text}
+                    </span>
+                  ) : (
+                    tok.text
+                  );
+                })}
+                {sqlText.endsWith("\n") ? " " : null}
+              </pre>
+              <textarea
+                ref={sqlTextareaRef}
+                className="storage-sql-textarea mono"
+                aria-label={t.storageSqlAriaLabel}
+                value={sqlText}
+                placeholder={t.storageSqlPlaceholder}
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+                autoComplete="off"
+                onScroll={syncSqlScroll}
+                onChange={(e) => onChangeSqlText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    onRunSql();
+                  }
+                }}
+              />
+            </div>
             <div
               style={{
                 display: "flex",
@@ -519,6 +566,15 @@ export const SqliteViewer: React.FC<SqliteViewerProps> = ({
                 >
                   <Play size={12} strokeWidth={1.6} aria-hidden="true" />
                   <span>{isRunningSql ? t.storageLoading : t.storageRunSqlBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ij-btn"
+                  title={t.storageSqlGuideBtn}
+                  onClick={() => setSqlGuideOpen(true)}
+                >
+                  <BookOpen size={12} strokeWidth={1.6} aria-hidden="true" />
+                  <span>{t.storageSqlGuideBtn}</span>
                 </button>
               </div>
             </div>
@@ -610,6 +666,18 @@ export const SqliteViewer: React.FC<SqliteViewerProps> = ({
           )}
         </div>
       )}
+
+      <SqlGuideModal
+        open={sqlGuideOpen}
+        activeTable={activeTable}
+        t={t}
+        onClose={() => setSqlGuideOpen(false)}
+        onUseSql={(sql) => {
+          onChangeSqlText(sql);
+          setSqlGuideOpen(false);
+          window.requestAnimationFrame(() => sqlTextareaRef.current?.focus());
+        }}
+      />
     </>
   );
 };

@@ -602,24 +602,248 @@
   flex-shrink: 0;
 }
 
-.storage-sql-textarea {
+.storage-sql-input-wrap {
+  position: relative;
   width: 100%;
-  min-height: 92px;
-  resize: vertical;
-  padding: 8px 10px;
+  overflow: hidden;
   border-radius: 5px;
   border: 1px solid var(--border-strong);
   background: var(--bg-input);
-  color: var(--text-primary);
+}
+
+.storage-sql-input-wrap:focus-within {
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-ring);
+}
+
+.storage-sql-highlight,
+.storage-sql-textarea {
+  width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  border: none;
   font-size: var(--tool-mono-font-size, 12.5px);
   line-height: 1.5;
+  letter-spacing: 0;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.storage-sql-highlight {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+  color: var(--text-primary);
+  background: transparent;
+  user-select: none;
+}
+
+/* 保留与 textarea 相同的滚动条占位宽度，同时隐藏底层滚动条滑块避免叠影 */
+.storage-sql-highlight::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
+/* textarea 位于普通文档流并自带 resize: vertical，确保右下角拖拽句柄不被覆盖且底层 pre 自动等高 */
+.storage-sql-textarea {
+  position: relative;
+  z-index: 2;
+  display: block;
+  min-height: 92px;
+  height: 108px;
+  resize: vertical;
   outline: none;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--text-primary);
   user-select: text;
 }
 
-.storage-sql-textarea:focus {
-  border-color: var(--border-focus);
-  box-shadow: var(--focus-ring);
+.storage-sql-textarea::placeholder {
+  color: var(--text-muted);
+  -webkit-text-fill-color: var(--text-muted);
+}
+
+.storage-sql-textarea::selection {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+/* 双层编辑区关键词仅着色不改字重，避免不同等宽字体下出现光标微偏移 */
+.sql-tok-kw {
+  color: var(--syn-key);
+}
+
+.storage-sql-guide-code .sql-tok-kw {
+  font-weight: 600;
+}
+
+.sql-tok-fn {
+  color: var(--syn-alias);
+}
+
+.sql-tok-str {
+  color: var(--syn-str);
+}
+
+.sql-tok-num {
+  color: var(--syn-regex);
+}
+
+.sql-tok-cmt {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.sql-tok-id {
+  color: var(--syn-name);
+}
+
+.sql-tok-op {
+  color: var(--syn-op);
+}
+
+.storage-sql-guide-card {
+  width: 760px;
+}
+
+.storage-sql-guide-body {
+  gap: 12px;
+}
+
+.storage-sql-guide-rules {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--accent-border-soft);
+  background: var(--accent-soft);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.storage-sql-guide-rules-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.storage-sql-guide-rules-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--text-secondary);
+}
+
+.storage-sql-guide-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.storage-sql-guide-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.storage-sql-guide-tab:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.storage-sql-guide-tab.active {
+  border-color: var(--accent-border-soft);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.storage-sql-guide-tab-count {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.storage-sql-guide-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.storage-sql-guide-item {
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.storage-sql-guide-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-toolbar);
+}
+
+.storage-sql-guide-item-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.storage-sql-guide-item-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.storage-sql-guide-item-desc {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.storage-sql-guide-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.storage-sql-guide-item-actions .ij-btn.is-copied {
+  color: var(--status-ok);
+  border-color: color-mix(in srgb, var(--status-ok) 45%, var(--border-strong));
+}
+
+.storage-sql-guide-code {
+  margin: 0;
+  padding: 9px 12px;
+  background: var(--bg-editor);
+  color: var(--text-primary);
+  font-size: var(--tool-mono-font-size, 12px);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
 }
 
 .storage-ddl-box {
