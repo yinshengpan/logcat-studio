@@ -61,6 +61,10 @@ fn is_vcl_nal(nal_type: u8) -> bool {
 pub(crate) struct HevcSpsInfo {
     pub(crate) width: u32,
     pub(crate) height: u32,
+    pub(crate) coded_width: u32,
+    pub(crate) coded_height: u32,
+    pub(crate) crop_left: u32,
+    pub(crate) crop_top: u32,
     pub(crate) general_profile_space: u8,
     pub(crate) general_tier_flag: u8,
     pub(crate) general_profile_idc: u8,
@@ -249,6 +253,8 @@ pub(crate) fn parse_hevc_sps(sps_nal: &[u8]) -> Option<HevcSpsInfo> {
         2 => (2u32, 1u32), // 4:2:2
         _ => (1u32, 1u32), // 4:0:0 / 4:4:4
     };
+    let crop_left_px = sub_w.saturating_mul(crop_left);
+    let crop_top_px = sub_h.saturating_mul(crop_top);
     let width = raw_width
         .saturating_sub(sub_w.saturating_mul(crop_left.saturating_add(crop_right)))
         .max(2);
@@ -259,6 +265,10 @@ pub(crate) fn parse_hevc_sps(sps_nal: &[u8]) -> Option<HevcSpsInfo> {
     Some(HevcSpsInfo {
         width,
         height,
+        coded_width: raw_width.max(width),
+        coded_height: raw_height.max(height),
+        crop_left: crop_left_px,
+        crop_top: crop_top_px,
         general_profile_space,
         general_tier_flag,
         general_profile_idc,
@@ -1110,6 +1120,10 @@ mod tests {
         let info = parse_hevc_sps(&sps).expect("valid synthetic SPS");
         assert_eq!(info.width, 1170);
         assert_eq!(info.height, 2532);
+        assert_eq!(info.coded_width, 1176);
+        assert_eq!(info.coded_height, 2532);
+        assert_eq!(info.crop_left, 0);
+        assert_eq!(info.crop_top, 0);
         assert_eq!(info.general_profile_idc, 1);
         assert_eq!(info.general_level_idc, 120);
         assert_eq!(info.webcodecs_codec_string(), "hvc1.1.6.L120.90");

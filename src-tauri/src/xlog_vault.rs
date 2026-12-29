@@ -465,9 +465,18 @@ struct WriteKeyMaterial {
     wrapped_key_b64: Option<String>,
 }
 
-/// 读取既有凭据库 `v2` 信封中的 `protection` 字段（文件不存在或为 v1 明文时返回 `None`）。
+/// 读取既有凭据库 `v2` 信封中的 `protection` 字段（文件不存在、超限或为 v1 明文时返回 `None`）。
 fn inspect_existing_vault_protection(path: &Path) -> Option<String> {
-    let raw = fs::read(path).ok()?;
+    let file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_VAULT_BYTES {
+        return None;
+    }
+    let mut raw = Zeroizing::new(Vec::with_capacity(meta.len().min(MAX_VAULT_BYTES) as usize));
+    file.take(MAX_VAULT_BYTES + 1).read_to_end(&mut raw).ok()?;
+    if raw.len() as u64 > MAX_VAULT_BYTES {
+        return None;
+    }
     let val: serde_json::Value = serde_json::from_slice(&raw).ok()?;
     (val.get("version").and_then(|v| v.as_u64()) == Some(2))
         .then(|| {

@@ -33,6 +33,14 @@ import {
 import { useToolWindowEnv } from "../../hooks/useToolWindowEnv";
 import { copyText } from "../../utils/clipboard";
 import { formatBackendError } from "../../utils/errorMessages";
+import {
+  detectRightBottomBlackPadding,
+  hasNonBlackPixel,
+  mergeDetectedPadding,
+  resolveVideoFrameSourceRect,
+  type DetectedPaddingState,
+  type SpsCropMetadata,
+} from "../../utils/mirrorCrop";
 import { GlobalTooltip } from "../GlobalTooltip";
 
 const NON_AUTO_RETRYABLE_MIRROR_ERRORS = [
@@ -98,6 +106,18 @@ export default function IosMirrorApp() {
   const lastFrameSeqRef = useRef(0);
   const lastKfReqAtRef = useRef(0);
   const consecutiveDecodeErrorsRef = useRef(0);
+  const reconnectGraceTimerRef = useRef<number | null>(null);
+  const spsMetaRef = useRef<SpsCropMetadata | null>(null);
+  const paddingBaseKeyRef = useRef("");
+  const paddingStateRef = useRef<DetectedPaddingState>({ padRight: null, padBottom: null });
+  const lastProbeAtRef = useRef(0);
+  const lastReportedAspectRef = useRef("");
+  const probeCanvasesRef = useRef<{
+    right: HTMLCanvasElement;
+    bottom: HTMLCanvasElement;
+    left: HTMLCanvasElement;
+    top: HTMLCanvasElement;
+  } | null>(null);
   const tRef = useRef(t);
   tRef.current = t;
 
@@ -121,6 +141,11 @@ export default function IosMirrorApp() {
         window.clearTimeout(autoRetryTimerRef.current);
         autoRetryTimerRef.current = null;
       }
+      if (reconnectGraceTimerRef.current !== null) {
+        window.clearTimeout(reconnectGraceTimerRef.current);
+        reconnectGraceTimerRef.current = null;
+      }
+      probeCanvasesRef.current = null;
     };
   }, []);
 
@@ -138,6 +163,10 @@ export default function IosMirrorApp() {
     configKeyRef.current = "";
     waitingKeyframeRef.current = true;
     lastFrameSeqRef.current = 0;
+    paddingBaseKeyRef.current = "";
+    paddingStateRef.current = { padRight: null, padBottom: null };
+    lastProbeAtRef.current = 0;
+    lastReportedAspectRef.current = "";
     if (dec && dec.state !== "closed") {
       try {
         dec.close();
@@ -155,7 +184,17 @@ export default function IosMirrorApp() {
         setHevcUnsupported(true);
         return null;
       }
-      const key = `${frame.paramGen}:${frame.codec}:${frame.width}x${frame.height}`;
+      spsMetaRef.current = {
+        width: frame.width,
+        height: frame.height,
+        codedWidth: frame.codedWidth,
+        codedHeight: frame.codedHeight,
+        cropLeft: frame.cropLeft,
+        cropTop: frame.cropTop,
+      };
+      const codedW = frame.codedWidth || frame.width;
+      const codedH = frame.codedHeight || frame.height;
+      const key = `${frame.paramGen}:${frame.codec}:${codedW}x${codedH}:${frame.width}x${frame.height}`;
       if (decoderRef.current && decoderRef.current.state === "configured" && configKeyRef.current === key) {
         return decoderRef.current;
       }
@@ -168,16 +207,20 @@ export default function IosMirrorApp() {
       const candidates: VideoDecoderConfig[] = [
         {
           codec: frame.codec,
-          codedWidth: frame.width,
-          codedHeight: frame.height,
+          codedWidth: codedW,
+          codedHeight: codedH,
+          displayAspectWidth: frame.width,
+          displayAspectHeight: frame.height,
           description,
           hardwareAcceleration: "prefer-hardware",
           optimizeForLatency: true,
         },
         {
           codec: frame.codec,
-          codedWidth: frame.width,
-          codedHeight: frame.height,
+          codedWidth: codedW,
+          codedHeight: codedH,
+          displayAspectWidth: frame.width,
+          displayAspectHeight: frame.height,
           description,
           hardwareAcceleration: "no-preference",
           optimizeForLatency: true,
@@ -188,6 +231,7 @@ export default function IosMirrorApp() {
       for (const cfg of candidates) {
         try {
           const support = await VideoDecoder.isConfigSupported(cfg);
+          if (!mountedRef.current || unsupportedRef.current) return null;
           if (support.supported) {
             chosen = cfg;
             break;
@@ -196,6 +240,7 @@ export default function IosMirrorApp() {
           // 继续尝试下一个候选配置
         }
       }
+      if (!mountedRef.current || unsupportedRef.current) return null;
       if (!chosen) {
         unsupportedRef.current = true;
         setHevcUnsupported(true);
@@ -207,18 +252,151 @@ export default function IosMirrorApp() {
           try {
             const canvas = canvasRef.current;
             if (!canvas) return;
-            const fw = videoFrame.displayWidth || videoFrame.codedWidth;
-            const fh = videoFrame.displayHeight || videoFrame.codedHeight;
-            if (fw > 0 && fh > 0 && (canvas.width !== fw || canvas.height !== fh)) {
-              canvas.width = fw;
-              canvas.height = fh;
+            const baseRect = resolveVideoFrameSourceRect({
+              codedWidth: videoFrame.codedWidth,
+              codedHeight: videoFrame.codedHeight,
+              displayWidth: videoFrame.displayWidth,
+              displayHeight: videoFrame.displayHeight,
+              visibleRect: videoFrame.visibleRect,
+              sps: spsMetaRef.current,
+            });
+            if (baseRect.width <= 0 || baseRect.height <= 0) return;
+
+            const baseKey = `${baseRect.width}x${baseRect.height}`;
+            if (paddingBaseKeyRef.current !== baseKey) {
+              paddingBaseKeyRef.current = baseKey;
+              paddingStateRef.current = { padRight: null, padBottom: null };
+              lastProbeAtRef.current = 0;
+              lastReportedAspectRef.current = "";
+            }
+
+            const curPad = paddingStateRef.current;
+            const needsProbe = curPad.padRight !== 0 || curPad.padBottom !== 0;
+            const now = performance.now();
+            if (needsProbe && (lastProbeAtRef.current === 0 || now - lastProbeAtRef.current >= 500)) {
+              lastProbeAtRef.current = now;
+              const maxPadX = Math.min(96, Math.floor(baseRect.width * 0.06));
+              const maxPadY = Math.min(96, Math.floor(baseRect.height * 0.06));
+              const SAMPLE_LINES = 96;
+              if (maxPadX >= 2 && maxPadY >= 2) {
+                try {
+                  if (!probeCanvasesRef.current) {
+                    probeCanvasesRef.current = {
+                      right: document.createElement("canvas"),
+                      bottom: document.createElement("canvas"),
+                      left: document.createElement("canvas"),
+                      top: document.createElement("canvas"),
+                    };
+                  }
+                  const probes = probeCanvasesRef.current;
+                  const sampleStrip = (
+                    el: HTMLCanvasElement,
+                    dstW: number,
+                    dstH: number,
+                    sx: number,
+                    sy: number,
+                    sw: number,
+                    sh: number
+                  ): Uint8ClampedArray | null => {
+                    if (el.width !== dstW || el.height !== dstH) {
+                      el.width = dstW;
+                      el.height = dstH;
+                    }
+                    const pctx = el.getContext("2d", { willReadFrequently: true });
+                    if (!pctx) return null;
+                    pctx.imageSmoothingEnabled = false;
+                    pctx.clearRect(0, 0, dstW, dstH);
+                    pctx.drawImage(videoFrame, sx, sy, sw, sh, 0, 0, dstW, dstH);
+                    return pctx.getImageData(0, 0, dstW, dstH).data;
+                  };
+
+                  const rightData = sampleStrip(
+                    probes.right,
+                    maxPadX,
+                    SAMPLE_LINES,
+                    baseRect.x + baseRect.width - maxPadX,
+                    baseRect.y,
+                    maxPadX,
+                    baseRect.height
+                  );
+                  const bottomData = sampleStrip(
+                    probes.bottom,
+                    SAMPLE_LINES,
+                    maxPadY,
+                    baseRect.x,
+                    baseRect.y + baseRect.height - maxPadY,
+                    baseRect.width,
+                    maxPadY
+                  );
+                  const leftData = sampleStrip(
+                    probes.left,
+                    2,
+                    SAMPLE_LINES,
+                    baseRect.x,
+                    baseRect.y,
+                    2,
+                    baseRect.height
+                  );
+                  const topData = sampleStrip(
+                    probes.top,
+                    SAMPLE_LINES,
+                    2,
+                    baseRect.x,
+                    baseRect.y,
+                    baseRect.width,
+                    2
+                  );
+
+                  if (rightData && bottomData) {
+                    const measured = detectRightBottomBlackPadding({
+                      rightStripRgba: rightData,
+                      rightStripWidth: maxPadX,
+                      rightStripHeight: SAMPLE_LINES,
+                      bottomStripRgba: bottomData,
+                      bottomStripWidth: SAMPLE_LINES,
+                      bottomStripHeight: maxPadY,
+                    });
+                    paddingStateRef.current = mergeDetectedPadding(curPad, measured, {
+                      leftHasContent: leftData ? hasNonBlackPixel(leftData) : false,
+                      topHasContent: topData ? hasNonBlackPixel(topData) : false,
+                    });
+                  }
+                } catch {
+                  // 个别 WebView 环境读回像素失败时保持当前裁切状态，不中断渲染
+                }
+              }
+            }
+
+            const padR = paddingStateRef.current.padRight ?? 0;
+            const padB = paddingStateRef.current.padBottom ?? 0;
+            const outW = Math.max(2, baseRect.width - padR);
+            const outH = Math.max(2, baseRect.height - padB);
+            if (canvas.width !== outW || canvas.height !== outH) {
+              canvas.width = outW;
+              canvas.height = outH;
             }
             const ctx = canvas.getContext("2d");
             if (ctx) {
-              ctx.drawImage(videoFrame, 0, 0, canvas.width, canvas.height);
+              ctx.drawImage(videoFrame, baseRect.x, baseRect.y, outW, outH, 0, 0, outW, outH);
+            }
+            const sps = spsMetaRef.current;
+            if (
+              outW !== baseRect.width ||
+              outH !== baseRect.height ||
+              (sps && (outW !== sps.width || outH !== sps.height))
+            ) {
+              const aspectKey = `${outW}x${outH}`;
+              if (lastReportedAspectRef.current !== aspectKey) {
+                lastReportedAspectRef.current = aspectKey;
+                void iosMirrorWindowReady(serial, false, false, outW, outH).catch(() => {});
+              }
             }
             setHasFrame(true);
             consecutiveDecodeErrorsRef.current = 0;
+            if (reconnectGraceTimerRef.current !== null) {
+              window.clearTimeout(reconnectGraceTimerRef.current);
+              reconnectGraceTimerRef.current = null;
+            }
             // 若解码器此前报错但后续关键帧已成功恢复出图，清除残留错误横幅
             if (streamStateRef.current !== "streaming") {
               setStreamState("streaming");
@@ -247,7 +425,7 @@ export default function IosMirrorApp() {
       waitingKeyframeRef.current = true;
       return dec;
     },
-    [disposeDecoder, requestKeyframeThrottled]
+    [serial, disposeDecoder, requestKeyframeThrottled]
   );
 
   useEffect(() => {
@@ -279,12 +457,24 @@ export default function IosMirrorApp() {
             ) {
               continue;
             }
+            spsMetaRef.current = {
+              width: ev.width,
+              height: ev.height,
+              codedWidth: ev.codedWidth,
+              codedHeight: ev.codedHeight,
+              cropLeft: ev.cropLeft,
+              cropTop: ev.cropTop,
+            };
             // 解码器尚未就绪时遇到增量帧，先请求关键帧再配置，避免无意义的瞬态报错
             if (!decoderRef.current && !ev.isKeyframe) {
               requestKeyframeThrottled();
               continue;
             }
             const dec = await ensureDecoderConfigured(ev);
+            if (cancelled || !mountedRef.current) {
+              disposeDecoder();
+              break;
+            }
             if (!dec || dec.state !== "configured") {
               if (!unsupportedRef.current) {
                 requestKeyframeThrottled();
@@ -341,6 +531,10 @@ export default function IosMirrorApp() {
         } else if (ev.state === "streaming") {
           rawErrorRef.current = "";
           autoRetryAttemptRef.current = 0;
+          if (reconnectGraceTimerRef.current !== null) {
+            window.clearTimeout(reconnectGraceTimerRef.current);
+            reconnectGraceTimerRef.current = null;
+          }
           setErrorMsg("");
         }
       });
@@ -409,6 +603,10 @@ export default function IosMirrorApp() {
         window.clearTimeout(autoRetryTimerRef.current);
         autoRetryTimerRef.current = null;
       }
+      if (reconnectGraceTimerRef.current !== null) {
+        window.clearTimeout(reconnectGraceTimerRef.current);
+        reconnectGraceTimerRef.current = null;
+      }
       reconnectingRef.current = true;
       consecutiveDecodeErrorsRef.current = 0;
       setReconnecting(true);
@@ -426,6 +624,16 @@ export default function IosMirrorApp() {
         if (!mountedRef.current) return;
         autoRetryAttemptRef.current = 0;
         rawErrorRef.current = "";
+        // 进入 connecting 等待首帧并挂 6s 宽限期，防止 1.5s 自动重连定时器立即误杀恢复中的流
+        if (streamStateRef.current !== "streaming") {
+          setStreamState("connecting");
+          reconnectGraceTimerRef.current = window.setTimeout(() => {
+            reconnectGraceTimerRef.current = null;
+            if (mountedRef.current && streamStateRef.current === "connecting") {
+              setStreamState("disconnected");
+            }
+          }, 6000);
+        }
       } catch (e) {
         if (!mountedRef.current) return;
         const raw = String(e);

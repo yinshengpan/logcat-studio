@@ -103,12 +103,12 @@ pub(crate) enum StdioStopReason {
 type StdioCancelEntry = (
     u64,
     tokio::sync::watch::Sender<StdioStopReason>,
-    std::sync::Arc<tokio::sync::Notify>,
+    tokio::sync::watch::Sender<bool>,
 );
 
 pub(crate) type StdioCancelHandle = (
     tokio::sync::watch::Sender<StdioStopReason>,
-    std::sync::Arc<tokio::sync::Notify>,
+    tokio::sync::watch::Sender<bool>,
 );
 
 /// iOS 设备发现与应用索引进程内缓存。
@@ -433,7 +433,7 @@ impl IosDeviceCache {
         &self,
         udid: &str,
         tx: tokio::sync::watch::Sender<StdioStopReason>,
-        done_notify: std::sync::Arc<tokio::sync::Notify>,
+        done_tx: tokio::sync::watch::Sender<bool>,
     ) -> (u64, Option<StdioCancelHandle>) {
         let token = self
             .next_stdio_token
@@ -442,7 +442,7 @@ impl IosDeviceCache {
             .stdio_cancels
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(udid.to_string(), (token, tx, done_notify));
+            .insert(udid.to_string(), (token, tx, done_tx));
         if let Some((_, old_tx, old_done)) = prev {
             let _ = old_tx.send(StdioStopReason::Silent);
             (token, Some((old_tx, old_done)))
@@ -456,9 +456,9 @@ impl IosDeviceCache {
         let mut guard = self.stdio_cancels.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((cur_token, _, _)) = guard.get(udid)
             && *cur_token == token
-            && let Some((_, _, done)) = guard.remove(udid)
+            && let Some((_, _, done_tx)) = guard.remove(udid)
         {
-            done.notify_waiters();
+            let _ = done_tx.send(true);
         }
     }
 
@@ -479,7 +479,7 @@ impl IosDeviceCache {
             .remove(udid);
         if let Some((_, old_tx, old_done)) = prev {
             let _ = old_tx.send(reason);
-            old_done.notify_waiters();
+            let _ = old_done.send(true);
         }
     }
 
@@ -500,12 +500,19 @@ impl IosDeviceCache {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(udid)
-            .map(|(_, tx, done)| (tx.clone(), std::sync::Arc::clone(done)));
-        if let Some((tx, done)) = entry {
-            let notified = done.notified();
+            .map(|(token, tx, done_tx)| (*token, tx.clone(), done_tx.subscribe()));
+        if let Some((token, tx, mut done_rx)) = entry {
             let _ = tx.send(reason);
-            let _ = tokio::time::timeout(wait_timeout, notified).await;
-            self.remove_and_stop_stdio(udid, reason);
+            // 锁存 watch 状态避免 Notify::notified() 首次 poll 前丢失唤醒
+            let _ = tokio::time::timeout(wait_timeout, done_rx.wait_for(|&done| done)).await;
+            let mut guard = self.stdio_cancels.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((cur_token, _, _)) = guard.get(udid)
+                && *cur_token == token
+                && let Some((_, old_tx, old_done)) = guard.remove(udid)
+            {
+                let _ = old_tx.send(reason);
+                let _ = old_done.send(true);
+            }
         }
     }
 
@@ -625,9 +632,9 @@ impl IosDeviceCache {
                 .filter_map(|k| guard.remove(&k))
                 .collect()
         };
-        for (_, tx, done) in stale_entries {
+        for (_, tx, done_tx) in stale_entries {
             let _ = tx.send(StdioStopReason::Silent);
-            done.notify_waiters();
+            let _ = done_tx.send(true);
         }
     }
 

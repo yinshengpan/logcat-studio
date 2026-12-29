@@ -800,8 +800,8 @@ pub async fn ios_process_debug_action(
                     && !*target.4.borrow()
                 {
                     let (cancel_tx, cancel_rx) = watch::channel(StdioStopReason::Active);
-                    let done_notify = std::sync::Arc::new(tokio::sync::Notify::new());
-                    let (token, _) = cache.register_stdio_cancel(udid, cancel_tx, done_notify);
+                    let (done_tx, _) = watch::channel(false);
+                    let (token, _) = cache.register_stdio_cancel(udid, cancel_tx, done_tx);
                     spawn_ios_stdio_pump(
                         Arc::clone(&cache),
                         udid.to_string(),

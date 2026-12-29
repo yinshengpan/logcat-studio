@@ -363,6 +363,10 @@ export interface IosMirrorFrameEvent {
   descriptionB64?: string;
   width: number;
   height: number;
+  codedWidth?: number;
+  codedHeight?: number;
+  cropLeft?: number;
+  cropTop?: number;
   isKeyframe: boolean;
   timestampUs: number;
   dataB64: string;
@@ -375,13 +379,21 @@ export interface IosMirrorStatusEvent {
   message?: string;
 }
 
-/** 通知后端指定设备的 WebCodecs 投屏预览窗口已挂载就绪，触发关键帧回放、单独请求关键帧或静默重连 */
+/** 通知后端指定设备的 WebCodecs 投屏预览窗口已挂载就绪，触发关键帧回放、单独请求关键帧、静默重连或裁剪后窗口等比缩放 */
 export function iosMirrorWindowReady(
   serial: string,
   requestKeyframeOnly?: boolean,
-  reconnect?: boolean
+  reconnect?: boolean,
+  aspectWidth?: number,
+  aspectHeight?: number
 ): Promise<void> {
-  return invoke<void>("ios_mirror_window_ready", { serial, requestKeyframeOnly, reconnect });
+  return invoke<void>("ios_mirror_window_ready", {
+    serial,
+    requestKeyframeOnly,
+    reconnect,
+    aspectWidth,
+    aspectHeight,
+  });
 }
 
 /** 监听原生只读投屏预览窗口会话列表变更事件 */

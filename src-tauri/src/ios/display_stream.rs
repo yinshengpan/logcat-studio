@@ -55,6 +55,10 @@ pub struct IosMirrorFrameEvent {
     pub description_b64: Option<String>,
     pub width: u32,
     pub height: u32,
+    pub coded_width: u32,
+    pub coded_height: u32,
+    pub crop_left: u32,
+    pub crop_top: u32,
     pub is_keyframe: bool,
     pub timestamp_us: u64,
     /// HVCC 4 字节大端长度前缀编码的单帧数据 Base64。
@@ -105,7 +109,8 @@ struct DeviceDisplayHub {
     state: Mutex<HubSharedState>,
     stop_tx: watch::Sender<bool>,
     keyframe_notify: Arc<Notify>,
-    done_notify: Arc<Notify>,
+    /// 锁存退出信号，避免 `Notify::notified()` 未首次 poll 时丢失唤醒。
+    done_tx: watch::Sender<bool>,
     /// 记录建链就绪结果（供并发启动的第二个消费方复用）。
     ready_rx: watch::Receiver<Option<Result<(), String>>>,
 }
@@ -247,7 +252,7 @@ fn resize_mirror_window_for_aspect(app: &AppHandle, label: &str, vid_w: u32, vid
     let Some(win) = app.get_webview_window(label) else {
         return false;
     };
-    let (work_w, work_h) = win
+    let (work_x, work_y, work_w, work_h, safe_scale) = win
         .current_monitor()
         .ok()
         .flatten()
@@ -261,14 +266,38 @@ fn resize_mirror_window_for_aspect(app: &AppHandle, label: &str, vid_w: u32, vid
             };
             let area = m.work_area();
             (
+                f64::from(area.position.x) / safe_scale,
+                f64::from(area.position.y) / safe_scale,
                 f64::from(area.size.width) / safe_scale,
                 f64::from(area.size.height) / safe_scale,
+                safe_scale,
             )
         })
-        .unwrap_or((1440.0, 900.0));
+        .unwrap_or((0.0, 0.0, 1440.0, 900.0, 1.0));
 
-    let max_w = (work_w * 0.82).max(MIRROR_WIN_MIN_SIZE.0);
-    let max_h = (work_h * 0.82 - MIRROR_TOPBAR_HEIGHT).max(MIRROR_WIN_MIN_SIZE.1);
+    let (raw_chrome_w, raw_chrome_h) = match (win.outer_size(), win.inner_size()) {
+        (Ok(outer), Ok(inner)) => (
+            (f64::from(outer.width.saturating_sub(inner.width)) / safe_scale).min(80.0),
+            (f64::from(outer.height.saturating_sub(inner.height)) / safe_scale).min(80.0),
+        ),
+        _ => (0.0, 0.0),
+    };
+    let (chrome_w, chrome_h) = if raw_chrome_h > 0.0 {
+        (raw_chrome_w, raw_chrome_h)
+    } else if cfg!(target_os = "macos") {
+        // 标准带标题栏的 macOS 窗口在首次显示前可能尚未报告外框差值，回退至系统标题栏高度估算
+        (0.0, 32.0)
+    } else {
+        (16.0, 40.0)
+    };
+
+    let max_w = (work_w * 0.82)
+        .min((work_w - chrome_w - 16.0).max(MIRROR_WIN_MIN_SIZE.0))
+        .max(MIRROR_WIN_MIN_SIZE.0);
+    let min_stage_h = (MIRROR_WIN_MIN_SIZE.1 - MIRROR_TOPBAR_HEIGHT).max(1.0);
+    let max_h = (work_h * 0.82 - chrome_h - MIRROR_TOPBAR_HEIGHT)
+        .min((work_h - chrome_h - MIRROR_TOPBAR_HEIGHT - 16.0).max(min_stage_h))
+        .max(min_stage_h);
     let ratio = vid_h as f64 / vid_w as f64;
     let base_w = if vid_w > vid_h {
         MIRROR_LANDSCAPE_WIDTH
@@ -285,16 +314,51 @@ fn resize_mirror_window_for_aspect(app: &AppHandle, label: &str, vid_w: u32, vid
         target_w = MIRROR_WIN_MIN_SIZE.0;
         target_h = (target_w * ratio).min(max_h);
     }
-    let min_stage_h = (MIRROR_WIN_MIN_SIZE.1 - MIRROR_TOPBAR_HEIGHT).max(1.0);
     if target_h < min_stage_h {
         target_h = min_stage_h;
         target_w = (target_h / ratio).min(max_w);
     }
     let final_w = target_w.round();
     let final_h = (target_h + MIRROR_TOPBAR_HEIGHT).round();
+    let final_outer_w = final_w + chrome_w;
+    let final_outer_h = final_h + chrome_h;
+
+    let desired_pos = match (win.outer_position(), win.outer_size()) {
+        (Ok(pos), Ok(cur_outer)) => {
+            let cur_x = f64::from(pos.x) / safe_scale;
+            let cur_y = f64::from(pos.y) / safe_scale;
+            let cur_w = f64::from(cur_outer.width) / safe_scale;
+            let cur_h = f64::from(cur_outer.height) / safe_scale;
+            let center_x = cur_x + cur_w * 0.5;
+            let center_y = cur_y + cur_h * 0.5;
+            let max_pos_x = work_x + (work_w - final_outer_w).max(0.0);
+            let max_pos_y = work_y + (work_h - final_outer_h).max(0.0);
+            Some((
+                (center_x - final_outer_w * 0.5)
+                    .clamp(work_x, max_pos_x)
+                    .round(),
+                (center_y - final_outer_h * 0.5)
+                    .clamp(work_y, max_pos_y)
+                    .round(),
+            ))
+        }
+        _ => None,
+    };
+
+    // 先将窗口外框预定位到可容纳新尺寸的工作区范围内，防止 macOS constrainFrameRect:toScreen: 单独压缩高度导致两侧白边
+    if let Some((px, py)) = desired_pos {
+        let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(
+            px, py,
+        )));
+    }
     let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
         final_w, final_h,
     )));
+    if let Some((px, py)) = desired_pos {
+        let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(
+            px, py,
+        )));
+    }
     true
 }
 
@@ -429,7 +493,7 @@ async fn ensure_display_hub(
         }),
         stop_tx,
         keyframe_notify: Arc::new(Notify::new()),
-        done_notify: Arc::new(Notify::new()),
+        done_tx: watch::channel(false).0,
         ready_rx,
     });
 
@@ -490,9 +554,9 @@ async fn stop_hub_if_idle(udid: &str) {
         if should_stop { hubs.remove(udid) } else { None }
     };
     if let Some(hub) = hub_opt {
-        let notified = hub.done_notify.notified();
+        let mut done_rx = hub.done_tx.subscribe();
         let _ = hub.stop_tx.send(true);
-        let _ = tokio::time::timeout(Duration::from_secs(3), notified).await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), done_rx.wait_for(|&d| d)).await;
     }
 }
 
@@ -999,6 +1063,10 @@ async fn run_display_hub_task(
                                         description_b64: desc_b64,
                                         width: params.sps_info.width,
                                         height: params.sps_info.height,
+                                        coded_width: params.sps_info.coded_width,
+                                        coded_height: params.sps_info.coded_height,
+                                        crop_left: params.sps_info.crop_left,
+                                        crop_top: params.sps_info.crop_top,
                                         is_keyframe: au.is_sync,
                                         timestamp_us: start_instant.elapsed().as_micros() as u64,
                                         data_b64: BASE64.encode(&au.hvcc_data),
@@ -1100,7 +1168,7 @@ async fn run_display_hub_task(
             emit_mirror_status(&app, &udid, &hub.serial, "disconnected", None);
         }
     }
-    hub.done_notify.notify_waiters();
+    let _ = hub.done_tx.send(true);
 }
 
 fn build_report_blocks(
@@ -1146,7 +1214,7 @@ async fn finish_hub_with_error(
     if was_active_hub {
         emit_mirror_status(app, udid, &hub.serial, "error", Some(err));
     }
-    hub.done_notify.notify_waiters();
+    let _ = hub.done_tx.send(true);
 }
 
 /// 开始经 CoreDevice `displayservice` 录制指定 iOS 真机屏幕到临时 `.mp4` 文件。
@@ -1729,14 +1797,27 @@ pub(crate) async fn open_display_screen_mirror(
 
 /// 预览窗口完成事件监听挂载后通知后端：立即回放最近关键帧并触发一次 RTCP PLI/FIR；
 /// - `request_keyframe_only` 为 `true` 时仅触发关键帧请求，不重复回放旧缓存帧；
-/// - `reconnect` 为 `true` 时在窗口仍存活的前提下静默重建断线的屏幕流枢纽（不抢夺焦点、不触发 macOS 采集）。
+/// - `reconnect` 为 `true` 时在窗口仍存活的前提下静默重建断线的屏幕流枢纽（不抢夺焦点、不触发 macOS 采集）；
+/// - `aspect_width` / `aspect_height` 同时有效时仅按裁剪后的真实画面比例重算窗口尺寸并立即返回。
 pub(crate) async fn notify_mirror_window_ready(
     app: &AppHandle,
     cache: &Arc<IosDeviceCache>,
     udid: &str,
     request_keyframe_only: bool,
     reconnect: bool,
+    aspect_width: Option<u32>,
+    aspect_height: Option<u32>,
 ) -> Result<(), String> {
+    if let (Some(w), Some(h)) = (aspect_width, aspect_height)
+        && w > 0
+        && h > 0
+    {
+        let label = mirror_window_label(udid);
+        if app.get_webview_window(&label).is_some() {
+            resize_mirror_window_for_aspect(app, &label, w, h);
+        }
+        return Ok(());
+    }
     let hub = if reconnect {
         let win_lock = get_mirror_window_lock(udid);
         let _win_guard = win_lock.lock().await;
@@ -1881,9 +1962,9 @@ pub(crate) async fn stop_all_display_sessions(app: &AppHandle) {
     let hubs: Vec<Arc<DeviceDisplayHub>> =
         DISPLAY_HUBS.lock().await.drain().map(|(_, h)| h).collect();
     for hub in hubs {
-        let notified = hub.done_notify.notified();
+        let mut done_rx = hub.done_tx.subscribe();
         let _ = hub.stop_tx.send(true);
-        let _ = tokio::time::timeout(Duration::from_millis(800), notified).await;
+        let _ = tokio::time::timeout(Duration::from_millis(800), done_rx.wait_for(|&d| d)).await;
     }
     ACTIVE_MIRROR_GENS
         .lock()
@@ -1912,9 +1993,9 @@ pub(crate) async fn cleanup_display_sessions_async() {
             drop(rec.frame_tx);
             let _ = tokio::time::timeout(Duration::from_millis(500), rec.writer_handle).await;
         }
-        let notified = hub.done_notify.notified();
+        let mut done_rx = hub.done_tx.subscribe();
         let _ = hub.stop_tx.send(true);
-        let _ = tokio::time::timeout(Duration::from_millis(700), notified).await;
+        let _ = tokio::time::timeout(Duration::from_millis(700), done_rx.wait_for(|&d| d)).await;
     }
     ACTIVE_MIRROR_GENS
         .lock()

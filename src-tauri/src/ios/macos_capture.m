@@ -6,6 +6,7 @@
 #import <CoreVideo/CoreVideo.h>
 #import <QuartzCore/QuartzCore.h>
 #import <dispatch/dispatch.h>
+#include <stdatomic.h>
 #import <stdint.h>
 #import <stdlib.h>
 #import <string.h>
@@ -226,7 +227,7 @@ static void lcs_compute_even_output_size(
     *out_h = rh;
 }
 
-static LcsMirrorCallback gMirrorCallback = NULL;
+static _Atomic(LcsMirrorCallback) gMirrorCallback = NULL;
 static NSMutableDictionary<NSString *, id> *gContexts = nil;
 static dispatch_queue_t gStateQueue = nil;
 
@@ -239,7 +240,7 @@ static void lcs_init_globals(void) {
 }
 
 static void lcs_notify_mirror(NSString *udid, BOOL is_open) {
-    LcsMirrorCallback cb = gMirrorCallback;
+    LcsMirrorCallback cb = atomic_load_explicit(&gMirrorCallback, memory_order_acquire);
     if (!cb || !udid) {
         return;
     }
@@ -425,6 +426,10 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
                         strongSelf.mirrorOpen = NO;
                     }
                     lcs_notify_mirror(udid, NO);
+                    // 若建窗前断连，首次 lcs_remove_context_if_idle 时 mirrorOpen 仍为 YES，此处补做回收
+                    dispatch_async(gStateQueue, ^{
+                        lcs_remove_context_if_idle(strongSelf);
+                    });
                 }
             });
             lcs_remove_context_if_idle(strongSelf);
@@ -483,6 +488,12 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
         if ([port.mediaType isEqualToString:AVMediaTypeVideo] || [port.mediaType isEqualToString:AVMediaTypeMuxed]) {
             CMFormatDescriptionRef desc = port.formatDescription;
             if (desc && CMFormatDescriptionGetMediaType(desc) == kCMMediaType_Video) {
+                CGSize pres = CMVideoFormatDescriptionGetPresentationDimensions(desc, true, true);
+                if (pres.width > 0 && pres.height > 0) {
+                    vidW = pres.width;
+                    vidH = pres.height;
+                    break;
+                }
                 CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(desc);
                 if (dims.width > 0 && dims.height > 0) {
                     vidW = (CGFloat)dims.width;
@@ -842,7 +853,7 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx) {
 
 void lcs_ios_capture_set_mirror_callback(LcsMirrorCallback cb) {
     lcs_init_globals();
-    gMirrorCallback = cb;
+    atomic_store_explicit(&gMirrorCallback, cb, memory_order_release);
 }
 
 int lcs_ios_mirror_open(const char *udid_c, const char *title_c, char *err_buf, size_t err_buf_len) {
@@ -864,11 +875,27 @@ int lcs_ios_mirror_open(const char *udid_c, const char *title_c, char *err_buf, 
         lcs_enable_screen_capture_devices();
 
         __block LcsIosCaptureContext *ctx = nil;
+        __block BOOL startedExisting = NO;
+        __block BOOL existingFailed = NO;
+        // 命中既有 ctx 时在同一串行队列块内完成启动与占位，防止双锁间被并发移除产生孤儿上下文
         dispatch_sync(gStateQueue, ^{
             ctx = gContexts[norm];
+            if (ctx) {
+                if ([ctx ensureSessionStarted:err_buf errBufLen:err_buf_len]) {
+                    startedExisting = YES;
+                    @synchronized(ctx.recordLock) {
+                        ctx.mirrorOpen = YES;
+                    }
+                } else {
+                    existingFailed = YES;
+                }
+            }
         });
+        if (existingFailed) {
+            return -4;
+        }
 
-        if (!ctx) {
+        if (!startedExisting) {
             AVCaptureDevice *dev = lcs_wait_for_ios_capture_device(norm);
             if (!dev) {
                 lcs_write_err(err_buf, err_buf_len, @"ERR_CODE:IOS_CAPTURE_DEVICE_NOT_FOUND");
@@ -889,19 +916,6 @@ int lcs_ios_mirror_open(const char *udid_c, const char *title_c, char *err_buf, 
                 }
                 if (started) {
                     // 在切回主线程建窗前预先占位，防止并发停录误判空闲并提前停掉 AVCaptureSession 导致黑屏
-                    @synchronized(ctx.recordLock) {
-                        ctx.mirrorOpen = YES;
-                    }
-                }
-            });
-            if (!started) {
-                return -4;
-            }
-        } else {
-            __block BOOL started = NO;
-            dispatch_sync(gStateQueue, ^{
-                started = [ctx ensureSessionStarted:err_buf errBufLen:err_buf_len];
-                if (started) {
                     @synchronized(ctx.recordLock) {
                         ctx.mirrorOpen = YES;
                     }
@@ -973,75 +987,28 @@ int lcs_ios_record_start(
         BOOL allowAudio = (capture_audio != 0) && lcs_ensure_audio_permission_best_effort();
         lcs_enable_screen_capture_devices();
 
-        __block LcsIosCaptureContext *ctx = nil;
-        dispatch_sync(gStateQueue, ^{
-            ctx = gContexts[norm];
-        });
-        if (!ctx) {
-            AVCaptureDevice *dev = lcs_wait_for_ios_capture_device(norm);
-            if (!dev) {
-                lcs_write_err(err_buf, err_buf_len, @"ERR_CODE:IOS_CAPTURE_DEVICE_NOT_FOUND");
-                return -3;
+        int (^reserveAndAttachLocked)(LcsIosCaptureContext *, BOOL) = ^int(LcsIosCaptureContext *target, BOOL insertIfMissing) {
+            if (![target ensureSessionStarted:err_buf errBufLen:err_buf_len]) {
+                return -4;
             }
-            ctx = [[LcsIosCaptureContext alloc] initWithDevice:dev udid:udid normUdid:norm];
-            __block int reserveRc = 0;
-            dispatch_sync(gStateQueue, ^{
-                LcsIosCaptureContext *existing = gContexts[norm];
-                if (existing) {
-                    ctx = existing;
-                }
-                if (![ctx ensureSessionStarted:err_buf errBufLen:err_buf_len]) {
-                    reserveRc = -4;
-                    return;
-                }
-                if (!existing) {
-                    gContexts[norm] = ctx;
-                }
-                @synchronized(ctx.recordLock) {
-                    if (ctx.recording) {
-                        lcs_write_err(err_buf, err_buf_len, @"A recording is already active for this device");
-                        reserveRc = -5;
-                        return;
-                    }
-                    ctx.recording = YES;
-                }
-            });
-            if (reserveRc != 0) {
-                return reserveRc;
+            if (insertIfMissing) {
+                gContexts[norm] = target;
             }
-        } else {
-            __block int reserveRc = 0;
-            dispatch_sync(gStateQueue, ^{
-                if (![ctx ensureSessionStarted:err_buf errBufLen:err_buf_len]) {
-                    reserveRc = -4;
-                    return;
+            @synchronized(target.recordLock) {
+                if (target.recording) {
+                    lcs_write_err(err_buf, err_buf_len, @"A recording is already active for this device");
+                    return -5;
                 }
-                @synchronized(ctx.recordLock) {
-                    if (ctx.recording) {
-                        lcs_write_err(err_buf, err_buf_len, @"A recording is already active for this device");
-                        reserveRc = -5;
-                        return;
-                    }
-                    ctx.recording = YES;
-                }
-            });
-            if (reserveRc != 0) {
-                return reserveRc;
-            }
-        }
-
-        __block int startRc = 0;
-        dispatch_sync(gStateQueue, ^{
-            @synchronized(ctx.recordLock) {
-                ctx.recMaxWidth = max_width;
-                ctx.recMaxHeight = max_height;
-                ctx.recBitRate = bit_rate;
-                ctx.recOutputPath = outPath;
-                ctx.recError = nil;
-                ctx.writerStarted = NO;
-                ctx.hasVideoFrame = NO;
-                ctx.hasAudioTrack = NO;
-                ctx.sessionStartPts = kCMTimeInvalid;
+                target.recording = YES;
+                target.recMaxWidth = max_width;
+                target.recMaxHeight = max_height;
+                target.recBitRate = bit_rate;
+                target.recOutputPath = outPath;
+                target.recError = nil;
+                target.writerStarted = NO;
+                target.hasVideoFrame = NO;
+                target.hasAudioTrack = NO;
+                target.sessionStartPts = kCMTimeInvalid;
             }
 
             AVCaptureVideoDataOutput *vOut = [[AVCaptureVideoDataOutput alloc] init];
@@ -1049,53 +1016,84 @@ int lcs_ios_record_start(
             vOut.videoSettings = @{
                 (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
             };
-            [vOut setSampleBufferDelegate:ctx queue:ctx.sampleQueue];
+            [vOut setSampleBufferDelegate:target queue:target.sampleQueue];
 
             AVCaptureAudioDataOutput *aOut = nil;
             if (allowAudio) {
                 AVCaptureAudioDataOutput *cand = [[AVCaptureAudioDataOutput alloc] init];
-                [cand setSampleBufferDelegate:ctx queue:ctx.sampleQueue];
+                [cand setSampleBufferDelegate:target queue:target.sampleQueue];
                 aOut = cand;
             }
 
-            [ctx.session beginConfiguration];
+            [target.session beginConfiguration];
             AVCaptureVideoDataOutput *existingVOut = nil;
-            @synchronized(ctx.recordLock) {
-                existingVOut = ctx.videoOutput;
+            @synchronized(target.recordLock) {
+                existingVOut = target.videoOutput;
             }
             if (existingVOut) {
                 // 截屏请求正在临时使用 videoOutput，复用并关闭丢帧策略防止录屏掉帧
                 existingVOut.alwaysDiscardsLateVideoFrames = NO;
-            } else if ([ctx.session canAddOutput:vOut]) {
-                [ctx.session addOutput:vOut];
-                @synchronized(ctx.recordLock) {
-                    ctx.videoOutput = vOut;
+            } else if ([target.session canAddOutput:vOut]) {
+                [target.session addOutput:vOut];
+                @synchronized(target.recordLock) {
+                    target.videoOutput = vOut;
                 }
             } else {
-                [ctx.session commitConfiguration];
-                @synchronized(ctx.recordLock) {
-                    ctx.recording = NO;
-                    ctx.recOutputPath = nil;
+                [target.session commitConfiguration];
+                @synchronized(target.recordLock) {
+                    target.recording = NO;
+                    target.recOutputPath = nil;
                 }
                 lcs_write_err(err_buf, err_buf_len, @"Unable to attach video output for iOS recording");
-                startRc = -6;
-                return;
+                lcs_remove_context_if_idle(target);
+                return -6;
             }
-            if (aOut && [ctx.session canAddOutput:aOut]) {
-                [ctx.session addOutput:aOut];
-                @synchronized(ctx.recordLock) {
-                    ctx.audioOutput = aOut;
-                    ctx.hasAudioTrack = YES;
+            if (aOut && [target.session canAddOutput:aOut]) {
+                [target.session addOutput:aOut];
+                @synchronized(target.recordLock) {
+                    target.audioOutput = aOut;
+                    target.hasAudioTrack = YES;
                 }
             }
-            [ctx.session commitConfiguration];
-        });
+            [target.session commitConfiguration];
+            return 0;
+        };
 
-        if (startRc != 0) {
+        __block LcsIosCaptureContext *ctx = nil;
+        __block BOOL handledExisting = NO;
+        __block int existingRc = 0;
+        // 将检查、启动、占位与 output 挂载合并到同一串行队列块，杜绝 TOCTOU 孤儿会话与 abort 泄漏 output
+        dispatch_sync(gStateQueue, ^{
+            ctx = gContexts[norm];
+            if (ctx) {
+                handledExisting = YES;
+                existingRc = reserveAndAttachLocked(ctx, NO);
+            }
+        });
+        if (handledExisting) {
+            if (existingRc != 0) {
+                return existingRc;
+            }
+        } else {
+            AVCaptureDevice *dev = lcs_wait_for_ios_capture_device(norm);
+            if (!dev) {
+                lcs_write_err(err_buf, err_buf_len, @"ERR_CODE:IOS_CAPTURE_DEVICE_NOT_FOUND");
+                return -3;
+            }
+            ctx = [[LcsIosCaptureContext alloc] initWithDevice:dev udid:udid normUdid:norm];
+            __block int startRc = 0;
             dispatch_sync(gStateQueue, ^{
-                lcs_remove_context_if_idle(ctx);
+                LcsIosCaptureContext *existing = gContexts[norm];
+                if (existing) {
+                    ctx = existing;
+                    startRc = reserveAndAttachLocked(ctx, NO);
+                } else {
+                    startRc = reserveAndAttachLocked(ctx, YES);
+                }
             });
-            return startRc;
+            if (startRc != 0) {
+                return startRc;
+            }
         }
 
         // 等待最多 2.0s 确认采集会话成功出帧或无初始写入错误
@@ -1253,7 +1251,7 @@ void lcs_ios_capture_cleanup_all(int clear_callback) {
     @autoreleasepool {
         lcs_init_globals();
         if (clear_callback) {
-            gMirrorCallback = NULL;
+            atomic_store_explicit(&gMirrorCallback, NULL, memory_order_release);
         }
         __block NSArray<LcsIosCaptureContext *> *all = nil;
         dispatch_sync(gStateQueue, ^{
@@ -1284,7 +1282,6 @@ void lcs_ios_capture_cleanup_all(int clear_callback) {
                 if (ctx.mirrorWindow) {
                     [ctx.mirrorWindow close];
                 }
-                [ctx stopSessionIfIdle];
             }
         };
         if ([NSThread isMainThread]) {
@@ -1292,6 +1289,12 @@ void lcs_ios_capture_cleanup_all(int clear_callback) {
         } else {
             dispatch_sync(dispatch_get_main_queue(), closeWindowsBlock);
         }
+        // 在主线程关窗后统一回到 gStateQueue 停止 AVCaptureSession，避免与并发截屏/关窗回调竞态
+        dispatch_sync(gStateQueue, ^{
+            for (LcsIosCaptureContext *ctx in all) {
+                [ctx stopSessionIfIdle];
+            }
+        });
     }
 }
 
@@ -1346,13 +1349,69 @@ int lcs_ios_capture_screenshot_png(
         NSString *norm = lcs_normalize_udid(udid);
         lcs_enable_screen_capture_devices();
 
-        __block LcsIosCaptureContext *ctx = nil;
         dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        int (^prepareShotLocked)(LcsIosCaptureContext *, BOOL) = ^int(LcsIosCaptureContext *target, BOOL insertIfMissing) {
+            if (![target ensureSessionStarted:err_buf errBufLen:err_buf_len]) {
+                return -4;
+            }
+            if (insertIfMissing) {
+                gContexts[norm] = target;
+            }
+            @synchronized(target.recordLock) {
+                if (target.screenshotInFlight) {
+                    lcs_write_err(err_buf, err_buf_len, @"Another iOS screenshot capture is already in progress");
+                    return -5;
+                }
+                target.screenshotInFlight = YES;
+                target.screenshotPending = YES;
+                target.screenshotSem = sem;
+                target.screenshotPngData = nil;
+                target.screenshotError = nil;
+            }
+            AVCaptureVideoDataOutput *existingVOut = nil;
+            @synchronized(target.recordLock) {
+                existingVOut = target.videoOutput;
+            }
+            if (!existingVOut) {
+                AVCaptureVideoDataOutput *vOut = [[AVCaptureVideoDataOutput alloc] init];
+                vOut.alwaysDiscardsLateVideoFrames = YES;
+                vOut.videoSettings = @{
+                    (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+                };
+                [vOut setSampleBufferDelegate:target queue:target.sampleQueue];
+                [target.session beginConfiguration];
+                if ([target.session canAddOutput:vOut]) {
+                    [target.session addOutput:vOut];
+                    @synchronized(target.recordLock) {
+                        target.videoOutput = vOut;
+                    }
+                } else {
+                    [target.session commitConfiguration];
+                    @synchronized(target.recordLock) {
+                        target.screenshotInFlight = NO;
+                        target.screenshotPending = NO;
+                        target.screenshotSem = nil;
+                    }
+                    lcs_write_err(err_buf, err_buf_len, @"Unable to attach video output for iOS screenshot");
+                    lcs_remove_context_if_idle(target);
+                    return -6;
+                }
+                [target.session commitConfiguration];
+            }
+            return 0;
+        };
+
+        __block LcsIosCaptureContext *ctx = nil;
+        __block BOOL handledExisting = NO;
+        __block int prepRc = 0;
         dispatch_sync(gStateQueue, ^{
             ctx = gContexts[norm];
+            if (ctx) {
+                handledExisting = YES;
+                prepRc = prepareShotLocked(ctx, NO);
+            }
         });
-        __block int prepRc = 0;
-        if (!ctx) {
+        if (!handledExisting) {
             AVCaptureDevice *dev = lcs_wait_for_ios_capture_device(norm);
             if (!dev) {
                 lcs_write_err(err_buf, err_buf_len, @"ERR_CODE:IOS_CAPTURE_DEVICE_NOT_FOUND");
@@ -1363,87 +1422,13 @@ int lcs_ios_capture_screenshot_png(
                 LcsIosCaptureContext *existing = gContexts[norm];
                 if (existing) {
                     ctx = existing;
-                }
-                if (![ctx ensureSessionStarted:err_buf errBufLen:err_buf_len]) {
-                    prepRc = -4;
-                    return;
-                }
-                if (!existing) {
-                    gContexts[norm] = ctx;
-                }
-                @synchronized(ctx.recordLock) {
-                    if (ctx.screenshotInFlight) {
-                        lcs_write_err(err_buf, err_buf_len, @"Another iOS screenshot capture is already in progress");
-                        prepRc = -5;
-                        return;
-                    }
-                    ctx.screenshotInFlight = YES;
-                    ctx.screenshotPending = YES;
-                    ctx.screenshotSem = sem;
-                    ctx.screenshotPngData = nil;
-                    ctx.screenshotError = nil;
-                }
-            });
-        } else {
-            dispatch_sync(gStateQueue, ^{
-                if (![ctx ensureSessionStarted:err_buf errBufLen:err_buf_len]) {
-                    prepRc = -4;
-                    return;
-                }
-                @synchronized(ctx.recordLock) {
-                    if (ctx.screenshotInFlight) {
-                        lcs_write_err(err_buf, err_buf_len, @"Another iOS screenshot capture is already in progress");
-                        prepRc = -5;
-                        return;
-                    }
-                    ctx.screenshotInFlight = YES;
-                    ctx.screenshotPending = YES;
-                    ctx.screenshotSem = sem;
-                    ctx.screenshotPngData = nil;
-                    ctx.screenshotError = nil;
-                }
-            });
-        }
-        if (prepRc != 0) {
-            return prepRc;
-        }
-
-        dispatch_sync(gStateQueue, ^{
-            AVCaptureVideoDataOutput *existingVOut = nil;
-            @synchronized(ctx.recordLock) {
-                existingVOut = ctx.videoOutput;
-            }
-            if (!existingVOut) {
-                AVCaptureVideoDataOutput *vOut = [[AVCaptureVideoDataOutput alloc] init];
-                vOut.alwaysDiscardsLateVideoFrames = YES;
-                vOut.videoSettings = @{
-                    (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
-                };
-                [vOut setSampleBufferDelegate:ctx queue:ctx.sampleQueue];
-                [ctx.session beginConfiguration];
-                if ([ctx.session canAddOutput:vOut]) {
-                    [ctx.session addOutput:vOut];
-                    @synchronized(ctx.recordLock) {
-                        ctx.videoOutput = vOut;
-                    }
+                    prepRc = prepareShotLocked(ctx, NO);
                 } else {
-                    [ctx.session commitConfiguration];
-                    @synchronized(ctx.recordLock) {
-                        ctx.screenshotInFlight = NO;
-                        ctx.screenshotPending = NO;
-                        ctx.screenshotSem = nil;
-                    }
-                    lcs_write_err(err_buf, err_buf_len, @"Unable to attach video output for iOS screenshot");
-                    prepRc = -6;
-                    return;
+                    prepRc = prepareShotLocked(ctx, YES);
                 }
-                [ctx.session commitConfiguration];
-            }
-        });
-        if (prepRc != 0) {
-            dispatch_sync(gStateQueue, ^{
-                lcs_remove_context_if_idle(ctx);
             });
+        }
+        if (prepRc != 0) {
             return prepRc;
         }
 
