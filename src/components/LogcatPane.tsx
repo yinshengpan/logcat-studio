@@ -34,17 +34,15 @@ import {
   resolveDeviceCapabilities,
 } from "../utils/devicePlatform";
 import { formatBackendError } from "../utils/errorMessages";
-import { ChevronDown, ChevronUp, Columns2, Crosshair, Filter, Rows2, SlidersHorizontal, Wifi, X } from "lucide-react";
+import { Columns2, Crosshair, Rows2, SlidersHorizontal, Wifi, X } from "lucide-react";
 import { isRecordableFilterQuery } from "../utils/filterHistory";
 import {
   adjustQueryForDeviceSwitch,
-  appendAndCondition,
   applyQuickLevelQuery,
   detectActiveQuickLevel,
   hasBufferFilter,
   isHideSystemBufferActive,
   isPackageAliasActive,
-  quoteQueryValue,
   setPackageFilterQuery,
   toggleHideSystemBufferQuery,
   togglePackageAliasQuery,
@@ -67,6 +65,7 @@ import {
 } from "../types";
 import { I18nMessages } from "../i18n";
 import { LogcatPaneToolbar } from "./LogcatPaneToolbar";
+import { LogcatPaneFindBar } from "./LogcatPaneFindBar";
 import { LogViewport, type LogViewportActions } from "./LogViewport";
 import { QueryBar } from "./QueryBar";
 import { parseTooltipContent } from "./GlobalTooltip";
@@ -1362,104 +1361,21 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
         <div className="log-area-col">
           {/* 内联页内查找栏（Cmd+F） */}
           {pane.findOpen && (
-            <div className="find-bar">
-              <input
-                ref={findInputRef}
-                className={`find-input mono ${findError ? "has-error" : ""}`}
-                title={findError || undefined}
-                placeholder={t.findPlaceholder}
-                aria-label={t.findPlaceholder}
-                value={pane.findQuery}
-                onChange={(e) => onUpdatePane({ findQuery: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    jumpFindHit(e.shiftKey ? -1 : 1);
-                  } else if (e.key === "Escape") {
-                    onUpdatePane({ findOpen: false });
-                  }
-                }}
-              />
-              <span style={{ fontSize: 11.5, color: "var(--text-secondary)", minWidth: 52 }}>
-                {findHits.length > 0 ? `${activeFindPos + 1}/${findHits.length}` : t.findZeroResults}
-              </span>
-              <button
-                type="button"
-                className="icon-btn"
-                title={t.prevMatch}
-                aria-label={t.prevMatch}
-                disabled={findHits.length === 0}
-                onClick={() => jumpFindHit(-1)}
-              >
-                <ChevronUp size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                title={t.nextMatch}
-                aria-label={t.nextMatch}
-                disabled={findHits.length === 0}
-                onClick={() => jumpFindHit(1)}
-              >
-                <ChevronDown size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className={`icon-btn ${pane.findCaseSensitive ? "active" : ""}`}
-                title={t.matchCaseTip}
-                aria-label={t.matchCaseTip}
-                aria-pressed={pane.findCaseSensitive}
-                style={{ fontSize: 11, fontWeight: 700 }}
-                onClick={() => onUpdatePane({ findCaseSensitive: !pane.findCaseSensitive })}
-              >
-                Aa
-              </button>
-              <button
-                type="button"
-                className={`icon-btn ${pane.findRegex ? "active" : ""}`}
-                title={t.findRegexTip}
-                aria-label={t.findRegexTip}
-                aria-pressed={pane.findRegex}
-                style={{ fontSize: 11, fontWeight: 700 }}
-                onClick={() => onUpdatePane({ findRegex: !pane.findRegex })}
-              >
-                .*
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                title={t.findConvertToFilterTip}
-                aria-label={t.findConvertToFilterTip}
-                disabled={!pane.findQuery.trim() || Boolean(findError)}
-                onClick={() => {
-                  const q = pane.findQuery.trim();
-                  if (!q || findError) return;
-                  const term = pane.findRegex
-                    ? `line~:${quoteQueryValue(q, true)}`
-                    : `line:${quoteQueryValue(q)}`;
-                  const next = appendAndCondition(pane.query, term);
-                  if (pane.findCaseSensitive && !pane.caseSensitive) {
-                    onUpdatePane({ caseSensitive: true, findOpen: false });
-                  } else {
-                    onUpdatePane({ findOpen: false });
-                  }
-                  applyAndRecordQuery(next);
-                }}
-              >
-                <Filter size={13} strokeWidth={1.5} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                style={{ marginLeft: "auto" }}
-                title={t.closeFindTip}
-                aria-label={t.closeFindTip}
-                onClick={() => onUpdatePane({ findOpen: false })}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            </div>
+            <LogcatPaneFindBar
+              t={t}
+              findInputRef={findInputRef}
+              findQuery={pane.findQuery}
+              findCaseSensitive={pane.findCaseSensitive}
+              findRegex={pane.findRegex}
+              paneQuery={pane.query}
+              paneCaseSensitive={pane.caseSensitive}
+              findHitsCount={findHits.length}
+              activeFindPos={activeFindPos}
+              findError={findError}
+              jumpFindHit={jumpFindHit}
+              onUpdatePane={onUpdatePane}
+              onApplyAndRecordQuery={applyAndRecordQuery}
+            />
           )}
 
           <LogcatPaneBanners

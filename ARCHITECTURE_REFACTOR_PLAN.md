@@ -472,8 +472,8 @@ export interface DevicePlatformDescriptor {
 | 批次 | 核心目标 | 风险 | 依赖 | 状态 | 提交哈希 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Batch 11** | 拆分后端三大核心长文件 `models.rs`、`dex_index.rs` 与 `xlog.rs` | 低 | Batch 10 | `[x] 已完成` | `58f12bb` |
-| **Batch 12** | 拆分 `lib.rs`（便携/独立窗口模块）与 `session/storage_inspector.rs` | 中 | Batch 11 | `[x] 已完成` | 随本批提交 |
-| **Batch 13** | 压缩前端剩余大组件 `LogViewport.tsx`、`App.tsx` 与 `LogcatPane.tsx` | 中 | Batch 11 | `[ ] 待执行` | — |
+| **Batch 12** | 拆分 `lib.rs`（便携/独立窗口模块）与 `session/storage_inspector.rs` | 中 | Batch 11 | `[x] 已完成` | `3c12e23` |
+| **Batch 13** | 压缩前端剩余大组件 `LogViewport.tsx`、`App.tsx` 与 `LogcatPane.tsx` | 中 | Batch 11 | `[x] 已完成` | 随本批提交 |
 
 ---
 

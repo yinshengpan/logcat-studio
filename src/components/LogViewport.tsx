@@ -32,7 +32,6 @@ import {
   PackageAliases,
   SelectionInfo,
   ShortcutActionId,
-  STANDARD_FORMATTING,
 } from "../types";
 import { I18nMessages } from "../i18n";
 import { copyText } from "../utils/clipboard";
@@ -46,6 +45,8 @@ import { setPidFilterQuery } from "../utils/querySyntax";
 import { useViewportSlices } from "../hooks/useViewportSlices";
 import { getModalStackSize } from "../hooks/useFocusTrap";
 import { LogRulerCanvas } from "./LogRulerCanvas";
+import { LogViewportHeader } from "./LogViewportHeader";
+import { LogViewportEmptyState } from "./LogViewportEmptyState";
 import { LogContextMenu, type ContextMenuState } from "./LogContextMenu";
 import { ConfirmModal } from "./modals/ConfirmModal";
 import {
@@ -1285,103 +1286,18 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
-      {formatting.showDeltaTime && deltaBaseEntry && onClearDeltaBase && (
-        <div className="delta-base-banner">
-          <span className="mono">
-            {t.deltaBaseActive(
-              formatTimestamp(
-                deltaBaseEntry.timestampSec,
-                deltaBaseEntry.timestampNanos,
-                formatting.timestampFormat
-              )
-            )}
-          </span>
-          <button
-            type="button"
-            className="ij-btn"
-            style={{ height: 20, fontSize: 10.5, padding: "0 8px" }}
-            onClick={onClearDeltaBase}
-          >
-            {t.clearDeltaBaseBtn}
-          </button>
-        </div>
-      )}
-      {/* 可拖拽调节列宽的吸顶列表头（使用显式 ch 宽度与正文列严格对齐，兼容中文全角表头与任意字号缩放） */}
-      {(formatting.showTag || formatting.showPackage || formatting.showDeltaTime) && (
-        <div
-          className="log-col-header mono"
-          style={{ fontSize }}
-        >
-          <div ref={colHeaderInnerRef} className="log-col-header-inner">
-          {formatting.showTimestamp && (
-            <span
-              className="log-col-header-cell"
-              style={{ width: `${tsWidthChars}ch` }}
-            >
-              <span className="log-col-header-text">{t.colTime}</span>
-            </span>
-          )}
-          {formatting.showDeltaTime && (
-            <span
-              className="log-col-header-cell"
-              style={{ width: "10ch", justifyContent: "flex-end" }}
-            >
-              <span className="log-col-header-text">{t.colDeltaTime}</span>
-            </span>
-          )}
-          {formatting.showPid && (
-            <span
-              className="log-col-header-cell"
-              style={{ width: `${pidWidthChars}ch` }}
-            >
-              <span className="log-col-header-text">
-                {formatting.showTid ? t.colPid : "PID"}
-              </span>
-            </span>
-          )}
-          {formatting.showTag && (
-            <span
-              className="log-col-header-cell"
-              style={{ width: `${formatting.tagWidth}ch` }}
-            >
-              <span className="log-col-header-text">{t.colTag}</span>
-              <span
-                className="col-resizer"
-                title={t.doubleClickResetColWidth}
-                onMouseDown={(e) => startResizeCol("tag", formatting.tagWidth, e)}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  onUpdateFormatting({ tagWidth: STANDARD_FORMATTING.tagWidth });
-                }}
-              />
-            </span>
-          )}
-          {formatting.showPackage && (
-            <span
-              className="log-col-header-cell"
-              style={{ width: `${formatting.packageWidth}ch` }}
-            >
-              <span className="log-col-header-text">{t.colPackage}</span>
-              <span
-                className="col-resizer"
-                title={t.doubleClickResetColWidth}
-                onMouseDown={(e) => startResizeCol("package", formatting.packageWidth, e)}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  onUpdateFormatting({ packageWidth: STANDARD_FORMATTING.packageWidth });
-                }}
-              />
-            </span>
-          )}
-          <span className="log-col-header-cell" style={{ width: 17, marginRight: 8 }}>
-            {" "}
-          </span>
-          <span className="log-col-header-cell" style={{ flex: 1, minWidth: 0 }}>
-            <span className="log-col-header-text">{t.colMessage}</span>
-          </span>
-          </div>
-        </div>
-      )}
+      <LogViewportHeader
+        t={t}
+        formatting={formatting}
+        deltaBaseEntry={deltaBaseEntry}
+        onClearDeltaBase={onClearDeltaBase}
+        fontSize={fontSize}
+        colHeaderInnerRef={colHeaderInnerRef}
+        tsWidthChars={tsWidthChars}
+        pidWidthChars={pidWidthChars}
+        startResizeCol={startResizeCol}
+        onUpdateFormatting={onUpdateFormatting}
+      />
 
       <div
         ref={viewportWrapperRef}
@@ -1421,62 +1337,18 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           }}
         >
           {filteredCount === 0 ? (
-            <div className="empty-state-box">
-              {!adbReady && !hasDevices ? (
-                <>
-                  <div>{t.emptyNoAdb}</div>
-                  {onOpenSettings && (
-                    <div className="empty-state-actions">
-                      <button type="button" className="ij-btn primary" onClick={onOpenSettings}>
-                        {t.emptyActionSettings}
-                      </button>
-                      {onImportFile && (
-                        <button type="button" className="ij-btn" onClick={onImportFile}>
-                          {t.emptyActionImport}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </>
-              ) : !hasDevices ? (
-                <>
-                  <div>{iosActive ? t.emptyNoDevicesAny : t.emptyNoDevices}</div>
-                  <div className="empty-state-actions">
-                    {onOpenWifi && (
-                      <button type="button" className="ij-btn primary" onClick={onOpenWifi}>
-                        {t.emptyActionWifi}
-                      </button>
-                    )}
-                    {onImportFile && (
-                      <button type="button" className="ij-btn" onClick={onImportFile}>
-                        {t.emptyActionImport}
-                      </button>
-                    )}
-                  </div>
-                </>
-              ) : emptyKind ? (
-                <div>
-                  {emptyKind === "connecting"
-                    ? t.emptyConnecting
-                    : emptyKind === "offlineEmpty"
-                      ? t.emptyOfflineNoLogs
-                      : t.emptyDeviceNotReady}
-                </div>
-              ) : !hasQuery ? (
-                <div>{t.emptyWaitingLogs}</div>
-              ) : (
-                <>
-                  <div>{t.noMatchingLogs}</div>
-                  {hasQuery && (
-                    <div className="empty-state-actions">
-                      <button type="button" className="ij-btn" onClick={() => onUpdateQuery(() => "")}>
-                        {t.emptyActionClearFilter}
-                      </button>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
+            <LogViewportEmptyState
+              t={t}
+              adbReady={adbReady}
+              hasDevices={hasDevices}
+              iosActive={iosActive}
+              emptyKind={emptyKind}
+              hasQuery={hasQuery}
+              onOpenSettings={onOpenSettings}
+              onOpenWifi={onOpenWifi}
+              onImportFile={onImportFile}
+              onUpdateQuery={onUpdateQuery}
+            />
           ) : (
             <div
               style={{

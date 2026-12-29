@@ -11,8 +11,8 @@ import { STORAGE_KEYS } from "./utils/storageKeys";
 import {
   StatusBarStatsGroup,
   StatusBarStreamBadges,
-  TabTitleLabel,
 } from "./components/AppStatusBar";
+import { AppTopBar } from "./components/AppTopBar";
 import { AppModals, ModalErrorBoundary } from "./components/AppModals";
 import { useWorkspaceTabs } from "./hooks/useWorkspaceTabs";
 import {
@@ -26,12 +26,6 @@ import {
   onProxyJumpLogcat,
   onTrayOpenSettings,
   onXlogOpenDecodedFile,
-  openAdbToolsWindow,
-  openApkInspectorWindow,
-  openExternalUrl,
-  openStorageWindow,
-  openXlogWindow,
-  scanXlogTarget,
   setAppTrayMode,
   setJadxPath,
   setMaxBufferMb,
@@ -47,12 +41,12 @@ import { dismissAppSplash, revealMainWindowOnce } from "./utils/startupSplash";
 import { useWorkspacePersistence } from "./hooks/useWorkspacePersistence";
 import { useDeviceEvents } from "./hooks/useDeviceEvents";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
-import { useTauriFileDrop } from "./hooks/useTauriFileDrop";
+import { useMainWindowFileDrop } from "./hooks/useMainWindowFileDrop";
 import { useToolWindowLaunchers } from "./hooks/useToolWindowLaunchers";
 import { onAppEvent } from "./utils/appEvents";
 import { getVersion } from "@tauri-apps/api/app";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { BookOpen, CircleArrowUp, Database, FileKey2, FolderTree, Languages, Link2, Moon, PackageSearch, Plus, Radio, Settings, Sun, Wrench, X } from "lucide-react";
+import { X } from "lucide-react";
 import {
   type BugreportProgressEvent,
   type DeviceInfo,
@@ -64,7 +58,6 @@ import {
 import { LogcatPane } from "./components/LogcatPane";
 import { SplitView } from "./components/SplitView";
 import { GlobalTooltip, parseTooltipContent } from "./components/GlobalTooltip";
-import { GitHubIcon } from "./components/Icons";
 import { upsertFoldRule } from "./utils/foldRules";
 import { toggleStarFilterHistory, upsertFilterHistory } from "./utils/filterHistory";
 import {
@@ -74,9 +67,9 @@ import {
   saveRecentMappingPaths,
 } from "./utils/mappingHistory";
 import { formatShortcutForTooltip, resolveKeymap, withShortcutTooltip } from "./utils/keymap";
-import { getActiveAndroidSerial, isLivePlatformSerial } from "./utils/devicePlatform";
+import { isLivePlatformSerial } from "./utils/devicePlatform";
 import type { SettingsSectionId } from "./components/modals/SettingsModal";
-import { checkForUpdate, GITHUB_REPO_URL, type UpdateCheckResult } from "./utils/updateCheck";
+import { checkForUpdate, type UpdateCheckResult } from "./utils/updateCheck";
 import { IS_MAC } from "./utils/platform";
 import { applyQuickLevelQuery, setPackageFilterQuery, setTimeBoundsQuery } from "./utils/querySyntax";
 import {
@@ -1199,119 +1192,14 @@ export function App() {
     });
   }, [buffersResetKey, setPanes]);
 
-  const handleMainWindowFileDrop = useCallback(async (droppedPaths: string[]) => {
-    const xlogPaths: string[] = [];
-    const apkPaths: string[] = [];
-    const aabPaths: string[] = [];
-    const storagePaths: string[] = [];
-    const logcatPaths: string[] = [];
-    const unknownPaths: string[] = [];
-    for (const p of droppedPaths) {
-      if (/\.xlog$/i.test(p)) {
-        xlogPaths.push(p);
-      } else if (/\.apk$/i.test(p)) {
-        apkPaths.push(p);
-      } else if (/\.aab$/i.test(p)) {
-        aabPaths.push(p);
-      } else if (/\.(db|sqlite|sqlite3|db3|xml|preferences_pb|pb)$/i.test(p)) {
-        storagePaths.push(p);
-      } else if (/\.(logcat|json|txt|log)$/i.test(p)) {
-        logcatPaths.push(p);
-      } else {
-        unknownPaths.push(p);
-      }
-    }
-    if (aabPaths.length > 0) {
-      openApkInspectorWindow({ apkPath: aabPaths[0] }).catch((e) => {
-        showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
-      });
-    }
-    if (storagePaths.length > 0) {
-      const first = storagePaths[0];
-      const kind = /\.xml$/i.test(first)
-        ? "shared_prefs"
-        : /\.(preferences_pb|pb)$/i.test(first)
-        ? "datastore"
-        : "sqlite";
-      openStorageWindow({
-        localPath: first,
-        localPaths: storagePaths,
-        kind,
-      }).catch((e) => {
-        showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
-      });
-    }
-    if (apkPaths.length > 0) {
-      const curSerial = activePaneSerialRef.current;
-      openAdbToolsWindow({
-        serial: getActiveAndroidSerial(curSerial) ?? null,
-        apkPath: apkPaths[0],
-        tab: "apps",
-      }).catch((e) => {
-        showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
-      });
-      if (apkPaths.length > 1) {
-        const firstName = apkPaths[0].split(/[\\/]/).pop() || apkPaths[0];
-        showAppToastRef.current(
-          tRef.current.toastMultiApkDropped(firstName, apkPaths.length),
-          3500
-        );
-      }
-    }
-    let openedXlog = false;
-    if (xlogPaths.length > 0) {
-      openXlogWindow({ path: xlogPaths[0] }).catch((e) => {
-        showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
-      });
-      if (xlogPaths.length > 1) {
-        const firstName = xlogPaths[0].split(/[\\/]/).pop() || xlogPaths[0];
-        showAppToastRef.current(
-          tRef.current.toastMultiXlogDropped(firstName, xlogPaths.length),
-          3500
-        );
-      }
-      openedXlog = true;
-    }
-    // 探测未知拖入项（支持直接拖入含 .xlog 的目录或无后缀/自定义后缀 xlog 文件）
-    let hasUnsupported = false;
-    for (const p of unknownPaths) {
-      if (!mountedRef.current) return;
-      try {
-        const probe = await scanXlogTarget(p, true);
-        if (!mountedRef.current) return;
-        if ((probe.isDir && probe.fileCount > 0) || (!probe.isDir && probe.isLikelyXlog)) {
-          if (!openedXlog) {
-            openXlogWindow({ path: p }).catch((e) => {
-              showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
-            });
-            openedXlog = true;
-          }
-        } else {
-          hasUnsupported = true;
-        }
-      } catch {
-        hasUnsupported = true;
-      }
-    }
-    if (!mountedRef.current) return;
-    if (hasUnsupported) {
-      showAppToastRef.current(tRef.current.toastUnsupportedDropFile, 3500);
-    }
-    for (const p of logcatPaths) {
-      if (!mountedRef.current) return;
-      try {
-        const [devInfo, serial, filterHint] = await importLogcatFile(p);
-        if (!mountedRef.current) return;
-        registerOfflineDeviceRef.current(devInfo);
-        createNewTabRef.current(serial, filterHint || "", undefined);
-      } catch (e) {
-        if (mountedRef.current) {
-          showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
-        }
-      }
-    }
-  }, []);
-  const isDraggingFile = useTauriFileDrop(handleMainWindowFileDrop);
+  const isDraggingFile = useMainWindowFileDrop({
+    mountedRef,
+    activePaneSerialRef,
+    showAppToastRef,
+    tRef,
+    registerOfflineDeviceRef,
+    createNewTabRef,
+  });
 
   const handleCloseSettings = useCallback(() => {
     setShowSettingsModal(false);
@@ -1503,365 +1391,45 @@ export function App() {
 
   return (
     <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column" }}>
-      {/* 顶部标签栏（在 macOS 上仅空白占位区域挂载拖拽属性，避免 WKWebView 拦截标签页拖拽排序） */}
-      <div className={`app-tabbar ${IS_MAC ? "is-macos" : ""}`}>
-        {IS_MAC && (
-          <div className="tabbar-drag-region tabbar-traffic-spacer" data-tauri-drag-region="" />
-        )}
-        <div className="tabs-scroll" role="tablist">
-          {tabs.map((tab, tabIdx) => {
-            const isActive = tab.id === activeTab?.id;
-            const firstPaneId = collectPaneIds(tab.root)[0];
-            const fallbackLabel = getTabFallbackTitle(tab);
-            return (
-              <div
-                key={tab.id}
-                role="tab"
-                aria-selected={isActive}
-                tabIndex={isActive ? 0 : -1}
-                className={`tab-item ${isActive ? "active" : ""}`}
-                draggable={editingTabId !== tab.id}
-                style={
-                  draggingTabId === tab.id
-                    ? { opacity: 0.5 }
-                    : dragOverTabId === tab.id && draggingTabId && draggingTabId !== tab.id
-                      ? { boxShadow: "inset 2px 0 0 var(--accent)" }
-                      : undefined
-                }
-                onClick={() => setActiveTabId(tab.id)}
-                onKeyDown={(e) => {
-                  if (e.target !== e.currentTarget || e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    setActiveTabId(tab.id);
-                    return;
-                  }
-                  let nextIdx = -1;
-                  if (e.key === "ArrowRight") nextIdx = (tabIdx + 1) % tabs.length;
-                  else if (e.key === "ArrowLeft") nextIdx = (tabIdx - 1 + tabs.length) % tabs.length;
-                  else if (e.key === "Home") nextIdx = 0;
-                  else if (e.key === "End") nextIdx = tabs.length - 1;
-                  if (nextIdx >= 0 && tabs[nextIdx]) {
-                    e.preventDefault();
-                    const nextTab = tabs[nextIdx];
-                    setActiveTabId(nextTab.id);
-                    const tablist = e.currentTarget.parentElement;
-                    window.requestAnimationFrame(() => {
-                      const nodes = tablist?.querySelectorAll<HTMLElement>('[role="tab"]');
-                      nodes?.[nextIdx]?.focus({ preventScroll: true });
-                    });
-                  }
-                }}
-                onMouseDown={(e) => {
-                  if (e.button === 1) e.preventDefault();
-                }}
-                onAuxClick={(e) => {
-                  // 鼠标中键点击关闭标签页（保留至少 1 个标签页）
-                  if (e.button === 1) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    closeTab(tab.id);
-                  }
-                }}
-                onDragStart={(e) => {
-                  if (editingTabId === tab.id) {
-                    e.preventDefault();
-                    return;
-                  }
-                  draggingTabIdRef.current = tab.id;
-                  setDraggingTabId(tab.id);
-                  e.dataTransfer.effectAllowed = "move";
-                  e.dataTransfer.setData("text/plain", tab.id);
-                }}
-                onDragOver={(e) => {
-                  if (!draggingTabIdRef.current) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                  if (dragOverTabId !== tab.id) setDragOverTabId(tab.id);
-                }}
-                onDragLeave={() => {
-                  if (dragOverTabId === tab.id) setDragOverTabId(null);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const fromId = draggingTabIdRef.current || e.dataTransfer.getData("text/plain");
-                  draggingTabIdRef.current = null;
-                  setDraggingTabId(null);
-                  setDragOverTabId(null);
-                  if (!fromId || fromId === tab.id) return;
-                  setTabs((prev) => {
-                    const fromIdx = prev.findIndex((x) => x.id === fromId);
-                    const toIdx = prev.findIndex((x) => x.id === tab.id);
-                    if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return prev;
-                    const next = [...prev];
-                    const [moved] = next.splice(fromIdx, 1);
-                    next.splice(toIdx, 0, moved);
-                    return next;
-                  });
-                }}
-                onDragEnd={() => {
-                  draggingTabIdRef.current = null;
-                  setDraggingTabId(null);
-                  setDragOverTabId(null);
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setTabCtxMenu({ x: e.clientX, y: e.clientY, tabId: tab.id });
-                }}
-                onDoubleClick={() => {
-                  setEditingTabId(tab.id);
-                  setEditingTabTitle(getTabDisplayTitle(tab));
-                }}
-              >
-                {editingTabId === tab.id ? (
-                  <input
-                    className="ij-input"
-                    style={{ height: 20, width: 120, padding: "0 4px" }}
-                    aria-label={t.tabCtxRename}
-                    autoFocus
-                    value={editingTabTitle}
-                    onChange={(e) => setEditingTabTitle(e.target.value)}
-                    onBlur={() => {
-                      if (editingTabTitle.trim()) {
-                        setTabs((prev) =>
-                          prev.map((t) =>
-                            t.id === tab.id
-                              ? { ...t, title: editingTabTitle.trim(), customTitle: true }
-                              : t
-                          )
-                        );
-                      }
-                      setEditingTabId(null);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                      if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                      if (e.key === "Escape") setEditingTabId(null);
-                    }}
-                  />
-                ) : (
-                  <TabTitleLabel
-                    paneId={firstPaneId}
-                    customTitle={tab.customTitle}
-                    fallbackTitle={fallbackLabel}
-                  />
-                )}
-                {tabs.length > 1 && (
-                  <button
-                    type="button"
-                    className="tab-close"
-                    title={closeTabTooltip}
-                    aria-label={closeTabTooltip}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      closeTab(tab.id);
-                    }}
-                  >
-                    <X size={12} />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-          <button
-            type="button"
-            className="icon-btn"
-            title={newTabTooltip}
-            aria-label={newTabTooltip}
-            onClick={() => createNewTab()}
-          >
-            <Plus size={15} aria-hidden="true" />
-          </button>
-          {/* 顶栏剩余空白区单独挂载拖拽属性并撑满高度；非 macOS 下双击空白处新建标签页（macOS 保留原生双击缩放窗口语义） */}
-          <div
-            style={{ flex: 1, height: "100%", alignSelf: "stretch", minWidth: IS_MAC ? 0 : 16 }}
-            {...(!IS_MAC ? { onDoubleClick: () => createNewTab() } : {})}
-            {...(IS_MAC ? { "data-tauri-drag-region": "" } : {})}
-          />
-        </div>
-
-        {/* macOS 下在滚动区外固定保留一段拖拽区，避免标签页溢出滚动后无处可拖 */}
-        {IS_MAC && (
-          <div className="tabbar-drag-region tabbar-drag-handle" data-tauri-drag-region="" />
-        )}
-
-        {/* 右侧全局控制按钮组（时间轴联动、使用指南、语言、主题、设置） */}
-        <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-          {/* 仅当前标签页存在多个分屏窗格时展示时间轴同步开关 */}
-          {activeTab && collectPaneIds(activeTab.root).length > 1 && (
-            <button
-              type="button"
-              className={`ij-btn ${timelineSyncEnabled ? "primary" : ""}`}
-              style={{ height: 24, fontSize: 11, padding: "0 8px", display: "inline-flex", alignItems: "center", gap: 4 }}
-              title={t.timelineSyncTitle}
-              onClick={() => setTimelineSyncEnabled((v) => !v)}
-            >
-              <Link2 size={13} />
-              <span>{t.timelineSyncLabel}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="icon-btn"
-            style={{ position: "relative" }}
-            title={
-              hasRunningBugreport
-                ? t.adbToolsBugreportToolbarRunningTip
-                : t.adbToolsBtnTitle
-            }
-            aria-label={
-              hasRunningBugreport
-                ? t.adbToolsBugreportToolbarRunningTip
-                : t.adbToolsBtnTitle
-            }
-            onClick={() => launchTool("adb", activePane)}
-          >
-            <Wrench size={14} strokeWidth={1.5} aria-hidden="true" />
-            {hasRunningBugreport && (
-              <span className="adb-tools-running-dot" aria-hidden="true" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.xlogBtnTitle}
-            aria-label={t.xlogBtnTitle}
-            onClick={() => launchTool("xlog", activePane)}
-          >
-            <FileKey2 size={14} strokeWidth={1.5} aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.storageBtnTitle}
-            aria-label={t.storageBtnTitle}
-            onClick={() => launchTool("storage", activePane)}
-          >
-            <Database size={14} strokeWidth={1.5} aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.apkInspectorBtnTitle}
-            aria-label={t.apkInspectorBtnTitle}
-            onClick={() => launchTool("apk", activePane)}
-          >
-            <PackageSearch size={14} strokeWidth={1.5} aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.proxyBtnTitle}
-            aria-label={t.proxyBtnTitle}
-            onClick={() => launchTool("proxy", activePane)}
-          >
-            <Radio size={14} strokeWidth={1.5} aria-hidden="true" />
-          </button>
-
-          <div className="tabbar-sep" aria-hidden="true" />
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.langToggleTitle}
-            aria-label={t.langToggleTitle}
-            onClick={() =>
-              setSettings((s) => ({
-                ...s,
-                language: resolvedLang === "zh" ? "en" : "zh",
-              }))
-            }
-          >
-            <Languages size={14} aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.themeToggleTitle(themeModeLabel)}
-            aria-label={t.themeToggleTitle(themeModeLabel)}
-            onClick={() =>
-              setSettings((s) => ({
-                ...s,
-                themeMode:
-                  s.themeMode === "system"
-                    ? "dark"
-                    : s.themeMode === "dark"
-                    ? "light"
-                    : "system",
-              }))
-            }
-          >
-            {resolvedTheme === "dark" ? (
-              <Moon size={14} aria-hidden="true" />
-            ) : (
-              <Sun size={14} aria-hidden="true" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={settingsTooltip}
-            aria-label={settingsTooltip}
-            onClick={handleOpenSettings}
-          >
-            <Settings size={14} aria-hidden="true" />
-          </button>
-
-          <div className="tabbar-sep" aria-hidden="true" />
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.guideBtnTitle}
-            aria-label={t.guideBtnTitle}
-            onClick={() => setShowGuideModal(true)}
-          >
-            <BookOpen size={14} aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.updateBtnTitle}
-            aria-label={t.updateBtnTitle}
-            onClick={() => void runUpdateCheck(false)}
-          >
-            <CircleArrowUp size={14} aria-hidden="true" style={hasNewVersion ? { color: "var(--accent)" } : undefined} />
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn"
-            title={t.githubBtnTitle}
-            aria-label={t.githubBtnTitle}
-            onClick={() => void openExternalUrl(GITHUB_REPO_URL).catch(() => {})}
-          >
-            <GitHubIcon size={14} />
-          </button>
-
-          <div className="tabbar-sep" aria-hidden="true" />
-
-          <button
-            type="button"
-            className={`icon-btn ${showExplorerDock ? "active" : ""}`}
-            title={t.explorerBtnTitle}
-            aria-label={t.explorerBtnTitle}
-            aria-pressed={showExplorerDock}
-            onClick={handleToggleExplorerDock}
-          >
-            <FolderTree size={14} strokeWidth={1.5} aria-hidden="true" />
-          </button>
-        </div>
-        {IS_MAC && (
-          <div className="tabbar-drag-region tabbar-right-pad" data-tauri-drag-region="" />
-        )}
-      </div>
+      <AppTopBar
+        t={t}
+        tabs={tabs}
+        activeTab={activeTab}
+        activePane={activePane}
+        editingTabId={editingTabId}
+        editingTabTitle={editingTabTitle}
+        draggingTabId={draggingTabId}
+        dragOverTabId={dragOverTabId}
+        draggingTabIdRef={draggingTabIdRef}
+        timelineSyncEnabled={timelineSyncEnabled}
+        hasRunningBugreport={hasRunningBugreport}
+        resolvedLang={resolvedLang}
+        resolvedTheme={resolvedTheme}
+        themeModeLabel={themeModeLabel}
+        hasNewVersion={hasNewVersion}
+        showExplorerDock={showExplorerDock}
+        closeTabTooltip={closeTabTooltip}
+        newTabTooltip={newTabTooltip}
+        settingsTooltip={settingsTooltip}
+        getTabFallbackTitle={getTabFallbackTitle}
+        getTabDisplayTitle={getTabDisplayTitle}
+        setActiveTabId={setActiveTabId}
+        setTabs={setTabs}
+        setEditingTabId={setEditingTabId}
+        setEditingTabTitle={setEditingTabTitle}
+        setDraggingTabId={setDraggingTabId}
+        setDragOverTabId={setDragOverTabId}
+        setTabCtxMenu={setTabCtxMenu}
+        closeTab={closeTab}
+        createNewTab={createNewTab}
+        setTimelineSyncEnabled={setTimelineSyncEnabled}
+        launchTool={launchTool}
+        setSettings={setSettings}
+        handleOpenSettings={handleOpenSettings}
+        setShowGuideModal={setShowGuideModal}
+        runUpdateCheck={runUpdateCheck}
+        handleToggleExplorerDock={handleToggleExplorerDock}
+      />
 
       {/* 主分屏工作区 + 右侧停靠式设备文件浏览器 */}
       <div className="workspace-root">
