@@ -62,14 +62,25 @@ struct CachedIosApps {
     fetched_at: Instant,
 }
 
+/// `OpenStdioSocketClient` 实时 `stdout`/`stderr` 捕获泵的停止原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StdioStopReason {
+    /// 会话运行中。
+    Active,
+    /// 静默停止（流关闭、设备离线、禁用 iOS 或应用重启替换旧会话），不向日志流写入提示横幅。
+    Silent,
+    /// 被其他 CoreDevice 控制动作（截屏、剪贴板、强停）抢占隧道而停止，需写入 `SystemNotice` 提示用户。
+    PreemptedByTunnel,
+}
+
 type StdioCancelEntry = (
     u64,
-    tokio::sync::watch::Sender<bool>,
+    tokio::sync::watch::Sender<StdioStopReason>,
     std::sync::Arc<tokio::sync::Notify>,
 );
 
 pub(crate) type StdioCancelHandle = (
-    tokio::sync::watch::Sender<bool>,
+    tokio::sync::watch::Sender<StdioStopReason>,
     std::sync::Arc<tokio::sync::Notify>,
 );
 
@@ -154,7 +165,7 @@ impl IosDeviceCache {
             guard.drain().map(|(_, v)| v).collect()
         };
         for (_, tx, _) in entries {
-            let _ = tx.send(true);
+            let _ = tx.send(StdioStopReason::Silent);
         }
     }
 
@@ -264,7 +275,7 @@ impl IosDeviceCache {
     pub(crate) fn register_stdio_cancel(
         &self,
         udid: &str,
-        tx: tokio::sync::watch::Sender<bool>,
+        tx: tokio::sync::watch::Sender<StdioStopReason>,
         done_notify: std::sync::Arc<tokio::sync::Notify>,
     ) -> (u64, Option<StdioCancelHandle>) {
         let token = self
@@ -276,7 +287,7 @@ impl IosDeviceCache {
             .unwrap_or_else(|e| e.into_inner())
             .insert(udid.to_string(), (token, tx, done_notify));
         if let Some((_, old_tx, old_done)) = prev {
-            let _ = old_tx.send(true);
+            let _ = old_tx.send(StdioStopReason::Silent);
             (token, Some((old_tx, old_done)))
         } else {
             (token, None)
@@ -294,21 +305,31 @@ impl IosDeviceCache {
         }
     }
 
-    /// 停止并清理指定设备的活跃 `stdout`/`stderr` 捕获会话（不等待异步退出）。
-    pub(crate) fn stop_stdio_for_device(&self, udid: &str) {
+    /// 移除并向指定设备的活跃 `stdio` 捕获会话发送指定停止原因。
+    fn remove_and_stop_stdio(&self, udid: &str, reason: StdioStopReason) {
         let prev = self
             .stdio_cancels
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(udid);
         if let Some((_, old_tx, old_done)) = prev {
-            let _ = old_tx.send(true);
+            let _ = old_tx.send(reason);
             old_done.notify_waiters();
         }
     }
 
+    /// 停止并清理指定设备的活跃 `stdout`/`stderr` 捕获会话（不等待异步退出，静默停止）。
+    pub(crate) fn stop_stdio_for_device(&self, udid: &str) {
+        self.remove_and_stop_stdio(udid, StdioStopReason::Silent);
+    }
+
     /// 停止指定设备的活跃 `stdout`/`stderr` 捕获会话，并限时等待其完成 `session.close()` 避免双 `CoreDeviceProxy` 隧道冲突。
-    pub(crate) async fn stop_stdio_for_device_and_wait(&self, udid: &str, wait_timeout: Duration) {
+    pub(crate) async fn stop_stdio_for_device_and_wait(
+        &self,
+        udid: &str,
+        wait_timeout: Duration,
+        reason: StdioStopReason,
+    ) {
         let entry = self
             .stdio_cancels
             .lock()
@@ -317,9 +338,9 @@ impl IosDeviceCache {
             .map(|(_, tx, done)| (tx.clone(), std::sync::Arc::clone(done)));
         if let Some((tx, done)) = entry {
             let notified = done.notified();
-            let _ = tx.send(true);
+            let _ = tx.send(reason);
             let _ = tokio::time::timeout(wait_timeout, notified).await;
-            self.stop_stdio_for_device(udid);
+            self.remove_and_stop_stdio(udid, reason);
         }
     }
 
@@ -431,7 +452,7 @@ impl IosDeviceCache {
                 .collect()
         };
         for (_, tx, done) in stale_entries {
-            let _ = tx.send(true);
+            let _ = tx.send(StdioStopReason::Silent);
             done.notify_waiters();
         }
     }

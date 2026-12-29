@@ -72,7 +72,7 @@ export function useToolWindowLaunchers({
                 ? openAdbToolsWindow(liveSerial ? { serial: liveSerial } : undefined)
                 : openXlogWindow();
       task.catch((e) => {
-        showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+        showAppToast(tRef.current.toastActionFailed(formatBackendError(e, tRef.current)), 3500);
       });
     },
     [resolveLaunchContext, showAppToast, tRef]
@@ -89,7 +89,7 @@ export function useToolWindowLaunchers({
   const handleOpenDeviceXlogFile = useCallback(
     (localPath: string) => {
       openXlogWindow({ path: localPath }).catch((e) => {
-        showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+        showAppToast(tRef.current.toastActionFailed(formatBackendError(e, tRef.current)), 3500);
       });
     },
     [showAppToast, tRef]

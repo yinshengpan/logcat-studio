@@ -404,6 +404,7 @@ pub async fn list_ios_devices_cached(cache: &IosDeviceCache) -> IosListResult {
             Connection::Network(_) => "wifi".to_string(),
             _ => "usb".to_string(),
         };
+        let capabilities = DeviceCapabilities::ios_online_for(&connection_type, &meta.os_version);
         out.push(DeviceInfo {
             serial: format!("{IOS_SERIAL_PREFIX}{}", dev.udid),
             state: meta.state.clone(),
@@ -415,7 +416,7 @@ pub async fn list_ios_devices_cached(cache: &IosDeviceCache) -> IosListResult {
             is_offline_file: false,
             offline_truncated_count: None,
             platform: DevicePlatform::Ios,
-            capabilities: DeviceCapabilities::ios_online(),
+            capabilities,
         });
     }
     IosListResult::Ok(out)

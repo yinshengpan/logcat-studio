@@ -3,6 +3,7 @@
 //! 所有操作均经 per-device `tunnel_lock` 协调并先停止既有 `stdio` 泵，
 //! 防止并发建立双 `CoreDeviceProxy` 隧道互顶冲突。
 
+use crate::ios::cache::StdioStopReason;
 use crate::ios::ddi::{
     ensure_ios_developer_ready, parse_ios_major_minor, query_lockdown_ecid_and_version,
 };
@@ -276,7 +277,11 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
     let tunnel_lock = cache.tunnel_lock(udid);
     let _tunnel_guard = tunnel_lock.lock().await;
     cache
-        .stop_stdio_for_device_and_wait(udid, Duration::from_millis(1500))
+        .stop_stdio_for_device_and_wait(
+            udid,
+            Duration::from_millis(1500),
+            StdioStopReason::PreemptedByTunnel,
+        )
         .await;
 
     match tokio::time::timeout(
@@ -419,7 +424,11 @@ pub async fn pull_ios_clipboard(cache: &IosDeviceCache, udid: &str) -> Result<St
     let tunnel_lock = cache.tunnel_lock(udid);
     let _tunnel_guard = tunnel_lock.lock().await;
     cache
-        .stop_stdio_for_device_and_wait(udid, Duration::from_millis(1500))
+        .stop_stdio_for_device_and_wait(
+            udid,
+            Duration::from_millis(1500),
+            StdioStopReason::PreemptedByTunnel,
+        )
         .await;
     let mut session =
         open_rsd_for_service(cache, &provider, RSD_PASTEBOARD, "pasteboardservice").await?;
@@ -512,7 +521,11 @@ pub async fn push_ios_clipboard(
     let tunnel_lock = cache.tunnel_lock(udid);
     let _tunnel_guard = tunnel_lock.lock().await;
     cache
-        .stop_stdio_for_device_and_wait(udid, Duration::from_millis(1500))
+        .stop_stdio_for_device_and_wait(
+            udid,
+            Duration::from_millis(1500),
+            StdioStopReason::PreemptedByTunnel,
+        )
         .await;
     let mut session =
         open_rsd_for_service(cache, &provider, RSD_PASTEBOARD, "pasteboardservice").await?;
@@ -563,8 +576,13 @@ pub async fn ios_process_debug_action(
     // 经 per-device tunnel_lock 协调并先等待既有 stdio 隧道完成关闭，防止双 CoreDeviceProxy 并发冲突
     let tunnel_lock = cache.tunnel_lock(udid);
     let _tunnel_guard = tunnel_lock.lock().await;
+    let stop_reason = if action == "restart" {
+        StdioStopReason::Silent
+    } else {
+        StdioStopReason::PreemptedByTunnel
+    };
     cache
-        .stop_stdio_for_device_and_wait(udid, Duration::from_millis(1500))
+        .stop_stdio_for_device_and_wait(udid, Duration::from_millis(1500), stop_reason)
         .await;
     let dev = find_usbmuxd_device(&cache, udid).await?;
     if matches!(dev.connection_type, Connection::Network(_)) {
@@ -627,7 +645,7 @@ pub async fn ios_process_debug_action(
                     && !*target.3.borrow()
                     && !*target.4.borrow()
                 {
-                    let (cancel_tx, cancel_rx) = watch::channel(false);
+                    let (cancel_tx, cancel_rx) = watch::channel(StdioStopReason::Active);
                     let done_notify = std::sync::Arc::new(tokio::sync::Notify::new());
                     let (token, _) = cache.register_stdio_cancel(udid, cancel_tx, done_notify);
                     spawn_ios_stdio_pump(

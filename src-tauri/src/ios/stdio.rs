@@ -4,6 +4,7 @@
 //! 将半行缓冲保留在外部避免 100ms 刷新定时器打断读取；退出时主动关闭 RSD 会话。
 
 use crate::ios::IosDeviceCache;
+use crate::ios::cache::StdioStopReason;
 use crate::ios::parser::detect_ios_crash_and_stack;
 use crate::ios::rsd::IosRsdSession;
 use crate::models::{EntryType, LogEntry, LogLevel};
@@ -105,6 +106,36 @@ pub(crate) fn trim_incomplete_utf8_tail_bytes(buf: &mut Vec<u8>) {
     }
 }
 
+/// 生成 `stdout`/`stderr` 捕获因 CoreDevice 隧道被抢占而暂停时的系统提示横幅条目。
+pub(crate) fn stdio_preempted_notice_entry(pid: u32, bundle_id: &str) -> LogEntry {
+    let (timestamp_sec, timestamp_nanos) = now_epoch();
+    let short_name = bundle_id
+        .rsplit('.')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(bundle_id);
+    LogEntry {
+        id: 0,
+        entry_type: EntryType::SystemNotice,
+        timestamp_sec,
+        timestamp_nanos,
+        pid,
+        tid: 0,
+        uid: None,
+        level: LogLevel::Info,
+        tag: "stdout".to_string(),
+        package_name: bundle_id.to_string(),
+        process_name: short_name.to_string(),
+        message: format!(
+            "iOS stdout/stderr capture paused for {bundle_id} (PID {pid}) because another CoreDevice action used the tunnel — restart the app to resume."
+        ),
+        is_crash: false,
+        is_stacktrace: false,
+        line_count: 1,
+        buffer: "app".to_string(),
+    }
+}
+
 /// 在后台持续消费 `OpenStdioSocketClient` 的 `stdout`/`stderr` 行并节流刷入目标 `StreamStore`。
 ///
 /// 仅在 `tokio::select!` 中等待 cancellation-safe 的 `reader.fill_buf()`，
@@ -120,7 +151,7 @@ pub(crate) fn spawn_ios_stdio_pump(
     pid: u32,
     bundle_id: String,
     target: IosStdioTarget,
-    mut cancel_rx: watch::Receiver<bool>,
+    mut cancel_rx: watch::Receiver<StdioStopReason>,
 ) {
     let (app, stream_key, store, mut shutdown_rx, mut stream_cancel_rx) = target;
     tauri::async_runtime::spawn(async move {
@@ -155,7 +186,7 @@ pub(crate) fn spawn_ios_stdio_pump(
         };
 
         loop {
-            if *cancel_rx.borrow()
+            if *cancel_rx.borrow() != StdioStopReason::Active
                 || *shutdown_rx.borrow()
                 || *stream_cancel_rx.borrow()
                 || !cache.is_effective_enabled()
@@ -164,7 +195,7 @@ pub(crate) fn spawn_ios_stdio_pump(
             }
             tokio::select! {
                 res = cancel_rx.changed() => {
-                    if res.is_err() || *cancel_rx.borrow() {
+                    if res.is_err() || *cancel_rx.borrow() != StdioStopReason::Active {
                         break;
                     }
                 }
@@ -233,6 +264,15 @@ pub(crate) fn spawn_ios_stdio_pump(
             }
         }
 
+        // 仅当被其他 CoreDevice 动作抢占隧道且应用与日志流仍活跃时提示用户恢复方式
+        if *cancel_rx.borrow() == StdioStopReason::PreemptedByTunnel
+            && !*shutdown_rx.borrow()
+            && !*stream_cancel_rx.borrow()
+            && cache.is_effective_enabled()
+        {
+            batch.push(stdio_preempted_notice_entry(pid, &bundle_id));
+        }
+
         if !batch.is_empty() {
             commit_batch(&app, &stream_key, &store, &mut batch, true).await;
         } else {
@@ -294,5 +334,20 @@ mod tests {
                 .unwrap();
         assert!(fatal.is_crash);
         assert_eq!(fatal.level, LogLevel::Error);
+    }
+
+    #[test]
+    fn builds_system_notice_when_stdio_tunnel_is_preempted() {
+        let notice = stdio_preempted_notice_entry(789, "com.example.demo");
+        assert_eq!(notice.entry_type, EntryType::SystemNotice);
+        assert_eq!(notice.buffer, "app");
+        assert_eq!(notice.tag, "stdout");
+        assert_eq!(notice.package_name, "com.example.demo");
+        assert_eq!(notice.process_name, "demo");
+        assert_eq!(notice.pid, 789);
+        assert_eq!(notice.level, LogLevel::Info);
+        assert!(notice.message.contains("com.example.demo"));
+        assert!(notice.message.contains("789"));
+        assert!(notice.message.contains("restart the app to resume"));
     }
 }
