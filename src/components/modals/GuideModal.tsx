@@ -1,6 +1,6 @@
 /**
  * @file 应用内置快速使用指南弹窗组件。
- * 采用 IntelliJ New UI 风格 Master-Detail 双栏布局：左侧 6 大主题导航，右侧宽松单栏阅读区；
+ * 采用 IntelliJ New UI 风格 Master-Detail 双栏布局：左侧主题导航（含独立 Windows iOS 环境页签），右侧宽松单栏阅读区；
  * 输入搜索词时自动切换为跨分区结果视图，支持一键「试一下」查询语法、复制命令与直达独立工具窗口。
  */
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -44,7 +44,14 @@ import type { SettingsSectionId } from "./SettingsModal";
 
 export type GuideToolWindowId = "proxy" | "apk" | "storage" | "adb" | "xlog";
 
-type GuideSectionId = "quickstart" | "tools" | "syntax" | "features" | "scrcpy" | "shortcuts";
+type GuideSectionId =
+  | "quickstart"
+  | "tools"
+  | "syntax"
+  | "features"
+  | "scrcpy"
+  | "ios-windows"
+  | "shortcuts";
 
 interface CoreShortcutItem {
   id: string;
@@ -371,11 +378,11 @@ export const GuideModal: React.FC<GuideModalProps> = ({
     }
   }, [announceToast, t]);
 
-  const handleSelectNav = (id: GuideSectionId) => {
+  const handleSelectNav = useCallback((id: GuideSectionId) => {
     setActiveSection(id);
-    if (searchQuery.trim()) setSearchQuery("");
+    if (searchQueryRef.current.trim()) setSearchQuery("");
     if (contentRef.current) contentRef.current.scrollTop = 0;
-  };
+  }, []);
 
   const settingsShortcutLabel = formatLiveShortcut(keymap.openSettings, t.keymapUnassigned);
   const splitShortcutLabel = formatLiveShortcut(keymap.splitRight, t.keymapUnassigned);
@@ -396,12 +403,12 @@ export const GuideModal: React.FC<GuideModalProps> = ({
             {
               num: 2,
               title: "聚焦目标日志",
-              desc: "点击 mine 别名或级别芯片过滤噪音，配合语法补全精准定位。",
+              desc: "点击日志级别按钮或常用包名（如 mine）过滤无关日志，输入时带自动补全。",
             },
             {
               num: 3,
               title: "深入排障工具",
-              desc: "右键日志行执行 Retrace / 折叠，或从顶栏打开网络抓包与 APK 检查器。",
+              desc: "右键日志行可快速筛选、折叠或还原混淆堆栈（Retrace），顶栏可打开抓包与 APK 检查器。",
             },
           ]
         : [
@@ -413,12 +420,12 @@ export const GuideModal: React.FC<GuideModalProps> = ({
             {
               num: 2,
               title: "Focus logs",
-              desc: "Click the mine alias or level chips to cut noise and pinpoint issues.",
+              desc: "Click level chips or common package names (like mine) to cut noise, with autocomplete.",
             },
             {
               num: 3,
               title: "Inspect deeper",
-              desc: "Right-click rows for Retrace/folding, or launch Network Proxy & APK Inspector.",
+              desc: "Right-click rows to filter, fold, or deobfuscate stacktraces (Retrace), or open Proxy & APK Inspector.",
             },
           ],
     [isZh]
@@ -436,25 +443,21 @@ export const GuideModal: React.FC<GuideModalProps> = ({
             {isZh ? (
               <ul className="guide-list">
                 <li>
-                  优先复用本机 Android SDK / <code className="guide-code">PATH</code> 的{" "}
-                  <code className="guide-code">adb</code>，共享 <code className="guide-code">5037</code> 端口与 Android Studio 共存。
+                  手机开启 <strong>开发者选项 → USB 调试</strong> 并插线点「允许」即可识别；也可点击设备栏旁 <strong>Wi-Fi</strong> 图标无线配对或直连。
                 </li>
                 <li>
-                  在 <strong>设置</strong>（<code className="guide-code">{settingsShortcutLabel}</code>）
-                  <strong> → 工具与 ADB</strong> 查看生效路径；点击设备栏旁 <strong>Wi-Fi</strong> 图标配对或直连。
+                  自动复用本机 Android SDK / <code className="guide-code">PATH</code> 的{" "}
+                  <code className="guide-code">adb</code>（共享 <code className="guide-code">5037</code> 端口与 Android Studio 共存），可在 <strong>设置</strong>（<code className="guide-code">{settingsShortcutLabel}</code>）<strong> → 工具与 ADB</strong> 自定义路径。
                 </li>
               </ul>
             ) : (
               <ul className="guide-list">
                 <li>
-                  Reuses your local Android SDK / <code className="guide-code">PATH</code>{" "}
-                  <code className="guide-code">adb</code> first on shared port{" "}
-                  <code className="guide-code">5037</code>, falling back to bundled binaries.
+                  Turn on <strong>Developer options → USB debugging</strong> on Android and tap <strong>Allow</strong> when plugged in, or use the <strong>Wi-Fi</strong> button to pair wirelessly.
                 </li>
                 <li>
-                  Override in <strong>Settings</strong> (
-                  <code className="guide-code">{settingsShortcutLabel}</code>)
-                  <strong> → Tools &amp; ADB</strong>; use the <strong>Wi-Fi</strong> button to pair or connect.
+                  Reuses local Android SDK / <code className="guide-code">PATH</code>{" "}
+                  <code className="guide-code">adb</code> (shared port <code className="guide-code">5037</code> with Android Studio). Override in <strong>Settings</strong> (<code className="guide-code">{settingsShortcutLabel}</code>) <strong>→ Tools &amp; ADB</strong>.
                 </li>
               </ul>
             )}
@@ -471,194 +474,6 @@ export const GuideModal: React.FC<GuideModalProps> = ({
           </>
         ),
       },
-      ...(iosSupported
-        ? [
-            {
-              id: "ios",
-              title: isZh ? "iOS 真机连接与日志" : "iOS Devices & Logging",
-              icon: (
-                <MonitorSmartphone
-                  size={13}
-                  strokeWidth={1.6}
-                  className="guide-card-icon"
-                  aria-hidden="true"
-                />
-              ),
-              keywords:
-                "ios iphone ipad usbmuxd amds apple devices ddi private stdout logger 信任 配对 脱敏",
-              body: (
-                <>
-                  {isZh ? (
-                    <ul className="guide-list">
-                      <li>
-                        macOS 直接复用系统 <code className="guide-code">usbmuxd</code> 并自动探测 Xcode DDI；Windows 需安装 <strong>Apple Devices</strong> 或 <strong>iTunes</strong>（AMDS，运行免提权、零 WinTun，标准用户亦可直接使用）；Linux 请启动 <code className="guide-code">usbmuxd</code> 并检查 udev 权限。非 macOS 可在 <strong>设置 → 工具 → iOS DDI 目录</strong> 指定本地 DDI。
-                      </li>
-                      <li>
-                        实时日志与文件浏览支持 USB 和 Wi-Fi 同步；macOS 下 USB 直连支持原生 <strong>60fps MP4 录屏与实时只读投屏预览</strong>（免开发者模式、免 DDI，可选在「设置 → 媒体与备份」开启音频采集）；Windows / Linux 下 USB 直连且广播 <code className="guide-code">displayservice</code> 的设备（如 iOS 26/27+）支持免提权 CoreDevice <strong>HEVC MP4 录屏与 WebCodecs 只读投屏预览</strong>（需开发者模式 + DDI）；截屏在 macOS 遇未开开发者模式或缺少 DDI 时自动回退 CoreMediaIO 抓帧（有活跃 <code className="guide-code">stdout</code> 捕获且已授相机权限时免抢占隧道）；双向剪贴板及强停/重启应用需使用 <strong>USB 数据线</strong>（首次个性化签名需直连 <code className="guide-code">gs.apple.com</code>）。
-                      </li>
-                      <li>
-                        出现 <code className="guide-code">&lt;private&gt;</code> 脱敏时：① 在 Swift <code className="guide-code">Logger</code> / <code className="guide-code">os_log</code> 标记 <code className="guide-code">privacy: .public</code> 或 <code className="guide-code">%&#123;public&#125;@</code>；② 使用右键「重启应用（捕获 stdout）」获取 <code className="guide-code">print()</code> 明文；③ 通过设备文件浏览器 <code className="guide-code">/Apps/&lt;Bundle ID&gt;</code> 直接查看沙盒日志文件。
-                      </li>
-                    </ul>
-                  ) : (
-                    <ul className="guide-list">
-                      <li>
-                        macOS reuses native <code className="guide-code">usbmuxd</code> and auto-detects Xcode DDIs; Windows needs <strong>Apple Devices</strong> or <strong>iTunes</strong> (AMDS, no elevation, no WinTun, works for standard users when installed); Linux requires running <code className="guide-code">usbmuxd</code> with udev access. On Windows/Linux, set <strong>Settings → Tools → iOS DDI Directory</strong> if needed.
-                      </li>
-                      <li>
-                        Live logs and File Explorer work over USB and Wi-Fi sync; on macOS, USB-connected devices also support native <strong>60fps MP4 recording &amp; live read-only screen preview</strong> (no Developer Mode or DDI required; optional audio capture under <strong>Settings → Media &amp; Backup</strong>); on Windows/Linux, USB devices exposing <code className="guide-code">displayservice</code> (e.g. iOS 26/27+) support driverless CoreDevice <strong>HEVC MP4 recording &amp; WebCodecs read-only screen preview</strong> (requires Developer Mode + DDI); screenshots fall back to CoreMediaIO on macOS when Developer Mode/DDI is unavailable (and reuse it while <code className="guide-code">stdout</code> capture is active if Camera permission is already granted); clipboard sync and force-stop/restart require a <strong>USB cable</strong> (initial DDI personalization requires direct access to <code className="guide-code">gs.apple.com</code>).
-                      </li>
-                      <li>
-                        When seeing <code className="guide-code">&lt;private&gt;</code> redactions: (1) mark debug values with <code className="guide-code">privacy: .public</code> / <code className="guide-code">%&#123;public&#125;@</code>; (2) use context menu <strong>Restart App (Capture stdout)</strong> for plain <code className="guide-code">print()</code> output; (3) open sandbox log files under <code className="guide-code">/Apps/&lt;Bundle ID&gt;</code> in Device Explorer.
-                      </li>
-                    </ul>
-                  )}
-                  {onOpenSettingsSection && (
-                    <button
-                      type="button"
-                      className="guide-card-action"
-                      onClick={() => onOpenSettingsSection("tools")}
-                    >
-                      <span>{t.guideOpenSettingsBtn}</span>
-                      <ArrowRight size={11} strokeWidth={1.8} aria-hidden="true" />
-                    </button>
-                  )}
-                </>
-              ),
-            },
-            {
-              id: "ios-windows",
-              title: isZh
-                ? "Windows 免管理员配置 iOS 指南（零基础可用）"
-                : "Windows Setup for iOS (No Admin · Zero-Env Guide)",
-              icon: (
-                <MonitorSmartphone
-                  size={13}
-                  strokeWidth={1.6}
-                  className="guide-card-icon"
-                  aria-hidden="true"
-                />
-              ),
-              fullWidth: true,
-              keywords:
-                "windows ios amds apple devices itunes 27015 winget msstore store ddi pymobiledevice3 python pip venv cryptex usbmuxd hevc script 管理员 驱动 代理 最小化 开发者模式 录屏 投屏 微软商店 脚本 体检",
-              body: (
-                <>
-                  <div className="guide-callout guide-win-script-callout">
-                    <div className="guide-win-script-copy">
-                      {isZh ? (
-                        <>
-                          <strong>推荐（零环境一键配置）：</strong>导出明文自引导 <code className="guide-code">.cmd</code> 脚本后<strong>直接双击运行</strong>，全程免管理员权限（0 UAC）、不改 PowerShell 执行策略；内置交互菜单可一键完成 7 项环境体检、安装 Apple 设备（无 <code className="guide-code">winget</code> 自动跳转微软商店）、安装用户级 Python 3.12 隔离虚拟环境与 <code className="guide-code">pymobiledevice3</code>、透传公司系统代理并挂载 DDI（也可在 macOS / Linux 上导出发给 Windows 同事）。
-                        </>
-                      ) : (
-                        <>
-                          <strong>Recommended (zero-env 1-click setup):</strong> Export the plaintext self-bootstrapping <code className="guide-code">.cmd</code> script and <strong>double-click to run</strong>—zero admin privileges (0 UAC) and no PowerShell execution-policy changes required. Includes an interactive menu for the 7-point health check, Apple Devices install (falls back to Microsoft Store when <code className="guide-code">winget</code> is absent), user-level Python 3.12 isolated venv with <code className="guide-code">pymobiledevice3</code>, corporate proxy passthrough, and DDI auto-mount (you can also export it on macOS/Linux to share with Windows teammates).
-                        </>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      className="ij-btn primary guide-script-export-btn"
-                      onClick={() => void handleExportWindowsIosScript()}
-                    >
-                      <Download size={12} strokeWidth={1.8} aria-hidden="true" />
-                      <span>{t.guideExportWinIosScriptBtn}</span>
-                    </button>
-                  </div>
-                  {isZh ? (
-                    <ul className="guide-list">
-                      <li>
-                        <strong>第 1 步 · 安装并激活 Apple USB 通信（免管理员）：</strong>按 <code className="guide-code">Win + X</code> 打开「终端 / PowerShell」，执行下方命令 1 安装 <strong>Apple 设备（Apple Devices）</strong>（若无 <code className="guide-code">winget</code> 或商店源受限，执行命令 2 直接打开微软商店点「获取」；<strong>请勿与旧版桌面 iTunes 同时混装</strong>）。安装后<strong>打开「Apple 设备」并最小化保持后台运行（切勿关闭窗口）</strong>。首次插线需等待 Windows Update 自动安装 Apple USB 驱动（约 10–60 秒），解锁 iPhone 点击「信任」，再执行命令 3 确认输出包含 <strong><code className="guide-code">TcpTestSucceeded : True</code></strong>。
-                      </li>
-                      <li>
-                        <strong>第 2 步 · 能力边界（零 WinTun、免提权）：</strong>实时日志、一键信任配对、文件浏览器（<code className="guide-code">/CrashReports</code>、<code className="guide-code">/Apps</code>、<code className="guide-code">/Media</code>、二进制 <code className="guide-code">.plist</code> 预览与 SQLite 只读查看）在 USB 与 Wi-Fi 下开箱即用；截屏、双向剪贴板、强停/重启应用捕获 <code className="guide-code">stdout</code>，以及免驱动 <strong>HEVC MP4 录屏 / WebCodecs 只读投屏预览</strong>（需设备广播 <code className="guide-code">displayservice</code>，如 iOS 26/27+）需 <strong>USB + 开发者模式 + DDI</strong>（支持 <strong>iOS 17.4+</strong> 及 <strong>iOS ≤16</strong> 截屏；iOS 17.0–17.3 强制需管理员内核隧道，暂不支持；Windows 投屏预览需系统具备 HEVC 视频扩展，但 MP4 录屏不依赖解码器）。
-                      </li>
-                      <li>
-                        <strong>第 3 步 · iPhone 开启「开发者模式」：</strong>该开关在 iPhone「设置 → 隐私与安全性」下<strong>默认隐藏</strong>。请先在 Logcat Studio 触发一次截屏/控制（或通过一键脚本菜单 <code className="guide-code">[4]</code> / <code className="guide-code">python -m pymobiledevice3 amfi reveal-developer-mode</code>）令开关显现，开启后按提示<strong>重启手机并在重启后二次确认</strong>。
-                      </li>
-                      <li>
-                        <strong>第 4 步 · 准备或挂载 DDI（二选一）：</strong>① <strong>离线拷贝（推荐内网/隔离机）：</strong>从 Mac 拷贝 Xcode DDI 到 <code className="guide-code">%LOCALAPPDATA%\LogcatStudio\ios-ddi</code>（或在 <strong>设置 → 工具 → iOS DDI 目录</strong> 指定）；② <strong>纯 Windows / 公司代理：</strong>推荐使用上方一键脚本（自动规避 <code className="guide-code">WindowsApps</code> 假 <code className="guide-code">python</code> 别名与 <code className="guide-code">Scripts</code> 未入 <code className="guide-code">PATH</code> 问题），或手动安装 <strong>Python 3.12（用户级）</strong> 后执行 <code className="guide-code">python -m pip install --user -U pymobiledevice3</code> 再运行命令 4（需可访问 GitHub 与 <code className="guide-code">gs.apple.com</code>，支持 <code className="guide-code">$env:HTTPS_PROXY</code>，缓存至 <code className="guide-code">%USERPROFILE%\.pymobiledevice3</code> 并被 Logcat Studio 自动复用；注：Logcat Studio 内置 TSS 挂载需直连 <code className="guide-code">http://gs.apple.com</code>，不走系统代理）。
-                      </li>
-                      <li>
-                        <strong>日常与企业策略注意：</strong>彻底关闭「Apple 设备」窗口会断开 <code className="guide-code">27015</code>；iPhone 重启后 DDI 会卸载，重跑脚本菜单 <code className="guide-code">[4]</code> 或在 Logcat Studio 触发自动挂载即可。若公司组策略禁用微软商店或驱动更新，联系 IT 一次性安装 Apple Devices 或 AMDS 驱动；跨机器发送 <code className="guide-code">.cmd</code> 如遇 SmartScreen 提示，点「更多信息 → 仍要运行」。
-                      </li>
-                    </ul>
-                  ) : (
-                    <ul className="guide-list">
-                      <li>
-                        <strong>Step 1 · Install &amp; activate Apple USB transport (no admin):</strong> Press <code className="guide-code">Win + X</code> to open Terminal / PowerShell and run command 1 below to install <strong>Apple Devices</strong> (if <code className="guide-code">winget</code> is missing or the <code className="guide-code">msstore</code> source is blocked, run command 2 to open Microsoft Store and click <strong>Get</strong>; <strong>avoid mixing with legacy desktop iTunes</strong>). After installing, <strong>open Apple Devices and keep it minimized in the background (do not close it)</strong>. Wait 10–60s on first plug-in for Windows Update to install the Apple USB driver, unlock your iPhone and tap <strong>Trust</strong>, then run command 3 and verify <strong><code className="guide-code">TcpTestSucceeded : True</code></strong>.
-                      </li>
-                      <li>
-                        <strong>Step 2 · Capability scope (zero WinTun, no elevation):</strong> Live logs, 1-click pairing, and File Explorer (<code className="guide-code">/CrashReports</code>, <code className="guide-code">/Apps</code>, <code className="guide-code">/Media</code>, binary <code className="guide-code">.plist</code> preview, read-only SQLite) work out of the box over USB and Wi-Fi. Screenshot, clipboard sync, force-stop/restart with <code className="guide-code">stdout</code> capture, plus driverless <strong>HEVC MP4 recording &amp; WebCodecs read-only screen preview</strong> (requires device <code className="guide-code">displayservice</code>, e.g. iOS 26/27+) require <strong>USB + Developer Mode + DDI</strong> (<strong>iOS 17.4+</strong> or <strong>iOS ≤16</strong> screenshot; iOS 17.0–17.3 requires an admin kernel tunnel and is unsupported; live preview needs the HEVC Video Extension in WebView2, while MP4 recording works without a decoder).
-                      </li>
-                      <li>
-                        <strong>Step 3 · Enable Developer Mode on iPhone:</strong> The toggle under <strong>Settings → Privacy &amp; Security → Developer Mode</strong> is <strong>hidden by default</strong>. Trigger a screenshot/control action in Logcat Studio once (or run menu option <code className="guide-code">[4]</code> in the setup script / <code className="guide-code">python -m pymobiledevice3 amfi reveal-developer-mode</code>) to reveal it, enable it, <strong>reboot the iPhone, and confirm after reboot</strong>.
-                      </li>
-                      <li>
-                        <strong>Step 4 · Provide or mount DDI (pick one):</strong> (1) <strong>Offline copy (best for isolated networks):</strong> copy Xcode DDIs from a Mac into <code className="guide-code">%LOCALAPPDATA%\LogcatStudio\ios-ddi</code> (or pick any folder in <strong>Settings → Tools → iOS DDI Directory</strong>); (2) <strong>Windows-only / corporate proxy:</strong> use the 1-click script above (avoids the <code className="guide-code">WindowsApps</code> fake <code className="guide-code">python</code> alias and missing <code className="guide-code">Scripts</code> <code className="guide-code">PATH</code>), or install user-level <strong>Python 3.12</strong>, run <code className="guide-code">python -m pip install --user -U pymobiledevice3</code>, and run command 4 below (requires GitHub + <code className="guide-code">gs.apple.com</code>, honors <code className="guide-code">$env:HTTPS_PROXY</code>, caches into <code className="guide-code">%USERPROFILE%\.pymobiledevice3</code> for automatic reuse; note: built-in <code className="guide-code">idevice</code> TSS calls <code className="guide-code">http://gs.apple.com</code> directly without system proxy).
-                      </li>
-                      <li>
-                        <strong>Daily &amp; enterprise policy tips:</strong> Closing Apple Devices stops <code className="guide-code">27015</code>. Rebooting the iPhone unmounts the DDI—rerun script option <code className="guide-code">[4]</code> or trigger auto-mount in Logcat Studio. If Group Policy blocks Microsoft Store or driver updates, ask IT for a one-time Apple Devices or AMDS install. If SmartScreen warns on a shared <code className="guide-code">.cmd</code>, choose <strong>More info → Run anyway</strong>.
-                      </li>
-                    </ul>
-                  )}
-                  <div className="guide-cmd-grid is-single" style={{ marginTop: 8 }}>
-                    <CopyableCommand
-                      osLabel={isZh ? "1. 安装 Apple 设备（winget）" : "1. Install Apple Devices (winget)"}
-                      command="winget install --id 9NP83LWLPZ9K --source msstore --accept-package-agreements --accept-source-agreements"
-                      copyLabel={t.guideCopyCmd}
-                      copiedLabel={t.guideCopiedCmd}
-                      ariaLabel={t.guideCopyCmdAria(
-                        "winget install --id 9NP83LWLPZ9K --source msstore --accept-package-agreements --accept-source-agreements"
-                      )}
-                      onCopied={announceCopied}
-                    />
-                    <CopyableCommand
-                      osLabel={isZh ? "2. 无 winget 兜底：打开微软商店" : "2. Fallback without winget: Open Microsoft Store"}
-                      command="start ms-windows-store://pdp/?ProductId=9NP83LWLPZ9K"
-                      copyLabel={t.guideCopyCmd}
-                      copiedLabel={t.guideCopiedCmd}
-                      ariaLabel={t.guideCopyCmdAria(
-                        "start ms-windows-store://pdp/?ProductId=9NP83LWLPZ9K"
-                      )}
-                      onCopied={announceCopied}
-                    />
-                    <CopyableCommand
-                      osLabel={isZh ? "3. 验证 27015 端口（需 TcpTestSucceeded : True）" : "3. Check Port 27015 (expect TcpTestSucceeded : True)"}
-                      command="Test-NetConnection -ComputerName 127.0.0.1 -Port 27015"
-                      copyLabel={t.guideCopyCmd}
-                      copiedLabel={t.guideCopiedCmd}
-                      ariaLabel={t.guideCopyCmdAria(
-                        "Test-NetConnection -ComputerName 127.0.0.1 -Port 27015"
-                      )}
-                      onCopied={announceCopied}
-                    />
-                    <CopyableCommand
-                      osLabel={isZh ? "4. 手动挂载 DDI（已装 Python 3.12 + pymobiledevice3）" : "4. Mount DDI (requires Python 3.12 + pymobiledevice3)"}
-                      command="python -m pymobiledevice3 mounter auto-mount"
-                      copyLabel={t.guideCopyCmd}
-                      copiedLabel={t.guideCopiedCmd}
-                      ariaLabel={t.guideCopyCmdAria("python -m pymobiledevice3 mounter auto-mount")}
-                      onCopied={announceCopied}
-                    />
-                  </div>
-                  <div className="guide-card-actions">
-                    {onOpenSettingsSection && (
-                      <button
-                        type="button"
-                        className="guide-card-action"
-                        onClick={() => onOpenSettingsSection("tools")}
-                      >
-                        <span>{t.guideOpenSettingsBtn}</span>
-                        <ArrowRight size={11} strokeWidth={1.8} aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                </>
-              ),
-            },
-          ]
-        : []),
       {
         id: "aliases",
         title: isZh ? "包名别名与互斥筛选" : "Package Aliases & Switching",
@@ -699,6 +514,74 @@ export const GuideModal: React.FC<GuideModalProps> = ({
           </>
         ),
       },
+      ...(iosSupported
+        ? [
+            {
+              id: "ios",
+              title: isZh ? "iOS 真机连接与日志" : "iOS Devices & Logging",
+              icon: (
+                <MonitorSmartphone
+                  size={13}
+                  strokeWidth={1.6}
+                  className="guide-card-icon"
+                  aria-hidden="true"
+                />
+              ),
+              fullWidth: true,
+              keywords:
+                "ios iphone ipad usbmuxd amds apple devices ddi private stdout logger 信任 配对 脱敏",
+              body: (
+                <>
+                  {isZh ? (
+                    <ul className="guide-list">
+                      <li>
+                        <strong>平台接入：</strong>macOS 插线即用（录屏与投屏无需开发者模式，自动探测 Xcode DDI）；Windows 免管理员配置请点下方 <strong>Windows 连接 iPhone 指南</strong>；Linux 启动 <code className="guide-code">usbmuxd</code> 并检查 udev 权限。
+                      </li>
+                      <li>
+                        <strong>能力分工：</strong>实时日志与文件浏览支持 USB 和 Wi-Fi；截屏、录屏、投屏、双向剪贴板及强停/重启应用需使用 <strong>USB 数据线</strong>（macOS 录屏可选音频采集，Windows / Linux 录屏与投屏需较新 iOS + 开发者模式 + DDI）。
+                      </li>
+                      <li>
+                        <strong>日志脱敏（&lt;private&gt;）：</strong>① Swift <code className="guide-code">Logger</code> / <code className="guide-code">os_log</code> 标 <code className="guide-code">privacy: .public</code> / <code className="guide-code">%&#123;public&#125;@</code>；② 右键「重启应用（捕获 stdout）」看 <code className="guide-code">print()</code> 明文；③ 在文件浏览器 <code className="guide-code">/Apps/&lt;Bundle ID&gt;</code> 直接看沙盒日志文件。
+                      </li>
+                    </ul>
+                  ) : (
+                    <ul className="guide-list">
+                      <li>
+                        <strong>Platform setup:</strong> macOS works out of the box over USB (no Developer Mode needed for record/mirror, auto-detects Xcode DDIs); on Windows, click <strong>Connect iPhone on Windows</strong> below; on Linux, run <code className="guide-code">usbmuxd</code> with udev access.
+                      </li>
+                      <li>
+                        <strong>USB vs Wi-Fi:</strong> Live logs and File Explorer work over USB and Wi-Fi; screenshot, record, mirror, clipboard sync, and force-stop/restart require a <strong>USB cable</strong> (macOS supports optional audio recording; Windows/Linux record &amp; mirror need newer iOS + Developer Mode + DDI).
+                      </li>
+                      <li>
+                        <strong>Redacted &lt;private&gt; logs:</strong> (1) mark debug values with <code className="guide-code">privacy: .public</code> / <code className="guide-code">%&#123;public&#125;@</code>; (2) use context menu <strong>Restart App (Capture stdout)</strong> for plain <code className="guide-code">print()</code> output; (3) open sandbox log files under <code className="guide-code">/Apps/&lt;Bundle ID&gt;</code> in File Explorer.
+                      </li>
+                    </ul>
+                  )}
+                  <div className="guide-card-actions">
+                    {onOpenSettingsSection && (
+                      <button
+                        type="button"
+                        className="guide-card-action"
+                        onClick={() => onOpenSettingsSection("tools")}
+                      >
+                        <span>{t.guideOpenSettingsBtn}</span>
+                        <ArrowRight size={11} strokeWidth={1.8} aria-hidden="true" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="guide-card-action"
+                      onClick={() => handleSelectNav("ios-windows")}
+                    >
+                      <span>{isZh ? "Windows 连接 iPhone 指南" : "Connect iPhone on Windows"}</span>
+                      <ArrowRight size={11} strokeWidth={1.8} aria-hidden="true" />
+                    </button>
+                  </div>
+                </>
+              ),
+            },
+          ]
+        : []),
     ],
     [
       isZh,
@@ -706,11 +589,269 @@ export const GuideModal: React.FC<GuideModalProps> = ({
       settingsShortcutLabel,
       onOpenSettingsSection,
       onOpenAliases,
-      announceCopied,
-      handleExportWindowsIosScript,
-      t,
+      handleSelectNav,
+      t.guideOpenSettingsBtn,
+      t.guideOpenAliasesBtn,
     ]
   );
+
+  // 1b. Windows 连接 iPhone 指南（面向非技术用户的两档傻瓜流程 + 折叠进阶命令）
+  const winIosSteps = useMemo(
+    () =>
+      isZh
+        ? [
+            {
+              num: 1,
+              title: "安装「Apple 设备」",
+              desc: "在微软商店安装并打开，最小化放到后台，千万别关窗口。",
+            },
+            {
+              num: 2,
+              title: "插线点「信任」",
+              desc: "数据线连接 iPhone 并点击信任，此时已可直接看日志、导文件。",
+            },
+            {
+              num: 3,
+              title: "按需点一键脚本",
+              desc: "若还要截屏/录屏/投屏/剪贴板，双击一键脚本并开启开发者模式。",
+            },
+          ]
+        : [
+            {
+              num: 1,
+              title: "Install Apple Devices",
+              desc: "Get it from Microsoft Store, open it, and keep it minimized—do not close it.",
+            },
+            {
+              num: 2,
+              title: "Plug in & tap Trust",
+              desc: "Connect your iPhone by USB and tap Trust to start reading logs and files.",
+            },
+            {
+              num: 3,
+              title: "Run 1-click script (optional)",
+              desc: "For screenshot, record, mirror, or clipboard, double-click the script and turn on Developer Mode.",
+            },
+          ],
+    [isZh]
+  );
+
+  const winIosScriptCallout = useMemo(
+    () => (
+      <div className="guide-callout guide-win-script-callout">
+        <div className="guide-win-script-copy">
+          {isZh ? (
+            <>
+              <strong>双击运行即可（不用管理员密码、不改系统设置）：</strong>
+              若弹出蓝色提示「Windows 已保护你的电脑」，点击 <strong>「更多信息 → 仍要运行」</strong>。也可以在 macOS / Linux 上导出后发给 Windows 同事。
+            </>
+          ) : (
+            <>
+              <strong>Double-click to run (no admin password, no system changes):</strong>{" "}
+              If Windows SmartScreen shows a blue warning, click <strong>More info → Run anyway</strong>. You can also export it on macOS/Linux to share with Windows teammates.
+            </>
+          )}
+        </div>
+        <button
+          type="button"
+          className="ij-btn primary guide-script-export-btn"
+          onClick={() => void handleExportWindowsIosScript()}
+        >
+          <Download size={12} strokeWidth={1.8} aria-hidden="true" />
+          <span>{t.guideExportWinIosScriptBtn}</span>
+        </button>
+      </div>
+    ),
+    [isZh, handleExportWindowsIosScript, t.guideExportWinIosScriptBtn]
+  );
+
+  const winIosCards: GuideCardEntry[] = useMemo(
+    () =>
+      iosSupported
+        ? [
+            {
+              id: "win-ios-basic",
+              title: isZh
+                ? "方案 A · 只看日志 / 导文件（2 分钟搞定，不用装脚本）"
+                : "Option A · Logs & Files Only (2 min, No Script Needed)",
+              icon: (
+                <MonitorSmartphone
+                  size={13}
+                  strokeWidth={1.6}
+                  className="guide-card-icon"
+                  aria-hidden="true"
+                />
+              ),
+              fullWidth: true,
+              keywords:
+                "windows iphone ios apple devices itunes msstore store 微软商店 信任 最小化 日志 文件",
+              body: isZh ? (
+                <ul className="guide-list">
+                  <li>
+                    <strong>第 1 步：</strong>打开电脑的 <strong>Microsoft Store（微软商店）</strong>，搜索 <strong>Apple 设备</strong>（英文 <code className="guide-code">Apple Devices</code>）并点击安装；如果之前装过旧版桌面 iTunes，请先卸载以免冲突。
+                  </li>
+                  <li>
+                    <strong>第 2 步：</strong>从开始菜单打开 <strong>Apple 设备</strong>，<strong>点击右上角最小化放到后台（不要关闭窗口）</strong>。
+                  </li>
+                  <li>
+                    <strong>第 3 步：</strong>用数据线把 iPhone 连到电脑，解锁手机并在弹窗中点 <strong>信任</strong>（首次连接等 10–30 秒让系统自动装完驱动），回到 Logcat Studio 即可直接看实时日志和浏览文件（<code className="guide-code">/CrashReports</code>、<code className="guide-code">/Apps</code>、<code className="guide-code">/Media</code>、<code className="guide-code">.plist</code>、SQLite）。
+                  </li>
+                </ul>
+              ) : (
+                <ul className="guide-list">
+                  <li>
+                    <strong>Step 1:</strong> Open <strong>Microsoft Store</strong>, search for <strong>Apple Devices</strong>, and install it. Uninstall legacy desktop iTunes first if present to avoid conflicts.
+                  </li>
+                  <li>
+                    <strong>Step 2:</strong> Launch <strong>Apple Devices</strong> from the Start menu and <strong>minimize it to the background (do not close the window)</strong>.
+                  </li>
+                  <li>
+                    <strong>Step 3:</strong> Connect your iPhone via USB, unlock it, and tap <strong>Trust</strong> (wait 10–30s on first plug-in for automatic driver setup). Switch back to Logcat Studio to view live logs and browse files (<code className="guide-code">/CrashReports</code>, <code className="guide-code">/Apps</code>, <code className="guide-code">/Media</code>, <code className="guide-code">.plist</code>, SQLite).
+                  </li>
+                </ul>
+              ),
+            },
+            {
+              id: "win-ios-full",
+              title: isZh
+                ? "方案 B · 还要截屏 / 录屏 / 投屏 / 剪贴板（一键脚本，不用敲命令）"
+                : "Option B · Screenshot, Record, Mirror & Clipboard (1-Click Script)",
+              icon: (
+                <Sparkles
+                  size={13}
+                  strokeWidth={1.6}
+                  className="guide-card-icon"
+                  aria-hidden="true"
+                />
+              ),
+              fullWidth: true,
+              keywords:
+                "windows iphone ios script smartscreen hevc 开发者模式 截屏 录屏 投屏 剪贴板 一键脚本 蓝框",
+              body: (
+                <>
+                  {winIosScriptCallout}
+                  {isZh ? (
+                    <ul className="guide-list" style={{ marginTop: 8 }}>
+                      <li>
+                        <strong>1. 运行脚本自动准备：</strong>在弹出的中文菜单中按提示操作，会自动体检并完成所需组件准备（无需自己安装 Python 或手动敲命令）。
+                      </li>
+                      <li>
+                        <strong>2. 手机开启「开发者模式」：</strong>在 iPhone 打开 <strong>设置 → 隐私与安全性 → 开发者模式</strong>，开启后手机会重启，重启完成后在弹窗再点一次 <strong>开启</strong> 并输入锁屏密码（如果菜单里暂时看不到这一项，先在 Logcat Studio 里点一次截屏或运行一次脚本就会显现）。
+                      </li>
+                      <li>
+                        <strong>3. 支持范围提示：</strong>支持 <strong>iOS 17.4 及以上</strong> 与 <strong>iOS 16 及以下</strong>（iOS 17.0–17.3 暂不支持截屏/投屏，但仍可正常看日志）；Windows 投屏预览需系统已安装微软商店的 <strong>HEVC 视频扩展</strong>（MP4 录屏无需该扩展）。
+                      </li>
+                    </ul>
+                  ) : (
+                    <ul className="guide-list" style={{ marginTop: 8 }}>
+                      <li>
+                        <strong>1. Let the script prepare everything:</strong> Follow the interactive menu to run the health check and install required components automatically—no manual Python setup or typing commands.
+                      </li>
+                      <li>
+                        <strong>2. Turn on Developer Mode on iPhone:</strong> Go to <strong>Settings → Privacy &amp; Security → Developer Mode</strong>, enable it, reboot your iPhone, then tap <strong>Turn On</strong> and enter your passcode after restart (if the toggle is hidden, trigger a screenshot in Logcat Studio or run the script once to reveal it).
+                      </li>
+                      <li>
+                        <strong>3. Compatibility note:</strong> Supports <strong>iOS 17.4+</strong> and <strong>iOS 16 or earlier</strong> (iOS 17.0–17.3 cannot use screenshot/mirror on Windows, though live logs still work). Live preview requires the Microsoft Store <strong>HEVC Video Extension</strong> (MP4 recording does not).
+                      </li>
+                    </ul>
+                  )}
+                </>
+              ),
+            },
+            {
+              id: "win-ios-tips",
+              title: isZh ? "日常使用 3 条提醒" : "3 Daily Reminders",
+              icon: (
+                <Layers
+                  size={13}
+                  strokeWidth={1.6}
+                  className="guide-card-icon"
+                  aria-hidden="true"
+                />
+              ),
+              keywords: "最小化 重启 公司 策略 IT 提醒 日常",
+              body: isZh ? (
+                <ul className="guide-list">
+                  <li>
+                    <strong>别关闭「Apple 设备」窗口：</strong>平时最小化放任务栏即可，彻底关闭窗口后电脑会暂时搜不到 iPhone。
+                  </li>
+                  <li>
+                    <strong>手机重启后点一下恢复：</strong>iPhone 重启或升级系统后，截屏/投屏所需镜像会失效，重新双击脚本点一下即可秒级恢复。
+                  </li>
+                  <li>
+                    <strong>公司电脑受限时：</strong>如果微软商店或驱动更新被公司策略禁用，联系 IT 一次性帮忙安装 <strong>Apple 设备</strong>（或 Apple USB 驱动）即可，后续日常使用不再需要管理员权限。
+                  </li>
+                </ul>
+              ) : (
+                <ul className="guide-list">
+                  <li>
+                    <strong>Keep Apple Devices open:</strong> Minimize it to the taskbar—closing the window disconnects your iPhone from the PC.
+                  </li>
+                  <li>
+                    <strong>After rebooting iPhone:</strong> Restarting or updating iOS clears the temporary helper image; just double-click the script to restore it in seconds.
+                  </li>
+                  <li>
+                    <strong>Managed work PCs:</strong> If Microsoft Store or driver updates are blocked by company policy, ask IT for a one-time install of <strong>Apple Devices</strong> (or the Apple USB driver). Daily use needs no admin rights.
+                  </li>
+                </ul>
+              ),
+            },
+            {
+              id: "win-ios-offline",
+              title: isZh ? "有 Mac 同事？可离线配置（可选）" : "Have a Mac Teammate? Offline Option",
+              icon: (
+                <Wrench
+                  size={13}
+                  strokeWidth={1.6}
+                  className="guide-card-icon"
+                  aria-hidden="true"
+                />
+              ),
+              keywords: "mac xcode offline ddi 内网 断网 离线 镜像 设置",
+              body: (
+                <>
+                  {isZh ? (
+                    <ul className="guide-list">
+                      <li>
+                        处于完全断网或严格内网环境时，可直接从 Mac 拷贝 Xcode 的 iOS 开发者镜像目录放到 <code className="guide-code">%LOCALAPPDATA%\LogcatStudio\ios-ddi</code>。
+                      </li>
+                      <li>
+                        也可以点击下方按钮，在 <strong>设置 → 工具 → iOS DDI 目录</strong> 手动指定文件夹。
+                      </li>
+                    </ul>
+                  ) : (
+                    <ul className="guide-list">
+                      <li>
+                        On isolated or offline networks, copy Xcode&apos;s iOS Developer Disk Image folder from a Mac into <code className="guide-code">%LOCALAPPDATA%\LogcatStudio\ios-ddi</code>.
+                      </li>
+                      <li>
+                        Or click below to pick any folder in <strong>Settings → Tools → iOS DDI Directory</strong>.
+                      </li>
+                    </ul>
+                  )}
+                  {onOpenSettingsSection && (
+                    <div className="guide-card-actions">
+                      <button
+                        type="button"
+                        className="guide-card-action"
+                        onClick={() => onOpenSettingsSection("tools")}
+                      >
+                        <span>{t.guideOpenSettingsBtn}</span>
+                        <ArrowRight size={11} strokeWidth={1.8} aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </>
+              ),
+            },
+          ]
+        : [],
+    [isZh, iosSupported, winIosScriptCallout, onOpenSettingsSection, t.guideOpenSettingsBtn]
+  );
+
+  const winIosAdvancedKeywords =
+    "winget 27015 usb pnp driver python pip uv pymobiledevice3 ddi cryptex mounter auto-mount rsd proxy https_proxy usbmuxd_socket_address amds wintun 端口 驱动 代理 命令行 排障 进阶";
+  const winIosAdvancedMatches = iosSupported && matchesQuery(winIosAdvancedKeywords);
 
   // 2. 独立工具套件（单列横排卡片，统一图标语义与视觉节奏）
   const toolSuiteCards: GuideToolEntry[] = useMemo(
@@ -725,18 +866,18 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         lines: isZh
           ? [
               <>
-                支持 USB <code className="guide-code">adb reverse</code>（停止/退出自动还原代理不断网）、Wi-Fi LAN 与上游代理；一键推送用户 CA 或 Root 系统 CA 覆盖。
+                查看并调试手机发出的网络请求，停止或退出时自动还原系统代理不断网。
               </>,
               <>
-                内置 Map Local / Remote、编辑重放、请求/响应断点、弱网限速丢包、HAR 1.2 导出及一键关联 Logcat (±2s)。
+                支持 USB <code className="guide-code">adb reverse</code> / Wi-Fi / 上游代理、一键装 CA、Map Local / Remote、断点重放、弱网限速丢包、HAR 1.2 导出及关联 Logcat (±2s)。
               </>,
             ]
           : [
               <>
-                USB <code className="guide-code">adb reverse</code> (auto-restores device proxy on stop/exit), Wi-Fi LAN, and upstream chaining with 1-click User CA or Root System CA overlay.
+                Inspect and debug mobile network requests; device proxy settings restore automatically when you stop or quit.
               </>,
               <>
-                Includes Map Local / Remote, Edit &amp; Replay, request/response breakpoints, weak-network throttling, HAR 1.2 export, and View in Logcat (±2s).
+                Supports USB <code className="guide-code">adb reverse</code>, Wi-Fi LAN, upstream chaining, 1-click CA, Map Local/Remote, breakpoints, throttling, HAR 1.2 export, and View in Logcat (±2s).
               </>,
             ],
         action: onOpenToolWindow
@@ -753,18 +894,18 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         lines: isZh
           ? [
               <>
-                纯 Rust 包体分析：体积占比、Native <code className="guide-code">.so</code> 16 KB 对齐检查与依赖归因、ARSC 资源浏览、Manifest 清单、DEX 64K、重复文件与双 APK 对比。
+                拖入 APK / AAB 快速查看包体积占比、权限清单与双包对比，无需安装 Android Studio。
               </>,
               <>
-                支持 DEX 符号检索、四态 R8 <code className="guide-code">mapping.txt</code> 诊断与按需整包 <code className="guide-code">jadx</code> 反编译导出。
+                纯 Rust 分析：Native <code className="guide-code">.so</code> 16 KB 对齐与归因、ARSC 资源 / DEX 64K、四态 R8 <code className="guide-code">mapping.txt</code> 诊断与按需 <code className="guide-code">jadx</code> 反编译导出。
               </>,
             ]
           : [
               <>
-                Pure-Rust analyzer: size breakdown, Native <code className="guide-code">.so</code> 16 KB alignment &amp; origin attribution, ARSC explorer, Manifest lists, DEX 64K, duplicates &amp; dual-APK diff.
+                Drop in an APK/AAB to inspect size breakdown, permissions, and side-by-side diffs without Android Studio.
               </>,
               <>
-                DEX symbol search, 4-state R8 <code className="guide-code">mapping.txt</code> diagnostics, and on-demand <code className="guide-code">jadx</code> export.
+                Pure-Rust analyzer: Native <code className="guide-code">.so</code> 16 KB alignment &amp; attribution, ARSC/DEX 64K, 4-state R8 <code className="guide-code">mapping.txt</code> diagnostics, and on-demand <code className="guide-code">jadx</code> export.
               </>,
             ],
         action: onOpenToolWindow
@@ -780,18 +921,18 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         lines: isZh
           ? [
               <>
-                SQLite 只读快照自动重放 <code className="guide-code">-wal</code>，支持 12s 超时保护只读 SQL（<code className="guide-code">Cmd/Ctrl+Enter</code>）与 CSV/JSON 导出。
+                直接查看手机 App 的数据库（SQLite）和本地配置，支持关键词高亮 SQL、内置语法说明与导出 CSV / JSON。
               </>,
               <>
-                SharedPreferences XML 与 DataStore 写入前强停应用并做三方合并校验，加密文件保持只读保护。
+                SQLite 只读快照自动重放 <code className="guide-code">-wal</code>（12s 超时保护，<code className="guide-code">Cmd/Ctrl+Enter</code>）；XML / DataStore 写入前强停应用并三方合并校验，加密项保持只读。
               </>,
             ]
           : [
               <>
-                Read-only SQLite snapshots replay <code className="guide-code">-wal</code> with 12s-guarded SQL (<code className="guide-code">Cmd/Ctrl+Enter</code>) and CSV/JSON export.
+                Browse app SQLite databases and local preferences with syntax-highlighted SQL, built-in SQL guide, and CSV/JSON export.
               </>,
               <>
-                SharedPreferences XML &amp; DataStore force-stop before 3-way-merge atomic writes; encrypted entries stay read-only.
+                Read-only snapshots replay <code className="guide-code">-wal</code> (12s guard, <code className="guide-code">Cmd/Ctrl+Enter</code>); XML/DataStore force-stop before 3-way-merge writes; encrypted entries stay read-only.
               </>,
             ],
         action: onOpenToolWindow
@@ -807,18 +948,18 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         lines: isZh
           ? [
               <>
-                右侧停靠式文件浏览器：虚拟化 TreeTable、<code className="guide-code">Cmd/Ctrl+L</code> 跳转、<code className="guide-code">F2</code> 重命名与多用户 <code className="guide-code">run-as</code> 沙盒直开日志。
+                像电脑资源管理器一样浏览/传输手机文件，或拖入装 APK（支持 <code className="guide-code">-t</code>）、切换调试开关及采集故障报告。
               </>,
               <>
-                ADB 工具箱：应用管理与拖入装 APK（支持 <code className="guide-code">-t</code>）、设备调试开关、HTTP 代理同步、DeepLink 推送及后台 Bugreport 采集。
+                文件浏览器支持 <code className="guide-code">Cmd/Ctrl+L</code> 跳转、<code className="guide-code">F2</code> 重命名、多用户 <code className="guide-code">run-as</code> 沙盒直开日志、HTTP 代理同步与 DeepLink 推送。
               </>,
             ]
           : [
               <>
-                Docked Explorer: virtualized TreeTable, <code className="guide-code">Cmd/Ctrl+L</code> jump, <code className="guide-code">F2</code> rename, and multi-user <code className="guide-code">run-as</code> log preview.
+                Browse and transfer device files like a file manager, drop APKs to install (<code className="guide-code">-t</code>), toggle debug flags, and capture bugreports.
               </>,
               <>
-                ADB Tools: App Manager with drop-to-install APK (<code className="guide-code">-t</code>), Device Debug toggles, HTTP Proxy sync, DeepLinks &amp; background Bugreport capture.
+                Supports <code className="guide-code">Cmd/Ctrl+L</code> path jump, <code className="guide-code">F2</code> rename, multi-user <code className="guide-code">run-as</code> sandbox preview, HTTP proxy sync, and DeepLinks.
               </>,
             ],
         action: onOpenToolWindow
@@ -834,18 +975,18 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         lines: isZh
           ? [
               <>
-                纯 Rust 原生实现 <code className="guide-code">secp256k1</code> ECDH + 16 轮 TEA 与 <code className="guide-code">zlib</code>/<code className="guide-code">zstd</code> 流式解密，支持崩溃尾块挽救与批量目录模式。
+                拖入加密的 <code className="guide-code">.xlog</code> 日志一键解密，并在主窗口直接搜索查看。
               </>,
               <>
-                私钥档案使用本机 Vault v2 AEAD 加密保存，绝不上传；可直接拖入 <code className="guide-code">.xlog</code> 解密并一键在主窗口打开。
+                纯 Rust 流式实现 <code className="guide-code">secp256k1</code> ECDH + TEA 与 <code className="guide-code">zlib</code>/<code className="guide-code">zstd</code>（含崩溃尾块挽救与批量目录），私钥由本机 Vault v2 AEAD 加密保管。
               </>,
             ]
           : [
               <>
-                Pure-Rust <code className="guide-code">secp256k1</code> ECDH + 16-round TEA and <code className="guide-code">zlib</code>/<code className="guide-code">zstd</code> streaming decryptor with crash-tail recovery and batch folder mode.
+                Drag in encrypted <code className="guide-code">.xlog</code> files to decrypt in one click and open directly in the main window.
               </>,
               <>
-                Key profiles stay encrypted locally with Vault v2 AEAD; drag <code className="guide-code">.xlog</code> files in to decrypt and open directly.
+                Pure-Rust streaming <code className="guide-code">secp256k1</code> ECDH + TEA and <code className="guide-code">zlib</code>/<code className="guide-code">zstd</code> (crash-tail recovery, batch folders); keys stay encrypted locally with Vault v2 AEAD.
               </>,
             ],
         action: onOpenToolWindow
@@ -926,18 +1067,18 @@ export const GuideModal: React.FC<GuideModalProps> = ({
       },
       {
         id: "crash",
-        title: isZh ? "崩溃 / ANR 与 R8 堆栈还原" : "Crash / ANR & R8 Retrace",
+        title: isZh ? "崩溃 / ANR 与混淆堆栈还原（R8 Retrace）" : "Crash / ANR & Deobfuscation (R8 Retrace)",
         icon: <Bug size={13} strokeWidth={1.6} className="guide-card-icon" aria-hidden="true" />,
-        keywords: "crash anr native tombstone mapping retrace source 崩溃 堆栈 源码 映射 还原",
+        keywords: "crash anr native tombstone mapping retrace source 崩溃 堆栈 源码 映射 还原 混淆",
         body: isZh ? (
           <ul className="guide-list">
             <li>底部面板自动归类去重 Java / Native Crash 与 ANR，支持划选复制。</li>
-            <li>加载 <code className="guide-code">mapping.txt</code> 后，点击蓝色栈帧 <code className="guide-code">(File.kt:42)</code> 跳转源码。</li>
+            <li>加载 <code className="guide-code">mapping.txt</code> 后，自动把混淆堆栈还原为真实类名与行号，点击蓝色栈帧 <code className="guide-code">(File.kt:42)</code> 跳转源码。</li>
           </ul>
         ) : (
           <ul className="guide-list">
             <li>Bottom drawer groups and deduplicates Java/Native Crashes and ANRs.</li>
-            <li>After loading <code className="guide-code">mapping.txt</code>, click blue <code className="guide-code">(File.kt:42)</code> links to open source.</li>
+            <li>Load <code className="guide-code">mapping.txt</code> to deobfuscate stacktraces into real classes and line numbers; click blue <code className="guide-code">(File.kt:42)</code> links to jump to source.</li>
           </ul>
         ),
       },
@@ -949,12 +1090,12 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         body: isZh ? (
           <ul className="guide-list">
             <li>免 APK <strong>双向同步设备剪贴板</strong>；小米/OPPO 被拦截时需开启「USB 调试（安全设置）」。</li>
-            <li><code className="guide-code">{splitShortcutLabel}</code> 递归分屏与时间轴同步，支持 <code className="guide-code">+Δt</code>、书签导出 <code className="guide-code">.md</code>、截屏与录屏。</li>
+            <li><code className="guide-code">{splitShortcutLabel}</code> 多窗格分屏对比（支持时间轴联动），选中多行自动计算耗时差 <code className="guide-code">+Δt</code>，支持书签导出 <code className="guide-code">.md</code>、截屏与录屏。</li>
           </ul>
         ) : (
           <ul className="guide-list">
             <li>APK-free <strong>Device ↔ PC clipboard sync</strong> (enable <em>USB debugging (Security settings)</em> on Xiaomi/OPPO).</li>
-            <li>Split via <code className="guide-code">{splitShortcutLabel}</code> with timeline sync, <code className="guide-code">+Δt</code>, Markdown bookmarks, screenshot &amp; MP4 record.</li>
+            <li>Split panes via <code className="guide-code">{splitShortcutLabel}</code> with synced timelines; select rows to measure elapsed time <code className="guide-code">+Δt</code>, export Markdown bookmarks, screenshot &amp; record MP4.</li>
           </ul>
         ),
       },
@@ -1055,6 +1196,9 @@ export const GuideModal: React.FC<GuideModalProps> = ({
   const visibleConnectCards = connectCards.filter(
     (c) => matchesQuery(c.title) || matchesQuery(c.keywords)
   );
+  const visibleWinIosCards = iosSupported
+    ? winIosCards.filter((c) => matchesQuery(c.title) || matchesQuery(c.keywords))
+    : [];
   const visibleToolCards = toolSuiteCards.filter(
     (c) => matchesQuery(c.title) || matchesQuery(c.keywords) || matchesQuery(c.tag)
   );
@@ -1078,6 +1222,8 @@ export const GuideModal: React.FC<GuideModalProps> = ({
   );
   const totalMatches =
     visibleConnectCards.length +
+    visibleWinIosCards.length +
+    (q && winIosAdvancedMatches ? 1 : 0) +
     visibleToolCards.length +
     visibleSyntaxRows.length +
     visibleFeatureCards.length +
@@ -1111,9 +1257,18 @@ export const GuideModal: React.FC<GuideModalProps> = ({
     },
     {
       id: "scrcpy",
-      label: isZh ? "scrcpy 投屏" : "scrcpy Mirror",
+      label: isZh ? "Android 投屏 (scrcpy)" : "Android Mirror (scrcpy)",
       icon: <MonitorSmartphone size={14} strokeWidth={1.6} aria-hidden="true" />,
     },
+    ...(iosSupported
+      ? [
+          {
+            id: "ios-windows" as const,
+            label: isZh ? "Windows 连接 iPhone" : "iPhone on Windows",
+            icon: <MonitorSmartphone size={14} strokeWidth={1.6} aria-hidden="true" />,
+          },
+        ]
+      : []),
     {
       id: "shortcuts",
       label: isZh ? "快捷键速查" : "Shortcuts",
@@ -1194,6 +1349,95 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         </div>
       ))}
     </div>
+  );
+
+  const renderWinIosAdvanced = () => (
+    <details className="guide-other-os" open={Boolean(q && winIosAdvancedMatches)}>
+      <summary>
+        {isZh
+          ? "手动命令行与排障参考（进阶 / 技术人员）"
+          : "Manual CLI & Troubleshooting (Advanced)"}
+      </summary>
+      <div className="guide-cmd-grid is-single" style={{ marginTop: 8 }}>
+        <CopyableCommand
+          osLabel={isZh ? "1. 使用 winget 安装 Apple 设备" : "1. Install Apple Devices via winget"}
+          command="winget install --id 9NP83LWLPZ9K --source msstore --accept-package-agreements --accept-source-agreements"
+          copyLabel={t.guideCopyCmd}
+          copiedLabel={t.guideCopiedCmd}
+          ariaLabel={t.guideCopyCmdAria(
+            "winget install --id 9NP83LWLPZ9K --source msstore --accept-package-agreements --accept-source-agreements"
+          )}
+          onCopied={announceCopied}
+        />
+        <CopyableCommand
+          osLabel={isZh ? "2. 无 winget 时直接打开微软商店" : "2. Open Microsoft Store without winget"}
+          command="start ms-windows-store://pdp/?ProductId=9NP83LWLPZ9K"
+          copyLabel={t.guideCopyCmd}
+          copiedLabel={t.guideCopiedCmd}
+          ariaLabel={t.guideCopyCmdAria("start ms-windows-store://pdp/?ProductId=9NP83LWLPZ9K")}
+          onCopied={announceCopied}
+        />
+        <CopyableCommand
+          osLabel={
+            isZh
+              ? "3. 验证 27015 端口（期望 TcpTestSucceeded : True）"
+              : "3. Check Port 27015 (expect TcpTestSucceeded : True)"
+          }
+          command="Test-NetConnection -ComputerName 127.0.0.1 -Port 27015"
+          copyLabel={t.guideCopyCmd}
+          copiedLabel={t.guideCopiedCmd}
+          ariaLabel={t.guideCopyCmdAria("Test-NetConnection -ComputerName 127.0.0.1 -Port 27015")}
+          onCopied={announceCopied}
+        />
+        <CopyableCommand
+          osLabel={isZh ? "4. 检查 Apple USB 驱动状态" : "4. Check Apple USB driver status"}
+          command="Get-PnpDevice -PresentOnly | Where-Object { $_.FriendlyName -match 'Apple|iPhone' } | Format-Table Status, Class, FriendlyName -AutoSize"
+          copyLabel={t.guideCopyCmd}
+          copiedLabel={t.guideCopiedCmd}
+          ariaLabel={t.guideCopyCmdAria(
+            "Get-PnpDevice -PresentOnly | Where-Object { $_.FriendlyName -match 'Apple|iPhone' } | Format-Table Status, Class, FriendlyName -AutoSize"
+          )}
+          onCopied={announceCopied}
+        />
+        <CopyableCommand
+          osLabel={
+            isZh
+              ? "5. 用户级安装 pymobiledevice3（无 PATH 时用 python -m）"
+              : "5. Install pymobiledevice3 (use python -m if not on PATH)"
+          }
+          command="python -m pip install --user -U pymobiledevice3"
+          copyLabel={t.guideCopyCmd}
+          copiedLabel={t.guideCopiedCmd}
+          ariaLabel={t.guideCopyCmdAria("python -m pip install --user -U pymobiledevice3")}
+          onCopied={announceCopied}
+        />
+        <CopyableCommand
+          osLabel={
+            isZh
+              ? "6. 自动下载并挂载 DDI（验收用 mounter list；iOS 27+ 用 cryptex list）"
+              : "6. Auto-mount DDI (verify with mounter list, or cryptex list on iOS 27+)"
+          }
+          command="python -m pymobiledevice3 mounter auto-mount"
+          copyLabel={t.guideCopyCmd}
+          copiedLabel={t.guideCopiedCmd}
+          ariaLabel={t.guideCopyCmdAria("python -m pymobiledevice3 mounter auto-mount")}
+          onCopied={announceCopied}
+        />
+      </div>
+      <div className="guide-callout" style={{ marginTop: 8 }}>
+        {isZh ? (
+          <>
+            <strong>代理与环境变量：</strong>公司网络需代理时，执行前先设{" "}
+            <code className="guide-code">$env:HTTPS_PROXY=&quot;http://代理:端口&quot;</code>（遇 SSL 拦截可切手机热点）；若连接 <code className="guide-code">usbmuxd</code> 异常，检查 <code className="guide-code">$env:USBMUXD_SOCKET_ADDRESS</code> 是否被改写。iOS 27+ 经免管理员用户态 RSD 隧道安装，提示 <code className="guide-code">no-root userspace tunnel</code> 属正常现象。
+          </>
+        ) : (
+          <>
+            <strong>Proxy &amp; env:</strong> Behind a corporate proxy, set{" "}
+            <code className="guide-code">$env:HTTPS_PROXY=&quot;http://host:port&quot;</code> first (or use a hotspot on SSL inspection). If <code className="guide-code">usbmuxd</code> fails to connect, verify <code className="guide-code">$env:USBMUXD_SOCKET_ADDRESS</code> is unset or points to <code className="guide-code">127.0.0.1:27015</code>. On iOS 27+, seeing <code className="guide-code">no-root userspace tunnel</code> is expected.
+          </>
+        )}
+      </div>
+    </details>
   );
 
   const renderScrcpyContent = () => (
@@ -1454,9 +1698,24 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                   {showScrcpySection && (
                     <section className="guide-search-group">
                       <div className="guide-search-group-head">
-                        <span>{isZh ? "scrcpy 投屏" : "scrcpy Mirror"}</span>
+                        <span>{isZh ? "Android 投屏 (scrcpy)" : "Android Mirror (scrcpy)"}</span>
                       </div>
                       {renderScrcpyContent()}
+                    </section>
+                  )}
+
+                  {(visibleWinIosCards.length > 0 || winIosAdvancedMatches) && (
+                    <section className="guide-search-group">
+                      <div className="guide-search-group-head">
+                        <span>
+                          {isZh ? "Windows 连接 iPhone 指南" : "Connect iPhone on Windows"}
+                        </span>
+                        <span className="guide-search-group-count mono">
+                          {visibleWinIosCards.length + (winIosAdvancedMatches ? 1 : 0)}
+                        </span>
+                      </div>
+                      {visibleWinIosCards.length > 0 && renderConnectCards(visibleWinIosCards)}
+                      {winIosAdvancedMatches && renderWinIosAdvanced()}
                     </section>
                   )}
 
@@ -1518,19 +1777,17 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                 <div className="guide-callout">
                   {isZh ? (
                     <>
-                      <strong>抓包版本提示：</strong>非 Debug 正式包在免 Root 设备上最高仅支持{" "}
-                      <code className="guide-code">Android 6.0 (API 23)</code>；Android 7–16+ 免 Root 抓包请在{" "}
-                      <code className="guide-code">app/src/debug/</code> 目录下新增{" "}
+                      <strong>为什么部分正式版 App 抓不到 HTTPS？</strong>Android 7+ 默认不信任用户证书，需使用 Debug 测试包或 Root / 模拟器。研发配置：在{" "}
+                      <code className="guide-code">app/src/debug/</code> 下新增{" "}
                       <code className="guide-code">res/xml/network_security_config_debug.xml</code> 与{" "}
                       <code className="guide-code">AndroidManifest.xml</code>（仅 Debug 生效，不影响 Release 包），或在 Root / 模拟器一键安装系统 CA。
                     </>
                   ) : (
                     <>
-                      <strong>Capture Tip:</strong> Non-debug release apps without root only support up to{" "}
-                      <code className="guide-code">Android 6.0 (API 23)</code>. For non-root capture on Android 7–16+, add{" "}
+                      <strong>Why can&apos;t some release apps be captured?</strong> Android 7+ ignores user certificates by default—use a Debug build or Root / Emulator. Developer setup: add{" "}
                       <code className="guide-code">res/xml/network_security_config_debug.xml</code> and{" "}
                       <code className="guide-code">AndroidManifest.xml</code> under{" "}
-                      <code className="guide-code">app/src/debug/</code> (Debug-only, zero Release impact), or use 1-click System CA on Root / Emulators.
+                      <code className="guide-code">app/src/debug/</code> (Debug-only, zero Release impact), or install System CA on Root / Emulators.
                     </>
                   )}
                 </div>
@@ -1543,8 +1800,8 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                   </h2>
                   <p className="guide-pane-desc">
                     {isZh
-                      ? "对齐 Android Studio Logcat 过滤语法，支持一键填入当前窗格「试一下」或复制表达式。"
-                      : "Matches Android Studio Logcat query syntax. Click Try to apply directly to the active pane or copy."}
+                      ? "直接输入任意关键词即可搜日志；需要精准过滤时可用下方语法（对齐 Android Studio Logcat），点右侧「试一下」可立即体验。"
+                      : "Type any keyword to search logs immediately. Use the syntax below (matching Android Studio Logcat) for precise filtering, or click Try."}
                   </p>
                 </div>
 
@@ -1569,19 +1826,58 @@ export const GuideModal: React.FC<GuideModalProps> = ({
               <div className="guide-pane">
                 <div className="guide-pane-head">
                   <h2 className="guide-pane-title">
-                    <span>{isZh ? "scrcpy 实时投屏" : "scrcpy Screen Mirror"}</span>
+                    <span>{isZh ? "Android 投屏 (scrcpy)" : "Android Mirror (scrcpy)"}</span>
                     <span className="guide-badge">
-                      {isZh ? "自动探测 · 不随包捆绑" : "Auto-detected · Not bundled"}
+                      {isZh ? "Android 专用 · 自动探测" : "Android Only · Auto-detected"}
                     </span>
                   </h2>
                   <p className="guide-pane-desc">
                     {isZh
-                      ? "安装后切回应用即可在左侧工具栏（截屏 / 录屏旁）直接启动，并自动复用当前 adb。"
-                      : "Switch back after installing to launch scrcpy from the left toolbar using your active adb."}
+                      ? "用于 Android 手机实时投屏（iPhone 无需安装，直接点左侧工具栏投屏按钮即可）。安装后切回应用即可启动，也可在「设置 → 工具与 ADB」手动指定路径。"
+                      : "Live mirror for Android devices (iPhone needs no scrcpy—click the left-toolbar mirror button directly). Switch back after installing, or set a custom path in Settings → Tools & ADB."}
                   </p>
                 </div>
 
                 {renderScrcpyContent()}
+              </div>
+            ) : activeSection === "ios-windows" && iosSupported ? (
+              <div className="guide-pane">
+                <div className="guide-pane-head">
+                  <h2 className="guide-pane-title">
+                    <span>
+                      {isZh
+                        ? "Windows 连接 iPhone 指南"
+                        : "Connect iPhone on Windows"}
+                    </span>
+                    <span className="guide-badge">
+                      {isZh ? "无需管理员权限" : "No Admin Required"}
+                    </span>
+                  </h2>
+                  <p className="guide-pane-desc">
+                    {isZh
+                      ? "只需 2–3 分钟即可在 Windows 电脑上连 iPhone 看日志、导文件，或开启截屏、录屏、投屏与剪贴板同步。"
+                      : "Connect your iPhone on Windows in 2–3 minutes for logs & files, or enable screenshot, recording, mirror, and clipboard sync."}
+                  </p>
+                </div>
+
+                <div
+                  className="guide-quickstart"
+                  aria-label={isZh ? "Windows 连接 iPhone 步骤" : "Windows iPhone setup steps"}
+                >
+                  {winIosSteps.map((step) => (
+                    <div key={step.num} className="guide-qs-step">
+                      <div className="guide-qs-top">
+                        <span className="guide-qs-num">{step.num}</span>
+                        <span className="guide-qs-title">{step.title}</span>
+                      </div>
+                      <span className="guide-qs-desc">{step.desc}</span>
+                    </div>
+                  ))}
+                </div>
+
+                {renderConnectCards(winIosCards)}
+
+                {renderWinIosAdvanced()}
               </div>
             ) : (
               <div className="guide-pane">
