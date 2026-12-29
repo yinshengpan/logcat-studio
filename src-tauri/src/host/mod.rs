@@ -7,7 +7,6 @@
 use crate::models::{HostCapabilities, HostOs};
 use idevice::usbmuxd::UsbmuxdAddr;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -36,13 +35,7 @@ pub fn current_host_os() -> HostOs {
 pub fn collect_host_capabilities() -> HostCapabilities {
     let os = current_host_os();
     let ios_platform_allowed = is_ios_platform_allowed();
-    let ios_restricted_reason = (!ios_platform_allowed).then(|| {
-        if cfg!(target_os = "windows") {
-            "windows_admin_required".to_string()
-        } else {
-            "platform_restricted".to_string()
-        }
-    });
+    let ios_restricted_reason = (!ios_platform_allowed).then(|| "platform_restricted".to_string());
     HostCapabilities {
         os,
         arch: std::env::consts::ARCH.to_string(),
@@ -54,21 +47,13 @@ pub fn collect_host_capabilities() -> HostCapabilities {
     }
 }
 
-/// 探测当前宿主机是否允许启用 iOS 功能（结果进程内缓存）。
+/// 返回当前宿主机是否允许启用 iOS 功能。
+///
+/// macOS / Linux 经 `usbmuxd` 通信；Windows 经本机 `127.0.0.1:27015` 访问已运行的
+/// Apple Mobile Device Service（AMDS）并采用纯用户态 `jktcp` CoreDevice 隧道（零 WinTun、零提权），
+/// 标准非管理员账户亦按实际 AMDS 可达性探测，不再做管理员组硬屏蔽。
 pub fn is_ios_platform_allowed() -> bool {
-    static ALLOWED: OnceLock<bool> = OnceLock::new();
-    *ALLOWED.get_or_init(detect_ios_platform_allowed)
-}
-
-fn detect_ios_platform_allowed() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        windows::detect_ios_platform_allowed()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        true
-    }
+    true
 }
 
 /// 判断目录项是否为符号链接或 NTFS 目录联接（Windows 放行 OneDrive Cloud Files 重解析点）。
@@ -209,11 +194,8 @@ mod tests {
             matches!(caps.os, HostOs::Macos | HostOs::Windows)
         );
         assert_eq!(caps.supports_hide_dock, matches!(caps.os, HostOs::Macos));
-        if caps.ios_platform_allowed {
-            assert!(caps.ios_restricted_reason.is_none());
-        } else {
-            assert!(caps.ios_restricted_reason.is_some());
-        }
+        assert!(caps.ios_platform_allowed);
+        assert!(caps.ios_restricted_reason.is_none());
     }
 
     #[test]

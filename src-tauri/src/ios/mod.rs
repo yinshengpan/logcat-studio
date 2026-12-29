@@ -5,8 +5,8 @@
 //! [`cache`]、[`rsd`]、[`ddi`]、[`stdio`]、[`control`] 与 [`explorer`]。
 //!
 //! # 跨平台与权限约束
-//! - macOS / Linux 下免提权经 `usbmuxd` 通信；Windows 下经 `127.0.0.1:27015` 访问已运行的
-//!   Apple Mobile Device Service（AMDS）并要求管理员账户（标准账户由 `host::is_ios_platform_allowed()` 硬屏蔽）。
+//! - macOS / Linux 下免提权经 `usbmuxd` 通信；Windows 全账户免提权经 `127.0.0.1:27015` 访问已运行的
+//!   Apple Mobile Device Service（AMDS），不再对标准非管理员账户硬屏蔽（按实际服务可达性探测）。
 //! - 所有缓存锁均为叶子锁（严禁与 `log_streams.streams` / `StreamStore` / `PaneCache` 嵌套，
 //!   且绝不在持锁期间执行网络或 `.await` 调用）。
 

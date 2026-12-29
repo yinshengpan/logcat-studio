@@ -389,7 +389,7 @@ export const enMessages = {
     iosBackendUnavailableLinux:
       "Optional — usbmuxd service not detected (only needed for iOS devices; install & start usbmuxd via systemd and check udev/plugdev permissions).",
     iosBackendUnavailableWin:
-      "Optional — Apple Mobile Device Service (AMDS) not detected. Only needed for iOS devices (install Apple Devices from Microsoft Store or iTunes; requires a Windows administrator account).",
+      "Optional — Apple Mobile Device Service (AMDS) not detected. Only needed for iOS devices (install Apple Devices from Microsoft Store or iTunes; app runs without elevation and works for standard users when AMDS is installed).",
     iosDdiDirLabel: "iOS DDI Directory",
     iosDdiDirPlaceholder: "Auto-detect (Xcode / ~/.logcat-studio/ios-ddi)",
     iosDdiDirHint:
@@ -1490,6 +1490,8 @@ export const enMessages = {
     proxyStoppedBadge: "Stopped",
     proxyModeUsb: "USB (adb reverse)",
     proxyModeLan: "Wi-Fi LAN",
+    proxyModeLanWinTip:
+      "Listens on 0.0.0.0 for Wi-Fi devices. Non-admin Windows accounts may not be able to allow inbound firewall rules—prefer USB (adb reverse) mode.",
     proxyPortLabel: "Port",
     proxyUpstreamLabel: "Upstream",
     proxyUpstreamDirect: "Direct",

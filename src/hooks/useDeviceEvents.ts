@@ -94,10 +94,8 @@ export function useDeviceEvents({
     void getHostCapabilities()
       .then((caps) => {
         if (cancelled || !mountedRef.current) return;
-        if (iosSupportedRef.current === null) {
-          iosSupportedRef.current = caps.iosPlatformAllowed;
-          setIosSupported(caps.iosPlatformAllowed);
-        }
+        iosSupportedRef.current = caps.iosPlatformAllowed;
+        setIosSupported(caps.iosPlatformAllowed);
       })
       .catch(() => {
         // 降级交由 getIosBackendStatus 探测兜底
@@ -143,7 +141,7 @@ export function useDeviceEvents({
         if (cancelled) return;
         setAdbPathResolved(null);
         setAdbSourceResolved(null);
-        showAppToast(tRef.current.toastActionFailed(String(e)), 4000);
+        showAppToast(tRef.current.toastActionFailed(formatBackendError(e, tRef.current)), 4000);
       });
     return () => {
       cancelled = true;
@@ -469,7 +467,7 @@ export function useDeviceEvents({
       return filtered;
     } catch (e) {
       if (mountedRef.current) {
-        showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+        showAppToast(tRef.current.toastActionFailed(formatBackendError(e, tRef.current)), 3500);
       }
       return devicesRef.current;
     }

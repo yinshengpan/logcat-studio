@@ -389,7 +389,7 @@ export const zhMessages = {
     iosBackendUnavailableLinux:
       "可选：未检测到 usbmuxd 服务（仅连接 iOS 设备时需要；请安装并启动 usbmuxd，并检查 udev / plugdev 权限）。",
     iosBackendUnavailableWin:
-      "可选：未检测到 Apple Mobile Device Service (AMDS)，不影响 Android 使用。连接 iOS 时请在微软商店安装「Apple Devices」或 iTunes（Windows 需管理员账户）。",
+      "可选：未检测到 Apple Mobile Device Service (AMDS)，不影响 Android 使用。连接 iOS 时请在微软商店安装「Apple Devices」或 iTunes（应用运行免提权；若系统已预装 AMDS，标准用户亦可直接使用）。",
     iosDdiDirLabel: "iOS DDI 目录",
     iosDdiDirPlaceholder: "自动探测（Xcode / ~/.logcat-studio/ios-ddi）",
     iosDdiDirHint:
@@ -1484,6 +1484,8 @@ export const zhMessages = {
     proxyStoppedBadge: "未启动",
     proxyModeUsb: "USB (adb reverse)",
     proxyModeLan: "Wi-Fi 局域网",
+    proxyModeLanWinTip:
+      "监听局域网 0.0.0.0 端口。无管理员权限的 Windows 账户可能无法放行防火墙入站，建议优先使用 USB (adb reverse) 模式。",
     proxyPortLabel: "端口",
     proxyUpstreamLabel: "上游代理",
     proxyUpstreamDirect: "直连",

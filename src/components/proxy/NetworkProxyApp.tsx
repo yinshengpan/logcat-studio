@@ -67,7 +67,7 @@ import type {
 import { copyText } from "../../utils/clipboard";
 import { formatBackendError } from "../../utils/errorMessages";
 import { formatBytes } from "../../utils/formatters";
-import { IS_MAC } from "../../utils/hostPlatform";
+import { IS_MAC, IS_WINDOWS } from "../../utils/hostPlatform";
 import { ToolWindowShell } from "../window/ToolWindowShell";
 import { ProxyBreakpointModal } from "./ProxyBreakpointModal";
 import { ProxyCaModal, type ProxyCaModalTab } from "./ProxyCaModal";
@@ -1156,6 +1156,7 @@ export const NetworkProxyApp: React.FC = () => {
                 type="button"
                 className={`proxy-seg-btn ${bindMode === "lan" ? "is-active" : ""}`}
                 disabled={isRunning}
+                title={IS_WINDOWS ? t.proxyModeLanWinTip : undefined}
                 onClick={() => setBindMode("lan")}
               >
                 {t.proxyModeLan}

@@ -237,7 +237,7 @@ interface GuideModalProps {
   lang: "zh" | "en";
   /** 当前生效的快捷键映射表（缺省使用默认方案）。 */
   keymap?: Record<ShortcutActionId, string>;
-  /** 当前宿主机是否具备使用 iOS 功能的平台权限（非管理员 Windows 为 false）。 */
+  /** 当前宿主机是否具备使用 iOS 功能的平台权限。 */
   iosSupported?: boolean;
   /** 跳转打开「设置 → 快捷键」回调。 */
   onOpenKeymapSettings?: () => void;
@@ -445,7 +445,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                   {isZh ? (
                     <ul className="guide-list">
                       <li>
-                        macOS 直接复用系统 <code className="guide-code">usbmuxd</code> 并自动探测 Xcode DDI；Windows 需安装 <strong>Apple Devices</strong> 或 <strong>iTunes</strong>（AMDS，需管理员账户，免 WinTun）；Linux 请启动 <code className="guide-code">usbmuxd</code> 并检查 udev 权限。非 macOS 可在 <strong>设置 → 工具 → iOS DDI 目录</strong> 指定本地 DDI。
+                        macOS 直接复用系统 <code className="guide-code">usbmuxd</code> 并自动探测 Xcode DDI；Windows 需安装 <strong>Apple Devices</strong> 或 <strong>iTunes</strong>（AMDS，运行免提权、零 WinTun，标准用户亦可直接使用）；Linux 请启动 <code className="guide-code">usbmuxd</code> 并检查 udev 权限。非 macOS 可在 <strong>设置 → 工具 → iOS DDI 目录</strong> 指定本地 DDI。
                       </li>
                       <li>
                         实时日志与文件浏览支持 USB 和 Wi-Fi 同步；截屏、双向剪贴板及强停/重启应用需使用 <strong>USB 数据线</strong>（首次挂载 DDI 需直连 <code className="guide-code">gs.apple.com</code>）。
@@ -457,7 +457,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                   ) : (
                     <ul className="guide-list">
                       <li>
-                        macOS reuses native <code className="guide-code">usbmuxd</code> and auto-detects Xcode DDIs; Windows needs <strong>Apple Devices</strong> or <strong>iTunes</strong> (AMDS, admin account required, no WinTun); Linux requires running <code className="guide-code">usbmuxd</code> with udev access. On Windows/Linux, set <strong>Settings → Tools → iOS DDI Directory</strong> if needed.
+                        macOS reuses native <code className="guide-code">usbmuxd</code> and auto-detects Xcode DDIs; Windows needs <strong>Apple Devices</strong> or <strong>iTunes</strong> (AMDS, no elevation, no WinTun, works for standard users when installed); Linux requires running <code className="guide-code">usbmuxd</code> with udev access. On Windows/Linux, set <strong>Settings → Tools → iOS DDI Directory</strong> if needed.
                       </li>
                       <li>
                         Live logs and File Explorer work over USB and Wi-Fi sync; screenshot, clipboard sync, and force-stop/restart require a <strong>USB cable</strong> (initial DDI personalization requires direct access to <code className="guide-code">gs.apple.com</code>).

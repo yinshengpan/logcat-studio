@@ -1,4 +1,4 @@
-//! Windows 宿主机平台实现：精确管理员组核验、重解析点标签识别、`MAX_PATH` 防护与 DDI 路径。
+//! Windows 宿主机平台实现：重解析点标签识别、`MAX_PATH` 防护与 DDI 路径。
 
 use super::{common_home_ddi_roots, dedup_paths};
 use std::os::windows::ffi::OsStrExt;
@@ -9,104 +9,6 @@ use std::path::{Path, PathBuf};
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 /// 保守的 Windows `MAX_PATH` 预警阈值（为临时后缀与空终止符预留余量）。
 const WINDOWS_SAFE_MAX_PATH_UTF16: usize = 248;
-
-/// 精确判定当前 Windows 进程所属账户是否具备管理员身份：
-/// 1. 已提权管理员（含关闭 UAC 的管理员）：`CheckTokenMembership` 直接为 TRUE；
-/// 2. 开启 UAC 且普通双击启动的分裂令牌（`TokenElevationTypeLimited`）：
-///    进一步检查 `TokenGroups` 中是否存在带 `SE_GROUP_USE_FOR_DENY_ONLY` 的 `BUILTIN\Administrators` SID，
-///    避免将 `Power Users` / `Backup Operators` 等非管理员分裂令牌组误放行。
-pub(super) fn detect_ios_platform_allowed() -> bool {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::Security::{
-        AllocateAndInitializeSid, CheckTokenMembership, EqualSid, FreeSid, GetTokenInformation,
-        PSID, SECURITY_NT_AUTHORITY, TOKEN_ELEVATION_TYPE, TOKEN_GROUPS, TOKEN_QUERY,
-        TokenElevationType, TokenElevationTypeLimited, TokenGroups,
-    };
-    use windows_sys::Win32::System::SystemServices::{
-        DOMAIN_ALIAS_RID_ADMINS, SE_GROUP_USE_FOR_DENY_ONLY, SECURITY_BUILTIN_DOMAIN_RID,
-    };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    unsafe {
-        let mut admin_sid: PSID = std::ptr::null_mut();
-        let sid_ok = AllocateAndInitializeSid(
-            &SECURITY_NT_AUTHORITY,
-            2,
-            SECURITY_BUILTIN_DOMAIN_RID as u32,
-            DOMAIN_ALIAS_RID_ADMINS as u32,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            &mut admin_sid,
-        );
-        if sid_ok == 0 || admin_sid.is_null() {
-            return false;
-        }
-
-        let mut is_member: i32 = 0;
-        let check_ok = CheckTokenMembership(std::ptr::null_mut(), admin_sid, &mut is_member);
-        if check_ok != 0 && is_member != 0 {
-            FreeSid(admin_sid);
-            return true;
-        }
-
-        let mut token = std::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 || token.is_null() {
-            FreeSid(admin_sid);
-            return false;
-        }
-
-        let mut elev_type: TOKEN_ELEVATION_TYPE = 0;
-        let mut ret_len: u32 = 0;
-        let info_ok = GetTokenInformation(
-            token,
-            TokenElevationType,
-            (&mut elev_type as *mut TOKEN_ELEVATION_TYPE).cast(),
-            std::mem::size_of::<TOKEN_ELEVATION_TYPE>() as u32,
-            &mut ret_len,
-        );
-        if info_ok == 0 || elev_type != TokenElevationTypeLimited {
-            CloseHandle(token);
-            FreeSid(admin_sid);
-            return false;
-        }
-
-        // 先探测 TokenGroups 所需缓冲大小，再分配按 u64 对齐的缓冲读取并比对 deny-only 管理员 SID
-        let mut needed: u32 = 0;
-        let _ = GetTokenInformation(token, TokenGroups, std::ptr::null_mut(), 0, &mut needed);
-        let allowed = if needed >= std::mem::size_of::<u32>() as u32 {
-            let word_len = (needed as usize).div_ceil(std::mem::size_of::<u64>());
-            let mut buf = vec![0u64; word_len];
-            let ok = GetTokenInformation(
-                token,
-                TokenGroups,
-                buf.as_mut_ptr().cast(),
-                needed,
-                &mut needed,
-            );
-            if ok != 0 {
-                let tg = &*(buf.as_ptr().cast::<TOKEN_GROUPS>());
-                let groups = std::slice::from_raw_parts(tg.Groups.as_ptr(), tg.GroupCount as usize);
-                groups.iter().any(|entry| {
-                    (entry.Attributes & (SE_GROUP_USE_FOR_DENY_ONLY as u32)) != 0
-                        && !entry.Sid.is_null()
-                        && EqualSid(entry.Sid, admin_sid) != 0
-                })
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-
-        CloseHandle(token);
-        FreeSid(admin_sid);
-        allowed
-    }
-}
 
 /// 区分 NTFS Junction / Symlink 与 OneDrive Files On-Demand 同步目录：
 /// 仅拦截 `IO_REPARSE_TAG_MOUNT_POINT` 与 `IO_REPARSE_TAG_SYMLINK`，放行云文件占位目录。
