@@ -76,77 +76,14 @@ pub fn ios_stream_key(serial: &str) -> String {
     format!("live:{serial}:os_log")
 }
 
-/// 解析本机 `usbmuxd` 连接地址（优先读取 `USBMUXD_SOCKET_ADDRESS`，否则回退平台默认地址）。
+/// 解析本机 `usbmuxd` 连接地址（委托宿主机 OS 抽象层：Linux 支持 `/run/usbmuxd` 回退）。
 pub fn resolve_usbmuxd_addr() -> UsbmuxdAddr {
-    UsbmuxdAddr::from_env_var().unwrap_or_default()
+    crate::host::resolve_usbmuxd_addr()
 }
 
-/// 探测当前宿主机是否允许启用 iOS 功能（macOS / Linux 恒允许；Windows 要求管理员账户，普通双击 UAC 分裂令牌仍允许，标准受限账户拒绝）。
+/// 探测当前宿主机是否允许启用 iOS 功能（委托宿主机 OS 抽象层缓存判定）。
 pub fn is_ios_platform_allowed() -> bool {
-    static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ALLOWED.get_or_init(detect_ios_platform_allowed)
-}
-
-#[cfg(not(target_os = "windows"))]
-fn detect_ios_platform_allowed() -> bool {
-    true
-}
-
-#[cfg(target_os = "windows")]
-fn detect_ios_platform_allowed() -> bool {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::Security::{
-        AllocateAndInitializeSid, CheckTokenMembership, FreeSid, GetTokenInformation, PSID,
-        SECURITY_NT_AUTHORITY, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType,
-        TokenElevationTypeLimited,
-    };
-    use windows_sys::Win32::System::SystemServices::{
-        DOMAIN_ALIAS_RID_ADMINS, SECURITY_BUILTIN_DOMAIN_RID,
-    };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    // 口径 1：已提权管理员（含关闭 UAC 的管理员）通过 CheckTokenMembership 为 TRUE；
-    // UAC 开启但普通双击启动的管理员账户，其分裂令牌为 TokenElevationTypeLimited，同样属于管理员账户。
-    unsafe {
-        let mut admin_sid: PSID = std::ptr::null_mut();
-        let sid_ok = AllocateAndInitializeSid(
-            &SECURITY_NT_AUTHORITY,
-            2,
-            SECURITY_BUILTIN_DOMAIN_RID as u32,
-            DOMAIN_ALIAS_RID_ADMINS as u32,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            &mut admin_sid,
-        );
-        if sid_ok != 0 && !admin_sid.is_null() {
-            let mut is_member: i32 = 0;
-            let check_ok = CheckTokenMembership(std::ptr::null_mut(), admin_sid, &mut is_member);
-            FreeSid(admin_sid);
-            if check_ok != 0 && is_member != 0 {
-                return true;
-            }
-        }
-
-        let mut token = std::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 || token.is_null() {
-            return false;
-        }
-        let mut elev_type: TOKEN_ELEVATION_TYPE = 0;
-        let mut ret_len: u32 = 0;
-        let info_ok = GetTokenInformation(
-            token,
-            TokenElevationType,
-            (&mut elev_type as *mut TOKEN_ELEVATION_TYPE).cast(),
-            std::mem::size_of::<TOKEN_ELEVATION_TYPE>() as u32,
-            &mut ret_len,
-        );
-        CloseHandle(token);
-        info_ok != 0 && elev_type == TokenElevationTypeLimited
-    }
+    crate::host::is_ios_platform_allowed()
 }
 
 /// 判定错误文本是否表示设备仅处于锁屏状态（已有配对记录，需解锁屏幕）。
@@ -653,7 +590,7 @@ pub async fn check_ios_backend_status() -> IosBackendStatus {
         },
         Ok(Err(e)) => IosBackendStatus {
             available: false,
-            detail: Some(e.to_string()),
+            detail: Some(crate::host::format_usbmuxd_probe_error(&e.to_string())),
             supported: true,
             restricted_reason: None,
         },

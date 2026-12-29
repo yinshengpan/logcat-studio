@@ -402,7 +402,7 @@ fn format_ddi_mount_error(err: &impl std::fmt::Display) -> String {
     }
 }
 
-/// 收集跨平台候选本地 DDI 搜索根目录（不写入任何系统目录，也不内置 Apple 专有镜像）。
+/// 收集跨平台候选本地 DDI 搜索根目录（自定义目录与环境变量优先，默认根委托 `crate::host`）。
 fn collect_local_ddi_roots(custom_dir: Option<&str>) -> Vec<PathBuf> {
     let mut roots = Vec::new();
 
@@ -417,34 +417,10 @@ fn collect_local_ddi_roots(custom_dir: Option<&str>) -> Vec<PathBuf> {
         }
     }
 
-    if cfg!(target_os = "macos") {
-        roots.push(PathBuf::from("/Library/Developer/DeveloperDiskImages"));
-        roots.push(PathBuf::from(
-            "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/DeviceSupport",
-        ));
-        roots.push(PathBuf::from(
-            "/Applications/Xcode-beta.app/Contents/Developer/Platforms/iPhoneOS.platform/DeviceSupport",
-        ));
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            roots.push(home.join("Library/Developer/Xcode/iOS DeviceSupport"));
+    for default_root in crate::host::default_ios_ddi_search_roots() {
+        if !roots.contains(&default_root) {
+            roots.push(default_root);
         }
-    }
-
-    if let Some(home) = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-    {
-        roots.push(home.join(".pymobiledevice3/DeveloperDiskImages"));
-        roots.push(home.join(".pymobiledevice3"));
-        roots.push(home.join(".logcat-studio/ios-ddi"));
-    }
-
-    if cfg!(target_os = "windows")
-        && let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-    {
-        roots.push(local_app_data.join("LogcatStudio/ios-ddi"));
-        roots.push(local_app_data.join("pymobiledevice3/DeveloperDiskImages"));
-        roots.push(local_app_data.join("pymobiledevice3"));
     }
 
     roots
@@ -478,17 +454,12 @@ fn walk_dirs_bounded(roots: &[PathBuf], max_depth: usize) -> Vec<PathBuf> {
                 if !ft.is_dir() || ft.is_symlink() {
                     return None;
                 }
-                // Windows 下 NTFS 目录联接（mklink /J）的 is_symlink() 返回 false，必须额外检查 REPARSE_POINT 属性
-                #[cfg(target_os = "windows")]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-                    let meta = entry.metadata().ok()?;
-                    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                        return None;
-                    }
+                let path = entry.path();
+                let meta = entry.metadata().ok()?;
+                if crate::host::is_symlink_or_junction(&path, &meta) {
+                    return None;
                 }
-                Some(entry.path())
+                Some(path)
             })
             .collect();
         children.sort();
@@ -896,7 +867,20 @@ async fn read_bounded_ddi_file(
 }
 
 /// 建立纯用户态 `CoreDeviceProxy` + `jktcp` + `RsdHandshake` 会话。
+/// 在 macOS 上若遇系统 `remoted` 短暂抢占通道特征错误，退避 250ms 自动重试一次。
 async fn open_rsd_session(provider: &UsbmuxdProvider) -> Result<IosRsdSession, IdeviceError> {
+    match open_rsd_session_once(provider).await {
+        Ok(session) => Ok(session),
+        Err(err) if crate::host::is_remoted_contention_error(&err.to_string()) => {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            open_rsd_session_once(provider).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// 单次建立 `CoreDeviceProxy` + `jktcp` + `RsdHandshake` 会话。
+async fn open_rsd_session_once(provider: &UsbmuxdProvider) -> Result<IosRsdSession, IdeviceError> {
     let proxy = CoreDeviceProxy::connect(provider).await?;
     let rsd_port = proxy.tunnel_info().server_rsd_port;
     let adapter = proxy.create_software_tunnel()?;
@@ -1350,7 +1334,8 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
                 } else if is_pairing_or_trust_idevice_error(&e) {
                     "ERR_CODE:IOS_UNTRUSTED".to_string()
                 } else {
-                    format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|{e}")
+                    let detail = err_with_remoted_hint(e.to_string());
+                    format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|{detail}")
                 }
             })?;
             let retry_timeout = tokio::time::timeout(
@@ -1426,6 +1411,16 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
     }
 }
 
+/// 在 macOS 上针对疑似 `remoted`/Xcode 抢占的隧道错误附加排障提示。
+fn err_with_remoted_hint(raw: String) -> String {
+    if crate::host::is_remoted_contention_error(&raw)
+        && let Some(hint) = crate::host::remoted_contention_hint()
+    {
+        return format!("{raw} ({hint})");
+    }
+    raw
+}
+
 /// 打开并确保目标 RSD 服务已就绪（按需触发开发者模式检查与本地 DDI 自动挂载重试一次）。
 async fn open_rsd_for_service(
     cache: &IosDeviceCache,
@@ -1446,7 +1441,8 @@ async fn open_rsd_for_service(
             } else if is_service_unavailable_error(&e) {
                 "ERR_CODE:IOS_REQUIRES_IOS17".to_string()
             } else {
-                format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|{e}")
+                let detail = err_with_remoted_hint(e.to_string());
+                format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|{detail}")
             }
         })?;
 
@@ -1473,7 +1469,8 @@ async fn open_rsd_for_service(
                 } else if is_pairing_or_trust_idevice_error(&e) {
                     "ERR_CODE:IOS_UNTRUSTED".to_string()
                 } else {
-                    format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|{e}")
+                    let detail = err_with_remoted_hint(e.to_string());
+                    format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|{detail}")
                 }
             })?;
 

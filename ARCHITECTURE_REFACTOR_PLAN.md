@@ -315,7 +315,7 @@ export interface DevicePlatformDescriptor {
 
 ### Batch 2：宿主机 OS 抽象层（`host/` + `hostPlatform.ts`）与三端补强
 
-- **状态**：`[ ] 待执行`
+- **状态**：`[x] 已完成`
 - **依赖**：Batch 1 完成
 - **核心改动**：
   1. **新增 `src-tauri/src/host/{mod,macos,windows,linux}.rs`**：
@@ -451,8 +451,8 @@ export interface DevicePlatformDescriptor {
 
 | 批次 | 核心目标 | 风险 | 依赖 | 状态 | 提交哈希 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Batch 1** | P0/P1 紧急缺陷止血、三态 `iosSupported`、内存记账修复与文档对齐 | 低 | — | `[x] 已完成` | 随本批提交 |
-| **Batch 2** | 宿主机 OS 抽象层（`host/` + `hostPlatform.ts`）与 macOS/Windows/Linux 补强 | 中 | Batch 1 | `[ ] 待执行` | — |
+| **Batch 1** | P0/P1 紧急缺陷止血、三态 `iosSupported`、内存记账修复与文档对齐 | 低 | — | `[x] 已完成` | `e8ba015` |
+| **Batch 2** | 宿主机 OS 抽象层（`host/` + `hostPlatform.ts`）与 macOS/Windows/Linux 补强 | 中 | Batch 1 | `[x] 已完成` | 随本批提交 |
 | **Batch 3** | 后端真多态内核（`FsOptions` + `StreamDriver` + `DiscoverySnapshot`）与隧道锁 | 中高 | Batch 2 | `[ ] 待执行` | — |
 | **Batch 4** | 前端单一多态策略层收敛（合并双抽象、零 `if isIos` 外泄） | 中 | Batch 3 | `[ ] 待执行` | — |
 | **Batch 5** | 后端 `ios/tunnel.rs` 拆分与统一 `ERR_CODE:` 错误契约 | 中 | Batch 3 | `[ ] 待执行` | — |

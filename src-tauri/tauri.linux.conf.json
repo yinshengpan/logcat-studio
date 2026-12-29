@@ -7,7 +7,7 @@
     "linux": {
       "deb": {
         "section": "devel",
-        "recommends": ["android-sdk-platform-tools-common", "scrcpy"]
+        "recommends": ["android-sdk-platform-tools-common", "scrcpy", "usbmuxd"]
       }
     }
   }

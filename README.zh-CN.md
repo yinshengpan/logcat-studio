@@ -150,7 +150,7 @@ Rust Backend (src-tauri/)
   ├─ apk_analyzer / dex_index    (ZIP/ZIP64 · ELF 16 KB 检查 · AXML 与 ARSC 浏览器 · DEX 64K)
   ├─ proxy                       (hyper + rustls MITM · WS/SSE 嗅探 · CA 安装 · HAR 1.2)
   └─ adb / explorer / bugreport  (6 级探测 · ClipBridge DEX · scrcpy 自动探测)
-            │  Tauri IPC (157 commands · 22 events)
+            │  Tauri IPC (158 commands · 22 events)
             ▼
 React 19 UI (src/)
   └─ Virtual Viewport · QueryBar · SplitView · Crash/Bookmarks · Standalone Tool Windows
@@ -177,6 +177,7 @@ pnpm check       # 全量自检：version:check + lint + test + build + fmt:chec
 ├── src-tauri/                   # Tauri v2 + Rust 后端引擎
 │   ├── src/
 │   │   ├── session/             # 会话状态、流式读取、driver.rs、pane/ 增量引擎、device_explorer/、存储与媒体命令
+│   │   ├── host/                # 宿主机 OS 抽象层（macOS / Windows / Linux）
 │   │   ├── ios/                 # 纯 Rust iOS 发现、os_trace/syslog 流、AFC 沙盒浏览与 CoreDevice/RSD 隧道
 │   │   ├── apk_analyzer/        # 纯 Rust APK/AAB 包体分析器（AXML、ARSC、ELF 16 KB、Diff）
 │   │   ├── proxy/               # 纯 Rust HTTP/HTTPS MITM 代理、WS/SSE 嗅探、CA、规则与 HAR 1.2

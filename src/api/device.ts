@@ -29,6 +29,20 @@ export interface ScrcpyErrorEvent {
   message: string;
 }
 
+/** 宿主机操作系统分类（与后端 `HostOs` 1:1 对齐）。 */
+export type HostOs = "macos" | "windows" | "linux";
+
+/** 后端下发的宿主机运行环境与平台能力快照。 */
+export interface HostCapabilities {
+  os: HostOs;
+  arch: string;
+  portableMode: boolean;
+  supportsTray: boolean;
+  supportsHideDock: boolean;
+  iosPlatformAllowed: boolean;
+  restrictedReason?: string | null;
+}
+
 /** 宿主机 iOS 连接服务（usbmuxd / AMDS）可用性与平台权限状态 */
 export interface IosBackendStatus {
   available: boolean;
@@ -121,6 +135,11 @@ export function launchScrcpy(
     deviceLabel: deviceLabel ?? null,
     apiLevel: apiLevel ?? null,
   });
+}
+
+/** 获取当前宿主机操作系统与平台能力快照（用于三端自适应 UI 渲染） */
+export function getHostCapabilities(): Promise<HostCapabilities> {
+  return invoke<HostCapabilities>("get_host_capabilities");
 }
 
 /** 获取所有已连接 Android/iOS 设备与离线虚拟日志设备列表 */

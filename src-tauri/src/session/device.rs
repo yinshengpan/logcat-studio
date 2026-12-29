@@ -187,6 +187,12 @@ pub async fn list_connected_devices(
     Ok(devs)
 }
 
+/// 返回当前宿主机操作系统与平台能力快照（供前端统一自适应渲染，免去硬编码推断）。
+#[tauri::command]
+pub fn get_host_capabilities() -> crate::models::HostCapabilities {
+    crate::host::collect_host_capabilities()
+}
+
 /// 探测本机 iOS 连接服务（`usbmuxd` / AMDS）可用性（受平台管理员权限门控约束；服务恢复时立即解除退避）。
 #[tauri::command]
 pub async fn get_ios_backend_status(

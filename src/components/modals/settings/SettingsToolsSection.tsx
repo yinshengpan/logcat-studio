@@ -7,7 +7,7 @@ import { FolderOpen, HelpCircle } from "lucide-react";
 import { AppSettings, JadxStatus } from "../../../types";
 import { I18nMessages } from "../../../i18n";
 import type { AdbSource, IosBackendStatus } from "../../../api/tauri";
-import { IS_WINDOWS } from "../../../utils/platform";
+import { getHostOsAdapter } from "../../../utils/hostPlatform";
 
 /** 支持订阅的 Android logcat 环形缓冲区列表。 */
 const ALL_BUFFERS = ["main", "system", "crash", "events", "radio"];
@@ -452,9 +452,7 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
                           ? t.iosBackendDetecting
                           : iosBackendStatus.available
                             ? t.iosBackendReady
-                            : IS_WINDOWS
-                              ? t.iosBackendUnavailableWin
-                              : t.iosBackendUnavailable}
+                            : getHostOsAdapter().getIosUnavailableMessage(t)}
                     </span>
                   </div>
                 </div>

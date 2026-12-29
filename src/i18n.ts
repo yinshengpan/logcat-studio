@@ -51,7 +51,7 @@ export const I18N = {
     deviceStateUntrusted: "Untrusted",
     deviceStateLocked: "Locked",
     iosUnauthorizedBanner:
-      'iOS device is not trusted yet. Unlock the device, tap "Trust This Computer", then click Retry. On Windows, open Apple Devices or iTunes once if no prompt appears.',
+      'iOS device is not trusted yet. Unlock the device, tap "Trust This Computer", then click Retry. On Windows, open Apple Devices or iTunes once if no prompt appears; on Linux, ensure usbmuxd is running (or run idevicepair pair).',
     iosLockedBanner:
       "iOS device is locked. Unlock the device with passcode, then click Retry.",
     iosPairBtn: "Trust & Pair",
@@ -404,13 +404,15 @@ export const I18N = {
     iosBackendLabel: "Connection Service",
     iosBackendReady: "usbmuxd service ready",
     iosBackendUnavailable:
-      "Optional — Apple device service not detected (only needed when connecting an iOS device; on Linux, start usbmuxd)",
+      "Optional — Apple device service (usbmuxd) not detected (only needed when connecting an iOS device).",
+    iosBackendUnavailableLinux:
+      "Optional — usbmuxd service not detected (only needed for iOS devices; install & start usbmuxd via systemd and check udev/plugdev permissions).",
     iosBackendUnavailableWin:
       "Optional — Apple Mobile Device Service (AMDS) not detected. Only needed for iOS devices (install Apple Devices from Microsoft Store or iTunes; requires a Windows administrator account).",
     iosDdiDirLabel: "iOS DDI Directory",
     iosDdiDirPlaceholder: "Auto-detect (Xcode / ~/.logcat-studio/ios-ddi)",
     iosDdiDirHint:
-      "Optional local Developer Disk Image directory for iOS screenshot/clipboard/app actions. On macOS, Xcode DDIs are detected automatically; on Windows, select an unpacked DDI folder (or place files in %LOCALAPPDATA%\\LogcatStudio\\ios-ddi). Initial personalization requires direct access to http://gs.apple.com.",
+      "Optional local Developer Disk Image directory for iOS screenshot/clipboard/app actions. macOS auto-detects Xcode DDIs (including xcode-select); Windows uses %LOCALAPPDATA%\\LogcatStudio\\ios-ddi; Linux uses $XDG_DATA_HOME/logcat-studio/ios-ddi or ~/.logcat-studio/ios-ddi. Initial personalization requires direct access to http://gs.apple.com.",
     selectIosDdiDirTitle: "Select Local iOS Developer Disk Image (DDI) Directory",
     clearBtn: "Clear",
     settingsSecSource: "Source & Retrace",
@@ -1085,7 +1087,7 @@ export const I18N = {
     errIosDevModeOff:
       "Developer Mode is turned off on this iOS device. Enable Settings → Privacy & Security → Developer Mode (revealed on device) and reboot.",
     errIosDdiRequired:
-      "No compatible Developer Disk Image (DDI) found locally. On macOS connect via Xcode once; on Windows configure Settings → Tools → iOS DDI Directory (or place files in %LOCALAPPDATA%\\LogcatStudio\\ios-ddi / ~/.logcat-studio/ios-ddi).",
+      "No compatible Developer Disk Image (DDI) found locally. On macOS connect via Xcode once; on Windows/Linux configure Settings → Tools → iOS DDI Directory (Windows: %LOCALAPPDATA%\\LogcatStudio\\ios-ddi; Linux: $XDG_DATA_HOME/logcat-studio/ios-ddi or ~/.logcat-studio/ios-ddi).",
     errIosDdiMountFailed: (detail: string) =>
       `Failed to mount Developer Disk Image: ${detail}`,
     errIosRequiresIos17:
@@ -1890,7 +1892,7 @@ export const I18N = {
     deviceStateUntrusted: "未信任",
     deviceStateLocked: "已锁屏",
     iosUnauthorizedBanner:
-      "iOS 设备尚未信任此电脑，请在设备上解锁并点击「信任」，完成后点击重试（Windows 上若未弹出提示，请先打开一次 Apple Devices 或 iTunes）。",
+      "iOS 设备尚未信任此电脑，请在设备上解锁并点击「信任」，完成后点击重试（Windows 若未弹出提示，请先打开 Apple Devices 或 iTunes；Linux 请确认 usbmuxd 已启动或执行 idevicepair pair）。",
     iosLockedBanner:
       "iOS 设备已锁屏，请先在设备上输入密码解锁，完成后点击重试。",
     iosPairBtn: "请求信任配对",
@@ -2243,13 +2245,15 @@ export const I18N = {
     iosBackendLabel: "连接服务状态",
     iosBackendReady: "usbmuxd 服务就绪",
     iosBackendUnavailable:
-      "可选：未检测到 Apple 设备服务（仅连接 iOS 设备时需要；Linux 请启动 usbmuxd，不影响 Android）",
+      "可选：未检测到 Apple 设备服务（usbmuxd），仅连接 iOS 设备时需要，不影响 Android。",
+    iosBackendUnavailableLinux:
+      "可选：未检测到 usbmuxd 服务（仅连接 iOS 设备时需要；请安装并启动 usbmuxd，并检查 udev / plugdev 权限）。",
     iosBackendUnavailableWin:
       "可选：未检测到 Apple Mobile Device Service (AMDS)，不影响 Android 使用。连接 iOS 时请在微软商店安装「Apple Devices」或 iTunes（Windows 需管理员账户）。",
     iosDdiDirLabel: "iOS DDI 目录",
     iosDdiDirPlaceholder: "自动探测（Xcode / ~/.logcat-studio/ios-ddi）",
     iosDdiDirHint:
-      "可选：用于 iOS 截屏/剪贴板/应用控制的本地 Developer Disk Image 目录。macOS 自动识别 Xcode 目录；Windows 可选择已解压的 DDI 目录（或放入 %LOCALAPPDATA%\\LogcatStudio\\ios-ddi）。首次个性化签名需直连 http://gs.apple.com。",
+      "可选：用于 iOS 截屏/剪贴板/应用控制的本地 Developer Disk Image 目录。macOS 自动识别 Xcode 目录（含 xcode-select）；Windows 默认扫描 %LOCALAPPDATA%\\LogcatStudio\\ios-ddi；Linux 默认扫描 $XDG_DATA_HOME/logcat-studio/ios-ddi 或 ~/.logcat-studio/ios-ddi。首次个性化签名需直连 http://gs.apple.com。",
     selectIosDdiDirTitle: "选择本地 iOS Developer Disk Image (DDI) 目录",
     clearBtn: "清空",
     settingsSecSource: "源码跳转与反混淆",
@@ -2918,7 +2922,7 @@ export const I18N = {
     errIosDevModeOff:
       "当前 iOS 设备未开启开发者模式。已尝试在设备设置中显示该选项，请前往「设置 → 隐私与安全性 → 开发者模式」开启并重启设备。",
     errIosDdiRequired:
-      "本机未找到匹配的 Developer Disk Image (DDI)。macOS 请先用 Xcode 连接一次设备；Windows 请在「设置 → 工具 → iOS DDI 目录」指定本地目录（或放入 %LOCALAPPDATA%\\LogcatStudio\\ios-ddi / ~/.logcat-studio/ios-ddi）。",
+      "本机未找到匹配的 Developer Disk Image (DDI)。macOS 请先用 Xcode 连接一次设备；Windows / Linux 请在「设置 → 工具 → iOS DDI 目录」指定本地目录（Windows：%LOCALAPPDATA%\\LogcatStudio\\ios-ddi；Linux：$XDG_DATA_HOME/logcat-studio/ios-ddi 或 ~/.logcat-studio/ios-ddi）。",
     errIosDdiMountFailed: (detail: string) =>
       `挂载 Developer Disk Image 失败：${detail}`,
     errIosRequiresIos17:

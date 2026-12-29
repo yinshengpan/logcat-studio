@@ -248,6 +248,29 @@ fn default_true() -> bool {
     true
 }
 
+/// 宿主机操作系统分类（与前端 `HostOs` 1:1 对齐）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostOs {
+    Macos,
+    Windows,
+    Linux,
+}
+
+/// 宿主机运行环境与平台能力快照（通过 `get_host_capabilities` 下发前端）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostCapabilities {
+    pub os: HostOs,
+    pub arch: String,
+    pub portable_mode: bool,
+    pub supports_tray: bool,
+    pub supports_hide_dock: bool,
+    pub ios_platform_allowed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ios_restricted_reason: Option<String>,
+}
+
 /// 宿主机 iOS 设备连接服务（`usbmuxd` / AMDS）可用性探测结果。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

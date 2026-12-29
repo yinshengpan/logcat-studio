@@ -150,7 +150,7 @@ Rust Backend (src-tauri/)
   ├─ apk_analyzer / dex_index    (ZIP/ZIP64 · ELF 16 KB check · AXML & ARSC explorer · DEX 64K)
   ├─ proxy                       (hyper + rustls MITM · WS/SSE tap · CA setup · HAR 1.2)
   └─ adb / explorer / bugreport  (6-level discovery · ClipBridge DEX · scrcpy auto-detect)
-            │  Tauri IPC (157 commands · 22 events)
+            │  Tauri IPC (158 commands · 22 events)
             ▼
 React 19 UI (src/)
   └─ Virtual Viewport · QueryBar · SplitView · Crash/Bookmarks · Standalone Tool Windows
@@ -177,6 +177,7 @@ pnpm check       # Full check: version:check + lint + test + build + fmt:check +
 ├── src-tauri/                   # Tauri v2 + Rust backend
 │   ├── src/
 │   │   ├── session/             # Session state, streaming, driver.rs, pane/, device_explorer/, storage & media commands
+│   │   ├── host/                # Host OS abstraction (macOS / Windows / Linux)
 │   │   ├── ios/                 # Pure-Rust iOS discovery, os_trace/syslog streaming, AFC explorer & CoreDevice/RSD tunnel
 │   │   ├── apk_analyzer/        # Pure-Rust APK/AAB analyzer (AXML, ARSC, ELF 16 KB, diff)
 │   │   ├── proxy/               # Pure-Rust HTTP/HTTPS MITM proxy, WS/SSE tap, CA, rules & HAR 1.2

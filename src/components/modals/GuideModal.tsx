@@ -33,7 +33,7 @@ import type { ShortcutActionId } from "../../types";
 import type { I18nMessages } from "../../i18n";
 import { copyText } from "../../utils/clipboard";
 import { DEFAULT_KEYMAP, formatShortcutCaps } from "../../utils/keymap";
-import { IS_MAC, IS_WINDOWS } from "../../utils/platform";
+import { IS_LINUX, IS_MAC, IS_WINDOWS } from "../../utils/platform";
 import { GITHUB_REPO_URL, OFFICIAL_WEBSITE_URL } from "../../utils/updateCheck";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import { GitHubIcon } from "../Icons";
@@ -445,7 +445,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                   {isZh ? (
                     <ul className="guide-list">
                       <li>
-                        macOS 直接复用系统 <code className="guide-code">usbmuxd</code> 并自动探测 Xcode DDI；Windows 仅需安装 <strong>Apple Devices</strong> 或 <strong>iTunes</strong>（AMDS，需管理员账户，免 WinTun），可在 <strong>设置 → 工具 → iOS DDI 目录</strong> 指定本地 DDI。
+                        macOS 直接复用系统 <code className="guide-code">usbmuxd</code> 并自动探测 Xcode DDI；Windows 需安装 <strong>Apple Devices</strong> 或 <strong>iTunes</strong>（AMDS，需管理员账户，免 WinTun）；Linux 请启动 <code className="guide-code">usbmuxd</code> 并检查 udev 权限。非 macOS 可在 <strong>设置 → 工具 → iOS DDI 目录</strong> 指定本地 DDI。
                       </li>
                       <li>
                         实时日志与文件浏览支持 USB 和 Wi-Fi 同步；截屏、双向剪贴板及强停/重启应用需使用 <strong>USB 数据线</strong>（首次挂载 DDI 需直连 <code className="guide-code">gs.apple.com</code>）。
@@ -457,7 +457,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                   ) : (
                     <ul className="guide-list">
                       <li>
-                        macOS reuses native <code className="guide-code">usbmuxd</code> and auto-detects Xcode DDIs; Windows only needs <strong>Apple Devices</strong> or <strong>iTunes</strong> (AMDS, admin account required, no WinTun), with optional <strong>Settings → Tools → iOS DDI Directory</strong>.
+                        macOS reuses native <code className="guide-code">usbmuxd</code> and auto-detects Xcode DDIs; Windows needs <strong>Apple Devices</strong> or <strong>iTunes</strong> (AMDS, admin account required, no WinTun); Linux requires running <code className="guide-code">usbmuxd</code> with udev access. On Windows/Linux, set <strong>Settings → Tools → iOS DDI Directory</strong> if needed.
                       </li>
                       <li>
                         Live logs and File Explorer work over USB and Wi-Fi sync; screenshot, clipboard sync, and force-stop/restart require a <strong>USB cable</strong> (initial DDI personalization requires direct access to <code className="guide-code">gs.apple.com</code>).
@@ -782,7 +782,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
       { id: "mac", match: IS_MAC, osLabel: "macOS (Homebrew)", command: "brew install scrcpy" },
       { id: "win-wg", match: IS_WINDOWS, osLabel: "Windows (WinGet)", command: "winget install Genymobile.scrcpy" },
       { id: "win-sc", match: IS_WINDOWS, osLabel: "Windows (Scoop)", command: "scoop install scrcpy" },
-      { id: "linux", match: !IS_MAC && !IS_WINDOWS, osLabel: "Linux (Debian / Ubuntu)", command: "sudo apt install scrcpy" },
+      { id: "linux", match: IS_LINUX, osLabel: "Linux (Debian / Ubuntu)", command: "sudo apt install scrcpy" },
     ],
     []
   );

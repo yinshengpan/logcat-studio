@@ -1,17 +1,12 @@
 /**
- * @file 跨平台操作系统检测与快捷键文案工具模块
- * 统一判断当前运行平台（macOS / Windows / Linux），用于标题栏拖拽区与快捷键标签动态适配。
+ * @file 跨平台操作系统检测兼容出口
+ * 统一从 `hostPlatform.ts` 重导出，保持既有业务模块导入路径 100% 兼容。
  */
-
-/** 当前是否运行在 macOS 平台 */
-export const IS_MAC: boolean =
-  typeof navigator !== "undefined" &&
-  /Mac/i.test(navigator.platform || navigator.userAgent || "");
-
-/** 当前是否运行在 Windows 平台 */
-export const IS_WINDOWS: boolean =
-  typeof navigator !== "undefined" &&
-  /Win/i.test(navigator.platform || navigator.userAgent || "");
-
-/** 当前平台的修饰键文字名称（macOS 为 "Cmd"，Windows/Linux 为 "Ctrl"） */
-export const MOD_KEY_LABEL: string = IS_MAC ? "Cmd" : "Ctrl";
+export {
+  HOST_OS,
+  IS_LINUX,
+  IS_MAC,
+  IS_WINDOWS,
+  MOD_KEY_LABEL,
+  type HostOs,
+} from "./hostPlatform";

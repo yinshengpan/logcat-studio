@@ -812,6 +812,7 @@ pub async fn ios_fs_pull(
     let mut afc = connect_afc_for_target(&provider, &target).await?;
     let mut budget = MAX_TRANSFER_BYTES;
 
+    crate::host::check_local_path_length(&dest_path)?;
     if !is_dir {
         pull_single_afc_file(&mut afc, rel, &dest_path, &mut budget).await?;
         return Ok(dest_path.to_string_lossy().to_string());
@@ -862,6 +863,7 @@ pub async fn ios_fs_pull(
                         "iOS directory download exceeds {MAX_PULL_DIRS} directories limit"
                     ));
                 }
+                crate::host::check_local_path_length(&child_local)?;
                 tokio::fs::create_dir_all(&child_local)
                     .await
                     .map_err(|e| format!("Failed to create local directory: {e}"))?;
@@ -873,6 +875,7 @@ pub async fn ios_fs_pull(
                         "iOS directory download exceeds {MAX_PULL_FILES} files limit"
                     ));
                 }
+                crate::host::check_local_path_length(&child_local)?;
                 pull_single_afc_file(&mut afc, &child_rel, &child_local, &mut budget).await?;
             }
         }
