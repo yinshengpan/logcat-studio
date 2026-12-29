@@ -4,10 +4,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Logcat Studio | 更轻，更快，更顺手的 Android Logcat</title>
+    <title>Logcat Studio | 更轻，更快，更顺手的 Android &amp; iOS 日志调试套件</title>
     <meta
       name="description"
-      content="基于 Tauri v2 与 Rust 的跨平台 Android 桌面调试套件：1:1 Android Studio Logcat 查询语法、纯 Rust HTTP/HTTPS 抓包、APK 检查器（16 KB 对齐 / 反编译）、Mars Xlog 解密、Retrace 与应用存储检查器。"
+      content="基于 Tauri v2 与 Rust 的跨平台移动调试套件：1:1 Android Studio Logcat 查询语法、iOS 真机日志/免管理员投屏与录屏、纯 Rust HTTP/HTTPS 抓包、APK 检查器（16 KB 对齐 / 反编译）、应用存储检查器（SQL 关键词高亮）与 Mars Xlog 解密。"
     />
     <meta name="theme-color" content="#f7f6f1" />
     <link rel="canonical" href="https://logcat.pc.ci/" />
@@ -16,20 +16,20 @@
     <meta property="og:url" content="https://logcat.pc.ci/" />
     <meta property="og:locale" content="zh_CN" />
     <meta property="og:locale:alternate" content="en_US" />
-    <meta property="og:title" content="Logcat Studio — 更轻，更快，更顺手的 Android Logcat" />
+    <meta property="og:title" content="Logcat Studio — 更轻，更快，更顺手的 Android &amp; iOS 日志调试套件" />
     <meta
       property="og:description"
-      content="基于 Tauri v2 与 Rust 的跨平台 Android 桌面调试套件：1:1 Android Studio Logcat 查询语法、纯 Rust HTTP/HTTPS 抓包、APK 检查器（16 KB 对齐 / 反编译）、Mars Xlog 解密、Retrace 与应用存储检查器。"
+      content="基于 Tauri v2 与 Rust 的跨平台移动调试套件：1:1 Android Studio Logcat 查询语法、iOS 真机日志/免管理员投屏与录屏、纯 Rust HTTP/HTTPS 抓包、APK 检查器（16 KB 对齐 / 反编译）、应用存储检查器（SQL 关键词高亮）与 Mars Xlog 解密。"
     />
     <meta property="og:image" content="https://logcat.pc.ci/assets/og-cover.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="Logcat Studio — cross-platform Android Logcat viewer built with Tauri v2 and Rust" />
+    <meta property="og:image:alt" content="Logcat Studio — cross-platform Android and iOS Logcat viewer built with Tauri v2 and Rust" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Logcat Studio — 更轻，更快，更顺手的 Android Logcat" />
+    <meta name="twitter:title" content="Logcat Studio — 更轻，更快，更顺手的 Android &amp; iOS 日志调试套件" />
     <meta
       name="twitter:description"
-      content="基于 Tauri v2 与 Rust 的跨平台 Android 桌面调试套件：1:1 Android Studio Logcat 查询语法、纯 Rust HTTP/HTTPS 抓包、APK 检查器（16 KB 对齐 / 反编译）、Mars Xlog 解密、Retrace 与应用存储检查器。"
+      content="基于 Tauri v2 与 Rust 的跨平台移动调试套件：1:1 Android Studio Logcat 查询语法、iOS 真机日志/免管理员投屏与录屏、纯 Rust HTTP/HTTPS 抓包、APK 检查器（16 KB 对齐 / 反编译）、应用存储检查器（SQL 关键词高亮）与 Mars Xlog 解密。"
     />
     <meta name="twitter:image" content="https://logcat.pc.ci/assets/og-cover.png" />
     <script type="application/ld+json">
@@ -37,7 +37,7 @@
         "@context": "https://schema.org",
         "@type": "SoftwareApplication",
         "name": "Logcat Studio",
-        "description": "Cross-platform desktop Android debugging suite built with Tauri v2 and Rust. Features 1:1 Android Studio Logcat query syntax, pure-Rust HTTP/HTTPS MITM proxy, APK Inspector (16 KB ELF / ARSC / DEX / JADX), Mars Xlog decryptor, Retrace, and App Storage Inspector.",
+        "description": "Cross-platform desktop Android and iOS debugging suite built with Tauri v2 and Rust. Features 1:1 Android Studio Logcat query syntax, driverless iOS live logs/mirror/recording, pure-Rust HTTP/HTTPS MITM proxy, APK Inspector (16 KB ELF / ARSC / DEX / JADX), App Storage Inspector (syntax-highlighted SQL & 15-example SQL guide), Mars Xlog decryptor, and Retrace.",
         "url": "https://logcat.pc.ci/",
         "downloadUrl": "https://github.com/yinshengpan/logcat-studio/releases/latest",
         "softwareVersion": "1.0.0",
@@ -200,7 +200,7 @@
             <p class="hero-kicker mono">Logcat Studio · <span id="hero-version-label">v1.0.0</span></p>
             <h1 class="hero-title" data-i18n="hero.title">更轻，更快，更顺手的 Logcat</h1>
             <p class="hero-subtitle" data-i18n="hero.subtitle">
-              1:1 Android Studio 查询语法、纯 Rust HTTP/HTTPS 抓包、APK 检查器（16 KB / 反编译）、Mars Xlog 解密与内置 ADB。
+              1:1 Android Studio 查询语法、iOS 真机日志/免管理员投屏、纯 Rust HTTP/HTTPS 抓包、APK 检查器（16 KB / 反编译）、SQL 高亮存储检视与 Mars Xlog 解密。
             </p>
             <div class="hero-actions">
               <a id="hero-download-btn" class="btn btn-primary" href="#download">
@@ -815,6 +815,22 @@ at a.b.e.f(Unknown Source:19)
             <article class="feature-card">
               <div class="feature-visual mono">
                 <div class="mini-bar">
+                  <span class="mini-label">iPhone (iPhone 13 Pro)</span>
+                  <span class="mini-meta">iOS 26.2</span>
+                </div>
+                <div class="mini-file-list">
+                  <div><span class="syn-val">os_trace_relay</span><span class="lvl-muted">USB &amp; Wi-Fi Logs</span></div>
+                  <div><span class="syn-op">displayservice</span><span class="lvl-muted">Auto-Reconnect</span></div>
+                  <div><span class="syn-alias">Shared RSD</span><span class="lvl-muted">Clipboard &amp; Shot</span></div>
+                </div>
+              </div>
+              <h3 data-i18n="features.fIosTitle">iOS 真机日志、沙盒与免管理员投屏</h3>
+              <p data-i18n="features.fIosDesc">macOS 原生 CoreMediaIO 60fps 录屏/投屏（免开发者模式/DDI）；Windows/Linux 免管理员零 WinTun 投屏与录屏，支持断线自动重连、投屏期间共享隧道同步剪贴板与截屏，内置双人群配置指南与一键脚本。</p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-visual mono">
+                <div class="mini-bar">
                   <span class="mini-label">Network Proxy</span>
                   <button
                     type="button"
@@ -885,17 +901,33 @@ at a.b.e.f(Unknown Source:19)
             <article class="feature-card">
               <div class="feature-visual mono">
                 <div class="mini-bar">
-                  <span class="mini-label">Storage &amp; Xlog</span>
-                  <span class="mini-meta">Read-only · Local</span>
+                  <span class="mini-label">App Storage</span>
+                  <span class="mini-meta">SQL Guide · WAL</span>
                 </div>
-                <div class="mini-file-list">
-                  <div><span class="syn-op">.db / .sqlite</span><span class="lvl-muted">Read-only snapshot + -wal</span></div>
-                  <div><span class="syn-alias">.xml / .preferences_pb</span><span class="lvl-muted">Force-stop transactional edit</span></div>
-                  <div><span class="syn-name">.xlog</span><span class="lvl-muted">ECDH + TEA + zlib / zstd</span></div>
+                <div class="mini-code">
+                  <span class="syn-key">SELECT</span> id, <span class="syn-alias">COUNT</span>(*) <span class="syn-key">AS</span> cnt <span class="syn-key">FROM</span> events<br />
+                  <span class="syn-key">WHERE</span> ts &gt; <span class="syn-regex">1735400000</span> <span class="syn-key">GROUP BY</span> id <span class="syn-key">LIMIT</span> <span class="syn-regex">100</span>;<br />
+                  <span class="lvl-muted">.xml / .preferences_pb · 3-way merge write</span>
                 </div>
               </div>
-              <h3 data-i18n="features.f5Title">应用存储检查器与 Xlog 解密</h3>
-              <p data-i18n="features.f5Desc">支持拖入本地文件检视（WAL 只读快照不改原库）；12 秒超时只读 SQL、Preferences XML 与 DataStore 强停三方合并写回，以及 Xlog 流式解密与崩溃尾块挽救。</p>
+              <h3 data-i18n="features.f5Title">应用存储检查器与 SQL 高亮</h3>
+              <p data-i18n="features.f5Desc">WAL 只读快照不改原库，内置双层 SQL 关键词高亮与 15 组分类 SQL 使用说明（自动代入当前表、一键填入），12 秒超时保护与 CSV/JSON 导出；XML 与 DataStore 强停三方合并写回。</p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-visual mono">
+                <div class="mini-bar">
+                  <span class="mini-label">Mars Xlog</span>
+                  <span class="mini-meta">ECDH · TEA</span>
+                </div>
+                <div class="mini-file-list">
+                  <div><span class="syn-name">.xlog</span><span class="lvl-muted">secp256k1 + zlib / zstd</span></div>
+                  <div><span class="syn-val">Crash Tail</span><span class="lvl-muted">Truncated recovery</span></div>
+                  <div><span class="syn-op">Vault v2</span><span class="lvl-muted">Local AEAD key storage</span></div>
+                </div>
+              </div>
+              <h3 data-i18n="features.fXlogTitle">纯 Rust Mars Xlog 流式解密</h3>
+              <p data-i18n="features.fXlogDesc">原生实现 secp256k1 ECDH + 16 轮 TEA 与 zlib/zstd 解压，支持批量目录模式、损坏块与崩溃尾块挽救；私钥档案经本机 Vault v2 AEAD 加密保存，拖入即可解密直开。</p>
             </article>
 
             <article class="feature-card">
@@ -1337,6 +1369,11 @@ at a.b.e.f(Unknown Source:19)
             <details class="faq-item">
               <summary data-i18n="faq.q5">HTTPS 抓包证书安全吗？停止抓包会导致手机断网吗？</summary>
               <p data-i18n="faq.a5">Root CA 证书仅在你的本机独立生成且永不上传；停止抓包、关闭窗口或退出应用时，Logcat Studio 会自动清理设备上的 http_proxy 与 adb reverse 映射，避免测试机断网。</p>
+            </details>
+
+            <details class="faq-item">
+              <summary data-i18n="faq.q6">Windows 上连接 iPhone 需要管理员权限或安装 Xcode / WinTun 吗？</summary>
+              <p data-i18n="faq.a6">不需要。仅看日志与浏览文件只需安装微软商店版「Apple 设备」并保持后台最小化；如需截屏、录屏、投屏或剪贴板同步，内置「使用指南 → Windows 连接 iPhone」提供免管理员一键配置脚本（零 WinTun，支持 iOS 17.4+ 与 iOS 16 以下）。</p>
             </details>
           </div>
         </div>

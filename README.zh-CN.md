@@ -4,7 +4,7 @@
 
 # Logcat Studio
 
-**面向 Android 开发者的现代桌面 Logcat 与 Mars Xlog 分析工具**
+**面向移动开发者的现代桌面 Android / iOS 日志与 Mars Xlog 分析工具**
 
 [![Release](https://img.shields.io/github/v/release/yinshengpan/logcat-studio?color=3574f0)](https://github.com/yinshengpan/logcat-studio/releases/latest) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app) [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev) [![Rust](https://img.shields.io/badge/Rust-2024-000000?logo=rust&logoColor=white)](https://www.rust-lang.org) [![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#安装)
 
@@ -53,11 +53,11 @@
 - **IntelliJ IDEA New UI 与原生桌面体验**：跟随系统/深色/浅色主题、中英双语、各平台冷启动小屏启动卡、可选菜单栏/系统托盘模式，以及自动剥离本机路径与私钥的 JSON 配置导入导出。
 - **1:1 Android Studio 查询语法**：双层语义高亮、`Ctrl+Space` 智能补全、收藏全量保留与最近 20 条去重历史，内置 `package:mine` 及从 `build.gradle(.kts)` 自动探测 `applicationId`。
 - **零配置内置 ADB 与设备工具**：优先复用本机 SDK 并回退随包精简 `platform-tools`（共享 `:5037`），支持 Wi-Fi 配对/mDNS、右侧停靠式设备文件浏览器、独立 ADB 工具箱与 `scrcpy` 自动探测。
-- **iOS 实时日志、配对、CoreDevice 控制与沙盒浏览（纯 Rust `idevice` / `usbmuxd`）**：无需 Xcode 即可发现 USB/Wi-Fi iOS 设备（全平台运行免提权；Windows 经本机 AMDS `127.0.0.1:27015` + 纯用户态 `jktcp` 通信、零 WinTun，标准非管理员账户安装微软商店版「Apple 设备（Apple Devices）」后**打开并保持后台最小化**即可直接使用，免提权 CoreDevice 隧道支持 **iOS 17.4+（含 iOS 27+ Cryptex1）**，并可自动复用 `%USERPROFILE%\.pymobiledevice3` DDI 缓存；内置「使用指南」支持一键导出免管理员 Windows 安装与 7 项环境体检脚本 `scripts/windows-ios-setup.cmd`），提供一键「请求信任配对」（补齐 Windows 首次信任断点），优先通过 `os_trace_relay` 采集结构化 `os_log`（异常自动回退 `syslog_relay`）、映射 Bundle ID，切入 iOS 默认启用「仅应用」（`-buffer:system`）过滤 `com.apple.*` 与裸名 Apple 框架噪音并支持 Darwin 崩溃识别；在右侧设备文件浏览器中免越狱开放 `/CrashReports`（`.ips`/`.crash`）、`/Apps/<bundle_id>`（Debuggable 开发包或开启文件共享的应用沙盒，支持二进制 `.plist` 自动转 XML 预览及 SQLite 只读打开）与 `/Media`。在 **macOS** 下，USB 直连的 iOS 真机还通过原生 `CoreMediaIO` + `AVFoundation` 开放 **60fps MP4 录屏**（可选音频采集，开启后按需请求麦克风权限）与**实时只读投屏预览**（免开发者模式、免 DDI、不抢 CoreDevice 隧道，首次使用需授予相机权限），并在截屏遇未开开发者模式 / 缺少 DDI 时自动回退 `CoreMediaIO` 抓帧（活跃 `stdout` 捕获期间若已授相机权限也会优先保活抓帧）。在 **Windows / Linux** 下，USB 直连且开放 `com.apple.coredevice.displayservice` 的设备（如 iOS 26/27+）通过纯 Rust `idevice display_stream` + 用户态 `jktcp` 隧道提供免管理员、零 WinTun 的原生 **HEVC MP4 录屏**与 **WebCodecs 只读投屏预览**（需开发者模式 + DDI）。同时基于纯用户态 `CoreDeviceProxy` + `jktcp` RSD 隧道（零 WinTun）提供**设备截屏**（iOS 17+ `screencaptureservice` / DVT 回退；iOS ≤16 `screenshotr`）、**双向剪贴板同步**（iOS 17+ `pasteboardservice`）以及**应用强制停止与重启**（iOS 17+ `appservice`，重启时尽力挂载 `openstdiosocket` 实时捕获 `stdout`/`stderr` 明文输出）；仅在服务未就绪时按需检查开发者模式并自动挂载本机 DDI（解析 `BuildManifest.plist` 兼容新版 Xcode 编号镜像，也可在「设置 → 工具 → iOS DDI 目录」指定，或使用 `%LOCALAPPDATA%\LogcatStudio\ios-ddi` / `~/.logcat-studio/ios-ddi` / `LOGCAT_STUDIO_IOS_DDI_DIR`；首次个性化签名需直连 `http://gs.apple.com`，`idevice` TSS 不走系统 HTTP 代理）。
+- **iOS 实时日志、配对、CoreDevice 控制与沙盒浏览（纯 Rust `idevice` / `usbmuxd`）**：无需 Xcode 即可发现 USB/Wi-Fi iOS 设备（全平台运行免提权；Windows 经本机 AMDS `127.0.0.1:27015` + 纯用户态 `jktcp` 通信、零 WinTun，标准非管理员账户安装微软商店版「Apple 设备（Apple Devices）」后**打开并保持后台最小化**即可直接使用，免提权 CoreDevice 隧道支持 **iOS 17.4+（含 iOS 27+ Cryptex1）**，并可自动复用 `%USERPROFILE%\.pymobiledevice3` DDI 缓存；内置「使用指南」支持一键导出免管理员 Windows 安装与 7 项环境体检脚本 `scripts/windows-ios-setup.cmd`），提供一键「请求信任配对」（补齐 Windows 首次信任断点），优先通过 `os_trace_relay` 采集结构化 `os_log`（异常自动回退 `syslog_relay`）、映射 Bundle ID，切入 iOS 默认启用「仅应用」（`-buffer:system`）过滤 `com.apple.*` 与裸名 Apple 框架噪音并支持 Darwin 崩溃识别；在右侧设备文件浏览器中免越狱开放 `/CrashReports`（`.ips`/`.crash`）、`/Apps/<bundle_id>`（Debuggable 开发包或开启文件共享的应用沙盒，支持二进制 `.plist` 自动转 XML 预览及 SQLite 只读打开）与 `/Media`。在 **macOS** 下，USB 直连的 iOS 真机还通过原生 `CoreMediaIO` + `AVFoundation` 开放 **60fps MP4 录屏**（可选音频采集，开启后按需请求麦克风权限）与**实时只读投屏预览**（免开发者模式、免 DDI、不抢 CoreDevice 隧道，首次使用需授予相机权限），并在截屏遇未开开发者模式 / 缺少 DDI 时自动回退 `CoreMediaIO` 抓帧（活跃 `stdout` 捕获期间若已授相机权限也会优先保活抓帧）。在 **Windows / Linux** 下，USB 直连且开放 `com.apple.coredevice.displayservice` 的设备（如 iOS 26/27+）通过纯 Rust `idevice display_stream` + 用户态 `jktcp` 隧道提供免管理员、零 WinTun 的原生 **HEVC MP4 录屏**与 **WebCodecs 只读投屏预览**（需开发者模式 + DDI），支持**按真实视频比例自动适配窗口**、**断线静默自动重连**、**跟随深浅主题背景**、**纯净设备名（型号）窗口标题 + 顶栏系统版本展示**，以及**投屏/录屏期间复用 RSD 隧道**（双向剪贴板与截屏无需退出投屏）；内置使用指南提供面向非技术/技术双人群的独立 **「Windows 连接 iPhone 指南」** 页签（两档傻瓜流程 + 折叠进阶命令）。同时基于纯用户态 `CoreDeviceProxy` + `jktcp` RSD 隧道（零 WinTun）提供**设备截屏**（iOS 17+ `screencaptureservice` / DVT 回退；iOS ≤16 `screenshotr`）、**双向剪贴板同步**（iOS 17+ `pasteboardservice`）以及**应用强制停止与重启**（iOS 17+ `appservice`，重启时尽力挂载 `openstdiosocket` 实时捕获 `stdout`/`stderr` 明文输出）；仅在服务未就绪时按需检查开发者模式并自动挂载本机 DDI（解析 `BuildManifest.plist` 兼容新版 Xcode 编号镜像，也可在「设置 → 工具 → iOS DDI 目录」指定，或使用 `%LOCALAPPDATA%\LogcatStudio\ios-ddi` / `~/.logcat-studio/ios-ddi` / `LOGCAT_STUDIO_IOS_DDI_DIR`；首次个性化签名需直连 `http://gs.apple.com`，`idevice` TSS 不走系统 HTTP 代理）。
 - **多窗格分屏与时间轴分析**：支持横向/纵向递归分屏与防循环时间轴同步、`+Δt` 耗时差列、书签备注与 Markdown 时间线导出，以及智能 `{JSON}` 预览与 `ChunkedDebugTree` 自动拼装。
 - **崩溃 / ANR 去重与 R8 Retrace**：自动汇总并去重 Java Crash、Native Crash（tombstone / Scudo / ART Abort）与重复 ANR；流式索引最高支持 `2 GiB` `mapping.txt`，点击蓝色栈帧跳转外部编辑器。
 - **纯 Rust Mars Xlog 解密**：独立窗口原生实现 `secp256k1` ECDH（会话密钥缓存）+ 16 轮 TEA 与 `zlib` / `zstd` 解压，采用流式 `BufWriter` 原子输出、支持批量目录解密、损坏块与崩溃尾块挽救，私钥档案仅存本机。
-- **应用存储检查器**：独立窗口提供 SQLite 只读快照检视（自动重放 `-wal`、12s 超时只读 SQL、CSV/JSON 导出），并支持 SharedPreferences XML 与 Jetpack DataStore（`.preferences_pb`）强停事务编辑。
+- **应用存储检查器**：独立窗口提供 SQLite 只读快照检视（自动重放 `-wal`、双层 **SQL 关键词高亮编辑器**、内置 **15 组分类 SQL 使用说明弹窗**支持自动代入当前表与一键填入/复制、12s 超时只读 SQL、CSV/JSON 导出），并支持 SharedPreferences XML 与 Jetpack DataStore（`.preferences_pb`）强停事务编辑。
 - **APK 检查器、包体分析与反编译（16 KB 适配、R8 & JADX）**：独立双模式窗口（**包体分析** / **代码反编译**）。包体分析基于纯 Rust 零外部依赖引擎，支持分类体积占比条、虚拟化文件树、大文件排行、Native `.so` **16 KB 页大小联合检查**（ELF `PT_LOAD` + ZIP 偏移 + `extractNativeLibs`）、DEX 64K 方法数上限与包体积估算（联动 `mapping.txt`）、CRC-32 重复文件检测、`AndroidManifest.xml` 核心声明清单（`uses-permission` / `queries` / `meta-data` / 特性与依赖库）与签名方案（v1/v2/v3/v3.1）、`resources.arsc` 结构化解析浏览器、图片/XML/文本/Hex 就地预览以及双 APK 对比；代码反编译支持 DEX 符号检索、四态 R8 混淆诊断及 `-keep` 规则建议、按需后台整包 `jadx` 工作区缓存与复用直拷导出。
 - **纯 Rust Android 网络抓包（HTTP / HTTPS MITM / WebSocket / SSE）**：独立窗口零外部运行时（`hyper` + `tokio-rustls` + `rcgen`），支持一键 USB `adb reverse` 抓包（停止/退出自动还原设备代理）、可选 Wi-Fi LAN 模式、上游二级代理串联、自动检测设备 CA 状态并一键安装用户 CA / Root `tmpfs` 系统 CA 覆盖（含 `http://logcat.proxy/ca.crt` 直下）、域名 SSL 解密/透传规则、透明 RFC 6455 WebSocket 帧嗅探、SSE 流式预览、`gzip`/`deflate`/`zstd`/`br` 自动解压、**Map Local / Map Remote**、**请求重放与编辑重发**、**请求/响应实时断点拦截**、**弱网限速/延迟/丢包模拟**、复制 cURL、导出 HAR 1.2 及一键**跳转 Logcat（±2s）**。
 - **剪贴板桥、媒体录制与诊断包**：内嵌免 APK 的 `app_process` 双向剪贴板同步、一键截屏与加固版 MP4 录屏、拖拽打开 `.logcat` / `.xlog` / `.apk` / `.db` / `.xml` / `.preferences_pb` 与脱敏诊断信息包导出。
@@ -68,9 +68,9 @@
 ### 深度功能细节
 
 - **冷启动与托盘**：macOS 原生 AppKit `600×375` 深色插画启动卡 + 透明预热主窗口 `0.22s` 交叉淡入；Windows 独立无边框零脚本 `splash.html` 窗口；Linux 主窗口平滑淡出遮罩。可选 macOS 顶部菜单栏隐藏 Dock / Windows 系统托盘模式（左键显隐、右键菜单，本地持久化消除启动闪现）。
-- **查询替换与视图交互**：点击包名别名芯片或前台应用按钮自动互斥替换旧正向 `package:` 条件；标签页支持中键关闭、双击空白新建（Windows/Linux；macOS 保留原生双击缩放）、拖拽排序与 `Cmd/Ctrl+Shift+T` 撤销关闭；视图内查找（`Cmd/Ctrl+F`）支持一键转为筛选条件且保留正则转义；软清屏顶部展示恢复历史横幅，大型离线文件超限展示截断提示；自动插入不受级别过滤隐藏的 `▶ PROCESS STARTED` / `■ PROCESS ENDED` 分隔行，向上翻阅出现悬浮「回到底部 / N 条新日志」药丸。
+- **查询替换与视图交互**：点击包名别名芯片或前台应用按钮自动互斥替换旧正向 `package:` 条件；标签页支持紧贴标签栏的新建 `+` 按钮、中键关闭、双击空白新建（Windows/Linux；macOS 保留原生双击缩放）、拖拽排序与 `Cmd/Ctrl+Shift+T` 撤销关闭，缓冲水位统一在底部固定高度状态栏局部订阅展示（零抖动）；视图内查找（`Cmd/Ctrl+F`）支持一键转为筛选条件且保留正则转义；软清屏顶部展示恢复历史横幅，大型离线文件超限展示截断提示；自动插入不受级别过滤隐藏的 `▶ PROCESS STARTED` / `■ PROCESS ENDED` 分隔行，向上翻阅出现悬浮「回到底部 / N 条新日志」药丸。
 - **设备文件浏览器与 ADB 工具箱**：右侧停靠式浏览器支持拖拽调宽、隐藏态按需探测 ADB、收起保留树状态、虚拟化 TreeTable 渲染、常用路径快捷跳转、路径栏编辑直跳（`Cmd/Ctrl+L`）、行内重命名（`F2`）、修改时间与大小列（悬停看权限）、多用户 `run-as` 沙盒探测及右键直接打开 `.log`/`.xlog`；独立 ADB 工具箱按 Tab 懒加载并在切回时自动刷新顶层 Activity，含应用管理（虚拟滚动列表与可视区批量解析应用名、首次安装与最近更新时间展示及排序、拖入 `.apk` 安装含 `-t` testOnly 选项、`可调试`/安装来源标识、卸载保留数据 `-k`、清数据并重启及批量权限变更计数回显）、设备调试（设备概览、Wi-Fi 名称、布局边界、深色模式、字体缩放）、独立 HTTP 代理分区（全局代理开关、最近记录、电脑系统代理自动检测与一键同步、本机局域网 IP 快捷端口填充及网络抓包直达入口）、DeepLink 与中文/Emoji/多行文本推送及后台 **Bugreport** `.zip` 采集（实时进度与取消）；内置使用指南弹窗底栏同时提供官方网站（`logcat.pc.ci`）直达入口。
-- **应用存储安全边界**：SQLite 使用 `rusqlite` bundled，只读 SQL 支持 `Cmd/Ctrl+Enter` 与 PRAGMA 白名单，导出 UTF-8 BOM CSV/JSON；XML 与 `.preferences_pb` 写入前强停应用防内存覆写，保存后可选自动重启，未保存草稿切换/刷新/关窗前二次确认；`EncryptedSharedPreferences`、`bytes` 字段与自定义 Proto `.pb` 保持只读并支持通用 Proto Wire 解码。
+- **应用存储安全边界**：SQLite 使用 `rusqlite` bundled，只读 SQL 支持实时关键词高亮、15 组分类 SQL 使用说明弹窗、`Cmd/Ctrl+Enter` 与 PRAGMA 白名单，导出 UTF-8 BOM CSV/JSON；XML 与 `.preferences_pb` 写入前强停应用防内存覆写，保存后可选自动重启，未保存草稿切换/刷新/关窗前二次确认；`EncryptedSharedPreferences`、`bytes` 字段与自定义 Proto `.pb` 保持只读并支持通用 Proto Wire 解码。
 - **双向剪贴板与 `scrcpy`**：剪贴板 DEX 桥兼容 Android 6~17 与三端桌面（小米/OPPO 遇拦截可在开发者选项开启「USB 调试（安全设置）」）；`scrcpy` 自动扫描 `PATH` 与 Homebrew / Scoop / WinGet / Chocolatey（Windows 优先真实目录而非 shims），复用当前 `adb` 并默认开启剪贴板同步，支持多设备并发与防重、随主应用退出关闭、模拟器跳过 UHID 及定向降级重试（`--no-audio`、`-m 1920`、关闭 UHID）。
 - **配置备份、轻量更新与脱敏诊断**：配置导入/导出自动剥离 ADB / 源码目录 / Mapping / `jadx` 等本机路径及外部编辑器命令模板；启动时或手动检查 GitHub 最新 Release（仅提示跳转，不自动下载安装）；**设置 → 媒体与备份** 可导出脱敏 JSON 诊断包（绝不读取凭据、私钥或 Vault 文件）。
 - **JSON 预览与搜索**：识别正文任意位置具备结构的 JSON 对象/数组，`{JSON}` 标签固定行首不随长行滚出且不污染拖选复制，自动忽略 `[pid]`、空容器与纯标量噪声；详情抽屉与 JSON 弹窗均支持语法高亮与关键词搜索导航。
@@ -141,16 +141,17 @@ macOS 使用 `⌘ (Cmd)`（不劫持系统文本框常用的 `⌃` 编辑键）�
 - **后端 (`src-tauri/`)**：Tauri v2 + Rust (Edition 2024)，核心依赖 `tokio`、`regex`、`chrono`、`rusqlite`、`quick-xml`、`k256`、`flate2`、`zstd`、`arboard`、`image`、`reqwest`
 
 ```text
-Android Device (ADB :5037) / Offline Files (.logcat, .xlog, .db, .xml, .preferences_pb)
+Android (ADB :5037) / iOS (usbmuxd / CoreDevice) / Offline Files (.logcat, .xlog, .db, .xml, .preferences_pb)
             │
             ▼
 Rust Backend (src-tauri/)
   ├─ stream / parser / query     (VecDeque 增量过滤 · 环形缓冲 · 崩溃/ANR 去重)
+  ├─ ios                         (usbmuxd · os_trace · AFC · CoreDevice / display_stream)
   ├─ retrace / xlog / storage    (2 GiB 流式索引 · ECDH+TEA 解密 · SQLite WAL 快照)
   ├─ apk_analyzer / dex_index    (ZIP/ZIP64 · ELF 16 KB 检查 · AXML 与 ARSC 浏览器 · DEX 64K)
   ├─ proxy                       (hyper + rustls MITM · WS/SSE 嗅探 · CA 安装 · HAR 1.2)
   └─ adb / explorer / bugreport  (6 级探测 · ClipBridge DEX · scrcpy 自动探测)
-            │  Tauri IPC (158 commands · 22 events)
+            │  Tauri IPC (163 commands · 25 events)
             ▼
 React 19 UI (src/)
   └─ Virtual Viewport · QueryBar · SplitView · Crash/Bookmarks · Standalone Tool Windows
