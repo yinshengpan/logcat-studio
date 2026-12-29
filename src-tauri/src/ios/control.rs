@@ -9,8 +9,9 @@ use crate::ios::ddi::{
 };
 use crate::ios::rsd::{
     IosRsdSession, RSD_APP_SERVICE, RSD_DVT_SERVICE_HUB, RSD_OPEN_STDIO_SOCKET, RSD_PASTEBOARD,
-    RSD_SCREEN_CAPTURE, TUNNEL_CONNECT_TIMEOUT, connect_rsd_stream, err_with_remoted_hint,
-    is_service_unavailable_error, map_ios_idevice_error, open_rsd_for_service, open_rsd_session,
+    RSD_SCREEN_CAPTURE, TUNNEL_CONNECT_TIMEOUT, connect_rsd_stream, format_tunnel_unavailable,
+    is_service_unavailable_error, map_ios_idevice_error, map_rsd_open_error, open_rsd_for_service,
+    open_rsd_session,
 };
 use crate::ios::stdio::{IosStdioTarget, spawn_ios_stdio_pump};
 use crate::ios::{
@@ -324,19 +325,8 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
                 Box::pin(open_rsd_session(&provider)),
             )
             .await
-            .map_err(|_| {
-                "ERR_CODE:IOS_TUNNEL_UNAVAILABLE|Timed out opening RSD tunnel".to_string()
-            })?
-            .map_err(|e| {
-                if is_device_locked_idevice_error(&e) {
-                    "ERR_CODE:IOS_LOCKED".to_string()
-                } else if is_pairing_or_trust_idevice_error(&e) {
-                    "ERR_CODE:IOS_UNTRUSTED".to_string()
-                } else {
-                    let detail = err_with_remoted_hint(e.to_string());
-                    format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|{detail}")
-                }
-            })?;
+            .map_err(|_| format_tunnel_unavailable("Timed out opening CoreDevice RSD tunnel"))?
+            .map_err(|e| map_rsd_open_error(&e, false))?;
             let retry_timeout = tokio::time::timeout(
                 SCREENSHOT_TIMEOUT,
                 capture_screenshot_via_rsd(&mut retry_session),
@@ -351,6 +341,9 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
                 Some(Err(e)) => Err(map_ios_idevice_error(&e, "iOS screenshot failed")),
                 None => Err("ERR_CODE:IOS_SERVICE_UNSUPPORTED|screencaptureservice".to_string()),
             }
+        }
+        Ok(Err(err)) if is_device_locked_idevice_error(&err) => {
+            Err("ERR_CODE:IOS_LOCKED".to_string())
         }
         Ok(Err(err)) if is_pairing_or_trust_idevice_error(&err) => {
             Err("ERR_CODE:IOS_UNTRUSTED".to_string())
@@ -371,11 +364,10 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
             };
             if !should_fallback_legacy {
                 return match tunnel_err {
-                    Ok(Err(err)) => Err(format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|{err}")),
-                    _ => Err(
-                        "ERR_CODE:IOS_TUNNEL_UNAVAILABLE|Timed out opening CoreDevice RSD tunnel"
-                            .to_string(),
-                    ),
+                    Ok(Err(err)) => Err(format_tunnel_unavailable(err.to_string())),
+                    _ => Err(format_tunnel_unavailable(
+                        "Timed out opening CoreDevice RSD tunnel",
+                    )),
                 };
             }
 

@@ -119,13 +119,35 @@ async fn open_rsd_session_once(provider: &UsbmuxdProvider) -> Result<IosRsdSessi
 }
 
 /// 在 macOS 上针对疑似 `remoted`/Xcode 抢占的隧道错误附加排障提示。
-pub(crate) fn err_with_remoted_hint(raw: String) -> String {
+fn err_with_remoted_hint(raw: String) -> String {
     if crate::host::is_remoted_contention_error(&raw)
         && let Some(hint) = crate::host::remoted_contention_hint()
     {
         return format!("{raw} ({hint})");
     }
     raw
+}
+
+/// 生成带宿主机 `remoted`/Xcode 排障提示的 `ERR_CODE:IOS_TUNNEL_UNAVAILABLE` 结构化错误。
+pub(crate) fn format_tunnel_unavailable(detail: impl Into<String>) -> String {
+    let enriched = err_with_remoted_hint(detail.into());
+    format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|{enriched}")
+}
+
+/// 统一映射建立 `CoreDeviceProxy` / RSD 隧道失败的错误变体，避免调用点遗漏锁屏判定或排障提示。
+pub(crate) fn map_rsd_open_error(
+    err: &IdeviceError,
+    treat_service_unavailable_as_ios17: bool,
+) -> String {
+    if is_device_locked_idevice_error(err) {
+        "ERR_CODE:IOS_LOCKED".to_string()
+    } else if is_pairing_or_trust_idevice_error(err) {
+        "ERR_CODE:IOS_UNTRUSTED".to_string()
+    } else if treat_service_unavailable_as_ios17 && is_service_unavailable_error(err) {
+        "ERR_CODE:IOS_REQUIRES_IOS17".to_string()
+    } else {
+        format_tunnel_unavailable(err.to_string())
+    }
 }
 
 /// 打开并确保目标 RSD 服务已就绪（按需触发开发者模式检查与本地 DDI 自动挂载重试一次）。
@@ -137,21 +159,8 @@ pub(crate) async fn open_rsd_for_service(
 ) -> Result<IosRsdSession, String> {
     let mut session = tokio::time::timeout(TUNNEL_CONNECT_TIMEOUT, open_rsd_session(provider))
         .await
-        .map_err(|_| {
-            "ERR_CODE:IOS_TUNNEL_UNAVAILABLE|Timed out opening CoreDevice RSD tunnel".to_string()
-        })?
-        .map_err(|e| {
-            if is_device_locked_idevice_error(&e) {
-                "ERR_CODE:IOS_LOCKED".to_string()
-            } else if is_pairing_or_trust_idevice_error(&e) {
-                "ERR_CODE:IOS_UNTRUSTED".to_string()
-            } else if is_service_unavailable_error(&e) {
-                "ERR_CODE:IOS_REQUIRES_IOS17".to_string()
-            } else {
-                let detail = err_with_remoted_hint(e.to_string());
-                format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|{detail}")
-            }
-        })?;
+        .map_err(|_| format_tunnel_unavailable("Timed out opening CoreDevice RSD tunnel"))?
+        .map_err(|e| map_rsd_open_error(&e, true))?;
 
     if session.handshake.services.contains_key(service_name) {
         return Ok(session);
@@ -166,24 +175,46 @@ pub(crate) async fn open_rsd_for_service(
     let mut retry_session =
         tokio::time::timeout(TUNNEL_CONNECT_TIMEOUT, open_rsd_session(provider))
             .await
-            .map_err(|_| {
-                "ERR_CODE:IOS_TUNNEL_UNAVAILABLE|Timed out reopening CoreDevice RSD tunnel"
-                    .to_string()
-            })?
-            .map_err(|e| {
-                if is_device_locked_idevice_error(&e) {
-                    "ERR_CODE:IOS_LOCKED".to_string()
-                } else if is_pairing_or_trust_idevice_error(&e) {
-                    "ERR_CODE:IOS_UNTRUSTED".to_string()
-                } else {
-                    let detail = err_with_remoted_hint(e.to_string());
-                    format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|{detail}")
-                }
-            })?;
+            .map_err(|_| format_tunnel_unavailable("Timed out reopening CoreDevice RSD tunnel"))?
+            .map_err(|e| map_rsd_open_error(&e, false))?;
 
     if !retry_session.handshake.services.contains_key(service_name) {
         retry_session.close().await;
         return Err(format!("ERR_CODE:IOS_SERVICE_UNSUPPORTED|{short_label}"));
     }
     Ok(retry_session)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_rsd_open_errors_and_appends_remoted_hint_on_macos() {
+        assert_eq!(
+            map_rsd_open_error(&IdeviceError::DeviceLocked, true),
+            "ERR_CODE:IOS_LOCKED"
+        );
+        assert_eq!(
+            map_rsd_open_error(&IdeviceError::PasswordProtected, false),
+            "ERR_CODE:IOS_LOCKED"
+        );
+        assert_eq!(
+            map_rsd_open_error(&IdeviceError::InvalidHostID, true),
+            "ERR_CODE:IOS_UNTRUSTED"
+        );
+        assert_eq!(
+            map_rsd_open_error(&IdeviceError::ServiceNotFound, true),
+            "ERR_CODE:IOS_REQUIRES_IOS17"
+        );
+        assert!(
+            map_rsd_open_error(&IdeviceError::ServiceNotFound, false)
+                .starts_with("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|")
+        );
+
+        let timeout_msg = format_tunnel_unavailable("Timed out opening CoreDevice RSD tunnel");
+        assert!(timeout_msg.starts_with("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|"));
+        #[cfg(target_os = "macos")]
+        assert!(timeout_msg.contains("remoted/Xcode"));
+    }
 }
