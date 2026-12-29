@@ -451,8 +451,8 @@
     target: { os: "macos", slot: null, labelKey: "hero.downloadDefault", archCertain: false },
     manifest: {
       repo: REPO,
-      version: "1.0.0",
-      tagName: "v1.0.0",
+      version: "1.1.0",
+      tagName: "v1.1.0",
       publishedAt: null,
       releaseUrl: FALLBACK_RELEASE_URL,
       releasesUrl: FALLBACK_RELEASES_URL,
@@ -657,7 +657,7 @@
     var m = state.manifest;
     var releaseUrl = isSafeHttpsUrl(m.releaseUrl) ? m.releaseUrl : FALLBACK_RELEASE_URL;
     var releasesUrl = isSafeHttpsUrl(m.releasesUrl) ? m.releasesUrl : FALLBACK_RELEASES_URL;
-    var tag = m.tagName || "v" + (m.version || "1.0.0");
+    var tag = m.tagName || "v" + (m.version || "1.1.0");
 
     var versionEl = document.getElementById("release-version-label");
     if (versionEl) versionEl.textContent = tag;
@@ -1807,7 +1807,10 @@
     function fallbackDetect() {
       if (platform.indexOf("win") >= 0 || ua.indexOf("windows") >= 0) {
         finish("windows", "windowsInstaller", "hero.downloadWindows", true);
-      } else if (platform.indexOf("linux") >= 0 || (ua.indexOf("linux") >= 0 && ua.indexOf("android") < 0)) {
+      } else if (
+        ua.indexOf("android") < 0 &&
+        (platform.indexOf("linux") >= 0 || ua.indexOf("linux") >= 0)
+      ) {
         finish("linux", "linuxAppImage", "hero.downloadLinux", true);
       } else if (platform.indexOf("mac") >= 0 || ua.indexOf("macintosh") >= 0) {
         var macArch = detectMacArchFromWebGL();
