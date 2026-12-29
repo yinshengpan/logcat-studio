@@ -160,11 +160,10 @@ pub async fn adb_fs_list(
     path: String,
     run_as_pkg: Option<String>,
 ) -> Result<Vec<DeviceFileEntry>, String> {
-    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
-        return crate::ios::explorer::ios_fs_list(&state.ios, udid, &path).await;
-    }
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
+    use crate::session::driver::{DevicePlatformDriver, PlatformDriver};
+    let (drv, id) = PlatformDriver::resolve(&state, &serial)?;
+    if let PlatformDriver::Ios(d) = drv {
+        return d.fs_list(&state, &id, &path).await;
     }
     let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
     let has_explicit = explicit_pkg.is_some();
@@ -375,11 +374,10 @@ pub async fn adb_fs_read_preview(
     let limit = max_bytes
         .unwrap_or(DEFAULT_PREVIEW_MAX_BYTES)
         .clamp(1024, HARD_PREVIEW_MAX_BYTES);
-    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
-        return crate::ios::explorer::ios_fs_read_preview(udid, &path, limit).await;
-    }
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
+    use crate::session::driver::{DevicePlatformDriver, PlatformDriver};
+    let (drv, id) = PlatformDriver::resolve(&state, &serial)?;
+    if let PlatformDriver::Ios(d) = drv {
+        return d.fs_read_preview(&state, &id, &path, limit).await;
     }
     let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
     let has_explicit = explicit_pkg.is_some();

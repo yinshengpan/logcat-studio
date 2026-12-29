@@ -3,10 +3,10 @@
 //! 优先通过 `os_trace_relay` 接收结构化 `os_log` 流；若因非配对/非信任类错误无法启动，
 //! 自动回退到 `syslog_relay` 文本日志流。直接复用 `session::stream` 的批量提交、节流与断线退避原语。
 
-use super::parser::{os_trace_to_log_entry, syslog_line_to_log_entry};
+use super::parser::{lookup_bundle_id, os_trace_to_log_entry, syslog_line_to_log_entry};
 use super::{
     IosAppIndex, IosDeviceCache, build_provider, fetch_ios_app_index, find_usbmuxd_device,
-    is_pairing_or_trust_idevice_error,
+    is_device_locked_idevice_error, is_pairing_or_trust_idevice_error,
 };
 use crate::models::LogEntry;
 use crate::session::StreamStore;
@@ -16,7 +16,6 @@ use crate::session::{
 use idevice::IdeviceService;
 use idevice::services::os_trace_relay::{OsTraceLog, OsTraceRelayClient, OsTraceRelayReceiver};
 use idevice::services::syslog_relay::SyslogRelayClient;
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
@@ -79,7 +78,7 @@ pub(crate) fn spawn_ios_log_reader(
         let mut attempt: u32 = 0;
 
         loop {
-            if *cancel_rx.borrow() {
+            if *cancel_rx.borrow() || !ios_cache.is_effective_enabled() {
                 break;
             }
             if attempt == 0 {
@@ -87,11 +86,14 @@ pub(crate) fn spawn_ios_log_reader(
             }
 
             let dev = match tokio::select! {
-                res = find_usbmuxd_device(&udid) => res,
+                res = find_usbmuxd_device(&ios_cache, &udid) => res,
                 _ = cancel_rx.changed() => break,
             } {
                 Ok(d) => d,
                 Err(msg) => {
+                    if !ios_cache.is_effective_enabled() {
+                        break;
+                    }
                     attempt = attempt.saturating_add(1);
                     emit_stream_status(&app, &stream_key, "reconnecting", Some(msg), attempt);
                     if cancellable_sleep(&mut cancel_rx, reconnect_delay(attempt)).await {
@@ -103,8 +105,8 @@ pub(crate) fn spawn_ios_log_reader(
 
             let provider = build_provider(&dev);
 
-            // 尽力加载进程名 -> Bundle ID 索引并预热自动补全包名集合（失败不阻断日志流）。
-            let mut exec_to_bundle: HashMap<String, String> = match tokio::select! {
+            // 尽力加载容器路径 / 进程名 -> Bundle ID 索引并预热自动补全包名集合（失败不阻断日志流）。
+            let mut app_index: IosAppIndex = match tokio::select! {
                 res = fetch_ios_app_index(&ios_cache, &udid) => res,
                 _ = cancel_rx.changed() => break,
             } {
@@ -115,14 +117,14 @@ pub(crate) fn spawn_ios_log_reader(
                             guard.known_packages.insert(pkg);
                         }
                     }
-                    idx.exec_to_bundle
+                    idx
                 }
-                Err(_) => HashMap::new(),
+                Err(_) => IosAppIndex::default(),
             };
             let mut last_app_refresh_at = Instant::now();
             let mut app_refresh_rx: Option<oneshot::Receiver<IosAppIndex>> = None;
 
-            // 优先连接 os_trace_relay；明确属于未配对/未信任/锁屏错误时不盲目回退，直接上报结构化错误码供前端本地化展示。
+            // 优先连接 os_trace_relay；明确属于锁屏或未配对/未信任错误时不盲目回退，直接上报结构化错误码供前端本地化展示。
             let trace_res = tokio::select! {
                 res = tokio::time::timeout(IOS_CONNECT_TIMEOUT, async {
                     let client = OsTraceRelayClient::connect(&provider).await?;
@@ -134,15 +136,21 @@ pub(crate) fn spawn_ios_log_reader(
             let active_stream = match trace_res {
                 Ok(Ok(rx)) => IosLogStream::OsTrace(rx),
                 Ok(Err(e)) => {
+                    let is_locked = is_device_locked_idevice_error(&e);
                     let is_untrusted = is_pairing_or_trust_idevice_error(&e);
                     let msg = e.to_string();
-                    if is_untrusted {
+                    if is_locked || is_untrusted {
                         attempt = attempt.saturating_add(1);
+                        let code = if is_locked {
+                            "ERR_CODE:IOS_LOCKED"
+                        } else {
+                            "ERR_CODE:IOS_UNTRUSTED"
+                        };
                         emit_stream_status(
                             &app,
                             &stream_key,
                             "error",
-                            Some("ERR_CODE:IOS_UNTRUSTED".to_string()),
+                            Some(code.to_string()),
                             attempt,
                         );
                         if cancellable_sleep(&mut cancel_rx, reconnect_delay(attempt)).await {
@@ -241,17 +249,37 @@ pub(crate) fn spawn_ios_log_reader(
             let mut last_rx_at = Instant::now();
 
             let disconnect_reason: Option<String> = loop {
-                // 非阻塞收割已完成的后台应用索引刷新结果
+                if !ios_cache.is_effective_enabled() {
+                    break None;
+                }
+                // 非阻塞收割已完成的后台应用索引刷新结果，并回填缓冲区中尚缺包名的已有条目
                 if let Some(rx) = &mut app_refresh_rx {
                     match rx.try_recv() {
                         Ok(idx) => {
-                            exec_to_bundle = idx.exec_to_bundle;
-                            if !idx.user_bundle_ids.is_empty() {
+                            let mut backfilled = false;
+                            {
                                 let mut guard = store.lock().await;
                                 for pkg in &idx.user_bundle_ids {
                                     guard.known_packages.insert(pkg);
                                 }
+                                for item in &mut guard.entries {
+                                    if item.package_name.is_empty() && !item.process_name.is_empty()
+                                    {
+                                        let pkg = lookup_bundle_id(&idx, &item.process_name, "");
+                                        if !pkg.is_empty() {
+                                            let mutable = Arc::make_mut(item);
+                                            mutable.package_name = pkg;
+                                            backfilled = true;
+                                        }
+                                    }
+                                }
+                                if backfilled {
+                                    guard.backfill_version =
+                                        guard.backfill_version.saturating_add(1);
+                                    guard.has_unemitted = true;
+                                }
                             }
+                            app_index = idx;
                             app_refresh_rx = None;
                         }
                         Err(oneshot::error::TryRecvError::Closed) => {
@@ -277,11 +305,15 @@ pub(crate) fn spawn_ios_log_reader(
                     _ = liveness_tick.tick() => {
                         if last_rx_at.elapsed() >= IOS_LIVENESS_IDLE_THRESHOLD {
                             let alive = tokio::select! {
-                                res = find_usbmuxd_device(&udid) => res,
+                                res = find_usbmuxd_device(&ios_cache, &udid) => res,
                                 _ = cancel_rx.changed() => break None,
                             };
-                            if let Err(err) = alive {
-                                break Some(err);
+                            match alive {
+                                Ok(new_dev) if new_dev.device_id != dev.device_id => {
+                                    break Some("iOS device reconnected".to_string());
+                                }
+                                Ok(_) => {}
+                                Err(err) => break Some(err),
                             }
                         }
                     }
@@ -297,7 +329,7 @@ pub(crate) fn spawn_ios_log_reader(
                                             .filename
                                             .to_ascii_lowercase()
                                             .contains("/containers/bundle/application/");
-                                        let entry = os_trace_to_log_entry(log, &exec_to_bundle);
+                                        let entry = os_trace_to_log_entry(log, &app_index);
                                         if is_user_app_path
                                             && entry.package_name.is_empty()
                                             && app_refresh_rx.is_none()
@@ -308,6 +340,7 @@ pub(crate) fn spawn_ios_log_reader(
                                             let cache_clone = Arc::clone(&ios_cache);
                                             let udid_clone = udid.clone();
                                             tauri::async_runtime::spawn(async move {
+                                                cache_clone.invalidate_apps(&udid_clone);
                                                 if let Ok(idx) = fetch_ios_app_index(&cache_clone, &udid_clone).await {
                                                     let _ = tx.send(idx);
                                                 }
@@ -317,7 +350,7 @@ pub(crate) fn spawn_ios_log_reader(
                                         Some(entry)
                                     }
                                     RawIosItem::Syslog(line) => {
-                                        syslog_line_to_log_entry(&line, &exec_to_bundle)
+                                        syslog_line_to_log_entry(&line, &app_index)
                                     }
                                 };
                                 if let Some(entry) = entry_opt {
@@ -342,7 +375,7 @@ pub(crate) fn spawn_ios_log_reader(
                 flush_unemitted_if_due(&app, &stream_key, &store, true).await;
             }
 
-            if *cancel_rx.borrow() {
+            if *cancel_rx.borrow() || !ios_cache.is_effective_enabled() {
                 ios_cache.stop_stdio_for_device(&udid);
                 break;
             }

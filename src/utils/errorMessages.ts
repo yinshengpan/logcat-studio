@@ -69,6 +69,12 @@ export function formatBackendError(err: unknown, t: I18nMessages): string {
         return t.errApkWorkspaceDecompiling;
       case "IOS_UNTRUSTED":
         return t.iosUnauthorizedBanner;
+      case "IOS_LOCKED":
+        return t.iosLockedBanner;
+      case "IOS_DISABLED":
+        return t.errIosDisabled;
+      case "IOS_WINDOWS_ADMIN_REQUIRED":
+        return t.errIosWindowsAdminRequired;
       case "IOS_PAIR_LOCKED":
         return t.errIosPairLocked;
       case "IOS_PAIR_DENIED":

@@ -153,53 +153,34 @@ pub async fn process_debug_action(
     action: String,
     package_name: Option<String>,
 ) -> Result<String, String> {
-    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
-        let stdio_target = if action == "restart" {
-            let stream_key = crate::ios::ios_stream_key(&serial);
-            let store_opt = state
-                .log_streams
-                .streams
-                .lock()
+    use super::driver::DevicePlatformDriver;
+    let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
+    match drv {
+        super::driver::PlatformDriver::Android(d) => {
+            d.process_debug_action(app, &state, &serial, &id, &action, package_name.as_deref())
                 .await
-                .get(&stream_key)
-                .cloned();
-            let shutdown_rx = state.log_streams.shutdown_tx.subscribe();
-            if let Some(store) = store_opt {
-                let stream_cancel_rx = {
-                    let guard = store.lock().await;
-                    guard.cancel_tx.as_ref().map(|tx| tx.subscribe())
-                };
-                match stream_cancel_rx {
-                    Some(rx) if !*rx.borrow() => Some((app, stream_key, store, shutdown_rx, rx)),
-                    _ => None,
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        return crate::ios::tunnel::ios_process_debug_action(
-            &state.ios,
-            udid,
-            &action,
-            package_name.as_deref(),
-            stdio_target,
-        )
-        .await;
+        }
+        super::driver::PlatformDriver::Ios(d) => {
+            d.process_debug_action(app, &state, &serial, &id, &action, package_name.as_deref())
+                .await
+        }
     }
+}
+
+/// Android 应用进程调试动作实现（供 [`driver::AndroidDeviceDriver`] 分派调用）。
+pub(super) async fn android_process_debug_action(
+    state: &AppState,
+    serial: &str,
+    action: &str,
+    package_name: Option<&str>,
+) -> Result<String, String> {
     let adb = state
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
 
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
-
     // 日志中的进程名可能带有 `:service` 等后缀，先截断冒号后的进程后缀还原纯包名
     let clean_pkg = package_name
-        .as_deref()
         .map(str::trim)
         .map(|p| p.split(':').next().unwrap_or(p))
         .filter(|p| !p.is_empty());
@@ -210,33 +191,33 @@ pub async fn process_debug_action(
         return Err(format!("Invalid package name: {p}"));
     }
 
-    match action.as_str() {
+    match action {
         "force_stop" => {
             let pkg = clean_pkg.ok_or_else(|| "Package name is required".to_string())?;
-            run_adb_capture(&adb, &["-s", &serial, "shell", "am", "force-stop", pkg]).await?;
+            run_adb_capture(&adb, &["-s", serial, "shell", "am", "force-stop", pkg]).await?;
             Ok(pkg.to_string())
         }
         "restart" => {
             let pkg = clean_pkg.ok_or_else(|| "Package name is required".to_string())?;
-            run_adb_capture(&adb, &["-s", &serial, "shell", "am", "force-stop", pkg]).await?;
-            launch_app(&adb, &serial, pkg).await?;
+            run_adb_capture(&adb, &["-s", serial, "shell", "am", "force-stop", pkg]).await?;
+            launch_app(&adb, serial, pkg).await?;
             Ok(pkg.to_string())
         }
         "clear_data" | "clear_data_restart" => {
             let pkg = clean_pkg.ok_or_else(|| "Package name is required".to_string())?;
-            let out = run_adb_capture(&adb, &["-s", &serial, "shell", "pm", "clear", pkg]).await?;
+            let out = run_adb_capture(&adb, &["-s", serial, "shell", "pm", "clear", pkg]).await?;
             if out.to_ascii_lowercase().contains("failed") {
                 return Err(out.trim().to_string());
             }
             if action == "clear_data_restart" {
-                launch_app(&adb, &serial, pkg).await?;
+                launch_app(&adb, serial, pkg).await?;
             }
             Ok(pkg.to_string())
         }
         "grant_permissions" | "revoke_permissions" | "revoke_permissions_restart" => {
             let pkg = clean_pkg.ok_or_else(|| "Package name is required".to_string())?;
             let dump =
-                run_adb_capture(&adb, &["-s", &serial, "shell", "dumpsys", "package", pkg]).await?;
+                run_adb_capture(&adb, &["-s", serial, "shell", "dumpsys", "package", pkg]).await?;
             let grant = action == "grant_permissions";
             // 仅筛选状态与目标相反的权限（授权时取未授予项，撤销时取已授予项），避免无意义的 pm 调用
             let perms: Vec<String> = parse_runtime_permissions(&dump, !grant)
@@ -250,7 +231,7 @@ pub async fn process_debug_action(
                     let script = build_batch_permission_script(verb, pkg, chunk);
                     let out = run_adb_capture_timeout(
                         &adb,
-                        &["-s", &serial, "shell", &script],
+                        &["-s", serial, "shell", &script],
                         Duration::from_secs(20),
                     )
                     .await?;
@@ -258,8 +239,8 @@ pub async fn process_debug_action(
                 }
             }
             if action == "revoke_permissions_restart" {
-                run_adb_capture(&adb, &["-s", &serial, "shell", "am", "force-stop", pkg]).await?;
-                launch_app(&adb, &serial, pkg).await?;
+                run_adb_capture(&adb, &["-s", serial, "shell", "am", "force-stop", pkg]).await?;
+                launch_app(&adb, serial, pkg).await?;
             }
             Ok(changed.to_string())
         }

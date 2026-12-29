@@ -38,21 +38,11 @@ pub fn start_device_watcher(app: AppHandle, mut shutdown_rx: watch::Receiver<boo
                 break;
             }
             let state = app.state::<AppState>();
-            let adb_opt = state.get_adb_path().await;
 
             // 并行枚举 Android 与 iOS 设备，避免单平台超时阻塞另一平台热插拔发现；
-            // 单平台瞬态失败时沿用上次成功快照，避免设备列表闪烁。
+            // 单平台瞬态失败时沿用上次成功快照，避免设备列表闪烁；iOS 未启用或平台受限时跳过探测。
             let (android_res, ios_res) = tokio::select! {
-                res = async {
-                    let android_fut = async {
-                        match adb_opt.as_ref() {
-                            Some(adb) => Some(list_devices_cached(adb, &state.adb.prop_cache).await),
-                            None => None,
-                        }
-                    };
-                    let ios_fut = crate::ios::list_ios_devices_cached(&state.ios);
-                    tokio::join!(android_fut, ios_fut)
-                } => res,
+                res = driver::discover_live_devices(&state) => res,
                 _ = shutdown_rx.changed() => break,
             };
 
@@ -152,9 +142,7 @@ pub async fn ensure_stream_started(
         return Err(format!("Invalid device serial: {serial}"));
     }
     if let Some(udid) = crate::ios::strip_ios_udid(serial) {
-        if !state.ios.is_enabled() {
-            return Err("iOS device support is disabled in Settings".to_string());
-        }
+        state.ios.ensure_allowed()?;
         let stream_key = crate::ios::ios_stream_key(serial);
         {
             let streams = state.log_streams.streams.lock().await;
@@ -168,8 +156,10 @@ pub async fn ensure_stream_started(
         store.cancel_tx = Some(cancel_tx);
         let store_arc = Arc::new(Mutex::new(store));
 
-        // 严格遵循 `streams -> StreamStore` 锁序且不在持锁期间 `.await`
+        // 严格遵循 `streams -> StreamStore` 锁序且不在持锁期间 `.await`；
+        // 入表前二次复核权限与启用状态，杜绝 `set_ios_enabled(false)` 穿插引发的建流 TOCTOU。
         let mut streams = state.log_streams.streams.lock().await;
+        state.ios.ensure_allowed()?;
         if streams.contains_key(&stream_key) {
             return Ok(stream_key);
         }

@@ -11,7 +11,8 @@
 //! - 异步函数内绝不跨 `.await` 持有大栈数组，单次传输受 256 MiB / 500 文件上限保护。
 
 use super::{
-    IosDeviceCache, build_provider, fetch_ios_app_index, find_usbmuxd_device, is_valid_ios_udid,
+    IosDeviceCache, build_provider, fetch_ios_app_index, find_usbmuxd_device,
+    is_device_locked_idevice_error, is_pairing_or_trust_idevice_error, is_valid_ios_udid,
 };
 use crate::models::{DeviceFileEntry, DeviceFilePreview};
 use idevice::IdeviceService;
@@ -38,6 +39,14 @@ const MAX_TRANSFER_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_PULL_FILES: usize = 500;
 /// `.plist` 自动二进制转 XML 预览的最大体积（2 MiB）。
 const MAX_PLIST_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+/// `bplist00` 转 XML 输出硬上限（4 MiB，防止 DAG 共享引用引发内存放大）。
+const MAX_PLIST_XML_BYTES: usize = 4 * 1024 * 1024;
+/// 目录列举最大返回条目数（防止数千文件 `/Media/DCIM` 长时间阻塞）。
+const MAX_IOS_LIST_ENTRIES: usize = 2000;
+/// 目录列举总超时。
+const IOS_LIST_TOTAL_TIMEOUT: Duration = Duration::from_secs(15);
+/// 目录递归拉取最大深度。
+const MAX_PULL_DEPTH: usize = 32;
 /// 分块读/写缓冲区大小（1 MiB 堆分配，兼容 Windows 1 MiB 栈上限）。
 const IO_CHUNK_BYTES: usize = 1024 * 1024;
 /// 递归拉取目录的最大子目录数上限。
@@ -228,7 +237,32 @@ fn format_afc_permissions(st_ifmt: &str) -> String {
     }
 }
 
-/// 将 `.plist` 二进制数据（`bplist00`）解码为可读 XML 文本。
+/// 受字节上限保护的写入器，用于防止 `bplist00` 展开为 XML 时发生无界内存放大。
+struct LimitedWriter {
+    buf: Vec<u8>,
+    max_bytes: usize,
+    exceeded: bool,
+}
+
+impl std::io::Write for LimitedWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > self.max_bytes {
+            self.exceeded = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "output exceeds size limit",
+            ));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// 将 `.plist` 二进制数据（`bplist00`）解码为受 4 MiB 上限约束的可读 XML 文本。
 pub(crate) fn decode_bplist_if_plist(path: &str, bytes: &[u8]) -> Option<String> {
     let is_plist = path
         .rsplit('.')
@@ -238,17 +272,25 @@ pub(crate) fn decode_bplist_if_plist(path: &str, bytes: &[u8]) -> Option<String>
         return None;
     }
     let val = plist::Value::from_reader(std::io::Cursor::new(bytes)).ok()?;
-    let mut xml = Vec::new();
-    plist::to_writer_xml(&mut xml, &val).ok()?;
-    String::from_utf8(xml).ok()
+    let mut writer = LimitedWriter {
+        buf: Vec::with_capacity(bytes.len().min(64 * 1024)),
+        max_bytes: MAX_PLIST_XML_BYTES,
+        exceeded: false,
+    };
+    let res = plist::to_writer_xml(&mut writer, &val);
+    if res.is_err() || writer.exceeded {
+        return None;
+    }
+    String::from_utf8(writer.buf).ok()
 }
 
-/// 根据已校验的 UDID 查找设备并构造连接提供者。
-async fn provider_for_udid(udid: &str) -> Result<UsbmuxdProvider, String> {
+/// 根据已校验的 UDID 查找设备并构造连接提供者（强制校验平台权限与开关）。
+async fn provider_for_udid(cache: &IosDeviceCache, udid: &str) -> Result<UsbmuxdProvider, String> {
+    cache.ensure_allowed()?;
     if !is_valid_ios_udid(udid) {
         return Err(format!("Invalid iOS UDID: {udid}"));
     }
-    let dev = find_usbmuxd_device(udid).await?;
+    let dev = find_usbmuxd_device(cache, udid).await?;
     Ok(build_provider(&dev))
 }
 
@@ -268,22 +310,49 @@ async fn connect_afc_for_target(
         .await
         .map_err(|_| "Timed out connecting to iOS crash reports service".to_string())?
         .map(|c| c.to_afc_client())
-        .map_err(|e| format!("Failed to open iOS crash reports: {e}")),
+        .map_err(|e| {
+            if is_device_locked_idevice_error(&e) {
+                "ERR_CODE:IOS_LOCKED".to_string()
+            } else if is_pairing_or_trust_idevice_error(&e) {
+                "ERR_CODE:IOS_UNTRUSTED".to_string()
+            } else {
+                format!("Failed to open iOS crash reports: {e}")
+            }
+        }),
         IosVirtualTarget::Media(_) => {
             tokio::time::timeout(AFC_OP_TIMEOUT, AfcClient::connect(provider))
                 .await
                 .map_err(|_| "Timed out connecting to iOS AFC media service".to_string())?
-                .map_err(|e| format!("Failed to open iOS Media directory: {e}"))
+                .map_err(|e| {
+                    if is_device_locked_idevice_error(&e) {
+                        "ERR_CODE:IOS_LOCKED".to_string()
+                    } else if is_pairing_or_trust_idevice_error(&e) {
+                        "ERR_CODE:IOS_UNTRUSTED".to_string()
+                    } else {
+                        format!("Failed to open iOS Media directory: {e}")
+                    }
+                })
         }
         IosVirtualTarget::AppSandbox { bundle_id, .. } => {
-            // 优先挂载完整容器（Debuggable 开发包），失败时回退 Documents（开启文件共享的正式包）
+            // 优先挂载完整容器（Debuggable 开发包），仅非致命权限/沙盒错误时回退 Documents，避免锁屏/超时双倍等待
             let container_res = tokio::time::timeout(AFC_OP_TIMEOUT, async {
                 let client = HouseArrestClient::connect(provider).await?;
                 client.vend_container(bundle_id.as_str()).await
             })
             .await;
-            if let Ok(Ok(afc)) = container_res {
-                return Ok(afc);
+            match container_res {
+                Ok(Ok(afc)) => return Ok(afc),
+                Err(_) => return Err("Timed out connecting to iOS app sandbox".to_string()),
+                Ok(Err(e)) if is_device_locked_idevice_error(&e) => {
+                    return Err("ERR_CODE:IOS_LOCKED".to_string());
+                }
+                Ok(Err(e)) if is_pairing_or_trust_idevice_error(&e) => {
+                    return Err("ERR_CODE:IOS_UNTRUSTED".to_string());
+                }
+                Ok(Err(idevice::IdeviceError::DeviceNotFound)) => {
+                    return Err("iOS device not connected".to_string());
+                }
+                Ok(Err(_)) => {}
             }
             let docs_res = tokio::time::timeout(AFC_OP_TIMEOUT, async {
                 let client = HouseArrestClient::connect(provider).await?;
@@ -292,6 +361,13 @@ async fn connect_afc_for_target(
             .await;
             match docs_res {
                 Ok(Ok(afc)) => Ok(afc),
+                Err(_) => Err("Timed out connecting to iOS app sandbox".to_string()),
+                Ok(Err(e)) if is_device_locked_idevice_error(&e) => {
+                    Err("ERR_CODE:IOS_LOCKED".to_string())
+                }
+                Ok(Err(e)) if is_pairing_or_trust_idevice_error(&e) => {
+                    Err("ERR_CODE:IOS_UNTRUSTED".to_string())
+                }
                 _ => Err(format!("ERR_CODE:IOS_SANDBOX_UNAVAILABLE|{bundle_id}")),
             }
         }
@@ -304,6 +380,7 @@ pub async fn ios_fs_list(
     udid: &str,
     path: &str,
 ) -> Result<Vec<DeviceFileEntry>, String> {
+    cache.ensure_allowed()?;
     let target = parse_ios_virtual_path(path)?;
     match &target {
         IosVirtualTarget::Root => Ok(vec![
@@ -322,7 +399,7 @@ pub async fn ios_fs_list(
         IosVirtualTarget::CrashReports(rel)
         | IosVirtualTarget::Media(rel)
         | IosVirtualTarget::AppSandbox { rel, .. } => {
-            let provider = provider_for_udid(udid).await?;
+            let provider = provider_for_udid(cache, udid).await?;
             let is_crash_mount = matches!(target, IosVirtualTarget::CrashReports(_));
             if is_crash_mount && rel == "/" {
                 let _ = tokio::time::timeout(CRASH_FLUSH_TIMEOUT, flush_reports(&provider)).await;
@@ -347,10 +424,21 @@ pub async fn ios_fs_list(
                 Err(_) => return Err("Timed out listing iOS directory".to_string()),
             };
 
-            let mut entries = Vec::with_capacity(names.len());
+            let mut entries = Vec::with_capacity(names.len().min(MAX_IOS_LIST_ENTRIES));
+            let list_deadline = tokio::time::Instant::now() + IOS_LIST_TOTAL_TIMEOUT;
             for name in names {
                 if name == "." || name == ".." || name.is_empty() {
                     continue;
+                }
+                if name.contains('/') || name.contains('\\') || name.chars().any(|c| c.is_control())
+                {
+                    continue;
+                }
+                if entries.len() >= MAX_IOS_LIST_ENTRIES {
+                    break;
+                }
+                if tokio::time::Instant::now() >= list_deadline {
+                    return Err("Timed out listing iOS directory".to_string());
                 }
                 let child_rel = join_virtual_path(rel, &name);
                 let info = match tokio::time::timeout(
@@ -406,15 +494,17 @@ pub async fn ios_fs_list(
 
 /// 读取 iOS 文件预览（支持二进制 `.plist` 自动转 XML）。
 pub async fn ios_fs_read_preview(
+    cache: &IosDeviceCache,
     udid: &str,
     path: &str,
     limit: usize,
 ) -> Result<DeviceFilePreview, String> {
+    cache.ensure_allowed()?;
     let target = parse_ios_virtual_path(path)?;
     let rel = target
         .afc_rel_path()
         .ok_or_else(|| "Cannot preview a virtual directory".to_string())?;
-    let provider = provider_for_udid(udid).await?;
+    let provider = provider_for_udid(cache, udid).await?;
     let mut afc = connect_afc_for_target(&provider, &target).await?;
 
     let info = tokio::time::timeout(AFC_OP_TIMEOUT, afc.get_file_info(rel))
@@ -462,7 +552,17 @@ pub async fn ios_fs_read_preview(
         .map_err(|_| "Timed out reading iOS file".to_string())?
         .map_err(|e| format!("Failed to read iOS file: {e}"))?;
 
-    if let Some(xml) = decode_bplist_if_plist(&canonical_path, &data) {
+    let plist_xml = if is_plist && data.starts_with(b"bplist00") {
+        let p_clone = canonical_path.clone();
+        let d_clone = data.clone();
+        tokio::task::spawn_blocking(move || decode_bplist_if_plist(&p_clone, &d_clone))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    if let Some(xml) = plist_xml {
         let bytes_read = data.len();
         let truncated = xml.len() > limit;
         let mut content = xml;
@@ -509,18 +609,16 @@ pub async fn ios_fs_read_preview(
 /// 单调递增序号，避免同一纳秒内并发拉取生成相同的临时 `.part` 文件名。
 static IOS_PULL_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// 在目标文件同级目录生成临时 `.part` 文件路径，成功后原子重命名，避免中断或超限损坏已有本地文件。
+/// 在目标文件同级目录生成简短临时 `.part` 文件路径，兼顾原子替换与 Windows `MAX_PATH` 空间。
 fn build_ios_pull_part_path(target_path: &Path) -> PathBuf {
     let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
-    let nanos = SystemTime::now()
+    let seq = IOS_PULL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tag = ((SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_nanos();
-    let seq = IOS_PULL_SEQ.fetch_add(1, Ordering::Relaxed);
-    parent.join(format!(
-        ".logcat_studio_ios_pull_{}_{nanos}_{seq}.part",
-        std::process::id()
-    ))
+        .as_nanos() as u64)
+        ^ seq) as u32;
+    parent.join(format!(".ls{tag:08x}.part"))
 }
 
 /// 将临时 `.part` 文件原子替换到目标路径（针对 Windows 杀毒软件/索引器短暂占用做最多 3 次短退避重试）。
@@ -642,7 +740,7 @@ pub(crate) fn sanitize_ios_pull_name(name: &str) -> String {
     }
     let stem = cleaned
         .split_once('.')
-        .map(|(s, _)| s)
+        .map(|(s, _)| s.trim_end())
         .unwrap_or(&cleaned)
         .to_ascii_uppercase();
     let is_reserved = matches!(
@@ -697,18 +795,20 @@ pub(crate) fn dedup_pull_filename(used_lower: &mut HashSet<String>, raw_name: &s
     }
 }
 
-/// 从 iOS 设备拉取文件或目录到本地 `dest_path`（受 256 MiB / 500 文件上限保护）。
+/// 从 iOS 设备拉取文件或目录到本地 `dest_path`（受 256 MiB / 500 文件 / 32 层深度上限保护）。
 pub async fn ios_fs_pull(
+    cache: &IosDeviceCache,
     udid: &str,
     remote_path: &str,
     dest_path: PathBuf,
     is_dir: bool,
 ) -> Result<String, String> {
+    cache.ensure_allowed()?;
     let target = parse_ios_virtual_path(remote_path)?;
     let rel = target
         .afc_rel_path()
         .ok_or_else(|| "Cannot download a virtual root directory".to_string())?;
-    let provider = provider_for_udid(udid).await?;
+    let provider = provider_for_udid(cache, udid).await?;
     let mut afc = connect_afc_for_target(&provider, &target).await?;
     let mut budget = MAX_TRANSFER_BYTES;
 
@@ -720,12 +820,12 @@ pub async fn ios_fs_pull(
     tokio::fs::create_dir_all(&dest_path)
         .await
         .map_err(|e| format!("Failed to create local directory: {e}"))?;
-    let mut queue: VecDeque<(String, PathBuf)> = VecDeque::new();
-    queue.push_back((rel.to_string(), dest_path.clone()));
+    let mut queue: VecDeque<(String, PathBuf, usize)> = VecDeque::new();
+    queue.push_back((rel.to_string(), dest_path.clone(), 0));
     let mut pulled_files: usize = 0;
     let mut pulled_dirs: usize = 1;
 
-    while let Some((cur_rel, cur_local)) = queue.pop_front() {
+    while let Some((cur_rel, cur_local, depth)) = queue.pop_front() {
         let names = tokio::time::timeout(AFC_OP_TIMEOUT, afc.list_dir(&cur_rel))
             .await
             .map_err(|_| "Timed out listing iOS directory".to_string())?
@@ -751,6 +851,11 @@ pub async fn ios_fs_pull(
                     Err(_) => return Err("Timed out stating iOS directory entry".to_string()),
                 };
             if info.st_ifmt == "S_IFDIR" {
+                if depth + 1 > MAX_PULL_DEPTH {
+                    return Err(format!(
+                        "iOS directory download exceeds maximum depth ({MAX_PULL_DEPTH})"
+                    ));
+                }
                 pulled_dirs += 1;
                 if pulled_dirs > MAX_PULL_DIRS {
                     return Err(format!(
@@ -760,7 +865,7 @@ pub async fn ios_fs_pull(
                 tokio::fs::create_dir_all(&child_local)
                     .await
                     .map_err(|e| format!("Failed to create local directory: {e}"))?;
-                queue.push_back((child_rel, child_local));
+                queue.push_back((child_rel, child_local, depth + 1));
             } else if info.st_ifmt == "S_IFREG" {
                 pulled_files += 1;
                 if pulled_files > MAX_PULL_FILES {
@@ -776,8 +881,14 @@ pub async fn ios_fs_pull(
     Ok(dest_path.to_string_lossy().to_string())
 }
 
-/// 将本地文件流式上传到 iOS 目标目录。
-pub async fn ios_fs_push(udid: &str, local_path: &str, remote_dir: &str) -> Result<String, String> {
+/// 将本地文件流式上传到 iOS 目标目录（先写入同目录隐藏临时文件再原子 `rename`，防中断损毁原文件）。
+pub async fn ios_fs_push(
+    cache: &IosDeviceCache,
+    udid: &str,
+    local_path: &str,
+    remote_dir: &str,
+) -> Result<String, String> {
+    cache.ensure_allowed()?;
     let target = parse_ios_virtual_path(remote_dir)?;
     let dir_rel = target
         .afc_rel_path()
@@ -808,54 +919,87 @@ pub async fn ios_fs_push(udid: &str, local_path: &str, remote_dir: &str) -> Resu
         .ok_or_else(|| "Invalid local file name".to_string())?;
 
     let remote_file_rel = join_virtual_path(dir_rel, file_name);
+    let seq = IOS_PULL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(".logcat_push_{seq:08x}.tmp");
+    let tmp_remote_rel = join_virtual_path(dir_rel, &tmp_name);
     let remote_virtual_full = join_virtual_path(&target.canonical_virtual_path(), file_name);
-    let provider = provider_for_udid(udid).await?;
+    let provider = provider_for_udid(cache, udid).await?;
     let mut afc = connect_afc_for_target(&provider, &target).await?;
 
-    let mut fd = tokio::time::timeout(
-        AFC_OP_TIMEOUT,
-        afc.open(&remote_file_rel, AfcFopenMode::WrOnly),
-    )
-    .await
-    .map_err(|_| "Timed out opening remote iOS file for writing".to_string())?
-    .map_err(|e| format!("Failed to open remote iOS file: {e}"))?;
+    let (push_res, timed_out) = {
+        let mut fd = tokio::time::timeout(
+            AFC_OP_TIMEOUT,
+            afc.open(&tmp_remote_rel, AfcFopenMode::WrOnly),
+        )
+        .await
+        .map_err(|_| "Timed out opening remote iOS file for writing".to_string())?
+        .map_err(|e| format!("Failed to open remote iOS file: {e}"))?;
 
-    let mut timed_out = false;
-    let push_res = async {
-        let mut src = tokio::fs::File::open(&src_path)
-            .await
-            .map_err(|e| format!("Failed to open local file: {e}"))?;
-        let mut buf = vec![0u8; IO_CHUNK_BYTES];
-        loop {
-            let n = src
-                .read(&mut buf)
+        let mut timed_out = false;
+        let push_res = async {
+            let mut src = tokio::fs::File::open(&src_path)
                 .await
-                .map_err(|e| format!("Failed to read local file: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            match tokio::time::timeout(AFC_TRANSFER_TIMEOUT, fd.write_entire(&buf[..n])).await {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => return Err(format!("Failed to write iOS file: {e}")),
-                Err(_) => {
-                    timed_out = true;
-                    return Err("Timed out writing iOS file".to_string());
+                .map_err(|e| format!("Failed to open local file: {e}"))?;
+            let mut buf = vec![0u8; IO_CHUNK_BYTES];
+            let mut written_bytes: u64 = 0;
+            loop {
+                let n = src
+                    .read(&mut buf)
+                    .await
+                    .map_err(|e| format!("Failed to read local file: {e}"))?;
+                if n == 0 {
+                    break;
+                }
+                written_bytes = written_bytes.saturating_add(n as u64);
+                if written_bytes > MAX_TRANSFER_BYTES {
+                    return Err("File exceeds 256 MB transfer limit".to_string());
+                }
+                match tokio::time::timeout(AFC_TRANSFER_TIMEOUT, fd.write_entire(&buf[..n])).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => return Err(format!("Failed to write iOS file: {e}")),
+                    Err(_) => {
+                        timed_out = true;
+                        return Err("Timed out writing iOS file".to_string());
+                    }
                 }
             }
+            Ok::<(), String>(())
         }
-        Ok::<(), String>(())
+        .await;
+        if !timed_out {
+            let _ = tokio::time::timeout(AFC_CLOSE_TIMEOUT, fd.close()).await;
+        }
+        (push_res, timed_out)
+    };
+    if let Err(err) = push_res {
+        if !timed_out {
+            let _ = tokio::time::timeout(AFC_CLOSE_TIMEOUT, afc.remove(&tmp_remote_rel)).await;
+        }
+        return Err(err);
     }
-    .await;
-    if !timed_out {
-        let _ = tokio::time::timeout(AFC_CLOSE_TIMEOUT, fd.close()).await;
-    }
-    push_res?;
 
-    Ok(remote_virtual_full)
+    let rename_res = tokio::time::timeout(
+        AFC_OP_TIMEOUT,
+        afc.rename(&tmp_remote_rel, &remote_file_rel),
+    )
+    .await;
+    match rename_res {
+        Ok(Ok(())) => Ok(remote_virtual_full),
+        Ok(Err(e)) => {
+            let _ = tokio::time::timeout(AFC_CLOSE_TIMEOUT, afc.remove(&tmp_remote_rel)).await;
+            Err(format!("Failed to finalize uploaded iOS file: {e}"))
+        }
+        Err(_) => Err("Timed out finalizing uploaded iOS file".to_string()),
+    }
 }
 
 /// 在 iOS 可写挂载点内创建目录。
-pub async fn ios_fs_mkdir(udid: &str, remote_path: &str) -> Result<(), String> {
+pub async fn ios_fs_mkdir(
+    cache: &IosDeviceCache,
+    udid: &str,
+    remote_path: &str,
+) -> Result<(), String> {
+    cache.ensure_allowed()?;
     let target = parse_ios_virtual_path(remote_path)?;
     if is_protected_virtual_path(&target) {
         return Err("Cannot create directory at virtual root".to_string());
@@ -863,7 +1007,7 @@ pub async fn ios_fs_mkdir(udid: &str, remote_path: &str) -> Result<(), String> {
     let rel = target
         .afc_rel_path()
         .ok_or_else(|| "Cannot create directory at virtual root".to_string())?;
-    let provider = provider_for_udid(udid).await?;
+    let provider = provider_for_udid(cache, udid).await?;
     let mut afc = connect_afc_for_target(&provider, &target).await?;
     tokio::time::timeout(AFC_OP_TIMEOUT, afc.mk_dir(rel))
         .await
@@ -872,7 +1016,13 @@ pub async fn ios_fs_mkdir(udid: &str, remote_path: &str) -> Result<(), String> {
 }
 
 /// 重命名 iOS 同一挂载点内的文件或目录。
-pub async fn ios_fs_rename(udid: &str, from_path: &str, to_path: &str) -> Result<(), String> {
+pub async fn ios_fs_rename(
+    cache: &IosDeviceCache,
+    udid: &str,
+    from_path: &str,
+    to_path: &str,
+) -> Result<(), String> {
+    cache.ensure_allowed()?;
     let from_target = parse_ios_virtual_path(from_path)?;
     let to_target = parse_ios_virtual_path(to_path)?;
     if is_protected_virtual_path(&from_target) || is_protected_virtual_path(&to_target) {
@@ -893,7 +1043,7 @@ pub async fn ios_fs_rename(udid: &str, from_path: &str, to_path: &str) -> Result
     if to_rel.starts_with(&format!("{from_rel}/")) {
         return Err("Cannot move a directory into itself".to_string());
     }
-    let provider = provider_for_udid(udid).await?;
+    let provider = provider_for_udid(cache, udid).await?;
     let mut afc = connect_afc_for_target(&provider, &from_target).await?;
     // 禁止静默覆盖已存在的目标文件/目录（对齐 Android adb_fs_rename 行为）
     match tokio::time::timeout(Duration::from_secs(3), afc.get_file_info(to_rel)).await {
@@ -908,7 +1058,13 @@ pub async fn ios_fs_rename(udid: &str, from_path: &str, to_path: &str) -> Result
 }
 
 /// 删除 iOS 可写挂载点内的文件或目录。
-pub async fn ios_fs_delete(udid: &str, remote_path: &str, is_dir: bool) -> Result<(), String> {
+pub async fn ios_fs_delete(
+    cache: &IosDeviceCache,
+    udid: &str,
+    remote_path: &str,
+    is_dir: bool,
+) -> Result<(), String> {
+    cache.ensure_allowed()?;
     let target = parse_ios_virtual_path(remote_path)?;
     if is_protected_virtual_path(&target) {
         return Err("Refusing to delete protected iOS path".to_string());
@@ -916,7 +1072,7 @@ pub async fn ios_fs_delete(udid: &str, remote_path: &str, is_dir: bool) -> Resul
     let rel = target
         .afc_rel_path()
         .ok_or_else(|| "Refusing to delete protected iOS path".to_string())?;
-    let provider = provider_for_udid(udid).await?;
+    let provider = provider_for_udid(cache, udid).await?;
     let mut afc = connect_afc_for_target(&provider, &target).await?;
     let op = async {
         if is_dir {
@@ -1020,8 +1176,19 @@ mod tests {
             "a_b_c_d_e_f.txt"
         );
         assert_eq!(sanitize_ios_pull_name("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_ios_pull_name("CON .txt"), "_CON .txt");
         assert_eq!(sanitize_ios_pull_name("nul"), "_nul");
         assert_eq!(sanitize_ios_pull_name("..."), "file");
+
+        use std::io::Write;
+        let mut lw = LimitedWriter {
+            buf: Vec::new(),
+            max_bytes: 5,
+            exceeded: false,
+        };
+        assert!(lw.write(b"1234").is_ok());
+        assert!(lw.write(b"56").is_err());
+        assert!(lw.exceeded);
 
         let mut used = HashSet::new();
         assert_eq!(dedup_pull_filename(&mut used, "Log:1.ips"), "Log_1.ips");

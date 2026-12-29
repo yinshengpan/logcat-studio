@@ -21,6 +21,8 @@ import type { I18nMessages } from "../i18n";
 import { clearPaneRuntimeStats } from "../stores/paneRuntimeStore";
 import type { DeviceInfo, PaneState } from "../types";
 import { emitAppEvent } from "../utils/appEvents";
+import { isIosLikeDevice, isLiveIosSerial } from "../utils/devicePlatform";
+import { formatBackendError } from "../utils/errorMessages";
 import { adjustQueryForDeviceSwitch } from "../utils/querySyntax";
 
 export interface UseDeviceEventsParams {
@@ -54,6 +56,7 @@ export function useDeviceEvents({
   const [adbSourceResolved, setAdbSourceResolved] = useState<AdbSource | null>(null);
   const [scrcpyStatus, setScrcpyStatus] = useState<ScrcpyStatus | null>(null);
   const [iosBackendStatus, setIosBackendStatus] = useState<IosBackendStatus | null>(null);
+  const [iosSupported, setIosSupported] = useState(true);
   const [activeScrcpySerials, setActiveScrcpySerials] = useState<string[]>([]);
   const scrcpyInflightRef = useRef(false);
   const lastScrcpyProbeAtRef = useRef(0);
@@ -64,6 +67,10 @@ export function useDeviceEvents({
   devicesRef.current = devices;
   const panesRef = useRef(panes);
   panesRef.current = panes;
+  const iosEnabledRef = useRef(iosEnabled);
+  iosEnabledRef.current = iosEnabled;
+  const iosSupportedRef = useRef(iosSupported);
+  iosSupportedRef.current = iosSupported;
   const mountedRef = useRef(true);
   const pushSeqRef = useRef(0);
   const refreshSeqRef = useRef(0);
@@ -74,10 +81,15 @@ export function useDeviceEvents({
     };
   }, []);
 
-  // 同步用户手动配置的本地 iOS DDI 搜索目录（仅本机生效）
+  // 同步用户手动配置的本地 iOS DDI 搜索目录（仅本机生效；非管理员 Windows 等受限平台跳过）
   useEffect(() => {
-    void setIosDdiDir(iosDdiDir || null).catch(() => {});
-  }, [iosDdiDir]);
+    if (!iosSupported) return;
+    void setIosDdiDir(iosDdiDir || null).catch((e) => {
+      if (mountedRef.current) {
+        showAppToast(formatBackendError(e, tRef.current), 4000);
+      }
+    });
+  }, [iosDdiDir, iosSupported, showAppToast, tRef]);
 
   // 同步自定义 ADB 路径并获取实际生效路径与来源；若后端因路径变更重启了实时流或冷启动晚于初始设备拉取，同步通知窗格复位并重拉设备列表
   useEffect(() => {
@@ -143,7 +155,10 @@ export function useDeviceEvents({
     lastIosProbeAtRef.current = now;
     try {
       const res = await getIosBackendStatus();
-      if (mountedRef.current) setIosBackendStatus(res);
+      if (mountedRef.current) {
+        setIosSupported(res.supported !== false);
+        setIosBackendStatus(res);
+      }
     } catch {
       if (mountedRef.current) {
         setIosBackendStatus({ available: false, detail: null });
@@ -153,22 +168,35 @@ export function useDeviceEvents({
     }
   }, []);
 
-  // 同步 iOS 设备支持开关（停用时清空状态并刷新设备列表以移除 iOS 设备；启用时立即探测并刷新列表）
+  // 同步 iOS 设备支持开关（停用时仍拉取一次零开销平台受限状态；启用时先置 null 避免闪现旧提示并立即探测）
   useEffect(() => {
     let cancelled = false;
+    if (iosEnabled) {
+      setIosBackendStatus(null);
+    }
     setIosEnabled(iosEnabled)
       .then(() => {
         if (cancelled) return;
         const seq = pushSeqRef.current;
         if (!iosEnabled) {
-          setIosBackendStatus(null);
+          void getIosBackendStatus()
+            .then((res) => {
+              if (cancelled || !mountedRef.current) return;
+              setIosSupported(res.supported !== false);
+              setIosBackendStatus(res);
+            })
+            .catch(() => {});
         } else {
           void refreshIosBackendStatus(true);
         }
         listConnectedDevices()
           .then((list) => {
             if (cancelled || pushSeqRef.current !== seq) return;
-            setDevices(list);
+            const filtered =
+              !iosEnabledRef.current || !iosSupportedRef.current
+                ? list.filter((d) => !isLiveIosSerial(d.serial))
+                : list;
+            setDevices(filtered);
             setDevicesLoaded(true);
           })
           .catch(() => {});
@@ -198,9 +226,9 @@ export function useDeviceEvents({
     };
   }, [refreshScrcpy, showAppToast, tRef]);
 
-  // 尚未检测到 iOS 连接服务时，窗口聚焦或可见时自动复检（就绪后或已停用时立即解绑）
+  // 尚未检测到 iOS 连接服务时，窗口聚焦或可见时自动复检（就绪、已停用或平台受限时立即解绑）
   useEffect(() => {
-    if (!iosEnabled || iosBackendStatus?.available) return;
+    if (!iosEnabled || !iosSupported || iosBackendStatus?.available) return;
     const onFocus = () => {
       void refreshIosBackendStatus(false);
     };
@@ -215,7 +243,7 @@ export function useDeviceEvents({
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [iosEnabled, iosBackendStatus?.available, refreshIosBackendStatus]);
+  }, [iosEnabled, iosSupported, iosBackendStatus?.available, refreshIosBackendStatus]);
 
   // 尚未探测到 scrcpy 时，窗口重新聚焦或变为可见时自动复检，用户安装后切回即可自动显示图标；
   // 一旦命中有效路径立即解绑监听，避免日常切换窗口反复创建子进程。
@@ -249,7 +277,11 @@ export function useDeviceEvents({
       try {
         const fn = await onDevicesChanged((list) => {
           if (cancelled) return;
-          if (list.length > 0) {
+          const filtered =
+            !iosEnabledRef.current || !iosSupportedRef.current
+              ? list.filter((d) => !isLiveIosSerial(d.serial))
+              : list;
+          if (filtered.length > 0) {
             receivedNonEmptyPush = true;
             if (retryTimer !== null) {
               window.clearTimeout(retryTimer);
@@ -257,7 +289,7 @@ export function useDeviceEvents({
             }
           }
           pushSeqRef.current += 1;
-          setDevices(list);
+          setDevices(filtered);
           setDevicesLoaded(true);
         });
         if (cancelled) {
@@ -270,15 +302,20 @@ export function useDeviceEvents({
       }
 
       const fetchOnce = async (isRetry: boolean) => {
+        const seq = pushSeqRef.current;
         try {
           const list = await listConnectedDevices();
-          if (cancelled) return;
-          if (list.length === 0 && receivedNonEmptyPush) return;
-          if (list.length > 0 || !receivedNonEmptyPush) {
-            setDevices(list);
+          if (cancelled || pushSeqRef.current !== seq) return;
+          const filtered =
+            !iosEnabledRef.current || !iosSupportedRef.current
+              ? list.filter((d) => !isLiveIosSerial(d.serial))
+              : list;
+          if (filtered.length === 0 && receivedNonEmptyPush) return;
+          if (filtered.length > 0 || !receivedNonEmptyPush) {
+            setDevices(filtered);
             setDevicesLoaded(true);
           }
-          if (!isRetry && list.length === 0 && !receivedNonEmptyPush) {
+          if (!isRetry && filtered.length === 0 && !receivedNonEmptyPush) {
             retryTimer = window.setTimeout(() => {
               retryTimer = null;
               if (!cancelled && !receivedNonEmptyPush) {
@@ -287,7 +324,7 @@ export function useDeviceEvents({
             }, 1500);
           }
         } catch {
-          if (!cancelled) setDevicesLoaded(true);
+          if (!cancelled && pushSeqRef.current === seq) setDevicesLoaded(true);
         }
       };
 
@@ -339,8 +376,51 @@ export function useDeviceEvents({
     }
   }, [devices, devicesLoaded, setPanes]);
 
+  // 停用 iOS 支持或平台受限时，统一复位所有引用实时 ios:// 的窗格，防止僵尸状态残留
+  useEffect(() => {
+    if (iosEnabled && iosSupported) return;
+    const affectedIds = Object.values(panesRef.current)
+      .filter((p) => isLiveIosSerial(p.deviceSerial))
+      .map((p) => p.id);
+    if (affectedIds.length === 0) return;
+
+    const nonIosDevices = devices.filter((d) => !isLiveIosSerial(d.serial));
+    const fallbackDev =
+      nonIosDevices.find((d) => !d.isOfflineFile && d.state === "device") ||
+      nonIosDevices[0];
+    const fallback = fallbackDev?.serial || "";
+
+    setPanes((prev) => {
+      let changed = false;
+      const next: Record<string, PaneState> = {};
+      for (const [id, p] of Object.entries(prev)) {
+        if (isLiveIosSerial(p.deviceSerial)) {
+          changed = true;
+          const nextQuery = adjustQueryForDeviceSwitch(p.deviceSerial, fallback, p.query, {
+            prevIsIos: true,
+            nextIsIos: isIosLikeDevice(fallbackDev, fallback),
+          });
+          next[id] = {
+            ...p,
+            deviceSerial: fallback,
+            minEntryId: 0,
+            isPaused: false,
+            pausedMaxId: null,
+            ...(nextQuery !== undefined ? { query: nextQuery } : {}),
+          };
+        } else {
+          next[id] = p;
+        }
+      }
+      return changed ? next : prev;
+    });
+    clearPaneRuntimeStats(affectedIds);
+  }, [iosEnabled, iosSupported, devices, setPanes]);
+
   const handleRefreshDevices = useCallback(async () => {
-    void refreshIosBackendStatus(false);
+    if (iosEnabled && iosSupported) {
+      void refreshIosBackendStatus(false);
+    }
     const reqSeq = ++refreshSeqRef.current;
     const seenPush = pushSeqRef.current;
     try {
@@ -357,7 +437,7 @@ export function useDeviceEvents({
       }
       return devicesRef.current;
     }
-  }, [refreshIosBackendStatus, showAppToast, tRef]);
+  }, [iosEnabled, iosSupported, refreshIosBackendStatus, showAppToast, tRef]);
 
   const handleSelectWifiDevice = useCallback(
     async (serial: string) => {
@@ -376,8 +456,15 @@ export function useDeviceEvents({
       const pid = activePaneIdRef.current;
       if (pid) {
         const prevPane = panesRef.current[pid];
+        const prevDev = prevPane
+          ? devicesRef.current.find((d) => d.serial === prevPane.deviceSerial)
+          : undefined;
+        const nextDev = devicesRef.current.find((d) => d.serial === serial);
         const nextQuery = prevPane
-          ? adjustQueryForDeviceSwitch(prevPane.deviceSerial, serial, prevPane.query)
+          ? adjustQueryForDeviceSwitch(prevPane.deviceSerial, serial, prevPane.query, {
+              prevIsIos: isIosLikeDevice(prevDev, prevPane.deviceSerial),
+              nextIsIos: isIosLikeDevice(nextDev, serial),
+            })
           : undefined;
         updatePane(pid, {
           deviceSerial: serial,
@@ -396,9 +483,11 @@ export function useDeviceEvents({
     async (serialToRemove: string) => {
       try {
         await removeOfflineDevice(serialToRemove);
+        const removedDev = devicesRef.current.find((d) => d.serial === serialToRemove);
         const remaining = devicesRef.current.filter((d) => d.serial !== serialToRemove);
-        const fallback =
-          remaining.find((d) => d.state === "device")?.serial || remaining[0]?.serial || "";
+        const fallbackDev =
+          remaining.find((d) => d.state === "device") || remaining[0];
+        const fallback = fallbackDev?.serial || "";
         const affectedIds = Object.values(panesRef.current)
           .filter((p) => p.deviceSerial === serialToRemove)
           .map((p) => p.id);
@@ -408,7 +497,10 @@ export function useDeviceEvents({
           for (const [id, p] of Object.entries(prev)) {
             if (p.deviceSerial === serialToRemove) {
               changed = true;
-              const nextQuery = adjustQueryForDeviceSwitch(p.deviceSerial, fallback, p.query);
+              const nextQuery = adjustQueryForDeviceSwitch(p.deviceSerial, fallback, p.query, {
+                prevIsIos: isIosLikeDevice(removedDev, p.deviceSerial),
+                nextIsIos: isIosLikeDevice(fallbackDev, fallback),
+              });
               next[id] = {
                 ...p,
                 deviceSerial: fallback,
@@ -446,6 +538,7 @@ export function useDeviceEvents({
     adbSourceResolved,
     scrcpyStatus,
     iosBackendStatus,
+    iosSupported,
     activeScrcpySerials,
     refreshScrcpy,
     devicesRef,

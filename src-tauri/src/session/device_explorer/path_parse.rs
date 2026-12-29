@@ -425,7 +425,7 @@ pub(super) fn format_run_as_error(err: String, run_as_pkg: Option<&str>) -> Stri
 }
 
 /// 清理从设备拉取到临时目录的文件名，避免特殊字符造成本地路径异常。
-pub(super) fn sanitize_explorer_filename(name: &str) -> String {
+pub(in crate::session) fn sanitize_explorer_filename(name: &str) -> String {
     super::sanitize_local_filename(name, "device_file")
 }
 

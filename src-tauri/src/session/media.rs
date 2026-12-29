@@ -4,29 +4,36 @@
 
 use super::*;
 
-/// 通过 `adb exec-out screencap -p` 截取设备当前屏幕，并返回 PNG Base64 Data URL。
+/// 通过 `adb exec-out screencap -p` 截取 Android 设备当前屏幕，并返回 PNG Base64 Data URL。
 ///
 /// 注意：使用 `exec-out` 而非 `shell` 可避免伪终端对换行符做 `\n` -> `\r\n` 转换而破坏 PNG 二进制头。
+pub(super) async fn take_android_screenshot(
+    state: &AppState,
+    serial: &str,
+) -> Result<String, String> {
+    let adb = state
+        .get_adb_path()
+        .await
+        .ok_or_else(|| "ADB not found".to_string())?;
+    let bytes = run_adb_bytes(&adb, &["-s", serial, "exec-out", "screencap", "-p"]).await?;
+    if !bytes.starts_with(PNG_MAGIC) {
+        return Err("Screenshot capture failed (device returned non-PNG output, screen may be locked or protected)".to_string());
+    }
+    Ok(format!("data:image/png;base64,{}", BASE64.encode(&bytes)))
+}
+
+/// 截取在线 Android 或 iOS 设备当前屏幕，并返回 PNG Base64 Data URL（经多态设备驱动统一校验权限）。
 #[tauri::command]
 pub async fn take_device_screenshot(
     state: tauri::State<'_, AppState>,
     serial: String,
 ) -> Result<String, String> {
-    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
-        return crate::ios::tunnel::take_ios_screenshot(&state.ios, udid).await;
+    use super::driver::DevicePlatformDriver;
+    let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
+    match drv {
+        super::driver::PlatformDriver::Android(d) => d.take_screenshot(&state, &id).await,
+        super::driver::PlatformDriver::Ios(d) => d.take_screenshot(&state, &id).await,
     }
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
-    let adb = state
-        .get_adb_path()
-        .await
-        .ok_or_else(|| "ADB not found".to_string())?;
-    let bytes = run_adb_bytes(&adb, &["-s", &serial, "exec-out", "screencap", "-p"]).await?;
-    if !bytes.starts_with(PNG_MAGIC) {
-        return Err("Screenshot capture failed (device returned non-PNG output, screen may be locked or protected)".to_string());
-    }
-    Ok(format!("data:image/png;base64,{}", BASE64.encode(&bytes)))
 }
 
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";

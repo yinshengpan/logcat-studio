@@ -74,6 +74,7 @@ export interface BuildDiagnosticsBundleParams {
   backend: DiagnosticsInfo;
   scrcpyStatus: ScrcpyStatus | null;
   iosBackendStatus?: IosBackendStatus | null;
+  iosEnabled?: boolean;
   devices: DeviceInfo[];
   tabCount: number;
   paneCount: number;
@@ -124,6 +125,9 @@ export function buildDiagnosticsBundle(params: BuildDiagnosticsBundleParams) {
       version: params.scrcpyStatus?.version ?? null,
     },
     ios: {
+      supported: params.iosBackendStatus?.supported !== false,
+      enabled: params.iosEnabled ?? true,
+      restrictedReason: params.iosBackendStatus?.restrictedReason ?? null,
       available: Boolean(params.iosBackendStatus?.available),
       detail: params.iosBackendStatus?.detail
         ? redactSensitiveText(params.iosBackendStatus.detail)

@@ -457,6 +457,13 @@ export const StorageInspectorApp: React.FC = () => {
   const handleLaunchPayload = useCallback(
     (launch: StorageWindowLaunch) => {
       const applyLaunch = () => {
+        if (
+          launch.serial?.startsWith("ios://") &&
+          !launch.localPath &&
+          !(launch.localPaths && launch.localPaths.length > 0)
+        ) {
+          return;
+        }
         if (launch.serial) {
           if (prevSerialRef.current !== launch.serial) {
             prevSerialRef.current = launch.serial;

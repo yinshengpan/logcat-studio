@@ -17,7 +17,7 @@
 use crate::ios::parser::detect_ios_crash_and_stack;
 use crate::ios::{
     IosDeviceCache, build_provider, fetch_ios_app_index, find_usbmuxd_device,
-    is_pairing_or_trust_idevice_error, is_valid_ios_udid,
+    is_device_locked_idevice_error, is_pairing_or_trust_idevice_error, is_valid_ios_udid,
 };
 use crate::models::{EntryType, LogEntry, LogLevel};
 use crate::parser::now_epoch;
@@ -353,14 +353,23 @@ pub(crate) fn normalize_screenshot_to_png(bytes: Vec<u8>) -> Result<Vec<u8>, Str
 
 /// 将 `idevice::IdeviceError` 映射为前端可本地化的结构化错误文案。
 pub(crate) fn map_ios_idevice_error(err: &IdeviceError, context: &str) -> String {
+    if matches!(err, IdeviceError::DeveloperModeNotEnabled) {
+        return "ERR_CODE:IOS_DEV_MODE_OFF".to_string();
+    }
+    if is_device_locked_idevice_error(err) {
+        return "ERR_CODE:IOS_LOCKED".to_string();
+    }
     if is_pairing_or_trust_idevice_error(err) {
         return "ERR_CODE:IOS_UNTRUSTED".to_string();
     }
     format!("{context}: {err}")
 }
 
-/// 判定错误是否属于服务缺失/未就绪（用于触发旧版回退或 DDI 挂载检查）。
+/// 判定错误是否属于服务缺失/未就绪（用于触发旧版回退或 DDI 挂载检查；排除开发者模式关闭）。
 fn is_service_unavailable_error(err: &IdeviceError) -> bool {
+    if matches!(err, IdeviceError::DeveloperModeNotEnabled) {
+        return false;
+    }
     match err {
         IdeviceError::ServiceNotFound | IdeviceError::ImageNotMounted => true,
         IdeviceError::UnknownErrorType(msg) => {
@@ -466,11 +475,20 @@ fn walk_dirs_bounded(roots: &[PathBuf], max_depth: usize) -> Vec<PathBuf> {
             .flatten()
             .filter_map(|entry| {
                 let ft = entry.file_type().ok()?;
-                if ft.is_dir() && !ft.is_symlink() {
-                    Some(entry.path())
-                } else {
-                    None
+                if !ft.is_dir() || ft.is_symlink() {
+                    return None;
                 }
+                // Windows 下 NTFS 目录联接（mklink /J）的 is_symlink() 返回 false，必须额外检查 REPARSE_POINT 属性
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+                    let meta = entry.metadata().ok()?;
+                    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                        return None;
+                    }
+                }
+                Some(entry.path())
             })
             .collect();
         children.sort();
@@ -941,9 +959,13 @@ async fn ensure_ios_developer_ready(
     provider: &UsbmuxdProvider,
     rsd_session: Option<&mut IosRsdSession>,
 ) -> Result<bool, String> {
-    // 按设备粒度串行化 DDI 挂载，避免并发截屏/剪贴板重复读取 512 MiB DMG 并互相踩踏
+    // 按设备粒度串行化 DDI 挂载，并记录入锁前代际号：若等待期间并发同伴已完成挂载，返回 Ok(true) 让调用方重开 RSD
+    let epoch_before = cache.get_ddi_mount_epoch(&provider.udid);
     let mount_lock = cache.ddi_mount_lock(&provider.udid);
     let _mount_guard = mount_lock.lock().await;
+    if cache.get_ddi_mount_epoch(&provider.udid) > epoch_before {
+        return Ok(true);
+    }
     let custom_ddi_dir = cache.get_custom_ddi_dir();
 
     // 第一步：通过 AMFI 检查开发者模式；若关闭则尝试在设备设置中显示开关并提示用户开启
@@ -960,10 +982,13 @@ async fn ensure_ios_developer_ready(
     if let Ok(Ok(false)) = dev_mode_check {
         return Err("ERR_CODE:IOS_DEV_MODE_OFF".to_string());
     }
-    if let Ok(Err(ref e)) = dev_mode_check
-        && is_pairing_or_trust_idevice_error(e)
-    {
-        return Err("ERR_CODE:IOS_UNTRUSTED".to_string());
+    if let Ok(Err(ref e)) = dev_mode_check {
+        if is_device_locked_idevice_error(e) {
+            return Err("ERR_CODE:IOS_LOCKED".to_string());
+        }
+        if is_pairing_or_trust_idevice_error(e) {
+            return Err("ERR_CODE:IOS_UNTRUSTED".to_string());
+        }
     }
 
     let (ecid_opt, version_opt) = query_lockdown_ecid_and_version(provider).await?;
@@ -1018,7 +1043,10 @@ async fn ensure_ios_developer_ready(
             })
             .await;
             match install_res {
-                Ok(Ok(())) => return Ok(true),
+                Ok(Ok(())) => {
+                    cache.bump_ddi_mount_epoch(&provider.udid);
+                    return Ok(true);
+                }
                 Ok(Err(err)) if major >= 27 => return Err(err),
                 Err(_) if major >= 27 => {
                     return Err(format_ddi_mount_error(&"Timed out installing Cryptex1 DDI"));
@@ -1066,10 +1094,13 @@ async fn ensure_ios_developer_ready(
     if let Ok(Ok(true)) = mounted {
         return Ok(false);
     }
-    if let Ok(Err(ref e)) = mounted
-        && is_pairing_or_trust_idevice_error(e)
-    {
-        return Err("ERR_CODE:IOS_UNTRUSTED".to_string());
+    if let Ok(Err(ref e)) = mounted {
+        if is_device_locked_idevice_error(e) {
+            return Err("ERR_CODE:IOS_LOCKED".to_string());
+        }
+        if is_pairing_or_trust_idevice_error(e) {
+            return Err("ERR_CODE:IOS_UNTRUSTED".to_string());
+        }
     }
 
     if major >= 17 {
@@ -1090,25 +1121,24 @@ async fn ensure_ios_developer_ready(
             "ERR_CODE:IOS_DDI_MOUNT_FAILED|Missing device UniqueChipID".to_string()
         })?;
 
-        let image = read_bounded_ddi_file(&paths.image, MAX_DDI_FILE_BYTES, "PersonalizedDMG")
+        tokio::time::timeout(DDI_MOUNT_TIMEOUT, async {
+            let image = read_bounded_ddi_file(&paths.image, MAX_DDI_FILE_BYTES, "PersonalizedDMG")
+                .await
+                .map_err(|e| format_ddi_mount_error(&e))?;
+            let trustcache = read_bounded_ddi_file(
+                &paths.trustcache,
+                MAX_DDI_MANIFEST_BYTES,
+                "LoadableTrustCache",
+            )
             .await
             .map_err(|e| format_ddi_mount_error(&e))?;
-        let trustcache = read_bounded_ddi_file(
-            &paths.trustcache,
-            MAX_DDI_MANIFEST_BYTES,
-            "LoadableTrustCache",
-        )
-        .await
-        .map_err(|e| format_ddi_mount_error(&e))?;
-        let manifest = read_bounded_ddi_file(
-            &paths.build_manifest,
-            MAX_DDI_MANIFEST_BYTES,
-            "BuildManifest.plist",
-        )
-        .await
-        .map_err(|e| format_ddi_mount_error(&e))?;
-
-        tokio::time::timeout(DDI_MOUNT_TIMEOUT, async {
+            let manifest = read_bounded_ddi_file(
+                &paths.build_manifest,
+                MAX_DDI_MANIFEST_BYTES,
+                "BuildManifest.plist",
+            )
+            .await
+            .map_err(|e| format_ddi_mount_error(&e))?;
             let mut mounter = ImageMounter::connect(provider)
                 .await
                 .map_err(|e| format_ddi_mount_error(&e))?;
@@ -1121,6 +1151,7 @@ async fn ensure_ios_developer_ready(
         })
         .await
         .map_err(|_| format_ddi_mount_error(&"Timed out mounting personalized DDI"))??;
+        cache.bump_ddi_mount_epoch(&provider.udid);
         Ok(true)
     } else {
         let custom_dir_scan = custom_ddi_dir;
@@ -1136,18 +1167,18 @@ async fn ensure_ios_developer_ready(
         .map_err(|e| format!("DDI scan task failed: {e}"))?
         .ok_or_else(|| "ERR_CODE:IOS_DDI_REQUIRED".to_string())?;
 
-        let image = read_bounded_ddi_file(&img_path, MAX_DDI_FILE_BYTES, "DeveloperDiskImage.dmg")
+        tokio::time::timeout(DDI_MOUNT_TIMEOUT, async {
+            let image =
+                read_bounded_ddi_file(&img_path, MAX_DDI_FILE_BYTES, "DeveloperDiskImage.dmg")
+                    .await
+                    .map_err(|e| format_ddi_mount_error(&e))?;
+            let signature = read_bounded_ddi_file(
+                &sig_path,
+                MAX_DDI_MANIFEST_BYTES,
+                "DeveloperDiskImage.dmg.signature",
+            )
             .await
             .map_err(|e| format_ddi_mount_error(&e))?;
-        let signature = read_bounded_ddi_file(
-            &sig_path,
-            MAX_DDI_MANIFEST_BYTES,
-            "DeveloperDiskImage.dmg.signature",
-        )
-        .await
-        .map_err(|e| format_ddi_mount_error(&e))?;
-
-        tokio::time::timeout(DDI_MOUNT_TIMEOUT, async {
             let mut mounter = ImageMounter::connect(provider)
                 .await
                 .map_err(|e| format_ddi_mount_error(&e))?;
@@ -1159,6 +1190,7 @@ async fn ensure_ios_developer_ready(
         })
         .await
         .map_err(|_| format_ddi_mount_error(&"Timed out mounting developer DDI"))??;
+        cache.bump_ddi_mount_epoch(&provider.udid);
         Ok(true)
     }
 }
@@ -1220,10 +1252,11 @@ async fn encode_screenshot_data_url(bytes: Vec<u8>) -> Result<String, String> {
 
 /// 通过 `CoreDevice` / DVT（iOS 17+）或 `screenshotr`（iOS ≤16）截取设备屏幕并返回 PNG Data URL。
 pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<String, String> {
+    cache.ensure_allowed()?;
     if !is_valid_ios_udid(udid) {
         return Err(format!("Invalid iOS UDID: {udid}"));
     }
-    let dev = find_usbmuxd_device(udid).await?;
+    let dev = find_usbmuxd_device(cache, udid).await?;
     let provider = build_provider(&dev);
 
     // Wi-Fi 同步连接无法建立 CoreDeviceProxy 隧道；iOS ≤16 仍可直走 Lockdown `screenshotr`
@@ -1237,6 +1270,7 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
 
         return match first {
             Ok(bytes) => encode_screenshot_data_url(bytes).await,
+            Err(e) if is_device_locked_idevice_error(&e) => Err("ERR_CODE:IOS_LOCKED".to_string()),
             Err(e) if is_pairing_or_trust_idevice_error(&e) => {
                 Err("ERR_CODE:IOS_UNTRUSTED".to_string())
             }
@@ -1311,7 +1345,9 @@ pub async fn take_ios_screenshot(cache: &IosDeviceCache, udid: &str) -> Result<S
                 "ERR_CODE:IOS_TUNNEL_UNAVAILABLE|Timed out opening RSD tunnel".to_string()
             })?
             .map_err(|e| {
-                if is_pairing_or_trust_idevice_error(&e) {
+                if is_device_locked_idevice_error(&e) {
+                    "ERR_CODE:IOS_LOCKED".to_string()
+                } else if is_pairing_or_trust_idevice_error(&e) {
                     "ERR_CODE:IOS_UNTRUSTED".to_string()
                 } else {
                     format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|{e}")
@@ -1403,7 +1439,9 @@ async fn open_rsd_for_service(
             "ERR_CODE:IOS_TUNNEL_UNAVAILABLE|Timed out opening CoreDevice RSD tunnel".to_string()
         })?
         .map_err(|e| {
-            if is_pairing_or_trust_idevice_error(&e) {
+            if is_device_locked_idevice_error(&e) {
+                "ERR_CODE:IOS_LOCKED".to_string()
+            } else if is_pairing_or_trust_idevice_error(&e) {
                 "ERR_CODE:IOS_UNTRUSTED".to_string()
             } else if is_service_unavailable_error(&e) {
                 "ERR_CODE:IOS_REQUIRES_IOS17".to_string()
@@ -1430,7 +1468,9 @@ async fn open_rsd_for_service(
                     .to_string()
             })?
             .map_err(|e| {
-                if is_pairing_or_trust_idevice_error(&e) {
+                if is_device_locked_idevice_error(&e) {
+                    "ERR_CODE:IOS_LOCKED".to_string()
+                } else if is_pairing_or_trust_idevice_error(&e) {
                     "ERR_CODE:IOS_UNTRUSTED".to_string()
                 } else {
                     format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|{e}")
@@ -1446,10 +1486,11 @@ async fn open_rsd_for_service(
 
 /// 读取 iOS 设备通用剪贴板中的 UTF-8 文本（需 iOS 17+ CoreDevice `pasteboardservice`）。
 pub async fn pull_ios_clipboard(cache: &IosDeviceCache, udid: &str) -> Result<String, String> {
+    cache.ensure_allowed()?;
     if !is_valid_ios_udid(udid) {
         return Err(format!("Invalid iOS UDID: {udid}"));
     }
-    let dev = find_usbmuxd_device(udid).await?;
+    let dev = find_usbmuxd_device(cache, udid).await?;
     if matches!(dev.connection_type, Connection::Network(_)) {
         return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
     }
@@ -1522,6 +1563,7 @@ pub async fn push_ios_clipboard(
     udid: &str,
     raw_text: &str,
 ) -> Result<String, String> {
+    cache.ensure_allowed()?;
     if !is_valid_ios_udid(udid) {
         return Err(format!("Invalid iOS UDID: {udid}"));
     }
@@ -1536,7 +1578,7 @@ pub async fn push_ios_clipboard(
         return Err("ERR_CODE:CLIPBOARD_TOO_LARGE".to_string());
     }
 
-    let dev = find_usbmuxd_device(udid).await?;
+    let dev = find_usbmuxd_device(cache, udid).await?;
     if matches!(dev.connection_type, Connection::Network(_)) {
         return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
     }
@@ -1615,12 +1657,45 @@ pub(crate) fn stdio_line_to_log_entry(line: &str, pid: u32, bundle_id: &str) -> 
     })
 }
 
+/// 仅检查缓冲区末尾最多 3 字节是否为被截断的 UTF-8 不完整序列并弹出，避免因前半段脏字节误删合法尾部字符。
+pub(crate) fn trim_incomplete_utf8_tail_bytes(buf: &mut Vec<u8>) {
+    let mut back = 0usize;
+    while back < buf.len() && back < 4 {
+        let idx = buf.len() - 1 - back;
+        let b = buf[idx];
+        if (b & 0x80) == 0 {
+            return;
+        }
+        if (b & 0xC0) == 0xC0 {
+            let expected = if (b & 0xE0) == 0xC0 {
+                2
+            } else if (b & 0xF0) == 0xE0 {
+                3
+            } else if (b & 0xF8) == 0xF0 {
+                4
+            } else {
+                return;
+            };
+            let actual = back + 1;
+            if actual < expected {
+                buf.truncate(idx);
+            }
+            return;
+        }
+        back += 1;
+    }
+}
+
 /// 在后台持续消费 `OpenStdioSocketClient` 的 `stdout`/`stderr` 行并节流刷入目标 `StreamStore`。
 ///
 /// 仅在 `tokio::select!` 中等待 cancellation-safe 的 `reader.fill_buf()`，
 /// 将 `line_buf` 与 `line_truncated` 保持在 `select!` 外部，避免 100ms 刷新定时器打断半行读取导致丢数据；
-/// 退出或取消时主动关闭 `IosRsdSession`。
+/// 退出或取消时主动关闭 `IosRsdSession` 并清理 `stdio_cancels` 登记。
+#[allow(clippy::too_many_arguments)]
 fn spawn_ios_stdio_pump(
+    cache: Arc<IosDeviceCache>,
+    udid: String,
+    token: u64,
     mut session: IosRsdSession,
     stdio: OpenStdioSocketClient,
     pid: u32,
@@ -1641,6 +1716,9 @@ fn spawn_ios_stdio_pump(
             if buf.is_empty() && !*truncated {
                 return;
             }
+            if *truncated {
+                trim_incomplete_utf8_tail_bytes(buf);
+            }
             let decoded = String::from_utf8_lossy(buf);
             let final_text = if *truncated {
                 format!(
@@ -1658,7 +1736,11 @@ fn spawn_ios_stdio_pump(
         };
 
         loop {
-            if *cancel_rx.borrow() || *shutdown_rx.borrow() || *stream_cancel_rx.borrow() {
+            if *cancel_rx.borrow()
+                || *shutdown_rx.borrow()
+                || *stream_cancel_rx.borrow()
+                || !cache.is_effective_enabled()
+            {
                 break;
             }
             tokio::select! {
@@ -1716,20 +1798,6 @@ fn spawn_ios_stdio_pump(
                         }
                         consumed += seg_len;
                         if hit_nl {
-                            // 若在多字节 UTF-8 字符中间截断，回退至合法字符边界避免尾随 U+FFFD
-                            if line_truncated {
-                                while !line_buf.is_empty()
-                                    && std::str::from_utf8(&line_buf).is_err()
-                                {
-                                    let last = *line_buf.last().unwrap_or(&0);
-                                    if (last & 0xC0) == 0x80 {
-                                        line_buf.pop();
-                                    } else {
-                                        line_buf.pop();
-                                        break;
-                                    }
-                                }
-                            }
                             emit_line(&mut line_buf, &mut line_truncated, &mut batch);
                             if batch.len() >= STDIO_BATCH_MAX {
                                 reader.consume(consumed);
@@ -1752,6 +1820,7 @@ fn spawn_ios_stdio_pump(
             flush_unemitted_if_due(&app, &stream_key, &store, true).await;
         }
         session.close().await;
+        cache.finish_stdio_cancel(&udid, token);
     });
 }
 
@@ -1760,12 +1829,13 @@ fn spawn_ios_stdio_pump(
 /// 当 `action == "restart"` 且传入 `stdio_target` 时，会尽力通过 CoreDevice `openstdiosocket`
 /// 挂载应用的 `stdout`/`stderr` 管道，以明文捕获 Swift `print()` / `NSLog` 等控制台输出。
 pub async fn ios_process_debug_action(
-    cache: &IosDeviceCache,
+    cache: Arc<IosDeviceCache>,
     udid: &str,
     action: &str,
     package_name: Option<&str>,
     stdio_target: Option<IosStdioTarget>,
 ) -> Result<String, String> {
+    cache.ensure_allowed()?;
     if !is_valid_ios_udid(udid) {
         return Err(format!("Invalid iOS UDID: {udid}"));
     }
@@ -1782,17 +1852,20 @@ pub async fn ios_process_debug_action(
         return Err(format!("Invalid iOS bundle ID: {bundle_id}"));
     }
 
-    // 先释放既有 stdio 隧道，防止双 CoreDeviceProxy 并发冲突或 force_stop 后旧隧道滞留
-    cache.stop_stdio_for_device(udid);
-    let dev = find_usbmuxd_device(udid).await?;
+    // 先等待既有 stdio 隧道完成关闭，防止双 CoreDeviceProxy 并发冲突或 force_stop 后旧隧道滞留
+    cache
+        .stop_stdio_for_device_and_wait(udid, Duration::from_millis(1500))
+        .await;
+    let dev = find_usbmuxd_device(&cache, udid).await?;
     if matches!(dev.connection_type, Connection::Network(_)) {
         return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
     }
     let provider = build_provider(&dev);
-    let mut session = open_rsd_for_service(cache, &provider, RSD_APP_SERVICE, "appservice").await?;
+    let mut session =
+        open_rsd_for_service(&cache, &provider, RSD_APP_SERVICE, "appservice").await?;
 
     let exec_names_fallback: Vec<String> = if action == "force_stop" {
-        fetch_ios_app_index(cache, udid)
+        fetch_ios_app_index(&cache, udid)
             .await
             .ok()
             .map(|idx| {
@@ -1845,8 +1918,12 @@ pub async fn ios_process_debug_action(
                     && !*target.4.borrow()
                 {
                     let (cancel_tx, cancel_rx) = watch::channel(false);
-                    cache.replace_stdio_cancel(udid, cancel_tx);
+                    let done_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+                    let (token, _) = cache.register_stdio_cancel(udid, cancel_tx, done_notify);
                     spawn_ios_stdio_pump(
+                        Arc::clone(&cache),
+                        udid.to_string(),
+                        token,
                         session,
                         stdio_client,
                         resp.pid,
@@ -2282,5 +2359,19 @@ mod tests {
         let entry = stdio_line_to_log_entry(&long_zh, 42, "com.example.app").unwrap();
         assert!(entry.message.ends_with("... [truncated]"));
         assert!(!entry.message.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn trim_utf8_tail_preserves_ascii_after_invalid_prefix_and_detects_swift_fatal() {
+        let mut raw = vec![0xFF, b'a', b'b', b'c'];
+        raw.extend_from_slice(&"你".as_bytes()[..2]);
+        trim_incomplete_utf8_tail_bytes(&mut raw);
+        assert_eq!(raw, vec![0xFF, b'a', b'b', b'c']);
+
+        let fatal =
+            stdio_line_to_log_entry("Fatal error: Index out of range", 100, "com.example.demo")
+                .unwrap();
+        assert!(fatal.is_crash);
+        assert_eq!(fatal.level, LogLevel::Error);
     }
 }

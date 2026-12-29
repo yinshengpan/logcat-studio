@@ -7,6 +7,7 @@ import { useCallback, useRef } from "react";
 import { disposePanes } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
 import { removePaneRuntime } from "../stores/paneRuntimeStore";
+import { isLiveIosSerial } from "../utils/devicePlatform";
 import {
   STANDARD_FORMATTING,
   type DeviceInfo,
@@ -26,6 +27,7 @@ export interface UseWorkspaceTabsParams {
   activeTabId: string;
   activePane: PaneState | undefined;
   devices: DeviceInfo[];
+  iosEffectiveEnabled?: boolean;
   defaultNewTabQuery: string;
   setTabs: React.Dispatch<React.SetStateAction<LogcatTab[]>>;
   setPanes: React.Dispatch<React.SetStateAction<Record<string, PaneState>>>;
@@ -44,6 +46,7 @@ export function useWorkspaceTabs({
   activeTabId,
   activePane,
   devices,
+  iosEffectiveEnabled = true,
   defaultNewTabQuery,
   setTabs,
   setPanes,
@@ -73,10 +76,17 @@ export function useWorkspaceTabs({
       const curTabs = tabsRef.current;
       const activeTab = curTabs.find((t) => t.id === activeTabIdRef.current);
       const refPane = activeTab ? curPanes[activeTab.activePaneId] : activePane;
+      const candidateDevices = iosEffectiveEnabled
+        ? devices
+        : devices.filter((d) => !isLiveIosSerial(d.serial));
+      const refSerial =
+        refPane?.deviceSerial && (iosEffectiveEnabled || !isLiveIosSerial(refPane.deviceSerial))
+          ? refPane.deviceSerial
+          : "";
       const fallbackSerial =
-        refPane?.deviceSerial ||
-        devices.find((d) => !d.isOfflineFile && d.state === "device")?.serial ||
-        devices[0]?.serial ||
+        refSerial ||
+        candidateDevices.find((d) => !d.isOfflineFile && d.state === "device")?.serial ||
+        candidateDevices[0]?.serial ||
         "";
       const newPane: PaneState = {
         id: paneId,
@@ -113,7 +123,7 @@ export function useWorkspaceTabs({
       activeTabIdRef.current = tabId;
       setActiveTabId(tabId);
     },
-    [activePane, devices, defaultNewTabQuery, setActiveTabId, setPanes, setTabs]
+    [activePane, devices, iosEffectiveEnabled, defaultNewTabQuery, setActiveTabId, setPanes, setTabs]
   );
 
   /** 统一释放被关闭窗格的后端缓存与前端映射状态，防止内存泄漏 */
@@ -170,17 +180,21 @@ export function useWorkspaceTabs({
     const entry = closedTabsRef.current.pop();
     if (!entry) return;
     const offlineSet = new Set(devices.filter((d) => d.isOfflineFile).map((d) => d.serial));
+    const candidateDevices = iosEffectiveEnabled
+      ? devices
+      : devices.filter((d) => !isLiveIosSerial(d.serial));
     const fallbackSerial =
-      devices.find((d) => !d.isOfflineFile && d.state === "device")?.serial ??
-      devices.find((d) => !d.isOfflineFile)?.serial ??
+      candidateDevices.find((d) => !d.isOfflineFile && d.state === "device")?.serial ??
+      candidateDevices.find((d) => !d.isOfflineFile)?.serial ??
       "";
     const restoredPanes: Record<string, PaneState> = {};
     for (const [id, p] of Object.entries(entry.panes)) {
       const staleOffline =
         p.deviceSerial.startsWith("offline://") && !offlineSet.has(p.deviceSerial);
+      const staleIos = !iosEffectiveEnabled && isLiveIosSerial(p.deviceSerial);
       restoredPanes[id] = {
         ...p,
-        deviceSerial: staleOffline ? fallbackSerial : p.deviceSerial,
+        deviceSerial: staleOffline || staleIos ? fallbackSerial : p.deviceSerial,
         minEntryId: 0,
         pausedMaxId: null,
         isPaused: false,
@@ -198,7 +212,7 @@ export function useWorkspaceTabs({
     activeTabIdRef.current = entry.tab.id;
     setActiveTabId(entry.tab.id);
     showAppToast(tRef.current.toastTabRestored(entry.tab.title), 2200);
-  }, [devices, setPanes, setTabs, setActiveTabId, showAppToast, tRef]);
+  }, [devices, iosEffectiveEnabled, setPanes, setTabs, setActiveTabId, showAppToast, tRef]);
 
   /** 沿指定方向拆分目标窗格，复制源窗格配置并将焦点切换至新窗格 */
   const splitPane = useCallback(

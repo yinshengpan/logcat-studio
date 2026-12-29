@@ -515,39 +515,12 @@ pub async fn adb_fs_pull(
     is_dir: bool,
     run_as_pkg: Option<String>,
 ) -> Result<String, String> {
-    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
-        let target_path = match local_path
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(p) => {
-                if p.starts_with('-') {
-                    return Err("Invalid local save path".to_string());
-                }
-                PathBuf::from(p)
-            }
-            None => {
-                let base_name = remote_path.rsplit('/').next().unwrap_or("device_file");
-                let safe = sanitize_explorer_filename(base_name);
-                let dir = super::select_ascii_pull_temp_dir_async()
-                    .await
-                    .join(format!("logcat-studio-explorer-{}", std::process::id()));
-                let dir_mk = dir.clone();
-                tokio::task::spawn_blocking(move || super::create_private_dir_sync(&dir_mk))
-                    .await
-                    .map_err(|e| format!("Failed to create temp dir: {e}"))??;
-                dir.join(format!(
-                    "{}_{}_{safe}",
-                    chrono::Utc::now().timestamp_millis(),
-                    super::next_temp_seq()
-                ))
-            }
-        };
-        return crate::ios::explorer::ios_fs_pull(udid, &remote_path, target_path, is_dir).await;
-    }
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
+    use crate::session::driver::{DevicePlatformDriver, PlatformDriver};
+    let (drv, id) = PlatformDriver::resolve(&state, &serial)?;
+    if let PlatformDriver::Ios(d) = drv {
+        return d
+            .fs_pull(&state, &id, &remote_path, local_path, is_dir)
+            .await;
     }
     let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
     let has_explicit = explicit_pkg.is_some();
@@ -828,11 +801,10 @@ pub async fn adb_fs_push(
     remote_dir: String,
     run_as_pkg: Option<String>,
 ) -> Result<String, String> {
-    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
-        return crate::ios::explorer::ios_fs_push(udid, &local_path, &remote_dir).await;
-    }
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
+    use crate::session::driver::{DevicePlatformDriver, PlatformDriver};
+    let (drv, id) = PlatformDriver::resolve(&state, &serial)?;
+    if let PlatformDriver::Ios(d) = drv {
+        return d.fs_push(&state, &id, &local_path, &remote_dir).await;
     }
     let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
     let has_explicit = explicit_pkg.is_some();

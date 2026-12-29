@@ -407,35 +407,24 @@ async fn write_host_clipboard_text(text: String) -> Result<(), String> {
     .map_err(|e| format!("Clipboard task failed: {e}"))?
 }
 
-/// 读取设备剪贴板文本并直接写入电脑系统剪贴板，返回同步到的文本（空串表示设备剪贴板为空或非文本）。
-#[tauri::command]
-pub async fn adb_pull_device_clipboard(
-    state: tauri::State<'_, AppState>,
-    serial: String,
+/// 通过 `ClipBridge` 读取 Android 设备剪贴板中的 UTF-8 文本。
+pub(super) async fn pull_android_clipboard_text(
+    state: &AppState,
+    serial: &str,
 ) -> Result<String, String> {
-    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
-        let text = crate::ios::tunnel::pull_ios_clipboard(&state.ios, udid).await?;
-        if !text.is_empty() {
-            write_host_clipboard_text(text.clone()).await?;
-        }
-        return Ok(text);
-    }
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
     let adb = state
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
 
-    let use_shell_t = super::is_shell_t_binary_safe_cached(&state, &adb, &serial).await;
+    let use_shell_t = super::is_shell_t_binary_safe_cached(state, &adb, serial).await;
     let get_args: Vec<&str> = if use_shell_t {
-        vec!["-s", &serial, "shell", "-T", REMOTE_CMD_GET]
+        vec!["-s", serial, "shell", "-T", REMOTE_CMD_GET]
     } else {
-        vec!["-s", &serial, "shell", REMOTE_CMD_GET]
+        vec!["-s", serial, "shell", REMOTE_CMD_GET]
     };
 
-    ensure_clip_bridge_deployed(&state, &adb, &serial, false).await?;
+    ensure_clip_bridge_deployed(state, &adb, serial, false).await?;
     let (_, mut out_bytes, mut err_bytes, truncated) = run_adb_raw_timeout(
         &adb,
         &get_args,
@@ -452,7 +441,7 @@ pub async fn adb_pull_device_clipboard(
     let first_err = String::from_utf8_lossy(&err_bytes).to_string();
     if !first_out.contains(CLIP_B64_START) && is_missing_dex_error(&first_out, &first_err) {
         // 设备重启可能清空 `/data/local/tmp`，强制重推 DEX 后重试一次
-        ensure_clip_bridge_deployed(&state, &adb, &serial, true).await?;
+        ensure_clip_bridge_deployed(state, &adb, serial, true).await?;
         let (_, retry_out, retry_err, retry_trunc) = run_adb_raw_timeout(
             &adb,
             &get_args,
@@ -472,11 +461,24 @@ pub async fn adb_pull_device_clipboard(
         return Ok(String::new());
     }
     check_clipboard_binder_limit(&text, "Device")?;
+    Ok(text)
+}
 
+/// 读取设备剪贴板文本并直接写入电脑系统剪贴板，返回同步到的文本（空串表示设备剪贴板为空或非文本）。
+#[tauri::command]
+pub async fn adb_pull_device_clipboard(
+    state: tauri::State<'_, AppState>,
+    serial: String,
+) -> Result<String, String> {
+    use super::driver::DevicePlatformDriver;
+    let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
+    let text = match drv {
+        super::driver::PlatformDriver::Android(d) => d.pull_clipboard_text(&state, &id).await?,
+        super::driver::PlatformDriver::Ios(d) => d.pull_clipboard_text(&state, &id).await?,
+    };
     if !text.is_empty() {
         write_host_clipboard_text(text.clone()).await?;
     }
-
     Ok(text)
 }
 
@@ -524,21 +526,15 @@ pub async fn adb_push_device_clipboard(
     state: tauri::State<'_, AppState>,
     serial: String,
 ) -> Result<String, String> {
-    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
-        let text = read_host_clipboard_text().await?;
-        return crate::ios::tunnel::push_ios_clipboard(&state.ios, udid, &text).await;
-    }
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
-    let adb = state
-        .get_adb_path()
-        .await
-        .ok_or_else(|| "ADB not found".to_string())?;
-
+    use super::driver::DevicePlatformDriver;
+    let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
     let text = read_host_clipboard_text().await?;
-
-    push_text_to_device_clipboard(&state, &adb, &serial, &text).await
+    match drv {
+        super::driver::PlatformDriver::Android(d) => {
+            d.push_clipboard_text(&state, &id, &text).await
+        }
+        super::driver::PlatformDriver::Ios(d) => d.push_clipboard_text(&state, &id, &text).await,
+    }
 }
 
 #[cfg(test)]

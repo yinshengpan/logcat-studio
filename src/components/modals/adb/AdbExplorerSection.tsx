@@ -27,6 +27,7 @@ import {
 import type { DeviceFileEntry, StorageKind } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 import { formatBytes } from "../../../utils/formatters";
+import { getDevicePlatformAdapter, isLiveIosSerial } from "../../../utils/devicePlatform";
 import { getModalStackSize } from "../../../hooks/useFocusTrap";
 import {
   detectStorageFileKind,
@@ -166,7 +167,8 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   onOpenXlogFile,
   onOpenStorageFile,
 }) => {
-  const isIos = serial.startsWith("ios://");
+  const isIos = isLiveIosSerial(serial);
+  const platformAdapter = getDevicePlatformAdapter(undefined, serial);
   const isIosProtectedPath = (path: string) =>
     isIos &&
     (path === "/" ||
@@ -384,7 +386,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   const openOrPreviewFile = (entry: DeviceFileEntry) => {
     if (onOpenStorageFile && serial && isStorageAutoOpenOnDblClick(entry.path, entry.name)) {
       const kind = detectStorageFileKind(entry.path, entry.name);
-      if (kind && (!isIos || kind === "sqlite")) {
+      if (kind && platformAdapter.supportsStorageKind(kind)) {
         onOpenStorageFile(serial, entry.path, kind);
         return;
       }
@@ -1056,7 +1058,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                     {onOpenStorageFile &&
                       (() => {
                         const sKind = detectStorageFileKind(entry.path, entry.name);
-                        if (!sKind || (isIos && sKind !== "sqlite")) return null;
+                        if (!sKind || !platformAdapter.supportsStorageKind(sKind)) return null;
                         return (
                           <div
                             role="menuitem"

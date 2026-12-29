@@ -244,6 +244,7 @@ export const I18N = {
     actGrantPerms: "Grant Permissions",
     emptyNoAdb: "ADB executable not found. Configure path in Settings to connect devices.",
     emptyNoDevices: "No Android devices connected.",
+    emptyNoDevicesAny: "No Android or iOS devices connected.",
     emptyConnecting: "Connecting to device and starting log stream…",
     emptyDeviceNotReady: "Device is not ready. Authorize or reconnect it to see logs.",
     emptyWaitingLogs: "Waiting for logs…",
@@ -398,6 +399,8 @@ export const I18N = {
       "When disabled, skips background usbmuxd / AMDS probing and hides iOS devices. Useful on Android-only workstations.",
     iosDisabledHint: "iOS support is disabled. Background probing is skipped.",
     iosBackendPendingSave: "Save settings to check iOS connection service",
+    iosBackendDetecting: "Checking iOS connection service…",
+    toastOpeningIosStorage: "Pulling iOS database…",
     iosBackendLabel: "Connection Service",
     iosBackendReady: "usbmuxd service ready",
     iosBackendUnavailable:
@@ -1095,6 +1098,9 @@ export const I18N = {
       `Action "${action}" is not supported on iOS devices.`,
     errIosTunnelUnavailable: (detail: string) =>
       `Failed to establish user-space iOS CoreDevice tunnel: ${detail}`,
+    errIosDisabled: "iOS device support is disabled in Settings.",
+    errIosWindowsAdminRequired:
+      "Administrator privileges on Windows are required to enable iOS device support.",
     // APK 检查器 / 反编译与 R8 混淆诊断
     apkInspectorBtnTitle: "APK Inspector / Decompiler (R8 Check & JADX)",
     apkInspectorWindowTitle: "APK Inspector",
@@ -2077,6 +2083,7 @@ export const I18N = {
     actGrantPerms: "授予权限",
     emptyNoAdb: "未探测到 ADB 可执行文件，请前往设置配置路径。",
     emptyNoDevices: "当前未连接任何 Android 设备。",
+    emptyNoDevicesAny: "当前未连接任何 Android 或 iOS 设备。",
     emptyConnecting: "正在连接设备并启动日志流…",
     emptyDeviceNotReady: "设备尚未就绪，请授权或重新连接后查看日志。",
     emptyWaitingLogs: "等待日志输出…",
@@ -2231,6 +2238,8 @@ export const I18N = {
       "关闭后彻底跳过后台 usbmuxd / AMDS 探测并隐藏 iOS 设备，适合纯 Android 开发环境。",
     iosDisabledHint: "已停用 iOS 支持，不会执行后台服务探测。",
     iosBackendPendingSave: "保存设置后将自动检测 iOS 连接服务",
+    iosBackendDetecting: "正在检测 iOS 连接服务…",
+    toastOpeningIosStorage: "正在拉取 iOS 数据库…",
     iosBackendLabel: "连接服务状态",
     iosBackendReady: "usbmuxd 服务就绪",
     iosBackendUnavailable:
@@ -2922,6 +2931,9 @@ export const I18N = {
       `iOS 设备暂不支持操作「${action}」。`,
     errIosTunnelUnavailable: (detail: string) =>
       `建立用户态 iOS CoreDevice 隧道失败：${detail}`,
+    errIosDisabled: "已在设置中停用 iOS 设备支持。",
+    errIosWindowsAdminRequired:
+      "当前 Windows 账户无管理员权限，已禁用 iOS 设备相关功能。",
     // APK 检查器 / 反编译与 R8 混淆诊断
     apkInspectorBtnTitle: "APK 检查器 / 反编译（R8 混淆诊断 & JADX）",
     apkInspectorWindowTitle: "APK 检查器",

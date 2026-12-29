@@ -241,17 +241,18 @@ pub async fn import_logcat_file(
     Ok((dev, serial, filter_hint))
 }
 
-/// 合并实时连接的 ADB 设备列表与已导入的离线文件虚拟设备列表。
+/// 合并实时连接的 Android / iOS 设备列表与已导入的离线文件虚拟设备列表。
 ///
-/// 若当前未配置或未找到可用的 `adb` 可执行文件，仅返回离线设备列表而不报错。
+/// 复用 [`driver::discover_live_devices`] 避免导入/删除离线日志时丢弃在线 iOS 设备造成闪断。
 pub(super) async fn list_connected_devices_inner(state: &AppState) -> Vec<DeviceInfo> {
-    let mut devs = if let Some(adb) = state.get_adb_path().await {
-        list_devices_cached(&adb, &state.adb.prop_cache)
-            .await
-            .unwrap_or_default()
-    } else {
-        Vec::new()
+    let (android_res, ios_res) = driver::discover_live_devices(state).await;
+    let mut devs = match android_res {
+        Some(Ok(live)) => live,
+        _ => Vec::new(),
     };
+    if let crate::ios::IosListResult::Ok(ios_devs) = ios_res {
+        devs.extend(ios_devs);
+    }
     let offline = state.log_streams.offline_devices.lock().await.clone();
     devs.extend(offline);
     devs

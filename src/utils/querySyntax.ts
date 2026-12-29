@@ -750,10 +750,11 @@ export function toggleHideSystemBufferQuery(query: string): string {
 export function adjustQueryForDeviceSwitch(
   prevSerial: string,
   nextSerial: string,
-  query: string
+  query: string,
+  opts?: { prevIsIos?: boolean; nextIsIos?: boolean }
 ): string | undefined {
-  const prevIsIos = prevSerial.startsWith("ios://");
-  const nextIsIos = nextSerial.startsWith("ios://");
+  const prevIsIos = opts?.prevIsIos ?? prevSerial.startsWith("ios://");
+  const nextIsIos = opts?.nextIsIos ?? nextSerial.startsWith("ios://");
   const nextIsOffline = nextSerial.startsWith("offline://");
   if (!prevIsIos && nextIsIos && !hasBufferFilter(query)) {
     return toggleHideSystemBufferQuery(query);

@@ -326,5 +326,12 @@ describe("querySyntax: quick levels and Wi-Fi serial", () => {
         'message:"-buffer:system"'
       )
     ).toBeUndefined();
+    // 离线导入的 iOS .logcat（serial 为 offline://）切往在线 Android 时应根据显式 prevIsIos 剥离 -buffer:system
+    expect(
+      adjustQueryForDeviceSwitch("offline://1", "emulator-5554", "level:error -buffer:system", {
+        prevIsIos: true,
+        nextIsIos: false,
+      })
+    ).toBe("level:error");
   });
 });

@@ -16,6 +16,8 @@ import {
 import type { I18nMessages } from "../i18n";
 import { clearPaneRuntimeStats } from "../stores/paneRuntimeStore";
 import { emitAppEvent, onAppEvent } from "../utils/appEvents";
+import { isLiveIosSerial } from "../utils/devicePlatform";
+import { formatBackendError } from "../utils/errorMessages";
 import { isEvalResultEquivalent } from "../utils/evalResult";
 import type {
   DeviceInfo,
@@ -127,6 +129,7 @@ export interface UsePaneStreamSyncParams {
   devices: DeviceInfo[];
   selectedDevice: DeviceInfo | undefined;
   isLiveDeviceOnline: boolean;
+  iosEffectiveEnabled?: boolean;
   settingsBuffers: string[];
   clearDeviceOnClear: boolean;
   aliases: PackageAliases;
@@ -173,6 +176,7 @@ export function usePaneStreamSync({
   devices,
   selectedDevice,
   isLiveDeviceOnline,
+  iosEffectiveEnabled = true,
   settingsBuffers,
   clearDeviceOnClear,
   aliasesSyncedTick,
@@ -307,11 +311,11 @@ export function usePaneStreamSync({
   }, [streamKey]);
 
   /** 当选中设备或日志缓冲区配置变化时，启动或复用对应设备的后端日志流并重置折叠展开态（iOS 固定为 os_log，不受 Android buffer 配置影响） */
-  const buffersKey = pane.deviceSerial.startsWith("ios://") ? "os_log" : settingsBuffers.join(",");
+  const buffersKey = isLiveIosSerial(pane.deviceSerial) ? "os_log" : settingsBuffers.join(",");
   buffersKeyRef.current = buffersKey;
   const prevStreamSerialRef = useRef<string>("");
   useEffect(() => {
-    if (!pane.deviceSerial) {
+    if (!pane.deviceSerial || (!iosEffectiveEnabled && isLiveIosSerial(pane.deviceSerial))) {
       prevStreamSerialRef.current = "";
       onStreamResetRef.current();
       setStreamKey("");
@@ -360,14 +364,14 @@ export function usePaneStreamSync({
       })
       .catch((e) => {
         if (!cancelled && mountedRef.current) {
-          showPaneToastRef.current(tRef.current.toastActionFailed(String(e)));
+          showPaneToastRef.current(formatBackendError(e, tRef.current));
         }
       });
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pane.deviceSerial, buffersKey, selectedDevice?.state]);
+  }, [pane.deviceSerial, buffersKey, selectedDevice?.state, iosEffectiveEnabled]);
 
   // 监听兄弟窗格重启同一设备流事件或切换 ADB 路径全局重启事件：
   // 同步重置本窗格 minEntryId/paused 状态与 streamEpoch，避免 ID 归零后过滤掉新日志或串用旧缓存
@@ -846,7 +850,7 @@ export function usePaneStreamSync({
       ) {
         return;
       }
-      showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixRestart}: ${e}`));
+      showPaneToastRef.current(t.toastActionFailed(`${t.errPrefixRestart}: ${formatBackendError(e, t)}`));
     }
   };
 

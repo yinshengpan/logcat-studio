@@ -93,11 +93,10 @@ pub async fn adb_fs_mkdir(
     remote_path: String,
     run_as_pkg: Option<String>,
 ) -> Result<(), String> {
-    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
-        return crate::ios::explorer::ios_fs_mkdir(udid, &remote_path).await;
-    }
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
+    use crate::session::driver::{DevicePlatformDriver, PlatformDriver};
+    let (drv, id) = PlatformDriver::resolve(&state, &serial)?;
+    if let PlatformDriver::Ios(d) = drv {
+        return d.fs_mkdir(&state, &id, &remote_path).await;
     }
     let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
     let has_explicit = explicit_pkg.is_some();
@@ -173,11 +172,10 @@ pub async fn adb_fs_rename(
     to_path: String,
     run_as_pkg: Option<String>,
 ) -> Result<(), String> {
-    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
-        return crate::ios::explorer::ios_fs_rename(udid, &from_path, &to_path).await;
-    }
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
+    use crate::session::driver::{DevicePlatformDriver, PlatformDriver};
+    let (drv, id) = PlatformDriver::resolve(&state, &serial)?;
+    if let PlatformDriver::Ios(d) = drv {
+        return d.fs_rename(&state, &id, &from_path, &to_path).await;
     }
     let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
     let has_explicit = explicit_pkg.is_some();
@@ -239,11 +237,10 @@ pub async fn adb_fs_delete(
     is_dir: bool,
     run_as_pkg: Option<String>,
 ) -> Result<(), String> {
-    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
-        return crate::ios::explorer::ios_fs_delete(udid, &remote_path, is_dir).await;
-    }
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
+    use crate::session::driver::{DevicePlatformDriver, PlatformDriver};
+    let (drv, id) = PlatformDriver::resolve(&state, &serial)?;
+    if let PlatformDriver::Ios(d) = drv {
+        return d.fs_delete(&state, &id, &remote_path, is_dir).await;
     }
     let explicit_pkg = validate_optional_run_as(run_as_pkg)?;
     let has_explicit = explicit_pkg.is_some();

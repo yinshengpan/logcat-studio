@@ -80,6 +80,8 @@ export interface AppModalsProps {
   adbPathResolved: string | null;
   adbSourceResolved: AdbSource | null;
   iosBackendStatus?: IosBackendStatus | null;
+  /** 当前宿主机是否具备使用 iOS 功能的平台权限（非管理员 Windows 为 false）。 */
+  iosSupported?: boolean;
   jadxStatus: JadxStatus | null;
   configImportRevision: number;
   settingsInitialSection: SettingsSectionId;
@@ -139,6 +141,7 @@ export const AppModals: React.FC<AppModalsProps> = ({
   adbPathResolved,
   adbSourceResolved,
   iosBackendStatus = null,
+  iosSupported = true,
   jadxStatus,
   configImportRevision,
   settingsInitialSection,
@@ -210,6 +213,7 @@ export const AppModals: React.FC<AppModalsProps> = ({
             adbPathResolved={adbPathResolved}
             adbSourceResolved={adbSourceResolved}
             iosBackendStatus={iosBackendStatus}
+            iosSupported={iosSupported}
             jadxStatus={jadxStatus}
             importRevision={configImportRevision}
             onSaveSettings={onSaveSettings}

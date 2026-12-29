@@ -36,6 +36,7 @@ import {
 } from "../types";
 import { I18nMessages } from "../i18n";
 import { copyText } from "../utils/clipboard";
+import { getDevicePlatformAdapter, isIosLikeDevice } from "../utils/devicePlatform";
 import { formatBackendError } from "../utils/errorMessages";
 import { DEFAULT_KEYMAP, matchesShortcut } from "../utils/keymap";
 import { splitHighlightMatches } from "../utils/findHighlight";
@@ -183,6 +184,8 @@ interface LogViewportProps {
   onOpenDetail?: (entry: LogEntry) => void;
   /** 当前 ADB 是否就绪（用于空状态引导） */
   adbReady?: boolean;
+  /** 当前是否启用且支持 iOS 设备发现（用于无设备空态文案） */
+  iosActive?: boolean;
   /** 当前是否有可用设备（用于空状态引导） */
   hasDevices?: boolean;
   /** 空状态点击「配置 ADB 路径」 */
@@ -268,6 +271,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   onSelectionChange,
   onOpenDetail,
   adbReady = true,
+  iosActive = false,
   hasDevices = true,
   onOpenSettings,
   onOpenWifi,
@@ -1195,10 +1199,15 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     window.addEventListener("blur", onUp);
   };
 
-  const isIosPane = isIosDevice ?? deviceSerial.startsWith("ios://");
+  const isIosPane = isIosDevice ?? isIosLikeDevice(undefined, deviceSerial);
   const tsWidthChars = formatting.timestampFormat === "datetime" ? 23 : 12;
   // iOS/Darwin 的 Mach thread_id 通常为 7~9 位数字（PID-TID 可达 13~15 字符），预留充足宽度避免压盖 Tag 列
-  const pidWidthChars = formatting.showTid ? (isIosPane ? 15 : 13) : isIosPane ? 6 : 5;
+  const pidWidthChars = getDevicePlatformAdapter(
+    isIosPane
+      ? { platform: "ios", serial: deviceSerial, isOfflineFile: deviceSerial.startsWith("offline://") }
+      : undefined,
+    deviceSerial
+  ).pidColumnWidth(formatting.showTid);
 
   /** 真正调用后端执行应用调试操作 */
   const executeProcessAction = async (
@@ -1436,7 +1445,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
                 </>
               ) : !hasDevices ? (
                 <>
-                  <div>{t.emptyNoDevices}</div>
+                  <div>{iosActive ? t.emptyNoDevicesAny : t.emptyNoDevices}</div>
                   <div className="empty-state-actions">
                     {onOpenWifi && (
                       <button type="button" className="ij-btn primary" onClick={onOpenWifi}>

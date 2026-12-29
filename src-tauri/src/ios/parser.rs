@@ -3,11 +3,11 @@
 //! 将 `idevice` 的 [`OsTraceLog`] 结构化统一日志及 `syslog_relay` 文本行映射为
 //! 本项目通用的 [`LogEntry`]，并补充 iOS/Darwin 常见崩溃与堆栈帧判定规则。
 
+use super::{IosAppIndex, extract_normalized_app_bundle_path};
 use crate::models::{EntryType, LogEntry, LogLevel};
 use crate::parser::{detect_crash_and_stack, now_epoch};
 use idevice::services::os_trace_relay::{LogLevel as OsLogLevel, OsTraceLog};
 use regex::Regex;
-use std::collections::HashMap;
 use std::sync::LazyLock;
 
 /// 单条 iOS 日志正文最大保留字节数（1 MiB），防止畸形巨包引发内存放大。
@@ -18,11 +18,11 @@ static DARWIN_STACK_FRAME_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^\s*\d+\s+\S+\s+0x[0-9a-fA-F]+").expect("valid darwin stack regex")
 });
 
-/// `syslog_relay` 文本行头解析正则，兼容：
-/// `Dec 28 17:30:01 iPhone MyApp(Foundation)[123] <Notice>: hello`
+/// `syslog_relay` 文本行头解析正则，兼容单字及含空格主机名（如 `iPhone 15 Pro`）：
+/// `Dec 28 17:30:01 iPhone 15 Pro MyApp(Foundation)[123] <Notice>: hello`
 static SYSLOG_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+([^\[\(\s]+)(?:\(([^)]*)\))?\[(\d+)\](?:\s+<([A-Za-z]+)>)?:\s?(.*)$",
+        r"^[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+.+?\s+([^\[\(\s]+)(?:\(([^)]*)\))?\[(\d+)\](?:\s+<([A-Za-z]+)>)?:\s?(.*)$",
     )
     .expect("valid syslog line regex")
 });
@@ -67,33 +67,42 @@ pub fn detect_ios_crash_and_stack(tag: &str, level: LogLevel, message: &str) -> 
     let (base_crash, base_stack) = detect_crash_and_stack(tag, level, message);
     let has_darwin_stack =
         message.contains("Last Exception Backtrace:") || DARWIN_STACK_FRAME_RE.is_match(message);
+    let is_swift_fatal = message.contains("Fatal error:")
+        || message.contains("Precondition failed:")
+        || message.contains("Assertion failed:");
     let is_ios_crash = message.contains("*** Terminating app due to uncaught exception")
         || message.contains("EXC_BAD_ACCESS")
         || message.contains("EXC_CRASH")
         || message.contains("EXC_BREAKPOINT")
         || message.contains("Termination Reason:")
         || message.contains("BUG IN CLIENT OF")
-        || (matches!(level, LogLevel::Error | LogLevel::Assert)
-            && (message.contains("Fatal error:")
-                || message.contains("Precondition failed:")
-                || message.contains("Assertion failed:")));
+        || ((matches!(level, LogLevel::Error | LogLevel::Assert)
+            || tag == "stdout"
+            || tag == "stderr")
+            && is_swift_fatal);
     let is_crash = base_crash || is_ios_crash;
     (is_crash, base_stack || has_darwin_stack || is_crash)
 }
 
-/// 通过进程可执行名及 `.app` 目录名在 `installation_proxy` 索引中反查 Bundle ID。
-fn lookup_bundle_id(
-    exec_to_bundle: &HashMap<String, String>,
+/// 优先按规范化 `.app` 容器路径精确匹配 Bundle ID，未命中时再回退可执行文件名与 `.app` 目录名。
+pub(crate) fn lookup_bundle_id(
+    app_index: &IosAppIndex,
     process_name: &str,
     filename: &str,
 ) -> String {
+    if !filename.is_empty()
+        && let Some(norm_bundle) = extract_normalized_app_bundle_path(filename)
+        && let Some(bundle) = app_index.path_to_bundle.get(&norm_bundle)
+    {
+        return bundle.clone();
+    }
     if !process_name.is_empty()
-        && let Some(bundle) = exec_to_bundle.get(process_name)
+        && let Some(bundle) = app_index.exec_to_bundle.get(process_name)
     {
         return bundle.clone();
     }
     if let Some(stem) = extract_app_bundle_stem(filename)
-        && let Some(bundle) = exec_to_bundle.get(stem)
+        && let Some(bundle) = app_index.exec_to_bundle.get(stem)
     {
         return bundle.clone();
     }
@@ -182,10 +191,7 @@ fn is_apple_system_framework_log(
 /// `idevice 0.1.69` 的 `os_trace_relay.rs` 将报文里的**微秒值**直接传给了
 /// `DateTime::from_timestamp(seconds, microseconds)` 的纳秒参数；此处显式识别
 /// `< 1_000_000` 并乘以 `1_000` 恢复为真实纳秒精度，避免时间差 `+Δt` 与排序失真。
-pub fn os_trace_to_log_entry(
-    log: OsTraceLog,
-    exec_to_bundle: &HashMap<String, String>,
-) -> LogEntry {
+pub fn os_trace_to_log_entry(log: OsTraceLog, app_index: &IosAppIndex) -> LogEntry {
     let dt = log.timestamp.and_utc();
     let timestamp_sec = dt.timestamp();
     let raw_sub = dt.timestamp_subsec_nanos();
@@ -212,7 +218,7 @@ pub fn os_trace_to_log_entry(
     } else {
         image_base.to_string()
     };
-    let package_name = lookup_bundle_id(exec_to_bundle, &process_name, &log.filename);
+    let package_name = lookup_bundle_id(app_index, &process_name, &log.filename);
 
     let buffer = if is_apple_system_framework_log(
         raw_level,
@@ -262,10 +268,7 @@ pub fn os_trace_to_log_entry(
 }
 
 /// 将 `syslog_relay` 返回的单行文本尽力解析为 [`LogEntry`]（作为 `os_trace_relay` 不可用时的兜底）。
-pub fn syslog_line_to_log_entry(
-    raw: &str,
-    exec_to_bundle: &HashMap<String, String>,
-) -> Option<LogEntry> {
+pub fn syslog_line_to_log_entry(raw: &str, app_index: &IosAppIndex) -> Option<LogEntry> {
     let trimmed = raw.trim_end_matches(['\r', '\n', '\0']);
     if trimmed.is_empty() {
         return None;
@@ -301,7 +304,7 @@ pub fn syslog_line_to_log_entry(
         } else {
             proc_name.clone()
         };
-        let package_name = lookup_bundle_id(exec_to_bundle, &proc_name, "");
+        let package_name = lookup_bundle_id(app_index, &proc_name, "");
         let buffer = if !package_name.is_empty() && !starts_with_com_apple(&package_name) {
             "app"
         } else if starts_with_com_apple(sub_tag) || starts_with_com_apple(&package_name) {
@@ -359,6 +362,15 @@ mod tests {
     use super::*;
     use chrono::DateTime;
     use idevice::services::os_trace_relay::SyslogLabel;
+    use std::collections::HashMap;
+
+    fn idx_from_exec(map: HashMap<String, String>) -> IosAppIndex {
+        IosAppIndex {
+            path_to_bundle: HashMap::new(),
+            exec_to_bundle: map,
+            user_bundle_ids: Vec::new(),
+        }
+    }
 
     fn make_trace(
         level: OsLogLevel,
@@ -409,7 +421,7 @@ mod tests {
             }),
             0x01_0000_0042,
         );
-        let entry = os_trace_to_log_entry(trace, &map);
+        let entry = os_trace_to_log_entry(trace, &idx_from_exec(map));
         assert_eq!(entry.timestamp_sec, 1_735_378_201);
         assert_eq!(entry.timestamp_nanos, 123_456_000);
         assert_eq!(entry.level, LogLevel::Error);
@@ -424,6 +436,7 @@ mod tests {
     fn test_os_trace_levels_and_app_stem_fallback() {
         let mut map = HashMap::new();
         map.insert("Demo".to_string(), "com.example.demo".to_string());
+        let app_idx = idx_from_exec(map);
         for (raw_lv, expect) in [
             (OsLogLevel::Debug, LogLevel::Verbose),
             (OsLogLevel::Info, LogLevel::Debug),
@@ -440,7 +453,7 @@ mod tests {
                 None,
                 7,
             );
-            let entry = os_trace_to_log_entry(trace, &map);
+            let entry = os_trace_to_log_entry(trace, &app_idx);
             assert_eq!(entry.level, expect);
             assert_eq!(entry.tag, "libSystem.B.dylib");
             assert_eq!(entry.package_name, "com.example.demo");
@@ -452,6 +465,7 @@ mod tests {
         let mut map = HashMap::new();
         map.insert("MyApp".to_string(), "com.example.myapp".to_string());
 
+        let idx = idx_from_exec(map);
         // com.apple.* subsystem -> system
         let uikit = os_trace_to_log_entry(
             make_trace(
@@ -466,7 +480,7 @@ mod tests {
                 }),
                 1,
             ),
-            &map,
+            &idx,
         );
         assert_eq!(uikit.buffer, "system");
 
@@ -481,7 +495,7 @@ mod tests {
                 None,
                 1,
             ),
-            &map,
+            &idx,
         );
         assert_eq!(nslog.buffer, "app");
 
@@ -496,7 +510,7 @@ mod tests {
                 None,
                 1,
             ),
-            &map,
+            &idx,
         );
         assert_eq!(cfnet_info.buffer, "system");
 
@@ -514,7 +528,7 @@ mod tests {
                 }),
                 1,
             ),
-            &map,
+            &idx,
         );
         assert_eq!(custom.buffer, "app");
 
@@ -529,7 +543,7 @@ mod tests {
                 None,
                 1,
             ),
-            &map,
+            &idx,
         );
         assert_eq!(sec_bare_info.buffer, "system");
 
@@ -543,7 +557,7 @@ mod tests {
                 None,
                 1,
             ),
-            &map,
+            &idx,
         );
         assert_eq!(cryptex_dbg.buffer, "system");
 
@@ -558,7 +572,7 @@ mod tests {
                 None,
                 1,
             ),
-            &map,
+            &idx,
         );
         assert_eq!(sec_err.buffer, "app");
     }
@@ -580,11 +594,44 @@ mod tests {
                 }),
                 1,
             ),
-            &map,
+            &idx_from_exec(map),
         );
         assert_eq!(entry.buffer, "app");
         assert_eq!(entry.package_name, "中文包名测试");
         assert_eq!(entry.tag, "中文日志系统/分类");
+    }
+
+    #[test]
+    fn test_same_executable_different_containers_resolve_by_path() {
+        let mut path_to_bundle = HashMap::new();
+        path_to_bundle.insert(
+            "/var/containers/bundle/application/uuid-dev/runner.app".to_string(),
+            "com.example.dev".to_string(),
+        );
+        path_to_bundle.insert(
+            "/var/containers/bundle/application/uuid-prod/runner.app".to_string(),
+            "com.example.prod".to_string(),
+        );
+        let mut exec_to_bundle = HashMap::new();
+        exec_to_bundle.insert("Runner".to_string(), "com.example.prod".to_string());
+        let idx = IosAppIndex {
+            path_to_bundle,
+            exec_to_bundle,
+            user_bundle_ids: vec!["com.example.dev".into(), "com.example.prod".into()],
+        };
+        let dev_entry = os_trace_to_log_entry(
+            make_trace(
+                OsLogLevel::Notice,
+                0,
+                "/private/var/containers/Bundle/Application/UUID-DEV/Runner.app/Runner",
+                "/private/var/containers/Bundle/Application/UUID-DEV/Runner.app/Runner",
+                "hello dev",
+                None,
+                1,
+            ),
+            &idx,
+        );
+        assert_eq!(dev_entry.package_name, "com.example.dev");
     }
 
     #[test]
@@ -604,6 +651,10 @@ mod tests {
             detect_ios_crash_and_stack("", LogLevel::Info, "Fatal error: user typed text");
         assert!(!crash3 && !stack3);
 
+        let (crash_stdio, stack_stdio) =
+            detect_ios_crash_and_stack("stdout", LogLevel::Info, "Fatal error: Unexpectedly nil");
+        assert!(crash_stdio && stack_stdio);
+
         let (crash4, stack4) = detect_ios_crash_and_stack(
             "",
             LogLevel::Info,
@@ -620,10 +671,11 @@ mod tests {
             "SpringBoard".to_string(),
             "com.apple.springboard".to_string(),
         );
+        let idx = idx_from_exec(map);
 
         let parsed = syslog_line_to_log_entry(
             "Dec 28 17:30:01 iPhone MyApp(Foundation)[512] <Error>: connection reset\n\0",
-            &map,
+            &idx,
         )
         .unwrap();
         assert_eq!(parsed.process_name, "MyApp");
@@ -634,9 +686,19 @@ mod tests {
         assert_eq!(parsed.message, "connection reset");
         assert_eq!(parsed.buffer, "app");
 
+        let spaced_host = syslog_line_to_log_entry(
+            "Dec 28 17:30:01 Jason's iPhone 15 Pro MyApp(Net)[777] <Notice>: ok\n\0",
+            &idx,
+        )
+        .unwrap();
+        assert_eq!(spaced_host.process_name, "MyApp");
+        assert_eq!(spaced_host.package_name, "com.example.myapp");
+        assert_eq!(spaced_host.pid, 777);
+        assert_eq!(spaced_host.message, "ok");
+
         let debug_entry = syslog_line_to_log_entry(
             "Dec 28 17:30:01 iPhone MyApp(Net)[512] <Debug>: verbose trace\n\0",
-            &map,
+            &idx,
         )
         .unwrap();
         assert_eq!(debug_entry.level, LogLevel::Verbose);
@@ -644,30 +706,30 @@ mod tests {
 
         let info_entry = syslog_line_to_log_entry(
             "Dec 28 17:30:01 iPhone MyApp(Net)[512] <Info>: debug detail\n\0",
-            &map,
+            &idx,
         )
         .unwrap();
         assert_eq!(info_entry.level, LogLevel::Debug);
 
         let notice_entry = syslog_line_to_log_entry(
             "Dec 28 17:30:01 iPhone MyApp(Net)[512] <Notice>: regular info\n\0",
-            &map,
+            &idx,
         )
         .unwrap();
         assert_eq!(notice_entry.level, LogLevel::Info);
 
         let sys_entry = syslog_line_to_log_entry(
             "Dec 28 17:30:01 iPhone SpringBoard(com.apple.FrontBoard)[100] <Notice>: tick\n\0",
-            &map,
+            &idx,
         )
         .unwrap();
         assert_eq!(sys_entry.buffer, "system");
 
-        let fallback = syslog_line_to_log_entry("unstructured line", &map).unwrap();
+        let fallback = syslog_line_to_log_entry("unstructured line", &idx).unwrap();
         assert_eq!(fallback.level, LogLevel::Info);
         assert_eq!(fallback.tag, "syslog");
         assert_eq!(fallback.message, "unstructured line");
         assert_eq!(fallback.buffer, "syslog");
-        assert!(syslog_line_to_log_entry("\r\n\0", &map).is_none());
+        assert!(syslog_line_to_log_entry("\r\n\0", &idx).is_none());
     }
 }

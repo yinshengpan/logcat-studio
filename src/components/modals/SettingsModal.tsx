@@ -55,6 +55,8 @@ interface SettingsModalProps {
   adbSourceResolved?: AdbSource | null;
   /** 宿主机 iOS usbmuxd / AMDS 服务探测状态。 */
   iosBackendStatus?: IosBackendStatus | null;
+  /** 当前宿主机是否具备使用 iOS 功能的平台权限（非管理员 Windows 为 false）。 */
+  iosSupported?: boolean;
   /** 主窗口统一托管的本机 jadx 探测状态。 */
   jadxStatus?: JadxStatus | null;
   /** 配置 JSON 导入成功后的递增版本号，用于触发草稿同步刷新避免保存倒灌覆盖。 */
@@ -103,6 +105,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   adbPathResolved = null,
   adbSourceResolved = null,
   iosBackendStatus = null,
+  iosSupported = true,
   jadxStatus = null,
   importRevision = 0,
   initialSection = "appearance",
@@ -172,8 +175,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
           id: "tools" as const,
           label: t.settingsNavTools,
           icon: Terminal,
-          keywords:
-            "adb sdk path 路径 bundled system custom buffers main crash events radio clear device editor 编辑器 vscode cursor android studio mapping r8 proguard source 源码 root project jadx apk decompile 反编译 ios idevice usbmuxd apple amds iphone ipad 苹果",
+          keywords: iosSupported
+            ? "adb sdk path 路径 bundled system custom buffers main crash events radio clear device editor 编辑器 vscode cursor android studio mapping r8 proguard source 源码 root project jadx apk decompile 反编译 ios idevice usbmuxd apple amds iphone ipad 苹果 ddi disk image 镜像"
+            : "adb sdk path 路径 bundled system custom buffers main crash events radio clear device editor 编辑器 vscode cursor android studio mapping r8 proguard source 源码 root project jadx apk decompile 反编译",
         },
         {
           id: "colors" as const,
@@ -211,6 +215,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       t.settingsNavRules,
       t.settingsNavKeymap,
       t.settingsNavMedia,
+      iosSupported,
     ]
   );
 
@@ -415,6 +420,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 adbSourceResolved={adbSourceResolved}
                 savedIosEnabled={settings.iosEnabled}
                 iosBackendStatus={iosBackendStatus}
+                iosSupported={iosSupported}
               />
             )}
 

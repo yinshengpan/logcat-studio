@@ -154,30 +154,24 @@ pub(super) async fn prune_disconnected_device_caches(state: &AppState, live: &[D
         .retain(|(s, _, _), _| active_serials.contains(s));
 }
 
-/// 获取当前全部可用设备列表（合并在线 ADB 设备与已导入的离线日志会话设备）。
+/// 获取当前全部可用设备列表（合并在线 Android / iOS 设备与已导入的离线日志会话设备）。
 #[tauri::command]
 pub async fn list_connected_devices(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<DeviceInfo>, String> {
-    // 主动枚举（冷启动或用户点击重试）时清除 iOS 退避窗口，确保刚就绪的 usbmuxd/AMDS 立即可被发现
-    state.ios.clear_unavailable_backoff();
-    let adb_opt = state.get_adb_path().await;
-    let android_fut = async {
-        if let Some(adb) = adb_opt.as_ref() {
-            match list_devices_cached(adb, &state.adb.prop_cache).await {
-                Ok(live) => {
-                    prune_disconnected_device_caches(&state, &live).await;
-                    live
-                }
-                // 瞬态超时/失败时保留现有设备能力缓存，避免误清空全部在线设备的探测结果
-                Err(_) => Vec::new(),
-            }
-        } else {
-            Vec::new()
+    // 主动枚举（冷启动或用户点击重试）时仅在允许启用 iOS 的环境下清除退避窗口
+    if state.ios.is_effective_enabled() {
+        state.ios.clear_unavailable_backoff();
+    }
+    let (android_res, ios_res) = driver::discover_live_devices(&state).await;
+    let mut devs = match android_res {
+        Some(Ok(live)) => {
+            prune_disconnected_device_caches(&state, &live).await;
+            live
         }
+        // 瞬态超时/失败或无 ADB 时保留既有能力缓存，避免误清空
+        Some(Err(_)) | None => Vec::new(),
     };
-    let ios_fut = crate::ios::list_ios_devices_cached(&state.ios);
-    let (mut devs, ios_res) = tokio::join!(android_fut, ios_fut);
     if let crate::ios::IosListResult::Ok(ios_devs) = ios_res {
         devs.extend(ios_devs);
     }
@@ -193,15 +187,25 @@ pub async fn list_connected_devices(
     Ok(devs)
 }
 
-/// 探测本机 iOS 连接服务（`usbmuxd` / AMDS）可用性（纯只读探测，免管理员权限）；服务恢复时立即解除退避。
+/// 探测本机 iOS 连接服务（`usbmuxd` / AMDS）可用性（受平台管理员权限门控约束；服务恢复时立即解除退避）。
 #[tauri::command]
 pub async fn get_ios_backend_status(
     state: tauri::State<'_, AppState>,
 ) -> Result<crate::models::IosBackendStatus, String> {
+    if !crate::ios::is_ios_platform_allowed() {
+        return Ok(crate::models::IosBackendStatus {
+            available: false,
+            detail: None,
+            supported: false,
+            restricted_reason: Some("windows_admin_required".to_string()),
+        });
+    }
     if !state.ios.is_enabled() {
         return Ok(crate::models::IosBackendStatus {
             available: false,
             detail: Some("iOS device support is disabled in Settings".to_string()),
+            supported: true,
+            restricted_reason: None,
         });
     }
     let status = crate::ios::check_ios_backend_status().await;
@@ -211,12 +215,13 @@ pub async fn get_ios_backend_status(
     Ok(status)
 }
 
-/// 主动向未信任的 iOS 设备发起「信任此电脑」配对请求（免管理员权限）。
+/// 主动向未信任的 iOS 设备发起「信任此电脑」配对请求（受平台权限与启用开关门控约束）。
 #[tauri::command]
 pub async fn pair_ios_device(
     state: tauri::State<'_, AppState>,
     serial: String,
 ) -> Result<(), String> {
+    state.ios.ensure_allowed()?;
     let udid = crate::ios::strip_ios_udid(&serial)
         .ok_or_else(|| format!("Invalid iOS device serial: {serial}"))?;
     crate::ios::pair_ios_device(&state.ios, udid).await
@@ -228,24 +233,36 @@ pub fn set_ios_ddi_dir(
     state: tauri::State<'_, AppState>,
     path: Option<String>,
 ) -> Result<(), String> {
-    if let Some(p) = path.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && (p.starts_with('-') || std::path::Path::new(p).parent().is_none())
-    {
-        return Err("Invalid iOS DDI directory path".to_string());
+    if !crate::ios::is_ios_platform_allowed() {
+        return Err("ERR_CODE:IOS_WINDOWS_ADMIN_REQUIRED".to_string());
+    }
+    if let Some(p) = path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let path_obj = std::path::Path::new(p);
+        let has_parent_dir = path_obj
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir));
+        if p.starts_with('-')
+            || !path_obj.is_absolute()
+            || has_parent_dir
+            || path_obj.parent().is_none()
+        {
+            return Err("Invalid iOS DDI directory path".to_string());
+        }
     }
     state.ios.set_custom_ddi_dir(path);
     Ok(())
 }
 
-/// 启用或停用 iOS 设备支持（停用时立即停止活跃 iOS 日志流并跳过后台 `usbmuxd` 探测）。
+/// 启用或停用 iOS 设备支持（无平台权限时不可开启；停用时立即停止活跃 iOS 流、重置窗格缓存并跳过后台探测）。
 #[tauri::command]
 pub async fn set_ios_enabled(
     state: tauri::State<'_, AppState>,
     enabled: bool,
 ) -> Result<(), String> {
-    state.ios.set_enabled(enabled);
-    if !enabled {
-        let to_stop = {
+    let effective = crate::ios::is_ios_platform_allowed() && enabled;
+    state.ios.set_enabled(effective);
+    if !effective {
+        let (to_stop, affected_keys) = {
             let mut streams = state.log_streams.streams.lock().await;
             let ios_keys: Vec<String> = streams
                 .keys()
@@ -253,14 +270,33 @@ pub async fn set_ios_enabled(
                 .cloned()
                 .collect();
             let mut removed = Vec::with_capacity(ios_keys.len());
+            let mut keys = HashSet::with_capacity(ios_keys.len());
             for key in ios_keys {
                 if let Some(store) = streams.remove(&key) {
                     removed.push(store);
                 }
+                keys.insert(key);
             }
-            removed
+            (removed, keys)
         };
         stream::stop_stream_stores(to_stop).await;
+        if !affected_keys.is_empty() {
+            let pane_caches = state.snapshot_all_pane_caches().await;
+            for (_, cache_arc) in pane_caches {
+                let mut cache = cache_arc.lock().await;
+                if affected_keys.contains(&cache.stream_key) {
+                    cache.stream_key.clear();
+                    cache.min_entry_id = 0;
+                    cache.max_entry_id = None;
+                    cache.paused_snapshot = None;
+                    cache.matched_ids.clear();
+                    cache.display_slots.clear();
+                    cache.last_scanned_id = 0;
+                    cache.stats = None;
+                    cache.pending_full_invalidate = true;
+                }
+            }
+        }
     }
     state
         .log_streams
@@ -594,18 +630,12 @@ pub async fn get_installed_packages(
     if serial.starts_with("offline://") {
         return Ok(Vec::new());
     }
-    if let Some(udid) = crate::ios::strip_ios_udid(&serial) {
-        let index = crate::ios::fetch_ios_app_index(&state.ios, udid).await?;
-        return Ok(index.user_bundle_ids);
+    use driver::DevicePlatformDriver;
+    let (drv, id) = driver::PlatformDriver::resolve(&state, &serial)?;
+    match drv {
+        driver::PlatformDriver::Android(d) => d.get_installed_packages(&state, &id).await,
+        driver::PlatformDriver::Ios(d) => d.get_installed_packages(&state, &id).await,
     }
-    if !is_valid_serial(&serial) {
-        return Err(format!("Invalid device serial: {serial}"));
-    }
-    let adb = state
-        .get_adb_path()
-        .await
-        .ok_or_else(|| "ADB not found".to_string())?;
-    list_installed_packages(&adb, &serial).await
 }
 
 /// 查询指定在线设备当前处于前台焦点的应用包名。

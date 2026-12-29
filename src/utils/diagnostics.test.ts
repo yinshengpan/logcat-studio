@@ -133,6 +133,9 @@ describe("diagnostics redaction", () => {
     expect(bundle.devices[2].platform).toBe("ios");
     expect(bundle.devices[2].model).toBe("iPhone16,1");
     expect(bundle.ios).toEqual({
+      supported: true,
+      enabled: true,
+      restrictedReason: null,
       available: false,
       detail: "connect failed at /Users/<user>/usbmuxd",
     });

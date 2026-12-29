@@ -29,10 +29,14 @@ export interface ScrcpyErrorEvent {
   message: string;
 }
 
-/** 宿主机 iOS 连接服务（usbmuxd / AMDS）可用性状态 */
+/** 宿主机 iOS 连接服务（usbmuxd / AMDS）可用性与平台权限状态 */
 export interface IosBackendStatus {
   available: boolean;
   detail: string | null;
+  /** 当前宿主机是否具备使用 iOS 功能的平台权限（非管理员 Windows 为 false） */
+  supported?: boolean;
+  /** 平台级受限原因（如 "windows_admin_required"） */
+  restrictedReason?: string | null;
 }
 
 /** 局域网 mDNS 无线调试服务信息 */

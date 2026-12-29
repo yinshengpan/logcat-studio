@@ -76,6 +76,7 @@ import {
   saveRecentMappingPaths,
 } from "./utils/mappingHistory";
 import { formatShortcutForTooltip, resolveKeymap, withShortcutTooltip } from "./utils/keymap";
+import { isLiveIosSerial } from "./utils/devicePlatform";
 import { formatBackendError } from "./utils/errorMessages";
 import { extractSinglePackageFromQuery } from "./utils/querySyntax";
 import type { SettingsSectionId } from "./components/modals/SettingsModal";
@@ -285,6 +286,7 @@ export function App() {
     adbSourceResolved,
     scrcpyStatus,
     iosBackendStatus,
+    iosSupported,
     activeScrcpySerials,
     refreshScrcpy,
     registerOfflineDevice,
@@ -303,6 +305,7 @@ export function App() {
     showAppToast,
     tRef,
   });
+  const iosEffectiveEnabled = iosSupported && settings.iosEnabled;
 
   // 当配置了 R8/ProGuard mapping.txt 路径时通知后端加载映射表；清空时同步清除后端已加载映射
   useEffect(() => {
@@ -812,6 +815,7 @@ export function App() {
     activeTabId,
     activePane,
     devices,
+    iosEffectiveEnabled,
     defaultNewTabQuery: settings.defaultNewTabQuery,
     setTabs,
     setPanes,
@@ -957,6 +961,7 @@ export function App() {
     panes,
     scrcpyStatus,
     iosBackendStatus,
+    iosEnabled: settings.iosEnabled,
     buffers: settings.buffers,
     language: settings.language,
     themeMode: settings.themeMode,
@@ -970,6 +975,7 @@ export function App() {
     panes,
     scrcpyStatus,
     iosBackendStatus,
+    iosEnabled: settings.iosEnabled,
     buffers: settings.buffers,
     language: settings.language,
     themeMode: settings.themeMode,
@@ -997,6 +1003,7 @@ export function App() {
         backend,
         scrcpyStatus: ctx.scrcpyStatus,
         iosBackendStatus: ctx.iosBackendStatus,
+        iosEnabled: ctx.iosEnabled,
         devices: ctx.devices,
         tabCount: ctx.tabsLen,
         paneCount: Object.keys(ctx.panes).length,
@@ -1431,9 +1438,13 @@ export function App() {
     },
     [showAppToast]
   );
+  const openingIosStorageRef = useRef(false);
   const handleOpenDeviceStorageFile = useCallback(
     (serial: string, remotePath: string, kind: StorageKind) => {
-      if (serial.startsWith("ios://")) {
+      if (isLiveIosSerial(serial)) {
+        if (openingIosStorageRef.current) return;
+        openingIosStorageRef.current = true;
+        showAppToast(tRef.current.toastOpeningIosStorage, 2000);
         void (async () => {
           const localPath = await adbFsPull({ serial, remotePath, isDir: false });
           if (kind === "sqlite") {
@@ -1454,9 +1465,13 @@ export function App() {
             ]);
           }
           await openStorageWindow({ localPath, kind });
-        })().catch((e) => {
-          showAppToast(formatBackendError(e, tRef.current), 3500);
-        });
+        })()
+          .catch((e) => {
+            showAppToast(formatBackendError(e, tRef.current), 3500);
+          })
+          .finally(() => {
+            openingIosStorageRef.current = false;
+          });
         return;
       }
       openStorageWindow({ serial, remotePath, kind }).catch((e) => {
@@ -2019,7 +2034,10 @@ export function App() {
                     scrcpyStatus={scrcpyStatus}
                     activeScrcpySerials={activeScrcpySerials}
                     onRefreshScrcpy={refreshScrcpy}
-                    adbReady={Boolean(adbPathResolved)}
+                    adbReady={Boolean(
+                      adbPathResolved || (iosEffectiveEnabled && iosBackendStatus?.available)
+                    )}
+                    iosEffectiveEnabled={iosEffectiveEnabled}
                     onOpenSettings={handleOpenSettings}
                     onFocus={pcb.onFocus}
                     onUpdatePane={pcb.onUpdatePane}
@@ -2101,12 +2119,12 @@ export function App() {
             onClick={handleOpenSettings}
           >
             <span
-              className={`status-dot ${adbPathResolved || (settings.iosEnabled && iosBackendStatus?.available) ? "ok" : "err"}`}
+              className={`status-dot ${adbPathResolved || (iosEffectiveEnabled && iosBackendStatus?.available) ? "ok" : "err"}`}
               aria-hidden="true"
             />
             {adbPathResolved
               ? t.adbReady
-              : settings.iosEnabled && iosBackendStatus?.available
+              : iosEffectiveEnabled && iosBackendStatus?.available
                 ? t.iosOnlyStatusReady
                 : t.adbNotFound}
           </button>
@@ -2181,6 +2199,7 @@ export function App() {
         adbPathResolved={adbPathResolved}
         adbSourceResolved={adbSourceResolved}
         iosBackendStatus={iosBackendStatus}
+        iosSupported={iosSupported}
         jadxStatus={jadxStatus}
         configImportRevision={configImportRevision}
         settingsInitialSection={settingsInitialSection}

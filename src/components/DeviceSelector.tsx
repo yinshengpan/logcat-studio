@@ -7,6 +7,7 @@ import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "reac
 import { createPortal } from "react-dom";
 import { ChevronDown, FileText, Monitor, Smartphone, Wifi, X } from "lucide-react";
 import { DeviceInfo } from "../types";
+import { getDevicePlatformAdapter, isIosLikeDevice } from "../utils/devicePlatform";
 import { getModalStackSize } from "../hooks/useFocusTrap";
 import { I18nMessages } from "../i18n";
 
@@ -188,9 +189,7 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
       : selected.model
     : t.noDevices;
   const triggerTitle = selected
-    ? selected.platform === "ios" || selected.serial.startsWith("ios://")
-      ? `${selected.model} (iOS · ${selected.serial.replace(/^ios:\/\//, "")})`
-      : `${selected.model} (${selected.serial})`
+    ? getDevicePlatformAdapter(selected).formatTriggerTitle(selected, t)
     : t.noDevices;
 
   return (
@@ -250,7 +249,7 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
             devices.map((d, idx) => {
               const isSelected = d.serial === value;
               const isHighlighted = idx === activeIdx;
-              const isIos = d.platform === "ios" || d.serial.startsWith("ios://");
+              const isIos = isIosLikeDevice(d);
               const subtitle = d.isOfflineFile
                 ? d.product
                 : isIos

@@ -244,12 +244,22 @@ impl Default for DeviceCapabilities {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// 宿主机 iOS 设备连接服务（`usbmuxd` / AMDS）可用性探测结果。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IosBackendStatus {
     pub available: bool,
     pub detail: Option<String>,
+    /// 当前宿主机是否具备使用 iOS 功能的平台权限（非管理员 Windows 为 `false`）。
+    #[serde(default = "default_true")]
+    pub supported: bool,
+    /// 平台级受限原因标识（如 `"windows_admin_required"`），不受限时为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restricted_reason: Option<String>,
 }
 
 /// 已连接设备或离线日志会话的描述信息。
@@ -1830,10 +1840,6 @@ impl Default for ProxyThrottleConfig {
             packet_loss_pct: 0,
         }
     }
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_decrypt_preset() -> String {
