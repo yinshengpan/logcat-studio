@@ -4,6 +4,7 @@
  * 单片切换、美化 JSON / R8 还原多视图、大文本渲染保护与一键复制。
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { formatBackendError } from "../utils/errorMessages";
 import {
   isChunkedEntryEvictedError,
   isNoMappingError,
@@ -409,7 +410,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
       onShowToast(
         isNoMappingError(err)
           ? t.retraceNoMapping
-          : t.toastActionFailed(String(err))
+          : t.toastActionFailed(formatBackendError(err, t))
       );
     } finally {
       if (mountedRef.current && retraceSeqRef.current === seq) {
@@ -634,7 +635,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
                       await copyText(minified);
                       onShowToast(t.toastCopiedMsg);
                     } catch (e) {
-                      onShowToast(t.toastActionFailed(String(e)));
+                      onShowToast(t.toastActionFailed(formatBackendError(e, t)));
                     }
                   }}
                 >
@@ -651,7 +652,7 @@ export const LogDetailDrawer: React.FC<LogDetailDrawerProps> = ({
                     await copyText(displayContent);
                     onShowToast(t.toastCopiedMsg);
                   } catch (e) {
-                    onShowToast(t.toastActionFailed(String(e)));
+                    onShowToast(t.toastActionFailed(formatBackendError(e, t)));
                   }
                 }}
               >

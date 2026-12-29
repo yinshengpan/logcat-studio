@@ -4,6 +4,7 @@
  * 宿主机系统代理探测与一键同步、局域网快捷端口、设备网络上下文及网络抓包窗口直达入口。
  */
 import React, { useEffect, useRef, useState } from "react";
+import { formatBackendError } from "../../../utils/errorMessages";
 import { Globe, Radio, RefreshCw, X } from "lucide-react";
 import {
   adbDetectHostProxy,
@@ -205,7 +206,7 @@ export const AdbProxySection: React.FC<AdbProxySectionProps> = ({
             style={{ height: 24, fontSize: 11, padding: "0 9px" }}
             onClick={() => {
               void openNetworkProxyWindow(serial ? { serial } : undefined).catch((e) => {
-                onFeedback(t.toastActionFailed(String(e)), true);
+                onFeedback(t.toastActionFailed(formatBackendError(e, t)), true);
               });
             }}
           >

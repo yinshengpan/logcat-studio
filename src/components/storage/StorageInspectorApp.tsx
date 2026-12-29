@@ -173,7 +173,6 @@ export const StorageInspectorApp: React.FC = () => {
     kvContent,
     kvFilter,
     setKvFilter,
-    kvDraftEntries,
     setKvDraftEntries,
     editingKvKey,
     setEditingKvKey,
@@ -190,12 +189,14 @@ export const StorageInspectorApp: React.FC = () => {
     kvRestartAfterSave,
     setKvRestartAfterSave,
     isSavingKv,
-    kvPendingChangeCount,
+    kvEffectivePendingCount,
+    hasDirtyKv,
     kvAvailableTypes,
     filteredKvEntries,
     openKvSource,
     resetKvAddForm,
     clearKvState,
+    handleDiscardKvDraft,
     handleCommitKvEdit,
     handleDeleteKvKey,
     handleAddKvEntry,
@@ -1121,17 +1122,12 @@ export const StorageInspectorApp: React.FC = () => {
                   });
                 }
               }}
-              hasDraft={kvDraftEntries !== null}
-              pendingChangeCount={kvPendingChangeCount}
+              hasDraft={hasDirtyKv}
+              pendingChangeCount={kvEffectivePendingCount}
               isSavingKv={isSavingKv}
               kvRestartAfterSave={kvRestartAfterSave}
               onChangeRestartAfterSave={setKvRestartAfterSave}
-              onDiscardDraft={() => {
-                setKvDraftEntries(null);
-                setEditingKvKey(null);
-                resetKvAddForm();
-                setErrorMsg(null);
-              }}
+              onDiscardDraft={handleDiscardKvDraft}
               onSaveDraft={() => void handleSaveKvDraft()}
               addingKv={addingKv}
               onToggleAdd={() => {
@@ -1240,7 +1236,7 @@ export const StorageInspectorApp: React.FC = () => {
       {pendingDiscardAction !== null && (
         <ConfirmModal
           title={t.storageKvDiscardTitle}
-          message={t.storageKvDiscardMessage(Math.max(1, kvPendingChangeCount))}
+          message={t.storageKvDiscardMessage(Math.max(1, kvEffectivePendingCount))}
           confirmLabel={t.storageKvDiscardConfirm}
           cancelLabel={t.cancel}
           danger

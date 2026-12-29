@@ -16,7 +16,7 @@ import {
 import type { I18nMessages } from "../../i18n";
 import type { KvEntry, KvFileContent, StorageKind, StorageOpenSource } from "../../types";
 import { findFirstJsonSlice, sanitizeDownloadFilename } from "../../utils/formatters";
-import { validateKvValue } from "../../utils/storageHelpers";
+import { prepareKvEntriesForSave, validateKvValue } from "../../utils/storageHelpers";
 
 /** useStorageKvEditor 输入参数 */
 export interface UseStorageKvEditorParams {
@@ -164,6 +164,8 @@ export function useStorageKvEditor({
   }, [editingKvKey, editKvValue, addingKv, newKvKey, newKvValue, kvDraftEntries, kvContent]);
 
   const hasDirtyKv = kvPendingChangeCount > 0 || hasUncommittedInlineEdit;
+  const kvEffectivePendingCount =
+    kvPendingChangeCount > 0 ? kvPendingChangeCount : hasUncommittedInlineEdit ? 1 : 0;
   hasDirtyKvRef.current = hasDirtyKv;
 
   useEffect(() => {
@@ -263,67 +265,46 @@ export function useStorageKvEditor({
     setAddingKv(false);
   };
 
+  const handleDiscardKvDraft = useCallback(() => {
+    setKvDraftEntries(null);
+    setEditingKvKey(null);
+    resetKvAddForm();
+    setErrorMsg(null);
+  }, [resetKvAddForm, setErrorMsg]);
+
   const handleSaveKvDraft = async () => {
-    if (!activeKvSource || !kvDraftEntries || isSavingKv) return;
-    let entriesToSave = kvDraftEntries;
-    if (editingKvKey !== null) {
-      const target = kvDraftEntries.find((e) => e.key === editingKvKey);
-      if (target) {
-        if (!validateKvValue(target.valueType, editKvValue)) {
-          setErrorMsg(t.storageKvInvalidValue);
-          return;
-        }
-        const normalized =
-          target.valueType === "string" || target.valueType === "string_set"
-            ? editKvValue
-            : editKvValue.trim();
-        entriesToSave = kvDraftEntries.map((e) =>
-          e.key === editingKvKey ? { ...e, value: normalized } : e
-        );
-        setKvDraftEntries(entriesToSave);
-        setEditingKvKey(null);
-      }
+    if (!activeKvSource || !kvContent || !hasDirtyKv || isSavingKv) return;
+    const prepared = prepareKvEntriesForSave({
+      origEntries: kvContent.entries,
+      draftEntries: kvDraftEntries,
+      editingKvKey,
+      editKvValue,
+      addingKv,
+      newKvKey,
+      newKvType,
+      newKvValue,
+    });
+    if (!prepared.ok) {
+      setErrorMsg(
+        prepared.reason === "invalid_key"
+          ? t.storageKvInvalidKey
+          : prepared.reason === "duplicate_key"
+            ? t.storageKvDuplicateKey
+            : t.storageKvInvalidValue
+      );
+      return;
     }
-    // 若存在未点“新增”的待提交新增表单，保存前同样校验并合入，防止静默丢弃用户输入
-    if (addingKv && (newKvKey.trim().length > 0 || newKvValue.length > 0)) {
-      const key = newKvKey.trim();
-      if (!key) {
-        setErrorMsg(t.storageKvInvalidKey);
-        return;
-      }
-      if (entriesToSave.some((e) => e.key === key)) {
-        setErrorMsg(t.storageKvDuplicateKey);
-        return;
-      }
-      if (!validateKvValue(newKvType, newKvValue)) {
-        setErrorMsg(t.storageKvInvalidValue);
-        return;
-      }
-      const normalized =
-        newKvType === "string" || newKvType === "string_set" ? newKvValue : newKvValue.trim();
-      entriesToSave = [...entriesToSave, { key, valueType: newKvType, value: normalized }];
-      setKvDraftEntries(entriesToSave);
+    const entriesToSave = prepared.entries;
+    if (!prepared.changed) {
+      setKvDraftEntries(null);
+      setEditingKvKey(null);
       resetKvAddForm();
+      setErrorMsg(null);
+      return;
     }
-    // 合并行内编辑/新增后若与原始内容无净差异，直接清空草稿并返回，避免无改动写盘与强停应用
-    if (kvContent) {
-      const orig = new Map(kvContent.entries.map((e) => [e.key, `${e.valueType}:${e.value}`]));
-      const draft = new Map(entriesToSave.map((e) => [e.key, `${e.valueType}:${e.value}`]));
-      let same = orig.size === draft.size;
-      if (same) {
-        for (const [k, v] of draft) {
-          if (orig.get(k) !== v) {
-            same = false;
-            break;
-          }
-        }
-      }
-      if (same) {
-        applyKvDraft(entriesToSave);
-        setErrorMsg(null);
-        return;
-      }
-    }
+    setKvDraftEntries(entriesToSave);
+    setEditingKvKey(null);
+    resetKvAddForm();
     const seq = openSeqRef.current;
     setIsSavingKv(true);
     isSavingKvRef.current = true;
@@ -415,6 +396,7 @@ export function useStorageKvEditor({
     setKvRestartAfterSave,
     isSavingKv,
     kvPendingChangeCount,
+    kvEffectivePendingCount,
     hasUncommittedInlineEdit,
     hasDirtyKv,
     kvAvailableTypes,
@@ -422,6 +404,7 @@ export function useStorageKvEditor({
     openKvSource,
     resetKvAddForm,
     clearKvState,
+    handleDiscardKvDraft,
     handleCommitKvEdit,
     handleDeleteKvKey,
     handleAddKvEntry,

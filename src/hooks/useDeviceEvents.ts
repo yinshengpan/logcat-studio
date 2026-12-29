@@ -6,7 +6,6 @@ import {
   detectScrcpy,
   getHostCapabilities,
   getIosBackendStatus,
-  type HostCapabilities,
   type IosBackendStatus,
   listConnectedDevices,
   onDevicesChanged,
@@ -58,7 +57,6 @@ export function useDeviceEvents({
   const [adbSourceResolved, setAdbSourceResolved] = useState<AdbSource | null>(null);
   const [scrcpyStatus, setScrcpyStatus] = useState<ScrcpyStatus | null>(null);
   const [iosBackendStatus, setIosBackendStatus] = useState<IosBackendStatus | null>(null);
-  const [hostCapabilities, setHostCapabilities] = useState<HostCapabilities | null>(null);
   // 三态设计：null 表示冷启动尚未完成平台权限探测，避免无管理员权限 Windows 首帧误发 setIosDdiDir 或闪现 iOS UI
   const [iosSupported, setIosSupported] = useState<boolean | null>(null);
   const [activeScrcpySerials, setActiveScrcpySerials] = useState<string[]>([]);
@@ -96,7 +94,6 @@ export function useDeviceEvents({
     void getHostCapabilities()
       .then((caps) => {
         if (cancelled || !mountedRef.current) return;
-        setHostCapabilities(caps);
         if (iosSupportedRef.current === null) {
           iosSupportedRef.current = caps.iosPlatformAllowed;
           setIosSupported(caps.iosPlatformAllowed);
@@ -110,15 +107,15 @@ export function useDeviceEvents({
     };
   }, []);
 
-  // 同步用户手动配置的本地 iOS DDI 搜索目录（仅在确认宿主机支持 iOS 后执行，避免受限 Windows 冷启动弹错）
+  // 同步用户手动配置的本地 iOS DDI 搜索目录（仅在 iOS 已启用且确认宿主机支持后执行）
   useEffect(() => {
-    if (iosSupported !== true) return;
+    if (!iosEnabled || iosSupported !== true) return;
     void setIosDdiDir(iosDdiDir || null).catch((e) => {
       if (mountedRef.current) {
         showAppToast(formatBackendError(e, tRef.current), 4000);
       }
     });
-  }, [iosDdiDir, iosSupported, showAppToast, tRef]);
+  }, [iosDdiDir, iosEnabled, iosSupported, showAppToast, tRef]);
 
   // 同步自定义 ADB 路径并获取实际生效路径与来源；若后端因路径变更重启了实时流或冷启动晚于初始设备拉取，同步通知窗格复位并重拉设备列表
   useEffect(() => {
@@ -578,7 +575,6 @@ export function useDeviceEvents({
     adbPathResolved,
     adbSourceResolved,
     scrcpyStatus,
-    hostCapabilities,
     iosBackendStatus,
     iosSupported,
     activeScrcpySerials,

@@ -4,6 +4,7 @@
  * 截屏、录屏、scrcpy、剪贴板同步与导入/导出全部图标按钮及三套锚点菜单（`fmt`/`io`/`mapping`）。
  */
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { formatBackendError } from "../utils/errorMessages";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   Bookmark,
@@ -591,7 +592,7 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
                       }
                     } catch (e) {
                       if (paneMountedRef.current) {
-                        onShowToast(t.toastActionFailed(String(e)));
+                        onShowToast(t.toastActionFailed(formatBackendError(e, t)));
                       }
                     } finally {
                       pickingDialogRef.current = false;

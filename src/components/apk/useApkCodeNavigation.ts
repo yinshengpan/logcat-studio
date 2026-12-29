@@ -231,17 +231,20 @@ export function useApkCodeNavigation({
     return curHist[nextIdx];
   }, []);
 
-  /** 从 Tab 栏关闭目标类并清理其快照，返回若当前类被关闭时应回退的类名。 */
-  const removeClassTab = useCallback((targetClass: string): string | null => {
-    const prevTabs = openTabsRef.current;
-    const idx = prevTabs.indexOf(targetClass);
-    if (idx < 0) return null;
-    const nextTabs = prevTabs.filter((item) => item !== targetClass);
-    openTabsRef.current = nextTabs;
-    setOpenTabs(nextTabs);
-    tabViewStateRef.current.delete(targetClass);
-    return nextTabs[Math.min(idx, nextTabs.length - 1)] ?? null;
-  }, []);
+  /** 从 Tab 栏关闭目标类并清理其快照，显式返回是否实际移除以及回退目标类名。 */
+  const removeClassTab = useCallback(
+    (targetClass: string): { removed: boolean; fallback: string | null } => {
+      const prevTabs = openTabsRef.current;
+      const idx = prevTabs.indexOf(targetClass);
+      if (idx < 0) return { removed: false, fallback: null };
+      const nextTabs = prevTabs.filter((item) => item !== targetClass);
+      openTabsRef.current = nextTabs;
+      setOpenTabs(nextTabs);
+      tabViewStateRef.current.delete(targetClass);
+      return { removed: true, fallback: nextTabs[Math.min(idx, nextTabs.length - 1)] ?? null };
+    },
+    []
+  );
 
   /** 切换或关闭 APK 会话时清空 Tab、历史栈、滚动快照与页内查找状态。 */
   const resetNavigationForSession = useCallback(() => {
@@ -266,7 +269,7 @@ export function useApkCodeNavigation({
         await copyText(text);
         if (mountedRef.current) showToast(t.toastCopiedMsg);
       } catch (e) {
-        if (mountedRef.current) showToast(t.toastActionFailed(String(e)));
+        if (mountedRef.current) showToast(t.toastActionFailed(formatBackendError(e, t)));
       }
     },
     [mountedRef, showToast, t]

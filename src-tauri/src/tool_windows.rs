@@ -3,6 +3,7 @@
 use crate::models::{
     AdbToolsWindowLaunch, ApkInspectorWindowLaunch, ProxyWindowLaunch, XlogWindowLaunch,
 };
+#[cfg(not(target_os = "linux"))]
 use crate::portable::cached_portable_data_dir;
 use crate::session::{
     self, AdbService, ApkInspectorState, AppState, DeviceToolsState, ProxyInspectorState,

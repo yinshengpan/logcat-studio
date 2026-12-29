@@ -781,7 +781,8 @@ export const ApkInspectorApp: React.FC = () => {
 
   const handleCloseClassTab = useCallback(
     (targetClass: string) => {
-      const fallback = removeClassTab(targetClass);
+      const { removed, fallback } = removeClassTab(targetClass);
+      if (!removed) return;
       if (selectedClassRef.current === targetClass) {
         if (fallback && session) {
           void openClass(session.sessionId, fallback, undefined, { skipHistory: true });

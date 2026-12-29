@@ -680,7 +680,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         rows.push(...fetched.filter((r): r is DisplayRow => r !== null));
       } catch (e) {
         if (mountedRef.current && latestResetKeyRef.current === startResetKey) {
-          showToast(t.toastActionFailed(String(e)));
+          showToast(t.toastActionFailed(formatBackendError(e, t)));
         }
         return;
       }
@@ -703,7 +703,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
       }
     } catch (e) {
       if (mountedRef.current) {
-        showToast(t.toastActionFailed(String(e)));
+        showToast(t.toastActionFailed(formatBackendError(e, t)));
       }
     }
   }, [selectedRange, streamKey, cacheResetKey, paneId, formatting, t, cacheRef, showToast]);
@@ -991,7 +991,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   /** 点击日志正文中的 `http` / `https` 链接：交由后端专用通道用系统默认浏览器打开 */
   const handleUrlLinkClick = (url: string) => {
     void openLogUrl(url).catch((err) => {
-      showToast(t.toastActionFailed(String(err)));
+      showToast(t.toastActionFailed(formatBackendError(err, t)));
     });
   };
 
@@ -1277,7 +1277,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
         onOpenRetraceModal(res);
       } catch (e) {
         showToast(
-          isNoMappingError(e) ? t.retraceNoMapping : t.toastActionFailed(String(e))
+          isNoMappingError(e) ? t.retraceNoMapping : t.toastActionFailed(formatBackendError(e, t))
         );
       }
     },

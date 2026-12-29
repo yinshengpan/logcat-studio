@@ -3,6 +3,7 @@
  * 支持展示去重聚合后的崩溃堆栈、一键 R8 Retrace 还原、堆栈源码跳转与定位至日志视口原行。
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { formatBackendError } from "../utils/errorMessages";
 import { isNoMappingError, retraceText } from "../api/tauri";
 import { ChevronDown, ChevronRight, Copy, LocateFixed, PackageSearch, Sparkles, X } from "lucide-react";
 import { CrashKind, CrashSummaryItem } from "../types";
@@ -120,7 +121,7 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
       await copyText(msg);
       onShowToast(t.toastCopiedMsg);
     } catch (err) {
-      onShowToast(t.toastActionFailed(String(err)));
+      onShowToast(t.toastActionFailed(formatBackendError(err, t)));
     }
   };
 
@@ -138,7 +139,7 @@ export const CrashSummaryDrawer: React.FC<CrashSummaryDrawerProps> = ({
       onShowToast(
         isNoMappingError(err)
           ? t.retraceNoMapping
-          : t.toastActionFailed(String(err))
+          : t.toastActionFailed(formatBackendError(err, t))
       );
     } finally {
       if (mountedRef.current) setRetracingId(null);

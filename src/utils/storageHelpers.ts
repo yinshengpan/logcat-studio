@@ -4,6 +4,7 @@
  * JSON 单元格预扫描、KV 类型合法性校验与本地 SQL 历史读写，便于独立单测与复用。
  */
 import type {
+  KvEntry,
   SqliteCellValue,
   SqliteQueryResult,
   StorageKind,
@@ -243,4 +244,77 @@ export function validateKvValue(valueType: string, raw: string): boolean {
     default:
       return false;
   }
+}
+
+/** KV 保存前合并草稿与未提交表单的输入参数 */
+export interface PrepareKvSaveParams {
+  origEntries: KvEntry[];
+  draftEntries: KvEntry[] | null;
+  editingKvKey: string | null;
+  editKvValue: string;
+  addingKv: boolean;
+  newKvKey: string;
+  newKvType: string;
+  newKvValue: string;
+}
+
+/** KV 保存前合并校验结果 */
+export type PrepareKvSaveResult =
+  | { ok: true; entries: KvEntry[]; changed: boolean }
+  | { ok: false; reason: "invalid_key" | "duplicate_key" | "invalid_value" };
+
+/**
+ * 合并已暂存草稿、当前尚未点勾的行内编辑与未点新增的新增表单，并判定是否与原始内容存在净差异。
+ * 保证首次直接编辑后点击「保存」即可一次校验并合入，避免因 `draftEntries === null` 静默早退。
+ */
+export function prepareKvEntriesForSave({
+  origEntries,
+  draftEntries,
+  editingKvKey,
+  editKvValue,
+  addingKv,
+  newKvKey,
+  newKvType,
+  newKvValue,
+}: PrepareKvSaveParams): PrepareKvSaveResult {
+  let entries: KvEntry[] = draftEntries ? [...draftEntries] : [...origEntries];
+
+  if (editingKvKey !== null) {
+    const target = entries.find((e) => e.key === editingKvKey);
+    if (target) {
+      if (!validateKvValue(target.valueType, editKvValue)) {
+        return { ok: false, reason: "invalid_value" };
+      }
+      const normalized =
+        target.valueType === "string" || target.valueType === "string_set"
+          ? editKvValue
+          : editKvValue.trim();
+      entries = entries.map((e) =>
+        e.key === editingKvKey ? { ...e, value: normalized } : e
+      );
+    }
+  }
+
+  if (addingKv && (newKvKey.trim().length > 0 || newKvValue.length > 0)) {
+    const key = newKvKey.trim();
+    if (!key) return { ok: false, reason: "invalid_key" };
+    if (entries.some((e) => e.key === key)) return { ok: false, reason: "duplicate_key" };
+    if (!validateKvValue(newKvType, newKvValue)) return { ok: false, reason: "invalid_value" };
+    const normalized =
+      newKvType === "string" || newKvType === "string_set" ? newKvValue : newKvValue.trim();
+    entries = [...entries, { key, valueType: newKvType, value: normalized }];
+  }
+
+  const origMap = new Map(origEntries.map((e) => [e.key, `${e.valueType}:${e.value}`]));
+  const nextMap = new Map(entries.map((e) => [e.key, `${e.valueType}:${e.value}`]));
+  let changed = origMap.size !== nextMap.size;
+  if (!changed) {
+    for (const [k, v] of nextMap) {
+      if (origMap.get(k) !== v) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  return { ok: true, entries, changed };
 }

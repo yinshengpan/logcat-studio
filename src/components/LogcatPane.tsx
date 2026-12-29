@@ -573,7 +573,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
         return;
       }
       openStorageWindow({ serial: pane.deviceSerial, packageName: pkg }).catch((e) => {
-        showPaneToast(t.toastActionFailed(String(e)));
+        showPaneToast(t.toastActionFailed(formatBackendError(e, t)));
       });
     },
     [deviceCaps.storageInspector, isLiveDeviceOnline, pane.deviceSerial, showPaneToast, t]
@@ -595,7 +595,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
         ...(opts.targetMember ? { targetMember: opts.targetMember } : {}),
         ...(opts.exceptionSummary ? { exceptionSummary: opts.exceptionSummary } : {}),
       }).catch((e) => {
-        showPaneToast(t.toastActionFailed(String(e)));
+        showPaneToast(t.toastActionFailed(formatBackendError(e, t)));
       });
     },
     [deviceCaps.apkInspector, isLiveDeviceOnline, pane.deviceSerial, showPaneToast, t]
@@ -895,7 +895,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       ) {
         return;
       }
-      showPaneToast(t.toastActionFailed(String(e)));
+      showPaneToast(t.toastActionFailed(formatBackendError(e, t)));
     }
   };
 
@@ -1130,7 +1130,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
               try {
                 await removeOfflineDevice(serialToRemove);
               } catch (e) {
-                showPaneToast(t.toastActionFailed(String(e)));
+                showPaneToast(t.toastActionFailed(formatBackendError(e, t)));
               }
             }}
           />

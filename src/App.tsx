@@ -5,6 +5,7 @@
  */
 
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { formatBackendError } from "./utils/errorMessages";
 import { getModalStackSize } from "./hooks/useFocusTrap";
 import { getPaneQueryName } from "./stores/paneRuntimeStore";
 import { STORAGE_KEYS } from "./utils/storageKeys";
@@ -348,7 +349,7 @@ export function App() {
                 setMappingAppliedTick((n) => n + 1);
               }
             });
-          showAppToast(tRef.current.toastActionFailed(`mapping.txt: ${String(e)}`), 4000);
+          showAppToast(tRef.current.toastActionFailed(`mapping.txt: ${formatBackendError(e, tRef.current)}`), 4000);
         }
       });
     return () => {
@@ -608,7 +609,7 @@ export function App() {
         })
         .catch((e) => {
           if (!disposed) {
-            showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+            showAppToastRef.current(tRef.current.toastActionFailed(formatBackendError(e, tRef.current)), 3500);
           }
         });
     })
@@ -761,7 +762,7 @@ export function App() {
         if (!cancelled) setAliasesSyncedTick((v) => v + 1);
       })
       .catch((e) => {
-        if (!cancelled) showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+        if (!cancelled) showAppToastRef.current(tRef.current.toastActionFailed(formatBackendError(e, tRef.current)), 3500);
       });
     return () => {
       cancelled = true;
@@ -913,7 +914,7 @@ export function App() {
         handleChangeMappingPath(picked);
       }
     } catch (e) {
-      showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+      showAppToastRef.current(tRef.current.toastActionFailed(formatBackendError(e, tRef.current)), 3500);
     } finally {
       pickingMappingRef.current = false;
     }
@@ -1003,7 +1004,7 @@ export function App() {
       await writeTextFile(filePath, JSON.stringify(bundle, null, 2));
       showAppToastRef.current(tRef.current.diagnosticsExported, 3000);
     } catch (e) {
-      showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 4000);
+      showAppToastRef.current(tRef.current.toastActionFailed(formatBackendError(e, tRef.current)), 4000);
     } finally {
       exportingDiagnosticsRef.current = false;
     }
@@ -1279,7 +1280,7 @@ export function App() {
         registerOfflineDeviceRef.current(devInfo);
         createNewTab(serial, filterHint || "", undefined);
       } catch (e) {
-        showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+        showAppToast(tRef.current.toastActionFailed(formatBackendError(e, tRef.current)), 3500);
       }
     },
     [createNewTab, showAppToast]

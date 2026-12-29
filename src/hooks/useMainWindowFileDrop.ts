@@ -3,6 +3,7 @@
  * 按扩展名与内容探测将拖入主窗口的 `.xlog` / `.apk` / `.aab` / 存储文件 / 日志文件分发至对应工具窗口或离线标签页。
  */
 import { useCallback, type MutableRefObject } from "react";
+import { formatBackendError } from "../utils/errorMessages";
 import {
   importLogcatFile,
   openAdbToolsWindow,
@@ -62,7 +63,7 @@ export function useMainWindowFileDrop({
       }
       if (aabPaths.length > 0) {
         openApkInspectorWindow({ apkPath: aabPaths[0] }).catch((e) => {
-          showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+          showAppToastRef.current(tRef.current.toastActionFailed(formatBackendError(e, tRef.current)), 3500);
         });
       }
       if (storagePaths.length > 0) {
@@ -77,7 +78,7 @@ export function useMainWindowFileDrop({
           localPaths: storagePaths,
           kind,
         }).catch((e) => {
-          showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+          showAppToastRef.current(tRef.current.toastActionFailed(formatBackendError(e, tRef.current)), 3500);
         });
       }
       if (apkPaths.length > 0) {
@@ -87,7 +88,7 @@ export function useMainWindowFileDrop({
           apkPath: apkPaths[0],
           tab: "apps",
         }).catch((e) => {
-          showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+          showAppToastRef.current(tRef.current.toastActionFailed(formatBackendError(e, tRef.current)), 3500);
         });
         if (apkPaths.length > 1) {
           const firstName = apkPaths[0].split(/[\\/]/).pop() || apkPaths[0];
@@ -100,7 +101,7 @@ export function useMainWindowFileDrop({
       let openedXlog = false;
       if (xlogPaths.length > 0) {
         openXlogWindow({ path: xlogPaths[0] }).catch((e) => {
-          showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+          showAppToastRef.current(tRef.current.toastActionFailed(formatBackendError(e, tRef.current)), 3500);
         });
         if (xlogPaths.length > 1) {
           const firstName = xlogPaths[0].split(/[\\/]/).pop() || xlogPaths[0];
@@ -121,7 +122,7 @@ export function useMainWindowFileDrop({
           if ((probe.isDir && probe.fileCount > 0) || (!probe.isDir && probe.isLikelyXlog)) {
             if (!openedXlog) {
               openXlogWindow({ path: p }).catch((e) => {
-                showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+                showAppToastRef.current(tRef.current.toastActionFailed(formatBackendError(e, tRef.current)), 3500);
               });
               openedXlog = true;
             }
@@ -145,7 +146,7 @@ export function useMainWindowFileDrop({
           createNewTabRef.current(serial, filterHint || "", undefined);
         } catch (e) {
           if (mountedRef.current) {
-            showAppToastRef.current(tRef.current.toastActionFailed(String(e)), 3500);
+            showAppToastRef.current(tRef.current.toastActionFailed(formatBackendError(e, tRef.current)), 3500);
           }
         }
       }

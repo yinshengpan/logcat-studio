@@ -4,6 +4,7 @@
  * 被当前过滤条件隐藏的数量提示，并支持一键跳转、移除/清空以及导出 Markdown / 纯文本排障时间线。
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { formatBackendError } from "../utils/errorMessages";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   BookmarkX,
@@ -222,7 +223,7 @@ export const BookmarksDrawer: React.FC<BookmarksDrawerProps> = ({
       }
     } catch (e) {
       if (mountedRef.current) {
-        onShowToast?.(t.toastActionFailed(String(e)));
+        onShowToast?.(t.toastActionFailed(formatBackendError(e, t)));
       }
     } finally {
       pickingDialogRef.current = false;

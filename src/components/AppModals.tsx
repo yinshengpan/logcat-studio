@@ -4,6 +4,7 @@
  * 截图预览、JSON/R8 堆栈还原、使用指南与版本更新确认弹窗。
  */
 import React, { Component, lazy, Suspense, type ReactNode } from "react";
+import { formatBackendError } from "../utils/errorMessages";
 import { openExternalUrl, type AdbSource, type IosBackendStatus } from "../api/tauri";
 import type { I18nMessages } from "../i18n";
 import type {
@@ -293,7 +294,7 @@ export const AppModals: React.FC<AppModalsProps> = ({
         cancelLabel={t.updateLater}
         onConfirm={() => {
           void openExternalUrl(updateInfo.url).catch((e) =>
-            showAppToast(t.toastActionFailed(String(e)), 4000)
+            showAppToast(t.toastActionFailed(formatBackendError(e, t)), 4000)
           );
           onClearUpdateInfo();
         }}

@@ -3,6 +3,7 @@
  * 支持 ArrowUp/ArrowDown 循环聚焦、Home/End、Enter/Space 激活、Escape 关闭并按需归还焦点。
  */
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { formatBackendError } from "../utils/errorMessages";
 import { createPortal } from "react-dom";
 import type { ProcessDebugAction } from "../api/tauri";
 import type { FoldRule, FormattingOptions, LogEntry, PackageAliases, ShortcutActionId } from "../types";
@@ -672,7 +673,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
         onClick={() => {
           copyText(entry.message)
             .then(() => onShowToast(t.toastCopiedMsg))
-            .catch((e) => onShowToast(t.toastActionFailed(String(e))));
+            .catch((e) => onShowToast(t.toastActionFailed(formatBackendError(e, t))));
           closeAndRestoreFocus();
         }}
       >
@@ -685,7 +686,7 @@ export const LogContextMenu: React.FC<LogContextMenuProps> = ({
         onClick={() => {
           copyText(formatLogEntryAsText(entry, formatting))
             .then(() => onShowToast(t.toastCopiedLine))
-            .catch((e) => onShowToast(t.toastActionFailed(String(e))));
+            .catch((e) => onShowToast(t.toastActionFailed(formatBackendError(e, t))));
           closeAndRestoreFocus();
         }}
       >

@@ -129,4 +129,53 @@ describe("architecture invariants", () => {
       Array.from(new Set(block.match(/--[a-zA-Z0-9_-]+(?=\s*:)/g) ?? [])).sort();
     expect(extractVars(lightMatch![1])).toEqual(extractVars(darkMatch![1]));
   });
+
+  it("keeps Rust generate_handler! commands and src/api invoke wrappers in 1:1 parity", () => {
+    const libRs = fs.readFileSync(path.join(REPO_ROOT, "src-tauri/src/lib.rs"), "utf8");
+    const handlerMatch = libRs.match(/generate_handler!\[([\s\S]*?)\]/);
+    expect(handlerMatch, "missing generate_handler! in lib.rs").not.toBeNull();
+    const backendCmds = Array.from(
+      new Set(
+        handlerMatch![1]
+          .split(/\r?\n/)
+          .map((line) => line.trim().replace(/,$/, ""))
+          .filter((line) => line.length > 0 && !line.startsWith("//"))
+          .map((line) => line.split("::").pop()!)
+      )
+    ).sort();
+
+    const apiFiles = walkFiles(path.join(REPO_ROOT, "src/api"), [".ts"]);
+    const frontendCmdSet = new Set<string>();
+    const invokeRe = /\binvoke[\s\S]{0,180}?\(\s*["']([a-zA-Z0-9_]+)["']/g;
+    for (const file of apiFiles) {
+      const content = fs.readFileSync(file, "utf8");
+      for (const m of content.matchAll(invokeRe)) {
+        frontendCmdSet.add(m[1]);
+      }
+    }
+    const frontendCmds = Array.from(frontendCmdSet).sort();
+    expect(frontendCmds).toEqual(backendCmds);
+  });
+
+  it("covers every Rust ERR_CODE in src/utils/errorMessages.ts", () => {
+    const rustFiles = walkFiles(path.join(REPO_ROOT, "src-tauri/src"), [".rs"]).filter((f) => {
+      const rel = path.relative(REPO_ROOT, f).replace(/\\/g, "/");
+      return !rel.endsWith("/tests.rs") && !rel.endsWith("_tests.rs");
+    });
+    const emittedCodes = new Set<string>();
+    const codeRe = /ERR_CODE:([A-Z0-9_]+)/g;
+    for (const file of rustFiles) {
+      const prodPart = fs.readFileSync(file, "utf8").split("#[cfg(test)]")[0] ?? "";
+      for (const m of prodPart.matchAll(codeRe)) {
+        emittedCodes.add(m[1]);
+      }
+    }
+
+    const errTs = fs.readFileSync(path.join(REPO_ROOT, "src/utils/errorMessages.ts"), "utf8");
+    const handledCodes = new Set(Array.from(errTs.matchAll(/case\s+["']([A-Z0-9_]+)["']:/g), (m) => m[1]));
+    const missing = Array.from(emittedCodes)
+      .filter((code) => !handledCodes.has(code))
+      .sort();
+    expect(missing).toEqual([]);
+  });
 });
