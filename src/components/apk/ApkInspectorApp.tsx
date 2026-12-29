@@ -26,35 +26,25 @@ import {
 import {
   adbListPackages,
   apkAnalyzePackage,
-  apkCancelFullExport,
-  apkCancelWorkspaceDecompile,
   apkCloseSession,
   apkCompareWithFile,
   apkDecompileClass,
   apkDiagnoseSymbol,
   apkGetClassDetail,
-  apkGetFullExportStatus,
   apkGetMappingStatus,
-  apkGetWorkspaceDecompileStatus,
   apkOpenInJadxGui,
   apkOpenLocal,
   apkPullFromDevice,
   apkSaveApk,
   apkSearchClasses,
-  apkSearchWorkspace,
-  apkStartFullExport,
-  apkStartWorkspaceDecompile,
   closeApkInspectorWindow,
   detectJadx,
   getForegroundPackage,
   loadMappingFile,
-  onApkExportProgress,
   onApkInspectorOpenTarget,
-  onApkWorkspaceDecompileProgress,
   onMappingStatusChanged,
   revealInFileManager,
   takePendingApkInspectorLaunch,
-  writeExportTextFile,
 } from "../../api/tauri";
 import { useSingleFlightLaunch } from "../../hooks/useSingleFlightLaunch";
 import { useTauriFileDrop } from "../../hooks/useTauriFileDrop";
@@ -66,17 +56,12 @@ import type {
   ApkClassSummary,
   ApkCompareReport,
   ApkDecompileResult,
-  ApkExportProgressEvent,
-  ApkFullExportOptions,
   ApkInspectorWindowLaunch,
   ApkMappingStatus,
   ApkSessionSummary,
-  ApkWorkspaceDecompileStatus,
-  ApkWorkspaceSearchResult,
   JadxStatus,
   SymbolDiagnostic,
 } from "../../types";
-import { copyText } from "../../utils/clipboard";
 import { parseDiagnosticQuery } from "../../utils/crashSymbol";
 import { formatBackendError } from "../../utils/errorMessages";
 import { extractBaseName } from "../../utils/formatters";
@@ -90,31 +75,16 @@ import { ApkCodePanel } from "./ApkCodePanel";
 import { ApkDiagCard } from "./ApkDiagCard";
 import { ApkExportModal } from "./ApkExportModal";
 import { ApkStatusBanners } from "./ApkStatusBanners";
-import {
-  CODE_LINE_HEIGHT,
-  splitCodeLines,
-  VIRTUAL_CODE_THRESHOLD,
-  type CodeLineEntry,
-} from "./HighlightedJavaCode";
+import { useApkBackgroundJobs } from "./useApkBackgroundJobs";
+import { useApkCodeNavigation } from "./useApkCodeNavigation";
 
 type CodeTab = "decompiled" | "structure";
 type InspectorMode = "analyze" | "decompile";
 
 const SIDEBAR_WIDTH_KEY = STORAGE_KEYS.APK_SIDEBAR_WIDTH;
-const AUTO_DECOMPILE_KEY = STORAGE_KEYS.APK_AUTO_DECOMPILE;
 const DEFAULT_SIDEBAR_W = 310;
 const MIN_SIDEBAR_W = 220;
 const MAX_SIDEBAR_W = 560;
-
-/** 读取用户持久化的「自动整包反编译」偏好（默认关闭，仅用户显式勾选后才自动启动）。 */
-function readInitialAutoDecompile(): boolean {
-  try {
-    const raw = localStorage.getItem(AUTO_DECOMPILE_KEY);
-    return raw === "1" || raw === "true";
-  } catch {
-    return false;
-  }
-}
 
 /** 读取并钳制本地保存的左侧栏宽度。 */
 function readInitialSidebarWidth(): number {
@@ -179,25 +149,9 @@ export const ApkInspectorApp: React.FC = () => {
   const [loadingKind, setLoadingKind] = useState<"pull" | "index" | null>(null);
   const [savingApk, setSavingApk] = useState(false);
   const [savedApkPath, setSavedApkPath] = useState<string | null>(null);
-  const [exportModalOpen, setExportModalOpen] = useState(false);
-  const [exportJob, setExportJob] = useState<ApkExportProgressEvent | null>(null);
-  const [exportCancelling, setExportCancelling] = useState(false);
-  const [exportElapsedSec, setExportElapsedSec] = useState(0);
-  const [autoDecompile, setAutoDecompile] = useState<boolean>(readInitialAutoDecompile);
-  const [workspaceStatus, setWorkspaceStatus] = useState<ApkWorkspaceDecompileStatus | null>(null);
-  const [workspaceCancelling, setWorkspaceCancelling] = useState(false);
-  const [workspaceElapsedSec, setWorkspaceElapsedSec] = useState(0);
-  const [workspaceMappingStale, setWorkspaceMappingStale] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const pickingSaveRef = useRef(false);
   const pickingDialogRef = useRef(false);
-  const wsAutoStartedForRef = useRef<string | null>(null);
-  const exportTimerAnchorRef = useRef<number>(Date.now());
-  const wsTimerAnchorRef = useRef<number>(Date.now());
-  const exportJobIdRef = useRef<string | null>(null);
-  const wsJobIdRef = useRef<string | null>(null);
-  const exportLiveReceivedRef = useRef(false);
-  const wsLiveReceivedRef = useRef(false);
   const skipNextMappingRefreshRef = useRef(false);
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -217,51 +171,10 @@ export const ApkInspectorApp: React.FC = () => {
   const [decompileResult, setDecompileResult] = useState<ApkDecompileResult | null>(null);
   const [isDecompiling, setIsDecompiling] = useState(false);
   const [decompileError, setDecompileError] = useState<string | null>(null);
-  const [codeSearch, setCodeSearch] = useState("");
-  const [activeHitIdx, setActiveHitIdx] = useState(0);
-  const [wordWrap, setWordWrap] = useState(false);
-  const [collapseImports, setCollapseImports] = useState(false);
-  const [highlightLine, setHighlightLine] = useState(-1);
-  const [showGoToLine, setShowGoToLine] = useState(false);
-  const [goToLineInput, setGoToLineInput] = useState("");
-  const [openTabs, setOpenTabs] = useState<string[]>([]);
-  const [classHistory, setClassHistory] = useState<string[]>([]);
-  const [historyIndex, setHistoryIndex] = useState(-1);
-  const [sidebarSearchMode, setSidebarSearchMode] = useState<"classes" | "workspace">("classes");
-  const [wsQuery, setWsQuery] = useState("");
-  const [wsCaseSensitive, setWsCaseSensitive] = useState(false);
-  const [wsSearching, setWsSearching] = useState(false);
-  const [wsSearchError, setWsSearchError] = useState<string | null>(null);
-  const [wsSearchResult, setWsSearchResult] = useState<ApkWorkspaceSearchResult | null>(null);
-  const wsSearchSeqRef = useRef(0);
-  const pendingJumpLineRef = useRef<{ className: string; lineNo: number } | null>(null);
 
-  const codePreRef = useRef<HTMLPreElement | null>(null);
   const classSearchInputRef = useRef<HTMLInputElement | null>(null);
-  const codeSearchInputRef = useRef<HTMLInputElement | null>(null);
-  const goToLineInputRef = useRef<HTMLInputElement | null>(null);
   const selectedClassRef = useRef<string | null>(null);
   selectedClassRef.current = selectedClass;
-  const codeSearchRef = useRef("");
-  codeSearchRef.current = codeSearch;
-  const prevCodeSearchRef = useRef("");
-  const activeHitIdxRef = useRef(0);
-  activeHitIdxRef.current = activeHitIdx;
-  const highlightLineRef = useRef(-1);
-  highlightLineRef.current = highlightLine;
-  const classHistoryRef = useRef<string[]>([]);
-  classHistoryRef.current = classHistory;
-  const historyIndexRef = useRef(-1);
-  historyIndexRef.current = historyIndex;
-  const openTabsRef = useRef<string[]>([]);
-  openTabsRef.current = openTabs;
-  const tabViewStateRef = useRef<
-    Map<
-      string,
-      { scrollTop: number; codeSearch: string; activeHitIdx: number; highlightLine: number }
-    >
-  >(new Map());
-  const pendingScrollRestoreRef = useRef<{ className: string; scrollTop: number } | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   sessionIdRef.current = session?.sessionId ?? null;
   const pulledSourceRef = useRef<{ serial: string; packageName: string } | null>(null);
@@ -273,6 +186,98 @@ export const ApkInspectorApp: React.FC = () => {
   const hasInitTabRef = useRef(false);
   const mountedRef = useRef(true);
   const classListRef = useRef<HTMLDivElement | null>(null);
+
+  const activeCode = useMemo(() => {
+    if (codeTab === "decompiled") return decompileResult?.code ?? "";
+    return classDetail?.stubCode ?? "";
+  }, [classDetail?.stubCode, codeTab, decompileResult]);
+
+  const {
+    exportModalOpen,
+    setExportModalOpen,
+    exportJob,
+    setExportJob,
+    exportCancelling,
+    exportElapsedSec,
+    autoDecompile,
+    workspaceStatus,
+    workspaceCancelling,
+    workspaceElapsedSec,
+    workspaceMappingStale,
+    setWorkspaceMappingStale,
+    workspaceReadyForSession,
+    sidebarSearchMode,
+    setSidebarSearchMode,
+    wsQuery,
+    setWsQuery,
+    wsCaseSensitive,
+    setWsCaseSensitive,
+    wsSearching,
+    wsSearchError,
+    setWsSearchError,
+    wsSearchResult,
+    setWsSearchResult,
+    handleToggleAutoDecompile,
+    handleStartWorkspaceDecompile,
+    handleCancelWorkspaceDecompile,
+    handleStartFullExport,
+    handleCancelFullExport,
+    handleRunWorkspaceSearch,
+    resetJobsForSession,
+  } = useApkBackgroundJobs({
+    session,
+    sessionIdRef,
+    mountedRef,
+    mode,
+    jadxAvailable: Boolean(jadxStatus?.available),
+    mappingLoaded: mappingStatus.loaded,
+    showToast,
+    t,
+  });
+
+  const {
+    codeSearch,
+    setCodeSearch,
+    activeHitIdx,
+    setActiveHitIdx,
+    wordWrap,
+    setWordWrap,
+    collapseImports,
+    setCollapseImports,
+    highlightLine,
+    setHighlightLine,
+    showGoToLine,
+    setShowGoToLine,
+    goToLineInput,
+    setGoToLineInput,
+    openTabs,
+    classHistory,
+    historyIndex,
+    codePreRef,
+    codeSearchInputRef,
+    goToLineInputRef,
+    pendingJumpLineRef,
+    activeCodeLines,
+    codeHitLines,
+    stepCodeHit,
+    handleConfirmGoToLine,
+    prepareClassTransition,
+    stepHistoryTarget,
+    removeClassTab,
+    resetNavigationForSession,
+    handleCopy,
+    handleSaveJavaFile,
+  } = useApkCodeNavigation({
+    activeCode,
+    selectedClass,
+    codeTab,
+    hasDecompileResult: Boolean(decompileResult),
+    classSimpleNameFallback: classDetail?.className ?? null,
+    mountedRef,
+    showToast,
+    setErrorMsg,
+    t,
+  });
   const [sidebarWidth, setSidebarWidth] = useState<number>(readInitialSidebarWidth);
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
@@ -650,107 +655,7 @@ export const ApkInspectorApp: React.FC = () => {
       disposed = true;
       unlisten?.();
     };
-  }, [runAnalyze, runSearch]);
-
-  // 订阅整包反编译导出进度与后台工作区反编译进度，过滤跨会话事件并避免不纯 updater
-  useEffect(() => {
-    let disposed = false;
-    let unlistenExport: (() => void) | undefined;
-    let unlistenWs: (() => void) | undefined;
-    apkGetFullExportStatus()
-      .then((snapshot) => {
-        if (disposed || !mountedRef.current || !snapshot || exportLiveReceivedRef.current) return;
-        if (sessionIdRef.current && snapshot.sessionId !== sessionIdRef.current) return;
-        exportJobIdRef.current = snapshot.jobId;
-        exportTimerAnchorRef.current = Date.now() - snapshot.elapsedMs;
-        setExportElapsedSec(Math.max(0, Math.floor(snapshot.elapsedMs / 1000)));
-        setExportJob(snapshot);
-      })
-      .catch(() => {});
-    onApkExportProgress((ev) => {
-      if (disposed || !mountedRef.current) return;
-      if (ev.sessionId !== sessionIdRef.current) return;
-      exportLiveReceivedRef.current = true;
-      const sameRunningJob = ev.status === "running" && exportJobIdRef.current === ev.jobId;
-      exportJobIdRef.current = ev.jobId;
-      setExportJob(ev);
-      const sec = Math.max(0, Math.floor(ev.elapsedMs / 1000));
-      if (ev.status === "running") {
-        const nextAnchor = Date.now() - ev.elapsedMs;
-        exportTimerAnchorRef.current = sameRunningJob
-          ? Math.min(exportTimerAnchorRef.current, nextAnchor)
-          : nextAnchor;
-        setExportElapsedSec((prev) => (sameRunningJob ? Math.max(prev, sec) : sec));
-      } else {
-        setExportCancelling(false);
-        setExportElapsedSec(sec);
-      }
-    })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlistenExport = fn;
-      })
-      .catch(() => {});
-
-    apkGetWorkspaceDecompileStatus()
-      .then((snapshot) => {
-        if (disposed || !mountedRef.current || !snapshot || wsLiveReceivedRef.current) return;
-        if (sessionIdRef.current && snapshot.sessionId !== sessionIdRef.current) return;
-        wsJobIdRef.current = snapshot.jobId;
-        wsTimerAnchorRef.current = Date.now() - snapshot.elapsedMs;
-        setWorkspaceElapsedSec(Math.max(0, Math.floor(snapshot.elapsedMs / 1000)));
-        setWorkspaceStatus(snapshot);
-      })
-      .catch(() => {});
-    onApkWorkspaceDecompileProgress((ev) => {
-      if (disposed || !mountedRef.current) return;
-      if (ev.sessionId !== sessionIdRef.current) return;
-      wsLiveReceivedRef.current = true;
-      const sameRunningJob = ev.status === "running" && wsJobIdRef.current === ev.jobId;
-      wsJobIdRef.current = ev.jobId;
-      setWorkspaceStatus(ev);
-      const sec = Math.max(0, Math.floor(ev.elapsedMs / 1000));
-      if (ev.status === "running") {
-        const nextAnchor = Date.now() - ev.elapsedMs;
-        wsTimerAnchorRef.current = sameRunningJob
-          ? Math.min(wsTimerAnchorRef.current, nextAnchor)
-          : nextAnchor;
-        setWorkspaceElapsedSec((prev) => (sameRunningJob ? Math.max(prev, sec) : sec));
-      } else {
-        setWorkspaceCancelling(false);
-        setWorkspaceElapsedSec(sec);
-      }
-    })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlistenWs = fn;
-      })
-      .catch(() => {});
-
-    return () => {
-      disposed = true;
-      unlistenExport?.();
-      unlistenWs?.();
-    };
-  }, []);
-
-  // 整包导出运行中按秒刷新已耗时（锚定起始时间戳，避免每次进度事件重置定时器）
-  useEffect(() => {
-    if (exportJob?.status !== "running") return;
-    const timer = window.setInterval(() => {
-      setExportElapsedSec(Math.max(0, Math.floor((Date.now() - exportTimerAnchorRef.current) / 1000)));
-    }, 500);
-    return () => window.clearInterval(timer);
-  }, [exportJob?.jobId, exportJob?.status]);
-
-  // 后台工作区反编译运行中按秒刷新已耗时
-  useEffect(() => {
-    if (workspaceStatus?.status !== "running") return;
-    const timer = window.setInterval(() => {
-      setWorkspaceElapsedSec(Math.max(0, Math.floor((Date.now() - wsTimerAnchorRef.current) / 1000)));
-    }, 500);
-    return () => window.clearInterval(timer);
-  }, [workspaceStatus?.jobId, workspaceStatus?.status]);
+  }, [runAnalyze, runSearch, setWorkspaceMappingStale]);
 
   const runDiagnoseRef = useRef<((sid: string, raw: string) => Promise<void>) | null>(null);
   const openClassRef = useRef<((sid: string, cls: string) => Promise<void>) | null>(null);
@@ -833,60 +738,12 @@ export const ApkInspectorApp: React.FC = () => {
       preloadedDetail?: ApkClassDetail,
       opts?: { skipHistory?: boolean }
     ) => {
-      // 离开当前类前保存滚动位置与检索状态，切回 Tab 时无损还原
+      // 离开当前类前保存滚动位置与检索状态，切回 Tab 时无损还原并更新 Tab 与历史栈
       const prevClass = selectedClassRef.current;
-      if (prevClass && prevClass !== className) {
-        const host = codePreRef.current?.parentElement;
-        tabViewStateRef.current.set(prevClass, {
-          scrollTop: host?.scrollTop ?? 0,
-          codeSearch: codeSearchRef.current,
-          activeHitIdx: activeHitIdxRef.current,
-          highlightLine: highlightLineRef.current,
-        });
-      }
-
       const seq = ++detailSeqRef.current;
       decompileSeqRef.current += 1;
-      const saved = tabViewStateRef.current.get(className);
-      const nextCodeSearch = saved?.codeSearch ?? "";
-      prevCodeSearchRef.current = nextCodeSearch;
       setSelectedClass(className);
-      setCodeSearch(nextCodeSearch);
-      setActiveHitIdx(saved?.activeHitIdx ?? 0);
-      setHighlightLine(saved?.highlightLine ?? -1);
-      setShowGoToLine(false);
-      setGoToLineInput("");
-      pendingScrollRestoreRef.current =
-        saved && saved.scrollTop > 0 ? { className, scrollTop: saved.scrollTop } : null;
-
-      // 更新多类 Tab 栏（最多保留 10 个，超出时淘汰最左侧非当前项）
-      const prevTabs = openTabsRef.current;
-      let nextTabs = prevTabs.includes(className) ? prevTabs : [...prevTabs, className];
-      if (nextTabs.length > 10) {
-        const dropIdx = nextTabs.findIndex((t) => t !== className);
-        if (dropIdx >= 0) {
-          nextTabs = nextTabs.filter((_, i) => i !== dropIdx);
-        }
-      }
-      openTabsRef.current = nextTabs;
-      setOpenTabs(nextTabs);
-
-      // 更新前进/后退浏览历史栈（最多保留 50 条）
-      if (!opts?.skipHistory) {
-        const curHist = classHistoryRef.current;
-        const curIdx = historyIndexRef.current;
-        if (curHist[curIdx] !== className) {
-          let nextHist = [...curHist.slice(0, curIdx + 1), className];
-          if (nextHist.length > 50) {
-            nextHist = nextHist.slice(nextHist.length - 50);
-          }
-          const nextIdx = nextHist.length - 1;
-          classHistoryRef.current = nextHist;
-          historyIndexRef.current = nextIdx;
-          setClassHistory(nextHist);
-          setHistoryIndex(nextIdx);
-        }
-      }
+      prepareClassTransition(prevClass, className, opts?.skipHistory);
 
       setIsDecompiling(false);
       setDecompileResult(null);
@@ -909,34 +766,23 @@ export const ApkInspectorApp: React.FC = () => {
         setErrorMsg(formatBackendError(e, t));
       }
     },
-    [t]
+    [prepareClassTransition, t]
   );
 
   const handleHistoryStep = useCallback(
     (delta: -1 | 1) => {
       if (!session) return;
-      const curHist = classHistoryRef.current;
-      const nextIdx = historyIndexRef.current + delta;
-      if (nextIdx < 0 || nextIdx >= curHist.length) return;
-      const target = curHist[nextIdx];
-      historyIndexRef.current = nextIdx;
-      setHistoryIndex(nextIdx);
+      const target = stepHistoryTarget(delta);
+      if (!target) return;
       void openClass(session.sessionId, target, undefined, { skipHistory: true });
     },
-    [openClass, session]
+    [openClass, session, stepHistoryTarget]
   );
 
   const handleCloseClassTab = useCallback(
     (targetClass: string) => {
-      const prevTabs = openTabsRef.current;
-      const idx = prevTabs.indexOf(targetClass);
-      if (idx < 0) return;
-      const nextTabs = prevTabs.filter((item) => item !== targetClass);
-      openTabsRef.current = nextTabs;
-      setOpenTabs(nextTabs);
-      tabViewStateRef.current.delete(targetClass);
+      const fallback = removeClassTab(targetClass);
       if (selectedClassRef.current === targetClass) {
-        const fallback = nextTabs[Math.min(idx, nextTabs.length - 1)] ?? null;
         if (fallback && session) {
           void openClass(session.sessionId, fallback, undefined, { skipHistory: true });
         } else {
@@ -950,7 +796,7 @@ export const ApkInspectorApp: React.FC = () => {
         }
       }
     },
-    [openClass, session]
+    [openClass, removeClassTab, session]
   );
 
   // 处于「代码反编译 → 反编译源码」标签且 jadx 就绪时防抖 200ms 自动触发当前类的单类反编译
@@ -1024,8 +870,6 @@ export const ApkInspectorApp: React.FC = () => {
       diagSeqRef.current += 1;
       analysisSeqRef.current += 1;
       compareSeqRef.current += 1;
-      exportJobIdRef.current = null;
-      wsJobIdRef.current = null;
       sessionIdRef.current = next.sessionId;
       setSearchQuery("");
       setPackagePrefix(null);
@@ -1036,98 +880,27 @@ export const ApkInspectorApp: React.FC = () => {
       setAnalysisLoading(false);
       setCompareReport(null);
       setCompareLoading(false);
-      setExportCancelling(false);
-      setWorkspaceCancelling(false);
       setSession(next);
       setSelectedClass(null);
       setClassDetail(null);
-      setOpenTabs([]);
-      setClassHistory([]);
-      setHistoryIndex(-1);
-      openTabsRef.current = [];
-      classHistoryRef.current = [];
-      historyIndexRef.current = -1;
-      tabViewStateRef.current.clear();
-      pendingScrollRestoreRef.current = null;
-      pendingJumpLineRef.current = null;
-      prevCodeSearchRef.current = "";
-      wsSearchSeqRef.current += 1;
-      setSidebarSearchMode("classes");
-      setWsQuery("");
-      setWsSearchResult(null);
-      setWsSearchError(null);
-      setWsSearching(false);
-      setHighlightLine(-1);
-      setShowGoToLine(false);
-      setGoToLineInput("");
+      resetNavigationForSession();
+      resetJobsForSession(next.sessionId);
       setIsDecompiling(false);
       setDecompileResult(null);
       setDecompileError(null);
       setDiagResult(null);
       setSavedApkPath(null);
-      setExportModalOpen(false);
-      setWorkspaceMappingStale(false);
-      setWorkspaceStatus((prev) => (prev && prev.sessionId === next.sessionId ? prev : null));
-      setExportJob((prev) => (prev && prev.sessionId === next.sessionId ? prev : null));
       setErrorMsg(null);
       if (pendingDiag && pendingDiag.trim()) {
         setDiagInput(pendingDiag.trim());
         await runDiagnose(next.sessionId, pendingDiag.trim());
       }
     },
-    [runDiagnose]
+    [resetJobsForSession, resetNavigationForSession, runDiagnose]
   );
 
   openClassRef.current = openClass;
   runDiagnoseRef.current = runDiagnose;
-
-  // 默认关闭；仅在「代码反编译」模式下且用户显式勾选「自动整包反编译」后才自动触发后台整包工作区缓存
-  useEffect(() => {
-    if (mode !== "decompile" || !session || !jadxStatus?.available || !autoDecompile) return;
-    if (wsAutoStartedForRef.current === session.sessionId) return;
-    wsAutoStartedForRef.current = session.sessionId;
-    setWorkspaceMappingStale(false);
-    setWorkspaceCancelling(false);
-    apkStartWorkspaceDecompile(session.sessionId, mappingStatus.loaded, false).catch((e) => {
-      if (mountedRef.current) showToast(formatBackendError(e, t));
-    });
-  }, [autoDecompile, jadxStatus?.available, mappingStatus.loaded, mode, session, showToast, t]);
-
-  const handleToggleAutoDecompile = useCallback((checked: boolean) => {
-    setAutoDecompile(checked);
-    try {
-      localStorage.setItem(AUTO_DECOMPILE_KEY, checked ? "1" : "0");
-    } catch {
-      // 忽略受限存储异常
-    }
-  }, []);
-
-  const handleStartWorkspaceDecompile = useCallback(
-    async (forceRebuild = false) => {
-      if (!session) return;
-      wsAutoStartedForRef.current = session.sessionId;
-      setWorkspaceMappingStale(false);
-      setWorkspaceCancelling(false);
-      try {
-        await apkStartWorkspaceDecompile(session.sessionId, mappingStatus.loaded, forceRebuild);
-      } catch (e) {
-        if (mountedRef.current) showToast(formatBackendError(e, t));
-      }
-    },
-    [mappingStatus.loaded, session, showToast, t]
-  );
-
-  const handleCancelWorkspaceDecompile = useCallback(async () => {
-    setWorkspaceCancelling(true);
-    try {
-      await apkCancelWorkspaceDecompile();
-    } catch (e) {
-      if (mountedRef.current) {
-        setWorkspaceCancelling(false);
-        showToast(formatBackendError(e, t));
-      }
-    }
-  }, [showToast, t]);
 
   const handleOpenLocalFile = useCallback(
     async (filePath: string, pendingDiag?: string | null) => {
@@ -1303,27 +1076,6 @@ export const ApkInspectorApp: React.FC = () => {
     }
   }, [savingApk, session, showToast, t]);
 
-  const handleStartFullExport = useCallback(
-    async (outputDir: string, options: ApkFullExportOptions) => {
-      if (!session) return;
-      setExportCancelling(false);
-      await apkStartFullExport(session.sessionId, outputDir, options);
-    },
-    [session]
-  );
-
-  const handleCancelFullExport = useCallback(async () => {
-    setExportCancelling(true);
-    try {
-      await apkCancelFullExport();
-    } catch (e) {
-      if (mountedRef.current) {
-        setExportCancelling(false);
-        showToast(formatBackendError(e, t));
-      }
-    }
-  }, [showToast, t]);
-
   const handleRevealPath = useCallback(
     async (targetPath: string) => {
       try {
@@ -1346,8 +1098,6 @@ export const ApkInspectorApp: React.FC = () => {
     diagSeqRef.current += 1;
     analysisSeqRef.current += 1;
     compareSeqRef.current += 1;
-    exportJobIdRef.current = null;
-    wsJobIdRef.current = null;
     pulledSourceRef.current = null;
     setLoadingKind(null);
     setSession(null);
@@ -1357,8 +1107,6 @@ export const ApkInspectorApp: React.FC = () => {
     setAnalysisLoading(false);
     setCompareReport(null);
     setCompareLoading(false);
-    setExportCancelling(false);
-    setWorkspaceCancelling(false);
     setDexFilter(null);
     setSelectedClass(null);
     setClassDetail(null);
@@ -1367,14 +1115,11 @@ export const ApkInspectorApp: React.FC = () => {
     setDecompileError(null);
     setDiagResult(null);
     setSavedApkPath(null);
-    setExportModalOpen(false);
-    setWorkspaceStatus(null);
-    setWorkspaceMappingStale(false);
-    setExportJob(null);
-    wsAutoStartedForRef.current = null;
+    resetJobsForSession(null);
+    resetNavigationForSession();
     setSearchResult({ totalMatched: 0, items: [] });
     await apkCloseSession(sid).catch(() => {});
-  }, [session]);
+  }, [resetJobsForSession, resetNavigationForSession, session]);
 
   const handleLaunch = useCallback(
     (payload: ApkInspectorWindowLaunch) => {
@@ -1426,137 +1171,6 @@ export const ApkInspectorApp: React.FC = () => {
       await handleOpenLocalFile(apk, diagInput || null);
     }
   });
-
-  const activeCode = useMemo(() => {
-    if (codeTab === "decompiled") return decompileResult?.code ?? "";
-    return classDetail?.stubCode ?? "";
-  }, [classDetail?.stubCode, codeTab, decompileResult]);
-
-  const activeCodeLines = useMemo<CodeLineEntry[]>(
-    () =>
-      splitCodeLines(activeCode).map((raw) => ({
-        raw,
-        lower: raw.toLowerCase(),
-      })),
-    [activeCode]
-  );
-
-  const codeHitLines = useMemo(() => {
-    const q = codeSearch.trim().toLowerCase();
-    if (!q || activeCodeLines.length === 0) return [];
-    const hits: number[] = [];
-    for (let i = 0; i < activeCodeLines.length; i += 1) {
-      if (activeCodeLines[i].lower.includes(q)) hits.push(i);
-    }
-    return hits;
-  }, [activeCodeLines, codeSearch]);
-
-  const scrollToCodeLine = useCallback(
-    (lineNo: number) => {
-      const preEl = codePreRef.current;
-      if (!preEl) return;
-      if (!wordWrap && activeCodeLines.length > VIRTUAL_CODE_THRESHOLD) {
-        const host = preEl.parentElement;
-        if (host) {
-          host.scrollTop = Math.max(
-            0,
-            lineNo * CODE_LINE_HEIGHT - Math.floor(host.clientHeight / 2)
-          );
-          return;
-        }
-      }
-      const el = preEl.querySelector(`[data-line="${lineNo}"]`);
-      el?.scrollIntoView({ block: "center" });
-    },
-    [activeCodeLines.length, wordWrap]
-  );
-
-  // 切回已打开的 Tab 或从全文检索跳转且代码渲染就绪后，定位至目标行或恢复上次滚动位置
-  useEffect(() => {
-    const jump = pendingJumpLineRef.current;
-    if (jump && jump.className === selectedClass && activeCodeLines.length > 0) {
-      if (codeTab === "decompiled" && !decompileResult) return;
-      pendingJumpLineRef.current = null;
-      pendingScrollRestoreRef.current = null;
-      const clamped = Math.max(0, Math.min(activeCodeLines.length - 1, jump.lineNo));
-      setHighlightLine(clamped);
-      window.requestAnimationFrame(() => scrollToCodeLine(clamped));
-      return;
-    }
-    const pending = pendingScrollRestoreRef.current;
-    if (!pending || pending.className !== selectedClass || activeCodeLines.length === 0) return;
-    if (codeTab === "decompiled" && !decompileResult) return;
-    pendingScrollRestoreRef.current = null;
-    window.requestAnimationFrame(() => {
-      const host = codePreRef.current?.parentElement;
-      if (host) host.scrollTop = pending.scrollTop;
-    });
-  }, [activeCodeLines.length, codeTab, decompileResult, scrollToCodeLine, selectedClass]);
-
-  const workspaceReadyForSession =
-    Boolean(session) &&
-    workspaceStatus?.sessionId === session?.sessionId &&
-    workspaceStatus?.status === "ready";
-
-  const handleRunWorkspaceSearch = useCallback(async () => {
-    if (!session || !workspaceReadyForSession) return;
-    const q = wsQuery.trim();
-    if (!q) {
-      setWsSearchResult(null);
-      setWsSearchError(null);
-      return;
-    }
-    const seq = ++wsSearchSeqRef.current;
-    setWsSearching(true);
-    setWsSearchError(null);
-    try {
-      const res = await apkSearchWorkspace({
-        sessionId: session.sessionId,
-        query: q,
-        caseSensitive: wsCaseSensitive,
-        limit: 120,
-      });
-      if (!mountedRef.current || seq !== wsSearchSeqRef.current) return;
-      setWsSearchResult(res);
-    } catch (e) {
-      if (!mountedRef.current || seq !== wsSearchSeqRef.current) return;
-      setWsSearchResult(null);
-      setWsSearchError(formatBackendError(e, t));
-    } finally {
-      if (mountedRef.current && seq === wsSearchSeqRef.current) {
-        setWsSearching(false);
-      }
-    }
-  }, [session, t, workspaceReadyForSession, wsCaseSensitive, wsQuery]);
-
-  const handleConfirmGoToLine = useCallback(() => {
-    const num = Number.parseInt(goToLineInput.trim(), 10);
-    if (!Number.isInteger(num) || activeCodeLines.length === 0) return;
-    const clamped = Math.max(0, Math.min(activeCodeLines.length - 1, num - 1));
-    setHighlightLine(clamped);
-    setShowGoToLine(false);
-    setGoToLineInput("");
-    window.requestAnimationFrame(() => scrollToCodeLine(clamped));
-  }, [activeCodeLines.length, goToLineInput, scrollToCodeLine]);
-
-  // 仅在搜索词本身变化时复位命中序号并滚至首个命中行（避免 stepCodeHit 推进或切回 Tab 恢复状态时跳回第 1 项）
-  useEffect(() => {
-    if (prevCodeSearchRef.current === codeSearch) return;
-    prevCodeSearchRef.current = codeSearch;
-    if (!codeSearch.trim() || codeHitLines.length === 0) return;
-    setActiveHitIdx(0);
-    scrollToCodeLine(codeHitLines[0]);
-  }, [codeSearch, codeHitLines, scrollToCodeLine]);
-
-  const stepCodeHit = useCallback(
-    (delta: number) => {
-      if (codeHitLines.length === 0) return;
-      const next = (activeHitIdx + delta + codeHitLines.length) % codeHitLines.length;
-      setActiveHitIdx(next);
-      scrollToCodeLine(codeHitLines[next]);
-    },
-    [activeHitIdx, codeHitLines, scrollToCodeLine]
-  );
 
   // 窗口内 IDE 快捷键：Cmd/Ctrl+F 搜代码、Cmd/Ctrl+K/P 搜类、Cmd/Ctrl+G 跳行、Cmd/Ctrl+[/] 历史前进后退、Escape 清空
   useEffect(() => {
@@ -1657,11 +1271,17 @@ export const ApkInspectorApp: React.FC = () => {
     activeCodeLines.length,
     classDetail,
     codeSearch,
+    codeSearchInputRef,
     exportModalOpen,
+    goToLineInputRef,
     handleHistoryStep,
     mode,
     searchQuery,
     session,
+    setActiveHitIdx,
+    setCodeSearch,
+    setGoToLineInput,
+    setShowGoToLine,
     showGoToLine,
   ]);
 
@@ -1683,35 +1303,6 @@ export const ApkInspectorApp: React.FC = () => {
     },
     [openClass, session, showToast, t]
   );
-
-  const handleCopy = useCallback(
-    async (text: string) => {
-      try {
-        await copyText(text);
-        if (mountedRef.current) showToast(t.toastCopiedMsg);
-      } catch (e) {
-        if (mountedRef.current) showToast(t.toastActionFailed(String(e)));
-      }
-    },
-    [showToast, t]
-  );
-
-  const handleSaveJavaFile = useCallback(async () => {
-    if (!classDetail || !activeCode) return;
-    const rawSimple = classDetail.className.split(".").pop()?.split("$")[0] || "Class";
-    const safeName = rawSimple.replace(/[^a-zA-Z0-9_-]/g, "_") || "Class";
-    try {
-      const dest = await saveDialog({
-        defaultPath: `${safeName}.java`,
-        filters: [{ name: "Java Source", extensions: ["java"] }],
-      });
-      if (!dest) return;
-      await writeExportTextFile(dest, activeCode);
-      if (mountedRef.current) showToast(t.apkSavedJavaToast(safeName));
-    } catch (e) {
-      if (mountedRef.current) setErrorMsg(formatBackendError(e, t));
-    }
-  }, [activeCode, classDetail, showToast, t]);
 
   const suggestedEntryClasses = useMemo(() => {
     const out: string[] = [];
