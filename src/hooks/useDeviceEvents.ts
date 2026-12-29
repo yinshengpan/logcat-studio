@@ -13,6 +13,7 @@ import {
   removeOfflineDevice,
   setAdbPath,
   setIosDdiDir,
+  setIosEnabled,
   type AdbSource,
   type ScrcpyStatus,
 } from "../api/tauri";
@@ -20,9 +21,11 @@ import type { I18nMessages } from "../i18n";
 import { clearPaneRuntimeStats } from "../stores/paneRuntimeStore";
 import type { DeviceInfo, PaneState } from "../types";
 import { emitAppEvent } from "../utils/appEvents";
+import { adjustQueryForDeviceSwitch } from "../utils/querySyntax";
 
 export interface UseDeviceEventsParams {
   adbPath: string;
+  iosEnabled: boolean;
   iosDdiDir: string;
   panes: Record<string, PaneState>;
   setPanes: React.Dispatch<React.SetStateAction<Record<string, PaneState>>>;
@@ -35,6 +38,7 @@ export interface UseDeviceEventsParams {
 
 export function useDeviceEvents({
   adbPath,
+  iosEnabled,
   iosDdiDir,
   panes,
   setPanes,
@@ -149,10 +153,35 @@ export function useDeviceEvents({
     }
   }, []);
 
-  // 启动时自动探测一次 scrcpy 与 iOS usbmuxd 服务状态，并订阅活跃投屏会话列表与晚退异常事件
+  // 同步 iOS 设备支持开关（停用时清空状态并刷新设备列表以移除 iOS 设备；启用时立即探测并刷新列表）
+  useEffect(() => {
+    let cancelled = false;
+    setIosEnabled(iosEnabled)
+      .then(() => {
+        if (cancelled) return;
+        const seq = pushSeqRef.current;
+        if (!iosEnabled) {
+          setIosBackendStatus(null);
+        } else {
+          void refreshIosBackendStatus(true);
+        }
+        listConnectedDevices()
+          .then((list) => {
+            if (cancelled || pushSeqRef.current !== seq) return;
+            setDevices(list);
+            setDevicesLoaded(true);
+          })
+          .catch(() => {});
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [iosEnabled, refreshIosBackendStatus]);
+
+  // 启动时自动探测一次 scrcpy，并订阅活跃投屏会话列表与晚退异常事件
   useEffect(() => {
     void refreshScrcpy(true);
-    void refreshIosBackendStatus(true);
     let cancelled = false;
     const unlistenSessions = onScrcpySessionsChanged((serials) => {
       if (!cancelled) setActiveScrcpySerials(serials);
@@ -167,11 +196,11 @@ export function useDeviceEvents({
       unlistenSessions.then((fn) => fn()).catch(() => {});
       unlistenError.then((fn) => fn()).catch(() => {});
     };
-  }, [refreshIosBackendStatus, refreshScrcpy, showAppToast, tRef]);
+  }, [refreshScrcpy, showAppToast, tRef]);
 
-  // 尚未检测到 iOS 连接服务时，窗口聚焦或可见时自动复检（就绪后立即解绑）
+  // 尚未检测到 iOS 连接服务时，窗口聚焦或可见时自动复检（就绪后或已停用时立即解绑）
   useEffect(() => {
-    if (iosBackendStatus?.available) return;
+    if (!iosEnabled || iosBackendStatus?.available) return;
     const onFocus = () => {
       void refreshIosBackendStatus(false);
     };
@@ -186,7 +215,7 @@ export function useDeviceEvents({
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [iosBackendStatus?.available, refreshIosBackendStatus]);
+  }, [iosEnabled, iosBackendStatus?.available, refreshIosBackendStatus]);
 
   // 尚未探测到 scrcpy 时，窗口重新聚焦或变为可见时自动复检，用户安装后切回即可自动显示图标；
   // 一旦命中有效路径立即解绑监听，避免日常切换窗口反复创建子进程。
@@ -346,11 +375,16 @@ export function useDeviceEvents({
       if (!mountedRef.current) return;
       const pid = activePaneIdRef.current;
       if (pid) {
+        const prevPane = panesRef.current[pid];
+        const nextQuery = prevPane
+          ? adjustQueryForDeviceSwitch(prevPane.deviceSerial, serial, prevPane.query)
+          : undefined;
         updatePane(pid, {
           deviceSerial: serial,
           minEntryId: 0,
           isPaused: false,
           pausedMaxId: null,
+          ...(nextQuery !== undefined ? { query: nextQuery } : {}),
         });
       }
       onCloseWifiModal();
@@ -374,12 +408,14 @@ export function useDeviceEvents({
           for (const [id, p] of Object.entries(prev)) {
             if (p.deviceSerial === serialToRemove) {
               changed = true;
+              const nextQuery = adjustQueryForDeviceSwitch(p.deviceSerial, fallback, p.query);
               next[id] = {
                 ...p,
                 deviceSerial: fallback,
                 minEntryId: 0,
                 isPaused: false,
                 pausedMaxId: null,
+                ...(nextQuery !== undefined ? { query: nextQuery } : {}),
               };
             } else {
               next[id] = p;

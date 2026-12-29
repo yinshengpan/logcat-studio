@@ -221,6 +221,9 @@ export function sanitizeImportedConfig(
     if (typeof s.clearDeviceOnClear === "boolean") {
       clean.clearDeviceOnClear = s.clearDeviceOnClear;
     }
+    if (typeof s.iosEnabled === "boolean") {
+      clean.iosEnabled = s.iosEnabled;
+    }
     if (typeof s.recordSize === "string") {
       const size = s.recordSize.trim();
       if (size === "" || /^\d{2,5}x\d{2,5}$/.test(size)) {

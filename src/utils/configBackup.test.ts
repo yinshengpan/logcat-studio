@@ -10,6 +10,7 @@ describe("sanitizeImportedConfig", () => {
         maxBufferMb: 0,
         buffers: ["main", "invalid_buf", "crash"],
         recordSize: "bad;size",
+        iosEnabled: false,
         adbPath: "/evil/adb",
         projectRoot: "/someone/else/repo",
         mappingPath: "/tmp/mapping.txt",
@@ -24,6 +25,7 @@ describe("sanitizeImportedConfig", () => {
     expect(out.settings?.maxBufferMb).toBe(1);
     expect(out.settings?.buffers).toEqual(["main", "crash"]);
     expect(out.settings?.recordSize).toBeUndefined();
+    expect(out.settings?.iosEnabled).toBe(false);
     expect(out.settings?.darkColors).toBeUndefined();
     expect("adbPath" in (out.settings ?? {})).toBe(false);
     expect("externalEditorCmd" in (out.settings ?? {})).toBe(false);
@@ -76,6 +78,15 @@ describe("sanitizeImportedConfig", () => {
       newTab: "Mod+Shift+N",
       clearLogcat: "",
     });
+  });
+
+  it("ignores non-boolean iosEnabled values", () => {
+    const out = sanitizeImportedConfig({
+      settings: {
+        iosEnabled: "false",
+      },
+    });
+    expect("iosEnabled" in (out.settings ?? {})).toBe(false);
   });
 
   it("deduplicates fold rules case-insensitively for tag/contains and promotes enabled duplicates", () => {

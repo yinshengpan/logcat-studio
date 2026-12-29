@@ -139,6 +139,11 @@ export function setIosDdiDir(path: string | null): Promise<void> {
   return invoke<void>("set_ios_ddi_dir", { path });
 }
 
+/** 启用或停用 iOS 设备支持（停用时后端停止活跃 iOS 流并跳过 `usbmuxd` 后台探测） */
+export function setIosEnabled(enabled: boolean): Promise<void> {
+  return invoke<void>("set_ios_enabled", { enabled });
+}
+
 /** 通过 `adb mdns services` 发现局域网无线调试设备 */
 export function listMdnsDevices(): Promise<MdnsService[]> {
   return invoke<MdnsService[]>("list_mdns_devices");

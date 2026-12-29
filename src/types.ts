@@ -513,6 +513,8 @@ export interface AppSettings {
   mappingPath: string;
   /** 手动指定的 jadx 可执行文件路径，为空时自动探测 */
   jadxPath: string;
+  /** 是否启用 iOS 设备发现与日志支持（关闭后跳过后台 usbmuxd 探测） */
+  iosEnabled: boolean;
   /** 手动指定的本地 iOS DDI（Developer Disk Image）搜索目录，为空时自动探测 */
   iosDdiDir: string;
   /** 录屏可选分辨率（如 "720x1280"，留空为设备默认） */
@@ -906,6 +908,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   projectRoot: "",
   mappingPath: "",
   jadxPath: "",
+  iosEnabled: true,
   iosDdiDir: "",
   recordSize: "",
   recordBitRateMb: 4,

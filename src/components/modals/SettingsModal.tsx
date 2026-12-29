@@ -413,6 +413,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 jadxStatus={jadxStatus}
                 adbPathResolved={adbPathResolved}
                 adbSourceResolved={adbSourceResolved}
+                savedIosEnabled={settings.iosEnabled}
                 iosBackendStatus={iosBackendStatus}
               />
             )}

@@ -187,6 +187,7 @@ export function sanitizePersistedSettings(raw: unknown): AppSettings {
     projectRoot: typeof r.projectRoot === "string" ? r.projectRoot : DEFAULT_SETTINGS.projectRoot,
     mappingPath: typeof r.mappingPath === "string" ? r.mappingPath : DEFAULT_SETTINGS.mappingPath,
     jadxPath: typeof r.jadxPath === "string" ? r.jadxPath : DEFAULT_SETTINGS.jadxPath,
+    iosEnabled: typeof r.iosEnabled === "boolean" ? r.iosEnabled : DEFAULT_SETTINGS.iosEnabled,
     iosDdiDir: typeof r.iosDdiDir === "string" ? r.iosDdiDir : DEFAULT_SETTINGS.iosDdiDir,
     externalEditorCmd:
       typeof r.externalEditorCmd === "string"

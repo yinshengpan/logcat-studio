@@ -945,6 +945,7 @@ body.resizing-explorer-dock * {
   flex-shrink: 0;
 }
 .status-dot.ok { background: var(--status-ok); }
+.status-dot.muted { background: var(--text-muted); }
 
 .status-dot.warn { background: var(--marker-warn); }
 .status-dot.err { background: var(--marker-error); }

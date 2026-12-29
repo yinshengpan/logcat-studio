@@ -26,6 +26,7 @@ export interface SettingsToolsSectionProps {
   jadxStatus: JadxStatus | null;
   adbPathResolved: string | null;
   adbSourceResolved: AdbSource | null;
+  savedIosEnabled?: boolean;
   iosBackendStatus?: IosBackendStatus | null;
 }
 
@@ -37,6 +38,7 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
   jadxStatus,
   adbPathResolved,
   adbSourceResolved,
+  savedIosEnabled = true,
   iosBackendStatus = null,
 }) => {
   // 切换 ADB 缓冲区勾选状态；若全部取消则兜底保留 main，避免 logcat 启动参数为空
@@ -393,61 +395,100 @@ export const SettingsToolsSection: React.FC<SettingsToolsSectionProps> = ({
 
       <div className="settings-divider-title">{t.settingsSecIos}</div>
       <div className="settings-form-grid">
-        <div className="settings-row">
-          <span className="settings-row-label">{t.iosBackendLabel}</span>
-          <div
-            className="settings-adb-status"
-            title={iosBackendStatus?.detail || undefined}
-          >
-            <span
-              className={`status-dot ${iosBackendStatus?.available ? "ok" : "warn"}`}
-              aria-hidden="true"
-              style={{ flexShrink: 0, marginRight: 2 }}
-            />
-            <span className="settings-adb-status-text">
-              {iosBackendStatus?.available
-                ? t.iosBackendReady
-                : IS_WINDOWS
-                  ? t.iosBackendUnavailableWin
-                  : t.iosBackendUnavailable}
-            </span>
-          </div>
-        </div>
         <div className="settings-row align-top">
-          <span className="settings-row-label">{t.iosDdiDirLabel}</span>
+          <span className="settings-row-label" />
           <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
-            <div style={{ display: "flex", gap: 6 }}>
-              <input
-                className="ij-input mono"
-                style={{ flex: 1, minWidth: 0 }}
-                placeholder={t.iosDdiDirPlaceholder}
-                value={draft.iosDdiDir}
-                onChange={(e) => setDraft((prev) => ({ ...prev, iosDdiDir: e.target.value }))}
-              />
-              <button
-                type="button"
-                className="ij-btn"
-                title={t.selectIosDdiDirTitle}
-                aria-label={t.selectIosDdiDirTitle}
-                onClick={() => void browseIosDdiDir()}
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 12,
+                  cursor: "pointer",
+                }}
               >
-                <FolderOpen size={13} strokeWidth={1.6} aria-hidden="true" />
-              </button>
-              {draft.iosDdiDir && (
-                <button
-                  type="button"
-                  className="ij-btn"
-                  onClick={() => setDraft((prev) => ({ ...prev, iosDdiDir: "" }))}
-                >
-                  {t.clearBtn}
-                </button>
-              )}
+                <input
+                  type="checkbox"
+                  checked={draft.iosEnabled}
+                  onChange={(e) =>
+                    setDraft((prev) => ({ ...prev, iosEnabled: e.target.checked }))
+                  }
+                />
+                <span>{t.iosEnableCheck}</span>
+              </label>
+              <span className="settings-help-icon" data-tooltip={t.iosEnableTooltip}>
+                <HelpCircle size={12} strokeWidth={1.6} aria-hidden="true" />
+              </span>
             </div>
-            <span style={{ fontSize: 11, color: "var(--text-muted)", lineHeight: 1.4 }}>
-              {t.iosDdiDirHint}
-            </span>
+            {!draft.iosEnabled && (
+              <span style={{ fontSize: 11, color: "var(--text-muted)", lineHeight: 1.4 }}>
+                {t.iosDisabledHint}
+              </span>
+            )}
           </div>
         </div>
+        {draft.iosEnabled && (
+          <>
+            <div className="settings-row">
+              <span className="settings-row-label">{t.iosBackendLabel}</span>
+              <div
+                className="settings-adb-status"
+                title={savedIosEnabled ? iosBackendStatus?.detail || undefined : undefined}
+              >
+                <span
+                  className={`status-dot ${savedIosEnabled && iosBackendStatus?.available ? "ok" : "muted"}`}
+                  aria-hidden="true"
+                  style={{ flexShrink: 0, marginRight: 2 }}
+                />
+                <span className="settings-adb-status-text">
+                  {!savedIosEnabled
+                    ? t.iosBackendPendingSave
+                    : iosBackendStatus?.available
+                      ? t.iosBackendReady
+                      : IS_WINDOWS
+                        ? t.iosBackendUnavailableWin
+                        : t.iosBackendUnavailable}
+                </span>
+              </div>
+            </div>
+            <div className="settings-row align-top">
+              <span className="settings-row-label">{t.iosDdiDirLabel}</span>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input
+                    className="ij-input mono"
+                    style={{ flex: 1, minWidth: 0 }}
+                    placeholder={t.iosDdiDirPlaceholder}
+                    value={draft.iosDdiDir}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, iosDdiDir: e.target.value }))}
+                  />
+                  <button
+                    type="button"
+                    className="ij-btn"
+                    title={t.selectIosDdiDirTitle}
+                    aria-label={t.selectIosDdiDirTitle}
+                    onClick={() => void browseIosDdiDir()}
+                  >
+                    <FolderOpen size={13} strokeWidth={1.6} aria-hidden="true" />
+                  </button>
+                  {draft.iosDdiDir && (
+                    <button
+                      type="button"
+                      className="ij-btn"
+                      onClick={() => setDraft((prev) => ({ ...prev, iosDdiDir: "" }))}
+                    >
+                      {t.clearBtn}
+                    </button>
+                  )}
+                </div>
+                <span style={{ fontSize: 11, color: "var(--text-muted)", lineHeight: 1.4 }}>
+                  {t.iosDdiDirHint}
+                </span>
+              </div>
+            </div>
+          </>
+        )}
       </div>
     </>
   );

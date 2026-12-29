@@ -76,6 +76,7 @@ import {
   saveRecentMappingPaths,
 } from "./utils/mappingHistory";
 import { formatShortcutForTooltip, resolveKeymap, withShortcutTooltip } from "./utils/keymap";
+import { formatBackendError } from "./utils/errorMessages";
 import { extractSinglePackageFromQuery } from "./utils/querySyntax";
 import type { SettingsSectionId } from "./components/modals/SettingsModal";
 import type { GuideToolWindowId } from "./components/modals/GuideModal";
@@ -292,6 +293,7 @@ export function App() {
     handleRemoveOfflineDevice,
   } = useDeviceEvents({
     adbPath: settings.adbPath,
+    iosEnabled: settings.iosEnabled,
     iosDdiDir: settings.iosDdiDir,
     panes,
     setPanes,
@@ -1432,15 +1434,33 @@ export function App() {
   const handleOpenDeviceStorageFile = useCallback(
     (serial: string, remotePath: string, kind: StorageKind) => {
       if (serial.startsWith("ios://")) {
-        void adbFsPull({ serial, remotePath, isDir: false })
-          .then((localPath) => openStorageWindow({ localPath, kind }))
-          .catch((e) => {
-            showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
-          });
+        void (async () => {
+          const localPath = await adbFsPull({ serial, remotePath, isDir: false });
+          if (kind === "sqlite") {
+            // 伴随尽力拉取 WAL/journal 附属文件，避免 iOS CoreData/GRDB WAL 模式丢失最新事务
+            await Promise.allSettled([
+              adbFsPull({
+                serial,
+                remotePath: `${remotePath}-wal`,
+                localPath: `${localPath}-wal`,
+                isDir: false,
+              }),
+              adbFsPull({
+                serial,
+                remotePath: `${remotePath}-journal`,
+                localPath: `${localPath}-journal`,
+                isDir: false,
+              }),
+            ]);
+          }
+          await openStorageWindow({ localPath, kind });
+        })().catch((e) => {
+          showAppToast(formatBackendError(e, tRef.current), 3500);
+        });
         return;
       }
       openStorageWindow({ serial, remotePath, kind }).catch((e) => {
-        showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
+        showAppToast(formatBackendError(e, tRef.current), 3500);
       });
     },
     [showAppToast]
@@ -2081,12 +2101,12 @@ export function App() {
             onClick={handleOpenSettings}
           >
             <span
-              className={`status-dot ${adbPathResolved || iosBackendStatus?.available ? "ok" : "err"}`}
+              className={`status-dot ${adbPathResolved || (settings.iosEnabled && iosBackendStatus?.available) ? "ok" : "err"}`}
               aria-hidden="true"
             />
             {adbPathResolved
               ? t.adbReady
-              : iosBackendStatus?.available
+              : settings.iosEnabled && iosBackendStatus?.available
                 ? t.iosOnlyStatusReady
                 : t.adbNotFound}
           </button>
