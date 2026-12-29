@@ -850,7 +850,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
   );
 
   const winIosAdvancedKeywords =
-    "winget 27015 usb pnp driver python pip uv pymobiledevice3 ddi cryptex mounter auto-mount rsd proxy https_proxy usbmuxd_socket_address amds wintun 端口 驱动 代理 命令行 排障 进阶";
+    "winget get-appxpackage appleinc 27015 usb pnp driver python pip uv path usbmux developer-mode-status pymobiledevice3 ddi cryptex mounter auto-mount rsd proxy https_proxy no_proxy usbmuxd_socket_address amds wintun 端口 驱动 代理 环境变量 命令行 排障 进阶";
   const winIosAdvancedMatches = iosSupported && matchesQuery(winIosAdvancedKeywords);
 
   // 2. 独立工具套件（单列横排卡片，统一图标语义与视觉节奏）
@@ -1358,9 +1358,15 @@ export const GuideModal: React.FC<GuideModalProps> = ({
           ? "手动命令行与排障参考（进阶 / 技术人员）"
           : "Manual CLI & Troubleshooting (Advanced)"}
       </summary>
-      <div className="guide-cmd-grid is-single" style={{ marginTop: 8 }}>
+
+      <div className="guide-shortcut-subtitle" style={{ marginTop: 10, marginBottom: 6 }}>
+        {isZh
+          ? "一、安装并验证「Apple 设备」与 27015 端口"
+          : "1. Install & Verify Apple Devices and Port 27015"}
+      </div>
+      <div className="guide-cmd-grid is-single">
         <CopyableCommand
-          osLabel={isZh ? "1. 使用 winget 安装 Apple 设备" : "1. Install Apple Devices via winget"}
+          osLabel={isZh ? "1. 安装 Apple 设备（winget）" : "1. Install Apple Devices (winget)"}
           command="winget install --id 9NP83LWLPZ9K --source msstore --accept-package-agreements --accept-source-agreements"
           copyLabel={t.guideCopyCmd}
           copiedLabel={t.guideCopiedCmd}
@@ -1370,7 +1376,19 @@ export const GuideModal: React.FC<GuideModalProps> = ({
           onCopied={announceCopied}
         />
         <CopyableCommand
-          osLabel={isZh ? "2. 无 winget 时直接打开微软商店" : "2. Open Microsoft Store without winget"}
+          osLabel={
+            isZh
+              ? "2. 验证安装成功（输出包含 AppleInc.AppleDevices）"
+              : "2. Verify install (expect AppleInc.AppleDevices)"
+          }
+          command="Get-AppxPackage *Apple* | Select-Object Name, Version"
+          copyLabel={t.guideCopyCmd}
+          copiedLabel={t.guideCopiedCmd}
+          ariaLabel={t.guideCopyCmdAria("Get-AppxPackage *Apple* | Select-Object Name, Version")}
+          onCopied={announceCopied}
+        />
+        <CopyableCommand
+          osLabel={isZh ? "3. 无 winget 兜底：打开微软商店" : "3. Fallback without winget: Open Microsoft Store"}
           command="start ms-windows-store://pdp/?ProductId=9NP83LWLPZ9K"
           copyLabel={t.guideCopyCmd}
           copiedLabel={t.guideCopiedCmd}
@@ -1380,8 +1398,8 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         <CopyableCommand
           osLabel={
             isZh
-              ? "3. 验证 27015 端口（期望 TcpTestSucceeded : True）"
-              : "3. Check Port 27015 (expect TcpTestSucceeded : True)"
+              ? "4. 启动「Apple 设备」并最小化放后台后，验证 27015 端口（期望 TcpTestSucceeded : True）"
+              : "4. Launch Apple Devices (keep minimized), then check port 27015 (expect TcpTestSucceeded : True)"
           }
           command="Test-NetConnection -ComputerName 127.0.0.1 -Port 27015"
           copyLabel={t.guideCopyCmd}
@@ -1390,7 +1408,11 @@ export const GuideModal: React.FC<GuideModalProps> = ({
           onCopied={announceCopied}
         />
         <CopyableCommand
-          osLabel={isZh ? "4. 检查 Apple USB 驱动状态" : "4. Check Apple USB driver status"}
+          osLabel={
+            isZh
+              ? "5. 检查 Apple USB 通信驱动（需出现 USBDevice / Apple Mobile Device；仅 WPD 说明驱动未就绪）"
+              : "5. Check Apple USB driver (expect USBDevice / Apple Mobile Device; WPD only means driver not ready)"
+          }
           command="Get-PnpDevice -PresentOnly | Where-Object { $_.FriendlyName -match 'Apple|iPhone' } | Format-Table Status, Class, FriendlyName -AutoSize"
           copyLabel={t.guideCopyCmd}
           copiedLabel={t.guideCopiedCmd}
@@ -1399,41 +1421,94 @@ export const GuideModal: React.FC<GuideModalProps> = ({
           )}
           onCopied={announceCopied}
         />
+      </div>
+
+      <div className="guide-shortcut-subtitle" style={{ marginTop: 12, marginBottom: 6 }}>
+        {isZh
+          ? "二、安装 pymobiledevice3 并检查设备与开发者模式"
+          : "2. Install pymobiledevice3 & Check Device / Developer Mode"}
+      </div>
+      <div className="guide-cmd-grid is-single">
         <CopyableCommand
           osLabel={
             isZh
-              ? "5. 用户级安装 pymobiledevice3（无 PATH 时用 python -m）"
-              : "5. Install pymobiledevice3 (use python -m if not on PATH)"
+              ? "方式 1（已有 Python 环境，用户级安装）"
+              : "Option 1 (existing Python, user scope)"
           }
-          command="python -m pip install --user -U pymobiledevice3"
+          command="pip install --user -U pymobiledevice3"
           copyLabel={t.guideCopyCmd}
           copiedLabel={t.guideCopiedCmd}
-          ariaLabel={t.guideCopyCmdAria("python -m pip install --user -U pymobiledevice3")}
+          ariaLabel={t.guideCopyCmdAria("pip install --user -U pymobiledevice3")}
           onCopied={announceCopied}
         />
         <CopyableCommand
           osLabel={
             isZh
-              ? "6. 自动下载并挂载 DDI（验收用 mounter list；iOS 27+ 用 cryptex list）"
-              : "6. Auto-mount DDI (verify with mounter list, or cryptex list on iOS 27+)"
+              ? "方式 2（使用单文件包管理器 uv，不依赖系统 Python）"
+              : "Option 2 (uv tool manager, no system Python needed)"
           }
-          command="python -m pymobiledevice3 mounter auto-mount"
+          command="uv tool install pymobiledevice3"
           copyLabel={t.guideCopyCmd}
           copiedLabel={t.guideCopiedCmd}
-          ariaLabel={t.guideCopyCmdAria("python -m pymobiledevice3 mounter auto-mount")}
+          ariaLabel={t.guideCopyCmdAria("uv tool install pymobiledevice3")}
+          onCopied={announceCopied}
+        />
+        <CopyableCommand
+          osLabel={
+            isZh
+              ? "列出已连接设备（提示命令未识别时：加入用户 PATH / 运行 uv tool update-shell / 改用 python -m pymobiledevice3）"
+              : "List connected devices (if not found: add user Scripts/.local\\bin to PATH, run uv tool update-shell, or use python -m pymobiledevice3)"
+          }
+          command="pymobiledevice3 usbmux list"
+          copyLabel={t.guideCopyCmd}
+          copiedLabel={t.guideCopiedCmd}
+          ariaLabel={t.guideCopyCmdAria("pymobiledevice3 usbmux list")}
+          onCopied={announceCopied}
+        />
+        <CopyableCommand
+          osLabel={
+            isZh
+              ? "检查 iPhone 开发者模式（返回 true 即已开启；未开启请在「设置 → 隐私与安全性 → 开发者模式」打开并重启）"
+              : "Check Developer Mode (expect true; otherwise enable Settings → Privacy & Security → Developer Mode and reboot)"
+          }
+          command="pymobiledevice3 amfi developer-mode-status"
+          copyLabel={t.guideCopyCmd}
+          copiedLabel={t.guideCopiedCmd}
+          ariaLabel={t.guideCopyCmdAria("pymobiledevice3 amfi developer-mode-status")}
           onCopied={announceCopied}
         />
       </div>
+
+      <div className="guide-shortcut-subtitle" style={{ marginTop: 12, marginBottom: 6 }}>
+        {isZh ? "三、自动下载并挂载 DDI" : "3. Auto-Mount DDI"}
+      </div>
+      <div className="guide-cmd-grid is-single">
+        <CopyableCommand
+          osLabel={
+            isZh
+              ? "自动挂载 DDI（验收用 pymobiledevice3 mounter list；iOS 27+ 用 pymobiledevice3 cryptex list）"
+              : "Auto-mount DDI (verify with pymobiledevice3 mounter list, or cryptex list on iOS 27+)"
+          }
+          command="pymobiledevice3 mounter auto-mount"
+          copyLabel={t.guideCopyCmd}
+          copiedLabel={t.guideCopiedCmd}
+          ariaLabel={t.guideCopyCmdAria("pymobiledevice3 mounter auto-mount")}
+          onCopied={announceCopied}
+        />
+      </div>
+
       <div className="guide-callout" style={{ marginTop: 8 }}>
         {isZh ? (
           <>
             <strong>代理与环境变量：</strong>公司网络需代理时，执行前先设{" "}
-            <code className="guide-code">$env:HTTPS_PROXY=&quot;http://代理:端口&quot;</code>（遇 SSL 拦截可切手机热点）；若连接 <code className="guide-code">usbmuxd</code> 异常，检查 <code className="guide-code">$env:USBMUXD_SOCKET_ADDRESS</code> 是否被改写。iOS 27+ 经免管理员用户态 RSD 隧道安装，提示 <code className="guide-code">no-root userspace tunnel</code> 属正常现象。
+            <code className="guide-code">$env:HTTPS_PROXY=&quot;http://代理:端口&quot;</code> 与{" "}
+            <code className="guide-code">$env:NO_PROXY=&quot;localhost,127.0.0.1,::1&quot;</code>（防止本地 <code className="guide-code">27015</code> 被误走代理；遇 SSL 拦截可切手机热点）；若连接 <code className="guide-code">usbmuxd</code> 异常，检查 <code className="guide-code">$env:USBMUXD_SOCKET_ADDRESS</code> 是否被改写。iOS 27+ 经免管理员用户态 RSD 隧道安装，提示 <code className="guide-code">no-root userspace tunnel</code> 属正常现象。
           </>
         ) : (
           <>
             <strong>Proxy &amp; env:</strong> Behind a corporate proxy, set{" "}
-            <code className="guide-code">$env:HTTPS_PROXY=&quot;http://host:port&quot;</code> first (or use a hotspot on SSL inspection). If <code className="guide-code">usbmuxd</code> fails to connect, verify <code className="guide-code">$env:USBMUXD_SOCKET_ADDRESS</code> is unset or points to <code className="guide-code">127.0.0.1:27015</code>. On iOS 27+, seeing <code className="guide-code">no-root userspace tunnel</code> is expected.
+            <code className="guide-code">$env:HTTPS_PROXY=&quot;http://host:port&quot;</code> and{" "}
+            <code className="guide-code">$env:NO_PROXY=&quot;localhost,127.0.0.1,::1&quot;</code> first (keeps local <code className="guide-code">27015</code> off proxy; use a hotspot on SSL inspection). If <code className="guide-code">usbmuxd</code> fails to connect, verify <code className="guide-code">$env:USBMUXD_SOCKET_ADDRESS</code> is unset or points to <code className="guide-code">127.0.0.1:27015</code>. On iOS 27+, seeing <code className="guide-code">no-root userspace tunnel</code> is expected.
           </>
         )}
       </div>

@@ -2,7 +2,14 @@
 setlocal DisableDelayedExpansion
 chcp 65001 >nul 2>&1
 set "_LS_SCRIPT=%~f0"
-set _LS_ARGS=%*
+set "_LS_ARGC=0"
+:collect_args
+if "%~1"=="" goto args_done
+set "_LS_ARG_%_LS_ARGC%=%~1"
+set /a _LS_ARGC+=1
+shift
+goto collect_args
+:args_done
 where powershell.exe >nul 2>&1
 if errorlevel 1 (
     echo [ERROR] powershell.exe was not found on this machine.
@@ -10,24 +17,24 @@ if errorlevel 1 (
     pause
     endlocal & exit /b 1
 )
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$m='###_'+'LOGCAT_STUDIO_PS_BEGIN'+'###';$raw=[System.IO.File]::ReadAllText($env:_LS_SCRIPT,[System.Text.Encoding]::UTF8);$idx=$raw.IndexOf($m);if($idx -lt 0){Write-Host '[ERROR] Embedded script marker not found.' -ForegroundColor Red;exit 2};$code=$raw.Substring($idx+$m.Length);$argList=@();if(-not [string]::IsNullOrWhiteSpace($env:_LS_ARGS)){$q=[char]34;$pat='(?:[^\s'+$q+']*'+$q+'[^'+$q+']*'+$q+'[^\s'+$q+']*|\S+)';foreach($tok in [regex]::Matches($env:_LS_ARGS,$pat)){$argList+=($tok.Value -replace $q,'')}};try{& ([ScriptBlock]::Create($code)) $argList;if($LASTEXITCODE -is [int]){exit $LASTEXITCODE}else{exit 0}}catch{Write-Error $_;exit 1}"
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$m='###_'+'LOGCAT_STUDIO_PS_BEGIN'+'###';$raw=[System.IO.File]::ReadAllText($env:_LS_SCRIPT,[System.Text.Encoding]::UTF8);$idx=$raw.IndexOf($m);if($idx -lt 0){Write-Host '[ERROR] Embedded script marker not found.' -ForegroundColor Red;exit 2};$code=$raw.Substring($idx+$m.Length);$argList=@();$n=0;[void][int]::TryParse($env:_LS_ARGC,[ref]$n);for($i=0;$i -lt $n;$i++){$k='_LS_ARG_'+$i;$v=[Environment]::GetEnvironmentVariable($k);if($null -ne $v){$argList+=$v;[Environment]::SetEnvironmentVariable($k,$null)}};try{& ([ScriptBlock]::Create($code)) $argList;if($LASTEXITCODE -is [int]){exit $LASTEXITCODE}else{exit 0}}catch{Write-Error $_;exit 1}"
 set "_LS_EXIT=%errorlevel%"
 endlocal & exit /b %_LS_EXIT%
 ###_LOGCAT_STUDIO_PS_BEGIN###
 # ==============================================================================
-# Logcat Studio - Windows 免管理员 iOS 一键安装与环境体检脚本
-# 文件名: windows-ios-setup.cmd (UTF-8, CRLF)
+# Logcat Studio - Windows 免管理员 iOS 一键安装与环境体检脚本 (v2)
+# 文件名: logcat-studio-windows-ios-setup.cmd (UTF-8 无 BOM, CRLF)
 # 说明:
-#   - 100% 明文可读，无 Base64 混淆，无 UAC 提权，不修改系统 PowerShell 执行策略。
+#   - 100% 明文可读，无 Base64 混淆，全程 0 UAC 提权，不修改系统执行策略。
 #   - 兼容 Windows 10/11 内置 Windows PowerShell 5.1 与 PowerShell 7+。
 #   - 直接双击即可打开交互菜单；也支持命令行参数:
 #       -CheckOnly      仅执行 7 项环境体检
-#       -InstallBasic   基础安装（Apple Devices + 27015 端口/USB 检查）
-#       -InstallAll     完整安装（Apple Devices + 用户级 Python 3.12 + 隔离 venv + pymobiledevice3 + 挂载 DDI）
+#       -InstallBasic   基础安装（Apple Devices + 27015 端口与 USBDevice 通信驱动检查）
+#       -InstallAll     完整安装（基础安装 + 用户级 Python 3.12 + 隔离 venv + pymobiledevice3 + 挂载 DDI）
 #       -MountDdi       仅执行 DDI 自动挂载
-#       -RevealDevMode  在 iPhone 上显示「开发者模式」开关并尝试挂载 DDI
+#       -RevealDevMode  检查/显示 iPhone「开发者模式」开关，等待重启后自动挂载 DDI
 #       -Proxy <url>    显式指定 HTTP/HTTPS 代理（如 http://127.0.0.1:7890）
-#       -NoPause        运行结束后不等待按键（便于自动化调用）
+#       -NoPause        运行结束后及交互节点不等待按键（便于自动化调用）
 #       -Help           显示帮助信息
 # ==============================================================================
 
@@ -57,6 +64,7 @@ $AppleDevicesPkgName = "AppleInc.AppleDevices"
 $PythonVersion = "3.12.9"
 $PythonAmd64Url = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-amd64.exe"
 $PythonArm64Url = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-arm64.exe"
+$PythonAmd64Sha256 = "2A52993092A19CFDFFE126E2EEAC46A4265E25705614546604AD44988E040C0F"
 
 $LocalAppDataDir = [Environment]::GetEnvironmentVariable("LOCALAPPDATA")
 $UserProfileDir = [Environment]::GetEnvironmentVariable("USERPROFILE")
@@ -69,15 +77,16 @@ $StudioDdiDir = Join-Path $StudioLocalRoot "ios-ddi"
 $StudioVenvDir = Join-Path $StudioLocalRoot "ios-tools\venv"
 $VenvPythonExe = Join-Path $StudioVenvDir "Scripts\python.exe"
 
+$EnvCustomDdiDir = [Environment]::GetEnvironmentVariable("LOGCAT_STUDIO_IOS_DDI_DIR")
 $DdiSearchRoots = @(
-    $(if (-not [string]::IsNullOrWhiteSpace($env:LOGCAT_STUDIO_IOS_DDI_DIR)) { $env:LOGCAT_STUDIO_IOS_DDI_DIR } else { $null }),
+    $(if (-not [string]::IsNullOrWhiteSpace($EnvCustomDdiDir)) { $EnvCustomDdiDir } else { $null }),
     (Join-Path $LocalAppDataDir "LogcatStudio\ios-ddi"),
     (Join-Path $LocalAppDataDir "pymobiledevice3\DeveloperDiskImages"),
     (Join-Path $LocalAppDataDir "pymobiledevice3"),
     (Join-Path $UserProfileDir ".pymobiledevice3\DeveloperDiskImages"),
     (Join-Path $UserProfileDir ".pymobiledevice3"),
     (Join-Path $UserProfileDir ".logcat-studio\ios-ddi")
-) | Select-Object -Unique
+) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
 
 # 解析命令行参数
 $OptCheckOnly = $false
@@ -121,7 +130,7 @@ $HasCliMode = $OptCheckOnly -or $OptInstallBasic -or $OptInstallAll -or $OptMoun
 function Write-Banner {
     Write-Host ""
     Write-Host "==================================================================" -ForegroundColor Cyan
-    Write-Host "  Logcat Studio - Windows 免管理员 iOS 一键安装与环境体检" -ForegroundColor Cyan
+    Write-Host "  Logcat Studio - Windows 免管理员 iOS 一键安装与环境体检 (v2)" -ForegroundColor Cyan
     Write-Host "==================================================================" -ForegroundColor Cyan
     Write-Host "  全程无需管理员权限 (0 UAC) | 不修改系统执行策略 | 幂等可重跑" -ForegroundColor DarkGray
     Write-Host ""
@@ -151,13 +160,13 @@ function Show-Help {
     Write-Banner
     Write-Host "用法:"
     Write-Host "  双击直接运行 -> 打开交互菜单"
-    Write-Host "  windows-ios-setup.cmd -CheckOnly"
-    Write-Host "  windows-ios-setup.cmd -InstallBasic"
-    Write-Host "  windows-ios-setup.cmd -InstallAll"
-    Write-Host "  windows-ios-setup.cmd -MountDdi"
-    Write-Host "  windows-ios-setup.cmd -RevealDevMode"
-    Write-Host "  windows-ios-setup.cmd -Proxy http://127.0.0.1:7890 -MountDdi"
-    Write-Host "  windows-ios-setup.cmd -CheckOnly -NoPause"
+    Write-Host "  logcat-studio-windows-ios-setup.cmd -CheckOnly"
+    Write-Host "  logcat-studio-windows-ios-setup.cmd -InstallBasic"
+    Write-Host "  logcat-studio-windows-ios-setup.cmd -InstallAll"
+    Write-Host "  logcat-studio-windows-ios-setup.cmd -MountDdi"
+    Write-Host "  logcat-studio-windows-ios-setup.cmd -RevealDevMode"
+    Write-Host "  logcat-studio-windows-ios-setup.cmd -Proxy http://127.0.0.1:7890 -MountDdi"
+    Write-Host "  logcat-studio-windows-ios-setup.cmd -CheckOnly -NoPause"
     Write-Host ""
 }
 
@@ -179,9 +188,22 @@ function Pause-IfNeeded {
     }
 }
 
+function Invoke-NativeCommand([string]$FilePath, [string[]]$Arguments) {
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        & $FilePath @Arguments
+        return $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
 # ------------------------------------------------------------------------------
-# 代理只读探测与进程级注入
+# 代理只读探测、PAC 感知与进程级注入（含 NO_PROXY 回环保护）
 # ------------------------------------------------------------------------------
+$script:DetectedPacUrl = ""
+
 function Normalize-ProxyUrl([string]$Raw) {
     $trimmed = $Raw.Trim()
     if ([string]::IsNullOrWhiteSpace($trimmed)) { return "" }
@@ -189,6 +211,20 @@ function Normalize-ProxyUrl([string]$Raw) {
         return $trimmed
     }
     return "http://$trimmed"
+}
+
+function Format-RedactedProxyUrl([string]$Raw) {
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return "" }
+    try {
+        $uri = [Uri]$Raw
+        if (-not [string]::IsNullOrEmpty($uri.UserInfo)) {
+            $portPart = if ($uri.IsDefaultPort) { "" } else { ":$($uri.Port)" }
+            return "$($uri.Scheme)://***@$($uri.Host)$portPart"
+        }
+    } catch {
+        return ($Raw -replace '://[^/@\s]+@', '://***@')
+    }
+    return $Raw
 }
 
 function Get-DetectedProxy {
@@ -207,24 +243,31 @@ function Get-DetectedProxy {
         $regPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
         if (Test-Path $regPath) {
             $inet = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue
-            if ($inet -and ($inet.ProxyEnable -eq 1) -and (-not [string]::IsNullOrWhiteSpace($inet.ProxyServer))) {
-                $server = [string]$inet.ProxyServer
-                $picked = ""
-                if ($server -match '=') {
-                    foreach ($seg in ($server -split ';')) {
-                        $kv = $seg -split '=', 2
-                        if ($kv.Count -eq 2) {
-                            $k = $kv[0].Trim().ToLowerInvariant()
-                            $v = $kv[1].Trim()
-                            if ($k -eq "https" -and $v) { $picked = $v; break }
-                            if ($k -eq "http" -and $v -and -not $picked) { $picked = $v }
+            if ($inet) {
+                $pEnable = if ($inet.PSObject.Properties['ProxyEnable']) { [int]$inet.ProxyEnable } else { 0 }
+                $pServer = if ($inet.PSObject.Properties['ProxyServer']) { [string]$inet.ProxyServer } else { "" }
+                $pacUrl = if ($inet.PSObject.Properties['AutoConfigURL']) { [string]$inet.AutoConfigURL } else { "" }
+
+                if (($pEnable -eq 1) -and (-not [string]::IsNullOrWhiteSpace($pServer))) {
+                    $picked = ""
+                    if ($pServer -match '=') {
+                        foreach ($seg in ($pServer -split ';')) {
+                            $kv = $seg -split '=', 2
+                            if ($kv.Count -eq 2) {
+                                $k = $kv[0].Trim().ToLowerInvariant()
+                                $v = $kv[1].Trim()
+                                if ($k -eq "https" -and $v) { $picked = $v; break }
+                                if ($k -eq "http" -and $v -and -not $picked) { $picked = $v }
+                            }
                         }
+                    } else {
+                        $picked = $pServer.Trim()
                     }
-                } else {
-                    $picked = $server.Trim()
-                }
-                if ($picked) {
-                    return [pscustomobject]@{ Url = (Normalize-ProxyUrl $picked); Source = "Windows 系统代理 (WinINET)" }
+                    if ($picked) {
+                        return [pscustomobject]@{ Url = (Normalize-ProxyUrl $picked); Source = "Windows 系统代理 (WinINET)" }
+                    }
+                } elseif (-not [string]::IsNullOrWhiteSpace($pacUrl)) {
+                    $script:DetectedPacUrl = $pacUrl.Trim()
                 }
             }
         }
@@ -239,6 +282,22 @@ if ($script:ActiveProxy -and $script:ActiveProxy.Url) {
     $env:HTTPS_PROXY = $script:ActiveProxy.Url
     $env:http_proxy = $script:ActiveProxy.Url
     $env:https_proxy = $script:ActiveProxy.Url
+
+    # 防止本地回环地址（如 127.0.0.1:27015）被误走代理
+    $existingNoProxy = [Environment]::GetEnvironmentVariable("NO_PROXY")
+    $loopbackEntries = @("localhost", "127.0.0.1", "::1")
+    $mergedNoProxy = @()
+    if (-not [string]::IsNullOrWhiteSpace($existingNoProxy)) {
+        $mergedNoProxy += ($existingNoProxy -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    }
+    foreach ($entry in $loopbackEntries) {
+        if ($mergedNoProxy -notcontains $entry) {
+            $mergedNoProxy += $entry
+        }
+    }
+    $noProxyValue = ($mergedNoProxy -join ",")
+    $env:NO_PROXY = $noProxyValue
+    $env:no_proxy = $noProxyValue
 }
 
 # ------------------------------------------------------------------------------
@@ -303,6 +362,7 @@ function Test-LegacyITunesInstalled {
 
 function Test-TcpPort([string]$HostName, [int]$Port, [int]$TimeoutMs = 1500) {
     $client = $null
+    $ar = $null
     try {
         $client = New-Object System.Net.Sockets.TcpClient
         $ar = $client.BeginConnect($HostName, $Port, $null, $null)
@@ -315,6 +375,9 @@ function Test-TcpPort([string]$HostName, [int]$Port, [int]$TimeoutMs = 1500) {
     } catch {
         return $false
     } finally {
+        if ($ar -and $ar.AsyncWaitHandle) {
+            try { $ar.AsyncWaitHandle.Close() } catch {}
+        }
         if ($client) {
             try { $client.Close() } catch {}
         }
@@ -325,25 +388,25 @@ function Get-AppleUsbDevices {
     $items = @()
     try {
         if (Get-Command Get-PnpDevice -ErrorAction SilentlyContinue) {
-            $devs = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+            $devs = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
                 $_.InstanceId -match 'VID_05AC'
-            }
-            foreach ($d in @($devs)) {
+            })
+            foreach ($d in $devs) {
                 $items += [pscustomobject]@{
                     Name   = [string]$d.FriendlyName
                     Status = [string]$d.Status
                     Class  = [string]$d.Class
                 }
             }
-            return $items
+            return ,$items
         }
     } catch {
     }
     try {
-        $wmi = Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object {
+        $wmi = @(Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object {
             $_.DeviceID -match 'VID_05AC'
-        }
-        foreach ($d in @($wmi)) {
+        })
+        foreach ($d in $wmi) {
             $items += [pscustomobject]@{
                 Name   = [string]$d.Name
                 Status = [string]$d.Status
@@ -352,7 +415,7 @@ function Get-AppleUsbDevices {
         }
     } catch {
     }
-    return $items
+    return ,$items
 }
 
 function Find-DdiFiles {
@@ -377,10 +440,10 @@ function Find-DdiFiles {
             }
             if ($depth -lt 6) {
                 try {
-                    $subDirs = Get-ChildItem -Path $p -Directory -ErrorAction SilentlyContinue | Where-Object {
+                    $subDirs = @(Get-ChildItem -Path $p -Directory -ErrorAction SilentlyContinue | Where-Object {
                         -not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
-                    }
-                    foreach ($sd in @($subDirs)) {
+                    })
+                    foreach ($sd in $subDirs) {
                         $stack.Push(@{ Path = $sd.FullName; Depth = ($depth + 1) })
                     }
                 } catch {
@@ -388,7 +451,8 @@ function Find-DdiFiles {
             }
         }
     }
-    return ($hits | Select-Object -Unique)
+    $uniqueHits = @($hits | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+    return ,$uniqueHits
 }
 
 function Test-RealPythonCandidate([string]$ExePath) {
@@ -399,9 +463,9 @@ function Test-RealPythonCandidate([string]$ExePath) {
     $prevEap = $ErrorActionPreference
     try {
         $ErrorActionPreference = "Continue"
-        $verText = & $ExePath -c "import sys; print('{}.{}.{}'.format(*sys.version_info[:3]))" 2>$null
-        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($verText)) { return $null }
-        $verText = ($verText | Select-Object -Last 1).Trim()
+        $verOut = & $ExePath -c "import sys; print('{}.{}.{}'.format(*sys.version_info[:3]))" 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $verOut) { return $null }
+        $verText = ([string](@($verOut) | Select-Object -Last 1)).Trim()
         if ($verText -match '^(\d+)\.(\d+)\.') {
             $maj = [int]$matches[1]
             $min = [int]$matches[2]
@@ -434,7 +498,7 @@ function Find-UsablePython {
                 $ErrorActionPreference = "Continue"
                 $resolved = & $pyLauncher.Source $sel -c "import sys; print(sys.executable)" 2>$null
                 if ($LASTEXITCODE -eq 0 -and $resolved) {
-                    $candidates += ($resolved | Select-Object -Last 1).Trim()
+                    $candidates += ([string](@($resolved) | Select-Object -Last 1)).Trim()
                 }
             } catch {
             } finally {
@@ -444,8 +508,8 @@ function Find-UsablePython {
     }
     # 检查 PATH 中的 python.exe
     try {
-        $cmds = Get-Command python.exe -All -ErrorAction SilentlyContinue
-        foreach ($c in @($cmds)) {
+        $cmds = @(Get-Command python.exe -All -ErrorAction SilentlyContinue)
+        foreach ($c in $cmds) {
             if ($c.Source) { $candidates += $c.Source }
         }
     } catch {
@@ -470,7 +534,7 @@ function Get-VenvPymobiledevice3Version {
         $ErrorActionPreference = "Continue"
         $ver = & $VenvPythonExe -c "import importlib.metadata as m; print(m.version('pymobiledevice3'))" 2>$null
         if ($LASTEXITCODE -eq 0 -and $ver) {
-            return ($ver | Select-Object -Last 1).Trim()
+            return ([string](@($ver) | Select-Object -Last 1)).Trim()
         }
     } catch {
     } finally {
@@ -479,11 +543,40 @@ function Get-VenvPymobiledevice3Version {
     return $null
 }
 
+function Get-DeveloperModeStatus {
+    if (-not (Test-Path $VenvPythonExe -PathType Leaf)) { return "unknown" }
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $out = & $VenvPythonExe -m pymobiledevice3 amfi developer-mode-status 2>$null
+        if ($LASTEXITCODE -eq 0 -and $out) {
+            $text = (($out | Out-String).Trim()).ToLowerInvariant()
+            if ($text -eq "true") { return "enabled" }
+            if ($text -eq "false") { return "disabled" }
+        }
+    } catch {
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    return "unknown"
+}
+
 function Start-AppleDevicesApp {
     $pkg = Get-AppleDevicesPackage
     if (-not $pkg) { return $false }
     try {
-        $appUri = "shell:AppsFolder\$($pkg.PackageFamilyName)!App"
+        $entryId = "App"
+        try {
+            $manifest = Get-AppxPackageManifest -Package $pkg -ErrorAction SilentlyContinue
+            if ($manifest) {
+                $appNode = @($manifest.Package.Applications.Application) | Select-Object -First 1
+                if ($appNode -and -not [string]::IsNullOrWhiteSpace($appNode.Id)) {
+                    $entryId = [string]$appNode.Id
+                }
+            }
+        } catch {
+        }
+        $appUri = "shell:AppsFolder\$($pkg.PackageFamilyName)!$entryId"
         Start-Process -FilePath "explorer.exe" -ArgumentList $appUri | Out-Null
         Write-Host "  已拉起「Apple 设备（Apple Devices）」，请保持窗口最小化在后台运行（切勿关闭）。" -ForegroundColor Green
         return $true
@@ -491,6 +584,19 @@ function Start-AppleDevicesApp {
         Write-Host "  自动拉起失败，请从「开始菜单 -> Apple 设备」手动打开并最小化。" -ForegroundColor Yellow
         return $false
     }
+}
+
+function Wait-AmdsPort([int]$TimeoutSec = 30) {
+    Write-Host "  等待 127.0.0.1:27015 端口就绪（最长 $TimeoutSec 秒）..." -ForegroundColor Gray
+    for ($t = 0; $t -lt $TimeoutSec; $t++) {
+        if (Test-TcpPort "127.0.0.1" 27015 1000) {
+            Write-Host "  127.0.0.1:27015 已就绪！" -ForegroundColor Green
+            return $true
+        }
+        Start-Sleep -Seconds 1
+    }
+    Write-Host "  暂未检测到 27015 端口：请保持「Apple 设备」窗口打开，解锁 iPhone 并重新插拔数据线点击「信任」。" -ForegroundColor Yellow
+    return $false
 }
 
 # ------------------------------------------------------------------------------
@@ -501,7 +607,12 @@ function Install-AppleDevicesFlow {
     $existing = Get-AppleDevicesPackage
     if ($existing) {
         Write-Host "  检测到已安装 Apple Devices ($($existing.Version))，跳过下载。" -ForegroundColor Green
+        if (Test-TcpPort "127.0.0.1" 27015 1000) {
+            Write-Host "  127.0.0.1:27015 已在监听，无需重复拉起。" -ForegroundColor Green
+            return $true
+        }
         [void](Start-AppleDevicesApp)
+        [void](Wait-AmdsPort 30)
         return $true
     }
 
@@ -509,11 +620,14 @@ function Install-AppleDevicesFlow {
     if ($winget) {
         Write-Host "  正在通过 winget 从 Microsoft Store 安装 Apple 设备..." -ForegroundColor Gray
         try {
-            & $winget install --id $AppleDevicesStoreId --source msstore --accept-package-agreements --accept-source-agreements
-            if ($LASTEXITCODE -eq 0) {
+            $rc = Invoke-NativeCommand $winget @(
+                "install", "--id", $AppleDevicesStoreId, "--source", "msstore",
+                "--accept-package-agreements", "--accept-source-agreements"
+            )
+            if ($rc -eq 0) {
                 Start-Sleep -Seconds 2
             } else {
-                Write-Host "  winget 安装返回错误码 $LASTEXITCODE，准备回退到微软商店直链..." -ForegroundColor Yellow
+                Write-Host "  winget 安装返回错误码 $rc，准备回退到微软商店直链..." -ForegroundColor Yellow
             }
         } catch {
             Write-Host "  winget 执行异常: $($_.Exception.Message)，准备回退到微软商店直链..." -ForegroundColor Yellow
@@ -541,15 +655,7 @@ function Install-AppleDevicesFlow {
 
     if ($existing) {
         [void](Start-AppleDevicesApp)
-        Write-Host "  等待 127.0.0.1:27015 端口就绪（最长 15 秒）..." -ForegroundColor Gray
-        for ($t = 0; $t -lt 15; $t++) {
-            if (Test-TcpPort "127.0.0.1" 27015 1000) {
-                Write-Host "  127.0.0.1:27015 已就绪！" -ForegroundColor Green
-                return $true
-            }
-            Start-Sleep -Seconds 1
-        }
-        Write-Host "  暂未检测到 27015 端口：请解锁 iPhone、插拔 USB 数据线并点击「信任」，等待 10-60 秒让系统完成驱动安装。" -ForegroundColor Yellow
+        [void](Wait-AmdsPort 30)
         return $true
     }
 
@@ -569,8 +675,11 @@ function Install-UserPython312 {
     if ($winget) {
         Write-Host "  正在通过 winget 安装用户级 Python 3.12..." -ForegroundColor Gray
         try {
-            & $winget install --id "Python.Python.3.12" --scope user --accept-package-agreements --accept-source-agreements
-            if ($LASTEXITCODE -eq 0) {
+            $rc = Invoke-NativeCommand $winget @(
+                "install", "--id", "Python.Python.3.12", "--scope", "user",
+                "--accept-package-agreements", "--accept-source-agreements"
+            )
+            if ($rc -eq 0) {
                 Refresh-ProcessPath
                 $py = Find-UsablePython
                 if ($py) {
@@ -598,24 +707,53 @@ function Install-UserPython312 {
         Write-Host "  正在从 python.org 下载官方用户级安装包: $url" -ForegroundColor Gray
         $ProgressPreference = "SilentlyContinue"
         if ($script:ActiveProxy -and $script:ActiveProxy.Url) {
-            Write-Host "  使用代理: $($script:ActiveProxy.Url) ($($script:ActiveProxy.Source))" -ForegroundColor DarkGray
-            Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing -Proxy $script:ActiveProxy.Url
+            $proxyUri = [Uri]$script:ActiveProxy.Url
+            if ($proxyUri.Scheme -notin @("http", "https")) {
+                throw "PowerShell 5.1 仅支持 http/https 代理，不支持 $($proxyUri.Scheme) 代理协议"
+            }
+            $portPart = if ($proxyUri.IsDefaultPort) { "" } else { ":$($proxyUri.Port)" }
+            $cleanProxy = "$($proxyUri.Scheme)://$($proxyUri.Host)$portPart"
+            Write-Host "  使用代理: $(Format-RedactedProxyUrl $script:ActiveProxy.Url) ($($script:ActiveProxy.Source))" -ForegroundColor DarkGray
+            $iwrParams = @{
+                Uri             = $url
+                OutFile         = $installer
+                UseBasicParsing = $true
+                Proxy           = $cleanProxy
+            }
+            if (-not [string]::IsNullOrEmpty($proxyUri.UserInfo)) {
+                $parts = $proxyUri.UserInfo -split ":", 2
+                $u = [Uri]::UnescapeDataString($parts[0])
+                $p = if ($parts.Count -gt 1) { [Uri]::UnescapeDataString($parts[1]) } else { "" }
+                $sec = ConvertTo-SecureString $p -AsPlainText -Force
+                $iwrParams["ProxyCredential"] = New-Object System.Management.Automation.PSCredential($u, $sec)
+            }
+            Invoke-WebRequest @iwrParams
         } else {
             Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing
         }
         $sig = Get-AuthenticodeSignature -FilePath $installer
-        if ($sig.Status -ne "Valid" -or -not ($sig.SignerCertificate -and $sig.SignerCertificate.Subject -match "Python Software Foundation")) {
+        if ($sig.Status -ne "Valid" -or -not ($sig.SignerCertificate -and $sig.SignerCertificate.Subject -match "(^|,\s*)CN=Python Software Foundation(,|$)")) {
             throw "Python 安装包数字签名校验失败（Status=$($sig.Status)），已中止执行"
         }
         if (-not $isArm64) {
-            $expectedSha256 = "2A52993092A19CFDFFE126E2EEAC46A4265E25705614546604AD44988E040C0F"
             $actualSha256 = (Get-FileHash -Path $installer -Algorithm SHA256).Hash.ToUpperInvariant()
-            if ($actualSha256 -ne $expectedSha256) {
+            if ($actualSha256 -ne $PythonAmd64Sha256) {
                 throw "Python 安装包 SHA-256 校验不匹配（实际: $actualSha256），已中止执行"
             }
         }
-        Write-Host "  正在静默安装 Python $PythonVersion 到当前用户目录（无需管理员）..." -ForegroundColor Gray
-        $proc = Start-Process -FilePath $installer -ArgumentList "/passive", "InstallAllUsers=0", "PrependPath=1", "Include_test=0", "Include_doc=0", "SimpleInstall=1" -Wait -PassThru
+        Write-Host "  正在静默安装 Python $PythonVersion 到当前用户目录（0 UAC，不安装全局启动器）..." -ForegroundColor Gray
+        $pyArgs = @(
+            "/passive",
+            "InstallAllUsers=0",
+            "InstallLauncherAllUsers=0",
+            "Include_launcher=0",
+            "PrependPath=1",
+            "Include_test=0",
+            "Include_doc=0",
+            "AssociateFiles=0",
+            "SimpleInstall=1"
+        )
+        $proc = Start-Process -FilePath $installer -ArgumentList $pyArgs -Wait -PassThru
         if ($proc.ExitCode -ne 0) {
             throw "Python 安装器返回退出码 $($proc.ExitCode)"
         }
@@ -648,32 +786,53 @@ function Ensure-Pymobiledevice3Venv {
     $py = Install-UserPython312
     if (-not $py) { return $false }
 
-    if (-not (Test-Path $VenvPythonExe -PathType Leaf)) {
+    $venvHealthy = $false
+    if (Test-Path $VenvPythonExe -PathType Leaf) {
+        $rcSmoke = Invoke-NativeCommand $VenvPythonExe @("-c", "import sys")
+        $venvHealthy = ($rcSmoke -eq 0)
+        if (-not $venvHealthy) {
+            Write-Host "  检测到已有 venv 损坏（可能原 Python 已卸载/升级），正在重建..." -ForegroundColor Yellow
+        }
+    }
+    if (-not $venvHealthy) {
         $venvParent = Split-Path -Parent $StudioVenvDir
         if (-not (Test-Path $venvParent)) {
             New-Item -Path $venvParent -ItemType Directory -Force | Out-Null
         }
         Write-Host "  正在创建隔离 venv: $StudioVenvDir" -ForegroundColor Gray
-        & $py.Exe -m venv $StudioVenvDir
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $VenvPythonExe -PathType Leaf)) {
+        $venvArgs = if (Test-Path $StudioVenvDir) { @("-m", "venv", "--clear", $StudioVenvDir) } else { @("-m", "venv", $StudioVenvDir) }
+        $rcVenv = Invoke-NativeCommand $py.Exe $venvArgs
+        if ($rcVenv -ne 0 -or -not (Test-Path $VenvPythonExe -PathType Leaf)) {
             Write-Host "  创建 venv 失败，请确认当前用户对 %LOCALAPPDATA%\LogcatStudio 有写入权限。" -ForegroundColor Red
             return $false
         }
     } else {
-        Write-Host "  已存在隔离 venv: $StudioVenvDir" -ForegroundColor Green
+        Write-Host "  已存在可用隔离 venv: $StudioVenvDir" -ForegroundColor Green
     }
 
     if ($script:ActiveProxy -and $script:ActiveProxy.Url) {
-        Write-Host "  pip 将透传代理: $($script:ActiveProxy.Url) ($($script:ActiveProxy.Source))" -ForegroundColor DarkGray
+        Write-Host "  pip 将透传代理: $(Format-RedactedProxyUrl $script:ActiveProxy.Url) ($($script:ActiveProxy.Source))" -ForegroundColor DarkGray
+    } elseif (-not [string]::IsNullOrWhiteSpace($script:DetectedPacUrl)) {
+        Write-Host "  [提示] 检测到系统 PAC 自动代理 ($($script:DetectedPacUrl))；若 pip 下载失败请使用 -Proxy http://host:port 重跑。" -ForegroundColor DarkYellow
     }
-    Write-Host "  正在升级 pip..." -ForegroundColor Gray
-    & $VenvPythonExe -m pip install --disable-pip-version-check --upgrade pip
-    Write-Host "  正在安装 / 更新 pymobiledevice3（首次可能耗时 1-2 分钟）..." -ForegroundColor Gray
-    & $VenvPythonExe -m pip install --disable-pip-version-check --upgrade pymobiledevice3
-    if ($LASTEXITCODE -ne 0) {
+
+    Write-Host "  正在升级 pip（启用 Windows 系统根证书信任）..." -ForegroundColor Gray
+    $rcPip = Invoke-NativeCommand $VenvPythonExe @("-m", "pip", "install", "--disable-pip-version-check", "--use-feature=truststore", "--upgrade", "pip")
+    if ($rcPip -ne 0) {
+        Write-Host "  truststore 模式升级 pip 未成功，回退标准模式重试..." -ForegroundColor DarkGray
+        [void](Invoke-NativeCommand $VenvPythonExe @("-m", "pip", "install", "--disable-pip-version-check", "--upgrade", "pip"))
+    }
+
+    Write-Host "  正在安装 / 更新 pymobiledevice3 与系统证书集成（首次可能耗时 1-2 分钟）..." -ForegroundColor Gray
+    $rcPkg = Invoke-NativeCommand $VenvPythonExe @("-m", "pip", "install", "--disable-pip-version-check", "--use-feature=truststore", "--upgrade", "pymobiledevice3", "pip-system-certs")
+    if ($rcPkg -ne 0) {
+        $rcPkg = Invoke-NativeCommand $VenvPythonExe @("-m", "pip", "install", "--disable-pip-version-check", "--upgrade", "pymobiledevice3")
+    }
+    if ($rcPkg -ne 0) {
         Write-Host "  安装 pymobiledevice3 失败。请检查网络或代理设置（可使用 -Proxy http://host:port 参数重试）。" -ForegroundColor Red
         return $false
     }
+
     $pmdVer = Get-VenvPymobiledevice3Version
     Write-Host "  pymobiledevice3 已就绪 (v$pmdVer)，调用方式: python.exe -m pymobiledevice3" -ForegroundColor Green
     return $true
@@ -687,34 +846,47 @@ function Invoke-RevealAndMountDdi([bool]$DoReveal) {
     if (-not (Test-TcpPort "127.0.0.1" 27015 1500)) {
         Write-Host "  [提示] 当前 127.0.0.1:27015 未监听，先尝试启动「Apple 设备」..." -ForegroundColor Yellow
         [void](Start-AppleDevicesApp)
-        Start-Sleep -Seconds 3
+        [void](Wait-AmdsPort 20)
     }
 
     if ($DoReveal) {
-        Write-Step "在 iPhone 设置中显示「开发者模式」开关"
-        Write-Host "  请确保 iPhone 已通过 USB 连接、解锁屏幕并已点击「信任此电脑」。" -ForegroundColor Gray
-        & $VenvPythonExe -m pymobiledevice3 amfi reveal-developer-mode
-        if ($LASTEXITCODE -eq 0) {
-            Write-Host "  已发送显示请求：请在 iPhone 前往「设置 -> 隐私与安全性 -> 开发者模式」开启，重启手机并在重启后确认开启。" -ForegroundColor Green
+        Write-Step "检查 iPhone「开发者模式」状态"
+        $devStatus = Get-DeveloperModeStatus
+        if ($devStatus -eq "enabled") {
+            Write-Host "  iPhone 已开启开发者模式，跳过显示开关步骤。" -ForegroundColor Green
         } else {
-            Write-Host "  显示开关未成功（若已开启开发者模式或设备未解锁/未信任可忽略此提示）。" -ForegroundColor Yellow
+            Write-Host "  当前未确认开启开发者模式（状态: $devStatus），正在向 iPhone 显示开关..." -ForegroundColor Gray
+            Write-Host "  请确保 iPhone 已通过 USB 连接、解锁屏幕并已点击「信任此电脑」。" -ForegroundColor Gray
+            $rcReveal = Invoke-NativeCommand $VenvPythonExe @("-m", "pymobiledevice3", "amfi", "reveal-developer-mode")
+            if ($rcReveal -eq 0) {
+                Write-Host "  已发送显示请求：请在 iPhone 前往「设置 -> 隐私与安全性 -> 开发者模式」开启，按提示重启并重新解锁信任。" -ForegroundColor Yellow
+            } else {
+                Write-Host "  显示开关未成功（若设备已开启开发者模式、未解锁或未点信任可按情况处理）。" -ForegroundColor Yellow
+            }
+            if (-not $OptNoPause) {
+                [void](Read-Host "  完成开启/重启并解锁信任后，按回车键继续挂载 DDI")
+            }
         }
     }
 
     Write-Step "自动下载并挂载 Developer Disk Image (DDI)"
     if ($script:ActiveProxy -and $script:ActiveProxy.Url) {
-        Write-Host "  已自动透传代理: $($script:ActiveProxy.Url) ($($script:ActiveProxy.Source))" -ForegroundColor DarkGray
+        Write-Host "  已自动透传代理: $(Format-RedactedProxyUrl $script:ActiveProxy.Url) ($($script:ActiveProxy.Source))" -ForegroundColor DarkGray
+    } elseif (-not [string]::IsNullOrWhiteSpace($script:DetectedPacUrl)) {
+        Write-Host "  [提示] 检测到系统 PAC 代理 ($($script:DetectedPacUrl))，Python 不会自动解析 PAC；如挂载超时请带 -Proxy http://host:port 重跑。" -ForegroundColor DarkYellow
     } else {
         Write-Host "  未检测到代理，将直连 GitHub 与 gs.apple.com（如需代理可传 -Proxy http://host:port）。" -ForegroundColor DarkGray
     }
-    & $VenvPythonExe -m pymobiledevice3 mounter auto-mount
-    if ($LASTEXITCODE -eq 0) {
-        Write-Host "  DDI 挂载成功！镜像已缓存至 $UserProfileDir\.pymobiledevice3（Logcat Studio 会自动识别复用）。" -ForegroundColor Green
+    Write-Host "  （兼容 iOS 17-26 个性化 DDI 与 iOS 27+ Cryptex DDI，iOS 17.4+ 全程走免管理员用户态隧道）" -ForegroundColor DarkGray
+
+    $rcMount = Invoke-NativeCommand $VenvPythonExe @("-m", "pymobiledevice3", "mounter", "auto-mount")
+    if ($rcMount -eq 0) {
+        Write-Host "  DDI 已就绪！镜像已缓存至 $UserProfileDir\.pymobiledevice3（Logcat Studio 会自动识别复用）。" -ForegroundColor Green
         return $true
     }
     Write-Host "  DDI 挂载失败。常见原因:" -ForegroundColor Yellow
-    Write-Host "    1) iPhone 未解锁、未点击「信任此电脑」或未开启「开发者模式」；" -ForegroundColor Gray
-    Write-Host "    2) 公司网络拦截 GitHub 或 gs.apple.com（请配置代理后重跑，或从 Mac 拷贝 DDI 到 $StudioDdiDir）；" -ForegroundColor Gray
+    Write-Host "    1) iPhone 未解锁、未点击「信任此电脑」或未开启「开发者模式」并重启；" -ForegroundColor Gray
+    Write-Host "    2) 公司网络拦截 GitHub 或 gs.apple.com（请配置 -Proxy 后重跑，或从 Mac 拷贝 DDI 到 $StudioDdiDir）；" -ForegroundColor Gray
     Write-Host "    3) iOS 17.0-17.3 需管理员内核隧道（不支持免提权挂载，请升级至 iOS 17.4+）。" -ForegroundColor Gray
     return $false
 }
@@ -725,7 +897,9 @@ function Invoke-RevealAndMountDdi([bool]$DoReveal) {
 function Invoke-FullCheckup {
     Write-Step "开始执行 Windows iOS 环境全量体检（7 项）"
     if ($script:ActiveProxy -and $script:ActiveProxy.Url) {
-        Write-Host "  (代理感知: $($script:ActiveProxy.Url) - 来源: $($script:ActiveProxy.Source))" -ForegroundColor DarkGray
+        Write-Host "  (代理感知: $(Format-RedactedProxyUrl $script:ActiveProxy.Url) - 来源: $($script:ActiveProxy.Source))" -ForegroundColor DarkGray
+    } elseif (-not [string]::IsNullOrWhiteSpace($script:DetectedPacUrl)) {
+        Write-Host "  (代理感知: 检测到系统 PAC 脚本 $($script:DetectedPacUrl)，如需代理请显式传 -Proxy)" -ForegroundColor DarkYellow
     }
     Write-Host ""
 
@@ -766,21 +940,40 @@ function Invoke-FullCheckup {
             "请打开「Apple 设备」并保持窗口最小化在后台（切勿关闭窗口），然后重插 USB 数据线。"
     }
 
-    # 3. Apple USB 设备识别与驱动状态 (VID_05AC)
+    # 3. Apple USB 设备识别与通信驱动状态 (VID_05AC，严格区分 WPD 与 USBDevice)
     $usbDevs = @(Get-AppleUsbDevices)
     if ($usbDevs.Count -gt 0) {
-        $badDevs = @($usbDevs | Where-Object { $_.Status -and ($_.Status -ne "OK") })
-        $summary = ($usbDevs | ForEach-Object { "$($_.Name) [$($_.Status)]" }) -join "; "
-        if ($badDevs.Count -eq 0) {
-            Write-Status "PASS" "3/7 Apple USB 设备与驱动 (VID_05AC)" $summary ""
+        $commDevs = @($usbDevs | Where-Object {
+            ($_.Class -eq "USBDevice") -or ($_.Name -match "Apple Mobile Device")
+        })
+        $badDevs = @($commDevs | Where-Object { $_.Status -and ($_.Status -ne "OK") })
+        $summary = ($usbDevs | ForEach-Object { "$($_.Name) [$($_.Class)/$($_.Status)]" }) -join "; "
+
+        if ($commDevs.Count -gt 0 -and $badDevs.Count -eq 0) {
+            Write-Status "PASS" "3/7 Apple USB 设备与通信驱动 (VID_05AC)" $summary ""
+        } elseif ($commDevs.Count -eq 0) {
+            $iosWpdDevs = @($usbDevs | Where-Object {
+                ($_.Class -eq "WPD") -or ($_.Name -match "iPhone|iPad|Apple Mobile")
+            })
+            if ($iosWpdDevs.Count -gt 0) {
+                $failCount++
+                Write-Status "FAIL" "3/7 Apple USB 设备与通信驱动 (VID_05AC)" `
+                    "仅检测到系统传照片驱动 (WPD)，缺少 Apple Mobile Device USB 通信驱动: $summary" `
+                    "请保持「Apple 设备」打开并重插数据线等待系统自动匹配驱动（10-60 秒）；若公司屏蔽 Windows Update，需联系 IT 一次性安装驱动。"
+            } else {
+                $warnCount++
+                Write-Status "WARN" "3/7 Apple USB 设备与通信驱动 (VID_05AC)" `
+                    "仅检测到非 iPhone 的 Apple 外设，未检测到已插入的 iPhone / iPad: $summary" `
+                    "请使用支持数据传输的 USB 线直连 iPhone，解锁屏幕并点击「信任此电脑」。"
+            }
         } else {
             $warnCount++
-            Write-Status "WARN" "3/7 Apple USB 设备与驱动 (VID_05AC)" $summary `
-                "部分设备状态异常，请等待 Windows Update 安装 Apple 驱动 (10-60 秒) 或在设备管理器检查感叹号。"
+            Write-Status "WARN" "3/7 Apple USB 设备与通信驱动 (VID_05AC)" $summary `
+                "Apple USB 通信驱动状态异常，请等待驱动安装完成或在设备管理器检查感叹号。"
         }
     } else {
         $warnCount++
-        Write-Status "WARN" "3/7 Apple USB 设备与驱动 (VID_05AC)" `
+        Write-Status "WARN" "3/7 Apple USB 设备与通信驱动 (VID_05AC)" `
             "当前未检测到已插入的 Apple USB 设备" `
             "请使用支持数据传输的 USB 线直连 iPhone，解锁屏幕并点击「信任此电脑」。"
     }
@@ -795,7 +988,7 @@ function Invoke-FullCheckup {
         $warnCount++
         Write-Status "WARN" "4/7 本地 DDI 缓存（高级控制/录屏/投屏）" `
             "默认扫描路径内暂未发现 DDI 镜像" `
-            "仅影响截屏/剪贴板/重启捕获/录屏/投屏；可执行菜单 [3] 或 [4] 自动挂载，或从 Mac 拷贝 Xcode DDI 到 $StudioDdiDir。"
+            "仅影响需要 DDI 的高级控制/录屏/旧版系统截屏；可执行菜单 [3] 或 [4] 自动挂载，或从 Mac 拷贝 Xcode DDI 到 $StudioDdiDir。"
     }
 
     # 5. Python 与隔离 venv 中 pymobiledevice3
@@ -808,12 +1001,12 @@ function Invoke-FullCheckup {
         $warnCount++
         Write-Status "WARN" "5/7 Python 与隔离 pymobiledevice3" `
             "已检测到可用 Python $($sysPy.Version)，但隔离 venv 尚未安装 pymobiledevice3" `
-            "可执行菜单 [3] 一键创建隔离 venv 并安装（不污染全局 Python）。"
+            "若仅使用 Rust idevice 基础日志与 iOS 17.4+ DVT 截图可忽略；如需自动挂载 DDI 请执行菜单 [3]。"
     } else {
         $warnCount++
         Write-Status "WARN" "5/7 Python 与隔离 pymobiledevice3" `
             "未检测到可用真实 Python（已自动忽略 WindowsApps 假别名）" `
-            "如需纯 Windows 挂载 DDI，请运行菜单 [3] 自动免管理员安装 Python 3.12 与隔离 venv。"
+            "若仅使用 Rust idevice 基础日志可忽略；如需纯 Windows 挂载 DDI 请运行菜单 [3] 自动免管理员安装。"
     }
 
     # 6. gs.apple.com:80 直连测试
@@ -890,12 +1083,15 @@ if ($HasCliMode) {
 while ($true) {
     Write-Host "请选择要执行的操作:" -ForegroundColor White
     Write-Host "  [1] 仅执行全量环境体检（7 项，纯只读）"
-    Write-Host "  [2] 基础安装：安装/启动「Apple 设备」+ 校验 27015 端口与 USB"
-    Write-Host "  [3] 完整安装：基础安装 + Python 3.12 隔离 venv + pymobiledevice3 + 挂载 DDI"
-    Write-Host "  [4] 在 iPhone 显示「开发者模式」开关并自动挂载 DDI"
+    Write-Host "  [2] 基础安装：安装/启动「Apple 设备」+ 校验 27015 端口与 USB 通信驱动（适合 Rust idevice 日志与 iOS 17.4+ DVT）"
+    Write-Host "  [3] 完整安装：基础安装 + Python 3.12 隔离 venv + pymobiledevice3 + 自动挂载 DDI"
+    Write-Host "  [4] 检查/显示 iPhone「开发者模式」开关并自动挂载 DDI"
     Write-Host "  [0] 退出"
     Write-Host ""
     $choice = Read-Host "输入数字并按回车 [0-4]"
+    if ($null -eq $choice) {
+        exit 0
+    }
     switch ($choice.Trim()) {
         "1" {
             [void](Invoke-FullCheckup)

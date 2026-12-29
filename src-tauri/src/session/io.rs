@@ -649,9 +649,13 @@ mod tests {
         assert!(WINDOWS_IOS_SETUP_SCRIPT.contains("###_LOGCAT_STUDIO_PS_BEGIN###"));
         assert!(!WINDOWS_IOS_SETUP_SCRIPT.contains("-EncodedCommand"));
         assert!(!WINDOWS_IOS_SETUP_SCRIPT.contains("-Verb RunAs"));
+        assert!(
+            !WINDOWS_IOS_SETUP_SCRIPT.contains("set _LS_ARGS=%*"),
+            "unquoted set _LS_ARGS=%* enables cmd.exe metacharacter injection"
+        );
         for anchor in [
             "DisableDelayedExpansion",
-            "set _LS_ARGS=%*",
+            "_LS_ARG_",
             "9NP83LWLPZ9K",
             "27015",
             "VID_05AC",
