@@ -1,8 +1,8 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 chcp 65001 >nul 2>&1
 set "_LS_SCRIPT=%~f0"
-set "_LS_ARGS=%*"
+set _LS_ARGS=%*
 where powershell.exe >nul 2>&1
 if errorlevel 1 (
     echo [ERROR] powershell.exe was not found on this machine.
@@ -10,7 +10,7 @@ if errorlevel 1 (
     pause
     endlocal & exit /b 1
 )
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$m='###_'+'LOGCAT_STUDIO_PS_BEGIN'+'###';$raw=[System.IO.File]::ReadAllText($env:_LS_SCRIPT,[System.Text.Encoding]::UTF8);$idx=$raw.IndexOf($m);if($idx -lt 0){Write-Host '[ERROR] Embedded script marker not found.' -ForegroundColor Red;exit 2};$code=$raw.Substring($idx+$m.Length);$argList=@();if(-not [string]::IsNullOrWhiteSpace($env:_LS_ARGS)){$q=[char]34;$pat=$q+'([^'+$q+']*)'+$q+'|(\S+)';foreach($tok in [regex]::Matches($env:_LS_ARGS,$pat)){if($tok.Groups[1].Success){$argList+=$tok.Groups[1].Value}else{$argList+=$tok.Groups[2].Value}}};& ([ScriptBlock]::Create($code)) $argList;if($LASTEXITCODE -is [int]){exit $LASTEXITCODE}else{exit 0}"
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$m='###_'+'LOGCAT_STUDIO_PS_BEGIN'+'###';$raw=[System.IO.File]::ReadAllText($env:_LS_SCRIPT,[System.Text.Encoding]::UTF8);$idx=$raw.IndexOf($m);if($idx -lt 0){Write-Host '[ERROR] Embedded script marker not found.' -ForegroundColor Red;exit 2};$code=$raw.Substring($idx+$m.Length);$argList=@();if(-not [string]::IsNullOrWhiteSpace($env:_LS_ARGS)){$q=[char]34;$pat='(?:[^\s'+$q+']*'+$q+'[^'+$q+']*'+$q+'[^\s'+$q+']*|\S+)';foreach($tok in [regex]::Matches($env:_LS_ARGS,$pat)){$argList+=($tok.Value -replace $q,'')}};try{& ([ScriptBlock]::Create($code)) $argList;if($LASTEXITCODE -is [int]){exit $LASTEXITCODE}else{exit 0}}catch{Write-Error $_;exit 1}"
 set "_LS_EXIT=%errorlevel%"
 endlocal & exit /b %_LS_EXIT%
 ###_LOGCAT_STUDIO_PS_BEGIN###
@@ -70,6 +70,7 @@ $StudioVenvDir = Join-Path $StudioLocalRoot "ios-tools\venv"
 $VenvPythonExe = Join-Path $StudioVenvDir "Scripts\python.exe"
 
 $DdiSearchRoots = @(
+    $(if (-not [string]::IsNullOrWhiteSpace($env:LOGCAT_STUDIO_IOS_DDI_DIR)) { $env:LOGCAT_STUDIO_IOS_DDI_DIR } else { $null }),
     (Join-Path $LocalAppDataDir "LogcatStudio\ios-ddi"),
     (Join-Path $LocalAppDataDir "pymobiledevice3\DeveloperDiskImages"),
     (Join-Path $LocalAppDataDir "pymobiledevice3"),
@@ -357,8 +358,8 @@ function Get-AppleUsbDevices {
 function Find-DdiFiles {
     $hits = @()
     foreach ($root in $DdiSearchRoots) {
-        if (-not (Test-Path $root -PathType Container)) { continue }
-        # 受限深度扫描（最多 4 层），避免误挂大目录时卡顿
+        if ([string]::IsNullOrWhiteSpace($root) -or -not (Test-Path $root -PathType Container)) { continue }
+        # 受限深度扫描（最多 6 层，与 Rust 后端一致），避免误挂大目录时卡顿
         $stack = New-Object System.Collections.Stack
         $stack.Push(@{ Path = $root; Depth = 0 })
         $visited = 0
@@ -374,7 +375,7 @@ function Find-DdiFiles {
             } elseif (Test-Path $legacy -PathType Leaf) {
                 $hits += $legacy
             }
-            if ($depth -lt 4) {
+            if ($depth -lt 6) {
                 try {
                     $subDirs = Get-ChildItem -Path $p -Directory -ErrorAction SilentlyContinue | Where-Object {
                         -not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
@@ -395,7 +396,9 @@ function Test-RealPythonCandidate([string]$ExePath) {
     if (-not (Test-Path $ExePath -PathType Leaf)) { return $null }
     # 严格跳过 Microsoft Store 的 WindowsApps 假别名占位符
     if ($ExePath -match '\\Microsoft\\WindowsApps\\') { return $null }
+    $prevEap = $ErrorActionPreference
     try {
+        $ErrorActionPreference = "Continue"
         $verText = & $ExePath -c "import sys; print('{}.{}.{}'.format(*sys.version_info[:3]))" 2>$null
         if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($verText)) { return $null }
         $verText = ($verText | Select-Object -Last 1).Trim()
@@ -407,6 +410,8 @@ function Test-RealPythonCandidate([string]$ExePath) {
             }
         }
     } catch {
+    } finally {
+        $ErrorActionPreference = $prevEap
     }
     return $null
 }
@@ -424,12 +429,16 @@ function Find-UsablePython {
     $pyLauncher = Get-Command py.exe -ErrorAction SilentlyContinue
     if ($pyLauncher -and $pyLauncher.Source) {
         foreach ($sel in @("-3.12", "-3.11", "-3.13", "-3.10")) {
+            $prevEap = $ErrorActionPreference
             try {
+                $ErrorActionPreference = "Continue"
                 $resolved = & $pyLauncher.Source $sel -c "import sys; print(sys.executable)" 2>$null
                 if ($LASTEXITCODE -eq 0 -and $resolved) {
                     $candidates += ($resolved | Select-Object -Last 1).Trim()
                 }
             } catch {
+            } finally {
+                $ErrorActionPreference = $prevEap
             }
         }
     }
@@ -456,12 +465,16 @@ function Find-UsablePython {
 
 function Get-VenvPymobiledevice3Version {
     if (-not (Test-Path $VenvPythonExe -PathType Leaf)) { return $null }
+    $prevEap = $ErrorActionPreference
     try {
+        $ErrorActionPreference = "Continue"
         $ver = & $VenvPythonExe -c "import importlib.metadata as m; print(m.version('pymobiledevice3'))" 2>$null
         if ($LASTEXITCODE -eq 0 -and $ver) {
             return ($ver | Select-Object -Last 1).Trim()
         }
     } catch {
+    } finally {
+        $ErrorActionPreference = $prevEap
     }
     return $null
 }
@@ -570,18 +583,36 @@ function Install-UserPython312 {
         }
     }
 
-    $arch = [string]([Environment]::GetEnvironmentVariable("PROCESSOR_ARCHITECTURE"))
-    $url = if ($arch -eq "ARM64") { $PythonArm64Url } else { $PythonAmd64Url }
+    $arch = [string]([Environment]::GetEnvironmentVariable("PROCESSOR_ARCHITEW6432"))
+    if ([string]::IsNullOrWhiteSpace($arch)) {
+        $arch = [string]([Environment]::GetEnvironmentVariable("PROCESSOR_ARCHITECTURE"))
+    }
+    $isArm64 = ($arch.ToUpperInvariant() -eq "ARM64")
+    $url = if ($isArm64) { $PythonArm64Url } else { $PythonAmd64Url }
     $tempDir = [Environment]::GetEnvironmentVariable("TEMP")
     if ([string]::IsNullOrWhiteSpace($tempDir)) { $tempDir = [System.IO.Path]::GetTempPath() }
-    $installer = Join-Path $tempDir ("python-{0}-user-setup.exe" -f $PythonVersion)
+    $nonce = [Guid]::NewGuid().ToString("N").Substring(0, 8)
+    $installer = Join-Path $tempDir ("python-{0}-{1}-setup.exe" -f $PythonVersion, $nonce)
+    $prevProgress = $ProgressPreference
     try {
         Write-Host "  正在从 python.org 下载官方用户级安装包: $url" -ForegroundColor Gray
+        $ProgressPreference = "SilentlyContinue"
         if ($script:ActiveProxy -and $script:ActiveProxy.Url) {
             Write-Host "  使用代理: $($script:ActiveProxy.Url) ($($script:ActiveProxy.Source))" -ForegroundColor DarkGray
             Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing -Proxy $script:ActiveProxy.Url
         } else {
             Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing
+        }
+        $sig = Get-AuthenticodeSignature -FilePath $installer
+        if ($sig.Status -ne "Valid" -or -not ($sig.SignerCertificate -and $sig.SignerCertificate.Subject -match "Python Software Foundation")) {
+            throw "Python 安装包数字签名校验失败（Status=$($sig.Status)），已中止执行"
+        }
+        if (-not $isArm64) {
+            $expectedSha256 = "2A52993092A19CFDFFE126E2EEAC46A4265E25705614546604AD44988E040C0F"
+            $actualSha256 = (Get-FileHash -Path $installer -Algorithm SHA256).Hash.ToUpperInvariant()
+            if ($actualSha256 -ne $expectedSha256) {
+                throw "Python 安装包 SHA-256 校验不匹配（实际: $actualSha256），已中止执行"
+            }
         }
         Write-Host "  正在静默安装 Python $PythonVersion 到当前用户目录（无需管理员）..." -ForegroundColor Gray
         $proc = Start-Process -FilePath $installer -ArgumentList "/passive", "InstallAllUsers=0", "PrependPath=1", "Include_test=0", "Include_doc=0", "SimpleInstall=1" -Wait -PassThru
@@ -593,6 +624,7 @@ function Install-UserPython312 {
         Write-Host "  可手动从 https://www.python.org/downloads/windows/ 下载 Python 3.12（勾选 Add python.exe to PATH）后重跑本脚本。" -ForegroundColor Yellow
         return $null
     } finally {
+        $ProgressPreference = $prevProgress
         if (Test-Path $installer) {
             Remove-Item -Path $installer -Force -ErrorAction SilentlyContinue
         }
@@ -840,7 +872,7 @@ if ($HasCliMode) {
     if ($OptInstallAll) {
         if (-not (Install-AppleDevicesFlow)) { $exitCode = 1 }
         if (-not (Ensure-Pymobiledevice3Venv)) { $exitCode = 1 }
-        else { [void](Invoke-RevealAndMountDdi $true) }
+        else { if (-not (Invoke-RevealAndMountDdi $true)) { $exitCode = 1 } }
     }
     if ($OptRevealDevMode) {
         if (-not (Invoke-RevealAndMountDdi $true)) { $exitCode = 1 }

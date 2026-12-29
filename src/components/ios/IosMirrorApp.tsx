@@ -205,9 +205,61 @@ export default function IosMirrorApp() {
       return;
     }
     let cancelled = false;
-    let chain = Promise.resolve();
+    const MAX_PENDING_FRAMES = 4;
+    const pendingQueue: IosMirrorFrameEvent[] = [];
+    let draining = false;
     let unlistenFrame: (() => void) | null = null;
     let unlistenStatus: (() => void) | null = null;
+
+    const drainQueue = async () => {
+      if (draining) return;
+      draining = true;
+      try {
+        while (!cancelled && !unsupportedRef.current && pendingQueue.length > 0) {
+          const ev = pendingQueue.shift()!;
+          try {
+            const dec = await ensureDecoderConfigured(ev);
+            if (!dec || dec.state !== "configured") {
+              if (!unsupportedRef.current) {
+                requestKeyframeThrottled();
+              }
+              continue;
+            }
+            if (waitingKeyframeRef.current && !ev.isKeyframe) {
+              requestKeyframeThrottled();
+              continue;
+            }
+            // 若检测到帧序号断层（后端背压丢帧）或解码队列积压过多，等待并主动请求下一个关键帧
+            const seqGap =
+              !ev.isKeyframe &&
+              ev.frameSeq > 0 &&
+              lastFrameSeqRef.current > 0 &&
+              ev.frameSeq !== lastFrameSeqRef.current + 1;
+            if (seqGap || (dec.decodeQueueSize > 8 && !ev.isKeyframe)) {
+              waitingKeyframeRef.current = true;
+              requestKeyframeThrottled();
+              continue;
+            }
+            const data = base64ToBytes(ev.dataB64);
+            const chunk = new EncodedVideoChunk({
+              type: ev.isKeyframe ? "key" : "delta",
+              timestamp: ev.timestampUs,
+              data,
+            });
+            dec.decode(chunk);
+            lastFrameSeqRef.current = ev.frameSeq;
+            if (ev.isKeyframe) {
+              waitingKeyframeRef.current = false;
+            }
+          } catch {
+            waitingKeyframeRef.current = true;
+            requestKeyframeThrottled();
+          }
+        }
+      } finally {
+        draining = false;
+      }
+    };
 
     const setup = async () => {
       const statusUnlisten = await onIosMirrorStatus((ev) => {
@@ -227,42 +279,18 @@ export default function IosMirrorApp() {
 
       const frameUnlisten = await onIosMirrorFrame((ev) => {
         if (cancelled || ev.serial !== serial || unsupportedRef.current) return;
-        chain = chain
-          .then(async () => {
-            if (cancelled || unsupportedRef.current) return;
-            const dec = await ensureDecoderConfigured(ev);
-            if (!dec || dec.state !== "configured") return;
-            if (waitingKeyframeRef.current && !ev.isKeyframe) {
-              requestKeyframeThrottled();
-              return;
-            }
-            // 若检测到帧序号断层（后端背压丢帧）或解码队列积压过多，等待并主动请求下一个关键帧
-            const seqGap =
-              !ev.isKeyframe &&
-              ev.frameSeq > 0 &&
-              lastFrameSeqRef.current > 0 &&
-              ev.frameSeq !== lastFrameSeqRef.current + 1;
-            if (seqGap || (dec.decodeQueueSize > 8 && !ev.isKeyframe)) {
-              waitingKeyframeRef.current = true;
-              requestKeyframeThrottled();
-              return;
-            }
-            const data = base64ToBytes(ev.dataB64);
-            const chunk = new EncodedVideoChunk({
-              type: ev.isKeyframe ? "key" : "delta",
-              timestamp: ev.timestampUs,
-              data,
-            });
-            dec.decode(chunk);
-            lastFrameSeqRef.current = ev.frameSeq;
-            if (ev.isKeyframe) {
-              waitingKeyframeRef.current = false;
-            }
-          })
-          .catch(() => {
-            waitingKeyframeRef.current = true;
-            requestKeyframeThrottled();
-          });
+        // 关键帧到达时丢弃陈旧待解码帧；队列满时丢弃增量帧并主动请求新关键帧，防止内存无界堆积
+        if (ev.isKeyframe) {
+          pendingQueue.length = 0;
+          pendingQueue.push(ev);
+        } else if (pendingQueue.length >= MAX_PENDING_FRAMES) {
+          waitingKeyframeRef.current = true;
+          requestKeyframeThrottled();
+          return;
+        } else {
+          pendingQueue.push(ev);
+        }
+        void drainQueue();
       });
       if (cancelled) {
         frameUnlisten();
@@ -284,6 +312,7 @@ export default function IosMirrorApp() {
 
     return () => {
       cancelled = true;
+      pendingQueue.length = 0;
       unlistenFrame?.();
       unlistenStatus?.();
       disposeDecoder();

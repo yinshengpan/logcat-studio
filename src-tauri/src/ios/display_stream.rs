@@ -4,7 +4,7 @@
 //! 与 **实时只读投屏预览（WebCodecs）**，同一台设备并发开启预览与录屏时复用同一条 RSD/UDP 隧道。
 
 use crate::ios::cache::StdioStopReason;
-use crate::ios::hevc_mp4::{HevcAuAssembler, HevcMp4Writer};
+use crate::ios::hevc_mp4::{HevcAccessUnit, HevcAuAssembler, HevcMp4Writer, HevcParamSets};
 use crate::ios::rsd::{RSD_DISPLAY_SERVICE, connect_rsd_stream, open_rsd_for_service};
 use crate::ios::{IOS_SERIAL_PREFIX, IosDeviceCache, build_provider, find_usbmuxd_device};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -77,15 +77,17 @@ struct CachedKeyframe {
 }
 
 struct RecorderSink {
-    writer: HevcMp4Writer,
-    first_frame_tx: Option<oneshot::Sender<Result<(), String>>>,
+    frame_tx: mpsc::Sender<(HevcAccessUnit, Arc<HevcParamSets>)>,
+    has_frames: Arc<AtomicBool>,
+    write_error: Arc<Mutex<Option<String>>>,
+    writer_handle: tokio::task::JoinHandle<Result<HevcMp4Writer, String>>,
     temp_path: PathBuf,
-    /// 记录中途写盘错误（如磁盘满），封尾时强制判定失败防止保存残缺 MP4。
-    write_error: Option<String>,
 }
 
 struct HubSharedState {
     mirror_active: bool,
+    /// 递增预览窗口世代号，防止快速关窗重开时旧窗口的 Destroyed 回调误清新窗口状态。
+    mirror_gen: u64,
     recorder: Option<RecorderSink>,
     last_keyframe: Option<CachedKeyframe>,
     last_error: Option<String>,
@@ -110,12 +112,34 @@ struct DisplayRecordingEntry {
 
 static DISPLAY_HUBS: LazyLock<tokio::sync::Mutex<HashMap<String, Arc<DeviceDisplayHub>>>> =
     LazyLock::new(|| tokio::sync::Mutex::new(HashMap::new()));
+static DISPLAY_REC_LOCKS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static MIRROR_WINDOW_LOCKS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 static IOS_DISPLAY_RECORDINGS: LazyLock<Mutex<HashMap<String, DisplayRecordingEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static ACTIVE_DISPLAY_MIRRORS: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 static DISPLAY_REC_SEQ: AtomicU64 = AtomicU64::new(1);
 static DISPLAY_EXITING: AtomicBool = AtomicBool::new(false);
+
+fn get_display_rec_lock(udid: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut map = DISPLAY_REC_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        map.entry(udid.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
+fn get_mirror_window_lock(udid: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut map = MIRROR_WINDOW_LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        map.entry(udid.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
 
 fn sanitize_window_label_part(udid: &str) -> String {
     udid.chars()
@@ -299,6 +323,7 @@ async fn ensure_display_hub(
         serial: serial.clone(),
         state: Mutex::new(HubSharedState {
             mirror_active: false,
+            mirror_gen: 0,
             recorder: None,
             last_keyframe: None,
             last_error: None,
@@ -627,6 +652,8 @@ async fn run_display_hub_task(
     let mut last_lsr: u32 = 0;
     let mut base_seq: Option<u16> = None;
     let mut highest_seq: u16 = 0;
+    let mut seq_cycles: u32 = 0;
+    let mut audio_open = true;
     let mut frame_counter: u16 = 0;
     let mut mirror_frame_seq: u64 = 0;
     let mut last_drop_kf_req: Option<Instant> = None;
@@ -664,7 +691,7 @@ async fn run_display_hub_task(
                 }
             }
             _ = hub.keyframe_notify.notified() => {
-                let blocks = build_report_blocks(media_ssrc, last_lsr, highest_seq);
+                let blocks = build_report_blocks(media_ssrc, last_lsr, seq_cycles | u32::from(highest_seq));
                 let kf = rtcp::build_keyframe_request(our_ssrc, &cname, media_ssrc, &blocks, fir_seq);
                 fir_seq = fir_seq.wrapping_add(1);
                 let _ = video_udp.send_to(rtcp_peer_port, kf).await;
@@ -676,7 +703,7 @@ async fn run_display_hub_task(
                 let _ = video_udp.send_to(rtcp_peer_port, rctl).await;
             }
             _ = liveness_tick.tick() => {
-                let blocks = build_report_blocks(media_ssrc, last_lsr, highest_seq);
+                let blocks = build_report_blocks(media_ssrc, last_lsr, seq_cycles | u32::from(highest_seq));
                 let live = rtcp::build_liveness(our_ssrc, &cname, &blocks);
                 let _ = video_udp.send_to(rtcp_peer_port, live).await;
                 if last_rx_at.elapsed() >= Duration::from_secs(6)
@@ -690,18 +717,22 @@ async fn run_display_hub_task(
                 let needs_kf = {
                     let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.last_keyframe.is_none()
-                        || st.recorder.as_ref().is_some_and(|r| !r.writer.has_frames())
+                        || st
+                            .recorder
+                            .as_ref()
+                            .is_some_and(|r| !r.has_frames.load(Ordering::Acquire))
                 };
                 if needs_kf {
-                    let blocks = build_report_blocks(media_ssrc, last_lsr, highest_seq);
+                    let blocks = build_report_blocks(media_ssrc, last_lsr, seq_cycles | u32::from(highest_seq));
                     let kf = rtcp::build_keyframe_request(our_ssrc, &cname, media_ssrc, &blocks, fir_seq);
                     fir_seq = fir_seq.wrapping_add(1);
                     let _ = video_udp.send_to(rtcp_peer_port, kf).await;
                 }
             }
-            audio_res = audio_udp.recv() => {
-                if let Ok(_dg) = audio_res {
-                    last_rx_at = Instant::now();
+            audio_res = audio_udp.recv(), if audio_open => {
+                match audio_res {
+                    Ok(_dg) => last_rx_at = Instant::now(),
+                    Err(_) => audio_open = false,
                 }
             }
             video_res = video_udp.recv() => {
@@ -725,8 +756,11 @@ async fn run_display_hub_task(
                                         .last_keyframe
                                         .is_none();
                                     if needs_kf {
-                                        let blocks =
-                                            build_report_blocks(media_ssrc, last_lsr, highest_seq);
+                                        let blocks = build_report_blocks(
+                                            media_ssrc,
+                                            last_lsr,
+                                            seq_cycles | u32::from(highest_seq),
+                                        );
                                         let kf = rtcp::build_keyframe_request(
                                             our_ssrc, &cname, media_ssrc, &blocks, fir_seq,
                                         );
@@ -751,8 +785,11 @@ async fn run_display_hub_task(
                                     .last_keyframe
                                     .is_none();
                                 if needs_kf {
-                                    let blocks =
-                                        build_report_blocks(media_ssrc, last_lsr, highest_seq);
+                                    let blocks = build_report_blocks(
+                                        media_ssrc,
+                                        last_lsr,
+                                        seq_cycles | u32::from(highest_seq),
+                                    );
                                     let kf = rtcp::build_keyframe_request(
                                         our_ssrc, &cname, media_ssrc, &blocks, fir_seq,
                                     );
@@ -765,6 +802,9 @@ async fn run_display_hub_task(
                             base_seq = Some(pkt.sequence_number);
                             highest_seq = pkt.sequence_number;
                         } else if pkt.sequence_number.wrapping_sub(highest_seq) < 0x8000 {
+                            if pkt.sequence_number < highest_seq {
+                                seq_cycles = seq_cycles.wrapping_add(1 << 16);
+                            }
                             highest_seq = pkt.sequence_number;
                         }
                         let aus = assembler.push(
@@ -787,24 +827,15 @@ async fn run_display_hub_task(
                             let mut emit_ev: Option<IosMirrorFrameEvent> = None;
                             {
                                 let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                                if let Some(ref mut rec) = st.recorder
-                                    && rec.write_error.is_none()
+                                if let Some(ref rec) = st.recorder
+                                    && rec
+                                        .write_error
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .is_none()
                                 {
-                                    match rec.writer.write_access_unit(&au, &params) {
-                                        Ok(true) => {
-                                            if let Some(tx) = rec.first_frame_tx.take() {
-                                                let _ = tx.send(Ok(()));
-                                            }
-                                        }
-                                        Ok(false) => {}
-                                        Err(e) => {
-                                            rec.write_error = Some(e.clone());
-                                            if let Some(tx) = rec.first_frame_tx.take() {
-                                                let _ = tx.send(Err(e.clone()));
-                                            }
-                                            st.last_error = Some(e);
-                                        }
-                                    }
+                                    // 仅做非阻塞入队，避免在 hub.state 锁内执行同步磁盘 I/O
+                                    let _ = rec.frame_tx.try_send((au.clone(), Arc::clone(&params)));
                                 }
                                 let attach_desc = au.is_sync || au.param_gen != last_sent_param_gen;
                                 if au.is_sync || st.mirror_active {
@@ -874,19 +905,33 @@ async fn run_display_hub_task(
     session.close().await;
 
     let err_msg = disconnect_err.clone();
-    {
+    let dropped_rec = {
         let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
         st.closed = true;
         if let Some(ref e) = err_msg {
             st.last_error = Some(e.clone());
         }
-        if let Some(ref mut rec) = st.recorder
-            && let Some(tx) = rec.first_frame_tx.take()
+        st.recorder.take()
+    };
+    if let Some(rec) = dropped_rec {
+        // 断开通道并等待写盘线程自然退出，释放 MP4 文件句柄
+        drop(rec.frame_tx);
+        if let Ok(Ok(writer)) =
+            tokio::time::timeout(Duration::from_millis(500), rec.writer_handle).await
         {
-            let _ = tx.send(Err(err_msg
-                .clone()
-                .unwrap_or_else(|| "ERR_CODE:SCREEN_RECORD_INTERRUPTED".to_string())));
+            drop(writer);
         }
+        let stale_path = {
+            let mut recs = IOS_DISPLAY_RECORDINGS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if recs.get(&udid).is_some_and(|e| !e.finalized) {
+                recs.remove(&udid).map(|e| e.temp_path)
+            } else {
+                None
+            }
+        };
+        let _ = tokio::fs::remove_file(stale_path.unwrap_or(rec.temp_path)).await;
     }
     if let Some(err) = err_msg {
         emit_mirror_status(&app, &udid, &hub.serial, "error", Some(err));
@@ -902,13 +947,17 @@ async fn run_display_hub_task(
     hub.done_notify.notify_waiters();
 }
 
-fn build_report_blocks(media_ssrc: u32, last_lsr: u32, highest_seq: u16) -> Vec<rtcp::ReportBlock> {
+fn build_report_blocks(
+    media_ssrc: u32,
+    last_lsr: u32,
+    ext_highest_seq: u32,
+) -> Vec<rtcp::ReportBlock> {
     if media_ssrc == 0 {
         return Vec::new();
     }
     vec![rtcp::ReportBlock {
         source_ssrc: media_ssrc,
-        highest_seq: highest_seq as u32,
+        highest_seq: ext_highest_seq,
         lsr: last_lsr,
         ..Default::default()
     }]
@@ -944,6 +993,8 @@ pub(crate) async fn start_display_screen_record(
     cache: &Arc<IosDeviceCache>,
     udid: &str,
 ) -> Result<(), String> {
+    let rec_lock = get_display_rec_lock(udid);
+    let _rec_guard = rec_lock.lock().await;
     {
         let recs = IOS_DISPLAY_RECORDINGS
             .lock()
@@ -952,37 +1003,104 @@ pub(crate) async fn start_display_screen_record(
             return Err("A recording is already active for this device".to_string());
         }
     }
-    let hub = ensure_display_hub(app, cache, udid).await?;
-    let dir = ensure_display_rec_temp_dir()?;
     let seq = DISPLAY_REC_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp_path = dir.join(format!(
-        "ios_display_rec_{}_{}_{seq}.mp4",
-        std::process::id(),
-        chrono::Utc::now().timestamp_millis()
-    ));
-    let writer = HevcMp4Writer::create(&temp_path)?;
+    // 在建链前于 blocking 线程准备临时目录与 MP4 写入器，避免建链后失败泄漏 Hub 与 tunnel_lock
+    let (temp_path, writer) = tokio::task::spawn_blocking(move || {
+        let dir = ensure_display_rec_temp_dir()?;
+        let path = dir.join(format!(
+            "ios_display_rec_{}_{}_{seq}.mp4",
+            std::process::id(),
+            chrono::Utc::now().timestamp_millis()
+        ));
+        let writer = HevcMp4Writer::create(&path)?;
+        Ok::<(PathBuf, HevcMp4Writer), String>((path, writer))
+    })
+    .await
+    .map_err(|e| format!("Prepare MP4 writer task failed: {e}"))??;
+
+    let hub = match ensure_display_hub(app, cache, udid).await {
+        Ok(h) => h,
+        Err(e) => {
+            drop(writer);
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            return Err(e);
+        }
+    };
+
     let (first_tx, first_rx) = oneshot::channel::<Result<(), String>>();
-    {
+    let (frame_tx, mut frame_rx) = mpsc::channel::<(HevcAccessUnit, Arc<HevcParamSets>)>(64);
+    let has_frames = Arc::new(AtomicBool::new(false));
+    let write_error = Arc::new(Mutex::new(None::<String>));
+    let has_frames_bg = Arc::clone(&has_frames);
+    let write_error_bg = Arc::clone(&write_error);
+    let hub_for_writer = Arc::clone(&hub);
+    let writer_handle = tokio::task::spawn_blocking(move || {
+        let mut w = writer;
+        let mut first_tx = Some(first_tx);
+        while let Some((au, params)) = frame_rx.blocking_recv() {
+            match w.write_access_unit(&au, &params) {
+                Ok(true) => {
+                    has_frames_bg.store(true, Ordering::Release);
+                    if let Some(tx) = first_tx.take() {
+                        let _ = tx.send(Ok(()));
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    *write_error_bg.lock().unwrap_or_else(|err| err.into_inner()) = Some(e.clone());
+                    {
+                        let mut st = hub_for_writer
+                            .state
+                            .lock()
+                            .unwrap_or_else(|err| err.into_inner());
+                        st.last_error = Some(e.clone());
+                    }
+                    if let Some(tx) = first_tx.take() {
+                        let _ = tx.send(Err(e.clone()));
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(w)
+    });
+
+    let attach_err = {
         let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.closed {
-            let _ = std::fs::remove_file(&temp_path);
-            return Err(st
-                .last_error
-                .clone()
-                .unwrap_or_else(|| "ERR_CODE:SCREEN_RECORD_INTERRUPTED".to_string()));
+            Some((
+                st.last_error
+                    .clone()
+                    .unwrap_or_else(|| "ERR_CODE:SCREEN_RECORD_INTERRUPTED".to_string()),
+                frame_tx,
+                writer_handle,
+            ))
+        } else if st.recorder.is_some() {
+            Some((
+                "A recording is already active for this device".to_string(),
+                frame_tx,
+                writer_handle,
+            ))
+        } else {
+            st.recorder = Some(RecorderSink {
+                frame_tx,
+                has_frames,
+                write_error,
+                writer_handle,
+                temp_path: temp_path.clone(),
+            });
+            st.stream_started_at = Instant::now();
+            st.last_error = None;
+            None
         }
-        if st.recorder.is_some() {
-            let _ = std::fs::remove_file(&temp_path);
-            return Err("A recording is already active for this device".to_string());
-        }
-        st.recorder = Some(RecorderSink {
-            writer,
-            first_frame_tx: Some(first_tx),
-            temp_path: temp_path.clone(),
-            write_error: None,
-        });
-        st.stream_started_at = Instant::now();
-        st.last_error = None;
+    };
+    if let Some((err, frame_tx, writer_handle)) = attach_err {
+        // 先关闭帧通道并等待写盘线程释放 MP4 句柄，避免 Windows 删除时出现 ERROR_SHARING_VIOLATION
+        drop(frame_tx);
+        let _ = tokio::time::timeout(Duration::from_millis(800), writer_handle).await;
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        stop_hub_if_idle(udid).await;
+        return Err(err);
     }
     {
         IOS_DISPLAY_RECORDINGS
@@ -1005,17 +1123,27 @@ pub(crate) async fn start_display_screen_record(
             abort_display_recording(udid).await;
             Err(e)
         }
-        Ok(Err(_)) | Err(_) => {
-            // 超时但流未出错时允许继续等待，避免静态屏幕下误报启动失败
-            let err_opt = hub
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .last_error
-                .clone();
-            if let Some(err) = err_opt {
+        Ok(Err(_)) => {
+            let (closed, err_opt) = {
+                let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                (st.closed, st.last_error.clone())
+            };
+            if closed || err_opt.is_some() {
                 abort_display_recording(udid).await;
-                Err(err)
+                Err(err_opt.unwrap_or_else(|| "ERR_CODE:SCREEN_RECORD_INTERRUPTED".to_string()))
+            } else {
+                Ok(())
+            }
+        }
+        Err(_) => {
+            // 超时但流未出错时允许继续等待，避免静态屏幕下误报启动失败
+            let (closed, err_opt) = {
+                let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                (st.closed, st.last_error.clone())
+            };
+            if closed || err_opt.is_some() {
+                abort_display_recording(udid).await;
+                Err(err_opt.unwrap_or_else(|| "ERR_CODE:SCREEN_RECORD_INTERRUPTED".to_string()))
             } else {
                 Ok(())
             }
@@ -1026,11 +1154,14 @@ pub(crate) async fn start_display_screen_record(
 async fn abort_display_recording(udid: &str) {
     let hub_opt = { DISPLAY_HUBS.lock().await.get(udid).cloned() };
     let mut removed_paths = Vec::new();
-    if let Some(hub) = hub_opt {
+    let rec_opt = hub_opt.and_then(|hub| {
         let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(rec) = st.recorder.take() {
-            removed_paths.push(rec.temp_path);
-        }
+        st.recorder.take()
+    });
+    if let Some(rec) = rec_opt {
+        removed_paths.push(rec.temp_path);
+        drop(rec.frame_tx);
+        let _ = tokio::time::timeout(Duration::from_millis(800), rec.writer_handle).await;
     }
     if let Some(entry) = IOS_DISPLAY_RECORDINGS
         .lock()
@@ -1048,6 +1179,13 @@ async fn abort_display_recording(udid: &str) {
 /// 停止指定 iOS 真机的 `displayservice` 录屏并封尾写入 `moov`，随后校验 MP4 完整性。
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) async fn finish_display_screen_record(udid: &str) -> Result<(), String> {
+    let rec_lock = get_display_rec_lock(udid);
+    let _rec_guard = rec_lock.lock().await;
+    finish_display_screen_record_locked(udid).await
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+async fn finish_display_screen_record_locked(udid: &str) -> Result<(), String> {
     let (temp_path, already_finalized) = {
         let recs = IOS_DISPLAY_RECORDINGS
             .lock()
@@ -1074,18 +1212,31 @@ pub(crate) async fn finish_display_screen_record(udid: &str) -> Result<(), Strin
         let _ = tokio::fs::remove_file(&temp_path).await;
         return Err("ERR_CODE:SCREEN_RECORD_INTERRUPTED".to_string());
     };
-    if let Some(write_err) = rec.write_error {
-        drop(rec.writer);
-        IOS_DISPLAY_RECORDINGS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(udid);
-        let _ = tokio::fs::remove_file(&temp_path).await;
-        stop_hub_if_idle(udid).await;
-        return Err(write_err);
-    }
+    // 关闭帧通道等待独立写盘线程排空缓冲并交回 writer
+    drop(rec.frame_tx);
+    let writer_res = rec
+        .writer_handle
+        .await
+        .map_err(|e| format!("iOS display writer task failed: {e}"))?;
+    let recorded_err = rec
+        .write_error
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let writer = match (recorded_err, writer_res) {
+        (Some(err), _) | (None, Err(err)) => {
+            IOS_DISPLAY_RECORDINGS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(udid);
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            stop_hub_if_idle(udid).await;
+            return Err(err);
+        }
+        (None, Ok(w)) => w,
+    };
 
-    let finish_res = tokio::task::spawn_blocking(move || rec.writer.finish())
+    let finish_res = tokio::task::spawn_blocking(move || writer.finish())
         .await
         .map_err(|e| format!("Finish iOS display MP4 task failed: {e}"))?;
     if let Err(err) = finish_res {
@@ -1145,6 +1296,8 @@ pub(crate) async fn stop_display_screen_record(
     udid: &str,
     save_path: Option<&str>,
 ) -> Result<(), String> {
+    let rec_lock = get_display_rec_lock(udid);
+    let _rec_guard = rec_lock.lock().await;
     let target_opt = save_path.map(str::trim).filter(|s| !s.is_empty());
     if let Some(target) = target_opt {
         crate::session::media::validate_recording_save_path(target)?;
@@ -1154,7 +1307,7 @@ pub(crate) async fn stop_display_screen_record(
             .get(udid)
             .is_some_and(|e| !e.finalized);
         if needs_finalize {
-            finish_display_screen_record(udid).await?;
+            finish_display_screen_record_locked(udid).await?;
         }
     }
     let temp_path_opt = IOS_DISPLAY_RECORDINGS
@@ -1198,6 +1351,8 @@ pub(crate) async fn open_display_screen_mirror(
     udid: &str,
     device_label: Option<&str>,
 ) -> Result<(), String> {
+    let win_lock = get_mirror_window_lock(udid);
+    let _win_guard = win_lock.lock().await;
     let label = mirror_window_label(udid);
     if let Some(win) = app.get_webview_window(&label) {
         let _ = win.unminimize();
@@ -1239,7 +1394,7 @@ pub(crate) async fn open_display_screen_mirror(
     }
 
     let hub = ensure_display_hub(app, cache, udid).await?;
-    {
+    let my_mirror_gen = {
         let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.closed {
             return Err(st.last_error.clone().unwrap_or_else(|| {
@@ -1247,7 +1402,9 @@ pub(crate) async fn open_display_screen_mirror(
             }));
         }
         st.mirror_active = true;
-    }
+        st.mirror_gen = st.mirror_gen.wrapping_add(1);
+        st.mirror_gen
+    };
 
     let serial = format!("{IOS_SERIAL_PREFIX}{udid}");
     let clean_title: String = device_label
@@ -1262,19 +1419,27 @@ pub(crate) async fn open_display_screen_mirror(
         urlencoding_encode(&clean_title)
     );
 
-    let win = match WebviewWindowBuilder::new(app, &label, WebviewUrl::App(query_url.into()))
+    #[cfg_attr(target_os = "linux", allow(unused_mut))]
+    let mut win_builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(query_url.into()))
         .title(win_title)
         .inner_size(MIRROR_WIN_INIT_SIZE.0, MIRROR_WIN_INIT_SIZE.1)
         .min_inner_size(MIRROR_WIN_MIN_SIZE.0, MIRROR_WIN_MIN_SIZE.1)
         .resizable(true)
         .visible(false)
-        .build()
-    {
+        .background_color(tauri::window::Color(0x1e, 0x1f, 0x22, 0xff));
+    #[cfg(not(target_os = "linux"))]
+    if let Some(data_dir) = crate::cached_portable_data_dir() {
+        win_builder = win_builder.data_directory(data_dir);
+    }
+
+    let win = match win_builder.build() {
         Ok(w) => w,
         Err(e) => {
             {
                 let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.mirror_active = false;
+                if st.mirror_gen == my_mirror_gen {
+                    st.mirror_active = false;
+                }
             }
             stop_hub_if_idle(udid).await;
             return Err(format!("Failed to create iOS mirror window: {e}"));
@@ -1307,25 +1472,41 @@ pub(crate) async fn open_display_screen_mirror(
     let serial_destroy = serial.clone();
     win.on_window_event(move |ev| {
         if matches!(ev, tauri::WindowEvent::Destroyed) {
-            {
-                ACTIVE_DISPLAY_MIRRORS
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&serial_destroy);
-            }
-            emit_mirror_sessions(&app_destroy);
             let udid_bg = udid_destroy.clone();
+            let serial_bg = serial_destroy.clone();
+            let app_bg = app_destroy.clone();
+            let label_bg = mirror_window_label(&udid_destroy);
             tauri::async_runtime::spawn(async move {
-                if let Some(hub) = DISPLAY_HUBS.lock().await.get(&udid_bg).cloned() {
-                    let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.mirror_active = false;
+                let win_lock = get_mirror_window_lock(&udid_bg);
+                let _guard = win_lock.lock().await;
+                if app_bg.get_webview_window(&label_bg).is_none() {
+                    ACTIVE_DISPLAY_MIRRORS
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&serial_bg);
+                    emit_mirror_sessions(&app_bg);
+                    if let Some(hub) = DISPLAY_HUBS.lock().await.get(&udid_bg).cloned() {
+                        let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                        if st.mirror_gen == my_mirror_gen {
+                            st.mirror_active = false;
+                        }
+                    }
+                    stop_hub_if_idle(&udid_bg).await;
                 }
-                stop_hub_if_idle(&udid_bg).await;
             });
         }
     });
 
-    // 由预览窗口内 useToolWindowEnv 挂载完成后统一调用 show_main_window 显窗聚焦，避免首帧白底闪烁
+    // 与其余独立工具窗口保持一致：450ms 兜底显窗，防止前端首帧异常导致窗口永久隐藏
+    let fallback_win = win.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        if !fallback_win.is_visible().unwrap_or(true) {
+            let _ = fallback_win.show();
+            let _ = fallback_win.set_focus();
+        }
+    });
+
     hub.keyframe_notify.notify_one();
     Ok(())
 }
@@ -1361,6 +1542,8 @@ pub(crate) async fn notify_mirror_window_ready(
 /// 关闭指定 iOS 真机的 WebCodecs 只读投屏预览窗口。
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) async fn close_display_screen_mirror(app: &AppHandle, udid: &str) -> Result<(), String> {
+    let win_lock = get_mirror_window_lock(udid);
+    let _win_guard = win_lock.lock().await;
     let label = mirror_window_label(udid);
     if let Some(win) = app.get_webview_window(&label) {
         let _ = win.close();
@@ -1425,6 +1608,32 @@ pub(crate) async fn stop_all_display_sessions(app: &AppHandle) {
         .unwrap_or_else(|e| e.into_inner())
         .clear();
     emit_mirror_sessions(app);
+}
+
+/// 应用退出前异步通知全部 CoreDevice 屏幕流停止并释放打开的 MP4 写盘句柄，
+/// 防止 Windows 上同步删文件因 `ERROR_SHARING_VIOLATION` 泄漏临时录像。
+pub(crate) async fn cleanup_display_sessions_async() {
+    DISPLAY_EXITING.store(true, Ordering::Release);
+    let hubs: Vec<Arc<DeviceDisplayHub>> =
+        DISPLAY_HUBS.lock().await.drain().map(|(_, h)| h).collect();
+    for hub in hubs {
+        let rec_opt = {
+            let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.closed = true;
+            st.recorder.take()
+        };
+        if let Some(rec) = rec_opt {
+            drop(rec.frame_tx);
+            let _ = tokio::time::timeout(Duration::from_millis(500), rec.writer_handle).await;
+        }
+        let notified = hub.done_notify.notified();
+        let _ = hub.stop_tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_millis(700), notified).await;
+    }
+    ACTIVE_DISPLAY_MIRRORS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
 }
 
 /// 应用退出时同步中止全部 CoreDevice 屏幕流会话并清理临时录像目录。

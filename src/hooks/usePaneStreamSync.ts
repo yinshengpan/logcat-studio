@@ -607,10 +607,10 @@ export function usePaneStreamSync({
   useEffect(() => {
     if (!streamKey || !hasAgeFilter || pane.isPaused) return;
     const timer = window.setInterval(() => {
-      runSync();
+      runSyncRef.current();
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [streamKey, hasAgeFilter, pane.isPaused, runSync]);
+  }, [streamKey, hasAgeFilter, pane.isPaused]);
 
   // 淘汰事件 leading + trailing 500ms 节流（驱动崩溃列表与书签下标重算）
   const [evictTick, setEvictTick] = useState(0);

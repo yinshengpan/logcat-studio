@@ -58,6 +58,44 @@ pub(super) fn check_local_path_length(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 解析并缓存当前 Windows 用户 SID（`S-1-...`），避免每次落盘重复拉起 `whoami`。
+fn current_windows_user_sid() -> Option<&'static str> {
+    static SID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    SID.get_or_init(|| {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("whoami")
+            .args(["/user", "/fo", "csv", "/nh"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.split(',')
+            .map(|s| s.trim().trim_matches('"'))
+            .find(|s| s.starts_with("S-1-"))
+            .map(ToOwned::to_owned)
+    })
+    .as_deref()
+}
+
+/// 尽力将 Windows NTFS 上的敏感密钥文件收紧为仅当前用户完全控制（FAT32/exFAT 等不支持 ACL 时静默跳过）。
+pub(super) fn restrict_file_to_current_user(path: &Path) -> Result<(), String> {
+    if let Some(sid) = current_windows_user_sid() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let grant_arg = format!("*{sid}:(F)");
+        let _ = std::process::Command::new("icacls")
+            .arg(path)
+            .args(["/inheritance:r", "/grant:r", &grant_arg])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+    Ok(())
+}
+
 /// 收集 Windows 默认的本地 iOS DDI 搜索根目录。
 pub(super) fn default_ios_ddi_search_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();

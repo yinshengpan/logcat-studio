@@ -30,6 +30,9 @@ pub async fn load_mapping_file(
 ) -> Result<MappingStats, String> {
     use tauri::Emitter;
     let trimmed = crate::adb::strip_windows_verbatim_prefix_str(path.trim()).to_string();
+    if trimmed.starts_with('-') {
+        return Err("Invalid mapping file path".to_string());
+    }
     if trimmed.is_empty() {
         {
             let mut guard = state.log_streams.mapping.write().await;
@@ -388,6 +391,38 @@ pub(super) fn is_blocked_editor_shell(program: &str) -> bool {
             | "ssh"
             | "timeout"
             | "git"
+            | "tcsh"
+            | "ash"
+            | "busybox"
+            | "busybox64"
+            | "setsid"
+            | "script"
+            | "expect"
+            | "tclsh"
+            | "swift"
+            | "java"
+            | "jshell"
+            | "make"
+            | "find"
+            | "tar"
+            | "curl"
+            | "wget"
+            | "launchctl"
+            | "screen"
+            | "tmux"
+            | "sed"
+            | "raku"
+            | "julia"
+            | "rscript"
+            | "msiexec"
+            | "certutil"
+            | "bitsadmin"
+            | "pcalua"
+            | "hh"
+            | "msbuild"
+            | "csc"
+            | "installutil"
+            | "git-bash"
     )
 }
 

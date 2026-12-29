@@ -16,6 +16,15 @@ pub(crate) fn is_loopback_ip(ip: IpAddr) -> bool {
     ip.is_loopback() || ip.is_unspecified()
 }
 
+/// 判断 IP 是否绑定在当前宿主机任一网卡上（多网卡/VPN/Docker 场景防代理自环回）。
+pub(crate) fn is_local_interface_ip(ip: IpAddr) -> bool {
+    let norm = normalize_ip(ip);
+    if is_loopback_ip(norm) {
+        return true;
+    }
+    UdpSocket::bind((norm, 0)).is_ok()
+}
+
 /// 判断 IP（归一化后）是否为链路本地地址（含云元数据 `169.254.169.254` 与 IPv6 `fe80::/10`）。
 pub(crate) fn is_link_local_ip(ip: IpAddr) -> bool {
     match normalize_ip(ip) {

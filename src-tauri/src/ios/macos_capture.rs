@@ -67,6 +67,20 @@ static ACTIVE_IOS_MIRRORS: LazyLock<Mutex<HashSet<String>>> =
 static IOS_RECORDINGS: LazyLock<Mutex<HashMap<String, IosRecordingEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 #[cfg(target_os = "macos")]
+static IOS_MACOS_REC_LOCKS: LazyLock<
+    Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
+#[cfg(target_os = "macos")]
+fn get_ios_macos_rec_lock(udid: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let mut map = IOS_MACOS_REC_LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    std::sync::Arc::clone(
+        map.entry(udid.to_string())
+            .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+#[cfg(target_os = "macos")]
 static CALLBACK_INIT: OnceLock<()> = OnceLock::new();
 #[cfg(target_os = "macos")]
 static IOS_REC_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -329,27 +343,32 @@ pub(crate) async fn start_ios_screen_record(
             .unwrap_or(6_000_000) as c_int;
         let audio_flag: c_int = if capture_audio { 1 } else { 0 };
 
+        let rec_lock = get_ios_macos_rec_lock(&udid_owned);
+        let _rec_guard = rec_lock.lock().await;
         let seq = IOS_REC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let temp_path = {
+        let temp_path = tokio::task::spawn_blocking(move || {
+            let dir = ios_rec_temp_dir()?;
+            Ok::<PathBuf, String>(dir.join(format!(
+                "ios_rec_{}_{}_{seq}.mp4",
+                std::process::id(),
+                chrono::Utc::now().timestamp_millis()
+            )))
+        })
+        .await
+        .map_err(|e| format!("Prepare iOS recording dir task failed: {e}"))??;
+        {
             let mut recs = IOS_RECORDINGS.lock().unwrap_or_else(|e| e.into_inner());
             if recs.contains_key(&udid_owned) {
                 return Err("A recording is already active for this device".to_string());
             }
-            let dir = ios_rec_temp_dir()?;
-            let path = dir.join(format!(
-                "ios_rec_{}_{}_{seq}.mp4",
-                std::process::id(),
-                chrono::Utc::now().timestamp_millis()
-            ));
             recs.insert(
                 udid_owned.clone(),
                 IosRecordingEntry {
-                    temp_path: path.clone(),
+                    temp_path: temp_path.clone(),
                     finalized: false,
                 },
             );
-            path
-        };
+        }
 
         let temp_str = temp_path.to_string_lossy().to_string();
         let udid_call = udid_owned.clone();
@@ -402,6 +421,20 @@ pub(crate) async fn start_ios_screen_record(
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) async fn finish_ios_screen_record(udid: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
+    {
+        let rec_lock = get_ios_macos_rec_lock(udid);
+        let _rec_guard = rec_lock.lock().await;
+        finish_ios_screen_record_locked(udid).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = udid;
+        Err("ERR_CODE:PLATFORM_ACTION_UNSUPPORTED|screen_record".to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn finish_ios_screen_record_locked(udid: &str) -> Result<(), String> {
     {
         let entry_opt = IOS_RECORDINGS
             .lock()
@@ -480,11 +513,6 @@ pub(crate) async fn finish_ios_screen_record(udid: &str) -> Result<(), String> {
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = udid;
-        Err("ERR_CODE:PLATFORM_ACTION_UNSUPPORTED|screen_record".to_string())
-    }
 }
 
 /// 保存（`save_path = Some`）或放弃并清理（`save_path = None`）指定 iOS 真机的临时 `.mp4` 录像。
@@ -495,6 +523,8 @@ pub(crate) async fn stop_ios_screen_record(
 ) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
+        let rec_lock = get_ios_macos_rec_lock(udid);
+        let _rec_guard = rec_lock.lock().await;
         let target_opt = save_path.map(str::trim).filter(|s| !s.is_empty());
         if let Some(target) = target_opt {
             crate::session::media::validate_recording_save_path(target)?;
@@ -505,7 +535,7 @@ pub(crate) async fn stop_ios_screen_record(
                 .get(udid)
                 .is_some_and(|e| !e.finalized);
             if needs_finalize {
-                finish_ios_screen_record(udid).await?;
+                finish_ios_screen_record_locked(udid).await?;
             }
         }
         let temp_path_opt = IOS_RECORDINGS

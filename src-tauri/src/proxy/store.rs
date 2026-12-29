@@ -37,6 +37,24 @@ pub struct DecryptedFlowCache {
     pub decrypted: bool,
     pub status: Option<String>,
     pub label: Option<String>,
+    /// 预先小写化的解密请求正文检索索引（上限 256 KiB，在 `spawn_blocking` 中构建一次）。
+    pub req_search_lower: Option<String>,
+    /// 预先小写化的解密响应正文检索索引（上限 256 KiB，在 `spawn_blocking` 中构建一次）。
+    pub res_search_lower: Option<String>,
+}
+
+const MAX_DECRYPT_SEARCH_INDEX_BYTES: usize = 256 * 1024;
+
+fn build_search_lower_capped(view: &Option<crate::models::ProxyDecryptedView>) -> Option<String> {
+    let text = view
+        .as_ref()
+        .and_then(|v| v.body.as_ref())
+        .and_then(|b| b.text.as_deref())?;
+    let mut end = text.len().min(MAX_DECRYPT_SEARCH_INDEX_BYTES);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(text[..end].to_ascii_lowercase())
 }
 
 impl DecryptedFlowCache {
@@ -59,6 +77,8 @@ impl DecryptedFlowCache {
         64 + view_bytes(&self.req)
             + view_bytes(&self.res)
             + self.label.as_ref().map(|s| s.len()).unwrap_or(0)
+            + self.req_search_lower.as_ref().map(|s| s.len()).unwrap_or(0)
+            + self.res_search_lower.as_ref().map(|s| s.len()).unwrap_or(0)
     }
 }
 
@@ -326,29 +346,20 @@ impl ProxyFlowStore {
                     && rule.key_source == "static"
                     && (!f.req_body.is_empty() || !f.res_body.is_empty())
                 {
+                    // 仅标注匹配状态，不在持有 store 锁的列表请求内同步解压/解析 JSON，
+                    // 业务标签在查看详情（spawn_blocking）时提取并缓存回填
                     summary.decrypted = true;
                     summary.decrypt_status = Some("matched".to_string());
-                    if summary.decrypt_label.is_none()
-                        && let Some(env) = rule.envelope.as_ref()
-                        && !env.label_fields.trim().is_empty()
-                    {
-                        summary.decrypt_label =
-                            super::decrypt::extract_flow_label(f, &env.label_fields, None, None);
-                    }
                 }
 
                 if let Some(ref needle) = q {
                     let hit_cache = valid_cache.is_some_and(|c| {
-                        c.req
-                            .as_ref()
-                            .and_then(|v| v.body.as_ref())
-                            .and_then(|b| b.text.as_deref())
-                            .is_some_and(|t| t.to_ascii_lowercase().contains(needle))
-                            || c.res
-                                .as_ref()
-                                .and_then(|v| v.body.as_ref())
-                                .and_then(|b| b.text.as_deref())
-                                .is_some_and(|t| t.to_ascii_lowercase().contains(needle))
+                        c.req_search_lower
+                            .as_deref()
+                            .is_some_and(|t| t.contains(needle))
+                            || c.res_search_lower
+                                .as_deref()
+                                .is_some_and(|t| t.contains(needle))
                     });
                     let hit = summary.url.to_ascii_lowercase().contains(needle)
                         || summary.method.to_ascii_lowercase().contains(needle)
@@ -508,6 +519,8 @@ pub fn build_flow_detail_and_cache(
             f.summary.decrypt_label.clone()
         };
         let cache = (req_dec.is_some() || res_dec.is_some() || label.is_some()).then(|| {
+            let req_search_lower = build_search_lower_capped(&req_dec);
+            let res_search_lower = build_search_lower_capped(&res_dec);
             DecryptedFlowCache {
                 rule_sig,
                 req_len: f.req_body.len(),
@@ -517,6 +530,8 @@ pub fn build_flow_detail_and_cache(
                 decrypted: dec_flag,
                 status: dec_status,
                 label,
+                req_search_lower,
+                res_search_lower,
             }
         });
         (req_dec, res_dec, cache)

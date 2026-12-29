@@ -28,7 +28,18 @@ pub async fn execute_replay_request(
     let method_str = method.as_str().to_string();
     let url = format_full_url(&scheme, &host, port, &path_and_query);
     let body_bytes = Bytes::from(req.body.into_bytes());
-    let req_headers_raw = build_header_map(&req.headers, true);
+    let mut req_headers_raw = build_header_map(&req.headers, true);
+    let debug_cfg = ctx
+        .debug_config
+        .read()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    super::decrypt::strip_configured_debug_headers(
+        &debug_cfg.decrypt_rules,
+        &mut req_headers_raw,
+        None,
+    );
     let req_headers_list = extract_headers(&req_headers_raw);
     let started_at_ms = chrono::Utc::now().timestamp_millis();
     let started_instant = std::time::Instant::now();

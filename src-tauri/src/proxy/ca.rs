@@ -218,8 +218,10 @@ fn write_file_secure(path: &Path, content: &[u8], secret: bool) -> Result<(), St
     }
     #[cfg(not(unix))]
     {
-        let _ = secret;
         std::fs::write(&tmp, content).map_err(|e| format!("Failed to write CA file: {e}"))?;
+        if secret {
+            let _ = crate::host::restrict_file_to_current_user(&tmp);
+        }
     }
 
     std::fs::rename(&tmp, path).map_err(|e| {
@@ -327,6 +329,32 @@ impl ProxyCaAuthority {
     #[cfg(test)]
     pub fn sign_leaf_for_host(&self, host: &str) -> Result<Arc<rustls::ServerConfig>, String> {
         self.sign_leaf_for_host_and_sni(host, None)
+    }
+
+    /// 快速查询叶子证书缓存（无阻塞密钥生成），未命中时由调用方转交 `spawn_blocking`。
+    pub fn get_cached_leaf(
+        &self,
+        host: &str,
+        sni: Option<&str>,
+    ) -> Option<Arc<rustls::ServerConfig>> {
+        let clean = |s: &str| {
+            s.trim()
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_ascii_lowercase()
+        };
+        let host_key = clean(host);
+        if host_key.is_empty() {
+            return None;
+        }
+        let sni_key = sni.map(clean).filter(|s| !s.is_empty() && *s != host_key);
+        let key = match &sni_key {
+            Some(s) => format!("{host_key}|{s}"),
+            None => host_key,
+        };
+        self.leaf_cache
+            .lock()
+            .ok()
+            .and_then(|guard| guard.0.get(&key).map(Arc::clone))
     }
 
     /// 同 [`Self::sign_leaf_for_host`]，并可附带客户端 `ClientHello` 的 SNI：

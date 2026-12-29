@@ -43,13 +43,20 @@ pub(crate) fn next_temp_seq_pub() -> u64 {
     next_temp_seq()
 }
 
-/// 生成仅当前所有者可访问的私有目录（Unix 下收紧权限为 `0o700`）。
+/// 生成仅当前所有者可访问的私有目录（拒绝复用已存在符号链接，Unix 下收紧权限为 `0o700`）。
 pub(super) fn create_private_dir_sync(path: &std::path::Path) -> Result<(), String> {
-    std::fs::create_dir_all(path).map_err(|e| format!("Failed to create temp dir: {e}"))?;
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err("Refusing to reuse non-directory or symlink temp path".to_string());
+        }
+    } else {
+        std::fs::create_dir_all(path).map_err(|e| format!("Failed to create temp dir: {e}"))?;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("Failed to set private temp dir permissions: {e}"))?;
     }
     Ok(())
 }

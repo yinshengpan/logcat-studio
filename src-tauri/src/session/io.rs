@@ -17,6 +17,7 @@ use std::path::Path;
 /// 返回成功导出的日志条数；若流未激活或窗格缓存尚未就绪则返回错误。
 #[tauri::command]
 pub async fn export_pane_logs(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
     pane_id: String,
     stream_key: String,
@@ -66,7 +67,7 @@ pub async fn export_pane_logs(
             .filter_map(|id| store.get_arc_by_id(*id))
             .collect()
     };
-    let clean_path = file_path.trim();
+    let clean_path = crate::adb::strip_windows_verbatim_prefix_str(file_path.trim());
     if clean_path.is_empty() || clean_path.starts_with('-') {
         return Err("Invalid export file path".to_string());
     }
@@ -83,8 +84,10 @@ pub async fn export_pane_logs(
     if !ext_ok {
         return Err("Only .logcat, .json, .txt, or .log export paths are allowed".to_string());
     }
+    let blocked_dirs = collect_app_blocked_dirs(&app);
 
     tokio::task::spawn_blocking(move || {
+        validate_user_file_path_not_in_blocked_dirs(&path, &blocked_dirs)?;
         let refs: Vec<&LogEntry> = entries.iter().map(Arc::as_ref).collect();
         if format == "txt" {
             export_plain_text(&path, &refs)
@@ -335,16 +338,53 @@ pub async fn export_windows_ios_setup_script(
 
 /// 将书签排障时间线或反编译源码等纯文本内容写入指定 `.md`、`.txt` 或 `.java` 文件（上限 10 MB）。
 #[tauri::command]
-pub async fn write_export_text_file(file_path: String, content: String) -> Result<(), String> {
-    let path = ensure_export_text_path(&file_path)?;
+pub async fn write_export_text_file(
+    app: tauri::AppHandle,
+    file_path: String,
+    content: String,
+) -> Result<(), String> {
+    let clean = crate::adb::strip_windows_verbatim_prefix_str(file_path.trim()).to_string();
+    let path = ensure_export_text_path(&clean)?;
     if content.len() > 10 * 1024 * 1024 {
         return Err("Export file is too large (> 10 MB)".to_string());
     }
+    let blocked_dirs = collect_app_blocked_dirs(&app);
     tokio::task::spawn_blocking(move || {
+        validate_user_file_path_not_in_blocked_dirs(&path, &blocked_dirs)?;
         std::fs::write(&path, content).map_err(|e| format!("Failed to write export file: {e}"))
     })
     .await
     .map_err(|e| format!("Write export file task failed: {e}"))?
+}
+
+/// 通过最近已存在的祖先目录对路径执行 `canonicalize` 并拼回尾部未创建段，
+/// 消除 `\\?\` / `/var`→`/private/var` 前缀不一致以及目标目录尚未创建时的校验绕过。
+fn canonicalize_via_existing_ancestor(path: &Path) -> PathBuf {
+    let mut tail_parts: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut probe = Some(path);
+    while let Some(cur) = probe {
+        if let Ok(canon) = std::fs::canonicalize(cur) {
+            let mut out = canon;
+            for part in tail_parts.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        if let Some(name) = cur.file_name() {
+            tail_parts.push(name);
+        }
+        probe = cur.parent();
+    }
+    path.to_path_buf()
+}
+
+/// 判断目标路径规范化后是否落入任一应用敏感目录（支持尚未创建的目录）。
+pub(crate) fn is_path_in_blocked_dirs(path: &Path, blocked_dirs: &[PathBuf]) -> bool {
+    let target_canon = canonicalize_via_existing_ancestor(path);
+    blocked_dirs.iter().any(|dir| {
+        let dir_canon = canonicalize_via_existing_ancestor(dir);
+        target_canon.starts_with(&dir_canon)
+    })
 }
 
 /// 校验用户选择的目标文件路径为绝对路径、无 `..` 穿越，且规范化后不落入应用私密目录（如 `proxy-ca` / `xlog-profiles.vault.*`）。
@@ -361,23 +401,8 @@ pub(crate) fn validate_user_file_path_not_in_blocked_dirs(
     {
         return Err("Path traversal ('..') is not allowed".to_string());
     }
-    // 对目标本身或其已存在的最近祖先目录做 canonicalize，拦截软链绕过
-    let mut probe = Some(path);
-    let mut resolved_target: Option<PathBuf> = None;
-    while let Some(cur) = probe {
-        if let Ok(canon) = std::fs::canonicalize(cur) {
-            resolved_target = Some(canon);
-            break;
-        }
-        probe = cur.parent();
-    }
-    if let Some(target_canon) = resolved_target {
-        for dir in blocked_dirs {
-            let dir_canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
-            if target_canon.starts_with(&dir_canon) {
-                return Err("Access to application internal directory is blocked".to_string());
-            }
-        }
+    if is_path_in_blocked_dirs(path, blocked_dirs) {
+        return Err("Access to application internal directory is blocked".to_string());
     }
     Ok(())
 }
@@ -582,6 +607,15 @@ mod tests {
             )
             .is_err()
         );
+        // 即使敏感目录本身尚未创建（如首次启动前的 proxy-ca），仍必须拦截落入其中的路径
+        let not_created_yet = base.join("not_created_yet");
+        assert!(
+            validate_user_file_path_not_in_blocked_dirs(
+                &not_created_yet.join("sub").join("ca.key"),
+                std::slice::from_ref(&not_created_yet),
+            )
+            .is_err()
+        );
         assert!(validate_user_file_path_not_in_blocked_dirs(&outside, &[blocked]).is_ok());
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -616,12 +650,18 @@ mod tests {
         assert!(!WINDOWS_IOS_SETUP_SCRIPT.contains("-EncodedCommand"));
         assert!(!WINDOWS_IOS_SETUP_SCRIPT.contains("-Verb RunAs"));
         for anchor in [
+            "DisableDelayedExpansion",
+            "set _LS_ARGS=%*",
             "9NP83LWLPZ9K",
             "27015",
             "VID_05AC",
             "gs.apple.com",
             "HEVCVideoExtension",
             "pymobiledevice3",
+            "Get-AuthenticodeSignature",
+            "Get-FileHash",
+            "LOGCAT_STUDIO_IOS_DDI_DIR",
+            "try{",
             r"LogcatStudio\ios-ddi",
         ] {
             assert!(

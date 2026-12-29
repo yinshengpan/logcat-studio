@@ -7,7 +7,9 @@ use super::server::{
 };
 use super::tls_peek::is_self_target;
 use crate::models::ProxyHeaderPair;
-use crate::net_utils::{is_link_local_ip, is_loopback_host, is_loopback_ip, normalize_ip};
+use crate::net_utils::{
+    is_link_local_ip, is_local_interface_ip, is_loopback_host, is_loopback_ip, normalize_ip,
+};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, Request, Response, Uri};
 use http_body_util::{BodyExt, Full};
@@ -175,7 +177,9 @@ pub(super) async fn dial_upstream_tcp(
         for a in addrs {
             let ip = normalize_ip(a.ip());
             let hits_self = listen_port == Some(a.port())
-                && (is_loopback_ip(ip) || lan_ip.is_some_and(|l| normalize_ip(l) == ip));
+                && (is_loopback_ip(ip)
+                    || (is_lan && is_local_interface_ip(ip))
+                    || lan_ip.is_some_and(|l| normalize_ip(l) == ip));
             if hits_self {
                 return Err("Blocked self-proxy loop to listening port".to_string());
             }
@@ -189,12 +193,21 @@ pub(super) async fn dial_upstream_tcp(
     };
 
     if let Some((px_host, px_port)) = get_active_upstream_proxy(ctx) {
-        // LAN 模式下走上游代理前先做本地 DNS SSRF 预检，拦截 127.0.0.1.nip.io / 169.254.169.254 等回环与链路本地绕过
-        if is_lan
-            && host_ip.is_none()
-            && let Ok(Ok(resolved)) =
-                tokio::time::timeout(timeout, tokio::net::lookup_host((host, port))).await
-        {
+        // LAN 模式下走上游代理前先做本地 DNS SSRF 预检，解析失败时按 fail-closed 拦截
+        if is_lan && host_ip.is_none() {
+            let resolved =
+                tokio::time::timeout(timeout, tokio::net::lookup_host((host, port)))
+                    .await
+                    .map_err(|_| {
+                        format!(
+                            "LAN mode blocked upstream proxy target '{host}': local DNS validation timed out"
+                        )
+                    })?
+                    .map_err(|e| {
+                        format!(
+                            "LAN mode blocked upstream proxy target '{host}': local DNS validation failed ({e})"
+                        )
+                    })?;
             let addrs: Vec<std::net::SocketAddr> = resolved.collect();
             validate_resolved_addrs(&addrs)?;
         }

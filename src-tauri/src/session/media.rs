@@ -1181,7 +1181,7 @@ pub async fn stop_screen_record(
     drv.stop_screen_record(&state, &id, save_path).await
 }
 
-/// 打开或前置聚焦指定设备的原生只读投屏预览窗口（当前仅 macOS + USB iOS 真机开放）。
+/// 打开或前置聚焦指定设备的只读投屏预览窗口（macOS 走原生 CoreMediaIO，Windows/Linux 走 CoreDevice + WebCodecs）。
 #[tauri::command]
 pub async fn open_device_screen_mirror(
     app: AppHandle,

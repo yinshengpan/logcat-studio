@@ -1185,6 +1185,33 @@ async fn test_map_local_blocks_vault_and_skips_conflicting_content_length() {
     let blocked_dirs = vec![ca_dir.clone(), dir.clone()];
     assert!(super::rules::build_map_local_payload(&blocked_rule, &blocked_dirs).is_err());
 
+    // 自定义与默认解密调试头在 strip_configured_debug_headers（WS/回放路径）中均必须被剥离
+    let mut hdrs = http::HeaderMap::new();
+    hdrs.insert(
+        "x-logcat-studio-decrypt-key",
+        http::HeaderValue::from_static("secret-default"),
+    );
+    hdrs.insert(
+        "x-custom-debug-key",
+        http::HeaderValue::from_static("secret-custom"),
+    );
+    let custom_rule = crate::models::ProxyDecryptRule {
+        id: "r1".to_string(),
+        name: "Custom".to_string(),
+        enabled: true,
+        host_pattern: "*".to_string(),
+        path_pattern: "*".to_string(),
+        preset: "envelope".to_string(),
+        key_source: "header".to_string(),
+        header_name: "X-Custom-Debug-Key".to_string(),
+        static_key: String::new(),
+        strip_header: true,
+        envelope: None,
+    };
+    super::decrypt::strip_configured_debug_headers(&[custom_rule], &mut hdrs, None);
+    assert!(hdrs.get("x-logcat-studio-decrypt-key").is_none());
+    assert!(hdrs.get("x-custom-debug-key").is_none());
+
     // 自定义 Content-Length 头不得与代理自动计算的 content-length 冲突产生重复头
     let ca = Arc::new(ensure_or_load_ca(&ca_dir, true).unwrap());
     let ctx = create_shared_ctx(

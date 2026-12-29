@@ -508,6 +508,7 @@ async fn direct_adb_pull(
 /// 将设备文件拉取到本地路径（`local_path` 为 `None` 时自动保存到临时目录供 Logcat/Xlog 快速打开）。
 #[tauri::command]
 pub async fn adb_fs_pull(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     serial: String,
     remote_path: String,
@@ -516,12 +517,36 @@ pub async fn adb_fs_pull(
     run_as_pkg: Option<String>,
 ) -> Result<String, String> {
     use crate::session::driver::{DevicePlatformDriver, FsOptions, PlatformDriver};
+    let clean_local_path = match local_path
+        .as_deref()
+        .map(|s| crate::adb::strip_windows_verbatim_prefix_str(s.trim()))
+        .filter(|s| !s.is_empty())
+    {
+        Some(p) => {
+            if p.starts_with('-') {
+                return Err("Invalid local save path".to_string());
+            }
+            let target = PathBuf::from(p);
+            let blocked_dirs = crate::session::io::collect_app_blocked_dirs(&app);
+            let check_target = target.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::session::io::validate_user_file_path_not_in_blocked_dirs(
+                    &check_target,
+                    &blocked_dirs,
+                )
+            })
+            .await
+            .map_err(|e| format!("Failed to validate save path: {e}"))??;
+            Some(p.to_string())
+        }
+        None => None,
+    };
     let (drv, id) = PlatformDriver::resolve(&state, &serial)?;
     drv.fs_pull(
         &state,
         &id,
         &remote_path,
-        local_path,
+        clean_local_path,
         is_dir,
         FsOptions {
             run_as_pkg: run_as_pkg.as_deref(),
@@ -844,7 +869,7 @@ pub(in crate::session) async fn android_fs_push(
     let has_explicit = explicit_pkg.is_some();
     let norm_dir = normalize_and_validate_device_path(remote_dir)?;
     let target = resolve_run_as_target(explicit_pkg, &norm_dir);
-    let src_trimmed = local_path.trim().to_string();
+    let src_trimmed = crate::adb::strip_windows_verbatim_prefix_str(local_path.trim()).to_string();
     if src_trimmed.is_empty() || src_trimmed.starts_with('-') {
         return Err("Invalid local file path".to_string());
     }

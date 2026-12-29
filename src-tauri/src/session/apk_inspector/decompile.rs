@@ -14,8 +14,14 @@ fn find_generated_java_file(dir: &Path, depth: usize, visited: &mut usize) -> Op
         if *visited >= MAX_SOURCE_WALK_ENTRIES {
             return None;
         }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_file()
+        if ft.is_file()
             && path
                 .extension()
                 .and_then(|e| e.to_str())
@@ -23,7 +29,7 @@ fn find_generated_java_file(dir: &Path, depth: usize, visited: &mut usize) -> Op
         {
             return Some(path);
         }
-        if path.is_dir() {
+        if ft.is_dir() {
             subdirs.push(path);
         }
     }

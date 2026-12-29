@@ -177,9 +177,12 @@ impl ApkInspectorState {
     }
 }
 
-/// 返回 APK 检查器专属临时目录（位于系统临时目录下）。
+/// 返回 APK 检查器专属临时目录（按 PID 隔离，位于系统临时目录下）。
 pub(super) fn apk_inspector_temp_root() -> PathBuf {
-    std::env::temp_dir().join("logcat-studio-apk-inspector")
+    std::env::temp_dir().join(format!(
+        "logcat-studio-apk-inspector-{}",
+        std::process::id()
+    ))
 }
 
 /// 在应用退出阶段同步清理 APK 检查器临时目录（吞掉已删除或权限异常）。

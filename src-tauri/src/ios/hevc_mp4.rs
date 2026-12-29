@@ -20,6 +20,8 @@ const MAX_SAMPLE_DELTA_TICKS: u32 = HEVC_TIMESCALE * 60;
 const DEFAULT_SAMPLE_DELTA_TICKS: u32 = 1_500;
 /// 乱序重排缓冲最大包数上限。
 const MAX_REORDER_BUFFER: usize = 128;
+/// 乱序重排缓冲最大等待时长（避免低帧率静态画面单包丢失时无限停顿）。
+const MAX_REORDER_WAIT: std::time::Duration = std::time::Duration::from_millis(120);
 /// 单帧重组缓冲区上限（16 MiB，防畸形包引发 OOM）。
 const MAX_AU_BYTES: usize = 16 * 1024 * 1024;
 /// `mdat` 占位头部固定 16 字节（`size=1` + `b"mdat"` + 64-bit `largesize`）。
@@ -305,10 +307,13 @@ pub(crate) fn build_hvcc_payload(
     ];
     out.push(arrays.len() as u8);
     for (nal_t, nal) in arrays {
+        let Ok(len_u16) = u16::try_from(nal.len()) else {
+            return Vec::new();
+        };
         // array_completeness = 1 (0x80)
         out.push(0x80 | (nal_t & 0x3f));
         out.extend_from_slice(&1u16.to_be_bytes());
-        out.extend_from_slice(&(nal.len() as u16).to_be_bytes());
+        out.extend_from_slice(&len_u16.to_be_bytes());
         out.extend_from_slice(nal);
     }
     out
@@ -371,6 +376,7 @@ fn seq_less_than(a: u16, b: u16) -> bool {
 #[derive(Debug, Default)]
 pub(crate) struct HevcAuAssembler {
     reorder: BTreeMap<u16, (u32, bool, Vec<u8>)>,
+    reorder_stalled_since: Option<std::time::Instant>,
     next_seq: Option<u16>,
     fu_buffer: Vec<u8>,
     fu_active: bool,
@@ -413,19 +419,36 @@ impl HevcAuAssembler {
             .insert(seq, (timestamp, marker, payload.to_vec()));
         self.drain_in_order(&mut ready);
 
-        if self.reorder.len() > MAX_REORDER_BUFFER {
-            // 按 RFC 1982 回绕距离选出游标后最早的包，避免 65535→0 回绕时错跳至 0
-            let cursor = self.next_seq.unwrap_or(seq);
-            if let Some(earliest) = self
-                .reorder
-                .keys()
-                .copied()
-                .min_by_key(|&k| k.wrapping_sub(cursor))
-            {
-                self.reset_fu();
-                self.reorder.retain(|&k, _| !seq_less_than(k, earliest));
-                self.next_seq = Some(earliest);
-                self.drain_in_order(&mut ready);
+        if self.reorder.is_empty() {
+            self.reorder_stalled_since = None;
+        } else {
+            let stalled_at = self
+                .reorder_stalled_since
+                .get_or_insert_with(std::time::Instant::now);
+            if self.reorder.len() > MAX_REORDER_BUFFER || stalled_at.elapsed() >= MAX_REORDER_WAIT {
+                // 按 RFC 1982 回绕距离选出游标后最早的包，避免 65535→0 回绕时错跳至 0
+                let cursor = self.next_seq.unwrap_or(seq);
+                if let Some(earliest) = self
+                    .reorder
+                    .keys()
+                    .copied()
+                    .min_by_key(|&k| k.wrapping_sub(cursor))
+                {
+                    // 丢弃跨缺口前尚未完成的残缺 AU 与 FU 分片，防止与后续帧拼接损坏
+                    self.reset_fu();
+                    self.cur_ts = None;
+                    self.cur_nals.clear();
+                    self.cur_bytes = 0;
+                    self.cur_has_vcl = false;
+                    self.cur_is_sync = false;
+                    self.reorder.retain(|&k, _| !seq_less_than(k, earliest));
+                    self.next_seq = Some(earliest);
+                    self.reorder_stalled_since = None;
+                    self.drain_in_order(&mut ready);
+                    if !self.reorder.is_empty() {
+                        self.reorder_stalled_since = Some(std::time::Instant::now());
+                    }
+                }
             }
         }
         ready
@@ -476,6 +499,7 @@ impl HevcAuAssembler {
         self.cur_bytes = 0;
         self.cur_has_vcl = false;
         self.cur_is_sync = false;
+        self.reset_fu();
     }
 
     fn process_payload(&mut self, payload: &[u8]) {
@@ -555,10 +579,10 @@ impl HevcAuAssembler {
                 }
             }
             NAL_TYPE_SPS => {
-                if self.sps.as_deref() != Some(nal.as_slice()) {
-                    if let Some(info) = parse_hevc_sps(&nal) {
-                        self.sps_info = Some(info);
-                    }
+                if self.sps.as_deref() != Some(nal.as_slice())
+                    && let Some(info) = parse_hevc_sps(&nal)
+                {
+                    self.sps_info = Some(info);
                     self.sps = Some(nal.clone());
                     params_changed = true;
                 }
@@ -573,18 +597,20 @@ impl HevcAuAssembler {
             && let (Some(vps), Some(sps), Some(pps), Some(info)) =
                 (&self.vps, &self.sps, &self.pps, &self.sps_info)
         {
-            self.param_gen = self.param_gen.saturating_add(1);
             let hvcc = build_hvcc_payload(info, vps, sps, pps);
-            let codec_string = info.webcodecs_codec_string();
-            self.cached_params = Some(Arc::new(HevcParamSets {
-                param_gen: self.param_gen,
-                vps: vps.clone(),
-                sps: sps.clone(),
-                pps: pps.clone(),
-                sps_info: info.clone(),
-                hvcc,
-                codec_string,
-            }));
+            if !hvcc.is_empty() {
+                self.param_gen = self.param_gen.saturating_add(1);
+                let codec_string = info.webcodecs_codec_string();
+                self.cached_params = Some(Arc::new(HevcParamSets {
+                    param_gen: self.param_gen,
+                    vps: vps.clone(),
+                    sps: sps.clone(),
+                    pps: pps.clone(),
+                    sps_info: info.clone(),
+                    hvcc,
+                    codec_string,
+                }));
+            }
         }
 
         if t == NAL_TYPE_AUD {
@@ -626,6 +652,8 @@ pub(crate) struct HevcMp4Writer {
     first_chunk_offset: u64,
     samples: Vec<SampleMeta>,
     param_entries: Vec<Arc<HevcParamSets>>,
+    /// 当前生效的 1-based `stsd` 描述索引（修复 A→B→A 旋转后错误比对 `last()` 导致 P 帧全丢）。
+    active_desc_idx: Option<u32>,
 }
 
 impl HevcMp4Writer {
@@ -659,6 +687,7 @@ impl HevcMp4Writer {
             first_chunk_offset: mdat_start + MDAT_HEADER_BYTES,
             samples: Vec::new(),
             param_entries: Vec::new(),
+            active_desc_idx: None,
         })
     }
 
@@ -677,12 +706,13 @@ impl HevcMp4Writer {
             }
             self.param_entries.push(Arc::clone(params));
             1u32
-        } else if self
-            .param_entries
-            .last()
-            .is_some_and(|cur| cur.hvcc == params.hvcc)
+        } else if let Some(active_idx) = self.active_desc_idx
+            && self
+                .param_entries
+                .get((active_idx - 1) as usize)
+                .is_some_and(|cur| cur.hvcc == params.hvcc)
         {
-            self.param_entries.len() as u32
+            active_idx
         } else {
             // 参数集发生变化（如设备旋转）：非关键帧无法引用旧 SPS/PPS，等待下一个 IRAP
             if !au.is_sync {
@@ -699,6 +729,7 @@ impl HevcMp4Writer {
                 self.param_entries.len() as u32
             }
         };
+        self.active_desc_idx = Some(sample_desc_idx);
         let Ok(size_u32) = u32::try_from(au.hvcc_data.len()) else {
             return Err("HEVC access unit exceeds 4 GiB limit".to_string());
         };
@@ -716,6 +747,7 @@ impl HevcMp4Writer {
     }
 
     /// 是否已至少写入一帧有效关键帧视频样本。
+    #[allow(dead_code)]
     pub(crate) fn has_frames(&self) -> bool {
         !self.samples.is_empty()
     }
@@ -1215,5 +1247,120 @@ mod tests {
         let integrity = inspect_mp4_integrity(&tmp).unwrap();
         let _ = std::fs::remove_file(&tmp);
         assert!(matches!(integrity, Mp4Integrity::Valid { duration_ms } if duration_ms >= 10_900));
+    }
+
+    #[test]
+    fn hevc_mp4_rotation_a_b_a_retains_p_frames() {
+        let vps = vec![0x40, 0x01, 0x0c, 0x01];
+        let sps_a = build_synthetic_sps(1170, 2532, 0, 0);
+        let sps_b = build_synthetic_sps(2532, 1170, 0, 0);
+        let pps = vec![0x44, 0x01, 0xc1, 0x72];
+        let info_a = parse_hevc_sps(&sps_a).unwrap();
+        let info_b = parse_hevc_sps(&sps_b).unwrap();
+        let params_a = Arc::new(HevcParamSets {
+            param_gen: 1,
+            hvcc: build_hvcc_payload(&info_a, &vps, &sps_a, &pps),
+            codec_string: info_a.webcodecs_codec_string(),
+            vps: vps.clone(),
+            sps: sps_a,
+            pps: pps.clone(),
+            sps_info: info_a,
+        });
+        let params_b = Arc::new(HevcParamSets {
+            param_gen: 2,
+            hvcc: build_hvcc_payload(&info_b, &vps, &sps_b, &pps),
+            codec_string: info_b.webcodecs_codec_string(),
+            vps,
+            sps: sps_b,
+            pps,
+            sps_info: info_b,
+        });
+
+        let make_au = |rtp_ts: u32, is_sync: bool, params: &Arc<HevcParamSets>| HevcAccessUnit {
+            rtp_ts,
+            is_sync,
+            hvcc_data: vec![0, 0, 0, 4, if is_sync { 0x26 } else { 0x02 }, 0x01, 1, 2],
+            param_gen: params.param_gen,
+            params: Some(Arc::clone(params)),
+        };
+
+        let tmp = std::env::temp_dir().join(format!(
+            "logcat_studio_hevc_aba_{}_{}.mp4",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let mut writer = HevcMp4Writer::create(&tmp).unwrap();
+        // A(I, P) -> B(I, P) -> A(I, P)
+        assert!(
+            writer
+                .write_access_unit(&make_au(0, true, &params_a), &params_a)
+                .unwrap()
+        );
+        assert!(
+            writer
+                .write_access_unit(&make_au(1500, false, &params_a), &params_a)
+                .unwrap()
+        );
+        assert!(
+            writer
+                .write_access_unit(&make_au(3000, true, &params_b), &params_b)
+                .unwrap()
+        );
+        assert!(
+            writer
+                .write_access_unit(&make_au(4500, false, &params_b), &params_b)
+                .unwrap()
+        );
+        assert!(
+            writer
+                .write_access_unit(&make_au(6000, true, &params_a), &params_a)
+                .unwrap()
+        );
+        assert!(
+            writer
+                .write_access_unit(&make_au(7500, false, &params_a), &params_a)
+                .unwrap()
+        );
+
+        let indices: Vec<u32> = writer.samples.iter().map(|s| s.sample_desc_idx).collect();
+        assert_eq!(indices, vec![1, 1, 2, 2, 1, 1]);
+        writer.finish().unwrap();
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn assembler_resets_incomplete_fu_across_timestamps() {
+        let mut asm = HevcAuAssembler::new();
+        // 第一帧发出 FU start 但丢失 FU end
+        let fu_start = vec![0x62, 0x01, 0x80 | 1, 0xaa, 0xbb];
+        assert!(asm.push(1, 90_000, false, &fu_start).is_empty());
+        assert!(asm.fu_active);
+        // 新时间戳切换时必须重置 FU 状态，不得把上一帧残片拼入下一帧 FU continuation
+        let fu_cont_orphan = vec![0x62, 0x01, 1, 0xcc, 0xdd];
+        let flushed = asm.push(2, 91_500, true, &fu_cont_orphan);
+        assert!(flushed.is_empty());
+        assert!(!asm.fu_active);
+    }
+
+    #[test]
+    fn assembler_ignores_corrupt_sps_without_desyncing() {
+        let vps = vec![0x40, 0x01, 0x0c, 0x01];
+        let valid_sps = build_synthetic_sps(1170, 2532, 0, 0);
+        let pps = vec![0x44, 0x01, 0xc1, 0x72];
+        let mut asm = HevcAuAssembler::new();
+        let mut ap = vec![0x60, 0x01];
+        for nal in [&vps, &valid_sps, &pps] {
+            ap.extend_from_slice(&(nal.len() as u16).to_be_bytes());
+            ap.extend_from_slice(nal);
+        }
+        assert!(asm.push(1, 90_000, false, &ap).is_empty());
+        let before = asm.params().unwrap().clone();
+        // 推送损坏/截断的 SPS（header 表示 NAL_TYPE_SPS 但内容非法）
+        let corrupt_sps = vec![0x42, 0x01, 0xff];
+        assert!(asm.push(2, 90_000, false, &corrupt_sps).is_empty());
+        let after = asm.params().unwrap().clone();
+        assert_eq!(after.param_gen, before.param_gen);
+        assert_eq!(after.sps, before.sps);
+        assert_eq!(after.sps_info.width, 1170);
     }
 }

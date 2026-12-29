@@ -261,20 +261,17 @@ pub fn build_map_local_payload(
         }
         let clean = crate::adb::strip_windows_verbatim_prefix_str(raw_path);
         let file_path = Path::new(clean);
+        let canon_file = std::fs::canonicalize(file_path)
+            .map_err(|e| format!("Map Local file not accessible ({clean}): {e}"))?;
         if !blocked_dirs.is_empty()
-            && let Ok(canon_file) = std::fs::canonicalize(file_path)
-            && blocked_dirs.iter().any(|dir| {
-                std::fs::canonicalize(dir)
-                    .map(|canon_dir| canon_file.starts_with(&canon_dir))
-                    .unwrap_or(false)
-            })
+            && crate::session::is_path_in_blocked_dirs(&canon_file, blocked_dirs)
         {
             return Err(
                 "Map Local cannot read files inside application data or config directory"
                     .to_string(),
             );
         }
-        let file = std::fs::File::open(file_path)
+        let file = std::fs::File::open(&canon_file)
             .map_err(|e| format!("Map Local file not accessible ({clean}): {e}"))?;
         let meta = file
             .metadata()

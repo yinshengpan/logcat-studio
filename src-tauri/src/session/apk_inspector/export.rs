@@ -271,6 +271,7 @@ fn format_export_diag_tail(recent_lines: &VecDeque<String>) -> String {
 /// 将当前会话关联的 `.apk` / `.aab` / `.dex` 异步原子另存到用户指定路径。
 #[tauri::command]
 pub async fn apk_save_apk(
+    app: tauri::AppHandle,
     apk_state: tauri::State<'_, Arc<ApkInspectorState>>,
     session_id: String,
     dest_path: String,
@@ -279,11 +280,13 @@ pub async fn apk_save_apk(
     if !is_supported_apk_ext(&dst) {
         return Err("Only .apk, .aab, or .dex destination files are supported".to_string());
     }
+    let blocked_dirs = crate::session::io::collect_app_blocked_dirs(&app);
     let session = get_session_entry(&apk_state, &session_id).await?;
     let src = session.apk_path.clone();
 
     tokio::task::spawn_blocking(move || -> Result<String, String> {
         let _keep_session = &session;
+        crate::session::io::validate_user_file_path_not_in_blocked_dirs(&dst, &blocked_dirs)?;
         if !src.is_file() {
             return Err("Source APK file no longer exists".to_string());
         }

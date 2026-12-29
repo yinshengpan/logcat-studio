@@ -329,11 +329,18 @@ async fn reset_slot_on_destroy<T, F>(
     F: std::future::Future<Output = ()>,
 {
     use tauri::Manager;
-    let _guard = slot.lock.lock().await;
-    if app.get_webview_window(label).is_none() {
-        let mut s = slot.state.lock().await;
-        *s = (false, None);
-        drop(s);
+    let should_cleanup = {
+        let _guard = slot.lock.lock().await;
+        if app.get_webview_window(label).is_none() {
+            let mut s = slot.state.lock().await;
+            *s = (false, None);
+            true
+        } else {
+            false
+        }
+    };
+    // 释放 slot.lock 后再执行耗时清理（如 ADB 还原代理），避免阻塞用户立即重开窗口
+    if should_cleanup {
         extra_fut.await;
     }
 }
@@ -735,12 +742,11 @@ pub(crate) async fn open_apk_inspector_window_impl(
     .await
 }
 
-/// 关闭独立「网络抓包」窗口。
+/// 关闭独立「网络抓包」窗口（仅允许关闭 `network-proxy` 标签窗口）。
 #[tauri::command]
-pub(crate) async fn close_network_proxy_window(app: tauri::AppHandle) -> Result<(), String> {
-    use tauri::Manager;
-    if let Some(win) = app.get_webview_window(NETWORK_PROXY_WINDOW_SPEC.label) {
-        let _ = win.close();
+pub(crate) fn close_network_proxy_window(window: tauri::Window) -> Result<(), String> {
+    if window.label() == NETWORK_PROXY_WINDOW_SPEC.label {
+        window.close().map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -799,7 +805,7 @@ pub(crate) async fn open_log_file_in_main(
     file_path: String,
 ) -> Result<(), String> {
     use tauri::{Emitter, Manager};
-    let clean = file_path.trim().to_string();
+    let clean = crate::adb::strip_windows_verbatim_prefix_str(file_path.trim()).to_string();
     if clean.is_empty() || clean.starts_with('-') {
         return Err("Invalid log file path".to_string());
     }

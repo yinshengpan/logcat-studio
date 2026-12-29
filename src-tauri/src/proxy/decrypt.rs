@@ -365,7 +365,7 @@ fn effective_rule_name(rule: &ProxyDecryptRule) -> String {
 }
 
 /// 强制剥离默认调试头以及所有启用了 `strip_header` 的规则自定义调试头（跳过显式关闭剥离的当前命中头）。
-fn strip_configured_debug_headers(
+pub(crate) fn strip_configured_debug_headers(
     rules: &[ProxyDecryptRule],
     headers: &mut HeaderMap,
     skip_header: Option<&str>,

@@ -7,7 +7,7 @@
 //! - [`super::replay`]：请求重放执行器。
 
 use super::ca::ProxyCaAuthority;
-use super::decrypt::extract_and_strip_decrypt_context;
+use super::decrypt::{extract_and_strip_decrypt_context, strip_configured_debug_headers};
 use super::rules::{
     BREAKPOINT_TIMEOUT_SECS, BreakpointGuard, BreakpointHub, build_map_local_payload,
     compute_pacing_delay, find_matching_breakpoint_rule, find_matching_rewrite_rule,
@@ -169,8 +169,10 @@ async fn handle_client_connection(
     tokio::select! {
         _ = wait_shutdown(&mut rx_opt) => Ok(()),
         res = server_http1::Builder::new()
+            .timer(hyper_util::rt::TokioTimer::new())
             .preserve_header_case(true)
             .title_case_headers(false)
+            .header_read_timeout(std::time::Duration::from_secs(15))
             .serve_connection(io, svc)
             .with_upgrades() => res.map_err(|e| e.to_string()),
     }
@@ -288,6 +290,15 @@ async fn handle_proxy_request(
             .unwrap_or_else(|_| Response::new(full_body("Missing Host")));
     }
 
+    // 读取当前主动调试规则快照（不跨 .await 持锁），确保 WebSocket 升级与普通 HTTP 请求均强制剥离解密调试头
+    let debug_cfg = ctx
+        .debug_config
+        .read()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let mut req_headers_raw = req_headers_raw;
+
     // 严格校验 WebSocket 升级请求（仅 GET + Upgrade: websocket + Connection 含 upgrade）
     let has_conn_upgrade = req_headers_raw
         .get_all("connection")
@@ -302,8 +313,17 @@ async fn handle_proxy_request(
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
     if is_ws {
-        return handle_websocket_upgrade(req, ctx, default_scheme, &host, port, &path_and_query)
-            .await;
+        strip_configured_debug_headers(&debug_cfg.decrypt_rules, &mut req_headers_raw, None);
+        return handle_websocket_upgrade(
+            req,
+            req_headers_raw,
+            ctx,
+            default_scheme,
+            &host,
+            port,
+            &path_and_query,
+        )
+        .await;
     }
 
     let scheme = default_scheme;
@@ -312,14 +332,6 @@ async fn handle_proxy_request(
     let mut method = req.method().clone();
     let started_at_ms = chrono::Utc::now().timestamp_millis();
     let started_instant = std::time::Instant::now();
-    let mut req_headers_raw = req_headers_raw;
-    // 读取当前主动调试规则快照（不跨 .await 持锁），在提取头列表与转发上游前完成密钥提取和强制剥离
-    let debug_cfg = ctx
-        .debug_config
-        .read()
-        .ok()
-        .map(|g| g.clone())
-        .unwrap_or_default();
     let decrypt_ctx = extract_and_strip_decrypt_context(
         &host,
         &path_and_query,
@@ -340,15 +352,25 @@ async fn handle_proxy_request(
     let mut eff_port = port;
     let mut eff_path = path_and_query.clone();
 
-    // 读取请求体（受 32 MiB 上限保护防 OOM，抓包缓冲截断至 2 MiB）
-    let mut body_bytes = match collect_body_limited(req.into_body(), MAX_PROXY_REQ_BODY_BYTES).await
+    // 读取请求体（受 32 MiB 上限与超时保护防 Slowloris/OOM，抓包缓冲截断至 2 MiB）
+    let mut body_bytes = match tokio::time::timeout(
+        std::time::Duration::from_secs(MAX_UPSTREAM_RESPONSE_TIMEOUT_SECS),
+        collect_body_limited(req.into_body(), MAX_PROXY_REQ_BODY_BYTES),
+    )
+    .await
     {
-        Ok(b) => b,
-        Err(e) => {
+        Ok(Ok(b)) => b,
+        Ok(Err(e)) => {
             return Response::builder()
                 .status(StatusCode::PAYLOAD_TOO_LARGE)
                 .body(full_body(format!("Failed to read request body: {e}")))
                 .unwrap_or_else(|_| Response::new(full_body("Payload too large")));
+        }
+        Err(_) => {
+            return Response::builder()
+                .status(StatusCode::REQUEST_TIMEOUT)
+                .body(full_body("Request body read timed out"))
+                .unwrap_or_else(|_| Response::new(full_body("Request timeout")));
         }
     };
     let req_size = body_bytes.len() as u64;
@@ -505,7 +527,6 @@ async fn handle_proxy_request(
                                 }
                             }
                         }
-                        req_headers_list = extract_headers(&req_headers_raw);
                     } else if body_edited || host_changed {
                         if body_edited {
                             req_headers_raw.remove("content-encoding");
@@ -517,8 +538,14 @@ async fn handle_proxy_request(
                                 req_headers_raw.insert("host", hv);
                             }
                         }
-                        req_headers_list = extract_headers(&req_headers_raw);
                     }
+                    // 断点编辑后再次强制剥离配置了 strip_header 的解密调试头，防止手动填回泄漏至上游
+                    strip_configured_debug_headers(
+                        &debug_cfg.decrypt_rules,
+                        &mut req_headers_raw,
+                        None,
+                    );
+                    req_headers_list = extract_headers(&req_headers_raw);
                     let snap_body =
                         body_bytes[..body_bytes.len().min(MAX_SINGLE_BODY_BYTES)].to_vec();
                     let snap_size = body_bytes.len() as u64;
@@ -1317,14 +1344,36 @@ async fn handle_connect_tunnel(
             (Some(s), true) => s.clone(),
             _ => host.clone(),
         };
-        let server_cfg = match ctx.ca.sign_leaf_for_host_and_sni(&host, sni.as_deref()) {
-            Ok(c) => c,
-            Err(err) => {
-                let mut store = ctx.store.lock().await;
-                store.insert_flow(make_tls_error_flow(&effective_host, port, err));
-                drop(store);
-                ctx.notify.notify_one();
-                return;
+        let server_cfg = if let Some(cached) = ctx.ca.get_cached_leaf(&host, sni.as_deref()) {
+            cached
+        } else {
+            let ca = Arc::clone(&ctx.ca);
+            let host_c = host.clone();
+            let sni_c = sni.clone();
+            match tokio::task::spawn_blocking(move || {
+                ca.sign_leaf_for_host_and_sni(&host_c, sni_c.as_deref())
+            })
+            .await
+            {
+                Ok(Ok(c)) => c,
+                Ok(Err(err)) => {
+                    let mut store = ctx.store.lock().await;
+                    store.insert_flow(make_tls_error_flow(&effective_host, port, err));
+                    drop(store);
+                    ctx.notify.notify_one();
+                    return;
+                }
+                Err(e) => {
+                    let mut store = ctx.store.lock().await;
+                    store.insert_flow(make_tls_error_flow(
+                        &effective_host,
+                        port,
+                        format!("TLS leaf signing task failed: {e}"),
+                    ));
+                    drop(store);
+                    ctx.notify.notify_one();
+                    return;
+                }
             }
         };
         let tls_stream = tokio::select! {
@@ -1371,8 +1420,10 @@ async fn handle_connect_tunnel(
         tokio::select! {
             _ = wait_shutdown(&mut tunnel_shutdown) => {}
             _ = server_http1::Builder::new()
+                .timer(hyper_util::rt::TokioTimer::new())
                 .preserve_header_case(true)
                 .title_case_headers(false)
+                .header_read_timeout(std::time::Duration::from_secs(15))
                 .serve_connection(TokioIo::new(tls_stream), svc)
                 .with_upgrades() => {}
         }

@@ -60,7 +60,8 @@
 
 ## 7. 独立工具窗口、便携目录与托盘生命周期
 
-- 独立工具窗口（`storage` / `adb-tools` / `xlog` / `apk-inspector` / `network-proxy`）的并发打开与暂存载荷消费统一收敛在 `ToolWindowSlot<T>`（`lock` + `state: Mutex<(bool, Option<T>)>`），由 `open_tool_window_impl` 与 `take_pending_tool_launch` 原子化读写，避免热聚焦与冷启动竞态丢载荷。
+- 独立工具窗口（`storage` / `adb-tools` / `xlog` / `apk-inspector` / `network-proxy`）的并发打开与暂存载荷消费统一收敛在 `ToolWindowSlot<T>`（`lock` + `state: Mutex<(bool, Option<T>)>`），由 `open_tool_window_impl` 与 `take_pending_tool_launch` 原子化读写，避免热聚焦与冷启动竞态丢载荷；`reset_slot_on_destroy` 仅在检查并重置槽位时持有 `slot.lock`，释放后再执行耗时清理（如代理 ADB 还原），避免阻塞重开窗口。
+- 动态多设备预览窗口（`ios-mirror-*`）由 `ios/display_stream.rs` 管理：使用按 UDID 的异步互斥锁 `MIRROR_WINDOW_LOCKS` 串行开/关并配合 `mirror_gen` 世代号防止旧窗口销毁事件误清状态，构建时注入便携版 `data_directory` 与 450ms 兜底显窗；主窗口 `WindowEvent::Destroyed` 同步关闭全部 `ios-mirror-*` 窗口，`RunEvent::Exit` 在 `tokio::join!` 中先执行 `cleanup_display_sessions_async()` 停流释放 MP4 写句柄，再调用 `cleanup_display_sessions_on_exit()` 清理临时文件。
 - 便携版数据目录探测通过 `cached_portable_data_dir()`（`OnceLock`）缓存，避免多窗口重复探测文件系统。
 - Linux 便携版需在启动早期初始化并隔离 XDG 数据/配置目录，在外部拉起子进程或结束时保持/恢复原环境语义，避免污染用户宿主目录。
 - 托盘与隐藏 Dock 状态集中在 `TrayState` 中维护：拦截窗口关闭事件隐藏到托盘前必须检查 `is_quitting` 标志，确保应用退出时可靠释放窗口与子进程而非卡在后台。

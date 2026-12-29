@@ -11,7 +11,7 @@ use super::upstream::{
 use super::ws::WsFrameTap;
 use crate::models::{ProxyFlowSummary, ProxyHeaderPair};
 use bytes::Bytes;
-use http::{HeaderValue, Request, Response, StatusCode};
+use http::{HeaderMap, HeaderValue, Request, Response, StatusCode};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use rustls_pki_types::ServerName;
@@ -22,6 +22,7 @@ use tokio_rustls::TlsConnector;
 /// 处理 `ws://` / `wss://` WebSocket 升级与双向帧窥探中继。
 pub(super) async fn handle_websocket_upgrade(
     req: Request<Incoming>,
+    req_headers_raw: HeaderMap,
     ctx: Arc<ProxySharedCtx>,
     http_scheme: &str,
     host: &str,
@@ -30,7 +31,6 @@ pub(super) async fn handle_websocket_upgrade(
 ) -> Response<ProxyBody> {
     let ws_scheme = if http_scheme == "https" { "wss" } else { "ws" };
     let url = format_full_url(ws_scheme, host, port, path_and_query);
-    let req_headers_raw = req.headers().clone();
     let req_headers_list = extract_headers(&req_headers_raw);
     let started_at_ms = chrono::Utc::now().timestamp_millis();
     let started = std::time::Instant::now();

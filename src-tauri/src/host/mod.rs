@@ -82,6 +82,26 @@ pub fn check_local_path_length(path: &Path) -> Result<(), String> {
     }
 }
 
+/// 将敏感密钥文件权限收紧至仅当前用户可读写（Unix `0o600`；Windows NTFS 收紧属主 DACL）。
+#[cfg_attr(unix, allow(dead_code))]
+pub(crate) fn restrict_file_to_current_user(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("Failed to restrict file permissions: {e}"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::restrict_file_to_current_user(path)
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
 /// 返回当前宿主机默认的本地 iOS DDI 搜索根目录（不含用户自定义项与环境变量）。
 pub fn default_ios_ddi_search_roots() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]

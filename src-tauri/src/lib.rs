@@ -241,6 +241,12 @@ pub fn run() {
                                 let _ = sub_win.close();
                             }
                         }
+                        // 主窗口销毁时同步关闭全部动态标签 `ios-mirror-*` 只读投屏预览窗口
+                        for (label, win) in app_handle_for_close.webview_windows() {
+                            if label.starts_with("ios-mirror-") {
+                                let _ = win.close();
+                            }
+                        }
                     }
                     _ => {}
                 });
@@ -600,6 +606,7 @@ pub fn run() {
                             cleanup_bugreport_jobs_async(&state),
                             cleanup_apk_inspector_async(&apk_state),
                             cleanup_proxy_async(&proxy_state, &adb_state),
+                            ios::display_stream::cleanup_display_sessions_async(),
                         );
                     })
                     .await;

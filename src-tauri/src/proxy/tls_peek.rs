@@ -3,7 +3,7 @@
 use super::server::ProxySharedCtx;
 use super::upstream::wait_shutdown;
 use crate::models::ProxySslPolicy;
-use crate::net_utils::{is_loopback_host, normalize_ip};
+use crate::net_utils::{is_local_interface_ip, is_loopback_host, normalize_ip};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::sync::watch;
 
@@ -191,14 +191,21 @@ pub(super) fn is_self_target(ctx: &ProxySharedCtx, host: &str, port: u16) -> boo
     if is_loopback_host(&clean) {
         return true;
     }
-    if is_lan && let Some(ref lip) = lan_ip {
-        if clean == lip.to_ascii_lowercase() {
-            return true;
+    if is_lan {
+        if let Some(ref lip) = lan_ip {
+            if clean == lip.to_ascii_lowercase() {
+                return true;
+            }
+            if let (Ok(target_ip), Ok(local_ip)) = (
+                clean.parse::<std::net::IpAddr>(),
+                lip.parse::<std::net::IpAddr>(),
+            ) && normalize_ip(target_ip) == normalize_ip(local_ip)
+            {
+                return true;
+            }
         }
-        if let (Ok(target_ip), Ok(local_ip)) = (
-            clean.parse::<std::net::IpAddr>(),
-            lip.parse::<std::net::IpAddr>(),
-        ) && normalize_ip(target_ip) == normalize_ip(local_ip)
+        if let Ok(target_ip) = clean.parse::<std::net::IpAddr>()
+            && is_local_interface_ip(target_ip)
         {
             return true;
         }

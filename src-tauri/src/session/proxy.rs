@@ -623,10 +623,11 @@ pub async fn proxy_install_device_ca(
 /// 将本机 Root CA 公钥证书（PEM）导出到用户选择的 `.crt` / `.pem` 文件（仅公钥，不含私钥）。
 #[tauri::command]
 pub async fn proxy_export_ca(
+    app: tauri::AppHandle,
     proxy_state: tauri::State<'_, Arc<ProxyInspectorState>>,
     dest_path: String,
 ) -> Result<(), String> {
-    let clean = dest_path.trim().to_string();
+    let clean = crate::adb::strip_windows_verbatim_prefix_str(dest_path.trim()).to_string();
     if clean.is_empty() || clean.starts_with('-') {
         return Err("Invalid certificate export path".to_string());
     }
@@ -638,9 +639,11 @@ pub async fn proxy_export_ca(
     if !allowed {
         return Err("Only .crt or .pem certificate files are allowed".to_string());
     }
+    let blocked_dirs = super::io::collect_app_blocked_dirs(&app);
     let ca = proxy_state.get_or_init_ca(false).await?;
     let pem = ca.cert_pem.clone();
     tokio::task::spawn_blocking(move || {
+        super::io::validate_user_file_path_not_in_blocked_dirs(&path, &blocked_dirs)?;
         std::fs::write(&path, pem).map_err(|e| format!("Failed to write certificate: {e}"))
     })
     .await

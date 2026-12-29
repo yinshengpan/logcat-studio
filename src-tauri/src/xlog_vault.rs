@@ -225,6 +225,10 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
         }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = crate::host::restrict_file_to_current_user(&tmp_path);
+        }
 
         let mut last_err = None;
         for attempt in 0..3u64 {
@@ -461,8 +465,42 @@ struct WriteKeyMaterial {
     wrapped_key_b64: Option<String>,
 }
 
+/// 读取既有凭据库 `v2` 信封中的 `protection` 字段（文件不存在或为 v1 明文时返回 `None`）。
+fn inspect_existing_vault_protection(path: &Path) -> Option<String> {
+    let raw = fs::read(path).ok()?;
+    let val: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    (val.get("version").and_then(|v| v.as_u64()) == Some(2))
+        .then(|| {
+            val.get("protection")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned)
+        })
+        .flatten()
+}
+
+/// 判断 macOS Keychain 不可用时是否允许回退到磁盘密钥文件：
+/// - 既有库已受 `os-keychain` 保护时**绝不允许**静默降级；
+/// - 用户取消、鉴权失败或禁止交互（`-128` / `-25293` / `-25308`）时不降级。
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn should_allow_keychain_fallback(existing_protection: Option<&str>, err_msg: &str) -> bool {
+    if existing_protection == Some(PROTECTION_OS_KEYCHAIN) {
+        return false;
+    }
+    let lower = err_msg.to_ascii_lowercase();
+    !(err_msg.contains("-128")
+        || err_msg.contains("-25293")
+        || err_msg.contains("-25308")
+        || lower.contains("user canceled")
+        || lower.contains("auth failed")
+        || lower.contains("interaction is not allowed"))
+}
+
 /// 准备加密落盘所需的主密钥、保护模式标签及可选的封装密文。
-fn acquire_write_key(path: &Path, mode: VaultKeyMode) -> Result<WriteKeyMaterial, String> {
+fn acquire_write_key(
+    path: &Path,
+    mode: VaultKeyMode,
+    existing_protection: Option<&str>,
+) -> Result<WriteKeyMaterial, String> {
     match mode {
         #[cfg(test)]
         VaultKeyMode::FixedKey(raw) => Ok(WriteKeyMaterial {
@@ -487,8 +525,11 @@ fn acquire_write_key(path: &Path, mode: VaultKeyMode) -> Result<WriteKeyMaterial
                         protection: PROTECTION_OS_KEYCHAIN,
                         wrapped_key_b64: None,
                     }),
-                    Err(_) => {
-                        // 仅在首次建库/升级无法访问 macOS Keychain（如无头 CI/未签名环境）时回退受限权限密钥文件
+                    Err(err) => {
+                        if !should_allow_keychain_fallback(existing_protection, &err) {
+                            return Err(err);
+                        }
+                        // 仅在首次建库/升级且非用户拒绝/锁定时回退受限权限密钥文件
                         let master_key = load_or_create_file_key(path)?;
                         Ok(WriteKeyMaterial {
                             master_key,
@@ -500,6 +541,7 @@ fn acquire_write_key(path: &Path, mode: VaultKeyMode) -> Result<WriteKeyMaterial
             }
             #[cfg(target_os = "windows")]
             {
+                let _ = existing_protection;
                 let master_key = generate_master_key();
                 let wrapped = win_dpapi::protect(master_key.as_slice())?;
                 Ok(WriteKeyMaterial {
@@ -510,6 +552,7 @@ fn acquire_write_key(path: &Path, mode: VaultKeyMode) -> Result<WriteKeyMaterial
             }
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             {
+                let _ = existing_protection;
                 let master_key = load_or_create_file_key(path)?;
                 Ok(WriteKeyMaterial {
                     master_key,
@@ -611,7 +654,8 @@ fn encrypt_vault_payload(
 
 /// 将凭据库以 `v2` 加密信封原子写入磁盘（校验信封体积不超过读取上限防止自锁）。
 fn write_vault_at(path: &Path, mode: VaultKeyMode, vault: &StoredVault) -> Result<(), String> {
-    let mat = acquire_write_key(path, mode)?;
+    let existing_protection = inspect_existing_vault_protection(path);
+    let mat = acquire_write_key(path, mode, existing_protection.as_deref())?;
     let envelope =
         encrypt_vault_payload(vault, &mat.master_key, mat.protection, mat.wrapped_key_b64)?;
     let encoded = serde_json::to_vec_pretty(&envelope)
@@ -1189,5 +1233,29 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("too long"));
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn test_should_allow_keychain_fallback_blocks_downgrade_and_auth_errors() {
+        assert!(!should_allow_keychain_fallback(
+            Some(PROTECTION_OS_KEYCHAIN),
+            "ERR_CODE:XLOG_VAULT_KEYCHAIN_UNAVAILABLE|generic"
+        ));
+        assert!(!should_allow_keychain_fallback(
+            None,
+            "ERR_CODE:XLOG_VAULT_KEYCHAIN_UNAVAILABLE|OSStatus -128 User canceled"
+        ));
+        assert!(!should_allow_keychain_fallback(
+            None,
+            "ERR_CODE:XLOG_VAULT_KEYCHAIN_UNAVAILABLE|OSStatus -25293"
+        ));
+        assert!(!should_allow_keychain_fallback(
+            None,
+            "ERR_CODE:XLOG_VAULT_KEYCHAIN_UNAVAILABLE|OSStatus -25308"
+        ));
+        assert!(should_allow_keychain_fallback(
+            None,
+            "ERR_CODE:XLOG_VAULT_KEYCHAIN_UNAVAILABLE|missing entitlement"
+        ));
     }
 }
