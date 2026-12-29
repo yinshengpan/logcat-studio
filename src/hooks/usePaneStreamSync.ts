@@ -16,7 +16,11 @@ import {
 import type { I18nMessages } from "../i18n";
 import { clearPaneRuntimeStats } from "../stores/paneRuntimeStore";
 import { emitAppEvent, onAppEvent } from "../utils/appEvents";
-import { isLiveIosSerial } from "../utils/devicePlatform";
+import {
+  DEVICE_PLATFORM_REGISTRY,
+  getDevicePlatformDescriptor,
+  isLiveIosSerial,
+} from "../utils/devicePlatform";
 import { formatBackendError } from "../utils/errorMessages";
 import { isEvalResultEquivalent } from "../utils/evalResult";
 import type {
@@ -310,8 +314,10 @@ export function usePaneStreamSync({
     }
   }, [streamKey]);
 
-  /** 当选中设备或日志缓冲区配置变化时，启动或复用对应设备的后端日志流并重置折叠展开态（iOS 固定为 os_log，不受 Android buffer 配置影响） */
-  const buffersKey = isLiveIosSerial(pane.deviceSerial) ? "os_log" : settingsBuffers.join(",");
+  /** 当选中设备或日志缓冲区配置变化时，启动或复用对应设备的后端日志流并重置折叠展开态（按平台描述符计算缓冲区键） */
+  const buffersKey = getDevicePlatformDescriptor(selectedDevice, pane.deviceSerial).streamBuffersKey(
+    settingsBuffers
+  );
   buffersKeyRef.current = buffersKey;
   const prevStreamSerialRef = useRef<string>("");
   useEffect(() => {
@@ -400,7 +406,7 @@ export function usePaneStreamSync({
       resetStreamView();
     });
     const offAdbRestarted = onAppEvent("logcat-adb-restarted", () => {
-      if (streamKey.startsWith("live:ios://")) return;
+      if (!DEVICE_PLATFORM_REGISTRY.android.matchesStreamKey(streamKey)) return;
       resetStreamView();
     });
     const offStreamCleared = onAppEvent("logcat-stream-cleared", (detail) => {

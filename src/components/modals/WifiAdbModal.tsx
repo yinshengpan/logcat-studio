@@ -11,7 +11,8 @@ import {
   type MdnsService,
 } from "../../api/tauri";
 import { RefreshCw, X } from "lucide-react";
-import { DeviceInfo, isOnlineAndroidDevice } from "../../types";
+import { DeviceInfo } from "../../types";
+import { isAndroidToolEligible } from "../../utils/devicePlatform";
 import { I18nMessages } from "../../i18n";
 import { extractConnectedWifiSerial } from "../../utils/querySyntax";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
@@ -69,7 +70,7 @@ export const WifiAdbModal: React.FC<WifiAdbModalProps> = React.memo(({
   }, []);
 
   const usbDevices = devices.filter(
-    (d) => isOnlineAndroidDevice(d) && d.connectionType === "usb"
+    (d) => isAndroidToolEligible(d) && d.connectionType === "usb"
   );
 
   const scanMdns = async () => {

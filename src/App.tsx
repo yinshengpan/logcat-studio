@@ -76,7 +76,7 @@ import {
   saveRecentMappingPaths,
 } from "./utils/mappingHistory";
 import { formatShortcutForTooltip, resolveKeymap, withShortcutTooltip } from "./utils/keymap";
-import { isLiveIosSerial } from "./utils/devicePlatform";
+import { getActiveAndroidSerial, getDevicePlatformDescriptor, isLivePlatformSerial } from "./utils/devicePlatform";
 import { formatBackendError } from "./utils/errorMessages";
 import { extractSinglePackageFromQuery } from "./utils/querySyntax";
 import type { SettingsSectionId } from "./components/modals/SettingsModal";
@@ -1040,8 +1040,7 @@ export function App() {
       const pid = activePaneIdRef.current;
       const pane = pid ? panesRef.current[pid] : undefined;
       const s = pane?.deviceSerial;
-      const liveSerial =
-        s && !s.startsWith("offline://") && !s.startsWith("ios://") ? s : undefined;
+      const liveSerial = getActiveAndroidSerial(s);
       const detectedPkg =
         liveSerial && pane
           ? extractSinglePackageFromQuery(pane.query, aliases)
@@ -1161,13 +1160,7 @@ export function App() {
       });
     };
     const offAdb = onAppEvent("logcat-adb-restarted", () => {
-      resetMatchingPanes(
-        (p) =>
-          Boolean(p.deviceSerial) &&
-          !p.deviceSerial.startsWith("offline://") &&
-          !p.deviceSerial.startsWith("ios://"),
-        0
-      );
+      resetMatchingPanes((p) => isLivePlatformSerial(p.deviceSerial, "android"), 0);
     });
     const offRestart = onAppEvent("logcat-stream-restarted", (detail) => {
       if (!detail) return;
@@ -1209,9 +1202,7 @@ export function App() {
       const next: Record<string, PaneState> = {};
       for (const [id, p] of Object.entries(prev)) {
         if (
-          p.deviceSerial &&
-          !p.deviceSerial.startsWith("offline://") &&
-          !p.deviceSerial.startsWith("ios://") &&
+          isLivePlatformSerial(p.deviceSerial, "android") &&
           (p.minEntryId !== 0 || p.pausedMaxId !== null || p.isPaused || !p.autoScroll)
         ) {
           changed = true;
@@ -1275,10 +1266,7 @@ export function App() {
     if (apkPaths.length > 0) {
       const curSerial = activePaneSerialRef.current;
       openAdbToolsWindow({
-        serial:
-          curSerial && !curSerial.startsWith("offline://") && !curSerial.startsWith("ios://")
-            ? curSerial
-            : null,
+        serial: getActiveAndroidSerial(curSerial) ?? null,
         apkPath: apkPaths[0],
         tab: "apps",
       }).catch((e) => {
@@ -1438,17 +1426,18 @@ export function App() {
     },
     [showAppToast]
   );
-  const openingIosStorageRef = useRef(false);
+  const openingPullStorageRef = useRef(false);
   const handleOpenDeviceStorageFile = useCallback(
     (serial: string, remotePath: string, kind: StorageKind) => {
-      if (isLiveIosSerial(serial)) {
-        if (openingIosStorageRef.current) return;
-        openingIosStorageRef.current = true;
+      const storageOpenMode = getDevicePlatformDescriptor(undefined, serial).storageOpenMode;
+      if (storageOpenMode === "pull_with_sidecars") {
+        if (openingPullStorageRef.current) return;
+        openingPullStorageRef.current = true;
         showAppToast(tRef.current.toastOpeningIosStorage, 2000);
         void (async () => {
           const localPath = await adbFsPull({ serial, remotePath, isDir: false });
           if (kind === "sqlite") {
-            // 伴随尽力拉取 WAL/journal 附属文件，避免 iOS CoreData/GRDB WAL 模式丢失最新事务
+            // 伴随尽力拉取 WAL/journal 附属文件，避免 SQLite WAL 模式丢失最新事务
             await Promise.allSettled([
               adbFsPull({
                 serial,
@@ -1470,7 +1459,7 @@ export function App() {
             showAppToast(formatBackendError(e, tRef.current), 3500);
           })
           .finally(() => {
-            openingIosStorageRef.current = false;
+            openingPullStorageRef.current = false;
           });
         return;
       }
@@ -1799,10 +1788,8 @@ export function App() {
                 : t.adbToolsBtnTitle
             }
             onClick={() => {
-              const s = activePane?.deviceSerial;
-              openAdbToolsWindow(
-                s && !s.startsWith("offline://") && !s.startsWith("ios://") ? { serial: s } : undefined
-              ).catch((e) => {
+              const liveSerial = getActiveAndroidSerial(activePane?.deviceSerial);
+              openAdbToolsWindow(liveSerial ? { serial: liveSerial } : undefined).catch((e) => {
                 showAppToast(tRef.current.toastActionFailed(String(e)), 3500);
               });
             }}
@@ -1833,9 +1820,7 @@ export function App() {
             title={t.storageBtnTitle}
             aria-label={t.storageBtnTitle}
             onClick={() => {
-              const s = activePane?.deviceSerial;
-              const liveSerial =
-                s && !s.startsWith("offline://") && !s.startsWith("ios://") ? s : undefined;
+              const liveSerial = getActiveAndroidSerial(activePane?.deviceSerial);
               const detectedPkg =
                 liveSerial && activePane
                   ? extractSinglePackageFromQuery(activePane.query, aliases)
@@ -1858,9 +1843,7 @@ export function App() {
             title={t.apkInspectorBtnTitle}
             aria-label={t.apkInspectorBtnTitle}
             onClick={() => {
-              const s = activePane?.deviceSerial;
-              const liveSerial =
-                s && !s.startsWith("offline://") && !s.startsWith("ios://") ? s : undefined;
+              const liveSerial = getActiveAndroidSerial(activePane?.deviceSerial);
               const detectedPkg =
                 liveSerial && activePane
                   ? extractSinglePackageFromQuery(activePane.query, aliases)
@@ -1883,9 +1866,7 @@ export function App() {
             title={t.proxyBtnTitle}
             aria-label={t.proxyBtnTitle}
             onClick={() => {
-              const s = activePane?.deviceSerial;
-              const liveSerial =
-                s && !s.startsWith("offline://") && !s.startsWith("ios://") ? s : undefined;
+              const liveSerial = getActiveAndroidSerial(activePane?.deviceSerial);
               const detectedPkg =
                 liveSerial && activePane
                   ? extractSinglePackageFromQuery(activePane.query, aliases)

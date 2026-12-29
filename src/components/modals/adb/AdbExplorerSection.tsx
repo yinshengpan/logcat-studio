@@ -27,7 +27,7 @@ import {
 import type { DeviceFileEntry, StorageKind } from "../../../types";
 import type { I18nMessages } from "../../../i18n";
 import { formatBytes } from "../../../utils/formatters";
-import { getDevicePlatformAdapter, isLiveIosSerial } from "../../../utils/devicePlatform";
+import { getDevicePlatformDescriptor } from "../../../utils/devicePlatform";
 import { getModalStackSize } from "../../../hooks/useFocusTrap";
 import {
   detectStorageFileKind,
@@ -167,16 +167,8 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   onOpenXlogFile,
   onOpenStorageFile,
 }) => {
-  const isIos = isLiveIosSerial(serial);
-  const platformAdapter = getDevicePlatformAdapter(undefined, serial);
-  const isIosProtectedPath = (path: string) =>
-    isIos &&
-    (path === "/" ||
-      path === "/Apps" ||
-      /^\/Apps\/[^/]+$/.test(path) ||
-      path === "/CrashReports" ||
-      path === "/Media");
-  const isIosNoCreateDir = (path: string) => isIos && (path === "/" || path === "/Apps");
+  const platformDescriptor = getDevicePlatformDescriptor(undefined, serial);
+  const { explorer } = platformDescriptor;
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [ctxMenuPos, setCtxMenuPos] = useState<{ left: number; top: number } | null>(null);
   const ctxMenuRef = useRef<HTMLDivElement | null>(null);
@@ -386,7 +378,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
   const openOrPreviewFile = (entry: DeviceFileEntry) => {
     if (onOpenStorageFile && serial && isStorageAutoOpenOnDblClick(entry.path, entry.name)) {
       const kind = detectStorageFileKind(entry.path, entry.name);
-      if (kind && platformAdapter.supportsStorageKind(kind)) {
+      if (kind && platformDescriptor.supportsStorageKind(kind)) {
         onOpenStorageFile(serial, entry.path, kind);
         return;
       }
@@ -443,7 +435,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
       curIdx >= 0
     ) {
       const entry = entryRows[curIdx].entry!;
-      if (entry.path !== "/" && !isIosProtectedPath(entry.path)) {
+      if (!explorer.isProtectedPath(entry.path)) {
         e.preventDefault();
         e.stopPropagation();
         openRename(entry);
@@ -516,46 +508,28 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
 
       {/* 快捷路径跳转芯片 */}
       <div className="adb-explorer-quick-jumps" aria-label={t.explorerQuickJumpLabel}>
-        {isIos ? (
-          [
-            { path: "/CrashReports", label: t.explorerIosQuickCrash },
-            { path: "/Apps", label: t.explorerIosQuickApps },
-            { path: "/Media", label: t.explorerIosQuickMedia },
-          ].map((item) => (
-            <button
-              key={item.path}
-              type="button"
-              className="adb-quick-chip"
-              disabled={!serial}
-              title={item.path}
-              onClick={() => void jumpToPath(item.path)}
-            >
-              {item.label}
-            </button>
-          ))
-        ) : (
-          <>
-            {["/sdcard", "/sdcard/Download", "/data/local/tmp"].map((quickPath) => (
-              <button
-                key={quickPath}
-                type="button"
-                className="adb-quick-chip mono"
-                disabled={!serial}
-                onClick={() => void jumpToPath(quickPath)}
-              >
-                {quickPath}
-              </button>
-            ))}
-            <button
-              type="button"
-              className="adb-quick-chip"
-              disabled={!serial}
-              onClick={() => void handleJumpForegroundApp()}
-            >
-              <Crosshair size={10} strokeWidth={1.6} aria-hidden="true" />
-              <span>{t.explorerQuickFgApp}</span>
-            </button>
-          </>
+        {explorer.getQuickShortcuts(t).map((item) => (
+          <button
+            key={item.path}
+            type="button"
+            className={`adb-quick-chip${item.mono ? " mono" : ""}`}
+            disabled={!serial}
+            title={item.mono ? undefined : item.path}
+            onClick={() => void jumpToPath(item.path)}
+          >
+            {item.label}
+          </button>
+        ))}
+        {explorer.supportsJumpForeground && (
+          <button
+            type="button"
+            className="adb-quick-chip"
+            disabled={!serial}
+            onClick={() => void handleJumpForegroundApp()}
+          >
+            <Crosshair size={10} strokeWidth={1.6} aria-hidden="true" />
+            <span>{t.explorerQuickFgApp}</span>
+          </button>
         )}
       </div>
 
@@ -986,7 +960,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                     >
                       {t.refresh}
                     </div>
-                    {!isIosNoCreateDir(entry.path) && (
+                    {!explorer.isNoCreateDirPath(entry.path) && (
                       <>
                         <div
                           role="menuitem"
@@ -1058,7 +1032,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                     {onOpenStorageFile &&
                       (() => {
                         const sKind = detectStorageFileKind(entry.path, entry.name);
-                        if (!sKind || !platformAdapter.supportsStorageKind(sKind)) return null;
+                        if (!sKind || !platformDescriptor.supportsStorageKind(sKind)) return null;
                         return (
                           <div
                             role="menuitem"
@@ -1077,7 +1051,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                   </>
                 )}
 
-                {!isIosNoCreateDir(entry.path) && (
+                {!explorer.isNoCreateDirPath(entry.path) && (
                   <div
                     role="menuitem"
                     tabIndex={-1}
@@ -1101,7 +1075,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
                 >
                   {t.explorerCopyPathTip}
                 </div>
-                {entry.path !== "/" && !isIosProtectedPath(entry.path) && (
+                {!explorer.isProtectedPath(entry.path) && (
                   <>
                     <div role="separator" className="popup-divider" />
                     <div

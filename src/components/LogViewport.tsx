@@ -36,7 +36,7 @@ import {
 } from "../types";
 import { I18nMessages } from "../i18n";
 import { copyText } from "../utils/clipboard";
-import { getDevicePlatformAdapter, isIosLikeDevice } from "../utils/devicePlatform";
+import { getDevicePlatformDescriptor, type DevicePlatformDescriptor } from "../utils/devicePlatform";
 import { formatBackendError } from "../utils/errorMessages";
 import { DEFAULT_KEYMAP, matchesShortcut } from "../utils/keymap";
 import { splitHighlightMatches } from "../utils/findHighlight";
@@ -79,8 +79,8 @@ interface LogViewportProps {
   deviceSerial: string;
   /** 设备当前是否处于在线（`device`）状态，决定右键应用调试菜单是否可用 */
   isLiveDeviceOnline: boolean;
-  /** 是否为 iOS 窗格（兼容离线导入的 iOS `.logcat` 文件，决定 PID-TID 15ch 列宽与右键菜单） */
-  isIosDevice?: boolean;
+  /** 设备所属平台的策略描述符（兼容离线导入的 iOS `.logcat` 文件，决定列宽与右键菜单） */
+  platformDescriptor?: DevicePlatformDescriptor;
   /** 后端下发的设备能力声明 */
   deviceCapabilities?: import("../types").DeviceCapabilities;
   /** 后端日志流唯一键 */
@@ -221,7 +221,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
   paneId,
   deviceSerial,
   isLiveDeviceOnline,
-  isIosDevice,
+  platformDescriptor,
   deviceCapabilities,
   streamKey,
   filteredCount,
@@ -1199,15 +1199,10 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
     window.addEventListener("blur", onUp);
   };
 
-  const isIosPane = isIosDevice ?? isIosLikeDevice(undefined, deviceSerial);
+  const resolvedPlatform = platformDescriptor ?? getDevicePlatformDescriptor(undefined, deviceSerial);
   const tsWidthChars = formatting.timestampFormat === "datetime" ? 23 : 12;
-  // iOS/Darwin 的 Mach thread_id 通常为 7~9 位数字（PID-TID 可达 13~15 字符），预留充足宽度避免压盖 Tag 列
-  const pidWidthChars = getDevicePlatformAdapter(
-    isIosPane
-      ? { platform: "ios", serial: deviceSerial, isOfflineFile: deviceSerial.startsWith("offline://") }
-      : undefined,
-    deviceSerial
-  ).pidColumnWidth(formatting.showTid);
+  // 按平台策略预留 PID-TID 列宽（如 iOS/Darwin Mach thread_id 7~9 位需 15ch 避免压盖 Tag 列）
+  const pidWidthChars = resolvedPlatform.pidColumnWidth(formatting.showTid);
 
   /** 真正调用后端执行应用调试操作 */
   const executeProcessAction = async (
@@ -1950,7 +1945,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
           selectedCount={selectedRange ? selectedRange.end - selectedRange.start + 1 : 0}
           aliases={aliases}
           isLiveDeviceOnline={isLiveDeviceOnline}
-          isIosDevice={isIosPane}
+          platformDescriptor={resolvedPlatform}
           deviceCapabilities={deviceCapabilities}
           isBookmarked={bookmarkSet.has(contextMenu.entry.id)}
           bookmarkCount={bookmarkedIds.length}

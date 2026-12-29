@@ -26,6 +26,7 @@ import { useSingleFlightLaunch } from "../../../hooks/useSingleFlightLaunch";
 import { useTauriFileDrop } from "../../../hooks/useTauriFileDrop";
 import { useToolWindowDevices } from "../../../hooks/useToolWindowDevices";
 import { useToolWindowEnv } from "../../../hooks/useToolWindowEnv";
+import { getActiveAndroidSerial } from "../../../utils/devicePlatform";
 import { formatBackendError } from "../../../utils/errorMessages";
 import type {
   AdbToolsTabId,
@@ -92,8 +93,9 @@ export const AdbToolsApp: React.FC = () => {
   const applyLaunchPayload = useCallback(
     (payload: AdbToolsWindowLaunch | null | undefined) => {
       if (!payload) return;
-      if (payload.serial && !payload.serial.startsWith("offline://") && !payload.serial.startsWith("ios://")) {
-        selectLaunchedSerial(payload.serial);
+      const targetSerial = getActiveAndroidSerial(payload.serial);
+      if (targetSerial) {
+        selectLaunchedSerial(targetSerial);
       }
       if (isValidTabId(payload.tab)) {
         setActiveTab(payload.tab);

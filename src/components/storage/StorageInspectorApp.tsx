@@ -22,6 +22,7 @@ import {
   storageWriteKvFile,
   takePendingStorageLaunch,
 } from "../../api/tauri";
+import { getActiveAndroidSerial } from "../../utils/devicePlatform";
 import { useSingleFlightLaunch } from "../../hooks/useSingleFlightLaunch";
 import { useTauriFileDrop } from "../../hooks/useTauriFileDrop";
 import { useToolWindowDevices } from "../../hooks/useToolWindowDevices";
@@ -458,7 +459,8 @@ export const StorageInspectorApp: React.FC = () => {
     (launch: StorageWindowLaunch) => {
       const applyLaunch = () => {
         if (
-          launch.serial?.startsWith("ios://") &&
+          launch.serial &&
+          !getActiveAndroidSerial(launch.serial) &&
           !launch.localPath &&
           !(launch.localPaths && launch.localPaths.length > 0)
         ) {

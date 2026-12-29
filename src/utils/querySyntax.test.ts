@@ -306,32 +306,28 @@ describe("querySyntax: quick levels and Wi-Fi serial", () => {
     ).toEqual(["system", "syslog"]);
   });
 
-  it("adjusts -buffer:system when switching between iOS and Android devices", () => {
-    expect(adjustQueryForDeviceSwitch("emulator-5554", "ios://UDID1234567890", "")).toBe(
-      "-buffer:system"
-    );
+  it("adjusts queries through generic QuerySwitchPolicy hooks", () => {
+    const androidPolicy = { kind: "android" };
+    const iosPolicy = {
+      kind: "ios",
+      adjustQueryOnEnter: (q: string, prevKind: string) =>
+        prevKind !== "ios" && !hasBufferFilter(q) ? toggleHideSystemBufferQuery(q) : undefined,
+      adjustQueryOnLeave: (q: string, nextKind: string) =>
+        nextKind !== "ios" && nextKind !== "offline" && isHideSystemBufferActive(q)
+          ? toggleHideSystemBufferQuery(q)
+          : undefined,
+    };
+    const offlinePolicy = { kind: "offline" };
+
+    expect(adjustQueryForDeviceSwitch(androidPolicy, iosPolicy, "")).toBe("-buffer:system");
+    expect(adjustQueryForDeviceSwitch(androidPolicy, iosPolicy, "buffer:app")).toBeUndefined();
     expect(
-      adjustQueryForDeviceSwitch("emulator-5554", "ios://UDID1234567890", "buffer:app")
-    ).toBeUndefined();
-    expect(
-      adjustQueryForDeviceSwitch("ios://UDID1234567890", "emulator-5554", "package:mine -buffer:system")
+      adjustQueryForDeviceSwitch(iosPolicy, androidPolicy, "package:mine -buffer:system")
     ).toBe("package:mine");
+    expect(adjustQueryForDeviceSwitch(iosPolicy, offlinePolicy, "-buffer:system")).toBeUndefined();
     expect(
-      adjustQueryForDeviceSwitch("ios://UDID1234567890", "offline://1", "-buffer:system")
+      adjustQueryForDeviceSwitch(iosPolicy, androidPolicy, 'message:"-buffer:system"')
     ).toBeUndefined();
-    expect(
-      adjustQueryForDeviceSwitch(
-        "ios://UDID1234567890",
-        "emulator-5554",
-        'message:"-buffer:system"'
-      )
-    ).toBeUndefined();
-    // 离线导入的 iOS .logcat（serial 为 offline://）切往在线 Android 时应根据显式 prevIsIos 剥离 -buffer:system
-    expect(
-      adjustQueryForDeviceSwitch("offline://1", "emulator-5554", "level:error -buffer:system", {
-        prevIsIos: true,
-        nextIsIos: false,
-      })
-    ).toBe("level:error");
+    expect(adjustQueryForDeviceSwitch(iosPolicy, iosPolicy, "")).toBeUndefined();
   });
 });

@@ -9,6 +9,7 @@ import { FolderTree, X } from "lucide-react";
 import type { DeviceInfo, StorageKind } from "../types";
 import type { I18nMessages } from "../i18n";
 import { useExplorerOnlineDevice } from "../hooks/useDeviceExplorer";
+import { getDevicePlatformDescriptor } from "../utils/devicePlatform";
 import { formatBackendError } from "../utils/errorMessages";
 import { AdbExplorerSection } from "./modals/adb/AdbExplorerSection";
 
@@ -70,12 +71,7 @@ export const DeviceExplorerDock: React.FC<DeviceExplorerDockProps> = React.memo(
                 onChange={(e) => selectSerial(e.target.value)}
               >
                 {onlineDevices.map((d) => {
-                  const isIos = d.platform === "ios" || d.serial.startsWith("ios://");
-                  const label = isIos
-                    ? `${d.model} (iOS · ${d.serial.replace(/^ios:\/\//, "")})`
-                    : d.model
-                      ? `${d.model} (${d.serial})`
-                      : d.serial;
+                  const label = getDevicePlatformDescriptor(d).formatExplorerOptionLabel(d, t);
                   return (
                     <option key={d.serial} value={d.serial}>
                       {label}

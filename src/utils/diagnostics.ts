@@ -4,6 +4,7 @@
  */
 import type { DiagnosticsInfo, IosBackendStatus, ScrcpyStatus } from "../api/tauri";
 import type { DeviceInfo, LanguageMode, ThemeMode } from "../types";
+import { getDevicePlatformDescriptor } from "./devicePlatform";
 
 const MAX_CLIENT_ERRORS = 64;
 const clientErrors: string[] = [];
@@ -134,18 +135,13 @@ export function buildDiagnosticsBundle(params: BuildDiagnosticsBundleParams) {
         : null,
     },
     devices: params.devices.map((d) => {
-      const isIos = d.platform === "ios" || d.serial.startsWith("ios://");
+      const desc = getDevicePlatformDescriptor(d);
+      const platform = d.platform ?? (desc.kind === "offline" ? "android" : desc.kind);
       return {
         serialMasked: maskDeviceSerial(d.serial),
-        platform: isIos ? "ios" : "android",
+        platform,
         state: d.state,
-        // 对 iOS 设备仅保留硬件 ProductType，避免导出用户个人命名的 DeviceName
-        model:
-          d.isOfflineFile || d.serial.startsWith("offline://")
-            ? "Offline File"
-            : isIos
-              ? d.product || "iOS Device"
-              : d.model,
+        model: desc.formatDiagnosticModel(d),
         androidVersion: d.androidVersion,
         apiLevel: d.apiLevel ?? null,
         connectionType: d.connectionType,

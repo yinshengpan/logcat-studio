@@ -365,7 +365,7 @@ export interface DevicePlatformDescriptor {
 
 ### Batch 4：前端单一多态策略层收敛（零 `if isIos` 泄漏）
 
-- **状态**：`[ ] 待执行`
+- **状态**：`[x] 已完成`
 - **依赖**：Batch 3 完成
 - **核心改动**：
   1. **合并双套抽象**：将 `src/types.ts` 中 `DEFAULT_*_CAPS`、`resolveDeviceCapabilities`、`isIosDeviceInfo`、`isOnlineAndroidDevice` 整合进 `src/utils/devicePlatform.ts` 的 `DevicePlatformRegistry`（保留必要的类型 re-export，删除无引用的 `isAndroidToolEligible` 等死代码或统一改调注册表函数）。
@@ -453,8 +453,8 @@ export interface DevicePlatformDescriptor {
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Batch 1** | P0/P1 紧急缺陷止血、三态 `iosSupported`、内存记账修复与文档对齐 | 低 | — | `[x] 已完成` | `e8ba015` |
 | **Batch 2** | 宿主机 OS 抽象层（`host/` + `hostPlatform.ts`）与 macOS/Windows/Linux 补强 | 中 | Batch 1 | `[x] 已完成` | `45a8a2f` |
-| **Batch 3** | 后端真多态内核（`FsOptions` + `StreamDriver` + `DiscoverySnapshot`）与隧道锁 | 中高 | Batch 2 | `[x] 已完成` | 随本批提交 |
-| **Batch 4** | 前端单一多态策略层收敛（合并双抽象、零 `if isIos` 外泄） | 中 | Batch 3 | `[ ] 待执行` | — |
+| **Batch 3** | 后端真多态内核（`FsOptions` + `StreamDriver` + `DiscoverySnapshot`）与隧道锁 | 中高 | Batch 2 | `[x] 已完成` | `bdc94b2` |
+| **Batch 4** | 前端单一多态策略层收敛（合并双抽象、零 `if isIos` 外泄） | 中 | Batch 3 | `[x] 已完成` | 随本批提交 |
 | **Batch 5** | 后端 `ios/tunnel.rs` 拆分与统一 `ERR_CODE:` 错误契约 | 中 | Batch 3 | `[ ] 待执行` | — |
 | **Batch 6** | 前端超大组件减负、架构防退化守卫测试与新平台接入指南 | 低 | Batch 4, 5 | `[ ] 待执行` | — |
 

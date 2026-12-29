@@ -26,7 +26,13 @@ import { usePaneRecording } from "../hooks/usePaneRecording";
 import { usePaneSearch } from "../hooks/usePaneSearch";
 import { usePaneMediaActions } from "../hooks/usePaneMediaActions";
 import { formatDeltaTime } from "../utils/formatters";
-import { isIosLikeDevice, isLiveIosSerial } from "../utils/devicePlatform";
+import {
+  getActiveAndroidSerial,
+  getDevicePlatformDescriptor,
+  isLivePlatformSerial,
+  isOfflineSerial,
+  resolveDeviceCapabilities,
+} from "../utils/devicePlatform";
 import { formatBackendError } from "../utils/errorMessages";
 import { ChevronDown, ChevronUp, Columns2, Crosshair, Filter, Rows2, SlidersHorizontal, Wifi, X } from "lucide-react";
 import { isRecordableFilterQuery } from "../utils/filterHistory";
@@ -58,7 +64,6 @@ import {
   PaneState,
   SelectionInfo,
   ShortcutActionId,
-  resolveDeviceCapabilities,
 } from "../types";
 import { I18nMessages } from "../i18n";
 import { LogcatPaneToolbar } from "./LogcatPaneToolbar";
@@ -345,11 +350,14 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     () => devices.find((d) => d.serial === pane.deviceSerial),
     [devices, pane.deviceSerial]
   );
+  const platformDescriptor = useMemo(
+    () => getDevicePlatformDescriptor(selectedDevice, pane.deviceSerial),
+    [selectedDevice, pane.deviceSerial]
+  );
   const deviceCaps = useMemo(
     () => resolveDeviceCapabilities(selectedDevice),
     [selectedDevice]
   );
-  const isIosDevice = isIosLikeDevice(selectedDevice, pane.deviceSerial);
   const isOfflineFile = Boolean(selectedDevice?.isOfflineFile);
   const isLiveDeviceOnline = Boolean(
     selectedDevice && !selectedDevice.isOfflineFile && selectedDevice.state === "device"
@@ -358,7 +366,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
   const pairingSeqRef = useRef(0);
 
   const handlePairIos = useCallback(async () => {
-    if (!selectedDevice || !isIosDevice || isPairingIos) return;
+    if (!selectedDevice || !deviceCaps.devicePair || isPairingIos) return;
     const targetSerial = selectedDevice.serial;
     const seq = ++pairingSeqRef.current;
     setIsPairingIos(true);
@@ -391,7 +399,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
         setIsPairingIos(false);
       }
     }
-  }, [isIosDevice, isPairingIos, onRefreshDevices, selectedDevice, showPaneToast, t]);
+  }, [deviceCaps.devicePair, isPairingIos, onRefreshDevices, selectedDevice, showPaneToast, t]);
 
   const resetMediaActionsRef = useRef<() => void>(() => {});
   const handleStreamReset = useCallback(() => {
@@ -561,14 +569,14 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
 
   const handleOpenStorageForPackage = useCallback(
     (pkg: string) => {
-      if (!isLiveDeviceOnline || !pane.deviceSerial || !deviceCaps.storageInspector || isIosDevice) {
+      if (!isLiveDeviceOnline || !pane.deviceSerial || !deviceCaps.storageInspector) {
         return;
       }
       openStorageWindow({ serial: pane.deviceSerial, packageName: pkg }).catch((e) => {
         showPaneToast(t.toastActionFailed(String(e)));
       });
     },
-    [deviceCaps.storageInspector, isIosDevice, isLiveDeviceOnline, pane.deviceSerial, showPaneToast, t]
+    [deviceCaps.storageInspector, isLiveDeviceOnline, pane.deviceSerial, showPaneToast, t]
   );
 
   const handleOpenApkInspector = useCallback(
@@ -579,13 +587,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       exceptionSummary?: string;
     }) => {
       if (!deviceCaps.apkInspector) return;
-      const liveSerial =
-        isLiveDeviceOnline &&
-        pane.deviceSerial &&
-        !pane.deviceSerial.startsWith("offline://") &&
-        !pane.deviceSerial.startsWith("ios://")
-          ? pane.deviceSerial
-          : undefined;
+      const liveSerial = isLiveDeviceOnline ? getActiveAndroidSerial(pane.deviceSerial) : undefined;
       openApkInspectorWindow({
         ...(liveSerial ? { serial: liveSerial } : {}),
         ...(opts.packageName ? { packageName: opts.packageName } : {}),
@@ -606,8 +608,8 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     if (devices.length === 0) {
       if (
         pane.deviceSerial &&
-        (pane.deviceSerial.startsWith("offline://") ||
-          (!iosEffectiveEnabled && isLiveIosSerial(pane.deviceSerial)))
+        (isOfflineSerial(pane.deviceSerial) ||
+          (!iosEffectiveEnabled && isLivePlatformSerial(pane.deviceSerial, "ios")))
       ) {
         onUpdatePane({
           deviceSerial: "",
@@ -628,15 +630,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
       evalRes.totalBuffered === 0;
     if (!pane.deviceSerial || shouldFallbackStaleStartup) {
       const preferred = devices.find((d) => !d.isOfflineFile && d.state === "device") || devices[0];
-      const prevSerial = paneRef.current.deviceSerial;
       const nextQuery = adjustQueryForDeviceSwitch(
-        prevSerial,
-        preferred.serial,
-        paneRef.current.query,
-        {
-          prevIsIos: isIosLikeDevice(selectedDevice, prevSerial),
-          nextIsIos: isIosLikeDevice(preferred, preferred.serial),
-        }
+        platformDescriptor,
+        getDevicePlatformDescriptor(preferred, preferred.serial),
+        paneRef.current.query
       );
       hasResolvedInitialDeviceRef.current = true;
       onUpdatePane({
@@ -651,14 +648,15 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     if (currentMatched) {
       const wasInitial = !hasResolvedInitialDeviceRef.current;
       hasResolvedInitialDeviceRef.current = true;
-      // 冷启动命中已持久化的 iOS 设备且未指定 buffer: 条件时，一次性默认开启 -buffer:system 去噪
-      if (wasInitial && isLiveIosSerial(pane.deviceSerial) && !hasBufferFilter(paneRef.current.query)) {
-        onUpdatePane({
-          query: toggleHideSystemBufferQuery(paneRef.current.query),
-        });
+      // 冷启动命中需要默认去噪的平台设备且未指定 buffer: 条件时，一次性调用策略钩子
+      if (wasInitial && !hasBufferFilter(paneRef.current.query)) {
+        const initQuery = platformDescriptor.adjustQueryOnEnter?.(paneRef.current.query, "");
+        if (initQuery !== undefined && initQuery !== paneRef.current.query) {
+          onUpdatePane({ query: initQuery });
+        }
       }
     }
-  }, [devices, evalRes.totalBuffered, iosEffectiveEnabled, pane.deviceSerial, selectedDevice, streamKey, onUpdatePane]);
+  }, [devices, evalRes.totalBuffered, iosEffectiveEnabled, pane.deviceSerial, platformDescriptor, streamKey, onUpdatePane]);
 
   // 实时流定时（每 3.5 秒）拉取当前流的 Tag/包名/进程名自动补全候选词；暂停或离线时停止轮询且做浅比较防无效重渲染
   useEffect(() => {
@@ -1112,13 +1110,9 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
               setExpandedFoldIds([]);
               const nextDev = devices.find((d) => d.serial === serial);
               const nextQuery = adjustQueryForDeviceSwitch(
-                pane.deviceSerial,
-                serial,
-                pane.query,
-                {
-                  prevIsIos: isIosLikeDevice(selectedDevice, pane.deviceSerial),
-                  nextIsIos: isIosLikeDevice(nextDev, serial),
-                }
+                platformDescriptor,
+                getDevicePlatformDescriptor(nextDev, serial),
+                pane.query
               );
               onUpdatePane({
                 deviceSerial: serial,
@@ -1227,7 +1221,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
               {lv.label}
             </button>
           ))}
-          {isIosDevice && (
+          {platformDescriptor.supportsHideSystemBufferChip && (
             <button
               type="button"
               className={`alias-chip ${hideSysBufferActive ? "active" : ""}`}
@@ -1478,13 +1472,11 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
                   {selectedDevice.state === "locked"
                     ? t.iosLockedBanner
                     : selectedDevice.state === "unauthorized"
-                      ? isIosDevice
-                        ? t.iosUnauthorizedBanner
-                        : t.deviceUnauthorizedBanner
+                      ? platformDescriptor.formatUnauthorizedBanner(t)
                       : t.deviceOfflineBanner}
                 </span>
                 <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                  {selectedDevice.state === "unauthorized" && isIosDevice && (
+                  {selectedDevice.state === "unauthorized" && deviceCaps.devicePair && (
                     <button
                       type="button"
                       className="ij-btn primary"
@@ -1612,7 +1604,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             paneId={pane.id}
             deviceSerial={pane.deviceSerial}
             isLiveDeviceOnline={isLiveDeviceOnline}
-            isIosDevice={isIosDevice}
+            platformDescriptor={platformDescriptor}
             deviceCapabilities={deviceCaps}
             streamKey={streamKey}
             filteredCount={evalRes.filteredCount}
@@ -1670,7 +1662,7 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
             onClearDeltaBase={handleClearDeltaBase}
             onSelectionChange={handleViewportSelectionChange}
             onOpenDetail={handleViewportOpenDetail}
-            adbReady={adbReady || isIosDevice || isOfflineFile}
+            adbReady={adbReady || !platformDescriptor.requiresAdb}
             iosActive={iosEffectiveEnabled}
             hasDevices={devices.length > 0}
             hasQuery={pane.query.trim().length > 0}

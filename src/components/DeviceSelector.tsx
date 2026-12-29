@@ -7,7 +7,7 @@ import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "reac
 import { createPortal } from "react-dom";
 import { ChevronDown, FileText, Monitor, Smartphone, Wifi, X } from "lucide-react";
 import { DeviceInfo } from "../types";
-import { getDevicePlatformAdapter, isIosLikeDevice } from "../utils/devicePlatform";
+import { getDevicePlatformDescriptor } from "../utils/devicePlatform";
 import { getModalStackSize } from "../hooks/useFocusTrap";
 import { I18nMessages } from "../i18n";
 
@@ -189,7 +189,7 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
       : selected.model
     : t.noDevices;
   const triggerTitle = selected
-    ? getDevicePlatformAdapter(selected).formatTriggerTitle(selected, t)
+    ? getDevicePlatformDescriptor(selected).formatTriggerTitle(selected, t)
     : t.noDevices;
 
   return (
@@ -249,23 +249,8 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
             devices.map((d, idx) => {
               const isSelected = d.serial === value;
               const isHighlighted = idx === activeIdx;
-              const isIos = isIosLikeDevice(d);
-              const subtitle = d.isOfflineFile
-                ? d.product
-                : isIos
-                  ? [
-                      d.androidVersion ? `iOS ${d.androidVersion}` : "iOS",
-                      d.serial.replace(/^ios:\/\//, ""),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")
-                  : [
-                      d.androidVersion ? `Android ${d.androidVersion}` : null,
-                      d.apiLevel ? `API ${d.apiLevel}` : null,
-                      d.serial,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ");
+              const descriptor = getDevicePlatformDescriptor(d);
+              const subtitle = descriptor.formatSubtitle(d);
               return (
                 <div
                   key={d.serial}
@@ -287,7 +272,9 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
                       <span className="device-option-name">
                         {d.isOfflineFile ? d.model.replace(/^📄\s*/, "") : d.model}
                       </span>
-                      {isIos && <span className="device-platform-pill">iOS</span>}
+                      {descriptor.badgeLabel && (
+                        <span className="device-platform-pill">{descriptor.badgeLabel}</span>
+                      )}
                       {!d.isOfflineFile && d.state !== "device" && (
                         <span className="device-state-pill">
                           {d.state === "offline"
@@ -295,9 +282,7 @@ export const DeviceSelector: React.FC<DeviceSelectorProps> = ({
                             : d.state === "locked"
                               ? t.deviceStateLocked
                               : d.state === "unauthorized"
-                                ? isIos
-                                  ? t.deviceStateUntrusted
-                                  : t.deviceStateUnauthorized
+                                ? descriptor.formatUnauthorizedStateLabel(t)
                                 : d.state}
                         </span>
                       )}

@@ -21,7 +21,7 @@ import type { I18nMessages } from "../i18n";
 import { clearPaneRuntimeStats } from "../stores/paneRuntimeStore";
 import type { DeviceInfo, PaneState } from "../types";
 import { emitAppEvent } from "../utils/appEvents";
-import { isIosLikeDevice, isLiveIosSerial } from "../utils/devicePlatform";
+import { getDevicePlatformDescriptor, isLiveIosSerial } from "../utils/devicePlatform";
 import { formatBackendError } from "../utils/errorMessages";
 import { adjustQueryForDeviceSwitch } from "../utils/querySyntax";
 
@@ -410,10 +410,11 @@ export function useDeviceEvents({
       for (const [id, p] of Object.entries(prev)) {
         if (isLiveIosSerial(p.deviceSerial)) {
           changed = true;
-          const nextQuery = adjustQueryForDeviceSwitch(p.deviceSerial, fallback, p.query, {
-            prevIsIos: true,
-            nextIsIos: isIosLikeDevice(fallbackDev, fallback),
-          });
+          const nextQuery = adjustQueryForDeviceSwitch(
+            getDevicePlatformDescriptor(undefined, p.deviceSerial),
+            getDevicePlatformDescriptor(fallbackDev, fallback),
+            p.query
+          );
           next[id] = {
             ...p,
             deviceSerial: fallback,
@@ -476,10 +477,11 @@ export function useDeviceEvents({
           : undefined;
         const nextDev = devicesRef.current.find((d) => d.serial === serial);
         const nextQuery = prevPane
-          ? adjustQueryForDeviceSwitch(prevPane.deviceSerial, serial, prevPane.query, {
-              prevIsIos: isIosLikeDevice(prevDev, prevPane.deviceSerial),
-              nextIsIos: isIosLikeDevice(nextDev, serial),
-            })
+          ? adjustQueryForDeviceSwitch(
+              getDevicePlatformDescriptor(prevDev, prevPane.deviceSerial),
+              getDevicePlatformDescriptor(nextDev, serial),
+              prevPane.query
+            )
           : undefined;
         updatePane(pid, {
           deviceSerial: serial,
@@ -512,10 +514,11 @@ export function useDeviceEvents({
           for (const [id, p] of Object.entries(prev)) {
             if (p.deviceSerial === serialToRemove) {
               changed = true;
-              const nextQuery = adjustQueryForDeviceSwitch(p.deviceSerial, fallback, p.query, {
-                prevIsIos: isIosLikeDevice(removedDev, p.deviceSerial),
-                nextIsIos: isIosLikeDevice(fallbackDev, fallback),
-              });
+              const nextQuery = adjustQueryForDeviceSwitch(
+                getDevicePlatformDescriptor(removedDev, p.deviceSerial),
+                getDevicePlatformDescriptor(fallbackDev, fallback),
+                p.query
+              );
               next[id] = {
                 ...p,
                 deviceSerial: fallback,

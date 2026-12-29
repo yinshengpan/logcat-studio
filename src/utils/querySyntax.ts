@@ -742,27 +742,38 @@ export function toggleHideSystemBufferQuery(query: string): string {
   return appendAndCondition(query, "-buffer:system");
 }
 
+/** 切换设备时用于维护查询条件的轻量策略契约（避免 `querySyntax.ts` 反向依赖 `devicePlatform.ts`）。 */
+export interface QuerySwitchPolicy {
+  readonly kind: string;
+  adjustQueryOnEnter?: (query: string, prevKind: string) => string | undefined;
+  adjustQueryOnLeave?: (query: string, nextKind: string) => string | undefined;
+}
+
 /**
- * 切换设备时自动维护 `-buffer:system` 去噪条件：
- * - 从 iOS 切往在线 Android 设备时剥离 `-buffer:system`，避免隐藏的开关导致静默丢失 system 缓冲区；
- * - 从非 iOS 切往 iOS 且当前未指定任何 `buffer:` 条件时默认开启 `-buffer:system`。
+ * 切换设备时基于源/目标平台策略组合调整查询条件：
+ * 先执行离开源平台的清理钩子，再执行进入目标平台的默认初始化钩子。
  */
 export function adjustQueryForDeviceSwitch(
-  prevSerial: string,
-  nextSerial: string,
-  query: string,
-  opts?: { prevIsIos?: boolean; nextIsIos?: boolean }
+  prevPolicy: QuerySwitchPolicy,
+  nextPolicy: QuerySwitchPolicy,
+  query: string
 ): string | undefined {
-  const prevIsIos = opts?.prevIsIos ?? prevSerial.startsWith("ios://");
-  const nextIsIos = opts?.nextIsIos ?? nextSerial.startsWith("ios://");
-  const nextIsOffline = nextSerial.startsWith("offline://");
-  if (!prevIsIos && nextIsIos && !hasBufferFilter(query)) {
-    return toggleHideSystemBufferQuery(query);
+  if (prevPolicy.kind === nextPolicy.kind) {
+    return undefined;
   }
-  if (prevIsIos && !nextIsIos && !nextIsOffline && isHideSystemBufferActive(query)) {
-    return toggleHideSystemBufferQuery(query);
+  let current = query;
+  let changed = false;
+  const left = prevPolicy.adjustQueryOnLeave?.(current, nextPolicy.kind);
+  if (left !== undefined && left !== current) {
+    current = left;
+    changed = true;
   }
-  return undefined;
+  const entered = nextPolicy.adjustQueryOnEnter?.(current, prevPolicy.kind);
+  if (entered !== undefined && entered !== current) {
+    current = entered;
+    changed = true;
+  }
+  return changed ? current : undefined;
 }
 
 /**
