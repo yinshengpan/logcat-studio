@@ -456,6 +456,9 @@ pub struct ApkSigningInfo {
     pub v3: bool,
     /// 是否包含 APK Signature Scheme v3.1 块（`0x1b93ad61`）
     pub v31: bool,
+    /// 是否检测到同目录伴随 `.idsig` v4 签名文件（header version == 2）
+    #[serde(default)]
+    pub v4: bool,
     /// 检测到的 v1 证书文件列表
     pub cert_files: Vec<String>,
 }

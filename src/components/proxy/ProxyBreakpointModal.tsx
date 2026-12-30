@@ -5,6 +5,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Copy, FastForward, OctagonPause, Play, Sparkles, X, XOctagon } from "lucide-react";
 import { copyText } from "../../utils/clipboard";
+import { IS_MAC } from "../../utils/hostPlatform";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import type { I18nMessages } from "../../i18n";
 import type {
@@ -102,7 +103,8 @@ export const ProxyBreakpointModal: React.FC<ProxyBreakpointModalProps> = ({
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if (
-            (e.metaKey || e.ctrlKey) &&
+            (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
+            !e.altKey &&
             e.key === "Enter" &&
             !e.nativeEvent.isComposing &&
             e.keyCode !== 229

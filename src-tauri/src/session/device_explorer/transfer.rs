@@ -24,10 +24,8 @@ pub(in crate::session) async fn pull_device_file_to_path_internal(
     let target_str = local_path.to_string_lossy().to_string();
 
     if let Some(ref run_as_target) = target {
-        let remote_cmd = wrap_shell_cmd(
-            format!("cat -- {}", shell_single_quote(&norm_remote)),
-            Some(run_as_target),
-        );
+        let direct_cat = format!("cat {}", shell_single_quote(&norm_remote));
+        let remote_cmd = wrap_shell_cmd(direct_cat.clone(), Some(run_as_target));
         let use_shell_t = is_shell_t_binary_safe_cached(state, &adb, serial).await;
         match stream_pull_once(
             &adb,
@@ -44,31 +42,54 @@ pub(in crate::session) async fn pull_device_file_to_path_internal(
             Ok(()) => return Ok(()),
             Err(err) => {
                 if is_run_as_fallback_err(&err) {
-                    check_remote_file_size_limit(&adb, serial, &norm_remote, max_bytes).await?;
-                    match direct_adb_pull(&adb, serial, &norm_remote, &target_str, false).await {
-                        Ok(()) => {
-                            let pulled_len = tokio::fs::metadata(local_path)
-                                .await
-                                .map(|m| m.len())
-                                .unwrap_or(0);
-                            if pulled_len > max_bytes {
-                                let _ = tokio::fs::remove_file(local_path).await;
-                                return Err(format!(
-                                    "File exceeds {:.0} MiB transfer limit",
-                                    max_bytes as f64 / (1024.0 * 1024.0)
-                                ));
+                    if check_remote_file_size_limit(&adb, serial, &norm_remote, max_bytes)
+                        .await
+                        .is_ok()
+                    {
+                        match direct_adb_pull(&adb, serial, &norm_remote, &target_str, false).await
+                        {
+                            Ok(()) => {
+                                let pulled_len = tokio::fs::metadata(local_path)
+                                    .await
+                                    .map(|m| m.len())
+                                    .unwrap_or(0);
+                                if pulled_len > max_bytes {
+                                    let _ = tokio::fs::remove_file(local_path).await;
+                                    return Err(format!(
+                                        "File exceeds {:.0} MiB transfer limit",
+                                        max_bytes as f64 / (1024.0 * 1024.0)
+                                    ));
+                                }
+                                return Ok(());
                             }
-                            return Ok(());
+                            Err(pull_err) => {
+                                let lower = pull_err.to_ascii_lowercase();
+                                if lower.contains("no such file")
+                                    || lower.contains("does not exist")
+                                    || lower.contains("not found")
+                                    || lower.contains("cannot stat")
+                                {
+                                    return Err(pull_err);
+                                }
+                            }
                         }
-                        Err(pull_err) => {
-                            let lower = pull_err.to_ascii_lowercase();
-                            if lower.contains("no such file")
-                                || lower.contains("does not exist")
-                                || lower.contains("not found")
-                                || lower.contains("cannot stat")
-                            {
-                                return Err(pull_err);
-                            }
+                    }
+                    if let Some(su_mode) = state.get_android_su_mode(&adb, serial).await {
+                        let su_cmd = wrap_su_command(&direct_cat, su_mode);
+                        if stream_pull_once(
+                            &adb,
+                            serial,
+                            &norm_remote,
+                            None,
+                            &su_cmd,
+                            local_path,
+                            use_shell_t,
+                            max_bytes,
+                        )
+                        .await
+                        .is_ok()
+                        {
+                            return Ok(());
                         }
                     }
                 }
@@ -614,10 +635,8 @@ pub(in crate::session) async fn android_fs_pull(
             }
             return Err("ERR_CODE:RUN_AS_DIR_PULL_UNSUPPORTED".to_string());
         }
-        let remote_cmd = wrap_shell_cmd(
-            format!("cat -- {}", shell_single_quote(&norm_remote)),
-            Some(run_as_target),
-        );
+        let direct_cat = format!("cat {}", shell_single_quote(&norm_remote));
+        let remote_cmd = wrap_shell_cmd(direct_cat.clone(), Some(run_as_target));
         let use_shell_t = is_shell_t_binary_safe_cached(state, &adb, serial).await;
         match stream_pull_once(
             &adb,
@@ -633,13 +652,31 @@ pub(in crate::session) async fn android_fs_pull(
         {
             Ok(()) => return Ok(target_str),
             Err(err) => {
-                if !has_explicit
-                    && is_run_as_fallback_err(&err)
-                    && direct_adb_pull(&adb, serial, &norm_remote, &target_str, false)
+                if !has_explicit && is_run_as_fallback_err(&err) {
+                    if direct_adb_pull(&adb, serial, &norm_remote, &target_str, false)
                         .await
                         .is_ok()
-                {
-                    return Ok(target_str);
+                    {
+                        return Ok(target_str);
+                    }
+                    if let Some(su_mode) = state.get_android_su_mode(&adb, serial).await {
+                        let su_cmd = wrap_su_command(&direct_cat, su_mode);
+                        if stream_pull_once(
+                            &adb,
+                            serial,
+                            &norm_remote,
+                            None,
+                            &su_cmd,
+                            &target_path,
+                            use_shell_t,
+                            MAX_RUN_AS_TRANSFER_BYTES,
+                        )
+                        .await
+                        .is_ok()
+                        {
+                            return Ok(target_str);
+                        }
+                    }
                 }
                 return Err(format_run_as_error(err, Some(&run_as_target.package)));
             }
@@ -992,7 +1029,7 @@ async fn stage_and_install_root_file(
         .unwrap_or("/");
     let q_parent = shell_single_quote(parent);
     let install_cmd = format!(
-        "[ ! -d {q_dst} ] && cp -- {q_stage} {q_part} \
+        "[ ! -d {q_dst} ] && cp {q_stage} {q_part} \
          && {{ ref={q_dst}; [ -e \"$ref\" ] || ref={q_parent}; \
          ug=$(stat -c '%u:%g' \"$ref\" 2>/dev/null || true); \
          [ -n \"$ug\" ] && chown \"$ug\" {q_part} 2>/dev/null || true; \
@@ -1004,14 +1041,21 @@ async fn stage_and_install_root_file(
            chmod 0660 {q_part} 2>/dev/null || true; \
            restorecon {q_part} 2>/dev/null || true; \
          fi; }} \
-         && [ ! -d {q_dst} ] && mv -f -- {q_part} {q_dst} \
-         && rm -f -- {q_stage} \
-         || {{ rc=$?; rm -f -- {q_part} {q_stage}; exit $rc; }}"
+         && [ ! -d {q_dst} ] && mv -f {q_part} {q_dst} \
+         && rm -f {q_stage} \
+         || {{ rc=$?; rm -f {q_part} {q_stage}; exit $rc; }}"
     );
-    let install_res =
+    let mut install_res =
         run_shell_mutation(state, adb, serial, &install_cmd, Duration::from_secs(15)).await;
+    if install_res.is_err()
+        && let Some(su_mode) = state.get_android_su_mode(adb, serial).await
+    {
+        let su_cmd = wrap_su_command(&install_cmd, su_mode);
+        install_res =
+            run_shell_mutation(state, adb, serial, &su_cmd, Duration::from_secs(15)).await;
+    }
     if install_res.is_err() {
-        let cleanup_cmd = format!("rm -f -- {q_part} {q_stage}");
+        let cleanup_cmd = format!("rm -f {q_part} {q_stage}");
         let _ = run_adb_capture_timeout(
             adb,
             &["-s", serial, "shell", &cleanup_cmd],

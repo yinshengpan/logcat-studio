@@ -254,6 +254,10 @@ export const zhMessages = {
     iosMirrorHevcUnsupportedTitle: "当前系统暂不支持 HEVC 实时解码",
     iosMirrorHevcUnsupportedDesc:
       "Windows 预览窗口依赖 WebView2 WebCodecs HEVC 硬解。你可在微软商店安装「HEVC 视频扩展」，或直接使用主窗口工具栏的「录屏」按钮导出 MP4。",
+    iosMirrorHevcUnsupportedDescLinux:
+      "Linux 预览窗口依赖 WebKitGTK WebCodecs HEVC 解码。请安装 GStreamer HEVC 解码插件（gst-libav / gst-plugins-bad），或直接使用主窗口工具栏的「录屏」按钮导出 MP4。",
+    iosMirrorHevcUnsupportedDescMac:
+      "当前 macOS 预览窗口回退至 WebCodecs HEVC 解码且暂不可用。请在「系统设置 → 隐私与安全性 → 摄像头」中授予权限以使用原生投屏，或直接使用主窗口工具栏的「录屏」按钮导出 MP4。",
     scrcpyRunningTip: (device: string) =>
       `${device} 正在投屏中（关闭投屏窗口后可重新启动）`,
     scrcpyLaunchedToast: (device: string) => `已为 ${device} 启动 scrcpy 投屏`,

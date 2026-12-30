@@ -38,12 +38,15 @@ fn run_as_prefix(target: &RunAsTarget) -> String {
     }
 }
 
-/// 判断错误信息是否属于可在 Root 设备 / `adb root` 模拟器上直连重试的 `run-as` 失败。
+/// 判断错误信息是否属于可在 Root 设备 / `adb root` 模拟器上直连或经 `su` 重试的 `run-as` 失败。
 fn is_run_as_fallback_err(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
     msg.contains("not debuggable")
         || msg.contains("is unknown")
         || msg.contains("Permission denied")
         || msg.contains("Operation not permitted")
+        || lower.contains("usage:")
+        || lower.contains("unknown option")
 }
 
 /// 并发排空子进程 `stderr`（最多留存 64 KiB，后续字节丢弃至 EOF 防止管道写满死锁）。

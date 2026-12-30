@@ -122,7 +122,7 @@ fn resolve_jadx_binary(custom: Option<&str>) -> Option<(PathBuf, &'static str)> 
     }
 
     let names: &[&str] = if cfg!(target_os = "windows") {
-        &["jadx.bat", "jadx.cmd", "jadx.exe", "jadx"]
+        &["jadx.bat", "jadx.cmd", "jadx.exe"]
     } else {
         &["jadx"]
     };
@@ -291,12 +291,22 @@ fn resolve_java_home_blocking() -> Option<PathBuf> {
     {
         let mut candidates = Vec::new();
         if let Ok(pf) = std::env::var("ProgramFiles") {
-            candidates.push(
-                PathBuf::from(pf)
-                    .join("Android")
-                    .join("Android Studio")
-                    .join("jbr"),
-            );
+            let pf_path = PathBuf::from(pf);
+            candidates.push(pf_path.join("Android").join("Android Studio").join("jbr"));
+            for vendor in ["Java", "Eclipse Adoptium", "Microsoft", "Zulu", "BellSoft"] {
+                let vendor_dir = pf_path.join(vendor);
+                if let Ok(entries) = std::fs::read_dir(&vendor_dir) {
+                    let mut children: Vec<PathBuf> = entries
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| is_valid_java_home(p))
+                        .collect();
+                    children.sort();
+                    if let Some(latest) = children.pop() {
+                        candidates.push(latest);
+                    }
+                }
+            }
         }
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             candidates.push(
@@ -314,11 +324,13 @@ fn resolve_java_home_blocking() -> Option<PathBuf> {
         if let Some(path_var) = std::env::var_os("PATH") {
             for dir in std::env::split_paths(&path_var) {
                 let candidate = dir.join("java.exe");
-                if candidate.is_file()
-                    && let Some(home) = candidate.parent().and_then(Path::parent)
-                    && is_valid_java_home(home)
-                {
-                    return Some(home.to_path_buf());
+                if candidate.is_file() {
+                    let resolved = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+                    if let Some(home) = resolved.parent().and_then(Path::parent)
+                        && is_valid_java_home(home)
+                    {
+                        return Some(home.to_path_buf());
+                    }
                 }
             }
         }

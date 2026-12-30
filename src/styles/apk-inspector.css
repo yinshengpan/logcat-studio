@@ -644,7 +644,7 @@ body.resizing-apk-sidebar * {
 .apk-code-pre {
   margin: 0;
   padding: 8px 0;
-  font-size: 12px;
+  font-size: var(--tool-mono-font-size, 12px);
   line-height: 1.55;
   color: var(--text-log);
   user-select: text;
@@ -654,8 +654,8 @@ body.resizing-apk-sidebar * {
   display: flex;
   padding: 0 12px 0 0;
   white-space: pre;
-  height: 19px;
-  line-height: 19px;
+  min-height: 19px;
+  line-height: 1.58;
 }
 
 .apk-code-line.hit {

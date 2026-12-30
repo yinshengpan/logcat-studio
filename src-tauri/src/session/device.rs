@@ -653,25 +653,14 @@ pub async fn switch_usb_to_wifi(
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
-    let wlan_out = run_adb_capture(
-        &adb,
-        &[
-            "-s", &serial, "shell", "ip", "-f", "inet", "addr", "show", "wlan0",
-        ],
-    )
-    .await
-    .unwrap_or_default();
-    let ip = match parse_wlan_ip(&wlan_out) {
-        Some(v) => v,
-        None => {
-            let route_out = run_adb_capture(&adb, &["-s", &serial, "shell", "ip", "route"])
-                .await
-                .map_err(|e| format!("Failed to read device IP: {e}"))?;
-            parse_wlan_ip(&route_out).ok_or_else(|| {
-                "Device Wi-Fi IPv4 address not found (check Wi-Fi connection)".to_string()
-            })?
-        }
-    };
+    // 复用多源 IP 探测，兼容策略路由、VPN、非 wlan0 网卡及旧版 Android（缺少 ip 命令）
+    const IP_PROBE_SCRIPT: &str = "ip -f inet addr 2>/dev/null; ip route show table all 2>/dev/null; ifconfig 2>/dev/null; cmd wifi status 2>/dev/null; getprop dhcp.wlan0.ipaddress 2>/dev/null";
+    let ip_out = run_adb_capture(&adb, &["-s", &serial, "shell", IP_PROBE_SCRIPT])
+        .await
+        .map_err(|e| format!("Failed to read device IP: {e}"))?;
+    let ip = parse_wlan_ip(&ip_out).ok_or_else(|| {
+        "Device Wi-Fi IPv4 address not found (check Wi-Fi connection)".to_string()
+    })?;
     run_adb_capture(&adb, &["-s", &serial, "tcpip", "5555"]).await?;
     tokio::time::sleep(Duration::from_millis(800)).await;
     let addr = format!("{ip}:5555");

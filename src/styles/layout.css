@@ -1311,5 +1311,6 @@ body.resizing-explorer-dock * {
   font-size: 18px;
   font-weight: 600;
   color: var(--accent);
+  -webkit-backdrop-filter: blur(2px);
   backdrop-filter: blur(2px);
 }

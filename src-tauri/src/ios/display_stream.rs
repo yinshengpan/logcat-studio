@@ -47,6 +47,7 @@ const MIRROR_WIN_MIN_SIZE: (f64, f64) = (240.0, 240.0);
 #[serde(rename_all = "camelCase")]
 pub struct IosMirrorFrameEvent {
     pub serial: String,
+    pub hub_gen: u64,
     pub frame_seq: u64,
     pub param_gen: u64,
     pub codec: String,
@@ -105,6 +106,7 @@ struct HubSharedState {
 }
 
 struct DeviceDisplayHub {
+    hub_gen: u64,
     serial: String,
     state: Mutex<HubSharedState>,
     stop_tx: watch::Sender<bool>,
@@ -133,6 +135,7 @@ static ACTIVE_DISPLAY_MIRRORS: LazyLock<Mutex<HashSet<String>>> =
 static ACTIVE_MIRROR_GENS: LazyLock<Mutex<HashMap<String, u64>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static MIRROR_GEN_SEQ: AtomicU64 = AtomicU64::new(1);
+static HUB_GEN_SEQ: AtomicU64 = AtomicU64::new(1);
 static DISPLAY_REC_SEQ: AtomicU64 = AtomicU64::new(1);
 static DISPLAY_EXITING: AtomicBool = AtomicBool::new(false);
 
@@ -325,40 +328,59 @@ fn resize_mirror_window_for_aspect(app: &AppHandle, label: &str, vid_w: u32, vid
 
     let desired_pos = match (win.outer_position(), win.outer_size()) {
         (Ok(pos), Ok(cur_outer)) => {
-            let cur_x = f64::from(pos.x) / safe_scale;
-            let cur_y = f64::from(pos.y) / safe_scale;
-            let cur_w = f64::from(cur_outer.width) / safe_scale;
-            let cur_h = f64::from(cur_outer.height) / safe_scale;
-            let center_x = cur_x + cur_w * 0.5;
-            let center_y = cur_y + cur_h * 0.5;
-            let max_pos_x = work_x + (work_w - final_outer_w).max(0.0);
-            let max_pos_y = work_y + (work_h - final_outer_h).max(0.0);
+            let final_outer_w_px = (final_outer_w * safe_scale).round() as i64;
+            let final_outer_h_px = (final_outer_h * safe_scale).round() as i64;
+            let (wx, wy, ww, wh) = win
+                .current_monitor()
+                .ok()
+                .flatten()
+                .or_else(|| win.primary_monitor().ok().flatten())
+                .map(|m| {
+                    let a = m.work_area();
+                    (
+                        i64::from(a.position.x),
+                        i64::from(a.position.y),
+                        i64::from(a.size.width),
+                        i64::from(a.size.height),
+                    )
+                })
+                .unwrap_or((
+                    (work_x * safe_scale).round() as i64,
+                    (work_y * safe_scale).round() as i64,
+                    (work_w * safe_scale).round() as i64,
+                    (work_h * safe_scale).round() as i64,
+                ));
+            let center_x = i64::from(pos.x) + i64::from(cur_outer.width) / 2;
+            let center_y = i64::from(pos.y) + i64::from(cur_outer.height) / 2;
+            let max_pos_x = wx + (ww - final_outer_w_px).max(0);
+            let max_pos_y = wy + (wh - final_outer_h_px).max(0);
             Some((
-                (center_x - final_outer_w * 0.5)
-                    .clamp(work_x, max_pos_x)
-                    .round(),
-                (center_y - final_outer_h * 0.5)
-                    .clamp(work_y, max_pos_y)
-                    .round(),
+                (center_x - final_outer_w_px / 2).clamp(wx, max_pos_x) as i32,
+                (center_y - final_outer_h_px / 2).clamp(wy, max_pos_y) as i32,
             ))
         }
         _ => None,
     };
 
-    // 先将窗口外框预定位到可容纳新尺寸的工作区范围内，防止 macOS constrainFrameRect:toScreen: 单独压缩高度导致两侧白边
+    // 先将窗口外框预定位到可容纳新尺寸的工作区范围内（物理像素坐标，兼容混合 DPI），
+    // Linux Wayland 不支持客户端 set_position，仅非 Linux 平台调用。
+    #[cfg(not(target_os = "linux"))]
     if let Some((px, py)) = desired_pos {
-        let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(
+        let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
             px, py,
         )));
     }
     let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
         final_w, final_h,
     )));
+    #[cfg(not(target_os = "linux"))]
     if let Some((px, py)) = desired_pos {
-        let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(
+        let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
             px, py,
         )));
     }
+    #[cfg(target_os = "linux")]
+    let _ = desired_pos;
     true
 }
 
@@ -481,6 +503,7 @@ async fn ensure_display_hub(
     let (ready_tx, ready_rx) = watch::channel::<Option<Result<(), String>>>(None);
     let serial = format!("{IOS_SERIAL_PREFIX}{udid}");
     let hub = Arc::new(DeviceDisplayHub {
+        hub_gen: HUB_GEN_SEQ.fetch_add(1, Ordering::Relaxed),
         serial: serial.clone(),
         state: Mutex::new(HubSharedState {
             mirror_active: false,
@@ -781,7 +804,7 @@ async fn run_display_hub_task(
         1,
         client_session_id,
     );
-    if let Err(e) = tokio::time::timeout(
+    let video_answer = match tokio::time::timeout(
         START_STREAM_TIMEOUT,
         client.start_media_stream(video_params),
     )
@@ -789,17 +812,59 @@ async fn run_display_hub_task(
     .map_err(|_| "timeout".to_string())
     .and_then(|r| r.map_err(|err| err.to_string()))
     {
-        let _ = client.stop_media_stream().await;
-        session.close().await;
-        finish_hub_with_error(
-            &app,
-            &hub,
-            &udid,
-            Some(&ready_tx),
-            format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|video startMediaStream failed: {e}"),
-        )
-        .await;
-        return;
+        Ok(resp) => resp,
+        Err(e) => {
+            let _ = client.stop_media_stream().await;
+            session.close().await;
+            finish_hub_with_error(
+                &app,
+                &hub,
+                &udid,
+                Some(&ready_tx),
+                format!("ERR_CODE:IOS_TUNNEL_UNAVAILABLE|video startMediaStream failed: {e}"),
+            )
+            .await;
+            return;
+        }
+    };
+    // 解析 negotiatorAnswer 确认协商出的 HEVC RTP Payload Type（默认 100），避免非 HEVC 包破坏序列号追踪
+    let mut negotiated_hevc_pt: u8 = 100;
+    if let Some(raw_ans) = video_answer
+        .as_dictionary()
+        .and_then(|d| d.get("negotiatorAnswer"))
+        .and_then(|v| v.as_data())
+        && let Ok(blob) =
+            idevice::services::core_device::display_stream::parse_answer_media_blob(raw_ans)
+    {
+        let mut found_hevc = None;
+        let mut saw_any_payload = false;
+        for sg in &blob.stream_groups {
+            for p in &sg.payloads {
+                saw_any_payload = true;
+                if (p.codec_type == 1 || p.rtp_payload == 100) && p.rtp_payload <= 127 {
+                    found_hevc = Some(p.rtp_payload as u8);
+                    break;
+                }
+            }
+            if found_hevc.is_some() {
+                break;
+            }
+        }
+        if let Some(pt) = found_hevc {
+            negotiated_hevc_pt = pt;
+        } else if saw_any_payload {
+            let _ = client.stop_media_stream().await;
+            session.close().await;
+            finish_hub_with_error(
+                &app,
+                &hub,
+                &udid,
+                Some(&ready_tx),
+                "ERR_CODE:IOS_SERVICE_UNSUPPORTED|displayservice_non_hevc".to_string(),
+            )
+            .await;
+            return;
+        }
     }
 
     let _ = ready_tx.send(Some(Ok(())));
@@ -983,6 +1048,9 @@ async fn run_display_hub_task(
                         let Some(pkt) = RtpPacket::parse(&dg.data) else {
                             continue;
                         };
+                        if pkt.payload_type != negotiated_hevc_pt {
+                            continue;
+                        }
                         if media_ssrc == 0 && pkt.ssrc != 0 {
                             media_ssrc = pkt.ssrc;
                             if !sent_ssrc_kf {
@@ -1057,6 +1125,7 @@ async fn run_display_hub_task(
                                     };
                                     let ev = IosMirrorFrameEvent {
                                         serial: hub.serial.clone(),
+                                        hub_gen: hub.hub_gen,
                                         frame_seq,
                                         param_gen: params.param_gen,
                                         codec: params.codec_string.clone(),
@@ -1798,7 +1867,9 @@ pub(crate) async fn open_display_screen_mirror(
 /// 预览窗口完成事件监听挂载后通知后端：立即回放最近关键帧并触发一次 RTCP PLI/FIR；
 /// - `request_keyframe_only` 为 `true` 时仅触发关键帧请求，不重复回放旧缓存帧；
 /// - `reconnect` 为 `true` 时在窗口仍存活的前提下静默重建断线的屏幕流枢纽（不抢夺焦点、不触发 macOS 采集）；
-/// - `aspect_width` / `aspect_height` 同时有效时仅按裁剪后的真实画面比例重算窗口尺寸并立即返回。
+/// - `aspect_width` / `aspect_height` 同时有效时仅按裁剪后的真实画面比例重算窗口尺寸并立即返回；
+/// - `release_stream` 为 `true` 时释放后台屏幕流枢纽（保留错误卡片窗体以便用户查看提示）。
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn notify_mirror_window_ready(
     app: &AppHandle,
     cache: &Arc<IosDeviceCache>,
@@ -1807,7 +1878,22 @@ pub(crate) async fn notify_mirror_window_ready(
     reconnect: bool,
     aspect_width: Option<u32>,
     aspect_height: Option<u32>,
+    release_stream: bool,
 ) -> Result<(), String> {
+    if release_stream {
+        let serial = format!("{IOS_SERIAL_PREFIX}{udid}");
+        ACTIVE_DISPLAY_MIRRORS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&serial);
+        emit_mirror_sessions(app);
+        if let Some(hub) = DISPLAY_HUBS.lock().await.get(udid).cloned() {
+            let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.mirror_active = false;
+        }
+        stop_hub_if_idle(udid).await;
+        return Ok(());
+    }
     if let (Some(w), Some(h)) = (aspect_width, aspect_height)
         && w > 0
         && h > 0

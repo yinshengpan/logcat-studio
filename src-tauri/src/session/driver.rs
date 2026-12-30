@@ -835,7 +835,7 @@ fn should_fallback_macos_capture_to_display_stream(err: &str) -> bool {
         || err.contains("ERR_CODE:IOS_MACOS_CAMERA_PERMISSION")
 }
 
-/// 合并 macOS `CoreMediaIO` 原始错误与 `displayservice` 回退错误，避免相机权限拒绝被缺少 DDI 等错误码掩盖。
+/// 合并 macOS `CoreMediaIO` 原始错误与 `displayservice` 回退错误，避免原始权限/未找到设备错误被掩盖。
 #[cfg(target_os = "macos")]
 fn select_macos_fallback_error(orig_err: String, fb_err: String) -> String {
     if orig_err.contains("ERR_CODE:IOS_MACOS_CAMERA_PERMISSION")
@@ -846,11 +846,29 @@ fn select_macos_fallback_error(orig_err: String, fb_err: String) -> String {
     {
         return orig_err;
     }
+    if orig_err.contains("ERR_CODE:IOS_CAPTURE_DEVICE_NOT_FOUND")
+        && (fb_err == "ERR_CODE:IOS_REQUIRES_IOS17"
+            || fb_err.starts_with("ERR_CODE:IOS_SERVICE_UNSUPPORTED|displayservice"))
+    {
+        return orig_err;
+    }
     if fb_err.starts_with("ERR_CODE:") {
         fb_err
     } else {
         orig_err
     }
+}
+
+/// 仅在已知系统版本 ≥ iOS 26（或版本尚未知）时允许 macOS 回退至 CoreDevice `displayservice`。
+#[cfg(target_os = "macos")]
+fn can_macos_fallback_to_display_stream(cache: &crate::ios::IosDeviceCache, udid: &str) -> bool {
+    let Some(meta) = cache.get_cached_meta_any_age(udid) else {
+        return true;
+    };
+    let Some((major, _)) = crate::ios::ddi::parse_ios_major_minor(&meta.os_version) else {
+        return true;
+    };
+    major >= 26
 }
 
 impl DevicePlatformDriver for IosDeviceDriver {
@@ -887,7 +905,10 @@ impl DevicePlatformDriver for IosDeviceDriver {
             .await
             {
                 Ok(()) => Ok(()),
-                Err(orig_err) if should_fallback_macos_capture_to_display_stream(&orig_err) => {
+                Err(orig_err)
+                    if should_fallback_macos_capture_to_display_stream(&orig_err)
+                        && can_macos_fallback_to_display_stream(&state.ios, id) =>
+                {
                     match crate::ios::display_stream::start_display_screen_record(
                         app, &state.ios, id,
                     )
@@ -970,7 +991,10 @@ impl DevicePlatformDriver for IosDeviceDriver {
         {
             match crate::ios::macos_capture::open_ios_screen_mirror(app, id, device_label).await {
                 Ok(()) => Ok(()),
-                Err(orig_err) if should_fallback_macos_capture_to_display_stream(&orig_err) => {
+                Err(orig_err)
+                    if should_fallback_macos_capture_to_display_stream(&orig_err)
+                        && can_macos_fallback_to_display_stream(&state.ios, id) =>
+                {
                     match crate::ios::display_stream::open_display_screen_mirror(
                         app,
                         &state.ios,

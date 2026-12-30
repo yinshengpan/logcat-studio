@@ -618,30 +618,46 @@ pub async fn check_app_trust_config(
 
     let quoted_apk = crate::session::adb_tools::shell_single_quote(&apk_path);
     let unzip_cmd = format!("unzip -p {quoted_apk} AndroidManifest.xml");
-    let (status, manifest_bytes, err_bytes, truncated) = run_adb_raw_timeout(
+    let unzip_res = run_adb_raw_timeout(
         adb_path,
         &["-s", serial, "exec-out", &unzip_cmd],
         ADB_INSTALL_TIMEOUT,
         MAX_REMOTE_MANIFEST_BYTES,
     )
-    .await
-    .map_err(|e| format!("Failed to read AndroidManifest.xml: {e}"))?;
-    if truncated {
-        return Err("AndroidManifest.xml exceeds 4 MiB limit".to_string());
-    }
-    if !status.success() {
-        let err_msg = String::from_utf8_lossy(&err_bytes).trim().to_string();
-        return Err(if err_msg.is_empty() {
-            "Failed to read AndroidManifest.xml (device unzip may be unavailable)".to_string()
-        } else {
-            format!("Failed to read AndroidManifest.xml: {err_msg}")
-        });
-    }
+    .await;
 
-    let (debuggable, has_nsc, target_sdk) =
-        tokio::task::spawn_blocking(move || inspect_manifest_trust_flags(&manifest_bytes))
+    let (debuggable, has_nsc, target_sdk) = match unzip_res {
+        Ok((status, manifest_bytes, _err_bytes, false)) if status.success() => {
+            tokio::task::spawn_blocking(move || inspect_manifest_trust_flags(&manifest_bytes))
+                .await
+                .map_err(|e| format!("Manifest parse failed: {e}"))?
+        }
+        Ok((_, _, _, true)) => {
+            return Err("AndroidManifest.xml exceeds 4 MiB limit".to_string());
+        }
+        _ => {
+            // 多数 AOSP/Pixel/OEM user 版 ROM 不内置 unzip：回退至 `dumpsys package` 提取 targetSdk 与 DEBUGGABLE
+            let dump = run_adb_capture_timeout(
+                adb_path,
+                &["-s", serial, "shell", "dumpsys", "package", package_name],
+                ADB_FAST_TIMEOUT,
+            )
             .await
-            .map_err(|e| format!("Manifest parse failed: {e}"))?;
+            .map_err(|e| format!("Failed to inspect package metadata: {e}"))?;
+            let dbg = if dump.contains("DEBUGGABLE") {
+                Some(true)
+            } else if dump.contains("pkgFlags=[") || dump.contains("flags=[") {
+                Some(false)
+            } else {
+                None
+            };
+            let ts = dump.lines().find_map(|line| {
+                let (_, rest) = line.split_once("targetSdk=")?;
+                rest.split_whitespace().next()?.parse::<u32>().ok()
+            });
+            (dbg, false, ts)
+        }
+    };
 
     let (status, detail) = classify_app_trust_status(debuggable, has_nsc, target_sdk);
 

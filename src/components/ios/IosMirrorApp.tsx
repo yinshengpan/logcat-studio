@@ -33,6 +33,7 @@ import {
 import { useToolWindowEnv } from "../../hooks/useToolWindowEnv";
 import { copyText } from "../../utils/clipboard";
 import { formatBackendError } from "../../utils/errorMessages";
+import { IS_LINUX, IS_MAC } from "../../utils/hostPlatform";
 import {
   detectRightBottomBlackPadding,
   hasNonBlackPixel,
@@ -104,6 +105,7 @@ export default function IosMirrorApp() {
   const waitingKeyframeRef = useRef(true);
   const unsupportedRef = useRef(false);
   const lastFrameSeqRef = useRef(0);
+  const lastHubGenRef = useRef(0);
   const lastKfReqAtRef = useRef(0);
   const consecutiveDecodeErrorsRef = useRef(0);
   const reconnectGraceTimerRef = useRef<number | null>(null);
@@ -111,6 +113,8 @@ export default function IosMirrorApp() {
   const paddingBaseKeyRef = useRef("");
   const paddingStateRef = useRef<DetectedPaddingState>({ padRight: null, padBottom: null });
   const lastProbeAtRef = useRef(0);
+  const probeCountRef = useRef(0);
+  const stableProbeCountRef = useRef(0);
   const lastReportedAspectRef = useRef("");
   const probeCanvasesRef = useRef<{
     right: HTMLCanvasElement;
@@ -166,6 +170,8 @@ export default function IosMirrorApp() {
     paddingBaseKeyRef.current = "";
     paddingStateRef.current = { padRight: null, padBottom: null };
     lastProbeAtRef.current = 0;
+    probeCountRef.current = 0;
+    stableProbeCountRef.current = 0;
     lastReportedAspectRef.current = "";
     if (dec && dec.state !== "closed") {
       try {
@@ -182,6 +188,7 @@ export default function IosMirrorApp() {
       if (typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined") {
         unsupportedRef.current = true;
         setHevcUnsupported(true);
+        void iosMirrorWindowReady(serial, false, false, undefined, undefined, true).catch(() => {});
         return null;
       }
       spsMetaRef.current = {
@@ -244,6 +251,7 @@ export default function IosMirrorApp() {
       if (!chosen) {
         unsupportedRef.current = true;
         setHevcUnsupported(true);
+        void iosMirrorWindowReady(serial, false, false, undefined, undefined, true).catch(() => {});
         return null;
       }
 
@@ -267,16 +275,21 @@ export default function IosMirrorApp() {
               paddingBaseKeyRef.current = baseKey;
               paddingStateRef.current = { padRight: null, padBottom: null };
               lastProbeAtRef.current = 0;
+              probeCountRef.current = 0;
+              stableProbeCountRef.current = 0;
               lastReportedAspectRef.current = "";
             }
 
             const curPad = paddingStateRef.current;
-            const needsProbe = curPad.padRight !== 0 || curPad.padBottom !== 0;
+            const hasUnresolved = curPad.padRight !== 0 || curPad.padBottom !== 0;
+            const needsProbe =
+              hasUnresolved && probeCountRef.current < 8 && stableProbeCountRef.current < 3;
             const now = performance.now();
             if (needsProbe && (lastProbeAtRef.current === 0 || now - lastProbeAtRef.current >= 500)) {
               lastProbeAtRef.current = now;
-              const maxPadX = Math.min(96, Math.floor(baseRect.width * 0.06));
-              const maxPadY = Math.min(96, Math.floor(baseRect.height * 0.06));
+              probeCountRef.current += 1;
+              const maxPadX = Math.min(48, Math.floor(baseRect.width * 0.05));
+              const maxPadY = Math.min(48, Math.floor(baseRect.height * 0.05));
               const SAMPLE_LINES = 96;
               if (maxPadX >= 2 && maxPadY >= 2) {
                 try {
@@ -356,10 +369,21 @@ export default function IosMirrorApp() {
                       bottomStripWidth: SAMPLE_LINES,
                       bottomStripHeight: maxPadY,
                     });
-                    paddingStateRef.current = mergeDetectedPadding(curPad, measured, {
+                    const nextPad = mergeDetectedPadding(curPad, measured, {
                       leftHasContent: leftData ? hasNonBlackPixel(leftData) : false,
                       topHasContent: topData ? hasNonBlackPixel(topData) : false,
                     });
+                    if (
+                      nextPad.padRight !== null &&
+                      nextPad.padBottom !== null &&
+                      nextPad.padRight === curPad.padRight &&
+                      nextPad.padBottom === curPad.padBottom
+                    ) {
+                      stableProbeCountRef.current += 1;
+                    } else {
+                      stableProbeCountRef.current = 0;
+                    }
+                    paddingStateRef.current = nextPad;
                   }
                 } catch {
                   // 个别 WebView 环境读回像素失败时保持当前裁切状态，不中断渲染
@@ -448,6 +472,12 @@ export default function IosMirrorApp() {
         while (!cancelled && !unsupportedRef.current && pendingQueue.length > 0) {
           const ev = pendingQueue.shift()!;
           try {
+            // 后端屏幕流枢纽代际变更时立即归零帧序号，防止主窗口重开投屏误丢弃新会话前 N 帧
+            if (typeof ev.hubGen === "number" && ev.hubGen > 0 && ev.hubGen !== lastHubGenRef.current) {
+              lastHubGenRef.current = ev.hubGen;
+              lastFrameSeqRef.current = 0;
+              waitingKeyframeRef.current = true;
+            }
             // 跳过比已解码帧更旧的缓存回放关键帧，防止乱序喂入解码器触发 EncodingError
             if (
               hasFrameRef.current &&
@@ -525,6 +555,10 @@ export default function IosMirrorApp() {
           return;
         }
         setStreamState(ev.state);
+        if (ev.state === "disconnected" || ev.state === "error") {
+          lastFrameSeqRef.current = 0;
+          waitingKeyframeRef.current = true;
+        }
         if (ev.message) {
           rawErrorRef.current = ev.message;
           setErrorMsg(formatBackendError(ev.message, tRef.current));
@@ -866,7 +900,13 @@ export default function IosMirrorApp() {
           <div className="ios-mirror-overlay-card">
             <AlertTriangle size={24} strokeWidth={1.6} className="ios-mirror-warn-icon" aria-hidden="true" />
             <div className="ios-mirror-overlay-title">{t.iosMirrorHevcUnsupportedTitle}</div>
-            <div className="ios-mirror-overlay-desc">{t.iosMirrorHevcUnsupportedDesc}</div>
+            <div className="ios-mirror-overlay-desc">
+              {IS_LINUX
+                ? t.iosMirrorHevcUnsupportedDescLinux
+                : IS_MAC
+                  ? t.iosMirrorHevcUnsupportedDescMac
+                  : t.iosMirrorHevcUnsupportedDesc}
+            </div>
           </div>
         ) : !hasFrame && streamState === "connecting" ? (
           <div className="ios-mirror-overlay-card">

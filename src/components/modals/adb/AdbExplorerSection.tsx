@@ -6,6 +6,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { createPortal } from "react-dom";
+import { IS_MAC } from "../../../utils/hostPlatform";
 import {
   ChevronDown,
   ChevronRight,
@@ -441,7 +442,7 @@ export const AdbExplorerSection: React.FC<AdbExplorerSectionProps> = ({
         openRename(entry);
       }
     } else if (
-      (e.metaKey || e.ctrlKey) &&
+      (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
       !e.altKey &&
       !e.shiftKey &&
       e.key.toLowerCase() === "l"

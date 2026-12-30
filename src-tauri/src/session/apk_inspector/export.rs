@@ -1209,12 +1209,7 @@ pub async fn apk_start_workspace_decompile(
         let _ = tokio::task::spawn_blocking(move || drop(old_c)).await;
     }
 
-    let ws_dir_path = apk_inspector_temp_root().join(format!(
-        "ws_{}_{}_{}",
-        std::process::id(),
-        chrono::Utc::now().timestamp_millis(),
-        next_temp_seq()
-    ));
+    let ws_dir_path = apk_inspector_temp_root().join(format!("w{}", next_temp_seq()));
     let ws_dir_c = ws_dir_path.clone();
     tokio::task::spawn_blocking(move || create_private_dir_sync(&ws_dir_c))
         .await

@@ -197,6 +197,13 @@ pub async fn adb_set_dev_toggle(
             }
         }
         "night_mode" => {
+            if state
+                .get_android_sdk_level(&adb, &serial)
+                .await
+                .is_some_and(|sdk| sdk < 29)
+            {
+                return Err("Dark mode toggle requires Android 10 (API 29) or newer".to_string());
+            }
             let v = match value.as_str() {
                 "yes" | "no" | "auto" => value.as_str(),
                 _ => return Err(format!("Unsupported night mode: {value}")),
@@ -276,7 +283,17 @@ pub async fn adb_get_top_activity(
         Duration::from_secs(10),
     )
     .await?;
-    parse_top_activity(&window_out).ok_or_else(|| "No resumed activity found".to_string())
+    if let Some(top) = parse_top_activity(&window_out) {
+        return Ok(top);
+    }
+    let legacy_win_out = run_adb_capture_timeout(
+        &adb,
+        &["-s", &serial, "shell", "dumpsys", "window", "windows"],
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap_or_default();
+    parse_top_activity(&legacy_win_out).ok_or_else(|| "No resumed activity found".to_string())
 }
 
 /// 执行白名单快捷 ADB 调试动作（DeepLink 跳转、文本输入、开发者选项、启动应用）。
@@ -322,17 +339,23 @@ pub async fn adb_quick_action(
                     Duration::from_secs(10),
                 )
                 .await?;
-                "ascii"
+                "ascii".to_string()
             } else {
                 validate_push_input_text(&text)?;
                 crate::session::push_text_to_device_clipboard(&state, &adb, &serial, &text).await?;
-                run_adb_capture_timeout(
-                    &adb,
-                    &["-s", &serial, "shell", "input", "keyevent", "279"],
-                    Duration::from_secs(10),
-                )
-                .await?;
-                "clipboard"
+                let sdk = state.get_android_sdk_level(&adb, &serial).await;
+                if sdk.is_some_and(|v| v < 24) {
+                    // KEYCODE_PASTE (279) 从 Android 7.0 (API 24) 起引入；旧版本已写入剪贴板，提示手动粘贴
+                    "clipboard".to_string()
+                } else {
+                    run_adb_capture_timeout(
+                        &adb,
+                        &["-s", &serial, "shell", "input", "keyevent", "279"],
+                        Duration::from_secs(10),
+                    )
+                    .await?;
+                    "clipboard".to_string()
+                }
             };
             if press_enter {
                 run_adb_capture_timeout(
@@ -342,7 +365,7 @@ pub async fn adb_quick_action(
                 )
                 .await?;
             }
-            Ok(mode.to_string())
+            Ok(mode)
         }
         "open_dev_settings" => {
             let out = run_adb_capture_timeout(

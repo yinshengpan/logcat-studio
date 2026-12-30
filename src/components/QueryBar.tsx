@@ -646,7 +646,7 @@ export const QueryBar: React.FC<QueryBarProps> = React.memo(({
               }
               onChangeQuery(e.target.value);
               setCursorPos(e.target.selectionStart ?? e.target.value.length);
-              setShowAuto(!fromPaste);
+              setShowAuto(!fromPaste && !isComposingRef.current);
               setShowHistory(false);
               pendingEditRef.current = true;
               schedulePendingRecord();

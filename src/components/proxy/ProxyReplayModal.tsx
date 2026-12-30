@@ -4,6 +4,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Copy, Loader2, Send, Sparkles, X } from "lucide-react";
 import { copyText } from "../../utils/clipboard";
+import { IS_MAC } from "../../utils/hostPlatform";
 import { proxyReplayRequest } from "../../api/tauri";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import type { I18nMessages } from "../../i18n";
@@ -105,7 +106,8 @@ export const ProxyReplayModal: React.FC<ProxyReplayModalProps> = ({
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if (
-            (e.metaKey || e.ctrlKey) &&
+            (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
+            !e.altKey &&
             e.key === "Enter" &&
             !e.nativeEvent.isComposing &&
             e.keyCode !== 229

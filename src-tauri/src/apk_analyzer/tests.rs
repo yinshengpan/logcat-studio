@@ -289,6 +289,7 @@ fn test_elf_edge_cases_and_standalone_dex_preview() {
         so_ok.len() as u64,
         None,
         None,
+        false,
     );
     assert_eq!(bad_off.status, "invalid_elf");
     assert!(!bad_off.zip_aligned_16k);
@@ -307,6 +308,7 @@ fn test_elf_edge_cases_and_standalone_dex_preview() {
         so_ok.len() as u64,
         Some(4096),
         Some(true),
+        false,
     );
     assert_eq!(extracted.status, "compatible");
     drop(f_4k);
@@ -328,6 +330,7 @@ fn test_elf_edge_cases_and_standalone_dex_preview() {
         so_32.len() as u64,
         Some(16_384),
         None,
+        false,
     );
     assert_eq!(mismatch.status, "incompatible");
     drop(f32);

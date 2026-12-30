@@ -72,10 +72,13 @@ use tauri::menu::{MenuBuilder, SubmenuBuilder};
 #[cfg(target_os = "linux")]
 pub(crate) use portable::is_linux_portable_xdg_active;
 pub(crate) use portable::{
-    cached_portable_data_dir, resolve_app_base_dir, resolve_portable_data_dir, restore_host_xdg_env,
+    atomic_rename_with_retry, cached_portable_data_dir, resolve_app_base_dir, restore_host_xdg_env,
 };
 #[cfg(target_os = "linux")]
-pub(crate) use portable::{init_linux_portable_xdg_dirs, spawn_linux_xdg_open};
+pub(crate) use portable::{
+    init_linux_portable_xdg_dirs, init_linux_webkit_env, original_linux_xdg_config_home,
+    spawn_linux_xdg_open,
+};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) use tool_windows::open_settings_in_main;
 pub(crate) use tool_windows::{
@@ -120,7 +123,10 @@ fn report_frontend_error(message: String) {
 /// 负责挂载系统插件、注册全局会话状态 `AppState`、配置 macOS 原生菜单、启动设备连接监听，并暴露所有 Tauri IPC 命令。
 pub fn run() {
     #[cfg(target_os = "linux")]
-    init_linux_portable_xdg_dirs();
+    {
+        init_linux_portable_xdg_dirs();
+        init_linux_webkit_env();
+    }
 
     let adb_service = Arc::new(AdbService::new());
     let log_stream_service = Arc::new(LogStreamService::new());

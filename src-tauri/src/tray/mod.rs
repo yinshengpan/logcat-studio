@@ -141,9 +141,7 @@ pub(super) fn normalize_tray_config(mut cfg: TrayModeConfig) -> TrayModeConfig {
 
 /// 计算本地 `window-mode.json` 路径（绿色便携模式优先落在 `<exe_dir>/data/`）。
 pub(super) fn tray_config_path(app: &tauri::AppHandle) -> Option<PathBuf> {
-    if let Some(portable_dir) =
-        crate::resolve_app_base_dir().and_then(|dir| crate::resolve_portable_data_dir(&dir))
-    {
+    if let Some(portable_dir) = crate::cached_portable_data_dir() {
         return Some(portable_dir.join(WINDOW_MODE_FILE));
     }
     app.path()

@@ -115,11 +115,20 @@ pub(in crate::session) async fn list_device_dir_internal(
         match run_ls_once(&adb, serial, &run_as_cmd, &norm_path, use_shell_t).await {
             Ok(list) => return Ok(list),
             Err(run_as_err) => {
-                if is_run_as_fallback_err(&run_as_err)
-                    && let Ok(direct_list) =
+                if is_run_as_fallback_err(&run_as_err) {
+                    if let Ok(direct_list) =
                         run_ls_once(&adb, serial, &direct_cmd, &norm_path, use_shell_t).await
-                {
-                    return Ok(direct_list);
+                    {
+                        return Ok(direct_list);
+                    }
+                    if let Some(su_mode) = state.get_android_su_mode(&adb, serial).await {
+                        let su_cmd = wrap_su_command(&direct_cmd, su_mode);
+                        if let Ok(su_list) =
+                            run_ls_once(&adb, serial, &su_cmd, &norm_path, use_shell_t).await
+                        {
+                            return Ok(su_list);
+                        }
+                    }
                 }
                 return Err(format_run_as_error(run_as_err, Some(&target.package)));
             }
@@ -136,8 +145,7 @@ pub(super) async fn check_remote_file_size_limit(
     max_bytes: u64,
 ) -> Result<(), String> {
     let q_path = shell_single_quote(norm_remote);
-    let cmd =
-        format!("stat -L -c %s -- {q_path} 2>/dev/null || stat -c %s -- {q_path} 2>/dev/null");
+    let cmd = format!("stat -L -c %s {q_path} 2>/dev/null || stat -c %s {q_path} 2>/dev/null");
     if let Ok(out) =
         run_adb_capture_timeout(adb, &["-s", serial, "shell", &cmd], Duration::from_secs(5)).await
         && let Ok(size) = out.trim().parse::<u64>()
@@ -204,13 +212,21 @@ pub(in crate::session) async fn android_fs_list(
         match run_ls_once(&adb, serial, &run_as_cmd, &norm_path, use_shell_t).await {
             Ok(list) => return Ok(list),
             Err(run_as_err) => {
-                // 仅在自动推断 `run-as` 且命中权限/未开启调试类错误时直连重试，避免超时双重等待或绕过显式包名
-                if !has_explicit
-                    && is_run_as_fallback_err(&run_as_err)
-                    && let Ok(direct_list) =
+                // 仅在自动推断 `run-as` 且命中权限/未开启调试类错误时直连或经 `su` 重试，避免超时双重等待或绕过显式包名
+                if !has_explicit && is_run_as_fallback_err(&run_as_err) {
+                    if let Ok(direct_list) =
                         run_ls_once(&adb, serial, &direct_cmd, &norm_path, use_shell_t).await
-                {
-                    return Ok(direct_list);
+                    {
+                        return Ok(direct_list);
+                    }
+                    if let Some(su_mode) = state.get_android_su_mode(&adb, serial).await {
+                        let su_cmd = wrap_su_command(&direct_cmd, su_mode);
+                        if let Ok(su_list) =
+                            run_ls_once(&adb, serial, &su_cmd, &norm_path, use_shell_t).await
+                        {
+                            return Ok(su_list);
+                        }
+                    }
                 }
                 return Err(format_run_as_error(run_as_err, Some(&target.package)));
             }
@@ -241,16 +257,48 @@ pub(in crate::session) async fn android_fs_list(
             )]);
         }
         "/data/user" => {
-            return Ok(vec![synthetic_dir_entry("/data/user", "0", "drwxrwx--x")]);
-        }
-        "/data/data" | "/data/user/0" => {
-            let pm_out = run_adb_capture_timeout(
+            let users_out = run_adb_capture_timeout(
                 &adb,
-                &["-s", serial, "shell", "pm", "list", "packages", "-3"],
-                Duration::from_secs(15),
+                &["-s", serial, "shell", "pm", "list", "users"],
+                Duration::from_secs(6),
             )
             .await
             .unwrap_or_default();
+            let mut user_ids: Vec<String> = Vec::new();
+            for line in users_out.lines() {
+                if let Some(rest) = line.trim().strip_prefix("UserInfo{")
+                    && let Some((uid, _)) = rest.split_once(':')
+                    && !uid.is_empty()
+                    && uid.bytes().all(|b| b.is_ascii_digit())
+                    && !user_ids.iter().any(|u| u == uid)
+                {
+                    user_ids.push(uid.to_string());
+                }
+            }
+            if user_ids.is_empty() {
+                user_ids.push("0".to_string());
+            }
+            return Ok(user_ids
+                .into_iter()
+                .map(|uid| synthetic_dir_entry("/data/user", &uid, "drwxrwx--x"))
+                .collect());
+        }
+        other
+            if other == "/data/data"
+                || other
+                    .strip_prefix("/data/user/")
+                    .is_some_and(|u| !u.is_empty() && u.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            let pm_args: Vec<&str> = if let Some(uid) = other.strip_prefix("/data/user/") {
+                vec![
+                    "-s", serial, "shell", "pm", "list", "packages", "--user", uid, "-3",
+                ]
+            } else {
+                vec!["-s", serial, "shell", "pm", "list", "packages", "-3"]
+            };
+            let pm_out = run_adb_capture_timeout(&adb, &pm_args, Duration::from_secs(15))
+                .await
+                .unwrap_or_default();
             let pkgs = parse_pm_list_packages(&pm_out);
             if !pkgs.is_empty() {
                 return Ok(pkgs
@@ -420,7 +468,7 @@ pub(in crate::session) async fn android_fs_read_preview(
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
 
-    let direct_cmd = format!("cat -- {}", shell_single_quote(&norm_path));
+    let direct_cmd = format!("cat {}", shell_single_quote(&norm_path));
     let use_shell_t = is_shell_t_binary_safe_cached(state, &adb, serial).await;
     if let Some(ref run_as_target) = target {
         let run_as_cmd = wrap_shell_cmd(direct_cmd.clone(), Some(run_as_target));
@@ -437,9 +485,8 @@ pub(in crate::session) async fn android_fs_read_preview(
         {
             Ok(preview) => Ok(preview),
             Err(err) => {
-                if !has_explicit
-                    && is_run_as_fallback_err(&err)
-                    && let Ok(direct_preview) = stream_preview_once(
+                if !has_explicit && is_run_as_fallback_err(&err) {
+                    if let Ok(direct_preview) = stream_preview_once(
                         &adb,
                         serial,
                         &direct_cmd,
@@ -449,8 +496,25 @@ pub(in crate::session) async fn android_fs_read_preview(
                         use_shell_t,
                     )
                     .await
-                {
-                    return Ok(direct_preview);
+                    {
+                        return Ok(direct_preview);
+                    }
+                    if let Some(su_mode) = state.get_android_su_mode(&adb, serial).await {
+                        let su_cmd = wrap_su_command(&direct_cmd, su_mode);
+                        if let Ok(su_preview) = stream_preview_once(
+                            &adb,
+                            serial,
+                            &su_cmd,
+                            &norm_path,
+                            None,
+                            limit,
+                            use_shell_t,
+                        )
+                        .await
+                        {
+                            return Ok(su_preview);
+                        }
+                    }
                 }
                 Err(format_run_as_error(err, Some(&run_as_target.package)))
             }

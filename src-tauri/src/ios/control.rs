@@ -464,20 +464,17 @@ async fn take_ios_screenshot_via_core_device(
             Err("ERR_CODE:IOS_UNTRUSTED".to_string())
         }
         tunnel_err => {
-            // 仅当设备不支持 CoreDeviceProxy（iOS ≤16）时回退至 Lockdown `screenshotr`，其余隧道故障直接透传
-            let should_fallback_legacy = match &tunnel_err {
-                Ok(Err(err)) if is_service_unavailable_error(err) => true,
-                _ => {
-                    let (_, version_opt) = query_lockdown_ecid_and_version(provider)
-                        .await
-                        .unwrap_or((None, None));
-                    version_opt
-                        .as_deref()
-                        .and_then(parse_ios_major_minor)
-                        .is_some_and(|(m, _)| m < 17)
+            // 仅在 iOS ≤16 时回退至 Lockdown `screenshotr`（iOS 17+ 已移除该服务，17.0–17.3 应直接提示需要 17.4+）
+            let (_, version_opt) = query_lockdown_ecid_and_version(provider)
+                .await
+                .unwrap_or((None, None));
+            let parsed_ver = version_opt.as_deref().and_then(parse_ios_major_minor);
+            let is_legacy_ios16 = matches!(parsed_ver, Some((m, _)) if m < 17);
+            let is_ios17_pre_17_4 = matches!(parsed_ver, Some((17, n)) if n < 4);
+            if !is_legacy_ios16 {
+                if is_ios17_pre_17_4 {
+                    return Err("ERR_CODE:IOS_REQUIRES_IOS17".to_string());
                 }
-            };
-            if !should_fallback_legacy {
                 return match tunnel_err {
                     Ok(Err(err)) => Err(format_tunnel_unavailable(err.to_string())),
                     _ => Err(format_tunnel_unavailable(
@@ -728,23 +725,11 @@ pub async fn ios_process_debug_action(
         return Err(format!("ERR_CODE:IOS_INVALID_BUNDLE_ID|{bundle_id}"));
     }
 
-    // 经 per-device tunnel_lock 协调并先等待既有 stdio 隧道完成关闭，防止双 CoreDeviceProxy 并发冲突
-    let _tunnel_guard = acquire_control_tunnel_guard(&cache, udid).await?;
-    let stop_reason = if action == "restart" {
-        StdioStopReason::Silent
-    } else {
-        StdioStopReason::PreemptedByTunnel
-    };
-    cache
-        .stop_stdio_for_device_and_wait(udid, Duration::from_millis(1500), stop_reason)
-        .await;
+    // 先校验 USB 连接再动用隧道锁，避免 Wi-Fi 同步设备误中断正在运行的 stdio 日志流
     let dev = find_usbmuxd_device(&cache, udid).await?;
     if matches!(dev.connection_type, Connection::Network(_)) {
         return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
     }
-    let provider = build_provider(&dev);
-    let mut session =
-        open_rsd_for_service(&cache, &provider, RSD_APP_SERVICE, "appservice").await?;
 
     let exec_names_fallback: Vec<String> = if action == "force_stop" {
         fetch_ios_app_index(&cache, udid)
@@ -760,6 +745,64 @@ pub async fn ios_process_debug_action(
     } else {
         Vec::new()
     };
+
+    // 若屏幕流共享枢纽活跃，优先复用其 jktcp 隧道并发打开 appservice，避免投屏/录屏期间报 IOS_DISPLAY_STREAM_BUSY
+    if let Some(shared_stream) = crate::ios::display_stream::try_connect_rsd_service_on_active_hub(
+        udid,
+        RSD_APP_SERVICE,
+        "appservice",
+    )
+    .await?
+    {
+        let shared_res = tokio::time::timeout(APP_ACTION_TIMEOUT, async {
+            let mut client = AppServiceClient::new(shared_stream).await?;
+            if action == "restart" {
+                let _ = client
+                    .launch_application(bundle_id, &[], true, false, None, None, None)
+                    .await?;
+            } else {
+                let bundle_path = client
+                    .list_apps(true, true, true, true, true)
+                    .await
+                    .ok()
+                    .and_then(|apps| {
+                        apps.into_iter()
+                            .find(|entry| entry.bundle_identifier == bundle_id)
+                            .map(|entry| entry.path)
+                    });
+                let processes = client.list_processes().await?;
+                let pids =
+                    match_process_pids(&processes, bundle_path.as_deref(), &exec_names_fallback);
+                for pid in pids {
+                    if let Err(err) = client.send_signal(pid, SIGNAL_KILL).await {
+                        let lower = err.to_string().to_ascii_lowercase();
+                        if !lower.contains("no such process") && !lower.contains("esrch") {
+                            return Err(err);
+                        }
+                    }
+                }
+            }
+            Ok::<String, IdeviceError>(bundle_id.to_string())
+        })
+        .await;
+        return shared_res
+            .map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|app_action".to_string())?
+            .map_err(|e| map_ios_idevice_error(&e, "iOS app action failed"));
+    }
+
+    // 经 per-device tunnel_lock 协调并先等待既有 stdio 隧道完成关闭，防止双 CoreDeviceProxy 并发冲突
+    let _tunnel_guard = acquire_control_tunnel_guard(&cache, udid).await?;
+    let stop_reason = if action == "restart" {
+        StdioStopReason::Silent
+    } else {
+        StdioStopReason::PreemptedByTunnel
+    };
+    cache
+        .stop_stdio_for_device_and_wait(udid, Duration::from_millis(1500), stop_reason)
+        .await;
+    let provider = build_provider(&dev);
+    let mut session =
+        open_rsd_for_service(&cache, &provider, RSD_APP_SERVICE, "appservice").await?;
 
     if action == "restart" {
         let stdio_pair = if stdio_target.is_some()

@@ -6,7 +6,8 @@
    1. 主题配色与语义高亮变量（默认暗色 / 亮色）
    ========================================================================== */
 :root {
-  --font-mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", "Menlo", "Monaco", "Consolas", monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Ubuntu", "Cantarell", "Noto Sans", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", "Menlo", "Monaco", "Consolas", "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", monospace;
 }
 
 :root,
@@ -144,7 +145,7 @@ body,
   overflow: hidden;
   background: var(--bg-window);
   color: var(--text-primary);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
+  font-family: var(--font-sans);
   font-size: 13px;
   -webkit-font-smoothing: antialiased;
   user-select: none;

@@ -219,12 +219,14 @@ fn write_file_secure(path: &Path, content: &[u8], secret: bool) -> Result<(), St
     #[cfg(not(unix))]
     {
         std::fs::write(&tmp, content).map_err(|e| format!("Failed to write CA file: {e}"))?;
-        if secret {
+        let is_portable_path =
+            crate::cached_portable_data_dir().is_some_and(|dir| path.starts_with(&dir));
+        if secret && !is_portable_path {
             let _ = crate::host::restrict_file_to_current_user(&tmp);
         }
     }
 
-    std::fs::rename(&tmp, path).map_err(|e| {
+    crate::atomic_rename_with_retry(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("Failed to finalize CA file: {e}")
     })

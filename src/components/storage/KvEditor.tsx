@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import type { I18nMessages } from "../../i18n";
+import { IS_MAC } from "../../utils/hostPlatform";
 import type { KvEntry, KvFileContent, StorageKind, StorageOpenSource } from "../../types";
 import { copyText } from "../../utils/clipboard";
 import { formatBytes, formatJsonSlice, type JsonPayloadSlice } from "../../utils/formatters";
@@ -464,7 +465,9 @@ export const KvEditor: React.FC<KvEditorProps> = ({
                                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                                 if (
                                   e.key === "Enter" &&
-                                  (e.metaKey || e.ctrlKey || (!e.shiftKey && !editKvValue.includes("\n")))
+                                  (((IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
+                                    !e.altKey) ||
+                                    (!e.shiftKey && !editKvValue.includes("\n")))
                                 ) {
                                   e.preventDefault();
                                   onCommitEdit(item.key, item.valueType);

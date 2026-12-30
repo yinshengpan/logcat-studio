@@ -227,7 +227,12 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         }
         #[cfg(target_os = "windows")]
         {
-            let _ = crate::host::restrict_file_to_current_user(&tmp_path);
+            // 便携版数据目录需支持跨电脑/跨账户拷贝，仅安装版收紧为当前用户 SID 独占 ACL
+            let is_portable_path =
+                crate::cached_portable_data_dir().is_some_and(|dir| path.starts_with(&dir));
+            if !is_portable_path {
+                let _ = crate::host::restrict_file_to_current_user(&tmp_path);
+            }
         }
 
         let mut last_err = None;

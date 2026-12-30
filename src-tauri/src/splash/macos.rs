@@ -106,7 +106,6 @@ pub fn attach_main_window_splash(window: &tauri::WebviewWindow, state: &StartupS
 
     // 预热大屏主窗口：完全透明且忽略鼠标事件，但置于非遮挡前置层级使 WKWebView 全速完成首帧合成
     main_ns.setBackgroundColor(Some(&main_bg_color));
-    main_ns.center();
     main_ns.setHasShadow(false);
     main_ns.setIgnoresMouseEvents(true);
     main_ns.setAlphaValue(0.0);

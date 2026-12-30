@@ -137,6 +137,17 @@ pub fn open_sqlite_readonly_conn(
     // 禁止 ATTACH 附加其他本地文件，并收敛表达式嵌套深度防范递归 DoS
     let _ = conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0);
     let _ = conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_EXPR_DEPTH, 200);
+    // 注册 Android SQLiteDatabase 内置排序规则，避免打开 Room / MediaStore / Contacts 数据库时报 no such collation sequence
+    let _ = conn.create_collation("LOCALIZED", |a, b| {
+        a.to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b))
+    });
+    let _ = conn.create_collation("UNICODE", |a, b| {
+        a.to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b))
+    });
     Ok(conn)
 }
 

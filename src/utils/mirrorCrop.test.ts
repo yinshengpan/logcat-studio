@@ -55,6 +55,17 @@ describe("mirrorCrop", () => {
       resolveVideoFrameSourceRect({
         codedWidth: 1184,
         codedHeight: 2560,
+        displayWidth: 1170,
+        displayHeight: 2532,
+        visibleRect: { x: 0, y: 0, width: 1184, height: 2560 },
+        sps: { width: 1170, height: 2532, codedWidth: 1184, codedHeight: 2560, cropLeft: 2, cropTop: 4 },
+      })
+    ).toEqual({ x: 2, y: 4, width: 1170, height: 2532 });
+
+    expect(
+      resolveVideoFrameSourceRect({
+        codedWidth: 1184,
+        codedHeight: 2560,
         displayWidth: 1184,
         displayHeight: 2560,
         visibleRect: { x: 0, y: 0, width: 1184, height: 2560 },

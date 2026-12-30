@@ -368,6 +368,7 @@ pub fn inspect_native_lib_from_zip(
     uncompressed_size: u64,
     data_offset_opt: Option<u64>,
     extract_native_libs: Option<bool>,
+    is_aab: bool,
 ) -> ApkNativeLibInfo {
     let (abi, lib_name) = parse_abi_and_name(path).unwrap_or_else(|| {
         (
@@ -493,7 +494,7 @@ pub fn inspect_native_lib_from_zip(
             "incompatible".to_string(),
             format!("ELF not 16 KB aligned: {reason}"),
         )
-    } else if is_stored && !zip_aligned_16k {
+    } else if !is_aab && is_stored && !zip_aligned_16k {
         if extract_native_libs == Some(true) {
             (
                 "compatible".to_string(),
@@ -512,11 +513,19 @@ pub fn inspect_native_lib_from_zip(
                 ),
             )
         }
-    } else if !is_stored && extract_native_libs == Some(false) {
+    } else if !is_aab && !is_stored && extract_native_libs == Some(false) {
         (
             "zip_unaligned".to_string(),
             "extractNativeLibs=false requires STORED (uncompressed) & 16 KB ZIP aligned .so"
                 .to_string(),
+        )
+    } else if is_aab {
+        (
+            "compatible".to_string(),
+            format!(
+                "ELF PT_LOAD {} · AAB (ZIP alignment applied when generating APKs)",
+                format_align_label(parsed.min_load_align)
+            ),
         )
     } else if is_stored {
         (

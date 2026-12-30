@@ -66,9 +66,9 @@ function clampSourceRect(
 export function resolveVideoFrameSourceRect(
   input: ResolveVideoFrameSourceRectInput
 ): VideoSourceRect {
-  const frameW = Math.max(0, Math.floor(input.displayWidth || input.codedWidth || 0));
-  const frameH = Math.max(0, Math.floor(input.displayHeight || input.codedHeight || 0));
-  if (frameW <= 0 || frameH <= 0) {
+  const codedW = Math.max(0, Math.floor(input.codedWidth || input.displayWidth || 0));
+  const codedH = Math.max(0, Math.floor(input.codedHeight || input.displayHeight || 0));
+  if (codedW <= 0 || codedH <= 0) {
     return { x: 0, y: 0, width: 0, height: 0 };
   }
 
@@ -81,9 +81,9 @@ export function resolveVideoFrameSourceRect(
     Number.isFinite(vr.height) &&
     vr.width > 0 &&
     vr.height > 0 &&
-    (vr.x > 0 || vr.y > 0 || vr.width < frameW || vr.height < frameH)
+    (vr.x > 0 || vr.y > 0 || vr.width < codedW || vr.height < codedH)
   ) {
-    return clampSourceRect(vr.x, vr.y, vr.width, vr.height, frameW, frameH);
+    return clampSourceRect(vr.x, vr.y, vr.width, vr.height, codedW, codedH);
   }
 
   const sps = input.sps;
@@ -94,20 +94,20 @@ export function resolveVideoFrameSourceRect(
     sps.width > 0 &&
     sps.height > 0 &&
     (sps.width < sps.codedWidth || sps.height < sps.codedHeight) &&
-    frameW === sps.codedWidth &&
-    frameH === sps.codedHeight
+    codedW === sps.codedWidth &&
+    codedH === sps.codedHeight
   ) {
     return clampSourceRect(
       sps.cropLeft ?? 0,
       sps.cropTop ?? 0,
       sps.width,
       sps.height,
-      frameW,
-      frameH
+      codedW,
+      codedH
     );
   }
 
-  return { x: 0, y: 0, width: frameW, height: frameH };
+  return { x: 0, y: 0, width: codedW, height: codedH };
 }
 
 /**

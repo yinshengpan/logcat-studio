@@ -357,6 +357,7 @@ export function listDeviceScreenMirrors(): Promise<string[]> {
 /** CoreDevice 只读投屏预览单帧 HEVC 载荷事件 */
 export interface IosMirrorFrameEvent {
   serial: string;
+  hubGen?: number;
   frameSeq: number;
   paramGen: number;
   codec: string;
@@ -385,7 +386,8 @@ export function iosMirrorWindowReady(
   requestKeyframeOnly?: boolean,
   reconnect?: boolean,
   aspectWidth?: number,
-  aspectHeight?: number
+  aspectHeight?: number,
+  releaseStream?: boolean
 ): Promise<void> {
   return invoke<void>("ios_mirror_window_ready", {
     serial,
@@ -393,6 +395,7 @@ export function iosMirrorWindowReady(
     reconnect,
     aspectWidth,
     aspectHeight,
+    releaseStream,
   });
 }
 

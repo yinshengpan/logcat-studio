@@ -188,6 +188,37 @@ describe("keymap engine", () => {
         false
       )
     ).toEqual({ binding: "Mod+Shift+D" });
+
+    // 国际键盘布局：法语 AZERTY Ctrl+Z（物理 KeyW）不得误匹配 Mod+W；德语 QWERTZ Ctrl+-（物理 Slash）应匹配 Mod+-
+    expect(
+      matchesShortcut(
+        { key: "z", code: "KeyW", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false },
+        "Mod+W",
+        false
+      )
+    ).toBe(false);
+    expect(
+      matchesShortcut(
+        { key: "-", code: "Slash", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false },
+        "Mod+-",
+        false
+      )
+    ).toBe(true);
+    // macOS Option+/ 输出 ÷ 时回退物理 code；非拉丁西里尔布局 Ctrl+Ф 回退 KeyA
+    expect(
+      matchesShortcut(
+        { key: "÷", code: "Slash", metaKey: false, ctrlKey: false, altKey: true, shiftKey: false },
+        "Alt+/",
+        true
+      )
+    ).toBe(true);
+    expect(
+      matchesShortcut(
+        { key: "ф", code: "KeyA", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false },
+        "Mod+A",
+        false
+      )
+    ).toBe(true);
   });
 
   it("detects conflicts with platform-aware Ctrl/Mod equivalence", () => {

@@ -3,6 +3,7 @@
 //! 提供基于 ADB 的设备截屏、录屏启停以及 PNG Data URL 的保存和剪贴板写入功能。
 
 use super::*;
+use crate::adb::run_adb_raw_timeout;
 
 /// 通过 `adb exec-out screencap -p` 截取 Android 设备当前屏幕，并返回 PNG Base64 Data URL。
 ///
@@ -15,11 +16,44 @@ pub(super) async fn take_android_screenshot(
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
-    let bytes = run_adb_bytes(&adb, &["-s", serial, "exec-out", "screencap", "-p"]).await?;
-    if !bytes.starts_with(PNG_MAGIC) {
+    // 折叠屏/多屏/scrcpy 虚拟屏下 `screencap -p` 会向 stderr 输出 Warning：
+    // 优先走 shell_v2 (`shell -T`) 分离 stderr，旧设备兜底在头部 8 KiB 内检索 PNG 魔数
+    let bytes = if is_shell_t_binary_safe_cached(state, &adb, serial).await {
+        let (status, out, err, _) = run_adb_raw_timeout(
+            &adb,
+            &["-s", serial, "shell", "-T", "screencap -p"],
+            Duration::from_secs(15),
+            64 * 1024 * 1024,
+        )
+        .await?;
+        if !status.success() && !out.starts_with(PNG_MAGIC) {
+            let detail = String::from_utf8_lossy(&err).trim().to_string();
+            return Err(if detail.is_empty() {
+                "Screenshot capture failed (device returned non-PNG output, screen may be locked or protected)".to_string()
+            } else {
+                format!("Screenshot capture failed: {detail}")
+            });
+        }
+        out
+    } else {
+        run_adb_bytes(&adb, &["-s", serial, "exec-out", "screencap", "-p"]).await?
+    };
+    let png_slice = if bytes.starts_with(PNG_MAGIC) {
+        Some(bytes.as_slice())
+    } else {
+        let scan_end = bytes.len().min(8192);
+        bytes[..scan_end]
+            .windows(PNG_MAGIC.len())
+            .position(|w| w == PNG_MAGIC)
+            .map(|idx| &bytes[idx..])
+    };
+    let Some(png_bytes) = png_slice else {
         return Err("Screenshot capture failed (device returned non-PNG output, screen may be locked or protected)".to_string());
-    }
-    Ok(format!("data:image/png;base64,{}", BASE64.encode(&bytes)))
+    };
+    Ok(format!(
+        "data:image/png;base64,{}",
+        BASE64.encode(png_bytes)
+    ))
 }
 
 /// 截取在线 Android 或 iOS 设备当前屏幕，并返回 PNG Base64 Data URL（经多态设备驱动统一校验权限）。
@@ -227,11 +261,13 @@ fn spawn_record_output_drain<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
     });
 }
 
-/// 构造设备端 `screenrecord` 启动命令：先回传精确 shell PID 再 `exec` 原地替换，确保信号精准送达。
+/// 构造设备端 `screenrecord` 启动命令：先回传精确 shell PID 再 `exec` 原地替换，确保信号精准送达；
+/// 自动将分辨率向下对齐为偶数（AVC 编码器要求），Android 14+ 支持 `--time-limit 0` 解除 180s 上限。
 fn build_screenrecord_remote_cmd(
     remote_path: &str,
     size: Option<&str>,
     bit_rate: Option<u32>,
+    unlimited_time: bool,
 ) -> String {
     let mut parts = vec![format!("echo {REC_PID_PREFIX}$$ && exec screenrecord")];
     if let Some(sz) = size.map(str::trim).filter(|s| !s.is_empty())
@@ -240,13 +276,51 @@ fn build_screenrecord_remote_cmd(
         && (128..=8192).contains(&w)
         && (128..=8192).contains(&h)
     {
-        parts.push(format!("--size {w}x{h}"));
+        let ew = (w & !1).max(128);
+        let eh = (h & !1).max(128);
+        parts.push(format!("--size {ew}x{eh}"));
     }
     if let Some(br) = bit_rate.filter(|b| (100_000..=50_000_000).contains(b)) {
         parts.push(format!("--bit-rate {br}"));
     }
+    if unlimited_time {
+        parts.push("--time-limit 0".to_string());
+    }
     parts.push(remote_path.to_string());
     parts.join(" ")
+}
+
+/// 根据设备 `wm size` 推导不超过 1920 长边的偶数降采样分辨率（供 QHD+/折叠屏编码器失败重试）。
+fn compute_fallback_record_size(wm_size_out: &str) -> String {
+    let parsed = wm_size_out.lines().rev().find_map(|line| {
+        let (_, dims) = line.split_once(':')?;
+        let (ws, hs) = dims.trim().split_once(['x', 'X'])?;
+        let w = ws.trim().parse::<u32>().ok()?;
+        let h = hs.trim().parse::<u32>().ok()?;
+        (w >= 128 && h >= 128).then_some((w, h))
+    });
+    let Some((w, h)) = parsed else {
+        return "1080x1920".to_string();
+    };
+    let long = w.max(h);
+    if long <= 1920 {
+        return format!("{}x{}", (w & !1).max(128), (h & !1).max(128));
+    }
+    let scale = 1920.0 / long as f64;
+    let rw = ((w as f64 * scale).round() as u32 & !1).max(128);
+    let rh = ((h as f64 * scale).round() as u32 & !1).max(128);
+    format!("{rw}x{rh}")
+}
+
+/// 判断录屏启动失败日志是否属于硬件编码器/分辨率不兼容问题（可自动降分辨率重试）。
+fn is_likely_encoder_size_error(tail: &str) -> bool {
+    let lower = tail.to_ascii_lowercase();
+    lower.contains("configure failed")
+        || lower.contains("codec")
+        || lower.contains("invalid size")
+        || lower.contains("unsupported")
+        || lower.contains("unable to get output buffers")
+        || lower.contains("failed to initialize")
 }
 
 /// 构造向设备端 `screenrecord` 发送 `SIGINT`（信号 2）的命令：优先精确 `kill -2 <pid>`，缺失时回退按进程名匹配。
@@ -772,12 +846,14 @@ static RECORD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 
 /// 启动单次 `adb shell [-T] "echo __REC_PID__:$$ && exec screenrecord ..."` 并在 350ms 内轮询健康状态。
 /// 探针等待期间监听 `shutdown_rx`，确保应用退出时立刻终止远端 `screenrecord` 并触发清理回滚。
+#[allow(clippy::too_many_arguments)]
 async fn spawn_and_check_screenrecord(
     adb: &std::path::Path,
     serial: &str,
     remote_path: &str,
     size: Option<&str>,
     bit_rate: Option<u32>,
+    unlimited_time: bool,
     use_shell_t: bool,
     shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<
@@ -788,7 +864,7 @@ async fn spawn_and_check_screenrecord(
     ),
     (String, String),
 > {
-    let remote_cmd = build_screenrecord_remote_cmd(remote_path, size, bit_rate);
+    let remote_cmd = build_screenrecord_remote_cmd(remote_path, size, bit_rate, unlimited_time);
     let mut cmd = Command::new(adb);
     if use_shell_t {
         cmd.args(["-s", serial, "shell", "-T", &remote_cmd]);
@@ -963,6 +1039,10 @@ pub(super) async fn start_android_screen_record(
         }
     }
 
+    let unlimited_time = state
+        .get_android_sdk_level(&adb, &serial)
+        .await
+        .is_some_and(|sdk| sdk >= 34);
     let start_res = if *shutdown_rx.borrow() {
         Err("Application shutting down".to_string())
     } else {
@@ -972,6 +1052,7 @@ pub(super) async fn start_android_screen_record(
             &primary_path,
             size.as_deref(),
             bit_rate,
+            unlimited_time,
             use_shell_t,
             &mut shutdown_rx,
         )
@@ -989,6 +1070,7 @@ pub(super) async fn start_android_screen_record(
                     &fallback_path,
                     size.as_deref(),
                     bit_rate,
+                    unlimited_time,
                     use_shell_t,
                     &mut shutdown_rx,
                 )
@@ -1002,6 +1084,42 @@ pub(super) async fn start_android_screen_record(
                         )
                         .await;
                         Err(format!("{fb_msg} (tmp attempt: {first_msg})"))
+                    }
+                }
+            }
+            Err((first_msg, first_tail))
+                if !*shutdown_rx.borrow()
+                    && size.is_none()
+                    && is_likely_encoder_size_error(&first_tail) =>
+            {
+                let wm_out = run_adb_capture_timeout(
+                    &adb,
+                    &["-s", &serial, "shell", "wm", "size"],
+                    Duration::from_secs(4),
+                )
+                .await
+                .unwrap_or_default();
+                let retry_size = compute_fallback_record_size(&wm_out);
+                match spawn_and_check_screenrecord(
+                    &adb,
+                    &serial,
+                    &primary_path,
+                    Some(&retry_size),
+                    bit_rate,
+                    unlimited_time,
+                    use_shell_t,
+                    &mut shutdown_rx,
+                )
+                .await
+                {
+                    Ok(ok) => Ok((primary_path.clone(), ok)),
+                    Err((fb_msg, _)) => {
+                        let _ = run_adb_capture(
+                            &adb,
+                            &["-s", &serial, "shell", "rm", "-f", &primary_path],
+                        )
+                        .await;
+                        Err(format!("{fb_msg} (native attempt: {first_msg})"))
                     }
                 }
             }
@@ -1209,6 +1327,7 @@ pub async fn close_device_screen_mirror(
 
 /// 通知后端指定设备的 WebCodecs 只读投屏预览窗口已完成挂载并准备接收关键帧。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn ios_mirror_window_ready(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
@@ -1217,6 +1336,7 @@ pub async fn ios_mirror_window_ready(
     reconnect: Option<bool>,
     aspect_width: Option<u32>,
     aspect_height: Option<u32>,
+    release_stream: Option<bool>,
 ) -> Result<(), String> {
     let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
     match drv {
@@ -1229,6 +1349,7 @@ pub async fn ios_mirror_window_ready(
                 reconnect.unwrap_or(false),
                 aspect_width,
                 aspect_height,
+                release_stream.unwrap_or(false),
             )
             .await
         }
@@ -1400,6 +1521,7 @@ mod tests {
             "/data/local/tmp/a.mp4",
             Some("720x1280"),
             Some(4_000_000),
+            false,
         );
         assert!(cmd.starts_with("echo __REC_PID__:$$ && exec screenrecord"));
         assert!(cmd.contains("--size 720x1280"));

@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import type { I18nMessages } from "../../i18n";
 import type { ApkManifestSummary, ApkSigningInfo } from "../../types";
+import { IS_MAC } from "../../utils/hostPlatform";
 
 type ManifestSection = "overview" | "permissions" | "queries" | "metadata" | "features";
 type QueryKindFilter = "all" | "package" | "intent" | "provider";
@@ -221,6 +222,7 @@ export const ApkManifestTab: React.FC<ApkManifestTabProps> = ({
     signing.v2 ? "v2" : null,
     signing.v3 ? "v3" : null,
     signing.v31 ? "v3.1" : null,
+    signing.v4 ? "v4" : null,
   ].filter(Boolean) as string[];
   const sigText = sigLabels.length > 0 ? sigLabels.join(" + ") : t.apkSigningUnsigned;
 
@@ -339,7 +341,12 @@ export const ApkManifestTab: React.FC<ApkManifestTabProps> = ({
       const prevKey = rows[prevIdx].key;
       setSelectedRowKey(prevKey);
       scrollToKey(prevKey);
-    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c" && curIdx >= 0) {
+    } else if (
+      (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
+      !e.altKey &&
+      e.key.toLowerCase() === "c" &&
+      curIdx >= 0
+    ) {
       const sel = window.getSelection()?.toString();
       if (!sel) {
         e.preventDefault();
@@ -421,6 +428,7 @@ export const ApkManifestTab: React.FC<ApkManifestTabProps> = ({
             value={search}
             onChange={(e) => handleSearchChange(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Escape" && search) {
                 e.stopPropagation();
                 setSearch("");

@@ -613,7 +613,7 @@
   justify-content: center;
   gap: 10px;
   color: var(--text-secondary);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
+  font-family: var(--font-sans);
   font-size: 13px;
   padding: 24px;
   text-align: center;

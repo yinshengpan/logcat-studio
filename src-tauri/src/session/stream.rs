@@ -316,12 +316,27 @@ pub(super) fn spawn_logcat_reader(
                     _ = cancel_rx.changed() => break,
                 };
                 match probe_res {
-                    Ok(_) => epoch_probed = true,
+                    Ok(out) => {
+                        let lower = out.to_ascii_lowercase();
+                        let trimmed = out.trim();
+                        let has_err = lower.contains("unrecognized")
+                            || lower.contains("unknown")
+                            || lower.contains("invalid")
+                            || lower.contains("usage");
+                        // Android 5.x (pre-shell_v2) 会将 stderr 混入 stdout 且退出码恒为 0，必须检查正文
+                        let has_valid_marker = trimmed.contains("--------- beginning of")
+                            || trimmed.lines().any(|l| l.starts_with("[ "));
+                        if has_err || (!trimmed.is_empty() && !has_valid_marker) {
+                            use_epoch = false;
+                        }
+                        epoch_probed = true;
+                    }
                     Err(err) => {
                         let lower = err.to_ascii_lowercase();
                         if lower.contains("unrecognized")
                             || lower.contains("unknown")
                             || lower.contains("invalid")
+                            || lower.contains("usage")
                         {
                             use_epoch = false;
                             epoch_probed = true;
@@ -436,6 +451,7 @@ pub(super) fn spawn_logcat_reader(
 
             let mut reader = BufReader::with_capacity(64 * 1024, stdout);
             let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
+            let mut early_stdout = String::new();
             let mut assembler = LogcatStreamAssembler::default();
             let mut pending_batch: Vec<LogEntry> = Vec::with_capacity(64);
             let mut announced = false;
@@ -541,10 +557,11 @@ pub(super) fn spawn_logcat_reader(
                                         .lock()
                                         .map(|g| g.to_ascii_lowercase())
                                         .unwrap_or_default();
-                                    if err_lower.contains("unrecognized")
-                                        || err_lower.contains("unknown")
-                                        || err_lower.contains("invalid")
-                                        || err_lower.contains("usage")
+                                    let combined = format!("{err_lower}\n{}", early_stdout.to_ascii_lowercase());
+                                    if combined.contains("unrecognized")
+                                        || combined.contains("unknown")
+                                        || combined.contains("invalid")
+                                        || combined.contains("usage")
                                     {
                                         use_since_t = false;
                                     }
@@ -559,19 +576,35 @@ pub(super) fn spawn_logcat_reader(
                                 break;
                             }
                             Ok(_) => {
-                                if !announced {
-                                    announced = true;
-                                    first_connect = false;
-                                    had_active_stream = true;
-                                    attempt = 0;
-                                    silent_retries_used = 0;
-                                    emit_stream_status(&app, &stream_key, "streaming", None, 0);
-                                }
                                 if raw_buf.ends_with(b"\n") {
                                     raw_buf.pop();
                                 }
                                 let maybe_entry = {
                                     let line = String::from_utf8_lossy(&raw_buf);
+                                    if !announced {
+                                        let is_header = line.starts_with("--------- beginning of")
+                                            || line.starts_with("[ ");
+                                        if is_header {
+                                            announced = true;
+                                            first_connect = false;
+                                            had_active_stream = true;
+                                            attempt = 0;
+                                            silent_retries_used = 0;
+                                            emit_stream_status(
+                                                &app,
+                                                &stream_key,
+                                                "streaming",
+                                                None,
+                                                0,
+                                            );
+                                        } else if early_stdout.len() < 512 {
+                                            let remain = 512 - early_stdout.len();
+                                            let snippet: String =
+                                                line.chars().take(remain).collect();
+                                            early_stdout.push_str(&snippet);
+                                            early_stdout.push('\n');
+                                        }
+                                    }
                                     assembler.push_line(&line)
                                 };
                                 // 仅在 read_bounded_line 完整返回并消费完本行后清空缓冲，超长后自动收缩容量
@@ -580,6 +613,14 @@ pub(super) fn spawn_logcat_reader(
                                     raw_buf.shrink_to(4096);
                                 }
                                 if let Some(entry) = maybe_entry {
+                                    if !announced {
+                                        announced = true;
+                                        first_connect = false;
+                                        had_active_stream = true;
+                                        attempt = 0;
+                                        silent_retries_used = 0;
+                                        emit_stream_status(&app, &stream_key, "streaming", None, 0);
+                                    }
                                     if !should_accept_after_reconnect(
                                         &entry,
                                         &mut skipping_dups,

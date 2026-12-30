@@ -300,11 +300,15 @@ fn checked_delta_i64(new_val: u64, old_val: u64) -> i64 {
     (new_val as i128 - old_val as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64
 }
 
-/// 将包内路径归类到固定体积分类集合（优先识别 `assets/` / `res/` 避免嵌套 `.so` 误判）。
+/// 将包内路径归类到固定体积分类集合（优先识别 `assets/` / `res/` 避免嵌套 `.so` 误判，并识别 AAB `resources.pb`）。
 pub fn classify_entry(path: &str) -> &'static str {
     if is_dex_entry_name(path) {
         "dex"
-    } else if path == "resources.arsc" || path.ends_with("/resources.arsc") {
+    } else if path == "resources.arsc"
+        || path.ends_with("/resources.arsc")
+        || path == "resources.pb"
+        || path.ends_with("/resources.pb")
+    {
         "arsc"
     } else if path.starts_with("assets/") || path.contains("/assets/") {
         "assets"
@@ -611,7 +615,26 @@ pub fn analyze_archive_path(
     }
 
     let (raw_entries, cd_offset) = read_all_zip_entries(&mut file, file_len)?;
-    let signing = detect_signing_schemes(&mut file, cd_offset, &raw_entries);
+    let is_aab = raw_entries
+        .iter()
+        .any(|e| e.name == "BundleConfig.pb" || e.name.ends_with("/manifest/AndroidManifest.xml"));
+    let mut signing = detect_signing_schemes(&mut file, cd_offset, &raw_entries);
+    // 检测同目录伴随 APK Signature Scheme v4 sidecar（`<apk_path>.idsig`，小端 u32 版本号 == 2）
+    if !is_aab {
+        let mut idsig_os = path.as_os_str().to_os_string();
+        idsig_os.push(".idsig");
+        let idsig_path = std::path::PathBuf::from(idsig_os);
+        if let Ok(m) = std::fs::metadata(&idsig_path)
+            && m.is_file()
+            && m.len() >= 4
+            && let Ok(mut f) = File::open(&idsig_path)
+        {
+            let mut ver_bytes = [0u8; 4];
+            if f.read_exact(&mut ver_bytes).is_ok() && u32::from_le_bytes(ver_bytes) == 2 {
+                signing.v4 = true;
+            }
+        }
+    }
 
     // 解析 AndroidManifest.xml 与 resources.arsc（优先 APK 根路径，兼容 AAB base/）
     let manifest_entry = raw_entries
@@ -681,6 +704,7 @@ pub fn analyze_archive_path(
                 re.uncompressed_size,
                 data_offset_opt,
                 extract_native_libs,
+                is_aab,
             );
             native_libs.push(info);
         } else if cat == "dex"
@@ -1120,6 +1144,9 @@ pub fn preview_archive_entry_with_arsc(
     }
 
     if elf16k::parse_abi_and_name(&entry.name).is_some() {
+        let is_aab = raw_entries.iter().any(|e| {
+            e.name == "BundleConfig.pb" || e.name.ends_with("/manifest/AndroidManifest.xml")
+        });
         let data_offset_opt =
             resolve_zip_data_offset(&mut file, file_len, entry.local_header_offset);
         let info = elf16k::inspect_native_lib_from_zip(
@@ -1131,6 +1158,7 @@ pub fn preview_archive_entry_with_arsc(
             entry.uncompressed_size,
             data_offset_opt,
             extract_native_libs,
+            is_aab,
         );
         return Ok((
             ApkEntryPreview {

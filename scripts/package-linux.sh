@@ -180,14 +180,14 @@ Install dependencies on your distribution:
   Ubuntu / Debian:
     sudo apt update && sudo apt install -y \
       build-essential curl wget file libxdo-dev \
-      libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+      libwebkit2gtk-4.1-dev libgtk-3-dev \
       librsvg2-dev libssl-dev patchelf pkg-config
     # Optional (only needed for --bundles rpm):
     sudo apt install -y rpm
   Fedora:
     sudo dnf install -y \
       gcc curl wget file webkit2gtk4.1-devel gtk3-devel \
-      libappindicator-gtk3-devel librsvg2-devel openssl-devel \
+      librsvg2-devel openssl-devel \
       patchelf pkgconf-pkg-config rpm-build
   Arch Linux:
     sudo pacman -S --needed \

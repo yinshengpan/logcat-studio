@@ -568,15 +568,38 @@ fn resolve_editor_command(program: &str, args: &[String]) -> (String, Vec<String
                 format!("/opt/homebrew/bin/{program}"),
                 format!("/usr/local/bin/{program}"),
             ];
+            let home = std::env::var("HOME").ok();
             match program {
-                "code" => candidates.push(
-                    "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
-                        .to_string(),
-                ),
-                "cursor" => candidates
-                    .push("/Applications/Cursor.app/Contents/Resources/app/bin/cursor".to_string()),
-                "studio" => candidates
-                    .push("/Applications/Android Studio.app/Contents/MacOS/studio".to_string()),
+                "code" => {
+                    candidates.push(
+                        "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+                            .to_string(),
+                    );
+                    if let Some(ref h) = home {
+                        candidates.push(format!(
+                            "{h}/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+                        ));
+                    }
+                }
+                "cursor" => {
+                    candidates.push(
+                        "/Applications/Cursor.app/Contents/Resources/app/bin/cursor".to_string(),
+                    );
+                    if let Some(ref h) = home {
+                        candidates.push(format!(
+                            "{h}/Applications/Cursor.app/Contents/Resources/app/bin/cursor"
+                        ));
+                    }
+                }
+                "studio" => {
+                    candidates
+                        .push("/Applications/Android Studio.app/Contents/MacOS/studio".to_string());
+                    if let Some(ref h) = home {
+                        candidates.push(format!(
+                            "{h}/Applications/Android Studio.app/Contents/MacOS/studio"
+                        ));
+                    }
+                }
                 _ => {}
             }
             for cand in candidates {

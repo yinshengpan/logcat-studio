@@ -260,12 +260,13 @@ export interface ApkManifestSummary {
   providerCount: number;
 }
 
-/** APK 签名方案检测结果（v1 / v2 / v3 / v3.1） */
+/** APK 签名方案检测结果（v1 / v2 / v3 / v3.1 / v4） */
 export interface ApkSigningInfo {
   v1: boolean;
   v2: boolean;
   v3: boolean;
   v31: boolean;
+  v4?: boolean;
   certFiles: string[];
 }
 

@@ -132,7 +132,7 @@ fn move_temp_bugreport(work_zip: &Path, dst: &Path) -> Result<u64, String> {
             .map_err(|e| format!("Failed to create target directory: {e}"))?;
     }
 
-    if std::fs::rename(&src, dst).is_err() {
+    if crate::atomic_rename_with_retry(&src, dst).is_err() {
         let part_dst = dst.with_extension(format!(
             "zip.part.{}.{}",
             std::process::id(),
@@ -142,7 +142,7 @@ fn move_temp_bugreport(work_zip: &Path, dst: &Path) -> Result<u64, String> {
             let _ = std::fs::remove_file(&part_dst);
             return Err(format!("Failed to save bugreport zip: {e}"));
         }
-        if let Err(e) = std::fs::rename(&part_dst, dst) {
+        if let Err(e) = crate::atomic_rename_with_retry(&part_dst, dst) {
             let _ = std::fs::remove_file(&part_dst);
             return Err(format!("Failed to finalize bugreport zip: {e}"));
         }

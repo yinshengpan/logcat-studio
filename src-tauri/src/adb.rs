@@ -934,11 +934,13 @@ pub async fn list_installed_packages(adb_path: &Path, serial: &str) -> Result<Ve
 
 /// 从 `dumpsys window` 或 `dumpsys activity` 输出中提取当前前台焦点应用包名（按关键字优先级选择最佳匹配）。
 pub fn parse_foreground_package(dump: &str) -> Option<String> {
-    const KEYS: [(&str, usize); 4] = [
+    const KEYS: [(&str, usize); 6] = [
         ("topResumedActivity=", 0),
-        ("mCurrentFocus=", 1),
-        ("mResumedActivity:", 2),
-        ("mFocusedApp=", 3),
+        ("ResumedActivity:", 1),
+        ("mCurrentFocus=", 2),
+        ("mResumedActivity:", 3),
+        ("mFocusedActivity:", 4),
+        ("mFocusedApp=", 5),
     ];
     let mut best: Option<(usize, String)> = None;
     for line in dump.lines() {

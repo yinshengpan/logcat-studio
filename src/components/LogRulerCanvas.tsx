@@ -139,6 +139,35 @@ export const LogRulerCanvas: React.FC<LogRulerCanvasProps> = React.memo(({
     };
   }, [scheduleDraw]);
 
+  // Effect 4：跨混合 DPI 显示器拖动窗口且日志静止时监听 DPR 变化并重绘标尺
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    let mq: MediaQueryList | null = null;
+    let activeHandler: (() => void) | null = null;
+    const bind = () => {
+      const dpr = window.devicePixelRatio || 1;
+      const nextMq = window.matchMedia(`(resolution: ${dpr}dppx)`);
+      const onChange = () => {
+        scheduleDraw();
+        if (mq && activeHandler) {
+          mq.removeEventListener("change", activeHandler);
+        }
+        bind();
+      };
+      mq = nextMq;
+      activeHandler = onChange;
+      nextMq.addEventListener("change", onChange);
+    };
+    bind();
+    return () => {
+      if (mq && activeHandler) {
+        mq.removeEventListener("change", activeHandler);
+      }
+      mq = null;
+      activeHandler = null;
+    };
+  }, [scheduleDraw]);
+
   return (
     <canvas
       ref={canvasRef}

@@ -23,6 +23,20 @@
   background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tw-topbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 920px) {
+  .tw-topbar {
+    gap: 5px;
+    padding: 0 8px;
+  }
 }
 
 .tw-topbar.is-mac {

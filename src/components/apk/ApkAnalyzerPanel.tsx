@@ -302,6 +302,7 @@ export const ApkAnalyzerPanel: React.FC<ApkAnalyzerPanelProps> = ({
     report.signing.v2 ? "v2" : null,
     report.signing.v3 ? "v3" : null,
     report.signing.v31 ? "v3.1" : null,
+    report.signing.v4 ? "v4" : null,
   ].filter(Boolean) as string[];
   const issue16kCount =
     report.page16k.elfIncompatibleLibs + report.page16k.zipUnalignedLibs;

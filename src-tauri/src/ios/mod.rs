@@ -320,12 +320,7 @@ async fn fetch_ios_meta_once(dev: &UsbmuxdDevice) -> (CachedIosMeta, bool) {
     {
         Ok(Ok(())) => ("device".to_string(), false),
         Ok(Err(e)) => {
-            if has_pair_record
-                && matches!(
-                    e,
-                    idevice::IdeviceError::DeviceLocked | idevice::IdeviceError::PasswordProtected
-                )
-            {
+            if has_pair_record && is_device_locked_idevice_error(&e) {
                 ("locked".to_string(), false)
             } else if is_pairing_or_trust_idevice_error(&e) {
                 ("unauthorized".to_string(), false)
@@ -570,6 +565,12 @@ pub async fn pair_ios_device(cache: &IosDeviceCache, udid: &str) -> Result<(), S
     let _pair_guard = pair_lock.lock().await;
     cache.ensure_allowed()?;
     let dev = find_usbmuxd_device(cache, udid).await?;
+    if matches!(
+        dev.connection_type,
+        idevice::usbmuxd::Connection::Network(_)
+    ) {
+        return Err("ERR_CODE:IOS_REQUIRES_USB".to_string());
+    }
     let provider = build_provider(&dev);
     let addr = resolve_usbmuxd_addr();
 
@@ -593,12 +594,14 @@ pub async fn pair_ios_device(cache: &IosDeviceCache, udid: &str) -> Result<(), S
     })
     .await
     .map_err(|_| "ERR_CODE:IOS_PAIR_TIMEOUT".to_string())?
-    .map_err(|e| match e {
-        idevice::IdeviceError::PasswordProtected | idevice::IdeviceError::DeviceLocked => {
+    .map_err(|e| {
+        if is_device_locked_idevice_error(&e) {
             "ERR_CODE:IOS_PAIR_LOCKED".to_string()
+        } else if matches!(e, idevice::IdeviceError::UserDeniedPairing) {
+            "ERR_CODE:IOS_PAIR_DENIED".to_string()
+        } else {
+            format!("Failed to pair iOS device: {e}")
         }
-        idevice::IdeviceError::UserDeniedPairing => "ERR_CODE:IOS_PAIR_DENIED".to_string(),
-        other => format!("Failed to pair iOS device: {other}"),
     })?;
 
     let serialized = pairing_file

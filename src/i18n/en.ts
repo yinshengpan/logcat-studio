@@ -255,6 +255,10 @@ export const enMessages = {
     iosMirrorHevcUnsupportedTitle: "HEVC live decoding is unavailable",
     iosMirrorHevcUnsupportedDesc:
       "The preview window relies on WebView2 WebCodecs HEVC decoding. Install HEVC Video Extensions from Microsoft Store, or use the main toolbar Record button to export MP4 directly.",
+    iosMirrorHevcUnsupportedDescLinux:
+      "The preview window relies on WebKitGTK WebCodecs HEVC decoding. Install GStreamer HEVC plugins (gst-libav / gst-plugins-bad), or use the main toolbar Record button to export MP4 directly.",
+    iosMirrorHevcUnsupportedDescMac:
+      "The preview window fell back to WebCodecs HEVC decoding which is unavailable here. Grant Camera permission for native CoreMediaIO mirroring in System Settings, or use the main toolbar Record button to export MP4.",
     scrcpyRunningTip: (device: string) =>
       `scrcpy is running for ${device} (close its window to relaunch)`,
     scrcpyLaunchedToast: (device: string) => `Started scrcpy for ${device}`,

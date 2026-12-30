@@ -6,6 +6,7 @@
  */
 import React, { useEffect, useMemo, useState } from "react";
 import { tokenizeJavaLine } from "../../utils/crashSymbol";
+import { IS_MAC } from "../../utils/hostPlatform";
 
 /** 虚拟滚动固定行高（px） */
 export const CODE_LINE_HEIGHT = 19;
@@ -291,7 +292,10 @@ export const HighlightedJavaCode: React.FC<HighlightedJavaCodeProps> = React.mem
                                   className="apk-class-ref"
                                   title={`${target} (Cmd/Ctrl+Click)`}
                                   onClick={(ev) => {
-                                    if (ev.metaKey || ev.ctrlKey) {
+                                    const mod = IS_MAC
+                                      ? ev.metaKey && !ev.ctrlKey
+                                      : ev.ctrlKey && !ev.metaKey;
+                                    if (mod && !ev.altKey) {
                                       ev.preventDefault();
                                       onJumpToClass(target);
                                     }

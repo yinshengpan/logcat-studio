@@ -315,7 +315,7 @@
 }
 
 .storage-sidebar {
-  width: 268px;
+  width: clamp(180px, 26vw, 268px);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;

@@ -85,6 +85,9 @@ pub(crate) fn init_linux_portable_xdg_dirs() {
         return;
     };
     if !is_linux_single_threaded() {
+        eprintln!(
+            "[PORTABLE_WARN] Process is already multi-threaded before init_linux_portable_xdg_dirs; skipping XDG redirection to avoid UB."
+        );
         return;
     }
     let share_dir = data_dir.join("share");
@@ -300,12 +303,66 @@ pub(crate) fn restore_host_xdg_env(cmd: &mut tokio::process::Command) {
     let _ = cmd;
 }
 
+/// 返回 Linux 便携模式改写前的原始 `XDG_CONFIG_HOME`（若未改写则返回当前环境变量），供 KDE 代理等宿主机探测使用。
+#[cfg(target_os = "linux")]
+pub(crate) fn original_linux_xdg_config_home() -> Option<std::path::PathBuf> {
+    if let Some(orig) = ORIGINAL_LINUX_XDG_ENV.get() {
+        for (key, val) in orig {
+            if *key == "XDG_CONFIG_HOME" {
+                return val.as_ref().map(std::path::PathBuf::from);
+            }
+        }
+        return None;
+    }
+    std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from)
+}
+
+/// Linux NVIDIA 专有驱动 + WebKitGTK 4.1 易出现 DMABUF/GBM 白屏或崩溃，在单线程初始化阶段按需自动注入规避环境变量。
+#[cfg(target_os = "linux")]
+pub(crate) fn init_linux_webkit_env() {
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_some() {
+        return;
+    }
+    if std::path::Path::new("/proc/driver/nvidia/version").exists() && is_linux_single_threaded() {
+        // SAFETY: 已通过 `/proc/self/task` 确认当前进程处于单线程阶段。
+        unsafe {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+    }
+}
+
+/// 带短退避重试的原子文件重命名（兼容 Windows Defender / 搜索索引器瞬时共享锁）。
+pub(crate) fn atomic_rename_with_retry(
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> std::io::Result<()> {
+    let mut last_err = None;
+    for attempt in 0..3u64 {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if cfg!(target_os = "windows") && attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1)));
+                } else if !cfg!(target_os = "windows") {
+                    break;
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
+}
+
 /// 进程内缓存的绿色便携数据目录探测结果（仅在首次调用时访问磁盘，避免在 Tokio worker / UI 线程重复 stat）。
-/// 跨全平台可用：macOS/Windows 用于隔离 WebView 数据目录，全平台（含 Linux）用于定位便携 Xlog 凭据库目录。
+/// Linux 下与 `is_linux_portable_xdg_active()` 联动，防止动态库构造器提前起线程时 WebView 与后端数据目录分裂。
 pub(crate) fn cached_portable_data_dir() -> Option<std::path::PathBuf> {
     static CACHED: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     CACHED
         .get_or_init(|| {
+            #[cfg(target_os = "linux")]
+            if !is_linux_portable_xdg_active() {
+                return None;
+            }
             let dir =
                 resolve_app_base_dir().and_then(|exe_dir| resolve_portable_data_dir(&exe_dir))?;
             if std::fs::create_dir_all(&dir).is_ok() {

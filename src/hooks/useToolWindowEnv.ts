@@ -66,7 +66,7 @@ export function shouldTriggerToolWindowClose(params: {
   ) {
     return false;
   }
-  return matchesShortcut(event as KeyboardEvent, closeBinding);
+  return matchesShortcut(event as KeyboardEvent, closeBinding, isMac);
 }
 
 /**

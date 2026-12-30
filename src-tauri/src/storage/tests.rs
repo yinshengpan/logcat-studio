@@ -590,3 +590,43 @@ fn build_immutable_sqlite_uri_handles_platform_and_reserved_chars() {
     let utf8_unc = build_immutable_sqlite_uri(Path::new(r"\\?\中文\test.db")).unwrap();
     assert!(utf8_unc.ends_with("/中文/test.db?immutable=1"));
 }
+
+#[test]
+fn readonly_conn_supports_android_localized_and_unicode_collations() {
+    let dir = std::env::temp_dir().join(format!(
+        "logcat_studio_collation_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("room.db");
+    let rw = Connection::open(&db_path).unwrap();
+    rw.execute_batch(
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);
+         INSERT INTO users (name) VALUES ('beta'), ('Alpha'), ('gamma');",
+    )
+    .unwrap();
+    drop(rw);
+
+    let ro = open_sqlite_readonly_conn(&db_path, false).unwrap();
+    let loc: Vec<String> = ro
+        .prepare("SELECT name FROM users ORDER BY name COLLATE LOCALIZED ASC")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(loc, vec!["Alpha", "beta", "gamma"]);
+
+    let uni: Vec<String> = ro
+        .prepare("SELECT name FROM users ORDER BY name COLLATE UNICODE ASC")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(uni, vec!["Alpha", "beta", "gamma"]);
+
+    drop(ro);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -313,14 +313,30 @@ export function resolveKeymap(
 }
 
 function extractKeyToken(
-  e: Pick<KeyboardEvent, "key" | "code">
+  e: Pick<KeyboardEvent, "key" | "code" | "altKey">,
+  isMac: boolean = IS_MAC
 ): string | null {
+  const rawKey = e.key || "";
+  // 常规 ASCII 按键优先取逻辑 `e.key`（兼容法语 AZERTY / 德语 QWERTZ / Dvorak / Colemak 等国际布局），
+  // 仅在非拉丁布局（中文/西里尔/希腊）或 macOS Option 变换字符（如 Option+/ -> ÷）时回退物理 `e.code`。
+  if (rawKey && rawKey !== "Dead" && rawKey !== "Process" && rawKey !== "Unidentified") {
+    const isAsciiSingle =
+      rawKey.length === 1 && rawKey.charCodeAt(0) >= 0x20 && rawKey.charCodeAt(0) <= 0x7e;
+    if (isAsciiSingle && !(isMac && e.altKey)) {
+      const norm = normalizeKeyToken(rawKey === "+" ? "=" : rawKey);
+      if (norm) return norm;
+    }
+    if (rawKey.length > 1) {
+      const normNamed = normalizeKeyToken(rawKey);
+      if (normNamed) return normNamed;
+    }
+  }
   const code = e.code || "";
   if (/^Key[A-Z]$/.test(code)) return code.slice(3);
   if (/^Digit[0-9]$/.test(code)) return code.slice(5);
   if (F_KEY_RE.test(code)) return code;
   if (code in CODE_TO_KEY_MAP) return CODE_TO_KEY_MAP[code];
-  return normalizeKeyToken(e.key || "");
+  return normalizeKeyToken(rawKey);
 }
 
 /**
@@ -336,7 +352,7 @@ export function eventToShortcutBinding(
   if (e.key === "Escape" || e.code === "Escape") {
     return { binding: null, reason: "reserved" };
   }
-  const keyToken = extractKeyToken(e);
+  const keyToken = extractKeyToken(e, isMac);
   if (!keyToken) {
     return { binding: null };
   }
@@ -394,7 +410,7 @@ export function matchesShortcut(
   const parsed = parseBindingInternal(binding);
   if (!parsed) return false;
 
-  const keyToken = extractKeyToken(e);
+  const keyToken = extractKeyToken(e, isMac);
   if (!keyToken || keyToken !== parsed.key) return false;
 
   const wantAlt = parsed.mods.has("Alt");

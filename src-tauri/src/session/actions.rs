@@ -4,6 +4,7 @@
 //! 并在命令拼接前对设备序列号、包名与权限名执行严格的格式白名单校验，防止 shell 注入与参数注入。
 
 use super::*;
+use std::path::Path;
 
 /// 校验 Android 包名或权限标识符：必须是由点号分隔的 `[A-Za-z0-9_]` 片段，且不以数字或点号开头/结尾。
 pub(crate) fn is_valid_package_name(s: &str) -> bool {
@@ -56,17 +57,25 @@ pub(super) async fn launch_app(
     Ok(())
 }
 
-/// 解析 `dumpsys package` 输出中的运行时权限条目（`perm: granted=true|false`）。
-///
-/// 若输出包含 `User <id>:` 分段（多用户/工作资料/应用分身），仅采集 `User 0:` 下的权限以避免跨用户串扰；
-/// 兼容旧版或裁剪后不含 `User <id>:` 标题的输出。
-///
-/// - `dump`: `dumpsys package <pkg>` 的完整文本输出。
-/// - `granted`: `true` 返回当前已授予的权限列表；`false` 返回当前未授予的权限列表。
-pub(super) fn parse_runtime_permissions(dump: &str, granted: bool) -> Vec<String> {
+/// 查询设备当前活跃用户 ID（兼容 Android 14+ HSUM / 多用户平板，失败回退 `"0"`）。
+async fn resolve_current_android_user(adb: &Path, serial: &str) -> String {
+    run_adb_capture_timeout(
+        adb,
+        &["-s", serial, "shell", "am", "get-current-user"],
+        Duration::from_secs(4),
+    )
+    .await
+    .ok()
+    .map(|out| out.trim().to_string())
+    .filter(|u| !u.is_empty() && u.bytes().all(|b| b.is_ascii_digit()))
+    .unwrap_or_else(|| "0".to_string())
+}
+
+/// 解析 `dumpsys package` 输出中的运行时权限条目（`perm: granted=true|false`），按指定用户分段筛选以避免跨用户串扰。
+fn parse_runtime_permissions_for_user(dump: &str, granted: bool, target_user: &str) -> Vec<String> {
     let mut in_runtime = false;
     let mut saw_user_header = false;
-    let mut in_default_user = true;
+    let mut in_target_user = true;
     let mut out: Vec<String> = Vec::new();
     for line in dump.lines() {
         let trimmed = line.trim();
@@ -76,12 +85,12 @@ pub(super) fn parse_runtime_permissions(dump: &str, granted: bool) -> Vec<String
             && uid.bytes().all(|b| b.is_ascii_digit())
         {
             saw_user_header = true;
-            in_default_user = uid == "0";
+            in_target_user = uid == target_user;
             in_runtime = false;
             continue;
         }
         if trimmed.ends_with("runtime permissions:") {
-            in_runtime = !saw_user_header || in_default_user;
+            in_runtime = !saw_user_header || in_target_user;
             continue;
         }
         if !in_runtime {
@@ -109,24 +118,42 @@ pub(super) fn parse_runtime_permissions(dump: &str, granted: bool) -> Vec<String
     out
 }
 
+/// 解析 `dumpsys package` 输出中 `User 0:` 的运行时权限条目（兼容旧版不含 `User <id>:` 标题的输出）。
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn parse_runtime_permissions(dump: &str, granted: bool) -> Vec<String> {
+    parse_runtime_permissions_for_user(dump, granted, "0")
+}
+
 /// 批量权限脚本成功输出标记，供脚本构造与结果统计复用。
 const PERM_OK_MARKER: &str = "__PERM_OK__";
 
 /// 构造单次 `adb shell` 批量授予/撤销运行时权限的脚本。
 /// 调用前 `pkg` 与每项 `perm` 均已通过 `is_valid_package_name`（仅含 `[A-Za-z0-9_.]`），无注入风险。
 /// 末尾追加 `; true` 保证单条系统锁定权限失败不会导致 `adb shell` 返回非零而丢弃整批成功计数。
-fn build_batch_permission_script(verb: &str, pkg: &str, perms: &[String]) -> String {
+fn build_batch_permission_script_for_user(
+    verb: &str,
+    pkg: &str,
+    perms: &[String],
+    user_id: &str,
+) -> String {
     if perms.is_empty() {
         return String::new();
     }
     let body = perms
         .iter()
         .map(|perm| {
-            format!("pm {verb} --user 0 {pkg} {perm} >/dev/null 2>&1 && echo {PERM_OK_MARKER}")
+            format!(
+                "pm {verb} --user {user_id} {pkg} {perm} >/dev/null 2>&1 && echo {PERM_OK_MARKER}"
+            )
         })
         .collect::<Vec<_>>()
         .join("; ");
     format!("{body}; true")
+}
+
+#[cfg(test)]
+fn build_batch_permission_script(verb: &str, pkg: &str, perms: &[String]) -> String {
+    build_batch_permission_script_for_user(verb, pkg, perms, "0")
 }
 
 /// 统计批量权限脚本输出中成功执行的条目数。
@@ -208,11 +235,12 @@ pub(super) async fn android_process_debug_action(
         }
         "grant_permissions" | "revoke_permissions" | "revoke_permissions_restart" => {
             let pkg = clean_pkg.ok_or_else(|| "Package name is required".to_string())?;
+            let user_id = resolve_current_android_user(&adb, serial).await;
             let dump =
                 run_adb_capture(&adb, &["-s", serial, "shell", "dumpsys", "package", pkg]).await?;
             let grant = action == "grant_permissions";
             // 仅筛选状态与目标相反的权限（授权时取未授予项，撤销时取已授予项），避免无意义的 pm 调用
-            let perms: Vec<String> = parse_runtime_permissions(&dump, !grant)
+            let perms: Vec<String> = parse_runtime_permissions_for_user(&dump, !grant, &user_id)
                 .into_iter()
                 .filter(|p| is_valid_package_name(p))
                 .collect();
@@ -220,7 +248,7 @@ pub(super) async fn android_process_debug_action(
             let mut changed = 0usize;
             if !perms.is_empty() {
                 for chunk in perms.chunks(20) {
-                    let script = build_batch_permission_script(verb, pkg, chunk);
+                    let script = build_batch_permission_script_for_user(verb, pkg, chunk, &user_id);
                     let out = run_adb_capture_timeout(
                         &adb,
                         &["-s", serial, "shell", &script],

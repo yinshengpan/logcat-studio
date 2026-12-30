@@ -163,8 +163,24 @@ async fn probe_remote_sqlite_fingerprint(
         Duration::from_secs(3),
     )
     .await
-    .ok()?;
-    is_valid_fp(&out)
+    .ok();
+    if let Some(ref s) = out
+        && let Some(fp) = is_valid_fp(s)
+    {
+        return Some(fp);
+    }
+    if let Some(su_mode) = state.get_android_su_mode(&adb, serial).await {
+        let su_cmd = wrap_su_command(&inner, su_mode);
+        let su_out = run_adb_capture_timeout(
+            &adb,
+            &["-s", serial, "shell", &su_cmd],
+            Duration::from_secs(4),
+        )
+        .await
+        .ok()?;
+        return is_valid_fp(&su_out);
+    }
+    None
 }
 
 /// 判断远端错误文案是否明确表示目标文件不存在（用于区分缺失 `-wal` 与真实传输/超限故障）。

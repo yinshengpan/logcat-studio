@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import type { I18nMessages } from "../../i18n";
+import { IS_MAC } from "../../utils/hostPlatform";
 import type {
   SqliteCellValue,
   SqliteQueryResult,
@@ -523,7 +524,11 @@ export const SqliteViewer: React.FC<SqliteViewerProps> = ({
                 onChange={(e) => onChangeSqlText(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                  if (
+                    (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
+                    !e.altKey &&
+                    e.key === "Enter"
+                  ) {
                     e.preventDefault();
                     onRunSql();
                   }

@@ -243,6 +243,9 @@ pub async fn adb_get_app_labels(
     if pending.is_empty() {
         return Ok(result);
     }
+    if !state.is_android_unzip_available(&adb, &serial).await {
+        return Ok(result);
+    }
 
     let use_shell_t = crate::session::is_shell_t_binary_safe_cached(&state, &adb, &serial).await;
     let sem = Arc::new(tokio::sync::Semaphore::new(4));
@@ -334,9 +337,9 @@ pub async fn adb_get_package_info(
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
+    let q_pkg = shell_single_quote(&package_name);
     let cmd = format!(
-        "dumpsys package {} | grep -E 'versionName=|versionCode=|minSdk=|targetSdk=|installerPackageName=|firstInstallTime=|lastUpdateTime=|User [0-9]+:|flags=\\[|pkgFlags=\\[' || true",
-        shell_single_quote(&package_name)
+        "if command -v grep >/dev/null 2>&1; then dumpsys package {q_pkg} | grep -E 'versionName=|versionCode=|minSdk=|targetSdk=|installerPackageName=|firstInstallTime=|lastUpdateTime=|User [0-9]+:|flags=\\[|pkgFlags=\\[' || true; else dumpsys package {q_pkg}; fi"
     );
     let dump = run_adb_capture_timeout(
         &adb,
@@ -376,7 +379,7 @@ pub async fn adb_get_package_timestamps(
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
-    const TIMESTAMPS_SCRIPT: &str = "dumpsys package packages 2>/dev/null | grep -E '^  Package \\[|firstInstallTime=|lastUpdateTime=|User [0-9]+:' || true";
+    const TIMESTAMPS_SCRIPT: &str = "if command -v grep >/dev/null 2>&1; then dumpsys package packages 2>/dev/null | grep -E '^  Package \\[|firstInstallTime=|lastUpdateTime=|User [0-9]+:' || true; else dumpsys package packages 2>/dev/null; fi";
     let out = run_adb_capture_timeout(
         &adb,
         &["-s", &serial, "shell", TIMESTAMPS_SCRIPT],
@@ -425,6 +428,11 @@ pub async fn adb_install_apk(
         .get_adb_path()
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
+    let sdk_level = if grant_permissions {
+        state.get_android_sdk_level(&adb, &serial).await
+    } else {
+        None
+    };
     let mut args: Vec<&str> = vec!["-s", &serial, "install"];
     if replace {
         args.push("-r");
@@ -432,7 +440,8 @@ pub async fn adb_install_apk(
     if allow_downgrade {
         args.push("-d");
     }
-    if grant_permissions {
+    // `pm install -g` 从 Android 6.0 (API 23) 起才受支持，API 21–22 携带会直接报错
+    if grant_permissions && !sdk_level.is_some_and(|sdk| sdk < 23) {
         args.push("-g");
     }
     if allow_test_only.unwrap_or(false) {

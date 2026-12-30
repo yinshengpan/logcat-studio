@@ -483,7 +483,7 @@ function Test-RealPythonCandidate([string]$ExePath) {
 function Find-UsablePython {
     $candidates = @()
     # 优先推荐 3.12 用户级目录
-    foreach ($verTag in @("Python312", "Python311", "Python313", "Python310")) {
+    foreach ($verTag in @("Python312", "Python312-arm64", "Python311", "Python311-arm64", "Python313", "Python313-arm64", "Python310", "Python310-arm64")) {
         $candidates += (Join-Path $LocalAppDataDir "Programs\Python\$verTag\python.exe")
         if (-not [string]::IsNullOrWhiteSpace($ProgramFilesDir)) {
             $candidates += (Join-Path $ProgramFilesDir "$verTag\python.exe")
@@ -543,12 +543,38 @@ function Get-VenvPymobiledevice3Version {
     return $null
 }
 
-function Get-DeveloperModeStatus {
-    if (-not (Test-Path $VenvPythonExe -PathType Leaf)) { return "unknown" }
+function Get-UsbIosUdids {
+    if (-not (Test-Path $VenvPythonExe -PathType Leaf)) { return @() }
     $prevEap = $ErrorActionPreference
     try {
         $ErrorActionPreference = "Continue"
-        $out = & $VenvPythonExe -m pymobiledevice3 amfi developer-mode-status 2>$null
+        $raw = & $VenvPythonExe -m pymobiledevice3 usbmux list --no-color 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $raw) { return @() }
+        $parsed = ($raw | Out-String) | ConvertFrom-Json -ErrorAction Stop
+        $udids = @()
+        foreach ($item in @($parsed)) {
+            if ($null -eq $item) { continue }
+            if ($item.ConnectionType -eq "USB" -and -not [string]::IsNullOrWhiteSpace($item.Identifier)) {
+                $udids += [string]$item.Identifier
+            }
+        }
+        return $udids
+    } catch {
+        return @()
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
+function Get-DeveloperModeStatus {
+    param([string]$Udid = "")
+    if (-not (Test-Path $VenvPythonExe -PathType Leaf)) { return "unknown" }
+    $argsList = @("-m", "pymobiledevice3", "amfi", "developer-mode-status")
+    if (-not [string]::IsNullOrWhiteSpace($Udid)) { $argsList += @("--udid", $Udid) }
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $out = & $VenvPythonExe @argsList 2>$null
         if ($LASTEXITCODE -eq 0 -and $out) {
             $text = (($out | Out-String).Trim()).ToLowerInvariant()
             if ($text -eq "true") { return "enabled" }
@@ -851,13 +877,34 @@ function Invoke-RevealAndMountDdi([bool]$DoReveal) {
 
     if ($DoReveal) {
         Write-Step "检查 iPhone「开发者模式」状态"
-        $devStatus = Get-DeveloperModeStatus
-        if ($devStatus -eq "enabled") {
-            Write-Host "  iPhone 已开启开发者模式，跳过显示开关步骤。" -ForegroundColor Green
+        $usbUdids = @(Get-UsbIosUdids)
+        $needReveal = $false
+        $rcReveal = 0
+        if ($usbUdids.Count -gt 0) {
+            foreach ($u in $usbUdids) {
+                $devStatus = Get-DeveloperModeStatus -Udid $u
+                if ($devStatus -eq "enabled") {
+                    Write-Host "  设备 $u 已开启开发者模式，跳过显示开关步骤。" -ForegroundColor Green
+                } else {
+                    $needReveal = $true
+                    Write-Host "  设备 $u 未确认开启开发者模式（状态: $devStatus），正在显示开关..." -ForegroundColor Gray
+                    Write-Host "  请确保 iPhone 已通过 USB 连接、解锁屏幕并已点击「信任此电脑」。" -ForegroundColor Gray
+                    $r = Invoke-NativeCommand $VenvPythonExe @("-m", "pymobiledevice3", "amfi", "reveal-developer-mode", "--udid", $u)
+                    if ($r -ne 0) { $rcReveal = $r }
+                }
+            }
         } else {
-            Write-Host "  当前未确认开启开发者模式（状态: $devStatus），正在向 iPhone 显示开关..." -ForegroundColor Gray
-            Write-Host "  请确保 iPhone 已通过 USB 连接、解锁屏幕并已点击「信任此电脑」。" -ForegroundColor Gray
-            $rcReveal = Invoke-NativeCommand $VenvPythonExe @("-m", "pymobiledevice3", "amfi", "reveal-developer-mode")
+            $devStatus = Get-DeveloperModeStatus
+            if ($devStatus -eq "enabled") {
+                Write-Host "  iPhone 已开启开发者模式，跳过显示开关步骤。" -ForegroundColor Green
+            } else {
+                $needReveal = $true
+                Write-Host "  当前未确认开启开发者模式（状态: $devStatus），正在向 iPhone 显示开关..." -ForegroundColor Gray
+                Write-Host "  请确保 iPhone 已通过 USB 连接、解锁屏幕并已点击「信任此电脑」。" -ForegroundColor Gray
+                $rcReveal = Invoke-NativeCommand $VenvPythonExe @("-m", "pymobiledevice3", "amfi", "reveal-developer-mode")
+            }
+        }
+        if ($needReveal) {
             if ($rcReveal -eq 0) {
                 Write-Host "  已发送显示请求：请在 iPhone 前往「设置 -> 隐私与安全性 -> 开发者模式」开启，按提示重启并重新解锁信任。" -ForegroundColor Yellow
             } else {
@@ -879,7 +926,17 @@ function Invoke-RevealAndMountDdi([bool]$DoReveal) {
     }
     Write-Host "  （兼容 iOS 17-26 个性化 DDI 与 iOS 27+ Cryptex DDI，iOS 17.4+ 全程走免管理员用户态隧道）" -ForegroundColor DarkGray
 
-    $rcMount = Invoke-NativeCommand $VenvPythonExe @("-m", "pymobiledevice3", "mounter", "auto-mount")
+    $usbUdidsMount = @(Get-UsbIosUdids)
+    if ($usbUdidsMount.Count -gt 0) {
+        $rcMount = 0
+        foreach ($u in $usbUdidsMount) {
+            Write-Host "  正在为设备 $u 挂载 DDI..." -ForegroundColor DarkGray
+            $r = Invoke-NativeCommand $VenvPythonExe @("-m", "pymobiledevice3", "mounter", "auto-mount", "--udid", $u)
+            if ($r -ne 0) { $rcMount = $r }
+        }
+    } else {
+        $rcMount = Invoke-NativeCommand $VenvPythonExe @("-m", "pymobiledevice3", "mounter", "auto-mount")
+    }
     if ($rcMount -eq 0) {
         Write-Host "  DDI 已就绪！镜像已缓存至 $UserProfileDir\.pymobiledevice3（Logcat Studio 会自动识别复用）。" -ForegroundColor Green
         return $true
@@ -1001,7 +1058,7 @@ function Invoke-FullCheckup {
         $warnCount++
         Write-Status "WARN" "5/7 Python 与隔离 pymobiledevice3" `
             "已检测到可用 Python $($sysPy.Version)，但隔离 venv 尚未安装 pymobiledevice3" `
-            "若仅使用 Rust idevice 基础日志与 iOS 17.4+ DVT 截图可忽略；如需自动挂载 DDI 请执行菜单 [3]。"
+            "若仅使用日志、配对与文件浏览可忽略；iOS 17.4+ 截图、剪贴板、进程控制与录屏需挂载 DDI，请执行菜单 [3]。"
     } else {
         $warnCount++
         Write-Status "WARN" "5/7 Python 与隔离 pymobiledevice3" `
@@ -1083,7 +1140,7 @@ if ($HasCliMode) {
 while ($true) {
     Write-Host "请选择要执行的操作:" -ForegroundColor White
     Write-Host "  [1] 仅执行全量环境体检（7 项，纯只读）"
-    Write-Host "  [2] 基础安装：安装/启动「Apple 设备」+ 校验 27015 端口与 USB 通信驱动（适合 Rust idevice 日志与 iOS 17.4+ DVT）"
+    Write-Host "  [2] 基础安装：安装/启动「Apple 设备」+ 校验 27015 端口与 USB 通信驱动（适合日志、配对与文件浏览；截图/控制/录屏需挂载 DDI）"
     Write-Host "  [3] 完整安装：基础安装 + Python 3.12 隔离 venv + pymobiledevice3 + 自动挂载 DDI"
     Write-Host "  [4] 检查/显示 iPhone「开发者模式」开关并自动挂载 DDI"
     Write-Host "  [0] 退出"

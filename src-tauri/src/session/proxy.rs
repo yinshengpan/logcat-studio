@@ -491,7 +491,7 @@ pub async fn proxy_export_har(
             let _ = std::fs::remove_file(&tmp);
             return Err(err);
         }
-        std::fs::rename(&tmp, &out_path).map_err(|e| {
+        crate::atomic_rename_with_retry(&tmp, &out_path).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             format!("Failed to finalize HAR file: {e}")
         })?;
@@ -584,7 +584,7 @@ pub async fn proxy_export_flow_body(
         let seq = HAR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = out_path.with_file_name(format!("{fname}.{}.{seq}.tmp", std::process::id()));
         std::fs::write(&tmp, &bytes).map_err(|e| format!("Failed to write body file: {e}"))?;
-        std::fs::rename(&tmp, &out_path).map_err(|e| {
+        crate::atomic_rename_with_retry(&tmp, &out_path).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             format!("Failed to finalize body file: {e}")
         })?;

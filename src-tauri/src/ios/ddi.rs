@@ -145,10 +145,14 @@ pub(crate) fn parse_ios_major_minor(version: &str) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
-/// 格式化 DDI 挂载失败错误；若命中 TSS/网络错误特征，补充直连 `gs.apple.com` 与代理限制说明。
+/// 格式化 DDI 挂载失败错误；显式映射开发者模式未开启，并在命中 TSS/网络错误特征时补充直连说明。
 fn format_ddi_mount_error(err: &impl std::fmt::Display) -> String {
     let msg = err.to_string();
     let lower = msg.to_ascii_lowercase();
+    if lower.contains("developermodenotenabled") || lower.contains("developer mode is not enabled")
+    {
+        return "ERR_CODE:IOS_DEV_MODE_OFF".to_string();
+    }
     let is_net_or_tss = lower.contains("gs.apple.com")
         || lower.contains("tss")
         || lower.contains("http")
@@ -587,14 +591,14 @@ pub(crate) fn discover_local_cryptex_ddi_in(roots: &[PathBuf]) -> Option<PathBuf
 }
 
 /// 在给定根目录列表中查找匹配指定 iOS `major.minor` 的旧版 Developer Disk Image（iOS ≤16），过滤非 iOS 平台目录。
+/// 优先精确匹配 `(major, minor)`；若缺失（如 iOS 16.5–16.7.x / 15.8.x），回退至同 `major` 下 `m <= minor` 的最高版本目录。
 pub(crate) fn discover_local_legacy_ddi_in(
     roots: &[PathBuf],
     major: u32,
     minor: u32,
 ) -> Option<(PathBuf, PathBuf)> {
-    let prefix = format!("{major}.{minor}");
-    let prefix_space = format!("{prefix} ");
-    let prefix_dot = format!("{prefix}.");
+    let mut exact: Option<(PathBuf, PathBuf)> = None;
+    let mut best_fallback: Option<(u32, (PathBuf, PathBuf))> = None;
     for dir in walk_dirs_bounded(roots, DDI_SCAN_MAX_DEPTH) {
         if is_non_ios_ddi_dir_path(&dir) {
             continue;
@@ -602,16 +606,30 @@ pub(crate) fn discover_local_legacy_ddi_in(
         let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if (name == prefix || name.starts_with(&prefix_space) || name.starts_with(&prefix_dot))
-            && let (Some(img), Some(sig)) = (
-                resolve_manifest_rel_path(&dir, "DeveloperDiskImage.dmg"),
-                resolve_manifest_rel_path(&dir, "DeveloperDiskImage.dmg.signature"),
-            )
+        let Some((cand_major, cand_minor)) = parse_ios_major_minor(name) else {
+            continue;
+        };
+        if cand_major != major || cand_minor > minor {
+            continue;
+        }
+        let (Some(img), Some(sig)) = (
+            resolve_manifest_rel_path(&dir, "DeveloperDiskImage.dmg"),
+            resolve_manifest_rel_path(&dir, "DeveloperDiskImage.dmg.signature"),
+        ) else {
+            continue;
+        };
+        if cand_minor == minor {
+            exact = Some((img, sig));
+            break;
+        }
+        if best_fallback
+            .as_ref()
+            .is_none_or(|(best_m, _)| cand_minor > *best_m)
         {
-            return Some((img, sig));
+            best_fallback = Some((cand_minor, (img, sig)));
         }
     }
-    None
+    exact.or_else(|| best_fallback.map(|(_, pair)| pair))
 }
 
 /// 读取受体积上限约束的本地 DDI 文件内容（防超大文件 OOM）。
@@ -709,6 +727,24 @@ pub(crate) async fn ensure_ios_developer_ready(
         .as_deref()
         .and_then(parse_ios_major_minor)
         .unwrap_or((17, 0));
+
+    // iOS 16–17 上 AMFI action 3 可能失败，回退至 ImageMounter::query_developer_mode_status() 复核
+    if matches!(dev_mode_check, Ok(Err(_)) | Err(_)) && major >= 16 {
+        let im_check = tokio::time::timeout(AMFI_TIMEOUT, async {
+            let mut mounter = ImageMounter::connect(provider).await?;
+            mounter.query_developer_mode_status().await
+        })
+        .await;
+        if let Ok(Ok(false)) = im_check {
+            let _ = tokio::time::timeout(Duration::from_secs(3), async {
+                if let Ok(mut amfi) = AmfiClient::connect(provider).await {
+                    let _ = amfi.reveal_developer_mode_option_in_ui().await;
+                }
+            })
+            .await;
+            return Err("ERR_CODE:IOS_DEV_MODE_OFF".to_string());
+        }
+    }
 
     // 第二步：iOS 27+ Cryptex1 DDI 通道（严格校验 RSD features 含 CryptexInstall + ReadIdentifiers；
     // 若系统主版本 < 27 且目录缺失或安装失败，允许回落至 Step 3 的 Personalized DDI）

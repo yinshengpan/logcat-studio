@@ -22,7 +22,7 @@ use crate::retrace::{Mapping, index_mapping_file};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use regex::RegexBuilder;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -615,6 +615,22 @@ impl<T> Default for ToolWindowSlot<T> {
     }
 }
 
+/// Android 零售 Root 机的 `su` 调用约定（兼容 Magisk / KernelSU / APatch 与旧版 `su 0 sh -c`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuMode {
+    DashC,
+    ZeroShC,
+}
+
+/// 包装一条需要在 Android `su` 提权下执行的 shell 命令。
+pub fn wrap_su_command(cmd: &str, mode: SuMode) -> String {
+    let quoted = crate::session::adb_tools::shell_single_quote(cmd);
+    match mode {
+        SuMode::DashC => format!("su -c {quoted}"),
+        SuMode::ZeroShC => format!("su 0 sh -c {quoted}"),
+    }
+}
+
 /// ADB 可执行路径解析与设备元信息叶子缓存服务。
 ///
 /// 内部各 `Mutex` 缓存表均为叶子锁，严禁持有期间执行任何外部进程或 `.await` 阻塞 I/O。
@@ -632,6 +648,12 @@ pub struct AdbService {
     pub app_label_cache: Mutex<HashMap<(String, String, bool), Option<String>>>,
     /// 设备 `adb shell -T` 二进制无损通道探测缓存：`(adb_path, serial) -> is_binary_safe`（叶子锁，严禁跨 `.await` 持锁）
     pub shell_t_cache: Mutex<HashMap<(PathBuf, String), bool>>,
+    /// 设备 Android API 等级缓存：`serial -> Option<sdk_int>`（叶子锁，严禁跨 `.await` 持锁）
+    pub sdk_level_cache: Mutex<HashMap<String, Option<u32>>>,
+    /// 设备 `su` Root 可用性与调用格式缓存：`serial -> Option<SuMode>`（叶子锁，严禁跨 `.await` 持锁）
+    pub su_mode_cache: Mutex<HashMap<String, Option<SuMode>>>,
+    /// 设备 `/system/bin/unzip` 可用性缓存：`serial -> bool`（叶子锁，严禁跨 `.await` 持锁）
+    pub unzip_available_cache: Mutex<HashMap<String, bool>>,
     /// 已部署剪贴板 DEX 桥接器的设备集合：`(adb_path, serial)`（叶子锁，严禁跨 `.await` 持锁）
     pub clip_bridge_deployed: Mutex<HashSet<(PathBuf, String)>>,
 }
@@ -649,6 +671,9 @@ impl AdbService {
             pkg_apk_cache: Mutex::new(HashMap::new()),
             app_label_cache: Mutex::new(HashMap::new()),
             shell_t_cache: Mutex::new(HashMap::new()),
+            sdk_level_cache: Mutex::new(HashMap::new()),
+            su_mode_cache: Mutex::new(HashMap::new()),
+            unzip_available_cache: Mutex::new(HashMap::new()),
             clip_bridge_deployed: Mutex::new(HashSet::new()),
         }
     }
@@ -659,6 +684,9 @@ impl AdbService {
         self.adb_cache_gen
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *cache_guard = None;
+        self.sdk_level_cache.lock().await.clear();
+        self.su_mode_cache.lock().await.clear();
+        self.unzip_available_cache.lock().await.clear();
         crate::adb::clear_prop_fail_backoff();
     }
 
@@ -961,6 +989,90 @@ impl AppState {
     /// 解析当前生效的 ADB 可执行文件路径（自定义路径 -> 系统 SDK / PATH -> 便携目录 -> 随包内置兜底）。
     pub async fn get_adb_path(&self) -> Option<PathBuf> {
         self.adb.get_adb_path().await
+    }
+
+    /// 探测并缓存 Android 设备的 `ro.build.version.sdk` API 等级。
+    pub async fn get_android_sdk_level(&self, adb: &Path, serial: &str) -> Option<u32> {
+        if let Some(cached) = self.adb.sdk_level_cache.lock().await.get(serial).copied() {
+            return cached;
+        }
+        let sdk = run_adb_capture_timeout(
+            adb,
+            &["-s", serial, "shell", "getprop", "ro.build.version.sdk"],
+            Duration::from_secs(4),
+        )
+        .await
+        .ok()
+        .and_then(|out| out.trim().parse::<u32>().ok())
+        .filter(|&v| (1..=100).contains(&v));
+        let mut guard = self.adb.sdk_level_cache.lock().await;
+        if guard.len() > 256 {
+            guard.clear();
+        }
+        guard.insert(serial.to_string(), sdk);
+        sdk
+    }
+
+    /// 探测并缓存 Android 零售 Root 机可用的 `su` 调用模式（兼容 `su -c` 与 `su 0 sh -c`）。
+    pub async fn get_android_su_mode(&self, adb: &Path, serial: &str) -> Option<SuMode> {
+        if let Some(cached) = self.adb.su_mode_cache.lock().await.get(serial).copied() {
+            return cached;
+        }
+        let mut detected = None;
+        for (mode, probe) in [
+            (SuMode::DashC, "su -c id"),
+            (SuMode::ZeroShC, "su 0 sh -c id"),
+        ] {
+            if let Ok(out) = run_adb_capture_timeout(
+                adb,
+                &["-s", serial, "shell", probe],
+                Duration::from_secs(4),
+            )
+            .await
+                && out.contains("uid=0")
+            {
+                detected = Some(mode);
+                break;
+            }
+        }
+        let mut guard = self.adb.su_mode_cache.lock().await;
+        if guard.len() > 256 {
+            guard.clear();
+        }
+        guard.insert(serial.to_string(), detected);
+        detected
+    }
+
+    /// 探测并缓存 Android 设备是否内置可用的 `unzip` 命令。
+    pub async fn is_android_unzip_available(&self, adb: &Path, serial: &str) -> bool {
+        if let Some(cached) = self
+            .adb
+            .unzip_available_cache
+            .lock()
+            .await
+            .get(serial)
+            .copied()
+        {
+            return cached;
+        }
+        let ok = run_adb_capture_timeout(
+            adb,
+            &[
+                "-s",
+                serial,
+                "shell",
+                "command -v unzip >/dev/null 2>&1 && echo __OK__ || ([ -x /system/bin/unzip ] && echo __OK__ || echo __NO__)",
+            ],
+            Duration::from_secs(4),
+        )
+        .await
+        .is_ok_and(|out| out.contains("__OK__"));
+        let mut guard = self.adb.unzip_available_cache.lock().await;
+        if guard.len() > 256 {
+            guard.clear();
+        }
+        guard.insert(serial.to_string(), ok);
+        ok
     }
 }
 

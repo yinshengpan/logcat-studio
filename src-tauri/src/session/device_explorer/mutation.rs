@@ -5,7 +5,7 @@ use super::*;
 /// 删除设备端存在的可选辅助文件（如 `SharedPreferences` 的 `.xml.bak` 备份）；
 /// 构造可同时兼容 `run-as` 与普通 `sh` 的幂等删除命令（`rm -f` 是单可执行文件且文件不存在时返回 0）。
 pub(super) fn build_remove_file_if_exists_cmd(norm_path: &str) -> String {
-    format!("rm -f -- {}", shell_single_quote(norm_path))
+    format!("rm -f {}", shell_single_quote(norm_path))
 }
 
 /// 删除设备端指定路径文件（若存在则静默移除；不存在视为成功），
@@ -122,19 +122,28 @@ pub(in crate::session) async fn android_fs_mkdir(
         .await
         .ok_or_else(|| "ADB not found".to_string())?;
 
-    let direct_cmd = format!("mkdir -p -- {}", shell_single_quote(&norm_path));
+    let direct_cmd = format!("mkdir -p {}", shell_single_quote(&norm_path));
     if let Some(ref run_as_target) = target {
         let cmd = wrap_shell_cmd(direct_cmd.clone(), Some(run_as_target));
         match run_shell_mutation(state, &adb, serial, &cmd, Duration::from_secs(10)).await {
             Ok(()) => Ok(()),
             Err(err) => {
-                if !has_explicit
-                    && is_run_as_fallback_err(&err)
-                    && run_shell_mutation(state, &adb, serial, &direct_cmd, Duration::from_secs(10))
+                if !has_explicit && is_run_as_fallback_err(&err) {
+                    if run_shell_mutation(state, &adb, serial, &direct_cmd, Duration::from_secs(10))
                         .await
                         .is_ok()
-                {
-                    return Ok(());
+                    {
+                        return Ok(());
+                    }
+                    if let Some(su_mode) = state.get_android_su_mode(&adb, serial).await {
+                        let su_cmd = wrap_su_command(&direct_cmd, su_mode);
+                        if run_shell_mutation(state, &adb, serial, &su_cmd, Duration::from_secs(10))
+                            .await
+                            .is_ok()
+                        {
+                            return Ok(());
+                        }
+                    }
                 }
                 Err(format_run_as_error(err, Some(&run_as_target.package)))
             }
@@ -151,10 +160,10 @@ pub(super) fn build_rename_cmd(from_path: &str, to_path: &str) -> String {
     let q_to = shell_single_quote(to_path);
     if from_path.eq_ignore_ascii_case(to_path) {
         format!(
-            "([ ! -e {q_to} ] && [ ! -L {q_to} ] || [ {q_from} -ef {q_to} ]) && mv -- {q_from} {q_to}"
+            "([ ! -e {q_to} ] && [ ! -L {q_to} ] || [ {q_from} -ef {q_to} ]) && mv {q_from} {q_to}"
         )
     } else {
-        format!("[ ! -e {q_to} ] && [ ! -L {q_to} ] && mv -- {q_from} {q_to}")
+        format!("[ ! -e {q_to} ] && [ ! -L {q_to} ] && mv {q_from} {q_to}")
     }
 }
 
@@ -232,13 +241,22 @@ pub(in crate::session) async fn android_fs_rename(
         match run_shell_mutation(state, &adb, serial, &cmd, Duration::from_secs(10)).await {
             Ok(()) => Ok(()),
             Err(err) => {
-                if !has_explicit
-                    && is_run_as_fallback_err(&err)
-                    && run_shell_mutation(state, &adb, serial, &direct_cmd, Duration::from_secs(10))
+                if !has_explicit && is_run_as_fallback_err(&err) {
+                    if run_shell_mutation(state, &adb, serial, &direct_cmd, Duration::from_secs(10))
                         .await
                         .is_ok()
-                {
-                    return Ok(());
+                    {
+                        return Ok(());
+                    }
+                    if let Some(su_mode) = state.get_android_su_mode(&adb, serial).await {
+                        let su_cmd = wrap_su_command(&direct_cmd, su_mode);
+                        if run_shell_mutation(state, &adb, serial, &su_cmd, Duration::from_secs(10))
+                            .await
+                            .is_ok()
+                        {
+                            return Ok(());
+                        }
+                    }
                 }
                 Err(format_run_as_error(err, Some(&run_as_target.package)))
             }
@@ -292,19 +310,28 @@ pub(in crate::session) async fn android_fs_delete(
         .ok_or_else(|| "ADB not found".to_string())?;
 
     let rm_flag = if is_dir { "-rf" } else { "-f" };
-    let direct_cmd = format!("rm {rm_flag} -- {}", shell_single_quote(&norm_path));
+    let direct_cmd = format!("rm {rm_flag} {}", shell_single_quote(&norm_path));
     if let Some(ref run_as_target) = target {
         let cmd = wrap_shell_cmd(direct_cmd.clone(), Some(run_as_target));
         match run_shell_mutation(state, &adb, serial, &cmd, Duration::from_secs(15)).await {
             Ok(()) => Ok(()),
             Err(err) => {
-                if !has_explicit
-                    && is_run_as_fallback_err(&err)
-                    && run_shell_mutation(state, &adb, serial, &direct_cmd, Duration::from_secs(15))
+                if !has_explicit && is_run_as_fallback_err(&err) {
+                    if run_shell_mutation(state, &adb, serial, &direct_cmd, Duration::from_secs(15))
                         .await
                         .is_ok()
-                {
-                    return Ok(());
+                    {
+                        return Ok(());
+                    }
+                    if let Some(su_mode) = state.get_android_su_mode(&adb, serial).await {
+                        let su_cmd = wrap_su_command(&direct_cmd, su_mode);
+                        if run_shell_mutation(state, &adb, serial, &su_cmd, Duration::from_secs(15))
+                            .await
+                            .is_ok()
+                        {
+                            return Ok(());
+                        }
+                    }
                 }
                 Err(format_run_as_error(err, Some(&run_as_target.package)))
             }

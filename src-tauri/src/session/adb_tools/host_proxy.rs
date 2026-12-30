@@ -267,6 +267,59 @@ async fn detect_gnome_proxy() -> Option<(String, u16)> {
     None
 }
 
+/// 在 Linux KDE Plasma 桌面环境下读取宿主机 `kioslaverc` 手动 HTTP/HTTPS 代理配置。
+#[cfg(target_os = "linux")]
+fn detect_kde_proxy() -> Option<(String, u16)> {
+    let config_root = crate::original_linux_xdg_config_home().or_else(|| {
+        std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+    })?;
+    let path = config_root.join("kioslaverc");
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > 256 * 1024 {
+        return None;
+    }
+    let content = std::fs::read_to_string(&path).ok()?;
+    let mut in_proxy_section = false;
+    let mut proxy_type: Option<u32> = None;
+    let mut http_proxy: Option<String> = None;
+    let mut https_proxy: Option<String> = None;
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_proxy_section = line == "[Proxy Settings]";
+            continue;
+        }
+        if !in_proxy_section {
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        match key.trim() {
+            "ProxyType" => proxy_type = val.trim().parse::<u32>().ok(),
+            "httpProxy" => http_proxy = Some(val.trim().to_string()),
+            "httpsProxy" => https_proxy = Some(val.trim().to_string()),
+            _ => {}
+        }
+    }
+    if proxy_type != Some(1) {
+        return None;
+    }
+    for cand in [https_proxy, http_proxy].into_iter().flatten() {
+        let first = cand.split_whitespace().next().unwrap_or("").trim();
+        if first.is_empty() {
+            continue;
+        }
+        if let Some(pair) = parse_env_proxy_url(first).or_else(|| parse_host_port_value(first)) {
+            return Some(pair);
+        }
+    }
+    None
+}
+
 /// 跨平台探测宿主机当前开启的原始 HTTP(S) 系统代理 `(host, port)`（供代理上游 `system` 模式与设备同步复用）。
 pub(crate) async fn detect_raw_host_proxy() -> Option<(String, u16)> {
     #[cfg(target_os = "macos")]
@@ -291,7 +344,7 @@ pub(crate) async fn detect_raw_host_proxy() -> Option<(String, u16)> {
     }
 
     #[cfg(target_os = "linux")]
-    if let Some(pair) = detect_gnome_proxy().await {
+    if let Some(pair) = detect_gnome_proxy().await.or_else(detect_kde_proxy) {
         return Some(pair);
     }
 
@@ -331,10 +384,17 @@ pub(crate) async fn detect_host_proxy(host_lan_ip: &str) -> Option<HostProxyInfo
     }
 
     #[cfg(target_os = "linux")]
-    if let Some((host, port)) = detect_gnome_proxy().await
-        && let Some(info) = normalize_host_proxy_target(&host, port, host_lan_ip, "gnome")
     {
-        return Some(info);
+        if let Some((host, port)) = detect_gnome_proxy().await
+            && let Some(info) = normalize_host_proxy_target(&host, port, host_lan_ip, "gnome")
+        {
+            return Some(info);
+        }
+        if let Some((host, port)) = detect_kde_proxy()
+            && let Some(info) = normalize_host_proxy_target(&host, port, host_lan_ip, "kde")
+        {
+            return Some(info);
+        }
     }
 
     for var in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"] {

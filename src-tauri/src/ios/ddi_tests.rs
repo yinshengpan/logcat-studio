@@ -185,6 +185,31 @@ fn filters_non_ios_ddi_manifests_and_scans_depth_five() {
         Some(ios_dir)
     );
 
+    // 旧版 DDI 在 16.7.x 上应自动回退匹配同 major 下最高的 16.4 目录
+    let legacy_16_4 = root.join("DeviceSupport/16.4 (20E247)");
+    let legacy_16_2 = root.join("DeviceSupport/16.2");
+    std::fs::create_dir_all(&legacy_16_4).unwrap();
+    std::fs::create_dir_all(&legacy_16_2).unwrap();
+    std::fs::write(legacy_16_4.join("DeveloperDiskImage.dmg"), b"dmg164").unwrap();
+    std::fs::write(
+        legacy_16_4.join("DeveloperDiskImage.dmg.signature"),
+        b"sig164",
+    )
+    .unwrap();
+    std::fs::write(legacy_16_2.join("DeveloperDiskImage.dmg"), b"dmg162").unwrap();
+    std::fs::write(
+        legacy_16_2.join("DeveloperDiskImage.dmg.signature"),
+        b"sig162",
+    )
+    .unwrap();
+    assert_eq!(
+        discover_local_legacy_ddi_in(std::slice::from_ref(&root), 16, 7),
+        Some((
+            legacy_16_4.join("DeveloperDiskImage.dmg"),
+            legacy_16_4.join("DeveloperDiskImage.dmg.signature")
+        ))
+    );
+
     // 深度 5 嵌套解压目录仍应被扫描发现
     let deep_root = make_temp_dir("deep_five");
     let deep_dir = deep_root.join(

@@ -13,6 +13,7 @@ import React, {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { IS_MAC } from "../../utils/hostPlatform";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   AlertCircle,
@@ -637,7 +638,8 @@ export const XlogDecodeApp: React.FC = () => {
         }
       }
       if (
-        (e.metaKey || e.ctrlKey) &&
+        (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
+        !e.altKey &&
         e.key === "Enter" &&
         canDecrypt &&
         !showManage &&

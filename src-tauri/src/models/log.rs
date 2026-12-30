@@ -184,6 +184,28 @@ fn default_false() -> bool {
     false
 }
 
+/// 从 iOS 版本字符串解析 `(major, minor)` 整数元组（如 `"17.4.1"` -> `Some((17, 4))`）。
+fn parse_ios_major_minor_opt(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.trim().split('.');
+    let major: u32 = parts.next()?.trim().parse().ok()?;
+    let minor: u32 = parts
+        .next()
+        .and_then(|p| {
+            let digits: String = p
+                .trim()
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if digits.is_empty() {
+                None
+            } else {
+                digits.parse().ok()
+            }
+        })
+        .unwrap_or(0);
+    Some((major, minor))
+}
+
 impl DeviceCapabilities {
     /// 在线 Android 设备的默认完整能力集合。
     pub fn android_online() -> Self {
@@ -235,15 +257,20 @@ impl DeviceCapabilities {
     }
 
     /// 按连接方式（`"usb"` / `"wifi"`）与系统版本精确计算在线 iOS 设备能力：
-    /// CoreDevice/RSD 能力（剪贴板与进程控制）仅在 USB + iOS 17+（或版本未知时）开放；
+    /// CoreDevice/RSD 能力（剪贴板与进程控制）仅在 USB + iOS 17.4+（或版本未知时）开放；
     /// 截屏在 USB 全版本开放，Wi-Fi 下仅 iOS ≤ 16 可走 Lockdown `screenshotr`；
+    /// 配对仅在 USB 下开放；
     /// 原生 MP4 录屏与只读投屏预览在 macOS + USB 全版本开放（免开发者模式、免 DDI），
     /// 在 Windows / Linux 下于 USB + iOS 26+（或版本未知）经 CoreDevice `displayservice` 开放。
     pub fn ios_online_for(connection_type: &str, os_version: &str) -> Self {
         let is_wifi = connection_type.eq_ignore_ascii_case("wifi");
-        let major = parse_ios_major_version(os_version);
+        let parsed_ver = parse_ios_major_minor_opt(os_version);
+        let major = parsed_ver
+            .map(|(m, _)| m)
+            .or_else(|| parse_ios_major_version(os_version));
         let is_legacy_ios = matches!(major, Some(m) if m < 17);
-        let core_device_ready = !is_wifi && !is_legacy_ios;
+        let pre_core_device = matches!(parsed_ver, Some((m, n)) if m < 17 || (m == 17 && n < 4));
+        let core_device_ready = !is_wifi && !pre_core_device;
         let macos_usb_capture = cfg!(target_os = "macos") && !is_wifi;
         let display_service_ready = !is_wifi && !matches!(major, Some(m) if m < 26);
         let display_capture_ready = macos_usb_capture || display_service_ready;
@@ -254,6 +281,7 @@ impl DeviceCapabilities {
             clipboard_pull: core_device_ready,
             clipboard_push: core_device_ready,
             process_actions: core_device_ready,
+            device_pair: !is_wifi,
             ..Self::ios_online()
         }
     }
