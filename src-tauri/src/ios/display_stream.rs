@@ -247,8 +247,69 @@ fn emit_mirror_status(
 }
 
 /// 按真实视频宽高比自动调整预览窗口大小（竖屏宽 360、横屏宽 680，含顶部 32px 状态栏补偿）。
+/// 根据视频宽高、可用工作区与垂直非画面占用（顶部工具栏 + macOS `FullSizeContentView` 标题栏）
+/// 计算投屏窗口应设置的精确逻辑尺寸 `(final_w, final_h, final_outer_w, final_outer_h)`。
+fn compute_mirror_window_logical_size(
+    vid_w: u32,
+    vid_h: u32,
+    work_w: f64,
+    work_h: f64,
+    chrome_w: f64,
+    extra_outer_h: f64,
+    vertical_overhead: f64,
+) -> (f64, f64, f64, f64) {
+    let max_w = (work_w * 0.82)
+        .min((work_w - chrome_w - 16.0).max(MIRROR_WIN_MIN_SIZE.0))
+        .max(MIRROR_WIN_MIN_SIZE.0);
+    let min_stage_h = (MIRROR_WIN_MIN_SIZE.1 - vertical_overhead).max(1.0);
+    let max_h = (work_h * 0.82 - extra_outer_h - vertical_overhead)
+        .min((work_h - extra_outer_h - vertical_overhead - 16.0).max(min_stage_h))
+        .max(min_stage_h);
+    let ratio = vid_h as f64 / vid_w as f64;
+    let base_w = if vid_w > vid_h {
+        MIRROR_LANDSCAPE_WIDTH
+    } else {
+        MIRROR_PORTRAIT_WIDTH
+    };
+    let mut target_w = base_w.min(max_w);
+    let mut target_h = target_w * ratio;
+    if target_h > max_h {
+        target_h = max_h;
+        target_w = target_h / ratio;
+    }
+    if target_w < MIRROR_WIN_MIN_SIZE.0 {
+        target_w = MIRROR_WIN_MIN_SIZE.0;
+        target_h = (target_w * ratio).min(max_h);
+    }
+    if target_h < min_stage_h {
+        target_h = min_stage_h;
+        target_w = (target_h / ratio).min(max_w);
+    }
+
+    let mut final_stage_w = target_w.round();
+    let mut final_stage_h = (final_stage_w * ratio).round();
+    if final_stage_h > max_h {
+        final_stage_h = max_h.floor().max(min_stage_h);
+        final_stage_w = (final_stage_h / ratio)
+            .round()
+            .clamp(MIRROR_WIN_MIN_SIZE.0, max_w);
+    }
+
+    let final_w = final_stage_w;
+    let final_h = (final_stage_h + vertical_overhead).round();
+    let final_outer_w = final_w + chrome_w;
+    let final_outer_h = final_h + extra_outer_h;
+    (final_w, final_h, final_outer_w, final_outer_h)
+}
+
 /// 返回 `true` 表示窗口已存在并已发起尺寸调整。
-fn resize_mirror_window_for_aspect(app: &AppHandle, label: &str, vid_w: u32, vid_h: u32) -> bool {
+fn resize_mirror_window_for_aspect(
+    app: &AppHandle,
+    label: &str,
+    vid_w: u32,
+    vid_h: u32,
+    stage_height: Option<f64>,
+) -> bool {
     if vid_w == 0 || vid_h == 0 {
         return false;
     }
@@ -278,8 +339,9 @@ fn resize_mirror_window_for_aspect(app: &AppHandle, label: &str, vid_w: u32, vid
         })
         .unwrap_or((0.0, 0.0, 1440.0, 900.0, 1.0));
 
-    let (raw_chrome_w, raw_chrome_h) = match (win.outer_size(), win.inner_size()) {
-        (Ok(outer), Ok(inner)) => (
+    let inner_size_opt = win.inner_size().ok();
+    let (raw_chrome_w, raw_chrome_h) = match (win.outer_size(), inner_size_opt) {
+        (Ok(outer), Some(inner)) => (
             (f64::from(outer.width.saturating_sub(inner.width)) / safe_scale).min(80.0),
             (f64::from(outer.height.saturating_sub(inner.height)) / safe_scale).min(80.0),
         ),
@@ -288,43 +350,37 @@ fn resize_mirror_window_for_aspect(app: &AppHandle, label: &str, vid_w: u32, vid
     let (chrome_w, chrome_h) = if raw_chrome_h > 0.0 {
         (raw_chrome_w, raw_chrome_h)
     } else if cfg!(target_os = "macos") {
-        // 标准带标题栏的 macOS 窗口在首次显示前可能尚未报告外框差值，回退至系统标题栏高度估算
-        (0.0, 32.0)
+        (0.0, 0.0)
     } else {
         (16.0, 40.0)
     };
 
-    let max_w = (work_w * 0.82)
-        .min((work_w - chrome_w - 16.0).max(MIRROR_WIN_MIN_SIZE.0))
-        .max(MIRROR_WIN_MIN_SIZE.0);
-    let min_stage_h = (MIRROR_WIN_MIN_SIZE.1 - MIRROR_TOPBAR_HEIGHT).max(1.0);
-    let max_h = (work_h * 0.82 - chrome_h - MIRROR_TOPBAR_HEIGHT)
-        .min((work_h - chrome_h - MIRROR_TOPBAR_HEIGHT - 16.0).max(min_stage_h))
-        .max(min_stage_h);
-    let ratio = vid_h as f64 / vid_w as f64;
-    let base_w = if vid_w > vid_h {
-        MIRROR_LANDSCAPE_WIDTH
+    // macOS 上 Tauri v2 对 TitleBarStyle::Visible 默认启用 FullSizeContentView：
+    // inner_size/set_size 包含系统标题栏高度（~28–32pt），因此优先用前端实测 stage_height 自校准，
+    // 并收紧上界避免窗口异步 resize 瞬间因 inner_size 与旧 stage_height 错配算出异常偏移。
+    let measured_overhead = stage_height
+        .filter(|h| h.is_finite() && *h > 0.0)
+        .zip(inner_size_opt)
+        .map(|(sh, inner)| f64::from(inner.height) / safe_scale - sh)
+        .filter(|ov| *ov >= MIRROR_TOPBAR_HEIGHT - 2.0 && *ov <= MIRROR_TOPBAR_HEIGHT + 44.0);
+
+    let (vertical_overhead, extra_outer_h) = if let Some(ov) = measured_overhead {
+        (ov, raw_chrome_h)
+    } else if cfg!(target_os = "macos") && raw_chrome_h == 0.0 {
+        (MIRROR_TOPBAR_HEIGHT + 32.0, 0.0)
     } else {
-        MIRROR_PORTRAIT_WIDTH
+        (MIRROR_TOPBAR_HEIGHT, chrome_h)
     };
-    let mut target_w = base_w.min(max_w);
-    let mut target_h = target_w * ratio;
-    if target_h > max_h {
-        target_h = max_h;
-        target_w = target_h / ratio;
-    }
-    if target_w < MIRROR_WIN_MIN_SIZE.0 {
-        target_w = MIRROR_WIN_MIN_SIZE.0;
-        target_h = (target_w * ratio).min(max_h);
-    }
-    if target_h < min_stage_h {
-        target_h = min_stage_h;
-        target_w = (target_h / ratio).min(max_w);
-    }
-    let final_w = target_w.round();
-    let final_h = (target_h + MIRROR_TOPBAR_HEIGHT).round();
-    let final_outer_w = final_w + chrome_w;
-    let final_outer_h = final_h + chrome_h;
+
+    let (final_w, final_h, final_outer_w, final_outer_h) = compute_mirror_window_logical_size(
+        vid_w,
+        vid_h,
+        work_w,
+        work_h,
+        chrome_w,
+        extra_outer_h,
+        vertical_overhead,
+    );
 
     let desired_pos = match (win.outer_position(), win.outer_size()) {
         (Ok(pos), Ok(cur_outer)) => {
@@ -886,6 +942,7 @@ async fn run_display_hub_task(
                     &target_label_emit,
                     ev.width,
                     ev.height,
+                    None,
                 )
             {
                 last_resized_dims = Some((ev.width, ev.height));
@@ -1730,11 +1787,9 @@ pub(crate) async fn open_display_screen_mirror(
     let saved_theme = app
         .try_state::<Arc<crate::session::DeviceToolsState>>()
         .and_then(|tools| tools.current_window_theme.read().ok().and_then(|g| *g));
-    let bg_color = if saved_theme == Some(tauri::Theme::Light) {
-        tauri::window::Color(0xf2, 0xf3, 0xf5, 0xff)
-    } else {
-        tauri::window::Color(0x1e, 0x1f, 0x22, 0xff)
-    };
+    let effective_theme =
+        saved_theme.or_else(|| app.get_webview_window("main").and_then(|w| w.theme().ok()));
+    let bg_color = crate::tool_windows::resolve_window_bg_color(&label, effective_theme);
 
     #[cfg_attr(target_os = "linux", allow(unused_mut))]
     let mut win_builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(query_url.into()))
@@ -1769,6 +1824,15 @@ pub(crate) async fn open_display_screen_mirror(
             return Err(format!("Failed to create iOS mirror window: {e}"));
         }
     };
+    // 跟随系统主题时建窗后按实际解析外观补齐原生标题栏与底色，避免浅色模式下标题栏发黑
+    if saved_theme.is_none()
+        && let Ok(actual) = win.theme()
+    {
+        let _ = win.set_background_color(Some(crate::tool_windows::resolve_window_bg_color(
+            &label,
+            Some(actual),
+        )));
+    }
 
     let anchor = app.get_webview_window("main");
     crate::tool_windows::fit_window_to_work_area(
@@ -1786,7 +1850,7 @@ pub(crate) async fn open_display_screen_mirror(
             .map(|k| (k.event.width, k.event.height))
     };
     if let Some((w, h)) = cached_dims {
-        resize_mirror_window_for_aspect(app, &label, w, h);
+        resize_mirror_window_for_aspect(app, &label, w, h, None);
     }
 
     {
@@ -1800,7 +1864,21 @@ pub(crate) async fn open_display_screen_mirror(
     let app_destroy = app.clone();
     let udid_destroy = udid.to_string();
     let serial_destroy = serial.clone();
+    let label_event = label.clone();
     win.on_window_event(move |ev| {
+        if let tauri::WindowEvent::ThemeChanged(new_theme) = ev {
+            let app_bg = app_destroy.clone();
+            let label_bg = label_event.clone();
+            let theme = *new_theme;
+            tauri::async_runtime::spawn(async move {
+                if let Some(w) = app_bg.get_webview_window(&label_bg) {
+                    let _ = w.set_background_color(Some(
+                        crate::tool_windows::resolve_window_bg_color(&label_bg, Some(theme)),
+                    ));
+                }
+            });
+            return;
+        }
         if matches!(
             ev,
             tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
@@ -1860,6 +1938,7 @@ pub(crate) async fn notify_mirror_window_ready(
     aspect_width: Option<u32>,
     aspect_height: Option<u32>,
     release_stream: bool,
+    stage_height: Option<f64>,
 ) -> Result<(), String> {
     if release_stream {
         let serial = format!("{IOS_SERIAL_PREFIX}{udid}");
@@ -1881,7 +1960,7 @@ pub(crate) async fn notify_mirror_window_ready(
     {
         let label = mirror_window_label(udid);
         if app.get_webview_window(&label).is_some() {
-            resize_mirror_window_for_aspect(app, &label, w, h);
+            resize_mirror_window_for_aspect(app, &label, w, h, stage_height);
         }
         return Ok(());
     }
@@ -1959,7 +2038,7 @@ pub(crate) async fn notify_mirror_window_ready(
     emit_mirror_status(app, udid, &hub.serial, "streaming", None);
     if let Some(ev) = cached {
         let label = mirror_window_label(udid);
-        resize_mirror_window_for_aspect(app, &label, ev.width, ev.height);
+        resize_mirror_window_for_aspect(app, &label, ev.width, ev.height, None);
         let _ = app.emit_to(&label, "ios-mirror-frame", ev);
     }
     hub.keyframe_notify.notify_one();
@@ -2119,5 +2198,23 @@ mod tests {
         assert!(!gens.contains_key("udid-1"));
         // 重复的 CloseRequested/Destroyed 事件为空操作
         assert!(!claim_mirror_gen(&mut gens, "udid-1", 2));
+    }
+
+    #[test]
+    fn computes_mirror_window_size_accounting_for_vertical_overhead() {
+        // macOS FullSizeContentView：vertical_overhead = 32 topbar + 32 titlebar = 64
+        let (mac_w, mac_h, mac_ow, mac_oh) =
+            compute_mirror_window_logical_size(1170, 2532, 1728.0, 1117.0, 0.0, 0.0, 64.0);
+        assert_eq!((mac_w, mac_ow, mac_oh), (360.0, 360.0, mac_h));
+        let mac_stage_h = mac_h - 64.0;
+        let expected_h = 360.0 * (2532.0 / 1170.0);
+        assert!((mac_stage_h - expected_h).abs() <= 1.0);
+
+        // Windows：vertical_overhead = 32 topbar，extra_outer_h = 40
+        let (win_w, win_h, win_ow, win_oh) =
+            compute_mirror_window_logical_size(1170, 2532, 1920.0, 1080.0, 16.0, 40.0, 32.0);
+        assert_eq!((win_w, win_ow, win_oh), (360.0, 376.0, win_h + 40.0));
+        let win_stage_h = win_h - 32.0;
+        assert!((win_stage_h - expected_h).abs() <= 1.0);
     }
 }

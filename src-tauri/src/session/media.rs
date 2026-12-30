@@ -1337,6 +1337,7 @@ pub async fn ios_mirror_window_ready(
     aspect_width: Option<u32>,
     aspect_height: Option<u32>,
     release_stream: Option<bool>,
+    stage_height: Option<f64>,
 ) -> Result<(), String> {
     let (drv, id) = super::driver::PlatformDriver::resolve(&state, &serial)?;
     match drv {
@@ -1350,6 +1351,7 @@ pub async fn ios_mirror_window_ready(
                 aspect_width,
                 aspect_height,
                 release_stream.unwrap_or(false),
+                stage_height,
             )
             .await
         }

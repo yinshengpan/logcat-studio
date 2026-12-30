@@ -13,6 +13,23 @@ use crate::session::{
 use crate::{tray, xlog};
 use std::sync::Arc;
 
+/// 根据窗口标签与有效主题解析原生窗口背景色（用于冷启动防黑屏闪烁与标题栏/底色同步）。
+///
+/// - 亮色主题：统一返回 `--bg-window` 对应的 `#f2f3f5`（与 `macos_capture.m` 对齐）；
+/// - 暗色或暂无法判定：`ios-mirror-*` 窗口返回 `--bg-editor` 对应的 `#1e1f22`，其余窗口返回 `#2b2d30`。
+pub(crate) fn resolve_window_bg_color(
+    label: &str,
+    theme: Option<tauri::Theme>,
+) -> tauri::window::Color {
+    if theme == Some(tauri::Theme::Light) {
+        tauri::window::Color(0xf2, 0xf3, 0xf5, 0xff)
+    } else if label.starts_with("ios-mirror-") {
+        tauri::window::Color(0x1e, 0x1f, 0x22, 0xff)
+    } else {
+        tauri::window::Color(0x2b, 0x2d, 0x30, 0xff)
+    }
+}
+
 /// 同步原生窗口主题（覆盖全部已打开 Webview 窗口及 macOS 原生 iOS 投屏预览窗口，并缓存供新建副窗口冷启复用）。
 #[tauri::command]
 pub(crate) fn set_window_theme(
@@ -29,8 +46,10 @@ pub(crate) fn set_window_theme(
     if let Ok(mut saved) = tools.current_window_theme.write() {
         *saved = target;
     }
-    for win in window.app_handle().webview_windows().values() {
+    for (label, win) in window.app_handle().webview_windows() {
         let _ = win.set_theme(target);
+        let effective = target.or_else(|| win.theme().ok());
+        let _ = win.set_background_color(Some(resolve_window_bg_color(&label, effective)));
     }
     crate::ios::macos_capture::set_ios_mirror_theme(target);
     Ok(())
@@ -407,11 +426,9 @@ where
     }
 
     let saved_theme = tools.current_window_theme.read().ok().and_then(|g| *g);
-    let bg_color = if saved_theme == Some(tauri::Theme::Light) {
-        tauri::window::Color(0xf2, 0xf3, 0xf5, 0xff)
-    } else {
-        tauri::window::Color(0x2b, 0x2d, 0x30, 0xff)
-    };
+    let effective_theme =
+        saved_theme.or_else(|| app.get_webview_window("main").and_then(|w| w.theme().ok()));
+    let bg_color = resolve_window_bg_color(spec.label, effective_theme);
 
     let mut win_builder =
         tauri::WebviewWindowBuilder::new(&app, spec.label, tauri::WebviewUrl::App(spec.url.into()))
@@ -448,6 +465,12 @@ where
             ));
         }
     };
+    // 跟随系统主题时建窗前可能尚未拿到主窗有效外观，建窗后按实际解析主题补齐原生背景色
+    if saved_theme.is_none()
+        && let Ok(actual) = win.theme()
+    {
+        let _ = win.set_background_color(Some(resolve_window_bg_color(spec.label, Some(actual))));
+    }
 
     // 显窗前按主窗口所在显示器工作区裁剪尺寸并居中，防止 Windows 小屏/高缩放下超出屏幕或级联偏移
     let main_anchor = app.get_webview_window("main");
@@ -457,6 +480,17 @@ where
     let label = spec.label;
     let window_kind = spec.kind;
     win.on_window_event(move |ev| {
+        if let tauri::WindowEvent::ThemeChanged(new_theme) = ev {
+            let app_c = app_for_close.clone();
+            let theme = *new_theme;
+            tauri::async_runtime::spawn(async move {
+                if let Some(w) = app_c.get_webview_window(label) {
+                    let _ =
+                        w.set_background_color(Some(resolve_window_bg_color(label, Some(theme))));
+                }
+            });
+            return;
+        }
         if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
             let quitting = app_for_close.state::<tray::TrayState>().is_quitting();
             let has_main = app_for_close.get_webview_window("main").is_some();
@@ -1009,5 +1043,33 @@ mod tests {
         assert_eq!(tiny.min_inner_size, (1232, 565));
         assert_eq!(tiny.inner_size, (1232, 565));
         assert_eq!(tiny.outer_position, (-1268, 12));
+    }
+
+    #[test]
+    fn resolves_window_bg_color_for_themes_and_mirror_windows() {
+        assert_eq!(
+            resolve_window_bg_color("main", Some(tauri::Theme::Light)),
+            tauri::window::Color(0xf2, 0xf3, 0xf5, 0xff)
+        );
+        assert_eq!(
+            resolve_window_bg_color("ios-mirror-abc", Some(tauri::Theme::Light)),
+            tauri::window::Color(0xf2, 0xf3, 0xf5, 0xff)
+        );
+        assert_eq!(
+            resolve_window_bg_color("main", Some(tauri::Theme::Dark)),
+            tauri::window::Color(0x2b, 0x2d, 0x30, 0xff)
+        );
+        assert_eq!(
+            resolve_window_bg_color("ios-mirror-abc", Some(tauri::Theme::Dark)),
+            tauri::window::Color(0x1e, 0x1f, 0x22, 0xff)
+        );
+        assert_eq!(
+            resolve_window_bg_color("storage", None),
+            tauri::window::Color(0x2b, 0x2d, 0x30, 0xff)
+        );
+        assert_eq!(
+            resolve_window_bg_color("ios-mirror-abc", None),
+            tauri::window::Color(0x1e, 0x1f, 0x22, 0xff)
+        );
     }
 }

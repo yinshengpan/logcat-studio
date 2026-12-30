@@ -218,6 +218,11 @@ pub fn run() {
             }
 
             let main_window = win_builder.build()?;
+            if let Ok(actual) = main_window.theme() {
+                let _ = main_window.set_background_color(Some(
+                    tool_windows::resolve_window_bg_color("main", Some(actual)),
+                ));
+            }
             // 显窗及挂载启动卡前按主显示器可用工作区裁剪尺寸并居中，规避 Windows 小屏/高缩放超出屏幕
             fit_window_to_work_area(
                 &main_window,
@@ -231,6 +236,17 @@ pub fn run() {
                 use tauri::Manager;
                 let app_handle_for_close = app.handle().clone();
                 main_window.on_window_event(move |ev| match ev {
+                    tauri::WindowEvent::ThemeChanged(new_theme) => {
+                        let app_bg = app_handle_for_close.clone();
+                        let theme = *new_theme;
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(w) = app_bg.get_webview_window("main") {
+                                let _ = w.set_background_color(Some(
+                                    tool_windows::resolve_window_bg_color("main", Some(theme)),
+                                ));
+                            }
+                        });
+                    }
                     tauri::WindowEvent::CloseRequested { api, .. } => {
                         let tray_state = app_handle_for_close.state::<tray::TrayState>();
                         if tray_state.should_hide_on_close() {

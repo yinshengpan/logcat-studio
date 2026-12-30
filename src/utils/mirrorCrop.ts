@@ -30,6 +30,82 @@ export interface DetectedPaddingState {
 
 /** 判定 HEVC 编码黑边与振铃噪声的默认 RGB 分量阈值。 */
 export const DEFAULT_BLACK_LUMA_THRESHOLD = 12;
+/** 紧邻纯黑编码填充边的 1px HEVC 4:2:0 色度子采样暗过渡发丝边亮度上限。 */
+export const HEVC_BLEED_LUMA_THRESHOLD = 36;
+/** 暗过渡发丝边内侧必须存在亮画面内容的最小亮度阈值（防止误裁正常渐变暗边）。 */
+export const HEVC_INNER_CONTENT_THRESHOLD = 48;
+
+/** 基于 5 参 `drawImage(videoFrame, -cropX, -cropY, drawWidth, drawHeight)` 的绘制几何参数。 */
+export interface VideoFrameDrawGeometry {
+  /** 解码帧绘制宽度（优先 `displayWidth`，缺失时回退 `codedWidth`） */
+  drawWidth: number;
+  /** 解码帧绘制高度（优先 `displayHeight`，缺失时回退 `codedHeight`） */
+  drawHeight: number;
+  /** 左侧需要裁切的偏移像素（仅在解码器忽略 SPS 裁剪时非零） */
+  cropX: number;
+  /** 顶部需要裁切的偏移像素（仅在解码器忽略 SPS 裁剪时非零） */
+  cropY: number;
+  /** 裁剪后的有效宽度 */
+  width: number;
+  /** 裁剪后的有效高度 */
+  height: number;
+}
+
+/** `resolveVideoFrameDrawGeometry` 的输入参数。 */
+export interface ResolveVideoFrameDrawGeometryInput {
+  codedWidth: number;
+  codedHeight: number;
+  displayWidth?: number;
+  displayHeight?: number;
+  sps?: SpsCropMetadata | null;
+}
+
+/**
+ * 解析兼容 macOS WebKit 5 参 `drawImage` 的视频帧绘制几何参数（彻底规避 9 参源子矩形缺陷）：
+ * - 若解码器未自动应用 SPS conformance window（`drawWidth/drawHeight` 仍等于 `codedWidth/codedHeight`），
+ *   返回 SPS 指定的偏移与有效宽高；
+ * - 若解码器已按 `visibleRect` 输出较小的 `displayWidth/displayHeight`，不再重复裁剪。
+ */
+export function resolveVideoFrameDrawGeometry(
+  input: ResolveVideoFrameDrawGeometryInput
+): VideoFrameDrawGeometry {
+  const drawWidth = Math.max(0, Math.floor(input.displayWidth || input.codedWidth || 0));
+  const drawHeight = Math.max(0, Math.floor(input.displayHeight || input.codedHeight || 0));
+  if (drawWidth <= 0 || drawHeight <= 0) {
+    return { drawWidth: 0, drawHeight: 0, cropX: 0, cropY: 0, width: 0, height: 0 };
+  }
+
+  const sps = input.sps;
+  if (
+    sps &&
+    sps.codedWidth &&
+    sps.codedHeight &&
+    sps.width > 0 &&
+    sps.height > 0 &&
+    (sps.width < sps.codedWidth || sps.height < sps.codedHeight) &&
+    drawWidth === sps.codedWidth &&
+    drawHeight === sps.codedHeight
+  ) {
+    const clamped = clampSourceRect(
+      sps.cropLeft ?? 0,
+      sps.cropTop ?? 0,
+      sps.width,
+      sps.height,
+      drawWidth,
+      drawHeight
+    );
+    return {
+      drawWidth,
+      drawHeight,
+      cropX: clamped.x,
+      cropY: clamped.y,
+      width: clamped.width,
+      height: clamped.height,
+    };
+  }
+
+  return { drawWidth, drawHeight, cropX: 0, cropY: 0, width: drawWidth, height: drawHeight };
+}
 
 /** `resolveVideoFrameSourceRect` 的输入参数。 */
 export interface ResolveVideoFrameSourceRectInput {
@@ -141,8 +217,9 @@ export interface DetectPaddingInput {
 /**
  * 扫描右侧与底部边缘采样条的连续纯黑列/行厚度：
  * - 若黑边贯通整个采样宽度/高度（如熄屏或深色页），返回 `null` 表示结果不确定；
- * - 若厚度 `< 2`（含 0 或 1px 抗锯齿发丝线），归一化为 `0`；
- * - 否则返回连续纯黑像素厚度。
+ * - 保留 `1px` 真实纯黑边（避免 2x Retina 屏放大为 `2px` 物理黑边，误裁已由对侧非黑守卫防护）；
+ * - 若已检出纯黑边（`>= 1px`），进一步向内最多扫描 `2px` 连续 HEVC 4:2:0 暗过渡发丝边
+ *   （整列/行 `<= 36`），且紧邻其内侧的 `1px` 存在明显亮画面（`> 48`）时一并吸收。
  */
 export function detectRightBottomBlackPadding(input: DetectPaddingInput): {
   right: number | null;
@@ -174,9 +251,50 @@ export function detectRightBottomBlackPadding(input: DetectPaddingInput): {
     }
     if (blackCols === rw) {
       right = null;
-    } else if (blackCols < 2) {
-      right = 0;
     } else {
+      if (blackCols >= 1 && rw - blackCols >= 2) {
+        let bleedCols = 0;
+        for (let step = 1; step <= 2; step += 1) {
+          const bleedCol = rw - blackCols - step;
+          if (bleedCol < 1) break;
+          let bleedAllDark = true;
+          for (let row = 0; row < rh; row += 1) {
+            const bIdx = (row * rw + bleedCol) * 4;
+            if (input.rightStripRgba[bIdx + 3] === 0) continue;
+            if (
+              input.rightStripRgba[bIdx] > HEVC_BLEED_LUMA_THRESHOLD ||
+              input.rightStripRgba[bIdx + 1] > HEVC_BLEED_LUMA_THRESHOLD ||
+              input.rightStripRgba[bIdx + 2] > HEVC_BLEED_LUMA_THRESHOLD
+            ) {
+              bleedAllDark = false;
+              break;
+            }
+          }
+          if (!bleedAllDark) break;
+          bleedCols += 1;
+        }
+        if (bleedCols > 0) {
+          const innerCol = rw - blackCols - bleedCols - 1;
+          if (innerCol >= 0) {
+            let innerHasBright = false;
+            for (let row = 0; row < rh; row += 1) {
+              const iIdx = (row * rw + innerCol) * 4;
+              if (input.rightStripRgba[iIdx + 3] === 0) continue;
+              if (
+                input.rightStripRgba[iIdx] > HEVC_INNER_CONTENT_THRESHOLD ||
+                input.rightStripRgba[iIdx + 1] > HEVC_INNER_CONTENT_THRESHOLD ||
+                input.rightStripRgba[iIdx + 2] > HEVC_INNER_CONTENT_THRESHOLD
+              ) {
+                innerHasBright = true;
+                break;
+              }
+            }
+            if (innerHasBright) {
+              blackCols += bleedCols;
+            }
+          }
+        }
+      }
       right = blackCols;
     }
   }
@@ -206,9 +324,52 @@ export function detectRightBottomBlackPadding(input: DetectPaddingInput): {
     }
     if (blackRows === bh) {
       bottom = null;
-    } else if (blackRows < 2) {
-      bottom = 0;
     } else {
+      if (blackRows >= 1 && bh - blackRows >= 2) {
+        let bleedRows = 0;
+        for (let step = 1; step <= 2; step += 1) {
+          const bleedRow = bh - blackRows - step;
+          if (bleedRow < 1) break;
+          const bleedOffset = bleedRow * bw * 4;
+          let bleedAllDark = true;
+          for (let col = 0; col < bw; col += 1) {
+            const bIdx = bleedOffset + col * 4;
+            if (input.bottomStripRgba[bIdx + 3] === 0) continue;
+            if (
+              input.bottomStripRgba[bIdx] > HEVC_BLEED_LUMA_THRESHOLD ||
+              input.bottomStripRgba[bIdx + 1] > HEVC_BLEED_LUMA_THRESHOLD ||
+              input.bottomStripRgba[bIdx + 2] > HEVC_BLEED_LUMA_THRESHOLD
+            ) {
+              bleedAllDark = false;
+              break;
+            }
+          }
+          if (!bleedAllDark) break;
+          bleedRows += 1;
+        }
+        if (bleedRows > 0) {
+          const innerRow = bh - blackRows - bleedRows - 1;
+          if (innerRow >= 0) {
+            const innerOffset = innerRow * bw * 4;
+            let innerHasBright = false;
+            for (let col = 0; col < bw; col += 1) {
+              const iIdx = innerOffset + col * 4;
+              if (input.bottomStripRgba[iIdx + 3] === 0) continue;
+              if (
+                input.bottomStripRgba[iIdx] > HEVC_INNER_CONTENT_THRESHOLD ||
+                input.bottomStripRgba[iIdx + 1] > HEVC_INNER_CONTENT_THRESHOLD ||
+                input.bottomStripRgba[iIdx + 2] > HEVC_INNER_CONTENT_THRESHOLD
+              ) {
+                innerHasBright = true;
+                break;
+              }
+            }
+            if (innerHasBright) {
+              blackRows += bleedRows;
+            }
+          }
+        }
+      }
       bottom = blackRows;
     }
   }

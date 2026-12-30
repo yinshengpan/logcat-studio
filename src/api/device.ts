@@ -389,7 +389,8 @@ export function iosMirrorWindowReady(
   reconnect?: boolean,
   aspectWidth?: number,
   aspectHeight?: number,
-  releaseStream?: boolean
+  releaseStream?: boolean,
+  stageHeight?: number
 ): Promise<void> {
   return invoke<void>("ios_mirror_window_ready", {
     serial,
@@ -398,6 +399,7 @@ export function iosMirrorWindowReady(
     aspectWidth,
     aspectHeight,
     releaseStream,
+    stageHeight,
   });
 }
 

@@ -38,7 +38,7 @@ import {
   detectRightBottomBlackPadding,
   hasNonBlackPixel,
   mergeDetectedPadding,
-  resolveVideoFrameSourceRect,
+  resolveVideoFrameDrawGeometry,
   type DetectedPaddingState,
   type SpsCropMetadata,
 } from "../../utils/mirrorCrop";
@@ -94,6 +94,7 @@ export default function IosMirrorApp() {
   });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stageRef = useRef<HTMLElement | null>(null);
   const mountedRef = useRef(true);
   const reconnectingRef = useRef(false);
   const rawErrorRef = useRef("");
@@ -112,15 +113,41 @@ export default function IosMirrorApp() {
   const paddingBaseKeyRef = useRef("");
   const paddingStateRef = useRef<DetectedPaddingState>({ padRight: null, padBottom: null });
   const lastProbeAtRef = useRef(0);
-  const probeCountRef = useRef(0);
+  const effectiveProbeCountRef = useRef(0);
+  const lastProbeWasNullRef = useRef(false);
   const stableProbeCountRef = useRef(0);
   const lastReportedAspectRef = useRef("");
+  const stageCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const useStageBlitRef = useRef(false);
   const probeCanvasesRef = useRef<{
     right: HTMLCanvasElement;
     bottom: HTMLCanvasElement;
     left: HTMLCanvasElement;
     top: HTMLCanvasElement;
   } | null>(null);
+
+  const releaseProbeCanvases = useCallback((keepStage = false) => {
+    if (!keepStage) {
+      const stage = stageCanvasRef.current;
+      if (stage) {
+        stage.width = 0;
+        stage.height = 0;
+        stageCanvasRef.current = null;
+      }
+    }
+    const probes = probeCanvasesRef.current;
+    if (probes) {
+      probes.right.width = 0;
+      probes.right.height = 0;
+      probes.bottom.width = 0;
+      probes.bottom.height = 0;
+      probes.left.width = 0;
+      probes.left.height = 0;
+      probes.top.width = 0;
+      probes.top.height = 0;
+      probeCanvasesRef.current = null;
+    }
+  }, []);
   const tRef = useRef(t);
   tRef.current = t;
 
@@ -148,9 +175,9 @@ export default function IosMirrorApp() {
         window.clearTimeout(reconnectGraceTimerRef.current);
         reconnectGraceTimerRef.current = null;
       }
-      probeCanvasesRef.current = null;
+      releaseProbeCanvases();
     };
-  }, []);
+  }, [releaseProbeCanvases]);
 
   const requestKeyframeThrottled = useCallback(() => {
     if (!serial) return;
@@ -169,9 +196,12 @@ export default function IosMirrorApp() {
     paddingBaseKeyRef.current = "";
     paddingStateRef.current = { padRight: null, padBottom: null };
     lastProbeAtRef.current = 0;
-    probeCountRef.current = 0;
+    effectiveProbeCountRef.current = 0;
+    lastProbeWasNullRef.current = false;
     stableProbeCountRef.current = 0;
     lastReportedAspectRef.current = "";
+    useStageBlitRef.current = false;
+    releaseProbeCanvases(false);
     if (dec && dec.state !== "closed") {
       try {
         dec.close();
@@ -179,7 +209,7 @@ export default function IosMirrorApp() {
         // 忽略重复关闭异常
       }
     }
-  }, []);
+  }, [releaseProbeCanvases]);
 
   const ensureDecoderConfigured = useCallback(
     async (frame: IosMirrorFrameEvent): Promise<VideoDecoder | null> => {
@@ -259,160 +289,379 @@ export default function IosMirrorApp() {
           try {
             const canvas = canvasRef.current;
             if (!canvas) return;
-            const baseRect = resolveVideoFrameSourceRect({
+            const geom = resolveVideoFrameDrawGeometry({
               codedWidth: videoFrame.codedWidth,
               codedHeight: videoFrame.codedHeight,
               displayWidth: videoFrame.displayWidth,
               displayHeight: videoFrame.displayHeight,
-              visibleRect: videoFrame.visibleRect,
               sps: spsMetaRef.current,
             });
-            if (baseRect.width <= 0 || baseRect.height <= 0) return;
+            if (geom.width <= 0 || geom.height <= 0) return;
 
-            const baseKey = `${baseRect.width}x${baseRect.height}`;
+            const baseKey = `${geom.drawWidth}x${geom.drawHeight}:${geom.cropX},${geom.cropY},${geom.width}x${geom.height}`;
             if (paddingBaseKeyRef.current !== baseKey) {
               paddingBaseKeyRef.current = baseKey;
               paddingStateRef.current = { padRight: null, padBottom: null };
               lastProbeAtRef.current = 0;
-              probeCountRef.current = 0;
+              effectiveProbeCountRef.current = 0;
+              lastProbeWasNullRef.current = false;
               stableProbeCountRef.current = 0;
               lastReportedAspectRef.current = "";
+              useStageBlitRef.current = false;
             }
+
+            const drawFrameToStage = (): HTMLCanvasElement | null => {
+              if (!stageCanvasRef.current) {
+                stageCanvasRef.current = document.createElement("canvas");
+              }
+              const stageCanvas = stageCanvasRef.current;
+              if (stageCanvas.width !== geom.drawWidth || stageCanvas.height !== geom.drawHeight) {
+                stageCanvas.width = geom.drawWidth;
+                stageCanvas.height = geom.drawHeight;
+              }
+              // 与可见 <canvas> 保持同一默认 2D 上下文（不传 willReadFrequently），避免 macOS WebKit
+              // IOSurface VideoFrame 在 CPU/GPU 两条绘制路径间出现 clean-aperture 或全透明分歧
+              const stageCtx = stageCanvas.getContext("2d");
+              if (!stageCtx) return null;
+              stageCtx.imageSmoothingEnabled = false;
+              stageCtx.clearRect(0, 0, geom.drawWidth, geom.drawHeight);
+              stageCtx.drawImage(videoFrame, 0, 0, geom.drawWidth, geom.drawHeight);
+              return stageCanvas;
+            };
+
+            const drawToVisibleCanvas = (
+              targetW: number,
+              targetH: number,
+              stageReady: boolean
+            ): boolean => {
+              let ready = stageReady;
+              if (canvas.width !== targetW || canvas.height !== targetH) {
+                canvas.width = targetW;
+                canvas.height = targetH;
+              }
+              const ctx = canvas.getContext("2d");
+              if (!ctx) return ready;
+              const needsCrop =
+                targetW !== geom.drawWidth ||
+                targetH !== geom.drawHeight ||
+                geom.cropX !== 0 ||
+                geom.cropY !== 0;
+              if (useStageBlitRef.current && needsCrop) {
+                if (!ready) {
+                  ready = drawFrameToStage() !== null;
+                }
+                const stageCanvas = stageCanvasRef.current;
+                if (ready && stageCanvas) {
+                  ctx.drawImage(
+                    stageCanvas,
+                    geom.cropX,
+                    geom.cropY,
+                    targetW,
+                    targetH,
+                    0,
+                    0,
+                    targetW,
+                    targetH
+                  );
+                  return ready;
+                }
+              }
+              // 统一使用 5 参 drawImage 并以画布边界硬裁切右侧/底部黑边，兼容 macOS WebKit IOSurface
+              ctx.drawImage(videoFrame, -geom.cropX, -geom.cropY, geom.drawWidth, geom.drawHeight);
+              return ready;
+            };
 
             const curPad = paddingStateRef.current;
             const hasUnresolved = curPad.padRight !== 0 || curPad.padBottom !== 0;
             const needsProbe =
-              hasUnresolved && probeCountRef.current < 8 && stableProbeCountRef.current < 3;
+              hasUnresolved && effectiveProbeCountRef.current < 8 && stableProbeCountRef.current < 3;
+            const probeIntervalMs = lastProbeWasNullRef.current ? 1000 : 500;
             const now = performance.now();
-            if (needsProbe && (lastProbeAtRef.current === 0 || now - lastProbeAtRef.current >= 500)) {
+            let stageReady = false;
+            let hasDrawn = false;
+            let outW = Math.max(2, geom.width - (paddingStateRef.current.padRight ?? 0));
+            let outH = Math.max(2, geom.height - (paddingStateRef.current.padBottom ?? 0));
+
+            if (
+              needsProbe &&
+              (lastProbeAtRef.current === 0 || now - lastProbeAtRef.current >= probeIntervalMs)
+            ) {
               lastProbeAtRef.current = now;
-              probeCountRef.current += 1;
-              const maxPadX = Math.min(48, Math.floor(baseRect.width * 0.05));
-              const maxPadY = Math.min(48, Math.floor(baseRect.height * 0.05));
+              const maxPadX = Math.min(128, Math.floor(geom.width * 0.08));
+              const maxPadY = Math.min(128, Math.floor(geom.height * 0.08));
               const SAMPLE_LINES = 96;
               if (maxPadX >= 2 && maxPadY >= 2) {
                 try {
-                  if (!probeCanvasesRef.current) {
-                    probeCanvasesRef.current = {
-                      right: document.createElement("canvas"),
-                      bottom: document.createElement("canvas"),
-                      left: document.createElement("canvas"),
-                      top: document.createElement("canvas"),
+                  // macOS WebKit 对 IOSurface VideoFrame 的 9 参 drawImage 存在裁剪/缩放缺陷：
+                  // 先用 5 参 drawImage 写入离屏 GPU <canvas>，再由小尺寸采样条画布读回边缘像素
+                  const stageCanvas = drawFrameToStage();
+                  if (stageCanvas) {
+                    stageReady = true;
+                    if (!probeCanvasesRef.current) {
+                      probeCanvasesRef.current = {
+                        right: document.createElement("canvas"),
+                        bottom: document.createElement("canvas"),
+                        left: document.createElement("canvas"),
+                        top: document.createElement("canvas"),
+                      };
+                    }
+                    const probes = probeCanvasesRef.current;
+                    const sampleStrip = (
+                      source: HTMLCanvasElement,
+                      el: HTMLCanvasElement,
+                      dstW: number,
+                      dstH: number,
+                      sx: number,
+                      sy: number,
+                      sw: number,
+                      sh: number
+                    ): Uint8ClampedArray | null => {
+                      if (dstW <= 0 || dstH <= 0 || sw <= 0 || sh <= 0) return null;
+                      if (el.width !== dstW || el.height !== dstH) {
+                        el.width = dstW;
+                        el.height = dstH;
+                      }
+                      const pctx = el.getContext("2d", { willReadFrequently: true });
+                      if (!pctx) return null;
+                      pctx.imageSmoothingEnabled = false;
+                      pctx.clearRect(0, 0, dstW, dstH);
+                      pctx.drawImage(source, sx, sy, sw, sh, 0, 0, dstW, dstH);
+                      return pctx.getImageData(0, 0, dstW, dstH).data;
                     };
-                  }
-                  const probes = probeCanvasesRef.current;
-                  const sampleStrip = (
-                    el: HTMLCanvasElement,
-                    dstW: number,
-                    dstH: number,
-                    sx: number,
-                    sy: number,
-                    sw: number,
-                    sh: number
-                  ): Uint8ClampedArray | null => {
-                    if (el.width !== dstW || el.height !== dstH) {
-                      el.width = dstW;
-                      el.height = dstH;
-                    }
-                    const pctx = el.getContext("2d", { willReadFrequently: true });
-                    if (!pctx) return null;
-                    pctx.imageSmoothingEnabled = false;
-                    pctx.clearRect(0, 0, dstW, dstH);
-                    pctx.drawImage(videoFrame, sx, sy, sw, sh, 0, 0, dstW, dstH);
-                    return pctx.getImageData(0, 0, dstW, dstH).data;
-                  };
 
-                  const rightData = sampleStrip(
-                    probes.right,
-                    maxPadX,
-                    SAMPLE_LINES,
-                    baseRect.x + baseRect.width - maxPadX,
-                    baseRect.y,
-                    maxPadX,
-                    baseRect.height
-                  );
-                  const bottomData = sampleStrip(
-                    probes.bottom,
-                    SAMPLE_LINES,
-                    maxPadY,
-                    baseRect.x,
-                    baseRect.y + baseRect.height - maxPadY,
-                    baseRect.width,
-                    maxPadY
-                  );
-                  const leftData = sampleStrip(
-                    probes.left,
-                    2,
-                    SAMPLE_LINES,
-                    baseRect.x,
-                    baseRect.y,
-                    2,
-                    baseRect.height
-                  );
-                  const topData = sampleStrip(
-                    probes.top,
-                    SAMPLE_LINES,
-                    2,
-                    baseRect.x,
-                    baseRect.y,
-                    baseRect.width,
-                    2
-                  );
+                    const rightData = sampleStrip(
+                      stageCanvas,
+                      probes.right,
+                      maxPadX,
+                      SAMPLE_LINES,
+                      geom.cropX + geom.width - maxPadX,
+                      geom.cropY,
+                      maxPadX,
+                      geom.height
+                    );
+                    const bottomData = sampleStrip(
+                      stageCanvas,
+                      probes.bottom,
+                      SAMPLE_LINES,
+                      maxPadY,
+                      geom.cropX,
+                      geom.cropY + geom.height - maxPadY,
+                      geom.width,
+                      maxPadY
+                    );
+                    const leftData = sampleStrip(
+                      stageCanvas,
+                      probes.left,
+                      2,
+                      SAMPLE_LINES,
+                      geom.cropX,
+                      geom.cropY,
+                      2,
+                      geom.height
+                    );
+                    const topData = sampleStrip(
+                      stageCanvas,
+                      probes.top,
+                      SAMPLE_LINES,
+                      2,
+                      geom.cropX,
+                      geom.cropY,
+                      geom.width,
+                      2
+                    );
 
-                  if (rightData && bottomData) {
-                    const measured = detectRightBottomBlackPadding({
-                      rightStripRgba: rightData,
-                      rightStripWidth: maxPadX,
-                      rightStripHeight: SAMPLE_LINES,
-                      bottomStripRgba: bottomData,
-                      bottomStripWidth: SAMPLE_LINES,
-                      bottomStripHeight: maxPadY,
-                    });
-                    const nextPad = mergeDetectedPadding(curPad, measured, {
-                      leftHasContent: leftData ? hasNonBlackPixel(leftData) : false,
-                      topHasContent: topData ? hasNonBlackPixel(topData) : false,
-                    });
-                    if (
-                      nextPad.padRight !== null &&
-                      nextPad.padBottom !== null &&
-                      nextPad.padRight === curPad.padRight &&
-                      nextPad.padBottom === curPad.padBottom
-                    ) {
-                      stableProbeCountRef.current += 1;
-                    } else {
-                      stableProbeCountRef.current = 0;
+                    if (rightData && bottomData) {
+                      const measured = detectRightBottomBlackPadding({
+                        rightStripRgba: rightData,
+                        rightStripWidth: maxPadX,
+                        rightStripHeight: SAMPLE_LINES,
+                        bottomStripRgba: bottomData,
+                        bottomStripWidth: SAMPLE_LINES,
+                        bottomStripHeight: maxPadY,
+                      });
+                      const nextPad = mergeDetectedPadding(curPad, measured, {
+                        leftHasContent: leftData ? hasNonBlackPixel(leftData) : false,
+                        topHasContent: topData ? hasNonBlackPixel(topData) : false,
+                      });
+                      const gotEffective = nextPad.padRight !== null || nextPad.padBottom !== null;
+                      if (gotEffective) {
+                        effectiveProbeCountRef.current += 1;
+                        lastProbeWasNullRef.current = false;
+                      } else {
+                        lastProbeWasNullRef.current = true;
+                      }
+                      paddingStateRef.current = nextPad;
+
+                      let padR = paddingStateRef.current.padRight ?? 0;
+                      let padB = paddingStateRef.current.padBottom ?? 0;
+                      outW = Math.max(2, geom.width - padR);
+                      outH = Math.max(2, geom.height - padB);
+                      stageReady = drawToVisibleCanvas(outW, outH, stageReady);
+                      hasDrawn = true;
+
+                      // 可见 <canvas> 闭环残留验证：确认最终输出右侧/底部无未裁净黑边或暗过渡发丝边
+                      const measureVisiblePadding = (w: number, h: number) => {
+                        const visPadX = Math.min(maxPadX, w);
+                        const visPadY = Math.min(maxPadY, h);
+                        const visRight = sampleStrip(
+                          canvas,
+                          probes.right,
+                          visPadX,
+                          SAMPLE_LINES,
+                          w - visPadX,
+                          0,
+                          visPadX,
+                          h
+                        );
+                        const visBottom = sampleStrip(
+                          canvas,
+                          probes.bottom,
+                          SAMPLE_LINES,
+                          visPadY,
+                          0,
+                          h - visPadY,
+                          w,
+                          visPadY
+                        );
+                        const visLeft = sampleStrip(
+                          canvas,
+                          probes.left,
+                          2,
+                          SAMPLE_LINES,
+                          0,
+                          0,
+                          2,
+                          h
+                        );
+                        const visTop = sampleStrip(
+                          canvas,
+                          probes.top,
+                          SAMPLE_LINES,
+                          2,
+                          0,
+                          0,
+                          w,
+                          2
+                        );
+                        if (!visRight || !visBottom) {
+                          return { right: 0, bottom: 0, rawRight: null as number | null, rawBottom: null as number | null };
+                        }
+                        const post = detectRightBottomBlackPadding({
+                          rightStripRgba: visRight,
+                          rightStripWidth: visPadX,
+                          rightStripHeight: SAMPLE_LINES,
+                          bottomStripRgba: visBottom,
+                          bottomStripWidth: SAMPLE_LINES,
+                          bottomStripHeight: visPadY,
+                        });
+                        const leftOk = visLeft ? hasNonBlackPixel(visLeft) : false;
+                        const topOk = visTop ? hasNonBlackPixel(visTop) : false;
+                        return {
+                          right: post.right !== null && post.right > 0 && leftOk ? post.right : 0,
+                          bottom: post.bottom !== null && post.bottom > 0 && topOk ? post.bottom : 0,
+                          rawRight: post.right,
+                          rawBottom: post.bottom,
+                        };
+                      };
+
+                      let postCheck = measureVisiblePadding(outW, outH);
+                      let didClosedLoopFix = false;
+                      if (postCheck.right > 0 || postCheck.bottom > 0) {
+                        const shouldEnableStageBlit =
+                          !useStageBlitRef.current &&
+                          ((padR > 0 && postCheck.right > 0) ||
+                            (padB > 0 && postCheck.bottom > 0) ||
+                            (measured.right === 0 && postCheck.right > 0) ||
+                            (measured.bottom === 0 && postCheck.bottom > 0));
+                        if (shouldEnableStageBlit) {
+                          useStageBlitRef.current = true;
+                          didClosedLoopFix = true;
+                          stageReady = drawToVisibleCanvas(outW, outH, stageReady);
+                          postCheck = measureVisiblePadding(outW, outH);
+                        }
+                        if (postCheck.right > 0 || postCheck.bottom > 0) {
+                          const nextR =
+                            postCheck.right > 0
+                              ? Math.min(maxPadX, padR + postCheck.right)
+                              : paddingStateRef.current.padRight;
+                          const nextB =
+                            postCheck.bottom > 0
+                              ? Math.min(maxPadY, padB + postCheck.bottom)
+                              : paddingStateRef.current.padBottom;
+                          if (
+                            nextR !== paddingStateRef.current.padRight ||
+                            nextB !== paddingStateRef.current.padBottom
+                          ) {
+                            paddingStateRef.current = { padRight: nextR, padBottom: nextB };
+                            padR = nextR ?? 0;
+                            padB = nextB ?? 0;
+                            outW = Math.max(2, geom.width - padR);
+                            outH = Math.max(2, geom.height - padB);
+                            stageReady = drawToVisibleCanvas(outW, outH, stageReady);
+                            didClosedLoopFix = true;
+                          }
+                        }
+                      }
+
+                      const resolvedAfterFix = paddingStateRef.current;
+                      if (didClosedLoopFix) {
+                        stableProbeCountRef.current = 0;
+                      } else if (
+                        resolvedAfterFix.padRight !== null &&
+                        resolvedAfterFix.padBottom !== null &&
+                        postCheck.rawRight === 0 &&
+                        postCheck.rawBottom === 0 &&
+                        resolvedAfterFix.padRight === curPad.padRight &&
+                        resolvedAfterFix.padBottom === curPad.padBottom
+                      ) {
+                        stableProbeCountRef.current += 1;
+                      } else {
+                        stableProbeCountRef.current = 0;
+                      }
+
+                      // 探测收敛后释放采样条画布；仅在未启用 stageBlit 时连带释放 stageCanvas，稳态 60fps 零额外开销
+                      if (
+                        !didClosedLoopFix &&
+                        ((resolvedAfterFix.padRight === 0 &&
+                          resolvedAfterFix.padBottom === 0 &&
+                          postCheck.rawRight === 0 &&
+                          postCheck.rawBottom === 0) ||
+                          effectiveProbeCountRef.current >= 8 ||
+                          stableProbeCountRef.current >= 3)
+                      ) {
+                        releaseProbeCanvases(useStageBlitRef.current);
+                      }
                     }
-                    paddingStateRef.current = nextPad;
                   }
                 } catch {
                   // 个别 WebView 环境读回像素失败时保持当前裁切状态，不中断渲染
                 }
               }
+            } else if (
+              !needsProbe &&
+              (probeCanvasesRef.current || (!useStageBlitRef.current && stageCanvasRef.current))
+            ) {
+              releaseProbeCanvases(useStageBlitRef.current);
             }
 
-            const padR = paddingStateRef.current.padRight ?? 0;
-            const padB = paddingStateRef.current.padBottom ?? 0;
-            const outW = Math.max(2, baseRect.width - padR);
-            const outH = Math.max(2, baseRect.height - padB);
-            if (canvas.width !== outW || canvas.height !== outH) {
-              canvas.width = outW;
-              canvas.height = outH;
+            if (!hasDrawn) {
+              outW = Math.max(2, geom.width - (paddingStateRef.current.padRight ?? 0));
+              outH = Math.max(2, geom.height - (paddingStateRef.current.padBottom ?? 0));
+              drawToVisibleCanvas(outW, outH, stageReady);
             }
-            const ctx = canvas.getContext("2d");
-            if (ctx) {
-              ctx.drawImage(videoFrame, baseRect.x, baseRect.y, outW, outH, 0, 0, outW, outH);
-            }
-            const sps = spsMetaRef.current;
-            if (
-              outW !== baseRect.width ||
-              outH !== baseRect.height ||
-              (sps && (outW !== sps.width || outH !== sps.height))
-            ) {
-              const aspectKey = `${outW}x${outH}`;
-              if (lastReportedAspectRef.current !== aspectKey) {
-                lastReportedAspectRef.current = aspectKey;
-                void iosMirrorWindowReady(serial, false, false, outW, outH).catch(() => {});
-              }
+            const aspectKey = `${outW}x${outH}`;
+            if (lastReportedAspectRef.current !== aspectKey) {
+              lastReportedAspectRef.current = aspectKey;
+              const stageH = stageRef.current?.clientHeight;
+              void iosMirrorWindowReady(
+                serial,
+                false,
+                false,
+                outW,
+                outH,
+                false,
+                stageH && stageH > 0 ? stageH : undefined
+              ).catch(() => {});
             }
             setHasFrame(true);
             consecutiveDecodeErrorsRef.current = 0;
@@ -448,7 +697,7 @@ export default function IosMirrorApp() {
       waitingKeyframeRef.current = true;
       return dec;
     },
-    [serial, disposeDecoder, requestKeyframeThrottled]
+    [serial, disposeDecoder, releaseProbeCanvases, requestKeyframeThrottled]
   );
 
   useEffect(() => {
@@ -887,7 +1136,7 @@ export default function IosMirrorApp() {
         </div>
       </header>
 
-      <main className="ios-mirror-stage">
+      <main ref={stageRef} className="ios-mirror-stage">
         <canvas
           ref={canvasRef}
           className={`ios-mirror-canvas ${hasFrame && !hevcUnsupported ? "is-visible" : ""}`}
