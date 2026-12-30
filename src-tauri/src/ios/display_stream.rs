@@ -1708,42 +1708,23 @@ pub(crate) async fn open_display_screen_mirror(
 
     let serial = format!("{IOS_SERIAL_PREFIX}{udid}");
     let cached_meta = cache.get_cached_meta_any_age(udid);
-    let clean_title: String = device_label
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.chars().filter(|c| !c.is_control()).take(80).collect())
+    let win_title =
+        crate::ios::cache::format_mirror_window_title(cached_meta.as_ref(), device_label, udid);
+    let display_name = cached_meta
+        .as_ref()
+        .map(|m| crate::ios::cache::resolve_device_name(m, device_label, udid))
         .or_else(|| {
-            cached_meta
-                .as_ref()
-                .map(|m| crate::ios::cache::resolve_display_model(m, udid))
+            device_label
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().filter(|c| !c.is_control()).take(80).collect())
         })
-        .unwrap_or_else(|| format!("iOS ({udid})"));
-    let os_family = if cached_meta
-        .as_ref()
-        .is_some_and(|m| m.product_type.starts_with("iPad"))
-    {
-        "iPadOS"
-    } else {
-        "iOS"
-    };
-    let os_text = cached_meta
-        .as_ref()
-        .map(|m| {
-            m.os_version
-                .trim()
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(32)
-                .collect::<String>()
-        })
-        .filter(|s| !s.is_empty())
-        .map_or_else(|| os_family.to_string(), |ver| format!("{os_family} {ver}"));
-    let win_title = clean_title.clone();
+        .unwrap_or_else(|| win_title.clone());
     let query_url = format!(
-        "index.html?window=ios-mirror&serial={}&label={}&os={}",
+        "index.html?window=ios-mirror&serial={}&title={}&name={}",
         urlencoding_encode(&serial),
-        urlencoding_encode(&clean_title),
-        urlencoding_encode(&os_text)
+        urlencoding_encode(&win_title),
+        urlencoding_encode(&display_name)
     );
 
     let saved_theme = app

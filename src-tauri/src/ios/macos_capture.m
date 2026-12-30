@@ -228,8 +228,66 @@ static void lcs_compute_even_output_size(
 }
 
 static _Atomic(LcsMirrorCallback) gMirrorCallback = NULL;
+static _Atomic(int) gMirrorThemeMode = 0; // 0 = System, 1 = Light, 2 = Dark
+static NSHashTable<NSWindow *> *gOpenMirrorWindows = nil; // 仅主线程访问
 static NSMutableDictionary<NSString *, id> *gContexts = nil;
 static dispatch_queue_t gStateQueue = nil;
+
+static NSHashTable<NSWindow *> *lcs_open_mirror_windows_main(void) {
+    if (!gOpenMirrorWindows) {
+        gOpenMirrorWindows = [NSHashTable weakObjectsHashTable];
+    }
+    return gOpenMirrorWindows;
+}
+
+static BOOL lcs_mirror_should_use_dark(NSWindow *win, int theme_mode) {
+    if (theme_mode == 1) {
+        return NO;
+    }
+    if (theme_mode == 2) {
+        return YES;
+    }
+    NSAppearance *eff = win ? win.effectiveAppearance : nil;
+    if (!eff) {
+        eff = NSApp.effectiveAppearance;
+    }
+    NSAppearanceName best = [eff bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+    return [best isEqualToString:NSAppearanceNameDarkAqua];
+}
+
+static NSColor *lcs_mirror_bg_color(BOOL isDark) {
+    if (isDark) {
+        // 深色背景与 display_stream.rs / --bg-editor (#1e1f22) 对齐
+        return [NSColor colorWithSRGBRed:30.0/255.0 green:31.0/255.0 blue:34.0/255.0 alpha:1.0];
+    }
+    // 浅色背景与 display_stream.rs / --bg-window (#f2f3f5) 对齐
+    return [NSColor colorWithSRGBRed:242.0/255.0 green:243.0/255.0 blue:245.0/255.0 alpha:1.0];
+}
+
+static void lcs_apply_mirror_window_colors(NSWindow *win, int theme_mode) {
+    if (!win) {
+        return;
+    }
+    NSColor *bg = lcs_mirror_bg_color(lcs_mirror_should_use_dark(win, theme_mode));
+    win.backgroundColor = bg;
+    if (win.contentView && win.contentView.layer) {
+        win.contentView.layer.backgroundColor = bg.CGColor;
+    }
+}
+
+static void lcs_apply_mirror_window_theme(NSWindow *win, int theme_mode) {
+    if (!win) {
+        return;
+    }
+    if (theme_mode == 1) {
+        win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    } else if (theme_mode == 2) {
+        win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    } else {
+        win.appearance = nil;
+    }
+    lcs_apply_mirror_window_colors(win, theme_mode);
+}
 
 static void lcs_init_globals(void) {
     static dispatch_once_t onceToken;
@@ -304,6 +362,19 @@ static void lcs_notify_mirror(NSString *udid, BOOL is_open) {
 
 static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
 
+@interface LcsMirrorContentView : NSView
+@end
+
+@implementation LcsMirrorContentView
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    if (self.window) {
+        int mode = atomic_load_explicit(&gMirrorThemeMode, memory_order_acquire);
+        lcs_apply_mirror_window_colors(self.window, mode);
+    }
+}
+@end
+
 @implementation LcsMirrorWindowDelegate
 - (void)windowWillClose:(NSNotification *)notification {
     (void)notification;
@@ -328,6 +399,9 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
         [ctx.previewLayer removeFromSuperlayer];
         ctx.previewLayer.session = nil;
         ctx.previewLayer = nil;
+    }
+    if (gOpenMirrorWindows && ctx.mirrorWindow) {
+        [gOpenMirrorWindows removeObject:ctx.mirrorWindow];
     }
     ctx.mirrorWindow = nil;
     ctx.windowDelegate = nil;
@@ -568,13 +642,14 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx);
                                                     defer:NO];
     win.releasedWhenClosed = NO;
     win.title = title ?: @"iOS Screen Mirror";
-    win.backgroundColor = [NSColor colorWithSRGBRed:18.0/255.0 green:18.0/255.0 blue:20.0/255.0 alpha:1.0];
     win.contentAspectRatio = NSMakeSize(360, 780);
     [win center];
 
-    NSView *content = win.contentView;
+    LcsMirrorContentView *content = [[LcsMirrorContentView alloc] initWithFrame:initialRect];
     content.wantsLayer = YES;
-    content.layer.backgroundColor = [NSColor colorWithSRGBRed:18.0/255.0 green:18.0/255.0 blue:20.0/255.0 alpha:1.0].CGColor;
+    win.contentView = content;
+    lcs_apply_mirror_window_theme(win, atomic_load_explicit(&gMirrorThemeMode, memory_order_acquire));
+    [lcs_open_mirror_windows_main() addObject:win];
 
     AVCaptureVideoPreviewLayer *layer = [AVCaptureVideoPreviewLayer layerWithSession:self.session];
     layer.videoGravity = AVLayerVideoGravityResizeAspect;
@@ -854,6 +929,25 @@ static void lcs_remove_context_if_idle(LcsIosCaptureContext *ctx) {
 void lcs_ios_capture_set_mirror_callback(LcsMirrorCallback cb) {
     lcs_init_globals();
     atomic_store_explicit(&gMirrorCallback, cb, memory_order_release);
+}
+
+void lcs_ios_capture_set_theme(int theme_mode) {
+    @autoreleasepool {
+        int normalized = (theme_mode == 1 || theme_mode == 2) ? theme_mode : 0;
+        atomic_store_explicit(&gMirrorThemeMode, normalized, memory_order_release);
+        void (^updateBlock)(void) = ^{
+            int mode = atomic_load_explicit(&gMirrorThemeMode, memory_order_acquire);
+            NSArray<NSWindow *> *wins = [lcs_open_mirror_windows_main().allObjects copy];
+            for (NSWindow *win in wins) {
+                lcs_apply_mirror_window_theme(win, mode);
+            }
+        };
+        if ([NSThread isMainThread]) {
+            updateBlock();
+        } else {
+            dispatch_async(dispatch_get_main_queue(), updateBlock);
+        }
+    }
 }
 
 int lcs_ios_mirror_open(const char *udid_c, const char *title_c, char *err_buf, size_t err_buf_len) {

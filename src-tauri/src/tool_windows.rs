@@ -13,7 +13,7 @@ use crate::session::{
 use crate::{tray, xlog};
 use std::sync::Arc;
 
-/// 同步原生窗口主题（对所有已打开窗口生效，并缓存供新建副窗口冷启复用）。
+/// 同步原生窗口主题（覆盖全部已打开 Webview 窗口及 macOS 原生 iOS 投屏预览窗口，并缓存供新建副窗口冷启复用）。
 #[tauri::command]
 pub(crate) fn set_window_theme(
     window: tauri::Window,
@@ -32,6 +32,7 @@ pub(crate) fn set_window_theme(
     for win in window.app_handle().webview_windows().values() {
         let _ = win.set_theme(target);
     }
+    crate::ios::macos_capture::set_ios_mirror_theme(target);
     Ok(())
 }
 

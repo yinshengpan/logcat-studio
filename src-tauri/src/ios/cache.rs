@@ -710,6 +710,76 @@ fn friendly_model_name(product_type: &str) -> Option<&'static str> {
     })
 }
 
+/// 清洗来自设备元数据或前端标签的展示片段：去首尾空白、过滤控制字符并按字符数截断。
+fn sanitize_ios_segment(raw: &str, max_chars: usize) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// 解析 iOS 设备的硬件/营销机型名（优先营销机型名，其次 `product_type` / `device_name` / 短 UDID）。
+pub(crate) fn resolve_hardware_model(meta: &CachedIosMeta, udid: &str) -> String {
+    if let Some(m) = friendly_model_name(&meta.product_type) {
+        return m.to_string();
+    }
+    let pt = sanitize_ios_segment(&meta.product_type, 64);
+    if !pt.is_empty() {
+        return pt;
+    }
+    let name = sanitize_ios_segment(&meta.device_name, 80);
+    if !name.is_empty() {
+        return name;
+    }
+    let short: String = udid.chars().take(12).collect();
+    format!("iOS {short}")
+}
+
+/// 解析 iOS 设备名称（优先用户自定义 `device_name`，其次前端回退标签，最后回退机型名）。
+pub(crate) fn resolve_device_name(
+    meta: &CachedIosMeta,
+    fallback_label: Option<&str>,
+    udid: &str,
+) -> String {
+    let name = sanitize_ios_segment(&meta.device_name, 80);
+    if !name.is_empty() {
+        return name;
+    }
+    if let Some(lbl) = fallback_label
+        .map(|s| sanitize_ios_segment(s, 80))
+        .filter(|s| !s.is_empty())
+    {
+        return lbl;
+    }
+    resolve_hardware_model(meta, udid)
+}
+
+/// 格式化 iOS 投屏预览窗口标题为 `设备型号 · 系统版本`（无版本号时仅展示型号或回退标签）。
+pub(crate) fn format_mirror_window_title(
+    meta: Option<&CachedIosMeta>,
+    fallback_label: Option<&str>,
+    udid: &str,
+) -> String {
+    let model = match meta {
+        Some(m) => resolve_hardware_model(m, udid),
+        None => fallback_label
+            .map(|s| sanitize_ios_segment(s, 80))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("iOS ({udid})")),
+    };
+    let ver = meta
+        .map(|m| sanitize_ios_segment(&m.os_version, 32))
+        .unwrap_or_default();
+    if ver.is_empty() {
+        model
+    } else {
+        format!("{model} · {ver}")
+    }
+}
+
 /// 生成供设备列表展示的友好名称。
 pub(crate) fn resolve_display_model(meta: &CachedIosMeta, udid: &str) -> String {
     let marketing = friendly_model_name(&meta.product_type);
@@ -727,4 +797,63 @@ pub(crate) fn resolve_display_model(meta: &CachedIosMeta, udid: &str) -> String 
     }
     let short: String = udid.chars().take(12).collect();
     format!("iOS {short}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 测试意图：iOS 投屏窗口标题输出 `型号 · 纯版本号`，缺失字段按序回退且设备名独立解析。
+    #[test]
+    fn formats_mirror_title_and_device_name() {
+        let meta = CachedIosMeta::new(
+            "测试机".to_string(),
+            "iPhone14,2".to_string(),
+            "27.3.1".to_string(),
+            "device".to_string(),
+        );
+        assert_eq!(
+            format_mirror_window_title(Some(&meta), Some("测试机 (iPhone 13 Pro)"), "00008110"),
+            "iPhone 13 Pro · 27.3.1"
+        );
+        assert_eq!(
+            resolve_device_name(&meta, Some("fallback"), "00008110"),
+            "测试机"
+        );
+
+        let no_ver = CachedIosMeta::new(
+            "测试机".to_string(),
+            "iPhone14,2".to_string(),
+            String::new(),
+            "device".to_string(),
+        );
+        assert_eq!(
+            format_mirror_window_title(Some(&no_ver), None, "00008110"),
+            "iPhone 13 Pro"
+        );
+
+        let no_name = CachedIosMeta::new(
+            String::new(),
+            "iPhone14,2".to_string(),
+            "27.3.1".to_string(),
+            "device".to_string(),
+        );
+        assert_eq!(
+            resolve_device_name(&no_name, Some("自定义标签"), "00008110"),
+            "自定义标签"
+        );
+        assert_eq!(
+            resolve_device_name(&no_name, None, "00008110"),
+            "iPhone 13 Pro"
+        );
+
+        assert_eq!(
+            format_mirror_window_title(None, Some("My iPhone"), "00008110"),
+            "My iPhone"
+        );
+        assert_eq!(
+            format_mirror_window_title(None, None, "00008110"),
+            "iOS (00008110)"
+        );
+    }
 }

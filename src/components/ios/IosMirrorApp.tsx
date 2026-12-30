@@ -70,18 +70,17 @@ function base64ToBytes(b64: string): Uint8Array {
 }
 
 /** 读取预览窗口 URL 查询参数。 */
-function parseMirrorParams(): { serial: string; label: string; os: string } {
+function parseMirrorParams(): { serial: string; title: string; name: string } {
   const params = new URLSearchParams(window.location.search);
   const serial = params.get("serial") ?? "";
-  const label = params.get("label") ?? (serial || "iOS Device");
-  const os = params.get("os")?.trim() || "iOS";
-  return { serial, label, os };
+  const title = params.get("title")?.trim() || params.get("label")?.trim() || serial || "iOS Device";
+  const name = params.get("name")?.trim() || params.get("label")?.trim() || title;
+  return { serial, title, name };
 }
 
 /** Windows / Linux 独立 iOS 只读投屏预览窗口根组件。 */
 export default function IosMirrorApp() {
-  const [{ serial, label, os: initialOs }] = useState(parseMirrorParams);
-  const [osLabel, setOsLabel] = useState(initialOs);
+  const [{ serial, title, name: deviceName }] = useState(parseMirrorParams);
   const closeSelf = useCallback(async () => {
     if (serial) {
       await closeDeviceScreenMirror(serial).catch(() => {});
@@ -90,7 +89,7 @@ export default function IosMirrorApp() {
   }, [serial]);
 
   const { t, toast, showToast } = useToolWindowEnv({
-    getWindowTitle: () => label,
+    getWindowTitle: () => title,
     onCloseWindow: closeSelf,
   });
 
@@ -712,17 +711,13 @@ export default function IosMirrorApp() {
     };
   }, [serial, streamState, hevcUnsupported, reconnecting, attemptReconnect]);
 
-  // 监听设备列表变更：同步最新系统版本信息，并在目标设备恢复在线态时立即触发一次重连
+  // 监听设备列表变更：目标设备恢复在线态时立即触发一次重连
   useEffect(() => {
     if (!serial) return;
     let disposed = false;
     const unlistenPromise = onDevicesChanged((list) => {
       if (disposed) return;
       const matched = list.find((d) => d.serial === serial);
-      if (matched?.androidVersion) {
-        const family = matched.product?.startsWith("iPad") ? "iPadOS" : "iOS";
-        setOsLabel(`${family} ${matched.androidVersion}`);
-      }
       if (unsupportedRef.current || reconnectingRef.current) return;
       if (streamStateRef.current !== "disconnected" && streamStateRef.current !== "error") return;
       if (isNonAutoRetryableMirrorError(rawErrorRef.current)) return;
@@ -815,8 +810,8 @@ export default function IosMirrorApp() {
       <header className="ios-mirror-topbar" data-tauri-drag-region>
         <div className="ios-mirror-title-group" data-tauri-drag-region>
           <MonitorSmartphone size={13} strokeWidth={1.6} aria-hidden="true" />
-          <span className="ios-mirror-title" title={osLabel}>
-            {osLabel}
+          <span className="ios-mirror-title" title={deviceName}>
+            {deviceName}
           </span>
         </div>
         <div className="ios-mirror-meta">

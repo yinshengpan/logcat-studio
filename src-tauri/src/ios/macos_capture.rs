@@ -11,11 +11,12 @@ use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::sync::{LazyLock, Mutex, OnceLock};
 #[cfg(target_os = "macos")]
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn lcs_ios_capture_set_mirror_callback(cb: Option<extern "C" fn(*const c_char, c_int)>);
+    fn lcs_ios_capture_set_theme(theme_mode: c_int);
     fn lcs_ios_mirror_open(
         udid: *const c_char,
         window_title: *const c_char,
@@ -178,6 +179,27 @@ fn ios_rec_temp_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+#[cfg(target_os = "macos")]
+fn theme_to_c_int(theme: Option<tauri::Theme>) -> c_int {
+    match theme {
+        Some(tauri::Theme::Light) => 1,
+        Some(tauri::Theme::Dark) => 2,
+        _ => 0,
+    }
+}
+
+/// 同步 macOS 原生 iOS 投屏预览窗口的主题外观与背景色（含已打开窗口及后续新建窗口）。
+pub(crate) fn set_ios_mirror_theme(theme: Option<tauri::Theme>) {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe { lcs_ios_capture_set_theme(theme_to_c_int(theme)) };
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = theme;
+    }
+}
+
 /// 打开或前置聚焦指定 iOS 真机的原生只读投屏预览窗口。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) async fn open_ios_screen_mirror(
@@ -188,12 +210,16 @@ pub(crate) async fn open_ios_screen_mirror(
     #[cfg(target_os = "macos")]
     {
         ensure_callback_registered(app);
+        let saved_theme = app
+            .try_state::<std::sync::Arc<crate::session::DeviceToolsState>>()
+            .and_then(|tools| tools.current_window_theme.read().ok().and_then(|g| *g));
+        set_ios_mirror_theme(saved_theme);
+        let cached_meta = app
+            .try_state::<crate::session::AppState>()
+            .and_then(|state| state.ios.get_cached_meta_any_age(udid));
         let udid_owned = udid.to_string();
-        let title_owned = device_label
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|lbl| lbl.chars().filter(|c| !c.is_control()).take(80).collect())
-            .unwrap_or_else(|| format!("iOS ({udid_owned})"));
+        let title_owned =
+            crate::ios::cache::format_mirror_window_title(cached_meta.as_ref(), device_label, udid);
         tokio::task::spawn_blocking(move || {
             let c_udid = CString::new(udid_owned).map_err(|_| "Invalid iOS UDID".to_string())?;
             let c_title =
