@@ -205,6 +205,14 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
 
+          # GitHub Actions 会将未配置的 secret 导出为空字符串；在为空或仅含空白时显式 unset，
+          # 避免 Tauri bundler 将 APPLE_SIGNING_IDENTITY="" 误判为已指定签名身份而执行 `codesign --sign ""`。
+          _apple_signing_identity="${APPLE_SIGNING_IDENTITY:-}"
+          if [[ -z "${_apple_signing_identity//[[:space:]]/}" ]]; then
+            unset APPLE_SIGNING_IDENTITY
+          fi
+          unset _apple_signing_identity
+
           if [[ "$CERT_IMPORTED" == "true" ]]; then
             export LOGCAT_MACOS_SIGN_IDENTITY="${MACOS_LOCAL_SIGN_IDENTITY:-Logcat Studio Local}"
           else
@@ -236,7 +244,7 @@ jobs:
               exit 1
             fi
 
-            if [[ "$CERT_IMPORTED" == "true" && -z "${APPLE_SIGNING_IDENTITY}" ]]; then
+            if [[ "$CERT_IMPORTED" == "true" && -z "${APPLE_SIGNING_IDENTITY:-}" ]]; then
               sign_info="$(codesign -dvv "$app_bundle" 2>&1)"
               if ! printf '%s\n' "$sign_info" | grep -Fq "Authority=${LOGCAT_MACOS_SIGN_IDENTITY}"; then
                 echo "::error::Expected Authority=${LOGCAT_MACOS_SIGN_IDENTITY} on ${app_bundle}"

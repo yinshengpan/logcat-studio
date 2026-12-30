@@ -226,6 +226,15 @@ RELEASES_DIR="$ROOT_DIR/releases"
 rm -rf "$APP_BUNDLE"
 rm -f "$DMG_DIR"/Logcat\ Studio_*.dmg
 
+# GitHub Actions 等环境会将未配置的 secret 导出为空字符串 APPLE_SIGNING_IDENTITY=""；
+# Tauri bundler 检测到该环境变量存在（即便为空字符串）仍会调用 `codesign --sign ""` 并失败，
+# 因此在为空或仅含空白时显式 unset，确保走本地证书或标准 ad-hoc 签名分支。
+_apple_signing_identity="${APPLE_SIGNING_IDENTITY:-}"
+if [[ -z "${_apple_signing_identity//[[:space:]]/}" ]]; then
+  unset APPLE_SIGNING_IDENTITY
+fi
+unset _apple_signing_identity
+
 if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
   if ! run_tauri_build; then
     if [[ -d "$APP_BUNDLE" ]]; then
