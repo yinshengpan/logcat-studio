@@ -4,7 +4,7 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { DeviceInfo, PackageAliases } from "../types";
+import type { DeviceClipboardPullResult, DeviceInfo, PackageAliases } from "../types";
 
 /** ADB 可执行文件来源分类 */
 export type AdbSource = "custom" | "system" | "bundled";
@@ -292,9 +292,9 @@ export function stopScreenRecord(serial: string, savePath: string | null): Promi
   return invoke<void>("stop_screen_record", { serial, savePath });
 }
 
-/** 读取设备剪贴板文本并直接写入电脑系统剪贴板（空串表示设备剪贴板为空或非文本） */
-export function adbPullDeviceClipboard(serial: string): Promise<string> {
-  return invoke<string>("adb_pull_device_clipboard", { serial });
+/** 读取设备剪贴板内容（自动识别文本或图片）并直接写入电脑系统剪贴板 */
+export function adbPullDeviceClipboard(serial: string): Promise<DeviceClipboardPullResult> {
+  return invoke<DeviceClipboardPullResult>("adb_pull_device_clipboard", { serial });
 }
 
 /** 读取电脑系统剪贴板文本并发送到设备剪贴板（空串表示电脑剪贴板为空或非文本） */

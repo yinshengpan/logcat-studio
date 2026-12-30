@@ -29,7 +29,7 @@ regex = "1.13.2"
 chrono = "0.4.46"
 base64 = "0.23.1"
 arboard = "3.7.0"
-image = { version = "0.25.10", default-features = false, features = ["png", "tiff", "jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "tiff", "jpeg", "webp", "gif", "bmp"] }
 tauri-plugin-dialog = "2.9.0"
 k256 = { version = "0.13", default-features = false, features = ["ecdh", "std"] }
 zeroize = { version = "1", features = ["alloc"] }

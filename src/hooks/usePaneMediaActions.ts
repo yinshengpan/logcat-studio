@@ -213,14 +213,14 @@ export function usePaneMediaActions({
     }
   };
 
-  /** 从当前在线设备读取剪贴板文本并直接写入电脑系统剪贴板 */
+  /** 从当前在线设备读取剪贴板（自动识别文本或图片）并直接写入电脑系统剪贴板 */
   const handlePullDeviceClipboard = async () => {
     if (!isLiveDeviceOnline || !deviceSerial || clipboardSyncing) return;
     const capturedSerial = deviceSerial;
     const seq = ++clipSyncSeqRef.current;
     setClipboardSyncing("pull");
     try {
-      const text = await adbPullDeviceClipboard(capturedSerial);
+      const result = await adbPullDeviceClipboard(capturedSerial);
       if (
         !paneMountedRef.current ||
         clipSyncSeqRef.current !== seq ||
@@ -228,10 +228,12 @@ export function usePaneMediaActions({
       ) {
         return;
       }
-      if (!text) {
+      if (result.kind === "empty") {
         showPaneToast(t.toastClipDeviceEmpty);
+      } else if (result.kind === "image") {
+        showPaneToast(t.toastClipImagePulled(result.imageWidth ?? 0, result.imageHeight ?? 0));
       } else {
-        showPaneToast(t.toastClipPulled(formatClipboardPreview(text)));
+        showPaneToast(t.toastClipPulled(formatClipboardPreview(result.text)));
       }
     } catch (e) {
       if (

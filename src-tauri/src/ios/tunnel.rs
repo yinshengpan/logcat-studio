@@ -3,6 +3,5 @@
 //! 原先的大文件已按职责拆分为 [`super::rsd`]、[`super::ddi`]、[`super::stdio`] 与 [`super::control`]；
 //! 本模块保留公共重导出以维持 `crate::ios::tunnel::*` 调用路径兼容。
 
-pub use super::control::{
-    ios_process_debug_action, pull_ios_clipboard, push_ios_clipboard, take_ios_screenshot,
-};
+pub(crate) use super::control::pull_ios_clipboard;
+pub use super::control::{ios_process_debug_action, push_ios_clipboard, take_ios_screenshot};

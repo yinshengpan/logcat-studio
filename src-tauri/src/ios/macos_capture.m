@@ -6,6 +6,7 @@
 #import <CoreVideo/CoreVideo.h>
 #import <QuartzCore/QuartzCore.h>
 #import <dispatch/dispatch.h>
+#include <math.h>
 #include <stdatomic.h>
 #import <stdint.h>
 #import <stdlib.h>
@@ -1569,6 +1570,71 @@ int lcs_ios_capture_screenshot_png(
         if (!copy) {
             lcs_write_err(err_buf, err_buf_len, @"Out of memory allocating screenshot buffer");
             return -9;
+        }
+        memcpy(copy, pngData.bytes, pngData.length);
+        *out_buf = copy;
+        *out_len = pngData.length;
+        return 0;
+    }
+}
+
+/// 使用 macOS CoreImage 解码原始图片字节（含 HEIC/HEIF/AVIF）并按 EXIF 校正方向后输出 PNG。
+/// 返回 0 表示成功；-1 参数错误；-2 尺寸/像素超限；-3 解码或编码失败；-4 内存不足。
+int lcs_decode_image_to_png(
+    const uint8_t *in_buf,
+    size_t in_len,
+    uint32_t max_dim,
+    uint64_t max_pixels,
+    uint8_t **out_buf,
+    size_t *out_len
+) {
+    @autoreleasepool {
+        if (!in_buf || in_len == 0 || !out_buf || !out_len) {
+            return -1;
+        }
+        *out_buf = NULL;
+        *out_len = 0;
+
+        NSData *data = [NSData dataWithBytesNoCopy:(void *)in_buf length:in_len freeWhenDone:NO];
+        if (!data) {
+            return -3;
+        }
+        CIImage *ciImage = [CIImage imageWithData:data
+                                          options:@{ kCIImageApplyOrientationProperty: @YES }];
+        if (!ciImage) {
+            return -3;
+        }
+        CGRect extent = ciImage.extent;
+        if (CGRectIsEmpty(extent) || CGRectIsInfinite(extent)
+            || !isfinite(extent.size.width) || !isfinite(extent.size.height)
+            || extent.size.width <= 0 || extent.size.height <= 0) {
+            return -3;
+        }
+        uint64_t w = (uint64_t)ceil(extent.size.width);
+        uint64_t h = (uint64_t)ceil(extent.size.height);
+        if (w == 0 || h == 0) {
+            return -3;
+        }
+        if (w > (uint64_t)max_dim || h > (uint64_t)max_dim || (w * h) > max_pixels) {
+            return -2;
+        }
+
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        if (!cs) {
+            return -3;
+        }
+        CIContext *ctx = [CIContext contextWithOptions:@{ kCIContextUseSoftwareRenderer: @YES }];
+        NSData *pngData = [ctx PNGRepresentationOfImage:ciImage
+                                                 format:kCIFormatRGBA8
+                                             colorSpace:cs
+                                                options:@{}];
+        CGColorSpaceRelease(cs);
+        if (!pngData || pngData.length == 0) {
+            return -3;
+        }
+        uint8_t *copy = (uint8_t *)malloc(pngData.length);
+        if (!copy) {
+            return -4;
         }
         memcpy(copy, pngData.bytes, pngData.length);
         *out_buf = copy;

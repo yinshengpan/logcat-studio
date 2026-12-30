@@ -63,7 +63,11 @@ pub(crate) trait DevicePlatformDriver {
         state: &AppState,
         id: &str,
     ) -> Result<(), String>;
-    async fn pull_clipboard_text(&self, state: &AppState, id: &str) -> Result<String, String>;
+    async fn pull_clipboard(
+        &self,
+        state: &AppState,
+        id: &str,
+    ) -> Result<clipboard::PulledClipboardContent, String>;
     async fn push_clipboard_text(
         &self,
         state: &AppState,
@@ -292,10 +296,14 @@ impl DevicePlatformDriver for PlatformDriver {
         }
     }
 
-    async fn pull_clipboard_text(&self, state: &AppState, id: &str) -> Result<String, String> {
+    async fn pull_clipboard(
+        &self,
+        state: &AppState,
+        id: &str,
+    ) -> Result<clipboard::PulledClipboardContent, String> {
         match self {
-            Self::Android(d) => d.pull_clipboard_text(state, id).await,
-            Self::Ios(d) => d.pull_clipboard_text(state, id).await,
+            Self::Android(d) => d.pull_clipboard(state, id).await,
+            Self::Ios(d) => d.pull_clipboard(state, id).await,
         }
     }
 
@@ -583,8 +591,12 @@ impl DevicePlatformDriver for AndroidDeviceDriver {
         Err("ERR_CODE:PLATFORM_ACTION_UNSUPPORTED|screen_mirror".to_string())
     }
 
-    async fn pull_clipboard_text(&self, state: &AppState, id: &str) -> Result<String, String> {
-        clipboard::pull_android_clipboard_text(state, id).await
+    async fn pull_clipboard(
+        &self,
+        state: &AppState,
+        id: &str,
+    ) -> Result<clipboard::PulledClipboardContent, String> {
+        clipboard::pull_android_clipboard(state, id).await
     }
 
     async fn push_clipboard_text(
@@ -1041,7 +1053,11 @@ impl DevicePlatformDriver for IosDeviceDriver {
         }
     }
 
-    async fn pull_clipboard_text(&self, state: &AppState, id: &str) -> Result<String, String> {
+    async fn pull_clipboard(
+        &self,
+        state: &AppState,
+        id: &str,
+    ) -> Result<clipboard::PulledClipboardContent, String> {
         crate::ios::tunnel::pull_ios_clipboard(&state.ios, id).await
     }
 

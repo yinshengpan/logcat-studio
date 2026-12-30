@@ -20,6 +20,30 @@ describe("formatBackendError", () => {
     expect(formatBackendError("ERR_CODE:CLIPBOARD_ACCESS_DENIED", I18N.zh)).toContain(
       "USB 调试（安全设置）"
     );
+    expect(formatBackendError("ERR_CODE:CLIPBOARD_IMAGE_TOO_LARGE", I18N.en)).toBe(
+      I18N.en.errClipboardImageTooLarge
+    );
+    expect(formatBackendError("ERR_CODE:CLIPBOARD_IMAGE_TOO_LARGE", I18N.zh)).toBe(
+      I18N.zh.errClipboardImageTooLarge
+    );
+    expect(formatBackendError("ERR_CODE:CLIPBOARD_IMAGE_ACCESS_DENIED", I18N.en)).toBe(
+      I18N.en.errClipboardImageAccessDenied
+    );
+    expect(formatBackendError("ERR_CODE:CLIPBOARD_IMAGE_ACCESS_DENIED", I18N.zh)).toBe(
+      I18N.zh.errClipboardImageAccessDenied
+    );
+    expect(formatBackendError("ERR_CODE:CLIPBOARD_IMAGE_UNSUPPORTED", I18N.en)).toBe(
+      I18N.en.errClipboardImageUnsupported
+    );
+    expect(formatBackendError("ERR_CODE:CLIPBOARD_IMAGE_UNSUPPORTED", I18N.zh)).toBe(
+      I18N.zh.errClipboardImageUnsupported
+    );
+    expect(formatBackendError("ERR_CODE:CLIPBOARD_IMAGE_READ_FAILED|EACCES", I18N.en)).toContain(
+      "EACCES"
+    );
+    expect(formatBackendError("ERR_CODE:CLIPBOARD_IMAGE_READ_FAILED|EACCES", I18N.zh)).toContain(
+      "EACCES"
+    );
 
     expect(
       formatBackendError("ERR_CODE:RUN_AS_NOT_DEBUGGABLE|com.demo.app", I18N.en)

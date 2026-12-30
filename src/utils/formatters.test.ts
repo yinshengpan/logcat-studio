@@ -10,6 +10,7 @@ import {
   findFirstJsonSlice,
   findLargestJsonInChunks,
   formatBytes,
+  formatCompactCount,
   formatDeltaTime,
   formatJsonSlice,
   formatLogEntryAsText,
@@ -338,5 +339,22 @@ describe("chunked JSON helpers", () => {
     expect(formatMissingChunkIndices(20, [2, 4, 6, 8, 10, 12, 14, 16, 18, 20])).toBe(
       "1, 3, 5, 7, 9, 11…"
     );
+  });
+});
+
+describe("formatCompactCount", () => {
+  it("abbreviates counts >= 1000 using floor truncation with k/M suffixes", () => {
+    expect(formatCompactCount(0)).toBe("0");
+    expect(formatCompactCount(999)).toBe("999");
+    expect(formatCompactCount(1000)).toBe("1k");
+    expect(formatCompactCount(1050)).toBe("1k");
+    expect(formatCompactCount(1234)).toBe("1.2k");
+    expect(formatCompactCount(9999)).toBe("9.9k");
+    expect(formatCompactCount(10000)).toBe("10k");
+    expect(formatCompactCount(128450)).toBe("128k");
+    expect(formatCompactCount(999999)).toBe("999k");
+    expect(formatCompactCount(1000000)).toBe("1M");
+    expect(formatCompactCount(1520000)).toBe("1.5M");
+    expect(formatCompactCount(12345678)).toBe("12M");
   });
 });

@@ -18,10 +18,14 @@ use crate::ios::{
     IosDeviceCache, build_provider, fetch_ios_app_index, find_usbmuxd_device,
     is_device_locked_idevice_error, is_pairing_or_trust_idevice_error, is_valid_ios_udid,
 };
+use crate::session::clipboard::{
+    MAX_CLIPBOARD_IMAGE_BYTES, MAX_CLIPBOARD_IMAGE_DIMENSION, MAX_CLIPBOARD_IMAGE_PIXELS,
+    PulledClipboardContent, decode_clipboard_image_rgba, is_iso_bmff_header,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use idevice::services::core_device::{
     AppServiceClient, DataInclusionPolicy, GENERAL_PASTEBOARD,
-    ImageFormat as CoreDeviceImageFormat, OpenStdioSocketClient, PasteboardPayload,
+    ImageFormat as CoreDeviceImageFormat, OpenStdioSocketClient, PasteboardItem, PasteboardPayload,
     PasteboardServiceClient, ProcessToken, ScreenCaptureServiceClient,
 };
 use idevice::services::dvt::remote_server::RemoteServerClient;
@@ -37,8 +41,10 @@ use tokio::sync::watch;
 
 /// 截屏 RPC 超时。
 const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(15);
-/// 剪贴板读写 RPC 超时。
+/// 剪贴板写入 RPC 超时。
 const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(10);
+/// 剪贴板拉取 RPC 超时（兼容大图 resolve 与转码）。
+const CLIPBOARD_PULL_TIMEOUT: Duration = Duration::from_secs(20);
 /// 应用强停/重启 RPC 超时。
 const APP_ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 /// 截屏原始/编码体积上限（50 MiB）。
@@ -514,8 +520,98 @@ async fn take_ios_screenshot_via_core_device(
     }
 }
 
-/// 在已建立的 `pasteboardservice` RSD 流上读取通用剪贴板中的 UTF-8 文本。
-async fn pull_ios_clipboard_from_stream(stream: Box<dyn ReadWrite>) -> Result<String, String> {
+/// iOS 剪贴板图片 UTI 读取优先级（Rust 原生格式优先，HEIC/HEIF/AVIF 作为兜底）。
+const PREFERRED_IMAGE_UTIS: [&str; 9] = [
+    "public.png",
+    "public.jpeg",
+    "org.webmproject.webp",
+    "com.compuserve.gif",
+    "public.tiff",
+    "com.microsoft.bmp",
+    "public.heic",
+    "public.heif",
+    "public.avif",
+];
+
+/// 将 iOS 图片 UTI 映射为标准 MIME 类型。
+fn uti_to_image_mime(uti: &str) -> Option<&'static str> {
+    match uti {
+        "public.png" => Some("image/png"),
+        "public.jpeg" => Some("image/jpeg"),
+        "org.webmproject.webp" => Some("image/webp"),
+        "com.compuserve.gif" => Some("image/gif"),
+        "public.tiff" => Some("image/tiff"),
+        "com.microsoft.bmp" => Some("image/bmp"),
+        "public.heic" => Some("image/heic"),
+        "public.heif" => Some("image/heif"),
+        "public.avif" => Some("image/avif"),
+        _ => None,
+    }
+}
+
+/// 判断 UTI 是否属于 HEIF / AVIF 容器族。
+fn is_heif_or_avif_uti(uti: &str) -> bool {
+    matches!(uti, "public.heic" | "public.heif" | "public.avif")
+}
+
+/// 按 [`PREFERRED_IMAGE_UTIS`] 优先级收集所有非 Error 的剪贴板图片候选表示。
+/// 返回元组第 4 项表示该 item 是否本身已声明 `public.jpeg`（避免对已跳过/失败的 JPEG 重复请求按需转码）。
+fn collect_ios_image_candidates(
+    items: &[PasteboardItem],
+) -> Vec<(usize, String, PasteboardPayload, bool)> {
+    let mut out = Vec::new();
+    for uti in PREFERRED_IMAGE_UTIS {
+        for item in items {
+            if let Some(entry) = item.data.iter().find(|e| e.uti == uti)
+                && !matches!(entry.payload, PasteboardPayload::Error(_))
+            {
+                let item_has_jpeg = item.data.iter().any(|e| {
+                    e.uti == "public.jpeg" && !matches!(e.payload, PasteboardPayload::Error(_))
+                });
+                out.push((
+                    item.index,
+                    uti.to_string(),
+                    entry.payload.clone(),
+                    item_has_jpeg,
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// 解码单份 iOS 剪贴板图片字节（借用切片零克隆），必要时在 macOS 上经 CoreImage 转码 HEIC/HEIF/AVIF。
+fn decode_ios_image_bytes(
+    bytes: Vec<u8>,
+    uti: &str,
+) -> Result<(u32, u32, Vec<u8>, Option<String>), String> {
+    match decode_clipboard_image_rgba(&bytes) {
+        Ok((w, h, rgba, mime)) => Ok((
+            w,
+            h,
+            rgba,
+            mime.or_else(|| uti_to_image_mime(uti).map(str::to_string)),
+        )),
+        Err(e) if e == "ERR_CODE:CLIPBOARD_IMAGE_TOO_LARGE" => Err(e),
+        Err(e) => {
+            if is_heif_or_avif_uti(uti) || is_iso_bmff_header(&bytes) {
+                let png = crate::ios::macos_capture::decode_image_to_png_macos(
+                    &bytes,
+                    MAX_CLIPBOARD_IMAGE_DIMENSION,
+                    MAX_CLIPBOARD_IMAGE_PIXELS,
+                )?;
+                let (w, h, rgba, _) = decode_clipboard_image_rgba(&png)?;
+                return Ok((w, h, rgba, Some("image/png".to_string())));
+            }
+            Err(e)
+        }
+    }
+}
+
+/// 在已建立的 `pasteboardservice` RSD 流上读取通用剪贴板内容（自动识别文本或图片）。
+async fn pull_ios_clipboard_from_stream(
+    stream: Box<dyn ReadWrite>,
+) -> Result<PulledClipboardContent, String> {
     let mut client =
         <PasteboardServiceClient<Box<dyn ReadWrite>> as RsdService>::from_stream(stream)
             .await
@@ -526,44 +622,139 @@ async fn pull_ios_clipboard_from_stream(stream: Box<dyn ReadWrite>) -> Result<St
         .await
         .map_err(|e| map_ios_idevice_error(&e, "Failed to read iOS clipboard"))?;
 
+    // 优先检查文本（避免 Numbers/Notes 富文本或表格同时带缩略图时误粘贴为图片）
     const PREFERRED_TEXT_UTIS: [&str; 3] =
         ["public.utf8-plain-text", "public.plain-text", "public.text"];
-    let mut candidate: Option<(usize, String, PasteboardPayload)> = None;
+    let mut text_candidate: Option<(usize, String, PasteboardPayload)> = None;
     'outer: for uti in PREFERRED_TEXT_UTIS {
         for item in &snapshot.items {
             if let Some(entry) = item.data.iter().find(|e| e.uti == uti) {
-                candidate = Some((item.index, uti.to_string(), entry.payload.clone()));
+                text_candidate = Some((item.index, uti.to_string(), entry.payload.clone()));
                 break 'outer;
             }
         }
     }
-    let Some((item_idx, uti, payload)) = candidate else {
-        return Ok(String::new());
-    };
-    let bytes = match payload {
-        PasteboardPayload::Inline(b) => b,
-        PasteboardPayload::Promised { size } => {
-            if let Some(sz) = size
-                && sz > 0
-                && (sz as u64) > MAX_IOS_CLIPBOARD_BYTES as u64
-            {
-                return Err("ERR_CODE:CLIPBOARD_TOO_LARGE".to_string());
+    if let Some((item_idx, uti, payload)) = text_candidate {
+        let bytes = match payload {
+            PasteboardPayload::Inline(b) => b,
+            PasteboardPayload::Promised { size } => {
+                if let Some(sz) = size
+                    && sz > 0
+                    && (sz as u64) > MAX_IOS_CLIPBOARD_BYTES as u64
+                {
+                    return Err("ERR_CODE:CLIPBOARD_TOO_LARGE".to_string());
+                }
+                client
+                    .resolve(GENERAL_PASTEBOARD, item_idx as i64, &uti)
+                    .await
+                    .map_err(|e| map_ios_idevice_error(&e, "Failed to read iOS clipboard"))?
+                    .unwrap_or_default()
             }
-            match client
-                .resolve(GENERAL_PASTEBOARD, item_idx as i64, &uti)
+            PasteboardPayload::Error(_) => Vec::new(),
+        };
+        if bytes.len() > MAX_IOS_CLIPBOARD_BYTES {
+            return Err("ERR_CODE:CLIPBOARD_TOO_LARGE".to_string());
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        if !text.is_empty() {
+            return Ok(PulledClipboardContent::Text(text));
+        }
+    }
+
+    let image_candidates = collect_ios_image_candidates(&snapshot.items);
+    let mut saw_oversized = false;
+    let mut saw_unsupported = false;
+    let mut last_resolve_err: Option<String> = None;
+
+    for (item_idx, uti, payload, item_has_jpeg) in image_candidates {
+        let bytes = match payload {
+            PasteboardPayload::Inline(b) => b,
+            PasteboardPayload::Promised { size } => {
+                if let Some(sz) = size
+                    && sz > 0
+                    && (sz as u64) > MAX_CLIPBOARD_IMAGE_BYTES as u64
+                {
+                    saw_oversized = true;
+                    continue;
+                }
+                // 若 item 未显式提供 public.jpeg 且当前为 HEIC/HEIF/AVIF，先尝试按需转码为 JPEG；
+                // 若按需 JPEG 超限/无法解码，无缝回落继续解析原 UTI（不误跳过可解码的 public.heic）
+                if is_heif_or_avif_uti(&uti)
+                    && !item_has_jpeg
+                    && let Ok(Some(jpeg_bytes)) = client
+                        .resolve(GENERAL_PASTEBOARD, item_idx as i64, "public.jpeg")
+                        .await
+                    && !jpeg_bytes.is_empty()
+                    && jpeg_bytes.len() <= MAX_CLIPBOARD_IMAGE_BYTES
+                {
+                    let jpeg_decode = tokio::task::spawn_blocking(move || {
+                        decode_ios_image_bytes(jpeg_bytes, "public.jpeg")
+                    })
+                    .await
+                    .map_err(|e| format!("iOS clipboard image decode task failed: {e}"))?;
+                    if let Ok((width, height, rgba, mime)) = jpeg_decode {
+                        return Ok(PulledClipboardContent::Image {
+                            width,
+                            height,
+                            rgba,
+                            mime,
+                        });
+                    }
+                }
+                match client
+                    .resolve(GENERAL_PASTEBOARD, item_idx as i64, &uti)
+                    .await
+                {
+                    Ok(Some(b)) if !b.is_empty() => b,
+                    Ok(_) => continue,
+                    Err(e) => {
+                        last_resolve_err =
+                            Some(map_ios_idevice_error(&e, "Failed to read iOS clipboard"));
+                        continue;
+                    }
+                }
+            }
+            PasteboardPayload::Error(_) => continue,
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        if bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+            saw_oversized = true;
+            continue;
+        }
+        let uti_owned = uti.clone();
+        let decode_res =
+            tokio::task::spawn_blocking(move || decode_ios_image_bytes(bytes, &uti_owned))
                 .await
-                .map_err(|e| map_ios_idevice_error(&e, "Failed to read iOS clipboard"))?
-            {
-                Some(b) => b,
-                None => return Ok(String::new()),
+                .map_err(|e| format!("iOS clipboard image decode task failed: {e}"))?;
+        match decode_res {
+            Ok((width, height, rgba, mime)) => {
+                return Ok(PulledClipboardContent::Image {
+                    width,
+                    height,
+                    rgba,
+                    mime,
+                });
+            }
+            Err(e) if e == "ERR_CODE:CLIPBOARD_IMAGE_TOO_LARGE" => {
+                saw_oversized = true;
+            }
+            Err(_) => {
+                saw_unsupported = true;
             }
         }
-        PasteboardPayload::Error(_) => return Ok(String::new()),
-    };
-    if bytes.len() > MAX_IOS_CLIPBOARD_BYTES {
-        return Err("ERR_CODE:CLIPBOARD_TOO_LARGE".to_string());
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+
+    if saw_oversized {
+        Err("ERR_CODE:CLIPBOARD_IMAGE_TOO_LARGE".to_string())
+    } else if saw_unsupported {
+        Err("ERR_CODE:CLIPBOARD_IMAGE_UNSUPPORTED".to_string())
+    } else if let Some(err) = last_resolve_err {
+        Err(err)
+    } else {
+        Ok(PulledClipboardContent::Empty)
+    }
 }
 
 /// 在已建立的 `pasteboardservice` RSD 流上写入通用剪贴板文本。
@@ -581,10 +772,13 @@ async fn push_ios_clipboard_to_stream(
         .map_err(|e| map_ios_idevice_error(&e, "Failed to write iOS clipboard"))
 }
 
-/// 读取 iOS 设备通用剪贴板中的 UTF-8 文本（需 iOS 17+ CoreDevice `pasteboardservice`）。
+/// 读取 iOS 设备通用剪贴板内容（自动识别文本或图片，需 iOS 17+ CoreDevice `pasteboardservice`）。
 ///
 /// 若当前设备存在活跃的 `displayservice` 屏幕流，直接在其 `jktcp` 隧道上并发复用，支持投屏/录屏期间无中断读取。
-pub async fn pull_ios_clipboard(cache: &IosDeviceCache, udid: &str) -> Result<String, String> {
+pub(crate) async fn pull_ios_clipboard(
+    cache: &IosDeviceCache,
+    udid: &str,
+) -> Result<PulledClipboardContent, String> {
     cache.ensure_allowed()?;
     if !is_valid_ios_udid(udid) {
         return Err(format!("ERR_CODE:IOS_INVALID_UDID|{udid}"));
@@ -600,9 +794,12 @@ pub async fn pull_ios_clipboard(cache: &IosDeviceCache, udid: &str) -> Result<St
     )
     .await?
     {
-        return tokio::time::timeout(CLIPBOARD_TIMEOUT, pull_ios_clipboard_from_stream(stream))
-            .await
-            .map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|clipboard_pull".to_string())?;
+        return tokio::time::timeout(
+            CLIPBOARD_PULL_TIMEOUT,
+            pull_ios_clipboard_from_stream(stream),
+        )
+        .await
+        .map_err(|_| "ERR_CODE:IOS_OPERATION_TIMEOUT|clipboard_pull".to_string())?;
     }
 
     let provider = build_provider(&dev);
@@ -617,7 +814,7 @@ pub async fn pull_ios_clipboard(cache: &IosDeviceCache, udid: &str) -> Result<St
     let mut session =
         open_rsd_for_service(cache, &provider, RSD_PASTEBOARD, "pasteboardservice").await?;
 
-    let res = tokio::time::timeout(CLIPBOARD_TIMEOUT, async {
+    let res = tokio::time::timeout(CLIPBOARD_PULL_TIMEOUT, async {
         let stream = connect_rsd_stream(&mut session, RSD_PASTEBOARD)
             .await
             .map_err(|e| map_ios_idevice_error(&e, "Failed to read iOS clipboard"))?;
@@ -1020,5 +1217,98 @@ mod tests {
         assert!(!should_fallback_to_macos_capture(
             "ERR_CODE:IOS_DEVICE_NOT_CONNECTED"
         ));
+    }
+
+    #[test]
+    fn collects_ios_image_candidates_in_priority_order_and_skips_errors() {
+        use idevice::services::core_device::PasteboardEntry;
+        let items = vec![PasteboardItem {
+            index: 0,
+            types: vec![
+                "public.heic".to_string(),
+                "public.png".to_string(),
+                "public.jpeg".to_string(),
+                "public.tiff".to_string(),
+            ],
+            data: vec![
+                PasteboardEntry {
+                    uti: "public.heic".to_string(),
+                    payload: PasteboardPayload::Promised { size: Some(1024) },
+                },
+                PasteboardEntry {
+                    uti: "public.png".to_string(),
+                    payload: PasteboardPayload::Error("denied".to_string()),
+                },
+                PasteboardEntry {
+                    uti: "public.jpeg".to_string(),
+                    payload: PasteboardPayload::Promised { size: Some(2048) },
+                },
+                PasteboardEntry {
+                    uti: "public.tiff".to_string(),
+                    payload: PasteboardPayload::Promised { size: Some(4096) },
+                },
+            ],
+        }];
+
+        let picked: Vec<(String, bool)> = collect_ios_image_candidates(&items)
+            .into_iter()
+            .map(|(_, uti, _, has_jpeg)| (uti, has_jpeg))
+            .collect();
+        assert_eq!(
+            picked,
+            vec![
+                ("public.jpeg".to_string(), true),
+                ("public.tiff".to_string(), true),
+                ("public.heic".to_string(), true),
+            ]
+        );
+        let heic_only = vec![PasteboardItem {
+            index: 0,
+            types: vec!["public.heic".to_string()],
+            data: vec![PasteboardEntry {
+                uti: "public.heic".to_string(),
+                payload: PasteboardPayload::Promised { size: Some(1024) },
+            }],
+        }];
+        assert_eq!(
+            collect_ios_image_candidates(&heic_only)
+                .into_iter()
+                .map(|(_, uti, _, has_jpeg)| (uti, has_jpeg))
+                .collect::<Vec<_>>(),
+            vec![("public.heic".to_string(), false)]
+        );
+        assert_eq!(uti_to_image_mime("public.jpeg"), Some("image/jpeg"));
+        assert_eq!(uti_to_image_mime("public.heic"), Some("image/heic"));
+        assert_eq!(uti_to_image_mime("public.utf8-plain-text"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_core_image_decodes_valid_image_to_png_and_rejects_invalid_bytes() {
+        let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            3,
+            2,
+            image::Rgba([40, 120, 200, 255]),
+        ));
+        let mut jpg = Vec::new();
+        image::DynamicImage::ImageRgb8(img.to_rgb8())
+            .write_to(&mut Cursor::new(&mut jpg), image::ImageFormat::Jpeg)
+            .unwrap();
+        let png = crate::ios::macos_capture::decode_image_to_png_macos(
+            &jpg,
+            MAX_CLIPBOARD_IMAGE_DIMENSION,
+            MAX_CLIPBOARD_IMAGE_PIXELS,
+        )
+        .unwrap();
+        assert!(png.starts_with(PNG_MAGIC));
+        assert_eq!(
+            crate::ios::macos_capture::decode_image_to_png_macos(
+                b"not an image",
+                MAX_CLIPBOARD_IMAGE_DIMENSION,
+                MAX_CLIPBOARD_IMAGE_PIXELS,
+            )
+            .unwrap_err(),
+            "ERR_CODE:CLIPBOARD_IMAGE_UNSUPPORTED"
+        );
     }
 }

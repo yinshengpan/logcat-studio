@@ -70,6 +70,27 @@ export function formatBytes(bytes: number): string {
 }
 
 /**
+ * 将计数值缩写为紧凑文本（超过 1000 时使用 k / M 后缀，向下截断避免虚报）。
+ * @param n 待格式化的计数值
+ * @returns 紧凑计数值文本，如 `999`、`1k`、`1.2k`、`10k`、`1.5M`
+ */
+export function formatCompactCount(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  const v = Math.floor(n);
+  if (v < 1_000) return String(v);
+  if (v < 10_000) {
+    const k = Math.floor(v / 100) / 10;
+    return Number.isInteger(k) ? `${k}k` : `${k.toFixed(1)}k`;
+  }
+  if (v < 1_000_000) return `${Math.floor(v / 1_000)}k`;
+  if (v < 10_000_000) {
+    const m = Math.floor(v / 100_000) / 10;
+    return Number.isInteger(m) ? `${m}M` : `${m.toFixed(1)}M`;
+  }
+  return `${Math.floor(v / 1_000_000)}M`;
+}
+
+/**
  * 将日志级别枚举映射为单字母缩写（V/D/I/W/E/A）。
  * @param level 日志级别
  * @returns 单字母级别缩写
