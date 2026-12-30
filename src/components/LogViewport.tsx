@@ -52,6 +52,7 @@ import { ConfirmModal } from "./modals/ConfirmModal";
 import {
   extractJsonFromChunks,
   findFirstJsonSlice,
+  formatCompactCount,
   formatDeltaTime,
   formatJsonSlice,
   type ChunkHeaderInfo,
@@ -1901,7 +1902,7 @@ export const LogViewport: React.FC<LogViewportProps> = React.memo(({
             <ArrowDown size={13} strokeWidth={2} />
             <span>
               {unreadCount > 0
-                ? t.scrollToLatestWithCount(unreadCount)
+                ? t.scrollToLatestWithCount(formatCompactCount(unreadCount))
                 : isPaused && filteredCount === 0
                   ? t.emptyActionResume
                   : t.scrollToLatestBtn}

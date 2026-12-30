@@ -205,7 +205,7 @@ export const enMessages = {
     ctxFilterPkg: "Filter by Package",
     ctxIgnorePkg: "Ignore Package",
     scrollToLatestBtn: "Latest",
-    scrollToLatestWithCount: (n: number) => `${n} new`,
+    scrollToLatestWithCount: (count: string | number) => `${count} new`,
     ctxBindPkgTitle: (pkg: string) => `Bind "${pkg}" to alias:`,
     ctxFoldLikeThis: (tag: string) => `Fold Lines Like This (Tag: ${tag})`,
     ctxInspectJson: "Format & Inspect JSON Payload",

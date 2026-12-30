@@ -205,7 +205,7 @@ export const zhMessages = {
     ctxFilterPkg: "仅看该包名",
     ctxIgnorePkg: "屏蔽该包名",
     scrollToLatestBtn: "回到底部",
-    scrollToLatestWithCount: (n: number) => `${n} 条新日志`,
+    scrollToLatestWithCount: (count: string | number) => `${count} 条新日志`,
     ctxBindPkgTitle: (pkg: string) => `将 "${pkg}" 绑定到别名：`,
     ctxFoldLikeThis: (tag: string) => `折叠此类日志 (Tag: ${tag})`,
     ctxInspectJson: "格式化并查看 JSON 内容",
