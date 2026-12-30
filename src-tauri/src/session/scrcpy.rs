@@ -55,6 +55,8 @@ pub(super) struct ScrcpyLaunchOptions {
     pub no_audio: bool,
     /// 是否限制最大分辨率 `-m <size>`
     pub max_size: Option<u32>,
+    /// 是否追加 `--always-on-top` 使投屏窗口始终置顶
+    pub always_on_top: bool,
 }
 
 fn scrcpy_binary_name() -> &'static str {
@@ -255,6 +257,9 @@ pub(super) fn build_scrcpy_args(
     if let Some(max_size) = opts.max_size {
         args.push("-m".to_string());
         args.push(max_size.to_string());
+    }
+    if opts.always_on_top {
+        args.push("--always-on-top".to_string());
     }
     args
 }
@@ -634,6 +639,7 @@ pub async fn detect_scrcpy(state: tauri::State<'_, AppState>) -> Result<ScrcpySt
 /// - `serial`: 目标在线设备序列号（白名单校验，禁止以 `-` 开头）。
 /// - `device_label`: 可选设备显示名称（用于窗口标题，内部会清洗控制字符并截断）。
 /// - `api_level`: 可选的已知 Android API Level（传入时省去一次 `adb getprop` 往返）。
+/// - `always_on_top`: 是否追加 `--always-on-top` 使投屏窗口保持置顶。
 ///
 /// 兼容策略：
 /// 1. 并发探测 `scrcpy --version` 与（按需）设备 SDK 级别；
@@ -647,6 +653,7 @@ pub async fn launch_scrcpy(
     serial: String,
     device_label: Option<String>,
     api_level: Option<u32>,
+    always_on_top: Option<bool>,
 ) -> Result<(), String> {
     let serial = super::driver::PlatformDriver::require_android_serial(&serial)?;
     let adb = state
@@ -709,6 +716,7 @@ pub async fn launch_scrcpy(
         use_uhid: should_use_uhid(version.as_deref(), sdk, &serial),
         no_audio: false,
         max_size: None,
+        always_on_top: always_on_top.unwrap_or(false),
     };
 
     for _ in 0..4 {
@@ -871,6 +879,7 @@ mod tests {
                 use_uhid: false,
                 no_audio: false,
                 max_size: None,
+                always_on_top: false,
             },
         );
         assert_eq!(
@@ -884,6 +893,7 @@ mod tests {
                 "360",
             ]
         );
+        assert!(!base.contains(&"--always-on-top".to_string()));
         let full = build_scrcpy_args(
             "ABCDEF123",
             "t",
@@ -891,10 +901,12 @@ mod tests {
                 use_uhid: true,
                 no_audio: true,
                 max_size: Some(1920),
+                always_on_top: true,
             },
         );
         assert!(full.contains(&"--keyboard=uhid".to_string()));
         assert!(full.contains(&"--no-audio".to_string()));
+        assert!(full.contains(&"--always-on-top".to_string()));
         assert!(full.windows(2).any(|w| w == ["-m", "1920"]));
         assert!(
             !full
@@ -921,6 +933,7 @@ mod tests {
             use_uhid: true,
             no_audio: false,
             max_size: None,
+            always_on_top: true,
         };
         assert!(is_non_retryable_scrcpy_error(
             "ERROR: Could not find any ADB device"
@@ -942,6 +955,7 @@ mod tests {
                 use_uhid: false,
                 no_audio: false,
                 max_size: None,
+                always_on_top: true,
             })
         );
         assert_eq!(
@@ -950,9 +964,10 @@ mod tests {
                 use_uhid: true,
                 no_audio: false,
                 max_size: Some(1920),
+                always_on_top: true,
             })
         );
-        // 音频错误：保留 UHID 与分辨率，仅禁用音频
+        // 音频错误：保留 UHID、置顶与分辨率，仅禁用音频
         let after_audio = next_fallback_attempt(base, true, "ERROR: Audio capture failed").unwrap();
         assert_eq!(
             after_audio,
@@ -960,9 +975,10 @@ mod tests {
                 use_uhid: true,
                 no_audio: true,
                 max_size: None,
+                always_on_top: true,
             }
         );
-        // MediaCodec 错误：保留 UHID 与音频开关，降分辨率至 1920
+        // MediaCodec 错误：保留 UHID、置顶与音频开关，降分辨率至 1920
         let after_codec =
             next_fallback_attempt(after_audio, true, "ERROR: MediaCodec configure failed").unwrap();
         assert_eq!(
@@ -971,9 +987,10 @@ mod tests {
                 use_uhid: true,
                 no_audio: true,
                 max_size: Some(1920),
+                always_on_top: true,
             }
         );
-        // 其余错误：关闭 UHID
+        // 其余错误：关闭 UHID，保留置顶
         let after_uhid =
             next_fallback_attempt(after_codec, true, "UHID keyboard unavailable").unwrap();
         assert_eq!(
@@ -982,6 +999,7 @@ mod tests {
                 use_uhid: false,
                 no_audio: true,
                 max_size: Some(1920),
+                always_on_top: true,
             }
         );
         // 全部兜底已用尽

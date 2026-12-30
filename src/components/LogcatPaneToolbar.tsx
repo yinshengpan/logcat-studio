@@ -1,7 +1,7 @@
 /**
  * @file 窗格左侧垂直工具栏与弹出菜单组件
  * 收敛查找、清屏、暂停、重启、自动贴底、软换行、格式化预设、崩溃/详情/Mapping/书签、
- * 截屏、录屏、scrcpy、剪贴板同步与导入/导出全部图标按钮及三套锚点菜单（`fmt`/`io`/`mapping`）。
+ * 截屏、录屏、scrcpy（支持右键菜单置顶启动）、剪贴板同步与导入/导出全部图标按钮及四套锚点菜单（`fmt`/`io`/`mapping`/`scrcpy`）。
  */
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -15,6 +15,7 @@ import {
   FileText,
   Loader2,
   MonitorSmartphone,
+  Pin,
   Search,
 } from "lucide-react";
 import type { ScrcpyStatus } from "../api/tauri";
@@ -93,7 +94,7 @@ export interface LogcatPaneToolbarProps {
   onClearRecentMappings?: () => void;
   onScreenshot: () => void;
   onToggleRecord: () => void;
-  onLaunchScrcpy: () => void;
+  onLaunchScrcpy: (alwaysOnTop?: boolean) => void;
   onOpenMirror: () => void;
   onPullClipboard: () => void;
   onPushClipboard: () => void;
@@ -201,19 +202,24 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
     const [mappingMenuPos, setMappingMenuPos] = useState<{ left: number; top: number } | null>(
       null
     );
+    const [showScrcpyMenu, setShowScrcpyMenu] = useState(false);
+    const [scrcpyMenuPos, setScrcpyMenuPos] = useState<{ left: number; top: number } | null>(null);
     const fmtMenuWrapRef = useRef<HTMLDivElement>(null);
     const ioMenuWrapRef = useRef<HTMLDivElement>(null);
     const mappingMenuWrapRef = useRef<HTMLDivElement>(null);
+    const scrcpyMenuWrapRef = useRef<HTMLDivElement>(null);
     const fmtBtnRef = useRef<HTMLButtonElement>(null);
     const ioBtnRef = useRef<HTMLButtonElement>(null);
     const mappingBtnRef = useRef<HTMLButtonElement>(null);
+    const scrcpyBtnRef = useRef<HTMLButtonElement>(null);
     const fmtMenuRef = useRef<HTMLDivElement>(null);
     const ioMenuRef = useRef<HTMLDivElement>(null);
     const mappingMenuRef = useRef<HTMLDivElement>(null);
+    const scrcpyMenuRef = useRef<HTMLDivElement>(null);
 
-    // 点击外部区域、按 Esc 或 Tab 时自动关闭工具栏的格式化 / 导入导出 / Mapping 菜单并归还焦点
+    // 点击外部区域、按 Esc 或 Tab 时自动关闭工具栏的格式化 / 导入导出 / Mapping / scrcpy 菜单并归还焦点
     useEffect(() => {
-      if (!showFmtMenu && !showIoMenu && !showMappingMenu) return;
+      if (!showFmtMenu && !showIoMenu && !showMappingMenu && !showScrcpyMenu) return;
       const onDocDown = (e: MouseEvent) => {
         const target = e.target as Node;
         if (
@@ -240,6 +246,14 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
         ) {
           setShowMappingMenu(false);
         }
+        if (
+          showScrcpyMenu &&
+          scrcpyMenuWrapRef.current &&
+          !scrcpyMenuWrapRef.current.contains(target) &&
+          !(scrcpyMenuRef.current && scrcpyMenuRef.current.contains(target))
+        ) {
+          setShowScrcpyMenu(false);
+        }
       };
       const onKey = (e: KeyboardEvent) => {
         if (e.isComposing || e.keyCode === 229 || getModalStackSize() > 0) return;
@@ -250,21 +264,26 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
             ? fmtBtnRef.current
             : showIoMenu
               ? ioBtnRef.current
-              : mappingBtnRef.current;
+              : showMappingMenu
+                ? mappingBtnRef.current
+                : scrcpyBtnRef.current;
           setShowFmtMenu(false);
           setShowIoMenu(false);
           setShowMappingMenu(false);
+          setShowScrcpyMenu(false);
           requestAnimationFrame(() => restoreBtn?.focus({ preventScroll: true }));
         } else if (e.key === "Tab") {
           setShowFmtMenu(false);
           setShowIoMenu(false);
           setShowMappingMenu(false);
+          setShowScrcpyMenu(false);
         }
       };
       const closeAllMenus = () => {
         setShowFmtMenu(false);
         setShowIoMenu(false);
         setShowMappingMenu(false);
+        setShowScrcpyMenu(false);
       };
       const toolbarEl = fmtMenuWrapRef.current?.closest(".left-toolbar");
       document.addEventListener("mousedown", onDocDown);
@@ -277,7 +296,7 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
         window.removeEventListener("resize", closeAllMenus);
         toolbarEl?.removeEventListener("scroll", closeAllMenus);
       };
-    }, [showFmtMenu, showIoMenu, showMappingMenu, setShowIoMenu]);
+    }, [showFmtMenu, showIoMenu, showMappingMenu, showScrcpyMenu, setShowIoMenu]);
 
     useLayoutEffect(() => {
       if (!showFmtMenu) return;
@@ -294,6 +313,11 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
       clampToolbarMenuToViewport(mappingMenuRef.current, mappingMenuPos, setMappingMenuPos);
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [showMappingMenu]);
+    useLayoutEffect(() => {
+      if (!showScrcpyMenu) return;
+      clampToolbarMenuToViewport(scrcpyMenuRef.current, scrcpyMenuPos, setScrcpyMenuPos);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [showScrcpyMenu]);
 
     useEffect(() => {
       if (showFmtMenu) fmtMenuRef.current?.focus({ preventScroll: true });
@@ -304,6 +328,9 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
     useEffect(() => {
       if (showMappingMenu) mappingMenuRef.current?.focus({ preventScroll: true });
     }, [showMappingMenu]);
+    useEffect(() => {
+      if (showScrcpyMenu) scrcpyMenuRef.current?.focus({ preventScroll: true });
+    }, [showScrcpyMenu]);
 
     const handleToolbarMenuKeyDown = (
       e: React.KeyboardEvent<HTMLDivElement>,
@@ -489,6 +516,7 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
               setShowFmtMenu((v) => !v);
               setShowIoMenu(false);
               setShowMappingMenu(false);
+              setShowScrcpyMenu(false);
             }}
           >
             <FormattingIcon />
@@ -607,6 +635,7 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
                 setShowMappingMenu((v) => !v);
                 setShowFmtMenu(false);
                 setShowIoMenu(false);
+                setShowScrcpyMenu(false);
               }}
             >
               <FileCode2 size={14} strokeWidth={1.5} aria-hidden="true" />
@@ -832,25 +861,95 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
           </button>
         )}
 
-        {deviceCapabilities.scrcpy && scrcpyStatus?.path && (
-          <button
-            type="button"
-            className={`icon-btn ${isScrcpyRunning ? "active" : ""}`}
-            title={scrcpyTitle}
-            aria-label={scrcpyTitle}
-            aria-disabled={!isLiveDeviceOnline || isLaunchingScrcpy || isScrcpyRunning}
-            onClick={() => {
-              if (!isLiveDeviceOnline || isLaunchingScrcpy || isScrcpyRunning) return;
-              onLaunchScrcpy();
-            }}
-          >
-            {isLaunchingScrcpy ? (
-              <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
-            ) : (
-              <MonitorSmartphone size={14} strokeWidth={1.5} aria-hidden="true" />
-            )}
-          </button>
-        )}
+        {deviceCapabilities.scrcpy && scrcpyStatus?.path && (() => {
+          const scrcpyDisabled = !isLiveDeviceOnline || isLaunchingScrcpy || isScrcpyRunning;
+          return (
+            <div ref={scrcpyMenuWrapRef} style={{ position: "relative" }}>
+              <button
+                ref={scrcpyBtnRef}
+                type="button"
+                className={`icon-btn ${isScrcpyRunning || showScrcpyMenu ? "active" : ""}`}
+                title={scrcpyTitle}
+                aria-label={scrcpyTitle}
+                aria-haspopup="menu"
+                aria-expanded={showScrcpyMenu}
+                aria-disabled={scrcpyDisabled}
+                onClick={() => {
+                  setShowScrcpyMenu(false);
+                  if (scrcpyDisabled) return;
+                  onLaunchScrcpy(false);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setScrcpyMenuPos(computeAnchoredPopupPos(e.currentTarget, 190, 80));
+                  setShowScrcpyMenu(true);
+                  setShowFmtMenu(false);
+                  setShowIoMenu(false);
+                  setShowMappingMenu(false);
+                }}
+              >
+                {isLaunchingScrcpy ? (
+                  <Loader2 size={14} strokeWidth={1.5} className="spin-icon" aria-hidden="true" />
+                ) : (
+                  <MonitorSmartphone size={14} strokeWidth={1.5} aria-hidden="true" />
+                )}
+              </button>
+              {showScrcpyMenu && scrcpyMenuPos && createPortal(
+                <div
+                  ref={scrcpyMenuRef}
+                  role="menu"
+                  tabIndex={-1}
+                  aria-label={t.scrcpyBtnTitle}
+                  className="popup-menu"
+                  style={{
+                    position: "fixed",
+                    left: scrcpyMenuPos.left,
+                    top: scrcpyMenuPos.top,
+                    width: 190,
+                    zIndex: 1050,
+                  }}
+                  onMouseMove={(e) => handleToolbarMenuMouseMove(e, scrcpyMenuRef.current)}
+                  onKeyDown={(e) => handleToolbarMenuKeyDown(e, scrcpyMenuRef.current)}
+                >
+                  <div
+                    role="menuitem"
+                    tabIndex={-1}
+                    aria-disabled={scrcpyDisabled}
+                    className={`popup-item ${scrcpyDisabled ? "disabled" : ""}`}
+                    onClick={() => {
+                      if (scrcpyDisabled) return;
+                      setShowScrcpyMenu(false);
+                      onLaunchScrcpy(false);
+                    }}
+                  >
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                      <MonitorSmartphone size={13} strokeWidth={1.6} aria-hidden="true" />
+                      <span>{t.scrcpyMenuLaunchNormal}</span>
+                    </span>
+                  </div>
+                  <div
+                    role="menuitem"
+                    tabIndex={-1}
+                    aria-disabled={scrcpyDisabled}
+                    className={`popup-item ${scrcpyDisabled ? "disabled" : ""}`}
+                    onClick={() => {
+                      if (scrcpyDisabled) return;
+                      setShowScrcpyMenu(false);
+                      onLaunchScrcpy(true);
+                    }}
+                  >
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                      <Pin size={13} strokeWidth={1.6} aria-hidden="true" />
+                      <span>{t.scrcpyMenuLaunchPinned}</span>
+                    </span>
+                  </div>
+                </div>,
+                document.body
+              )}
+            </div>
+          );
+        })()}
 
         {deviceCapabilities.screenMirror && (
           <button
@@ -930,6 +1029,7 @@ export const LogcatPaneToolbar: React.FC<LogcatPaneToolbarProps> = React.memo(
               setShowIoMenu((v) => !v);
               setShowFmtMenu(false);
               setShowMappingMenu(false);
+              setShowScrcpyMenu(false);
             }}
           >
             <ExportImportIcon />

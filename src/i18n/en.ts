@@ -239,9 +239,11 @@ export const enMessages = {
     scrcpyBtnTitle: "scrcpy Screen Mirror",
     scrcpyBtnTitleWithDevice: (device: string, version: string) =>
       version
-        ? `Mirror ${device} with scrcpy (v${version})`
-        : `Mirror ${device} with scrcpy`,
+        ? `Mirror ${device} with scrcpy (v${version}) (Right-click for Always on Top)`
+        : `Mirror ${device} with scrcpy (Right-click for Always on Top)`,
     scrcpyLaunching: "Starting scrcpy…",
+    scrcpyMenuLaunchNormal: "Start Mirroring",
+    scrcpyMenuLaunchPinned: "Start Always on Top",
     iosMirrorBtnTitle: "Live Read-Only Screen Preview",
     iosMirrorBtnTitleWithDevice: (device: string) => `Open live screen preview for ${device}`,
     iosMirrorLaunching: "Opening screen preview…",

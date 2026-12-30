@@ -128,12 +128,14 @@ export function detectScrcpy(): Promise<ScrcpyStatus> {
 export function launchScrcpy(
   serial: string,
   deviceLabel?: string | null,
-  apiLevel?: number | null
+  apiLevel?: number | null,
+  alwaysOnTop?: boolean
 ): Promise<void> {
   return invoke<void>("launch_scrcpy", {
     serial,
     deviceLabel: deviceLabel ?? null,
     apiLevel: apiLevel ?? null,
+    alwaysOnTop: Boolean(alwaysOnTop),
   });
 }
 

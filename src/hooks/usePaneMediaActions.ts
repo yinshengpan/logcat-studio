@@ -89,7 +89,7 @@ export function usePaneMediaActions({
   };
 
   /** 启动当前窗格在线设备的 scrcpy 投屏（支持多设备并发、单设备运行中自动防重与跨设备切换竞态保护） */
-  const handleLaunchScrcpy = async () => {
+  const handleLaunchScrcpy = async (alwaysOnTop = false) => {
     if (
       !isLiveDeviceOnline ||
       !deviceSerial ||
@@ -106,7 +106,7 @@ export function usePaneMediaActions({
     launchingScrcpyRef.current = true;
     setIsLaunchingScrcpy(true);
     try {
-      await launchScrcpy(capturedSerial, capturedModel, capturedApi);
+      await launchScrcpy(capturedSerial, capturedModel, capturedApi, alwaysOnTop);
       if (
         !paneMountedRef.current ||
         scrcpySeqRef.current !== seq ||

@@ -239,9 +239,11 @@ export const zhMessages = {
     scrcpyBtnTitle: "scrcpy 投屏",
     scrcpyBtnTitleWithDevice: (device: string, version: string) =>
       version
-        ? `使用 scrcpy 投屏 ${device} (v${version})`
-        : `使用 scrcpy 投屏 ${device}`,
+        ? `使用 scrcpy 投屏 ${device} (v${version})（右键可置顶）`
+        : `使用 scrcpy 投屏 ${device}（右键可置顶）`,
     scrcpyLaunching: "正在启动 scrcpy…",
+    scrcpyMenuLaunchNormal: "启动投屏",
+    scrcpyMenuLaunchPinned: "置顶投屏",
     iosMirrorBtnTitle: "实时只读投屏预览",
     iosMirrorBtnTitleWithDevice: (device: string) => `打开 ${device} 的实时只读投屏预览`,
     iosMirrorLaunching: "正在打开投屏预览…",

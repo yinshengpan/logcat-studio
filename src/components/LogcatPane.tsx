@@ -957,7 +957,10 @@ export const LogcatPane: React.FC<LogcatPaneProps> = React.memo(({
     handleExport,
   };
   const onScreenshotStable = useCallback(() => void mediaActionsRef.current.handleScreenshot(), []);
-  const onLaunchScrcpyStable = useCallback(() => void mediaActionsRef.current.handleLaunchScrcpy(), []);
+  const onLaunchScrcpyStable = useCallback(
+    (alwaysOnTop = false) => void mediaActionsRef.current.handleLaunchScrcpy(alwaysOnTop),
+    []
+  );
   const onOpenMirrorStable = useCallback(() => void mediaActionsRef.current.handleOpenMirror(), []);
   const onPullClipboardStable = useCallback(
     () => void mediaActionsRef.current.handlePullDeviceClipboard(),
