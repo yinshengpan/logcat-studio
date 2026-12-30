@@ -227,6 +227,8 @@ pnpm tauri build --target x86_64-apple-darwin    # Intel
 pnpm tauri build --target universal-apple-darwin # Universal Binary
 ```
 
+> macOS 本地打包会自动探测名为 `Logcat Studio Local`（或通过 `LOGCAT_MACOS_SIGN_IDENTITY` 指定）的本地代码签名证书，以便在重打包后持久保留相机权限；未配置时自动回退为绑定 `Entitlements.plist` 的标准 ad-hoc 签名（正式发布签名可传入 `APPLE_SIGNING_IDENTITY`）。
+
 #### Windows
 
 ```bash

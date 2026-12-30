@@ -227,6 +227,8 @@ pnpm tauri build --target x86_64-apple-darwin    # Intel
 pnpm tauri build --target universal-apple-darwin # Universal Binary
 ```
 
+> Local macOS packaging automatically detects a self-signed code-signing certificate named `Logcat Studio Local` (or `LOGCAT_MACOS_SIGN_IDENTITY`) so macOS TCC Camera permissions persist across rebuilds; otherwise it falls back to standard ad-hoc signing with `Entitlements.plist` bound (set `APPLE_SIGNING_IDENTITY` for official release signing).
+
 #### Windows
 
 ```bash

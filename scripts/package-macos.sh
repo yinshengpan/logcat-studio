@@ -12,8 +12,16 @@ for arg in "$@"; do
       INSTALL_APP=1
       ;;
     -h|--help)
-      echo "Usage: $0 [--install]"
-      echo "  --install  Also install the built Logcat Studio.app into /Applications"
+      cat <<EOF
+Usage: $0 [--install]
+  --install  Also install the built Logcat Studio.app into /Applications
+
+Environment variables:
+  APPLE_SIGNING_IDENTITY      Official Apple signing identity (uses Tauri native signing & bundling)
+  LOGCAT_MACOS_SIGN_IDENTITY  Local self-signed code-signing identity name (auto-detects
+                              "Logcat Studio Local"; falls back to standard ad-hoc signing;
+                              set to "-" to force ad-hoc signing)
+EOF
       exit 0
       ;;
     *)
@@ -37,6 +45,37 @@ if [[ ! -f "$BUNDLED_NOTICE" ]]; then
   exit 1
 fi
 
+ENTITLEMENTS_PLIST="$ROOT_DIR/src-tauri/Entitlements.plist"
+if [[ ! -f "$ENTITLEMENTS_PLIST" ]]; then
+  echo "Error: macOS entitlements plist is missing: $ENTITLEMENTS_PLIST" >&2
+  exit 1
+fi
+
+read -r APP_VERSION BUNDLE_IDENTIFIER < <(
+  node -e '
+    const fs = require("fs");
+    const cfg = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8"));
+    if (!cfg.version || !cfg.identifier) process.exit(1);
+    console.log(`${cfg.version} ${cfg.identifier}`);
+  '
+) || {
+  echo "Error: Failed to read version/identifier from src-tauri/tauri.conf.json" >&2
+  exit 1
+}
+
+CLEANUP_PATHS=()
+cleanup_temp_paths() {
+  if [[ ${#CLEANUP_PATHS[@]} -gt 0 ]]; then
+    local p
+    for p in "${CLEANUP_PATHS[@]}"; do
+      if [[ -n "$p" && -e "$p" ]]; then
+        rm -rf "$p"
+      fi
+    done
+  fi
+}
+trap cleanup_temp_paths EXIT
+
 detach_stale_volumes() {
   for vol in "/Volumes/Logcat Studio"*; do
     if [[ -d "$vol" ]]; then
@@ -44,6 +83,68 @@ detach_stale_volumes() {
       hdiutil detach -force "$vol" >/dev/null 2>&1 || true
     fi
   done
+}
+
+has_codesign_identity() {
+  local target="$1"
+  security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"$target\""
+}
+
+# 未指定正式 APPLE_SIGNING_IDENTITY 时接管签名：
+# 优先使用本地自签代码签名证书（免 --timestamp），未找到则回退标准 ad-hoc（绑定 identifier 与 entitlements）。
+# 不传 --deep，避免覆写内置 Google 签名的 platform-tools/adb。
+sign_app_bundle() {
+  local default_local_identity="Logcat Studio Local"
+  local sign_identity="-"
+
+  if [[ -n "${LOGCAT_MACOS_SIGN_IDENTITY:-}" ]]; then
+    if [[ "$LOGCAT_MACOS_SIGN_IDENTITY" == "-" ]]; then
+      sign_identity="-"
+    elif has_codesign_identity "$LOGCAT_MACOS_SIGN_IDENTITY"; then
+      sign_identity="$LOGCAT_MACOS_SIGN_IDENTITY"
+    else
+      echo "Error: Requested signing identity not found in keychain: $LOGCAT_MACOS_SIGN_IDENTITY" >&2
+      exit 1
+    fi
+  elif has_codesign_identity "$default_local_identity"; then
+    sign_identity="$default_local_identity"
+  else
+    sign_identity="-"
+    echo "Notice: Local certificate \"$default_local_identity\" not found; falling back to standard ad-hoc signing."
+    echo "        Same-version Camera permission will persist, but rebuilding may re-prompt."
+    echo "        Tip: Create a self-signed code-signing certificate named \"$default_local_identity\" in Keychain Access"
+    echo "             (or set LOGCAT_MACOS_SIGN_IDENTITY) to persist macOS TCC permissions across rebuilds."
+  fi
+
+  echo "Signing $APP_BUNDLE with identity: $sign_identity"
+  codesign --force --sign "$sign_identity" \
+    --identifier "$BUNDLE_IDENTIFIER" \
+    --entitlements "$ENTITLEMENTS_PLIST" \
+    "$APP_BUNDLE"
+  codesign --verify --strict "$APP_BUNDLE"
+  codesign -dvv "$APP_BUNDLE" 2>&1 | grep -E '^(Identifier|Signature|Authority|Info\.plist)=' || true
+}
+
+create_dmg_from_app() {
+  local machine_arch dmg_arch dmg_output dmg_stage
+  machine_arch="$(uname -m)"
+  case "$machine_arch" in
+    arm64) dmg_arch="aarch64" ;;
+    x86_64) dmg_arch="x64" ;;
+    *) dmg_arch="$machine_arch" ;;
+  esac
+
+  mkdir -p "$DMG_DIR"
+  dmg_output="$DMG_DIR/Logcat Studio_${APP_VERSION}_${dmg_arch}.dmg"
+  dmg_stage="$(mktemp -d "${TMPDIR:-/tmp}/logcat-studio-dmg.XXXXXX")"
+  CLEANUP_PATHS+=("$dmg_stage")
+
+  # 使用 ditto 复制以完整保留代码签名与扩展属性
+  ditto "$APP_BUNDLE" "$dmg_stage/Logcat Studio.app"
+  ln -s /Applications "$dmg_stage/Applications"
+  detach_stale_volumes
+  hdiutil create -volname "Logcat Studio" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg_output"
+  rm -rf "$dmg_stage"
 }
 
 detach_stale_volumes
@@ -56,15 +157,21 @@ RELEASES_DIR="$ROOT_DIR/releases"
 rm -rf "$APP_BUNDLE"
 rm -f "$DMG_DIR"/Logcat\ Studio_*.dmg
 
-if ! pnpm tauri build; then
-  if [[ -d "$APP_BUNDLE" ]]; then
-    echo "Initial build failed during bundling; retrying DMG step once after detaching stale mounts..."
-    detach_stale_volumes
-    sleep 1
-    pnpm tauri build --bundles dmg
-  else
-    exit 1
+if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+  if ! pnpm tauri build; then
+    if [[ -d "$APP_BUNDLE" ]]; then
+      echo "Initial build failed during bundling; retrying DMG step once after detaching stale mounts..."
+      detach_stale_volumes
+      sleep 1
+      pnpm tauri build --bundles dmg
+    else
+      exit 1
+    fi
   fi
+else
+  pnpm tauri build --bundles app
+  sign_app_bundle
+  create_dmg_from_app
 fi
 
 dmgs=("$DMG_DIR"/Logcat\ Studio_*.dmg)
@@ -98,10 +205,7 @@ if [[ "$INSTALL_APP" -eq 1 ]]; then
   DEST_APP="/Applications/Logcat Studio.app"
   STAGE_APP="/Applications/Logcat Studio.app.new"
   BACKUP_APP="/Applications/Logcat Studio.app.old"
-  cleanup_stage_app() {
-    rm -rf "$STAGE_APP"
-  }
-  trap cleanup_stage_app EXIT
+  CLEANUP_PATHS+=("$STAGE_APP")
   rm -rf "$STAGE_APP" "$BACKUP_APP"
   ditto "$APP_BUNDLE" "$STAGE_APP"
   if [[ -d "$DEST_APP" ]]; then
