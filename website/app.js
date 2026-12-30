@@ -451,8 +451,8 @@
     target: { os: "macos", slot: null, labelKey: "hero.downloadDefault", archCertain: false },
     manifest: {
       repo: REPO,
-      version: "1.1.0",
-      tagName: "v1.1.0",
+      version: "1.1.1",
+      tagName: "v1.1.1",
       publishedAt: null,
       releaseUrl: FALLBACK_RELEASE_URL,
       releasesUrl: FALLBACK_RELEASES_URL,
@@ -657,7 +657,7 @@
     var m = state.manifest;
     var releaseUrl = isSafeHttpsUrl(m.releaseUrl) ? m.releaseUrl : FALLBACK_RELEASE_URL;
     var releasesUrl = isSafeHttpsUrl(m.releasesUrl) ? m.releasesUrl : FALLBACK_RELEASES_URL;
-    var tag = m.tagName || "v" + (m.version || "1.1.0");
+    var tag = m.tagName || "v" + (m.version || "1.1.1");
 
     var versionEl = document.getElementById("release-version-label");
     if (versionEl) versionEl.textContent = tag;

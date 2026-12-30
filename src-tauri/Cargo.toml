@@ -1,6 +1,6 @@
 [package]
 name = "logcat-studio"
-version = "1.1.0"
+version = "1.1.1"
 description = "IntelliJ IDEA New UI desktop Android Logcat & Mars Xlog viewer built with Tauri v2 and Rust"
 authors = ["Logcat Studio Contributors"]
 license = "MIT"
