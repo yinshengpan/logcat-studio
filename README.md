@@ -221,10 +221,10 @@ pnpm check       # Full check: version:check + lint + test + build + fmt:check +
 ```bash
 pnpm package:mac          # Build and archive DMG into releases/
 pnpm package:mac:install  # Build, archive and install to /Applications (verifies bundled adb)
-# Manual target selection:
-pnpm tauri build --target aarch64-apple-darwin   # Apple Silicon
-pnpm tauri build --target x86_64-apple-darwin    # Intel
-pnpm tauri build --target universal-apple-darwin # Universal Binary
+# Target selection via packaging script (applies local/ad-hoc signing + hdiutil DMG):
+bash scripts/package-macos.sh --target aarch64-apple-darwin   # Apple Silicon
+bash scripts/package-macos.sh --target x86_64-apple-darwin    # Intel
+bash scripts/package-macos.sh --target universal-apple-darwin # Universal Binary
 ```
 
 > Local macOS packaging automatically detects a self-signed code-signing certificate named `Logcat Studio Local` (or `LOGCAT_MACOS_SIGN_IDENTITY`) so macOS TCC Camera permissions persist across rebuilds; otherwise it falls back to standard ad-hoc signing with `Entitlements.plist` bound (set `APPLE_SIGNING_IDENTITY` for official release signing).
@@ -254,7 +254,7 @@ bash scripts/package-linux.sh --portable                 # Also archive portable
 
 #### GitHub Actions workflows
 
-- **Manual build & release** ([`.github/workflows/build.yml`](.github/workflows/build.yml), `workflow_dispatch` only): open **Actions → Manual Build & Release → Run workflow** and select `build_dmg` / `build_exe` / `build_portable` / `build_msi` / `build_deb` / `build_appimage` / `build_linux_portable` / `draft_release`. The `prepare` job verifies version alignment across all 6 synced targets (`package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `website/index.html`, `website/app.js`) and finds or creates the `v<version>` Release; each asset type keeps only the latest file (older same-type files are replaced before upload).
+- **Manual build & release** ([`.github/workflows/build.yml`](.github/workflows/build.yml), `workflow_dispatch` only): open **Actions → Manual Build & Release → Run workflow** and select `build_dmg` / `build_exe` / `build_portable` / `build_msi` / `build_deb` / `build_appimage` / `build_linux_portable` / `draft_release`. The `prepare` job verifies version alignment across all 6 synced targets (`package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `website/index.html`, `website/app.js`) and finds or creates the `v<version>` Release; each asset type keeps only the latest file (older same-type files are replaced before upload). The macOS job builds both `arm64` and `x64` DMGs serially on a single `macos-latest` runner via `scripts/package-macos.sh --target <triple>`. Optional repository Secrets `MACOS_LOCAL_CERT_BASE64`, `MACOS_LOCAL_CERT_PASSWORD`, and `MACOS_LOCAL_SIGN_IDENTITY` import a local self-signed certificate into a temporary keychain for consistent TCC permissions (or set `APPLE_SIGNING_IDENTITY` for official release signing); when omitted (e.g. forks), signing automatically falls back to standard ad-hoc mode.
 - **Website auto-deploy** ([`.github/workflows/deploy-site.yml`](.github/workflows/deploy-site.yml)): automatically refreshes `release-manifest.json` and deploys `website/` to GitHub Pages (`https://logcat.pc.ci`) on pushes to `main` touching site files, successful `Manual Build & Release` runs (`workflow_run`), manual Release updates, or `workflow_dispatch`.
 
 #### Pre-release checklist
