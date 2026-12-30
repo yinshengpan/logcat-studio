@@ -341,8 +341,10 @@ export const enMessages = {
     pushDeviceClipboard: "Push PC clipboard to phone",
     syncingClipboard: "Syncing clipboard...",
     toastClipPulled: (preview: string) => `Synced phone clipboard: "${preview}"`,
+    toastClipImagePulled: (width: number, height: number) =>
+      `Synced phone clipboard image (${width}×${height}) — ready to paste`,
     toastClipPushed: (preview: string) => `Sent to phone clipboard: "${preview}"`,
-    toastClipDeviceEmpty: "Phone clipboard is empty or non-text",
+    toastClipDeviceEmpty: "Phone clipboard is empty or unsupported",
     toastClipHostEmpty: "PC clipboard is empty or non-text",
     streamReconnectingBanner: (n: number) => `Log stream interrupted, reconnecting (attempt ${n})...`,
     streamErrorBanner: (n: number) => `Log stream error, retrying (attempt ${n})`,
@@ -1148,6 +1150,16 @@ export const enMessages = {
       "Clipboard text is too large for Android Binder transfer. Shorten the content and try again.",
     errClipboardAccessDenied:
       "Device denied clipboard access (on Xiaomi/OPPO devices, enable 'USB debugging (Security settings)' in Developer options and retry).",
+    errClipboardImageTooLarge:
+      "Phone clipboard image exceeds the 20 MB or safe pixel limit.",
+    errClipboardImageAccessDenied:
+      "Unable to read the clipboard image (the source app may not grant cross-process read permission or the ROM blocks access).",
+    errClipboardImageUnsupported:
+      "Unable to decode the image format in the phone clipboard.",
+    errClipboardImageReadFailed: (detail: string) =>
+      detail
+        ? `Failed to read clipboard image: ${detail}`
+        : "Failed to read clipboard image from the device.",
     errRunAsNotDebuggable: (pkg: string) =>
       `App "${pkg}" is not debuggable; non-root access to its private directory is blocked by Android.`,
     errRunAsPackageUnknown: (pkg: string) => `Package "${pkg}" was not found on the device.`,

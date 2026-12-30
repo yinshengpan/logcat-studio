@@ -231,3 +231,19 @@ pub struct ChunkedJsonResult {
     /// 按 `1..=total` 排序并剥离前缀后的分片正文（仅在 `complete == true` 时填充）
     pub chunks: Vec<String>,
 }
+
+/// 从设备剪贴板拉取到电脑剪贴板的同步结果。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceClipboardPullResult {
+    /// 同步内容类型：`"empty"` | `"text"` | `"image"`
+    pub kind: String,
+    /// `kind == "text"` 时的同步文本内容；其他类型为空字符串
+    pub text: String,
+    /// `kind == "image"` 时的图片像素宽度
+    pub image_width: Option<u32>,
+    /// `kind == "image"` 时的图片像素高度
+    pub image_height: Option<u32>,
+    /// `kind == "image"` 时的 MIME 类型（如 `"image/png"`），未知时为 `None`
+    pub image_mime: Option<String>,
+}

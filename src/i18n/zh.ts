@@ -340,8 +340,10 @@ export const zhMessages = {
     pushDeviceClipboard: "发送电脑剪贴板到手机",
     syncingClipboard: "正在同步剪贴板...",
     toastClipPulled: (preview: string) => `已同步手机剪贴板：“${preview}”`,
+    toastClipImagePulled: (width: number, height: number) =>
+      `已同步手机剪贴板图片（${width}×${height}），可直接粘贴`,
     toastClipPushed: (preview: string) => `已发送到手机剪贴板：“${preview}”`,
-    toastClipDeviceEmpty: "手机剪贴板为空或非文本内容",
+    toastClipDeviceEmpty: "手机剪贴板为空或暂不支持该内容",
     toastClipHostEmpty: "电脑剪贴板为空或非文本内容",
     streamReconnectingBanner: (n: number) => `日志流已中断，正在重连（第 ${n} 次）...`,
     streamErrorBanner: (n: number) => `日志流出错，正在重试（第 ${n} 次）`,
@@ -1143,6 +1145,14 @@ export const zhMessages = {
     errClipboardTooLarge: "剪贴板文本过大，超出 Android Binder 传输上限，请缩短内容后重试",
     errClipboardAccessDenied:
       "设备拒绝访问剪贴板（小米/OPPO 等机型请在开发者选项开启「USB 调试（安全设置）」后重试）",
+    errClipboardImageTooLarge:
+      "手机剪贴板图片过大，超出 20 MB 或安全像素上限",
+    errClipboardImageAccessDenied:
+      "无法读取手机剪贴板图片（可能是来源应用未授予跨进程读取权限或系统 ROM 限制）",
+    errClipboardImageUnsupported:
+      "无法解码手机剪贴板中的图片格式",
+    errClipboardImageReadFailed: (detail: string) =>
+      detail ? `读取手机剪贴板图片失败：${detail}` : "从设备读取剪贴板图片失败",
     errRunAsNotDebuggable: (pkg: string) =>
       `应用「${pkg}」未开启 debuggable，系统禁止非 Root 访问其私有目录`,
     errRunAsPackageUnknown: (pkg: string) => `设备上未找到包名「${pkg}」`,

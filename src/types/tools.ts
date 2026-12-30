@@ -224,3 +224,17 @@ export interface ChunkedJsonResult {
   chunks: string[];
 }
 
+/** 从设备剪贴板拉取到电脑剪贴板的同步结果 */
+export interface DeviceClipboardPullResult {
+  /** 同步内容类型 */
+  kind: "empty" | "text" | "image";
+  /** `kind === "text"` 时的同步文本内容；其他类型为空字符串 */
+  text: string;
+  /** `kind === "image"` 时的图片像素宽度 */
+  imageWidth?: number | null;
+  /** `kind === "image"` 时的图片像素高度 */
+  imageHeight?: number | null;
+  /** `kind === "image"` 时的 MIME 类型（如 `"image/png"`） */
+  imageMime?: string | null;
+}
+

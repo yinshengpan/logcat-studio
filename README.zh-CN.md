@@ -60,7 +60,7 @@
 - **应用存储检查器**：独立窗口提供 SQLite 只读快照检视（自动重放 `-wal`、双层 **SQL 关键词高亮编辑器**、内置 **15 组分类 SQL 使用说明弹窗**支持自动代入当前表与一键填入/复制、12s 超时只读 SQL、CSV/JSON 导出），并支持 SharedPreferences XML 与 Jetpack DataStore（`.preferences_pb`）强停事务编辑。
 - **APK 检查器、包体分析与反编译（16 KB 适配、R8 & JADX）**：独立双模式窗口（**包体分析** / **代码反编译**）。包体分析基于纯 Rust 零外部依赖引擎，支持分类体积占比条、虚拟化文件树、大文件排行、Native `.so` **16 KB 页大小联合检查**（ELF `PT_LOAD` + ZIP 偏移 + `extractNativeLibs`）、DEX 64K 方法数上限与包体积估算（联动 `mapping.txt`）、CRC-32 重复文件检测、`AndroidManifest.xml` 核心声明清单（`uses-permission` / `queries` / `meta-data` / 特性与依赖库）与签名方案（v1/v2/v3/v3.1）、`resources.arsc` 结构化解析浏览器、图片/XML/文本/Hex 就地预览以及双 APK 对比；代码反编译支持 DEX 符号检索、四态 R8 混淆诊断及 `-keep` 规则建议、按需后台整包 `jadx` 工作区缓存与复用直拷导出。
 - **纯 Rust Android 网络抓包（HTTP / HTTPS MITM / WebSocket / SSE）**：独立窗口零外部运行时（`hyper` + `tokio-rustls` + `rcgen`），支持一键 USB `adb reverse` 抓包（停止/退出自动还原设备代理）、可选 Wi-Fi LAN 模式、上游二级代理串联、自动检测设备 CA 状态并一键安装用户 CA / Root `tmpfs` 系统 CA 覆盖（含 `http://logcat.proxy/ca.crt` 直下）、域名 SSL 解密/透传规则、透明 RFC 6455 WebSocket 帧嗅探、SSE 流式预览、`gzip`/`deflate`/`zstd`/`br` 自动解压、**Map Local / Map Remote**、**请求重放与编辑重发**、**请求/响应实时断点拦截**、**弱网限速/延迟/丢包模拟**、复制 cURL、导出 HAR 1.2 及一键**跳转 Logcat（±2s）**。
-- **剪贴板桥、媒体录制与诊断包**：内嵌免 APK 的 `app_process` 双向剪贴板同步、一键截屏与加固版 MP4 录屏、拖拽打开 `.logcat` / `.xlog` / `.apk` / `.db` / `.xml` / `.preferences_pb` 与脱敏诊断信息包导出。
+- **剪贴板桥、媒体录制与诊断包**：Android 内嵌免 APK 的 `app_process` 与 iOS 17+ USB `pasteboardservice` 双向剪贴板同步（两端拉取手机剪贴板时均自动识别**文本与图片**直写电脑剪贴板，支持 EXIF 方向校正以及 HEIC/HEIF/AVIF 的 Android 设备端 `BitmapFactory` / macOS `CoreImage` / iOS 按需 JPEG 转码兜底）、一键截屏与加固版 MP4 录屏、拖拽打开 `.logcat` / `.xlog` / `.apk` / `.db` / `.xml` / `.preferences_pb` 与脱敏诊断信息包导出。
 
 <details>
 <summary>展开完整功能细节与内置 ADB 探测策略</summary>

@@ -35,6 +35,14 @@ export function formatBackendError(err: unknown, t: I18nMessages): string {
         return t.errClipboardTooLarge;
       case "CLIPBOARD_ACCESS_DENIED":
         return t.errClipboardAccessDenied;
+      case "CLIPBOARD_IMAGE_TOO_LARGE":
+        return t.errClipboardImageTooLarge;
+      case "CLIPBOARD_IMAGE_ACCESS_DENIED":
+        return t.errClipboardImageAccessDenied;
+      case "CLIPBOARD_IMAGE_UNSUPPORTED":
+        return t.errClipboardImageUnsupported;
+      case "CLIPBOARD_IMAGE_READ_FAILED":
+        return t.errClipboardImageReadFailed(detail);
       case "RUN_AS_NOT_DEBUGGABLE":
         return t.errRunAsNotDebuggable(detail);
       case "RUN_AS_PACKAGE_UNKNOWN":

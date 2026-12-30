@@ -52,6 +52,14 @@ unsafe extern "C" {
         err_buf_len: usize,
     ) -> c_int;
     fn lcs_ios_free_buffer(buf: *mut u8);
+    fn lcs_decode_image_to_png(
+        in_buf: *const u8,
+        in_len: usize,
+        max_dim: u32,
+        max_pixels: u64,
+        out_buf: *mut *mut u8,
+        out_len: *mut usize,
+    ) -> c_int;
 }
 
 #[cfg(target_os = "macos")]
@@ -664,5 +672,51 @@ pub(crate) fn cleanup_ios_captures_on_exit() {
             let _ = std::fs::remove_file(p);
         }
         let _ = std::fs::remove_dir_all(ios_rec_temp_dir_path());
+    }
+}
+
+/// 使用 macOS CoreImage 解码原始图片字节（兼容 HEIC/HEIF/AVIF）并按 EXIF 方向校正后输出 PNG。
+///
+/// 非 macOS 平台直接返回 `ERR_CODE:CLIPBOARD_IMAGE_UNSUPPORTED`。
+pub(crate) fn decode_image_to_png_macos(
+    raw: &[u8],
+    max_dim: u32,
+    max_pixels: u64,
+) -> Result<Vec<u8>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        if raw.is_empty() {
+            return Err("ERR_CODE:CLIPBOARD_IMAGE_UNSUPPORTED".to_string());
+        }
+        let mut out_ptr: *mut u8 = std::ptr::null_mut();
+        let mut out_len: usize = 0;
+        let rc = unsafe {
+            lcs_decode_image_to_png(
+                raw.as_ptr(),
+                raw.len(),
+                max_dim,
+                max_pixels,
+                &mut out_ptr,
+                &mut out_len,
+            )
+        };
+        if rc == -2 {
+            return Err("ERR_CODE:CLIPBOARD_IMAGE_TOO_LARGE".to_string());
+        }
+        if rc != 0 || out_ptr.is_null() || out_len == 0 {
+            if !out_ptr.is_null() {
+                unsafe { lcs_ios_free_buffer(out_ptr) };
+            }
+            return Err("ERR_CODE:CLIPBOARD_IMAGE_UNSUPPORTED".to_string());
+        }
+        let slice = unsafe { std::slice::from_raw_parts(out_ptr, out_len) };
+        let png = slice.to_vec();
+        unsafe { lcs_ios_free_buffer(out_ptr) };
+        Ok(png)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (raw, max_dim, max_pixels);
+        Err("ERR_CODE:CLIPBOARD_IMAGE_UNSUPPORTED".to_string())
     }
 }

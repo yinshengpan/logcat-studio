@@ -770,11 +770,13 @@ export default function IosMirrorApp() {
     if (!serial || clipboardSyncing) return;
     setClipboardSyncing("pull");
     try {
-      const text = await adbPullDeviceClipboard(serial);
-      if (!text) {
+      const result = await adbPullDeviceClipboard(serial);
+      if (result.kind === "empty") {
         showToast(t.toastClipDeviceEmpty);
+      } else if (result.kind === "image") {
+        showToast(t.toastClipImagePulled(result.imageWidth ?? 0, result.imageHeight ?? 0));
       } else {
-        showToast(t.toastClipPulled(formatClipboardPreview(text)));
+        showToast(t.toastClipPulled(formatClipboardPreview(result.text)));
       }
     } catch (e) {
       showToast(t.toastActionFailed(`${t.errPrefixClipboard}: ${formatBackendError(e, t)}`));
