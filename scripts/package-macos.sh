@@ -6,15 +6,35 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 INSTALL_APP=0
-for arg in "$@"; do
-  case "$arg" in
+BUILD_TARGET=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --install)
       INSTALL_APP=1
+      shift
+      ;;
+    --target)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "Error: --target requires a non-empty target triple." >&2
+        exit 1
+      fi
+      BUILD_TARGET="$2"
+      shift 2
+      ;;
+    --target=*)
+      BUILD_TARGET="${1#*=}"
+      if [[ -z "$BUILD_TARGET" ]]; then
+        echo "Error: --target requires a non-empty target triple." >&2
+        exit 1
+      fi
+      shift
       ;;
     -h|--help)
       cat <<EOF
-Usage: $0 [--install]
-  --install  Also install the built Logcat Studio.app into /Applications
+Usage: $0 [--install] [--target <triple>]
+  --install           Also install the built Logcat Studio.app into /Applications
+  --target <triple>   Rust target triple (aarch64-apple-darwin, x86_64-apple-darwin,
+                      or universal-apple-darwin)
 
 Environment variables:
   APPLE_SIGNING_IDENTITY      Official Apple signing identity (uses Tauri native signing & bundling)
@@ -25,11 +45,30 @@ EOF
       exit 0
       ;;
     *)
-      echo "Unknown argument: $arg" >&2
+      echo "Unknown argument: $1" >&2
       exit 1
       ;;
   esac
 done
+
+if [[ -n "$BUILD_TARGET" ]]; then
+  case "$BUILD_TARGET" in
+    aarch64-apple-darwin|x86_64-apple-darwin|universal-apple-darwin)
+      ;;
+    *)
+      echo "Error: Unsupported --target '$BUILD_TARGET' (allowed: aarch64-apple-darwin, x86_64-apple-darwin, universal-apple-darwin)." >&2
+      exit 1
+      ;;
+  esac
+fi
+
+run_tauri_build() {
+  if [[ -n "$BUILD_TARGET" ]]; then
+    pnpm tauri build ${1+"$@"} --target "$BUILD_TARGET"
+  else
+    pnpm tauri build ${1+"$@"}
+  fi
+}
 
 # 构建前先校对 6 处清单与官网兜底版本号与内置 adb 可执行性（fail-fast）
 pnpm version:check
@@ -126,12 +165,20 @@ sign_app_bundle() {
 }
 
 create_dmg_from_app() {
-  local machine_arch dmg_arch dmg_output dmg_stage
-  machine_arch="$(uname -m)"
-  case "$machine_arch" in
-    arm64) dmg_arch="aarch64" ;;
-    x86_64) dmg_arch="x64" ;;
-    *) dmg_arch="$machine_arch" ;;
+  local machine_arch dmg_arch dmg_output dmg_stage attempt max_attempts hdiutil_ok
+  case "$BUILD_TARGET" in
+    aarch64-apple-darwin) dmg_arch="aarch64" ;;
+    x86_64-apple-darwin) dmg_arch="x64" ;;
+    universal-apple-darwin) dmg_arch="universal" ;;
+    "")
+      machine_arch="$(uname -m)"
+      case "$machine_arch" in
+        arm64) dmg_arch="aarch64" ;;
+        x86_64) dmg_arch="x64" ;;
+        *) dmg_arch="$machine_arch" ;;
+      esac
+      ;;
+    *) dmg_arch="$BUILD_TARGET" ;;
   esac
 
   mkdir -p "$DMG_DIR"
@@ -142,15 +189,37 @@ create_dmg_from_app() {
   # 使用 ditto 复制以完整保留代码签名与扩展属性
   ditto "$APP_BUNDLE" "$dmg_stage/Logcat Studio.app"
   ln -s /Applications "$dmg_stage/Applications"
-  detach_stale_volumes
-  hdiutil create -volname "Logcat Studio" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg_output"
+
+  max_attempts=3
+  hdiutil_ok=0
+  for attempt in $(seq 1 "$max_attempts"); do
+    detach_stale_volumes
+    if hdiutil create -volname "Logcat Studio" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg_output"; then
+      hdiutil_ok=1
+      break
+    fi
+    rm -f "$dmg_output"
+    if [[ "$attempt" -lt "$max_attempts" ]]; then
+      echo "hdiutil create failed (attempt ${attempt}/${max_attempts}); retrying after detaching stale mounts..." >&2
+      sleep 2
+    fi
+  done
+  if [[ "$hdiutil_ok" -ne 1 ]]; then
+    echo "Error: hdiutil create failed after ${max_attempts} attempts: $dmg_output" >&2
+    exit 1
+  fi
   rm -rf "$dmg_stage"
 }
 
 detach_stale_volumes
 
-APP_BUNDLE="$ROOT_DIR/src-tauri/target/release/bundle/macos/Logcat Studio.app"
-DMG_DIR="$ROOT_DIR/src-tauri/target/release/bundle/dmg"
+if [[ -n "$BUILD_TARGET" ]]; then
+  TARGET_RELEASE_DIR="$ROOT_DIR/src-tauri/target/$BUILD_TARGET/release"
+else
+  TARGET_RELEASE_DIR="$ROOT_DIR/src-tauri/target/release"
+fi
+APP_BUNDLE="$TARGET_RELEASE_DIR/bundle/macos/Logcat Studio.app"
+DMG_DIR="$TARGET_RELEASE_DIR/bundle/dmg"
 RELEASES_DIR="$ROOT_DIR/releases"
 
 # 清理旧 .app 与 DMG，防止前端/Rust 编译失败时误判为 DMG 阶段失败而触发重复重试
@@ -158,18 +227,18 @@ rm -rf "$APP_BUNDLE"
 rm -f "$DMG_DIR"/Logcat\ Studio_*.dmg
 
 if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
-  if ! pnpm tauri build; then
+  if ! run_tauri_build; then
     if [[ -d "$APP_BUNDLE" ]]; then
       echo "Initial build failed during bundling; retrying DMG step once after detaching stale mounts..."
       detach_stale_volumes
       sleep 1
-      pnpm tauri build --bundles dmg
+      run_tauri_build --bundles dmg
     else
       exit 1
     fi
   fi
 else
-  pnpm tauri build --bundles app
+  run_tauri_build --bundles app
   sign_app_bundle
   create_dmg_from_app
 fi

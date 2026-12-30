@@ -92,14 +92,6 @@ jobs:
     needs: prepare
     if: inputs.build_dmg
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-          - arch: x64
-            target: x86_64-apple-darwin
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -115,78 +107,168 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - name: Install Rust targets
+      - name: Install Rust targets (arm64 & x64)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: ${{ matrix.arch }}
+          key: macos-arm64-x64
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Ensure bundled macOS adb is executable and NOTICE.txt exists
+      - name: Ensure bundled macOS adb & packaging script are executable
         run: |
           set -euo pipefail
-          chmod +x src-tauri/resources/platform-tools/macos/adb
+          chmod +x src-tauri/resources/platform-tools/macos/adb scripts/package-macos.sh
           if [[ ! -f src-tauri/resources/platform-tools/macos/NOTICE.txt ]]; then
             echo "::error::Missing src-tauri/resources/platform-tools/macos/NOTICE.txt"
             exit 1
           fi
 
-      - name: Build macOS DMG (${{ matrix.arch }})
+      - name: Import macOS local signing certificate (optional)
+        id: macos_cert
         env:
-          TARGET: ${{ matrix.target }}
+          MACOS_LOCAL_CERT_BASE64: ${{ secrets.MACOS_LOCAL_CERT_BASE64 }}
+          MACOS_LOCAL_CERT_PASSWORD: ${{ secrets.MACOS_LOCAL_CERT_PASSWORD }}
+          MACOS_LOCAL_SIGN_IDENTITY: ${{ secrets.MACOS_LOCAL_SIGN_IDENTITY }}
+          KEYCHAIN_PATH: ${{ runner.temp }}/app-signing.keychain-db
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          detach_stale() {
-            for vol in "/Volumes/Logcat Studio"*; do
-              if [[ -d "$vol" ]]; then
-                echo "Detaching stale volume: $vol"
-                hdiutil detach -force "$vol" >/dev/null 2>&1 || true
-              fi
-            done
-          }
-          detach_stale
-          app_bundle="src-tauri/target/${TARGET}/release/bundle/macos/Logcat Studio.app"
-          if ! pnpm tauri build --bundles dmg --target "${TARGET}"; then
-            if [[ -d "$app_bundle" ]]; then
-              echo "DMG bundling failed after .app was built; detaching stale volumes and retrying once..."
-              detach_stale
-              sleep 1
-              pnpm tauri build --bundles dmg --target "${TARGET}"
-            else
-              exit 1
-            fi
+          if [[ -z "${MACOS_LOCAL_CERT_BASE64}" ]]; then
+            echo "No MACOS_LOCAL_CERT_BASE64 secret configured; package-macos.sh will use standard ad-hoc signing (or APPLE_SIGNING_IDENTITY if set)."
+            echo "imported=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
-      - name: Stage DMG artifact
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          ARCH: ${{ matrix.arch }}
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          mkdir -p dist-out
-          dmgs=("src-tauri/target/${TARGET}/release/bundle/dmg/"*.dmg)
-          if [[ ${#dmgs[@]} -eq 0 ]]; then
-            echo "::error::No DMG produced for ${TARGET}"
+          if [[ -z "${MACOS_LOCAL_CERT_PASSWORD}" ]]; then
+            echo "::error::MACOS_LOCAL_CERT_BASE64 is configured, but MACOS_LOCAL_CERT_PASSWORD is empty."
             exit 1
           fi
-          cp -f "${dmgs[0]}" "dist-out/Logcat-Studio-${VERSION}-macos-${ARCH}.dmg"
+
+          CERT_P12="${{ runner.temp }}/cert.p12"
+          CERT_CRT="${{ runner.temp }}/cert.crt"
+          trap 'rm -f "$CERT_P12" "$CERT_CRT"' EXIT
+
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          EXPECTED_IDENTITY="${MACOS_LOCAL_SIGN_IDENTITY:-Logcat Studio Local}"
+
+          printf '%s' "$MACOS_LOCAL_CERT_BASE64" | tr -d '\r\n ' | base64 --decode > "$CERT_P12"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          security import "$CERT_P12" \
+            -P "$MACOS_LOCAL_CERT_PASSWORD" \
+            -A -t cert -f pkcs12 \
+            -k "$KEYCHAIN_PATH" \
+            -T /usr/bin/codesign
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" \
+            "$KEYCHAIN_PATH"
+
+          # 提取公钥证书并在系统钥匙串中设为信任代码签名，使自签证书可被 codesign 识别为有效身份
+          /usr/bin/openssl pkcs12 -in "$CERT_P12" -clcerts -nokeys \
+            -passin env:MACOS_LOCAL_CERT_PASSWORD -out "$CERT_CRT"
+          if [[ ! -s "$CERT_CRT" ]]; then
+            echo "::error::Failed to extract public certificate from MACOS_LOCAL_CERT_BASE64."
+            exit 1
+          fi
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign \
+            -k /Library/Keychains/System.keychain "$CERT_CRT"
+
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security default-keychain -s "$KEYCHAIN_PATH"
+
+          identities="$(security find-identity -v -p codesigning 2>&1 || true)"
+          echo "$identities"
+          if ! printf '%s\n' "$identities" | grep -Fq "\"${EXPECTED_IDENTITY}\""; then
+            echo "::error::Imported certificate did not expose expected signing identity: ${EXPECTED_IDENTITY}"
+            exit 1
+          fi
+
+          echo "imported=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build macOS DMGs (arm64 & x64)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CERT_IMPORTED: ${{ steps.macos_cert.outputs.imported }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          MACOS_LOCAL_SIGN_IDENTITY: ${{ secrets.MACOS_LOCAL_SIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          if [[ "$CERT_IMPORTED" == "true" ]]; then
+            export LOGCAT_MACOS_SIGN_IDENTITY="${MACOS_LOCAL_SIGN_IDENTITY:-Logcat Studio Local}"
+          else
+            unset LOGCAT_MACOS_SIGN_IDENTITY
+          fi
+
+          mkdir -p dist-out
+
+          build_and_stage() {
+            local arch="$1"
+            local target="$2"
+            local expected_lipo_arch="$3"
+            local app_bundle="src-tauri/target/${target}/release/bundle/macos/Logcat Studio.app"
+            local bin_path="${app_bundle}/Contents/MacOS/logcat-studio"
+            local lipo_archs sign_info
+
+            echo "::group::Build macOS DMG (${arch} / ${target})"
+            bash scripts/package-macos.sh --target "$target"
+
+            if [[ ! -f "$bin_path" ]]; then
+              echo "::error::Missing macOS binary for ${target}: ${bin_path}"
+              exit 1
+            fi
+            file "$bin_path"
+            lipo_archs="$(lipo -archs "$bin_path")"
+            echo "lipo -archs: ${lipo_archs}"
+            if ! printf '%s\n' "$lipo_archs" | grep -qw "$expected_lipo_arch"; then
+              echo "::error::Expected arch '${expected_lipo_arch}' in ${bin_path}, got '${lipo_archs}'"
+              exit 1
+            fi
+
+            if [[ "$CERT_IMPORTED" == "true" && -z "${APPLE_SIGNING_IDENTITY}" ]]; then
+              sign_info="$(codesign -dvv "$app_bundle" 2>&1)"
+              if ! printf '%s\n' "$sign_info" | grep -Fq "Authority=${LOGCAT_MACOS_SIGN_IDENTITY}"; then
+                echo "::error::Expected Authority=${LOGCAT_MACOS_SIGN_IDENTITY} on ${app_bundle}"
+                printf '%s\n' "$sign_info"
+                exit 1
+              fi
+            fi
+
+            local dmgs=("src-tauri/target/${target}/release/bundle/dmg/"*.dmg)
+            if [[ ${#dmgs[@]} -eq 0 ]]; then
+              echo "::error::No DMG produced for ${target}"
+              exit 1
+            fi
+            cp -f "${dmgs[0]}" "dist-out/Logcat-Studio-${VERSION}-macos-${arch}.dmg"
+            echo "::endgroup::"
+          }
+
+          build_and_stage arm64 aarch64-apple-darwin arm64
+          build_and_stage x64 x86_64-apple-darwin x86_64
           ls -lh dist-out/
 
-      - name: Upload macOS DMG artifact
+      - name: Upload macOS DMG artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: macos-dmg-${{ matrix.arch }}
+          name: macos-dmg
           path: dist-out/*.dmg
+
+      - name: Clean up signing keychain
+        if: always()
+        run: |
+          security delete-keychain "${{ runner.temp }}/app-signing.keychain-db" 2>/dev/null || true
+          rm -f "${{ runner.temp }}/cert.p12" "${{ runner.temp }}/cert.crt"
 
   build-windows:
     needs: prepare

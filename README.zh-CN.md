@@ -221,10 +221,10 @@ pnpm check       # 全量自检：version:check + lint + test + build + fmt:chec
 ```bash
 pnpm package:mac          # 打包并归档 DMG 到 releases/
 pnpm package:mac:install  # 打包、归档并覆盖安装至 /Applications（自动验证内置 adb）
-# 手动指定架构：
-pnpm tauri build --target aarch64-apple-darwin   # Apple Silicon
-pnpm tauri build --target x86_64-apple-darwin    # Intel
-pnpm tauri build --target universal-apple-darwin # Universal Binary
+# 通过打包脚本指定架构（自动复用本地/ad-hoc 签名与 hdiutil DMG 逻辑）：
+bash scripts/package-macos.sh --target aarch64-apple-darwin   # Apple Silicon
+bash scripts/package-macos.sh --target x86_64-apple-darwin    # Intel
+bash scripts/package-macos.sh --target universal-apple-darwin # Universal Binary
 ```
 
 > macOS 本地打包会自动探测名为 `Logcat Studio Local`（或通过 `LOGCAT_MACOS_SIGN_IDENTITY` 指定）的本地代码签名证书，以便在重打包后持久保留相机权限；未配置时自动回退为绑定 `Entitlements.plist` 的标准 ad-hoc 签名（正式发布签名可传入 `APPLE_SIGNING_IDENTITY`）。
@@ -254,7 +254,7 @@ bash scripts/package-linux.sh --portable                 # 额外产出含 porta
 
 #### GitHub Actions 工作流
 
-- **手动打包与发布**（[`.github/workflows/build.yml`](.github/workflows/build.yml)，仅 `workflow_dispatch` 触发）：在 **Actions → Manual Build & Release → Run workflow** 按需勾选 `build_dmg` / `build_exe` / `build_portable` / `build_msi` / `build_deb` / `build_appimage` / `build_linux_portable` / `draft_release`。`prepare` 任务会校验 6 处清单与官网兜底版本一致性并定位或创建 `v<version>` Release；同类型产物仅保留最新一份（上传前自动替换旧文件）。
+- **手动打包与发布**（[`.github/workflows/build.yml`](.github/workflows/build.yml)，仅 `workflow_dispatch` 触发）：在 **Actions → Manual Build & Release → Run workflow** 按需勾选 `build_dmg` / `build_exe` / `build_portable` / `build_msi` / `build_deb` / `build_appimage` / `build_linux_portable` / `draft_release`。`prepare` 任务会校验 6 处清单与官网兜底版本一致性并定位或创建 `v<version>` Release；同类型产物仅保留最新一份（上传前自动替换旧文件）。macOS 任务在单台 `macos-latest` runner 上通过 `scripts/package-macos.sh --target <triple>` 串行构建 `arm64` 与 `x64` DMG；可选配置仓库 Secrets `MACOS_LOCAL_CERT_BASE64`、`MACOS_LOCAL_CERT_PASSWORD` 与 `MACOS_LOCAL_SIGN_IDENTITY` 在临时钥匙串导入本地自签证书（或配置 `APPLE_SIGNING_IDENTITY` 走正式发布签名），未配置时（如 Fork 仓库）自动回退标准 ad-hoc 签名。
 - **官网自动部署**（[`.github/workflows/deploy-site.yml`](.github/workflows/deploy-site.yml)）：推送 `website/` 等相关改动到 `main`、`Manual Build & Release` 运行成功（`workflow_run`）、手动更新 Release 或手动触发 `workflow_dispatch` 时，自动抓取最新产物清单（`release-manifest.json`）并部署至 GitHub Pages（`https://logcat.pc.ci`）。
 
 #### 发版前检查
