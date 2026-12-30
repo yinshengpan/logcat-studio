@@ -18,11 +18,11 @@ export function resolveLanguage(mode: LanguageMode | undefined): ResolvedLang {
   return navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
 }
 
+/** 单语国际化文案字典结构类型 */
+export type I18nMessages = typeof enMessages;
+
 /** 界面英文与简体中文双语词典 */
-export const I18N = {
+export const I18N: Record<ResolvedLang, I18nMessages> = {
   en: enMessages,
   zh: zhMessages,
 };
-
-/** 单语国际化文案字典结构类型 */
-export type I18nMessages = typeof I18N.en;

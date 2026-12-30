@@ -137,7 +137,7 @@ export const zhMessages = {
     detailMetaLevel: "级别",
     detailMetaPkg: "包名",
     detailTabRaw: "原文",
-    detailTabMerged: (total: number) => `合并 (${total}片)`,
+    detailTabMerged: (total: number) => `合并（${total} 片）`,
     detailTabSingleChunk: (index: number, total: number) => `单片 ${index}/${total}`,
     detailTabRetrace: "R8 还原",
     detailChunkedBadge: (seq: number, total: number) => `已拼接 #${seq}（${total} 片）`,
@@ -199,14 +199,14 @@ export const zhMessages = {
       `▸ 已折叠 ${count} 行 [${label}] — ${msg}（点击展开）`,
     expandedGroupText: (label: string, count: number) =>
       `▾ 已展开 ${count} 行 [${label}]（点击收起）`,
-    ctxFilterTag: (tag: string) => `仅看 Tag "${tag}"`,
-    ctxIgnoreTag: (tag: string) => `屏蔽 Tag "${tag}"`,
+    ctxFilterTag: (tag: string) => `仅看 Tag「${tag}」`,
+    ctxIgnoreTag: (tag: string) => `屏蔽 Tag「${tag}」`,
     ctxFilterPid: (pid: number) => `仅看 PID ${pid}`,
     ctxFilterPkg: "仅看该包名",
     ctxIgnorePkg: "屏蔽该包名",
     scrollToLatestBtn: "回到底部",
     scrollToLatestWithCount: (count: string | number) => `${count} 条新日志`,
-    ctxBindPkgTitle: (pkg: string) => `将 "${pkg}" 绑定到别名：`,
+    ctxBindPkgTitle: (pkg: string) => `将「${pkg}」绑定到别名：`,
     ctxFoldLikeThis: (tag: string) => `折叠此类日志 (Tag: ${tag})`,
     ctxInspectJson: "格式化并查看 JSON 内容",
     ctxCopyMsg: "复制日志正文",
@@ -323,7 +323,7 @@ export const zhMessages = {
     confirmClearDataTitle: "清除应用数据",
     confirmBtn: "确认清除",
     confirmClearData: (pkg: string) =>
-      `确定要清除 "${pkg}" 的全部应用数据与缓存吗？\n此操作不可恢复。`,
+      `确定要清除「${pkg}」的全部应用数据与缓存吗？\n此操作不可恢复。`,
     toastProcDone: (label: string, target: string) => `${label}：${target}`,
     toastPermsDone: (label: string, n: string) => `${label}：${n} 项权限`,
     toastActionFailed: (err: string) => `操作失败：${err}`,
@@ -339,10 +339,10 @@ export const zhMessages = {
     pullDeviceClipboard: "拉取手机剪贴板到电脑",
     pushDeviceClipboard: "发送电脑剪贴板到手机",
     syncingClipboard: "正在同步剪贴板...",
-    toastClipPulled: (preview: string) => `已同步手机剪贴板：“${preview}”`,
+    toastClipPulled: (preview: string) => `已同步手机剪贴板：「${preview}」`,
     toastClipImagePulled: (width: number, height: number) =>
       `已同步手机剪贴板图片（${width}×${height}），可直接粘贴`,
-    toastClipPushed: (preview: string) => `已发送到手机剪贴板：“${preview}”`,
+    toastClipPushed: (preview: string) => `已发送到手机剪贴板：「${preview}」`,
     toastClipDeviceEmpty: "手机剪贴板为空或暂不支持该内容",
     toastClipHostEmpty: "电脑剪贴板为空或非文本内容",
     streamReconnectingBanner: (n: number) => `日志流已中断，正在重连（第 ${n} 次）...`,
@@ -369,7 +369,7 @@ export const zhMessages = {
     toastCopiedMsg: "已复制日志正文",
     toastCopiedLine: "已复制整行日志",
     toastBoundAlias: (pkg: string, alias: string) => `已绑定 ${pkg} → package:${alias}`,
-    toastFoldingTag: (tag: string) => `已添加折叠规则 Tag "${tag}"`,
+    toastFoldingTag: (tag: string) => `已添加折叠规则 Tag「${tag}」`,
 
     // 底部状态栏
     adbReady: "ADB 就绪",
@@ -408,7 +408,7 @@ export const zhMessages = {
     aliasesModalDesc:
       "默认仅预置 package:mine（配置源码根目录后会自动探测并合并包名）。可按需新增自定义别名，在任意筛选框直接使用 package:<别名>；支持通配符（如 com.example.*）与多包名绑定。",
     newAliasPlaceholder: "新建别名（如 dev）",
-    aliasErrReserved: (name: string) => `"${name}" 为保留名称，不可用作包名别名`,
+    aliasErrReserved: (name: string) => `「${name}」为保留名称，不可用作包名别名`,
     unbound: "未绑定",
     pkgCount: (n: number) => `已绑定 ${n} 个包名`,
     mappedPkgsFor: "已映射包名：",
@@ -417,8 +417,6 @@ export const zhMessages = {
     noPkgBoundYet: "暂未绑定包名，可在上方手动输入或从下方设备列表中勾选。",
     searchDevicePkgs: "搜索设备已安装 / 运行中的包名...",
     noMatchingPkgs: "未找到匹配的包名。",
-    aliasesTruncatedHint: (shown: number, total: number) =>
-      `仅显示前 ${shown} / ${total} 项，请继续输入关键词筛选`,
     saveAliases: "保存别名",
 
     // 设置弹窗
@@ -630,7 +628,6 @@ export const zhMessages = {
     xlogDirSummary: (n: number, size: string) => `共发现 ${n} 个 xlog 文件 · ${size}`,
     xlogNoFilesFound: "该目录下未检测到待解密的 .xlog 文件。",
     xlogPreviewMore: (n: number) => `另有 ${n} 个文件`,
-    xlogDefaultOutHint: (path: string) => `默认输出：${path}`,
     xlogAppLabel: "App 密钥",
     xlogNoKeyOption: "无密钥（仅解压）",
     xlogRequiresKeyWarning: "检测到加密 xlog 日志块，请选择配置了对应私钥的 App。",
@@ -948,7 +945,7 @@ export const zhMessages = {
     explorerPreviewBinary: "该文件为二进制内容，无法按文本预览；请另存到本地查看。",
     explorerLoadingNode: "正在加载...",
     explorerInvalidFolderName: "文件夹名称不能包含 '/'，也不能为 '.' 或 '..'",
-    clipWhitespaceSummary: (count: number) => `(空白文本，${count} 字符)`,
+    clipWhitespaceSummary: (count: number) => `（空白文本，${count} 字符）`,
 
     // 应用存储检查器（独立窗口）
     storageBtnTitle: "应用存储检查器（SQLite / SharedPrefs / DataStore）",
@@ -1197,48 +1194,48 @@ export const zhMessages = {
     errIosDdiRequired:
       "本机未找到匹配的 Developer Disk Image (DDI)。macOS 请先用 Xcode 连接一次设备；Windows / Linux 请在「设置 → 工具 → iOS DDI 目录」指定本地目录（Windows：%LOCALAPPDATA%\\LogcatStudio\\ios-ddi；Linux：$XDG_DATA_HOME/logcat-studio/ios-ddi 或 ~/.logcat-studio/ios-ddi）。",
     errIosMacosCameraPermission:
-      "缺少 macOS 相机权限，无法经 CoreMediaIO 读取 iOS 屏幕画面。请前往「系统设置 → 隐私与安全性 → 相机」为 Logcat Studio 开启权限后重试。",
+      "缺少 macOS 摄像头权限，无法经 CoreMediaIO 读取 iOS 屏幕画面。请前往「系统设置 → 隐私与安全性 → 摄像头」为 Logcat Studio 开启权限后重试。",
     errIosCaptureDeviceNotFound:
       "macOS CoreMediaIO 未发现该 USB 连接的 iOS 真机视频通道。请确认已用数据线直连、解锁屏幕并点击「信任此电脑」后重试。",
     errIosDdiMountFailed: (detail: string) =>
       `挂载 Developer Disk Image 失败：${detail}`,
     errIosRequiresIos17:
-      "该 iOS 操作需要 iOS 17.4+ 的免提权 CoreDevice 用户态隧道支持（iOS 17.0–17.3 需管理员内核隧道，暂不支持）。",
+      "该 iOS 操作需要 iOS 17.4+ 的免提权 CoreDevice 用户态隧道支持（iOS 17.0–17.3 需管理员内核隧道，暂不支持）",
     errIosRequiresUsb:
-      "该 iOS 操作需要通过 USB 数据线连接（Wi-Fi 同步模式下无法建立 CoreDevice 隧道）。",
+      "该 iOS 操作需要通过 USB 数据线连接（Wi-Fi 同步模式下无法建立 CoreDevice 隧道）",
     errIosServiceUnsupported: (service: string) =>
-      `当前 iOS 设备未提供所需的开发者服务（${service}）。`,
+      `当前 iOS 设备未提供所需的开发者服务（${service}）`,
     errIosActionUnsupported: (action: string) =>
-      `iOS 设备暂不支持操作「${action}」。`,
+      `iOS 设备暂不支持操作「${action}」`,
     errPlatformActionUnsupported: (action: string) =>
-      `当前设备平台不支持该操作（${action}）。`,
+      `当前设备平台不支持该操作（${action}）`,
     errIosUsbmuxdUnavailable: (detail: string) =>
       detail
         ? `iOS 设备连接服务（usbmuxd / AMDS）不可用：${detail}`
-        : "iOS 设备连接服务（usbmuxd / AMDS）不可用。",
-    errIosDeviceNotConnected: "iOS 设备未连接。",
+        : "iOS 设备连接服务（usbmuxd / AMDS）不可用",
+    errIosDeviceNotConnected: "iOS 设备未连接",
     errIosOperationTimeout: (op: string) =>
-      op ? `iOS 操作超时（${op}）。` : "iOS 操作超时。",
-    errIosTransferTooLarge: "iOS 文件传输超出 256 MB 上限。",
-    errIosScreenshotInvalid: "捕获的 iOS 截图数据为空或无效。",
+      op ? `iOS 操作超时（${op}）` : "iOS 操作超时",
+    errIosTransferTooLarge: "iOS 文件传输超出 256 MB 上限",
+    errIosScreenshotInvalid: "捕获的 iOS 截图数据为空或无效",
     errIosInvalidPath: (path: string) =>
-      path ? `无效的 iOS 路径：${path}` : "无效的 iOS 路径。",
+      path ? `无效的 iOS 路径：${path}` : "无效的 iOS 路径",
     errIosPathTraversal: (path: string) =>
-      path ? `不允许跨目录路径穿越：${path}` : "不允许跨目录路径穿越。",
+      path ? `不允许跨目录路径穿越：${path}` : "不允许跨目录路径穿越",
     errIosNotADirectory: (path: string) =>
-      path ? `目标路径不是目录：${path}` : "目标路径不是目录。",
-    errIosIsADirectory: "该操作不能作用于目录。",
+      path ? `目标路径不是目录：${path}` : "目标路径不是目录",
+    errIosIsADirectory: "该操作不能作用于目录",
     errIosInvalidBundleId: (bundleId: string) =>
-      bundleId ? `无效的 iOS Bundle ID：${bundleId}` : "无效的 iOS Bundle ID。",
+      bundleId ? `无效的 iOS Bundle ID：${bundleId}` : "无效的 iOS Bundle ID",
     errIosInvalidUdid: (udid: string) =>
-      udid ? `无效的 iOS 设备 UDID：${udid}` : "无效的 iOS 设备 UDID。",
+      udid ? `无效的 iOS 设备 UDID：${udid}` : "无效的 iOS 设备 UDID",
     errIosTunnelUnavailable: (detail: string) =>
       `建立用户态 iOS CoreDevice 隧道失败：${detail}`,
     errIosDisplayStreamBusy:
-      "当前正在进行 iOS 投屏预览或录屏，CoreDevice 隧道被占用；请先关闭预览或停止录屏后再试。",
-    errIosDisabled: "已在设置中停用 iOS 设备支持。",
+      "当前正在进行 iOS 投屏预览或录屏，CoreDevice 隧道被占用；请先关闭预览或停止录屏后再试",
+    errIosDisabled: "已在设置中停用 iOS 设备支持",
     errIosWindowsAdminRequired:
-      "当前 Windows 账户无管理员权限，已禁用 iOS 设备相关功能。",
+      "当前 Windows 账户无管理员权限，已禁用 iOS 设备相关功能",
     // APK 检查器 / 反编译与 R8 混淆诊断
     apkInspectorBtnTitle: "APK 检查器 / 反编译（R8 混淆诊断 & JADX）",
     apkInspectorWindowTitle: "APK 检查器",
@@ -1460,7 +1457,7 @@ export const zhMessages = {
     apkNativeStatusOk: "已适配",
     apkNativeStatusElfBad: "ELF < 16 KB",
     apkNativeStatusZipBad: "ZIP 未对齐",
-    apkNativeStatus32: "32 位 (不适用)",
+    apkNativeStatus32: "32 位（不适用）",
     apkNativeStatusInvalid: "ELF 无效",
     apkNativeStripStripped: "已裁剪",
     apkNativeStripDebug: "含调试段",
@@ -1560,7 +1557,7 @@ export const zhMessages = {
     apkCompareColStatus: "变更",
     apkCompareColOld: "基线",
     apkCompareColNew: "当前",
-    apkCompareColDelta: "变化 (压缩)",
+    apkCompareColDelta: "变化（压缩）",
     apkCompareNoDiff: "没有符合条件的文件差异。",
     apkCompareDialogTitle: "选择基线 APK / AAB",
     apkPreviewSelectHint: "点击任意文件即可预览图片、解码 XML、文本、DEX 统计或 ELF 16 KB 段信息。",
@@ -1718,7 +1715,7 @@ export const zhMessages = {
     proxyThrottle4gLossy: "4G 弱网",
     proxyThrottle3g: "3G 慢网",
     proxyThrottleEdge: "2G / Edge",
-    proxyThrottleOffline: "断网 (100% 丢包)",
+    proxyThrottleOffline: "断网（100% 丢包）",
     proxyThrottleCustom: "自定义",
     proxyThrottleLatency: "延迟 ms",
     proxyThrottleDown: "下行 KB/s",
@@ -1779,7 +1776,7 @@ export const zhMessages = {
     proxyDecryptFailedPrefix: "解密失败",
     proxyTagDec: "解密",
     proxyTagDecErr: "解失败",
-    proxyTagDecSign: "验签!",
+    proxyTagDecSign: "验签！",
     proxyCtxAddDecrypt: "为此域名添加解密规则",
     proxyRuleAddBtn: "新增规则",
     proxyRuleSaveBtn: "保存规则",
@@ -1984,8 +1981,8 @@ export const zhMessages = {
     apkPreviewCompSize: "压缩大小",
     apkPreviewMethod: "压缩方式",
     apkPreviewCrc: "CRC-32",
-    apkPreviewStored: "STORED (未压缩)",
-    apkPreviewDeflated: "DEFLATED (已压缩)",
+    apkPreviewStored: "STORED（未压缩）",
+    apkPreviewDeflated: "DEFLATED（已压缩）",
     apkPreviewDimensions: (w: number, h: number) => `${w} × ${h} px`,
     apkPreviewOpenInDecompile: "在代码反编译中浏览此 DEX",
     apkPreviewLoadSegments: "ELF PT_LOAD 段详情",

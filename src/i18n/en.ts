@@ -418,8 +418,6 @@ export const enMessages = {
     noPkgBoundYet: "No package bound yet. Type above or pick from device packages below.",
     searchDevicePkgs: "Search installed / running device packages...",
     noMatchingPkgs: "No matching packages found.",
-    aliasesTruncatedHint: (shown: number, total: number) =>
-      `Showing first ${shown} of ${total} packages — refine search`,
     saveAliases: "Save Aliases",
 
     // 设置弹窗
@@ -631,7 +629,6 @@ export const enMessages = {
     xlogDirSummary: (n: number, size: string) => `Found ${n} xlog file(s) · ${size}`,
     xlogNoFilesFound: "No .xlog files detected in this directory.",
     xlogPreviewMore: (n: number) => `+${n} more`,
-    xlogDefaultOutHint: (path: string) => `Default output: ${path}`,
     xlogAppLabel: "App Key",
     xlogNoKeyOption: "No Key (Decompress Only)",
     xlogRequiresKeyWarning: "Encrypted xlog blocks detected — select an App profile with a matching private key.",
